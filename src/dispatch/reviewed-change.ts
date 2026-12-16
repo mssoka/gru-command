@@ -79,6 +79,7 @@ export type ReviewedRefusal =
   | 'sql_file'
   | 'script_file'
   | 'minified_file'
+  | 'database_seed'
   | 'project_files_unreadable';
 
 /** Each reason in the words the owner and Gru read. */
@@ -115,6 +116,7 @@ export const REVIEWED_REFUSAL_TEXT: Readonly<Record<ReviewedRefusal, string>> = 
   sql_file: 'it changes an SQL file, and SQL can change a database in ways a revert does not undo',
   script_file: 'it changes a shell, PowerShell or batch script, and such scripts drive builds, CI and releases',
   minified_file: 'it changes a minified file, which nobody reads line by line',
+  database_seed: 'it changes the data a database is filled with, and a revert does not take back data already loaded',
   project_files_unreadable: 'GC could not read which project files the repository holds',
 };
 
@@ -126,7 +128,11 @@ export interface ReviewedFile {
 
 export type ReviewedJudgement =
   | { readonly mergeable: true; readonly base: string; readonly head: string; readonly files: readonly ReviewedFile[] }
-  | { readonly mergeable: false; readonly reason: ReviewedRefusal; readonly path: string | null };
+  | {
+    readonly mergeable: false; readonly reason: ReviewedRefusal; readonly path: string | null;
+    /** The word in the path that held it, when a word did (sign 1). */
+    readonly word?: string;
+  };
 
 export interface ReviewedInput {
   /** A repository holding both commits (the lane's repository). */
@@ -273,6 +279,38 @@ const JOB_WORDS: ReadonlyMap<string, ReviewedRefusal> = new Map<string, Reviewed
 ]);
 /** Which job a path's words name first, when they name several. */
 const JOB_WORD_ORDER: readonly ReviewedRefusal[] = ['deploy_or_infrastructure', 'migration', 'ci_configuration', 'dependencies', 'settings_or_data'];
+/** What each job word names, in the owner's words (round 3, point 5). */
+const JOB_WORD_PHRASES: Readonly<Record<string, string>> = {
+  deploy: 'a deployment', deploys: 'a deployment', deployment: 'a deployment', deployments: 'a deployment',
+  release: 'a release', releases: 'a release', publish: 'publishing', infra: 'infrastructure', infrastructure: 'infrastructure',
+  terraform: 'Terraform', pulumi: 'Pulumi', cdk: 'CDK', helm: 'Helm', serverless: 'Serverless',
+  migrate: 'a migration', migration: 'a migration', migrations: 'a migration', evolutions: 'database evolutions',
+  settings: 'settings', config: 'configuration', configs: 'configuration', configuration: 'configuration',
+  environments: 'environments', secrets: 'secrets', credentials: 'credentials', requirements: 'requirements', ci: 'CI',
+};
+/** What a file of each job may do, after the word that named it. */
+const JOB_WORD_RISK: Readonly<Partial<Record<ReviewedRefusal, string>>> = {
+  deploy_or_infrastructure: 'change how the project is deployed or run elsewhere, and a revert does not undo a deploy',
+  migration: 'change a database, and a revert does not undo a migration that ran',
+  ci_configuration: 'change how CI runs, and CI decides what counts as green',
+  dependencies: 'change the project\'s dependencies, which bring in code Perkins does not see',
+  settings_or_data: 'change the settings the project runs with',
+};
+
+/** Why a refused change waits, in the owner's words: a word in the path that
+ * held it is named (round 3, point 5). */
+export function reviewedRefusalWhy(judgement: { readonly reason: ReviewedRefusal; readonly word?: string }): string {
+  const phrase = judgement.word === undefined ? undefined : JOB_WORD_PHRASES[judgement.word];
+  const risk = JOB_WORD_RISK[judgement.reason];
+  if (phrase === undefined || risk === undefined) return REVIEWED_REFUSAL_TEXT[judgement.reason];
+  return `its path names ${phrase}, so it may ${risk}`;
+}
+
+/** What holds one path, and the word that did when a word did. */
+export interface ReviewedPathHold {
+  readonly reason: ReviewedRefusal;
+  readonly word?: string;
+}
 /** Documents the job words do not hold. */
 const WORD_EXEMPT_EXTENSIONS: ReadonlySet<string> = new Set(['md', 'markdown']);
 
@@ -286,15 +324,23 @@ function pathWords(path: string): readonly string[] {
 
 /** Sign 3: a project file whose folder holds what it runs (CDK, Pulumi,
  * Helm: the whole folder), by folded name. */
-const PROJECT_FOLDER_FILES: ReadonlySet<string> = new Set(['cdk.json', 'pulumi.yaml', 'pulumi.yml', 'chart.yaml']);
+const PROJECT_FOLDER_FILES: ReadonlySet<string> = new Set(['cdk.json', 'cdktf.json', 'cdk8s.yaml', 'pulumi.yaml', 'pulumi.yml', 'chart.yaml']);
 /** Capistrano's `Capfile` runs `config/deploy*` and `lib/capistrano/` beside it. */
 const CAPISTRANO_FILE = 'capfile';
 const CAPISTRANO_RUNS: readonly string[] = ['config/deploy', 'lib/capistrano/'];
 /** Project files of their own, whatever their extension. */
 const PROJECT_FILE_PREFIXES: readonly string[] = ['serverless.', 'sst.config.'];
-/** Sign 4: build code. sbt's `project/` counts beside a `build.sbt`. */
-const BUILD_FOLDERS: ReadonlySet<string> = new Set(['buildsrc']);
-const BUILD_NAMES: ReadonlySet<string> = new Set(['meson_options.txt', 'meson.options']);
+/** Amplify Gen 2 keeps a project's infrastructure as code in `amplify/`. */
+const INFRASTRUCTURE_FOLDERS: ReadonlySet<string> = new Set(['amplify']);
+/** Sign 4: build code, by folders named exactly so and by name. sbt's
+ * `project/` counts beside a `build.sbt`. */
+const BUILD_FOLDERS: ReadonlySet<string> = new Set(['buildsrc', 'build', 'build-logic', 'xtask']);
+const BUILD_NAMES: ReadonlySet<string> = new Set(['meson_options.txt', 'meson.options', 'configure']);
+const BUILD_NAME_PREFIXES: readonly string[] = ['magefile.', 'configure.'];
+/** Leiningen's project file names a Clojure project's dependencies. */
+const EXTRA_DEPENDENCY_NAMES: ReadonlySet<string> = new Set(['project.clj']);
+/** Database seeds: `seeds` or `fixtures` under `db/` (`db/seeds.rb` too). */
+const SEED_STEMS: ReadonlySet<string> = new Set(['seeds', 'fixtures']);
 const SBT_BUILD = 'build.sbt';
 /** Sign 2: SQL waits everywhere. */
 const SQL_EXTENSIONS: ReadonlySet<string> = new Set(['sql']);
@@ -327,7 +373,7 @@ const EXTRA_CONFIG_STEMS: ReadonlySet<string> = new Set([
 
 /** Languages that build rather than run: what they hold is build
  * configuration, which waits. A `.psd1` is a PowerShell module's manifest. */
-const BUILD_LANGUAGE_EXTENSIONS: ReadonlySet<string> = new Set(['gradle', 'kts', 'cmake', 'mk', 'bzl', 'nix', 'sbt', 'wasm', 'psd1']);
+const BUILD_LANGUAGE_EXTENSIONS: ReadonlySet<string> = new Set(['gradle', 'kts', 'cmake', 'mk', 'bzl', 'nix', 'sbt', 'groovy', 'wasm', 'psd1']);
 /** Source code: #702's code languages less the build ones, and more. */
 const SOURCE_EXTENSIONS: ReadonlySet<string> = new Set([
   ...[...CODE_EXTENSIONS].filter((extension) => !BUILD_LANGUAGE_EXTENSIONS.has(extension)),
@@ -467,18 +513,26 @@ function projectRefusal(path: string, tree: ProjectTree, document: boolean): Rev
 
 /** Signs 1, 2, 4 and 5 that the path alone answers, judged before the kind:
  * a file's job holds it whatever its extension. */
-function jobRefusal(path: string, folders: readonly string[], name: string, extension: string): ReviewedRefusal | null {
-  if (SQL_EXTENSIONS.has(extension)) return 'sql_file';
-  if (SCRIPT_EXTENSIONS.has(extension)) return 'script_file';
-  if (PROJECT_FILE_PREFIXES.some((prefix) => name.startsWith(prefix))) return 'deploy_or_infrastructure';
-  if (BUILD_LANGUAGE_EXTENSIONS.has(extension) || BUILD_NAMES.has(name) || folders.some((folder) => BUILD_FOLDERS.has(folder))) {
-    return 'build_or_config_file';
+function jobRefusal(path: string, folders: readonly string[], name: string, extension: string): ReviewedPathHold | null {
+  if (SQL_EXTENSIONS.has(extension)) return { reason: 'sql_file' };
+  if (SCRIPT_EXTENSIONS.has(extension)) return { reason: 'script_file' };
+  if (PROJECT_FILE_PREFIXES.some((prefix) => name.startsWith(prefix)) || folders.some((folder) => INFRASTRUCTURE_FOLDERS.has(folder))) {
+    return { reason: 'deploy_or_infrastructure' };
   }
-  if (MINIFIED_SUFFIXES.some((suffix) => name.endsWith(suffix))) return 'minified_file';
+  if (BUILD_LANGUAGE_EXTENSIONS.has(extension) || BUILD_NAMES.has(name) || BUILD_NAME_PREFIXES.some((prefix) => name.startsWith(prefix))
+    || folders.some((folder) => BUILD_FOLDERS.has(folder))) {
+    return { reason: 'build_or_config_file' };
+  }
+  if (EXTRA_DEPENDENCY_NAMES.has(name)) return { reason: 'dependencies' };
+  const seed = [...folders.slice(1), stemOf(name)].findIndex((part) => SEED_STEMS.has(part));
+  if (seed !== -1 && folders.slice(0, seed + 1).some((folder) => DATABASE_FOLDERS.has(folder))) return { reason: 'database_seed' };
+  if (MINIFIED_SUFFIXES.some((suffix) => name.endsWith(suffix))) return { reason: 'minified_file' };
   if (WORD_EXEMPT_EXTENSIONS.has(extension)) return null;
-  // The most telling job names the reason (`config/deploy.rb` deploys).
-  const found = new Set(pathWords(path).map((word) => JOB_WORDS.get(word)));
-  return JOB_WORD_ORDER.find((reason) => found.has(reason)) ?? null;
+  // The most telling job names the reason (`config/deploy.rb` deploys), and
+  // the first word in the path for that job names it to the owner.
+  const words = pathWords(path);
+  const reason = JOB_WORD_ORDER.find((job) => words.some((word) => JOB_WORDS.get(word) === job));
+  return reason === undefined ? null : { reason, word: words.find((word) => JOB_WORDS.get(word) === reason)! };
 }
 
 /**
@@ -493,28 +547,44 @@ export function reviewedPathRefusal(
   ownerWait: readonly string[],
   tree: ProjectTree = NO_TREE,
 ): ReviewedRefusal | null {
+  return reviewedPathHold(record, ownerWait, tree)?.reason ?? null;
+}
+
+/** {@link reviewedPathRefusal}, with the word that held the path when a word did. */
+export function reviewedPathHold(
+  record: Pick<CoverageDiffRecord, 'path' | 'oldMode' | 'newMode'>,
+  ownerWait: readonly string[],
+  tree: ProjectTree = NO_TREE,
+): ReviewedPathHold | null {
   const { path } = record;
+  // Whatever sign held it, a word in the path naming the same job is named.
+  const hold = (reason: ReviewedRefusal): ReviewedPathHold => {
+    const word = pathWords(path).find((candidate) => JOB_WORDS.get(candidate) === reason);
+    return word === undefined ? { reason } : { reason, word };
+  };
   const segments = path.split('/');
   const folders = segments.slice(0, -1).map(folded);
   const name = folded(baseName(path));
   const extension = extensionOf(name);
   const kind = reviewedKind(path);
-  if (isGruCommandPath(path)) return 'gru_command_changed';
-  if (mergeWaitMatch(ownerWait, path) !== null) return 'owner_wait_path';
-  if (isCiPath(path, segments, name)) return 'ci_configuration';
-  if (isAgentPath(path, segments, name)) return 'agent_instructions';
-  if (segments.some((segment) => segment.startsWith('.'))) return 'hidden_path';
-  if ([record.oldMode, record.newMode].some((mode) => mode === '120000' || mode === '160000')) return 'not_a_plain_file';
-  if (OWNER_AND_HOOK_NAMES.has(name)) return 'code_owners_or_hooks';
-  if (isDependencyPath(folders, name, extension, kind)) return 'dependencies';
-  if (isDeployPath(folders, name, extension, kind)) return 'deploy_or_infrastructure';
-  if (isMigrationPath(folders, name, kind)) return 'migration';
-  if (isConfigPath(path, name, kind)) return 'build_or_config_file';
+  if (isGruCommandPath(path)) return hold('gru_command_changed');
+  if (mergeWaitMatch(ownerWait, path) !== null) return hold('owner_wait_path');
+  if (isCiPath(path, segments, name)) return hold('ci_configuration');
+  if (isAgentPath(path, segments, name)) return hold('agent_instructions');
+  if (segments.some((segment) => segment.startsWith('.'))) return hold('hidden_path');
+  if ([record.oldMode, record.newMode].some((mode) => mode === '120000' || mode === '160000')) return hold('not_a_plain_file');
+  if (OWNER_AND_HOOK_NAMES.has(name)) return hold('code_owners_or_hooks');
+  if (isDependencyPath(folders, name, extension, kind)) return hold('dependencies');
+  if (isDeployPath(folders, name, extension, kind)) return hold('deploy_or_infrastructure');
+  if (isMigrationPath(folders, name, kind)) return hold('migration');
+  if (isConfigPath(path, name, kind)) return hold('build_or_config_file');
   // A file's job first, for every extension; its kind only after.
-  const job = jobRefusal(path, folders, name, extension) ?? projectRefusal(path, tree, WORD_EXEMPT_EXTENSIONS.has(extension));
+  const job = jobRefusal(path, folders, name, extension);
   if (job !== null) return job;
-  if (testStanding(path) === 'test_setup_file') return 'test_setup_file';
-  if (kind === null) return BINARY_EXTENSIONS.has(extension) ? 'binary_file' : 'settings_or_data';
+  const project = projectRefusal(path, tree, WORD_EXEMPT_EXTENSIONS.has(extension));
+  if (project !== null) return hold(project);
+  if (testStanding(path) === 'test_setup_file') return hold('test_setup_file');
+  if (kind === null) return hold(BINARY_EXTENSIONS.has(extension) ? 'binary_file' : 'settings_or_data');
   return null;
 }
 
@@ -606,7 +676,8 @@ function oneMergeBase(read: CarryRead, base: string, head: string, target: strin
  * the one production caller.
  */
 export function judgeReviewedWith(read: CarryRead, input: ReviewedInput, deadline: CarryDeadline): ReviewedJudgement {
-  const refuse = (reason: ReviewedRefusal, path: string | null = null): ReviewedJudgement => ({ mergeable: false, reason, path });
+  const refuse = (reason: ReviewedRefusal, path: string | null = null, word?: string): ReviewedJudgement =>
+    ({ mergeable: false, reason, path, ...(word !== undefined ? { word } : {}) });
   const base = carryCommit(read, input.base.trim().toLowerCase());
   if (base === null) return refuse('base_unknown');
   const head = carryCommit(read, input.head.trim().toLowerCase());
@@ -625,8 +696,8 @@ export function judgeReviewedWith(read: CarryRead, input: ReviewedInput, deadlin
   if (tree === null) return refuse('project_files_unreadable');
   for (const record of delta) {
     deadline.check();
-    const reason = reviewedPathRefusal(record, input.ownerWait, tree);
-    if (reason !== null) return refuse(reason, record.path);
+    const held = reviewedPathHold(record, input.ownerWait, tree);
+    if (held !== null) return refuse(held.reason, record.path, held.word);
   }
   const found = binaryPaths(read, base, head, delta);
   if (found === null) return refuse('binary_unreadable');

@@ -680,6 +680,26 @@ describe('lossless sweep: uncommitted work is saved before removal (#427)', () =
     expect(discarded[0]!.seq).toBeLessThan(events(h, 'worktree.swept')[0]!.seq);
   });
 
+  it('checks the submodules after the branch is judged: a submodule commit made while the judgement ran refuses the release, with nothing removed (#707)', async () => {
+    const h = harness({ manifest: null });
+    addSubmodule(h);
+    addJob(h, 'job-judged-sub');
+    const lane = await h.manager.createJobWorktree({ repoPath: h.repo.path, jobId: 'job-judged-sub' });
+    initSubmodule(lane.path);
+    const sub = join(lane.path, 'deps', 'lib');
+    const judged = join(tempDir('gru-lane-lifecycle-marker-'), 'judged');
+    // Only the branch judgement runs `merge-base --is-ancestor`: the minion commits in the submodule while it runs.
+    const shim = gitShim(`case "$*" in\n"merge-base --is-ancestor"*) if [ ! -e '${judged}' ]; then : > '${judged}'; '${REAL_GIT}' -C '${sub}' -c user.name=minion -c user.email=minion@example.invalid commit -q --allow-empty -m 'made while the branch was judged'; fi ;;\nesac`);
+
+    const refusal = await h.manager.release({ worktreeId: 'job-judged-sub' }).catch((error: unknown) => error);
+    shim.restore();
+
+    expect(existsSync(judged)).toBe(true);
+    expect(refusal).toBeInstanceOf(LaneSubmoduleWorkError);
+    expect(existsSync(lane.path)).toBe(true);
+    expect(h.ledger.getWorktree('job-judged-sub')?.status).toBe('active');
+  });
+
   it('a discard covers only the work the operator saw: new submodule work since the refusal, or a discard with no digest, is refused again', async () => {
     const h = harness({ manifest: null });
     addSubmodule(h);
