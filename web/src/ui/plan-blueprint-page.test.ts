@@ -1472,6 +1472,17 @@ describe('the Blueprint page: notes', () => {
     expect([r.$$('mark[data-note]'), r.$$('.plan-notes')]).toEqual([[], []]);
   });
 
+  it('makes a note around her yellow words one control, named for all its words: her yellow keeps its own button, and no button is named for one piece', () => {
+    const r = rig();
+    r.part.update(r.view({ notes: [note('N1', { on: { part: 'section', key: 'who', quote: 'The two people who', occurrence: 1, revision: 2 } })] }));
+    const pieces = r.$$('mark[data-note="N1"]');
+    expect(pieces.map((piece) => [piece.textContent, piece.getAttribute('role'), piece.getAttribute('aria-label')])).toEqual([
+      ['The ', 'button', 'The two people who'], ['two people', null, null], [' who', null, null],
+    ]);
+    const yellow = r.$('[data-block="who"] mark[data-assume]');
+    expect([yellow.getAttribute('role'), yellow.getAttribute('aria-label'), yellow.textContent]).toEqual(['button', null, 'two people']);
+  });
+
   it('brings the first note to send into view with the focus for Waiting on you, at the latest version, from an earlier one or What changed?; none to send, nothing', async () => {
     const r = rig({ 1: revision(1) });
     const notes = [note('N1', { status: 'sent' }), note('N2'), note('N3')];
@@ -1638,7 +1649,8 @@ describe('the Blueprint page: notes', () => {
   it('moves a note being written to Margo\'s new version: as it was, on the whole part once its words are gone, or to another part once its part is gone; pressing again adds it', async () => {
     const r = rig();
     r.part.update(r.view());
-    const moved = (): string | null | undefined => r.$('.plan-note-form [role="status"]').textContent;
+    // What the form says once it shows; null while it is hidden.
+    const moved = (): string | null => { const line = r.$('.plan-note-form [role="status"]'); return line.hidden ? null : line.textContent; };
     // A whole section: still there.
     r.$<HTMLButtonElement>('[data-block="what"] .plan-note-add').click();
     const input = r.$<HTMLTextAreaElement>('.plan-note-form textarea');
@@ -1691,7 +1703,8 @@ describe('the Blueprint page: notes', () => {
     const r = rig();
     r.part.update(r.view());
     const [first, second] = [pantry.ideas[0]!, pantry.ideas[1]!];
-    const moved = (): string | null | undefined => r.$('.plan-note-form [role="status"]').textContent;
+    // What the form says once it shows; null while it is hidden.
+    const moved = (): string | null => { const line = r.$('.plan-note-form [role="status"]'); return line.hidden ? null : line.textContent; };
     const pick = (): HTMLSelectElement => r.$<HTMLSelectElement>('[data-block="parked"] .plan-note-form select');
     r.$<HTMLButtonElement>('[data-block="parked"] .plan-note-add').click();
     r.$<HTMLTextAreaElement>('.plan-note-form textarea').value = 'Not yet.';

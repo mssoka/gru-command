@@ -89,7 +89,10 @@ function holdButton(button: HTMLButtonElement, held: boolean): void {
  * nothing: a paste over the limit is shown as over, never cut. */
 function overLine(input: HTMLTextAreaElement): HTMLElement {
   const line = el('p', 'plan-note-form__over');
+  line.id = `${input.id}-over`;
   line.setAttribute('aria-live', 'polite');
+  // Read with the words when the focus goes back to them.
+  input.setAttribute('aria-describedby', line.id);
   const read = (): void => {
     const over = noteTextOver(input.value);
     line.textContent = over ?? '';
@@ -327,9 +330,14 @@ export class NoteForm {
     if (this.busy || this.blocked()) return;
     const text = this.input.value.trim();
     const target = this.target();
-    const problem = text === '' ? 'Write what you want changed or asked first.' : noteTextOver(text);
-    if (problem !== null) {
-      this.show(problem);
+    if (text === '') {
+      this.show('Write what you want changed or asked first.');
+      this.input.focus();
+      return;
+    }
+    // Over the limit, the line under the words says so already: once.
+    if (noteTextOver(text) !== null) {
+      this.show(null);
       this.input.focus();
       return;
     }

@@ -233,6 +233,7 @@ test('a note being written waits as a draft for another, follows Margo\'s new ve
   await page.locator('#plan-send').click();
   await expect(page.locator('#plan-doc-title')).toHaveText('Blueprint · version 2');
   const form = sections.locator('[data-block="who"] .plan-note-form');
+  await expect(form.locator('[role="status"]')).toBeVisible();
   await expect(form.locator('[role="status"]')).toHaveText('Margo wrote version 2 while you were writing. Your note now goes on that version.');
   await expect(form.locator('textarea')).toHaveValue('Our lodger too.');
   await form.scrollIntoViewIfNeeded();

@@ -150,7 +150,9 @@
 }
 
 .plan-notes[hidden] { display: none; }
-.plan-notes__title { margin: 0; font-size: 15px; font-weight: 900; }
+.plan-notes__title { margin: 0; font-size: 15px; font-weight: 900; width: fit-content; }
+/* The focus lands here after a write that leaves no note: the page's ring, not the browser's. */
+.plan-notes__title:focus-visible { outline: 3px solid var(--ink); outline-offset: 2px; border-radius: 4px; }
 .plan-notes__status { margin: 0; color: var(--muted); font-size: 13px; }
 .plan-notes__status[hidden] { display: none; }
 .plan-notes__unreadable { margin: 0; font-size: 13px; font-weight: 700; }
@@ -222,6 +224,7 @@
 }
 /* What closed a note, brought into view from the tray. */
 .plan-note__lit { outline: 2.5px solid var(--ink); outline-offset: 2px; }
+.plan-note__by-link:focus-visible { outline: 3px solid var(--ink); outline-offset: 2px; border-radius: 4px; }
 
 .plan-note__btn { padding: 6px 14px; font-size: 13px; }
 

@@ -236,8 +236,8 @@ describe('plan notes: in words', () => {
   });
 
   it('says a note over the limit is over, by how much, and nothing at the limit', () => {
-    expect([noteTextOver('x'.repeat(1000)), noteTextOver(` ${'x'.repeat(1000)} `), noteTextOver('x'.repeat(1116))]).toEqual([
-      null, null, 'Your note is 1,116 characters; a note holds 1,000. Shorten it to add it.',
+    expect([noteTextOver('x'.repeat(1000)), noteTextOver(` ${'x'.repeat(1000)} `), noteTextOver('x'.repeat(1001)), noteTextOver('x'.repeat(1116))]).toEqual([
+      null, null, 'Your note is 1,001 characters; a note holds 1,000. Shorten it to add it.', 'Your note is 1,116 characters; a note holds 1,000. Shorten it to add it.',
     ]);
   });
 

@@ -83,6 +83,13 @@ describe('plan notes: the look', () => {
     expect(declared('.plan-bp__req > .plan-note-form')).toContain('grid-column: 1 / -1');
   });
 
+  it('rings the focus as the page does where a write leaves it with no note: on Your notes, around its words, and on what closed a note', () => {
+    expect(declared('.plan-notes__title')).toContain('width: fit-content');
+    for (const selector of ['.plan-notes__title:focus-visible', '.plan-note__by-link:focus-visible']) {
+      expect([selector, declared(selector)]).toEqual([selector, expect.stringContaining('outline: 3px solid var(--ink)')]);
+    }
+  });
+
   it('gives every control 44px on a phone, and keeps the bar clear of the system\'s selection menu on a touch screen', () => {
     const phone = '@media (max-width: 640px), (pointer: coarse)';
     for (const selector of ['.plan-note-add', '.plan-note__btn', '.plan-notes__sendbtn', '.plan-note-form__add', '.plan-note-form__cancel', '.plan-note-form__pick', '.plan-note-bar__add', '.plan-note__words', '.plan-note__by-link']) {

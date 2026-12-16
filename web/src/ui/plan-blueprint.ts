@@ -1603,6 +1603,10 @@ class SectionsPart implements BlueprintPartHandle {
       mark.setAttribute('role', 'button');
       mark.tabIndex = 0;
       mark.dataset['focus'] = `mark:${id}`;
+      // Her yellow words inside split the note in pieces: this one, the
+      // note's one control, is named for all its words, never for "The".
+      const quote = note.on.quote ?? '';
+      if ((mark.textContent ?? '').trim() !== quote.trim()) mark.setAttribute('aria-label', quote);
       mark.setAttribute('aria-describedby', noteDescribedId(id));
     };
     const markNotes = (root: HTMLElement, part: PlanNotePart, key: string): void => {

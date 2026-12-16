@@ -165,7 +165,9 @@ describe('plan notes: the form', () => {
     ]);
     button(form.root, 'Add to your notes').click();
     await settle();
-    expect([added, form.root.querySelector('[role="alert"]')?.textContent, input.value.length]).toEqual([[], 'Your note is 1,116 characters; a note holds 1,000. Shorten it to add it.', 1116]);
+    // Said once, under the words, and read with them as the focus goes back.
+    const said = [...form.root.querySelectorAll<HTMLElement>('p')].filter((line) => !line.hidden && line.textContent === over.textContent);
+    expect([added, said, document.activeElement, input.getAttribute('aria-describedby'), input.value.length]).toEqual([[], [over], input, over.id, 1116]);
     input.value = 'x'.repeat(1000);
     input.dispatchEvent(new Event('input'));
     button(form.root, 'Add to your notes').click();
