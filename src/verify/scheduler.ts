@@ -157,6 +157,25 @@ export interface VerificationOutcome {
    * how each ended, and which build step was satisfied by an earlier run.
    */
   readonly checks?: readonly VerificationCheck[];
+  /**
+   * #703: the service's shutdown ended this run before it could finish, so
+   * it says nothing about the head. Present (true) only then.
+   */
+  readonly endedByShutdown?: true;
+  /**
+   * #703: the lane's HEAD when the run ended is not the one read at its start
+   * (`sha`): the lane walked away to another commit while it ran, so the run
+   * binds to no one commit. False for a run that never spawned.
+   */
+  readonly laneMoved: boolean;
+  /**
+   * #703: the tracked tree's state when the run ended differs from its start
+   * (`trackedDirty`), as when a scope rewrites a tracked file (a formatter, a
+   * generated file, a lock file). On record only: it decides nothing, and
+   * such a run is still evidence for its commit. Absent for a run that never
+   * spawned.
+   */
+  readonly trackedChanged?: boolean;
 }
 
 export type VerificationProgress =
@@ -2755,6 +2774,7 @@ export class VerificationScheduler {
         error:
           `head_changed: lane moved from ${lease.head} to ${git.sha ?? 'unknown'} before the run started — ` +
           'a changed head is a new verification, never a replay',
+        laneMoved: false,
       };
       this.safeRecord({
         kind: 'verification.completed',
@@ -3081,6 +3101,12 @@ export class VerificationScheduler {
     }
     const durationMs = clockStarted ? this.now() - startedAt : 0;
     const ok = !halted && !timedOut && runError === null;
+    // #703: read the lane again, the same way as at the start: a lane switched
+    // to another commit while the run went on ran over other bytes. A tracked
+    // file the scope itself rewrote is put on record, and decides nothing.
+    const after = readGitState(lease.cwd);
+    const laneMoved = after.sha !== git.sha;
+    const trackedChanged = after.trackedDirty !== git.trackedDirty;
     const outcome: VerificationOutcome = {
       runId: lease.runId,
       jobId: lease.jobId,
@@ -3101,6 +3127,12 @@ export class VerificationScheduler {
       outputTail,
       error: runError === null ? null : String(runError),
       ...(planned ? { checks } : {}),
+      // #703: a run that ended after the shutdown began was ended by it
+      // (dispose signals every running group): pass or fail, its exit says
+      // nothing about the head.
+      ...(this.disposed ? { endedByShutdown: true as const } : {}),
+      laneMoved,
+      trackedChanged,
     };
     if (cancellation !== null) {
       // The record's cessation proof IS the stop verdict's: wait (bounded) for
@@ -3289,6 +3321,9 @@ function outcomeFromPersisted(attempt: PersistedAttempt): VerificationOutcome | 
     outputTail: text('outputTail') ?? '',
     error: text('error'),
     ...checksFromPayload(payload['checks']),
+    ...(payload['endedByShutdown'] === true ? { endedByShutdown: true as const } : {}),
+    laneMoved: flag('laneMoved', false),
+    ...(typeof payload['trackedChanged'] === 'boolean' ? { trackedChanged: payload['trackedChanged'] } : {}),
   };
 }
 
@@ -3345,6 +3380,9 @@ export function outcomePayload(outcome: VerificationOutcome): Record<string, unk
     output_tail: outcome.outputTail,
     error: outcome.error,
     ...(outcome.checks === undefined ? {} : { checks: outcome.checks }),
+    ...(outcome.endedByShutdown === true ? { ended_by_shutdown: true } : {}),
+    lane_moved: outcome.laneMoved,
+    ...(outcome.trackedChanged === undefined ? {} : { tracked_changed: outcome.trackedChanged }),
   };
 }
 

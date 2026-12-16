@@ -419,6 +419,30 @@ describe('service shutdown orchestration (issue #341, R3-2 executable)', () => {
     expect(warnings).toEqual(['silas autopilot producers unsettled after disposal — ownership retained for boot reconciliation']);
   });
 
+  it('answers the lanes\' open review waits in the runtime stage, just before the registry stops their sessions; a failure never blocks it (#704)', async () => {
+    const order: string[] = [];
+    const state: ServiceShutdownState = {
+      chat: { dispose: async () => { order.push('chat.dispose'); } } as unknown as NonNullable<ServiceShutdownState['chat']>,
+      reviewWaits: { stop: () => { order.push('reviewWaits.stop'); throw new Error('a connection would not take its answer'); } },
+      registry: { dispose: async () => { order.push('registry.dispose'); } } as unknown as RuntimeRegistry,
+      handle: fakeHandle(order),
+    };
+    const logger = recordingLogger();
+    const exits: number[] = [];
+    let resolveExit!: (code: number) => void;
+    const exited = new Promise<number>((resolve) => { resolveExit = resolve; });
+    startServiceShutdown({
+      signal: 'SIGTERM', exitCode: 0, logger, state, serviceStop: new AbortController(),
+      exit: (code) => { exits.push(code); resolveExit(code); },
+    });
+    await exited;
+    expect(exits).toEqual([0]);
+    expect(order).toEqual(['chat.dispose', 'reviewWaits.stop', 'registry.dispose', 'handle.stop']);
+    expect(logger.lines.filter((line) => line.level === 'error')).toEqual([
+      { level: 'error', msg: 'review waits stop failed', fields: { error: 'Error: a connection would not take its answer' } },
+    ]);
+  });
+
   it('a failed checkpoint is logged and never blocks the shutdown (#368)', async () => {
     const order: string[] = [];
     const state: ServiceShutdownState = {
