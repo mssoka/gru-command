@@ -3,10 +3,13 @@ import { chmodSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:f
 import { dirname, join } from 'node:path';
 import {
   judgeReviewedChange,
+  judgeReviewedWith,
+  reviewedKind,
   reviewedPathRefusal,
   type ReviewedJudgement,
   type ReviewedRefusal,
 } from '../src/dispatch/reviewed-change.js';
+import { carryDeadline, carryStore, type CarryRead } from '../src/dispatch/review-source.js';
 import { makeFixtureRepo, type FixtureRepo } from './helpers/fixture-repo.js';
 
 /**
@@ -55,6 +58,7 @@ function fixture(): { readonly repo: FixtureRepo; readonly base: string } {
     'src/AGENTS.md': 'Keep functions small.\n',
     'test/app.test.ts': "test('answers', () => {});\n",
     'assets/old.bin': BLOB,
+    'config/old.json': '{}\n',
   }, 'base');
   return { repo, base };
 }
@@ -79,7 +83,7 @@ function byName(path: string): ReviewedRefusal | null {
 }
 
 describe('code Perkins read merges', () => {
-  it('changed, added, deleted and executable code, tests and pictures', () => {
+  it('changed, added, deleted and executable code, tests, pages, translations, documents, pictures and test data', () => {
     const { repo, base } = fixture();
     writeFileSync(join(repo.path, 'scripts-run.ts'), 'console.log(1);\n');
     repo.git(['add', 'scripts-run.ts']);
@@ -90,21 +94,55 @@ describe('code Perkins read merges', () => {
       'src/new.ts': 'export const more = 1;\n',
       'test/app.test.ts': null,
       'assets/logo.png': PNG,
-      'assets/old.bin': null,
+      'web/styles/site.scss': 'a { color: red; }\n',
+      'web/views/index.html.erb': '<p><%= answer %></p>\n',
+      'locales/fr.json': '{"hello": "bonjour"}\n',
+      'po/fr.po': 'msgid "hello"\nmsgstr "bonjour"\n',
+      'docs/guide.rst': 'Guide\n=====\n',
+      'test/fixtures/answer.json': '{"answer": 43}\n',
+      'src/__snapshots__/app.test.ts.snap': 'exports[`a`] = `43`;\n',
     });
     const judgement = judge(repo, base, head);
     expect(judgement).toMatchObject({ mergeable: true });
     expect(judgement.mergeable && judgement.files).toEqual(expect.arrayContaining([
       { path: 'src/app.ts', status: 'M' }, { path: 'src/new.ts', status: 'A' }, { path: 'test/app.test.ts', status: 'D' },
-      { path: 'assets/logo.png', status: 'A' }, { path: 'assets/old.bin', status: 'D' }, { path: 'scripts-run.ts', status: 'A' },
+      { path: 'assets/logo.png', status: 'A' }, { path: 'scripts-run.ts', status: 'A' }, { path: 'locales/fr.json', status: 'A' },
+      { path: 'test/fixtures/answer.json', status: 'A' },
     ]));
+  });
+
+  it('only a kind that can merge: settings, data and unknown files wait, deleted ones too', () => {
+    const kinds: Readonly<Record<string, ReturnType<typeof reviewedKind>>> = {
+      'src/app.ts': 'source', 'lib/shard.go': 'source', 'src/ConstraintSolver.java': 'source', 'web/RequirementsPanel.tsx': 'source',
+      'web/blockquote.css': 'page', 'icons/lock.svg': 'page', 'views/index.html.erb': 'page', 'po/fr.po': 'translation',
+      'ios/fr.lproj/Localizable.strings': 'translation', 'app/i18n/fr.yaml': 'translation', 'docs/a.md': 'document', 'notes.txt': 'document',
+      'img/a.webp': 'picture', 'tests/fixtures/sample.json': 'test_data', 'src/test/resources/testdata/x.xml': 'test_data',
+      // Near misses: settings and data outside those places, a template
+      // that renders settings, a file with no extension or an unknown one.
+      'config/app.json': null, 'src/fr.json': null, 'tests/data/sample.json': null, 'config/database.yml.erb': null, 'bin/run': null,
+      'app.properties': null, 'settings.ini': null, 'pom-like.xml': null, 'Assets/Block.prefab': null, 'blocks/block.json': null,
+      'img/favicon.ico': null, 'models/ship.glb': null,
+    };
+    for (const [path, kind] of Object.entries(kinds)) expect([path, reviewedKind(path)]).toEqual([path, kind]);
+    for (const path of ['config/app.json', 'blocks/block.json', 'Assets/Block.prefab', 'bin/run']) {
+      expect([path, byName(path)]).toEqual([path, 'settings_or_data']);
+    }
+    // A binary format GC knows by name says so.
+    for (const path of ['img/favicon.ico', 'models/ship.glb', 'fonts/a.woff2']) expect([path, byName(path)]).toEqual([path, 'binary_file']);
+    for (const path of ['lib/shard.go', 'src/ConstraintSolver.java', 'web/RequirementsPanel.tsx', 'web/blockquote.css', 'icons/lock.svg']) {
+      expect([path, byName(path)]).toEqual([path, null]);
+    }
+    // A deleted file is judged by its path like any other.
+    expect(changed({ 'config/old.json': null })).toMatchObject({ mergeable: false, reason: 'settings_or_data', path: 'config/old.json' });
+    expect(changed({ 'assets/old.bin': null })).toMatchObject({ mergeable: false, reason: 'binary_file', path: 'assets/old.bin' });
   });
 });
 
 describe('what always waits for the owner', () => {
-  it('a path the owner listed in [merge.wait]; a path beside it merges', () => {
-    expect(changed({ 'payments/charge.ts': 'x\n' }, ['payments/**'])).toMatchObject({ mergeable: false, reason: 'owner_wait_path', path: 'payments/charge.ts' });
-    expect(refusal(changed({ 'src/payments.ts': 'x\n' }, ['payments/**']))).toBeNull();
+  it('a path the owner listed in [merge.wait], at any depth and in any case; a path beside it merges', () => {
+    expect(changed({ 'Payments/charge.ts': 'x\n' }, ['payments'])).toMatchObject({ mergeable: false, reason: 'owner_wait_path', path: 'Payments/charge.ts' });
+    expect(changed({ 'db/queries/x.sql': 'select 1;\n' }, ['*.sql'])).toMatchObject({ mergeable: false, reason: 'owner_wait_path' });
+    expect(refusal(changed({ 'src/payments.ts': 'x\n' }, ['payments']))).toBeNull();
   });
 
   it('CI configuration, in any CI and as a top-level folder', () => {
@@ -138,17 +176,21 @@ describe('what always waits for the owner', () => {
 
   it('dependencies in every language, and their lock files', () => {
     for (const path of [
+      'requirements/production.txt', 'gradle/wrapper/gradle-wrapper.properties', 'bower.json', 'pixi.toml', 'jsr.json', 'import_map.json',
+      'bunfig.toml', 'rust-toolchain.toml',
       'package.json', 'web/package-lock.json', 'yarn.lock', 'pnpm-lock.yaml', 'bun.lockb', 'go.mod', 'go.sum', 'Cargo.toml', 'Cargo.lock',
       'requirements.txt', 'requirements-dev.txt', 'pyproject.toml', 'poetry.lock', 'Pipfile', 'Gemfile', 'Gemfile.lock', 'app.gemspec',
       'pom.xml', 'build.gradle', 'build.gradle.kts', 'gleam.toml', 'manifest.toml', 'mix.exs', 'mix.lock', 'composer.json', 'flake.lock',
-      'App.csproj', 'Package.swift', 'pubspec.yaml', 'vendor/github.com/x/y.go', 'third_party/lib.c',
+      'App.csproj', 'Package.swift', 'pubspec.yaml', 'vendor/github.com/x/y.go', 'third_party/lib.c', 'yarn-lock.yaml',
     ]) {
       expect([path, byName(path)]).toEqual([path, 'dependencies']);
     }
-    // A word inside code or prose is no lock file.
-    expect(byName('src/clock.ts')).toBeNull();
-    expect(byName('docs/locking.md')).toBeNull();
-    expect(byName('docs/requirements.md')).toBeNull();
+    // A word inside code or prose is no lock file and no requirement list.
+    for (const path of ['src/clock.ts', 'docs/locking.md', 'docs/requirements.md', 'lib/shard.go', 'src/requirements.py']) {
+      expect([path, byName(path)]).toEqual([path, null]);
+    }
+    // Unity's package manifest waits as settings.
+    expect(byName('Packages/manifest.json')).toBe('settings_or_data');
     expect(refusal(changed({ 'package.json': '{}\n' }))).toBe('dependencies');
   });
 
@@ -157,21 +199,32 @@ describe('what always waits for the owner', () => {
       'Dockerfile', 'docker/Dockerfile.prod', 'api.dockerfile', 'docker-compose.yml', 'docker-compose.override.yml', 'compose.yaml', 'main.tf',
       'env/prod.tfvars', 'infra/app.ts', 'terraform/vpc.tf', 'charts/app/values.yaml', 'helm/values.yaml', 'k8s/service.yaml',
       'Procfile', 'fly.toml', 'vercel.json', 'netlify.toml', 'serverless.yml', 'wrangler.toml', 'scripts/deploy.sh', 'scripts/do-release.ts',
-      'bin/publish', 'src/deployTarget.ts', 'tools/release_notes.py',
+      'bin/publish', 'tools/release_notes.py', 'src/deploy.sh', 'infra.tf.json', 'main.tofu', 'goreleaser.yaml', 'fastlane/Deliverfile',
+      'Capfile', 'runtime.txt',
     ]) {
       expect([path, byName(path)]).toEqual([path, 'deploy_or_infrastructure']);
     }
-    // A deploy word inside another word, or in prose, is not one.
-    expect(byName('src/pr-media-publisher.ts')).toBeNull();
-    expect(byName('docs/release-notes.md')).toBeNull();
-    expect(byName('src/released.ts')).toBeNull();
+    // Kubernetes manifests and a Helm chart anywhere wait as settings.
+    expect(byName('manifests/deployment.yaml')).toBe('settings_or_data');
+    expect(byName('mychart/values.yaml')).toBe('settings_or_data');
+    // A deploy word inside another word, in prose, or in code outside a
+    // folder of scripts is not one; nor is such a folder below the top.
+    for (const path of [
+      'src/pr-media-publisher.ts', 'docs/release-notes.md', 'src/released.ts', 'src/deployTarget.ts', 'src/publishEvent.ts', 'memory/release.rs',
+      'src/board/deploy-drift.ts', 'components/charts/Bar.tsx', 'src/infrastructure/repo.py', 'src/ops/matmul.py', 'deploy/README.md',
+    ]) {
+      expect([path, byName(path)]).toEqual([path, null]);
+    }
   });
 
   it('database migrations and schemas', () => {
-    for (const path of ['db/migrations/001_init.sql', 'priv/repo/migrations/x.exs', 'alembic/versions/a.py', 'prisma/schema.prisma', 'db/schema.rb']) {
+    for (const path of [
+      'db/migrations/001_init.sql', 'priv/repo/migrations/x.exs', 'alembic/versions/a.py', 'prisma/schema.prisma', 'db/schema.rb',
+      'src/main/resources/db/changelog/db.changelog-master.yaml', 'db/changelog/001.sql',
+    ]) {
       expect([path, byName(path)]).toEqual([path, 'migration']);
     }
-    expect(byName('src/migrate-users.ts')).toBeNull();
+    for (const path of ['src/migrate-users.ts', 'docs/migrations/v2.md', 'src/changelog/Changelog.tsx']) expect([path, byName(path)]).toEqual([path, null]);
   });
 
   it('build and test configuration, and test setup', () => {
@@ -180,15 +233,20 @@ describe('what always waits for the owner', () => {
     }
     expect(byName('test/global-setup.ts')).toBe('test_setup_file');
     expect(byName('src/config-loader.ts')).toBeNull();
+    expect(byName('docs/setup.md')).toBeNull();
   });
 
   it('GC\'s own files', () => {
     expect(byName('.gru-command/worktree.toml')).toBe('gru_command_changed');
   });
 
-  it('a binary that is not a picture', () => {
-    expect(changed({ 'assets/data.bin': BLOB })).toMatchObject({ mergeable: false, reason: 'binary_file', path: 'assets/data.bin' });
+  it('a binary that is not a picture, and a file Git LFS keeps elsewhere', () => {
+    expect(changed({ 'src/blob.ts': BLOB })).toMatchObject({ mergeable: false, reason: 'binary_file', path: 'src/blob.ts' });
     expect(changed({ 'assets/photo.jpg': BLOB })).toMatchObject({ mergeable: true });
+    // Git stores a text pointer for an LFS file: Perkins saw the pointer.
+    const pointer = `version https://git-lfs.github.com/spec/v1\noid sha256:${'a'.repeat(64)}\nsize 123456\n`;
+    expect(changed({ 'assets/hero.png': pointer, 'src/tiny.ts': 'x\n' })).toMatchObject({ mergeable: false, reason: 'binary_file', path: 'assets/hero.png' });
+    expect(changed({ 'src/tiny.ts': 'version 1\n' })).toMatchObject({ mergeable: true });
   });
 });
 
@@ -202,6 +260,44 @@ describe('the change itself', () => {
     expect(refusal(judge(repo, head, base))).toBe('not_ancestor');
     expect(refusal(judgeReviewedChange({ repoPath: join(repo.path, 'missing'), base, head, target: null, ownerWait: [] }))).toBe('repository_unavailable');
     rmSync(join(repo.path, 'nothing'), { force: true });
+  });
+
+  it('a history with several merge bases waits', () => {
+    // A criss-cross: each side merged the other, so two commits are both
+    // the newest common ancestor, and a change can hide behind either.
+    const { repo, base } = fixture();
+    repo.git(['checkout', '--quiet', '-b', 'side']);
+    commit(repo, { 'src/side.ts': 'export const side = 1;\n' });
+    repo.git(['checkout', '--quiet', '-']);
+    const main = commit(repo, { 'src/main.ts': 'export const main = 1;\n' });
+    repo.git([...IDENTITY, 'merge', '--quiet', '--no-ff', '-m', 'take side', 'side']);
+    const head = repo.git(['rev-parse', 'HEAD']);
+    repo.git(['checkout', '--quiet', 'side']);
+    repo.git([...IDENTITY, 'merge', '--quiet', '--no-ff', '-m', 'take main', main]);
+    const target = repo.git(['rev-parse', 'HEAD']);
+    expect(judgeReviewedChange({ repoPath: repo.path, base: main, head, target, ownerWait: [] })).toMatchObject({ mergeable: false, reason: 'several_merge_bases' });
+    expect(judgeReviewedChange({ repoPath: repo.path, base: main, head, target: null, ownerWait: [] })).toMatchObject({ mergeable: false, reason: 'target_unknown' });
+    expect(judgeReviewedChange({ repoPath: repo.path, base, head: main, target: null, ownerWait: [] })).toMatchObject({ mergeable: true });
+  });
+
+  it('more files than a review covers wait', () => {
+    const files: Record<string, string> = {};
+    for (let index = 0; index <= 500; index += 1) files[`src/many/f${index}.ts`] = `export const n = ${index};\n`;
+    expect(changed(files)).toMatchObject({ mergeable: false, reason: 'delta_too_large' });
+  });
+
+  it('waits when git cannot say which files are binary or which are LFS pointers', () => {
+    const { repo, base } = fixture();
+    const head = commit(repo, { 'src/app.ts': 'export const answer = 45;\n' });
+    const deadline = carryDeadline(60_000, Date.now);
+    const store = carryStore(repo.path, deadline);
+    if (typeof store === 'string') throw new Error(store);
+    const failing = (fails: (args: readonly string[]) => boolean): CarryRead => (args) => (fails(args) ? { status: 128, stdout: Buffer.alloc(0), overflow: false } : store.read(args));
+    const input = { repoPath: repo.path, base, head, target: null, ownerWait: [] };
+    expect(judgeReviewedWith(failing((args) => args.includes('--numstat')), input, deadline)).toMatchObject({ mergeable: false, reason: 'binary_unreadable' });
+    expect(judgeReviewedWith(failing((args) => args.includes('ls-tree')), input, deadline)).toMatchObject({ mergeable: false, reason: 'binary_unreadable' });
+    expect(judgeReviewedWith(failing((args) => args[0] === 'cat-file'), input, deadline)).toMatchObject({ mergeable: false, reason: 'binary_unreadable' });
+    expect(judgeReviewedWith(store.read, input, deadline)).toMatchObject({ mergeable: true });
   });
 
   it('the first path that waits is the one named', () => {

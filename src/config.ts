@@ -7,7 +7,6 @@ import { parseQuietHours } from './chat/wake-policy.js';
 import { DEFAULT_INPUT_PRICE_PER_MTOK, validateProviderProfile } from './decisions/profile.js';
 import { DECISION_SURFACES } from './decisions/questions.js';
 import { displayManagedRepoName, managedRepoNameError } from './repos/managed-names.js';
-import { CaptureGlobError, compileCaptureGlob } from './media/capture-paths.js';
 import type { SurfaceMode } from './decisions/types.js';
 import { SILAS_AUTOPILOT_RULE_IDS, type SilasAutopilotRuleId } from './dispatch/silas-rules.js';
 import { BRIEFING_REVIEW_STAGES, type BriefingReviewStage } from './briefing-review/types.js';
@@ -397,8 +396,9 @@ export interface MergeConfig {
   /** One repository's own setting, by its managed name (each one is also
    * the owner's own decision for that repository). */
   readonly repos: Readonly<Record<string, MergeRepoMode>>;
-  /** `[merge.wait]` (#712): paths of one repository, as globs, that always
-   * wait for the owner whatever its setting. Absent: none. */
+  /** `[merge.wait]` (#712): paths of one repository that always wait for
+   * the owner, in both modes, read like `.gitignore` lines
+   * ({@link mergeWaitMatch}). Absent: none. */
   readonly wait?: Readonly<Record<string, readonly string[]>>;
 }
 
@@ -407,6 +407,88 @@ export const DEFAULT_MERGE_CONFIG: MergeConfig = { auto: 'low-risk', autoExplici
 /** The owner's own paths of a repository that always wait (`[merge.wait]`). */
 export function mergeWaitFor(merge: MergeConfig, repoName: string): readonly string[] {
   return merge.wait !== undefined && Object.hasOwn(merge.wait, repoName) ? merge.wait[repoName]! : [];
+}
+
+/** A path or pattern as a case-folding filesystem may match it. */
+function foldedWaitText(text: string): string {
+  return text.normalize('NFKC').toUpperCase().toLowerCase().normalize('NFKC');
+}
+
+/**
+ * Why a `[merge.wait]` pattern can match nothing, or null when it can. GC
+ * refuses such a pattern at load rather than read it as narrower than the
+ * owner meant: empty or blank, an exception (`!`, which GC does not have),
+ * no path at all (`/`), an empty, `.` or `..` folder, and the characters
+ * `.gitignore` gives a meaning GC does not read (`[`, `]`, `{`, `}`, `\`).
+ */
+export function mergeWaitPatternProblem(pattern: string): string | null {
+  const text = pattern.trim();
+  if (text === '') return 'is empty';
+  if (text.startsWith('!')) return 'starts with "!": GC has no exceptions to a path that waits';
+  if (/[[\]{}\\]/u.test(text)) return 'uses [ ], { } or \\, which GC does not read here: write each path or a * pattern';
+  const body = text.replace(/^\/+/u, '').replace(/\/+$/u, '');
+  if (body === '') return 'names no path';
+  if (body.split('/').some((segment) => segment === '' || segment === '.' || segment === '..')) return 'has an empty, "." or ".." folder, so it names no path';
+  return null;
+}
+
+interface WaitPattern {
+  /** Tied to the top of the repository: written with a leading `/` or a
+   * `/` inside it. Otherwise it matches a file or folder at any depth. */
+  readonly anchored: boolean;
+  /** Written with a trailing `/`: only a folder, and all under it. */
+  readonly folderOnly: boolean;
+  /** One entry per folder level: `**` any number of levels. */
+  readonly parts: readonly (RegExp | '**')[];
+}
+
+function waitSegment(segment: string): RegExp | '**' {
+  if (segment === '**') return '**';
+  const source = [...segment].map((char) => (char === '*' ? '[^/]*' : char === '?' ? '[^/]' : char.replace(/[.*+?^${}()|[\]\\]/u, '\\$&'))).join('');
+  return new RegExp(`^${source}$`, 'u');
+}
+
+function compileWaitPattern(pattern: string): WaitPattern {
+  const text = foldedWaitText(pattern.trim());
+  const folderOnly = text.endsWith('/');
+  const body = text.replace(/^\/+/u, '').replace(/\/+$/u, '');
+  return { anchored: text.startsWith('/') || body.includes('/'), folderOnly, parts: body.split('/').map(waitSegment) };
+}
+
+/** Whether `parts` match exactly the folder levels `segments`. */
+function waitPartsMatch(parts: readonly (RegExp | '**')[], segments: readonly string[]): boolean {
+  if (parts.length === 0) return segments.length === 0;
+  const [part, ...rest] = parts;
+  if (part === '**') return segments.some((_, skip) => waitPartsMatch(rest, segments.slice(skip))) || waitPartsMatch(rest, []);
+  return segments.length > 0 && part!.test(segments[0]!) && waitPartsMatch(rest, segments.slice(1));
+}
+
+/**
+ * The first `[merge.wait]` pattern that holds `path`, or null. Patterns read
+ * like `.gitignore` lines, with letter case folded: `payments` is any file
+ * or folder of that name at any depth, and all under it; `*.sql` matches at
+ * any depth; a leading `/` or a `/` inside ties it to the top of the
+ * repository; a trailing `/` matches only a folder; `*` and `?` stay
+ * inside one folder level and `**` spans any number of them. A pattern that
+ * names a folder holds everything under it. The patterns were checked at
+ * load ({@link mergeWaitPatternProblem}).
+ */
+export function mergeWaitMatch(patterns: readonly string[], path: string): string | null {
+  const segments = foldedWaitText(path).split('/');
+  for (const pattern of patterns) {
+    const compiled = compileWaitPattern(pattern);
+    // The levels a pattern may name: the file itself, or any folder above it.
+    const last = compiled.folderOnly ? segments.length - 1 : segments.length;
+    if (!compiled.anchored) {
+      const [part] = compiled.parts;
+      if (part === '**' ? last > 0 : segments.slice(0, last).some((segment) => part!.test(segment))) return pattern;
+      continue;
+    }
+    for (let length = 1; length <= last; length += 1) {
+      if (waitPartsMatch(compiled.parts, segments.slice(0, length))) return pattern;
+    }
+  }
+  return null;
 }
 
 /** A managed repository's setting and whether the owner wrote it. */
@@ -1210,16 +1292,12 @@ function parseMergeTable(raw: unknown, managedRepos: readonly string[], file: st
     for (const [name, value] of Object.entries(entries)) {
       managed(name, 'merge.wait');
       const field = `merge.wait.${name}`;
-      if (!Array.isArray(value) || value.some((glob) => typeof glob !== 'string')) {
-        throw new ConfigError(`${field} must be a list of paths as globs, for example ["db/**", "payments/**"]`, file, field);
+      if (!Array.isArray(value) || value.some((pattern) => typeof pattern !== 'string')) {
+        throw new ConfigError(`${field} must be a list of paths, read like .gitignore lines, for example ["db", "payments/", "*.sql"]`, file, field);
       }
-      for (const glob of value as string[]) {
-        try {
-          compileCaptureGlob(glob);
-        } catch (error) {
-          if (!(error instanceof CaptureGlobError)) throw error;
-          throw new ConfigError(`${field}: ${error.message}`, file, field);
-        }
+      for (const pattern of value as string[]) {
+        const problem = mergeWaitPatternProblem(pattern);
+        if (problem !== null) throw new ConfigError(`${field}: the path ${JSON.stringify(pattern)} ${problem}`, file, field);
       }
       wait[name] = [...(value as string[])];
     }

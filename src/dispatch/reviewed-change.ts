@@ -1,4 +1,4 @@
-import { compileCaptureGlob, type CaptureGlob } from '../media/capture-paths.js';
+import { mergeWaitMatch } from '../config.js';
 import {
   CODE_EXTENSIONS,
   isAgentInstructionFile,
@@ -15,7 +15,6 @@ import {
   CoverageDeadlineError,
   COVERAGE_CARRY_DEADLINE_MS,
   COVERAGE_PATH_MAX_BYTES,
-  isDocumentation,
   isGruCommandPath,
   REVIEW_DELTA_MAX_PATHS,
   soleMergeBase,
@@ -35,10 +34,13 @@ import {
  * (deploys, database migrations). The owner can add paths of their own in
  * GC's config (`[merge.wait]`), never in the repository.
  *
- * Every rule is a fixed list across languages, matched on case-folded names.
- * Where a name could be one of these files or an ordinary one, it waits: a
- * wrong automatic merge is far worse than a missed one. Code and deleted
- * files merge: Perkins read them.
+ * A file merges only when it is of a kind that can: source code, style
+ * sheets and page templates, translations, documents, pictures Perkins can
+ * see, and test data. Everything else (settings and data, a file with no
+ * extension or one GC does not know) waits: a list of names that wait would
+ * always miss one. On top of that, fixed lists across languages, matched on
+ * case-folded names, hold files of those kinds by place or name. A deleted
+ * file is judged by its path like any other.
  */
 
 /** Why a change waits for the owner in a `"reviewed"` repository. */
@@ -68,6 +70,7 @@ export type ReviewedRefusal =
   | 'migration'
   | 'build_or_config_file'
   | 'test_setup_file'
+  | 'settings_or_data'
   | 'binary_file'
   | 'binary_unreadable';
 
@@ -98,7 +101,8 @@ export const REVIEWED_REFUSAL_TEXT: Readonly<Record<ReviewedRefusal, string>> = 
   migration: 'it changes a database migration, and a revert does not undo a migration that ran',
   build_or_config_file: LOW_RISK_REFUSAL_TEXT.build_or_config_file,
   test_setup_file: LOW_RISK_REFUSAL_TEXT.test_setup_file,
-  binary_file: 'it changes a file Perkins cannot read (a binary that is not a picture)',
+  settings_or_data: 'it changes a settings or data file',
+  binary_file: 'it changes a file Perkins cannot read (a binary that is not a picture, or a file Git LFS keeps elsewhere)',
   binary_unreadable: 'GC could not tell which changed files are binary',
 };
 
@@ -121,7 +125,8 @@ export interface ReviewedInput {
   /** The target branch's newest commit, as GitHub reported it with the merge
    * base; null when unknown (needed only when the change holds a merge). */
   readonly target: string | null;
-  /** The owner's own paths that always wait (`[merge.wait]`), as globs. */
+  /** The owner's own paths that always wait (`[merge.wait]`), read like
+   * `.gitignore` lines. */
   readonly ownerWait: readonly string[];
   readonly deadlineMs?: number;
   readonly now?: () => number;
@@ -177,25 +182,30 @@ const OWNER_AND_HOOK_NAMES: ReadonlySet<string> = new Set(['codeowners', 'leftho
 
 /** Dependency manifests and lock files, by exact folded name. */
 const DEPENDENCY_NAMES: ReadonlySet<string> = new Set([
-  'package.json', 'npm-shrinkwrap.json', 'pnpm-workspace.yaml', 'deno.json', 'deno.jsonc', 'go.mod', 'go.sum', 'go.work', 'go.work.sum',
-  'pipfile', 'pyproject.toml', 'setup.cfg', 'environment.yml', 'environment.yaml', 'gemfile', 'gems.rb', 'gems.locked',
-  'composer.json', 'mix.exs', 'rebar.config', 'gleam.toml', 'manifest.toml', 'pubspec.yaml', 'package.swift', 'package.resolved',
-  'podfile', 'cartfile', 'cartfile.resolved', 'build.gradle', 'build.gradle.kts', 'settings.gradle', 'settings.gradle.kts',
-  'gradle.properties', 'libs.versions.toml', 'pom.xml', 'build.sbt', 'packages.config', 'directory.packages.props',
-  'directory.build.props', 'directory.build.targets', 'global.json', 'nuget.config', 'vcpkg.json', 'conanfile.txt', 'conanfile.py',
-  'flake.nix', 'default.nix', 'shell.nix', 'cabal.project', 'stack.yaml', 'package.yaml', 'dune-project', 'project.toml',
-  'description', 'elm.json', 'shard.yml', 'build.zig', 'build.zig.zon', 'cmakelists.txt', 'meson.build', 'module.bazel',
-  'workspace', 'workspace.bazel', 'build.bazel', 'build',
+  'package.json', 'npm-shrinkwrap.json', 'package-lock.json', 'yarn.lock', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', 'bun.lock', 'bun.lockb',
+  'deno.json', 'deno.jsonc', 'deno.lock', 'bower.json', 'jsr.json', 'import_map.json', 'bunfig.toml',
+  'go.mod', 'go.sum', 'go.work', 'go.work.sum', 'pipfile', 'pipfile.lock', 'pyproject.toml', 'poetry.lock', 'uv.lock', 'pdm.lock',
+  'pixi.toml', 'pixi.lock', 'setup.cfg', 'environment.yml', 'environment.yaml', 'gemfile', 'gemfile.lock', 'gems.rb', 'gems.locked',
+  'composer.json', 'composer.lock', 'mix.exs', 'mix.lock', 'rebar.config', 'rebar.lock', 'gleam.toml', 'manifest.toml', 'pubspec.yaml',
+  'pubspec.lock', 'package.swift', 'package.resolved', 'podfile', 'podfile.lock', 'cartfile', 'cartfile.resolved', 'build.gradle',
+  'build.gradle.kts', 'settings.gradle', 'settings.gradle.kts', 'gradle.properties', 'gradle-wrapper.properties', 'libs.versions.toml',
+  'gradle.lockfile', 'pom.xml', 'build.sbt', 'packages.config', 'packages.lock.json', 'directory.packages.props', 'directory.build.props',
+  'directory.build.targets', 'global.json', 'nuget.config', 'vcpkg.json', 'conanfile.txt', 'conanfile.py', 'conan.lock', 'flake.nix',
+  'flake.lock', 'default.nix', 'shell.nix', 'cabal.project', 'stack.yaml', 'package.yaml', 'dune-project', 'project.toml', 'description',
+  'elm.json', 'shard.yml', 'shard.lock', 'build.zig', 'build.zig.zon', 'cmakelists.txt', 'meson.build', 'module.bazel', 'workspace',
+  'workspace.bazel', 'build.bazel', 'build', 'cargo.toml', 'cargo.lock', 'rust-toolchain', 'rust-toolchain.toml', 'requirements.txt',
+  'constraints.txt',
 ]);
-/** Dependency families by the folded name's start (`Cargo.toml`,
- * `Cargo.lock`, `Gemfile.lock`, `requirements-dev.txt`). */
-const DEPENDENCY_PREFIXES: readonly string[] = ['cargo.', 'gemfile', 'requirements', 'constraints', 'pipfile', 'podfile', 'pubspec.', 'shard.'];
-/** Dependency families by extension. */
+/** Dependency families by extension (`App.csproj`, `app.gemspec`, `x.lock`). */
 const DEPENDENCY_EXTENSIONS: ReadonlySet<string> = new Set([
   'csproj', 'fsproj', 'vbproj', 'nuspec', 'gemspec', 'cabal', 'opam', 'nimble', 'podspec', 'lock', 'lockb', 'lockfile',
 ]);
 /** Folders that hold other people's code, committed. */
 const VENDOR_FOLDERS: ReadonlySet<string> = new Set(['vendor', 'node_modules', 'third_party', 'third-party', 'thirdparty', 'bower_components']);
+/** pip's requirement files by name start (`requirements-dev.txt`,
+ * `constraints.in`), and in a `requirements/` folder. */
+const REQUIREMENT_PREFIXES: readonly string[] = ['requirements', 'constraints'];
+const REQUIREMENT_EXTENSIONS: ReadonlySet<string> = new Set(['txt', 'in']);
 
 /** What deploys or runs the project elsewhere, by exact folded name. */
 const DEPLOY_NAMES: ReadonlySet<string> = new Set([
@@ -203,21 +213,26 @@ const DEPLOY_NAMES: ReadonlySet<string> = new Set([
   'serverless.yml', 'serverless.yaml', 'wrangler.toml', 'wrangler.json', 'wrangler.jsonc', 'firebase.json', 'amplify.yml',
   'appspec.yml', 'appspec.yaml', 'skaffold.yaml', 'tiltfile', 'chart.yaml', 'kustomization.yaml', 'kustomization.yml',
   'pulumi.yaml', 'pulumi.yml', 'cdk.json', 'samconfig.toml', 'template.yaml', 'template.yml', 'heroku.yml', 'nixpacks.toml',
-  'captain-definition', 'docker-bake.hcl', 'earthfile', 'containerfile', 'dockerfile', 'compose.yml', 'compose.yaml',
+  'captain-definition', 'docker-bake.hcl', 'earthfile', 'containerfile', 'dockerfile', 'compose.yml', 'compose.yaml', 'runtime.txt',
+  'capfile', 'deliverfile', 'appfile', 'goreleaser.yaml', 'goreleaser.yml',
 ]);
 /** What deploys, by folded name start (`Dockerfile.prod`,
  * `docker-compose.override.yml`, `Pulumi.dev.yaml`). */
 const DEPLOY_PREFIXES: readonly string[] = ['dockerfile', 'containerfile', 'docker-compose', 'compose.', 'pulumi.'];
-const DEPLOY_EXTENSIONS: ReadonlySet<string> = new Set(['tf', 'tfvars', 'tfstate', 'hcl', 'dockerfile', 'nomad', 'bicep']);
-/** Folders whose files deploy or provision. */
+const DEPLOY_EXTENSIONS: ReadonlySet<string> = new Set(['tf', 'tofu', 'tfvars', 'tfstate', 'hcl', 'dockerfile', 'nomad', 'bicep']);
+/** Top-level folders whose files deploy or provision. Deeper, such a name
+ * is often ordinary code (`src/infrastructure/`, `components/charts/`). */
 const DEPLOY_FOLDERS: ReadonlySet<string> = new Set([
   'deploy', 'deploys', 'deployment', 'deployments', 'infra', 'infrastructure', 'terraform', 'helm', 'charts', 'k8s', 'kubernetes',
-  'kustomize', 'ansible', 'pulumi', 'provisioning', 'ops', 'release', 'releases',
+  'kustomize', 'ansible', 'pulumi', 'provisioning', 'cdk',
 ]);
-/** Words in a file's name that mark a deploy or release script, as whole
- * words (`deploy.sh`, `do-release.ts`, `publishSite.js`), never inside
- * another word (`publisher.ts`). */
+/** Words in a script's name that mark a deploy or release script, as whole
+ * words (`deploy.sh`, `do-release.ts`), never inside another word
+ * (`publisher.ts`). They count in a shell script anywhere, and in any code
+ * under a folder of scripts; elsewhere `publishEvent.ts` is ordinary code. */
 const DEPLOY_WORDS: ReadonlySet<string> = new Set(['deploy', 'deploys', 'release', 'releases', 'publish', 'provision', 'rollout']);
+const SCRIPT_EXTENSIONS: ReadonlySet<string> = new Set(['sh', 'bash', 'zsh', 'fish', 'ksh', 'csh', 'tcsh', 'ps1', 'psm1', 'bat', 'cmd']);
+const SCRIPT_FOLDERS: ReadonlySet<string> = new Set(['scripts', 'script', 'bin', 'tools', 'tool', 'ops', 'deploy', 'deploys', 'deployment', 'deployments']);
 
 /** A file name's words: split at punctuation and at a lower-to-upper case
  * change, then folded. */
@@ -225,8 +240,12 @@ function nameWords(name: string): readonly string[] {
   return name.split(/[^\p{L}\p{N}]+|(?<=[\p{Ll}\p{N}])(?=\p{Lu})/u).filter((word) => word !== '').map(folded);
 }
 
-/** Folders that hold database migrations, and schema files. */
-const MIGRATION_FOLDERS: ReadonlySet<string> = new Set(['migrations', 'migration', 'migrate', 'alembic', 'flyway', 'liquibase', 'changelogs']);
+/** Folders that hold database migrations, and schema files. Liquibase's
+ * `changelog` counts under a `db` or `database` folder (Spring Boot's
+ * `db/changelog/`); elsewhere it is often a page or a document. */
+const MIGRATION_FOLDERS: ReadonlySet<string> = new Set(['migrations', 'migration', 'migrate', 'alembic', 'flyway', 'liquibase']);
+const CHANGELOG_FOLDERS: ReadonlySet<string> = new Set(['changelog', 'changelogs']);
+const DATABASE_FOLDERS: ReadonlySet<string> = new Set(['db', 'database']);
 const SCHEMA_NAMES: ReadonlySet<string> = new Set(['schema.prisma', 'schema.rb', 'structure.sql', 'schema.sql']);
 
 /** Build, test and lint configuration the #702 rules do not name. */
@@ -236,11 +255,91 @@ const EXTRA_CONFIG_STEMS: ReadonlySet<string> = new Set([
   'eslint', 'prettier', 'stylelint', 'commitlint', 'lint-staged', 'renovate', 'dependabot', 'codecov', 'sonar-project',
 ]);
 
-/** Pictures: binary, and never run. */
-const PICTURE_EXTENSIONS: ReadonlySet<string> = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'ico', 'bmp', 'avif']);
-/** Documents never count as a dependency or deploy file by a word in their
- * name alone (`docs/locking.md`, `docs/release-notes.md`). */
-const PROSE_EXTENSIONS: ReadonlySet<string> = new Set(['md', 'markdown', 'rst', 'adoc', ...PICTURE_EXTENSIONS]);
+// ------------------------------------------------------------------
+// Kinds of file that can merge
+// ------------------------------------------------------------------
+
+/** Languages that build rather than run: what they hold is build
+ * configuration, which waits. A `.psd1` is a PowerShell module's manifest. */
+const BUILD_LANGUAGE_EXTENSIONS: ReadonlySet<string> = new Set(['gradle', 'kts', 'cmake', 'mk', 'bzl', 'nix', 'wasm', 'psd1']);
+/** Source code: #702's code languages less the build ones, and more. */
+const SOURCE_EXTENSIONS: ReadonlySet<string> = new Set([
+  ...[...CODE_EXTENSIONS].filter((extension) => !BUILD_LANGUAGE_EXTENSIONS.has(extension)),
+  'pyx', 'pxd', 'coffee', 'purs', 'rkt', 'el', 'lisp', 'fsi', 'hx', 'd', 'f90', 'pas', 'v', 'sv', 'vhd', 'vhdl', 'asm', 's', 'sol',
+  'gd', 'proto', 'graphql', 'gql', 'glsl', 'hlsl', 'wgsl', 'frag', 'vert', 'metal', 'cu', 'odin', 'vala',
+]);
+/** Style sheets, pages and page templates (SVG is a page of markup Perkins
+ * reads as text). */
+const PAGE_EXTENSIONS: ReadonlySet<string> = new Set([
+  'css', 'scss', 'sass', 'less', 'styl', 'pcss', 'html', 'htm', 'xhtml', 'svg', 'mdx', 'hbs', 'handlebars', 'mustache', 'ejs', 'erb',
+  'jinja', 'jinja2', 'j2', 'njk', 'liquid', 'twig', 'pug', 'jade', 'haml', 'slim', 'tmpl', 'tpl', 'gohtml', 'cshtml', 'razor', 'jsp',
+  'heex', 'eex', 'leex', 'mjml', 'vm',
+]);
+/** What a template may render without becoming a settings file:
+ * `index.html.erb` is a page, `database.yml.erb` is settings. */
+const RENDERED_PAGE_EXTENSIONS: ReadonlySet<string> = new Set(['html', 'htm', 'xhtml', 'svg', 'css', 'js', 'txt', 'md', 'text']);
+/** Translation catalogs by extension, and JSON or YAML in a folder of them. */
+const TRANSLATION_EXTENSIONS: ReadonlySet<string> = new Set(['po', 'strings', 'arb', 'ftl']);
+const TRANSLATION_DATA_EXTENSIONS: ReadonlySet<string> = new Set(['json', 'yaml', 'yml']);
+const TRANSLATION_FOLDERS: ReadonlySet<string> = new Set(['locales', 'locale', 'i18n', 'lang', 'translations']);
+/** Documents. */
+const DOCUMENT_KIND_EXTENSIONS: ReadonlySet<string> = new Set(['md', 'markdown', 'txt', 'rst', 'adoc', 'asciidoc', 'org']);
+/** Pictures Perkins can see. Other pictures (`.ico`, `.bmp`, `.avif`) are
+ * binaries he cannot read, and wait. */
+const PICTURE_EXTENSIONS: ReadonlySet<string> = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp']);
+/** Binary formats Perkins cannot read, named so by their extension:
+ * other pictures, models, fonts, sound, video, archives and programs. */
+const BINARY_EXTENSIONS: ReadonlySet<string> = new Set([
+  'ico', 'bmp', 'avif', 'tif', 'tiff', 'heic', 'psd', 'glb', 'fbx', 'blend', 'ttf', 'otf', 'woff', 'woff2', 'mp3', 'wav', 'ogg', 'flac',
+  'mp4', 'mov', 'webm', 'zip', 'gz', 'tgz', 'jar', 'war', 'dll', 'so', 'dylib', 'exe', 'bin', 'pdf', 'wasm',
+]);
+/** Test folders (#702's): `test/`, `tests/` or `spec/` at the top,
+ * `src/test/`, or `__tests__/` anywhere; and the fixture folders inside one,
+ * whose files are data the tests read. A `__snapshots__/` folder holds
+ * what tests expect, wherever it is. */
+const TOP_TEST_FOLDERS: ReadonlySet<string> = new Set(['test', 'tests', 'spec']);
+const FIXTURE_FOLDERS: ReadonlySet<string> = new Set(['fixtures', '__fixtures__', '__snapshots__', 'testdata']);
+const SNAPSHOT_FOLDER = '__snapshots__';
+
+/** The kinds of file that can merge once Perkins passed them. */
+export type ReviewedKind = 'source' | 'page' | 'translation' | 'document' | 'picture' | 'test_data';
+
+function isTestData(folders: readonly string[]): boolean {
+  if (folders.includes(SNAPSHOT_FOLDER)) return true;
+  let depth = -1;
+  if (folders.length >= 1 && TOP_TEST_FOLDERS.has(folders[0]!)) depth = 1;
+  else if (folders.length >= 2 && folders[0] === 'src' && folders[1] === 'test') depth = 2;
+  else if (folders.includes('__tests__')) depth = folders.indexOf('__tests__') + 1;
+  return depth >= 0 && folders.slice(depth).some((folder) => FIXTURE_FOLDERS.has(folder));
+}
+
+/**
+ * The kind of a file by its name and place, or null when it is none of the
+ * kinds that merge: settings and data (JSON, YAML, TOML, XML, properties,
+ * INI), a file with no extension, or one GC does not know.
+ */
+export function reviewedKind(path: string): ReviewedKind | null {
+  const segments = path.split('/');
+  const name = folded(segments.at(-1)!);
+  const folders = segments.slice(0, -1).map(folded);
+  const extension = extensionOf(name);
+  if (isTestData(folders)) return 'test_data';
+  if (SOURCE_EXTENSIONS.has(extension)) return 'source';
+  if (PAGE_EXTENSIONS.has(extension)) {
+    const parts = name.split('.');
+    const inner = parts.length > 2 ? parts.at(-2)! : null;
+    return inner === null || RENDERED_PAGE_EXTENSIONS.has(inner) ? 'page' : null;
+  }
+  if (TRANSLATION_EXTENSIONS.has(extension)) return 'translation';
+  if (TRANSLATION_DATA_EXTENSIONS.has(extension) && folders.some((folder) => TRANSLATION_FOLDERS.has(folder))) return 'translation';
+  if (DOCUMENT_KIND_EXTENSIONS.has(extension)) return 'document';
+  if (PICTURE_EXTENSIONS.has(extension)) return 'picture';
+  return null;
+}
+
+// ------------------------------------------------------------------
+// What waits although its kind could merge
+// ------------------------------------------------------------------
 
 function isCiPath(path: string, segments: readonly string[], name: string): boolean {
   const lower = folded(path);
@@ -254,65 +353,86 @@ function isAgentPath(path: string, segments: readonly string[], name: string): b
   return segments.slice(0, -1).some((segment) => AGENT_HIDDEN_FOLDERS.has(folded(segment)));
 }
 
-function isDependencyPath(segments: readonly string[], name: string, extension: string): boolean {
-  if (segments.slice(0, -1).some((segment) => VENDOR_FOLDERS.has(folded(segment)))) return true;
+function isDependencyPath(folders: readonly string[], name: string, extension: string, kind: ReviewedKind | null): boolean {
+  if (folders.some((folder) => VENDOR_FOLDERS.has(folder))) return true;
   if (DEPENDENCY_NAMES.has(name) || DEPENDENCY_EXTENSIONS.has(extension)) return true;
-  if (DEPENDENCY_PREFIXES.some((prefix) => name.startsWith(prefix))) return !PROSE_EXTENSIONS.has(extension);
-  // A lock file in any language (`package-lock.json`, `yarn.lock`,
-  // `pnpm-lock.yaml`, `poetry.lock`, `flake.lock`): any name holding "lock"
-  // that is not code or prose. `clock.ts` is code; `locking.md` is prose.
-  return name.includes('lock') && !CODE_EXTENSIONS.has(extension) && !PROSE_EXTENSIONS.has(extension);
+  if (name.endsWith('-lock.json') || name.endsWith('-lock.yaml') || name.endsWith('.lock.json')) return true;
+  if (!REQUIREMENT_EXTENSIONS.has(extension) || kind === 'source') return false;
+  return REQUIREMENT_PREFIXES.some((prefix) => name.startsWith(prefix)) || folders.at(-1) === 'requirements';
 }
 
-function isDeployPath(segments: readonly string[], name: string, extension: string): boolean {
-  if (segments.slice(0, -1).some((segment) => DEPLOY_FOLDERS.has(folded(segment)))) return true;
-  if (DEPLOY_NAMES.has(name) || DEPLOY_EXTENSIONS.has(extension)) return true;
+function isDeployPath(folders: readonly string[], name: string, extension: string, kind: ReviewedKind | null): boolean {
+  if (DEPLOY_NAMES.has(name) || DEPLOY_EXTENSIONS.has(extension) || name.endsWith('.tf.json')) return true;
+  // A document or a picture deploys nothing, wherever it is.
+  if (kind === 'document' || kind === 'picture') return false;
   if (DEPLOY_PREFIXES.some((prefix) => name.startsWith(prefix))) return true;
-  return !PROSE_EXTENSIONS.has(extension) && nameWords(segments.at(-1)!).some((word) => DEPLOY_WORDS.has(word));
+  if (folders.length > 0 && DEPLOY_FOLDERS.has(folders[0]!)) return true;
+  const script = SCRIPT_EXTENSIONS.has(extension) || folders.some((folder) => SCRIPT_FOLDERS.has(folder));
+  return script && nameWords(name).some((word) => DEPLOY_WORDS.has(word));
 }
 
-function isMigrationPath(segments: readonly string[], name: string): boolean {
-  return SCHEMA_NAMES.has(name) || segments.slice(0, -1).some((segment) => MIGRATION_FOLDERS.has(folded(segment)));
+function isMigrationPath(folders: readonly string[], name: string, kind: ReviewedKind | null): boolean {
+  if (SCHEMA_NAMES.has(name)) return true;
+  if (kind === 'document' || kind === 'picture') return false;
+  return folders.some((folder, index) => MIGRATION_FOLDERS.has(folder)
+    || (CHANGELOG_FOLDERS.has(folder) && index > 0 && DATABASE_FOLDERS.has(folders[index - 1]!)));
 }
 
-function isConfigPath(path: string, name: string): boolean {
+function isConfigPath(path: string, name: string, kind: ReviewedKind | null): boolean {
+  if (kind === 'document' || kind === 'picture') return false;
   return isBuildOrConfigName(path) || EXTRA_CONFIG_STEMS.has(stemOf(name));
 }
 
 /**
  * Why one changed path waits for the owner, or null when Perkins's review
- * is enough. The first rule that matches names the reason.
+ * is enough. A file merges only when it is of a kind that can
+ * ({@link reviewedKind}) and no rule of place or name holds it; the first
+ * rule that holds it names the reason. `ownerWait` is the repository's
+ * `[merge.wait]` list. Binaries are judged from the commits, not here.
  */
 export function reviewedPathRefusal(
   record: Pick<CoverageDiffRecord, 'path' | 'oldMode' | 'newMode'>,
-  owner: readonly CaptureGlob[],
-  check: () => void = () => {},
+  ownerWait: readonly string[],
 ): ReviewedRefusal | null {
   const { path } = record;
   const segments = path.split('/');
+  const folders = segments.slice(0, -1).map(folded);
   const name = folded(baseName(path));
   const extension = extensionOf(name);
+  const kind = reviewedKind(path);
   if (isGruCommandPath(path)) return 'gru_command_changed';
-  if (owner.length > 0 && isDocumentation(owner, path, check)) return 'owner_wait_path';
+  if (mergeWaitMatch(ownerWait, path) !== null) return 'owner_wait_path';
   if (isCiPath(path, segments, name)) return 'ci_configuration';
   if (isAgentPath(path, segments, name)) return 'agent_instructions';
   if (segments.some((segment) => segment.startsWith('.'))) return 'hidden_path';
   if ([record.oldMode, record.newMode].some((mode) => mode === '120000' || mode === '160000')) return 'not_a_plain_file';
   if (OWNER_AND_HOOK_NAMES.has(name)) return 'code_owners_or_hooks';
-  if (isDependencyPath(segments, name, extension)) return 'dependencies';
-  if (isDeployPath(segments, name, extension)) return 'deploy_or_infrastructure';
-  if (isMigrationPath(segments, name)) return 'migration';
-  if (isConfigPath(path, name)) return 'build_or_config_file';
+  if (isDependencyPath(folders, name, extension, kind)) return 'dependencies';
+  if (isDeployPath(folders, name, extension, kind)) return 'deploy_or_infrastructure';
+  if (isMigrationPath(folders, name, kind)) return 'migration';
+  if (isConfigPath(path, name, kind)) return 'build_or_config_file';
   if (testStanding(path) === 'test_setup_file') return 'test_setup_file';
+  if (kind === null) return BINARY_EXTENSIONS.has(extension) ? 'binary_file' : 'settings_or_data';
   return null;
 }
 
 // ------------------------------------------------------------------
-// Binary files
+// Binary files, Git LFS pointers included
 // ------------------------------------------------------------------
 
-/** The changed paths git reads as binary, or null when it cannot say. */
-function binaryPaths(read: CarryRead, base: string, head: string): ReadonlySet<string> | null {
+/** A Git LFS pointer: what git stores for a file LFS keeps elsewhere. Git
+ * reads it as text, and Perkins sees `oid sha256:…`, never the file. */
+const LFS_POINTER_START = 'version https://git-lfs.github.com/spec/';
+const LFS_POINTER_MAX_BYTES = 1024;
+
+/** The changed paths git reads as binary, and the text files that are Git
+ * LFS pointers at `head`; null when git cannot say. */
+function binaryPaths(
+  read: CarryRead,
+  base: string,
+  head: string,
+  delta: readonly CoverageDiffRecord[],
+): { readonly binary: ReadonlySet<string>; readonly pointers: ReadonlySet<string> } | null {
   const result = read(['diff-tree', '-r', '-z', '--numstat', '--no-renames', '--no-commit-id', '--ignore-submodules=none', base, head, '--']);
   if (result.status !== 0 || result.overflow) return null;
   const binary = new Set<string>();
@@ -322,7 +442,22 @@ function binaryPaths(read: CarryRead, base: string, head: string): ReadonlySet<s
     if (parsed === null) return null;
     if (parsed[1] === '-' && parsed[2] === '-') binary.add(parsed[3]!);
   }
-  return binary;
+  const pointers = new Set<string>();
+  const present = delta.filter((record) => record.status !== 'D' && !binary.has(record.path)).map((record) => record.path);
+  if (present.length === 0) return { binary, pointers };
+  // One listing gives each file's size; only a small one can be a pointer.
+  const listing = read(['--literal-pathspecs', 'ls-tree', '-r', '-l', '-z', '--full-tree', head, '--', ...present]);
+  if (listing.status !== 0 || listing.overflow) return null;
+  for (const entry of listing.stdout.toString('utf-8').split('\0')) {
+    if (entry === '') continue;
+    const parsed = /^\d{6} (\w+) ([0-9a-f]+) +(-|\d+)\t([\s\S]+)$/u.exec(entry);
+    if (parsed === null) return null;
+    if (parsed[1] !== 'blob' || parsed[3] === '-' || Number(parsed[3]) > LFS_POINTER_MAX_BYTES) continue;
+    const blob = read(['cat-file', 'blob', parsed[2]!]);
+    if (blob.status !== 0 || blob.overflow) return null;
+    if (blob.stdout.toString('utf-8').startsWith(LFS_POINTER_START)) pointers.add(parsed[4]!);
+  }
+  return { binary, pointers };
 }
 
 // ------------------------------------------------------------------
@@ -341,7 +476,12 @@ function oneMergeBase(read: CarryRead, base: string, head: string, target: strin
   return soleMergeBase(read, tip, head) === base ? true : 'several_merge_bases';
 }
 
-function judge(read: CarryRead, input: ReviewedInput, owner: readonly CaptureGlob[], deadline: CarryDeadline): ReviewedJudgement {
+/**
+ * The judgement with a reader the caller holds (the store's own, or one a
+ * test wraps to make a git question fail). {@link judgeReviewedChange} is
+ * the one production caller.
+ */
+export function judgeReviewedWith(read: CarryRead, input: ReviewedInput, deadline: CarryDeadline): ReviewedJudgement {
   const refuse = (reason: ReviewedRefusal, path: string | null = null): ReviewedJudgement => ({ mergeable: false, reason, path });
   const base = carryCommit(read, input.base.trim().toLowerCase());
   if (base === null) return refuse('base_unknown');
@@ -359,31 +499,33 @@ function judge(read: CarryRead, input: ReviewedInput, owner: readonly CaptureGlo
   if (long !== undefined) return refuse('path_too_long', long.path);
   for (const record of delta) {
     deadline.check();
-    const reason = reviewedPathRefusal(record, owner, deadline.check);
+    const reason = reviewedPathRefusal(record, input.ownerWait);
     if (reason !== null) return refuse(reason, record.path);
   }
-  const binary = binaryPaths(read, base, head);
-  if (binary === null) return refuse('binary_unreadable');
+  const found = binaryPaths(read, base, head, delta);
+  if (found === null) return refuse('binary_unreadable');
   for (const record of delta) {
-    if (record.status === 'D' || !binary.has(record.path)) continue;
-    if (!PICTURE_EXTENSIONS.has(extensionOf(baseName(record.path)))) return refuse('binary_file', record.path);
+    if (record.status === 'D') continue;
+    // A pointer waits whatever its name: Perkins saw `oid sha256:…`.
+    if (found.pointers.has(record.path)) return refuse('binary_file', record.path);
+    if (found.binary.has(record.path) && reviewedKind(record.path) !== 'picture') return refuse('binary_file', record.path);
   }
   return { mergeable: true, base, head, files: delta.map((record) => ({ path: record.path, status: record.status })) };
 }
 
 /**
  * Judge whether Perkins's review is enough for `base..head` in a
- * `"reviewed"` repository: nothing in it is on the list that always waits.
- * One deadline covers every git call; it runs synchronously. The owner's
- * globs must already be valid (the config checks them at load).
+ * `"reviewed"` repository: every changed file is of a kind that can merge,
+ * and nothing in it is on the list that always waits. One deadline covers
+ * every git call; it runs synchronously. The owner's patterns must already
+ * be valid (the config checks them at load).
  */
 export function judgeReviewedChange(input: ReviewedInput): ReviewedJudgement {
   const deadline = carryDeadline(input.deadlineMs ?? COVERAGE_CARRY_DEADLINE_MS, input.now ?? Date.now);
-  const owner = input.ownerWait.map(compileCaptureGlob);
   try {
     const store = carryStore(input.repoPath, deadline);
     if (typeof store === 'string') return { mergeable: false, reason: store, path: null };
-    return judge(store.read, input, owner, deadline);
+    return judgeReviewedWith(store.read, input, deadline);
   } catch (error) {
     if (error instanceof CoverageDeadlineError) return { mergeable: false, reason: 'deadline_exceeded', path: null };
     throw error;

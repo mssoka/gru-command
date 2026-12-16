@@ -1208,8 +1208,18 @@ It is off unless you write it, one repository at a time, by its
 my-app = "reviewed"
 
 [merge.wait]
-my-app = ["payments/**", "db/**"]   # paths here that always wait for you
+my-app = ["payments", "*.sql"]   # paths here that always wait for you
 ```
+
+`[merge.wait]` holds a repository's paths for you in both settings, low-risk
+merges included. Its paths read like `.gitignore` lines, with letter case
+folded: `payments` is any file or folder of that name at any depth, and all
+under it; `*.sql` matches at any depth; a leading `/` (or a `/` inside, as
+in `docs/legal`) ties the path to the top of the repository; a trailing `/`
+names only a folder; `*` stays within one folder and `**` spans any number.
+A path that can match nothing is refused when the config loads, by name:
+an empty one, one starting with `!` (GC has no exceptions), and one using
+`[ ]`, `{ }` or `\`, which GC does not read here.
 
 `[merge] auto = "reviewed"` is refused when the config loads: GC merges code
 by itself only where you named the repository. A repository written
@@ -1247,9 +1257,20 @@ All of these are checked again, with nothing in between, right before the
 merge request is recorded: a stop or a red main branch that lands while
 GitHub is being read holds the merge.
 
-**What always waits for you**, whatever Perkins said. Names are matched
-without letter case, across languages, and where a name could be one of
-these or an ordinary file, it waits:
+**What merges.** A changed file merges only when it is one of these kinds:
+source code (by its language's extension), style sheets, pages and page
+templates (an `index.html.erb`, but not a `database.yml.erb`), translations
+(`.po`, `.strings`, `.arb`, `.ftl`, and JSON or YAML under a `locales`,
+`locale`, `i18n`, `lang` or `translations` folder), documents, pictures
+Perkins can see (`.png`, `.jpg`, `.jpeg`, `.gif`, `.webp`), and data the
+tests read (under a fixtures folder inside a test folder, or a
+`__snapshots__` folder). **Everything else waits** ("it changes a settings
+or data file"): JSON, YAML, TOML, XML, properties and INI files, a file
+with no extension, one GC does not know, and a binary that is not one of
+those pictures. A deleted file is judged by its path like any other.
+
+**What waits although its kind could merge**, whatever Perkins said. Names
+are matched without letter case, across languages:
 
 - paths you listed under `[merge.wait]`, and GC's own `.gru-command/` folder;
 - CI configuration (`.github/workflows/`, `.gitlab-ci.yml`, `.circleci/`,
@@ -1259,25 +1280,27 @@ these or an ordinary file, it waits:
 - hidden files and folders, symlinks and submodules, `CODEOWNERS` and git
   hooks;
 - dependencies: manifests and lock files in every language (`package.json`,
-  any `*lock*` file that is not code or prose, `go.mod`, `go.sum`,
-  `Cargo.*`, `requirements*.txt`, `pyproject.toml`, `Gemfile*`, `pom.xml`,
-  `build.gradle*`, `gleam.toml`, `manifest.toml`, `*.csproj`, …) and
-  `vendor/` or `third_party/` folders;
+  `go.mod`, `Cargo.toml`, `requirements*.txt` and a `requirements/` folder,
+  `mix.exs`, `Package.swift`, `build.zig`, `CMakeLists.txt`, `*.csproj`,
+  `*.lock`, …) and `vendor/` or `third_party/` folders;
 - what deploys or runs elsewhere: `Dockerfile*`, compose files, Terraform
-  (`*.tf`, `*.tfvars`), `infra/`, `deploy/`, `helm/`, `charts/`, `k8s/` and
-  similar folders, platform files (`Procfile`, `fly.toml`, `vercel.json`,
-  `netlify.toml`, `serverless.yml`, `wrangler.toml`, …) and scripts named
-  deploy, release, publish, provision or rollout (`scripts/deploy.sh`,
-  `do-release.ts`; not `publisher.ts`);
-- database migrations (`migrations/`, `alembic/`, `flyway/`, …) and schema
-  files (`schema.prisma`, `schema.rb`, …);
+  and OpenTofu (`*.tf`, `*.tf.json`, `*.tofu`, `*.tfvars`), platform files
+  (`Procfile`, `runtime.txt`, `Capfile`, `fly.toml`, …), anything in a
+  top-level `infra/`, `deploy/`, `terraform/`, `helm/`, `charts/`, `k8s/` or
+  similar folder, and scripts named deploy, release, publish, provision or
+  rollout: a shell script anywhere, or code in a `scripts`, `bin`, `tools`,
+  `ops` or `deploy` folder (`scripts/do-release.ts` waits;
+  `src/publishEvent.ts` and `publisher.ts` merge);
+- database migrations (`migrations/`, `alembic/`, `flyway/`, Liquibase's
+  `db/changelog/`, …) and schema files (`schema.prisma`, `schema.rb`, …);
 - build, test and lint configuration (`tsconfig.json`, `*.config.*`,
   `Makefile`, `turbo.json`, …) and test setup files;
-- a binary file that is not a picture;
+- a file Git LFS keeps elsewhere: git holds a short text pointer to it, so
+  Perkins saw the pointer and never the file;
 - more than 500 changed files, or a history GC cannot read whole.
 
-Code, tests, documentation, pictures and deleted files merge: Perkins read
-them. The feed says what GC merged, with every changed file, the merge
+Documents and pictures in deploy and migration folders merge: they run
+nothing. The feed says what GC merged, with every changed file, the merge
 commit, and that it merges nothing more there until the checks on it pass.
 
 **Undo.** Each merge GC made, low-risk ones included, has Undo in the feed. The first press says what

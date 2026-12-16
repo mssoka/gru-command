@@ -937,16 +937,20 @@ function mergeSection(preserved: GruCommandConfig | null | undefined): string[] 
     '# Perkins passed"): Code that Perkins passed reaches your main branch',
     '# without you reading it first. Where that main branch goes live by itself,',
     '# these merges go live too. GC merges only when Perkins passed the exact',
-    '# head and every check and the main branch are green. Changes to CI, agent',
-    '# instructions, dependencies, deploys and migrations still wait for you,',
-    '# and each merge has Undo on the board.',
+    '# head and every check and the main branch are green. Only code, pages,',
+    '# translations, documents and pictures merge: settings and data files, CI,',
+    '# agent instructions, dependencies, deploys and migrations still wait for',
+    '# you, and each merge has Undo on the board.',
     ...(repos.length > 0 ? repos.map(([name, mode]) => `${tomlKey(name)} = ${tomlString(mode)}`) : ['# my-site = "off"', '# my-app = "reviewed"']),
     '',
     active && wait.length > 0 ? '[merge.wait]' : '# [merge.wait]',
-    '# Paths of one repository that always wait for you, whatever its setting.',
+    '# Paths of one repository that always wait for you, whatever its setting,',
+    '# read like .gitignore lines: "payments" is a folder of that name at any',
+    '# depth and all under it, "*.sql" any such file, a leading "/" ties a path',
+    '# to the top of the repository. Letter case does not matter.',
     ...(wait.length > 0
       ? wait.map(([name, globs]) => `${tomlKey(name)} = [${globs.map(tomlString).join(', ')}]`)
-      : ['# my-app = ["payments/**"]']),
+      : ['# my-app = ["payments", "*.sql"]']),
   ];
 }
 

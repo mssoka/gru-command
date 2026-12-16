@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { ConfigError, configPathFor, loadConfig, mergeWaitFor, type MergeConfig } from '../src/config.js';
+import { ConfigError, configPathFor, loadConfig, mergeWaitFor, mergeWaitMatch, type MergeConfig } from '../src/config.js';
 import { renderReferenceConfig } from '../src/config-reference.js';
 import { GruAwareness } from '../src/chat/awareness.js';
 import {
@@ -301,13 +301,37 @@ describe('the "reviewed" setting', () => {
     expect(load('managed_repos = ["app"]\n')).toEqual({ auto: 'low-risk', autoExplicit: false, repos: {} });
   });
 
-  it('is never global, and a wait list names a managed repository and real globs', () => {
+  it('wait paths read like .gitignore lines, with letter case folded', () => {
+    const holds = (pattern: string, path: string): boolean => mergeWaitMatch([pattern], path) === pattern;
+    // A bare name is a file or folder of that name at any depth, and all under it.
+    for (const path of ['payments/charge.ts', 'src/payments/a/b.ts', 'Payments/charge.ts', 'src/payments']) expect([path, holds('payments', path)]).toEqual([path, true]);
+    expect(holds('payments', 'src/payments.ts')).toBe(false);
+    // A * pattern matches at any depth, and stays inside one folder level.
+    expect(holds('*.sql', 'db/queries/x.sql')).toBe(true);
+    expect(holds('*.SQL', 'x.sql')).toBe(true);
+    expect(holds('db/*.sql', 'db/a/x.sql')).toBe(false);
+    expect(holds('db/**/*.sql', 'db/a/b/x.sql')).toBe(true);
+    // A leading / or a / inside ties it to the top; a trailing / is a folder only.
+    expect(holds('/docs/legal', 'docs/legal/terms.md')).toBe(true);
+    expect(holds('/docs/legal', 'web/docs/legal/terms.md')).toBe(false);
+    expect(holds('docs/legal', 'web/docs/legal/terms.md')).toBe(false);
+    expect(holds('payments/', 'payments/a.ts')).toBe(true);
+    expect(holds('payments/', 'src/payments')).toBe(false);
+    expect(holds('payments/**', 'Payments/charge.ts')).toBe(true);
+    expect(holds('**', 'any/thing.ts')).toBe(true);
+    expect(mergeWaitMatch(['db', 'payments'], 'payments/x.ts')).toBe('payments');
+    expect(mergeWaitMatch([], 'payments/x.ts')).toBeNull();
+  });
+
+  it('is never global, and a wait list names a managed repository and paths that can match something', () => {
     expect(() => load('managed_repos = ["app"]\n[merge]\nauto = "reviewed"\n')).toThrow(ConfigError);
     expect(() => load('managed_repos = ["app"]\n[merge]\nauto = "reviewed"\n')).toThrow(/only in a repository you name under \[merge\.repos\]/u);
     expect(() => load('managed_repos = ["app"]\n[merge.repos]\nother = "reviewed"\n')).toThrow(/not in managed_repos/u);
     expect(() => load('managed_repos = ["app"]\n[merge.wait]\nother = ["x/**"]\n')).toThrow(/not in managed_repos/u);
     expect(() => load('managed_repos = ["app"]\n[merge.wait]\napp = "x/**"\n')).toThrow(/must be a list/u);
-    expect(() => load('managed_repos = ["app"]\n[merge.wait]\napp = [""]\n')).toThrow(ConfigError);
+    for (const pattern of ['', '   ', '!payments', '/', 'a//b', '../x', '[ab].ts', '*.{ts,js}']) {
+      expect(() => load(`managed_repos = ["app"]\n[merge.wait]\napp = [${JSON.stringify(pattern)}]\n`)).toThrow(`the path ${JSON.stringify(pattern)}`);
+    }
     expect(() => load('managed_repos = ["app"]\n[merge.repos]\napp = "yes"\n')).toThrow(/"low-risk", "off", "reviewed"/u);
   });
 
@@ -322,13 +346,13 @@ describe('the "reviewed" setting', () => {
     expect(comment).toContain('Code that Perkins passed reaches your main branch without you reading it first. Where that main branch goes live by itself, these merges go live too.');
     expect(comment.indexOf('Code that Perkins passed')).toBeLessThan(comment.indexOf('GC merges only when'));
     writeFileSync(configPathFor(dir), `${rendered}`.replace('# [merge.repos]', '[merge.repos]').replace('# my-app = "reviewed"', 'app = "reviewed"')
-      .replace('# [merge.wait]', '[merge.wait]').replace('# my-app = ["payments/**"]', 'app = ["payments/**"]'), 'utf-8');
+      .replace('# [merge.wait]', '[merge.wait]').replace('# my-app = ["payments", "*.sql"]', 'app = ["payments", "*.sql"]'), 'utf-8');
     const preserved = loadConfig({ GRU_COMMAND_HOME: dir }, dir);
     expect(preserved.merge.repos).toEqual({ app: 'reviewed' });
     writeFileSync(configPathFor(dir), renderReferenceConfig(values, preserved), 'utf-8');
     const again = loadConfig({ GRU_COMMAND_HOME: dir }, dir).merge;
     expect(again.repos).toEqual({ app: 'reviewed' });
-    expect(mergeWaitFor(again, 'app')).toEqual(['payments/**']);
+    expect(mergeWaitFor(again, 'app')).toEqual(['payments', '*.sql']);
   });
 });
 
@@ -373,6 +397,22 @@ describe('a pull request Perkins passed in a "reviewed" repository', () => {
       expect(r.host.merges()).toEqual([]);
       expect(leftReasons(r.ledger, 'job-1')).toEqual([mode === 'off' ? 'auto_off' : 'not_low_risk']);
     }
+  });
+
+  it('the owner\'s own paths hold a low-risk merge too', async () => {
+    const r = rig();
+    const lane = seedReady(r.ledger, { jobId: 'job-1', number: 7 });
+    const config: MergeConfig = { auto: 'low-risk', autoExplicit: true, repos: {}, wait: { app: ['docs/legal'] } };
+    const merger = new AutoMerger({
+      ledger: r.ledger, notifications: r.center, host: r.host, reviewedHost: r.host, config: () => config, managedRepos: () => ['app'],
+      repoNameFor: () => 'app', laneRemote: ORIGINS, judgeReviewed: (input) => ({ ...CODE, head: input.head }),
+      classify: (input) => ({ lowRisk: true, base: input.base, head: input.head, files: [{ path: 'docs/Legal/terms.md', class: 'documentation' }], manifestBlob: null }),
+    });
+    await consider(merger, lane, openPull(lane));
+    expect(r.host.merges()).toEqual([]);
+    expect(events(r.ledger, 'job-1', AUTO_MERGE_LEFT_EVENT)).toEqual([expect.objectContaining({
+      reason: 'kept_for_owner', refusal: 'owner_wait_path', path: 'docs/Legal/terms.md', why: 'it changes a path you asked GC to always leave to you',
+    })]);
   });
 
   it('a change that always waits for the owner is left with the reason, in the feed and on its FOR YOU row', async () => {

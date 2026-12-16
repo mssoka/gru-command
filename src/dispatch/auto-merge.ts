@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { realpathSync } from 'node:fs';
 import { resolveManagedRepoPathSync } from '../repos/managed-names.js';
 import type { MergeConfig } from '../config.js';
-import { mergeSettingFor, mergeWaitFor, type MergeRepoMode } from '../config.js';
+import { mergeSettingFor, mergeWaitFor, mergeWaitMatch, type MergeRepoMode } from '../config.js';
 import type { EventRecord, LedgerApi, NotificationRecord } from '../ledger/api.js';
 import { NotificationDecisionRefusal } from '../ledger/api.js';
 import type { NotificationDecision } from '../ledger/notification-decision.js';
@@ -744,6 +744,11 @@ export class AutoMerger implements AutoMergeStep {
       const judgement = this.classify({ repoPath: final.repoPath, base: mergeBase, head, target: targetTip, rulesAt: final.recorded.sha });
       if (!judgement.lowRisk) {
         return leave('not_low_risk', { why: LOW_RISK_REFUSAL_TEXT[judgement.reason], merge_base: mergeBase, target: targetTip, refusal: judgement.reason, path: judgement.path });
+      }
+      // The owner's own paths wait in both modes (#712).
+      const held = judgement.files.find((file) => mergeWaitMatch(mergeWaitFor(this.config(), final.repoName), file.path) !== null);
+      if (held !== undefined) {
+        return leave('kept_for_owner', { why: REVIEWED_REFUSAL_TEXT.owner_wait_path, refusal: 'owner_wait_path', path: held.path, merge_base: mergeBase });
       }
       files = judgement.files.map(lowRiskFileView);
       record = { ...filesRecord(judgement.files), manifest_blob: judgement.manifestBlob };
