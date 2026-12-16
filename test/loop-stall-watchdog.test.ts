@@ -26,6 +26,7 @@ import {
   type SilenceFacts,
 } from '../src/supervision/loop-stall-watchdog.js';
 import type { WatchdogEpisode, WatchdogRawFrame } from '../src/supervision/loop-stall-watchdog-worker.js';
+import type { PowerReading, ServiceClass, StallContextSource } from '../src/supervision/stall-context.js';
 
 /**
  * Stall attribution: an event-loop stall record must name what the main
@@ -77,6 +78,7 @@ function bootSupervisor(
   stallEvidence: LoopStallEvidenceSource | undefined,
   logs: LogLine[] = [],
   wallStartsAtMs?: number,
+  stallContext?: StallContextSource,
 ): Harness {
   const dir = mkdtempSync(join(tmpdir(), 'gc-loop-stall-'));
   cleanupDirs.push(dir);
@@ -101,6 +103,7 @@ function bootSupervisor(
     log: (level, msg, fields) => logs.push({ level, msg, fields: fields ?? {} }),
     tickMs: 5,
     ...(stallEvidence !== undefined ? { stallEvidence } : {}),
+    ...(stallContext !== undefined ? { stallContext } : {}),
   });
   return {
     api,
@@ -281,6 +284,8 @@ describe('event-loop stall attribution', () => {
       loopIdleMs: 117_960,
       cpuMs: 12,
       watchdogLagMs: 3,
+      resourceUse: { majorPageFaults: 2, voluntaryContextSwitches: 9, involuntaryContextSwitches: 4, blockReads: 1 },
+      load1m: 3.5,
       stacks: [{ silentMs: 10_004, pauseLatencyMs: 6, frames: ['processTimers (node:internal/timers:520:9)'] }],
       note: null,
     };
@@ -316,6 +321,11 @@ describe('event-loop stall attribution', () => {
         loop_idle_ms: 117_960,
         cpu_ms: 12,
         watchdog_lag_ms: 3,
+        major_page_faults: 2,
+        voluntary_context_switches: 9,
+        involuntary_context_switches: 4,
+        block_reads: 1,
+        load_1m: 3.5,
         stacks: [{ silent_ms: 10_004, pause_latency_ms: 6, frames: ['processTimers (node:internal/timers:520:9)'] }],
       });
       const fyi = () => h.api.listNotifications({ limit: 10 }).filter((note) => note.kind === 'supervision.loop-stall');
@@ -340,6 +350,105 @@ describe('event-loop stall attribution', () => {
       h.dispose();
     }
     expect(disposed).toBe(1);
+  });
+
+  it('a silence carries what the kernel counted across it and the load when it ended (#705)', async () => {
+    const logs: LogLine[] = [];
+    // The counters move only inside the blocked stretch below, so the
+    // silence's deltas are exactly what was added there.
+    const counters = { majorPageFault: 0, voluntaryContextSwitches: 0, involuntaryContextSwitches: 0, fsRead: 0 };
+    const watchdog = startLoopStallWatchdog({
+      ...WATCHDOG_TEST_CADENCE,
+      log: (level, msg, fields) => logs.push({ level, msg, fields: fields ?? {} }),
+      resourceUsage: () => ({ ...process.resourceUsage(), ...counters }),
+      loadAverage: () => 7.256,
+    });
+    try {
+      await beatAndSync(watchdog);
+      blockTheMainThreadInABusyLoop(150);
+      counters.majorPageFault += 3;
+      counters.voluntaryContextSwitches += 11;
+      counters.involuntaryContextSwitches += 250;
+      counters.fsRead += 5;
+      blockTheMainThreadInABusyLoop(250);
+      await vi.waitFor(() => expect(logs.some((line) => line.msg === 'main thread went silent')).toBe(true), { timeout: 20_000 });
+      const silent = logs.find((line) => line.msg === 'main thread went silent')!.fields;
+      expect(silent).toMatchObject({
+        major_page_faults: 3,
+        voluntary_context_switches: 11,
+        involuntary_context_switches: 250,
+        block_reads: 5,
+        load_1m: 7.26,
+      });
+      expect(silent['silent_ms']).toBeGreaterThanOrEqual(400);
+    } finally {
+      watchdog.dispose();
+    }
+  });
+
+  it('a recorded stall carries the power and the service class, read once after it ended, and its notice names the battery only at 10% or below (#705)', async () => {
+    const calls: string[] = [];
+    const evidenceSource: LoopStallEvidenceSource = {
+      evidence: async () => {
+        calls.push('evidence');
+        return unknownStallEvidence('no stack: a test source');
+      },
+      dispose: () => {},
+    };
+    let reading: PowerReading = { state: { source: 'battery', percent: 4, charging: false }, note: null };
+    let serviceClass: ServiceClass | null = { processType: 'standard', spawnType: 'daemon', installedByGru: true };
+    const context: StallContextSource = {
+      platform: 'darwin',
+      power: async () => {
+        calls.push('power');
+        return reading;
+      },
+      serviceClass: () => serviceClass,
+    };
+    const fyi = (h: Harness): string => h.api.listNotifications({ limit: 10 }).find((note) => note.kind === 'supervision.loop-stall')?.detail ?? '';
+    const h = bootSupervisor(evidenceSource, [], Date.parse('2026-01-15T12:10:00.000Z'), context);
+    try {
+      h.tick();
+      h.jumpTwoMinutes();
+      h.tick();
+      await vi.waitFor(() => expect(h.stallPayloads()).toHaveLength(1), { timeout: 5_000 });
+      // The watchdog's account first, then one power read, after the gap.
+      expect(calls).toEqual(['evidence', 'power']);
+      expect(h.stallPayloads()[0]).toMatchObject({
+        power: { source: 'battery', percent: 4, charging: false },
+        service_class: 'standard',
+      });
+      expect(h.stallPayloads()[0]).not.toHaveProperty('power_note');
+      expect(fyi(h)).toContain(
+        'The Mac was on battery at 4%. Stalls like this one come when the battery is nearly empty: plug in the charger. ' +
+          'Run `gru update` in a terminal once, so macOS stops slowing the service.',
+      );
+
+      // Above 10%, on mains, or unreadable: the cause is not known. A unit
+      // already Interactive asks for no update.
+      reading = { state: { source: 'battery', percent: 11, charging: false }, note: null };
+      serviceClass = { processType: 'interactive', spawnType: 'interactive', installedByGru: true };
+      h.jumpTwoMinutes();
+      h.tick();
+      await vi.waitFor(() => expect(h.stallPayloads()).toHaveLength(2), { timeout: 5_000 });
+      expect(fyi(h)).toContain('What caused it is not known.');
+      expect(fyi(h)).not.toContain('battery');
+      expect(fyi(h)).not.toContain('gru update');
+
+      reading = { state: null, note: 'pmset -g batt took longer than 2000 ms' };
+      h.jumpTwoMinutes();
+      h.tick();
+      await vi.waitFor(() => expect(h.stallPayloads()).toHaveLength(3), { timeout: 5_000 });
+      expect(h.stallPayloads().find((payload) => payload['power'] === null)).toMatchObject({
+        power: null,
+        power_note: 'pmset -g batt took longer than 2000 ms',
+        service_class: 'interactive',
+      });
+      expect(fyi(h)).toContain('What caused it is not known.');
+      expect(calls.filter((call) => call === 'power')).toHaveLength(3);
+    } finally {
+      h.dispose();
+    }
   });
 
   it('two stalls either side of an hour boundary make one FYI in each hour', async () => {
@@ -575,7 +684,8 @@ describe('stall evidence helpers', () => {
 
   it('turns a silence and its episode into evidence, with the reason for whatever is missing', () => {
     const context = { unavailable: null, unanswered: false, collectTimeoutMs: 2_000, installRoot: '/opt/gru' };
-    const busy: SilenceFacts = { silentMs: 60_000, loopIdleMs: 30, loopActiveMs: 59_970, cpuMs: 59_000, episode: null };
+    const counted = { majorPageFaults: 1, voluntaryContextSwitches: 2, involuntaryContextSwitches: 3, blockReads: 4 };
+    const busy: SilenceFacts = { silentMs: 60_000, loopIdleMs: 30, loopActiveMs: 59_970, cpuMs: 59_000, resourceUse: counted, load1m: 2.25, episode: null };
     const episode = (over: Partial<WatchdogEpisode> = {}): WatchdogEpisode => ({
       startedAtMs: 1_000,
       endedAtMs: 61_000,
@@ -607,6 +717,8 @@ describe('stall evidence helpers', () => {
       loopIdleMs: 30,
       cpuMs: 59_000,
       watchdogLagMs: 4,
+      resourceUse: counted,
+      load1m: 2.25,
       stacks: [
         { silentMs: 10_002, pauseLatencyMs: 5, frames: ['inner (dist/a.js:1:1)', '… 31 frames omitted …', 'outer (dist/a.js:1:1)'] },
         { silentMs: 40_010, pauseLatencyMs: 7, frames: ['inner (dist/a.js:1:1)'] },
@@ -642,6 +754,8 @@ describe('stall evidence helpers', () => {
         loopIdleMs: 10_850,
         loopActiveMs: 50,
         cpuMs: 4,
+        resourceUse: null,
+        load1m: null,
         episode: episode({ captures: [{ silentMs: 10_003, pauseLatencyMs: 880, frames: [frame('processTimers')], omitted: null }] }),
       },
       context,
@@ -658,6 +772,8 @@ describe('stall evidence helpers', () => {
       loopIdleMs: 10,
       cpuMs: 60_200,
       watchdogLagMs: 2,
+      resourceUse: { majorPageFaults: 0, voluntaryContextSwitches: 41, involuntaryContextSwitches: 7_300, blockReads: 0 },
+      load1m: 31.5,
       stacks: [
         { silentMs: 10_001, pauseLatencyMs: 3, frames: ['a (dist/a.js:1:1)', 'b (dist/b.js:2:2)', 'c (dist/c.js:3:3)', 'd (dist/d.js:4:4)', 'e (dist/e.js:5:5)'] },
       ],
@@ -670,7 +786,20 @@ describe('stall evidence helpers', () => {
       loop_idle_ms: 10,
       cpu_ms: 60_200,
       watchdog_lag_ms: 2,
+      major_page_faults: 0,
+      voluntary_context_switches: 41,
+      involuntary_context_switches: 7_300,
+      block_reads: 0,
+      load_1m: 31.5,
       stacks: [{ silent_ms: 10_001, pause_latency_ms: 3, frames: base.stacks[0]!.frames }],
+    });
+    // Not measured: every counter is null, never a made-up zero.
+    expect(stallEvidenceFields({ ...base, resourceUse: null, load1m: null })).toMatchObject({
+      major_page_faults: null,
+      voluntary_context_switches: null,
+      involuntary_context_switches: null,
+      block_reads: null,
+      load_1m: null,
     });
     expect(stallEvidenceFields({ ...base, note: 'why' })['evidence_note']).toBe('why');
     // The sentence keeps the four innermost frames.

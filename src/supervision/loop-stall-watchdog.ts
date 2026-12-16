@@ -1,4 +1,5 @@
 import { url as inspectorUrl } from 'node:inspector';
+import { loadavg } from 'node:os';
 import { performance } from 'node:perf_hooks';
 import { fileURLToPath } from 'node:url';
 import { Worker } from 'node:worker_threads';
@@ -64,6 +65,19 @@ export type MainThreadState =
   /** No evidence; `note` says why. */
   | 'unknown';
 
+/** What the kernel counted for the whole process across one silence
+ * (`getrusage`, #705): each tells one way a process waits. */
+export interface SilenceResourceUse {
+  /** Pages read back from disk: memory or a mapped file that was not in RAM. */
+  readonly majorPageFaults: number;
+  /** The process gave up the CPU to wait: for the disk, a lock, a child. */
+  readonly voluntaryContextSwitches: number;
+  /** The OS took the CPU away while the process still wanted it. */
+  readonly involuntaryContextSwitches: number;
+  /** Reads the file system had to fetch from the disk. */
+  readonly blockReads: number;
+}
+
 export interface LoopStallStack {
   /** Heartbeat silence when the stack was requested. */
   readonly silentMs: number;
@@ -87,6 +101,10 @@ export interface LoopStallEvidence {
   readonly cpuMs: number | null;
   /** Largest lateness of the watchdog thread's own timer in that silence. */
   readonly watchdogLagMs: number | null;
+  /** What the kernel counted across the silence; null when not measured. */
+  readonly resourceUse: SilenceResourceUse | null;
+  /** The machine's one-minute load average when the silence ended. */
+  readonly load1m: number | null;
   /** Up to three stacks of the silence, oldest first. */
   readonly stacks: readonly LoopStallStack[];
   /** Why something above is missing, or null. */
@@ -122,6 +140,10 @@ export interface LoopStallWatchdogOptions {
   readonly collectTimeoutMs?: number;
   /** Directory frames are shown relative to (default: the installed package). */
   readonly installRoot?: string;
+  /** Test seam: the process's kernel counters (default `process.resourceUsage`). */
+  readonly resourceUsage?: () => NodeJS.ResourceUsage;
+  /** Test seam: the one-minute load average (default `os.loadavg()[0]`). */
+  readonly loadAverage?: () => number;
 }
 
 export const LOOP_STALL_HEARTBEAT_MS = 1_000;
@@ -213,6 +235,8 @@ export function unknownStallEvidence(note: string): LoopStallEvidence {
     loopIdleMs: null,
     cpuMs: null,
     watchdogLagMs: null,
+    resourceUse: null,
+    load1m: null,
     stacks: [],
     note: note.slice(0, 300),
   };
@@ -228,6 +252,11 @@ export function stallEvidenceFields(evidence: LoopStallEvidence): Record<string,
     loop_idle_ms: evidence.loopIdleMs,
     cpu_ms: evidence.cpuMs,
     watchdog_lag_ms: evidence.watchdogLagMs,
+    major_page_faults: evidence.resourceUse?.majorPageFaults ?? null,
+    voluntary_context_switches: evidence.resourceUse?.voluntaryContextSwitches ?? null,
+    involuntary_context_switches: evidence.resourceUse?.involuntaryContextSwitches ?? null,
+    block_reads: evidence.resourceUse?.blockReads ?? null,
+    load_1m: evidence.load1m,
     stacks: evidence.stacks.map((stack) => ({
       silent_ms: stack.silentMs,
       pause_latency_ms: stack.pauseLatencyMs,
@@ -268,6 +297,8 @@ export interface SilenceFacts {
   readonly loopIdleMs: number | null;
   readonly loopActiveMs: number | null;
   readonly cpuMs: number | null;
+  readonly resourceUse: SilenceResourceUse | null;
+  readonly load1m: number | null;
   readonly episode: WatchdogEpisode | null;
 }
 
@@ -315,6 +346,8 @@ export function silenceEvidence(
     loopIdleMs: silence.loopIdleMs,
     cpuMs: silence.cpuMs,
     watchdogLagMs,
+    resourceUse: silence.resourceUse,
+    load1m: silence.load1m,
     stacks,
     note,
   };
@@ -343,6 +376,8 @@ class LoopStallWatchdog implements LoopStallEvidenceSource {
   private readonly overdueMs: number;
   private readonly collectTimeoutMs: number;
   private readonly installRoot: string;
+  private readonly resourceUsage: () => NodeJS.ResourceUsage;
+  private readonly loadAverage: () => number;
   private readonly beatView: Int32Array;
   private readonly silences: Silence[] = [];
   private worker: Worker | null = null;
@@ -352,7 +387,7 @@ class LoopStallWatchdog implements LoopStallEvidenceSource {
   private lastBeatAt = performance.now();
   private lastBeatWallMs = Date.now();
   private lastUtilization = performance.eventLoopUtilization();
-  private lastCpu = process.cpuUsage();
+  private lastUsage: NodeJS.ResourceUsage;
   private nextCollectId = 1;
   private readonly collects = new Map<number, () => void>();
   private disposed = false;
@@ -364,6 +399,9 @@ class LoopStallWatchdog implements LoopStallEvidenceSource {
     this.collectTimeoutMs = opts.collectTimeoutMs ?? COLLECT_TIMEOUT_MS;
     // This module is `<root>/dist/supervision/…` (or `<root>/src/supervision/…`).
     this.installRoot = opts.installRoot ?? fileURLToPath(new URL('../..', import.meta.url)).replace(/\/$/u, '');
+    this.resourceUsage = opts.resourceUsage ?? (() => process.resourceUsage());
+    this.loadAverage = opts.loadAverage ?? (() => loadavg()[0] ?? 0);
+    this.lastUsage = this.resourceUsage();
     const beat = new SharedArrayBuffer(2 * Int32Array.BYTES_PER_ELEMENT);
     this.beatView = new Int32Array(beat);
     Atomics.store(this.beatView, INSPECTOR_SLOT, inspectorUrl() === undefined ? 0 : 1);
@@ -454,6 +492,8 @@ class LoopStallWatchdog implements LoopStallEvidenceSource {
       loopIdleMs: null,
       loopActiveMs: null,
       cpuMs: null,
+      resourceUse: null,
+      load1m: null,
       episode,
       logged: false,
     });
@@ -472,7 +512,10 @@ class LoopStallWatchdog implements LoopStallEvidenceSource {
     const now = performance.now();
     const wallMs = Date.now();
     const utilization = performance.eventLoopUtilization();
-    const cpu = process.cpuUsage();
+    // One getrusage per beat, as `cpuUsage` was: it also counts how the
+    // process waited (#705).
+    const usage = this.resourceUsage();
+    const before = this.lastUsage;
     const silentMs = now - this.lastBeatAt;
     const late = silentMs >= this.overdueMs;
     if (late) {
@@ -482,7 +525,14 @@ class LoopStallWatchdog implements LoopStallEvidenceSource {
         silentMs: Math.round(silentMs),
         loopIdleMs: Math.round(utilization.idle - this.lastUtilization.idle),
         loopActiveMs: Math.round(utilization.active - this.lastUtilization.active),
-        cpuMs: Math.round((cpu.user - this.lastCpu.user + cpu.system - this.lastCpu.system) / 1_000),
+        cpuMs: Math.round((usage.userCPUTime - before.userCPUTime + usage.systemCPUTime - before.systemCPUTime) / 1_000),
+        resourceUse: {
+          majorPageFaults: usage.majorPageFault - before.majorPageFault,
+          voluntaryContextSwitches: usage.voluntaryContextSwitches - before.voluntaryContextSwitches,
+          involuntaryContextSwitches: usage.involuntaryContextSwitches - before.involuntaryContextSwitches,
+          blockReads: usage.fsRead - before.fsRead,
+        },
+        load1m: Math.round(this.loadAverage() * 100) / 100,
         episode: null,
         logged: false,
       });
@@ -490,7 +540,7 @@ class LoopStallWatchdog implements LoopStallEvidenceSource {
     this.lastBeatAt = now;
     this.lastBeatWallMs = wallMs;
     this.lastUtilization = utilization;
-    this.lastCpu = cpu;
+    this.lastUsage = usage;
     Atomics.store(this.beatView, INSPECTOR_SLOT, inspectorUrl() === undefined ? 0 : 1);
     Atomics.add(this.beatView, BEAT_SLOT, 1);
     if (late) {
