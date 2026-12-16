@@ -954,9 +954,16 @@ the newest version dropped is still told, after the plan's heists, while
 its work goes on; once its entry is cancelled before a minion started it,
 it is gone with the change.
 
-**Automatic merging.** A heist GC merges by itself (#709) never claims to
-wait for the owner: the reader asks `mergesItself(jobId, head)` (the same
-answer that keeps it off FOR YOU) and says `merging` instead.
+**Automatic merging.** A heist GC merges by itself (#702) never claims to
+wait for the owner. The reader asks `autoMergeHasHead` (`mergesItself` in
+`src/main.ts`), the answer that keeps the head off FOR YOU: once GC has
+merged the head, or asked GitHub to less than 5 minutes ago without an
+answer, the heist is `merging` ("Passed: GC is merging it") and is not
+counted among the owner's. While GC only waits (its first day after the
+board showed the owner its question) or is stopped (off, a hold, or any
+reason it leaves the head to the owner), the heist says "Ready for you to
+merge", as FOR YOU offers it ([CONFIG.md](./CONFIG.md), "Automatic
+merging").
 
 **One status for several heists.** A requirement, a step of How it works
 or the plan shows one state for all the heists that build it, in this
