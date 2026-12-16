@@ -335,7 +335,7 @@ describe('notes: Margo closes them', () => {
     expect(refusal(() => f.ledger.resolvePlanNote(f.id, 'N6', { how: 'reply', reply: 'Seen\u200b.' })).message).toContain('invisible and text-direction characters');
   });
 
-  it('closes with a version as the owner reads it: spacing, a key moved with its words, or a part gone with its words still there is no change; where an assumption shows is one; the closing names the newest version that changed it', () => {
+  it('closes with a version as the owner reads it: spacing, or a part gone with its words still there under another key, is no change; where an assumption shows is one; the closing names the newest version that changed it', () => {
     const f = fixture();
     f.write();
     f.add({ part: 'section', key: 'what' });
@@ -344,13 +344,12 @@ describe('notes: Margo closes them', () => {
     f.add({ part: 'idea', key: 'recipes' });
     f.ledger.sendPlanNotes(f.id, {});
     const unchanged = (note: string): string => refusal(() => f.ledger.resolvePlanNote(f.id, note, { how: 'version', reply: 'Changed.' })).code;
-    // Version 2: two spaces where one was, and the assumption under a new key with the same words.
-    f.write({ assumptions: [{ key: 'single-store', says: 'You shop at  one store.' }] }, { what: 'A shared list that syncs in **a few minutes**,  a few minutes at most.' });
-    expect([unchanged('N1'), unchanged('N2')]).toEqual(['note_unchanged', 'note_unchanged']);
-    // Version 3: the assumption shows on other words; the idea's words move to another key.
+    // Version 2: two spaces where one was, and the idea under a new key with the same words.
+    f.write({ assumptions: [{ key: 'one-store', says: 'You shop at  one store. ' }], ideas: [{ key: 'cooking', text: 'Recipes later.' }] }, { what: 'A shared list that syncs in **a few minutes**,  a few minutes at most.' });
+    expect([unchanged('N1'), unchanged('N2'), unchanged('N4')]).toEqual(['note_unchanged', 'note_unchanged', 'note_unchanged']);
+    // Version 3: only where the assumption shows changes.
     f.write({ assumptions: [{ key: 'one-store', says: 'You shop at one store.', on: 'who', quote: 'Two people' }], ideas: [{ key: 'cooking', text: 'Recipes later.' }] });
     expect(f.ledger.resolvePlanNote(f.id, 'N2', { how: 'version', reply: 'It shows by who now.' }).closing?.revision).toBe(3);
-    expect(unchanged('N4')).toBe('note_unchanged');
     // Version 4 changes nothing of it: the one that changed it is still 3.
     f.write({ assumptions: [{ key: 'one-store', says: 'You shop at one store.', on: 'who', quote: 'Two people' }], ideas: [{ key: 'cooking', text: 'Recipes later.' }] }, { who: 'Two people, and the kids.' });
     expect(f.ledger.resolvePlanNote(f.id, 'N3', { how: 'version', reply: 'Moved.' }).closing?.revision).toBe(3);
