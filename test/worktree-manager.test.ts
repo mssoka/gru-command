@@ -3268,6 +3268,17 @@ describe('a release finishes a removal that was cut off, checks last, and says w
     expect(h.ledger.getWorktree(lane.id)?.status).toBe('swept');
   });
 
+  it('an untracked file written after a removal was cut off is saved again, though no tracked file changed but by the cut-off\'s deletion', async () => {
+    const { lane, record, restarted, saved } = await cutOff('fixture-707-untracked-after', (path) => `rm -f '${path}/plan.md';`);
+    writeFileSync(join(lane.path, 'later.txt'), 'written after the cut-off\n');
+
+    expect(await restarted.release({ worktreeId: lane.id })).toMatchObject({ status: 'swept' });
+
+    expect(saved).toHaveLength(2);
+    expect(saved[0]).toMatchObject({ snapshot: { ref: record.snapshot!.ref }, preserved: { destination: record.preserved!.destination } });
+    expect(readFileSync(join(saved[1]!.preserved!.destination, 'later.txt'), 'utf-8')).toBe('written after the cut-off\n');
+  });
+
   it('records the sweep and tells the saved work before the branch is judged on origin again: a stop during that judgement leaves nothing unnamed, the outcome is its own record, and a restarted release tells nothing again', async () => {
     const told: SavedWork[] = [];
     const root = mkdtempSync(join(tmpdir(), 'gru-707r3-root-'));
