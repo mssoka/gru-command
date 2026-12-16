@@ -147,9 +147,10 @@ body {
 /* App shell                                                           */
 /* ------------------------------------------------------------------ */
 
-/* ── Global command bar (cockpit rework 2026-10-17): logo badge, the
-   RADAR/ROUND pills, the health pill, then chime/bell/theme/settings. The
-   only sticky chrome above the board; it wraps instead of clipping. ── */
+/* ── Global command bar (cockpit rework 2026-10-17): logo badge and
+   title, the PLAN and BUILD tabs (#693), the RADAR/ROUND pills, the health
+   pill, then chime/bell/theme/settings. The only sticky chrome above the
+   board; it wraps instead of clipping. ── */
 
 .command-bar {
   display: flex;
@@ -165,7 +166,8 @@ body {
   z-index: 30;
 }
 
-/* The brand never shrinks: the health pill is the one that gives way. */
+/* The brand never shrinks: the health pill is the one that gives way.
+   It is the logo and the title, the title centred on the logo. */
 .command-bar__brand {
   flex: none;
   display: flex;
@@ -188,13 +190,6 @@ body {
   box-shadow: var(--shadow-btn-pressed);
 }
 
-.command-bar__names {
-  display: grid;
-  gap: 1px;
-  line-height: 1.1;
-  min-width: 0;
-}
-
 .command-bar__title {
   font-size: 17px;
   font-weight: 800;
@@ -202,47 +197,80 @@ body {
   white-space: nowrap;
 }
 
-/* The rooms (#693): PLAN | BUILD under the title, where main had its
-   tagline. Each room is a plain link to its own address; the current one
-   is filled. */
-.room-switch {
-  display: inline-flex;
-  justify-self: start;
-  border: 2px solid var(--line);
-  border-radius: 999px;
-  background: var(--card);
+/* The rooms (#693): PLAN and BUILD, two big tabs of their own right after
+   the brand, the main choice on the page. Only the brand comes before
+   them, and they hold to the top of row 1 (a row made taller by a health
+   pill that wraps its chips never moves them down on one page only), so
+   they are in the same place at the same size on both pages and nothing
+   moves when the owner switches. Each is a plain link to its own address.
+   The current one is filled minion yellow and pressed in (no shadow, sunk
+   by an inner one); the other is raised like a button, lifts under the
+   pointer and presses in on a click. They never shrink: the health pill,
+   then the pills, give way first. Two equal columns: each tab as wide as
+   the wider name. */
+.room-tabs {
+  flex: none;
+  align-self: flex-start;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
 }
 
-.room-switch__room {
-  /* 18px tall with the border, whatever the font: with the title and the
-     names' gap above it (19.7px) the brand stays under the bar's 38px
-     pieces (the logo and the buttons), so the bar keeps main's height. */
-  position: relative;
-  padding: 2px 9px;
-  font-size: 10px;
+.room-tabs__tab {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  height: 44px;
+  padding: 0 18px;
+  border: var(--outline);
+  border-radius: var(--radius-sm);
+  background: var(--card);
+  color: var(--ink);
+  box-shadow: var(--shadow-btn);
+  font-size: 16px;
   font-weight: 800;
-  letter-spacing: 0.08em;
+  letter-spacing: 0.06em;
   line-height: 1;
-  color: var(--muted);
   text-decoration: none;
   white-space: nowrap;
+  transition: transform 0.12s var(--ease-pop);
 }
 
-/* A finger needs more than the 14px each room is drawn: each takes taps
-   6px above and below it too (26px), drawing and moving nothing. Above is
-   the title, below the bar's edge; neither takes a tap. */
-.room-switch__room::after {
-  content: '';
-  position: absolute;
-  inset: -6px 0;
+.room-tabs__icon {
+  font-size: 19px;
+  letter-spacing: 0;
 }
 
-.room-switch__room:first-child { border-radius: 999px 0 0 999px; }
-.room-switch__room:last-child { border-radius: 0 999px 999px 0; }
-.room-switch__room + .room-switch__room { border-left: 2px solid var(--line); }
-.room-switch__room:hover { color: var(--ink); background: var(--soft); }
-.room-switch__room[aria-current='page'] { background: var(--work); color: var(--on-state); }
-.room-switch__room:focus-visible { outline: 3px solid var(--rev); outline-offset: -3px; }
+.room-tabs__tab:not([aria-current='page']):hover {
+  background: var(--soft);
+  transform: translate(-1px, -1px);
+}
+
+.room-tabs__tab:not([aria-current='page']):active {
+  transform: translate(2px, 2px);
+  box-shadow: var(--shadow-btn-pressed);
+}
+
+.room-tabs__tab[aria-current='page'] {
+  background: var(--work);
+  color: var(--on-state);
+  box-shadow: inset 2px 3px 0 rgba(34, 48, 74, 0.28);
+  cursor: default;
+}
+
+.room-tabs__tab:focus-visible {
+  outline: 3px solid var(--ink);
+  outline-offset: 2px;
+}
+
+/* Motion is the transform alone, and none under reduced motion: the fill
+   and the shadow still answer the pointer. */
+@media (prefers-reduced-motion: reduce) {
+  .room-tabs__tab { transition: none; }
+  .room-tabs__tab:not([aria-current='page']):hover,
+  .room-tabs__tab:not([aria-current='page']):active { transform: none; }
+}
 
 /* RADAR + ROUND: two mono pills. RADAR's dot is the connection dot. */
 .command-bar__ticker {
@@ -521,37 +549,57 @@ body {
   color: var(--ink);
 }
 
-/* Below the cockpit width the health pill takes its own full-width row
-   under the brand, pills and buttons. */
-@media (max-width: 1099px) {
-  /* Tighter gaps keep the brand, the pills and the buttons on one row
-     down to tablet width. */
-  .command-bar { column-gap: 8px; }
+/* Where row 1 runs out, the rest of the bar gives way in this order and
+   the PLAN and BUILD tabs last (#693): the health pill takes a row of its
+   own, then ROUND steps aside, then RADAR, and only then do the tabs take
+   a row of their own. Each width is where the row before it stops fitting
+   (the mock's board, paired, bell shown): the brand 169px, the tabs 260,
+   RADAR 140, ROUND 147, the buttons 224, the gaps and the padding. */
+
+/* Below 1720px the health pill cannot sit on row 1 on one line (it needs
+   about 680px there), so it takes its own full-width row under the brand,
+   the tabs, the pills and the buttons. From 1720px the bar is one row. */
+@media (max-width: 1719px) {
   .command-bar > .board-sound { margin-left: auto; }
-  .command-health { order: 2; margin-left: 0; flex: 1 1 100%; max-width: none; }
+  .command-health { order: 3; margin-left: 0; flex: 1 1 100%; max-width: none; }
 }
 
-/* Below 800px the brand, both pills and the buttons need more row than
-   there is (about 735px), so ROUND steps aside — the REVIEWS card names
-   the top round in its aside. Brand, RADAR and the buttons then share row
-   1 down to 641px with room to spare, and the health pill keeps its own
-   full row. */
-@media (max-width: 799px) {
+/* Tighter gaps keep the brand, the tabs, the pills and the buttons on one
+   row down to tablet width. */
+@media (max-width: 1099px) {
+  .command-bar { column-gap: 8px; }
+}
+
+/* Below 1024px ROUND steps aside — the REVIEWS card names the top round
+   in its aside — and the brand, the tabs, RADAR and the buttons share
+   row 1. */
+@media (max-width: 1023px) {
   .command-bar__ticker #command-round { display: none; }
 }
 
-/* Phone (the approved mock's rule): the bar stays one sticky row of brand
-   and buttons above the health pill. RADAR steps aside too (ROUND already
-   has) unless the board socket is lost — then it returns after the buttons, on
-   a row of its own, in its warning or alert colour (nothing else on a
-   phone says so). The calm checks give way to the summary, the checks
-   that need a look keep a wrapping line of their own, and the Jev and
-   wake chips wrap inside the pill. */
-@media (max-width: 640px) {
-  /* A full row of its own whatever the width: on a wide phone RADAR would
-     otherwise fit after the gear and drag the buttons off the edge. */
-  .command-bar__ticker { order: 1; flex: 1 1 100%; }
+/* Below 880px RADAR steps aside too, unless the board socket is lost:
+   then it returns on a row of its own under the tabs, in its warning or
+   alert colour (nothing else on a small screen says so). A full row
+   whatever the width: on a wide phone RADAR would otherwise fit after the
+   gear and drag the buttons off the edge. */
+@media (max-width: 879px) {
+  .command-bar__ticker { order: 2; flex: 1 1 100%; }
   .command-bar__ticker:not([data-board-lost='true']) { display: none; }
+}
+
+/* Below 720px the brand, the tabs and the buttons cannot share a row: the
+   tabs take a full-width row of their own under the brand and the buttons,
+   half each. */
+@media (max-width: 719px) {
+  .room-tabs { order: 1; flex: 1 1 100%; }
+}
+
+/* Phone (the approved mock's rule): the bar stays one sticky row of brand
+   and buttons, the tabs' row and the health pill (RADAR between them while
+   the board socket is lost). The calm checks give way to the summary, the
+   checks that need a look keep a wrapping line of their own, and the Jev
+   and wake chips wrap inside the pill. */
+@media (max-width: 640px) {
   .command-health { flex: 1 1 auto; flex-wrap: wrap; row-gap: 4px; border-radius: var(--radius-md); }
   .command-health__parts { order: 1; flex: 1 1 100%; white-space: normal; }
   .command-health:not([data-state='attention']) .command-health__parts,
@@ -6069,11 +6117,11 @@ a.repo-row__name:hover {
 /* Phone chrome (≤560px + ≤640px icon compaction)                     */
 /*                                                                     */
 /* On a phone the sticky bar is the brand and the four buttons on row  */
-/* 1 with the health pill under it (RADAR between them while the board */
-/* socket is lost): the PLAN | BUILD switch stays under the title,     */
-/* the title shrinks and the icon controls compact (≤640px) so all     */
-/* four buttons share the brand's row down to 360px. flex-wrap is      */
-/* insurance: the bar grows rows instead of pushing sideways. It is    */
+/* 1, the PLAN and BUILD tabs on a full-width row of their own, and    */
+/* the health pill under them (RADAR between while the board socket   */
+/* is lost): the title shrinks and the icon controls compact (≤640px)  */
+/* so all four buttons share the brand's row down to 360px. flex-wrap  */
+/* is insurance: the bar grows rows instead of pushing sideways. It is */
 /* layout, not a CSS overflow guarantee — the e2e is the guarantee     */
 /* (scrollWidth <= clientWidth on chat + board at 390px and 561px, and */
 /* the cockpit phone-row test at 360px).                               */

@@ -25,6 +25,7 @@ import { SplitterController } from './ui/splitters.js';
 import { ToastStack } from './ui/toast.js';
 import { TranscriptView } from './ui/transcript.js';
 import { mustGet } from './ui/dom.js';
+import { watchChromeHeight } from './ui/chrome-height.js';
 import { initPairing, showPairingError } from './ui/pairing.js';
 import { initSettings, THEME_EVENT } from './ui/settings.js';
 import { DecisionStatusCard } from './ui/decisions-status.js';
@@ -134,19 +135,9 @@ function failPairing(message: string): void {
 const commandBar = new CommandBar();
 renderChatOnline('idle');
 
-/** Feed the sticky offsets their real height: the command bar is the only
- * sticky chrome (CSS carries a 100px fallback for the pre-measure first
- * paint). The bar wraps by fit — a health pill disclosed or grown, a chip
- * wrapping, page zoom — so the bar's own size drives the re-measure, not
- * only window resizes. */
-function measureChrome(): void {
-  const barHeight = mustGet('command-bar').offsetHeight;
-  if (barHeight > 0) {
-    document.documentElement.style.setProperty('--chrome-h', `${barHeight}px`);
-  }
-}
-measureChrome();
-if (typeof ResizeObserver !== 'undefined') new ResizeObserver(measureChrome).observe(mustGet('command-bar'));
+// Feed the sticky offsets their real height (CSS carries a 100px fallback
+// for the pre-measure first paint).
+const measureChrome = watchChromeHeight(mustGet('command-bar'), document.documentElement);
 
 const splitterController = new SplitterController({
   root: mustGet('console'),

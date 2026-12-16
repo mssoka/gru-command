@@ -1210,7 +1210,7 @@ test('the health pill is a named group; on a phone it keeps the checks that need
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
 });
 
-test('on a phone the bar stays one sticky row of brand and buttons above the health pill; the pills step aside while the board is live', async ({ page }) => {
+test('on a phone the bar stays sticky: a row of brand and buttons, the PLAN and BUILD tabs, then the health pill; the pills step aside while the board is live', async ({ page }) => {
   await page.setViewportSize({ width: 360, height: 740 });
   const send = await harness(page, makeSnapshot({ ...familyA(4), pending: 30, vector: RAIDS_ON }));
   await send(makeSnapshot({ ...familyA(4), pending: 30, vector: RAIDS_ON }));
@@ -1227,16 +1227,22 @@ test('on a phone the bar stays one sticky row of brand and buttons above the hea
       // Row 1: every button shares the brand's row.
       buttonsOnRow1: ['sound-toggle', 'notification-bell', 'theme-toggle', 'settings-toggle']
         .every((id) => { const b = box(id); return b.width > 0 && Math.abs(b.top + b.height / 2 - (brand.top + brand.height / 2)) <= 2; }),
+      // Row 2: the tabs, between the brand's row and the health pill (#693).
+      tabsBetween: (() => {
+        const tabs = document.querySelector('#command-bar > .room-tabs')!.getBoundingClientRect();
+        return tabs.top >= brand.bottom && tabs.bottom <= box('command-health').top;
+      })(),
       kpis: getComputedStyle(document.getElementById('board-kpis')!).position,
     };
   });
   const top = await read();
-  expect(top).toMatchObject({ position: 'sticky', ticker: 0, buttonsOnRow1: true, kpis: 'static' });
+  expect(top).toMatchObject({ position: 'sticky', ticker: 0, buttonsOnRow1: true, tabsBetween: true, kpis: 'static' });
   // The re-measure runs on the bar's resize frame, so poll for it.
   await expect.poll(async () => { const now = await read(); return now.chromeH === `${now.barHeight}px`; }).toBe(true);
   // Three checks need a look, each with its flag, plus the Jev and wake
-  // chips: the sticky bar still leaves most of the screen for the board.
-  expect(top.barHeight).toBeLessThanOrEqual(740 * 0.25);
+  // chips, and the tabs' own row (#693): the sticky bar still leaves most
+  // of the screen for the board.
+  expect(top.barHeight).toBeLessThanOrEqual(740 * 0.33);
   // The card asides wrap under their label rather than vanish into "1…".
   const asides = await page.evaluate(() => [...document.querySelectorAll<HTMLElement>('#board-kpis .cockpit-card__aside')]
     .map((aside) => ({ text: aside.textContent, whole: aside.scrollWidth <= aside.clientWidth + 1 })));
@@ -1260,7 +1266,7 @@ test('on a phone the bar stays one sticky row of brand and buttons above the hea
   await expect(page.locator('#command-radar')).toHaveClass(/command-pill--(warn|alert)/u);
   await expect(page.locator('#command-round')).toBeHidden();
   await expect(page.locator('#command-health-summary')).toHaveText(/^last-known · /u);
-  // RADAR returns after the buttons, on a row of its own above the health
+  // RADAR returns under the tabs, on a row of its own above the health
   // pill: the buttons keep the brand's row, on a wide phone too.
   for (const width of [360, 390, 430, 561, 640]) {
     await page.setViewportSize({ width, height: 740 });
@@ -1271,7 +1277,7 @@ test('on a phone the bar stays one sticky row of brand and buttons above the hea
       const mid = (b: DOMRect): number => b.top + b.height / 2;
       return {
         buttonsOnRow1: ['sound-toggle', 'notification-bell', 'theme-toggle', 'settings-toggle'].every((id) => Math.abs(mid(box(id)) - mid(brand)) <= 2),
-        radarBetween: box('command-radar').top >= brand.bottom && box('command-radar').bottom <= box('command-health').top,
+        radarBetween: box('command-radar').top >= document.querySelector('#command-bar > .room-tabs')!.getBoundingClientRect().bottom && box('command-radar').bottom <= box('command-health').top,
         settingsAtEdge: Math.abs(document.getElementById('command-bar')!.getBoundingClientRect().right - parseFloat(getComputedStyle(document.getElementById('command-bar')!).paddingRight) - box('settings-toggle').right) <= 1,
         barHeight: document.getElementById('command-bar')!.offsetHeight,
         radarRow: box('command-radar').height + parseFloat(getComputedStyle(document.getElementById('command-bar')!).rowGap),
@@ -1285,7 +1291,9 @@ test('on a phone the bar stays one sticky row of brand and buttons above the hea
 });
 
 test('the health pill folds its calm readings behind "details", shows a problem by name, remembers the choice, and a phone has no control', async ({ page }) => {
-  await page.setViewportSize({ width: 1440, height: 900 });
+  // From 1720px the pill shares row 1 and is as wide as what it shows
+  // (below, it fills a row of its own, #693).
+  await page.setViewportSize({ width: 1920, height: 900 });
   const send = await harness(page, makeSnapshot(familyA(0)));
   const pill = page.locator('#command-health');
   const toggle = pill.locator('.command-health__more');
@@ -1529,22 +1537,15 @@ test('the RADAR and ROUND pills keep one width through every word, every round s
   expect(slack.num, 'a two-digit round inside its slot').toBeGreaterThanOrEqual(0.5);
 });
 
-/** No tagline (#693): the PLAN | BUILD switch takes its place, and the bar
- * is never taller than main's with its tagline. */
-async function expectNoTallerThanMain(page: Page, label: string): Promise<void> {
+/** The bar's rows as drawn, and no tagline (#693). */
+async function expectRows(page: Page, label: string, rows: ReadonlyArray<readonly string[]>): Promise<number> {
   const bar = await barFootprint(page);
   expect(bar.tagline, `${label}: no tagline`).toBe(false);
-  expect(bar.height, `${label}: the bar no taller than main's`).toBeLessThanOrEqual(bar.main);
+  expect(bar.rows, `${label}: the bar's rows`).toEqual(rows);
+  return bar.height;
 }
 
-async function healthOnRowOne(page: Page): Promise<boolean> {
-  return page.evaluate(() => {
-    const mid = (el: Element): number => { const b = el.getBoundingClientRect(); return b.top + b.height / 2; };
-    return Math.abs(mid(document.getElementById('command-health')!) - mid(document.querySelector('.command-bar__brand')!)) <= 2;
-  });
-}
-
-test('the command bar keeps the brand, the pills and the buttons on one row from 800px, two rows on a small tablet in every round state, buttons at the edge before the first snapshot', async ({ page }) => {
+test('where the bar runs out of row the rest gives way, the PLAN and BUILD tabs last: the health pill takes a row below 1720px, ROUND steps aside below 1024px, RADAR below 880px, the tabs take a row below 720px, buttons at the edge before the first snapshot (#693)', async ({ page }) => {
   // Before pairing the health pill is hidden: the buttons still sit at the
   // bar's right edge.
   await page.setViewportSize({ width: 1440, height: 900 });
@@ -1557,37 +1558,47 @@ test('the command bar keeps the brand, the pills and the buttons on one row from
     return bar.getBoundingClientRect().right - pad - document.getElementById('settings-toggle')!.getBoundingClientRect().right;
   });
   expect(Math.abs(edge)).toBeLessThanOrEqual(1);
-  await expectNoTallerThanMain(page, '1440px before the first snapshot');
+  // One row: the tabs' 44px with the bar's padding and edge, at most 6px
+  // taller than the 38px row the bar had before them.
+  expect(await expectRows(page, '1440px before the first snapshot', [['brand', 'tabs', 'radar', 'round', 'buttons']])).toBeLessThanOrEqual(64);
   const send = await harness(page, makeSnapshot(familyA(9)));
-  for (const width of [800, 1000, 1280, 1440, 1512, 1624, 1920]) {
+  const ladder: ReadonlyArray<readonly [number, ReadonlyArray<readonly string[]>]> = [
+    [1920, [['brand', 'tabs', 'radar', 'round', 'health', 'buttons']]],
+    [1720, [['brand', 'tabs', 'radar', 'round', 'health', 'buttons']]],
+    [1719, [['brand', 'tabs', 'radar', 'round', 'buttons'], ['health']]],
+    [1512, [['brand', 'tabs', 'radar', 'round', 'buttons'], ['health']]],
+    [1280, [['brand', 'tabs', 'radar', 'round', 'buttons'], ['health']]],
+    [1024, [['brand', 'tabs', 'radar', 'round', 'buttons'], ['health']]],
+    [1023, [['brand', 'tabs', 'radar', 'buttons'], ['health']]],
+    [880, [['brand', 'tabs', 'radar', 'buttons'], ['health']]],
+    [879, [['brand', 'tabs', 'buttons'], ['health']]],
+    [720, [['brand', 'tabs', 'buttons'], ['health']]],
+    [719, [['brand', 'buttons'], ['tabs'], ['health']]],
+    [641, [['brand', 'buttons'], ['tabs'], ['health']]],
+  ];
+  for (const [width, rows] of ladder) {
     await page.setViewportSize({ width, height: 900 });
     await settleTransitions(page);
-    const rows = await page.evaluate(() => {
-      const mid = (el: Element): number => { const b = el.getBoundingClientRect(); return b.top + b.height / 2; };
-      const brand = mid(document.querySelector('.command-bar__brand')!);
-      const shared = ['command-ticker', 'command-round', 'sound-toggle', 'settings-toggle'].map((id) => Math.abs(mid(document.getElementById(id)!) - brand) <= 2);
-      return [...shared, document.getElementById('command-round')!.getBoundingClientRect().width > 0];
-    });
-    // ROUND is back from 800px, on row 1 with the brand, RADAR and buttons.
-    expect(rows, `${width}px`).toEqual([true, true, true, true, true]);
-    // The PLAN | BUILD switch in the tagline's place (#693) never makes the
-    // bar taller than main's.
-    await expectNoTallerThanMain(page, `${width}px`);
-    // From 1512px (the MacBook Pro 14" default) main's bar is one row.
-    if (width >= 1512) expect(await healthOnRowOne(page), `${width}px: the health pill on row 1, one row as on main`).toBe(true);
+    const height = await expectRows(page, `${width}px`, rows);
+    if (rows.length === 1) expect(height, `${width}px: one row`).toBeLessThanOrEqual(64);
   }
   // A busier wake chip (1284 wakes, the last 3h ago, 37 deferred) leaves
-  // the brand less room than any fixed width allows for.
+  // the health pill less room than any fixed width allows for: on row 1 it
+  // wraps its chips, the tabs keep the top of the bar, and nothing spills.
   await send(makeSnapshot({ ...familyA(9), wakes: 1284, gruWakeAgeMs: 3 * 3_600_000, deferredCount: 37 }));
   await expect(page.locator('.board-wakes__deferred')).toHaveText('37');
-  for (const width of [1624, 1640, 1652, 1920]) {
+  for (const width of [1720, 1760, 1920]) {
     await page.setViewportSize({ width, height: 900 });
     await settleTransitions(page);
-    await expectNoTallerThanMain(page, `${width}px, busy wake chip`);
+    await expectRows(page, `${width}px, busy wake chip`, [['brand', 'tabs', 'radar', 'round', 'health', 'buttons']]);
+    const place = await page.evaluate(() => ({
+      tabsTop: document.querySelector('#command-bar > .room-tabs')!.getBoundingClientRect().top,
+      overflow: document.documentElement.scrollWidth > document.documentElement.clientWidth,
+    }));
+    expect(place, `${width}px, busy wake chip`).toEqual({ tabsTop: 8, overflow: false });
   }
-  // A small tablet (641–799px): ROUND steps aside (the REVIEWS card names
-  // the round), so the brand, RADAR and the buttons share row 1 in every
-  // round state, and the health pill keeps its own row.
+  // A small tablet in every round state: ROUND and RADAR step aside, the
+  // brand, the tabs and the buttons keep row 1, and the health pill its own.
   const roundsAs = (status: 'pending' | null): BoardSnapshot => {
     const value = makeSnapshot(familyA(9));
     return {
@@ -1601,38 +1612,43 @@ test('the command bar keeps the brand, the pills and the buttons on one row from
   for (const [state, snapshot] of [['live', makeSnapshot(familyA(9))], ['pending', roundsAs('pending')], ['none', roundsAs(null)]] as const) {
     await send(snapshot);
     await expect(page.locator('#command-round-label')).toHaveText(state === 'none' ? 'NO ROUND' : state === 'live' ? /LIVE$/u : /PENDING$/u);
-    for (const width of [641, 700, 744, 767, 799]) {
+    for (const width of [720, 744, 768, 800, 879]) {
       await page.setViewportSize({ width, height: 900 });
       await settleTransitions(page);
-      const small = await page.evaluate(() => {
-        const mid = (el: Element): number => { const b = el.getBoundingClientRect(); return b.top + b.height / 2; };
-        const brand = mid(document.querySelector('.command-bar__brand')!);
-        const pill = document.getElementById('command-health')!.getBoundingClientRect();
-        const radar = document.getElementById('command-radar')!.getBoundingClientRect();
-        return {
-          buttons: ['sound-toggle', 'notification-bell', 'theme-toggle', 'settings-toggle'].every((id) => Math.abs(mid(document.getElementById(id)!) - brand) <= 2),
-          radarOnRow1: radar.width > 0 && Math.abs(radar.top + radar.height / 2 - brand) <= 2,
-          roundHidden: document.getElementById('command-round')!.getBoundingClientRect().width === 0,
-          pillBelow: pill.top >= radar.bottom,
-        };
-      });
-      expect(small, `${width}px, round ${state}`).toEqual({ buttons: true, radarOnRow1: true, roundHidden: true, pillBelow: true });
+      await expectRows(page, `${width}px, round ${state}`, [['brand', 'tabs', 'buttons'], ['health']]);
+    }
+    for (const width of [880, 1000, 1023]) {
+      await page.setViewportSize({ width, height: 900 });
+      await settleTransitions(page);
+      await expectRows(page, `${width}px, round ${state}`, [['brand', 'tabs', 'radar', 'buttons'], ['health']]);
     }
   }
 });
 
-test('the brand is as tall as the logo, so the PLAN | BUILD switch never makes the bar taller (#693)', async ({ page }) => {
+test('the brand is the logo and the title, centred on the logo, and the PLAN and BUILD tabs stand outside it, right after it (#693)', async ({ page }) => {
   await harness(page, makeSnapshot(familyA(9)));
-  for (const width of [600, 1000, 1512]) {
+  for (const width of [800, 1000, 1512, 1920]) {
     await page.setViewportSize({ width, height: 900 });
     await settleTransitions(page);
-    // The title and the switch (18px tall) stay inside the logo's 38px.
-    const heights = await page.evaluate(() => ({
-      logo: document.querySelector('.command-bar__logo')!.getBoundingClientRect().height,
-      brand: document.querySelector('.command-bar__brand')!.getBoundingClientRect().height,
-    }));
-    expect(heights, `${width}px`).toEqual({ logo: 38, brand: 38 });
-    await expectNoTallerThanMain(page, `${width}px`);
+    const brand = await page.evaluate(() => {
+      const box = (selector: string) => document.querySelector(selector)!.getBoundingClientRect();
+      const logo = box('.command-bar__logo');
+      const title = box('.command-bar__title');
+      const shell = box('.command-bar__brand');
+      const tabs = box('#command-bar > .room-tabs');
+      return {
+        heights: { logo: logo.height, brand: shell.height },
+        centred: Math.abs((title.top + title.height / 2) - (logo.top + logo.height / 2)) <= 1,
+        tabsInside: document.querySelector('.command-bar__brand .room-tabs, .command-bar__brand a') !== null,
+        tabsAfter: tabs.left - shell.right,
+      };
+    });
+    expect(brand, `${width}px`).toEqual({
+      heights: { logo: 38, brand: 38 },
+      centred: true,
+      tabsInside: false,
+      tabsAfter: width >= 1100 ? 12 : 8,
+    });
   }
 });
 

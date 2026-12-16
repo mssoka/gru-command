@@ -72,10 +72,11 @@ test('BUILD → PLAN: start a plan, her reply streams in, the Blueprint renders,
   await page.setViewportSize({ width: 1440, height: 900 });
   await pair(page);
   // BUILD is the room shown; PLAN is a plain link to its own address.
-  await expect(page.locator('#command-bar .room-switch [aria-current="page"]')).toHaveText('BUILD');
-  await page.locator('#command-bar .room-switch a[data-room="plan"]').click();
+  const rooms = page.getByRole('navigation', { name: 'Rooms' });
+  await expect(rooms.locator('[aria-current="page"]')).toHaveAccessibleName('BUILD');
+  await rooms.getByRole('link', { name: 'PLAN' }).click();
   await expect(page).toHaveURL(/\/plan$/u);
-  await expect(page.locator('#command-bar .room-switch [aria-current="page"]')).toHaveText('PLAN');
+  await expect(rooms.locator('[aria-current="page"]')).toHaveAccessibleName('PLAN');
 
   // No plans yet: the room opens on the form.
   await startPlan(page, 'Pantry Pal');
@@ -128,7 +129,7 @@ test('BUILD → PLAN: start a plan, her reply streams in, the Blueprint renders,
   await expect(page.locator('#plan-log .plan-msg:not(#plan-live)')).toHaveCount(2);
 
   // BUILD is the cockpit, as it was.
-  await page.locator('#command-bar .room-switch a[data-room="build"]').click();
+  await rooms.getByRole('link', { name: 'BUILD' }).click();
   await expect(page).toHaveURL(/\/$/u);
   await expect(page.locator('#board-view')).toBeVisible();
 });
@@ -149,7 +150,7 @@ test('a turn that fails says so and leaves the message owed; asking again gets h
   await expect(page.locator('#plan-doc-title')).toHaveText('Blueprint · version 1');
 });
 
-test('on a phone the room is one column with no sideways scroll, and the switch stays inside the brand', async ({ page }) => {
+test('on a phone the room is one column with no sideways scroll, and the PLAN and BUILD tabs take a row of their own under the brand', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await pair(page);
   await page.goto('/plan');
@@ -165,7 +166,8 @@ test('on a phone the room is one column with no sideways scroll, and the switch 
       doc: box('#plan-doc'),
       side: box('#plan-side'),
       brand: box('.command-bar__brand'),
-      rooms: box('.room-switch'),
+      rooms: box('#command-bar > .room-tabs'),
+      picker: box('#plan-picker-mount'),
       send: box('#plan-send'),
     };
   });
@@ -175,22 +177,34 @@ test('on a phone the room is one column with no sideways scroll, and the switch 
   expect(geometry.side.top).toBeGreaterThanOrEqual(geometry.doc.bottom - 1);
   expect(Math.abs(geometry.doc.left - geometry.talk.left)).toBeLessThanOrEqual(1);
   expect(geometry.send.right).toBeLessThanOrEqual(390);
-  expect(geometry.rooms.top).toBeGreaterThanOrEqual(geometry.brand.top);
-  expect(geometry.rooms.bottom).toBeLessThanOrEqual(geometry.brand.bottom + 1);
+  // The tabs under the brand, the picker under the tabs.
+  expect(geometry.rooms.top).toBeGreaterThanOrEqual(geometry.brand.bottom);
+  expect(geometry.picker.top).toBeGreaterThanOrEqual(geometry.rooms.bottom);
 });
 
-/** Every 20px from 360 to 1920: no tagline, and the PLAN | BUILD switch in
- * its place adds no row to the PLAN bar (#693). */
+/** Every 20px from 360 to 1920, and each side of the bar's breakpoints:
+ * the PLAN bar's rows (#693). The tabs share the brand's row from 720px
+ * and take a full row of their own below it; the plan picker shares row 1
+ * from 1024px, even with the longest name a plan takes, and takes a row of
+ * its own below; the theme toggle keeps the brand's row; nothing
+ * overflows. One row is the tabs' 44px with the bar's padding and edge,
+ * at most 6px taller than the 38px row the bar had before them. */
 async function sweepPlanBar(page: Page, label: string): Promise<void> {
-  for (let width = 360; width <= 1920; width += 20) {
+  const widths = [...Array.from({ length: 79 }, (_, step) => 360 + step * 20), 719, 1023].sort((a, b) => a - b);
+  for (const width of widths) {
     await page.setViewportSize({ width, height: 900 });
     const bar = await barFootprint(page);
     expect(bar.tagline, `${label}, ${width}px: no tagline`).toBe(false);
-    expect(bar.height, `${label}, ${width}px: no row added to the bar with main's brand`).toBeLessThanOrEqual(bar.main);
+    const rows = width >= 1024 ? [['brand', 'tabs', 'picker', 'buttons']]
+      : width >= 720 ? [['brand', 'tabs', 'buttons'], ['picker']]
+        : [['brand', 'buttons'], ['tabs'], ['picker']];
+    expect(bar.rows, `${label}, ${width}px: the bar's rows`).toEqual(rows);
+    if (rows.length === 1) expect(bar.height, `${label}, ${width}px: one row`).toBeLessThanOrEqual(64);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth), `${label}, ${width}px: no sideways scroll`).toBe(true);
   }
 }
 
-test('the PLAN | BUILD switch never adds a row to the PLAN bar, with one short plan name or one of 80 characters, at 360–1920px (#693)', async ({ page }) => {
+test('the PLAN bar keeps the tabs on the brand\'s row from 720px and the picker from 1024px, with one short plan name or one of 80 characters, at 360–1920px (#693)', async ({ page }) => {
   await pair(page);
   await page.goto('/plan');
   await startPlan(page, 'Pantry Pal');
@@ -239,25 +253,201 @@ test('resizing the paired BUILD window from 360 to 1920px and back raises no win
   expect(await page.evaluate(() => (window as unknown as { windowErrors: string[] }).windowErrors)).toEqual([]);
 });
 
-test('on a phone PLAN and BUILD each take a tap 24px tall or more, and the switch is drawn as before', async ({ page }) => {
+interface TabsGeometry {
+  readonly nav: { readonly left: number; readonly top: number; readonly width: number; readonly height: number };
+  readonly tabs: ReadonlyArray<{ readonly left: number; readonly top: number; readonly width: number; readonly height: number }>;
+  readonly brand: { readonly right: number; readonly bottom: number };
+  readonly bar: { readonly left: number; readonly top: number; readonly width: number; readonly padLeft: number; readonly padRight: number; readonly padTop: number; readonly columnGap: number };
+  readonly overflow: boolean;
+}
+
+/** Where the PLAN and BUILD tabs are drawn on a page, with what places them. */
+async function tabsGeometry(page: Page): Promise<TabsGeometry> {
+  return page.evaluate(() => {
+    const bar = document.getElementById('command-bar')!;
+    const nav = bar.querySelector<HTMLElement>(':scope > nav.room-tabs')!;
+    const box = (el: Element) => {
+      const b = el.getBoundingClientRect();
+      return { left: b.left, top: b.top, width: b.width, height: b.height };
+    };
+    const brand = bar.querySelector('.command-bar__brand')!.getBoundingClientRect();
+    const style = getComputedStyle(bar);
+    return {
+      nav: box(nav),
+      tabs: [...nav.querySelectorAll('a')].map(box),
+      brand: { right: brand.right, bottom: brand.bottom },
+      bar: {
+        ...box(bar),
+        padLeft: parseFloat(style.paddingLeft),
+        padRight: parseFloat(style.paddingRight),
+        padTop: parseFloat(style.paddingTop),
+        columnGap: parseFloat(style.columnGap),
+      },
+      overflow: document.documentElement.scrollWidth > document.documentElement.clientWidth,
+    };
+  });
+}
+
+test('the PLAN and BUILD tabs are in the same place at the same size on BUILD and PLAN at every width: right after the brand, never shrinking, and on a phone a full-width row of their own, half each (#693)', async ({ page }) => {
+  // PLAN with a plan and two cards (the picker in its widest reading), and
+  // BUILD paired with its health pill drawn, side by side in one browser.
+  await planWithCards(page, 'Pantry Pal');
+  await expect(page.locator('#plan-picker option:checked')).toHaveText('Pantry Pal · 2 for you');
+  const build = await page.context().newPage();
+  await build.goto('/');
+  await expect(build.locator('#command-health')).toBeVisible();
+  let wide: number | null = null;
+  const widths = [1920, 1720, 1719, 1512, 1440, 1366, 1280, 1100, 1099, 1024, 1023, 1000, 880, 879, 800, 768, 720, 719, 700, 641, 640, 561, 560, 430, 390, 360];
+  for (const width of widths) {
+    await page.setViewportSize({ width, height: 900 });
+    await build.setViewportSize({ width, height: 900 });
+    const onBuild = await tabsGeometry(build);
+    const onPlan = await tabsGeometry(page);
+    // Nothing jumps when the owner switches rooms.
+    expect({ nav: onPlan.nav, tabs: onPlan.tabs }, `${width}px: PLAN's tabs where BUILD's are`).toEqual({ nav: onBuild.nav, tabs: onBuild.tabs });
+    expect([onBuild.overflow, onPlan.overflow], `${width}px: no sideways scroll`).toEqual([false, false]);
+    const [plan, buildTab] = onBuild.tabs;
+    expect([plan!.height, buildTab!.height], `${width}px: 44px tall`).toEqual([44, 44]);
+    expect(plan!.width, `${width}px: the two tabs one width`).toBe(buildTab!.width);
+    expect(buildTab!.left - (plan!.left + plan!.width), `${width}px: side by side`).toBeCloseTo(8, 1);
+    if (width >= 720) {
+      // Row 1, right after the brand, at the top of the bar.
+      expect(onBuild.nav.left, `${width}px: right after the brand`).toBeCloseTo(onBuild.brand.right + onBuild.bar.columnGap, 1);
+      expect(onBuild.nav.top, `${width}px: at the top of the bar`).toBeCloseTo(onBuild.bar.top + onBuild.bar.padTop, 1);
+      // The rest of the bar gives way; the tabs never shrink.
+      wide ??= onBuild.nav.width;
+      expect(onBuild.nav.width, `${width}px: the tabs keep their width`).toBe(wide);
+      expect(plan!.width, `${width}px: roomy`).toBeGreaterThanOrEqual(120);
+    } else {
+      // A full-width row of their own under the brand, half each.
+      expect(onBuild.nav.top, `${width}px: under the brand`).toBeGreaterThanOrEqual(onBuild.brand.bottom);
+      expect(onBuild.nav.left, `${width}px: from the bar's left edge`).toBeCloseTo(onBuild.bar.left + onBuild.bar.padLeft, 1);
+      expect(onBuild.nav.width, `${width}px: the bar's full width`).toBeCloseTo(onBuild.bar.width - onBuild.bar.padLeft - onBuild.bar.padRight, 1);
+      expect(plan!.width, `${width}px: half each`).toBeCloseTo((onBuild.nav.width - 8) / 2, 1);
+    }
+  }
+  await build.close();
+});
+
+/** WCAG contrast of two computed `rgb()` colours. */
+function contrast(a: string, b: string): number {
+  const luminance = (rgb: string): number => {
+    const [r, g, b2] = (rgb.match(/[\d.]+/gu) ?? []).slice(0, 3).map((part) => {
+      const channel = Number(part) / 255;
+      return channel <= 0.03928 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
+    });
+    return 0.2126 * r! + 0.7152 * g! + 0.0722 * b2!;
+  };
+  const [high, low] = [luminance(a), luminance(b)].sort((x, y) => y - x);
+  return (high! + 0.05) / (low! + 0.05);
+}
+
+test('the tabs read as the main choice: big, heavy, an icon each; the current one minion yellow and pressed in, the other raised with hover and press; the ink focus ring; 4.5:1 text in light and dark; no motion under reduced motion (#693)', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await pair(page);
+  const look = (tab: 'plan' | 'build') => page.evaluate((room) => {
+    const link = document.querySelector<HTMLElement>(`#command-bar .room-tabs a[data-room="${room}"]`)!;
+    const style = getComputedStyle(link);
+    const icon = link.querySelector<HTMLElement>('.room-tabs__icon')!;
+    const ink = getComputedStyle(document.documentElement).getPropertyValue('--ink').trim();
+    const probe = document.createElement('span');
+    probe.style.color = ink;
+    document.body.append(probe);
+    const inkRgb = getComputedStyle(probe).color;
+    probe.remove();
+    return {
+      current: link.getAttribute('aria-current'),
+      height: link.getBoundingClientRect().height,
+      fontSize: style.fontSize,
+      fontWeight: Number(style.fontWeight),
+      icon: icon.getBoundingClientRect().width > 0 && icon.getAttribute('aria-hidden') === 'true',
+      border: `${style.borderTopWidth} ${style.borderTopStyle}`,
+      color: style.color,
+      background: style.backgroundColor,
+      shadow: style.boxShadow,
+      transform: style.transform,
+      outline: `${style.outlineWidth} ${style.outlineStyle} ${style.outlineColor} ${style.outlineOffset}`,
+      ink: inkRgb,
+    };
+  }, tab);
+  const yellow = 'rgb(255, 213, 74)';
+  for (const theme of ['light', 'dark'] as const) {
+    await page.evaluate((value) => localStorage.setItem('gru-theme', value), theme);
+    for (const [address, current, other] of [['/', 'build', 'plan'], ['/plan', 'plan', 'build']] as const) {
+      await page.goto(address);
+      await page.mouse.move(900, 700);
+      const on = await look(current);
+      const off = await look(other);
+      const label = `${theme} ${address}`;
+      for (const tab of [on, off]) {
+        expect({ height: tab.height, fontSize: tab.fontSize, heavy: tab.fontWeight >= 800, icon: tab.icon, border: tab.border }, label)
+          .toEqual({ height: 44, fontSize: '16px', heavy: true, icon: true, border: '3px solid' });
+        expect(contrast(tab.color, tab.background), `${label}: ${tab.current ?? 'other'} text contrast`).toBeGreaterThanOrEqual(4.5);
+      }
+      // The current one: filled minion yellow and pressed in (an inner
+      // shadow, no drop shadow) — the shape says it too, not colour alone.
+      expect(on.current, label).toBe('page');
+      expect(on.background, label).toBe(yellow);
+      expect(on.shadow, `${label}: one inner shadow and nothing else`).toMatch(/^rgba?\([^)]*\) \d+px \d+px 0px 0px inset$/u);
+      // The other: a raised card-coloured button with a hard drop shadow.
+      expect(off.current, label).toBeNull();
+      expect(off.background, label).not.toBe(yellow);
+      expect(off.shadow, label).not.toMatch(/inset/u);
+      expect(off.shadow, label).toMatch(/3px 4px 0px/u);
+      // Hover lifts it; a press pushes it in.
+      const otherTab = page.locator(`#command-bar .room-tabs a[data-room="${other}"]`);
+      await otherTab.hover();
+      await expect.poll(async () => (await look(other)).transform, `${label}: hover lifts`).toBe('matrix(1, 0, 0, 1, -1, -1)');
+      const hovered = await look(other);
+      expect(contrast(hovered.color, hovered.background), `${label}: hovered text contrast`).toBeGreaterThanOrEqual(4.5);
+      await page.mouse.down();
+      await expect.poll(async () => (await look(other)).transform, `${label}: a press pushes in`).toBe('matrix(1, 0, 0, 1, 2, 2)');
+      expect((await look(other)).shadow, `${label}: pressed shadow`).toMatch(/1px 2px 0px/u);
+      // Let go off the tab: no click, no navigation.
+      await page.mouse.move(900, 700);
+      await page.mouse.up();
+      await expect(page).toHaveURL(new RegExp(`${address === '/' ? '/$' : '/plan$'}`, 'u'));
+      // The keyboard's focus: the page's ink ring around the tab.
+      await otherTab.focus();
+      await page.keyboard.press('Shift+Tab');
+      await page.keyboard.press('Tab');
+      await expect(otherTab).toBeFocused();
+      const focused = await look(other);
+      expect(focused.outline, `${label}: the ink ring`).toBe(`3px solid ${focused.ink} 2px`);
+    }
+  }
+  // Under reduced motion the tabs do not move: hover and press keep them in place.
+  await page.evaluate(() => localStorage.setItem('gru-theme', 'light'));
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.goto('/');
+  const plan = page.locator('#command-bar .room-tabs a[data-room="plan"]');
+  await plan.hover();
+  expect((await look('plan')).transform, 'reduced motion: no lift').toBe('none');
+  await page.mouse.down();
+  expect((await look('plan')).transform, 'reduced motion: no push').toBe('none');
+  await page.mouse.move(900, 700);
+  await page.mouse.up();
+});
+
+test('on a phone PLAN and BUILD each take a tap as tall as the tab, 44px, across half the bar', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   for (const address of ['/', '/plan']) {
     await page.goto(address);
-    const rooms = await page.evaluate(() => [...document.querySelectorAll<HTMLElement>('#command-bar .room-switch__room')].map((room) => {
+    const rooms = await page.evaluate(() => [...document.querySelectorAll<HTMLElement>('#command-bar .room-tabs a')].map((room) => {
       const box = room.getBoundingClientRect();
       const x = box.left + box.width / 2;
-      // Every pixel row through the middle of the room that a tap there reaches.
+      // Every pixel row through the middle of the tab that a tap there reaches.
       let taps = 0;
       for (let y = Math.floor(box.top) - 20; y <= Math.ceil(box.bottom) + 20; y += 1) {
         const hit = document.elementFromPoint(x, y + 0.5);
         if (hit !== null && room.contains(hit)) taps += 1;
       }
-      return { room: room.textContent, taps, drawn: box.height, switch: room.parentElement!.getBoundingClientRect().height };
+      return { room: room.querySelector('.room-tabs__name')!.textContent, taps, width: box.width };
     }));
     expect(rooms.map((room) => room.room), address).toEqual(['PLAN', 'BUILD']);
     for (const room of rooms) {
-      expect(room.taps, `${address} ${room.room}: tap height`).toBeGreaterThanOrEqual(24);
-      expect({ drawn: room.drawn, switch: room.switch }, `${address} ${room.room}: drawn`).toEqual({ drawn: 14, switch: 18 });
+      expect(room.taps, `${address} ${room.room}: tap height`).toBeGreaterThanOrEqual(44);
+      expect(room.width, `${address} ${room.room}: half the bar`).toBeGreaterThanOrEqual((390 - 2 * 12 - 8) / 2 - 1);
     }
   }
 });

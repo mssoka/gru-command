@@ -259,18 +259,19 @@ owns the numbers; CSS mirrors them):
   a dimmed board (scrim).
 - **< 900px — single column:** board-first (SPEC ruling 11) with the
   rail stacked below; the FAB opens the bottom-sheet chat. The command bar
-  wraps: the health pill sits on its own row. Below 800px ROUND steps
-  aside; on a phone (≤ 640px) RADAR does too unless the board socket is lost (stale,
-  reconnecting or offline, until it reopens) — then it returns after the
-  buttons, on a row of its own, in its warning or alert colour; the
-  compact buttons always share the brand's row, so the bar stays sticky:
-  the brand row, then the health pill with its chips and any checks that
-  need a look.
+  wraps: the health pill sits on its own row. Below 1024px ROUND steps
+  aside, and below 880px RADAR does too unless the board socket is lost
+  (stale, reconnecting or offline, until it reopens) — then it returns
+  under the tabs, on a row of its own, in its warning or alert colour.
+  Below 720px the PLAN and BUILD tabs take a full-width row of their own,
+  half each; the compact buttons always share the brand's row, so the bar
+  stays sticky: the brand row, the tabs, then the health pill with its
+  chips and any checks that need a look.
 
 The **global command bar** (cockpit rework, owner-approved 2026-10-17) is
 the only sticky chrome above the board column, at every width (inside the
 column, the section shortcut strip and the band heads pin under it): the
-logo badge with the title and, under it, the **PLAN | BUILD** switch
+logo badge with the title, the **PLAN** and **BUILD** tabs
 (see [the Plan room page](#the-plan-room-page)), two mono pills — **RADAR** (the board socket's state; its dot is
 the connection dot) and **ROUND** (the top live/pending review round,
 dashed `NO ROUND` when none) — the **health pill**, then the owner-chime
@@ -279,12 +280,16 @@ board socket only; the chat socket's state is the chat pane's ONLINE
 badge. No Chat/Board lens toggle (v6.1): chat is always docked on desktop
 and the FAB owns mobile chat. The bar wraps by fit rather than at a fixed
 width (so page zoom and a narrow pane wrap it too, never overflow it), and
-its measured height feeds the sticky offsets whenever it changes. Below
-1100px the health pill takes its own row; below 800px, where the brand,
-both pills and the buttons cannot share a row, ROUND steps aside (the
-REVIEWS card names the top round), so the brand, RADAR and the buttons
-keep row 1. RADAR and ROUND hold one width whatever they read, so a
-reconnect or a round going live never reflows the bar.
+its measured height feeds the sticky offsets whenever it changes. Where
+row 1 runs out, the rest gives way in this order and the tabs last: below
+1720px the health pill takes its own row (on row 1 it needs about 680px
+to stay on one line); below 1024px, where the brand, the tabs, both pills
+and the buttons cannot share a row, ROUND steps aside (the REVIEWS card
+names the top round); below 880px RADAR does too, as on a phone; below
+720px the tabs take a row of their own. From 1720px the bar is one row,
+63px (the tabs' 44px, 6px taller than the 38px pieces it had before).
+RADAR and ROUND hold one width whatever they read, so a reconnect or a
+round going live never reflows the bar.
 
 The **health pill** (a group named “System health”) carries the system
 checks (deploy, Silas, verify, disk, cure) in one line, the ones that need
@@ -565,19 +570,26 @@ Two section-truth rules keep the bands honest (2026-09-29):
 
 ## The Plan room page
 
-Planning never happens in the Gru chat. The top bar's **PLAN | BUILD**
-switch, under the title on both bars, names the two rooms; it takes the
-place of main's decorative tagline, which is gone. Each room takes a tap
-26px tall (6px above and below it), drawn and laid out as before. The bar
-is laid out by the stylesheet alone, so it never changes as the window is
-resized. The title and the 18px switch fit inside the logo's 38px, so the
-brand is as tall as main's. From 561px it is narrower than main's (the
-tagline was wider than the switch), so BUILD's bar can come out a row
-shorter than main's. A sweep of 360–1920px every 4px against main's build
-(324d4b20), on the mock's board and with a busy wake chip, found BUILD
-taller at 1100–1104px only, by 4px: there the health pill shares the
-brand's row and, with the brand's spare width, wraps its readings onto
-taller lines.
+Planning never happens in the Gru chat. The top bar of both pages names
+the two rooms with two big tabs of their own, **🗺️ PLAN** and
+**🔨 BUILD**, right after the brand (which is only the logo and the
+title, centred on the logo), in a `nav` named Rooms. They are the main
+choice on the page: 44px tall, 16px heavy text with an icon each, an ink
+outline on a card fill. The current one (`aria-current="page"`) is filled
+minion yellow and pressed in — an inner shadow, no drop shadow — so its
+shape says it as well as its colour; the other is raised with a hard
+shadow, lifts 1px under the pointer and pushes in 2px on a press, and the
+keyboard's focus gets the page's ink ring. The movement is a transform
+alone and none under reduced motion. Their text keeps at least 4.5:1 in
+light and dark, hovered too. The tabs sit in the same place at the same
+size on both pages at every width, so nothing moves when the owner
+switches rooms: only the brand comes before them, they hold to the top of
+row 1, and they never shrink — the rest of the bar gives way first (on
+BUILD the health pill, then the pills; on PLAN the plan picker, which
+takes its own row below 1024px). Below 720px they take a full-width row
+of their own under the brand and the buttons, half each. Both pages
+measure the bar into `--chrome-h` (`web/src/ui/chrome-height.ts`), so
+what sticks or scrolls under it follows its height.
 BUILD is the cockpit at `/`, untouched; PLAN is a page of its own,
 `web/plan.html`, at `/plan` and `/plan/<planId>`. Each room is a plain
 link, so PLAN opens in a second tab or on a phone, and a plan's address
@@ -641,7 +653,7 @@ whose card types the client uses too.
 `web/src/lib/plan-deck.ts`, styled by `web/src/styles/plan-deck.css`) is
 mounted by the page with `mountPlanDeck` into a dialog layer over the
 page: a solid backdrop, everything outside the dialog inert (the top
-bar's PLAN | BUILD links and theme toggle too), the focus on the card, and
+bar's PLAN and BUILD tabs and theme toggle too), the focus on the card, and
 Close, Done or Escape to put it away (the focus goes back to **Answer the
 deck**, or to Waiting on you when nothing waits). What the owner typed
 and did not send stays for the next time that plan's deck opens, so
@@ -686,8 +698,8 @@ and her cards during her turn, so `plan` events arrive while she thinks;
 while the stream is up it, not a read, says what her turn is doing. A dropped stream
 reconnects after 1, 2, 5, 10, then every 15 seconds; a tab that wakes or
 comes back online reopens it at once. Below 1100px the three panes stack
-in one column; on a phone the picker takes its own row and the deck the
-whole screen.
+in one column; below 1024px the picker takes its own row in the top bar,
+and on a phone the deck takes the whole screen.
 
 ## Tests
 
@@ -725,7 +737,15 @@ whole screen.
   about a card, park, change, lock in her pick with the stamp, Change from
   the end screen, the Decided list), a dark-theme watch that nothing in
   the deck fades, and the phone layout against the mock's plan routes
-  (`web/mock/plans.ts`).
+  (`web/mock/plans.ts`). It also measures the PLAN and BUILD tabs on `/`
+  and `/plan` side by side at every breakpoint's edges from 360 to
+  1920px (same place, same size, right after the brand, a full row half
+  each below 720px), their look and states in light and dark (44px, 16px
+  heavy, the yellow pressed-in current tab, hover and press, the ink
+  ring, 4.5:1, none of it moving under reduced motion), and the PLAN
+  bar's rows with a short and an 80-character plan name;
+  `ui/room-tabs.test.ts` pins both pages' markup and
+  `ui/chrome-height.test.ts` the bar's measure.
 - E2E (`npm run e2e`, Playwright, serial, two projects):
   - **mock** — the dev-only mock via vite preview: pair → chat → streamed
     reply, reload keeps history, socket-drop recovery, mobile sheet,
