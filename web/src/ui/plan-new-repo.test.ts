@@ -93,8 +93,9 @@ describe('the repository GC creates, before the press', () => {
     expect(r.actions.checkRepository).toHaveBeenCalledWith('pantry-pal', null);
     expect(r.$<HTMLInputElement>('#plan-new-repo-name').value).toBe('pantry-pal');
     expect(r.$('#plan-new-repo-sentence').textContent).toBe('GC will create a private repository, pantry-pal, on GitHub as mona, when you approve.');
-    // One host: nothing to pick.
+    // One host: nothing to pick. No steps before the press.
     expect(r.$('#plan-new-repo-host').hidden).toBe(true);
+    expect(r.$('.plan-new-repo__steps').hidden).toBe(true);
     // Approve can go: every heist ticked, the set-up first, in the new repository.
     expect(r.$('.plan-waves__why-wait').textContent).toBe('');
     expect(r.$('.plan-waves__go').getAttribute('aria-disabled')).toBeNull();
@@ -155,6 +156,7 @@ describe('the repository GC creates, after the press', () => {
     const r = rig();
     r.draw({ build: buildView({ ...fresh, creating: { approvalId: 'v3-1', name: 'pantry-pal', host: 'github.com', step: 'push', startedAt: 't' } }) });
     await r.settle();
+    expect(r.$('.plan-new-repo__steps').hidden).toBe(false);
     const steps = [...r.mount.querySelectorAll<HTMLElement>('.plan-new-repo__step')];
     expect(steps.map((step) => [step.textContent, step.className.replace('plan-new-repo__step ', '')])).toEqual(NEW_REPO_STEP_WORDS.map((entry, index) => [entry.words, index < 5 ? 'is-done' : index === 5 ? 'is-now' : 'is-next']));
     expect(steps[5]?.getAttribute('aria-current')).toBe('step');
