@@ -180,6 +180,14 @@ test('on a phone the room is one column with no sideways scroll, and the PLAN an
   // The tabs under the brand, the picker under the tabs.
   expect(geometry.rooms.top).toBeGreaterThanOrEqual(geometry.brand.bottom);
   expect(geometry.picker.top).toBeGreaterThanOrEqual(geometry.rooms.bottom);
+  // The conversation leaves room for the bar as drawn, three rows here: the
+  // page measures it (#693), as BUILD does, rather than guess 72px.
+  const chrome = () => page.evaluate(() => ({
+    measured: getComputedStyle(document.documentElement).getPropertyValue('--chrome-h').trim(),
+    drawn: `${document.getElementById('command-bar')!.offsetHeight}px`,
+  }));
+  await expect.poll(async () => { const now = await chrome(); return now.measured === now.drawn; }).toBe(true);
+  expect(parseFloat((await chrome()).measured)).toBeGreaterThan(72);
 });
 
 /** Every 20px from 360 to 1920, and each side of the bar's breakpoints:
