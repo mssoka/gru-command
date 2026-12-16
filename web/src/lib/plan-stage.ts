@@ -6,7 +6,8 @@
  * Plan room's strip read one rule.
  */
 
-import { hasVisibleCharacters, type PlanShapeName } from './board-protocol.js';
+import type { PlanShapeName } from './board-protocol.js';
+import { hasVisibleCharacters } from './visible-text.js';
 
 export type PlanStage = 'shape' | 'decide' | 'build';
 
@@ -50,8 +51,9 @@ export function planStage(facts: PlanStageFacts): PlanStage {
 }
 
 /** Where a step is: passed, the stage itself, still in motion beside it
- * (Margo drafts on while cards wait), or ahead. */
-export type PlanStepState = 'done' | 'now' | 'going' | 'next';
+ * (Margo drafts on while cards wait), ahead, or held where an archived
+ * plan was left (nothing on it moves again). */
+export type PlanStepState = 'done' | 'now' | 'going' | 'next' | 'held';
 
 /** A step's colour, with the board's meanings: green passed, yellow in
  * motion, coral a question for the owner, quiet listed with no alarm,
@@ -71,28 +73,54 @@ export interface PlanStepView extends PlanStageStep {
  * "not started" until Margo draws a Blueprint and "drafting" until it is
  * agreed, also while cards wait (she drafts on with her picks); Decide
  * counts the cards that wait; Build plan is "next up" once the Blueprint
- * is agreed.
+ * is agreed. An archived plan takes no more changes, so nothing on it is
+ * in motion (`archivedStepTable`).
  */
 export function planStepTable(facts: PlanStepFacts): readonly PlanStepView[] {
+  if (!facts.planning) return archivedStepTable(facts);
   const stage = planStage(facts);
   const agreed = facts.shape === 'agreed';
   const drawn = facts.blueprintRevision > 0;
-  const shape = ((): Pick<PlanStepView, 'state' | 'tone' | 'word'> => {
+  const shape = ((): StepLook => {
     if (agreed) return { state: 'done', tone: 'done', word: 'agreed' };
     if (!drawn) return { state: stage === 'shape' ? 'now' : 'next', tone: 'dash', word: 'not started' };
     return { state: stage === 'shape' ? 'now' : 'going', tone: 'work', word: 'drafting' };
   })();
-  const decide = ((): Pick<PlanStepView, 'state' | 'tone' | 'word'> => {
-    if (facts.openQuestions > 0) {
-      return facts.planning
-        ? { state: 'now', tone: 'alert', word: `${facts.openQuestions} for you` }
-        : { state: 'now', tone: 'quiet', word: `${facts.openQuestions} left open` };
-    }
+  const decide = ((): StepLook => {
+    if (facts.openQuestions > 0) return { state: 'now', tone: 'alert', word: `${facts.openQuestions} for you` };
     return agreed ? { state: 'done', tone: 'done', word: 'none waiting' } : { state: 'next', tone: 'dash', word: 'none waiting' };
   })();
-  const build: Pick<PlanStepView, 'state' | 'tone' | 'word'> = agreed
+  const build: StepLook = agreed
     ? { state: 'now', tone: 'work', word: 'next up' }
     : { state: 'next', tone: 'dash', word: 'not yet' };
+  return steps(shape, decide, build);
+}
+
+type StepLook = Pick<PlanStepView, 'state' | 'tone' | 'word'>;
+
+/**
+ * An archived plan, as it was left: no step is the stage or in motion, so
+ * nothing is yellow and none is current. Shape is `agreed` (green) when the
+ * Blueprint was agreed, `not agreed` (quiet) when it was drawn and never
+ * agreed, `not started` when it never was; Decide lists the cards left
+ * open (quiet, never coral: they take no answer); Build plan is `not yet`.
+ */
+function archivedStepTable(facts: PlanStepFacts): readonly PlanStepView[] {
+  const agreed = facts.shape === 'agreed';
+  const shape: StepLook = agreed
+    ? { state: 'done', tone: 'done', word: 'agreed' }
+    : facts.blueprintRevision > 0
+      ? { state: 'held', tone: 'quiet', word: 'not agreed' }
+      : { state: 'held', tone: 'dash', word: 'not started' };
+  const decide: StepLook = facts.openQuestions > 0
+    ? { state: 'held', tone: 'quiet', word: `${facts.openQuestions} left open` }
+    : agreed
+      ? { state: 'done', tone: 'done', word: 'none waiting' }
+      : { state: 'held', tone: 'dash', word: 'none waiting' };
+  return steps(shape, decide, { state: 'held', tone: 'dash', word: 'not yet' });
+}
+
+function steps(shape: StepLook, decide: StepLook, build: StepLook): readonly PlanStepView[] {
   const [shapeStep, decideStep, buildStep] = PLAN_STAGE_STEPS as readonly [PlanStageStep, PlanStageStep, PlanStageStep];
   return [{ ...shapeStep, ...shape }, { ...decideStep, ...decide }, { ...buildStep, ...build }];
 }
@@ -101,8 +129,19 @@ export function planStepTable(facts: PlanStepFacts): readonly PlanStepView[] {
  * a visible character may show nothing, so it is drawn as words instead. */
 export const UNNAMED_PLAN = 'A plan with no name';
 
+/** The same words inside a sentence ("Margo has 1 question on a plan with
+ * no name"), where a capital would read as a typo. */
+export const UNNAMED_PLAN_IN_TEXT = 'a plan with no name';
+
+/** The name where it stands alone (the band's link). */
 export function planDisplayName(name: string): string {
   return hasVisibleCharacters(name) ? name : UNNAMED_PLAN;
+}
+
+/** The name inside running text: a headline, a list's accessible name, a
+ * button's title. */
+export function planNameInText(name: string): string {
+  return hasVisibleCharacters(name) ? name : UNNAMED_PLAN_IN_TEXT;
 }
 
 /** "1 question" / "4 questions". */

@@ -92,9 +92,10 @@ describe('where this stands', () => {
       'Shape:done:agreed/done', 'Decide:done:none waiting/done', 'Build plan:now:next up/work',
     ]);
     expect(rowsOf(view([], documentRevision('agreed')))).toEqual(['Shape:done:agreed/done', 'Decide:done:none waiting/done', 'Build plan:now:next up/work']);
-    // An archived plan's open cards take no answer: listed, never coral.
+    // An archived plan is held as it was left: its open cards take no
+    // answer (listed, never coral), and nothing is in motion.
     expect(rowsOf(view([card('a')], documentRevision('drafting'), 'archived'))).toEqual([
-      'Shape:going:drafting/work', 'Decide:now:1 left open/quiet', 'Build plan:next:not yet/dash',
+      'Shape:held:not agreed/quiet', 'Decide:held:1 left open/quiet', 'Build plan:held:not yet/dash',
     ]);
     // A phase-1 Markdown Blueprint has no shape: Shape or Decide.
     const markdown = { planId: PLAN, revision: 1, createdAt: 't', format: 1, body: '# Pantry Pal' } as PlanBlueprintJson;
@@ -122,6 +123,7 @@ function room(options: { deckAsked?: boolean; path?: string | null; views?: Map<
     stream: vi.fn((_planId: string, _onEvent: (event: PlanStreamEventJson) => void, _signal: AbortSignal) => new Promise<void>(() => undefined)),
   };
   let path: string | null = options.path === undefined ? PLAN : options.path;
+  const stored: string[] = [];
   const router = { current: () => path, go: vi.fn((planId: string) => { path = planId; }), listen: vi.fn() };
   const root = document.createElement('div');
   const pickerRoot = document.createElement('div');
@@ -131,13 +133,13 @@ function room(options: { deckAsked?: boolean; path?: string | null; views?: Map<
     pickerRoot,
     client: client as unknown as PlanRoomClient,
     router,
-    storage: { getItem: () => null, setItem: () => undefined },
+    storage: { getItem: () => null, setItem: (key: string, value: string) => { stored.push(`${key}=${value}`); } },
     mountDeck,
     onUnauthorized: vi.fn(),
     reconnectDelaysMs: [0],
     ...(options.deckAsked === undefined ? {} : { deckAsked: options.deckAsked }),
   });
-  return { page, root, mounts, views, view$ };
+  return { page, root, mounts, views, view$, stored };
 }
 
 describe('the Plan room page: the strip and the deck the address asks for', () => {
@@ -166,6 +168,17 @@ describe('the Plan room page: the strip and the deck the address asks for', () =
     r.views.set(PLAN, view([card('data-storage', 'answered')], documentRevision('agreed')));
     await r.page.show(PLAN);
     expect(steps()).toEqual(['shape:done::done:Shapeagreed', 'decide:done::done:Decidenone waiting', 'build:now:step:work:Build plannext up']);
+    // Archived as it stood: held, no step current, nothing yellow.
+    r.views.set(PLAN, { ...view([card('data-storage', 'answered')], documentRevision('agreed')), plan: { ...record(PLAN, 'Pantry Pal', 'archived'), blueprintRevision: 1 } });
+    await r.page.show(PLAN);
+    expect(steps()).toEqual(['shape:done::done:Shapeagreed', 'decide:done::done:Decidenone waiting', 'build:held::dash:Build plannot yet']);
+    expect(strip.querySelectorAll('[aria-current]')).toHaveLength(0);
+    // An archived plan that was still drafting, with a card left open.
+    r.views.set(PLAN, view([card('data-storage'), card('sign-in', 'answered')], documentRevision('drafting'), 'archived'));
+    await r.page.show(PLAN);
+    expect(steps()).toEqual(['shape:held::quiet:Shapenot agreed', 'decide:held::quiet:Decide1 left open', 'build:held::dash:Build plannot yet']);
+    expect(strip.querySelectorAll('[aria-current]')).toHaveLength(0);
+    expect(strip.querySelectorAll('.plan-stage__chip[data-tone="work"], .plan-stage__chip[data-tone="alert"]')).toHaveLength(0);
   });
 
   it('opens the deck after the first read when the address asked for it, once, and only for the plan it names', async () => {
@@ -240,6 +253,14 @@ describe('the Plan room page: the strip and the deck the address asks for', () =
     release(slow.views.get(PLAN)!);
     await Promise.all([starting, moving]);
     expect(slow.page.shownPlanId).toBe(OTHER);
+    expect(slow.mounts).toHaveLength(0);
+    // The stale read leaves no trace: the plan the room reopens next time
+    // is the one the owner moved to.
+    expect(slow.stored.at(-1)).toBe(`gru-plan-last=${OTHER}`);
+    expect(slow.root.querySelector('#plan-stage [data-step="decide"] .plan-stage__chip')?.textContent).toBe('none waiting');
+    // And the deck the address asked for went with the move: back on the
+    // named plan, it stays shut.
+    await slow.page.show(PLAN);
     expect(slow.mounts).toHaveLength(0);
   });
 });

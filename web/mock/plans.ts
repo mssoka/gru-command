@@ -37,7 +37,7 @@ import type {
   PlanTurnJson,
   PlanViewQuestionJson,
 } from '../src/lib/plan-client.js';
-import { hasVisibleCharacters } from '../src/lib/board-protocol.js';
+import { hasVisibleCharacters } from '../src/lib/visible-text.js';
 import { pantryPalDocument } from './plan-examples.js';
 
 const PREFIX = '/api/plans';

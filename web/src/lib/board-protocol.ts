@@ -1,4 +1,5 @@
 import type { MailboxSnapshot, MailboxItem } from '../../../src/gru-mailbox/types.js';
+import { hasVisibleCharacters } from './visible-text.js';
 export type MailboxView = MailboxSnapshot;
 export type MailboxItemView = MailboxItem;
 /**
@@ -964,15 +965,10 @@ export function parseBoardServerFrame(raw: unknown): BoardServerFrame | null {
   return null;
 }
 
-/** True when the value carries at least one visible character: zero-width
- * and format controls (Unicode Cf), controls (Cc), and combining marks
- * (M) do not count — mirror of the ledger's visibility rule, so a
- * server that somehow persisted an invisible-only name is rejected here
- * instead of rendering an empty card. (The ledger's 100-code-unit length
- * ceiling is not mirrored; the rail shortens for display anyway.) */
-export function hasVisibleCharacters(value: string): boolean {
-  return value.replace(/[\p{Cf}\p{Cc}\p{M}\s]/gu, '') !== '';
-}
+// The ledger's visibility rule (web/src/lib/visible-text.ts): a server
+// that somehow persisted an invisible-only job display name is rejected
+// here instead of rendering an empty card. (The ledger's 100-code-unit
+// length ceiling is not mirrored; the rail shortens for display anyway.)
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null;

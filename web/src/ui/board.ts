@@ -114,7 +114,17 @@ import {
   type OwnerPrRow,
   type OwnerProposalRow,
 } from '../lib/owner-band.js';
-import { PLAN_ROOM_HREF, planDisplayName, planRoomHref, planStage, planStepTable, plansBand, plansBandShown, questionCount } from '../lib/plan-stage.js';
+import {
+  PLAN_ROOM_HREF,
+  planDisplayName,
+  planNameInText,
+  planRoomHref,
+  planStage,
+  planStepTable,
+  plansBand,
+  plansBandShown,
+  questionCount,
+} from '../lib/plan-stage.js';
 // The planner's working name lives in one place, the deck's state module.
 import { PLANNER_NAME } from '../lib/plan-deck.js';
 import type { NotificationDecisionView, OwnerPrMediaCoverageView, OwnerPrMediaItemView, OwnerPrMediaView, PlanBoardView } from '../lib/board-protocol.js';
@@ -687,12 +697,12 @@ export class BoardView {
     this.measureNav();
   }
 
-  /** Focus key of the control the operator is on (inside the job list or
-   * the strip), or null when focus is elsewhere. */
+  /** Focus key of the control the operator is on (inside the job list,
+   * the PLANS band or the strip), or null when focus is elsewhere. */
   private captureFocusKey(): string | null {
     const active = document.activeElement;
     if (!(active instanceof HTMLElement)) return null;
-    if (!this.mount.contains(active) && !this.boardNav.contains(active)) return null;
+    if (!this.mount.contains(active) && !this.boardNav.contains(active) && !this.plansMount.contains(active)) return null;
     return active.dataset.focusKey ?? null;
   }
 
@@ -728,12 +738,22 @@ export class BoardView {
     if (key === null) return;
     for (const node of [
       ...this.mount.querySelectorAll<HTMLElement>('[data-focus-key]'),
+      ...this.plansMount.querySelectorAll<HTMLElement>('[data-focus-key]'),
       ...this.boardNav.querySelectorAll<HTMLElement>('[data-focus-key]'),
     ]) {
       if (node.dataset.focusKey === key) {
         node.focus();
         return;
       }
+    }
+    // The PLANS band and its shortcut come and go with the plans (every
+    // other shortcut always exists): a plan that left the band hands the
+    // focus to All plans; with the band gone, it goes to the next
+    // shortcut along, IN FLIGHT.
+    if (key === `nav:${PLANS_NAV_ID}` || key.startsWith('plans:')) {
+      const all = this.plansMount.querySelector<HTMLElement>('.board-plans__all'); // a hidden band is empty
+      (key.startsWith('plans:') && all !== null ? all : this.boardNav.querySelector<HTMLElement>('.board-nav__link[data-nav="in-flight"]'))?.focus();
+      return;
     }
     // The exact control is gone. Focus must land somewhere intentional,
     // never on <body> (Perkins r1 blocker 7 / r2 warning): a section
@@ -1669,7 +1689,7 @@ export class BoardView {
     const body = el('div', 'board-owner__plan-body');
     const open = el('a', 'pp-btn board-owner__plan-open', 'Open the deck');
     open.href = row.deckHref;
-    open.title = `Opens ${planDisplayName(row.plan.name)} in the Plan room with ${questionCount(row.plan.openQuestions)} ready, one at a time`;
+    open.title = `Opens ${planNameInText(row.plan.name)} in the Plan room with ${questionCount(row.plan.openQuestions)} ready, one at a time`;
     if (surface === 'band') open.dataset.actionId = row.actionId;
     else open.dataset.focusKey = `bell:${row.actionId}`;
     body.append(el('p', 'board-owner__plan-consequence', PLAN_ROW_CONSEQUENCE), open);
@@ -1685,9 +1705,8 @@ export class BoardView {
   private renderPlans(snapshot: BoardSnapshot): void {
     const mount = this.plansMount;
     const plans = snapshot.plans;
-    const focusKey = document.activeElement instanceof HTMLElement && mount.contains(document.activeElement)
-      ? document.activeElement.dataset.focusKey ?? null
-      : null;
+    // The focus on a control here is put back with the rest of the board's
+    // (captureFocusKey / restoreFocusKey), after the strip is drawn.
     if (!plansBandShown(plans)) {
       mount.hidden = true;
       mount.replaceChildren();
@@ -1707,7 +1726,6 @@ export class BoardView {
       line.setAttribute('role', 'status');
       line.append(el('span', '', `The plans could not be read, so questions from ${PLANNER_NAME} may be waiting. Open them in the Plan room.`), all);
       mount.replaceChildren(head, line);
-      this.refocusPlans(focusKey);
       return;
     }
     mount.dataset.state = 'listed';
@@ -1721,17 +1739,6 @@ export class BoardView {
     foot.append(all);
     if (band.more > 0) foot.append(el('span', 'lbl board-plans__more', `+${band.more} more`));
     mount.replaceChildren(head, rows, foot);
-    this.refocusPlans(focusKey);
-  }
-
-  private refocusPlans(focusKey: string | null): void {
-    if (focusKey === null) return;
-    for (const node of this.plansMount.querySelectorAll<HTMLElement>('[data-focus-key]')) {
-      if (node.dataset.focusKey === focusKey) {
-        node.focus();
-        return;
-      }
-    }
   }
 
   /** One plan: its name (the whole row opens it in the Plan room) and its
@@ -1747,7 +1754,7 @@ export class BoardView {
     name.href = planRoomHref(plan.id);
     name.dataset.focusKey = `plans:${plan.id}`;
     const stages = el('ol', 'board-plan__stages');
-    stages.setAttribute('aria-label', `Where ${shown} stands`);
+    stages.setAttribute('aria-label', `Where ${planNameInText(plan.name)} stands`);
     // The strip's table (planStepTable): the chip shows the step, a tick
     // once passed and the count while cards wait; the step's words follow
     // for a screen reader, as the strip shows them.

@@ -251,7 +251,10 @@ and — as the last-attached handler — terminates unclaimed upgrade paths
   plan's name is the one exception: it takes any text the ledger reads
   back from `plans.name`, so a row stored before names needed a visible
   character never refuses the board; the band and the FOR YOU row draw
-  such a name as "A plan with no name". The board engine reads the plans
+  such a name as "A plan with no name" ("a plan with no name" inside a
+  sentence). Focus on a plan name that leaves the band moves to **All
+  plans**; when the band or its **Plans** shortcut goes with the focus in
+  it, the focus moves to the **In flight** shortcut, never to the page. The board engine reads the plans
   still in planning on every snapshot, in one statement that leaves
   archived plans out in SQL (an archived row costs nothing and cannot
   fail the read), and every plan write appends a `plan.*` event, so a new

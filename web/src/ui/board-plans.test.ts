@@ -144,8 +144,12 @@ describe('the PLANS band', () => {
     const name = rows()[0]?.querySelector<HTMLAnchorElement>('a.board-plan__name');
     expect(name?.textContent).toBe('A plan with no name');
     expect(name?.classList.contains('board-plan__name--unnamed')).toBe(true);
-    expect(rows()[0]?.querySelector('ol')?.getAttribute('aria-label')).toBe('Where A plan with no name stands');
-    expect(document.querySelector('#board-owner .board-owner__plan-headline')?.textContent).toBe('Margo has 1 question on A plan with no name');
+    // Inside a sentence the words take no capital.
+    expect(rows()[0]?.querySelector('ol')?.getAttribute('aria-label')).toBe('Where a plan with no name stands');
+    expect(document.querySelector('#board-owner .board-owner__plan-headline')?.textContent).toBe('Margo has 1 question on a plan with no name');
+    expect(document.querySelector<HTMLAnchorElement>('#board-owner a.board-owner__plan-open')?.title).toBe(
+      'Opens a plan with no name in the Plan room with 1 question ready, one at a time',
+    );
     view.render(snapshot([plan('named', { name: 'Pantry Pal' })]));
     expect(rows()[0]?.querySelector('a.board-plan__name')?.classList.contains('board-plan__name--unnamed')).toBe(false);
   });
@@ -172,6 +176,10 @@ describe('the PLANS band', () => {
     expect(navIds()).toEqual(['for-you', 'in-flight', 'pipeline', 'for-gru', 'settled', 'cold']);
     view.render(snapshot());
     expect(navIds()).not.toContain('plans');
+    // Every plan in planning counts, not only the five the band shows.
+    view.render(snapshot(['a', 'b', 'c', 'd', 'e', 'f', 'g'].map((id) => plan(id))));
+    expect(document.querySelector('#board-nav .board-nav__link[data-nav="plans"]')?.textContent).toBe('Plans7');
+    expect(document.getElementById('board-plans-head')?.textContent).toBe('PLANS7 in planning');
   });
 
   it('is hidden with no plan and when the server sends no plans block, and says so when it could not read them', () => {
@@ -205,6 +213,47 @@ describe('the PLANS band', () => {
     rows()[1]?.querySelector<HTMLAnchorElement>('a')?.focus();
     view.render({ ...board, plans: [plan('b', { name: 'Beta', updatedAt: minutesAgo(50) }), plan('a', { name: 'Alpha' }), plan('c')] });
     expect(document.activeElement?.textContent).toBe('Beta');
+  });
+
+  it('hands the focus to "All plans" when the plan it was on leaves the band', () => {
+    const view = new BoardView(() => {});
+    view.render(snapshot([plan('a', { name: 'Alpha' }), plan('b', { name: 'Beta' })]));
+    rows()[1]?.querySelector<HTMLAnchorElement>('a.board-plan__name')?.focus();
+    expect(document.activeElement?.textContent).toBe('Beta');
+    view.render(snapshot([plan('a', { name: 'Alpha' })]));
+    expect(document.activeElement?.classList.contains('board-plans__all')).toBe(true);
+    // The same when the push says the plans could not be read.
+    view.render(snapshot([plan('a', { name: 'Alpha' })]));
+    rows()[0]?.querySelector<HTMLAnchorElement>('a.board-plan__name')?.focus();
+    view.render(snapshot(null));
+    expect(document.activeElement?.closest('.board-plans__unreadable')).not.toBeNull();
+  });
+
+  it('hands the focus to the IN FLIGHT shortcut when the band goes with the focus in it, or the PLANS shortcut goes', () => {
+    const view = new BoardView(() => {});
+    const inFlight = (): boolean => document.activeElement === document.querySelector('#board-nav .board-nav__link[data-nav="in-flight"]');
+    // A plan's name, then no plan left.
+    view.render(snapshot([plan('a')]));
+    rows()[0]?.querySelector<HTMLAnchorElement>('a.board-plan__name')?.focus();
+    view.render(snapshot([]));
+    expect(band().hidden).toBe(true);
+    expect(inFlight()).toBe(true);
+    // All plans, then a server with no plans block.
+    view.render(snapshot([plan('a')]));
+    band().querySelector<HTMLAnchorElement>('.board-plans__all')?.focus();
+    view.render(snapshot());
+    expect(inFlight()).toBe(true);
+    // The PLANS shortcut itself, then no plan left.
+    view.render(snapshot([plan('a')]));
+    document.querySelector<HTMLAnchorElement>('#board-nav .board-nav__link[data-nav="plans"]')?.focus();
+    expect(document.activeElement?.getAttribute('data-nav')).toBe('plans');
+    view.render(snapshot([]));
+    expect(inFlight()).toBe(true);
+    // Focus elsewhere stays where it is.
+    view.render(snapshot([plan('a')]));
+    document.querySelector<HTMLAnchorElement>('#board-nav .board-nav__link[data-nav="settled"]')?.focus();
+    view.render(snapshot([]));
+    expect(document.activeElement?.getAttribute('data-nav')).toBe('settled');
   });
 
   it('keeps the focus on "All plans" across a push, and when the push says the plans could not be read', () => {

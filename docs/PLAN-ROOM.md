@@ -149,11 +149,21 @@ the band and the strip both draw; nothing in it claims more than GC knows:
 | Step | Says | Colour |
 | --- | --- | --- |
 | Shape | `not started` until Margo draws a Blueprint; `drafting` until it is agreed, also while cards wait (she drafts on with her picks); `agreed` | dashed; yellow; green |
-| Decide | `N for you` while cards wait (`N left open` on an archived plan, which the band never shows); `none waiting` otherwise | coral (quiet); dashed, green once agreed |
+| Decide | `N for you` while cards wait; `none waiting` otherwise | coral; dashed, green once agreed |
 | Build plan | `not yet` until the Blueprint is agreed, then `next up` | dashed; yellow |
 
+An archived plan takes no more changes, so its strip (the band never shows
+one) holds each step where the plan was left: no step is current and
+nothing is yellow. Shape says `agreed` (green), `not agreed` (quiet) when a
+Blueprint was drawn and never agreed, or `not started` (dashed); Decide says
+`N left open` (quiet: those cards take no answer) or `none waiting`; Build
+plan says `not yet` (dashed).
+
 The band shows each step's name, a tick once passed and the count while
-cards wait; the words follow for a screen reader. The strip shows the
+cards wait; the words follow for a screen reader. A name stored before
+names needed a visible character is drawn as "A plan with no name", and as
+"a plan with no name" inside a sentence (FOR YOU's row, its button's title,
+the band's list of steps). The strip shows the
 words. Neither has hover text: what a step means is in its words.
 
 ## The planner

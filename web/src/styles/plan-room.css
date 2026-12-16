@@ -289,7 +289,8 @@
 .plan-doc__empty { margin: 0; color: var(--muted); font-size: 14px; }
 
 /* ── Where this stands (#693 phase 2): Shape, Decide, Build plan, each with
-   a dot (passed green, now yellow, ahead empty) and a chip saying what it
+   a dot (passed green, now yellow, ahead empty, held quiet on an archived
+   plan) and a chip saying what it
    holds — green passed, yellow in motion, coral a question for the owner,
    dashed nothing yet. ── */
 .plan-stage {
@@ -312,6 +313,8 @@
 .plan-stage__step[data-state='now'] .plan-stage__dot,
 .plan-stage__step[data-state='going'] .plan-stage__dot { background: var(--work); }
 .plan-stage__step[data-state='next'] .plan-stage__name { color: var(--muted); }
+/* An archived plan's steps hold where it was left: a quiet dot, never yellow. */
+.plan-stage__step[data-state='held'] .plan-stage__dot { background: var(--soft); border-color: var(--muted); }
 .plan-stage__chip[data-tone='work'] { background: var(--work); color: var(--on-state); }
 .plan-stage__chip[data-tone='done'] { background: var(--done); color: var(--on-state); }
 .plan-stage__chip[data-tone='alert'] { background: var(--alert); color: var(--on-state); }

@@ -32,7 +32,7 @@ import { OWNER_NO_RECOMMENDATION_PREFIX, ownerNoticeGuidance, type OwnerNoticeGu
 import { LESSONS_PROPOSAL_KIND, type BoardSnapshot, type NotificationDecisionView, type NotificationView, type OwnerPrView, type PlanBoardView } from './board-protocol.js';
 // The planner's working name lives in one place, the deck's state module.
 import { PLANNER_NAME } from './plan-deck.js';
-import { planDisplayName, planRoomHref, questionCount } from './plan-stage.js';
+import { planNameInText, planRoomHref, questionCount } from './plan-stage.js';
 
 /** What the owner must actually do for a notice-only kind — structured copy,
  * never parsed out of notification prose (prose is display data, not
@@ -154,7 +154,7 @@ export function ownerPlanRows(plans: readonly PlanBoardView[] | null | undefined
           actionId: `owner-plan:${plan.id}`,
           ts: plan.oldestWaitingAt,
           plan,
-          headline: `${PLANNER_NAME} has ${questionCount(plan.openQuestions)} on ${planDisplayName(plan.name)}`,
+          headline: `${PLANNER_NAME} has ${questionCount(plan.openQuestions)} on ${planNameInText(plan.name)}`,
           deckHref: planRoomHref(plan.id, true),
         }]
       : [],

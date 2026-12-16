@@ -1,8 +1,10 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { planIdFromPath } from '../ui/plan-room.js';
 import {
   deckAsked,
   planDisplayName,
+  planNameInText,
   planRoomHref,
   planStage,
   planStepTable,
@@ -52,7 +54,6 @@ describe('plan stage', () => {
     expect(table({ shape: 'agreed', openQuestions: 0, blueprintRevision: 4 })).toEqual([
       'Shape:done:done:agreed', 'Decide:done:done:none waiting', 'Build plan:now:work:next up',
     ]);
-    expect(table({ shape: 'drafting', openQuestions: 3, blueprintRevision: 1, planning: false })[1]).toBe('Decide:now:quiet:3 left open');
     // Exactly one step is the stage, and it is the stage planStage reads.
     for (const facts of [
       { shape: null, openQuestions: 0, blueprintRevision: 0 },
@@ -64,6 +65,47 @@ describe('plan stage', () => {
     }
   });
 
+  it('holds an archived plan where it was left: nothing current, nothing yellow, its open cards quiet', () => {
+    const archived = (facts: { shape: 'drafting' | 'agreed' | null; openQuestions: number; blueprintRevision: number }): string[] =>
+      planStepTable({ ...facts, planning: false }).map((step) => `${step.label}:${step.state}:${step.tone}:${step.word}`);
+    // Never drawn.
+    expect(archived({ shape: null, openQuestions: 0, blueprintRevision: 0 })).toEqual([
+      'Shape:held:dash:not started', 'Decide:held:dash:none waiting', 'Build plan:held:dash:not yet',
+    ]);
+    expect(archived({ shape: null, openQuestions: 2, blueprintRevision: 0 })).toEqual([
+      'Shape:held:dash:not started', 'Decide:held:quiet:2 left open', 'Build plan:held:dash:not yet',
+    ]);
+    // Drawn and never agreed: a document, or phase 1's Markdown.
+    expect(archived({ shape: 'drafting', openQuestions: 0, blueprintRevision: 3 })).toEqual([
+      'Shape:held:quiet:not agreed', 'Decide:held:dash:none waiting', 'Build plan:held:dash:not yet',
+    ]);
+    expect(archived({ shape: 'drafting', openQuestions: 1, blueprintRevision: 3 })).toEqual([
+      'Shape:held:quiet:not agreed', 'Decide:held:quiet:1 left open', 'Build plan:held:dash:not yet',
+    ]);
+    expect(archived({ shape: null, openQuestions: 1, blueprintRevision: 1 })).toEqual([
+      'Shape:held:quiet:not agreed', 'Decide:held:quiet:1 left open', 'Build plan:held:dash:not yet',
+    ]);
+    // Agreed, then archived.
+    expect(archived({ shape: 'agreed', openQuestions: 0, blueprintRevision: 4 })).toEqual([
+      'Shape:done:done:agreed', 'Decide:done:done:none waiting', 'Build plan:held:dash:not yet',
+    ]);
+    for (const facts of [
+      { shape: null, openQuestions: 0, blueprintRevision: 0 },
+      { shape: 'drafting', openQuestions: 2, blueprintRevision: 1 },
+      { shape: 'agreed', openQuestions: 0, blueprintRevision: 2 },
+    ] as const) {
+      const steps = planStepTable({ ...facts, planning: false });
+      expect(steps.filter((step) => step.state === 'now' || step.state === 'going' || step.tone === 'work' || step.tone === 'alert')).toEqual([]);
+    }
+  });
+
+  it('loads none of the board protocol at run time, so the Plan room page does not download the snapshot validator', () => {
+    const source = readFileSync(new URL('./plan-stage.ts', import.meta.url), 'utf8');
+    const imports = [...source.matchAll(/^import\s+(type\s+)?[^;]*?from\s+'([^']+)';/gmu)].map((match) => `${match[1] === undefined ? 'value' : 'type'}:${match[2]}`);
+    expect(imports).toContain('type:./board-protocol.js');
+    expect(imports.filter((entry) => entry.startsWith('value:') && entry.includes('board-protocol'))).toEqual([]);
+  });
+
   it('shows the band for a plan, or to say the plans could not be read; never for none or an old server', () => {
     expect(plansBandShown([1])).toBe(true);
     expect(plansBandShown(null)).toBe(true);
@@ -71,10 +113,15 @@ describe('plan stage', () => {
     expect(plansBandShown(undefined)).toBe(false);
   });
 
-  it('draws a name with nothing visible as words, and any other name as it is', () => {
+  it('draws a name with nothing visible as words, capitalised only where it stands alone, and any other name as it is', () => {
     expect(planDisplayName('Pantry Pal')).toBe('Pantry Pal');
     expect(planDisplayName('é')).toBe('é');
-    for (const blank of ['', '   ', '\u200b', '\u2060', '\u0301', '\u200d\u200b']) expect(planDisplayName(blank)).toBe(UNNAMED_PLAN);
+    expect(planNameInText('Pantry Pal')).toBe('Pantry Pal');
+    for (const blank of ['', '   ', '\u200b', '\u2060', '\u0301', '\u200d\u200b']) {
+      expect(planDisplayName(blank)).toBe(UNNAMED_PLAN);
+      expect(planNameInText(blank)).toBe('a plan with no name');
+    }
+    expect(UNNAMED_PLAN).toBe('A plan with no name');
   });
 
   it('opens a plan, or its deck, at an address the Plan room reads back as that plan', () => {
