@@ -5,7 +5,7 @@ import { canonical, digest, IntakeError, type IntakeReadback, type IntakeReviewR
 import type { PipelineService } from '../dispatch/pipeline.js';
 import type { LedgerApi } from '../ledger/api.js';
 import type { PipelineEntryRecord } from '../ledger/pipeline.js';
-import { PlanError, type PlanBuildApproval, type PlanViewQuestion } from '../ledger/plans.js';
+import { PlanError, type PlanBuildApproval, type PlanRepoCreated, type PlanRepoFailed, type PlanViewQuestion } from '../ledger/plans.js';
 import type { BlueprintDocument, BuildHeist } from './blueprint-doc.js';
 import { buildHolds, holdWords, joinNames, type BuildHold } from './build-plan.js';
 import {
@@ -22,6 +22,7 @@ import {
   setUpHeistKey,
   type PlanBuildSource,
 } from './build-slice.js';
+import { NewRepoError, suggestRepoName, type NewRepoCheck, type NewRepoService, type NewRepoStep } from './new-repo.js';
 
 /**
  * The owner approves a plan's build (#693 phase 3, docs/PLAN-ROOM.md, "From
@@ -63,6 +64,7 @@ export const BUILD_ERROR_STATUS = {
   build_too_large: 413,
   build_interrupted: 503,
   build_refused: 409,
+  build_repository: 409,
 } as const;
 export type BuildErrorCode = keyof typeof BUILD_ERROR_STATUS;
 
@@ -85,7 +87,8 @@ export class BuildHandoffError extends Error {
 export interface BuildHandoffOptions {
   readonly ledger: Pick<LedgerApi,
     | 'getPlanView' | 'getPlanBlueprint' | 'planBuildSource' | 'recordPlanBuildApproval' | 'listPlanBuildApprovals' | 'recordPlanNotice' | 'listPlans'
-    | 'listApprovedIntakeReviews' | 'getIntakeReview' | 'getJob'>;
+    | 'listApprovedIntakeReviews' | 'getIntakeReview' | 'getJob'
+    | 'recordPlanRepoCreated' | 'recordPlanRepoFailed' | 'latestPlanRepoFailure' | 'planRepoCreation'>;
   readonly intake: Pick<IntakeService, 'previewPlan' | 'read'>;
   readonly approval: Pick<IntakeApprovalService, 'review' | 'approve'>;
   readonly pipeline: Pick<PipelineService, 'entry' | 'cancel'>;
@@ -96,6 +99,31 @@ export interface BuildHandoffOptions {
   readonly busy: () => string | null;
   /** A FEED row (routing `fyi`), posted once per id. */
   readonly notify: (row: { readonly id: string; readonly title: string }) => void;
+  /** Creates the repository of a plan that has none, inside its approval
+   * (src/plans/new-repo.ts). Without it such a plan can't be built. */
+  readonly newRepo?: Pick<NewRepoService, 'check' | 'create'>;
+  readonly now?: () => Date;
+}
+
+/** A repository GC is creating for a plan now: the step it is on. Held in
+ * memory: the ledger records how it ended. */
+export interface RepoCreating {
+  readonly approvalId: string;
+  readonly name: string;
+  readonly host: string;
+  readonly step: NewRepoStep;
+  readonly startedAt: string;
+}
+
+/** A plan that has no repository, or got one from GC: what the page shows
+ * about it. */
+export interface NewRepositoryView {
+  /** A name from the plan's, for the page's field. */
+  readonly suggested: string;
+  readonly creating: RepoCreating | null;
+  /** How the newest try ended, while the plan has no repository. */
+  readonly failure: PlanRepoFailed | null;
+  readonly created: PlanRepoCreated | null;
 }
 
 /** How a heist of the newest version stands against what was handed over,
@@ -151,6 +179,8 @@ export interface BuildView {
    * copy handed over already reads as this version. */
   readonly blueprintFile: { readonly path: string; readonly current: boolean };
   readonly approvals: readonly PlanBuildApproval[];
+  /** Null for a plan built in a repository GC did not create for it. */
+  readonly newRepository: NewRepositoryView | null;
 }
 
 /** A heist the approval handed over, with its pipeline entry. */
@@ -180,6 +210,9 @@ export interface BuildHandoff {
    * in the answer to her Blueprint. Empty without a build plan. */
   limits(planId: string): readonly BuildLimit[];
   approve(planId: string, body: Readonly<Record<string, unknown>>): Promise<BuildApproved>;
+  /** Before the press, only reading: whether GC can create the plan's
+   * repository under `name` (on `host`, or the one it would choose). */
+  repository(planId: string, name: string, host: string | null): Promise<NewRepoCheck>;
   /** At GC's start: finish the newest approval of each open plan that an
    * interruption cut off after intake recorded it. A plan that could not be
    * finished says why (`error`); the others still are. */
@@ -220,9 +253,11 @@ interface ApproveBody {
   readonly sha256: string;
   readonly selected: readonly string[];
   readonly blueprintFile: boolean;
+  /** The repository GC creates for a plan that has none. */
+  readonly repository: { readonly name: string; readonly host: string } | null;
 }
 
-const BODY_FIELDS = ['surface', 'revision', 'sha256', 'selected', 'blueprintFile'];
+const BODY_FIELDS = ['surface', 'revision', 'sha256', 'selected', 'blueprintFile', 'repository'];
 
 function parseBody(body: Readonly<Record<string, unknown>>): ApproveBody {
   if (body['surface'] !== BUILD_SURFACE) {
@@ -237,7 +272,16 @@ function parseBody(body: Readonly<Record<string, unknown>>): ApproveBody {
     throw new PlanError('plan_invalid', 'selected lists the heists you ticked, by key, each once');
   }
   if (typeof blueprintFile !== 'boolean') throw new PlanError('plan_invalid', 'blueprintFile says whether GC puts a copy of the plan in the repository: true or false');
-  return { revision, sha256, selected: selected as string[], blueprintFile };
+  return { revision, sha256, selected: selected as string[], blueprintFile, repository: parseRepository(body['repository']) };
+}
+
+function parseRepository(value: unknown): ApproveBody['repository'] {
+  if (value === undefined) return null;
+  const shape = 'repository names the one GC creates for a plan without one: {"name": "pantry-pal", "host": "github.com"}';
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) throw new PlanError('plan_invalid', shape);
+  const { name, host, ...rest } = value as Record<string, unknown>;
+  if (typeof name !== 'string' || typeof host !== 'string' || Object.keys(rest).length > 0 || name === '' || host === '') throw new PlanError('plan_invalid', shape);
+  return { name, host: host.toLowerCase() };
 }
 
 /** The approval id of a request: what the owner read and ticked, and the
@@ -411,8 +455,11 @@ interface Effect {
 
 export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
   const { ledger } = options;
+  const now = options.now ?? (() => new Date());
   /** One approval of a plan at a time. */
   const queues = new Map<string, Promise<unknown>>();
+  /** The repositories GC is creating now, by plan. */
+  const creating = new Map<string, RepoCreating>();
 
   function stateOf(repoPath: string, planId: string): BuildState {
     const reviews = ledger.listApprovedIntakeReviews(repoPath, planId);
@@ -544,6 +591,7 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
       repo: view.plan.repo,
       holds: doc === null ? [] : buildHolds(doc, cardsOf(view.questions)),
       approvals: ledger.listPlanBuildApprovals(planId),
+      newRepository: newRepositoryOf(planId, view.plan),
     };
     if (doc === null || doc.build === null) return { ...base, limits: [], heists: [], dropped: [], blueprintFile: { path, current: false } };
     const source = ledger.planBuildSource(planId, view.blueprint!.revision);
@@ -568,6 +616,46 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
       ...base, limits: limitsOf(source), heists, dropped,
       blueprintFile: { path, current: handoverOf(state, identities, BLUEPRINT_FILE_HEIST) === 'handed-over' },
     };
+  }
+
+  function newRepositoryOf(planId: string, plan: { readonly name: string; readonly repo: string | null }): NewRepositoryView | null {
+    const created = ledger.planRepoCreation(planId);
+    if (plan.repo !== null && created === null) return null;
+    return { suggested: suggestRepoName(plan.name), creating: creating.get(planId) ?? null, failure: ledger.latestPlanRepoFailure(planId), created };
+  }
+
+  async function repository(planId: string, name: string, host: string | null): Promise<NewRepoCheck> {
+    const { plan } = ledger.getPlanView(planId);
+    if (plan.repo !== null) throw new BuildHandoffError('build_repository', `${plan.name} is built in ${plan.repo} already.`);
+    if (options.newRepo === undefined) throw new BuildHandoffError('build_refused', 'this service does not create repositories', {}, 503);
+    return options.newRepo.check({ planId, planName: plan.name, name, host });
+  }
+
+  /** Create the plan's repository, inside its approval: the step it is on
+   * is in the build view while it runs; how it ended is in the ledger, a
+   * failure in one line for the page and FOR YOU. */
+  async function createRepository(planId: string, planName: string, approvalId: string, wanted: { readonly name: string; readonly host: string }): Promise<{ readonly name: string; readonly path: string }> {
+    const service = options.newRepo;
+    if (service === undefined) throw new BuildHandoffError('build_no_repository', `${planName} has no repository yet, and this service does not create repositories.`);
+    const progress = (step: NewRepoStep): void => {
+      creating.set(planId, { approvalId, name: wanted.name, host: wanted.host, step, startedAt: creating.get(planId)?.startedAt ?? now().toISOString() });
+    };
+    progress('check');
+    try {
+      const made = await service.create({ planId, planName, approvalId, name: wanted.name, host: wanted.host }, progress);
+      ledger.recordPlanRepoCreated({ planId, approvalId, name: made.name, host: made.host, account: made.account, url: made.url, commit: made.commit, backup: made.backup }, now().toISOString());
+    } catch (error) {
+      if (error instanceof BuildHandoffError || error instanceof PlanError) throw error;
+      const step = error instanceof NewRepoError ? error.step : creating.get(planId)?.step ?? 'check';
+      const words = error instanceof NewRepoError ? error.message : `GC couldn't create ${wanted.name}: ${error instanceof Error ? error.message : String(error)}`;
+      ledger.recordPlanRepoFailed({ planId, approvalId, name: wanted.name, host: wanted.host, step, words });
+      throw new BuildHandoffError('build_repository', words, { step, name: wanted.name, host: wanted.host });
+    } finally {
+      creating.delete(planId);
+    }
+    const path = options.repoPath(wanted.name);
+    if (path === null) throw new BuildHandoffError('build_repository', `GC created ${wanted.name}, but does not manage it yet: try again.`, { step: 'manage', name: wanted.name, host: wanted.host });
+    return { name: wanted.name, path };
   }
 
   function limits(planId: string): readonly BuildLimit[] {
@@ -713,19 +801,27 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
     const view = ledger.getPlanView(planId);
     const { plan } = view;
     if (plan.status === 'archived') throw new PlanError('plan_archived', `plan "${plan.name}" is archived and takes no more changes`);
-    if (plan.repo === null) throw new BuildHandoffError('build_no_repository', `${plan.name} has no repository yet, so its build can't start.`);
-    const repo = repoOf(planId);
-    if (repo === null) throw new BuildHandoffError('build_no_repository', `${plan.name}'s repository, ${plan.repo}, is not one GC manages now, so its build can't start.`);
+    // A plan without a repository gets one in its approval, once every
+    // other check has passed: the owner names it on the page.
+    const wanted = plan.repo === null ? input.repository : null;
+    if (plan.repo === null && wanted === null) {
+      throw new BuildHandoffError('build_no_repository', `${plan.name} has no repository yet: name it on the Plan page, and GC creates it when you approve.`);
+    }
+    if (plan.repo !== null && input.repository !== null && input.repository.name !== plan.repo) {
+      throw new BuildHandoffError('build_overtaken', `${plan.name} is built in ${plan.repo} now: read the plan again, then approve what is left.`);
+    }
+    let repo = plan.repo === null ? null : repoOf(planId);
+    if (plan.repo !== null && repo === null) throw new BuildHandoffError('build_no_repository', `${plan.name}'s repository, ${plan.repo}, is not one GC manages now, so its build can't start.`);
     const recorded = ledger.listPlanBuildApprovals(planId);
 
-    let state = stateOf(repo.path, planId);
+    let state = repo === null ? EMPTY_STATE : stateOf(repo.path, planId);
     const newest = state.reviews.at(-1);
     // The same approval again: the newest one, with the same version,
     // sha256, ticks and copy choice. While none of its heists failed, finish
     // what an interruption left (even after Margo wrote a newer version).
     const same = newest !== undefined && newest.requestId === approvalIdOf(input, state.reviews.at(-2)?.requestId ?? null);
     const newestIndex = state.reviews.length - 1;
-    if (same && !state.handed.some((item) => item.review === newestIndex && item.dead)) {
+    if (same && repo !== null && !state.handed.some((item) => item.review === newestIndex && item.dead)) {
       const done = finish(planId, repo, state, newestIndex, recorded.find((item) => item.approvalId === newest.requestId));
       const fallback = new Map(state.handed.map((item) => [item.key, item.title]));
       return { approval: done.approval, handedOver: handedOver(done.readback, done.titles, fallback), cancelled: done.cancelled, again: true, words: done.words };
@@ -802,6 +898,7 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
       throw new BuildHandoffError('build_selection', 'There is nothing to approve: every heist is handed over as it reads in this version, and the repository\'s copy is current.');
     }
     const failedAgain = planned.ticked.filter((key) => handover(key) === 'failed').map((key) => titles.get(key)!);
+    if (repo === null) repo = await createRepository(planId, plan.name, approvalId, wanted!);
 
     // An approval that only cancels (heists the version dropped, the copy
     // left out) hands nothing to intake.
@@ -898,7 +995,7 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
     return finished;
   }
 
-  return { view, limits, approve, finishInterrupted };
+  return { view, limits, approve, repository, finishInterrupted };
 }
 
 /** The words of an approval an interruption cut off. */

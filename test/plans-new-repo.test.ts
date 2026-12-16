@@ -2,12 +2,20 @@ import { execFileSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { createServer, type Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { PipelineService } from '../src/dispatch/pipeline.js';
+import { IntakeApprovalService } from '../src/intake/approval.js';
+import { IntakeService } from '../src/intake/service.js';
+import { createPlanServer } from '../src/plans/server.js';
+import { createLiveManagedRepoIntakeResolver, managedRepoPathByName } from '../src/repos/managed-names.js';
+import { ManagedRepoRegistry } from '../src/repos/registry.js';
 import { EventBus } from '../src/events/bus.js';
 import { LedgerApi } from '../src/ledger/api.js';
 import { LedgerDb } from '../src/ledger/db.js';
 import { PlanError } from '../src/ledger/plans.js';
-import { createBuildHandoff } from '../src/plans/build-handoff.js';
+import { BuildHandoffError, createBuildHandoff, type BuildHandoff } from '../src/plans/build-handoff.js';
 import { addManagedRepo, managedRepoAddProblem } from '../src/config-managed-repos.js';
 import { createNewRepoService, NEW_REPO_MARKER, NEW_REPO_STEPS, NewRepoError, suggestRepoName, type NewRepoService, type NewRepoStep } from '../src/plans/new-repo.js';
 import { assertNoRealHost, defaultSite, fakeCodeHost, type FakeCodeHost, type FakeSite } from './helpers/fake-code-host.js';
@@ -18,6 +26,7 @@ import {
   planBuildCapture,
   planBuildIntakePlan,
   planHeistBriefing,
+  SET_UP_ACCEPTANCE,
   SET_UP_SCOPE,
   SET_UP_VERIFICATION,
   type PlanBuildSource,
@@ -108,6 +117,7 @@ describe('a plan without a repository starts by setting one up', () => {
     const intake = planBuildIntakePlan(source, planBuildCapture(source));
     const setUp = intake.heists.find((heist) => heist.id === 'set-up')!;
     expect(setUp.scope.map((statement) => statement.text)).toEqual([SET_UP_SCOPE]);
+    expect(setUp.acceptance).toEqual([{ text: SET_UP_ACCEPTANCE, traces: [], clarification: true, requirementIds: [] }]);
     expect(setUp.verification.map((statement) => statement.text)).toContain(SET_UP_VERIFICATION);
     expect(SET_UP_SCOPE).toContain('.gru-command/worktree.toml');
     expect(SET_UP_SCOPE).toContain('.github/workflows/ on GitHub, .gitlab-ci.yml on GitLab');
@@ -163,7 +173,7 @@ interface Sandbox {
   readonly service: NewRepoService;
 }
 
-function sandbox(hosts?: Record<string, FakeSite>, origins: Readonly<Record<string, string>> = {}): Sandbox {
+function sandbox(hosts?: Record<string, FakeSite>, origins: Readonly<Record<string, string>> = {}, registry?: ManagedRepoRegistry): Sandbox {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'gc-new-repo-host-')));
   cleanups.push(() => rmSync(root, { recursive: true, force: true }));
   const workspace = join(root, 'workspace');
@@ -182,13 +192,13 @@ function sandbox(hosts?: Record<string, FakeSite>, origins: Readonly<Record<stri
   const env = { GRU_COMMAND_HOME: instance };
   const service = createNewRepoService({
     workspaceRoot: workspace,
-    managedRepos: () => managed,
+    managedRepos: () => registry?.names() ?? managed,
     gh: host.gh,
     glab: host.glab,
     git: host.git,
     configProblem: (name) => managedRepoAddProblem(configPath, name, { env, home: root }),
     addToConfig: (name) => addManagedRepo(configPath, name, { env, home: root, now: () => new Date('2026-12-16T12:00:00.000Z') }),
-    manage: (name) => { if (!managed.includes(name)) managed.push(name); },
+    manage: (name) => { if (!managed.includes(name)) managed.push(name); registry?.add(name); },
   });
   assertNoRealHost(host);
   return { root, workspace, configPath, host, managed, service };
@@ -368,5 +378,178 @@ describe('GC creates a plan\'s repository on the owner\'s approval', () => {
     expect((await both.service.check({ ...PLAN, name: 'pantry-pal', host: 'gitlab.com' })).words).toBe('GC will create a private repository, pantry-pal, on GitLab as mona-lab, when you approve.');
     // Its managed repository on GitLab is reached over ssh: so is the new one.
     expect((await create(both, [], 'pantry-pal', 'gitlab.com')).url).toBe('git@gitlab.com:mona-lab/pantry-pal.git');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Inside the owner's approval.
+// ---------------------------------------------------------------------------
+
+const TOKEN = 'new-repo-test-token';
+
+async function approvalFixture(document: Record<string, unknown> = pantryPalNewRepoDocument()) {
+  const registry = new ManagedRepoRegistry([]);
+  const box = sandbox(undefined, {}, registry);
+  const dataDir = join(box.root, 'data');
+  const db = new LedgerDb(dataDir);
+  const ledger = new LedgerApi(db.handle, { bus: new EventBus() });
+  const pipeline = new PipelineService({ ledger, dispatch: { dispatch: vi.fn(async () => ({ settled: Promise.resolve() })) }, capacity: () => ({ capacity: 1, occupied: 1, available: 0, queued: 0 }) });
+  const intake = new IntakeService({
+    dataDir, workspaceRoot: box.workspace, uploadsDir: join(dataDir, 'uploads'),
+    managedRepos: createLiveManagedRepoIntakeResolver(box.workspace, registry),
+    plans: (planId, revision) => planBuildCapture(ledger.planBuildSource(planId, revision)),
+  });
+  const approval = new IntakeApprovalService({ intake, ledger, pipeline });
+  /** Called at each step, after the hand-off recorded it. */
+  const atStep: { run: (step: NewRepoStep) => void | Promise<void> } = { run: () => {} };
+  const steps: (string | null)[] = [];
+  let build: BuildHandoff | null = null;
+  const planId = plan(ledger, document);
+  build = createBuildHandoff({
+    ledger, intake, approval, pipeline,
+    repoPath: (name) => managedRepoPathByName(box.workspace, registry.names(), name),
+    busy: () => null,
+    notify: () => {},
+    newRepo: {
+      check: box.service.check,
+      create: (input, onStep) => box.service.create(input, async (step) => {
+        onStep(step);
+        steps.push(build!.view(planId).newRepository?.creating?.step ?? null);
+        await atStep.run(step);
+      }),
+    },
+    now: () => new Date('2026-12-16T12:00:00.000Z'),
+  });
+  const plans = createPlanServer({
+    config: { auth: { token: TOKEN } },
+    isManagedRepo: (name) => registry.has(name),
+    ledger,
+    planner: {
+      say: () => { throw new Error('no planner in this test'); },
+      retry: () => { throw new Error('no planner in this test'); },
+      turnOf: () => ({ state: 'idle', partial: '' }),
+      subscribe: () => () => {},
+    },
+    build,
+  });
+  const server: Server = createServer((req, res) => {
+    const path = new URL(req.url ?? '/', 'http://localhost').pathname;
+    req.resume();
+    if (plans.requestHook(req, res, path)) return;
+    res.writeHead(404);
+    res.end('{}');
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  cleanups.unshift(() => { plans.dispose(); server.close(); pipeline.dispose(); db.close(); });
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const call = async (method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<{ status: number; body: Record<string, unknown> }> => {
+    const response = await fetch(`${base}${path}`, {
+      method, headers: { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }), ...(signal === undefined ? {} : { signal }),
+    });
+    return { status: response.status, body: (await response.json()) as Record<string, unknown> };
+  };
+  /** `repository` null: the body names none. */
+  const bodyOf = (selected: readonly string[], repository: Record<string, unknown> | null = { name: 'pantry-pal', host: 'github.com' }, blueprintFile = true) => {
+    const view = build!.view(planId);
+    return { surface: 'plan-room', revision: view.revision, sha256: view.sha256, selected, blueprintFile, ...(repository === null ? {} : { repository }) };
+  };
+  const approve = (selected: readonly string[], repository?: Record<string, unknown> | null, blueprintFile?: boolean) => build!.approve(planId, bodyOf(selected, repository, blueprintFile));
+  return { box, registry, ledger, pipeline, intake, build, planId, steps, atStep, call, bodyOf, approve };
+}
+
+async function handoffRefusal(run: Promise<unknown>): Promise<BuildHandoffError> {
+  try { await run; } catch (error) { if (error instanceof BuildHandoffError) return error; throw error; }
+  throw new Error('expected a refusal, and none came');
+}
+
+describe('the owner\'s approval creates the repository, then hands the heists over', () => {
+  it('names it before the press, creates it on the press with each step shown, and queues the set-up heist and the copy in it', async () => {
+    const f = await approvalFixture();
+    expect(f.build.view(f.planId)).toMatchObject({ repo: null, newRepository: { suggested: 'pantry-pal', creating: null, failure: null, created: null } });
+    const checked = await f.call('GET', `/api/plans/${f.planId}/build/repository?name=pantry-pal`);
+    expect(checked).toEqual({ status: 200, body: { check: expect.objectContaining({ ready: true, host: 'github.com', account: 'mona', words: 'GC will create a private repository, pantry-pal, on GitHub as mona, when you approve.' }) } });
+
+    const unnamed = await handoffRefusal(f.approve(['set-up'], null));
+    expect([unnamed.code, unnamed.message]).toEqual(['build_no_repository', 'Pantry Pal has no repository yet: name it on the Plan page, and GC creates it when you approve.']);
+    expect(posts(f.box)).toBe(0);
+
+    const approved = await f.approve(['set-up']);
+    expect(f.steps).toEqual(NEW_REPO_STEPS.map((entry) => entry.step));
+    expect(approved.handedOver.map((item) => item.key).sort()).toEqual([BLUEPRINT_FILE_HEIST, 'set-up']);
+    const view = f.build.view(f.planId);
+    expect(view.repo).toBe('pantry-pal');
+    expect(view.newRepository).toMatchObject({ creating: null, failure: null, created: { approvalId: approved.approval.approvalId, name: 'pantry-pal', host: 'github.com', account: 'mona', url: 'https://github.com/mona/pantry-pal.git' } });
+    expect(approved.approval.repo).toBe('pantry-pal');
+    expect(f.registry.has('pantry-pal')).toBe(true);
+    expect(f.ledger.listEventsAfter(0, { kinds: ['plan.repo-created'], limit: 10 }).map((event) => event.payload)).toEqual([
+      expect.objectContaining({ planId: f.planId, approvalId: approved.approval.approvalId, name: 'pantry-pal' }),
+    ]);
+    // The copy waits on the set-up, in the repository GC just made.
+    const rows = new Map(f.ledger.listPipelineEntries().map((row) => [row.title, row]));
+    expect([...rows.keys()].sort()).toEqual(['Put the Blueprint in the repository', 'Set up pantry-pal']);
+    expect(rows.get('Set up pantry-pal')).toMatchObject({ repo: 'pantry-pal', repoPath: join(f.box.workspace, 'pantry-pal'), prerequisites: [] });
+    expect(rows.get('Put the Blueprint in the repository')!.prerequisites).toEqual([expect.objectContaining({ id: rows.get('Set up pantry-pal')!.id, milestone: 'merged' })]);
+
+    // The same press again does nothing more.
+    const again = await f.approve(['set-up']);
+    expect(again.again).toBe(true);
+    expect(posts(f.box)).toBe(1);
+    // A press naming another repository for a plan that has one is refused.
+    expect((await handoffRefusal(f.approve(['shared-list'], { name: 'other', host: 'github.com' }))).code).toBe('build_overtaken');
+    assertNoRealHost(f.box.host);
+  });
+
+  it('checks everything else first: a held approval creates nothing', async () => {
+    const f = await approvalFixture(pantryPalAgreedDocument());
+    const held = await handoffRefusal(f.approve(['shared-list']));
+    expect(held.code).toBe('build_held');
+    expect(posts(f.box)).toBe(0);
+    expect(readdirSync(f.box.workspace)).toEqual([]);
+  });
+
+  it('a failure is one line for the page, recorded, nothing queued; Try again or another name finishes it', async () => {
+    const f = await approvalFixture();
+    f.box.host.update((state) => { state.hosts['github.com']!.forbidCreate = true; });
+    const failed = await handoffRefusal(f.approve(['set-up']));
+    expect([failed.code, failed.status, failed.message, failed.details]).toEqual([
+      'build_repository', 409, 'GitHub refused to create pantry-pal: your account may not create repositories there.', { step: 'remote', name: 'pantry-pal', host: 'github.com' },
+    ]);
+    expect(f.build.view(f.planId).newRepository?.failure).toMatchObject({ step: 'remote', name: 'pantry-pal', words: failed.message });
+    expect(f.ledger.listPipelineEntries()).toEqual([]);
+    expect(f.ledger.listPlanBuildApprovals(f.planId)).toEqual([]);
+    expect(f.registry.names()).toEqual([]);
+
+    // Taken on the host by someone else: Use another name.
+    f.box.host.update((state) => {
+      state.hosts['github.com']!.forbidCreate = false;
+      state.repos['github.com/mona/pantry-pal'] = { private: true, description: 'Someone else\'s' };
+    });
+    const taken = await f.call('POST', `/api/plans/${f.planId}/build/approve`, f.bodyOf(['set-up']));
+    expect(taken).toEqual({ status: 409, body: { error: 'build_repository', detail: 'pantry-pal is taken on GitHub (mona/pantry-pal). Choose another name.', step: 'remote', name: 'pantry-pal', host: 'github.com' } });
+    const approved = await f.approve(['set-up'], { name: 'pantry-pal-app', host: 'github.com' });
+    expect(approved.approval.repo).toBe('pantry-pal-app');
+    expect(f.build.view(f.planId).newRepository?.failure).toBeNull();
+    // GC's folder for the first name stays: nothing is ever deleted.
+    expect(readdirSync(f.box.workspace).sort()).toEqual(['pantry-pal', 'pantry-pal-app']);
+  });
+
+  it('a closed page changes nothing: the creation goes on, and the owner finds the result on return', async () => {
+    const f = await approvalFixture();
+    let release: () => void = () => {};
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    let reached: () => void = () => {};
+    const atPush = new Promise<void>((resolve) => { reached = resolve; });
+    f.atStep.run = async (step) => { if (step === 'push') { reached(); await gate; } };
+    const page = new AbortController();
+    const pressed = f.call('POST', `/api/plans/${f.planId}/build/approve`, f.bodyOf(['set-up']), page.signal).catch((error: unknown) => error);
+    await atPush;
+    expect(f.build.view(f.planId).newRepository?.creating).toMatchObject({ step: 'push', name: 'pantry-pal', host: 'github.com', startedAt: '2026-12-16T12:00:00.000Z' });
+    page.abort();
+    expect(await pressed).toBeInstanceOf(Error);
+    release();
+    await vi.waitFor(() => { expect(f.build.view(f.planId).repo).toBe('pantry-pal'); });
+    await vi.waitFor(() => { expect(f.ledger.listPlanBuildApprovals(f.planId)).toHaveLength(1); });
+    expect(f.build.view(f.planId).newRepository?.creating).toBeNull();
   });
 });

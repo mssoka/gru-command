@@ -807,8 +807,26 @@ describe('plan routes', () => {
       '    repoPath: (name) => managedRepoPathByName(config.workspaceRoot, managedRepos.names(), name),',
       '    busy: () => plannerBusy(),',
       "    notify: (row) => { notifications.post({ id: row.id, kind: 'plan-build-approved', routing: 'fyi', severity: 'info', title: row.title }); },",
+      '    newRepo,',
       '  });',
       '  for (const finished of buildHandoff.finishInterrupted()) {',
+    ].join('\n'));
+    // GC creates a plan's repository with the real CLIs and git, writes
+    // config.toml as the defaults step does, and manages it at once.
+    expect(main).toContain([
+      '',
+      '  const newRepo = createNewRepoService({',
+      '    workspaceRoot: config.workspaceRoot,',
+      '    managedRepos: () => managedRepos.names(),',
+      '    gh: defaultGhRunner(),',
+      "    glab: defaultGhRunner('glab'),",
+      '    git: defaultGitRunner(),',
+      '    configProblem: (name) => managedRepoAddProblem(configPathFor(config.instanceDir), name),',
+      '    addToConfig: (name) => addManagedRepo(configPathFor(config.instanceDir), name, {',
+      '      guard: (next) => assertWorktreeListenPort({ checkoutRoot: defaultPackageRoot(), port: next.server.port, env: process.env }),',
+      '    }),',
+      '    manage: (name) => { managedRepos.add(name); },',
+      '  });',
     ].join('\n'));
     // The whole statement at its own indentation: a commented-out or nested line does not match.
     expect(main).toContain([

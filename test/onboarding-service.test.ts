@@ -14,6 +14,7 @@ import { ownerAttentionFor, requiresTypedDecision } from '../src/notifications/a
 import { onboardingJobId, onboardingKeyOfJob, onboardingRepoKey, onboardingTitle, renderOnboardingBriefing } from '../src/onboarding/briefing.js';
 import { ONBOARDING_CONSENT_FILE, onboardingConsentPath, writeOnboardingConsent } from '../src/onboarding/consent.js';
 import { ONBOARDING_EVENTS } from '../src/onboarding/ledger.js';
+import { NEW_REPO_MARKER } from '../src/plans/new-repo.js';
 import type { OriginManifestProbe } from '../src/onboarding/origin-manifest.js';
 import { createOnboardingServer } from '../src/onboarding/server.js';
 import {
@@ -666,6 +667,18 @@ describe('autonomous mode, boot path and briefing (#427)', () => {
     expect(h.dispatched.map((input) => input.jobId)).toEqual(['onboard-swift-app']);
     expect(h.rows(ONBOARDING_DISPATCHED_KIND)).toEqual([expect.objectContaining({ routing: 'fyi', detail: expect.stringContaining('onboarding mode = "autonomous"') })]);
     expect(h.events(ONBOARDING_EVENTS.dispatched)).toEqual([expect.objectContaining({ launched_by: 'autonomous' })]);
+  });
+
+  it('a repository GC created for a plan is set up by the plan\'s first heist: GC\'s scans propose nothing, the owner can still ask', async () => {
+    const h = harness();
+    const repo = h.repo('pantry-pal');
+    writeFileSync(join(repo.path, '.git', NEW_REPO_MARKER), JSON.stringify({ planId: 'plan-0123456789ab', name: 'pantry-pal' }));
+    const service = await started(h.service({ mode: 'autonomous' }));
+    expect(await service.scan()).toEqual([expect.objectContaining({ repo: 'pantry-pal', action: 'none', origin: 'missing', detail: 'GC created it for a plan, whose first heist sets it up' })]);
+    expect(h.dispatched).toEqual([]);
+    expect(h.rows(ONBOARDING_PROPOSAL_KIND)).toEqual([]);
+    expect((await service.propose('pantry-pal')).action).toBe('dispatched');
+    expect(h.dispatched.map((input) => input.jobId)).toEqual(['onboard-pantry-pal']);
   });
 
   it('start never waits on origin, and stop aborts an in-flight probe: it acts on nothing', async () => {

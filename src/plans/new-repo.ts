@@ -155,6 +155,11 @@ export function suggestRepoName(planName: string): string {
 /** The marker in a new folder's .git: what proves it GC's, for this plan. */
 export const NEW_REPO_MARKER = 'gru-command-new-repo.json';
 
+/** Whether GC created the repository at `path` for a plan: its marker. */
+export function isPlanCreatedRepo(path: string): boolean {
+  return existsSync(join(path, '.git', NEW_REPO_MARKER));
+}
+
 function stagingName(name: string, planId: string): string {
   return `.gc-new-${name}-${planId.replace(/[^a-z0-9]/gu, '').slice(-12)}`;
 }
@@ -206,6 +211,27 @@ function cliFailure(result: GhCommandResult, cli: 'gh' | 'glab', host: string, k
     return `${cli} is signed out of ${host}: run \`${cli} auth login --hostname ${host}\`, then try again.`;
   }
   return null;
+}
+
+function configWords(name: string, why: string, then: 'check again' | 'try again'): string {
+  return `GC can't add ${name} to managed_repos in config.toml safely (${why}). Write managed_repos as one list of names, then ${then}.`;
+}
+
+/** Why git could not read or push the new repository, in the owner's words. */
+function gitFailure(stderr: string, doing: 'read' | 'push to', host: string, kind: RepoHostKind): string {
+  const where = hostName(host, kind);
+  if (/Permission denied \(publickey|Host key verification failed/iu.test(stderr)) {
+    return `git couldn't sign in to ${host} over ssh to ${doing} the new repository: add this machine's ssh key to your ${where} account, then try again.`;
+  }
+  if (/could not read Username|terminal prompts disabled|Authentication failed|HTTP Basic: Access denied|403/iu.test(stderr)) {
+    return kind === 'github'
+      ? `git couldn't sign in to ${host} to ${doing} the new repository: run \`gh auth setup-git --hostname ${host}\`, then try again.`
+      : `git couldn't sign in to ${host} to ${doing} the new repository: set up git's sign-in there (\`glab auth login --hostname ${host}\` offers it), then try again.`;
+  }
+  if (/could not resolve host|unable to access|Connection (refused|timed out|reset)|Could not resolve hostname|Network is unreachable/iu.test(stderr)) {
+    return `${where} couldn't be reached: check the connection, then try again.`;
+  }
+  return `git couldn't ${doing} the new repository on ${where}: ${firstLine(stderr) || 'it gave no reason'}.`;
 }
 
 /** Split `--include` output: a status line, headers, a blank line, the body. */
@@ -389,9 +415,9 @@ export function createNewRepoService(options: NewRepoOptions): NewRepoService {
   }
 
   /** What a remote's branches are: none, or only `main` at `commit`. */
-  async function remoteHolds(url: string): Promise<'empty' | 'ours' | 'other'> {
+  async function remoteHolds(url: string, host: string, kind: RepoHostKind): Promise<'empty' | 'ours' | 'other'> {
     const listed = await options.git(workspace(), ['ls-remote', url], { timeoutMs: 60_000 });
-    if (listed.status !== 0) throw new NewRepoError('remote', `GC couldn't read the new repository: ${firstLine(listed.stderr) || 'git ls-remote failed'}.`);
+    if (listed.status !== 0) throw new NewRepoError('remote', gitFailure(listed.stderr, 'read', host, kind));
     const refs = listed.stdout.split('\n').filter((line) => line.trim() !== '').map((line) => line.split('\t'));
     return refs.length === 0 ? 'empty' : refs.every(([, ref]) => ref === 'refs/heads/main' || ref === 'HEAD') ? 'ours' : 'other';
   }
@@ -438,7 +464,7 @@ export function createNewRepoService(options: NewRepoOptions): NewRepoService {
     if (folder.kind === 'taken') return no(takenWords(name, 'workspace'));
     if (folder.kind === 'absent' && options.managedRepos().includes(name)) return no(takenWords(name, 'managed'));
     const config = options.configProblem(name);
-    if (config !== null) return no(`GC can't add ${name} to managed_repos in config.toml safely (${config.message}). Write managed_repos as one list of names, then check again.`);
+    if (config !== null) return no(configWords(name, config.message, 'check again'));
     if (chosen.account === null || chosen.problem !== null) return no(chosen.problem ?? `${hostName(chosen.host, chosen.kind)} can't be used.`);
     const where = `${hostName(chosen.host, chosen.kind)} as ${chosen.account}`;
     let found: HostRepo | null;
@@ -473,6 +499,9 @@ export function createNewRepoService(options: NewRepoOptions): NewRepoService {
     if (signedIn.problem !== null) throw new NewRepoError('check', signedIn.problem);
     const owner = signedIn.account;
     const where = hostName(host, kind);
+    // Nothing is made on the host for a name config.toml can't take.
+    const config = options.configProblem(name);
+    if (config !== null) throw new NewRepoError('check', configWords(name, config.message, 'try again'));
 
     // The folder, GC's by its name and its marker.
     onStep('folder');
@@ -555,7 +584,7 @@ export function createNewRepoService(options: NewRepoOptions): NewRepoService {
     const ssh = managedOverSsh(host) ?? await gitProtocol(kind, host) === 'ssh';
     const url = ssh ? found.sshUrl : found.httpsUrl;
     if (url === null) throw new NewRepoError('remote', `${where} gave no address for ${name}.`);
-    const holds = await remoteHolds(url);
+    const holds = await remoteHolds(url, host, kind);
     if (holds === 'other') throw new NewRepoError('remote', `${name} on ${where} holds branches GC didn't push: choose another name.`);
 
     // origin, then the push.
@@ -572,11 +601,12 @@ export function createNewRepoService(options: NewRepoOptions): NewRepoService {
       }
     }
     const remoteMain = await options.git(path, ['ls-remote', 'origin', 'refs/heads/main'], { timeoutMs: 60_000 });
+    if (remoteMain.status !== 0) throw new NewRepoError('push', gitFailure(remoteMain.stderr, 'read', host, kind));
     const pushed = remoteMain.status === 0 && remoteMain.stdout.split('\t')[0]?.trim() === commit;
     if (!pushed) {
       if (remoteMain.status === 0 && remoteMain.stdout.trim() !== '') throw new NewRepoError('push', `${name} on ${where} holds a main branch GC didn't push: choose another name.`);
       const push = await options.git(path, ['push', '-q', 'origin', 'main'], { timeoutMs: 120_000 });
-      if (push.status !== 0) throw new NewRepoError('push', `GC couldn't push to ${name} on ${where}: ${firstLine(push.stderr) || 'git push failed'}.`);
+      if (push.status !== 0) throw new NewRepoError('push', gitFailure(push.stderr, 'push to', host, kind));
     }
 
     // config.toml, then the running registry.
@@ -586,7 +616,7 @@ export function createNewRepoService(options: NewRepoOptions): NewRepoService {
       const written = options.addToConfig(name);
       backup = written.status === 'added' ? written.backup : null;
     } catch (error) {
-      throw new NewRepoError('config', `GC created ${name} on ${where} but couldn't add it to managed_repos in config.toml (${error instanceof Error ? error.message : String(error)}). Write managed_repos as one list of names, then try again.`);
+      throw new NewRepoError('config', `GC created ${name} on ${where}, but ${configWords(name, error instanceof Error ? error.message : String(error), 'try again')}`);
     }
     onStep('manage');
     options.manage(name);

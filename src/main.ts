@@ -70,7 +70,7 @@ import {
   type NativeContextPort,
 } from './provider-recovery/composition.js';
 import { claimProviderRecoveryContinuation } from './provider-recovery/resume.js';
-import { GhCliApi, GitHubSignalPoll, type LaneRemoteResolver } from './dispatch/github-poll.js';
+import { defaultGhRunner, GhCliApi, GitHubSignalPoll, type LaneRemoteResolver } from './dispatch/github-poll.js';
 import { AutoMerger, AutoMergeUndoRefusal, managedRepoNameResolver } from './dispatch/auto-merge.js';
 import { GhReviewedApi } from './dispatch/reviewed-merge.js';
 import { GitLabSignalPoll } from './dispatch/gitlab-poll.js';
@@ -81,6 +81,8 @@ import { createManagedRepoOverviewTracker } from './repos/runtime.js';
 import { createPlanner } from './plans/planner.js';
 import { createPlanServer } from './plans/server.js';
 import { createBuildHandoff } from './plans/build-handoff.js';
+import { createNewRepoService, defaultGitRunner } from './plans/new-repo.js';
+import { addManagedRepo, managedRepoAddProblem } from './config-managed-repos.js';
 import { planBuildCapture } from './plans/build-slice.js';
 import { createLiveManagedRepoIntakeResolver, managedRepoPathByName } from './repos/managed-names.js';
 import { ManagedRepoRegistry } from './repos/registry.js';
@@ -1937,6 +1939,21 @@ async function main(): Promise<number> {
     plans: (planId, revision) => planBuildCapture(ledger.planBuildSource(planId, revision)),
   });
   const intakeApproval = new IntakeApprovalService({ intake, ledger, pipeline });
+  // A plan without a repository gets one in its approval (#693 phase 3):
+  // private, on the host GC's repositories use, added to managed_repos the
+  // way the boot's own defaults step writes config.toml.
+  const newRepo = createNewRepoService({
+    workspaceRoot: config.workspaceRoot,
+    managedRepos: () => managedRepos.names(),
+    gh: defaultGhRunner(),
+    glab: defaultGhRunner('glab'),
+    git: defaultGitRunner(),
+    configProblem: (name) => managedRepoAddProblem(configPathFor(config.instanceDir), name),
+    addToConfig: (name) => addManagedRepo(configPathFor(config.instanceDir), name, {
+      guard: (next) => assertWorktreeListenPort({ checkoutRoot: defaultPackageRoot(), port: next.server.port, env: process.env }),
+    }),
+    manage: (name) => { managedRepos.add(name); },
+  });
   // The owner's approval of a plan's build hands its heists to intake and
   // the pipeline (#693 phase 3), never while a planner turn runs. An
   // approval an interruption cut off after intake recorded it is finished
@@ -1950,6 +1967,7 @@ async function main(): Promise<number> {
     repoPath: (name) => managedRepoPathByName(config.workspaceRoot, managedRepos.names(), name),
     busy: () => plannerBusy(),
     notify: (row) => { notifications.post({ id: row.id, kind: 'plan-build-approved', routing: 'fyi', severity: 'info', title: row.title }); },
+    newRepo,
   });
   for (const finished of buildHandoff.finishInterrupted()) {
     if (finished.error === null) logger.info('plan build approval finished after an interruption', { plan_id: finished.planId, approval: finished.approvalId });
