@@ -910,6 +910,7 @@ describe('fix-checks and the ready gate (#703, HTTP)', () => {
       const entry = (value: Record<string, unknown>) => ({ ...good, outside_reviewed: [{ ...REGRESSION, ...value }] });
       const malformed: readonly (readonly [unknown, string])[] = [
         [{ ...good, kind: 'focused' }, 'review_delta.kind must be one of round|fix-check (got "focused")'],
+        [{ ...good, kind: null }, 'review_delta.kind must be one of round|fix-check (got null)'],
         [{ ...good, kind: 'round' }, 'review_delta.outside_reviewed applies to a fix-check only'],
         [{ ...good, outside_reviewed: REGRESSION }, 'review_delta.outside_reviewed must be an array'],
         [{ ...good, outside_reviewed: ['test/regression.test.ts'] }, 'review_delta.outside_reviewed[0] must be an object {path, reason}'],

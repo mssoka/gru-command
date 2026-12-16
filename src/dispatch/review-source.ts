@@ -542,7 +542,7 @@ export function checkReviewDelta(delta: {
   readonly outsideReviewed?: unknown;
 }): ReviewDelta {
   const { round, lastReviewedSha, priorFindings } = delta;
-  const kind = delta.kind ?? 'round';
+  const kind = delta.kind === undefined ? 'round' : delta.kind;
   if (typeof kind !== 'string' || !(REVIEW_DELTA_KINDS as readonly string[]).includes(kind)) {
     throw new ReviewDeltaError(
       `review_delta.kind must be one of ${REVIEW_DELTA_KINDS.join('|')} (got ${JSON.stringify(kind)}) — ` +
