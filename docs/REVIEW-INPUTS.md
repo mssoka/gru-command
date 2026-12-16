@@ -1204,8 +1204,9 @@ costs the other job a review round and nothing else.
   dotfiles and hidden folders such as `.claude/` or `.github/` are
   configuration, whatever their extension;
 - no changed file is in the instruction-file family (`instruction_file`): a
-  name that is, or starts with, `AGENTS.`, `CLAUDE.` or `GEMINI.` (so
-  `AGENTS.md`, `AGENTS.override.md`, `CLAUDE.local.md`, `GEMINI.md`), or is
+  name that is, or starts with, `AGENTS.`, `CLAUDE.`, `GEMINI.`, `WARP.` or
+  `QWEN.` (so `AGENTS.md`, `AGENTS.override.md`, `CLAUDE.local.md`,
+  `GEMINI.md`, `WARP.md`, `QWEN.md`), or is
   `SKILL.md` or `CONTRIBUTING.md`, at any depth and whatever `[review] docs`
   says. Names are compared after Unicode compatibility normalisation and full
   case folding, so `agents.md` and `AGENTſ.md` (a long s, which a

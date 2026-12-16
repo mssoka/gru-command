@@ -75,7 +75,11 @@ export type ReviewedRefusal =
   | 'settings_or_data'
   | 'binary_file'
   | 'binary_unreadable'
-  | 'instruction_imports_unreadable';
+  | 'instruction_imports_unreadable'
+  | 'sql_file'
+  | 'script_file'
+  | 'minified_file'
+  | 'project_files_unreadable';
 
 /** Each reason in the words the owner and Gru read. */
 export const REVIEWED_REFUSAL_TEXT: Readonly<Record<ReviewedRefusal, string>> = {
@@ -108,6 +112,10 @@ export const REVIEWED_REFUSAL_TEXT: Readonly<Record<ReviewedRefusal, string>> = 
   binary_file: 'it changes a file Perkins cannot read (a binary that is not a picture, or a file Git LFS keeps elsewhere)',
   binary_unreadable: 'GC could not tell which changed files are binary',
   instruction_imports_unreadable: LOW_RISK_REFUSAL_TEXT.instruction_imports_unreadable,
+  sql_file: 'it changes an SQL file, and SQL can change a database in ways a revert does not undo',
+  script_file: 'it changes a shell, PowerShell or batch script, and such scripts drive builds, CI and releases',
+  minified_file: 'it changes a minified file, which nobody reads line by line',
+  project_files_unreadable: 'GC could not read which project files the repository holds',
 };
 
 export interface ReviewedFile {
@@ -244,6 +252,60 @@ function nameWords(name: string): readonly string[] {
   return name.split(/[^\p{L}\p{N}]+|(?<=[\p{Ll}\p{N}])(?=\p{Lu})/u).filter((word) => word !== '').map(folded);
 }
 
+/**
+ * Review round 2 (what waits), sign 1: words in a path that name a file's
+ * job, whatever its extension. A folder or file name is split into words at
+ * every character that is not a letter (`-`, `_`, `.`, digits) and at
+ * capitals (`deployTarget`, `CIBuild`); any of these words holds the file,
+ * for the reason it names. Documents (`.md`, `.markdown`) are exempt: they
+ * run nothing. No list can know every project: `[merge.wait]` adds the rest.
+ */
+const JOB_WORDS: ReadonlyMap<string, ReviewedRefusal> = new Map<string, ReviewedRefusal>([
+  ...[
+    'deploy', 'deploys', 'deployment', 'deployments', 'release', 'releases', 'publish', 'infra', 'infrastructure', 'terraform', 'pulumi',
+    'cdk', 'helm', 'serverless',
+  ].map((word): [string, ReviewedRefusal] => [word, 'deploy_or_infrastructure']),
+  ...['migrate', 'migration', 'migrations', 'evolutions'].map((word): [string, ReviewedRefusal] => [word, 'migration']),
+  ...['settings', 'config', 'configs', 'configuration', 'environments', 'secrets', 'credentials']
+    .map((word): [string, ReviewedRefusal] => [word, 'settings_or_data']),
+  ['requirements', 'dependencies'],
+  ['ci', 'ci_configuration'],
+]);
+/** Which job a path's words name first, when they name several. */
+const JOB_WORD_ORDER: readonly ReviewedRefusal[] = ['deploy_or_infrastructure', 'migration', 'ci_configuration', 'dependencies', 'settings_or_data'];
+/** Documents the job words do not hold. */
+const WORD_EXEMPT_EXTENSIONS: ReadonlySet<string> = new Set(['md', 'markdown']);
+
+/** Every word of every folder and file name in a path, folded. */
+function pathWords(path: string): readonly string[] {
+  return path.split('/').flatMap((segment) => segment
+    .split(/[^\p{L}]+|(?<=\p{Ll})(?=\p{Lu})|(?<=\p{Lu})(?=\p{Lu}\p{Ll})/u)
+    .filter((word) => word !== '')
+    .map(folded));
+}
+
+/** Sign 3: a project file whose folder holds what it runs (CDK, Pulumi,
+ * Helm: the whole folder), by folded name. */
+const PROJECT_FOLDER_FILES: ReadonlySet<string> = new Set(['cdk.json', 'pulumi.yaml', 'pulumi.yml', 'chart.yaml']);
+/** Capistrano's `Capfile` runs `config/deploy*` and `lib/capistrano/` beside it. */
+const CAPISTRANO_FILE = 'capfile';
+const CAPISTRANO_RUNS: readonly string[] = ['config/deploy', 'lib/capistrano/'];
+/** Project files of their own, whatever their extension. */
+const PROJECT_FILE_PREFIXES: readonly string[] = ['serverless.', 'sst.config.'];
+/** Sign 4: build code. sbt's `project/` counts beside a `build.sbt`. */
+const BUILD_FOLDERS: ReadonlySet<string> = new Set(['buildsrc']);
+const BUILD_NAMES: ReadonlySet<string> = new Set(['meson_options.txt', 'meson.options']);
+const SBT_BUILD = 'build.sbt';
+/** Sign 2: SQL waits everywhere. */
+const SQL_EXTENSIONS: ReadonlySet<string> = new Set(['sql']);
+/** Sign 5: minified files nobody reads. */
+const MINIFIED_SUFFIXES: readonly string[] = ['.min.js', '.min.mjs', '.min.cjs', '.min.css'];
+
+/** The folded names directly in a folder of the tree at the change's head
+ * (`''` is the top), for the project-file signs. */
+export type ProjectTree = (folder: string) => ReadonlySet<string>;
+const NO_TREE: ProjectTree = () => new Set();
+
 /** Folders that hold database migrations, and schema files. Liquibase's
  * `changelog` counts under a `db` or `database` folder (Spring Boot's
  * `db/changelog/`); elsewhere it is often a page or a document. */
@@ -265,7 +327,7 @@ const EXTRA_CONFIG_STEMS: ReadonlySet<string> = new Set([
 
 /** Languages that build rather than run: what they hold is build
  * configuration, which waits. A `.psd1` is a PowerShell module's manifest. */
-const BUILD_LANGUAGE_EXTENSIONS: ReadonlySet<string> = new Set(['gradle', 'kts', 'cmake', 'mk', 'bzl', 'nix', 'wasm', 'psd1']);
+const BUILD_LANGUAGE_EXTENSIONS: ReadonlySet<string> = new Set(['gradle', 'kts', 'cmake', 'mk', 'bzl', 'nix', 'sbt', 'wasm', 'psd1']);
 /** Source code: #702's code languages less the build ones, and more. */
 const SOURCE_EXTENSIONS: ReadonlySet<string> = new Set([
   ...[...CODE_EXTENSIONS].filter((extension) => !BUILD_LANGUAGE_EXTENSIONS.has(extension)),
@@ -387,6 +449,38 @@ function isConfigPath(path: string, name: string, kind: ReviewedKind | null): bo
   return isBuildOrConfigName(path) || EXTRA_CONFIG_STEMS.has(stemOf(name));
 }
 
+/** Signs 3 and 4 that need the tree: what a project file in one of the
+ * path's folders runs, and sbt's build code. */
+function projectRefusal(path: string, tree: ProjectTree, document: boolean): ReviewedRefusal | null {
+  const segments = path.split('/');
+  for (let depth = 0; depth < segments.length; depth += 1) {
+    const folder = segments.slice(0, depth).join('/');
+    const names = tree(folder);
+    if (names.size === 0) continue;
+    const below = folded(segments.slice(depth).join('/'));
+    if (!document && [...PROJECT_FOLDER_FILES].some((name) => names.has(name))) return 'deploy_or_infrastructure';
+    if (names.has(CAPISTRANO_FILE) && CAPISTRANO_RUNS.some((start) => below.startsWith(start))) return 'deploy_or_infrastructure';
+    if (names.has(SBT_BUILD) && below.startsWith('project/')) return 'build_or_config_file';
+  }
+  return null;
+}
+
+/** Signs 1, 2, 4 and 5 that the path alone answers, judged before the kind:
+ * a file's job holds it whatever its extension. */
+function jobRefusal(path: string, folders: readonly string[], name: string, extension: string): ReviewedRefusal | null {
+  if (SQL_EXTENSIONS.has(extension)) return 'sql_file';
+  if (SCRIPT_EXTENSIONS.has(extension)) return 'script_file';
+  if (PROJECT_FILE_PREFIXES.some((prefix) => name.startsWith(prefix))) return 'deploy_or_infrastructure';
+  if (BUILD_LANGUAGE_EXTENSIONS.has(extension) || BUILD_NAMES.has(name) || folders.some((folder) => BUILD_FOLDERS.has(folder))) {
+    return 'build_or_config_file';
+  }
+  if (MINIFIED_SUFFIXES.some((suffix) => name.endsWith(suffix))) return 'minified_file';
+  if (WORD_EXEMPT_EXTENSIONS.has(extension)) return null;
+  // The most telling job names the reason (`config/deploy.rb` deploys).
+  const found = new Set(pathWords(path).map((word) => JOB_WORDS.get(word)));
+  return JOB_WORD_ORDER.find((reason) => found.has(reason)) ?? null;
+}
+
 /**
  * Why one changed path waits for the owner, or null when Perkins's review
  * is enough. A file merges only when it is of a kind that can
@@ -397,6 +491,7 @@ function isConfigPath(path: string, name: string, kind: ReviewedKind | null): bo
 export function reviewedPathRefusal(
   record: Pick<CoverageDiffRecord, 'path' | 'oldMode' | 'newMode'>,
   ownerWait: readonly string[],
+  tree: ProjectTree = NO_TREE,
 ): ReviewedRefusal | null {
   const { path } = record;
   const segments = path.split('/');
@@ -415,6 +510,9 @@ export function reviewedPathRefusal(
   if (isDeployPath(folders, name, extension, kind)) return 'deploy_or_infrastructure';
   if (isMigrationPath(folders, name, kind)) return 'migration';
   if (isConfigPath(path, name, kind)) return 'build_or_config_file';
+  // A file's job first, for every extension; its kind only after.
+  const job = jobRefusal(path, folders, name, extension) ?? projectRefusal(path, tree, WORD_EXEMPT_EXTENSIONS.has(extension));
+  if (job !== null) return job;
   if (testStanding(path) === 'test_setup_file') return 'test_setup_file';
   if (kind === null) return BINARY_EXTENSIONS.has(extension) ? 'binary_file' : 'settings_or_data';
   return null;
@@ -464,6 +562,28 @@ function binaryPaths(
   return { binary, pointers };
 }
 
+/** The names directly in each folder above a changed path, at `head`, in
+ * one listing; null when git cannot say. */
+function projectTree(read: CarryRead, head: string, delta: readonly CoverageDiffRecord[]): ProjectTree | null {
+  const folders = new Set<string>();
+  for (const record of delta) {
+    const segments = record.path.split('/');
+    for (let depth = 1; depth < segments.length; depth += 1) folders.add(`${segments.slice(0, depth).join('/')}/`);
+  }
+  const listing = read(['ls-tree', '-z', '--name-only', '--full-tree', head, '--', '.', ...[...folders].map((folder) => `:(literal)${folder}`)]);
+  if (listing.status !== 0 || listing.overflow) return null;
+  const names = new Map<string, Set<string>>();
+  for (const entry of listing.stdout.toString('utf-8').split('\0')) {
+    if (entry === '') continue;
+    const cut = entry.lastIndexOf('/');
+    const folder = cut < 0 ? '' : entry.slice(0, cut);
+    const set = names.get(folder) ?? new Set<string>();
+    set.add(folded(entry.slice(cut + 1)));
+    names.set(folder, set);
+  }
+  return (folder) => names.get(folder) ?? new Set();
+}
+
 // ------------------------------------------------------------------
 // The judgement
 // ------------------------------------------------------------------
@@ -501,9 +621,11 @@ export function judgeReviewedWith(read: CarryRead, input: ReviewedInput, deadlin
   if (delta.length > REVIEW_DELTA_MAX_PATHS) return refuse('delta_too_large');
   const long = delta.find((record) => Buffer.byteLength(record.path, 'utf-8') > COVERAGE_PATH_MAX_BYTES);
   if (long !== undefined) return refuse('path_too_long', long.path);
+  const tree = projectTree(read, head, delta);
+  if (tree === null) return refuse('project_files_unreadable');
   for (const record of delta) {
     deadline.check();
-    const reason = reviewedPathRefusal(record, input.ownerWait);
+    const reason = reviewedPathRefusal(record, input.ownerWait, tree);
     if (reason !== null) return refuse(reason, record.path);
   }
   const found = binaryPaths(read, base, head, delta);

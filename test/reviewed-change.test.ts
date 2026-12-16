@@ -129,9 +129,12 @@ describe('code Perkins read merges', () => {
     }
     // A binary format GC knows by name says so.
     for (const path of ['img/favicon.ico', 'models/ship.glb', 'fonts/a.woff2']) expect([path, byName(path)]).toEqual([path, 'binary_file']);
-    for (const path of ['lib/shard.go', 'src/ConstraintSolver.java', 'web/RequirementsPanel.tsx', 'web/blockquote.css', 'icons/lock.svg']) {
+    for (const path of ['lib/shard.go', 'src/ConstraintSolver.java', 'web/blockquote.css', 'icons/lock.svg']) {
       expect([path, byName(path)]).toEqual([path, null]);
     }
+    // Test data counts only inside a test folder: Django's fixtures feed
+    // `loaddata` (review round 2).
+    expect(byName('app/fixtures/initial.json')).toBe('settings_or_data');
     // A deleted file is judged by its path like any other.
     expect(changed({ 'config/old.json': null })).toMatchObject({ mergeable: false, reason: 'settings_or_data', path: 'config/old.json' });
     expect(changed({ 'assets/old.bin': null })).toMatchObject({ mergeable: false, reason: 'binary_file', path: 'assets/old.bin' });
@@ -146,14 +149,16 @@ describe('what always waits for the owner', () => {
   });
 
   it('CI configuration, in any CI and as a top-level folder', () => {
-    for (const path of ['.github/workflows/ci.yml', '.gitlab-ci.yml', '.circleci/config.yml', 'Jenkinsfile', 'azure-pipelines.yml', 'ci/run.sh']) {
+    for (const path of ['.github/workflows/ci.yml', '.gitlab-ci.yml', '.circleci/config.yml', 'Jenkinsfile', 'azure-pipelines.yml', 'ci/run.sh',
+      'src/ci/report.ts', 'tools/runCI.ts']) {
       expect([path, byName(path)]).toEqual([path, 'ci_configuration']);
     }
-    expect(byName('src/ci/report.ts')).toBeNull();
+    // A word that only contains the letters is not the word.
+    expect(byName('src/circle.ts')).toBeNull();
   });
 
   it('agent instructions and their folders', () => {
-    for (const path of ['AGENTS.md', 'src/CLAUDE.md', '.cursor/rules/style.md', '.claude/settings.json', '.cursorrules', 'docs/copilot-instructions.md', '.mcp.json']) {
+    for (const path of ['AGENTS.md', 'src/CLAUDE.md', 'WARP.md', 'docs/QWEN.md', '.cursor/rules/style.md', '.claude/settings.json', '.cursorrules', 'docs/copilot-instructions.md', '.mcp.json']) {
       expect([path, byName(path)]).toEqual([path, 'agent_instructions']);
     }
     expect(changed({ 'src/AGENTS.md': 'Keep functions short.\n' })).toMatchObject({ mergeable: false, reason: 'agent_instructions', path: 'src/AGENTS.md' });
@@ -196,8 +201,12 @@ describe('what always waits for the owner', () => {
     ]) {
       expect([path, byName(path)]).toEqual([path, 'dependencies']);
     }
+    // pip's requirement files under any name (review round 2, H1).
+    for (const path of ['test-requirements.txt', 'dev-requirements.txt', 'requirements_dev.txt', 'src/requirements.py']) {
+      expect([path, byName(path)]).toEqual([path, 'dependencies']);
+    }
     // A word inside code or prose is no lock file and no requirement list.
-    for (const path of ['src/clock.ts', 'docs/locking.md', 'docs/requirements.md', 'lib/shard.go', 'src/requirements.py']) {
+    for (const path of ['src/clock.ts', 'docs/locking.md', 'docs/requirements.md', 'lib/shard.go']) {
       expect([path, byName(path)]).toEqual([path, null]);
     }
     // Unity's package manifest waits as settings.
@@ -212,20 +221,59 @@ describe('what always waits for the owner', () => {
       'Procfile', 'fly.toml', 'vercel.json', 'netlify.toml', 'serverless.yml', 'wrangler.toml', 'scripts/deploy.sh', 'scripts/do-release.ts',
       'bin/publish', 'tools/release_notes.py', 'src/deploy.sh', 'infra.tf.json', 'main.tofu', 'goreleaser.yaml', 'fastlane/Deliverfile',
       'Capfile', 'runtime.txt',
+      // Its job, whatever the extension (review round 2, H1): Capistrano,
+      // PHP Deployer, the Serverless Framework and SST in code.
+      'config/deploy.rb', 'config/deploy/production.rb', 'deploy.php', 'serverless.ts', 'src/deployTarget.ts',
+      'src/publishEvent.ts', 'memory/release.rs', 'src/infrastructure/repo.py', 'notes/release-plan.txt', 'docs/deploy/diagram.png',
     ]) {
       expect([path, byName(path)]).toEqual([path, 'deploy_or_infrastructure']);
     }
+    // SST's project file waits as build configuration, its name says so.
+    expect(byName('sst.config.ts')).toBe('build_or_config_file');
     // Kubernetes manifests and a Helm chart anywhere wait as settings.
-    expect(byName('manifests/deployment.yaml')).toBe('settings_or_data');
+    expect(byName('manifests/deployment.yaml')).toBe('deploy_or_infrastructure');
     expect(byName('mychart/values.yaml')).toBe('settings_or_data');
-    // A deploy word inside another word, in prose, or in code outside a
-    // folder of scripts is not one; nor is such a folder below the top.
-    for (const path of [
-      'src/pr-media-publisher.ts', 'docs/release-notes.md', 'src/released.ts', 'src/deployTarget.ts', 'src/publishEvent.ts', 'memory/release.rs',
-      'src/board/deploy-drift.ts', 'components/charts/Bar.tsx', 'src/infrastructure/repo.py', 'src/ops/matmul.py', 'deploy/README.md',
-    ]) {
+    // A deploy word inside another word, in a document, or a deploy folder
+    // name below the top is not one.
+    for (const path of ['src/pr-media-publisher.ts', 'docs/release-notes.md', 'src/released.ts', 'components/charts/Bar.tsx', 'src/ops/matmul.py', 'deploy/README.md']) {
       expect([path, byName(path)]).toEqual([path, null]);
     }
+  });
+
+  it('what a project file in the tree runs: the whole folder for CDK, Pulumi and Helm', () => {
+    const tree = (folders: Readonly<Record<string, readonly string[]>>) => (folder: string): ReadonlySet<string> =>
+      new Set((folders[folder] ?? []).map((name) => name.toLowerCase()));
+    const inTree = (path: string, folders: Readonly<Record<string, readonly string[]>>): ReviewedRefusal | null =>
+      reviewedPathRefusal({ path, oldMode: '100644', newMode: '100644' }, [], tree(folders));
+    expect(inTree('lib/app-stack.ts', { '': ['cdk.json', 'lib'] })).toBe('deploy_or_infrastructure');
+    expect(inTree('stacks/web/index.ts', { stacks: ['Pulumi.yaml', 'web'] })).toBe('deploy_or_infrastructure');
+    expect(inTree('mychart/templates/_helpers.tpl', { mychart: ['Chart.yaml', 'templates'] })).toBe('deploy_or_infrastructure');
+    expect(inTree('mychart/README.md', { mychart: ['Chart.yaml'] })).toBeNull();
+    // Capistrano runs its tasks beside the Capfile, nothing else there.
+    expect(inTree('lib/capistrano/tasks/assets.rake', { '': ['Capfile', 'lib'] })).toBe('deploy_or_infrastructure');
+    expect(inTree('lib/app/models.rb', { '': ['Capfile', 'lib'] })).toBeNull();
+    // sbt's build code beside a build.sbt; elsewhere `project/` is a folder.
+    expect(inTree('project/Dependencies.scala', { '': ['build.sbt', 'project'] })).toBe('build_or_config_file');
+    expect(inTree('project/Dependencies.scala', { '': ['project'] })).toBeNull();
+    // The same paths with no project file beside them merge.
+    expect(inTree('lib/app-stack.ts', { '': ['lib'] })).toBeNull();
+    expect(inTree('mychart/templates/_helpers.tpl', { mychart: ['templates'] })).toBe(null);
+    // Read from the commits: a CDK app's code waits beside its cdk.json.
+    const { repo, base } = fixture();
+    const withCdk = commit(repo, { 'infra-app/cdk.json': '{}\n' });
+    expect(judge(repo, withCdk, commit(repo, { 'infra-app/lib/stack.ts': 'x\n' }))).toMatchObject({ mergeable: false, path: 'infra-app/lib/stack.ts' });
+    expect(judge(repo, base, withCdk)).toMatchObject({ mergeable: false });
+    const scala = commit(repo, { 'svc/build.sbt': 'name := "svc"\n' });
+    const versions = commit(repo, { 'svc/project/Dependencies.scala': 'object D\n' });
+    expect(judge(repo, scala, versions)).toMatchObject({ mergeable: false, reason: 'build_or_config_file', path: 'svc/project/Dependencies.scala' });
+    expect(judge(repo, versions, commit(repo, { 'svc/src/Main.scala': 'object Main\n' }))).toMatchObject({ mergeable: true });
+  });
+
+  it('SQL, shell, PowerShell and batch files everywhere, and minified files', () => {
+    for (const path of ['sql/V2__add_column.sql', 'conf/evolutions/default/3.sql', 'src/queries/users.sql']) expect([path, byName(path)]).toEqual([path, 'sql_file']);
+    for (const path of ['tests/run.sh', 'scripts/tidy.ps1', 'tools/make.bat', 'src/run.cmd', 'bin/x.zsh']) expect([path, byName(path)]).toEqual([path, 'script_file']);
+    for (const path of ['static/js/lib.min.js', 'web/vendorish/app.min.css']) expect([path, byName(path)]).toEqual([path, 'minified_file']);
+    expect(byName('static/js/lib.js')).toBeNull();
   });
 
   it('database migrations and schemas', () => {
@@ -235,7 +283,8 @@ describe('what always waits for the owner', () => {
     ]) {
       expect([path, byName(path)]).toEqual([path, 'migration']);
     }
-    for (const path of ['src/migrate-users.ts', 'docs/migrations/v2.md', 'src/changelog/Changelog.tsx']) expect([path, byName(path)]).toEqual([path, null]);
+    for (const path of ['src/migrate-users.ts', 'conf/evolutions/default/Evolve.scala']) expect([path, byName(path)]).toEqual([path, 'migration']);
+    for (const path of ['docs/migrations/v2.md', 'src/changelog/Changelog.tsx']) expect([path, byName(path)]).toEqual([path, null]);
   });
 
   it('build and test configuration, and test setup', () => {
@@ -243,8 +292,18 @@ describe('what always waits for the owner', () => {
       expect([path, byName(path)]).toEqual([path, 'build_or_config_file']);
     }
     expect(byName('test/global-setup.ts')).toBe('test_setup_file');
-    expect(byName('src/config-loader.ts')).toBeNull();
     expect(byName('docs/setup.md')).toBeNull();
+    // Build code in every build language, and where builds keep it.
+    for (const path of [
+      'app/build.kts', 'cmake/deps.cmake', 'rules.mk', 'tools/defs.bzl', 'pkgs/app.nix', 'gradle/plugins.gradle', 'project/plugins.sbt',
+      'buildSrc/src/main/kotlin/Versions.kt', 'meson_options.txt', 'meson.options',
+    ]) {
+      expect([path, byName(path)]).toEqual([path, 'build_or_config_file']);
+    }
+    // Settings in code wait as settings (review round 2, M1).
+    for (const path of ['config/settings/production.py', 'config/environments/production.rb', 'config/runtime.exs', 'src/config-loader.ts', 'app/secrets/vault.go']) {
+      expect([path, byName(path)]).toEqual([path, 'settings_or_data']);
+    }
   });
 
   it('GC\'s own files', () => {
@@ -306,11 +365,13 @@ describe('the change itself', () => {
     const failing = (fails: (args: readonly string[]) => boolean): CarryRead => (args) => (fails(args) ? { status: 128, stdout: Buffer.alloc(0), overflow: false } : store.read(args));
     const input = { repoPath: repo.path, base, head, target: null, ownerWait: [] };
     expect(judgeReviewedWith(failing((args) => args.includes('--numstat')), input, deadline)).toMatchObject({ mergeable: false, reason: 'binary_unreadable' });
-    expect(judgeReviewedWith(failing((args) => args.includes('ls-tree')), input, deadline)).toMatchObject({ mergeable: false, reason: 'binary_unreadable' });
+    expect(judgeReviewedWith(failing((args) => args.includes('ls-tree') && args.includes('-l')), input, deadline)).toMatchObject({ mergeable: false, reason: 'binary_unreadable' });
+    // The project files beside the changed paths are read the same way.
+    expect(judgeReviewedWith(failing((args) => args.includes('--name-only')), input, deadline)).toMatchObject({ mergeable: false, reason: 'project_files_unreadable' });
     expect(judgeReviewedWith(failing((args) => args[0] === 'cat-file'), input, deadline)).toMatchObject({ mergeable: false, reason: 'binary_unreadable' });
     expect(judgeReviewedWith(store.read, input, deadline)).toMatchObject({ mergeable: true });
     // The instruction files' imports are read the same way.
-    expect(judgeReviewedWith(failing((args) => args.includes('ls-tree') && !args.includes('-l')), input, deadline))
+    expect(judgeReviewedWith(failing((args) => args.includes('ls-tree') && args.includes('-r') && !args.includes('-l')), input, deadline))
       .toMatchObject({ mergeable: false, reason: 'instruction_imports_unreadable' });
   });
 
