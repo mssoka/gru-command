@@ -1006,16 +1006,18 @@ export class AutoMerger implements AutoMergeStep {
     }
     const outcome = mainChecksOutcome(ci, this.now() - latest.at);
     if (outcome === null) return;
-    this.ledger.appendCustomEvent({
-      kind: AUTO_MERGE_MAIN_CHECKED_EVENT,
-      jobId: latest.jobId,
-      payload: { merged_seq: String(latest.seq), repo: repoFullName(repo), pr: latest.pr, merge_commit_sha: commit, result: outcome, checks: ci },
-    });
+    // The stop is written before the outcome (review L1): an outcome settles
+    // the merge, so one written without its stop would let the next merge go.
     if (outcome === 'failed' || outcome === 'undecided') {
       this.stop(repo, repoName, outcome === 'failed' ? 'main_red_after_merge' : 'main_checks_undecided', {
         pull_request: latest.url ?? `#${latest.pr}`, ...(commit !== null ? { merge_commit: commit } : {}),
       });
     }
+    this.ledger.appendCustomEvent({
+      kind: AUTO_MERGE_MAIN_CHECKED_EVENT,
+      jobId: latest.jobId,
+      payload: { merged_seq: String(latest.seq), repo: repoFullName(repo), pr: latest.pr, merge_commit_sha: commit, result: outcome, checks: ci },
+    });
   }
 
   /** Look for reverts of GC's merges since the repository's setting; true
@@ -1041,8 +1043,10 @@ export class AutoMerger implements AutoMergeStep {
       read = await input.call(`commits ${repoFullName(repo)} since ${start.slice(0, 12)}`, () => host.commitsSince({ repo, from: start, branch }));
     } catch (error) {
       if (!(error instanceof RevertScanGapError)) throw error;
-      this.ledger.appendCustomEvent({ kind: AUTO_MERGE_REVERT_SCAN_EVENT, payload: { repo_key: key, repo: repoFullName(repo), tip: null, gap: error.total } });
+      // The stop first (review L1): a gap mark without its stop would let
+      // later looks start past commits nobody read.
       this.stop(repo, repoName, 'reverts_unreadable', { commits_since_last_look: error.total });
+      this.ledger.appendCustomEvent({ kind: AUTO_MERGE_REVERT_SCAN_EVENT, payload: { repo_key: key, repo: repoFullName(repo), tip: null, gap: error.total } });
       return true;
     }
     // A merge the owner undid with Undo already stopped GC: its revert
