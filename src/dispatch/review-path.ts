@@ -157,6 +157,13 @@ export function repoRemote(repoPath: string, gitBinary = 'git', env?: NodeJS.Pro
   return parseRepoRemote((origin.stdout ?? '').trim());
 }
 
+/** GitHub's combined commit status of one commit (`repos/<o>/<r>/commits/<sha>/status`):
+ * the newest legacy status per context. The #635 review-gate count and the
+ * #702 automatic merge read the same endpoint. */
+export function githubCommitStatusPath(owner: string, repo: string, sha: string): string {
+  return `repos/${owner}/${repo}/commits/${sha}/status`;
+}
+
 export function isGitHubRemote(host: string): boolean {
   return /(^|\.)github\.com$/iu.test(host) || host.toLowerCase().endsWith('.github');
 }

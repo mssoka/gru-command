@@ -775,13 +775,15 @@ describe('lane release in a repository whose worktree inventory holds other lane
     expect(kindsOf(f.h).filter((kind) => /^worktree\.(?:swept|preserved|reconciled|release-aborted|sweep-tail-failed)$/u.test(kind)), why).toEqual([]);
   }
 
-  /** A `log` option that acts once, the first time the release's own tail
-   * resolves the base after its checkout is gone: a foreign tool, or the path
-   * re-created, at that moment is the race a removal leaves open. */
+  /** A `log` option that acts once, the first time the release logs with its
+   * checkout gone: its removal's own log (#707: after the removal, before the
+   * flip), or the base resolution of a request whose checkout was already
+   * gone. A foreign tool, or the path re-created, at that moment is the race
+   * a removal leaves open. */
   function afterRemoval() {
     let target: { readonly path: string; readonly act: () => void } | null = null;
     const log: WorktreeManagerOptions['log'] = (_level, message) => {
-      if (target !== null && message.startsWith('base resolution degraded') && !existsSync(target.path)) {
+      if (target !== null && (message === 'lane tree removed' || message.startsWith('base resolution degraded')) && !existsSync(target.path)) {
         const { act } = target;
         target = null;
         act();
@@ -1017,17 +1019,26 @@ describe('lane release in a repository whose worktree inventory holds other lane
   }, 120_000);
 
   it('writes a failed tail to the record of its own lane when residue refuses, never onto the next lane', async () => {
-    const hook = afterRemoval();
-    const f = await laneFixture('release-residue-tail-leak', { log: hook.log });
+    let armed: string | null = null;
+    const f = await laneFixture('release-residue-tail-leak', {
+      log: (_level, message) => {
+        // The tail's branch step (#707: its one git step after the removal) fails, and the lane's own path is back.
+        if (armed !== null && message === 'lane branch deleted') {
+          const path = armed;
+          armed = null;
+          mkdirSync(path, { recursive: true });
+          throw new Error('the branch step broke');
+        }
+      },
+    });
     const otherJob = f.h.ledger.addJob({ id: 'release-residue-tail-leak-other', repo: 'assigned', title: 'the next lane' });
     const other = await f.h.worktrees.createJobWorktree({ repoPath: f.repo.path, jobId: otherJob.id });
-    // The tail's base step fails after the removal, and the lane's own path is back.
-    hook.arm(f.lane.path, () => { mkdirSync(f.lane.path, { recursive: true }); throw new Error('base resolution broke'); });
+    armed = f.lane.path;
     const outcome = await outcomeOf(f.h.worktrees.release({ worktreeId: f.lane.id }));
     expect(outcome.error).toMatchObject({ name: 'LaneResidueError' });
     const failures = (id: string) => eventsOf(f.h, 'worktree.sweep-tail-failed').map((event) => event.payload as { id: string; stage?: string; error: string }).filter((payload) => payload.id === id);
     expect(failures(f.lane.id).map((payload) => payload.stage ?? 'tail').sort()).toEqual(['tail', 'verify']);
-    expect(failures(f.lane.id).find((payload) => payload.stage === undefined)?.error).toContain('base resolution broke');
+    expect(failures(f.lane.id).find((payload) => payload.stage === undefined)?.error).toContain('the branch step broke');
     // The next lane's release is clean, and its record carries nothing of the first lane's failure.
     expect((await f.h.worktrees.release({ worktreeId: other.id })).status).toBe('swept');
     expect(failures(other.id)).toEqual([]);
@@ -1312,8 +1323,8 @@ describe('lane release in a repository whose worktree inventory holds other lane
     const f = await laneFixture('release-swept-residue-after-branch', {
       log: (level, message, fields) => {
         if (level === 'warn') warnings.push({ message, fields });
-        // The fresh head is resolved after the branch step; the lane's path comes back then.
-        if (armed !== null && message.startsWith('base resolution degraded') && git(armed.repo, ['branch', '--list', armed.branch]) === '' && !existsSync(armed.path)) {
+        // The branch step logs its delete (#707); the lane's path comes back then.
+        if (armed !== null && message === 'lane branch deleted' && git(armed.repo, ['branch', '--list', armed.branch]) === '' && !existsSync(armed.path)) {
           const { path } = armed;
           armed = null;
           mkdirSync(path, { recursive: true });
@@ -1358,8 +1369,8 @@ describe('lane release in a repository whose worktree inventory holds other lane
     let armed: { readonly repo: string; readonly branch: string; readonly path: string; readonly act: () => void } | null = null;
     const f = await laneFixture('release-reconcile-late-residue', {
       log: (_level, message) => {
-        // After the branch step (the branch is gone) the fresh head is resolved; the lane's own git folder is back by then.
-        if (armed !== null && message.startsWith('base resolution degraded') && git(armed.repo, ['branch', '--list', armed.branch]) === '') {
+        // The branch step logs its delete (#707); the lane's own git folder is back by then.
+        if (armed !== null && message === 'lane branch deleted' && git(armed.repo, ['branch', '--list', armed.branch]) === '') {
           const { act } = armed;
           armed = null;
           act();
@@ -1389,8 +1400,8 @@ describe('lane release in a repository whose worktree inventory holds other lane
     const told: SavedWork[] = [];
     const f = await laneFixture('release-finisher-late-residue', {
       log: (_level, message) => {
-        // After the branch step (the branch is gone) the fresh head is resolved; the lane's own git folder is back by then.
-        if (armed !== null && message.startsWith('base resolution degraded') && git(armed.repo, ['branch', '--list', armed.branch]) === '') {
+        // The branch step logs its delete (#707); the lane's own git folder is back by then.
+        if (armed !== null && message === 'lane branch deleted' && git(armed.repo, ['branch', '--list', armed.branch]) === '') {
           const { act } = armed;
           armed = null;
           act();
