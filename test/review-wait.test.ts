@@ -16,8 +16,8 @@ import { createJobTokenAuthority, jobTokenRoute, type JobTokenAuthority } from '
 import type { ReviewRequestReadback } from '../src/dispatch/review-request.js';
 import {
   ciObservationOf, ciProgressSince, hostReviewWaits, laneCiWatch, latestCiObservation, parseReviewWaitRequest, PROVIDER_DECIDE_GRACE_MS,
-  PROVIDER_OVERDUE_MS, providerResumeOf, providerStopOverdue, ReviewWaits, reviewReportLocation, REVIEW_WAIT_MAX_S, type CiWatch, type ReviewResume,
-  type ReviewWaitAnswer,
+  PROVIDER_OVERDUE_MS, providerResumeOf, providerStopOverdue, ReviewWaits, reviewReportLocation, REVIEW_WAIT_MAX_S, reviewWaitOutcome, type CiWatch, type ReviewResume,
+  type ReviewWaitAnswer, type ReviewWaitRow,
 } from '../src/dispatch/review-wait.js';
 import { GitHubSignalPoll, type GhApiPort, type GhCheckRun, type GhPull } from '../src/dispatch/github-poll.js';
 import { GitLabSignalPoll } from '../src/dispatch/gitlab-poll.js';
@@ -340,6 +340,38 @@ describe('waiting for reviews and CI (#704)', () => {
     expect(rowsOf(answer.json)['rv-done']).toMatchObject({ state: 'delivered', counts_as_coverage: true });
     expect(Number(answer.json['waited_ms'])).toBeLessThan(5_000);
     expect(h.waits.openCount).toBe(0);
+  });
+
+  it('names the replacement of a review it took the place of as the one to wait for, and keeps the blind words for any other uncounted row (#703)', async () => {
+    const h = await boot();
+    const token = await dispatchLane(h, 'parent');
+    await commission(h, token, 'rv-old');
+    h.turnOf('rv-old').open();
+    await waitFor(() => h.ledger.getJob('rv-old')?.status === 'delivered');
+    // Its report came back unusable: the lens is replaced on the same head, naming it.
+    await commission(h, token, 'rv-new', 'parent', { replaces_review: { job_id: 'rv-old', reason: 'its report said the content was missing' } });
+    h.turnOf('rv-new').open();
+    await waitFor(() => h.ledger.getJob('rv-new')?.status === 'delivered');
+
+    const answer = await startWait(h, token, { reviews: ['rv-old', 'rv-new'], wait_s: 60 });
+    expect(answer.json).toMatchObject({ outcome: 'settled' });
+    expect(String(answer.json['detail'])).toBe(
+      'All 2 reviews you named have delivered. Review "rv-old" does not count: review "rv-new" replaced it, and "rv-new" is the one to wait for.',
+    );
+    const rows = rowsOf(answer.json);
+    expect(rows['rv-old']).toMatchObject({ state: 'delivered', counts_as_coverage: false, replaced_by: 'rv-new' });
+    expect(rows['rv-new']).toMatchObject({ state: 'delivered', counts_as_coverage: true, replaced_by: null });
+
+    // A row that does not count for another reason keeps today's words, next to a replaced one.
+    const row = (jobId: string, replacedBy: string | null): ReviewWaitRow => ({
+      job_id: jobId, request_id: `${jobId}-request`, state: 'delivered', counts_as_coverage: false, coverage_reason: 'test',
+      replaced_by: replacedBy, reason: null, queue: null, report: null, resume: null,
+    });
+    expect(reviewWaitOutcome([row('rv-a', 'rv-a2'), row('rv-blind', null)], null)).toEqual({
+      outcome: 'settled',
+      detail: 'All 2 reviews you named have delivered. Review "rv-a" does not count: review "rv-a2" replaced it, and "rv-a2" is the one to wait for. ' +
+        '"rv-blind" does not count as coverage (see its coverage_reason): replace it under the blind-coverage rules before you rely on it.',
+    });
   });
 
   it('a review that fails ends the wait at once while the others still run', async () => {
@@ -1117,6 +1149,7 @@ describe('the wait is settled by events (#704)', () => {
   const readback = (jobId: string, state: ReviewRequestReadback['state']): ReviewRequestReadback => ({
     job_id: jobId, request_id: `${jobId}-request`, state, job_status: state === 'delivered' ? 'delivered' : 'working', stage: null,
     queue: null, admission: null, delivery: null, reason: null, counts_as_coverage: state === 'delivered', coverage_reason: 'test',
+    coverage_kind: 'round', outside_reviewed: [], replaced_by: null,
   });
   const event = (seq: number, jobId: string | null, kind = 'job.status', payload: unknown = {}): BusEvent => ({
     seq, ts: new Date(0).toISOString(), kind, agentId: null, jobId, roundId: null, lens: null, payload,

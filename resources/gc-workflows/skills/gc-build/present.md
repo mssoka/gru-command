@@ -47,18 +47,30 @@ project knowledge under {{context.knowledgeRoot}} through the assigned worktree.
    For independent review only, before commissioning a later round because the
    head changed, ask the service whether coverage carries, as
    [[gc-resource:skills/gc-build/review.md]] describes. Exact final-head coverage
-   is met by a counted review at the final head, or by a counted review at an
-   earlier head plus a carried receipt from that head to the final one. That is
+   is met by a full round at the final head, or at an earlier head plus a
+   carried receipt from that head to the final one; a head counts only when
+   `review-rounds` reads it `"round_head": true`. That is
    one carry spanning from the reviewed head to the final head: carries do not
    chain, and the service refuses to start one from a head no review job of this
-   job delivered on. A carry is never used for the first round, never replaces a
+   job delivered on. Or it is fix-checked, as review.md describes: a full round
+   counted at the head the fix commit sits on (directly, or through one carry);
+   a counted fix-check of that commit by at least one claims lens and by every
+   lens whose findings it answers, none of which earned a full round; and a
+   final head that is the fix commit or is reached from it by one carry. A
+   fix-check never stands in for a full round it earned. A commit no reviewer raised a finding for (a
+   Perkins blocker's fix, a CI repair) is checked as review.md describes, never
+   left unseen. Fix-checked is not a full round: the lenses that raised nothing
+   have not seen the fix commit, and a fix commit no claims lens checked is not
+   covered at all. A carry is never used for the first round, never replaces a
    lens that failed or has no counted coverage, and never replaces verification
    of the new head (CI, or the local full run where the repository uses one) or
    the final native Perkins review, which still judge the exact final head.
 2. Prepare one focused ordinary non-draft PR when publication is authorized.
    Include purpose, scope, requirements traceability, exact reviewed/tested head
    (for a lens counted at an earlier head, the one carry that spans from that
-   reviewed head to the final head: its receipt, class and both heads), review
+   reviewed head to the final head: its receipt, class and both heads; for
+   fix-checked coverage, the fix commit, the lenses that checked it and the
+   lenses that did not), the number of full rounds and fix-checks, review
    receipts/dispositions, verification and honest residual limitations.
    Do not enqueue another job, mutate production state, merge or roll out unless
    separately authorized. The owner retains merge/rollout authority.
@@ -67,7 +79,14 @@ project knowledge under {{context.knowledgeRoot}} through the assigned worktree.
    A fallback or development PASS must never be presented as native READY.
 4. Give a concise handoff: changed paths, PR/commit, executed checks, the recorded
    risk and review outcome — naming every finding not fixed in this change
-   (rejected, owner ruling, owner decision pending, pre-existing or unsettled) and
-   every corrected spec detail with its evidence. Do not create a
+   (rejected, owner ruling, owner decision pending, pre-existing or unsettled, or
+   a fix-check's low found and left, with its reason) and every corrected spec
+   detail with its evidence, and for fix-checked coverage the fix commit, the
+   lenses that checked it, the lenses that did not, and each file it changes
+   outside the reviewed change with the reason it changes no behaviour. Name a
+   standing check that failed on the base too, so the first round started on a
+   red head, as pre-existing with both runs. Name every review a replacement
+   took the place of (`review-rounds` lists each as replaced), with the review
+   that replaced it and why. Do not create a
    documentation-only or run-all-tests completion issue, and do not hide missing
    required work behind a success summary.

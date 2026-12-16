@@ -926,7 +926,11 @@ terminal report). A blind commission for a target whose blind coverage is
 already `qualifying` under the same parent answers `409 blind_coverage_owned`
 naming the job to reuse (or `409 blind_coverage_unreadable` naming a sibling
 whose recorded blind-access facts cannot be counted — repair them in the ledger
-first). A blocked, parked or binned sibling is skipped. Any other blind sibling
+first). A blocked, parked or binned sibling is skipped, and so is a sibling of
+another review kind (#703): a blind fix-check of a commit never owns the blind
+lens of a full round later earned on that commit, nor the other way round. Two
+reviews of one kind keep this rule. A sibling whose review delta record cannot
+be read answers `409 blind_coverage_unreadable` too. Any other blind sibling
 whose coverage is not `qualifying` (`invalidated`, `unattested` or `unobserved`,
 terminal or not, or `qualifying` but released, below) may be replaced: the new
 admission lists it in `replaces`, and its report stays exactly as recorded.
@@ -1007,6 +1011,8 @@ round of a lens whose earlier review counted is incremental: the commissioner's
 }
 ```
 
+- `kind` is `round` (the default: a full round) or `fix-check` (a focused
+  check of one fix commit, which alone may carry `outside_reviewed`; §13).
 - `round` is an integer from 2 to 1000; `last_reviewed_sha` an exact commit id.
   `target_base` must name the same commit, or be omitted (the service then uses
   `last_reviewed_sha`), so the REVIEW SOURCE range is the delta.
@@ -1029,7 +1035,9 @@ Refusals come before any job row, worktree or reviewer exists:
 - `400 review_delta_invalid` (`retry_authorized: false`): a malformed delta; a
   non-review job; nothing new since the last reviewed head (the target is that
   head or an earlier one — checked before the review-source preflight, so it is
-  never reported as a package repair); a `target_base` that is not
+  never reported as a package repair; when a fix-check of the job was delivered
+  on that head, the answer also names the full-round head that check stood on,
+  from which a full round earned on the head starts, #703); a `target_base` that is not
   `last_reviewed_sha`; a new head that does not descend from it (a rebase has no
   delta: review it as a first round); a delta that changes more than 500 files
   (review it as a first round); or a blind `input_package` whose `base_sha` is
@@ -1061,10 +1069,12 @@ only (the delta and what it reaches), since it never saw an earlier review.
 The blind lens is commissioned with `review_role: "blind"` and never receives
 `prior_findings`: blind isolation forbids handing it a prior assessment. The
 surfaces it flagged in earlier rounds are re-checked instead by the claims
-lenses, whose `prior_findings` carry every open or fixed finding from every
-lens, the blind lens's included. That is the accepted design: the blind lens
-reviews the delta fresh, and the claims lenses keep its earlier findings in
-sight.
+lenses. In a full round their `prior_findings` carry every open or fixed
+finding from every lens, the blind lens's included. In a fix-check (§13) each
+claims lens carries only the findings it raised that the fix answers, and the
+blind lens's findings go to the verification lens. That is the accepted design:
+the blind lens reviews the delta fresh, and the claims lenses keep its earlier
+findings in sight.
 
 A fresh session on the same lane (provider recovery, a re-brief or a
 directive that cannot resume) gets the same block back from the record. The
@@ -1107,9 +1117,14 @@ unreviewed, though the tree they leave is the reviewed one.
   "base_sha": "<the base commit merged in; only for a base merge>" }
 ```
 
-It answers `200` with `{ "carried": true, "class", "receipt" }` or
+It answers `200` with `{ "carried": true, "class", "receipt", "source_kind" }` or
 `{ "carried": false, "reason" }`. "Not carried" is an ordinary answer: run the
-review round. `receipt` is the carried record's event sequence number. Other
+review round. `receipt` is the carried record's event sequence number.
+`source_kind` (#703), recorded on the receipt too, is the kind of review
+`last_reviewed_sha` had when the receipt was written: `round` (a round head,
+§13), `fix-check` (a fix-check was delivered there) or `partial-round` (only a
+round thinner than the one before it); a receipt written before #703 answers
+`unknown`. Other
 statuses: `400 invalid_request` (each id must be an exact commit id of 7-64 hex
 characters; unknown fields are refused), `404 job_not_found`, `409 job_terminal`,
 and `409 report_job` for a `review`, `investigation` or `artifact` job (ask on
@@ -1404,6 +1419,7 @@ Once the job is terminal (`merged`, `done`, `binned`) its token answers
 | `GET /api/dispatch/jobs/<job>/contract` | the job is the token's job |
 | `POST /api/dispatch/jobs/<job>/coverage-carry` | the same |
 | `POST /api/dispatch/jobs/<job>/wait` | the same, and every review it names is one the token's job commissioned (§12) |
+| `GET /api/dispatch/jobs/<job>/review-rounds` | the same (#703: the lane reads it to confirm final-head coverage) |
 
 Any other job is refused `403 job_token_scope_refused` (with `job_id`, `detail`
 and `retry_authorized: false`) before anything is written. A review-request
@@ -1456,7 +1472,7 @@ otherwise as soon as it does:
 
 | `outcome` | When | What the lane does next |
 | --- | --- | --- |
-| `settled` | every named review is `delivered` (§10) and the CI on `ci_sha` passed | a row with `counts_as_coverage: false` is still uncovered until it is replaced under the blind rules |
+| `settled` | every named review is `delivered` (§10) and the CI on `ci_sha` passed | a row with `counts_as_coverage: false` is still uncovered until it is replaced under the blind rules; a row with `replaced_by` set is not uncovered: that review replaced it, and it is the one to wait for (§13) |
 | `review_failed` | a named review is `failed` | its part is uncovered: it replaces it with a new request and a new job id, then waits naming the new id in its place and every other review not yet delivered |
 | `review_stopped` | a named review is `stopped` and GC does not resume it by itself (below) — blocked by a crash or a failed dispatch, parked, or never started because a restart interrupted it — or GC has checked it 30 minutes or more after it was due and not resumed it (`resume.overdue`) | its part is uncovered and may not be replaced: it reports it and ends its turn, and never names it in another wait, which would answer at once |
 | `ci_failed` | the CI on `ci_sha` failed | it fixes it and waits on the new head, or after a re-run on the same head waits with `ci_after_seq` set to the answer's `ci.observed_seq` |
@@ -1487,7 +1503,7 @@ cancels, any other block, and a parked job are final: `review_stopped` at once.
 
 The answer (`200`) carries `outcome`, a plain `detail`, `waited_ms`, `wait_s`,
 one row per named review — `state`, `counts_as_coverage`, `coverage_reason`,
-`reason`, `queue` as the readback gives them (§10), and, once delivered,
+`replaced_by` (§13), `reason`, `queue` as the readback gives them (§10), and, once delivered,
 `report`: the reviewer's `agent_id` and `session_file`, the transcript whose
 last message is its report, and `resume` (above) — and `ci`: the head asked
 about, its `state` (`green`, `pending`, `failed`, or `not-observed` while the
@@ -1571,3 +1587,155 @@ drain (FLOW.md) does not end open waits: a lane waiting in its turn is work in
 flight, as any lane in the middle of a turn is. The lane's interrupted turn
 resumes after the restart with a new job token in its environment, and waits
 again; a call with the old token is `401 job_token_invalid` (§11).
+
+## 13. One full review, then a check of only the fixes (issue #703)
+
+A minion's review runs one full round, then checks only the fixes. A review
+after the first is one of two kinds, named by `review_delta.kind`:
+
+- `"round"` (the default, and how a delta recorded before kinds existed reads):
+  a full round, incremental from the last head the lens covered (§8).
+- `"fix-check"`: a focused check of the one commit that fixes a round's
+  findings, sent only to the lenses whose findings it answers. A claims lens
+  names those findings in `prior_findings`; a blind lens gets the commit and
+  nothing else. A commit no lens raised a finding for (a Perkins blocker's
+  fix, a CI repair) on a head a full round reviewed is fix-checked by the
+  verification lens, which takes the blocker or failed check as its finding,
+  and the blind lens. The workflow states these routes; the service cannot
+  tell lenses apart.
+
+A fix-check names the files its commit changes outside the change the round
+reviewed, each with why it changes no behaviour, the blind lens's included:
+
+```json
+"outside_reviewed": [{ "path": "test/limit.test.ts", "reason": "regression test for R1-E1" }]
+```
+
+At most 64 entries; each `path` is repo-relative, named once, at most 512
+characters; each `reason` is one line of at most 500 characters. A round names
+none. Every lens's brief lists the files only, never the reasons, and each
+lens judges for itself whether a file changes behaviour: the edge-case lens
+gets no claims and the intent lens no author's explanation (owner ruling
+2026-10-17). The record and the readback keep the reasons, for the handoff the
+owner and Perkins read.
+
+**What the service admits.** Before any job row, a fix-check must:
+
+1. name a `parent_job_id`, the job whose change it checks;
+2. start from a head a full round of that job reviewed with coverage that
+   still counts (a first round or a `round`; a released or invalidated blind
+   report does not count), or from a head a carried receipt (§9) brings such a
+   round's coverage to, under the lane base recorded now. A head only a
+   fix-check reviewed is refused, and so is one carried from it, so a final
+   head is at most one fix commit, plus carries, from a full round. A
+   replacement on the same head starts from the same round head and is
+   admitted. The service cannot tell which lens a review job is, so it knows
+   a full round by its size: a head is a round head when the first or full
+   rounds that still count there are at least as many as at the round head
+   before it (at least one at the first). One lone round review — a
+   replacement, or one lens sent where a check or a full round was due — never
+   makes a head a round head. How many lenses the first round needs is the
+   commissioner's to send: the service takes that first count as given;
+3. check exactly one commit with one parent;
+4. for a claims lens, name at least one finding;
+5. name in `outside_reviewed` every file the commit changes outside the change
+   the round reviewed, and nothing else. That change is what the round head
+   changes since its single merge base with `origin/<lane base branch>`. A
+   name for a file the commit does not change, or for one inside that change,
+   is refused too, and so is a fix-check whose lane has no recorded base or
+   whose base branch is not in the repository.
+
+Each refusal is `400 review_delta_invalid` and says a full round is earned.
+The service never refuses a full round: it cannot grade findings. The
+`job.review-delta-bound` record gains `kind` and, for a fix-check,
+`round_head` (the head the full round reviewed), `carry_receipt` (the carried
+receipt it stands on, or `null`) and `outside_reviewed`.
+
+**What a fix-check is not.** It covers its one commit for the findings it
+answers. The lenses not commissioned for it have not seen that commit. The
+review-request readback (§10) says which kind a delivery gives:
+`coverage_kind` is `"round"` or `"fix-check"`, `outside_reviewed` lists the
+named files, and a delivered fix-check's `coverage_reason` says what it covers.
+The workflow counts a head as fix-checked only when at least one claims lens
+checked the fix commit and the final head is that commit or one carry from it;
+a carry from a fix-checked head keeps the new head fix-checked.
+
+**Ready before the first round.** A first-round review commissioned by a job
+is refused `409 review_head_failing` when the newest clean-tree completed run,
+on `target_sha`, of one of the repository's standing scopes failed or timed
+out. A review is a first round unless it answers one: a fix-check, or a
+`review_delta` whose `last_reviewed_sha` is a head one of this job's reviews
+was delivered on. Calling a first round round 2 does not pass the gate. A run
+that never started because the lane moved (`error` starting `head_changed:`),
+that the shutdown ended (`ended_by_shutdown: true` on its record), or whose
+lane moved to another commit while it ran (`lane_moved: true`) is no evidence,
+on the head and on the merge base alike: the run before it decides. Every
+completed run records `lane_moved`: the scheduler reads the lane's HEAD again
+when the run ends, the same way as at its start, and the field is `true` when
+it differs. A run that rewrote a tracked file (a formatter, a generated file,
+a lock file) records `tracked_changed: true` and is still evidence: its
+failure counts on the head and on the base. The minion's capture receipt shows
+`lane_moved` too; no other reader of a run changes. The answer names the head and, per scope, `scope`,
+`run_id`, `exit_code` and `timed_out`; `retry_authorized` is `false`. A later
+passing run of the same scope on that head clears it. A dirty-tree run is no
+evidence either way. A job's own registered scopes (§2, #665) never block a
+review: a job may register one that fails on purpose. With no run recorded the
+review is admitted, since the service cannot see runs outside its scheduler.
+
+A head red the way its base is starts its round. The answer also names
+`merge_base_sha`, the single merge base of the head and
+`origin/<lane base branch>`. When the newest clean completed run of each
+failing scope on that commit failed too, the round is admitted and its review
+job records `job.review-head-red-on-base`: `target_sha`, `merge_base_sha`,
+`base_branch`, and per scope its `head` and `base` runs (`run_id`, `exit_code`,
+`timed_out`). A verify run records the lane's HEAD, so a minion shows it by
+switching its lane to the merge base (detached, nothing uncommitted), running
+the scope and switching back. A scope that passed there, or has no clean run
+there, still blocks, and only such scopes are named. When the merge base
+cannot be read (no lane, no recorded lane base, the base branch missing, no
+single merge base), `merge_base_sha` is `null` and the detail says to report
+blocked. GC compares scopes, not causes: a scope that failed on the base
+admits a head that fails the same scope, even with another exit code or for
+another reason. The record keeps both runs and their exit codes, for Perkins
+and the owner to judge.
+
+**A replaced review.** A lens whose report came back unusable (delivered, but
+its content missing or unreadable) is replaced on the same head. The
+replacement names it in `replaces_review`:
+`{ "job_id": "<the review it replaces>", "reason": "<1-500 characters, one line>" }`.
+The service admits it only when the named job is a review the same job
+commissioned, of the same `target_sha` and the same kind (`round` or
+`fix-check`), not this review itself and not replaced already; anything else,
+or a malformed field, is `400 review_replacement_invalid`
+(`retry_authorized: false`), naming the reason, before any job row. The new
+job records `job.review-replaces` (`replaces`, `reason`, `target_sha`, `kind`).
+From then on the replaced review no longer counts on its head, so the head needs
+one review per lens, not one per job. It stays on record: its report and
+findings are kept, its readback says `counts_as_coverage: false`, names the
+review that replaced it in `replaced_by` (null for a review none replaced) and
+says why in `coverage_reason`, and `review-rounds` lists it under the head's
+`replaced` with `replaced_by` and `reason`. A blind lens's replacement is the one
+§7 already records (a released or non-qualifying report never counts).
+
+**Reading the effect.** `GET /api/dispatch/jobs/<job>/review-rounds` (the
+instance token, or the job's own token, §11) reads the job's review jobs from
+the ledger:
+
+```json
+{ "job_id": "…", "reviewer_jobs": 4, "rounds": 2, "fix_checks": 1,
+  "heads": [{ "sha": "…", "kind": "round", "jobs": ["…", "…"],
+              "counted_reviews": 2, "counted_rounds": 2, "rounds_needed": 1,
+              "round_head": true, "replaced": [] }, …] }
+```
+
+Each reviewed head appears once, in the order its first review was
+commissioned. Its kind is `round` when any review on it was a first or full
+round, else `fix-check`. `counted_reviews` is how many of its reviews were
+delivered and still count. `rounds` and `fix_checks` count the heads of each
+kind with at least one counted review; a head with none is listed, never
+counted. `reviewer_jobs` counts every review job. A job reviewed before kinds existed
+reads as rounds only, so heists before and after compare directly.
+`counted_rounds` is how many first or full rounds still count on the head,
+`rounds_needed` how many a round head needs there, and `round_head` whether
+a fix-check may start from it. A `round` head that is not a round head had a
+thinner round than the one before it.

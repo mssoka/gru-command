@@ -129,6 +129,21 @@ this is routing compatibility, not an external BMAD dependency.
   `POST /api/dispatch/jobs/<job>/wait`, and name no other way to wait (#704;
   contract in
   [REVIEW-INPUTS.md](REVIEW-INPUTS.md#12-waiting-for-reviews-and-ci-issue-704)).
+- Since `gru-command-workflows@13`, review runs one full round, then a check of
+  only the fixes (#703). The minion's own checks pass first and every lens
+  starts together on one head; the service refuses a first round on a head
+  where a standing scope last failed. A round's fixes land as one commit, which
+  goes as a focused check (`review_delta.kind: "fix-check"`) only to the lenses
+  whose findings it answers. A full round again is earned only by a `medium` or
+  `high` finding in that check, a fix that changes behaviour outside what was
+  reviewed, or fixes that cannot land as one commit; low findings alone never
+  earn one. A commit no lens raised a finding for (a Perkins blocker's fix, a
+  CI repair) gets the same check from the verification and blind lenses, and a
+  head red the way its base is starts its round with the failure recorded as
+  pre-existing. `present.md` counts fix-checked coverage towards the final head
+  only when a claims lens checked the fix commit, and names the lenses that did
+  not see it (contract in
+  [REVIEW-INPUTS.md](REVIEW-INPUTS.md#13-one-full-review-then-a-check-of-only-the-fixes-issue-703)).
 - Intake helpers, read by intake rather than rendered into a lane:
   `skills/gc-build/intake.md` (the planning contract) and, since
   `gru-command-workflows@3`, `skills/gc-build/slice.md` (#429).

@@ -39,6 +39,7 @@ function outcome(runId: string, outputText: string): VerificationOutcome {
     outputSha256: 'b'.repeat(64),
     outputTail: outputText,
     error: null,
+    laneMoved: false,
   };
 }
 
