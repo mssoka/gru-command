@@ -3933,7 +3933,10 @@ export class BoardView {
           link.target = '_blank';
           link.rel = 'noopener noreferrer';
           link.textContent = `Revert pull request #${result.revertNumber}`;
-          note.replaceChildren(link, document.createTextNode(' is open: merge it on GitHub to undo the change.'));
+          // A revert already there may be merged by now: say only what is sure.
+          note.replaceChildren(link, document.createTextNode(result.already
+            ? ' already exists: if it is still open, merge it on GitHub to undo the change.'
+            : ' is open: merge it on GitHub to undo the change.'));
         })
         .catch((error: unknown) => {
           button.disabled = false;

@@ -6636,6 +6636,18 @@ describe('#712: Undo on a merge GC made, and why a ready pull request waits', ()
     await vi.waitFor(() => expect(document.querySelector('.board-notification__undo-note a')?.textContent).toBe('Revert pull request #99'));
     expect(document.querySelector<HTMLAnchorElement>('.board-notification__undo-note a')?.href).toBe('https://github.com/acme/app/pull/99');
     expect(document.querySelector('.board-notification__undo-button')).toBeNull();
+    expect(document.querySelector('.board-notification__undo-note')?.textContent).toBe('Revert pull request #99 is open: merge it on GitHub to undo the change.');
+  });
+
+  it('a revert that already exists is named without saying it is open', async () => {
+    const undoAutoMerge = vi.fn(() => Promise.resolve({ revertNumber: 99, revertUrl: 'https://github.com/acme/app/pull/99', already: true }));
+    const view = new BoardView(() => {}, undoClient(undoAutoMerge));
+    view.render(snapshot({ notifications: [notification(merged, { kind: 'merge.auto-merged', routing: 'fyi', severity: 'info' })] }));
+    const button = document.querySelector<HTMLButtonElement>('.board-notification__undo-button')!;
+    button.click();
+    button.click();
+    await vi.waitFor(() => expect(document.querySelector('.board-notification__undo-note')?.textContent)
+      .toBe('Revert pull request #99 already exists: if it is still open, merge it on GitHub to undo the change.'));
   });
 
   it('a refusal shows the server\'s words and the button can be pressed again', async () => {
