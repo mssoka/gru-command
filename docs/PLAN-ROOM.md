@@ -937,7 +937,10 @@ instead, proof, proposal?}`:
 
 Text is at most 2 000 characters a field, without control or text-direction
 characters. Gru files the same report with the instance token for a heist
-whose report reached him another way: its last words, CI, the owner. GC
+whose report reached him another way: its last words, CI, the owner. The
+minion sends it with its own job token (#678), which opens no other plan
+route; if GC refuses it or can't be reached, the policy has it put both
+quotes in its last words, for Gru. GC
 holds every report to the same checks, whoever sends it, each refused by
 name:
 
@@ -1340,7 +1343,10 @@ reads.
 
 All routes take the instance token (`Authorization: Bearer …`) and check it
 before they read the request. A job token is answered `403
-job_token_route_refused` like on any other route (#678). Bodies are JSON
+job_token_route_refused` like on any other route (#678), except on `POST
+/api/jobs/:id/plan-conflict`, which takes the heist's own (`403
+job_token_scope_refused` for another job's, `401 job_token_invalid` for one
+GC did not mint since it started). Bodies are JSON
 objects of at most 1 MiB.
 
 | Route | Who | Body | Result |
