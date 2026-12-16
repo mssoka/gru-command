@@ -399,7 +399,7 @@ const PINS: Record<string, number> = {
   'auto-merge.test.ts': 63,
   'review-ready-gate.test.ts': 7,
   'reviewed-change.test.ts': 18,
-  'reviewed-merge.test.ts': 59,
+  'reviewed-merge.test.ts': 60,
   'review-diff-git-settings.test.ts': 26,
   'review-hidden-text.test.ts': 20,
   'review-supersession.test.ts': 72,

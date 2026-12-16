@@ -953,6 +953,31 @@ describe('a revert of a pull request GC merged stops the repository', () => {
     expect(recordedAutoMerges(r.ledger, AUTO_MERGE_MERGED_EVENT, REPO, 1)[0]?.title).toBe('Add the export button');
   });
 
+  it('a revert named by its title alone counts only for merges since the last look', async () => {
+    async function titled(revertAfterLook: boolean): Promise<Rig> {
+      const r = rig();
+      const first = seedReady(r.ledger, { jobId: 'job-1', number: 7 });
+      const merger = r.merger();
+      await consider(merger, first, openPull(first, { title: 'Update dependencies' }));
+      const second = seedReady(r.ledger, { jobId: 'job-2', number: 8, head: H2 });
+      if (revertAfterLook) {
+        // A look after #7 (nothing to see), then #8 merges.
+        r.host.branchCommits = [{ sha: OLD_TIP, message: 'docs: tidy' }];
+        await consider(merger, second, openPull(second, { headSha: H2 }));
+        expect(r.host.merges()).toEqual(['merge #7', 'merge #8']);
+      }
+      r.host.branchCommits = [{ sha: NEW_TIP, message: 'Revert "Update dependencies" (#50)' }];
+      const third = seedReady(r.ledger, { jobId: 'job-3', number: 9, head: '4'.repeat(40) });
+      await consider(merger, revertAfterLook ? third : second, openPull(revertAfterLook ? third : second, { headSha: revertAfterLook ? '4'.repeat(40) : H2 }));
+      return r;
+    }
+    const fresh = await titled(false);
+    expect(currentStop(fresh.ledger, REPO)?.payload).toMatchObject({ reason: 'reverted', pull_request: prUrl(7) });
+    const older = await titled(true);
+    expect(currentStop(older.ledger, REPO)).toBeNull();
+    expect(older.host.merges()).toEqual(['merge #7', 'merge #8', 'merge #9']);
+  });
+
   it('is looked for right before the next merge, from GC\'s first merge on, and the mark moves on', async () => {
     const r = rig();
     r.host.branchCommits = [{ sha: OLD_TIP, message: 'docs: tidy' }];
