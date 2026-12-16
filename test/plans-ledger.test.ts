@@ -116,7 +116,7 @@ describe('plans: the plan and its Blueprint', () => {
     const { db, ledger, events, start } = fixture();
     const id = start();
     const first = ledger.recordPlanBlueprint(id, { document: doc('Who it is for.\r\nTwo people.\n') }, at(1));
-    const stored = { shape: 'drafting', sections: { what: 'Who it is for.\nTwo people.', who: 'Two people.', done: 'No doubles.', scope: 'The list.', today: null, how: null }, requirements: [], assumptions: [], ideas: [], flow: null };
+    const stored = { shape: 'drafting', sections: { what: 'Who it is for.\nTwo people.', who: 'Two people.', done: 'No doubles.', scope: 'The list.', today: null, how: null }, requirements: [], assumptions: [], ideas: [], flow: null, build: null };
     expect(first).toEqual({ planId: id, revision: 1, createdAt: at(1), format: 2, document: stored });
     // The same document, spelled with its defaults or without, is no change.
     expect(ledger.recordPlanBlueprint(id, { document: stored }, at(2))).toEqual(first);
@@ -898,7 +898,7 @@ describe('plans: the Blueprint document', () => {
       extra: true,
     };
     expect(problems(() => ledger.recordPlanBlueprint(id, { document: broken }))).toEqual([
-      { path: 'document.extra', detail: 'is not a field here (allowed: shape, sections, requirements, assumptions, ideas, flow)' },
+      { path: 'document.extra', detail: 'is not a field here (allowed: shape, sections, requirements, assumptions, ideas, flow, build)' },
       { path: 'document.shape', detail: 'must be one of drafting, agreed' },
       { path: 'document.sections.notes', detail: 'is not a field here (allowed: what, who, done, scope, today, how)' },
       { path: 'document.sections.who', detail: 'must not be blank' },

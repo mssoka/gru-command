@@ -677,7 +677,14 @@ function blueprintFromRow(row: Row): PlanBlueprint {
   const body = text(row['body'], 'plan_blueprints.body');
   return blueprintFormat(row['format']) === BLUEPRINT_FORMAT_MARKDOWN
     ? { ...base, format: 1, body }
-    : { ...base, format: 2, document: JSON.parse(body) as BlueprintDocument };
+    : { ...base, format: 2, document: storedDocument(jsonObject(body, 'plan_blueprints.body')) };
+}
+
+/** A stored document as GC reads it. A revision written before the build
+ * plan existed (#693 phase 3) has no `build`: it had none, so it reads as
+ * null, as the parser stores a document sent without one. */
+function storedDocument(stored: Record<string, unknown>): BlueprintDocument {
+  return ('build' in stored ? stored : { ...stored, build: null }) as unknown as BlueprintDocument;
 }
 
 export function selectBlueprint(db: DatabaseSync, planId: string, revision: number): PlanBlueprint | null {

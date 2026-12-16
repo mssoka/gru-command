@@ -11,17 +11,33 @@
  * open card, and `decidedBy` names answered cards and assumptions.
  * `exampleDocument` parses one with the real parser, so a fixture that
  * breaks a rule fails loudly wherever it is used.
+ *
+ * The build plan (#693 phase 3) adds two more, for every later step of the
+ * hand-off to reuse: `PANTRY_AGREED`, Pantry Pal settled (both cards
+ * answered, the Blueprint agreed) with its build plan (`PANTRY_BUILD`), and
+ * `largestBuildDocument`, a document at every limit of the build plan whose
+ * text fills the Blueprint's whole allowance.
  * ───────────────────────────────────────────────────────────────────────────────
  */
 
 import {
+  BLUEPRINT_DOCUMENT_MAX_CHARS,
+  BLUEPRINT_REQUIREMENT_MAX_CHARS,
+  BLUEPRINT_SECTION_MAX_CHARS,
+  BUILD_HEIST_BECAUSE_MAX_CHARS,
+  BUILD_HEIST_GOAL_MAX_CHARS,
+  BUILD_HEIST_TITLE_MAX_CHARS,
+  BUILD_HEIST_VERIFY_MAX_CHARS,
+  BUILD_MAX_AFTER,
+  BUILD_MAX_COVERS,
+  BUILD_MAX_HEISTS,
   parseBlueprintDocument,
   type BlueprintCardRef,
   type BlueprintDocument,
 } from '../../src/plans/blueprint-doc.js';
 
 export interface PlanExample {
-  readonly key: 'pantry' | 'bakery' | 'physio';
+  readonly key: 'pantry' | 'pantry-agreed' | 'bakery' | 'physio';
   readonly name: string;
   /** The plan's cards, as far as its document names them. */
   readonly cards: readonly BlueprintCardRef[];
@@ -198,4 +214,125 @@ export const PLAN_EXAMPLES: readonly PlanExample[] = [PANTRY, BAKERY, PHYSIO];
 /** An example as GC stores it, parsed with the real parser. */
 export function exampleDocument(example: PlanExample): BlueprintDocument {
   return parseBlueprintDocument(example.sent, { previous: null, cards: example.cards });
+}
+
+/** Pantry Pal's build plan: five heists in three waves. Shared list and
+ * Barcode scanning run first, at the same time; Quick add waits on both and
+ * Live updates on Shared list; Offline ticks comes last. R3 is built by two
+ * heists. */
+export const PANTRY_BUILD: Readonly<Record<string, unknown>> = {
+  heists: [
+    {
+      key: 'shared-list',
+      title: 'Shared list',
+      goal: 'One list on a small server that both phones open. Each of you signs in once with an emailed link; there is no password.',
+      verify: 'Two people, signed in on two phones, add to the list and both see the same items.',
+      covers: ['R1'],
+    },
+    {
+      key: 'barcode-scanning',
+      title: 'Barcode scanning',
+      goal: "Scanning a barcode with the phone's camera finds the product's name, and a few typed letters suggest it.",
+      verify: 'Scanning a packet of oat milk fills in "Oat milk"; typing "oat" suggests it.',
+      covers: ['R3'],
+    },
+    {
+      key: 'quick-add',
+      title: 'Quick add',
+      goal: 'Adding something takes one scan or a few typed letters, and it lands on the shared list.',
+      verify: 'One scan puts oat milk on the list both phones show.',
+      covers: ['R3'],
+      after: ['shared-list', 'barcode-scanning'],
+      because: 'it puts what you scan on the shared list',
+    },
+    {
+      key: 'live-updates',
+      title: 'Live updates',
+      goal: 'A change made on one phone shows on the other within a minute, with a quiet buzz.',
+      verify: 'An item added on one phone shows on the other within a minute.',
+      covers: ['R2'],
+      after: ['shared-list'],
+      because: 'it sends each change to the list both phones share',
+    },
+    {
+      key: 'offline-ticks',
+      title: 'Offline ticks',
+      goal: 'Ticking something off works with no signal: the phone keeps the tick and sends it when the signal returns.',
+      verify: 'With the phone offline a tick stays; back online, the other phone shows it ticked.',
+      covers: ['R4'],
+      after: ['live-updates'],
+      because: 'a tick made with no signal catches up through the same updates',
+    },
+  ],
+};
+
+/** Pantry Pal settled: the owner answered both cards, so its dashed steps
+ * are drawn as decided by them; the owner agreed to the requirements and
+ * to how it is built; and it carries its build plan. */
+export function pantryPalAgreedDocument(): Record<string, unknown> {
+  const document = pantryPalDocument();
+  const flow = document['flow'] as { readonly lanes: unknown; readonly steps: readonly Record<string, unknown>[] };
+  return {
+    ...document,
+    shape: 'agreed',
+    flow: {
+      ...flow,
+      steps: flow.steps.map((step) => {
+        if (typeof step['unsure'] !== 'string') return step;
+        const { unsure, ...rest } = step;
+        return { ...rest, decidedBy: [...((rest['decidedBy'] as readonly string[] | undefined) ?? []), unsure] };
+      }),
+    },
+    build: PANTRY_BUILD,
+  };
+}
+
+export const PANTRY_AGREED: PlanExample = {
+  key: 'pantry-agreed',
+  name: 'Pantry Pal',
+  cards: [{ key: 'data-storage', status: 'answered' }, { key: 'sign-in', status: 'answered' }],
+  sent: pantryPalAgreedDocument(),
+};
+
+/** `count` characters of plain words, `tag` first so each text differs. */
+function filler(tag: string, count: number): string {
+  const words = `${tag} `.padEnd(count, 'abcdefghi ');
+  return `${words.slice(0, count - 1)}.`;
+}
+
+/**
+ * The largest document the build plan allows: the most heists, each at the
+ * longest title, goal, verify and reason, covering the most requirements
+ * and waiting on the most heists, with every requirement at its longest.
+ * "How it is built" is at its longest too, and "What is there today" takes
+ * what is left of the Blueprint's whole allowance, so the document holds
+ * exactly `BLUEPRINT_DOCUMENT_MAX_CHARS` characters of text: one character
+ * more anywhere is refused.
+ */
+export function largestBuildDocument(): Record<string, unknown> {
+  const requirementIds = Array.from({ length: BUILD_MAX_COVERS }, (_, index) => `R${index + 1}`);
+  const requirements = requirementIds.map((id) => ({ id, text: filler(`Requirement ${id}`, BLUEPRINT_REQUIREMENT_MAX_CHARS) }));
+  const keys = Array.from({ length: BUILD_MAX_HEISTS }, (_, index) => `heist-${index + 1}`);
+  const heists = keys.map((key, index) => {
+    const after = keys.slice(Math.max(0, index - BUILD_MAX_AFTER), index);
+    return {
+      key,
+      title: filler(`Heist ${index + 1}`, BUILD_HEIST_TITLE_MAX_CHARS),
+      goal: filler(`Goal ${index + 1}`, BUILD_HEIST_GOAL_MAX_CHARS),
+      verify: filler(`Check ${index + 1}`, BUILD_HEIST_VERIFY_MAX_CHARS),
+      covers: requirementIds,
+      ...(after.length === 0 ? {} : { after, because: filler(`reason ${index + 1}`, BUILD_HEIST_BECAUSE_MAX_CHARS) }),
+    };
+  });
+  const sections = { what: 'The largest build plan.', who: 'A test.', done: 'It fits.', scope: 'Everything.' };
+  const used = Object.values(sections).reduce((total, text) => total + text.length, 0)
+    + requirements.reduce((total, requirement) => total + requirement.text.length, 0)
+    + heists.reduce((total, heist) => total + heist.title.length + heist.goal.length + heist.verify.length + (heist.because?.length ?? 0), 0);
+  const rest = BLUEPRINT_DOCUMENT_MAX_CHARS - used;
+  const how = Math.min(rest, BLUEPRINT_SECTION_MAX_CHARS);
+  const today = rest - how;
+  if (how < 1 || today < 1 || today > BLUEPRINT_SECTION_MAX_CHARS) {
+    throw new Error(`largestBuildDocument: "how" and "today" would hold ${how} and ${today} characters; the limits changed, so change this fixture`);
+  }
+  return { shape: 'agreed', sections: { ...sections, today: filler('Today', today), how: filler('How', how) }, requirements, build: { heists } };
 }
