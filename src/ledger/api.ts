@@ -1597,6 +1597,13 @@ export class LedgerApi {
     return result;
   }
 
+  /** Run several writes as one: all of them commit, or none does, and
+   * their events are published after the commit. The Plan page's approval
+   * (#693) cancels, queues and records its hand-over this way. */
+  atomically<T>(write: () => T): T {
+    return this.transaction(write);
+  }
+
   private appendEvent(fields: {
     kind: string;
     agentId?: string | null;
