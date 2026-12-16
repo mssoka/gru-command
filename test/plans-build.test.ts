@@ -282,6 +282,11 @@ describe('build plan: what holds it back', () => {
       { key: 'data-storage', reason: 'waiting', steps: [{ id: 'save', title: 'It goes on the shared list' }], wholePlan: false, heists: ['shared-list'] },
       { key: 'sign-in', reason: 'waiting', steps: [{ id: 'add', title: 'You add oat milk' }], wholePlan: false, heists: ['barcode-scanning', 'quick-add'] },
     ]);
+    // Answered after the version, which drew its step dashed: it holds the
+    // same heists until she redraws it, as a first answer, not a change.
+    expect(buildHolds(drafting, cards({ 'data-storage': 'answered', 'sign-in': 'answered' }, ['sign-in']))).toEqual([
+      { key: 'sign-in', reason: 'answered', steps: [{ id: 'add', title: 'You add oat milk' }], wholePlan: false, heists: ['barcode-scanning', 'quick-add'] },
+    ]);
     // A question no step rests on may change anything: it holds every heist.
     expect(buildHolds(drafting, cards({ colour: 'open' }))).toEqual([
       { key: 'colour', reason: 'waiting', steps: [], wholePlan: true, heists: ['shared-list', 'barcode-scanning', 'quick-add', 'live-updates', 'offline-ticks'] },

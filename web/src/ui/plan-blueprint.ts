@@ -55,6 +55,7 @@ import {
 } from '../lib/plan-client.js';
 import { PLANNER_NAME, describeAnswer } from '../lib/plan-deck.js';
 import { isComposing } from './plan-deck.js';
+import { drawBuildPlan } from './plan-build.js';
 import { el } from './dom.js';
 
 /** What a part can do for the owner. Each write resolves once the write is
@@ -513,13 +514,16 @@ class SectionsPart implements BlueprintPartHandle {
   }
 
   /** What a read changes on screen: the revision, the plan's state, the
-   * marks and the answered cards. */
+   * marks, the answered cards, and what holds the build plan (a card that
+   * waits, or an answer changed since). */
   private drawingOf(view: BlueprintView): string {
     const answered = view.questions
       .filter((question) => question.status === 'answered')
       .map((question) => [question.key, question.seq, question.card.question, question.answer, question.note]);
+    const builds = view.blueprint.format === 2 && view.blueprint.document.build !== null;
+    const holding = builds ? view.questions.map((question) => [question.key, question.status, question.changedSinceBlueprint, question.card.question]) : [];
     const marks = view.marks.map((mark) => [mark.kind, mark.key, mark.text]);
-    return JSON.stringify([view.plan.id, view.plan.status, view.blueprint.revision, marks, answered]);
+    return JSON.stringify([view.plan.id, view.plan.status, view.blueprint.revision, marks, answered, holding]);
   }
 
   /** Tell the page which revision is on screen, when that changed. */
@@ -1013,6 +1017,9 @@ class SectionsPart implements BlueprintPartHandle {
         case 'decisions': block.append(this.drawDecisions(view.questions)); break;
         case 'assumed': this.drawAssumed(block, doc, marks, writable); break;
         case 'parked': this.drawParked(block, doc, marks, writable); break;
+        // The build plan (#693 phase 3) is web/src/ui/plan-build.ts's: what
+        // holds it is said on the version that would be built from.
+        case 'build': block.append(drawBuildPlan(doc, view.questions, { holds: writable })); break;
         default: {
           const body = renderMarkdown(doc.sections[key] ?? '', el('div', 'plan-doc__md plan-bp__md'));
           markQuotes(body, quotesOn(doc, key), decorate);

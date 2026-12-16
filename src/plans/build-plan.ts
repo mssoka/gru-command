@@ -18,8 +18,9 @@ import type { BlueprintCardRef, BlueprintDocument, BuildHeist, BuildPlan, FlowSt
  *   says what it decides.
  */
 
-/** A build plan whose heists wait on each other in a circle: the Blueprint
- * parser refuses one, so meeting it here is a fault in the caller. */
+/** A build plan read as one the parser would refuse (a circle of waits, a
+ * wait on a heist it lacks), or none where one is needed: a fault in the
+ * caller, since a stored document never has one. */
 export class BuildPlanError extends Error {
   constructor(message: string) {
     super(message);
@@ -191,7 +192,11 @@ export interface BuildCardRef extends BlueprintCardRef {
 export type BuildHoldReason =
   /** It waits for the owner's answer. */
   | 'waiting'
-  /** The owner changed its answer since this version was written. */
+  /** The owner answered it after this version was written, which drew no
+   * step from an answer to it (its steps are dashed on it, or none rests
+   * on it). */
+  | 'answered'
+  /** The owner changed the answer a step of this version was drawn from. */
   | 'changed';
 
 /** One card that holds heists, and which. */
@@ -211,8 +216,8 @@ export interface BuildHold {
 /**
  * The cards that hold heists of this document's build plan, in the cards'
  * order. A card holds a heist when it waits for the owner (open or parked),
- * or when the owner changed its answer since this version was written
- * (`changedSinceBlueprint`), and either
+ * or when the owner answered it, or changed its answer, since this version
+ * was written (`changedSinceBlueprint`), and either
  *
  * - a step resting on it (dashed on it in `unsure`, or drawn from it in
  *   `decidedBy`) names a requirement the heist covers, or
@@ -228,9 +233,10 @@ export function buildHolds(doc: BlueprintDocument, cards: readonly BuildCardRef[
   const steps = doc.flow?.steps ?? [];
   const holds: BuildHold[] = [];
   for (const card of cards) {
-    const reason: BuildHoldReason | null = card.status === 'open' ? 'waiting' : card.status === 'answered' && card.changedSinceBlueprint ? 'changed' : null;
-    if (reason === null) continue;
+    const since = card.status === 'answered' && card.changedSinceBlueprint;
+    if (card.status !== 'open' && !since) continue;
     const resting = steps.filter((step) => step.unsure === card.key || step.decidedBy.includes(card.key));
+    const reason: BuildHoldReason = !since ? 'waiting' : resting.some((step) => step.decidedBy.includes(card.key)) ? 'changed' : 'answered';
     const wholePlan = resting.length === 0 || resting.some((step) => step.requirements.length === 0);
     const requirements = new Set(resting.flatMap((step) => step.requirements));
     const held = wholePlan ? heists : heists.filter((heist) => heist.covers.some((id) => requirements.has(id)));

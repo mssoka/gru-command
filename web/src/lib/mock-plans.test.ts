@@ -208,6 +208,28 @@ describe('the mock planner (#693)', () => {
     expect((await read()).questions.map((question) => [question.key, question.changedSinceBlueprint])).toEqual([['data-storage', true], ['sign-in', false]]);
   });
 
+  it('drafts the build plan from her second turn, and writes the Blueprint agreed only once no card waits and the owner says they agree', async () => {
+    type View = { questions: readonly BlueprintCardRef[]; blueprint: { revision: number; document: BlueprintDocument } };
+    const read = async (): Promise<View> => call<View>('GET', `/api/plans/${planId}`);
+    const turn = async (text: string, revision: number): Promise<BlueprintDocument> => {
+      await call('POST', `/api/plans/${planId}/messages`, { text });
+      await expect.poll(async () => (await read()).blueprint?.revision, { timeout: 5_000 }).toBe(revision);
+      await expect.poll(async () => (await call<Conversation>('GET', `/api/plans/${planId}/messages`)).turn.state, { timeout: 5_000 }).toBe('idle');
+      return (await read()).blueprint.document;
+    };
+    const planId = await startPlan();
+    expect((await turn('A household app.', 1)).build).toBeNull();
+    const second = await turn('I agree with all of it.', 2);
+    // Cards still wait: a draft, whatever the owner says.
+    expect([second.shape, second.build?.heists.map((heist) => heist.key)]).toEqual(['drafting', ['shared-list', 'barcode-scanning', 'quick-add', 'live-updates', 'offline-ticks']]);
+    for (const key of ['data-storage', 'sign-in']) await call('POST', `/api/plans/${planId}/questions/${key}/answer`, { answer: { kind: 'your-call' }, cardRevision: 1 });
+    expect((await turn('Looks right.', 3)).shape).toBe('drafting');
+    const agreed = await turn('Yes, I agree.', 4);
+    expect(agreed.shape).toBe('agreed');
+    const view = await read();
+    expect(parseBlueprintDocument(agreed, { previous: null, cards: view.questions })).toEqual(agreed);
+  });
+
   it('answers a message sent while she replies in a turn of its own, as the real planner does', async () => {
     const planId = await startPlan();
     await call('POST', '/__plan-turn-hold');

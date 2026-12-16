@@ -8,7 +8,8 @@
  * Compare diffs the words the page shows with the Book of Lessons'
  * `wordDiff`. Between two documents it goes block by block from the
  * documents themselves: each section, the requirements by id, How it works,
- * the decisions, what Margo assumed and the ideas for later. When a side is
+ * the decisions, what Margo assumed, the ideas for later and the build plan
+ * (its order and each heist, as `buildPlanMarkdown` writes them). When a side is
  * phase 1's Markdown it reads both as Markdown (`revisionMarkdown`) and
  * pairs their `##` sections by heading.
  */
@@ -16,7 +17,9 @@
 import {
   BLUEPRINT_FORMAT_DOCUMENT,
   BLUEPRINT_SECTION_TITLES,
+  BUILD_PLAN_TITLE,
   blueprintMarkdown,
+  buildPlanMarkdown,
   blueprintShownBlock,
   describeCardAnswer,
   blueprintShownText,
@@ -36,12 +39,12 @@ import { PLANNER_NAME } from './plan-deck.js';
 // The order
 // ---------------------------------------------------------------------
 
-export type BlueprintBlockKey = BlueprintSectionKey | 'requirements' | 'decisions' | 'assumed' | 'parked';
+export type BlueprintBlockKey = BlueprintSectionKey | 'requirements' | 'decisions' | 'assumed' | 'parked' | 'build';
 
 /** The Blueprint's blocks in the order `blueprintMarkdown` writes them:
  * "How it works" (the flow) is drawn above them, in its own mount. */
 export const BLUEPRINT_BLOCK_ORDER: readonly BlueprintBlockKey[] = [
-  'what', 'who', 'done', 'scope', 'today', 'requirements', 'how', 'decisions', 'assumed', 'parked',
+  'what', 'who', 'done', 'scope', 'today', 'requirements', 'how', 'decisions', 'assumed', 'parked', 'build',
 ];
 
 /** Each block's heading on the page, and in Compare. The sections and
@@ -53,6 +56,7 @@ export const BLUEPRINT_BLOCK_TITLES: Readonly<Record<BlueprintBlockKey, string>>
   decisions: 'Decisions',
   assumed: `What ${PLANNER_NAME} assumed`,
   parked: 'Ideas for later',
+  build: BUILD_PLAN_TITLE,
 };
 
 /** The flow diagram's heading, as `blueprintMarkdown` writes it. */
@@ -66,7 +70,8 @@ const MARKDOWN_HEADINGS: Readonly<Record<string, string>> = {
 };
 
 /** The blocks a document shows, in order: a section left out (`today`,
- * `how`), an empty list and no answered card leave theirs out. */
+ * `how`), an empty list, no answered card and no build plan leave theirs
+ * out. */
 export function blueprintBlocks(doc: BlueprintDocument, cards: readonly Pick<BlueprintCard, 'status' | 'answer'>[]): readonly BlueprintBlockKey[] {
   return BLUEPRINT_BLOCK_ORDER.filter((key) => {
     switch (key) {
@@ -74,6 +79,7 @@ export function blueprintBlocks(doc: BlueprintDocument, cards: readonly Pick<Blu
       case 'decisions': return cards.some((card) => card.status === 'answered' && card.answer !== null);
       case 'assumed': return doc.assumptions.length > 0;
       case 'parked': return doc.ideas.length > 0;
+      case 'build': return doc.build !== null;
       default: return doc.sections[key] !== null;
     }
   });
@@ -358,6 +364,7 @@ function documentBlocks(doc: BlueprintDocument, cards: readonly BlueprintCard[])
       }
       case 'assumed': blocks.push({ key, title, shown: doc.assumptions.map((assumption) => assumption.says).join('\n') }); break;
       case 'parked': blocks.push({ key, title, shown: doc.ideas.map((idea) => idea.text).join('\n') }); break;
+      case 'build': blocks.push({ key, title, shown: blueprintShownText(buildPlanMarkdown(doc.build!)) }); break;
       default: blocks.push({ key, title, shown: blueprintShownText(doc.sections[key] ?? '') });
     }
   }
