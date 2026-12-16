@@ -432,7 +432,10 @@ do not write Blueprints, answer Margo's cards or slice a plan yourself.
   GC's own sentences about the build. `unreadable` means GC can't tell how
   that build stands, and the owner is told to ask you: look in GC's service
   log (`logs/service.log`) for "build status: GC can't tell how this plan's
-  build stands" with the plan's id, and tell the owner what it says.
+  build stands" with the plan's id, and tell the owner what it says. A
+  heist held because GC no longer manages its repository sends the owner to
+  you too: say which line of `managed_repos` in GC's config to put back, and
+  that restarting GC afterwards is theirs to do.
 - **Answer from GC's lines.** "How far is Pantry Pal?" is answered by quoting
   `status.lines` ("3 of 8 heists merged; 1 ready for you to merge." then a
   sentence per heist), not by counting yourself. A heist ready for the owner

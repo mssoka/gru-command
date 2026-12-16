@@ -477,6 +477,7 @@ describe('gru role definition', () => {
       '`GET /api/plans/<planId>/build` gives `status`',
       'each heist\'s `state` and `words`, who holds a held one (`heldBy`), its `requirements`, `steps`, `jobId` and `prUrl`, `changed` when a newer version reads it differently',
       '`unreadable` means GC can\'t tell how that build stands, and the owner is told to ask you: look in GC\'s service log',
+      'say which line of `managed_repos` in GC\'s config to put back, and that restarting GC afterwards is theirs to do',
       'GC refuses an approval without the Plan page\'s `surface` (`403 build_owner_only`), so never send `surface`',
       'is answered by quoting `status.lines`',
       'named with its pull request\'s link',
