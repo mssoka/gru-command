@@ -13,7 +13,12 @@ export class IntakePartialFailure extends IntakeError {
     super('intake_partial_failure', message, 503);
   }
 }
-interface Decision {
+/** A plan's build approval, prepared: what `commitPlan` writes. */
+export interface PlanApprovalRecords {
+  readonly reviewed: IntakeReviewRecord;
+  readonly approved: IntakeReviewRecord;
+}
+export interface Decision {
   readonly repoPath: string;
   readonly intakeId: string;
   readonly requestId: string;
@@ -92,6 +97,43 @@ function concrete(proposal: Proposal, selected: readonly string[], accepted: Acc
   }
 }
 
+/**
+ * The record a decision freezes, bounded as intake bounds it: every
+ * briefing rendered, then the record and the readback it can need measured
+ * against INTAKE_MAX_OUTPUT_BYTES (`intake_output_bounds` past it). It reads
+ * and writes nothing, so the Plan page measures an approval before the press
+ * with it (#693), and intake records exactly what it returns.
+ */
+export function freezeDecision(proposal: Proposal, input: Decision, status: IntakeReviewRecord['status'], accepted: Accepted): IntakeReviewRecord {
+  const plan = isPlanCapture(proposal);
+  // Bound both each standalone briefing and the aggregate retained allocation
+  // before constructing the final approval/readback envelope.
+  let briefingBudget = INTAKE_MAX_OUTPUT_BYTES;
+  // Captured architecture binds every heist by its exact bytes (#429); a
+  // proposal without one keeps the earlier top-level briefing keys.
+  const architecture = architectureSnapshots(proposal).map(({ id, locator, sha256 }) => ({ snapshotId: id, locator, sha256 }));
+  const binding = architecture.length === 0 ? {} : { architecture: { policy: ARCHITECTURE_POLICY, documents: architecture } };
+  const entries: FrozenIntakeEntry[] = status !== 'approved' ? [] : input.selected.map((id) => {
+    const heist = proposal.plan.heists.find((heist) => heist.id === id)!;
+    const entryId = (target: string): string => `intake-${digest(canonical([proposal.projectKey, input.intakeId, input.revisionId, target]))}`;
+    const approval = { intakeId: input.intakeId, requestId: input.requestId, revisionId: input.revisionId, selected: input.selected };
+    // A plan heist carries only its slice of the plan, each within its own
+    // bound (#693 phase 3); every other heist carries its whole capture.
+    const briefing = plan
+      ? planHeistBriefing({ proposal, heist, sourcePolicy: INTAKE_SOURCE_POLICY, approval })
+      : boundedCanonical({ sourcePolicy: INTAKE_SOURCE_POLICY, ...binding, approval, heist, provenance: { workflow: proposal.workflow, snapshots: proposal.snapshots } }, briefingBudget);
+    if (Buffer.byteLength(briefing) > briefingBudget) throw new IntakeError('intake_output_bounds', `intake JSON output exceeds ${INTAKE_MAX_OUTPUT_BYTES} bytes; narrow sources or refine the proposed plan`, 413);
+    briefingBudget -= Buffer.byteLength(briefing);
+    return { id: entryId(id), requestId: entryId(id), repoPath: input.repoPath, title: heist.title, briefing, prerequisites: heist.dependencies.map(({ id, milestone }) => ({ id: input.selected.includes(id) ? entryId(id) : accepted.get(id)!.entryId, milestone })) };
+  });
+  const body = { repoPath: input.repoPath, intakeId: input.intakeId, requestId: input.requestId, revisionId: input.revisionId, previousToken: input.expectedToken, status, selected: status === 'approved' ? input.selected : [], entries };
+  const record: IntakeReviewRecord = { ...body, token: digest(boundedCanonical(body, INTAKE_MAX_OUTPUT_BYTES)) };
+  // Refuse response amplification before freezing authority/effects,
+  // reserving space for both worst-case recovery identity projections.
+  boundedCanonical({ review: record, accepted: entries.map((entry, index) => ({ heistId: record.selected[index], entryId: entry.id, state: 'cancelled' })), remaining: entries.map((entry, index) => ({ heistId: record.selected[index], entryId: entry.id })) }, INTAKE_MAX_OUTPUT_BYTES);
+  return record;
+}
+
 /** Durable acceptance metadata only. PipelineService alone queues/admit work;
  * no boot, mount or readback operation completes an interrupted approval. */
 export class IntakeApprovalService {
@@ -151,35 +193,32 @@ export class IntakeApprovalService {
   }
   private decide(input: Decision, status: IntakeReviewRecord['status'], request: IntakeRequestScope, origin: IntakeDecisionOrigin, replacing: ReadonlySet<string> = new Set()): IntakeReadback {
     const proposal = this.proposal(input, request, origin);
-    const plan = isPlanCapture(proposal);
-    // Bound both each standalone briefing and the aggregate retained allocation
-    // before constructing the final approval/readback envelope.
-    let briefingBudget = INTAKE_MAX_OUTPUT_BYTES;
-    // Captured architecture binds every heist by its exact bytes (#429); a
-    // proposal without one keeps the earlier top-level briefing keys.
-    const architecture = architectureSnapshots(proposal).map(({ id, locator, sha256 }) => ({ snapshotId: id, locator, sha256 }));
     const accepted: Accepted = status === 'approved' ? acceptedHeists(this.options.ledger, this.options.pipeline, input, replacing) : new Map();
-    const binding = architecture.length === 0 ? {} : { architecture: { policy: ARCHITECTURE_POLICY, documents: architecture } };
-    const entries: FrozenIntakeEntry[] = status !== 'approved' ? [] : input.selected.map((id) => {
-      const heist = proposal.plan.heists.find((heist) => heist.id === id)!;
-      const entryId = (target: string): string => `intake-${digest(canonical([proposal.projectKey, input.intakeId, input.revisionId, target]))}`;
-      const approval = { intakeId: input.intakeId, requestId: input.requestId, revisionId: input.revisionId, selected: input.selected };
-      // A plan heist carries only its slice of the plan, each within its own
-      // bound (#693 phase 3); every other heist carries its whole capture.
-      const briefing = plan
-        ? planHeistBriefing({ proposal, heist, sourcePolicy: INTAKE_SOURCE_POLICY, approval })
-        : boundedCanonical({ sourcePolicy: INTAKE_SOURCE_POLICY, ...binding, approval, heist, provenance: { workflow: proposal.workflow, snapshots: proposal.snapshots } }, briefingBudget);
-      if (Buffer.byteLength(briefing) > briefingBudget) throw new IntakeError('intake_output_bounds', `intake JSON output exceeds ${INTAKE_MAX_OUTPUT_BYTES} bytes; narrow sources or refine the proposed plan`, 413);
-      briefingBudget -= Buffer.byteLength(briefing);
-      return { id: entryId(id), requestId: entryId(id), repoPath: input.repoPath, title: heist.title, briefing, prerequisites: heist.dependencies.map(({ id, milestone }) => ({ id: input.selected.includes(id) ? entryId(id) : accepted.get(id)!.entryId, milestone })) };
-    });
-    const body = { repoPath: input.repoPath, intakeId: input.intakeId, requestId: input.requestId, revisionId: input.revisionId, previousToken: input.expectedToken, status, selected: status === 'approved' ? input.selected : [], entries };
-    const record: IntakeReviewRecord = { ...body, token: digest(boundedCanonical(body, INTAKE_MAX_OUTPUT_BYTES)) };
-    // Refuse response amplification before freezing authority/effects,
-    // reserving space for both worst-case recovery identity projections.
-    boundedCanonical({ review: record, accepted: entries.map((entry, index) => ({ heistId: record.selected[index], entryId: entry.id, state: 'cancelled' })), remaining: entries.map((entry, index) => ({ heistId: record.selected[index], entryId: entry.id })) }, INTAKE_MAX_OUTPUT_BYTES);
+    const record = freezeDecision(proposal, input, status, accepted);
     this.options.ledger.recordIntakeReview(record);
     return this.readWithRequest(input.repoPath, input.intakeId, record.token, request);
+  }
+  /** A plan's build approval, rendered and measured before anything is
+   * written (#693): its reviewed and approved records, for `commitPlan`.
+   * Each approval of a plan has an intake id of its own, so `accepted`
+   * says what the plan's earlier approvals handed over that still counts,
+   * by heist (src/plans/build-handoff.ts). */
+  preparePlan(value: unknown, accepted: Accepted): PlanApprovalRecords {
+    const input = parse(value, true);
+    if (input.expectedToken !== null) invalid('a plan\'s build approval has an intake id of its own, with no decision before it');
+    const request = this.options.intake.createRequestScope(input.repoPath, input.intakeId);
+    const proposal = this.proposal(input, request, 'plan');
+    if (!isPlanCapture(proposal)) invalid('the Plan room approves only a plan\'s proposal');
+    concrete(proposal, input.selected, accepted);
+    const reviewed = freezeDecision(proposal, input, 'reviewed', new Map());
+    return { reviewed, approved: freezeDecision(proposal, { ...input, expectedToken: reviewed.token }, 'approved', accepted) };
+  }
+  /** Record a prepared plan approval and queue its entries: writes only, for
+   * the caller's one transaction (PipelineService.atomically). */
+  commitPlan(records: PlanApprovalRecords): void {
+    this.options.ledger.recordIntakeReview(records.reviewed);
+    this.options.ledger.recordIntakeReview(records.approved);
+    for (const entry of records.approved.entries) this.options.pipeline.enqueue(entry);
   }
   /** `replacing`: entries of earlier approvals the Plan room's approval
    * cancels as it hands their heists over again (src/plans/build-handoff.ts);
