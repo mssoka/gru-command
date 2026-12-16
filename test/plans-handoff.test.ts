@@ -58,7 +58,7 @@ function git(cwd: string, ...args: string[]): string {
   return execFileSync('git', ['-c', 'user.name=GC test', '-c', 'user.email=gc-test@example.invalid', ...args], { cwd, encoding: 'utf8' }).trim();
 }
 
-async function fixture() {
+async function fixture(options: { readonly previewTimeoutMs?: number } = {}) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'gc-handoff-')));
   const workspace = join(root, 'workspace');
   const repoPath = join(workspace, REPO);
@@ -98,7 +98,7 @@ async function fixture() {
       if (failures.feed) throw new Error('the FEED row could not be written');
       if (!feed.some((item) => item.id === row.id)) feed.push(row);
     },
-    previewTimeoutMs: 2_000,
+    previewTimeoutMs: options.previewTimeoutMs ?? 30_000,
   });
   const plans = createPlanServer({
     config: { auth: { token: TOKEN }, managedRepos: [REPO] },
@@ -410,6 +410,35 @@ describe('the owner approves the build, and intake and the pipeline take it', ()
     expect(run).toHaveBeenCalled();
     expect([...liveEntries(h).keys()].sort()).toEqual([...ALL, BLUEPRINT_FILE_HEIST].sort());
     expect([planEvents(h), h.feed.length]).toEqual([2, 2]);
+  });
+
+  it('refuses by name an approval whose queue changed while intake read the plan, and gives up a preview that hangs, with nothing changed (#721)', async () => {
+    const h = await fixture({ previewTimeoutMs: 200 });
+    const planId = h.agreedPlan();
+    expect((await h.approve(planId, ALL)).status).toBe(200);
+    const first = entriesByHeist(h);
+    writeVersion(h, planId, (doc) => ({ ...doc, build: heistsWith('quick-add', (heist) => ({ ...heist, goal: 'One scan adds it to the shared list.' })) }));
+    const before = written(h, planId);
+    // Quick add's minion starts, all the way, while intake reads the plan.
+    const preview = h.intake.previewPlan.bind(h.intake);
+    vi.spyOn(h.intake, 'previewPlan').mockImplementationOnce(async (input) => {
+      const proposal = await preview(input);
+      setState(h, first.get('quick-add')!.id, 'admitted');
+      return proposal;
+    });
+    expect(await h.approve(planId, ['quick-add'])).toMatchObject({
+      status: 409, body: { error: 'build_stale', detail: 'Quick add changed in the queue a moment ago: read the plan again, then approve.', heists: ['quick-add'] },
+    });
+    setState(h, first.get('quick-add')!.id, 'waiting');
+    expect(written(h, planId)).toEqual(before);
+    // A preview that never answers is given up, and the next approval of
+    // the plan is not held behind it.
+    vi.spyOn(h.intake, 'previewPlan').mockImplementationOnce(() => new Promise(() => {}));
+    expect(await h.approve(planId, ['quick-add'])).toMatchObject({
+      status: 503, body: { error: 'build_interrupted', detail: 'GC took too long to read Pantry Pal\'s plan for the hand-over, and nothing changed: approve again.' },
+    });
+    expect(written(h, planId)).toEqual(before);
+    expect((await h.approve(planId, ['quick-add'])).status).toBe(200);
   });
 
   it('lets no pass in between: with a minion free, the entry an approval replaces is cancelled, never started beside its replacement (#721)', async () => {
@@ -900,6 +929,11 @@ describe('what the owner approved last is what GC builds, each heist once', () =
     expect(records).toEqual(approvals.map((approval) => ({ id: planIntakeId(planId, approval.approvalId), count: 2 })).sort((left, right) => left.id.localeCompare(right.id)));
     // The plan keeps one hand-over per heist, the copy's included.
     expect(h.ledger.planBuildState(planId)!.handOvers.map((item) => item.key).sort()).toEqual([...ALL, BLUEPRINT_FILE_HEIST].sort());
+    // A heist the plan dropped whose entry failed is not kept either.
+    setState(h, entriesByHeist(h).get('offline-ticks')!.id, 'failed');
+    writeVersion(h, planId, (doc) => ({ ...doc, build: { heists: ((doc['build'] as Record<string, unknown>)['heists'] as Record<string, unknown>[]).map((heist) => (heist['key'] === 'offline-ticks' ? { ...heist, key: 'offline' } : heist)) } }));
+    expect((await h.approve(planId, [])).status).toBe(200);
+    expect(h.ledger.planBuildState(planId)!.handOvers.map((item) => item.key).sort()).toEqual([...ALL.filter((key) => key !== 'offline-ticks'), BLUEPRINT_FILE_HEIST].sort());
   });
 
   it('lists the newest 20 approvals, oldest first, and records one only after the newest (#721)', async () => {
@@ -933,6 +967,8 @@ describe('what the owner approved last is what GC builds, each heist once', () =
     const live = liveEntries(h);
     expect(live.get('live-updates')!.prerequisites.map((item) => item.id)).toEqual([live.get('shared-list')!.id]);
     expect(h.pipeline.entry(first.get('live-updates')!.id)?.state).toBe('cancelled');
+    // The plan keeps the new hand-overs only: the failed one is done with.
+    expect(h.ledger.planBuildState(planId)!.handOvers.map((item) => item.entryId).sort()).toEqual([...liveEntries(h).values()].map((entry) => entry.id).sort());
   });
 
   it('cancels a heist the plan dropped before it started, leaves an unticked changed heist in its place, and refuses one that started meanwhile by name', async () => {
