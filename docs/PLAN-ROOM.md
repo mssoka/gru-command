@@ -20,8 +20,9 @@ with her own conversation per plan.
 ## What exists today
 
 This page describes what is built: the storage, the routes, the planner and
-the Plan room page below. The hand-off to intake is a later step of #693
-and is not built yet.
+the Plan room page below, and the build plan inside the Blueprint ("The
+build plan"). The hand-off to intake, where the owner approves the build
+plan and its heists start, is a later step of #693 and is not built yet.
 
 ## The Plan room page
 
@@ -257,6 +258,10 @@ Blueprint's shape") shows her a whole example.
     "lanes": [{ "id": "you", "name": "You", "app": false }],
     "steps": [{ "id": "start", "lane": "you", "kind": "start", "title": "…", "sub": "…", "what": "…", "icon": "flag",
                 "next": "add", "branches": [], "behind": false, "unsure": null, "decidedBy": [], "requirements": [] }]
+  },
+  "build": {
+    "heists": [{ "key": "quick-add", "title": "Quick add", "goal": "…", "verify": "…", "covers": ["R3"],
+                 "after": ["shared-list", "barcode-scanning"], "because": "it puts what you scan on the shared list" }]
   }
 }
 ```
@@ -300,6 +305,8 @@ Blueprint's shape") shows her a whole example.
   cards and the assumptions that decided the step; a card still waiting
   belongs in `unsure` and is refused here. `requirements` names requirement
   ids.
+- **`build`**, the build plan, slices the plan into heists; left out or
+  `null` there is none. Below, "The build plan".
 - **`shape`** is `drafting` (the default) or `agreed`; `agreed` is refused
   while a card waits for the owner, parked ones included.
 - **A refusal** is `plan_invalid` with every problem at once (twenty at
@@ -379,8 +386,9 @@ step says only "You changed this since", with no promise of a redraw.
 what it reads off a document in `web/src/lib/plan-blueprint.ts`) draws a
 document in its fixed order: what it is, who it is for, what done looks
 like, in and out, what is there today, the requirements, how it is built,
-the decisions (the answered cards), "What Margo assumed" and "Ideas for
-later". The page says "version" where GC says revision, and Margo does too
+the decisions (the answered cards), "What Margo assumed", "Ideas for
+later" and the build plan (`web/src/ui/plan-build.ts`, below). The page
+says "version" where GC says revision, and Margo does too
 (`roles/margo.md`). Each requirement has its id beside it, quietly, and is
 drawn by the inline rules, as GC reads it (a line that starts with `#` or
 `>` is still a requirement); a dropped one is struck through in its place,
@@ -457,6 +465,81 @@ never renumbered.
 File names, identifiers and technical terms belong in the Blueprint. Only
 the characters listed under "Refused characters" below are refused, and a
 one-line field (a requirement, a step's title) refuses line breaks too.
+
+### The build plan
+
+The Blueprint's last part, `build`, is the plan sliced into **heists**, the
+pieces minions build, one pull request each (#693 phase 3). Margo writes it
+when the requirements and how it works are clear enough to slice, at the
+latest in the revision she writes `agreed`; she may draft it earlier, and it
+is hers to change until the owner agrees the Blueprint (roles/margo.md, "The
+build plan", says how she slices). It is part of the document, so it is
+versioned, compared and refused like the rest, and a revision stored before
+it existed reads as having none (`build: null`). How it is read is in
+`src/plans/build-plan.ts`, pure, which the page, `blueprintMarkdown` and the
+server share.
+
+- **A heist** is `{key, title, goal, verify, covers, after?, because?}`.
+  `key` is a slug, unique. `title` is one line of at most 60 characters,
+  unique whatever its case, because the order names heists by it. `goal`
+  (what it delivers) and `verify` (how anyone can tell it works) may span
+  lines, at most 1 000 characters each. `covers` names 1 to 12 requirement
+  ids it builds. `after` names at most 8 heists it waits on: each must be
+  merged before it starts. `because` is one line of at most 200
+  characters, the reason it waits written as the rest of a sentence after
+  "because", without the word ("it puts what you scan on the shared
+  list"); a `because` that starts with it is refused.
+- **The checks.** At most 30 heists, at least one. Every requirement that
+  still applies is covered by at least one heist, and none covers a dropped
+  or unknown id. `after` names other heists of the plan, never the heist
+  itself, and no heists wait on each other in a circle (refused as `a → b
+  → a`). A heist with `after` has `because`; one without has none. Every
+  problem is named by its path, as for the rest of the document, and the
+  build plan's text counts toward the Blueprint's 100 000 characters.
+  `largestBuildDocument` in `web/mock/plan-examples.ts` is a document at
+  every one of these limits whose text fills that allowance exactly.
+- **Waves.** A heist that waits on nothing is in the first wave; any other
+  is one wave after the latest heist it waits on. Heists in one wave may
+  run at the same time; how many do depends on how many minions are free.
+- **The order in words** (`buildOrderLines`), one line per wave, for an
+  owner who is not technical: "First: Shared list and Barcode scanning, at
+  the same time." A later wave of one heist reads "Then: Live updates, once
+  Shared list is merged, because it sends each change to the list both
+  phones share."; of several, "Then, at the same time:" with one line each.
+  A heist that waits on exactly the whole wave above, of two or more, says
+  "once both are merged" or "once all three are merged"; otherwise it names
+  the heists. The last wave of three or more says "Last". Under the order:
+  "Heists on the same line may run at the same time; how many run at once
+  depends on how many minions are free." The Markdown (`blueprintMarkdown`)
+  ends with a `## Build plan` section: the order, that sentence, then each
+  heist with what it builds, its goal and "Done when: …".
+- **What holds a heist** (`buildHolds`), which is what will block approving
+  it. A card holds heists when it waits for the owner (open or parked), or
+  when the owner answered it, or changed its answer, since this version was
+  written (`changedSinceBlueprint`); a withdrawn card, and an answered one
+  the version was drawn from, hold nothing. Such a card holds a heist when a
+  step resting on it (dashed on it in `unsure`, or drawn from it in
+  `decidedBy`) names a requirement the heist covers. When no step rests on
+  it, or one that does names no requirement, nothing says what it decides,
+  so it holds every heist. Since an `agreed` Blueprint has no waiting card
+  and no dashed step, a step Margo is unsure of never reaches a minion as if
+  it were settled.
+- **On the page** the build plan is the last block, "Build plan": "A
+  draft: Margo can still change it until you agree the Blueprint." while
+  the Blueprint is drafting, then the order, the sentence under it, and each
+  heist with "Builds R1, R3", its goal and "Done when:". On the latest
+  version of a plan still being planned (not an earlier version, Compare or
+  an archived plan, none of which is built from), a coral box headed
+  "Waiting on you before it can be built" names each card that holds
+  heists, which and why: "“Where does the list live?” waits for your
+  answer. Margo isn't sure yet how “It goes on the shared list” works, so it
+  holds Shared list."; "You answered “…” after this version was written.
+  “…” was drawn before your answer, so it holds … until Margo redraws it.";
+  "You changed your answer to “…” since this version. “…” was drawn from
+  your old answer, so …"; and, for a card with no step to go by, "… so it
+  holds every heist". Each heist held wears a coral "Waits on you" chip.
+  Compare reads the block as its Markdown. There is nothing to press: the
+  approval comes with the hand-off.
 
 ## The question deck
 
