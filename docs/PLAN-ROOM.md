@@ -782,19 +782,38 @@ and never on an archived plan.
 
 Margo closes each note with `POST …/notes/:note/resolve {how, key?,
 reply}`. `reply` is her line, which the owner reads on the note (at most
-500 characters, one line). What GC checks:
+500 characters, one line, checked as her other words are). One rule holds
+for every closing, and for what the Challenge and Research send her as
+notes: what it claims must have happened after the note was sent. What GC
+checks:
 
 | `how` | GC checks | The note reads |
 |---|---|---|
-| `version` | a version written after the note was sent changes its part: the latest version is newer than `sent.revision`, and the part differs between them (for the build plan, any heist; for a heist, anything it holds, what it waits on included) | done |
-| `card` | `key` is a card of the plan that was not taken back | done |
-| `assumption` | `key` is an assumption in the latest version | done |
-| `idea` | `key` is an idea for later in the latest version | done |
+| `version` | a version written after the note was sent changes its part as the owner reads it: the latest version is newer than `sent.revision`, and what the page shows of the part differs between them | done |
+| `card` | `key` is a card of the plan, not taken back, and asked, asked again or reworded after the send | done |
+| `assumption` | `key` is an assumption in the latest version, new or reworded since `sent.revision` | done |
+| `idea` | `key` is an idea for later in the latest version, new or reworded since `sent.revision` | done |
 | `reply` | nothing more: she changed nothing, and says why | replied |
+
+"As the owner reads it" (`notePartChanged`) is the part's words as the
+page shows them, with what the page shows beside them: whether a
+requirement is dropped, where an assumption shows, what a heist builds,
+what it waits on and why; for the build plan, every heist. Spacing, the
+order fields are stored in and a key the owner never sees are not a
+change. A part that is gone is a change only when its words are gone too:
+an assumption or an idea moved under another key with the same words is
+not. A version closing names the newest version that changed the part,
+not simply the latest.
 
 A note closed with only a reply reads as replied, never as done. The owner
 can reopen any closed note: it goes back into the tray, her line kept in
-`earlier`, to be changed and sent again.
+`earlier`, to be changed and sent again, when the tray and the plan have
+room for it.
+
+The owner can also take back a note that is with Margo (`…/withdraw`, as
+for one in the tray), except while her turn runs (`note_sent`): nothing
+she leaves open can then keep the plan full or from agreed. Her next turn
+no longer lists it.
 
 While a note she was sent is open, an agreed Blueprint is refused
 (`document.shape`), as it is while a card waits. Notes in the tray are the
@@ -804,7 +823,17 @@ owner's: her read (`?for=planner`) leaves them out, and closing one is
 The tray holds 20 notes and a plan 40 open ones (tray and sent together):
 one more is `notes_full`. Notes are `plan.note.*` events
 ([LEDGER.md](./LEDGER.md)) that GC folds into the plan's view; no table
-holds them.
+holds them. An event this version of GC cannot read (one a later version
+wrote, before a rollback) costs only the note it names: the plan opens,
+its other notes work, the view's `unreadableNotes` counts the notes left
+out, the tray says so, and the service log names each event once.
+
+Who may do what is fixed by the routes: the owner adds, changes, takes
+back, sends and reopens; Margo only closes, during her turn, and only
+notes that were sent. What she reads of the tray is the route's too: her
+read (`?for=planner`) and her turn's prompt leave out every note still in
+the tray. That she never writes to the owner's routes is her role text's
+rule (`roles/margo.md`), as for messages.
 
 **On the page** (`web/src/ui/plan-notes.ts`, placed by the Blueprint
 page's sections part; what they read off the page in
@@ -815,8 +844,10 @@ archived plan show none, and the tray shows only under the latest.
 - **Add a note** beside each block's title, the decisions' aside: a
   section's takes a note on the whole of it; the requirements', What
   Margo assumed's and the ideas for later's ask which one first, and the
-  build plan's asks for the whole build plan or one heist. It works
-  from the keyboard, and pressed again it closes the form. It is quiet
+  build plan's asks for the whole build plan or one heist ("Which one?":
+  the focus starts there, with nothing chosen for the owner). It works
+  from the keyboard, and pressed again it closes the form and keeps what
+  was typed as a draft. It is quiet
   beside the plan's words (a thin muted line, muted ink, no shadow) and
   at full strength when pointed at, focused, pressed or open.
 - **Selected words.** Words selected in a section, a requirement, the
@@ -827,35 +858,66 @@ archived plan show none, and the tray shows only under the latest.
   Margo's yellow words: it slides along the row past one, or goes a row
   further off. It stays beside the words, within the column of the part
   they are in. On a touch screen it sits at the bottom of the screen,
-  clear of the system's own selection menu. Words on more than one line, or longer than a quote
-  may be, say so in the bar instead. The page finds the words, and which
+  clear of the system's own selection menu; when the words, or a control
+  such as a note's buttons, are under it there, it goes to the top half,
+  across the part's column, just under the controls that stand at the top
+  (on a phone, the app's own header) or under the words. Wherever words
+  take no note, the bar says why in one sentence and what to do instead:
+  words on more than one line, or longer than a quote may be; words in two
+  parts; GC's own words, such as a heist's "Builds R1"; an assumption or
+  an idea, whose note goes through its block's Add a note; the decisions.
+  The page finds the words, and which
   time they show, in the text as it draws it, as GC reads the part. A
   click that ends a selection opens nothing (not even Margo's yellow
   words' panel).
-- **The form** says what the note is on, takes the owner's words, and adds
-  them with **Add to your notes** or Ctrl or Cmd+Enter; Escape cancels.
-  The focus then goes back to the block's Add a note. One form is open at
-  a time, and it keeps what was typed and the focus through a read of the
-  plan. A note is added on the version it was begun on: one begun before
-  Margo wrote another is refused, and the form says she wrote a new
-  version, with the words kept.
+- **The form** says what the note is on (a heist by name: "On Build plan,
+  “Quick add”"), takes the owner's words, and adds them with **Add to
+  your notes** or Ctrl or Cmd+Enter; Escape cancels. The focus then goes
+  back to the block's Add a note. A note over 1 000 characters, typed or
+  pasted, is kept whole and shown as over ("Your note is 1,116
+  characters; a note holds 1,000. Shorten it to add it."), never cut.
+  It keeps what was typed and the focus through a read of the plan.
+- **Drafts.** One form is open at a time. Opening another, or another
+  plan, keeps the first as a draft for that plan and part while the page
+  is open: its block's Add a note reads **Finish your note**, and opens
+  it again with its words.
+- **A new version while writing.** A note goes on the version it names.
+  When Margo writes a new version while a form is open, the form moves to
+  it and says so ("Margo wrote version 3 while you were writing. Your
+  note now goes on that version."), and Add adds it there. When the
+  selected words are no longer in the part, the note goes on the whole of
+  it, and the form says so; when the part is gone, the owner chooses
+  another one of the block ("Which one?"). An add that races her new
+  version is refused with the words kept: pressing Add again adds it on
+  the new one. No form is ever drawn on an earlier version.
 - **Blue words.** The open notes' words (in the tray, or with Margo) are
   blue at the time each names, or the last time they show when the text
   has them fewer times now; words that are gone are not marked, and the
   tray still holds the note. A note's words in Margo's yellow sit inside
-  her mark. The first piece of each is a button described by the note
-  ("Your note, to send: …"): it leads to the note in the tray.
+  her mark, as one control whose name says both ("… : what Margo
+  assumed, with your note on it"). The first piece of each is a button
+  described by the note ("Your note, to send: …"): it leads to the note
+  in the tray.
 - **The tray**, "Your notes", under the blocks: each note with its chip
-  (To send, With Margo, Done, Replied), its part and words (a note on one
+  (To send, With Margo, Done, Replied; Not sent on an archived plan), its
+  part and words (a note on one
   assumption or idea shows its words in the latest version, or says it is
   no longer there), and how Margo
   closed it with her line ("Changed in version 3", "Margo replied and
   changed nothing"). A note in the tray has **Change** and **Take back**;
-  a closed one **Reopen**; **Send notes to Margo** sends them all, which
-  starts her turn, and the message says it carries them ("With your 2
-  notes on version 3 of the Blueprint"). An open note's words lead back to
-  them in the text, lit for a moment, or say they are no longer in the
-  latest version.
+  one with Margo **Take back**, refused in the page's own words while her
+  turn runs; a closed one **Reopen**; **Send notes to Margo** ("Send your
+  note to Margo" for one) sends them all, which starts her turn, and the
+  message says it carries them ("With your 2 notes on version 3 of the
+  Blueprint"). An open note's words lead back to them in the text, lit for
+  a moment, or say they are no longer in the latest version. A button
+  whose write is under way is held (`aria-disabled`, so the focus stays on
+  it) and a second press does nothing; after the write the focus goes to
+  the note, or to the tray's title when the note has left it. A refusal
+  reads in the page's words ("GC did not answer. Check the connection and
+  try again."), never a plan id or the browser's own error. When a note
+  cannot be read by this version of GC, the tray says "One note can't be
+  read by this version of Gru Command".
 
 On a phone or a touch screen every note control is at least 44px tall;
 the form and the bar move in by transform only, and not under reduced

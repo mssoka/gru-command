@@ -314,7 +314,8 @@ export function createPlanServer(options: PlanServerOptions): PlanServer {
         return;
       }
       if (segments[3] === 'withdraw') {
-        ledger.withdrawPlanNote(planId, note, body);
+        // One she has not closed comes back too, but not while her turn runs.
+        ledger.withdrawPlanNote(planId, note, body, undefined, planner.turnOf(planId).state === 'thinking' ? 'running' : 'not running');
         json(res, 200, { withdrawn: note });
         return;
       }

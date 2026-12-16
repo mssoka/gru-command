@@ -67,6 +67,9 @@ export interface DefaultBranchVerdict {
   readonly workflow: string | null;
   readonly url: string | null;
   readonly createdAt: string | null;
+  /** What started the decisive run (`push`, `schedule`, ...); null when the
+   * provider omits it. #712's red-main wait counts pushes only. */
+  readonly event: string | null;
 }
 
 /** The incident kind for one red workflow at one head. */
@@ -100,6 +103,7 @@ export function defaultBranchVerdicts(runs: readonly RepoOverviewRunRaw[]): read
         workflow: latest.name,
         url: latest.url,
         createdAt: latest.createdAt,
+        event: latest.event,
       };
     });
 }
@@ -196,6 +200,7 @@ export class DefaultBranchCiWatch {
         run_number: verdict.runNumber,
         sha: verdict.sha,
         created_at: verdict.createdAt,
+        event: verdict.event,
         url,
       },
     });

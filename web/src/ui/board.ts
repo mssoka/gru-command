@@ -188,6 +188,10 @@ function lensProgressLabel(summary: RoundSummary): string {
   return parts.join(' · ');
 }
 import { BoardApiError, type BoardClient, type BoardConnectionState, type BoardSnapshotSource } from '../lib/board-client.js';
+
+/** The FEED notice of a merge GC made by itself (#702, #712), which offers
+ * Undo. */
+const AUTO_MERGE_MERGED_KIND = 'merge.auto-merged';
 import type { StorageLike } from '../theme.js';
 import { DECISION_LABELS, decisionChipTone } from './decisions-status.js';
 import { el, mustGet } from './dom.js';
@@ -1697,6 +1701,10 @@ export class BoardView {
       ),
     );
     node.append(strip, facts);
+    // #712: where GC merges code by itself, why it left this one to wait.
+    if (pr.autoMergeNote !== undefined && pr.autoMergeNote !== null) {
+      node.append(el('div', 'board-owner__auto-merge-note', pr.autoMergeNote));
+    }
     const href = safePrUrl(pr.prUrl);
     if (href !== null) {
       const open = el('a', 'board-owner__open', gitlab ? 'OPEN MR ↗' : 'OPEN PR ↗');
@@ -3943,8 +3951,60 @@ export class BoardView {
       });
       card.append(seen);
     }
+    if (item.kind === AUTO_MERGE_MERGED_KIND && item.resolvedAt === null && this.snapshotIsCurrent) card.append(this.undoControl(item.id));
     if (bandVisible) this.sendShown(item, 'web-board', () => drawnInPage(card));
     return card;
+  }
+
+  /** Undo on a merge GC made (#712): the first press asks to be sure, the
+   * second has GitHub open a pull request that reverts it, for the owner to
+   * merge. GC never merges that pull request. */
+  private undoControl(notificationId: string): HTMLElement {
+    const wrap = el('div', 'board-notification__undo');
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'board-notification__undo-button';
+    button.textContent = 'Undo';
+    button.dataset.actionId = `merge-undo:${notificationId}`;
+    button.dataset.focusKey = `notif:${notificationId}:undo`;
+    const note = el('span', 'board-notification__undo-note');
+    // What Undo did, or why it could not, is read out as it changes.
+    note.setAttribute('role', 'status');
+    note.setAttribute('aria-live', 'polite');
+    let armed = false;
+    button.addEventListener('click', () => {
+      if (!this.snapshotIsCurrent || this.boardClient === null) return;
+      if (!armed) {
+        armed = true;
+        button.textContent = 'Open a revert pull request';
+        note.textContent = 'GitHub opens a pull request that reverts this one; you merge it. GC stops merging by itself here until you start it again.';
+        return;
+      }
+      button.disabled = true;
+      note.textContent = 'Asking GitHub…';
+      void this.boardClient
+        .undoAutoMerge(notificationId)
+        .then((result) => {
+          button.remove();
+          const link = document.createElement('a');
+          link.href = result.revertUrl;
+          link.target = '_blank';
+          link.rel = 'noopener noreferrer';
+          link.textContent = `Revert pull request #${result.revertNumber}`;
+          // A revert already there may be merged by now: say only what is sure.
+          note.replaceChildren(link, document.createTextNode(result.already
+            ? ' already exists: if it is still open, merge it on GitHub to undo the change.'
+            : ' is open: merge it on GitHub to undo the change.'));
+        })
+        .catch((error: unknown) => {
+          button.disabled = false;
+          note.textContent = error instanceof BoardApiError && error.detail !== null
+            ? error.detail
+            : 'GC could not tell whether a revert exists: look on GitHub, or press Undo again.';
+        });
+    });
+    wrap.append(button, note);
+    return wrap;
   }
 
   /** Full diagnostics, verbatim — never truncated, never upper-cased and

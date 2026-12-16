@@ -440,6 +440,12 @@ function textOf(value: unknown): string | null {
   return typeof value === 'string' && value !== '' ? value : null;
 }
 
+/** What GC merged: a low-risk pull request (#702) or code Perkins passed
+ * in a "reviewed" repository (#712). */
+function mergeKind(event: EventRecord): string {
+  return payloadOf(event).mode === 'reviewed' ? 'pull request Perkins passed (code)' : 'low-risk pull request';
+}
+
 function numberOf(value: unknown): number | null {
   return typeof value === 'number' && Number.isFinite(value) ? value : null;
 }
@@ -512,13 +518,33 @@ const DIGEST_RULES: Readonly<Record<string, (event: EventRecord) => string | nul
   'job.pr-linked': (event) => `job ${event.jobId ?? '?'}: pull request linked`,
   // Automatic merging (#702): GC decides each Perkins-approved head once.
   // A head GC left is the owner's to merge, exactly as before #702.
-  'merge.auto-requested': (event) => `job ${event.jobId ?? '?'}: GC asked GitHub to merge the low-risk pull request by itself`,
-  'merge.auto-merged': (event) => `job ${event.jobId ?? '?'}: GC merged the low-risk pull request by itself`,
+  'merge.auto-requested': (event) => `job ${event.jobId ?? '?'}: GC asked GitHub to merge the ${mergeKind(event)} by itself`,
+  'merge.auto-merged': (event) => `job ${event.jobId ?? '?'}: GC merged the ${mergeKind(event)} by itself`,
   'merge.auto-throttled': (event) => `job ${event.jobId ?? '?'}: GitHub was too busy to take GC's merge request; GC asks again on a later pass`,
   'merge.auto-left': (event) => {
-    const why = textOf(payloadOf(event).why);
+    const payload = payloadOf(event);
+    const why = textOf(payload.why);
+    // #712: a branch behind the main branch waits for an update, after
+    // which Perkins and CI pass the new head and GC merges it.
+    if (textOf(payload.reason) === 'behind_base') {
+      return `job ${event.jobId ?? '?'}: not merged automatically — its branch is behind the main branch; once the branch is updated and Perkins and CI pass it again, GC merges it`;
+    }
     return `job ${event.jobId ?? '?'}: not merged automatically${why !== null ? ` — ${promptSafe(why)}` : ''}; the owner merges it`;
   },
+  // "Reviewed" repositories (#712): GC merges code Perkins passed, one at a
+  // time, and stops on Undo, a revert, or failed checks on its own merge.
+  'merge.auto-stopped': (event) => {
+    const payload = payloadOf(event);
+    const repo = textOf(payload.repo_name) ?? textOf(payload.repo) ?? 'a repository';
+    const why = textOf(payload.why);
+    return `GC stopped merging by itself in ${promptSafe(repo)}${why !== null ? ` — ${promptSafe(why)}` : ''}; only the owner starts it again, on FOR YOU`;
+  },
+  'merge.auto-started': (event) => `GC merges by itself again in ${promptSafe(textOf(payloadOf(event).repo) ?? 'a repository')}`,
+  'merge.auto-undo-opened': (event) => {
+    const payload = payloadOf(event);
+    return `job ${event.jobId ?? '?'}: the owner pressed Undo; GitHub opened revert PR #${numberOf(payload.revert_pr) ?? '?'}, which the owner merges`;
+  },
+  'merge.auto-undo-failed': (event) => `job ${event.jobId ?? '?'}: the owner pressed Undo, but GitHub did not open the revert; GC stays stopped in that repository`,
   'job.status': (event) => {
     const payload = payloadOf(event);
     return `job ${event.jobId ?? '?'}: ${textOf(payload.from) ?? '?'} → ${textOf(payload.to) ?? '?'}`;

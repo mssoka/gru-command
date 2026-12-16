@@ -807,6 +807,64 @@ carries it, and so does everything that session starts
      when GC took one before the removal (a release of GC's that stopped
      part way); a removal the owner ran by hand, outside GC, took no
      snapshot, and such a file is not copied.
+   - **A removal cut off (#707).** Right before `git worktree remove`, every
+     release (the disk budget's too) records
+     `worktree.removal-started { id, path, preserved, snapshot, discarded }`:
+     the preserve copy and the snapshot that removal rests on. git stopped
+     part way, or a service that stopped while it ran, leaves the lane in one
+     of three states: the folder with its `.git` file and its git folder (git
+     had deleted only files of the tree), the folder without its `.git` file
+     but with the git folder, or the git folder gone (the state above). A
+     later release that finds that record with no `worktree.swept`,
+     `worktree.reconciled` or `worktree.sweep-tail-failed` after it takes the
+     part-way path in all three: it deletes what is left of the tree, prunes
+     (which deletes the lane's git folder when it still stands), records the
+     `stage: "remove"` failure, and tells the owner the copy and the snapshot
+     on that record. It takes no new snapshot and copies nothing: what stands
+     is no longer the lane's work, and a snapshot of it would record git's
+     deletions as the lane's own. Only a tree that is whole takes an ordinary
+     release, which reuses that copy and that snapshot while they are
+     unchanged. Whole means: the folder, its `.git` file and the git folder
+     it names all stand; `git status` finds no tracked file missing from the
+     folder; and every path of the preserve copy stands in it. git's removal
+     only deletes, so a removal that deleted none of these left nothing the
+     copy and the snapshot do not hold. A tracked file the minion deleted
+     before the release makes the tree count as not whole; the snapshot
+     already holds that deletion, so the part-way path loses nothing.
+     Expiry never proposes the ref or the copy such a record names: it
+     considers swept lanes only, and the lane stays active until its removal
+     is finished.
+
+     Work done in the lane after its removal was cut off (a job still
+     working when an owner's release ran) is saved too. Where git still works
+     in what stands (the folder, its `.git` file and its git folder) and
+     something there differs from the record's work other than by deletion
+     (a tracked file changed or added against its snapshot, an untracked
+     file new or changed against its copy), the release is an ordinary one:
+     it saves what stands as a second snapshot and copy, and tells both (the
+     second takes its own ref beside a new copy even when its tracked work
+     equals the first's, so its notice is its own and names that copy). A
+     file missing is the cut-off's own and changes nothing; anything that
+     cannot be told (git failing, a nested repository, a file too large to
+     compare) counts as changed. The second snapshot is of the tree as it
+     stood, so a file the cut-off removal deleted shows in it as deleted; the
+     first holds it.
+
+     Saved work is told once, whatever happened in between: a notice whose id
+     names it (the ref, or the copy) means it was told. So a lane of which
+     nothing stands (git finished, and the service stopped before the flip)
+     is reconciled as removed and the record's work told, unless a notice
+     already names it. A removal this service saw complete is remembered for
+     as long as the service runs, so a release that refused after it (residue
+     at the lane's path) and could not write the record that closes it is
+     answered as before #707 on its retry: a folder of someone else's at the
+     lane's path is a custody conflict, never deleted as remains. After a
+     restart that memory is gone: such a retry finishes the lane as a removal
+     cut off, deleting a git folder re-created at the lane's place instead of
+     refusing (none of the lane's work is lost). And when the records cannot
+     be read, the release refuses by name only where going on without them
+     could save the lane again (its folder and its git folder both stand);
+     elsewhere it goes on as before #707, copying what stands afresh.
 
    - **Before the removal, a release refuses; after it, it completes.** Every
      check that can refuse runs before `git worktree remove`: the custody and
@@ -971,31 +1029,109 @@ carries it, and so does everything that session starts
    The autopilot release (issue #243 F-H1) no longer refuses a lane with
    uncommitted work; its fresh-containment proof stays.
 
-   After the removal: **refresh the origin default**, then
-   **containment-verified** branch delete. The tip must survive in another
-   local branch/tag or the freshly verified origin default. Stale tracking
-   refs (including a lane's cached upstream or an explicit remote base)
-   never witness deletion; otherwise the branch is retained and noted.
-   Swept-row retries and missing-tree reconciliation refresh before
-   disposal too.
+   **The lane's branch** is judged before the removal and deleted after it
+   (#707). Every release asks origin for its default branch live and fetches
+   it before it touches anything (its proof). Just before the snapshot it
+   fetches that default again and judges the branch on it: the tip must
+   survive in another local branch or tag, in the base when that is a local
+   branch or tag, or in the freshly verified origin default. Stale tracking
+   refs (including a lane's cached upstream or an explicit remote base) never
+   witness deletion; otherwise the branch is retained and noted
+   (`worktree.branch-retained`). The second fetch is there because the
+   proof's can be minutes old by then (the preserve copy, the reaps, a kill's
+   grace): a rewrite of origin's default branch since then that dropped the
+   lane's commits would leave them only in the host's tracking ref and its
+   reflog. The judgement comes before the checks and the listing (below),
+   and the removal has no bound, so origin's default can still be rewritten
+   before the delete: a branch whose only witness is origin's default is
+   judged again, with a fresh fetch, right before it is deleted, after the
+   row's flip (nothing is awaited between the removal and the flip), and
+   deleted only when the same tip is witnessed again. Origin silent, the
+   judgement failing, or a stop before the delete keeps the branch. The
+   sweep is recorded and the saved work told before that judgement, in the
+   stretch of the flip, so a stop during it leaves nothing unnamed:
+   `worktree.swept` names the first judgement's `deleted` with
+   `branchJudgedAgain: true`, and `worktree.branch-settled { id, name,
+   branch }` records the outcome after it; a branch kept after all is also
+   logged as such. A branch
+   a local branch or tag witnesses is deleted between the removal and the
+   flip. After the removal the branch is deleted with `git branch -D`, and
+   only if its tip is still the one judged (one that moved is kept). Those
+   two git calls share 2 seconds: past that git is stopped, the branch is
+   kept, the failure is recorded (`worktree.sweep-tail-failed`), and the
+   release goes on. A delete git refuses is recorded the same way; neither
+   fails the release. Swept-row retries and missing-tree reconciliation ask
+   origin and judge the same way before they dispose of a branch.
+
+   **Origin silent.** Every call to origin is bounded by the 30 s fetch
+   bound. A release that is not the disk budget's falls back to the local
+   HEAD when origin does not answer in time (its fresh head is then the local
+   HEAD, as when a fetch fails), and keeps the lane's branch without judging
+   it, even when a local branch holds its commits: nothing fresh says whether
+   origin still has them. Once origin was silent, the same resolution does
+   not ask it again. The unattended release (`requireReleaseProofs`) refuses
+   only when the base cannot be resolved at all, as before #707.
 
    GC's own cleanup release ([§8](#8-disk-view-budget-and-floor-427),
-   `diskBudget`) applies the same rule with every call to origin off the event
-   loop and within the 30 s fetch bound. Its proof, before anything is
-   touched, asks origin for its default branch live and fetches it; no answer
-   in time refuses the release. After the removal it asks origin nothing: it
-   judges the branch on the default that proof fetched, in the same attempt
-   and under the same repository lock (a later fetch only brings that tracking
-   ref up to what origin holds), with a local branch or tag the only witness
-   when the proof verified no default. Where there is no proof (the lane's
-   folder already gone, or its row already swept), it first asks origin about
-   a branch that is still there; no answer in time keeps the branch, and the
-   lane is swept all the same. `worktree.swept` and `worktree.reconciled`
-   record `branch: "deleted"`, or `"retained-budget"` for a branch it kept. A
-   delete git refuses keeps the branch (`worktree.sweep-tail-failed`) and never
-   fails the release.
-6. **Return the fresh head** — follow-on work starts from now (a cleanup
-   release returns the head its proof resolved).
+   `diskBudget`) differs in two ways. Its proof refuses the release when
+   origin does not answer in time, before anything is touched. Where it has
+   no proof of its own (the lane's folder already gone, or its row already
+   swept), it asks origin only about a branch that is still there, and
+   resolves no head; no answer in time keeps the branch, and the lane is
+   swept all the same. `worktree.swept` and `worktree.reconciled` record
+   `branch: "deleted"`, or `"retained-budget"` for a branch it kept.
+
+   **What waits, and on what (#707).** Every release runs its git off the
+   service's event loop, so a slow origin or a slow disk holds that release
+   and nothing else in the service: the proof, step 0's checks (the
+   submodule walk included, before the copy and again before the removal),
+   the branch judgement, and the removal. Each call is bounded: a call to
+   origin by the fetch bound, any other by 120 s. A check past its bound
+   refuses the release by name (`LaneGitTimeoutError`), with the tree
+   retained; a judgement read past it keeps the branch. A call past its
+   bound gets SIGTERM (its whole process group), so git can drop its lock
+   files on the way out, and SIGKILL 2 seconds later. A branch that vanished
+   is told by git's exit code (1 from `rev-parse --verify --quiet`), never
+   by an empty stderr, so a git that warns on every command still reads it
+   right. The removal has no bound: stopped part way, it only leaves work
+   for the next release (**A removal cut off** above). It is not silent
+   either: it logs `lane tree removal started`, warns past 2 minutes, and
+   past 10 tells Gru once (an action-required row naming the repository it
+   holds up, since no lane of that repository is created or released
+   meanwhile), a row closed when the removal ends. Each removal has its own
+   row (its id carries the removal's `worktree.removal-started` record), so a
+   later slow removal of the lane is told too, and a start-up closes the
+   rows the process before left open: their removals ended with it. From the end of the removal to the row's
+   flip nothing waits: the proof of what stands, the branch delete and the
+   flip run in one stretch. So no other release, slim, restore or reap (they
+   take the lane's lock), no turn, continuation or verification (they take
+   the same lock before they start), no lane creation (it takes the
+   repository's lock, which the release holds throughout), and no request
+   runs while the lane is gone but still registered. A service that stops
+   before the removal has touched nothing, and the next release starts over,
+   reusing the copy and the snapshot; one that stops during the removal
+   leaves a tree git finished removing (the next release reconciles it as
+   above) or one git left part way, in any of three states, which the next
+   release finishes without saving it again (**A removal cut off** above).
+
+   **The order before the removal (#707).** A release judges the lane's
+   branch first (the fetch above), then runs step 0's checks again (an
+   operation in progress, a sparse checkout, submodule work), then lists
+   the lane's processes (steps 3 and 4), then takes the snapshot and removes
+   the tree. The listing comes last, so a process that started while the
+   judgement or the checks waited (each can take up to its bound) is in it.
+   A turn readied before the release took the lane's lock that has not yet
+   started its CLI finds the tree gone and fails before it does anything,
+   so no work of its is lost. The disk budget's listing runs off the event
+   loop, so a turn could start its CLI while it runs: that release then
+   refuses (`LaneSessionBusyError`, tried again later) when a session GC
+   runs in the lane is busy after the listing, though the listing found
+   nothing. What still runs
+   on the event loop is listed in
+   [EVENT-LOOP-STALLS.md](EVENT-LOOP-STALLS.md#707-lane-cleanup-off-the-event-loop).
+6. **Return the fresh head** — follow-on work starts from now. It is the
+   head the release's proof resolved, before anything was touched (the
+   local HEAD when origin did not answer).
 
 ## 3a. Lane provenance (#486)
 

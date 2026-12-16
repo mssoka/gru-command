@@ -116,6 +116,28 @@
 
 .plan-note-form__error[hidden] { display: none; }
 
+.plan-note-form__head { display: grid; gap: 8px; min-width: 0; }
+
+/* Margo wrote a new version while the note was being written: what that
+   changed for it. */
+.plan-note-form__moved {
+  margin: 0;
+  border-left: 5px solid var(--work);
+  padding: 2px 0 2px 8px;
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.plan-note-form__over { margin: 0; font-size: 13px; font-weight: 700; color: var(--ink); }
+.plan-note-form__moved[hidden],
+.plan-note-form__over[hidden] { display: none; }
+.plan-note-form__input[aria-invalid="true"] { border-color: var(--alert); }
+
+/* A button held while a write runs keeps the focus: it only looks held. */
+.plan-note-form__add[aria-disabled="true"],
+.plan-note__btn[aria-disabled="true"],
+.plan-notes__sendbtn[aria-disabled="true"] { opacity: 0.6; cursor: progress; }
+
 /* ── The tray ── */
 .plan-notes {
   display: grid;
@@ -131,6 +153,8 @@
 .plan-notes__title { margin: 0; font-size: 15px; font-weight: 900; }
 .plan-notes__status { margin: 0; color: var(--muted); font-size: 13px; }
 .plan-notes__status[hidden] { display: none; }
+.plan-notes__unreadable { margin: 0; font-size: 13px; font-weight: 700; }
+.plan-notes__unreadable[hidden] { display: none; }
 
 .plan-notes__list {
   list-style: none;
@@ -238,6 +262,14 @@
     max-width: none;
     justify-content: center;
     border-radius: var(--radius-md);
+  }
+  /* The words, or a note's buttons, are under the bottom: the bar goes to
+     the top of the part's column instead. */
+  .plan-note-bar--top {
+    top: var(--bar-top) !important;
+    bottom: auto;
+    left: var(--bar-left) !important;
+    right: var(--bar-right);
   }
 }
 

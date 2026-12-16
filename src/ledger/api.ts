@@ -327,8 +327,8 @@ import {
   type HelperOutcome,
 } from '../plans/challenge.js';
 import {
-  foldPlanNotes,
-  notePartContent,
+  readPlanNotes,
+  notePartChanged,
   notePartName,
   notePartText,
   PLAN_NOTES_OPEN_MAX,
@@ -337,6 +337,13 @@ import {
 } from '../plans/notes.js';
 
 const VERIFICATION_KIND = 'verification.completed';
+
+/** A note the owner may still change or take back: one in the tray. */
+function inTray(note: PlanNote, what: string): PlanNote {
+  if (note.status === 'sent') throw new PlanError('note_sent', `note ${note.id} is with Margo already, so it cannot be ${what}: add a new note instead`);
+  if (note.status !== 'draft') throw new PlanError('note_closed', `Margo closed note ${note.id}, so it cannot be ${what}: reopen it first`);
+  return note;
+}
 const MAX_REBRIEF_RECEIPT_EVIDENCE_EVENTS = 4_096;
 const MAX_REBRIEF_RECEIPT_EVIDENCE_BYTES = 8 * 1024 * 1024;
 // Native process readback retains the same complete-receipt inspection bounds.
@@ -1591,9 +1598,15 @@ export class LedgerApi {
    * permanent blocker after their runtime attempt settles or crashes. */
   private readonly activeJobAdmissions = new Set<{ readonly jobId: string; readonly kind: string }>();
 
-  constructor(db: DatabaseSync, opts: { bus?: EventBus } = {}) {
+  /** Where the ledger says what it read and could not use (the service log). */
+  private readonly log: (level: 'warn', msg: string, fields: Record<string, unknown>) => void;
+  /** Unreadable note events already named in the log, once each. */
+  private readonly loggedNoteEvents = new Set<number>();
+
+  constructor(db: DatabaseSync, opts: { bus?: EventBus; log?: (level: 'warn', msg: string, fields: Record<string, unknown>) => void } = {}) {
     this.db = db;
     this.bus = opts.bus ?? null;
+    this.log = opts.log ?? (() => undefined);
   }
 
   // ------------------------------------------------------------------
@@ -1759,6 +1772,42 @@ export class LedgerApi {
       .prepare('SELECT * FROM events WHERE kind = ? AND json_extract(payload, ?) = ? ORDER BY seq DESC LIMIT 1')
       .get(kind, `$.${field}`, value) as Row | undefined;
     return row === undefined ? null : this.eventFromRow(row);
+  }
+
+  /** Events of one kind whose top-level payload `field` equals `value`
+   * compared without letter case (repository names), newest first, at most
+   * `limit` (#712). Meant for rare kinds: it reads every event of the kind. */
+  listEventsByPayloadFieldNoCase(kind: string, field: string, value: string, limit: number): readonly EventRecord[] {
+    if (!/^[a-z][a-z0-9_]*$/u.test(field)) throw new Error(`listEventsByPayloadFieldNoCase: "${field}" is not a plain snake_case payload field`);
+    if (!Number.isSafeInteger(limit) || limit < 1) throw new Error('listEventsByPayloadFieldNoCase: limit must be a positive integer');
+    const rows = this.db
+      .prepare('SELECT * FROM events WHERE kind = ? AND json_extract(payload, ?) = ? COLLATE NOCASE ORDER BY seq DESC LIMIT ?')
+      .all(kind, `$.${field}`, value, limit) as Row[];
+    return rows.map((row) => this.eventFromRow(row));
+  }
+
+  /** For one kind, the newest event per distinct payload `group` value, among
+   * events whose payload `field` equals `value` without letter case (#712:
+   * each default-branch workflow's newest #446 cursor of one repository).
+   * With `only`, events whose payload `only.field` is one of `only.values`
+   * or absent count, the rest are passed over. Ordered by seq. Meant for
+   * rare kinds. */
+  latestEventsPerPayloadGroup(
+    kind: string, field: string, value: string, group: string, only?: { readonly field: string; readonly values: readonly string[] },
+  ): readonly EventRecord[] {
+    for (const name of [field, group, ...(only !== undefined ? [only.field] : [])]) {
+      if (!/^[a-z][a-z0-9_]*$/u.test(name)) throw new Error(`latestEventsPerPayloadGroup: "${name}" is not a plain snake_case payload field`);
+    }
+    if (only !== undefined && only.values.length === 0) throw new Error('latestEventsPerPayloadGroup: only.values must name at least one value');
+    const filter = only === undefined ? '' : ` AND (json_extract(payload, ?) IS NULL OR json_extract(payload, ?) IN (${only.values.map(() => '?').join(', ')}))`;
+    const filterArgs = only === undefined ? [] : [`$.${only.field}`, `$.${only.field}`, ...only.values];
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM events WHERE seq IN (SELECT MAX(seq) FROM events WHERE kind = ? AND json_extract(payload, ?) = ? COLLATE NOCASE${filter} ` +
+          'GROUP BY json_extract(payload, ?)) ORDER BY seq',
+      )
+      .all(kind, `$.${field}`, value, ...filterArgs, `$.${group}`) as Row[];
+    return rows.map((row) => this.eventFromRow(row));
   }
 
   /** The first display receipt of one notification on any of `surfaces`
@@ -14713,6 +14762,7 @@ export class LedgerApi {
     const plan = this.requirePlan(id);
     const blueprint = plan.blueprintRevision === 0 ? null : selectBlueprint(this.db, id, plan.blueprintRevision);
     const knew = blueprint?.format === 2 ? this.blueprintKnowledge(id, blueprint.revision) : null;
+    const notes = this.readNotes(id);
     return {
       plan,
       blueprint,
@@ -14721,7 +14771,8 @@ export class LedgerApi {
         changedSinceBlueprint: knew !== null && question.status === 'answered' && !sameKnownAnswer(knew.answers[question.key], question),
       })),
       marks: selectMarks(this.db, id),
-      notes: this.planNotes(id),
+      notes: notes.notes,
+      unreadableNotes: notes.unreadable,
       helpers: this.planHelpers(id),
     };
   }
@@ -15130,7 +15181,8 @@ export class LedgerApi {
       const note = `N${countNotesAdded(this.db, id) + 1}`;
       touchPlan(this.db, id, now);
       this.appendEvent({ kind: 'plan.note.added', payload: { planId: id, note, at: now, from: 'owner', text, on } });
-      return this.requirePlanNote(id, note);
+      // What the fold makes of the event, without folding the plan's notes again.
+      return { id: note, from: 'owner', finding: null, text, on, status: 'draft', addedAt: now, sent: null, closing: null, earlier: [] };
     });
   }
 
@@ -15140,20 +15192,26 @@ export class LedgerApi {
     return this.transaction(() => {
       this.requireOpenPlan(id);
       const text = parseNoteChange(value);
-      const note = this.requireTrayNote(id, noteId, 'changed');
+      const note = inTray(this.requirePlanNote(id, noteId), 'changed');
       if (note.text === text) return note;
       touchPlan(this.db, id, now);
       this.appendEvent({ kind: 'plan.note.changed', payload: { planId: id, note: note.id, at: now, text } });
-      return this.requirePlanNote(id, note.id);
+      return { ...note, text };
     });
   }
 
   /** The owner takes a note back out of the tray, before it is sent. */
-  withdrawPlanNote(id: string, noteId: string, value: unknown, now = nowIso()): void {
+  withdrawPlanNote(id: string, noteId: string, value: unknown, now = nowIso(), herTurn: 'running' | 'not running' = 'not running'): void {
     this.transaction(() => {
       this.requireOpenPlan(id);
       parseNoteEmpty(value, 'withdraw');
-      const note = this.requireTrayNote(id, noteId, 'taken back');
+      // A note with Margo comes back too while no turn of hers runs: nothing
+      // she has not closed then keeps the plan from "agreed", or the tray full.
+      const found = this.requirePlanNote(id, noteId);
+      if (found.status === 'sent' && herTurn === 'running') {
+        throw new PlanError('note_sent', `Margo is working with note ${found.id} now: take it back once her turn ends`);
+      }
+      const note = found.status === 'sent' ? found : inTray(found, 'taken back');
       touchPlan(this.db, id, now);
       this.appendEvent({ kind: 'plan.note.withdrawn', payload: { planId: id, note: note.id, at: now } });
     });
@@ -15169,7 +15227,8 @@ export class LedgerApi {
     return this.transaction(() => {
       const plan = this.requireOpenPlan(id);
       const said = parseNoteSend(value);
-      const tray = this.planNotes(id).filter((note) => note.status === 'draft').map((note) => note.id);
+      const drafts = this.planNotes(id).filter((note) => note.status === 'draft');
+      const tray = drafts.map((note) => note.id);
       if (tray.length === 0) throw new PlanError('no_notes', 'the tray has no notes to send: add a note first');
       const about = { kind: 'notes' as const, notes: tray, revision: plan.blueprintRevision };
       const text = said ?? (tray.length === 1 ? 'Here is a note on the Blueprint.' : `Here are ${tray.length} notes on the Blueprint.`);
@@ -15177,8 +15236,8 @@ export class LedgerApi {
       touchPlan(this.db, id, now);
       this.appendEvent({ kind: 'plan.message', payload: { planId: id, messageId: message.id, author: 'owner', questionKey: null, about } });
       this.appendEvent({ kind: 'plan.note.sent', payload: { planId: id, notes: tray, at: now, messageId: message.id, revision: plan.blueprintRevision } });
-      const notes = this.planNotes(id);
-      return { message, notes: notes.filter((note) => tray.includes(note.id)) };
+      const sent = { at: now, messageId: message.id, revision: plan.blueprintRevision };
+      return { message, notes: drafts.map((note) => ({ ...note, status: 'sent' as const, sent })) };
     });
   }
 
@@ -15194,40 +15253,90 @@ export class LedgerApi {
     return this.transaction(() => {
       const plan = this.requireOpenPlan(id);
       const { how, key, reply } = parseNoteResolve(value);
-      const note = this.requirePlanNote(id, noteId);
+      const notes = this.planNotes(id);
+      const note = this.requirePlanNote(id, noteId, notes);
       if (note.status === 'draft') throw new PlanError('note_not_found', `plan "${id}" has no sent note "${note.id}"`);
       if (note.status !== 'sent') {
         throw new PlanError('note_closed', `note ${note.id} is closed already; only the owner can open it again, by reopening it`);
       }
-      const latest = plan.blueprintRevision;
-      const current = this.currentPlanDocument(plan);
-      const where = notePartName(note.on.part, note.on.key);
-      if (how === 'version') {
-        const sentAt = note.sent!.revision;
-        if (latest <= sentAt) {
-          throw new PlanError('note_unchanged', `the Blueprint is at version ${latest}, as it was when the owner sent note ${note.id}: write a version that changes ${where} first, or close the note another way`);
-        }
-        const before = selectBlueprint(this.db, id, sentAt);
-        const was = before?.format === 2 ? notePartContent(before.document, note.on.part, note.on.key) : undefined;
-        const is = current === null ? undefined : notePartContent(current, note.on.part, note.on.key);
-        if (was === is) {
-          throw new PlanError('note_unchanged', `version ${latest} has ${where} as version ${sentAt} had it when the owner sent note ${note.id}: change it in a new version first, or close the note another way`);
-        }
-      } else if (how === 'card') {
-        const card = this.requirePlanQuestion(id, key!);
-        if (card.status === 'withdrawn') throw new PlanError('question_withdrawn', `the card "${card.key}" was taken back: ask it again before you close note ${note.id} with it`);
-      } else if (how === 'assumption' || how === 'idea') {
-        const found = how === 'assumption'
-          ? current?.assumptions.some((assumption) => assumption.key === key)
-          : current?.ideas.some((idea) => idea.key === key);
-        if (found !== true) {
-          throw new PlanError('plan_invalid', `version ${latest} of the Blueprint has no ${how === 'assumption' ? 'assumption' : 'idea for later'} "${key}": write it into the Blueprint first, then close note ${note.id} with it`);
-        }
-      }
+      const revision = how === 'reply' ? plan.blueprintRevision : this.closingHolds(plan, note, how, key!);
       touchPlan(this.db, id, now);
-      this.appendEvent({ kind: 'plan.note.resolved', payload: { planId: id, note: note.id, at: now, how, key, revision: latest, reply } });
-      return this.requirePlanNote(id, note.id);
+      this.appendEvent({ kind: 'plan.note.resolved', payload: { planId: id, note: note.id, at: now, how, key, revision, reply } });
+      const closing = { how, key, revision, reply, at: now };
+      return { ...note, status: how === 'reply' ? 'replied' : 'done', closing };
     });
+  }
+
+  /**
+   * The one rule for closing something the owner sent (a note now; a
+   * Challenge's or Research's finding, which reach Margo as notes): what
+   * the closing claims must have happened after it was sent.
+   * - `version`: a version written since changes the part as the owner
+   *   reads it (`notePartChanged`); the closing names the newest version
+   *   that changed it.
+   * - `card`: the card was asked, asked anew or reworded after the send.
+   * - `assumption`, `idea`: the latest version has it, and it is new or
+   *   reworded since the version the owner sent the note on.
+   * Returns the version the closing names; refuses with what to do instead.
+   */
+  private closingHolds(plan: PlanRecord, note: PlanNote, how: 'version' | 'card' | 'assumption' | 'idea', key: string): number {
+    const id = plan.id;
+    const latest = plan.blueprintRevision;
+    const sentAt = note.sent!.revision;
+    const where = notePartName(note.on.part, note.on.key);
+    const documentAt = (revision: number): BlueprintDocument | null => {
+      const found = selectBlueprint(this.db, id, revision);
+      return found?.format === 2 ? found.document : null;
+    };
+    const before = documentAt(sentAt);
+    const current = this.currentPlanDocument(plan);
+    if (how === 'version') {
+      if (latest <= sentAt) {
+        throw new PlanError('note_unchanged', `the Blueprint is at version ${latest}, as it was when the owner sent note ${note.id}: write a version that changes ${where} first, or close the note another way`);
+      }
+      if (before === null || current === null || !notePartChanged(before, current, note.on.part, note.on.key)) {
+        throw new PlanError('note_unchanged', `version ${latest} has ${where} as version ${sentAt} had it when the owner sent note ${note.id}, as the owner reads it: change its words in a new version first, or close the note another way`);
+      }
+      // The newest version that changed it, as the owner reads it.
+      for (let revision = latest; revision > sentAt; revision -= 1) {
+        const after = revision === latest ? current : documentAt(revision);
+        const prior = documentAt(revision - 1);
+        if (after !== null && prior !== null && notePartChanged(prior, after, note.on.part, note.on.key)) return revision;
+      }
+      return latest;
+    }
+    if (how === 'card') {
+      const card = this.requirePlanQuestion(id, key);
+      if (card.status === 'withdrawn') throw new PlanError('question_withdrawn', `the card "${card.key}" was taken back: ask it again before you close note ${note.id} with it`);
+      if (!this.cardAskedSince(id, card.key, note.id)) {
+        throw new PlanError('note_unchanged', `the card "${card.key}" was asked before the owner sent note ${note.id}, and not reworded since: ask a card about it, or close the note another way`);
+      }
+      return latest;
+    }
+    const kind = how === 'assumption' ? 'assumption' : 'idea for later';
+    const wordsOf = (doc: BlueprintDocument | null): string | undefined => (how === 'assumption'
+      ? doc?.assumptions.find((assumption) => assumption.key === key)?.says
+      : doc?.ideas.find((idea) => idea.key === key)?.text);
+    const now = wordsOf(current);
+    if (now === undefined) {
+      throw new PlanError('plan_invalid', `version ${latest} of the Blueprint has no ${kind} "${key}": write it into the Blueprint first, then close note ${note.id} with it`);
+    }
+    const then = wordsOf(before);
+    if (then !== undefined && then.replace(/\s+/gu, ' ').trim() === now.replace(/\s+/gu, ' ').trim()) {
+      throw new PlanError('note_unchanged', `the ${kind} "${key}" reads as it did in version ${sentAt}, which the owner sent note ${note.id} on: add or reword it in a new version first, or close the note another way`);
+    }
+    return latest;
+  }
+
+  /** Whether a card was asked, asked anew or reworded after the owner last
+   * sent this note. */
+  private cardAskedSince(id: string, key: string, noteId: string): boolean {
+    const sent = this.db.prepare(`SELECT MAX(e.seq) AS seq FROM events e WHERE e.kind = 'plan.note.sent' AND json_extract(e.payload, '$.planId') = ?
+      AND EXISTS (SELECT 1 FROM json_each(e.payload, '$.notes') AS n WHERE n.value = ?)`).get(id, noteId) as { seq: number | null };
+    if (sent.seq === null) return false;
+    const asked = this.db.prepare(`SELECT 1 AS found FROM events WHERE kind IN ('plan.question.asked', 'plan.question.revised') AND seq > ?
+      AND json_extract(payload, '$.planId') = ? AND json_extract(payload, '$.key') = ? LIMIT 1`).get(sent.seq, id, key);
+    return asked !== undefined;
   }
 
   /** The owner reopens a note the planner closed: it goes back into the
@@ -15245,7 +15354,7 @@ export class LedgerApi {
       this.roomForANote(id, notes);
       touchPlan(this.db, id, now);
       this.appendEvent({ kind: 'plan.note.reopened', payload: { planId: id, note: note.id, at: now } });
-      return this.requirePlanNote(id, note.id);
+      return { ...note, status: 'draft', sent: null, closing: null, earlier: [...note.earlier, note.closing!] };
     });
   }
 
@@ -15363,7 +15472,19 @@ export class LedgerApi {
 
   /** A plan's notes, folded from their events (src/plans/notes.ts). */
   private planNotes(id: string): readonly PlanNote[] {
-    return foldPlanNotes(selectNoteEvents(this.db, id));
+    return this.readNotes(id).notes;
+  }
+
+  /** A plan's notes, and how many an event GC could not read cost: each
+   * such event is named in the log, once. */
+  private readNotes(id: string): { readonly notes: readonly PlanNote[]; readonly unreadable: number } {
+    const read = readPlanNotes(selectNoteEvents(this.db, id));
+    for (const { seq, note, error } of read.unreadable) {
+      if (this.loggedNoteEvents.has(seq)) continue;
+      this.loggedNoteEvents.add(seq);
+      this.log('warn', 'plan note event unreadable: its note is left out', { plan_id: id, seq, note, error: error.message });
+    }
+    return { notes: read.notes, unreadable: new Set(read.unreadable.map(({ seq, note }) => note ?? `#${seq}`)).size };
   }
 
   private requirePlanNote(id: string, noteId: string, notes = this.planNotes(id)): PlanNote {
@@ -15512,14 +15633,6 @@ export class LedgerApi {
     const run = PLAN_HELPER_ID.test(runId) ? runs.find((candidate) => candidate.id === runId) : undefined;
     if (run === undefined) throw new PlanError('helper_not_found', `plan "${id}" has no helper run ${PLAN_HELPER_ID.test(runId) ? `"${runId}"` : 'by that id'}`);
     return run;
-  }
-
-  /** A note the owner may still change or take back: one in the tray. */
-  private requireTrayNote(id: string, noteId: string, what: string): PlanNote {
-    const note = this.requirePlanNote(id, noteId);
-    if (note.status === 'sent') throw new PlanError('note_sent', `note ${note.id} is with Margo already, so it cannot be ${what}: add a new note instead`);
-    if (note.status !== 'draft') throw new PlanError('note_closed', `Margo closed note ${note.id}, so it cannot be ${what}: reopen it first`);
-    return note;
   }
 
   /** Refuses one more open note when the tray or the plan is full. */

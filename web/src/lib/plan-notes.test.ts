@@ -3,7 +3,22 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { blueprintShownText } from '../../../src/plans/blueprint-doc.js';
 import { quoteStarts, type PlanNote } from '../../../src/plans/notes.js';
 import { renderMarkdown } from './markdown.js';
-import { barSpot, closingWords, NOTE_STATUS_CHIPS, notePlace, selectedWords, shownWalk, traySummary } from './plan-notes.js';
+import { parseBlueprintDocument } from '../../../src/plans/blueprint-doc.js';
+import { PlanClientError } from './plan-client.js';
+import {
+  barSpot,
+  closingWords,
+  formPlace,
+  NOTE_STATUS_CHIPS,
+  noteOnVersion,
+  notePlace,
+  noteRefusal,
+  noteTextOver,
+  selectedWords,
+  shownWalk,
+  touchBarSpot,
+  traySummary,
+} from './plan-notes.js';
 
 /**
  * The page's reading of the owner's notes (#693 phase 4): words selected in
@@ -148,7 +163,76 @@ describe('plan notes: where the bar for selected words goes', () => {
   });
 });
 
+describe('plan notes: on a touch screen', () => {
+  const column = { left: 0, top: 120, width: 390, height: 2000 };
+  // The app's header on a phone: its tabs and the plan picker.
+  const header = [{ left: 12, top: 54, width: 366, height: 44 }, { left: 12, top: 110, width: 236, height: 36 }];
+
+  it('keeps the bar at the bottom while nothing is under it', () => {
+    expect(touchBarSpot({ left: 20, top: 300, width: 100, height: 20 }, 52, 844, column, header)).toEqual({ edge: 'bottom' });
+  });
+
+  it('moves it to the top, under the header\'s controls, when the words or a note\'s buttons are under the bottom', () => {
+    expect(touchBarSpot({ left: 20, top: 800, width: 100, height: 20 }, 52, 844, column, header)).toEqual({ edge: 'top', top: 154 });
+    expect(touchBarSpot({ left: 20, top: 300, width: 100, height: 20 }, 52, 844, column, [...header, { left: 200, top: 780, width: 120, height: 44 }])).toEqual({ edge: 'top', top: 154 });
+    expect(touchBarSpot({ left: 20, top: 800, width: 100, height: 20 }, 52, 844, column, [])).toEqual({ edge: 'top', top: 8 });
+  });
+
+  it('only across the part\'s column, never over the words at the top either, and at the bottom as before when the top half has no room', () => {
+    expect(touchBarSpot({ left: 280, top: 800, width: 100, height: 20 }, 52, 844, { ...column, left: 260, width: 130 }, [header[1]!])).toEqual({ edge: 'top', top: 8 });
+    expect(touchBarSpot({ left: 20, top: 160, width: 100, height: 20 }, 52, 844, column, [...header, { left: 0, top: 790, width: 390, height: 44 }])).toEqual({ edge: 'top', top: 188 });
+    expect(touchBarSpot({ left: 20, top: 30, width: 100, height: 800 }, 52, 844, column, [{ left: 0, top: 790, width: 390, height: 44 }])).toEqual({ edge: 'bottom' });
+  });
+});
+
+describe('plan notes: a note being written on a new version', () => {
+  const doc = (more: Record<string, unknown>) => parseBlueprintDocument({
+    sections: { what: 'A list with no double items.', who: 'Two people.', done: 'No doubles.', scope: 'The list.' },
+    requirements: [{ id: 'R1', text: 'Both phones show the same list.' }],
+    assumptions: [{ key: 'one-store', says: 'You shop at one store.' }],
+    ideas: [],
+    build: { heists: [{ key: 'list', title: 'Shared list', goal: 'Both phones show one list.', verify: 'Add milk on one phone.', covers: ['R1'] }] },
+    ...more,
+  }, { previous: null, cards: [] });
+
+  it('takes it as it is while its words are there, on the whole part once they are gone, and needs another part once the part is gone', () => {
+    const latest = doc({});
+    const on = (part: 'section' | 'requirement' | 'assumption' | 'heist', key: string, quote: string | null, occurrence: number | null = quote === null ? null : 1) => noteOnVersion(latest, { part, key, quote, occurrence });
+    expect([
+      on('section', 'what', 'double'), on('section', 'what', 'double', 2), on('section', 'what', 'triple'), on('section', 'what', null),
+      on('requirement', 'R1', null), on('requirement', 'R2', 'phones'), on('assumption', 'two-stores', null), on('heist', 'list', 'Shared'),
+    ]).toEqual(['same', 'whole', 'whole', 'same', 'same', 'gone', 'gone', 'same']);
+  });
+
+  it('names a heist, an assumption or an idea by its words in the form', () => {
+    const latest = doc({ ideas: [{ key: 'recipes', text: 'Recipes later.' }] });
+    expect([formPlace(latest, 'heist', 'list'), formPlace(latest, 'assumption', 'one-store'), formPlace(latest, 'idea', 'recipes'), formPlace(latest, 'requirement', 'R1'), formPlace(latest, 'heist', 'gone')]).toEqual([
+      'Build plan, “Shared list”', 'What Margo assumed, “You shop at one store.”', 'Ideas for later, “Recipes later.”', 'Requirement R1', 'Build plan',
+    ]);
+  });
+});
+
 describe('plan notes: in words', () => {
+  it('says a refusal in the page\'s own words: no plan id, no "Failed to fetch"', () => {
+    expect([
+      noteRefusal(new PlanClientError('plan_unreachable', 'GC did not answer: Failed to fetch')),
+      noteRefusal(new PlanClientError('notes_full', 'plan "plan-0123456789ab" has 40 open notes, as many as a plan holds at once: there is room again once Margo closes some', 409)),
+      noteRefusal(new PlanClientError('note_not_found', 'plan "plan-0123456789ab" has no note "N9"', 404)),
+      noteRefusal(new Error('')),
+    ]).toEqual([
+      'GC did not answer. Check the connection and try again.',
+      'This plan has 40 open notes, as many as a plan holds at once: there is room again once Margo closes some',
+      'This note is not there any more: the tray shows your notes as they are now.',
+      'That did not go through. Try again.',
+    ]);
+  });
+
+  it('says a note over the limit is over, by how much, and nothing at the limit', () => {
+    expect([noteTextOver('x'.repeat(1000)), noteTextOver(` ${'x'.repeat(1000)} `), noteTextOver('x'.repeat(1116))]).toEqual([
+      null, null, 'Your note is 1,116 characters; a note holds 1,000. Shorten it to add it.',
+    ]);
+  });
+
   it('says how Margo closed a note, and a reply that changed nothing is never done', () => {
     const closing = (how: 'version' | 'card' | 'assumption' | 'idea' | 'reply') => note({
       status: how === 'reply' ? 'replied' : 'done', closing: { how, key: how === 'version' || how === 'reply' ? null : 'k', revision: 5, reply: 'r', at: 't' },

@@ -13,7 +13,8 @@ through the ops surface, never by improvising side channels.
   after required final CI and exact-final-head native Perkins READY;
   development-review READY and fallback PASS are not that clearance.
   GC's service (never an agent) merges a documentation-only or
-  tests-only pull request by itself, in code.
+  tests-only pull request by itself, in code, and, in a repository the
+  owner set to "reviewed", one Perkins passed.
   Perkins owns verdict authority.
 - Main into a task branch is different: resolving a PR conflict is the
   assigned lane worker's ordinary execution, which you coordinate — it is

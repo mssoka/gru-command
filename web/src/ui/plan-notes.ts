@@ -17,13 +17,17 @@ import { PLANNER_NAME } from '../lib/plan-deck.js';
 import {
   barSpot,
   closingWords,
-  NOTE_STATUS_CHIPS,
+  noteChip,
   notePlace,
-  PLAN_NOTE_TEXT_MAX_CHARS,
+  noteRefusal,
+  noteTextOver,
   quoteStarts,
   selectedWords,
   shownWalk,
+  touchBarSpot,
   traySummary,
+  trayStatus,
+  unreadableWords,
   type NoteTone,
   type PlanNoteJson,
   type PlanNotePart,
@@ -64,9 +68,27 @@ const CHIP_CLASS: Readonly<Record<NoteTone, string>> = {
   plain: 'pp-chip',
 };
 
-function failure(error: unknown): string {
-  const text = error instanceof Error ? error.message : String(error);
-  return text.trim() === '' ? 'That did not go through. Try again.' : text;
+/** A button that cannot be pressed now keeps the focus: it says so with
+ * `aria-disabled`, and a press is ignored by whoever runs it. */
+function holdButton(button: HTMLButtonElement, held: boolean): void {
+  if (held) button.setAttribute('aria-disabled', 'true');
+  else button.removeAttribute('aria-disabled');
+}
+
+/** The line under a box a note is written in that says it is too long, or
+ * nothing: a paste over the limit is shown as over, never cut. */
+function overLine(input: HTMLTextAreaElement): HTMLElement {
+  const line = el('p', 'plan-note-form__over');
+  line.setAttribute('aria-live', 'polite');
+  const read = (): void => {
+    const over = noteTextOver(input.value);
+    line.textContent = over ?? '';
+    line.hidden = over === null;
+    input.setAttribute('aria-invalid', String(over !== null));
+  };
+  input.addEventListener('input', read);
+  read();
+  return line;
 }
 
 // ---------------------------------------------------------------------
@@ -117,60 +139,60 @@ export function markNoteWords(
 
 let formIds = 0;
 
+/** Where a note being written goes: one part (or words in it), named as the
+ * form says it, or a choice between a block's parts. */
+export type NoteWhere =
+  | { readonly target: NoteTarget; readonly place: string }
+  | { readonly choices: readonly NoteChoice[]; readonly title: string };
+
+/** How a form ends: its note added, or cancelled (Cancel or Escape). */
+export type NoteFormEnd = 'added' | 'cancelled';
+
+const choiceValue = (choice: Pick<NoteChoice, 'part' | 'key'>): string => `${choice.part}:${choice.key}`;
+
 /**
  * Writing one note: where it goes (the selected words, the part, or a
- * choice between a block's parts), the owner's words, Add to your notes and
- * Cancel. Ctrl or Cmd with Enter adds it; Escape cancels. What the owner
- * typed stays when the add is refused.
+ * choice between a block's parts, none chosen for the owner), the owner's
+ * words, Add to your notes and Cancel. Ctrl or Cmd with Enter adds it;
+ * Escape cancels. It is on one version of the Blueprint; when Margo writes
+ * another, the page moves it there (`moveTo`). What the owner typed stays
+ * when the add is refused, and a note too long is shown as over, never cut.
  */
 export class NoteForm {
   readonly root: HTMLFormElement;
+  private readonly head: HTMLElement;
+  private readonly moved: HTMLElement;
   private readonly input: HTMLTextAreaElement;
   private readonly error: HTMLElement;
   private readonly addButton: HTMLButtonElement;
-  private readonly picker: HTMLSelectElement | null;
+  private readonly id: string;
+  private picker: HTMLSelectElement | null = null;
   private busy = false;
 
   constructor(
-    private readonly where: { readonly target: NoteTarget } | { readonly choices: readonly NoteChoice[]; readonly title: string },
-    private readonly add: (text: string, target: NoteTarget) => Promise<void>,
-    private readonly close: (added: boolean) => void,
+    private whereNow: NoteWhere,
+    private onRevision: number,
+    private readonly add: (text: string, target: NoteTarget, revision: number) => Promise<void>,
+    private readonly close: (end: NoteFormEnd) => void,
+    words = '',
   ) {
     formIds += 1;
-    const id = `plan-note-form-${formIds}`;
+    this.id = `plan-note-form-${formIds}`;
     this.root = el('form', 'plan-note-form');
     this.root.setAttribute('aria-label', 'Your note');
     // Placed inside a part (a heist), its words are never the part's.
     this.root.dataset['noteSkip'] = '';
     this.root.noValidate = true;
-    const on = el('p', 'plan-note-form__on');
-    if ('target' in where) {
-      on.append('On ', el('b', '', notePlace(where.target.part, where.target.key)));
-      if (where.target.quote === null) on.append(', the whole part');
-      else on.append(': ', el('mark', 'plan-note__mark plan-note__mark--still', where.target.quote));
-      this.picker = null;
-    } else {
-      on.append('On ', el('b', '', where.title));
-      this.picker = el('select', 'plan-note-form__pick');
-      this.picker.id = `${id}-pick`;
-      for (const choice of where.choices) {
-        const option = el('option', '', choice.label);
-        option.value = `${choice.part}:${choice.key}`;
-        this.picker.append(option);
-      }
-    }
-    this.root.append(on);
-    if (this.picker !== null) {
-      const label = el('label', 'plan-note-form__label', 'Which one');
-      label.htmlFor = this.picker.id;
-      this.root.append(label, this.picker);
-    }
+    this.head = el('div', 'plan-note-form__head');
+    this.moved = el('p', 'plan-note-form__moved');
+    this.moved.setAttribute('role', 'status');
+    this.moved.hidden = true;
     const label = el('label', 'plan-note-form__label', `Your note for ${PLANNER_NAME}`);
     this.input = el('textarea', 'plan-note-form__input');
-    this.input.id = `${id}-text`;
+    this.input.id = `${this.id}-text`;
     label.htmlFor = this.input.id;
     this.input.rows = 3;
-    this.input.maxLength = PLAN_NOTE_TEXT_MAX_CHARS;
+    this.input.value = words;
     this.input.placeholder = 'What should change, or what do you want to ask?';
     this.error = el('p', 'plan-note-form__error');
     this.error.setAttribute('role', 'alert');
@@ -180,9 +202,10 @@ export class NoteForm {
     this.addButton.type = 'submit';
     const cancel = el('button', 'pp-btn pp-btn--secondary plan-note-form__cancel', 'Cancel');
     cancel.type = 'button';
-    cancel.addEventListener('click', () => { this.close(false); });
+    cancel.addEventListener('click', () => { this.close('cancelled'); });
     actions.append(this.addButton, cancel);
-    this.root.append(label, this.input, this.error, actions);
+    this.root.append(this.head, this.moved, label, this.input, overLine(this.input), this.error, actions);
+    this.drawHead();
     this.root.addEventListener('submit', (event) => {
       event.preventDefault();
       void this.submit();
@@ -190,7 +213,7 @@ export class NoteForm {
     this.root.addEventListener('keydown', (event) => {
       if (event.key === 'Escape') {
         event.preventDefault();
-        this.close(false);
+        this.close('cancelled');
       } else if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
         event.preventDefault();
         void this.submit();
@@ -198,36 +221,113 @@ export class NoteForm {
     });
   }
 
-  focus(): void {
-    this.input.focus({ preventScroll: false });
+  /** Where the note goes now. */
+  get where(): NoteWhere {
+    return this.whereNow;
   }
 
-  private target(): NoteTarget {
-    if ('target' in this.where) return this.where.target;
-    const [part, key] = (this.picker?.value ?? '').split(':') as [PlanNotePart, string];
-    return { part, key, quote: null, occurrence: null };
+  /** The version the note goes on. */
+  get revision(): number {
+    return this.onRevision;
+  }
+
+  /** What the owner has written so far. */
+  get text(): string {
+    return this.input.value;
+  }
+
+  /** The focus goes to Which one? when there is a choice to make, else to
+   * the words. */
+  focus(): void {
+    const start = this.picker !== null && this.picker.value === '' ? this.picker : this.input;
+    start.focus({ preventScroll: false });
+  }
+
+  /** Margo wrote `revision`: the note goes on it now, at `where`, and
+   * `notice` says what that changed. The words and the focus stay. */
+  moveTo(revision: number, where: NoteWhere, notice: string): void {
+    this.onRevision = revision;
+    this.whereNow = where;
+    this.drawHead();
+    this.moved.textContent = notice;
+    this.moved.hidden = false;
+    holdButton(this.addButton, this.busy || this.blocked());
+  }
+
+  /** No part is left for the note to go on. */
+  private blocked(): boolean {
+    return 'choices' in this.whereNow && this.whereNow.choices.length === 0;
+  }
+
+  private drawHead(): void {
+    const keep = this.picker?.value ?? null;
+    const hadFocus = this.picker !== null && document.activeElement === this.picker;
+    const where = this.whereNow;
+    const on = el('p', 'plan-note-form__on');
+    this.picker = null;
+    if ('target' in where) {
+      on.append('On ', el('b', '', where.place));
+      if (where.target.quote === null) on.append(', the whole part');
+      else on.append(': ', el('mark', 'plan-note__mark plan-note__mark--still', where.target.quote));
+      this.head.replaceChildren(on);
+      return;
+    }
+    on.append('On ', el('b', '', where.title));
+    const picker = el('select', 'plan-note-form__pick');
+    picker.id = `${this.id}-pick`;
+    // None chosen for the owner: the first is not a guess at what they meant.
+    const none = el('option', '', 'Choose one');
+    none.value = '';
+    none.disabled = true;
+    picker.append(none);
+    for (const choice of where.choices) {
+      const option = el('option', '', choice.label);
+      option.value = choiceValue(choice);
+      picker.append(option);
+    }
+    const only = where.choices.length === 1 ? choiceValue(where.choices[0]!) : '';
+    picker.value = keep !== null && where.choices.some((choice) => choiceValue(choice) === keep) ? keep : only;
+    const label = el('label', 'plan-note-form__label', 'Which one?');
+    label.htmlFor = picker.id;
+    this.picker = picker;
+    this.head.replaceChildren(on, label, picker);
+    if (hadFocus) picker.focus();
+  }
+
+  private target(): NoteTarget | null {
+    if ('target' in this.whereNow) return this.whereNow.target;
+    const value = this.picker?.value ?? '';
+    const choice = this.whereNow.choices.find((candidate) => choiceValue(candidate) === value);
+    return choice === undefined ? null : { part: choice.part, key: choice.key, quote: null, occurrence: null };
   }
 
   private async submit(): Promise<void> {
-    if (this.busy) return;
+    if (this.busy || this.blocked()) return;
     const text = this.input.value.trim();
-    if (text === '') {
-      this.show('Write what you want changed or asked first.');
+    const target = this.target();
+    const problem = text === '' ? 'Write what you want changed or asked first.' : noteTextOver(text);
+    if (problem !== null) {
+      this.show(problem);
       this.input.focus();
       return;
     }
+    if (target === null) {
+      this.show('Choose which one your note is on first.');
+      this.picker?.focus();
+      return;
+    }
     this.busy = true;
-    this.addButton.disabled = true;
+    holdButton(this.addButton, true);
     this.show(null);
     try {
-      await this.add(text, this.target());
-      this.close(true);
+      await this.add(text, target, this.onRevision);
+      this.close('added');
     } catch (error) {
-      this.show(failure(error));
-      this.input.focus();
+      this.show(noteRefusal(error));
+      if (!this.root.contains(document.activeElement)) this.input.focus();
     } finally {
       this.busy = false;
-      this.addButton.disabled = false;
+      holdButton(this.addButton, this.blocked());
     }
   }
 
@@ -259,10 +359,13 @@ function isNoteItemPart(part: PlanNotePart): part is NoteItemPart {
 
 export class NotesTray {
   readonly root: HTMLElement;
+  private readonly title: HTMLElement;
   private readonly list: HTMLUListElement;
   private readonly footer: HTMLElement;
   private readonly status: HTMLElement;
+  private readonly unreadable: HTMLElement;
   private notes: readonly PlanNoteJson[] = [];
+  private unreadableCount = 0;
   private writable = false;
   private editing: { readonly id: string; text: string } | null = null;
   private busy = new Set<string>();
@@ -280,25 +383,29 @@ export class NotesTray {
   ) {
     this.root = el('section', 'plan-notes');
     this.root.setAttribute('aria-labelledby', 'plan-notes-title');
-    const title = el('h3', 'plan-notes__title', 'Your notes');
-    title.id = 'plan-notes-title';
+    this.title = el('h3', 'plan-notes__title', 'Your notes');
+    this.title.id = 'plan-notes-title';
+    // Where the focus goes when a write leaves no note to land on.
+    this.title.tabIndex = -1;
     this.status = el('p', 'plan-notes__status');
     this.status.setAttribute('role', 'status');
+    this.unreadable = el('p', 'plan-notes__unreadable');
     this.list = el('ul', 'plan-notes__list');
     this.footer = el('div', 'plan-notes__send');
-    this.root.append(title, this.status, this.list, this.footer);
+    this.root.append(this.title, this.status, this.unreadable, this.list, this.footer);
   }
 
   /** The notes as the plan reads now; `writable` is false on an archived
-   * plan, which keeps its notes to read. */
-  update(notes: readonly PlanNoteJson[], writable: boolean): void {
+   * plan, which keeps its notes to read; `unreadable` counts the notes an
+   * event this version of GC cannot read left out. */
+  update(notes: readonly PlanNoteJson[], writable: boolean, unreadable = 0): void {
     this.notes = notes;
     this.writable = writable;
+    this.unreadableCount = unreadable;
     if (this.editing !== null && !notes.some((note) => note.id === this.editing?.id && note.status === 'draft')) this.editing = null;
     this.draw();
   }
 
-  /** Bring a note into view and give it focus. */
   /** Bring the first note to send into view and give it focus; false when
    * the tray holds none. */
   focusToSend(): boolean {
@@ -314,24 +421,32 @@ export class NotesTray {
     item?.focus();
   }
 
+  /** After a write: the focus goes to the note, or when it is gone, to
+   * the tray's title. */
+  private focusAfter(id: string | null): void {
+    if (id !== null && this.notes.some((note) => note.id === id)) this.focusNote(id);
+    else this.title.focus({ preventScroll: true });
+  }
+
   private draw(): void {
     const focused = this.root.contains(document.activeElement) ? (document.activeElement as HTMLElement).dataset['focus'] ?? null : null;
     const tray = this.notes.filter((note) => note.status === 'draft');
-    this.root.hidden = this.notes.length === 0 && !this.writable;
-    this.status.textContent = this.notes.length === 0
-      ? `Select words in the Blueprint, or press Add a note on a part, to tell ${PLANNER_NAME} what to change.`
-      : tray.length > 0 ? `${traySummary(tray.length)}. ${PLANNER_NAME} sees them once you send them.` : '';
+    const lost = unreadableWords(this.unreadableCount);
+    this.root.hidden = this.notes.length === 0 && lost === null && !this.writable;
+    this.status.textContent = trayStatus(this.notes.length, tray.length, this.writable);
     this.status.hidden = this.status.textContent === '';
+    this.unreadable.textContent = lost ?? '';
+    this.unreadable.hidden = lost === null;
     this.list.replaceChildren(...this.notes.map((note) => this.item(note)));
     this.footer.replaceChildren();
     this.footer.hidden = tray.length === 0 || !this.writable;
     if (!this.footer.hidden) {
       const count = el('span', 'pp-chip pp-chip--rev plan-notes__count', traySummary(tray.length));
-      const send = el('button', 'pp-btn plan-notes__sendbtn', this.busy.has('send') ? 'Sending…' : `Send notes to ${PLANNER_NAME}`);
+      const send = el('button', 'pp-btn plan-notes__sendbtn', this.busy.has('send') ? 'Sending…' : `Send ${tray.length === 1 ? 'your note' : 'notes'} to ${PLANNER_NAME}`);
       send.type = 'button';
       send.dataset['focus'] = 'send';
-      send.disabled = this.busy.size > 0;
-      send.addEventListener('click', () => { void this.run('send', () => this.actions.send()); });
+      holdButton(send, this.busy.size > 0);
+      send.addEventListener('click', () => { void this.run('send', () => this.actions.send(), null); });
       this.footer.append(count, send);
       const error = this.errors.get('send');
       if (error !== undefined) this.footer.append(this.errorLine(error));
@@ -344,7 +459,7 @@ export class NotesTray {
     item.dataset['note'] = note.id;
     item.dataset['focus'] = `note:${note.id}`;
     item.tabIndex = -1;
-    const chip = NOTE_STATUS_CHIPS[note.status];
+    const chip = noteChip(note.status, this.writable);
     const head = el('div', 'plan-note__head');
     head.append(el('span', CHIP_CLASS[chip.tone], chip.label), el('span', 'plan-note__place', notePlace(note.on.part, note.on.key)));
     // One of several: its words, or a heist's title, say which.
@@ -396,14 +511,19 @@ export class NotesTray {
   private acts(note: PlanNoteJson): HTMLElement | null {
     if (!this.writable || this.editing?.id === note.id) return null;
     const acts = el('div', 'plan-note__acts');
-    const button = (label: string, focus: string, run: () => void): void => {
+    const button = (label: string, focus: string, run: () => void, name?: string): void => {
       const b = el('button', 'pp-btn pp-btn--secondary plan-note__btn', label);
       b.type = 'button';
       b.dataset['focus'] = `${focus}:${note.id}`;
-      b.disabled = this.busy.size > 0;
-      b.addEventListener('click', run);
+      if (name !== undefined) b.setAttribute('aria-label', name);
+      holdButton(b, this.busy.size > 0);
+      b.addEventListener('click', () => { if (this.busy.size === 0) run(); });
       acts.append(b);
     };
+    // Taken back, a note's place goes to the one after it, or before it.
+    const at = this.notes.findIndex((candidate) => candidate.id === note.id);
+    const next = this.notes[at + 1]?.id ?? this.notes[at - 1]?.id ?? null;
+    const takeBack = (): void => { void this.run(note.id, () => this.actions.withdraw(note.id), next); };
     if (note.status === 'draft') {
       button('Change', 'change', () => {
         this.editing = { id: note.id, text: note.text };
@@ -411,11 +531,12 @@ export class NotesTray {
         this.draw();
         this.list.querySelector<HTMLTextAreaElement>(`[data-note="${CSS.escape(note.id)}"] textarea`)?.focus();
       });
-      button('Take back', 'withdraw', () => { void this.run(note.id, () => this.actions.withdraw(note.id)); });
-    } else if (note.status === 'done' || note.status === 'replied') {
-      button('Reopen', 'reopen', () => { void this.run(note.id, () => this.actions.reopen(note.id)); });
+      button('Take back', 'withdraw', takeBack);
+    } else if (note.status === 'sent') {
+      // With her, it comes back while no turn of hers runs (GC says when not).
+      button('Take back', 'withdraw', takeBack, `Take back your note from ${PLANNER_NAME}`);
     } else {
-      return null;
+      button('Reopen', 'reopen', () => { void this.run(note.id, () => this.actions.reopen(note.id), note.id); });
     }
     return acts;
   }
@@ -424,7 +545,6 @@ export class NotesTray {
     const box = el('div', 'plan-note__edit');
     const input = el('textarea', 'plan-note-form__input');
     input.rows = 3;
-    input.maxLength = PLAN_NOTE_TEXT_MAX_CHARS;
     input.value = this.editing?.text ?? note.text;
     input.setAttribute('aria-label', `Your note for ${PLANNER_NAME}`);
     input.dataset['focus'] = `edit:${note.id}`;
@@ -433,7 +553,7 @@ export class NotesTray {
     const save = el('button', 'pp-btn plan-note__btn', 'Save');
     save.type = 'button';
     save.dataset['focus'] = `save:${note.id}`;
-    save.disabled = this.busy.size > 0;
+    holdButton(save, this.busy.size > 0);
     const cancel = el('button', 'pp-btn pp-btn--secondary plan-note__btn', 'Cancel');
     cancel.type = 'button';
     const done = (): void => {
@@ -443,16 +563,18 @@ export class NotesTray {
       this.focusNote(note.id);
     };
     save.addEventListener('click', () => {
+      if (this.busy.size > 0) return;
       const text = input.value.trim();
-      if (text === '') {
-        this.errors.set(note.id, 'Write the note, or Take back to remove it.');
+      const problem = text === '' ? 'Write the note, or Take back to remove it.' : noteTextOver(text);
+      if (problem !== null) {
+        this.errors.set(note.id, problem);
         this.draw();
         return;
       }
       void this.run(note.id, async () => {
         await this.actions.change(note.id, text);
         this.editing = null;
-      });
+      }, note.id);
     });
     cancel.addEventListener('click', done);
     input.addEventListener('keydown', (event) => {
@@ -465,7 +587,7 @@ export class NotesTray {
       }
     });
     acts.append(save, cancel);
-    box.append(input, acts);
+    box.append(input, overLine(input), acts);
     return box;
   }
 
@@ -475,19 +597,24 @@ export class NotesTray {
     return line;
   }
 
-  private async run(key: string, write: () => Promise<void>): Promise<void> {
+  /** One write at a time. Its buttons keep the focus while it runs; once
+   * it is in, the focus goes to `then` (a note), or the tray's title. */
+  private async run(key: string, write: () => Promise<void>, then: string | null): Promise<void> {
     if (this.busy.size > 0) return;
     this.busy.add(key);
     this.errors.delete(key);
     this.draw();
+    let done = false;
     try {
       await write();
+      done = true;
     } catch (error) {
-      this.errors.set(key, failure(error));
+      this.errors.set(key, noteRefusal(error));
     } finally {
       this.busy.delete(key);
       this.draw();
     }
+    if (done) this.focusAfter(then);
   }
 }
 
@@ -502,17 +629,28 @@ export interface NotablePart {
   readonly key: string;
 }
 
-/**
- * Offers Add a note while the owner has words selected in one part of the
- * Blueprint (`partOf` says which, or null outside every part). With a
- * mouse it sits under the words; on a touch screen it sits at the bottom
- * of the screen, clear of the system's own selection menu. Its button
- * keeps the selection on a mouse press, and it remembers the words, since
- * a tap may clear the selection before the click lands.
- */
+/** Why selected words outside every part take no note, and the element
+ * whose column the bar keeps to while it says so. */
+export interface NoNote {
+  readonly reason: string;
+  readonly root: HTMLElement;
+}
+
 /** What the bar never covers: anything the owner can press or type in. */
 const BAR_CONTROLS = 'button, a[href], input, select, textarea, summary, [role="button"], [tabindex]:not([tabindex="-1"])';
 
+/**
+ * Offers Add a note while the owner has words selected in one part of the
+ * Blueprint (`partOf` says which, or null outside every part); where
+ * selected words in the Blueprint can take none (`why`: GC's own words, a
+ * list with its own Add a note, words over two parts), it says why and what
+ * to do instead. With a mouse it sits above the words; on a touch screen
+ * at the bottom of the screen, clear of the system's own selection menu,
+ * or at the top of the part's column when the words or a control are
+ * under it. Its button keeps the selection on a mouse press, and it
+ * remembers the words, since a tap may clear the selection before the
+ * click lands.
+ */
 export class SelectionBar {
   readonly root: HTMLElement;
   private readonly button: HTMLButtonElement;
@@ -531,6 +669,7 @@ export class SelectionBar {
     private readonly partOf: (node: Node) => NotablePart | null,
     private readonly open: (target: NoteTarget) => void,
     private readonly enabled: () => boolean,
+    private readonly why: (node: Node) => NoNote | null,
   ) {
     this.root = el('div', 'plan-note-bar');
     this.root.hidden = true;
@@ -564,26 +703,51 @@ export class SelectionBar {
     const start = this.partOf(range.startContainer);
     const end = this.partOf(range.endContainer);
     if (start === null || end === null || start.root !== end.root) {
-      this.hide();
+      const outside = start === null ? this.why(range.startContainer) : end === null ? this.why(range.endContainer) : null;
+      const across = start !== null && end !== null
+        ? { reason: 'These words are in two parts. Select words in one part, or press its Add a note.', root: start.root }
+        : outside ?? (start !== null || end !== null ? this.why(range.commonAncestorContainer) : null);
+      if (across === null || range.toString().trim() === '') {
+        this.hide();
+        return;
+      }
+      this.say(across.reason, range, across.root);
       return;
     }
     const words = selectedWords(start.root, range);
     if (words === null) {
-      this.hide();
+      // In a part, but only on GC's words beside it (a heist's "Done when:").
+      const beside = range.toString().trim() === '' ? null : this.why(range.startContainer) ?? this.why(range.endContainer);
+      if (beside === null) this.hide();
+      else this.say(beside.reason, range, start.root);
       return;
     }
-    this.target = words.ok ? { part: start.part, key: start.key, quote: words.quote, occurrence: words.occurrence } : null;
-    this.button.hidden = !words.ok;
-    this.reason.textContent = words.ok ? '' : words.reason;
-    this.reason.hidden = words.ok;
+    if (!words.ok) {
+      this.say(words.reason, range, start.root);
+      return;
+    }
+    this.target = { part: start.part, key: start.key, quote: words.quote, occurrence: words.occurrence };
+    this.button.hidden = false;
+    this.reason.textContent = '';
+    this.reason.hidden = true;
     this.root.hidden = false;
     this.place(range, start.root);
   }
 
+  /** The bar says why these words take no note, and what to do instead. */
+  private say(reason: string, range: Range, column: HTMLElement): void {
+    this.target = null;
+    this.button.hidden = true;
+    this.reason.textContent = reason;
+    this.reason.hidden = false;
+    this.root.hidden = false;
+    this.place(range, column);
+  }
+
   /** With a mouse, above the words and clear of every control, in the
-   * column of the part they are in (`barSpot`); on a touch screen the
-   * stylesheet keeps it at the bottom of the screen instead, clear of the
-   * system's own menu. */
+   * column of the part they are in (`barSpot`); on a touch screen at the
+   * bottom of the screen, or at the top of the part's column when the words
+   * or a control are under it (`touchBarSpot`). */
   private place(range: Range, part: HTMLElement): void {
     const rect = typeof range.getBoundingClientRect === 'function' ? range.getBoundingClientRect() : null;
     if (rect === null) return;
@@ -592,6 +756,17 @@ export class SelectionBar {
       .map((control) => control.getBoundingClientRect())
       .filter((box) => box.width > 0 && box.height > 0);
     const column = part.getBoundingClientRect();
+    if (window.matchMedia?.('(pointer: coarse)').matches === true) {
+      const spot = touchBarSpot(rect, this.root.offsetHeight, window.innerHeight, column, controls);
+      this.root.classList.toggle('plan-note-bar--top', spot.edge === 'top');
+      if (spot.edge === 'top') {
+        this.root.style.setProperty('--bar-top', `${spot.top}px`);
+        this.root.style.setProperty('--bar-left', `${Math.max(0, column.left) + 12}px`);
+        this.root.style.setProperty('--bar-right', `${Math.max(0, document.documentElement.clientWidth - column.right) + 12}px`);
+      }
+      return;
+    }
+    this.root.classList.remove('plan-note-bar--top');
     const left = Math.max(0, column.left);
     const area = { left, top: 0, width: Math.min(document.documentElement.clientWidth, column.right) - left, height: window.innerHeight };
     const spot = barSpot(rect, { width: this.root.offsetWidth, height: this.root.offsetHeight }, area, controls);

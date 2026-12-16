@@ -66,9 +66,9 @@ describe('plan notes: the blue words', () => {
 describe('plan notes: the form', () => {
   it('adds the owner\'s words for the target, by button or Ctrl+Enter, and closes; Escape cancels', async () => {
     const target: NoteTarget = { part: 'section', key: 'what', quote: 'a few minutes', occurrence: 2 };
-    const added: [string, NoteTarget][] = [];
-    const closed: boolean[] = [];
-    const form = new NoteForm({ target }, async (text, at) => { added.push([text, at]); }, (done) => { closed.push(done); });
+    const added: [string, NoteTarget, number][] = [];
+    const closed: string[] = [];
+    const form = new NoteForm({ target, place: 'What this is' }, 3, async (text, at, revision) => { added.push([text, at, revision]); }, (end) => { closed.push(end); });
     document.body.append(form.root);
     expect(form.root.querySelector('.plan-note-form__on')?.textContent).toBe('On What this is: a few minutes');
     const input = form.root.querySelector('textarea')!;
@@ -78,34 +78,110 @@ describe('plan notes: the form', () => {
     input.value = '  Seconds, please.  ';
     input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, bubbles: true }));
     await settle();
-    expect([added, closed]).toEqual([[['Seconds, please.', target]], [true]]);
+    expect([added, closed]).toEqual([[['Seconds, please.', target, 3]], ['added']]);
     input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
-    expect(closed).toEqual([true, false]);
+    expect(closed).toEqual(['added', 'cancelled']);
   });
 
-  it('keeps the owner\'s words and says why when the add is refused, and picks a part of a block', async () => {
-    const closed: boolean[] = [];
+  it('keeps the owner\'s words and says why when the add is refused, and picks a part of a block, none chosen for the owner', async () => {
+    const closed: string[] = [];
     let refuse = true;
     const added: NoteTarget[] = [];
     const form = new NoteForm(
       { title: 'Requirements', choices: [{ part: 'requirement', key: 'R1', label: 'R1 Both phones' }, { part: 'requirement', key: 'R2', label: 'R2 Offline' }] },
+      1,
       async (_text, at) => {
         if (refuse) throw new Error('Margo wrote a new version: add the note on it.');
         added.push(at);
       },
-      (done) => { closed.push(done); },
+      (end) => { closed.push(end); },
     );
     document.body.append(form.root);
-    expect(texts(form.root, 'option')).toEqual(['R1 Both phones', 'R2 Offline']);
-    form.root.querySelector('select')!.value = 'requirement:R2';
+    // The focus starts on Which one?, with none chosen.
+    form.focus();
+    const pick = form.root.querySelector('select')!;
+    expect([texts(form.root, 'option'), pick.value, document.activeElement === pick, form.root.querySelector(`label[for="${pick.id}"]`)?.textContent]).toEqual([['Choose one', 'R1 Both phones', 'R2 Offline'], '', true, 'Which one?']);
     form.root.querySelector('textarea')!.value = 'Even on a plane?';
+    button(form.root, 'Add to your notes').click();
+    await settle();
+    expect([added, form.root.querySelector('[role="alert"]')?.textContent, document.activeElement === pick]).toEqual([[], 'Choose which one your note is on first.', true]);
+    pick.value = 'requirement:R2';
     button(form.root, 'Add to your notes').click();
     await settle();
     expect([closed, form.root.querySelector('textarea')!.value, form.root.querySelector('[role="alert"]')?.textContent]).toEqual([[], 'Even on a plane?', 'Margo wrote a new version: add the note on it.']);
     refuse = false;
     button(form.root, 'Add to your notes').click();
     await settle();
-    expect([added, closed]).toEqual([[{ part: 'requirement', key: 'R2', quote: null, occurrence: null }], [true]]);
+    expect([added, closed]).toEqual([[{ part: 'requirement', key: 'R2', quote: null, occurrence: null }], ['added']]);
+  });
+
+  it('starts on the words when there is no choice to make: one choice is made', () => {
+    const form = new NoteForm({ title: 'Ideas for later', choices: [{ part: 'idea', key: 'recipes', label: 'Recipes' }] }, 1, async () => {}, () => {});
+    document.body.append(form.root);
+    form.focus();
+    expect([form.root.querySelector('select')!.value, document.activeElement === form.root.querySelector('textarea')]).toEqual(['idea:recipes', true]);
+  });
+
+  it('moves to a new version with the words and the focus kept, says what that changed, and adds on it; with no part left it adds nothing', async () => {
+    const added: [NoteTarget, number][] = [];
+    const target: NoteTarget = { part: 'requirement', key: 'R2', quote: 'double', occurrence: 1 };
+    const form = new NoteForm({ target, place: 'Requirement R2' }, 2, async (_text, at, revision) => { added.push([at, revision]); }, () => {});
+    document.body.append(form.root);
+    const input = form.root.querySelector('textarea')!;
+    input.value = 'No doubles at all.';
+    input.focus();
+    form.moveTo(3, { target: { ...target, quote: null, occurrence: null }, place: 'Requirement R2' }, 'Margo wrote version 3 while you were writing. The words you selected are no longer in Requirement R2, so your note now goes on the whole of it.');
+    expect([form.revision, form.text, document.activeElement === input, form.root.querySelector('[role="status"]')?.textContent, form.root.querySelector('.plan-note-form__on')?.textContent]).toEqual([
+      3, 'No doubles at all.', true,
+      'Margo wrote version 3 while you were writing. The words you selected are no longer in Requirement R2, so your note now goes on the whole of it.',
+      'On Requirement R2, the whole part',
+    ]);
+    button(form.root, 'Add to your notes').click();
+    await settle();
+    expect(added).toEqual([[{ part: 'requirement', key: 'R2', quote: null, occurrence: null }, 3]]);
+    // Nothing left under the title to take it: Add holds, the words stay.
+    form.moveTo(4, { title: 'Requirements', choices: [] }, 'Margo wrote version 4 while you were writing. Nothing under Requirements can take your note now. Copy your words if you want them, then Cancel.');
+    button(form.root, 'Add to your notes').click();
+    await settle();
+    expect([added.length, button(form.root, 'Add to your notes').getAttribute('aria-disabled'), form.text]).toEqual([1, 'true', 'No doubles at all.']);
+  });
+
+  it('shows a note over the limit as over and refuses it, never cutting what was typed or pasted', async () => {
+    const added: string[] = [];
+    const form = new NoteForm({ target: { part: 'section', key: 'what', quote: null, occurrence: null }, place: 'What this is' }, 1, async (text) => { added.push(text); }, () => {});
+    document.body.append(form.root);
+    const input = form.root.querySelector('textarea')!;
+    input.value = 'x'.repeat(1116);
+    input.dispatchEvent(new Event('input'));
+    const over = form.root.querySelector<HTMLElement>('.plan-note-form__over')!;
+    expect([input.maxLength, input.value.length, over.hidden, over.textContent, input.getAttribute('aria-invalid')]).toEqual([
+      -1, 1116, false, 'Your note is 1,116 characters; a note holds 1,000. Shorten it to add it.', 'true',
+    ]);
+    button(form.root, 'Add to your notes').click();
+    await settle();
+    expect([added, form.root.querySelector('[role="alert"]')?.textContent, input.value.length]).toEqual([[], 'Your note is 1,116 characters; a note holds 1,000. Shorten it to add it.', 1116]);
+    input.value = 'x'.repeat(1000);
+    input.dispatchEvent(new Event('input'));
+    button(form.root, 'Add to your notes').click();
+    await settle();
+    expect([over.hidden, added.map((text) => text.length)]).toEqual([true, [1000]]);
+  });
+
+  it('keeps the focus on Add to your notes while it adds: the button is held, not disabled, and a second press adds nothing', async () => {
+    let finish: () => void = () => {};
+    const added: string[] = [];
+    const form = new NoteForm({ target: { part: 'section', key: 'what', quote: null, occurrence: null }, place: 'What this is' }, 1, (text) => new Promise<void>((resolve) => { added.push(text); finish = resolve; }), () => {});
+    document.body.append(form.root);
+    form.root.querySelector('textarea')!.value = 'Seconds.';
+    const add = button(form.root, 'Add to your notes');
+    add.focus();
+    add.click();
+    add.click();
+    await settle();
+    expect([add.disabled, add.getAttribute('aria-disabled'), added]).toEqual([false, 'true', ['Seconds.']]);
+    finish();
+    await settle();
+    expect(add.getAttribute('aria-disabled')).toBeNull();
   });
 });
 
@@ -125,18 +201,88 @@ describe('plan notes: the tray', () => {
       item.querySelector('.plan-note__closing')?.textContent ?? null, texts(item, 'button.plan-note__btn'),
     ])).toEqual([
       ['To send', 'What this is', null, ['Change', 'Take back']],
-      ['With Margo', 'Requirement R2', null, []],
+      ['With Margo', 'Requirement R2', null, ['Take back']],
       ['Done', 'What this is', 'Changed in version 2: Seconds now.', ['Reopen']],
       ['Replied', 'What this is', 'Margo replied and changed nothing: Minutes is what phones can do.', ['Reopen']],
     ]);
-    expect(texts(tray.root, '.plan-notes__send > *')).toEqual(['1 note to send', 'Send notes to Margo']);
-    button(tray.root, 'Send notes to Margo').click();
+    expect([tray.root.querySelector('.plan-notes__status')?.textContent, texts(tray.root, '.plan-notes__send > *')]).toEqual(['1 note to send. Margo sees it once you send it.', ['1 note to send', 'Send your note to Margo']]);
+    button(tray.root, 'Send your note to Margo').click();
     await settle();
     button(tray.root, 'Take back').click();
     await settle();
     button(tray.root, 'Reopen').click();
     await settle();
-    expect(a.calls).toEqual(['send', 'withdraw N1', 'reopen N3']);
+    // A note with her comes back too: her turn is GC's to check.
+    tray.root.querySelector<HTMLButtonElement>('[data-note="N2"] button.plan-note__btn')!.click();
+    await settle();
+    expect(a.calls).toEqual(['send', 'withdraw N1', 'reopen N3', 'withdraw N2']);
+    expect(tray.root.querySelector('[data-note="N2"] button.plan-note__btn')?.getAttribute('aria-label')).toBe('Take back your note from Margo');
+  });
+
+  it('holds its buttons while a write runs, never disabling the one with the focus, and then puts the focus on the note, or on its title when the note went', async () => {
+    let finish: () => void = () => {};
+    let shown: PlanNote[] = [note('N1'), note('N2'), note('N3', { status: 'done', closing: { how: 'reply', key: null, revision: 1, reply: 'No.', at: 't' } })];
+    const calls: string[] = [];
+    const write = (call: string, after: () => PlanNote[]) => new Promise<void>((resolve) => {
+      calls.push(call);
+      finish = () => { shown = after(); tray.update(shown, true); resolve(); };
+    });
+    const tray: NotesTray = new NotesTray({
+      add: async () => {},
+      change: (id, text) => write(`change ${id}`, () => shown.map((one) => (one.id === id ? { ...one, text } : one))),
+      withdraw: (id) => write(`withdraw ${id}`, () => shown.filter((one) => one.id !== id)),
+      send: () => write('send', () => shown.map((one) => (one.status === 'draft' ? { ...one, status: 'sent' } : one))),
+      reopen: (id) => write(`reopen ${id}`, () => shown.map((one) => (one.id === id ? { ...one, status: 'draft', closing: null } : one))),
+    }, () => true, () => undefined);
+    document.body.append(tray.root);
+    tray.update(shown, true);
+    const pressed = (label: string, id: string): HTMLButtonElement => [...tray.root.querySelectorAll<HTMLButtonElement>(`[data-note="${id}"] button`)].find((one) => one.textContent === label)!;
+    const focused = (): string | null => (document.activeElement as HTMLElement | null)?.dataset['focus'] ?? null;
+    // Take back: while it runs every button is held, the pressed one keeps the
+    // focus, and a second press does nothing; then the focus goes to the next note.
+    pressed('Take back', 'N1').focus();
+    pressed('Take back', 'N1').click();
+    pressed('Take back', 'N1').click();
+    pressed('Change', 'N2').click();
+    expect([focused(), [...tray.root.querySelectorAll('button')].filter((one) => one.disabled).length, pressed('Reopen', 'N3').getAttribute('aria-disabled'), calls]).toEqual(['withdraw:N1', 0, 'true', ['withdraw N1']]);
+    finish();
+    await settle();
+    expect(focused()).toBe('note:N2');
+    // Save: the note it changed.
+    pressed('Change', 'N2').click();
+    tray.root.querySelector('textarea')!.value = 'Seconds.';
+    button(tray.root, 'Save').click();
+    finish();
+    await settle();
+    expect(focused()).toBe('note:N2');
+    // Reopen: the note it reopened.
+    pressed('Reopen', 'N3').click();
+    finish();
+    await settle();
+    expect(focused()).toBe('note:N3');
+    // Send: pressed twice, it sends once; no one note to land on, so the tray's title.
+    button(tray.root, 'Send notes to Margo').click();
+    tray.root.querySelector<HTMLButtonElement>('.plan-notes__sendbtn')!.click();
+    finish();
+    await settle();
+    expect([document.activeElement?.id, calls]).toEqual(['plan-notes-title', ['withdraw N1', 'change N2', 'reopen N3', 'send']]);
+  });
+
+  it('says the words that are true: one note is "it", an archived plan\'s unsent note is Not sent, and notes it cannot read are counted', () => {
+    const tray = new NotesTray(actions(), () => true, () => undefined);
+    document.body.append(tray.root);
+    tray.update([note('N1'), note('N2')], true, 1);
+    expect([tray.root.querySelector('.plan-notes__status')?.textContent, tray.root.querySelector('.plan-notes__unreadable')?.textContent]).toEqual([
+      '2 notes to send. Margo sees them once you send them.', 'One note can\'t be read by this version of Gru Command.',
+    ]);
+    tray.update([note('N1')], false, 2);
+    expect([tray.root.querySelector('.pp-chip')?.textContent, tray.root.querySelector('.plan-notes__status')?.textContent, tray.root.querySelector('.plan-notes__unreadable')?.textContent]).toEqual([
+      'Not sent', '1 note was not sent before the plan was archived.', '2 notes can\'t be read by this version of Gru Command.',
+    ]);
+    tray.update([], false, 1);
+    expect([tray.root.hidden, (tray.root.querySelector('.plan-notes__unreadable') as HTMLElement).hidden]).toEqual([false, false]);
+    tray.update([note('N1')], true, 0);
+    expect((tray.root.querySelector('.plan-notes__unreadable') as HTMLElement).hidden).toBe(true);
   });
 
   it('changes a note in place, keeping what the owner typed through a new read, and says why a write was refused', async () => {
@@ -208,6 +354,7 @@ describe('plan notes: the bar for selected words', () => {
       },
       (target) => { opened.push(target); },
       () => true,
+      () => null,
     );
     const select = (from: Node, start: number, to: Node, end: number): void => {
       const range = document.createRange();
@@ -232,13 +379,72 @@ describe('plan notes: the bar for selected words', () => {
     expect(document.querySelector('.plan-note-bar')).toBeNull();
   });
 
+  it('says why, in one sentence with what to do instead, where selected words take no note: over two parts, or where the page says why', () => {
+    const one = renderMarkdown('Two people.', document.createElement('div'));
+    const two = renderMarkdown('No doubles.', document.createElement('div'));
+    const list = renderMarkdown('You shop at one store.', document.createElement('div'));
+    document.body.append(one, two, list);
+    const parts = new Map<Node, string>([[one, 'who'], [two, 'done']]);
+    const bar = new SelectionBar(
+      (node) => {
+        const root = [...parts.keys()].find((candidate) => candidate.contains(node)) as HTMLElement | undefined;
+        return root === undefined ? null : { root, part: 'section', key: parts.get(root)! };
+      },
+      () => {},
+      () => true,
+      (node) => (list.contains(node) ? { reason: 'Words here take a note through Add a note by What Margo assumed: choose the assumption there.', root: list } : null),
+    );
+    const select = (from: Node, start: number, to: Node, end: number): void => {
+      const range = document.createRange();
+      range.setStart(from, start);
+      range.setEnd(to, end);
+      document.getSelection()!.removeAllRanges();
+      document.getSelection()!.addRange(range);
+      bar.read();
+    };
+    const text = (root: HTMLElement): Text => root.querySelector('p')!.firstChild as Text;
+    const said = (): [boolean, boolean, string | null | undefined] => [bar.root.hidden, bar.root.querySelector<HTMLElement>('.plan-note-bar__add')!.hidden, bar.root.querySelector('.plan-note-bar__reason')?.textContent];
+    select(text(one), 4, text(two), 3);
+    expect(said()).toEqual([false, true, 'These words are in two parts. Select words in one part, or press its Add a note.']);
+    select(text(list), 0, text(list), 8);
+    expect(said()).toEqual([false, true, 'Words here take a note through Add a note by What Margo assumed: choose the assumption there.']);
+    select(text(one), 0, text(list), 3);
+    expect(said()).toEqual([false, true, 'Words here take a note through Add a note by What Margo assumed: choose the assumption there.']);
+    bar.dispose();
+  });
+
+  it('on a touch screen sits at the bottom, and at the top, across the part\'s column, when the words are under it', () => {
+    const part = renderMarkdown('Syncs in a few minutes.', document.createElement('div'));
+    document.body.append(part);
+    const bar = new SelectionBar(() => ({ root: part, part: 'section', key: 'what' }), () => {}, () => true, () => null);
+    const touch = vi.spyOn(window, 'matchMedia').mockImplementation((query: string) => ({ matches: query === '(pointer: coarse)' }) as MediaQueryList);
+    vi.spyOn(window, 'innerHeight', 'get').mockReturnValue(844);
+    vi.spyOn(bar.root, 'offsetHeight', 'get').mockReturnValue(52);
+    vi.spyOn(part, 'getBoundingClientRect').mockReturnValue(DOMRect.fromRect({ x: 0, y: 200, width: 390, height: 900 }));
+    const words = vi.spyOn(Range.prototype, 'getBoundingClientRect').mockReturnValue(DOMRect.fromRect({ x: 20, y: 300, width: 100, height: 20 }));
+    const first = part.querySelector('p')!.firstChild as Text;
+    const range = document.createRange();
+    range.setStart(first, 9);
+    range.setEnd(first, 22);
+    document.getSelection()!.removeAllRanges();
+    document.getSelection()!.addRange(range);
+    bar.read();
+    expect(bar.root.classList.contains('plan-note-bar--top')).toBe(false);
+    words.mockReturnValue(DOMRect.fromRect({ x: 20, y: 800, width: 100, height: 20 }));
+    bar.read();
+    expect([bar.root.classList.contains('plan-note-bar--top'), bar.root.style.getPropertyValue('--bar-top')]).toEqual([true, '8px']);
+    touch.mockRestore();
+    bar.dispose();
+    vi.restoreAllMocks();
+  });
+
   it('puts itself above the words with a mouse, clear of the page\'s controls and of its own button, scrolled with the page', () => {
     const part = renderMarkdown('Syncs in a few minutes.', document.createElement('div'));
     part.dataset['notePart'] = 'section:what';
     const control = Object.assign(document.createElement('button'), { textContent: 'Add a note' });
     const hiddenControl = document.createElement('button');
     document.body.append(part, control, hiddenControl);
-    const bar = new SelectionBar((node) => (node.parentElement?.closest<HTMLElement>('[data-note-part]') ? { root: part, part: 'section', key: 'what' } : null), () => {}, () => true);
+    const bar = new SelectionBar((node) => (node.parentElement?.closest<HTMLElement>('[data-note-part]') ? { root: part, part: 'section', key: 'what' } : null), () => {}, () => true, () => null);
     const box = (left: number, top: number, width: number, height: number): DOMRect => DOMRect.fromRect({ x: left, y: top, width, height });
     // Words 300px from the left and 400px down; a bar 200 by 40.
     vi.spyOn(Range.prototype, 'getBoundingClientRect').mockReturnValue(box(300, 400, 120, 20));
@@ -279,7 +485,7 @@ describe('plan notes: the bar for selected words', () => {
   it('reads the selection again when the page or a pane in it scrolls, so it stays with the words, and stops once it is let go', async () => {
     const pane = document.createElement('div');
     document.body.append(pane);
-    const bar = new SelectionBar(() => null, () => {}, () => true);
+    const bar = new SelectionBar(() => null, () => {}, () => true, () => null);
     const read = vi.spyOn(bar, 'read');
     pane.dispatchEvent(new Event('scroll'));
     await new Promise<void>((resolve) => { requestAnimationFrame(() => resolve()); });

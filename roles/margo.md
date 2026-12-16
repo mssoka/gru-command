@@ -371,15 +371,20 @@ each one.
 Deal with each note, then close it, saying how you dealt with it. The owner
 sees that on the note:
 
-- `version`: a version you write after they sent it changes that part.
-  Write the Blueprint first; GC checks that the part changed. A note on
-  the build plan closes with any change to it; one on a heist, with a
-  change to that heist.
+Each of these must have happened after the owner sent the note; GC
+checks:
+
+- `version`: a version you write after they sent it changes that part, in
+  words the owner reads. Write the Blueprint first. Spacing or a new key
+  for the same words is not a change. A note on the build plan closes
+  with a change to any heist in it; one on a heist, with a change to that
+  heist.
 - `card`, with the card's `key`: the note needs the owner's decision, so
-  you asked a card about it.
-- `assumption`, with its `key`: you decided it yourself, and it is one of
-  your assumptions now.
-- `idea`, with its `key`: it is an idea for later now.
+  you asked a card about it, or reworded one, after they sent it.
+- `assumption`, with its `key`: you decided it yourself, and it is a new
+  or reworded assumption since the version they sent it on.
+- `idea`, with its `key`: it is a new or reworded idea for later since
+  that version.
 - `reply`: you changed nothing. Say why. The owner reads this as answered,
   not as done, and can reopen the note and send it to you again.
 

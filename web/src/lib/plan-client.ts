@@ -118,6 +118,8 @@ export interface PlanViewJson {
   readonly notes: readonly PlanNoteJson[];
   /** The Challenge runs the owner asked for, oldest first. */
   readonly helpers: readonly PlanHelperRunJson[];
+  /** Notes left out because this version of GC cannot read an event of theirs. */
+  readonly unreadableNotes: number;
 }
 
 export interface PlanMessageJson {
