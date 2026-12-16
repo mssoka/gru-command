@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -24,11 +24,11 @@ import { LedgerApi } from '../src/ledger/api.js';
 import { LedgerDb } from '../src/ledger/db.js';
 import { NotificationCenter } from '../src/notifications/center.js';
 import { createBuildHandoff } from '../src/plans/build-handoff.js';
-import { createBuildStatusReader } from '../src/plans/build-status-reader.js';
+import { createBuildStatusReader, LONGEST_TIMER_MS, REFRESH_FAILURES_LOGGED } from '../src/plans/build-status-reader.js';
 import type { BuildStatus, BuildSummary, HeistStatus } from '../src/plans/build-status-types.js';
 import { BLUEPRINT_FILE_HEIST, planBuildCapture } from '../src/plans/build-slice.js';
 import { createPlanServer } from '../src/plans/server.js';
-import { createManagedRepoIntakeResolver, managedRepoPathByName } from '../src/repos/managed-names.js';
+import { createManagedRepoIntakeResolver, managedRepoPathByName, placeCachedRepoPath } from '../src/repos/managed-names.js';
 import { largestBuildDocument, PANTRY_BUILD, pantryPalAgreedDocument } from '../web/mock/plan-examples.js';
 
 /**
@@ -327,7 +327,7 @@ describe('how a plan\'s build stands, from the records a heist leaves as it goes
     expect(board.snapshot().ownerPrs?.map((row) => row.jobId).sort()).toEqual([shared, scanning].sort());
   });
 
-  it('says why a heist failed, in plain words: no minion would start, cancelled, set aside, closed unmerged, ended with nothing to merge', async () => {
+  it('says why a heist failed, in plain words: no minion would start, cancelled, binned, closed unmerged, ended with nothing to merge', async () => {
     const h = await fixture();
     const planId = h.agreedPlan(independentDocument());
     await h.approve(planId, ALL);
@@ -349,7 +349,7 @@ describe('how a plan\'s build stands, from the records a heist leaves as it goes
     expect(states(status)).toEqual({
       'shared-list': 'failed: Failed: GC could not start a minion on it',
       'barcode-scanning': 'failed: Failed: it was cancelled before a minion started it',
-      'quick-add': 'failed: Failed: its work was stopped and set aside',
+      'quick-add': 'failed: Failed: its job was binned',
       'live-updates': 'failed: Failed: its pull request was closed without being merged',
       'offline-ticks': 'failed: Failed: it ended without a pull request to merge',
     });
@@ -498,8 +498,8 @@ describe('how a plan\'s build stands, from the records a heist leaves as it goes
     h.ledger.recordPlanBlueprint(planId, { document: { ...pantryPalAgreedDocument(), build: { heists } } });
     const status = await h.read(planId);
     expect(status.heists.map((item) => item.key)).toEqual(['shared-list', 'barcode-scanning', 'quick-add', 'live-updates', 'offline-ticks']);
-    expect(heist(status, 'shared-list')).toMatchObject({ state: 'working', words: 'A minion is building it', jobId: shared, revision: 1, changed: 'Being built as version 1 read it; version 2 changes it' });
-    expect(heist(status, 'quick-add')).toMatchObject({ state: 'waiting', revision: 1, changed: 'Approved as version 1 read it; version 2 changes it' });
+    expect(heist(status, 'shared-list')).toMatchObject({ state: 'working', words: 'A minion is building it', jobId: shared, revision: 1, changed: 'Being built as version 1 read it; version 2 changes it: ticking it queues the change' });
+    expect(heist(status, 'quick-add')).toMatchObject({ state: 'waiting', revision: 1, changed: 'Approved as version 1 read it; version 2 changes it: ticking it queues the change' });
     expect(heist(status, 'barcode-scanning').changed).toBeNull();
     // Dropped from version 2, its work goes on as approved, out of the
     // counts and of the parts: version 2's R4 is Live updates' alone.
@@ -512,9 +512,9 @@ describe('how a plan\'s build stands, from the records a heist leaves as it goes
       'A minion is building Barcode scanning.',
       'Quick add waits on Shared list and Barcode scanning.',
       'Live updates waits on Shared list.',
-      'Shared list: being built as version 1 read it; version 2 changes it.',
-      'Quick add: approved as version 1 read it; version 2 changes it.',
-      'Live updates: approved as version 1 read it; version 2 changes it.',
+      'Shared list: being built as version 1 read it; version 2 changes it: ticking it queues the change.',
+      'Quick add: approved as version 1 read it; version 2 changes it: ticking it queues the change.',
+      'Live updates: approved as version 1 read it; version 2 changes it: ticking it queues the change.',
       'Offline ticks is no longer in the plan: your next approval cancels it, and it waits on Live updates.',
     ]);
     // Once its entry is cancelled before a minion started it, it is gone with
@@ -560,13 +560,13 @@ describe('when the plan, the pull request or the repository moves on', () => {
     h.ledger.recordPlanBlueprint(planId, { document: { ...pantryPalAgreedDocument(), build: { heists } } });
     const status = await h.read(planId);
     expect(heist(status, 'shared-list')).toMatchObject({
-      state: 'ready-to-merge', words: 'Ready for you to merge', jobId: shared, prUrl: pr.url, revision: 1, changed: 'Being built as version 1 read it; version 2 changes it',
+      state: 'ready-to-merge', words: 'Ready for you to merge', jobId: shared, prUrl: pr.url, revision: 1, changed: 'Being built as version 1 read it; version 2 changes it: ticking it queues the change',
     });
-    expect(heist(status, 'live-updates')).toMatchObject({ state: 'merged', changed: 'Merged as version 1 read it; version 2 changes it' });
+    expect(heist(status, 'live-updates')).toMatchObject({ state: 'merged', changed: 'Merged as version 1 read it; version 2 changes it: ticking it queues the change' });
     expect(status.summary).toMatchObject({ total: 5, merged: 1, ready: 1 });
     expect(status.lines[0]).toBe('1 of 5 heists merged; 1 ready for you to merge.');
     expect(status.lines).toContain(`Shared list is ready for you to merge: ${pr.url}.`);
-    expect(status.lines).toContain('Shared list: being built as version 1 read it; version 2 changes it.');
+    expect(status.lines).toContain('Shared list: being built as version 1 read it; version 2 changes it: ticking it queues the change.');
     const snapshot = new BoardEngine({ ledger: h.ledger, bus: h.bus, planBuilds: (plans) => h.status.board(plans) }).snapshot();
     expect(snapshot.ownerPrs?.map((row) => row.jobId)).toEqual([shared]);
     expect(snapshot.plans?.find((plan) => plan.id === planId)?.build).toMatchObject({ merged: 1, ready: 1 });
@@ -628,7 +628,7 @@ describe('when the plan, the pull request or the repository moves on', () => {
     // As the service finds it: the records stay where intake put them.
     const reader = createBuildStatusReader({ ledger: h.ledger, repoPath: () => null, recordsPath: h.repoPathOf });
     const plan = h.ledger.getPlanView(planId).plan;
-    const gone = 'Held: GC no longer manages pantry: add it to managed_repos again so GC can go on with it';
+    const gone = 'Held: GC no longer manages pantry: put it back in managed_repos in GC\'s settings and restart GC (ask Gru how), so GC can go on with it';
     const status = reader.status(plan)!;
     expect(states(status)).toEqual({
       'shared-list': `held: ${gone}`,
@@ -646,7 +646,166 @@ describe('when the plan, the pull request or the repository moves on', () => {
     expect([rows.get(scanning), rows.get(quick)]).toEqual([{ id: planId, name: 'Pantry Pal' }, { id: planId, name: 'Pantry Pal' }]);
     // Where GC can't find its records either, it says it can't tell.
     const lost = createBuildStatusReader({ ledger: h.ledger, repoPath: () => null }).status(plan)!;
-    expect(new Set(lost.heists.map((item) => item.words))).toEqual(new Set(['Held: GC no longer manages pantry, so it can\'t tell how this heist stands']));
+    expect(new Set(lost.heists.map((item) => item.words))).toEqual(new Set(['Held: GC no longer manages pantry, so it can\'t tell how this heist stands: put it back in managed_repos in GC\'s settings and restart GC (ask Gru how)']));
+  });
+
+  it('keeps the work as approved in view once the owner ticks its change: the change stands beside it, then is shown once the work is merged; each job keeps its plan', async () => {
+    const h = await fixture();
+    const planId = h.agreedPlan();
+    await h.approve(planId, ALL);
+    await h.settle(2);
+    const first = h.jobOf('shared-list');
+    const pr = readyForMerge(h, first, { 'src/shared.ts': 'export const shared = 1;\n' });
+    const changed = (PANTRY_BUILD['heists'] as Record<string, unknown>[]).map((item) => (item['key'] === 'shared-list' ? { ...item, verify: 'Both phones show the same items.' } : item));
+    h.ledger.recordPlanBlueprint(planId, { document: { ...pantryPalAgreedDocument(), build: { heists: changed } } });
+    // The owner ticks the change: version 2's entry is queued beside the
+    // pull request that waits for the owner.
+    expect(await h.approve(planId, ['shared-list'])).toBe(200);
+    const change = h.jobOf('shared-list');
+    expect(change).not.toBe(first);
+    const ticked = await h.read(planId);
+    expect(heist(ticked, 'shared-list')).toMatchObject({
+      state: 'ready-to-merge', jobId: first, prUrl: pr.url, revision: 1,
+      changed: 'Being built as version 1 read it; version 2\'s change follows once this is merged',
+    });
+    expect(heist(ticked, 'quick-add').words).toBe('Waiting for you to merge Shared list, and on Barcode scanning');
+    expect(ticked.summary).toMatchObject({ merged: 0, ready: 1 });
+    const board = (): ReturnType<BoardEngine['snapshot']> => new BoardEngine({ ledger: h.ledger, bus: h.bus, planBuilds: (plans) => h.status.board(plans) }).snapshot();
+    expect(board().plans?.find((plan) => plan.id === planId)?.build?.ready).toBe(1);
+    expect(board().ownerPrs?.map((row) => row.jobId)).toEqual([first]);
+    // Before the change waits for the work it changes, both can run at once.
+    await h.settle(1);
+    h.ledger.setJobStatus(change, 'working');
+    expect(heist(await h.read(planId), 'shared-list')).toMatchObject({
+      state: 'ready-to-merge', jobId: first,
+      changed: 'Being built as version 1 read it; version 2\'s change is also being built',
+    });
+    // Each job finds its plan through its own entry: rows and Gru's wakes.
+    const jobs = h.status.board(h.ledger.listPlansInPlanning()).jobs;
+    expect([jobs.get(first)?.key, jobs.get(change)?.key]).toEqual(['shared-list', 'shared-list']);
+    const rows = new Map(board().repos.flatMap((repo) => repo.jobs).map((job) => [job.id, job.plan]));
+    expect([rows.get(first), rows.get(change)]).toEqual([{ id: planId, name: 'Pantry Pal' }, { id: planId, name: 'Pantry Pal' }]);
+    // The work as approved is merged: the change is shown, and the heist is
+    // not merged while its change is under way.
+    h.ledger.setJobStatus(first, 'merged');
+    const after = await h.read(planId);
+    expect(heist(after, 'shared-list')).toMatchObject({
+      state: 'working', jobId: change, revision: 2,
+      changed: 'Merged as version 1 read it; version 2\'s change is being built',
+    });
+    expect(after.summary).toMatchObject({ merged: 0, ready: 0 });
+    expect(after.lines).toContain('Shared list: merged as version 1 read it; version 2\'s change is being built.');
+    h.openPr(change);
+    h.ledger.setJobStatus(change, 'merged');
+    expect(heist(await h.read(planId), 'shared-list')).toMatchObject({ state: 'merged', jobId: change, changed: null });
+    expect((await h.read(planId)).summary.merged).toBe(1);
+  });
+
+  it('counts every pull request of the plan ready for the owner, a dropped heist\'s too, and tells the owner to merge it or close it', async () => {
+    const h = await fixture();
+    const planId = h.agreedPlan(independentDocument());
+    await h.approve(planId, ALL);
+    await h.settle(5);
+    const shared = h.jobOf('shared-list');
+    const pr = readyForMerge(h, shared, { 'src/shared.ts': 'export const shared = 1;\n' });
+    const heists = (independentDocument()['build'] as { heists: Record<string, unknown>[] }).heists
+      .filter((item) => item['key'] !== 'shared-list')
+      .map((item) => (item['key'] === 'barcode-scanning' ? { ...item, covers: ['R1', 'R3'] } : item));
+    h.ledger.recordPlanBlueprint(planId, { document: { ...pantryPalAgreedDocument(), build: { heists } } });
+    const status = await h.read(planId);
+    expect(heist(status, 'shared-list')).toMatchObject({ state: 'ready-to-merge', prUrl: pr.url });
+    expect(status.summary).toMatchObject({ total: 4, merged: 0, ready: 1 });
+    expect(status.lines[0]).toBe('0 of 4 heists merged; 1 ready for you to merge.');
+    expect(status.lines).toContain(`Shared list is no longer in the plan, but its pull request is ready for you to merge: merge it to keep the work, or close it to let it go: ${pr.url}.`);
+    // The band, the headline and FOR YOU say the same number.
+    const snapshot = new BoardEngine({ ledger: h.ledger, bus: h.bus, planBuilds: (plans) => h.status.board(plans) }).snapshot();
+    expect(snapshot.plans?.find((plan) => plan.id === planId)?.build?.ready).toBe(1);
+    expect(snapshot.ownerPrs?.map((row) => row.jobId)).toEqual([shared]);
+  });
+
+  it('says a held heist a minion had started is being built as its version read it', async () => {
+    const h = await fixture();
+    const planId = h.agreedPlan(independentDocument());
+    await h.approve(planId, ALL);
+    // Intake hands heists over by name: Shared list is the one left queued.
+    await h.settle(4);
+    h.ledger.setJobStatus(h.jobOf('barcode-scanning'), 'blocked');
+    const heists = (independentDocument()['build'] as { heists: Record<string, unknown>[] }).heists
+      .map((item) => (item['key'] === 'shared-list' || item['key'] === 'barcode-scanning' ? { ...item, verify: 'Both phones show the same items.' } : item));
+    h.ledger.recordPlanBlueprint(planId, { document: { ...pantryPalAgreedDocument(), build: { heists } } });
+    const status = await h.read(planId);
+    expect(heist(status, 'barcode-scanning')).toMatchObject({ state: 'held', changed: 'Being built as version 1 read it; version 2 changes it: ticking it queues the change' });
+    expect(heist(status, 'shared-list')).toMatchObject({ state: 'queued', changed: 'Approved as version 1 read it; version 2 changes it: ticking it queues the change' });
+  });
+
+  it('looks each repository up once, and again only when its place changes: a warm read runs no git', async () => {
+    const h = await fixture();
+    for (let index = 0; index < 3; index += 1) {
+      expect(await h.approve(h.agreedPlan(pantryPalAgreedDocument(), `Pantry Pal ${index}`), ['shared-list'])).toBe(200);
+    }
+    let lookups = 0;
+    const reader = createBuildStatusReader({ ledger: h.ledger, repoPath: placeCachedRepoPath(dirname(h.repoPath), (name) => { lookups += 1; return h.repoPathOf(name); }) });
+    const plans = h.ledger.listPlansInPlanning();
+    const shared = (): readonly string[] => plans.map((plan) => heist(reader.status(plan)!, 'shared-list').state);
+    expect(shared()).toEqual(['queued', 'queued', 'queued']);
+    expect(lookups).toBe(1);
+    for (let read = 0; read < 3; read += 1) reader.summaries(plans);
+    expect(lookups).toBe(1);
+    // The repository moves away: looked up again, once.
+    renameSync(h.repoPath, `${h.repoPath}-moved`);
+    expect(shared()).toEqual(['held', 'held', 'held']);
+    reader.summaries(plans);
+    expect(lookups).toBe(2);
+    // Back in its place: looked up again, and the build reads as before.
+    renameSync(`${h.repoPath}-moved`, h.repoPath);
+    expect(shared()).toEqual(['queued', 'queued', 'queued']);
+    expect(lookups).toBe(3);
+    // The service resolves its repositories the same way.
+    const main = readFileSync(new URL('../src/main.ts', import.meta.url), 'utf8');
+    expect(main).toContain('\n    repoPath: placeCachedRepoPath(config.workspaceRoot, (name) => managedRepoPathByName(config.workspaceRoot, config.managedRepos, name)),\n');
+    expect(main).toContain('\n    recordsPath: placeCachedRepoPath(config.workspaceRoot, (name) => managedRepoPathByName(config.workspaceRoot, [name], name)),\n');
+  });
+
+  it('after a refresh that failed, waits longer each time and logs a few only; a good read starts afresh', async () => {
+    const h = await fixture();
+    const planId = h.agreedPlan();
+    await h.approve(planId, ALL);
+    const logs: string[] = [];
+    const reader = createBuildStatusReader({ ledger: h.ledger, bus: h.bus, repoPath: h.repoPathOf, log: (_level, msg) => { logs.push(msg); } });
+    cleanups.unshift(() => reader.dispose());
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout', 'setImmediate', 'clearImmediate'], now: Date.now() });
+    try {
+      const stop = reader.watch(h.ledger.getPlanView(planId).plan, () => {});
+      expect(vi.getTimerCount()).toBe(0);
+      const broken = vi.spyOn(h.ledger, 'listPlans').mockImplementation(() => { throw new Error('database is locked'); });
+      // An event about one of its heists: the refresh fails, and is tried
+      // again after 1, 2, 4, 8 seconds.
+      h.pipeline.hold(h.jobOf('shared-list'), 'not yet', { by: 'owner' });
+      vi.advanceTimersByTime(0);
+      const waits: number[] = [];
+      for (let attempt = 0; attempt < 4; attempt += 1) {
+        const before = Date.now();
+        vi.advanceTimersToNextTimer();
+        waits.push(Date.now() - before);
+      }
+      expect(waits).toEqual([1_000, 2_000, 4_000, 8_000]);
+      expect(logs).toHaveLength(REFRESH_FAILURES_LOGGED);
+      expect(logs.at(-1)).toContain('GC keeps trying');
+      // A good read: no timer is left, and a new failure is logged again.
+      broken.mockRestore();
+      vi.advanceTimersToNextTimer();
+      expect(vi.getTimerCount()).toBe(0);
+      vi.spyOn(h.ledger, 'listPlans').mockImplementation(() => { throw new Error('database is locked'); });
+      h.pipeline.hold(h.jobOf('quick-add'), 'not yet', { by: 'owner' });
+      vi.advanceTimersByTime(0);
+      expect(logs).toHaveLength(REFRESH_FAILURES_LOGGED + 1);
+      const before = Date.now();
+      vi.advanceTimersToNextTimer();
+      expect(Date.now() - before).toBe(1_000);
+      stop();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('leaves out of the counts and the lines a heist the newest version dropped once its work is over, merged or failed', async () => {
@@ -722,7 +881,15 @@ describe('when the plan, the pull request or the repository moves on', () => {
       const nudges = vi.fn();
       const stop = h.status.watch(plan, nudges);
       expect(heist(h.status.status(plan)!, 'shared-list').state).toBe('ready-to-merge');
-      vi.advanceTimersByTime(GITLAB_EVIDENCE_MAX_AGE_MS + 1);
+      // A timer's clock stops while the computer sleeps: it is never set for
+      // more than ten minutes, and sets itself again when nothing ran out.
+      const before = Date.now();
+      vi.advanceTimersToNextTimer();
+      expect(Date.now() - before).toBe(LONGEST_TIMER_MS);
+      expect(LONGEST_TIMER_MS).toBe(10 * 60_000);
+      expect(nudges).not.toHaveBeenCalled();
+      expect(vi.getTimerCount()).toBe(1);
+      vi.advanceTimersByTime(GITLAB_EVIDENCE_MAX_AGE_MS + 1 - LONGEST_TIMER_MS);
       expect(nudges).toHaveBeenCalledTimes(1);
       expect(heist(h.status.status(plan)!, 'shared-list').state).toBe('with-perkins');
       stop();
