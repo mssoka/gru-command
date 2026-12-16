@@ -2624,6 +2624,7 @@ export const PUBLIC_REVIEW_EXECUTABLE_PATHS: ReadonlySet<string> = new Set([
   "dist/repos/gitlab-overview.js",
   "dist/repos/managed-names.js",
   "dist/repos/overview.js",
+  "dist/repos/registry.js",
   "dist/repos/runtime.js",
   "dist/review-dependency-identity.json",
   "dist/review-inputs/amendments.js",

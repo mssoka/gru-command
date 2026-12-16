@@ -81,7 +81,8 @@ import { createPlanner } from './plans/planner.js';
 import { createPlanServer } from './plans/server.js';
 import { createBuildHandoff } from './plans/build-handoff.js';
 import { planBuildCapture } from './plans/build-slice.js';
-import { createManagedRepoIntakeResolver, managedRepoPathByName } from './repos/managed-names.js';
+import { createLiveManagedRepoIntakeResolver, managedRepoPathByName } from './repos/managed-names.js';
+import { ManagedRepoRegistry } from './repos/registry.js';
 import { routeFixDirectiveToMinion } from './dispatch/fix-directive.js';
 import { reconcilePendingLegacyDirectives, reconcilePendingRebriefs } from './dispatch/rebrief-recovery.js';
 import { adoptBlockedLanes, observeFollowUpDelivery, observePhaseCompletion, reconcilePhaseHandoffs, reconcileUnmarkedHandbacks } from './dispatch/obligations.js';
@@ -315,6 +316,9 @@ async function main(): Promise<number> {
     throw error;
   }
   const { config, decisionEnvironment } = boot;
+  // The managed repositories while GC runs (#693): config.toml's list, and
+  // one GC creates for a plan the owner approved, managed at once.
+  const managedRepos = new ManagedRepoRegistry(config.managedRepos);
 
   // Port-squat prevention (owner incident 2026-09-23): a service spawned
   // from a git worktree must never bind the instance port — macOS lets a
@@ -623,6 +627,7 @@ async function main(): Promise<number> {
   // the notification center exists below — the tracker starts only after
   // that, so no first pass is lost.
   const repoOverview = createManagedRepoOverviewTracker(config, {
+    liveRepos: () => managedRepos.names(),
     api: new GhRepoOverviewApi(),
     gitlabApi: new GitLabRepoOverviewApi(),
     log: (level, msg, fields) => logger.log(level, msg, fields),
@@ -1382,6 +1387,7 @@ async function main(): Promise<number> {
     notifications,
     workspaceRoot: config.workspaceRoot,
     managedRepos: config.managedRepos,
+    liveRepos: () => managedRepos.names(),
     log: (level, msg, fields) => logger.log(level, msg, fields),
   });
   try {
@@ -1907,7 +1913,7 @@ async function main(): Promise<number> {
         }, spawnOptions),
       })
     : null;
-  const resolveIntakeRepos = createManagedRepoIntakeResolver(config.workspaceRoot, config.managedRepos);
+  const resolveIntakeRepos = createLiveManagedRepoIntakeResolver(config.workspaceRoot, managedRepos);
   const intake = new IntakeService({
     dataDir: config.dataDir,
     workspaceRoot: config.workspaceRoot,
@@ -1927,7 +1933,7 @@ async function main(): Promise<number> {
     intake,
     approval: intakeApproval,
     pipeline,
-    repoPath: (name) => managedRepoPathByName(config.workspaceRoot, config.managedRepos, name),
+    repoPath: (name) => managedRepoPathByName(config.workspaceRoot, managedRepos.names(), name),
     busy: () => plannerBusy(),
     notify: (row) => { notifications.post({ id: row.id, kind: 'plan-build-approved', routing: 'fyi', severity: 'info', title: row.title }); },
   });
@@ -2175,6 +2181,7 @@ async function main(): Promise<number> {
   plannerBusy = () => planner.busy();
   const planServer = createPlanServer({
     config,
+    isManagedRepo: (name) => managedRepos.has(name),
     ledger,
     planner,
     build: buildHandoff,
@@ -2558,8 +2565,8 @@ async function main(): Promise<number> {
           notifications,
           host: githubApi,
           config: () => config.merge,
-          managedRepos: () => config.managedRepos,
-          repoNameFor: managedRepoNameResolver(config.workspaceRoot, () => config.managedRepos),
+          managedRepos: () => managedRepos.names(),
+          repoNameFor: managedRepoNameResolver(config.workspaceRoot, () => managedRepos.names()),
           laneRemote: resolveLaneRemote,
           log: (level, msg, fields) => logger.log(level, msg, fields),
         }),

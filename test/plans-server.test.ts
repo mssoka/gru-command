@@ -129,7 +129,8 @@ async function fixture(options: { token?: string; ledger?: (real: LedgerApi) => 
   });
   let pages = 0;
   const plans = createPlanServer({
-    config: { auth: { token }, managedRepos: ['pantry'] },
+    config: { auth: { token } },
+    isManagedRepo: (name) => name === 'pantry',
     ledger: options.ledger === undefined ? real : options.ledger(real),
     planner: {
       say: (id, value) => planner.say(id, value),
@@ -803,7 +804,7 @@ describe('plan routes', () => {
       '    intake,',
       '    approval: intakeApproval,',
       '    pipeline,',
-      '    repoPath: (name) => managedRepoPathByName(config.workspaceRoot, config.managedRepos, name),',
+      '    repoPath: (name) => managedRepoPathByName(config.workspaceRoot, managedRepos.names(), name),',
       '    busy: () => plannerBusy(),',
       "    notify: (row) => { notifications.post({ id: row.id, kind: 'plan-build-approved', routing: 'fyi', severity: 'info', title: row.title }); },",
       '  });',
@@ -831,6 +832,7 @@ describe('plan routes', () => {
       '',
       '  const planServer = createPlanServer({',
       '    config,',
+      '    isManagedRepo: (name) => managedRepos.has(name),',
       '    ledger,',
       '    planner,',
       '    build: buildHandoff,',

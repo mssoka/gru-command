@@ -66,7 +66,10 @@ export type PlanServerLedger = Pick<
 >;
 
 export interface PlanServerOptions {
-  readonly config: Pick<GruCommandConfig, 'auth' | 'managedRepos'>;
+  readonly config: Pick<GruCommandConfig, 'auth'>;
+  /** Whether a name is a managed repository now (src/repos/registry.ts):
+   * asked per request, so one GC created for a plan counts at once. */
+  readonly isManagedRepo: (name: string) => boolean;
   readonly ledger: PlanServerLedger;
   /** The planner's conversation turns and their live events. */
   readonly planner: Pick<Planner, 'say' | 'retry' | 'turnOf' | 'subscribe'>;
@@ -105,7 +108,7 @@ export function createPlanServer(options: PlanServerOptions): PlanServer {
   const streamPingMs = options.streamPingMs ?? PLAN_STREAM_PING_MS;
   const streams = new Set<() => void>();
   let closing = false;
-  const isManagedRepo = (name: string): boolean => options.config.managedRepos.includes(name);
+  const isManagedRepo = options.isManagedRepo;
 
   function json(res: ServerResponse, status: number, body: unknown): void {
     const text = JSON.stringify(body);

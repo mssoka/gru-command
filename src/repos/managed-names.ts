@@ -497,6 +497,20 @@ export function createManagedRepoIntakeResolver(
   names: readonly string[],
 ): (requestedPath: string) => readonly string[] {
   const managedNames = new Set(names);
+  return intakeResolver(workspaceRoot, (name) => managedNames.has(name));
+}
+
+/** The same guard over the running process's registry
+ * (src/repos/registry.ts), asked on every request: a repository GC adds
+ * while it runs (one it created for a plan, #693) is accepted at once. */
+export function createLiveManagedRepoIntakeResolver(
+  workspaceRoot: string,
+  registry: { readonly has: (name: string) => boolean },
+): (requestedPath: string) => readonly string[] {
+  return intakeResolver(workspaceRoot, (name) => registry.has(name));
+}
+
+function intakeResolver(workspaceRoot: string, managed: (name: string) => boolean): (requestedPath: string) => readonly string[] {
   return (requestedPath: string): readonly string[] => {
     try {
       const workspace = realpathSync(workspaceRoot);
@@ -508,7 +522,7 @@ export function createManagedRepoIntakeResolver(
         name.startsWith(`..${sep}`) ||
         name.includes(sep) ||
         join(workspace, name) !== requestedPath ||
-        !managedNames.has(name)
+        !managed(name)
       ) {
         return [];
       }

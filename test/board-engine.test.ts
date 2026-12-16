@@ -1274,7 +1274,7 @@ describe('board engine — managed repository overview wiring', () => {
     // without it every production GitLab row reads "not wired".
     expect(mainSource).toContain('gitlabApi: new GitLabRepoOverviewApi(),');
     expect(mainSource).toContain(
-      'const resolveIntakeRepos = createManagedRepoIntakeResolver(config.workspaceRoot, config.managedRepos);',
+      'const resolveIntakeRepos = createLiveManagedRepoIntakeResolver(config.workspaceRoot, managedRepos);',
     );
     expect(mainSource).toContain('managedRepos: resolveIntakeRepos');
     const runtimeSource = readFileSync(join(import.meta.dirname, '..', 'src', 'repos', 'runtime.ts'), 'utf8');

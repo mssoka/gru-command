@@ -14,7 +14,8 @@ import type { RepoRef } from '../src/dispatch/github-poll.js';
 import {
   createManagedRepoOverviewTracker,
 } from '../src/repos/runtime.js';
-import { resolveManagedRepoPathSync } from '../src/repos/managed-names.js';
+import { createLiveManagedRepoIntakeResolver, createManagedRepoIntakeResolver, resolveManagedRepoPathSync } from '../src/repos/managed-names.js';
+import { ManagedRepoRegistry, ManagedRepoRegistryError } from '../src/repos/registry.js';
 import {
   defaultRemoteResolver,
   type ActionsAvailability,
@@ -105,6 +106,45 @@ function configFor(instance: string, workspace: string, selected: readonly strin
 }
 
 describe('managed repository config-to-runtime wiring', () => {
+  it('a repository GC adds while it runs is managed at once: intake takes it, the overview reads it at its next refresh (#693)', async () => {
+    const root = tempDir('gru-managed-registry-');
+    const workspace = join(root, 'workspace');
+    mkdirSync(workspace);
+    for (const name of ['alpha', 'pantry-pal']) makeRepo(workspace, name);
+    const { config } = configFor(join(root, 'instance'), workspace, ['alpha']);
+    const registry = new ManagedRepoRegistry(config.managedRepos);
+    const before = registry.names();
+    const live = createLiveManagedRepoIntakeResolver(config.workspaceRoot, registry);
+    const fixed = createManagedRepoIntakeResolver(config.workspaceRoot, config.managedRepos);
+    const pantry = join(realpathSync(workspace), 'pantry-pal');
+    expect(live(pantry)).toEqual([]);
+
+    const api = new ProviderSpy();
+    const tracker = createManagedRepoOverviewTracker(config, {
+      liveRepos: () => registry.names(),
+      api,
+      gitlabApi: unusedGitLab,
+      intervalMs: 0,
+      now: () => Date.parse('2026-10-10T12:00:00.000Z'),
+      sleep: async () => {},
+    });
+    expect((await tracker.refresh())?.rows.map((row) => row.key)).toEqual(['alpha']);
+
+    expect(registry.add('pantry-pal')).toBe(true);
+    expect(registry.add('pantry-pal')).toBe(false);
+    expect(registry.names()).toEqual(['alpha', 'pantry-pal']);
+    // A list handed out before is never changed under its reader.
+    expect(before).toEqual(['alpha']);
+    expect(Object.isFrozen(registry.names())).toBe(true);
+    expect(live(pantry)).toEqual([pantry]);
+    expect(fixed(pantry)).toEqual([]);
+    expect((await tracker.refresh())?.rows.map((row) => row.key)).toEqual(['alpha', 'pantry-pal']);
+    expect(api.calls.some((call) => call.endsWith('acme/pantry-pal'))).toBe(true);
+
+    expect(() => registry.add('../escape')).toThrow(ManagedRepoRegistryError);
+    expect(() => new ManagedRepoRegistry(['alpha', 'alpha'])).toThrow(ManagedRepoRegistryError);
+  });
+
   it('persists alpha/gamma and drives only those real roots through the main runtime adapter', async () => {
     const root = tempDir('gru-managed-repositories-runtime-');
     const workspace = join(root, 'workspace');

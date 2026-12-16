@@ -85,7 +85,8 @@ async function fixture() {
     notify: (row) => { if (!feed.some((item) => item.id === row.id)) feed.push(row); },
   });
   const plans = createPlanServer({
-    config: { auth: { token: TOKEN }, managedRepos: [REPO] },
+    config: { auth: { token: TOKEN } },
+    isManagedRepo: (name) => name === REPO,
     ledger,
     planner: {
       say: () => { throw new Error('no planner in this test'); },
