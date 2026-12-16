@@ -278,9 +278,12 @@ export function pantryPalAgreedDocument(): Record<string, unknown> {
     flow: {
       ...flow,
       steps: flow.steps.map((step) => {
-        if (typeof step['unsure'] !== 'string') return step;
+        // Signing in decides the shared list too: both of you sign in to
+        // open it. An answer is named on every step it decides.
+        const also = step['id'] === 'save' ? ['sign-in'] : [];
+        if (typeof step['unsure'] !== 'string') return also.length === 0 ? step : { ...step, decidedBy: [...((step['decidedBy'] as readonly string[] | undefined) ?? []), ...also] };
         const { unsure, ...rest } = step;
-        return { ...rest, decidedBy: [...((rest['decidedBy'] as readonly string[] | undefined) ?? []), unsure] };
+        return { ...rest, decidedBy: [...((rest['decidedBy'] as readonly string[] | undefined) ?? []), unsure, ...also] };
       }),
     },
     build: PANTRY_BUILD,

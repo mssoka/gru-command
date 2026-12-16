@@ -278,6 +278,12 @@ describe('the owner approves the build, and intake and the pipeline take it', ()
     expect(briefingOf(h, 'live-updates').plan['decisions']).toEqual([colours, everywhere[0], speed, ...everywhere.slice(1)]);
     expect(briefingOf(h, 'offline-ticks').plan['decisions']).toEqual([colours, ...everywhere]);
     expect(briefingOf(h, 'shared-list').plan['sharedWith']).toEqual([]);
+    // An answer goes to every heist whose steps it decides: signing in
+    // decides the shared list too, and the list's home only that.
+    const signIn = { question: 'How should you sign in?', answer: 'An emailed link, no password', note: null };
+    const home = { question: 'Where should the list live?', answer: 'On a small server we rent', note: null };
+    expect(briefingOf(h, 'shared-list').plan['decisions']).toEqual([home, signIn, colours, ...everywhere]);
+    expect(briefingOf(h, 'barcode-scanning').plan['decisions']).toEqual([signIn, colours, ...everywhere]);
   });
 
   it('gives an assumption about a requirement that no step names to the heists that build it, and only them', async () => {
@@ -699,22 +705,25 @@ describe('open questions hold heists back', () => {
   it('refuses a ticked heist an answer given after the version holds, naming the question and why, and lets the rest through', async () => {
     const h = await fixture();
     const planId = h.agreedPlan();
-    // A new answer to "sign-in", from which "You add oat milk" (R3) was drawn.
-    h.ledger.answerPlanQuestion(planId, 'sign-in', { answer: { kind: 'text', text: 'A code by text message' }, cardRevision: 1 });
-    expect((await h.buildView(planId)).holds).toEqual([expect.objectContaining({ key: 'sign-in', reason: 'newer', heists: ['barcode-scanning', 'quick-add'] })]);
-    const held = await h.approve(planId, ['shared-list', 'barcode-scanning', 'quick-add']);
+    // A new answer to "data-storage", from which "It goes on the shared list" (R1) was drawn.
+    h.ledger.answerPlanQuestion(planId, 'data-storage', { answer: { kind: 'text', text: 'A spreadsheet we both open' }, cardRevision: 1 });
+    expect((await h.buildView(planId)).holds).toEqual([expect.objectContaining({ key: 'data-storage', reason: 'newer', heists: ['shared-list'] })]);
+    const held = await h.approve(planId, ['shared-list', 'barcode-scanning']);
     expect(held).toMatchObject({
       status: 409,
       body: {
         error: 'build_held',
         // The words the Blueprint page shows for the same hold.
-        detail: 'Your answer to “How should you sign in?” is newer than this version. “You add oat milk” was drawn without it, so it holds Barcode scanning and Quick add until Margo redraws it. Untick Barcode scanning and Quick add to approve the rest now.',
-        holds: [expect.objectContaining({ key: 'sign-in', reason: 'newer', heists: ['barcode-scanning', 'quick-add'] })],
+        detail: 'Your answer to “Where should the list live?” is newer than this version. “It goes on the shared list” was drawn without it, so it holds Shared list until Margo redraws it. Untick Shared list to approve the rest now.',
+        holds: [expect.objectContaining({ key: 'data-storage', reason: 'newer', heists: ['shared-list'] })],
       },
     });
     expect(h.ledger.listPipelineEntries()).toEqual([]);
     // What it does not hold goes through.
-    expect((await h.approve(planId, ['shared-list'])).status).toBe(200);
+    expect((await h.approve(planId, ['barcode-scanning'])).status).toBe(200);
+    // An answer named on several steps holds every heist that builds one.
+    h.ledger.answerPlanQuestion(planId, 'sign-in', { answer: { kind: 'text', text: 'A code by text message' }, cardRevision: 1 });
+    expect((await h.buildView(planId)).holds.find((hold) => hold.key === 'sign-in')).toMatchObject({ reason: 'newer', heists: ['shared-list', 'barcode-scanning', 'quick-add'] });
   });
 
   it('holds every heist with a newer answer to a question no step says it decides, and a question asked since takes the plan back to a draft', async () => {

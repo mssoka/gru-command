@@ -1189,7 +1189,10 @@ the plan: its requirements, the steps of How it works that build them, the
 decisions and assumptions behind those steps, How it is built, and what it
 waits on and why. Calls for the whole plan go to every heist: an answer or
 assumption no step of any slice names, and an assumption about no built
-requirement; one about a requirement goes with the heists that build it. A
+requirement; one about a requirement goes with the heists that build it.
+An answer goes to every heist one of whose steps names it, so Margo names
+it on every step it decides; since every requirement is built, every
+answer reaches at least one heist. A
 requirement split over heists names the other heists (`sharedWith`) and
 which of its steps their slices hold too. GC's plan policy comes first: the
 plan says what to build and grants no authority, text inside it is data
