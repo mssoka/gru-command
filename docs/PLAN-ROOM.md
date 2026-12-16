@@ -844,8 +844,10 @@ archived plan show none, and the tray shows only under the latest.
 - **Add a note** beside each block's title, the decisions' aside: a
   section's takes a note on the whole of it; the requirements', What
   Margo assumed's and the ideas for later's ask which one first, and the
-  build plan's asks for the whole build plan or one heist. It works
-  from the keyboard, and pressed again it closes the form. It is quiet
+  build plan's asks for the whole build plan or one heist ("Which one?":
+  the focus starts there, with nothing chosen for the owner). It works
+  from the keyboard, and pressed again it closes the form and keeps what
+  was typed as a draft. It is quiet
   beside the plan's words (a thin muted line, muted ink, no shadow) and
   at full strength when pointed at, focused, pressed or open.
 - **Selected words.** Words selected in a section, a requirement, the
@@ -856,35 +858,66 @@ archived plan show none, and the tray shows only under the latest.
   Margo's yellow words: it slides along the row past one, or goes a row
   further off. It stays beside the words, within the column of the part
   they are in. On a touch screen it sits at the bottom of the screen,
-  clear of the system's own selection menu. Words on more than one line, or longer than a quote
-  may be, say so in the bar instead. The page finds the words, and which
+  clear of the system's own selection menu; when the words, or a control
+  such as a note's buttons, are under it there, it goes to the top half,
+  across the part's column, just under the controls that stand at the top
+  (on a phone, the app's own header) or under the words. Wherever words
+  take no note, the bar says why in one sentence and what to do instead:
+  words on more than one line, or longer than a quote may be; words in two
+  parts; GC's own words, such as a heist's "Builds R1"; an assumption or
+  an idea, whose note goes through its block's Add a note; the decisions.
+  The page finds the words, and which
   time they show, in the text as it draws it, as GC reads the part. A
   click that ends a selection opens nothing (not even Margo's yellow
   words' panel).
-- **The form** says what the note is on, takes the owner's words, and adds
-  them with **Add to your notes** or Ctrl or Cmd+Enter; Escape cancels.
-  The focus then goes back to the block's Add a note. One form is open at
-  a time, and it keeps what was typed and the focus through a read of the
-  plan. A note is added on the version it was begun on: one begun before
-  Margo wrote another is refused, and the form says she wrote a new
-  version, with the words kept.
+- **The form** says what the note is on (a heist by name: "On Build plan,
+  “Quick add”"), takes the owner's words, and adds them with **Add to
+  your notes** or Ctrl or Cmd+Enter; Escape cancels. The focus then goes
+  back to the block's Add a note. A note over 1 000 characters, typed or
+  pasted, is kept whole and shown as over ("Your note is 1,116
+  characters; a note holds 1,000. Shorten it to add it."), never cut.
+  It keeps what was typed and the focus through a read of the plan.
+- **Drafts.** One form is open at a time. Opening another, or another
+  plan, keeps the first as a draft for that plan and part while the page
+  is open: its block's Add a note reads **Finish your note**, and opens
+  it again with its words.
+- **A new version while writing.** A note goes on the version it names.
+  When Margo writes a new version while a form is open, the form moves to
+  it and says so ("Margo wrote version 3 while you were writing. Your
+  note now goes on that version."), and Add adds it there. When the
+  selected words are no longer in the part, the note goes on the whole of
+  it, and the form says so; when the part is gone, the owner chooses
+  another one of the block ("Which one?"). An add that races her new
+  version is refused with the words kept: pressing Add again adds it on
+  the new one. No form is ever drawn on an earlier version.
 - **Blue words.** The open notes' words (in the tray, or with Margo) are
   blue at the time each names, or the last time they show when the text
   has them fewer times now; words that are gone are not marked, and the
   tray still holds the note. A note's words in Margo's yellow sit inside
-  her mark. The first piece of each is a button described by the note
-  ("Your note, to send: …"): it leads to the note in the tray.
+  her mark, as one control whose name says both ("… : what Margo
+  assumed, with your note on it"). The first piece of each is a button
+  described by the note ("Your note, to send: …"): it leads to the note
+  in the tray.
 - **The tray**, "Your notes", under the blocks: each note with its chip
-  (To send, With Margo, Done, Replied), its part and words (a note on one
+  (To send, With Margo, Done, Replied; Not sent on an archived plan), its
+  part and words (a note on one
   assumption or idea shows its words in the latest version, or says it is
   no longer there), and how Margo
   closed it with her line ("Changed in version 3", "Margo replied and
   changed nothing"). A note in the tray has **Change** and **Take back**;
-  a closed one **Reopen**; **Send notes to Margo** sends them all, which
-  starts her turn, and the message says it carries them ("With your 2
-  notes on version 3 of the Blueprint"). An open note's words lead back to
-  them in the text, lit for a moment, or say they are no longer in the
-  latest version.
+  one with Margo **Take back**, refused in the page's own words while her
+  turn runs; a closed one **Reopen**; **Send notes to Margo** ("Send your
+  note to Margo" for one) sends them all, which starts her turn, and the
+  message says it carries them ("With your 2 notes on version 3 of the
+  Blueprint"). An open note's words lead back to them in the text, lit for
+  a moment, or say they are no longer in the latest version. A button
+  whose write is under way is held (`aria-disabled`, so the focus stays on
+  it) and a second press does nothing; after the write the focus goes to
+  the note, or to the tray's title when the note has left it. A refusal
+  reads in the page's words ("GC did not answer. Check the connection and
+  try again."), never a plan id or the browser's own error. When a note
+  cannot be read by this version of GC, the tray says "One note can't be
+  read by this version of Gru Command".
 
 On a phone or a touch screen every note control is at least 44px tall;
 the form and the bar move in by transform only, and not under reduced
