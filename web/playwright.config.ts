@@ -133,9 +133,10 @@ export default defineConfig({
     },
     {
       // The PLANS band and FOR YOU's plan row (#693 phase 2): the mock's
-      // scripted planner asks, the mock board pushes on /__pulse.
+      // scripted planner asks, the mock board pushes on /__pulse; and the
+      // band's build words once heists are handed over (phase 3).
       name: 'plans-band',
-      testMatch: 'plans-band.spec.ts',
+      testMatch: ['plans-band.spec.ts', 'plans-band-build.spec.ts'],
       use: { baseURL: `http://localhost:${PREVIEW_PORT}` },
     },
     {

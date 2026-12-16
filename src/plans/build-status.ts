@@ -66,8 +66,9 @@ export interface HandedOverHeist {
   /** The pipeline entry (and job) id; null when its record cannot be read
    * (`unreadable` says why). */
   readonly entryId: string | null;
-  /** The Blueprint version it was approved on. */
+  /** The Blueprint version it was approved on, and the approval. */
   readonly revision: number;
+  readonly approvalId: string;
   /** sha256 of the heist as intake took it; null when unreadable. */
   readonly identity: string | null;
   /** Why GC cannot read how it stands, in the owner's words; null when it can. */
@@ -85,6 +86,9 @@ export interface BuildStatusInput {
   /** Every heist every approval of the plan handed over, oldest first (GC's
    * own Blueprint heist left out). */
   readonly handedOver: readonly HandedOverHeist[];
+  /** The plan's newest approval: only it is ever finished after an
+   * interruption. Null before any. */
+  readonly newestApproval: string | null;
   /** Their pipeline entries and jobs, by id. */
   readonly entries: ReadonlyMap<string, PipelineEntryStatus>;
   readonly jobs: ReadonlyMap<string, Pick<JobSummary, 'id' | 'status' | 'prUrl'>>;
@@ -106,12 +110,23 @@ export function buildStatus(input: BuildStatusInput): BuildStatus | null {
   const planned = input.document?.build?.heists ?? [];
   if (planned.length === 0 && input.handedOver.length === 0) return null;
   const inPlan = new Map(planned.map((heist) => [heist.key, heist]));
+  // A key's current record is the newest approval's that has a pipeline
+  // entry. One with no entry was left by an interruption: only the newest
+  // approval is ever finished, so it is told as interrupted there and
+  // skipped anywhere else. One GC cannot read is told as such.
   const newest = new Map<string, HandedOverHeist>();
+  const interrupted = new Map<string, HandedOverHeist>();
   const byEntry = new Map<string, HandedOverHeist>();
   for (const heist of input.handedOver) {
-    newest.set(heist.key, heist);
     if (heist.entryId !== null) byEntry.set(heist.entryId, heist);
+    if (heist.unreadable !== null || (heist.entryId !== null && input.entries.has(heist.entryId))) {
+      newest.set(heist.key, heist);
+      interrupted.delete(heist.key);
+    } else if (heist.approvalId === input.newestApproval) {
+      interrupted.set(heist.key, heist);
+    }
   }
+  for (const [key, heist] of interrupted) if (!newest.has(key)) newest.set(key, heist);
   // The plan's heists in its order, then any heist handed over that the
   // newest version no longer has, while its work goes on: one cancelled
   // before a minion started it is gone with the plan's change.

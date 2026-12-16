@@ -150,7 +150,7 @@ export function createBuildStatusReader(options: BuildStatusReaderOptions): Buil
         // longer knows: the heists are told, and said to be unreadable.
         for (const approval of approvals.filter((candidate) => candidate.repo === repo)) {
           for (const key of approval.selected) {
-            heists.push({ key, title: key, covers: [], entryId: null, revision: approval.revision, identity: null, unreadable: `GC no longer manages ${repo}, so it cannot tell how this heist stands` });
+            heists.push({ key, title: key, covers: [], entryId: null, revision: approval.revision, approvalId: approval.approvalId, identity: null, unreadable: `GC no longer manages ${repo}, so it cannot tell how this heist stands` });
           }
         }
         continue;
@@ -160,7 +160,7 @@ export function createBuildStatusReader(options: BuildStatusReaderOptions): Buil
           if (key === BLUEPRINT_FILE_HEIST) return;
           const entry = review.entries[index];
           if (entry === undefined) throw new Error(`build status: plan "${plan.id}"'s approval ${review.requestId} has no pipeline entry for ${key}`);
-          heists.push({ key, ...briefingHeist(entry.briefing, entry.id), entryId: entry.id, unreadable: null });
+          heists.push({ key, ...briefingHeist(entry.briefing, entry.id), entryId: entry.id, approvalId: review.requestId, unreadable: null });
         });
       }
     }
@@ -229,7 +229,10 @@ export function createBuildStatusReader(options: BuildStatusReaderOptions): Buil
       const newest = version(plan);
       const mine = handed.get(plan.id) ?? [];
       out.set(plan.id, {
-        status: buildStatus({ revision: newest.revision, document: newest.document, identities: newest.identities, handedOver: mine, entries, jobs, review }),
+        status: buildStatus({
+          revision: newest.revision, document: newest.document, identities: newest.identities, handedOver: mine,
+          newestApproval: approvals.get(plan.id)?.at(-1)?.approvalId ?? null, entries, jobs, review,
+        }),
         handed: mine,
       });
     }

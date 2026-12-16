@@ -401,6 +401,30 @@ describe('how a plan\'s build stands, from the records a heist leaves as it goes
     expect((await h.read(planId)).heists.filter((item) => item.state === 'held')).toEqual([]);
   });
 
+  it('forgets what an interruption left once the owner makes a newer approval: only the newest is ever finished', async () => {
+    const h = await fixture();
+    const planId = h.agreedPlan(independentDocument());
+    const enqueue = h.pipeline.enqueue.bind(h.pipeline);
+    let calls = 0;
+    const cut = vi.spyOn(h.pipeline, 'enqueue').mockImplementation((entry) => {
+      calls += 1;
+      if (calls === 3) throw new Error('the machine went to sleep');
+      return enqueue(entry);
+    });
+    expect(await h.approve(planId, ALL)).toBe(503);
+    cut.mockRestore();
+    const before = states(await h.read(planId));
+    expect(before['shared-list']).toMatch(/^held: Held: GC was interrupted/u);
+    expect(await h.approve(planId, ['shared-list'])).toBe(200);
+    const after = await h.read(planId);
+    expect(states(after)).toMatchObject({
+      'barcode-scanning': 'queued: Queued for the next free minion',
+      'shared-list': 'queued: Queued for the next free minion',
+      'quick-add': 'planned: Not approved yet',
+      'offline-ticks': 'planned: Not approved yet',
+    });
+  });
+
   it('shows a heist the owner changed after approving it as planned again, and still tells one the newest version dropped', async () => {
     const h = await fixture();
     const planId = h.agreedPlan();
