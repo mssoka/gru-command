@@ -242,45 +242,67 @@ import {
   type RecoveryOwnerContract,
 } from './owner-approvals.js';
 import {
+  blueprintWriteDocument,
   countOpenQuestions,
+  deleteMark,
+  endPlannerRead,
   describePlanAnswer,
   insertBlueprint,
   insertMessage,
   insertPlan,
   insertQuestion,
+  knownAnswers,
   markMessagesDelivered,
   MAX_OPEN_PLAN_QUESTIONS,
   newPlanId,
+  parseKeepBody,
   parsePlanAnswer,
-  parsePlanBlueprint,
   parsePlanCreate,
   parsePlanMessage,
   parsePlanQuestions,
+  parseStarBody,
   PlanError,
   quotesWords,
   reaskQuestion,
   rewordQuestion,
+  sameKnownAnswer,
   selectBlueprint,
+  selectBlueprintKnowledge,
+  selectBlueprintRevisions,
+  selectMark,
+  selectMarks,
   selectMessages,
+  selectNewestDeliveredOwnerMessageAt,
   selectPlan,
+  selectPlannerReads,
   selectPlanSummaries,
   selectQuestion,
   selectQuestions,
   selectUndeliveredMessages,
   shownCardRevision,
   touchPlan,
+  updateBlueprintKnowledge,
+  updatePlannerDealt,
+  updatePlannerRead,
   updatePlanStatus,
   updateQuestionAnswer,
   updateQuestionParked,
   updateQuestionWithdrawn,
+  upsertMark,
+  type BlueprintKnowledge,
+  type BlueprintRevisionInfo,
+  type KnownAnswer,
   type PlanAnswerer,
   type PlanBlueprint,
+  type PlanMark,
   type PlanMessage,
+  type PlannerRead,
   type PlanQuestion,
   type PlanRecord,
   type PlanSummary,
   type PlanView,
 } from './plans.js';
+import { BlueprintDocumentError, parseBlueprintDocument, type BlueprintDocument } from '../plans/blueprint-doc.js';
 
 const VERIFICATION_KIND = 'verification.completed';
 const MAX_REBRIEF_RECEIPT_EVIDENCE_EVENTS = 4_096;
@@ -14588,14 +14610,73 @@ export class LedgerApi {
     return selectPlanSummaries(this.db);
   }
 
-  /** The plan, its current Blueprint and every question in asking order. */
+  /** The plan, its current Blueprint, every question in asking order (each
+   * saying whether its answer changed since the revision was drawn) and
+   * what the owner marked. */
   getPlanView(id: string): PlanView {
     const plan = this.requirePlan(id);
+    const blueprint = plan.blueprintRevision === 0 ? null : selectBlueprint(this.db, id, plan.blueprintRevision);
+    const knew = blueprint?.format === 2 ? this.blueprintKnowledge(id, blueprint.revision) : null;
     return {
       plan,
-      blueprint: plan.blueprintRevision === 0 ? null : selectBlueprint(this.db, id, plan.blueprintRevision),
-      questions: selectQuestions(this.db, id),
+      blueprint,
+      questions: selectQuestions(this.db, id).map((question) => ({
+        ...question,
+        changedSinceBlueprint: knew !== null && question.status === 'answered' && !sameKnownAnswer(knew.answers[question.key], question),
+      })),
+      marks: selectMarks(this.db, id),
     };
+  }
+
+  /**
+   * A planner turn of this plan begins: what it is given is recorded as the
+   * turn's read (every answered card and the owner's marks) until she reads
+   * the plan herself (`plannerReadsPlan`), and the answers she records
+   * during the turn are added to it. Returns the view the turn is given and
+   * the read of the newest turn that ended well: the prompt lists what
+   * changed between the two. Before any turn ended well that read is null,
+   * except on a plan phase 1 served (a turn of it delivered an owner
+   * message): there it holds the cards answered by the time the owner wrote
+   * the newest delivered message, which phase 1's turns treated as dealt
+   * with.
+   */
+  beginPlannerTurn(id: string): { readonly view: PlanView; readonly dealt: PlannerRead | null } {
+    return this.transaction(() => {
+      const view = this.getPlanView(id);
+      const { read, dealt } = selectPlannerReads(this.db, id);
+      updatePlannerRead(this.db, id, { ...this.plannerReadOf(view), turn: (read?.turn ?? 0) + 1, running: true });
+      return { view, dealt: dealt ?? this.phaseOneDealt(id, view) };
+    });
+  }
+
+  /**
+   * The planner reads the plan during her turn (`GET /api/plans/:id?for=planner`):
+   * the answers she is shown replace the turn's, since they are what she
+   * draws from, and the answers she records after it are added to them.
+   * The owner's marks stay as the turn began: her turn's message is where
+   * she is told of them, so a mark made after it is news on her next turn.
+   * Outside a running turn it only reads.
+   */
+  plannerReadsPlan(id: string): PlanView {
+    return this.transaction(() => {
+      const view = this.getPlanView(id);
+      const { read } = selectPlannerReads(this.db, id);
+      if (read?.running === true) updatePlannerRead(this.db, id, { ...read, answers: knownAnswers(view.questions) });
+      return view;
+    });
+  }
+
+  /**
+   * A planner turn ended without a reply (it failed, or GC stopped): it
+   * dealt with nothing, so the next turn lists the same news again, and a
+   * write after it is outside any turn. A turn that ended with a reply ends
+   * in `recordPlannerReply`; ending a turn that is not running is a no-op.
+   */
+  endPlannerTurn(id: string): void {
+    this.transaction(() => {
+      this.requirePlan(id);
+      endPlannerRead(this.db, id);
+    });
   }
 
   /** Close a plan for good: every later change to it is refused. Archiving
@@ -14610,18 +14691,124 @@ export class LedgerApi {
     });
   }
 
-  /** Write the Blueprint (`{body}`) as a new revision; earlier revisions
-   * are kept. The same text again is a no-op. */
+  /**
+   * Write the Blueprint (`{document}`) as a new revision; earlier revisions
+   * are kept. The document is parsed against the plan
+   * (src/plans/blueprint-doc.ts): every requirement id of the current
+   * document is still there, a dashed step names a card the plan has, and
+   * so on; a refusal names every problem by its path. The same document
+   * again is a no-op. A keep whose assumption this revision rewords or
+   * leaves out lapses with it.
+   */
   recordPlanBlueprint(id: string, value: unknown, now = nowIso()): PlanBlueprint {
     return this.transaction(() => {
       const plan = this.requireOpenPlan(id);
-      const body = parsePlanBlueprint(value);
+      const raw = blueprintWriteDocument(value);
       const current = plan.blueprintRevision === 0 ? null : selectBlueprint(this.db, id, plan.blueprintRevision);
-      if (current !== null && current.body === body) return current;
-      const blueprint: PlanBlueprint = { planId: id, revision: plan.blueprintRevision + 1, createdAt: now, body };
-      insertBlueprint(this.db, blueprint);
-      this.appendEvent({ kind: 'plan.blueprint', payload: { planId: id, revision: blueprint.revision, chars: body.length } });
-      return blueprint;
+      let document: BlueprintDocument;
+      try {
+        document = parseBlueprintDocument(raw, { previous: current?.format === 2 ? current.document : null, cards: selectQuestions(this.db, id) });
+      } catch (error) {
+        if (error instanceof BlueprintDocumentError) throw new PlanError('plan_invalid', error.message, error.problems);
+        throw error;
+      }
+      const stored = JSON.stringify(document);
+      const knew = this.writerKnowledge(id);
+      if (current?.format === 2 && JSON.stringify(current.document) === stored) {
+        // Sent again as it is: she has seen the answers her turn read, and
+        // the drawing holds for them.
+        if (JSON.stringify(this.blueprintKnowledge(id, current.revision)) !== JSON.stringify(knew)) {
+          updateBlueprintKnowledge(this.db, id, current.revision, knew);
+          this.appendEvent({ kind: 'plan.blueprint.read', payload: { planId: id, revision: current.revision } });
+        }
+        return current;
+      }
+      const revision = plan.blueprintRevision + 1;
+      insertBlueprint(this.db, id, revision, document, knew, now);
+      this.appendEvent({ kind: 'plan.blueprint', payload: { planId: id, revision, format: 2, shape: document.shape, chars: stored.length } });
+      for (const mark of selectMarks(this.db, id)) {
+        if (mark.kind !== 'kept' || document.assumptions.some((assumption) => assumption.key === mark.key && assumption.says === mark.text)) continue;
+        deleteMark(this.db, id, 'kept', mark.key);
+        this.appendEvent({ kind: 'plan.mark', payload: { planId: id, kind: 'kept', key: mark.key, marked: false, lapsed: true } });
+      }
+      return selectBlueprint(this.db, id, revision) as PlanBlueprint;
+    });
+  }
+
+  /** Every revision of a plan's Blueprint, oldest first, without content. */
+  listPlanBlueprints(id: string): readonly BlueprintRevisionInfo[] {
+    this.requirePlan(id);
+    return selectBlueprintRevisions(this.db, id);
+  }
+
+  /** One revision of a plan's Blueprint, in whichever format it was written. */
+  getPlanBlueprint(id: string, revision: number): PlanBlueprint {
+    const plan = this.requirePlan(id);
+    const blueprint = selectBlueprint(this.db, id, revision);
+    if (blueprint === null) {
+      throw new PlanError('blueprint_not_found', plan.blueprintRevision === 0
+        ? `plan "${id}" has no Blueprint yet`
+        : `plan "${id}" has no Blueprint revision ${revision}; its revisions are 1 to ${plan.blueprintRevision}`);
+    }
+    return blueprint;
+  }
+
+  /**
+   * The owner keeps an assumption as it reads (`{revision}`: the revision
+   * they were shown). Recorded outside the revisions, with no turn; it holds
+   * until the planner rewords the assumption or leaves it out. Refused with
+   * `blueprint_changed` when that already happened after the shown revision.
+   * Keeping it again is a no-op.
+   */
+  keepPlanAssumption(id: string, key: string, value: unknown, now = nowIso()): PlanMark {
+    return this.transaction(() => {
+      const plan = this.requireOpenPlan(id);
+      const shown = parseKeepBody(value);
+      const seen = shown > plan.blueprintRevision ? null : selectBlueprint(this.db, id, shown);
+      if (seen === null) {
+        throw new PlanError('plan_invalid', `revision ${shown} is not a revision of this plan's Blueprint (it has ${plan.blueprintRevision})`);
+      }
+      const was = seen.format === 2 ? seen.document.assumptions.find((assumption) => assumption.key === key) : undefined;
+      if (was === undefined) throw new PlanError('plan_invalid', `revision ${shown} of the Blueprint has no assumption "${key}"`);
+      const current = this.currentPlanDocument(plan);
+      const reads = current?.assumptions.find((assumption) => assumption.key === key);
+      if (reads === undefined || reads.says !== was.says) {
+        throw new PlanError('blueprint_changed',
+          `the planner ${reads === undefined ? 'took the assumption back' : 'reworded the assumption'} "${key}" after revision ${shown}: read the Blueprint again and keep it as it reads now`);
+      }
+      const existing = selectMark(this.db, id, 'kept', key);
+      if (existing !== null && existing.text === reads.says) return existing;
+      const mark: PlanMark = { kind: 'kept', key, text: reads.says, markedAt: now };
+      upsertMark(this.db, id, mark);
+      touchPlan(this.db, id, now);
+      this.appendEvent({ kind: 'plan.mark', payload: { planId: id, kind: 'kept', key, marked: true, revision: shown } });
+      return mark;
+    });
+  }
+
+  /**
+   * The owner stars a parked idea (`{starred: true}`: it stays in the plan)
+   * or takes the star off (`{starred: false}`). Recorded outside the
+   * revisions, with no turn. Starring an idea the current Blueprint does
+   * not have is `blueprint_changed`; the same mark again is a no-op.
+   */
+  starPlanIdea(id: string, key: string, value: unknown, now = nowIso()): PlanMark | null {
+    return this.transaction(() => {
+      const plan = this.requireOpenPlan(id);
+      const starred = parseStarBody(value);
+      const existing = selectMark(this.db, id, 'starred', key);
+      if (!starred) {
+        if (existing === null) return null;
+        deleteMark(this.db, id, 'starred', key);
+      } else {
+        const idea = this.currentPlanDocument(plan)?.ideas.find((candidate) => candidate.key === key);
+        if (idea === undefined) throw new PlanError('blueprint_changed', `the Blueprint has no parked idea "${key}" now: read it again`);
+        if (existing !== null) return existing;
+        upsertMark(this.db, id, { kind: 'starred', key, text: idea.text, markedAt: now });
+      }
+      touchPlan(this.db, id, now);
+      this.appendEvent({ kind: 'plan.mark', payload: { planId: id, kind: 'starred', key, marked: starred } });
+      return selectMark(this.db, id, 'starred', key);
     });
   }
 
@@ -14634,8 +14821,15 @@ export class LedgerApi {
    */
   askPlanQuestions(id: string, value: unknown, now = nowIso()): readonly PlanQuestion[] {
     return this.transaction(() => {
-      this.requireOpenPlan(id);
+      const plan = this.requireOpenPlan(id);
       const inputs = parsePlanQuestions(value);
+      const document = this.currentPlanDocument(plan);
+      for (const input of inputs) {
+        if (document?.assumptions.some((assumption) => assumption.key === input.key)) {
+          throw new PlanError('plan_invalid',
+            `card key "${input.key}" is the key of an assumption in the Blueprint: give the card a key of its own, so a step's "decidedBy" names one thing`);
+        }
+      }
       let changed = false;
       for (const input of inputs) {
         const existing = selectQuestion(this.db, id, input.key);
@@ -14660,6 +14854,10 @@ export class LedgerApi {
           payload: { planId: id, key: input.key, kind: input.card.kind, cardRevision: existing.cardRevision + 1 },
         });
         changed = true;
+      }
+      if (changed && document?.shape === 'agreed') {
+        throw new PlanError('blueprint_agreed',
+          'the Blueprint is agreed, and an agreed Blueprint has no card waiting: write the Blueprint back to drafting first ("shape": "drafting"), then ask');
       }
       const open = countOpenQuestions(this.db, id);
       if (changed && open > MAX_OPEN_PLAN_QUESTIONS) {
@@ -14716,6 +14914,7 @@ export class LedgerApi {
         return question;
       }
       updateQuestionAnswer(this.db, id, key, input, by, now);
+      if (by === 'planner') this.plannerKnows(id, key, { answer: input.answer, note: input.note });
       touchPlan(this.db, id, now);
       this.appendEvent({
         kind: 'plan.question.answered',
@@ -14753,6 +14952,13 @@ export class LedgerApi {
       if (question.status === 'answered') {
         throw new PlanError('question_answered', `question "${key}" is already answered; work from the answer`);
       }
+      const resting = (this.currentPlanDocument(this.requirePlan(id))?.flow?.steps ?? [])
+        .filter((step) => step.unsure === key || step.decidedBy.includes(key)).map((step) => `"${step.id}"`);
+      if (resting.length > 0) {
+        throw new PlanError('card_in_blueprint',
+          `the Blueprint's ${resting.length === 1 ? 'step' : 'steps'} ${resting.join(', ')} ${resting.length === 1 ? 'rests' : 'rest'} on the card "${key}": ` +
+            'write the Blueprint without it first, then withdraw the card');
+      }
       updateQuestionWithdrawn(this.db, id, key);
       touchPlan(this.db, id, now);
       this.appendEvent({ kind: 'plan.question.withdrawn', payload: { planId: id, key } });
@@ -14770,9 +14976,19 @@ export class LedgerApi {
       this.requireOpenPlan(id);
       const input = parsePlanMessage(value);
       if (input.questionKey !== null) this.requirePlanQuestion(id, input.questionKey);
+      const about = input.about ?? null;
+      if (about !== null) {
+        // It names something the owner was shown: a step or an assumption of
+        // that revision, whatever the newest one says.
+        const seen = selectBlueprint(this.db, id, about.revision);
+        const doc = seen?.format === 2 ? seen.document : null;
+        if (doc === null) throw new PlanError('plan_invalid', `message about.revision ${about.revision} is not a Blueprint document of this plan`);
+        const found = about.kind === 'step' ? (doc.flow?.steps ?? []).some((step) => step.id === about.key) : doc.assumptions.some((assumption) => assumption.key === about.key);
+        if (!found) throw new PlanError('plan_invalid', `revision ${about.revision} of the Blueprint has no ${about.kind} "${about.key}"`);
+      }
       const message = insertMessage(this.db, id, 'owner', input, now);
       touchPlan(this.db, id, now);
-      this.appendEvent({ kind: 'plan.message', payload: { planId: id, messageId: message.id, author: 'owner', questionKey: input.questionKey } });
+      this.appendEvent({ kind: 'plan.message', payload: { planId: id, messageId: message.id, author: 'owner', questionKey: input.questionKey, about } });
       return message;
     });
   }
@@ -14802,6 +15018,9 @@ export class LedgerApi {
     return this.transaction(() => {
       this.requirePlan(id);
       markMessagesDelivered(this.db, id, input.throughMessageId, now);
+      // The turn ended well, even with nothing to say: what it read is what
+      // she has dealt with, and it runs no more.
+      updatePlannerDealt(this.db, id);
       const text = input.text.trim();
       if (text === '') return null;
       // `questionKey`: the card her reply is about, when the turn answered
@@ -14829,6 +15048,57 @@ export class LedgerApi {
     const plan = selectPlan(this.db, id);
     if (plan === null) throw new PlanError('plan_not_found', `plan "${id}" not found`);
     return plan;
+  }
+
+  /** What a revision written now knows of the answers: the read of the
+   * running planner turn, or the answers as they stand when no turn runs
+   * (a write from GC's own tools or tests). */
+  private writerKnowledge(id: string): BlueprintKnowledge {
+    const { read } = selectPlannerReads(this.db, id);
+    return read?.running === true ? { turn: read.turn, answers: read.answers } : { turn: null, answers: knownAnswers(selectQuestions(this.db, id)) };
+  }
+
+  /** The answers and marks of a view, as a turn's read records them. */
+  private plannerReadOf(view: PlanView): Pick<PlannerRead, 'answers' | 'kept' | 'starred'> {
+    const marked = (kind: PlanMark['kind']): Record<string, string> =>
+      Object.fromEntries(view.marks.filter((mark) => mark.kind === kind).map((mark) => [mark.key, mark.text]));
+    return { answers: knownAnswers(view.questions), kept: marked('kept'), starred: marked('starred') };
+  }
+
+  /** What a plan phase 1 served has been dealt with, by phase 1's rule: the
+   * cards answered by the time the owner wrote the newest message a turn
+   * delivered. Phase 1 kept no marks. Null for a plan no turn served. */
+  private phaseOneDealt(id: string, view: PlanView): PlannerRead | null {
+    const delivered = selectNewestDeliveredOwnerMessageAt(this.db, id);
+    if (delivered === null) return null;
+    const answered = view.questions.filter((question) => question.answeredAt !== null && question.answeredAt <= delivered);
+    return { turn: 0, answers: knownAnswers(answered), kept: {}, starred: {} };
+  }
+
+  /** A document revision's knowledge; every one has it. */
+  private blueprintKnowledge(id: string, revision: number): BlueprintKnowledge {
+    const knew = selectBlueprintKnowledge(this.db, id, revision);
+    if (knew === null) throw new Error(`plan_blueprints row ${id} revision ${revision} is a document with no record of what its writer knew`);
+    return knew;
+  }
+
+  /** The planner recorded an answer herself: her turn knows it, and so does
+   * a revision that turn wrote. */
+  private plannerKnows(id: string, key: string, known: KnownAnswer): void {
+    const { read } = selectPlannerReads(this.db, id);
+    if (read?.running !== true) return;
+    updatePlannerRead(this.db, id, { ...read, answers: { ...read.answers, [key]: known } });
+    const plan = this.requirePlan(id);
+    const current = plan.blueprintRevision === 0 ? null : selectBlueprint(this.db, id, plan.blueprintRevision);
+    if (current?.format !== 2) return;
+    const knew = this.blueprintKnowledge(id, current.revision);
+    if (knew.turn === read.turn) updateBlueprintKnowledge(this.db, id, current.revision, { ...knew, answers: { ...knew.answers, [key]: known } });
+  }
+
+  /** The current revision's document, or null while it is Markdown or absent. */
+  private currentPlanDocument(plan: PlanRecord): BlueprintDocument | null {
+    const current = plan.blueprintRevision === 0 ? null : selectBlueprint(this.db, plan.id, plan.blueprintRevision);
+    return current?.format === 2 ? current.document : null;
   }
 
   private requireOpenPlan(id: string): PlanRecord {

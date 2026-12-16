@@ -1,11 +1,35 @@
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { hasRefusedReasonChars } from '../notifications/owner-language.js';
+import {
+  BLUEPRINT_DOCUMENT_MAX_CHARS,
+  BLUEPRINT_FORMAT_DOCUMENT,
+  BLUEPRINT_FORMAT_MARKDOWN,
+  BLUEPRINT_SHAPES,
+  describeCardAnswer,
+  echo,
+  PLAN_ABOUT_INTENTS,
+  PLAN_ABOUT_KINDS,
+  PLAN_MARK_KINDS,
+  type BlueprintDocument,
+  type BlueprintProblem,
+  type BlueprintRevision,
+  type BlueprintRevisionInfo,
+  type BlueprintShape,
+  type PlanMark,
+  type PlanMarkKind,
+  type PlanMessageAbout,
+} from '../plans/blueprint-doc.js';
+
+export type { BlueprintRevisionInfo, PlanMark, PlanMarkKind, PlanMessageAbout } from '../plans/blueprint-doc.js';
 
 /**
  * Plan room (#693) — durable vocabulary and persistence for planning a
  * project inside GC: a plan, its Blueprint (one living document, kept as
- * numbered revisions) and the deck of questions the planner asks the owner.
+ * numbered revisions), the deck of questions the planner asks the owner, and
+ * what the owner marked in the Blueprint (kept assumptions, starred ideas).
+ * The Blueprint document itself, its parser and its Markdown are in
+ * src/plans/blueprint-doc.ts, which the page imports too.
  *
  * This module owns the three `plan*` tables' rows, the write-boundary
  * parsers and the answer rules; the state changes themselves are `LedgerApi`
@@ -41,9 +65,9 @@ export const MAX_OPEN_PLAN_QUESTIONS = 8;
  * this only bounds the work one request can ask for. */
 export const MAX_PLAN_QUESTION_BATCH = 32;
 export const PLAN_NAME_MAX_CHARS = 80;
-/** With JSON's six-byte escape for a non-ASCII character this still fits the
- * routes' 1 MiB body (src/plans/server.ts). */
-export const PLAN_BLUEPRINT_MAX_CHARS = 100_000;
+/** The text a Blueprint holds. With JSON's six-byte escape for a non-ASCII
+ * character this still fits the routes' 1 MiB body (src/plans/server.ts). */
+export const PLAN_BLUEPRINT_MAX_CHARS = BLUEPRINT_DOCUMENT_MAX_CHARS;
 export const PLAN_NOTE_MAX_CHARS = 1_000;
 export const PLAN_ANSWER_TEXT_MAX_CHARS = 2_000;
 /** One message in the planner's conversation, either way. */
@@ -71,7 +95,11 @@ export type PlanErrorCode =
   | 'question_withdrawn'
   | 'deck_full'
   | 'nothing_owed'
-  | 'not_your_turn';
+  | 'not_your_turn'
+  | 'blueprint_not_found'
+  | 'blueprint_changed'
+  | 'blueprint_agreed'
+  | 'card_in_blueprint';
 
 const PLAN_ERROR_STATUS: Readonly<Record<PlanErrorCode, number>> = {
   plan_invalid: 400,
@@ -84,13 +112,18 @@ const PLAN_ERROR_STATUS: Readonly<Record<PlanErrorCode, number>> = {
   deck_full: 409,
   nothing_owed: 409,
   not_your_turn: 409,
+  blueprint_not_found: 404,
+  blueprint_changed: 409,
+  blueprint_agreed: 409,
+  card_in_blueprint: 409,
 };
 
 /** A refused plan write. `code` is the stable machine name a caller branches
- * on; the message says what to do instead. */
+ * on; the message says what to do instead. A refused Blueprint document also
+ * names each problem by its path in the request body. */
 export class PlanError extends Error {
   readonly status: number;
-  constructor(readonly code: PlanErrorCode, message: string) {
+  constructor(readonly code: PlanErrorCode, message: string, readonly problems: readonly BlueprintProblem[] = []) {
     super(message);
     this.name = 'PlanError';
     this.status = PLAN_ERROR_STATUS[code];
@@ -113,14 +146,17 @@ export interface PlanRecord {
 export interface PlanSummary extends PlanRecord {
   /** Cards waiting for the owner; 0 for an archived plan, which takes no answers. */
   readonly openQuestions: number;
+  /** When the card that has waited longest was asked; null when none waits,
+   * and for an archived plan. */
+  readonly oldestWaitingAt: string | null;
+  /** The current Blueprint's shape; null while there is none, or while it is
+   * phase 1's Markdown, which has no shape. */
+  readonly shape: BlueprintShape | null;
 }
 
-export interface PlanBlueprint {
-  readonly planId: string;
-  readonly revision: number;
-  readonly createdAt: string;
-  readonly body: string;
-}
+/** One revision: phase 1's Markdown (`format: 1`, `body`) or a document
+ * (`format: 2`, `document`). */
+export type PlanBlueprint = BlueprintRevision;
 
 export interface PlanCardOption {
   readonly id: string;
@@ -175,10 +211,62 @@ export interface PlanQuestion {
   readonly parkedAt: string | null;
 }
 
+/** One card's answer as a planner turn was given it. */
+export interface KnownAnswer {
+  readonly answer: PlanAnswer;
+  readonly note: string | null;
+}
+
+/**
+ * What a planner turn read of its plan: every answered card's answer and
+ * note, and the owner's marks. It is taken when the turn begins, and taken
+ * again each time she reads the plan herself during the turn (her read sends
+ * `?for=planner`); the answers she records herself during the turn
+ * (`settle`) are added as she records them. The turn's prompt lists what
+ * changed since the read of the last turn that ended well, and a revision
+ * she writes records what its turn knew.
+ */
+export interface PlannerRead {
+  /** Counts the plan's planner turns, from 1. */
+  readonly turn: number;
+  readonly answers: Readonly<Record<string, KnownAnswer>>;
+  /** Kept assumptions, by key, with the words kept. */
+  readonly kept: Readonly<Record<string, string>>;
+  /** Starred ideas, by key, with their text. */
+  readonly starred: Readonly<Record<string, string>>;
+}
+
+/** The newest planner turn's read, and whether that turn still runs. */
+export interface PlannerTurnRead extends PlannerRead {
+  /** True from the turn's start until GC sees it end, well or not. */
+  readonly running: boolean;
+}
+
+/** What a revision's writer knew of the cards' answers: the read of the
+ * turn that wrote it (`turn`), or, for a write outside any running planner
+ * turn, which only GC's own tools and tests make, the answers as they
+ * stood. */
+export interface BlueprintKnowledge {
+  readonly turn: number | null;
+  readonly answers: Readonly<Record<string, KnownAnswer>>;
+}
+
+/** A card as the plan's view gives it. */
+export interface PlanViewQuestion extends PlanQuestion {
+  /** True when the card's answer is not the one the current revision's
+   * writer knew (or the writer knew none): a step drawn from it may be out
+   * of date until the planner writes the Blueprint again. False for an
+   * unanswered card, and while the Blueprint is absent or phase 1's. */
+  readonly changedSinceBlueprint: boolean;
+}
+
 export interface PlanView {
   readonly plan: PlanRecord;
   readonly blueprint: PlanBlueprint | null;
-  readonly questions: readonly PlanQuestion[];
+  readonly questions: readonly PlanViewQuestion[];
+  /** What the owner marked and still stands: starred ideas, and kept
+   * assumptions whose words have not changed since. */
+  readonly marks: readonly PlanMark[];
 }
 
 export interface PlanMessage {
@@ -189,6 +277,8 @@ export interface PlanMessage {
   /** The card a message is about: an owner message sent from one, or the
    * planner's reply to a turn that answered only that card's question. */
   readonly questionKey: string | null;
+  /** An owner message sent from a step or an assumption of the Blueprint. */
+  readonly about: PlanMessageAbout | null;
   readonly createdAt: string;
   /** Owner messages only: when a planner turn that read it replied. */
   readonly deliveredAt: string | null;
@@ -208,7 +298,7 @@ function record(value: unknown, what: string): Record<string, unknown> {
 
 function onlyKeys(raw: Record<string, unknown>, allowed: readonly string[], what: string): void {
   const unknown = Object.keys(raw).find((key) => !allowed.includes(key));
-  if (unknown !== undefined) refuse(`${what} has an unknown field "${unknown}" (allowed: ${allowed.join(', ')})`);
+  if (unknown !== undefined) refuse(`${what} has an unknown field "${echo(unknown)}" (allowed: ${allowed.join(', ')})`);
 }
 
 /** A field a card kind does not carry may be left out, null, blank or an
@@ -388,17 +478,33 @@ export function parsePlanAnswer(card: PlanCard, value: unknown): PlanAnswerInput
 export interface PlanMessageInput {
   readonly text: string;
   readonly questionKey: string | null;
+  readonly about?: PlanMessageAbout | null;
 }
 
-/** An owner message at the boundary: `{text, questionKey?}`. */
+function parseAbout(value: unknown): PlanMessageAbout {
+  const raw = record(value, 'message about');
+  onlyKeys(raw, ['kind', 'key', 'intent', 'revision'], 'message about');
+  const { kind, key, intent, revision } = raw;
+  if (typeof kind !== 'string' || !(PLAN_ABOUT_KINDS as readonly string[]).includes(kind)) refuse(`message about.kind must be one of ${PLAN_ABOUT_KINDS.join(', ')}`);
+  if (typeof key !== 'string' || !SLUG.test(key)) refuse('message about.key must be the id of a step or the key of an assumption');
+  if (typeof intent !== 'string' || !(PLAN_ABOUT_INTENTS as readonly string[]).includes(intent)) refuse(`message about.intent must be one of ${PLAN_ABOUT_INTENTS.join(', ')}`);
+  if (typeof revision !== 'number' || !Number.isInteger(revision) || revision < 1) refuse('message about.revision must be the Blueprint revision that was shown');
+  return { kind: kind as PlanMessageAbout['kind'], key, intent: intent as PlanMessageAbout['intent'], revision };
+}
+
+/** An owner message at the boundary: `{text, questionKey?, about?}`. A
+ * message is about one card or one part of the Blueprint, not both. Whether
+ * `about` names something in its revision is the ledger's check. */
 export function parsePlanMessage(value: unknown): PlanMessageInput {
   const raw = record(value, 'message');
-  onlyKeys(raw, ['text', 'questionKey'], 'message');
+  onlyKeys(raw, ['text', 'questionKey', 'about'], 'message');
   const text = plainText(raw['text'], 'message text', PLAN_MESSAGE_MAX_CHARS, true);
   const questionKey = raw['questionKey'];
-  if (questionKey === undefined || questionKey === null) return { text, questionKey: null };
+  const about = raw['about'] === undefined || raw['about'] === null ? null : parseAbout(raw['about']);
+  if (questionKey === undefined || questionKey === null) return { text, questionKey: null, about };
   if (typeof questionKey !== 'string' || !SLUG.test(questionKey)) refuse('message questionKey must be the key of one of the plan\'s questions');
-  return { text, questionKey };
+  if (about !== null) refuse('a message is about one card (questionKey) or one part of the Blueprint (about), not both');
+  return { text, questionKey, about: null };
 }
 
 /** A text's words, for comparing what was quoted with what was said: Unicode
@@ -427,12 +533,34 @@ export function quotesWords(quote: string, said: string): boolean {
   return false;
 }
 
-/** A Blueprint write at the boundary: `{body}`, with text that is
- * non-blank, bounded and free of control and text-direction characters. */
-export function parsePlanBlueprint(value: unknown): string {
+/** A Blueprint write at the boundary: `{document}`, the document itself
+ * still unread (it is parsed against the plan, src/plans/blueprint-doc.ts).
+ * Phase 1's `{body}` of Markdown is refused with where the shape is. */
+export function blueprintWriteDocument(value: unknown): unknown {
   const raw = record(value, 'blueprint');
-  onlyKeys(raw, ['body'], 'blueprint');
-  return plainText(raw['body'], 'blueprint body', PLAN_BLUEPRINT_MAX_CHARS, true);
+  if ('body' in raw) {
+    refuse('a Blueprint is written as a document now, {"document": {...}}, not as Markdown in "body": roles/margo.md ("The Blueprint\'s shape") shows every field');
+  }
+  onlyKeys(raw, ['document'], 'blueprint');
+  if (raw['document'] === undefined) refuse('blueprint document is missing: send {"document": {...}} as roles/margo.md shows');
+  return raw['document'];
+}
+
+/** The keep route's body: `{revision}`, the Blueprint revision that was shown. */
+export function parseKeepBody(value: unknown): number {
+  const raw = record(value, 'keep');
+  onlyKeys(raw, ['revision'], 'keep');
+  const revision = raw['revision'];
+  if (typeof revision !== 'number' || !Number.isInteger(revision) || revision < 1) refuse('revision must be the Blueprint revision that was shown');
+  return revision;
+}
+
+/** The star route's body: `{starred}`. */
+export function parseStarBody(value: unknown): boolean {
+  const raw = record(value, 'star');
+  onlyKeys(raw, ['starred'], 'star');
+  if (typeof raw['starred'] !== 'boolean') refuse('starred must be true or false');
+  return raw['starred'];
 }
 
 function text(value: unknown, column: string): string {
@@ -485,13 +613,30 @@ export function selectPlan(db: DatabaseSync, id: string): PlanRecord | null {
   return row === undefined ? null : planFromRow(row);
 }
 
-/** Every plan, newest change first. */
+function shapeFromRow(value: unknown): BlueprintShape | null {
+  if (value === null || value === undefined) return null;
+  if (!(BLUEPRINT_SHAPES as readonly unknown[]).includes(value)) throw new Error(`plan_blueprints row has unknown shape "${String(value)}"`);
+  return value as BlueprintShape;
+}
+
+/** Every plan, newest change first. The shape is read only from a document
+ * revision: phase 1's Markdown is not JSON. */
 export function selectPlanSummaries(db: DatabaseSync): readonly PlanSummary[] {
   const rows = db.prepare(`
-    SELECT p.*, CASE WHEN p.status = 'archived' THEN 0 ELSE
-      (SELECT COUNT(*) FROM plan_questions q WHERE q.plan_id = p.id AND q.status = 'open') END AS open_questions
+    SELECT p.*,
+      CASE WHEN p.status = 'archived' THEN 0 ELSE
+        (SELECT COUNT(*) FROM plan_questions q WHERE q.plan_id = p.id AND q.status = 'open') END AS open_questions,
+      CASE WHEN p.status = 'archived' THEN NULL ELSE
+        (SELECT MIN(q.asked_at) FROM plan_questions q WHERE q.plan_id = p.id AND q.status = 'open') END AS oldest_waiting_at,
+      (SELECT CASE WHEN b.format = 2 THEN json_extract(b.body, '$.shape') END
+        FROM plan_blueprints b WHERE b.plan_id = p.id AND b.revision = p.blueprint_revision) AS shape
     FROM plans p ORDER BY p.updated_at DESC, p.id`).all() as Row[];
-  return rows.map((row) => ({ ...planFromRow(row), openQuestions: Number(row['open_questions']) }));
+  return rows.map((row) => ({
+    ...planFromRow(row),
+    openQuestions: Number(row['open_questions']),
+    oldestWaitingAt: nullableText(row['oldest_waiting_at'], 'plan_questions.asked_at'),
+    shape: shapeFromRow(row['shape']),
+  }));
 }
 
 export function insertPlan(db: DatabaseSync, plan: PlanRecord): void {
@@ -507,22 +652,147 @@ export function updatePlanStatus(db: DatabaseSync, id: string, status: PlanStatu
   db.prepare('UPDATE plans SET status = ?, updated_at = ? WHERE id = ?').run(status, now, id);
 }
 
-export function selectBlueprint(db: DatabaseSync, planId: string, revision: number): PlanBlueprint | null {
-  const row = db.prepare('SELECT * FROM plan_blueprints WHERE plan_id = ? AND revision = ?').get(planId, revision) as Row | undefined;
-  if (row === undefined) return null;
-  return {
+/** A revision's format, refusing one this build does not know: an older
+ * build must not misread a newer document. */
+function blueprintFormat(value: unknown): 1 | 2 {
+  const format = Number(value);
+  if (format !== BLUEPRINT_FORMAT_MARKDOWN && format !== BLUEPRINT_FORMAT_DOCUMENT) {
+    throw new Error(`plan_blueprints row has unknown format "${String(value)}"`);
+  }
+  return format;
+}
+
+function blueprintFromRow(row: Row): PlanBlueprint {
+  const base = {
     planId: text(row['plan_id'], 'plan_blueprints.plan_id'),
     revision: Number(row['revision']),
     createdAt: text(row['created_at'], 'plan_blueprints.created_at'),
-    body: text(row['body'], 'plan_blueprints.body'),
+  };
+  const body = text(row['body'], 'plan_blueprints.body');
+  return blueprintFormat(row['format']) === BLUEPRINT_FORMAT_MARKDOWN
+    ? { ...base, format: 1, body }
+    : { ...base, format: 2, document: JSON.parse(body) as BlueprintDocument };
+}
+
+export function selectBlueprint(db: DatabaseSync, planId: string, revision: number): PlanBlueprint | null {
+  const row = db.prepare('SELECT * FROM plan_blueprints WHERE plan_id = ? AND revision = ?').get(planId, revision) as Row | undefined;
+  return row === undefined ? null : blueprintFromRow(row);
+}
+
+/** Every revision of a plan's Blueprint, oldest first, without content. */
+export function selectBlueprintRevisions(db: DatabaseSync, planId: string): readonly BlueprintRevisionInfo[] {
+  return (db.prepare('SELECT revision, created_at, format FROM plan_blueprints WHERE plan_id = ? ORDER BY revision').all(planId) as Row[])
+    .map((row) => ({ revision: Number(row['revision']), createdAt: text(row['created_at'], 'plan_blueprints.created_at'), format: blueprintFormat(row['format']) }));
+}
+
+/** A new revision is always a document; Markdown revisions are phase 1's. */
+export function insertBlueprint(db: DatabaseSync, planId: string, revision: number, document: BlueprintDocument, knew: BlueprintKnowledge, now: string): void {
+  db.prepare('INSERT INTO plan_blueprints (plan_id, revision, created_at, format, body, knew) VALUES (?, ?, ?, ?, ?, ?)')
+    .run(planId, revision, now, BLUEPRINT_FORMAT_DOCUMENT, JSON.stringify(document), JSON.stringify(knew));
+  db.prepare('UPDATE plans SET blueprint_revision = ?, updated_at = ? WHERE id = ?').run(revision, now, planId);
+}
+
+/** A JSON column GC wrote, read back as an object; anything else is a
+ * ledger fault, named. */
+function jsonObject(value: unknown, column: string): Record<string, unknown> {
+  const parsed: unknown = JSON.parse(text(value, column));
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) throw new Error(`${column} is not a JSON object`);
+  return parsed as Record<string, unknown>;
+}
+
+/** What a revision's writer knew; null for phase 1's Markdown revisions,
+ * which recorded nothing. */
+export function selectBlueprintKnowledge(db: DatabaseSync, planId: string, revision: number): BlueprintKnowledge | null {
+  const row = db.prepare('SELECT knew FROM plan_blueprints WHERE plan_id = ? AND revision = ?').get(planId, revision) as Row | undefined;
+  if (row === undefined || row['knew'] === null || row['knew'] === undefined) return null;
+  return jsonObject(row['knew'], 'plan_blueprints.knew') as unknown as BlueprintKnowledge;
+}
+
+export function updateBlueprintKnowledge(db: DatabaseSync, planId: string, revision: number, knew: BlueprintKnowledge): void {
+  db.prepare('UPDATE plan_blueprints SET knew = ? WHERE plan_id = ? AND revision = ?').run(JSON.stringify(knew), planId, revision);
+}
+
+/** The read of the plan's newest planner turn (`read`), and of the newest
+ * one that ended well (`dealt`); null before there was one. */
+export function selectPlannerReads(db: DatabaseSync, planId: string): { readonly read: PlannerTurnRead | null; readonly dealt: PlannerRead | null } {
+  const row = db.prepare('SELECT planner_read, planner_dealt FROM plans WHERE id = ?').get(planId) as Row | undefined;
+  if (row === undefined) throw new Error(`plans row "${planId}" is gone`);
+  const read = (value: unknown, column: string): Record<string, unknown> | null =>
+    value === null || value === undefined ? null : jsonObject(value, column);
+  const turnRead = read(row['planner_read'], 'plans.planner_read');
+  if (turnRead !== null && typeof turnRead['running'] !== 'boolean') throw new Error(`plans.planner_read of "${planId}" does not say whether its turn runs`);
+  return {
+    read: turnRead as unknown as PlannerTurnRead | null,
+    dealt: read(row['planner_dealt'], 'plans.planner_dealt') as unknown as PlannerRead | null,
   };
 }
 
-export function insertBlueprint(db: DatabaseSync, blueprint: PlanBlueprint): void {
-  db.prepare('INSERT INTO plan_blueprints (plan_id, revision, created_at, body) VALUES (?, ?, ?, ?)')
-    .run(blueprint.planId, blueprint.revision, blueprint.createdAt, blueprint.body);
-  db.prepare('UPDATE plans SET blueprint_revision = ?, updated_at = ? WHERE id = ?')
-    .run(blueprint.revision, blueprint.createdAt, blueprint.planId);
+export function updatePlannerRead(db: DatabaseSync, planId: string, read: PlannerTurnRead): void {
+  db.prepare('UPDATE plans SET planner_read = ? WHERE id = ?').run(JSON.stringify(read), planId);
+}
+
+/** The running turn ended well: what it read is what she has dealt with. */
+export function updatePlannerDealt(db: DatabaseSync, planId: string): void {
+  db.prepare(`UPDATE plans SET planner_dealt = json_remove(planner_read, '$.running'), planner_read = json_set(planner_read, '$.running', json('false'))
+    WHERE id = ? AND json_extract(planner_read, '$.running') = 1`).run(planId);
+}
+
+/** The running turn ended without a reply: it dealt with nothing. */
+export function endPlannerRead(db: DatabaseSync, planId: string): void {
+  db.prepare(`UPDATE plans SET planner_read = json_set(planner_read, '$.running', json('false'))
+    WHERE id = ? AND json_extract(planner_read, '$.running') = 1`).run(planId);
+}
+
+/** When the owner wrote the newest message a planner turn delivered (null
+ * before one did): phase 1 listed the cards answered after it. */
+export function selectNewestDeliveredOwnerMessageAt(db: DatabaseSync, planId: string): string | null {
+  const row = db.prepare(`SELECT created_at FROM plan_messages WHERE plan_id = ? AND author = 'owner' AND delivered_at IS NOT NULL ORDER BY id DESC LIMIT 1`)
+    .get(planId) as Row | undefined;
+  return row === undefined ? null : text(row['created_at'], 'plan_messages.created_at');
+}
+
+/** Every answered card's answer and note, by key. */
+export function knownAnswers(questions: readonly PlanQuestion[]): Readonly<Record<string, KnownAnswer>> {
+  return Object.fromEntries(questions
+    .filter((question) => question.status === 'answered' && question.answer !== null)
+    .map((question) => [question.key, { answer: question.answer!, note: question.note }]));
+}
+
+/** True when `known` is this card's answer and note as they are now. */
+export function sameKnownAnswer(known: KnownAnswer | undefined, question: PlanQuestion): boolean {
+  return known !== undefined && question.answer !== null &&
+    JSON.stringify(known.answer) === JSON.stringify(question.answer) && known.note === question.note;
+}
+
+function markFromRow(row: Row): PlanMark {
+  const kind = row['kind'];
+  if (!PLAN_MARK_KINDS.includes(kind as PlanMarkKind)) throw new Error(`plan_marks row has unknown kind "${String(kind)}"`);
+  return {
+    kind: kind as PlanMarkKind,
+    key: text(row['key'], 'plan_marks.key'),
+    text: text(row['text'], 'plan_marks.text'),
+    markedAt: text(row['marked_at'], 'plan_marks.marked_at'),
+  };
+}
+
+/** A plan's marks, oldest first. */
+export function selectMarks(db: DatabaseSync, planId: string): readonly PlanMark[] {
+  return (db.prepare('SELECT * FROM plan_marks WHERE plan_id = ? ORDER BY marked_at, kind, key').all(planId) as Row[]).map(markFromRow);
+}
+
+export function selectMark(db: DatabaseSync, planId: string, kind: PlanMarkKind, key: string): PlanMark | null {
+  const row = db.prepare('SELECT * FROM plan_marks WHERE plan_id = ? AND kind = ? AND key = ?').get(planId, kind, key) as Row | undefined;
+  return row === undefined ? null : markFromRow(row);
+}
+
+export function upsertMark(db: DatabaseSync, planId: string, mark: PlanMark): void {
+  db.prepare(`INSERT INTO plan_marks (plan_id, kind, key, text, marked_at) VALUES (?, ?, ?, ?, ?)
+    ON CONFLICT (plan_id, kind, key) DO UPDATE SET text = excluded.text, marked_at = excluded.marked_at`)
+    .run(planId, mark.kind, mark.key, mark.text, mark.markedAt);
+}
+
+export function deleteMark(db: DatabaseSync, planId: string, kind: PlanMarkKind, key: string): void {
+  db.prepare('DELETE FROM plan_marks WHERE plan_id = ? AND kind = ? AND key = ?').run(planId, kind, key);
 }
 
 export function selectQuestion(db: DatabaseSync, planId: string, key: string): PlanQuestion | null {
@@ -573,6 +843,7 @@ function messageFromRow(row: Row): PlanMessage {
     planId: text(row['plan_id'], 'plan_messages.plan_id'),
     author: author as PlanMessageAuthor,
     questionKey: nullableText(row['question_key'], 'plan_messages.question_key'),
+    about: row['about'] === null || row['about'] === undefined ? null : JSON.parse(text(row['about'], 'plan_messages.about')) as PlanMessageAbout,
     createdAt: text(row['created_at'], 'plan_messages.created_at'),
     deliveredAt: nullableText(row['delivered_at'], 'plan_messages.delivered_at'),
     body: text(row['body'], 'plan_messages.body'),
@@ -580,9 +851,10 @@ function messageFromRow(row: Row): PlanMessage {
 }
 
 export function insertMessage(db: DatabaseSync, planId: string, author: PlanMessageAuthor, input: PlanMessageInput, now: string): PlanMessage {
-  const info = db.prepare('INSERT INTO plan_messages (plan_id, author, question_key, created_at, body) VALUES (?, ?, ?, ?, ?)')
-    .run(planId, author, input.questionKey, now, input.text);
-  return { id: Number(info.lastInsertRowid), planId, author, questionKey: input.questionKey, createdAt: now, deliveredAt: null, body: input.text };
+  const about = input.about ?? null;
+  const info = db.prepare('INSERT INTO plan_messages (plan_id, author, question_key, about, created_at, body) VALUES (?, ?, ?, ?, ?, ?)')
+    .run(planId, author, input.questionKey, about === null ? null : JSON.stringify(about), now, input.text);
+  return { id: Number(info.lastInsertRowid), planId, author, questionKey: input.questionKey, about, createdAt: now, deliveredAt: null, body: input.text };
 }
 
 /** A plan's messages in order; `afterId` reads only the newer ones. */
@@ -612,18 +884,5 @@ export function updateQuestionWithdrawn(db: DatabaseSync, planId: string, key: s
 /** The words an answer stands for, for the planner and for the event log:
  * an option's label, the kept assumption, or the owner's own text. */
 export function describePlanAnswer(card: PlanCard, answer: PlanAnswer): string {
-  switch (answer.kind) {
-    case 'option':
-      return card.options.find((option) => option.id === answer.optionId)?.label ?? answer.optionId;
-    case 'your-call': {
-      const pick = card.options.find((option) => option.id === card.recommendedOption)?.label ?? card.keep;
-      return pick === null ? 'Left to the planner' : `${pick} (the planner's call)`;
-    }
-    case 'keep':
-      return `${card.keep ?? ''} (kept)`;
-    case 'change':
-      return `Change to: ${answer.text}`;
-    case 'text':
-      return answer.text;
-  }
+  return describeCardAnswer(card, answer);
 }

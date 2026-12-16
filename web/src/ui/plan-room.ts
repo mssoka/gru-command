@@ -24,6 +24,7 @@ import { renderMarkdown } from '../lib/markdown.js';
 // The planner's working name lives in one place, the deck's state module.
 import { PLANNER_NAME, describeAnswer } from '../lib/plan-deck.js';
 import { el } from './dom.js';
+import { mountPlanBlueprint, type BlueprintActions, type PlanBlueprintHost, type PlanBlueprintParts } from './plan-blueprint.js';
 import { isComposing, type PlanDeckHandle, type PlanDeckOptions } from './plan-deck.js';
 
 /** How the page puts the question deck up: `mountPlanDeck` from
@@ -33,8 +34,20 @@ export type PlanDeckMount = (root: HTMLElement, options: PlanDeckOptions) => Pla
 
 export type PlanRoomClient = Pick<
   PlanClient,
-  'list' | 'create' | 'view' | 'answer' | 'park' | 'messages' | 'say' | 'retry' | 'repositories' | 'stream'
+  | 'list' | 'create' | 'view' | 'answer' | 'park' | 'messages' | 'say' | 'sayAbout' | 'keep' | 'star' | 'revisions' | 'blueprint'
+  | 'retry' | 'repositories' | 'stream'
 >;
+
+/**
+ * What draws the Blueprint's two mounts (web/src/ui/plan-blueprint.ts). Left
+ * out, the sections are the revision as Markdown and "How it works" stays
+ * empty.
+ */
+export const BLUEPRINT_PARTS: PlanBlueprintParts = {
+  // sections: the Blueprint page (#693 phase 2, step 2).
+
+  // flow: the flow diagram (#693 phase 2, step 3).
+};
 
 /** Where the shown plan lives in the address bar: `/plan/<id>`. */
 export interface PlanRoomRouter {
@@ -78,6 +91,8 @@ export interface PlanRoomOptions {
   readonly onUnauthorized: (detail: string) => void;
   /** Waits before each stream reconnect; the last repeats. */
   readonly reconnectDelaysMs?: readonly number[];
+  /** What draws the Blueprint; `BLUEPRINT_PARTS` unless a test says. */
+  readonly blueprintParts?: PlanBlueprintParts;
 }
 
 const RECONNECT_DELAYS_MS: readonly number[] = [1_000, 2_000, 5_000, 10_000, 15_000];
@@ -150,6 +165,7 @@ export class PlanRoomView {
   private readonly scope: HTMLElement;
   private readonly docTitle: HTMLElement;
   private readonly docBody: HTMLElement;
+  private readonly blueprint: PlanBlueprintHost;
   private readonly waitCount: HTMLElement;
   private readonly sidePane: HTMLElement;
   private readonly waitList: HTMLElement;
@@ -340,6 +356,7 @@ export class PlanRoomView {
     this.docBody = el('div', 'plan-doc__body');
     this.docBody.id = 'plan-doc-body';
     doc.append(docHead, this.docBody);
+    this.blueprint = mountPlanBlueprint(this.docBody, options.blueprintParts ?? BLUEPRINT_PARTS);
 
     // ── Waiting on you.
     const side = el('section', 'plan-pane plan-side');
@@ -427,13 +444,15 @@ export class PlanRoomView {
     await this.show(pick.id);
   }
 
-  /** Stop the stream and close the deck (the page is going away). */
+  /** Stop the stream, close the deck and let the Blueprint's parts go (the
+   * page is going away). */
   stop(): void {
     this.stopped = true;
     this.generation += 1;
     this.endStream();
     this.stopReread();
     this.closeDeck();
+    this.blueprint.showEmpty();
   }
 
   /** The tab woke or came back online: a stream a sleep cut off may end
@@ -490,6 +509,9 @@ export class PlanRoomView {
     this.closeNewForm();
     this.clearNotice();
     this.renderPicker();
+    // The last plan's Blueprint parts are let go; this plan's are made
+    // when it is read.
+    this.renderBlueprint();
     await this.firstRead(planId, generation);
   }
 
@@ -857,7 +879,7 @@ export class PlanRoomView {
     try {
       const plan = await this.client.create({ name, repo: this.newRepo.value === '' ? null : this.newRepo.value });
       this.newName.value = '';
-      this.plans = [{ ...plan, openQuestions: 0 }, ...this.plans.filter((known) => known.id !== plan.id)];
+      this.plans = [{ ...plan, openQuestions: 0, oldestWaitingAt: null, shape: null }, ...this.plans.filter((known) => known.id !== plan.id)];
       this.router.go(plan.id, false);
       await this.show(plan.id);
       this.composeInput.focus();
@@ -873,7 +895,9 @@ export class PlanRoomView {
   // The deck
   // ------------------------------------------------------------------
 
-  private openDeck(): void {
+  /** Put the deck up, at `startAt` when a card is named (the Blueprint
+   * opens it at a step's card) and at the first that waits otherwise. */
+  private openDeck(startAt: string | null = null): void {
     const view = this.view;
     if (this.deck !== null || view === null || view.plan.status !== 'planning') return;
     const planId = view.plan.id;
@@ -889,6 +913,9 @@ export class PlanRoomView {
       questions: view.questions,
       drafts: this.closedDecks.get(planId)?.drafts() ?? {},
       notices: this.closedDecks.get(planId)?.notices() ?? {},
+      ...(startAt === null ? {} : { startAt }),
+      hasFlow: this.blueprint.drawsFlow(view.blueprint),
+      onShowFlow: () => this.showFlow(),
       onAnswer: async (question, answer, note) => {
         await this.cardWrite(planId, () => this.client.answer(planId, question.key, { answer, note, cardRevision: question.cardRevision }));
       },
@@ -931,10 +958,11 @@ export class PlanRoomView {
     }
   }
 
-  /** A write from the deck: the plan is read again after it, and after a
-   * refusal too, so the deck shows each card as it is now (a card that
-   * moved on is `question_changed`). The refusal still reaches the deck. */
-  private async cardWrite(planId: string, write: () => Promise<PlanQuestionJson>): Promise<void> {
+  /** A write from the deck or the Blueprint: the plan is read again after
+   * it, and after a refusal too, so each card and each mark shows as it is
+   * now (a card that moved on is `question_changed`, an assumption reworded
+   * since is `blueprint_changed`). The refusal still reaches the caller. */
+  private async cardWrite(planId: string, write: () => Promise<unknown>): Promise<void> {
     try {
       await write();
     } catch (error) {
@@ -942,6 +970,17 @@ export class PlanRoomView {
       throw error;
     }
     if (planId === this.planId) await this.refresh();
+  }
+
+  /** The deck's way to the diagram: close it and put "How it works" in
+   * view, with the focus on it. */
+  private showFlow(): void {
+    this.closeDeck();
+    const flow = this.blueprint.flowMount;
+    if (flow.hidden) return;
+    flow.tabIndex = -1;
+    flow.scrollIntoView?.({ block: 'start' });
+    flow.focus({ preventScroll: true });
   }
 
   private closeDeck(): void {
@@ -1096,14 +1135,37 @@ export class PlanRoomView {
   }
 
   private renderBlueprint(): void {
-    const blueprint = this.view?.blueprint ?? null;
-    if (blueprint === null) {
-      this.docTitle.textContent = 'Blueprint';
-      this.docBody.replaceChildren(el('p', 'plan-doc__empty', `No Blueprint yet. ${PLANNER_NAME} writes it from your conversation: why and who, what done looks like, the requirements, and how it is built.`));
-      return;
-    }
-    this.docTitle.textContent = `Blueprint · revision ${blueprint.revision}`;
-    this.docBody.replaceChildren(renderMarkdown(blueprint.body, el('div', 'plan-doc__md')));
+    const view = this.view;
+    const blueprint = view?.blueprint ?? null;
+    this.docTitle.textContent = blueprint === null ? 'Blueprint' : `Blueprint · revision ${blueprint.revision}`;
+    if (view === null) this.blueprint.showEmpty();
+    else this.blueprint.render({ plan: view.plan, blueprint, questions: view.questions, marks: view.marks, actions: this.blueprintActions(view.plan.id) });
+  }
+
+  /** What the Blueprint's parts can do, for the plan shown. Keeping and
+   * starring start no turn; writing about a step or an assumption does.
+   * Each write reads the plan again after it, refused or not. */
+  private blueprintActions(planId: string): BlueprintActions {
+    return {
+      keep: (key, revision) => this.cardWrite(planId, () => this.client.keep(planId, key, revision)),
+      star: (key, starred) => this.cardWrite(planId, () => this.client.star(planId, key, starred)),
+      say: (text, about) => this.cardWrite(planId, async () => {
+        const sent = await this.client.sayAbout(planId, text, about);
+        if (planId !== this.planId) return;
+        this.addMessages([sent.message]);
+        this.owed = Math.max(this.owed, 1);
+        this.applyTurn(sent.turn);
+      }),
+      revisions: () => this.client.revisions(planId),
+      revision: (revision) => this.client.blueprint(planId, revision),
+      openDeckAt: (cardKey) => {
+        if (planId !== this.planId) return;
+        if (!(this.view?.questions ?? []).some((question) => question.key === cardKey && question.status !== 'withdrawn')) {
+          throw new Error(`openDeckAt: "${cardKey}" is not a card the deck holds: no card of the plan shown that waits or is answered`);
+        }
+        this.openDeck(cardKey);
+      },
+    };
   }
 
   private renderWaiting(): void {
@@ -1122,7 +1184,7 @@ export class PlanRoomView {
         : waiting.map((question) => this.waitingRow(question, planning))),
     );
     this.deckButton.hidden = waiting.length === 0 || !planning;
-    this.deck?.update(view.questions);
+    this.deck?.update(view.questions, this.blueprint.drawsFlow(view.blueprint));
     const decided = view.questions.filter((question) => question.status === 'answered').sort((a, b) => a.seq - b.seq);
     this.decidedHead.hidden = decided.length === 0;
     this.decidedList.replaceChildren(...decided.map((question) => this.decidedRow(question)));

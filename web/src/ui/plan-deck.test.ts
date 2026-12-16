@@ -74,7 +74,7 @@ function mount(questions: readonly PlanQuestionJson[]): Mounted {
   const onPark = vi.fn<PlanDeckOptions['onPark']>(() => Promise.resolve());
   const onAsk = vi.fn<PlanDeckOptions['onAsk']>(() => Promise.resolve());
   const onClose = vi.fn<PlanDeckOptions['onClose']>();
-  const deck = mountPlanDeck(root, { planName: 'Pantry Pal', questions, onAnswer, onPark, onAsk, onClose });
+  const deck = mountPlanDeck(root, { planName: 'Pantry Pal', questions, hasFlow: false, onShowFlow: () => undefined, onAnswer, onPark, onAsk, onClose });
   return { deck, root, onAnswer, onPark, onAsk, onClose };
 }
 
@@ -278,7 +278,7 @@ describe('while a card flies off', () => {
     await settle();
     const leaving = q('.plan-deck__card');
     // A stream event mid-flight brings the answered card and a new one.
-    deck.update([{ ...DATA, status: 'answered', answer: { kind: 'option', optionId: 'shared' }, answeredBy: 'owner' }, WEB, NEVER]);
+    deck.update([{ ...DATA, status: 'answered', answer: { kind: 'option', optionId: 'shared' }, answeredBy: 'owner' }, WEB, NEVER], false);
     expect(cards()).toBe(1);
     expect(q('.plan-deck__card')).toBe(leaving);
     expect(q('.plan-deck__stamp').textContent).toBe('Agreed');
@@ -328,7 +328,7 @@ describe('a closed deck keeps what was typed', () => {
     first.deck.destroy();
     const root = document.createElement('div');
     document.body.append(root);
-    mountPlanDeck(root, { planName: 'Pantry Pal', questions: [DATA, WEB], drafts, onAnswer: () => Promise.resolve(), onPark: () => Promise.resolve(), onAsk: () => Promise.resolve(), onClose: () => undefined });
+    mountPlanDeck(root, { planName: 'Pantry Pal', questions: [DATA, WEB], drafts, hasFlow: false, onShowFlow: () => undefined, onAnswer: () => Promise.resolve(), onPark: () => Promise.resolve(), onAsk: () => Promise.resolve(), onClose: () => undefined });
     expect(q<HTMLTextAreaElement>('.plan-deck__box').value).toBe('only if it stays cheap');
     expect(q('.plan-deck__talk').hidden).toBe(false);
     expect(selectedTile()).toBe('local');
@@ -442,7 +442,7 @@ describe('a refused handler', () => {
     expect(q('.plan-deck__notice').textContent).toBe('Margo reworded this card while you were on it, so your answer was not saved. The new wording shows here as soon as it arrives.');
     expect(q('.plan-deck__notice').classList.contains('plan-deck__notice--refused')).toBe(true);
     const reworded = { ...DATA, cardRevision: 2, card: { ...OPTIONS_CARD, question: 'Where should the list live?' } };
-    deck.update([reworded, WEB]);
+    deck.update([reworded, WEB], false);
     expect(shownQuestion()).toBe('Where should the list live?');
     expect(q('.plan-deck__notice').textContent).toBe('Margo reworded this card while you were on it, so your answer was not saved. This is the new wording: answer it again.');
     buttonNamed('Lock it in').click();
@@ -472,7 +472,7 @@ describe('update', () => {
     const box = q<HTMLTextAreaElement>('.plan-deck__box');
     type(box, 'half a tho');
     box.focus();
-    deck.update([WEB, DATA]);
+    deck.update([WEB, DATA], false);
     expect(shownQuestion()).toBe('Keep it as a web app?');
     expect(q<HTMLTextAreaElement>('.plan-deck__box').value).toBe('half a tho');
     expect(document.activeElement).toBe(q('.plan-deck__box'));
@@ -484,7 +484,7 @@ describe('update', () => {
     q('.plan-deck__toggle').click();
     type(q<HTMLTextAreaElement>('.plan-deck__box'), 'cheap please');
     q<HTMLTextAreaElement>('.plan-deck__box').focus();
-    deck.update([{ ...DATA, cardRevision: 2, card: { ...OPTIONS_CARD, question: 'Where should the list live?' } }]);
+    deck.update([{ ...DATA, cardRevision: 2, card: { ...OPTIONS_CARD, question: 'Where should the list live?' } }], false);
     expect(shownQuestion()).toBe('Where should the list live?');
     expect(q<HTMLTextAreaElement>('.plan-deck__box').value).toBe('cheap please');
     expect(document.activeElement).toBe(q('.plan-deck__box'));
@@ -493,7 +493,7 @@ describe('update', () => {
 
   it('a card taken back while on screen says so and waits for Next card', () => {
     const { deck } = mount([DATA, WEB]);
-    deck.update([{ ...DATA, status: 'withdrawn' }, WEB]);
+    deck.update([{ ...DATA, status: 'withdrawn' }, WEB], false);
     expect(shownQuestion()).toBe('Where does the list live?');
     expect(q('.plan-deck__gone').textContent).toBe('Margo took this card back, so there is nothing to answer here.');
     expect(document.querySelectorAll('.plan-deck__tile').length).toBe(0);
@@ -506,7 +506,7 @@ describe('update', () => {
     const elsewhere = document.createElement('input');
     document.body.append(elsewhere);
     elsewhere.focus();
-    deck.update([{ ...DATA, cardRevision: 2 }]);
+    deck.update([{ ...DATA, cardRevision: 2 }], false);
     expect(document.activeElement).toBe(elsewhere);
   });
 });
@@ -580,7 +580,7 @@ describe('mount and destroy', () => {
     deck.destroy();
     expect(root.children.length).toBe(0);
     await vi.advanceTimersByTimeAsync(DECK_STAMP_MS + DECK_FLY_MS);
-    deck.update([WEB]);
+    deck.update([WEB], false);
     expect(root.children.length).toBe(0);
     expect(onAnswer).toHaveBeenCalledTimes(1);
   });
@@ -588,9 +588,21 @@ describe('mount and destroy', () => {
   it('refuses a second deck in the same element', () => {
     const { root } = mount([DATA]);
     expect(() => mountPlanDeck(root, {
-      planName: 'Pantry Pal', questions: [], onAnswer: () => Promise.resolve(), onPark: () => Promise.resolve(),
+      planName: 'Pantry Pal', questions: [], hasFlow: false, onShowFlow: () => undefined, onAnswer: () => Promise.resolve(), onPark: () => Promise.resolve(),
       onAsk: () => Promise.resolve(), onClose: () => undefined,
     })).toThrow('already holds a question deck');
+  });
+
+  it('carries whether the page draws the flow diagram, from its opening and with every read', () => {
+    const root = document.createElement('div');
+    document.body.append(root);
+    const deck = mountPlanDeck(root, {
+      planName: 'Pantry Pal', questions: [DATA], hasFlow: false, onShowFlow: () => undefined,
+      onAnswer: () => Promise.resolve(), onPark: () => Promise.resolve(), onAsk: () => Promise.resolve(), onClose: () => undefined,
+    });
+    expect(q('.plan-deck').dataset['flow']).toBe('false');
+    deck.update([DATA], true);
+    expect(q('.plan-deck').dataset['flow']).toBe('true');
   });
 
   it('Close calls the page', () => {

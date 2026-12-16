@@ -69,6 +69,10 @@ describe('PlanClient routes', () => {
       if (path.endsWith('/messages/retry')) return ok({ turn }, 202);
       if (path.includes('/messages') && call.method === 'GET') return ok({ messages: [message], turn: { state: 'idle', partial: '' }, owed: 1 });
       if (path.endsWith('/messages')) return ok({ message, turn }, 202);
+      if (path.endsWith('/blueprint/revisions')) return ok({ revisions: [{ revision: 1, createdAt: 't', format: 1 }, { revision: 2, createdAt: 't', format: 1 }] });
+      if (path.includes('/blueprint/')) return ok({ blueprint: { planId: plan.id, revision: Number(path.split('/').at(-1)), createdAt: 't', format: 1, body: '# Old' } });
+      if (path.endsWith('/keep')) return ok({ mark: { kind: 'kept', key: 'speed', text: 'A minute.', markedAt: 't' } });
+      if (path.endsWith('/star')) return ok({ mark: (call.body as { starred: boolean }).starred ? { kind: 'starred', key: 'expiry/x', text: 'Later.', markedAt: 't' } : null });
       return ok({ error: 'not_found' }, 404);
     });
 
@@ -85,6 +89,13 @@ describe('PlanClient routes', () => {
     expect(await c.say(plan.id, 'hello')).toEqual({ message, turn });
     await c.say(plan.id, 'why?', question.key);
     expect(await c.retry(plan.id)).toEqual(turn);
+    const about = { kind: 'step', key: 'add', intent: 'change', revision: 3 } as const;
+    expect(await c.sayAbout(plan.id, 'Scan it.', about)).toEqual({ message, turn });
+    expect(await c.revisions(plan.id)).toEqual([{ revision: 1, createdAt: 't', format: 1 }, { revision: 2, createdAt: 't', format: 1 }]);
+    expect(await c.blueprint(plan.id, 2)).toMatchObject({ revision: 2, format: 1, body: '# Old' });
+    expect(await c.keep(plan.id, 'speed', 3)).toMatchObject({ kind: 'kept', key: 'speed' });
+    expect(await c.star(plan.id, 'expiry/x', true)).toMatchObject({ kind: 'starred' });
+    expect(await c.star(plan.id, 'expiry/x', false)).toBeNull();
 
     const card = `/api/plans/${plan.id}/questions/data%20storage%2F1`;
     expect(calls.map((call) => [call.method, call.url.replace('https://gc.local:7777', ''), call.body])).toEqual([
@@ -101,6 +112,12 @@ describe('PlanClient routes', () => {
       ['POST', `/api/plans/${plan.id}/messages`, { text: 'hello' }],
       ['POST', `/api/plans/${plan.id}/messages`, { text: 'why?', questionKey: question.key }],
       ['POST', `/api/plans/${plan.id}/messages/retry`, undefined],
+      ['POST', `/api/plans/${plan.id}/messages`, { text: 'Scan it.', about }],
+      ['GET', `/api/plans/${plan.id}/blueprint/revisions`, undefined],
+      ['GET', `/api/plans/${plan.id}/blueprint/2`, undefined],
+      ['POST', `/api/plans/${plan.id}/assumptions/speed/keep`, { revision: 3 }],
+      ['POST', `/api/plans/${plan.id}/ideas/expiry%2Fx/star`, { starred: true }],
+      ['POST', `/api/plans/${plan.id}/ideas/expiry%2Fx/star`, { starred: false }],
     ]);
     for (const call of calls) {
       expect(call.headers['authorization']).toBe('Bearer tok');

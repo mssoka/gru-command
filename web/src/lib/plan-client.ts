@@ -10,9 +10,34 @@
  * The page calls the page's routes only. The planner's four writes
  * (`blueprint`, `questions`, `withdraw`, `settle`) are hers: GC takes them
  * only while her turn of that plan runs, so the page has no use for them.
+ *
+ * The Blueprint's own types (the document, a revision in either format, the
+ * owner's marks, what a message is about) are the backend's, imported from
+ * src/plans/blueprint-doc.ts, which is pure; so are `blueprintMarkdown` and
+ * `revisionMarkdown`, which the page uses to show and compare a revision.
  */
 
+import type {
+  BlueprintRevision,
+  BlueprintRevisionInfo,
+  BlueprintShape,
+  PlanMark,
+  PlanMessageAbout,
+} from '../../../src/plans/blueprint-doc.js';
 import type { PlanAnswerJson, PlanQuestionJson } from './plan-deck.js';
+
+export type {
+  BlueprintAssumption,
+  BlueprintDocument,
+  BlueprintFlow,
+  BlueprintIdea,
+  BlueprintRequirement,
+  BlueprintSections,
+  FlowBranch,
+  FlowLane,
+  FlowStep,
+  FlowStepIcon,
+} from '../../../src/plans/blueprint-doc.js';
 
 /** The wire shapes, as the routes send them (they mirror src/ledger/plans.ts
  * and src/plans/planner.ts). */
@@ -30,23 +55,42 @@ export interface PlanRecordJson {
 
 export interface PlanSummaryJson extends PlanRecordJson {
   readonly openQuestions: number;
+  /** When the card that has waited longest was asked; null when none waits. */
+  readonly oldestWaitingAt: string | null;
+  /** The current Blueprint's shape; null without one, or for phase 1's. */
+  readonly shape: BlueprintShape | null;
 }
 
-export interface PlanBlueprintJson {
-  readonly planId: string;
-  readonly revision: number;
-  readonly createdAt: string;
-  readonly body: string;
-}
+/** One revision: phase 1's Markdown (`format: 1`, `body`) or a document
+ * (`format: 2`, `document`). */
+export type PlanBlueprintJson = BlueprintRevision;
+/** A revision without its content, for the revision list. */
+export type PlanBlueprintRevisionJson = BlueprintRevisionInfo;
+/** Something the owner marked outside the revisions: a kept assumption or a
+ * starred idea. */
+export type PlanMarkJson = PlanMark;
+/** The step or assumption an owner message was sent from. */
+export type PlanMessageAboutJson = PlanMessageAbout;
 
 /** The cards: the question deck's own types (web/src/lib/plan-deck.ts),
  * which mirror `PlanQuestion` in src/ledger/plans.ts. */
 export type { PlanAnswerJson, PlanCardJson, PlanCardOptionJson, PlanQuestionJson } from './plan-deck.js';
 
+/** A card as the plan's view gives it. */
+export interface PlanViewQuestionJson extends PlanQuestionJson {
+  /** Its answer is not the one the current revision was drawn from: a step
+   * the card decides may be out of date ("You changed this since"). GC
+   * decides it; the page only reads it. */
+  readonly changedSinceBlueprint: boolean;
+}
+
 export interface PlanViewJson {
   readonly plan: PlanRecordJson;
   readonly blueprint: PlanBlueprintJson | null;
-  readonly questions: readonly PlanQuestionJson[];
+  readonly questions: readonly PlanViewQuestionJson[];
+  /** What the owner marked and still stands: starred ideas, and kept
+   * assumptions whose words have not changed since. */
+  readonly marks: readonly PlanMarkJson[];
 }
 
 export interface PlanMessageJson {
@@ -54,6 +98,8 @@ export interface PlanMessageJson {
   readonly planId: string;
   readonly author: 'owner' | 'planner' | 'notice';
   readonly questionKey: string | null;
+  /** An owner message sent from a step or an assumption of the Blueprint. */
+  readonly about: PlanMessageAboutJson | null;
   readonly createdAt: string;
   readonly deliveredAt: string | null;
   readonly body: string;
@@ -165,6 +211,35 @@ export class PlanClient {
   say(planId: string, text: string, questionKey?: string | null): Promise<{ readonly message: PlanMessageJson; readonly turn: PlanTurnJson }> {
     const body = questionKey === undefined || questionKey === null ? { text } : { text, questionKey };
     return this.request('POST', `/${encodeURIComponent(planId)}/messages`, body);
+  }
+
+  /** Say something about a step or an assumption of the Blueprint: `about`
+   * names it, with what the owner wants (`change` or `ask`) and the
+   * revision they were looking at. Her turn follows, as with `say`. */
+  sayAbout(planId: string, text: string, about: PlanMessageAboutJson): Promise<{ readonly message: PlanMessageJson; readonly turn: PlanTurnJson }> {
+    return this.request('POST', `/${encodeURIComponent(planId)}/messages`, { text, about });
+  }
+
+  /** Every revision of the plan's Blueprint, oldest first, without content. */
+  async revisions(planId: string): Promise<readonly PlanBlueprintRevisionJson[]> {
+    return (await this.request<{ revisions: readonly PlanBlueprintRevisionJson[] }>('GET', `/${encodeURIComponent(planId)}/blueprint/revisions`)).revisions;
+  }
+
+  /** One revision of the plan's Blueprint, in the format it was written. */
+  async blueprint(planId: string, revision: number): Promise<PlanBlueprintJson> {
+    return (await this.request<{ blueprint: PlanBlueprintJson }>('GET', `/${encodeURIComponent(planId)}/blueprint/${revision}`)).blueprint;
+  }
+
+  /** Keep an assumption as it reads in `revision`, with no turn. Refused
+   * with `blueprint_changed` when she reworded or took it back since. */
+  async keep(planId: string, key: string, revision: number): Promise<PlanMarkJson> {
+    return (await this.request<{ mark: PlanMarkJson }>('POST', `/${encodeURIComponent(planId)}/assumptions/${encodeURIComponent(key)}/keep`, { revision })).mark;
+  }
+
+  /** Star a parked idea (it stays in the plan) or take the star off, with
+   * no turn. Resolves with the mark, or null once it is off. */
+  async star(planId: string, key: string, starred: boolean): Promise<PlanMarkJson | null> {
+    return (await this.request<{ mark: PlanMarkJson | null }>('POST', `/${encodeURIComponent(planId)}/ideas/${encodeURIComponent(key)}/star`, { starred })).mark;
   }
 
   /** Run a turn for every message still owed (`nothing_owed` if none is). */

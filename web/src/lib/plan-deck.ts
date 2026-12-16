@@ -216,12 +216,19 @@ export function deckOrder(state: PlanDeckState): readonly PlanQuestionJson[] {
 /** A new sitting. `drafts` and `notices`: what the owner typed in an
  * earlier sitting of this plan and did not send, and the lines left on its
  * cards (an answer refused after that deck closed among them); a closed deck
- * never drops typed words. A card Margo changed since says so. */
+ * never drops typed words. A card Margo changed since says so. `startAt`:
+ * the card the sitting opens on (the Blueprint opens the deck at a step's
+ * card), in place of the first that waits; a key that is no card is a page
+ * bug, refused. */
 export function createDeck(
   questions: readonly PlanQuestionJson[],
   drafts: Readonly<Record<string, CardDraft>> = {},
   notices: Readonly<Record<string, CardNotice>> = {},
+  startAt: string | null = null,
 ): PlanDeckState {
+  if (startAt !== null && !questions.some((question) => question.key === startAt && question.status !== 'withdrawn')) {
+    throw new PlanDeckError(`createDeck: startAt "${startAt}" is not a card the deck holds (one that waits or is answered)`);
+  }
   checkQuestions(questions);
   // A line about an incomplete answer is for the sitting it was made in.
   const kept = Object.fromEntries(Object.entries(notices).filter(([, notice]) => notice.tone !== 'problem'));
@@ -229,7 +236,7 @@ export function createDeck(
     questions, current: null, editing: null, drafts, parkedHere: [], answeredHere: [], notices: kept, busy: null,
   };
   const caughtUp: PlanDeckState = { ...empty, ...catchUp(empty, null) };
-  return { ...caughtUp, current: deckOrder(caughtUp)[0]?.key ?? null };
+  return { ...caughtUp, current: startAt ?? deckOrder(caughtUp)[0]?.key ?? null };
 }
 
 /** Plain words for an answer, as the end screen and the announcements say it. */

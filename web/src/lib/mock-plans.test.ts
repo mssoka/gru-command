@@ -1,5 +1,6 @@
 import { createServer, type Server } from 'node:http';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { parseBlueprintDocument, type BlueprintCardRef, type BlueprintDocument } from '../../../src/plans/blueprint-doc.js';
 import { PlanStreamParser, type PlanStreamEventJson } from './plan-client.js';
 
 /**
@@ -12,7 +13,7 @@ import { PlanStreamParser, type PlanStreamEventJson } from './plan-client.js';
 const TOKEN = 'mock-plans-test-token';
 // Her words come 1 ms apart instead of 40: the order, not the pace, is tested.
 process.env['GRU_MOCK_PLAN_DELTA_MS'] = '1';
-const { handlePlanRequest, planControl, resetPlans } = await import('../../mock/plans.js');
+const { handlePlanRequest, listPlanSummaries, pausePlanTurn, planControl, resetPlans } = await import('../../mock/plans.js');
 
 let server: Server;
 let base = '';
@@ -107,6 +108,104 @@ describe('the mock planner (#693)', () => {
     // (`plan` while thinking), her reply, and `plan` for the recorded reply
     // before the turn ends.
     expect(stream.seen).toEqual(['turn:idle', 'plan', 'turn:thinking', 'delta', 'tool', 'plan', 'delta', 'plan', 'turn:idle']);
+  });
+
+  it('writes Pantry Pal as a document GC itself would take, keeps its revisions, and takes keeps and stars as GC does', async () => {
+    const planId = await startPlan();
+    await call('POST', `/api/plans/${planId}/messages`, { text: 'A household app that knows what is in the pantry.' });
+    await expect.poll(async () => (await call<Conversation>('GET', `/api/plans/${planId}/messages`)).turn.state, { timeout: 5_000 }).toBe('idle');
+    const first = await call<{ blueprint: { format: number; document: BlueprintDocument }; questions: readonly BlueprintCardRef[]; marks: readonly unknown[] }>('GET', `/api/plans/${planId}`);
+    expect([first.blueprint.format, first.marks]).toEqual([2, []]);
+    // What the mock wrote is what the real parser keeps, unchanged.
+    expect(parseBlueprintDocument(first.blueprint.document, { previous: null, cards: first.questions })).toEqual(first.blueprint.document);
+    expect(first.blueprint.document.flow?.steps.filter((step) => step.unsure !== null).map((step) => step.unsure)).toEqual(['sign-in', 'data-storage']);
+    expect(first.blueprint.document.sections.what).toContain('A household app that knows what is in the pantry.');
+
+    const kept = await call<{ mark: { kind: string; text: string } }>('POST', `/api/plans/${planId}/assumptions/sync-speed/keep`, { revision: 1 });
+    expect(kept.mark).toMatchObject({ kind: 'kept', text: 'Within a minute is fast enough; it need not be instant.' });
+    await call('POST', `/api/plans/${planId}/ideas/recipes/star`, { starred: true });
+    expect((await call<{ marks: readonly { key: string }[] }>('GET', `/api/plans/${planId}`)).marks.map((mark) => mark.key)).toEqual(['sync-speed', 'recipes']);
+    expect(await call('POST', `/api/plans/${planId}/ideas/recipes/star`, { starred: false })).toEqual({ mark: null });
+
+    await call('POST', `/api/plans/${planId}/messages`, { text: 'Scan barcodes.', about: { kind: 'step', key: 'add', intent: 'change', revision: 1 } });
+    await expect.poll(async () => (await call<{ blueprint: { revision: number } }>('GET', `/api/plans/${planId}`)).blueprint.revision, { timeout: 5_000 }).toBe(2);
+    expect(await call('GET', `/api/plans/${planId}/blueprint/revisions`)).toEqual({ revisions: [
+      { revision: 1, createdAt: expect.any(String), format: 2 },
+      { revision: 2, createdAt: expect.any(String), format: 2 },
+    ] });
+    const messages = await call<{ messages: readonly { about: unknown }[] }>('GET', `/api/plans/${planId}/messages`);
+    expect(messages.messages.map((message) => message.about)).toContainEqual({ kind: 'step', key: 'add', intent: 'change', revision: 1 });
+    // The mock refuses what GC refuses, with GC's codes.
+    const refused = async (method: 'GET' | 'POST', path: string, body?: unknown) => {
+      const response = await fetch(`${base}${path}`, { method, headers: { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
+      return [response.status, ((await response.json()) as { error: string }).error];
+    };
+    expect(await refused('GET', `/api/plans/${planId}/blueprint/3`)).toEqual([404, 'blueprint_not_found']);
+    expect(await refused('POST', `/api/plans/${planId}/assumptions/nothing/keep`, { revision: 2 })).toEqual([400, 'plan_invalid']);
+    expect(await refused('POST', `/api/plans/${planId}/ideas/nothing/star`, { starred: true })).toEqual([409, 'blueprint_changed']);
+  });
+
+  it('says which answers changed since the revision was drawn, lists each plan\'s shape and longest wait, and lapses a keep her rewording ends, as GC does', async () => {
+    const planId = await startPlan();
+    await call('POST', `/api/plans/${planId}/messages`, { text: 'A household app.' });
+    await expect.poll(async () => (await call<Conversation>('GET', `/api/plans/${planId}/messages`)).turn.state, { timeout: 5_000 }).toBe('idle');
+    type View = { questions: readonly { key: string; changedSinceBlueprint: boolean; askedAt: string }[]; marks: readonly { key: string }[]; blueprint: { revision: number } };
+    const changed = async (): Promise<[string, boolean][]> =>
+      (await call<View>('GET', `/api/plans/${planId}`)).questions.map((question) => [question.key, question.changedSinceBlueprint]);
+    expect(await changed()).toEqual([['data-storage', false], ['sign-in', false]]);
+    const { plans } = await call<{ plans: readonly { id: string; shape: string | null; oldestWaitingAt: string | null }[] }>('GET', '/api/plans');
+    const [first, second] = (await call<View>('GET', `/api/plans/${planId}`)).questions.map((question) => question.askedAt);
+    // Asked one after the other: the longest wait is the first card's.
+    expect(first! < second!).toBe(true);
+    expect(plans.find((plan) => plan.id === planId)).toMatchObject({ shape: 'drafting', oldestWaitingAt: first });
+    // The board's mock reads the same list.
+    expect(listPlanSummaries()).toEqual(plans);
+    // She drew revision 1 before the owner answered: the answer is news to it.
+    await call('POST', `/api/plans/${planId}/questions/data-storage/answer`, { answer: { kind: 'option', optionId: 'local' }, cardRevision: 1 });
+    expect(await changed()).toEqual([['data-storage', true], ['sign-in', false]]);
+    await call('POST', `/api/plans/${planId}/assumptions/sync-speed/keep`, { revision: 1 });
+    await call('POST', `/api/plans/${planId}/messages`, { text: 'Ten seconds at most.', about: { kind: 'assumption', key: 'sync-speed', intent: 'change', revision: 1 } });
+    await expect.poll(async () => (await call<View>('GET', `/api/plans/${planId}`)).blueprint.revision, { timeout: 5_000 }).toBe(2);
+    // Her next revision read the answer, and reworded the kept assumption: the keep lapsed.
+    expect(await changed()).toEqual([['data-storage', false], ['sign-in', false]]);
+    expect((await call<View>('GET', `/api/plans/${planId}`)).marks).toEqual([]);
+  });
+
+  it('draws from what she read: an answer given before her read is drawn in, one given after it is drawn as decided and reads as changed since, as GC decides', async () => {
+    type View = { questions: readonly { key: string; changedSinceBlueprint: boolean }[]; blueprint: { revision: number; document: BlueprintDocument } };
+    const read = async (): Promise<View> => call<View>('GET', `/api/plans/${planId}`);
+    const step = async (id: string) => (await read()).blueprint.document.flow?.steps.find((entry) => entry.id === id);
+    const idle = async (revision: number) => {
+      await expect.poll(async () => (await call<Conversation>('GET', `/api/plans/${planId}/messages`)).turn.state, { timeout: 5_000 }).toBe('idle');
+      expect((await read()).blueprint.revision).toBe(revision);
+    };
+    const planId = await startPlan();
+    await call('POST', `/api/plans/${planId}/messages`, { text: 'A household app.' });
+    await idle(1);
+
+    // Answered while her turn began, before her read: she draws the dashed step as decided.
+    const beforeRead = pausePlanTurn('read');
+    await call('POST', `/api/plans/${planId}/messages`, { text: 'Go on.' });
+    await beforeRead.reached;
+    await call('POST', `/api/plans/${planId}/questions/sign-in/answer`, { answer: { kind: 'keep' }, cardRevision: 1 });
+    beforeRead.release();
+    await idle(2);
+    expect(await step('add')).toMatchObject({ unsure: null, decidedBy: ['sign-in'] });
+    expect((await read()).questions.map((question) => [question.key, question.changedSinceBlueprint])).toEqual([['data-storage', false], ['sign-in', false]]);
+    // The owner changes it after: the step was drawn from the older answer.
+    await call('POST', `/api/plans/${planId}/questions/sign-in/answer`, { answer: { kind: 'your-call' }, cardRevision: 1 });
+    expect((await read()).questions.map((question) => [question.key, question.changedSinceBlueprint])).toEqual([['data-storage', false], ['sign-in', true]]);
+
+    // Answered after her read, before her write: a dashed step names only a
+    // card that waits, so it is drawn as decided, from an answer she did not read.
+    const afterRead = pausePlanTurn('write');
+    await call('POST', `/api/plans/${planId}/messages`, { text: 'And the list?' });
+    await afterRead.reached;
+    await call('POST', `/api/plans/${planId}/questions/data-storage/answer`, { answer: { kind: 'option', optionId: 'local' }, cardRevision: 1 });
+    afterRead.release();
+    await idle(3);
+    expect(await step('save')).toMatchObject({ unsure: null, decidedBy: ['data-storage'] });
+    expect((await read()).questions.map((question) => [question.key, question.changedSinceBlueprint])).toEqual([['data-storage', true], ['sign-in', false]]);
   });
 
   it('answers a message sent while she replies in a turn of its own, as the real planner does', async () => {

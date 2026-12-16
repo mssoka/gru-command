@@ -76,6 +76,15 @@ export interface PlanDeckOptions {
   /** The lines an earlier sitting left on its cards, from
    * `PlanDeckHandle.notices()`: an answer refused after it closed says so. */
   readonly notices?: Readonly<Record<string, CardNotice>>;
+  /** The card to open on, by key, in place of the first that waits: one
+   * the deck holds (a card that waits or is answered). */
+  readonly startAt?: string;
+  /** Whether the page draws the current Blueprint's flow diagram (the
+   * deck's root carries it as `data-flow`), so the end screen can offer it;
+   * `update` carries it again with every read. */
+  readonly hasFlow: boolean;
+  /** Close the deck and put the flow diagram in view. */
+  onShowFlow(): void;
   /** Record the answer: the page POSTs `/answer` with the card's
    * `cardRevision`. Reject with an Error carrying `code` to refuse. */
   onAnswer(question: PlanQuestionJson, answer: PlanAnswerJson, note: string | null): Promise<void>;
@@ -87,9 +96,10 @@ export interface PlanDeckOptions {
 
 export interface PlanDeckHandle {
   /** The page's cards again: new and changed cards merge in without moving
-   * the owner off the card on screen or losing an unsent note. A destroyed
-   * deck takes no more updates. */
-  update(questions: readonly PlanQuestionJson[]): void;
+   * the owner off the card on screen or losing an unsent note. `hasFlow` is
+   * whether the page draws the flow diagram now (a first flow can come in
+   * while the deck is up). A destroyed deck takes no more updates. */
+  update(questions: readonly PlanQuestionJson[], hasFlow: boolean): void;
   /** What the owner typed and has not sent, card by card: the page keeps
    * it for the next sitting (`PlanDeckOptions.drafts`). A deck destroyed
    * while a handler runs still settles it here (a question sent leaves the
@@ -193,8 +203,9 @@ class PlanDeck implements PlanDeckHandle {
     if (root.querySelector(':scope > .plan-deck') !== null) {
       throw new Error('mountPlanDeck: this element already holds a question deck; destroy that one first');
     }
-    this.state = createDeck(options.questions, options.drafts, options.notices);
+    this.state = createDeck(options.questions, options.drafts, options.notices, options.startAt ?? null);
     this.host.setAttribute('aria-label', `${PLANNER_NAME}'s questions on ${options.planName}`);
+    this.host.dataset['flow'] = String(options.hasFlow);
     this.dots.setAttribute('aria-hidden', 'true');
     this.live.setAttribute('role', 'status');
     this.live.setAttribute('aria-live', 'polite');
@@ -213,8 +224,9 @@ class PlanDeck implements PlanDeckHandle {
     this.render(false);
   }
 
-  update(questions: readonly PlanQuestionJson[]): void {
+  update(questions: readonly PlanQuestionJson[], hasFlow: boolean): void {
     if (this.destroyed) return;
+    this.host.dataset['flow'] = String(hasFlow);
     this.state = mergeQuestions(this.state, questions);
     if (this.animating) return; // the next card is drawn when the flight ends
     if (screenId(deckScreen(this.state)) === this.shownId) {
@@ -868,7 +880,7 @@ class PlanDeck implements PlanDeckHandle {
 export function mountPlanDeck(root: HTMLElement, options: PlanDeckOptions): PlanDeckHandle {
   const deck = new PlanDeck(root, options);
   return {
-    update: (questions) => deck.update(questions),
+    update: (questions, hasFlow) => deck.update(questions, hasFlow),
     drafts: () => deck.drafts(),
     notices: () => deck.notices(),
     asked: (question, text) => deck.asked(question, text),
