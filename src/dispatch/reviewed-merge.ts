@@ -587,7 +587,14 @@ export interface GhReviewedPort {
   laterRunsVerdict(input: { readonly repo: RepoRef; readonly sha: string; readonly branch: string }): Promise<'passed' | 'failed' | 'pending'>;
   /** An open or merged pull request from a `revert-<number>-` branch (the
    * Revert button's), among the repository's newest; null when none. */
-  findRevertPull(input: { readonly repo: RepoRef; readonly number: number }): Promise<{ readonly number: number; readonly url: string } | null>;
+  findRevertPull(input: { readonly repo: RepoRef; readonly number: number }): Promise<FoundRevert | null>;
+}
+
+/** A revert pull request GitHub knows, and whether it was merged. */
+export interface FoundRevert {
+  readonly number: number;
+  readonly url: string;
+  readonly merged: boolean;
 }
 
 const SHA = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/u;
@@ -690,7 +697,7 @@ export class GhReviewedApi implements GhReviewedPort {
     throw new GhApiError(`${label}: the answer carries no comparison status`);
   }
 
-  async findRevertPull(input: { readonly repo: RepoRef; readonly number: number }): Promise<{ readonly number: number; readonly url: string } | null> {
+  async findRevertPull(input: { readonly repo: RepoRef; readonly number: number }): Promise<FoundRevert | null> {
     const label = `reverts of ${repoFullName(input.repo)}#${input.number}`;
     const list = await ghApiJson(this.run, this.binary, label, input.repo.host,
       `repos/${input.repo.owner}/${input.repo.repo}/pulls?state=all&sort=created&direction=desc&per_page=100`);
@@ -703,7 +710,7 @@ export class GhReviewedApi implements GhReviewedPort {
       if (typeof ref !== 'string' || !ref.startsWith(`revert-${input.number}-`)) continue;
       if (typeof number !== 'number' || typeof url !== 'string' || !url.startsWith('https://')) continue;
       const merged = raw?.['merged_at'] !== null && raw?.['merged_at'] !== undefined;
-      if (raw?.['state'] === 'open' || merged) return { number, url };
+      if (raw?.['state'] === 'open' || merged) return { number, url, merged };
     }
     return null;
   }

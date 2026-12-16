@@ -235,7 +235,7 @@ export type AutoMergeLedger = Pick<
   | 'getNotification' | 'firstNotificationShownOn' | 'resolveOwnerDecision' | 'withdrawOwnerProposal' | 'countEvents'
   | 'listPendingDirectives' | 'listPendingRebriefs' | 'hasOpenDirectiveRecoveryHold'
   | 'listEventsByPayloadFieldNoCase' | 'latestEventsPerPayloadGroup' | 'latestEventByPayloadField'
-  | 'resolveNotificationById' | 'resolveNotificationsByIdPrefix' | 'getEvent'
+  | 'resolveNotificationById' | 'resolveNotificationsByIdPrefix' | 'listOpenNotificationsByKinds' | 'getEvent'
 >;
 
 export interface AutoMergeOptions {
@@ -1045,6 +1045,29 @@ export class AutoMerger implements AutoMergeStep {
     // right before a merge it holds the merge.
     if (await this.scanReverts(input, repo, repoName, branch)) this.revertsReadAt.set(key, this.now());
     pass.revertsScanned?.add(key);
+    await this.endRevertedUndoRows(input, repo);
+  }
+
+  /**
+   * Waits review round 2, L2: an unseen row that says Undo failed ends once
+   * a revert of that merge is merged, made with GitHub's Revert button, even
+   * when the setting changed meanwhile and the revert scan never read it.
+   */
+  private async endRevertedUndoRows(input: AutoMergeConsideration, repo: RepoRef): Promise<void> {
+    const host = this.requireReviewedHost();
+    const asked = new Set<string>();
+    for (const row of this.ledger.listOpenNotificationsByKinds([AUTO_MERGE_UNDO_FAILED_NOTICE])) {
+      if (row.ackedAt !== null) continue;
+      const parts = row.id.slice(AUTO_MERGE_UNDO_FAILED_NOTICE.length + 1).split(':');
+      const failed = payloadOf(this.ledger.getEvent(Number(parts.at(-1))));
+      const pr = failed?.['pr'];
+      if (failed === null || typeof pr !== 'number' || typeof failed['repo'] !== 'string' || failed['repo'].toLowerCase() !== repoFullName(repo).toLowerCase()) continue;
+      const prefix = row.id.slice(0, row.id.lastIndexOf(':') + 1);
+      if (asked.has(prefix)) continue;
+      asked.add(prefix);
+      const found = await input.call(`reverts of ${repoFullName(repo)}#${pr}`, () => host.findRevertPull({ repo, number: pr }));
+      if (found?.merged === true) this.ledger.resolveNotificationsByIdPrefix(prefix, 'revert-found');
+    }
   }
 
   /** Settle the checks on GC's merges since the setting: the newest until it

@@ -59,6 +59,7 @@ import {
   RevertScanGapError,
   stopCardId,
   type BranchCommit,
+  type FoundRevert,
   type GhReviewedPort,
   type RecordedAutoMerge,
 } from '../src/dispatch/reviewed-merge.js';
@@ -187,9 +188,9 @@ class FakeHost implements GhMergePort, GhReviewedPort {
     return { merged: true, sha: this.mergeCommits.shift() ?? MERGE_COMMIT, message: 'merged' };
   }
 
-  existingRevert: { readonly number: number; readonly url: string } | Error | null = null;
+  existingRevert: FoundRevert | Error | null = null;
 
-  async findRevertPull(input: { readonly repo: RepoRef; readonly number: number }): Promise<{ readonly number: number; readonly url: string } | null> {
+  async findRevertPull(input: { readonly repo: RepoRef; readonly number: number }): Promise<FoundRevert | null> {
     this.calls.push(`find reverts #${input.number}`);
     if (this.existingRevert instanceof Error) throw this.existingRevert;
     return this.existingRevert;
@@ -1304,6 +1305,37 @@ describe('Undo', () => {
     expect(r.host.merges()).toEqual(['merge #7', 'merge #8']);
   });
 
+  it('a revert merged with GitHub\'s Revert button ends the failure row, even after a new setting; an open one or a seen row does not ask', async () => {
+    const r = rig();
+    const { merger, id } = await merged(r);
+    r.host.revertAnswer = new GhApiError('revert: refused');
+    await expect(merger.undo(id)).rejects.toThrow('revert: refused');
+    const [row] = notices(r.ledger, 'merge.auto-undo-missing');
+    // The setting changes and comes back: the revert scan reads nothing.
+    r.merger({ config: { auto: 'low-risk', autoExplicit: true, repos: { app: 'low-risk' } } }).beginPass();
+    merger.beginPass();
+    const second = seedReady(r.ledger, { jobId: 'job-2', number: 8, head: H2 });
+    r.host.existingRevert = { number: 50, url: prUrl(50), merged: false };
+    await consider(merger, second, openPull(second, { headSha: H2 }));
+    expect(r.host.calls).toContain('find reverts #7');
+    expect(r.ledger.getNotification(row!.id)?.resolvedAt).toBeNull();
+    r.host.existingRevert = { number: 50, url: prUrl(50), merged: true };
+    merger.beginPass();
+    await consider(merger, second, openPull(second, { headSha: H2 }));
+    expect(r.ledger.getNotification(row!.id)).toMatchObject({ resolvedBy: 'revert-found' });
+    // A row the owner has seen is not asked about.
+    const quiet = rig();
+    const done = await merged(quiet);
+    quiet.host.revertAnswer = new GhApiError('revert: refused');
+    await expect(done.merger.undo(done.id)).rejects.toThrow('revert: refused');
+    quiet.ledger.ackNotification(notices(quiet.ledger, 'merge.auto-undo-missing')[0]!.id, 'web');
+    const finds = quiet.host.calls.filter((call) => call === 'find reverts #7').length;
+    const next = seedReady(quiet.ledger, { jobId: 'job-2', number: 8, head: H2 });
+    done.merger.beginPass();
+    await consider(done.merger, next, openPull(next, { headSha: H2 }));
+    expect(quiet.host.calls.filter((call) => call === 'find reverts #7')).toHaveLength(finds);
+  });
+
   it('merging the revert Undo opened does not stop GC again', async () => {
     const r = rig();
     const { merger, id } = await merged(r);
@@ -1322,7 +1354,7 @@ describe('Undo', () => {
   it('a revert already there (GitHub opened it before a crash cut off GC\'s record) is used, never a second one', async () => {
     const r = rig();
     const { merger, id } = await merged(r);
-    r.host.existingRevert = { number: 99, url: prUrl(99) };
+    r.host.existingRevert = { number: 99, url: prUrl(99), merged: false };
     expect(await merger.undo(id)).toEqual({ revertNumber: 99, revertUrl: prUrl(99), already: true });
     expect(r.host.calls.filter((call) => call.startsWith('revert'))).toEqual([]);
     expect(allEvents(r.ledger, AUTO_MERGE_UNDO_OPENED_EVENT)).toEqual([expect.objectContaining({ revert_pr: 99, found: true })]);
@@ -1398,8 +1430,8 @@ describe('GitHub, for the default branch and the revert', () => {
     const find = async (pulls: readonly Readonly<Record<string, unknown>>[]): Promise<unknown> =>
       new GhReviewedApi(runner([pulls]).run).findRevertPull({ repo: REPO, number: 7 });
     expect(await find([pull(30, 'revert-7-feature', 'closed', false)])).toBeNull();
-    expect(await find([pull(30, 'revert-7-feature', 'closed', false), pull(29, 'revert-7-feature-1', 'open', false)])).toEqual({ number: 29, url: prUrl(29) });
-    expect(await find([pull(28, 'revert-7-feature', 'closed', true)])).toEqual({ number: 28, url: prUrl(28) });
+    expect(await find([pull(30, 'revert-7-feature', 'closed', false), pull(29, 'revert-7-feature-1', 'open', false)])).toEqual({ number: 29, url: prUrl(29), merged: false });
+    expect(await find([pull(28, 'revert-7-feature', 'closed', true)])).toEqual({ number: 28, url: prUrl(28), merged: true });
     // Another pull request's revert, or a branch that only starts alike, is not it.
     expect(await find([pull(27, 'revert-70-feature', 'open', false), pull(26, 'my-revert-7-x', 'open', false)])).toBeNull();
   });
