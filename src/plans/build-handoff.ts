@@ -409,6 +409,11 @@ interface Effect {
  * is given up, with nothing changed. It reads only GC's own records. */
 const PREVIEW_TIMEOUT_MS = 60_000;
 
+/** Lets the service do other work between the long steps of a press: a
+ * timer, so its I/O and timers run too (an immediate can run straight
+ * after an I/O callback). The transaction checks again whatever changed. */
+const breathe = (): Promise<void> => new Promise((resolve) => { setTimeout(resolve, 0); });
+
 function overtaken(planName: string): BuildHandoffError {
   return new BuildHandoffError('build_overtaken', `Another approval of ${planName} went through a moment ago: read the plan again, then approve what is left.`);
 }
@@ -604,6 +609,7 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
   function stillAsRead(planId: string, revision: number): void {
     notBusy();
     const view = ledger.getPlanView(planId);
+    if (view.plan.status === 'archived') throw new PlanError('plan_archived', `plan "${view.plan.name}" is archived and takes no more changes`);
     const latest = view.blueprint?.revision ?? 0;
     if (latest !== revision) {
       throw new BuildHandoffError('build_stale', `Margo wrote version ${latest} a moment ago: read it, then approve it.`, { revision: latest, changes: [] });
@@ -773,6 +779,7 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
     let records: PlanApprovalRecords | null = null;
     let added: readonly PlanHandOver[] = [];
     if (planned.selection.length > 0) {
+      await breathe();
       const intakeId = planIntakeId(planId, approvalId);
       const capture = planBuildCapture(source);
       let proposal: Awaited<ReturnType<IntakeService['previewPlan']>>;
@@ -784,6 +791,7 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
         }
         throw refused(error);
       }
+      await breathe();
       try {
         records = options.approval.preparePlan({ repoPath: repo.path, intakeId, requestId: approvalId, revisionId: proposal.revisionId, expectedToken: null, selected: planned.selection }, accepted);
       } catch (error) {
@@ -798,6 +806,7 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
         return { key, title: entry.title, entryId: entry.id, identity: planEntryIdentity(entry.briefing), prerequisites: entry.prerequisites.map((prerequisite) => prerequisite.id), approvalId };
       });
     }
+    await breathe();
     const prepared = records;
     const inPlan = new Set(keys);
     const fingerprint = (effect: Effect, given: Accepted): string => canonical({
@@ -887,7 +896,7 @@ function queuedWords(heists: readonly HandedOver[]): string | null {
 /** A write of an approval's transaction that failed: all of it rolled
  * back, so the same approval goes through when it is sent again. */
 function interrupted(error: unknown, planName: string): unknown {
-  if (error instanceof BuildHandoffError) return error;
+  if (error instanceof BuildHandoffError || (error instanceof PlanError && error.code === 'plan_archived')) return error;
   if (error instanceof PlanError && error.code === 'build_approved_since') return overtaken(planName);
   return new BuildHandoffError('build_interrupted', 'GC was interrupted while handing the heists over, and nothing changed: approve again.', {}, undefined, error);
 }

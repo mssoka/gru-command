@@ -470,6 +470,15 @@ describe('the owner approves the build, and intake and the pipeline take it', ()
       return proposal;
     });
     expect(await h.approve(planId, ['quick-add'])).toMatchObject({ status: 409, body: { error: 'build_stale', detail: 'Margo wrote version 3 a moment ago: read it, then approve it.', revision: 3 } });
+    // Nor once the plan is archived meanwhile.
+    const other = h.agreedPlan();
+    vi.spyOn(h.intake, 'previewPlan').mockImplementationOnce(async (input) => {
+      const proposal = await preview(input);
+      h.ledger.archivePlan(other);
+      return proposal;
+    });
+    expect(await h.approve(other, ['shared-list'])).toMatchObject({ status: 409, body: { error: 'plan_archived' } });
+    expect(h.ledger.listPipelineEntries().filter((entry) => entry.title === 'Shared list')).toHaveLength(1);
     expect({ ...(written(h, planId) as object), events: null }).toEqual({ ...(before as object), events: null });
     writeVersion(h, planId, (doc) => ({ ...doc, build: heistsWith('quick-add', (heist) => ({ ...heist, goal: 'One scan adds it to the shared list.' })) }));
     // A preview that never answers is given up, and the next approval of
@@ -518,6 +527,34 @@ describe('the owner approves the build, and intake and the pipeline take it', ()
       expect([entry.briefing, h.ledger.effectiveContract(`${entry.id}-job`)!.text].join('\n'), entry.title).not.toMatch(/Basket/u);
     }
     expect(h.ledger.listPipelineEntries().map((entry) => entry.title)).toContain(BLUEPRINT_FILE_TITLE);
+  });
+
+  it('lets the service do other work between the preview, the records and the write (#721)', async () => {
+    const h = await fixture();
+    const planId = h.agreedPlan();
+    const order: string[] = [];
+    // Work that comes in as each long step ends, as a request or a timer would.
+    const other = (): void => { setTimeout(() => { order.push('other work'); }, 0); };
+    const preview = h.intake.previewPlan.bind(h.intake);
+    vi.spyOn(h.intake, 'previewPlan').mockImplementationOnce(async (input) => {
+      const proposal = await preview(input);
+      other();
+      return proposal;
+    });
+    const prepare = h.approval.preparePlan.bind(h.approval);
+    vi.spyOn(h.approval, 'preparePlan').mockImplementationOnce((...args) => {
+      order.push('records');
+      const records = prepare(...args);
+      other();
+      return records;
+    });
+    const write = h.pipeline.atomically.bind(h.pipeline);
+    vi.spyOn(h.pipeline, 'atomically').mockImplementationOnce(((work: () => unknown) => {
+      order.push('write');
+      return write(work as never);
+    }) as never);
+    expect((await h.approve(planId, ALL)).status).toBe(200);
+    expect(order).toEqual(['other work', 'records', 'other work', 'write']);
   });
 
   it('lets no pass in between: with a minion free, the entry an approval replaces is cancelled, never started beside its replacement (#721)', async () => {
