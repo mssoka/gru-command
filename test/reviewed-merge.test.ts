@@ -652,6 +652,42 @@ describe('one at a time: the next merge waits for the checks on GC\'s last one',
     expect(after.host.calls.filter((call) => call === 'checks eeee')).toHaveLength(2);
   });
 
+  it('GC\'s merge is watched with no lane to bring it up: failed checks stop GC; a merge older than 7 days or watched this pass is not read again', async () => {
+    const r = rig();
+    r.host.checks.set(MERGE_COMMIT, { checkRuns: [RUNNING], checkRunTotal: 1, statuses: [], statusTotal: 0 });
+    const first = seedReady(r.ledger, { jobId: 'job-1', number: 7 });
+    let now = Date.now();
+    const merger = r.merger({ now: () => now });
+    await consider(merger, first, openPull(first));
+    expect(allEvents(r.ledger, 'merge.auto-merged')).toEqual([expect.objectContaining({ pr: 7, branch: 'main' })]);
+    const call = async <T>(_label: string, work: () => Promise<T>): Promise<T> => work();
+    // Watched by a lane this pass (its checks still running): not read again.
+    const pass = merger.beginPass();
+    await consider(merger, first, openPull(first), pass);
+    expect(r.host.calls.filter((entry) => entry === `checks ${MERGE_COMMIT.slice(0, 4)}`)).toHaveLength(1);
+    await merger.watchRepositories(pass, call, () => 50);
+    expect(r.host.calls.filter((entry) => entry === `checks ${MERGE_COMMIT.slice(0, 4)}`)).toHaveLength(1);
+    // With no lane at all, the next pass reads it and stops GC.
+    const quiet = rig();
+    quiet.host.checks.set(MERGE_COMMIT, { checkRuns: [FAILED], checkRunTotal: 1, statuses: [], statusTotal: 0 });
+    const merging = seedReady(quiet.ledger, { jobId: 'job-1', number: 7 });
+    const alone = quiet.merger({ now: () => now });
+    await consider(alone, merging, openPull(merging));
+    expect(currentStop(quiet.ledger, REPO)).toBeNull();
+    await alone.watchRepositories(alone.beginPass(), call, () => 50);
+    expect(quiet.host.calls).toContain(`checks ${MERGE_COMMIT.slice(0, 4)}`);
+    expect(currentStop(quiet.ledger, REPO)?.payload).toMatchObject({ reason: 'main_red_after_merge', merge_commit: MERGE_COMMIT });
+    // A merge older than 7 days is not watched this way.
+    const old = rig();
+    const oldLane = seedReady(old.ledger, { jobId: 'job-1', number: 7 });
+    const late = old.merger({ now: () => now });
+    await consider(late, oldLane, openPull(oldLane));
+    now += 7 * 24 * 60 * 60 * 1000 + 60_000;
+    const calls = old.host.calls.length;
+    await late.watchRepositories(late.beginPass(), call, () => 50);
+    expect(old.host.calls.slice(calls)).toEqual([]);
+  });
+
   it('a cancelled run on GC\'s merge decides nothing: only that workflow\'s next finished run on a later commit does', async () => {
     const CANCELLED: GhCheckRun = { name: 'test', status: 'completed', conclusion: 'cancelled', url: null };
     async function cancelledThen(later: 'passed' | 'failed'): Promise<Rig> {

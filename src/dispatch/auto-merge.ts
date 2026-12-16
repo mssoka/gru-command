@@ -222,10 +222,12 @@ export interface AutoMergePass {
   readonly revertsScanned?: Set<string>;
 }
 
-/** The step the GitHub signal poll calls for every observed lane. */
+/** The step the GitHub signal poll calls for every observed lane, then
+ * once for the repositories no lane brought up. */
 export interface AutoMergeStep {
   beginPass(): AutoMergePass;
   consider(pass: AutoMergePass, input: AutoMergeConsideration): Promise<void>;
+  watchRepositories(pass: AutoMergePass, call: AutoMergeConsideration['call'], callsLeft: () => number): Promise<void>;
 }
 
 export type AutoMergeLedger = Pick<
@@ -888,6 +890,9 @@ export class AutoMerger implements AutoMergeStep {
       payload: {
         head, pr: pr.number, url: pr.url, repo: repoFullName(lane.repo), host: lane.repo.host, repo_name: input.repoName, mode: input.mode,
         merge_commit_sha: input.merge_commit_sha,
+        // The main branch it went into: GC's merge is watched by it after
+        // its lane is gone (review round 2).
+        ...(pr.defaultBranch !== undefined && pr.defaultBranch !== null ? { branch: pr.defaultBranch } : {}),
         ...(pr.title !== undefined ? { title: pr.title.slice(0, 300) } : {}),
         ...(input.seenAfterRestart === true ? { seen_after_restart: true } : {}),
       },
@@ -1029,6 +1034,40 @@ export class AutoMerger implements AutoMergeStep {
     } catch (error) {
       if (!(error instanceof GhApiError) || error instanceof GhBudgetExceededError || error instanceof GhRateLimitedError) throw error;
       this.log('warn', 'automatic merge: watching the main branch failed; trying again next pass', { repo: repoFullName(input.lane.repo), error: error.message.slice(0, 300) });
+    }
+  }
+
+  /**
+   * Review round 2 (what waits): a `"reviewed"` repository where GC merged in
+   * the last 7 days is watched each pass even when no open lane with a pull
+   * request brought it up (the merged job's lane is gone once it merged), so
+   * failed checks, a revert or a lost merge still stop GC there at once.
+   */
+  async watchRepositories(pass: AutoMergePass, call: AutoMergeConsideration['call'], callsLeft: () => number): Promise<void> {
+    const config = this.config();
+    for (const repoName of this.managedRepos()) {
+      if (mergeSettingFor(config, repoName).mode !== 'reviewed') continue;
+      const merged = this.ledger.latestEventByPayloadField(AUTO_MERGE_MERGED_EVENT, 'repo_name', repoName);
+      const payload = payloadOf(merged);
+      if (merged === null || payload === null || merged.seq <= (latestSetting(this.ledger, repoName)?.seq ?? 0)) continue;
+      if (this.now() - Date.parse(merged.ts) >= LOST_MERGE_WATCH_MS) continue;
+      const url = typeof payload['url'] === 'string' ? parseGitHubPrUrl(payload['url']) : null;
+      const branch = payload['branch'];
+      if (url === null || typeof branch !== 'string' || branch === '') continue;
+      const repo: RepoRef = { host: url.host, owner: url.owner, repo: url.repo };
+      const repoKey = `${repo.host}/${repoFullName(repo)}`;
+      if (pass.repositoriesWatched?.has(repoKey) === true) continue;
+      pass.repositoriesWatched?.add(repoKey);
+      const input: AutoMergeConsideration = {
+        lane: { jobId: merged.jobId ?? '', repo, branch, prNumber: url.number, prUrl: payload['url'] as string },
+        pull: null, call, callsLeft,
+      };
+      try {
+        await this.watchRepository(pass, input, repoName, branch, false);
+      } catch (error) {
+        if (!(error instanceof GhApiError) || error instanceof GhBudgetExceededError || error instanceof GhRateLimitedError) throw error;
+        this.log('warn', 'automatic merge: watching the main branch failed; trying again next pass', { repo: repoFullName(repo), error: error.message.slice(0, 300) });
+      }
     }
   }
 

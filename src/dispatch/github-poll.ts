@@ -1354,6 +1354,10 @@ export class GitHubSignalPoll {
           }
         }
       }
+      // #712: GC's own recent merges are watched with no lane to bring them up.
+      if (this.autoMerge !== null && mergePass !== null) {
+        await this.autoMerge.watchRepositories(mergePass, (label, work) => this.call(budget, label, work), () => budget.limit - budget.used);
+      }
     } catch (error) {
       if (!(error instanceof GhBudgetExceededError) && !(error instanceof GhRateLimitedError)) throw error;
       if (error instanceof GhBudgetExceededError) {
