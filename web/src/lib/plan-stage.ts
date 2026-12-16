@@ -129,6 +129,15 @@ export function buildReadyWords(build: BuildSummary | null | undefined): string 
   return `${build.ready} ready for you to merge`;
 }
 
+/** "1 stopped, 2 held" when heists of the build stopped (failed) or are
+ * held, null otherwise: the band shows it in coral beside the ready count,
+ * so a build that can't go on never reads as merely slow. */
+export function buildStoppedWords(build: BuildSummary | null | undefined): string | null {
+  if (build === null || build === undefined) return null;
+  const parts = [build.failed > 0 ? `${build.failed} stopped` : null, build.held > 0 ? `${build.held} held` : null].filter((part) => part !== null);
+  return parts.length === 0 ? null : parts.join(', ');
+}
+
 type StepLook = Pick<PlanStepView, 'state' | 'tone' | 'word'>;
 
 /**

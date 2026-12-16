@@ -3183,14 +3183,27 @@ body {
   color: var(--muted);
 }
 
-/* "1 ready for you to merge" (#693 phase 3): green, the colour of a pull
-   request one step from the owner, on its own line under the name. */
-.board-plan__ready {
+/* Under the name, on a line of their own (#693 phase 3): "1 ready for you
+   to merge" in green, the colour of a pull request one step from the
+   owner, and "1 stopped, 2 held" in coral beside it. */
+.board-plan__notes {
   grid-column: 1;
   flex-basis: 100%;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
   justify-self: start;
+}
+
+.board-plan__ready {
   max-width: max-content;
   background: var(--done);
+  color: var(--on-state);
+}
+
+.board-plan__stopped {
+  max-width: max-content;
+  background: var(--alert);
   color: var(--on-state);
 }
 

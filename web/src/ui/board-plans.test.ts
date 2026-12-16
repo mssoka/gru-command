@@ -105,7 +105,7 @@ describe('the PLANS band', () => {
     expect(band().previousElementSibling?.id).toBe('board-owner');
     expect(band().hidden).toBe(false);
     expect(band().getAttribute('aria-labelledby')).toBe('board-plans-head');
-    expect(document.getElementById('board-plans-head')?.textContent).toBe('PLANS7 in planning');
+    expect(document.getElementById('board-plans-head')?.textContent).toBe('PLANS7 plans');
     expect(rows().map((row) => row.dataset.planId)).toEqual(['pantry', 'quiet-1', 'agreed', 'phase-one', 'quiet-2']);
     const [pantry, garden, invoice, notes] = rows();
     // Decide: Margo drafts on beside the cards that wait, in coral with
@@ -162,11 +162,27 @@ describe('the PLANS band', () => {
     expect(buildChip('approvable')).toBe('build:now:work:Build plan, ready for you');
     expect(buildChip('no-build')).toBe('build:now:work:Build plan, next up');
     expect(band().querySelectorAll('[title]')).toHaveLength(0);
+    // The plans are counted as plans, built or not.
+    expect(document.getElementById('board-plans-head')?.textContent).toBe('PLANS5 plans');
+    // Heists that stopped or are held say so in coral beside the ready
+    // count, seen and heard alike; a build with none says nothing.
+    view.render(snapshot([
+      plan('stuck', { name: 'Pantry Pal', ...agreed, build: build({ merged: 0, ready: 1, failed: 1, held: 2 }), updatedAt: minutesAgo(1) }),
+      plan('held', { name: 'Bakery', ...agreed, build: build({ held: 1 }), updatedAt: minutesAgo(2) }),
+      plan('fine', { name: 'Physio', ...agreed, build: build({}), updatedAt: minutesAgo(3) }),
+    ]));
+    const notes = (id: string): string[] => [...row(id).querySelectorAll('.board-plan__notes > .pp-chip')].map((chip) => `${chip.className.replace('pp-chip board-plan__', '')}:${heard(chip as HTMLElement)}`);
+    expect(notes('stuck')).toEqual(['ready:1 ready for you to merge', 'stopped:1 stopped, 2 held']);
+    expect(notes('held')).toEqual(['stopped:1 held']);
+    expect(notes('fine')).toEqual([]);
+    expect(document.getElementById('board-plans-head')?.textContent).toBe('PLANS3 plans');
     // A build GC can't read says so, seen and heard, and offers nothing.
     view.render(snapshot([plan('unreadable', { name: 'Ledger', ...agreed, build: build({ total: 0, merged: 0, started: false, unreadable: true }), updatedAt: minutesAgo(1) })]));
     expect(heard(row('unreadable').querySelector<HTMLElement>('[data-step="build"]')!)).toBe('Build plan, GC can\'t tell how it stands');
     expect(row('unreadable').querySelector('[data-step="build"] .board-plan__mark')?.textContent).toBe(' · GC can\'t tell how it stands');
     expect(row('unreadable').querySelector('.board-plan__ready')).toBeNull();
+    expect(row('unreadable').querySelector('.board-plan__stopped')).toBeNull();
+    expect(document.getElementById('board-plans-head')?.textContent).toBe('PLANS1 plan');
     expect(band().querySelectorAll('[title]')).toHaveLength(0);
   });
 
@@ -219,7 +235,7 @@ describe('the PLANS band', () => {
     // Every plan in planning counts, not only the five the band shows.
     view.render(snapshot(['a', 'b', 'c', 'd', 'e', 'f', 'g'].map((id) => plan(id))));
     expect(document.querySelector('#board-nav .board-nav__link[data-nav="plans"]')?.textContent).toBe('Plans7');
-    expect(document.getElementById('board-plans-head')?.textContent).toBe('PLANS7 in planning');
+    expect(document.getElementById('board-plans-head')?.textContent).toBe('PLANS7 plans');
   });
 
   it('is hidden with no plan and when the server sends no plans block, and says so when it could not read them', () => {

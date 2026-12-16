@@ -238,7 +238,9 @@ and — as the last-attached handler — terminates unclaimed upgrade paths
   counts them ("Build plan · 2 of 8 merged", ticked green once all are; a
   screen reader hears "Build plan, 2 of 8 merged", once), and a plan with
   a heist Perkins passed that waits for the owner's merge says so in green
-  under its steps ("1 ready for you to merge"). A build GC can't read says
+  under its steps ("1 ready for you to merge"), and beside it, in coral,
+  the heists that stopped or are held ("1 stopped, 2 held"). The band's
+  head counts the plans ("4 plans"), built or not. A build GC can't read says
   "Build plan · GC can't tell how it stands" and nothing more. Then
   **All plans** (`/plan`) and `+N more` past five. In IN FLIGHT, a heist
   of a plan names it in its row ("📐 Pantry Pal"), a link to the plan. The stage is Decide while a card waits (parked ones too),

@@ -164,7 +164,7 @@ test('the band counts the build: ready for you, then "2 of 5 merged" with "1 rea
   await expect(row.locator('.board-plan__ready')).toHaveCount(0);
 });
 
-test('a phone-width band keeps the build count and the green line whole', async ({ page, context, request }) => {
+test('a phone-width band keeps the build count, the green line and the coral one whole', async ({ page, context, request }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await pair(page);
   const room = await context.newPage();
@@ -172,15 +172,32 @@ test('a phone-width band keeps the build count and the green line whole', async 
   await approveAll(request, planId);
   await control(request, '/__plan-build-state?key=shared-list&state=merged');
   await control(request, '/__plan-build-state?key=barcode-scanning&state=ready-to-merge');
+  await control(request, '/__plan-build-state?key=live-updates&state=failed');
+  await control(request, '/__plan-build-state?key=quick-add&state=held');
   await control(request, '/__pulse');
   const row = page.locator('#board-plans .board-plan');
   await expect(row.locator('[data-step="build"] .board-plan__mark')).toHaveText('· 1 of 5 merged');
+  await expect(page.locator('#board-plans-head')).toHaveText('PLANS1 plan');
   const ready = row.locator('.board-plan__ready');
   await expect(ready).toHaveText('1 ready for you to merge');
-  for (const element of [row, row.locator('[data-step="build"]'), ready]) {
+  // What stopped or is held stands beside it, in coral.
+  const stopped = row.locator('.board-plan__stopped');
+  await expect(stopped).toHaveText('1 stopped, 1 held');
+  const coral = await page.evaluate(() => {
+    const probe = document.createElement('span');
+    probe.style.backgroundColor = 'var(--alert)';
+    document.body.append(probe);
+    const colour = getComputedStyle(probe).backgroundColor;
+    probe.remove();
+    return colour;
+  });
+  await expect(stopped).toHaveCSS('background-color', coral);
+  for (const element of [row, row.locator('[data-step="build"]'), ready, stopped]) {
     const cut = await element.evaluate((node) => node.scrollWidth - node.clientWidth);
     expect(cut).toBeLessThanOrEqual(0);
   }
-  const box = await ready.boundingBox();
-  expect(box !== null && box.x >= 0 && box.x + box.width <= 390).toBe(true);
+  for (const chip of [ready, stopped]) {
+    const box = await chip.boundingBox();
+    expect(box !== null && box.x >= 0 && box.x + box.width <= 390).toBe(true);
+  }
 });

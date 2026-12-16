@@ -334,7 +334,9 @@ The band shows each step's name, a tick once passed, the count while
 cards wait, and the build's count once it started ("Build plan · 2 of 8
 merged"); the words follow for a screen reader, who hears them once. A
 plan with a heist ready for the owner to merge says so under its steps,
-in green: "1 ready for you to merge". In IN FLIGHT, a heist of a plan
+in green: "1 ready for you to merge"; beside it, in coral, what stopped or
+is held: "1 stopped, 2 held" (`failed` and `held` of the build's numbers),
+so a build that can't go on never reads as merely slow. In IN FLIGHT, a heist of a plan
 names it ("📐 Pantry Pal"), and the name opens the plan. A name stored before
 names needed a visible character is drawn as "A plan with no name", and as
 "a plan with no name" inside a sentence (FOR YOU's row, its button's title,

@@ -123,6 +123,7 @@ import {
   planStage,
   planStepTable,
   buildReadyWords,
+  buildStoppedWords,
   plansBand,
   plansBandShown,
   questionCount,
@@ -1790,7 +1791,9 @@ export class BoardView {
     }
     mount.dataset.state = 'listed';
     const count = el('span', 'board-band__count lbl');
-    count.append(el('span', 'num board-band__count-num', String(plans.length)), document.createTextNode(' in planning'));
+    // "4 plans": a plan being built or built stays on the band, so the
+    // count names them as plans, not as plans in planning.
+    count.append(el('span', 'num board-band__count-num', String(plans.length)), document.createTextNode(plans.length === 1 ? ' plan' : ' plans'));
     head.append(count);
     const band = plansBand(plans);
     const rows = el('ul', 'board-plans__rows');
@@ -1841,9 +1844,16 @@ export class BoardView {
     }
     row.append(name, stages);
     // A heist that waits for the owner's merge (#693 phase 3): said in
-    // green, the colour of a pull request ready to merge.
+    // green, the colour of a pull request ready to merge; beside it, in
+    // coral, the heists that stopped or are held.
     const ready = buildReadyWords(plan.build);
-    if (ready !== null) row.append(el('span', 'pp-chip board-plan__ready', ready));
+    const stopped = buildStoppedWords(plan.build);
+    if (ready !== null || stopped !== null) {
+      const notes = el('div', 'board-plan__notes');
+      if (ready !== null) notes.append(el('span', 'pp-chip board-plan__ready', ready));
+      if (stopped !== null) notes.append(el('span', 'pp-chip board-plan__stopped', stopped));
+      row.append(notes);
+    }
     return row;
   }
 
