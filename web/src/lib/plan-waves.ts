@@ -309,7 +309,7 @@ export const WAVES_TOGETHER_NOTE = 'Heists in one column may run at the same tim
 /** What holds a heist back: an answer the owner owes, Margo redrawing it
  * with one, the answers too long for a minion, the heist too large, or the
  * whole plan too long to hand over in one piece. */
-export type HeldBy = 'answer' | 'redraw' | 'answers' | 'too-large' | 'plan';
+export type HeldBy = 'answer' | 'redraw' | 'answers' | 'too-large' | 'plan' | 'setup';
 
 /** On its own card, and after "which" on a card that waits for it. */
 const HELD_WORDS: Readonly<Record<HeldBy, { readonly own: string; readonly which: string }>> = {
@@ -318,6 +318,7 @@ const HELD_WORDS: Readonly<Record<HeldBy, { readonly own: string; readonly which
   answers: { own: 'Waits until the answers are folded into the Blueprint.', which: 'waits until the answers are folded into the Blueprint' },
   'too-large': { own: `Too much for one minion: ask ${PLANNER_NAME} to split it.`, which: 'is too much for one minion' },
   plan: { own: 'Waits until the Blueprint is shorter.', which: 'waits until the Blueprint is shorter' },
+  setup: { own: `Waits for ${PLANNER_NAME} to start the plan with one heist that sets the new repository up.`, which: `waits for ${PLANNER_NAME} to start the plan with one heist that sets the new repository up` },
 };
 
 /**
@@ -352,7 +353,7 @@ export function blockedTicks(build: BuildPlan, held: ReadonlyMap<string, HeldBy>
   return out;
 }
 
-const HELD_RANK: Readonly<Record<HeldBy, number>> = { answer: 0, 'too-large': 1, answers: 2, plan: 3, redraw: 4 };
+const HELD_RANK: Readonly<Record<HeldBy, number>> = { answer: 0, 'too-large': 1, answers: 2, plan: 3, redraw: 4, setup: 5 };
 
 /** Which heists are held back, and by what: the cards' holds and GC's
  * limits. One the owner can act on says so first. */
@@ -367,6 +368,7 @@ export function heldHeists(holds: readonly Pick<BuildHold, 'reason' | 'heists'>[
     if (limit.kind === 'heist') for (const key of limit.heists) hold(key, 'too-large');
     if (limit.kind === 'answers') for (const key of limit.heists) hold(key, 'answers');
     if (limit.kind === 'plan') for (const key of limit.heists) hold(key, 'plan');
+    if (limit.kind === 'setup') for (const key of limit.heists) hold(key, 'setup');
   }
   return out;
 }
@@ -388,6 +390,9 @@ export interface ApproveFacts {
   readonly turn: 'idle' | 'queued' | 'thinking';
   readonly agreed: boolean;
   readonly repo: string | null;
+  /** A plan GC creates a repository for: why its name can't be used yet,
+   * null when it can. Absent when GC does not create one. */
+  readonly newRepo?: string | null;
   /** The build view GC sent is of the version on screen. */
   readonly sameVersion: boolean;
   readonly ticked: number;
@@ -405,9 +410,10 @@ export interface ApproveFacts {
 export function approveWait(facts: ApproveFacts): string | null {
   if (facts.turn === 'thinking') return `${PLANNER_NAME} is working on the plan. Approve once she has finished, so what you approve is what you read.`;
   if (facts.turn === 'queued') return `${PLANNER_NAME} is about to work on the plan. Approve once she has finished, so what you approve is what you read.`;
-  if (facts.repo === null) return `${facts.planName} has no repository yet, so its build can't start.`;
+  if (facts.repo === null && facts.newRepo === undefined) return `${facts.planName} has no repository yet, so its build can't start.`;
   if (!facts.sameVersion) return 'Reading the newest version…';
   if (!facts.agreed) return `This is a draft: agree the Blueprint with ${PLANNER_NAME} first, then approve its build plan.`;
+  if (facts.repo === null && facts.newRepo !== undefined && facts.newRepo !== null) return facts.newRepo;
   if (facts.ticked === 0 && !facts.alsoDoes) return facts.tickable === 0 ? 'Nothing can be approved yet: what holds it back is said above.' : 'Tick at least one heist to approve it.';
   return null;
 }

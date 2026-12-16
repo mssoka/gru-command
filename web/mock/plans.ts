@@ -41,15 +41,18 @@ import type {
   PlanMarkJson,
   PlanMessageAboutJson,
   PlanMessageJson,
+  PlanNewRepositoryJson,
   PlanQuestionJson,
   PlanRecordJson,
+  PlanRepoCheckJson,
+  PlanRepoStep,
   PlanStreamEventJson,
   PlanSummaryJson,
   PlanTurnJson,
   PlanViewQuestionJson,
 } from '../src/lib/plan-client.js';
 import { hasVisibleCharacters } from '../src/lib/visible-text.js';
-import { PANTRY_BUILD, PANTRY_ONE_HEIST_BUILD, pantryPalDocument, pantryWideBuild } from './plan-examples.js';
+import { PANTRY_BUILD, PANTRY_NEW_REPO_BUILD, PANTRY_ONE_HEIST_BUILD, pantryPalDocument, pantryWideBuild } from './plan-examples.js';
 
 const PREFIX = '/api/plans';
 const DELTA_MS = Number(process.env.GRU_MOCK_PLAN_DELTA_MS ?? 40);
@@ -79,6 +82,9 @@ interface MockPlan {
   handed: Map<string, MockHanded>;
   /** The build plan (its sha256) the repository's copy of the Blueprint reads as. */
   copyFor: string | null;
+  /** The repository GC creates for it (new-repository mode): the step it is
+   * on, how the newest try failed, what it created. */
+  repository?: { -readonly [K in keyof PlanNewRepositoryJson]: PlanNewRepositoryJson[K] };
 }
 
 interface MockHanded {
@@ -105,6 +111,11 @@ let buildRepo: string | null = null;
 let buildSize: 1 | 5 | 30 = 5;
 const buildStates = new Map<string, HeistState>();
 let refuseNext: string | null = null;
+/** New-repository mode (POST /__plan-new-repo): a plan without a repository
+ * starts with a set-up heist, and its approval creates one, a step each
+ * `slowMs`; `fail` makes the next try fail at its step, `taken` names what
+ * the host has already. Off, a plan without a repository can't be built. */
+let newRepo: { slowMs: number; fail: { step: PlanRepoStep; words: string } | null; readonly taken: Set<string> } | null = null;
 /** The test's word for how a heist stands, over what the approvals say. */
 const buildHandovers = new Map<string, PlanHandover>();
 /** Heists the test says a newer version dropped, on every plan. */
@@ -225,7 +236,7 @@ function currentDocument(entry: MockPlan): BlueprintDocument | null {
 function writeBlueprint(entry: MockPlan, sent: unknown): void {
   let document: BlueprintDocument;
   try {
-    document = parseBlueprintDocument(sent, { previous: currentDocument(entry), cards: entry.questions });
+    document = parseBlueprintDocument(sent, { previous: currentDocument(entry), cards: entry.questions, setUpFirst: newRepo !== null && (entry.record.repo === null || (entry.repository?.created ?? null) !== null) });
   } catch (error) {
     if (error instanceof BlueprintDocumentError) throw new Error(`the mock planner wrote a document GC would refuse: ${error.message}`);
     throw error;
@@ -384,7 +395,7 @@ async function serveTurn(entry: MockPlan, mine: number): Promise<boolean> {
       shape: agrees ? 'agreed' : current.shape,
       // Her build plan, drafted from her second turn on (roles/margo.md,
       // "The build plan").
-      build: current.build ?? (buildSize === 1 ? PANTRY_ONE_HEIST_BUILD : buildSize === 30 ? pantryWideBuild() : PANTRY_BUILD),
+      build: current.build ?? (newRepo !== null && repoOf(entry) === null ? PANTRY_NEW_REPO_BUILD : buildSize === 1 ? PANTRY_ONE_HEIST_BUILD : buildSize === 30 ? pantryWideBuild() : PANTRY_BUILD),
       sections: { ...current.sections, what: `${current.sections.what}\n\n**Notes from you:** ${notes}` },
       assumptions: current.assumptions.map((assumption) => ({ ...assumption, says: reworded.get(assumption.key) ?? assumption.says })),
       flow: current.flow === null ? null : {
@@ -531,8 +542,14 @@ async function handle(req: IncomingMessage, res: ServerResponse, url: URL): Prom
     json(res, 200, { build: buildView(entry) });
     return;
   }
+  if (method === 'GET' && part === 'build' && key === 'repository') {
+    json(res, 200, { check: repoCheck(entry, url.searchParams.get('name') ?? '', url.searchParams.get('host')) });
+    return;
+  }
   if (method === 'POST' && part === 'build' && key === 'approve') {
-    json(res, 200, approveBuild(entry, body));
+    const { repository, ...rest } = body;
+    if (repository !== undefined) await createRepo(entry, repository);
+    json(res, 200, approveBuild(entry, rest));
     return;
   }
   if (method === 'GET' && part === 'messages' && key === undefined) {
@@ -780,6 +797,7 @@ function limitsOf(doc: Doc): readonly PlanBuildLimitJson[] {
       case 'plan': return { kind: 'plan', heists: doc.build.heists.map((heist) => heist.key), words: 'The plan is too long to hand to the minions in one piece: shorten the Blueprint.' };
       case 'blueprint': return { kind: 'blueprint', heists: [], words: 'The Blueprint is too long to put in the repository as one file: shorten it.' };
       case 'approval': return { kind: 'approval', heists: [], words: 'Together the heists carry more of the plan than GC hands over in one approval: approve them in parts.' };
+      case 'setup': return { kind: 'setup', heists: doc.build.heists.map((heist) => heist.key), words: `${doc.build.heists[0]?.title ?? 'A heist'} and the others wait on nothing: one heist sets the new repository up first.` };
     }
   });
 }
@@ -825,7 +843,67 @@ function buildView(entry: MockPlan): PlanBuildJson {
     blueprintFile: { path: copyPath(entry), current: build !== null && entry.copyFor === sha256(build) },
     approvals: entry.approvals,
     ...(full === null ? {} : { status: buildStatus(entry, full) }),
+    ...(newRepo === null || (repoOf(entry) !== null && (entry.repository?.created ?? null) === null) ? {} : { newRepository: repositoryOf(entry) }),
   };
+}
+
+// A plan without a repository (new-repository mode), as GC's routes answer
+// ---------------------------------------------------------------------
+
+const MOCK_ACCOUNT = 'mona';
+
+function repositoryOf(entry: MockPlan): NonNullable<MockPlan['repository']> {
+  const suggested = entry.record.name.toLowerCase().replace(/[^a-z0-9]+/gu, '-').replace(/^-+|-+$/gu, '').slice(0, 64) || 'new-project';
+  entry.repository ??= { suggested, creating: null, failure: null, created: null };
+  return entry.repository;
+}
+
+function repoCheck(entry: MockPlan, name: string, host: string | null): PlanRepoCheckJson {
+  const base = { name, host: 'github.com', kind: 'github' as const, account: MOCK_ACCOUNT, hosts: [{ host: 'github.com', kind: 'github' as const, account: MOCK_ACCOUNT, problem: null }] };
+  if (host !== null && host !== 'github.com') return { ...base, host: null, kind: null, account: null, ready: false, words: `GC doesn't create repositories on ${host}: choose one of the hosts it offers.` };
+  if (!/^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/u.test(name)) return { ...base, ready: false, words: 'A repository name is lowercase letters, digits and dashes, at most 64, starting and ending with a letter or digit.' };
+  if (MANAGED_REPOS.includes(name)) return { ...base, ready: false, words: `${name} is one of GC's repositories already. Choose another name.` };
+  if (newRepo?.taken.has(name) === true) return { ...base, ready: false, words: `${name} is taken on GitHub (${MOCK_ACCOUNT}/${name}). Choose another name.` };
+  return { ...base, ready: true, words: `GC will create a private repository, ${name}, on GitHub as ${MOCK_ACCOUNT}, when you approve.` };
+}
+
+/** Each step in turn, a pause apart; a failure the test asked for at its
+ * step, recorded for the page and FOR YOU, nothing handed over. */
+async function createRepo(entry: MockPlan, sent: unknown): Promise<void> {
+  if (newRepo === null || repoOf(entry) !== null) throw new Refusal(400, 'plan_invalid', 'this plan takes no repository');
+  const wanted = sent as { name?: unknown; host?: unknown };
+  if (typeof wanted?.name !== 'string' || typeof wanted.host !== 'string') throw new Refusal(400, 'plan_invalid', 'repository is { name, host }');
+  const { name, host } = wanted as { name: string; host: string };
+  const repository = repositoryOf(entry);
+  const startedAt = now();
+  const mode = newRepo;
+  try {
+    for (const step of ['check', 'folder', 'commit', 'remote', 'private', 'push', 'config', 'manage'] as const) {
+      repository.creating = { approvalId: 'v-mock', name, host, step, startedAt };
+      await wait(mode.slowMs);
+      const failing = mode.fail;
+      const takenNow = step === 'remote' && mode.taken.has(name);
+      if (failing?.step === step || takenNow) {
+        mode.fail = null;
+        const words = takenNow ? `${name} is taken on GitHub (${MOCK_ACCOUNT}/${name}). Choose another name.` : failing!.words;
+        repository.failure = { approvalId: 'v-mock', name, host, step, words, failedAt: now() };
+        touch(entry);
+        throw new BuildRefusal(409, 'build_repository', words, { step, name, host });
+      }
+    }
+  } finally {
+    repository.creating = null;
+  }
+  repository.failure = null;
+  repository.created = { approvalId: 'v-mock', name, host, account: MOCK_ACCOUNT, url: `https://github.com/${MOCK_ACCOUNT}/${name}.git`, createdAt: now() };
+  entry.record = { ...entry.record, repo: name };
+  touch(entry);
+}
+
+/** Why GC could not create a plan's repository, for the board's FOR YOU row. */
+export function planRepoFailure(id: string): { readonly name: string; readonly words: string; readonly failedAt: string } | null {
+  const failure = plans.get(id)?.repository?.failure ?? null;
+  return failure === null ? null : { name: failure.name, words: failure.words, failedAt: failure.failedAt };
 }
 
 /** A refusal the test asked for, in GC's own words. */
@@ -1021,6 +1099,21 @@ export function handlePlanRequest(req: IncomingMessage, res: ServerResponse, url
  * (a heist a newer version dropped) and `/__plan-build-limit?kind=&heists=a,b`
  * (what is too large). */
 export function planControl(path: string, query: URLSearchParams = new URLSearchParams()): boolean {
+  // New-repository mode: `/__plan-new-repo?slow=ms` turns it on;
+  // `/__plan-new-repo-fail?step=&words=` fails the next try at that step;
+  // `/__plan-new-repo-taken?name=` says the host has that name already.
+  if (path === '/__plan-new-repo') {
+    newRepo = { slowMs: Number(query.get('slow') ?? '0') || 0, fail: null, taken: new Set() };
+    return true;
+  }
+  if (path === '/__plan-new-repo-fail' && newRepo !== null) {
+    newRepo.fail = { step: (query.get('step') ?? 'remote') as PlanRepoStep, words: query.get('words') ?? 'GitHub refused to create it.' };
+    return true;
+  }
+  if (path === '/__plan-new-repo-taken' && newRepo !== null) {
+    newRepo.taken.add(query.get('name') ?? '');
+    return true;
+  }
   if (path === '/__plan-build-repo') {
     buildRepo = query.get('name');
     for (const entry of plans.values()) emit(entry, { type: 'plan' });
@@ -1103,6 +1196,7 @@ export function resetPlans(): void {
   buildHandovers.clear();
   buildDropped.length = 0;
   buildLimits.length = 0;
+  newRepo = null;
   hold?.release();
   hold = null;
   pause = null;

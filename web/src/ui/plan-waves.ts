@@ -56,6 +56,7 @@ import {
 } from '../lib/plan-waves.js';
 import type { BlueprintPart, BlueprintPartHandle, BlueprintView } from './plan-blueprint.js';
 import { el } from './dom.js';
+import { NewRepoBlock } from './plan-new-repo.js';
 
 const PHONE = '(max-width: 640px)';
 const SVG = 'http://www.w3.org/2000/svg';
@@ -145,6 +146,8 @@ class WavesView implements BlueprintPartHandle {
   private approving = false;
   private refusal: Refusal | null = null;
   private approved: string | null = null;
+  /** The repository GC creates first, for a plan that has none. */
+  private newRepo: NewRepoBlock | null = null;
   private open: string | null = null;
   private talk: Talk | null = null;
   private readonly drafts = new Map<string, string>();
@@ -173,6 +176,7 @@ class WavesView implements BlueprintPartHandle {
   dispose(): void {
     if (this.layer !== null) this.closeLarge(false);
     this.disposed = true;
+    this.newRepo?.dispose();
     this.resize?.disconnect();
     this.resize = null;
     this.media?.removeEventListener?.('change', this.onMedia);
@@ -305,11 +309,13 @@ class WavesView implements BlueprintPartHandle {
     const open = build.heists.filter((heist) => canTick(f.handovers, heist.key));
     const tickable = open.filter((heist) => !f.blocked.has(heist.key)).length;
     const merged = new Set([...f.status].filter(([, status]) => status.state === 'merged').map(([key]) => key));
+    const newRepo = this.newRepoBlock(buildView);
     const wait = approveWait({
       planName: view.plan.name,
       turn: view.turn ?? 'idle',
       agreed: doc.shape === 'agreed',
       repo: buildView.repo,
+      ...(newRepo === null ? {} : { newRepo: newRepo.wait() }),
       sameVersion: buildView.revision === view.blueprint.revision,
       ticked: f.ticked.size,
       tickable,
@@ -333,13 +339,15 @@ class WavesView implements BlueprintPartHandle {
     const holds = this.drawHolds(f.holds, f.limits, build);
     if (holds !== null) box.append(holds);
     if (!f.copyCurrent) box.append(this.drawCopy(buildView, f));
+    if (newRepo !== null) box.append(newRepo.element);
 
     const sentence = el('p', 'plan-waves__sentence');
     sentence.id = 'plan-waves-sentence';
     sentence.setAttribute('aria-live', 'polite');
-    if (buildView.repo !== null && doc.shape === 'agreed') {
+    const repo = buildView.repo ?? newRepo?.choice()?.name ?? null;
+    if (repo !== null && doc.shape === 'agreed') {
       sentence.textContent = approveSentence({
-        build, ticked: f.ticked, handovers: f.handovers, merged, repo: buildView.repo, copy: f.copy, cancels: f.cancels,
+        build, ticked: f.ticked, handovers: f.handovers, merged, repo, copy: f.copy, cancels: f.cancels,
       });
     }
     // Held back, a heist says why on its card; approved before, it is said
@@ -366,8 +374,27 @@ class WavesView implements BlueprintPartHandle {
     });
     row.append(go, why);
     box.append(row);
-    if (this.refusal !== null) box.append(this.drawRefusal(this.refusal));
+    // The block says why GC could not create the repository, with what to do.
+    if (this.refusal !== null && !(newRepo !== null && this.refusal.code === 'build_repository')) box.append(this.drawRefusal(this.refusal));
     return box;
+  }
+
+  /** The repository GC creates when the owner approves, for a plan that has
+   * none: null for a plan that has one, and on a page or a GC that can't. */
+  private newRepoBlock(buildView: PlanBuildJson): NewRepoBlock | null {
+    const actions = this.view?.actions;
+    const repository = buildView.newRepository;
+    if (buildView.repo !== null || repository === undefined || repository === null || actions?.checkRepository === undefined) return null;
+    if (this.newRepo === null) {
+      const check = actions.checkRepository.bind(actions);
+      this.newRepo = new NewRepoBlock({
+        check: (name, host) => check(name, host),
+        tryAgain: () => void this.approve(),
+        changed: () => this.draw(),
+      });
+    }
+    this.newRepo.update(repository, this.approving);
+    return this.newRepo;
   }
 
   /** The Blueprint's copy in the repository: on by default, its place shown;
@@ -417,7 +444,7 @@ class WavesView implements BlueprintPartHandle {
       list.append(item);
     }
     for (const limit of limits) {
-      if (limit.kind !== 'heist' && limit.kind !== 'answers' && limit.kind !== 'plan') continue;
+      if (limit.kind !== 'heist' && limit.kind !== 'answers' && limit.kind !== 'plan' && limit.kind !== 'setup') continue;
       const item = el('li', 'plan-waves__hold');
       item.dataset['limit'] = limit.kind;
       item.append(el('p', 'plan-waves__hold-words', limit.words));
@@ -639,12 +666,15 @@ class WavesView implements BlueprintPartHandle {
     const f = this.facts(doc);
     const selected = doc.build.heists.map((heist) => heist.key).filter((key) => f.ticked.has(key));
     if (selected.length === 0 && !f.copy && f.cancels.length === 0) return;
+    // A plan without a repository names the one GC creates first.
+    const repository = buildView.repo === null ? this.newRepo?.choice() ?? null : null;
+    if (buildView.repo === null && buildView.newRepository !== undefined && buildView.newRepository !== null && repository === null) return;
     this.approving = true;
     this.refusal = null;
     this.approved = null;
     this.draw();
     try {
-      const result = await approve.call(view.actions, { revision: buildView.revision, sha256: buildView.sha256, selected, blueprintFile: f.copyCurrent || f.copy });
+      const result = await approve.call(view.actions, { revision: buildView.revision, sha256: buildView.sha256, selected, blueprintFile: f.copyCurrent || f.copy, ...(repository === null ? {} : { repository }) });
       // An entry replaced by a new one is not gone: only what goes is said cancelled.
       const again = new Set(result.handedOver.map((entry) => entry.key));
       this.approved = approvedWords(result.handedOver.map((entry) => entry.title), result.cancelled.filter((entry) => !again.has(entry.key)).map((entry) => entry.title), result.again);

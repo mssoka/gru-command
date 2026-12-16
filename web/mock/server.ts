@@ -19,7 +19,7 @@ import { WebSocket, WebSocketServer } from 'ws';
 import { assertSafeTestServicePort } from '../../test/helpers/real-service.mjs';
 import { DEFAULT_MOCK_TOKEN, resolveMockExposure } from './safety.js';
 import { mockCaptureBytes, mockCaptures } from './captures.js';
-import { handlePlanRequest, listPlanSummaries, planControl, resetPlans } from './plans.js';
+import { handlePlanRequest, listPlanSummaries, planControl, planRepoFailure, resetPlans } from './plans.js';
 import {
   parseClientFrame,
   type AttachmentChip,
@@ -284,6 +284,7 @@ function boardPlans(): readonly PlanBoardView[] {
   return listPlanSummaries()
     .filter((plan) => plan.status !== 'archived')
     .map(({ id, name, blueprintRevision, shape, openQuestions, oldestWaitingAt, updatedAt, build }) => ({
+      repoFailure: planRepoFailure(id),
       id,
       name,
       blueprintRevision,

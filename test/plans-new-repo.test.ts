@@ -32,6 +32,7 @@ import {
   type PlanBuildSource,
 } from '../src/plans/build-slice.js';
 import { pantryPalAgreedDocument, pantryPalNewRepoDocument } from '../web/mock/plan-examples.js';
+import { NEW_REPO_STEP_WORDS } from '../web/src/lib/plan-new-repo.js';
 
 /**
  * A plan without a repository (#693 phase 3, docs/PLAN-ROOM.md, "A plan
@@ -464,6 +465,10 @@ async function handoffRefusal(run: Promise<unknown>): Promise<BuildHandoffError>
 }
 
 describe('the owner\'s approval creates the repository, then hands the heists over', () => {
+  it('the page names GC\'s steps as GC does', () => {
+    expect(NEW_REPO_STEP_WORDS).toEqual(NEW_REPO_STEPS);
+  });
+
   it('names it before the press, creates it on the press with each step shown, and queues the set-up heist and the copy in it', async () => {
     const f = await approvalFixture();
     expect(f.build.view(f.planId)).toMatchObject({ repo: null, newRepository: { suggested: 'pantry-pal', creating: null, failure: null, created: null } });

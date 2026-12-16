@@ -1,0 +1,50 @@
+/* The repository GC creates for a plan that has none (#693 phase 3), in
+   the Approve box: the name, the host when there is a choice, GC's
+   sentence, the steps while GC works and, after a try that failed, its
+   one line in coral with what to do. */
+.plan-new-repo { display: grid; gap: 6px; justify-items: start; }
+.plan-new-repo__label { font-size: 13.5px; font-weight: 800; }
+.plan-new-repo__row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; max-width: 100%; }
+.plan-new-repo__name,
+.plan-new-repo__host {
+  min-height: 36px;
+  padding: 6px 10px;
+  border: var(--outline-thin);
+  border-radius: var(--radius-md);
+  background: var(--paper);
+  color: var(--ink);
+  font: inherit;
+  font-size: 14px;
+}
+.plan-new-repo__name { width: 22ch; max-width: 100%; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+.plan-new-repo__name:disabled,
+.plan-new-repo__host:disabled { background: var(--soft); color: var(--muted); cursor: not-allowed; }
+.plan-new-repo__host[hidden] { display: none; }
+.plan-new-repo__sentence { margin: 0; font-size: 13.5px; font-weight: 700; }
+.plan-new-repo__sentence[data-tone='quiet'] { color: var(--muted); font-weight: 600; }
+.plan-new-repo__sentence[data-tone='stop'] { padding-left: 10px; border-left: 4px solid var(--band-needs-you); }
+.plan-new-repo__steps { margin: 0; padding-left: 20px; display: grid; gap: 2px; font-size: 13px; }
+.plan-new-repo__steps[hidden] { display: none; }
+.plan-new-repo__step.is-done { color: var(--muted); }
+.plan-new-repo__step.is-done::marker { content: '✓  '; }
+.plan-new-repo__step.is-now { font-weight: 800; }
+.plan-new-repo__step.is-next { color: var(--muted); }
+.plan-new-repo__failure {
+  display: grid;
+  gap: 6px;
+  justify-items: start;
+  padding: 9px 12px;
+  border: var(--outline-thin);
+  border-radius: var(--radius-md);
+  background: var(--alert);
+  color: var(--on-state);
+}
+.plan-new-repo__failure[hidden] { display: none; }
+.plan-new-repo__failure-words { margin: 0; font-size: 13.5px; font-weight: 700; overflow-wrap: anywhere; }
+.plan-new-repo__failure-row { display: flex; flex-wrap: wrap; gap: 8px; }
+
+@media (max-width: 640px) {
+  .plan-new-repo__row { flex-direction: column; align-items: stretch; width: 100%; }
+  .plan-new-repo__name, .plan-new-repo__host { width: 100%; min-height: 44px; }
+  .plan-new-repo__failure-row .plan-flow__btn { min-height: 44px; }
+}
