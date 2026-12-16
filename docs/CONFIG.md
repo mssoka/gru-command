@@ -1310,8 +1310,12 @@ commit, and that it merges nothing more there until the checks on it pass.
 **Undo.** Each merge GC made, low-risk ones included, has Undo in the feed. The first press says what
 happens; the second has GitHub open its revert pull request, and the board
 shows its link. You merge the revert; GC never does, in any repository.
-Undo also stops GC merging by itself there. The board's pairing token is
-what presses it, so anything holding that token can.
+Undo also stops GC merging by itself there. Merging that revert stops
+nothing again. If GitHub does not open the revert, a FEED row says that no
+revert exists and how to revert by hand (open the pull request on GitHub and
+press Revert); it stays until you mark it seen, Undo works, or a revert of
+that merge appears on the main branch. The board's pairing token is what
+presses Undo, so anything holding that token can.
 
 **What stops GC**, until you answer "Start again" on the FOR YOU card it
 asks, or give the repository a new setting:
@@ -1326,8 +1330,14 @@ asks, or give the repository a new setting:
 - GC could not read far enough back on the main branch to see whether a
   merge it made was reverted (more than 1000 commits since it last looked).
 
-While stopped, every pull request there waits for you, and its FOR YOU row
-says why. Doing nothing keeps GC stopped. A stop never ends by itself.
+While stopped, GC merges nothing there by itself, low-risk pull requests
+included: they wait, their FOR YOU rows say why, and you can merge them
+yourself. A stop is never a reason to give a pull request up: once you answer
+"Start again", GC looks at those still open again, and the hour each one may
+wait counts from then. Doing nothing keeps GC stopped; a stop never ends by
+itself. A new line for the repository under `[merge.repos]` also ends it:
+`"off"` means GC merges nothing there by itself, `"low-risk"` only
+documentation and tests.
 
 ### Vector's raids: `proposed` or `autonomous`
 
