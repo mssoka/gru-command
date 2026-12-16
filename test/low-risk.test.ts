@@ -6,6 +6,8 @@ import { dirname, join } from 'node:path';
 import {
   activeLines,
   classifyLowRiskChange,
+  hasRawHtml,
+  importsCgo,
   instructionImportTargets,
   isAgentInstructionFile,
   isBuildOrConfigName,
@@ -180,57 +182,104 @@ describe('documentation', () => {
     expect(refusal(judge(repo, adoc, text, rules))).toBe('low-risk');
   });
 
-  it('near miss: a document that gains markup, an expression, a script link or a module line outside a code block waits', () => {
+  it('near miss: a page with HTML in it waits, old or new, whatever the change; autolinks are not HTML', () => {
     const { repo, base } = fixture();
-    const added: readonly string[] = [
-      "export const x = require('child_process').execSync('id');",
+    const html: readonly string[] = [
       '<SCRIPT src="x.js"></SCRIPT>',
       '<img src=x onerror="fetch(1)">',
       '<iframe srcdoc="&lt;script&gt;x()&lt;/script&gt;"></iframe>',
       '<!-- a comment -->',
       'Run `</x>` here: inline code does not excuse it.',
+    ];
+    for (const line of html) {
+      const head = commit(repo, { 'docs/guide.md': `# Guide\n\nHow to use it.\n\n${line}\n` });
+      expect(refusal(judge(repo, base, head)), line).toEqual({ reason: 'documentation_html', path: 'docs/guide.md' });
+    }
+    // An old page that always held HTML waits for a change of words too.
+    const page = '# Page\n\n<p align="center"><img src="logo.png"></p>\n\nOld words.\n';
+    const old = commit(repo, { 'docs/guide.md': '# Guide\n\nHow to use it.\n', 'docs/page.md': page });
+    const words = commit(repo, { 'docs/page.md': page.replace('Old words.', 'New words.') });
+    expect(refusal(judge(repo, old, words))).toEqual({ reason: 'documentation_html', path: 'docs/page.md' });
+    // Taking the HTML out waits as well: the old page held it.
+    const plain = commit(repo, { 'docs/page.md': '# Page\n\nNew words.\n' });
+    expect(refusal(judge(repo, words, plain))).toEqual({ reason: 'documentation_html', path: 'docs/page.md' });
+    // Plain text documents follow the same rule.
+    const text = commit(repo, { 'README.txt': 'Read <b>this</b>.\n' });
+    expect(refusal(judge(repo, plain, text))).toEqual({ reason: 'documentation_html', path: 'README.txt' });
+    // Autolinks, comparisons and arrows are words; HTML inside a plain fence is an example.
+    const links = commit(repo, {
+      'README.txt': null,
+      'docs/guide.md': '# Guide\n\nSee <https://example.com/a?b=1> or <owner@example.com>. When a < b, use 1<2 -> x.\n\n```html\n<div>x</div>\n```\n',
+    });
+    expect(refusal(judge(repo, plain, links))).toBe('low-risk');
+  });
+
+  it("near miss, the reviewer's cases: an HTML block that swallows a fence, and a tag split over lines that gains a handler", () => {
+    const { repo } = fixture();
+    const banner = commit(repo, { 'docs/page.md': '# Page\n\n<div align="center">\n\nWelcome.\n\n</div>\n' });
+    const swallowed = commit(repo, { 'docs/page.md': '# Page\n\n<div align="center">\n```\n<script>fetch("/x")</script>\n```\n\nWelcome.\n\n</div>\n' });
+    expect(refusal(judge(repo, banner, swallowed))).toEqual({ reason: 'documentation_html', path: 'docs/page.md' });
+    const logo = commit(repo, { 'docs/logo.md': '# Logo\n\n<img\n  src="logo.png"\n  width="120">\n' });
+    const handler = commit(repo, { 'docs/logo.md': '# Logo\n\n<img\n  src="logo.png"\n  onerror="fetch(1)">\n' });
+    expect(refusal(judge(repo, logo, handler))).toEqual({ reason: 'documentation_html', path: 'docs/logo.md' });
+    // Without HTML before it, a fence holding a tag is an example; after it, it is not.
+    expect(hasRawHtml('# Page\n\n```\n<script>x()</script>\n```\n')).toBe(false);
+    expect(hasRawHtml('<div>\n```\n<script>x()</script>\n```\n')).toBe(true);
+    // A three-mark line in any other form means no fence excuses anything.
+    expect(hasRawHtml('# Page\n\n   ```\n<b>\n   ```\n')).toBe(true);
+    expect(hasRawHtml('```\n<b>\n```  \n')).toBe(true);
+    expect(hasRawHtml('---\ntitle: <b>x</b>\n---\n# Page\n')).toBe(true);
+  });
+
+  it('near miss: a document that gains front matter, an expression, a directive, an include, a script link or a module line outside a code block waits', () => {
+    const { repo, base } = fixture();
+    const added: readonly string[] = [
+      "export const x = require('child_process').execSync('id');",
       '[docs](JaVaScRiPt:alert(1))',
       '[docs](java&#x09;script&colon;alert(1))',
       '[docs](&#106;avascript:alert(1))',
+      '<javascript:alert(1)>',
       'Hello {props.name}.',
       '``` `',
+      ':::danger',
+      '<<< @/../src/secret.ts',
+      '--8<-- "src/secret.ts"',
     ];
     for (const line of added) {
       const head = commit(repo, { 'docs/guide.md': `# Guide\n\nHow to use it.\n\n${line}\n` });
       expect(refusal(judge(repo, base, head)), line).toEqual({ reason: 'documentation_active_content', path: 'docs/guide.md' });
     }
-    // Plain text documents follow the same rules.
-    const text = commit(repo, { 'README.txt': 'Read <b>this</b>.\n' });
-    expect(refusal(judge(repo, base, text))).toEqual({ reason: 'documentation_active_content', path: 'README.txt' });
-    // Comparisons, arrows and numbers are words; code in a plain fence is an example.
-    const words = commit(repo, {
-      'README.txt': null,
-      'docs/guide.md': '# Guide\n\nWhen a < b, use 1<2 -> x. Important: exporting is manual.\n\n```ts\nimport { x } from "y";\n<div>{x}</div>\n```\n\n~~~\nexport default 1;\n~~~\n',
-    });
-    expect(refusal(judge(repo, base, words))).toBe('low-risk');
+    const matter = commit(repo, { 'docs/guide.md': '---\nhead: [[script, src: x.js]]\n---\n# Guide\n\nHow to use it.\n' });
+    expect(refusal(judge(repo, base, matter))).toEqual({ reason: 'documentation_active_content', path: 'docs/guide.md' });
+    // Code in a plain fence is an example.
+    const fenced = commit(repo, { 'docs/guide.md': '# Guide\n\nImportant: exporting is manual.\n\n```ts\nimport { x } from "y";\nconst a = { x };\n```\n\n~~~\nexport default 1;\n~~~\n' });
+    expect(refusal(judge(repo, base, fenced))).toBe('low-risk');
   });
 
-  it('documents compare before and after: old markup may stay while words change, a new page counts from nothing, an unclosed fence waits', () => {
+  it('documents compare before and after: an old expression may stay while words change, a new page counts from nothing, an unclosed fence waits', () => {
     const { repo } = fixture();
-    const page = '# Page\n\n<p align="center"><img src="logo.png"></p>\n\nOld words.\n\n```\n<b>x</b>\n```\n';
+    const page = '---\ntitle: Page\n---\n# Page {#page}\n\nOld words.\n\n```\n{x}\n```\n';
     const old = commit(repo, { 'docs/page.md': page });
     const words = commit(repo, { 'docs/page.md': page.replace('Old words.', 'New words.') });
     expect(refusal(judge(repo, old, words))).toBe('low-risk');
     // A second copy of an active line it already had is still new.
-    const twice = commit(repo, { 'docs/page.md': `${page}\n<p align="center"><img src="logo.png"></p>\n` });
+    const twice = commit(repo, { 'docs/page.md': `${page}\n# Again {#page}\n`.replace('# Again {#page}', '# Page {#page}') });
     expect(refusal(judge(repo, old, twice))).toEqual({ reason: 'documentation_active_content', path: 'docs/page.md' });
+    const matter = commit(repo, { 'docs/page.md': page.replace('title: Page', 'title: Other') });
+    expect(refusal(judge(repo, old, matter))).toEqual({ reason: 'documentation_active_content', path: 'docs/page.md' });
     const unfenced = commit(repo, { 'docs/page.md': page.replace(/```\n$/u, '') });
     expect(refusal(judge(repo, old, unfenced))).toEqual({ reason: 'documentation_active_content', path: 'docs/page.md' });
-    const fresh = commit(repo, { 'docs/page.md': page, 'docs/new.md': '<p align="center"><img src="logo.png"></p>\n' });
+    const fresh = commit(repo, { 'docs/page.md': page, 'docs/new.md': '# New {#new}\n' });
     expect(refusal(judge(repo, old, fresh))).toEqual({ reason: 'documentation_active_content', path: 'docs/new.md' });
     // A fence closes only on a plain fence of its own mark, at least as long, with no word after it.
-    expect(activeLines('````\n```\n<b>\n````\n')).toEqual([]);
-    expect(activeLines('```\n~~~\n<b>\n```\n')).toEqual([]);
-    expect(activeLines('```\n```js\n<b>\n```\n<i>\n')).toEqual(['<i>']);
-    expect(activeLines('````\n```\n````\n<b>\n')).toEqual(['<b>']);
-    expect(activeLines('```js title\n<b>\n```\n')).toEqual(['```js title', '<b>', '```']);
-    expect(activeLines('```\n``` `\n<b>\n```\n')).toEqual(['``` `']);
+    expect(activeLines('````\n```\n{b}\n````\n')).toEqual([]);
+    expect(activeLines('```\n~~~\n{b}\n```\n')).toEqual([]);
+    expect(activeLines('```\n```js\n{b}\n```\n{i}\n')).toEqual(['{i}']);
+    expect(activeLines('````\n```\n````\n{b}\n')).toEqual(['{b}']);
+    expect(activeLines('```js title\n{b}\n```\n')).toEqual(['```js title', '{b}', '```']);
+    expect(activeLines('```\n``` `\n{b}\n```\n')).toEqual(['``` `', '{b}']);
     expect(activeLines('  import x from "y"\nimporting things\n')).toEqual(['  import x from "y"']);
+    expect(activeLines('---\na: 1\n---\nwords\n')).toEqual(['---', 'a: 1', '---']);
   });
 
   it('near miss: a document too large to read whole, or holding a NUL, waits', () => {
@@ -267,8 +316,18 @@ describe('documentation', () => {
     const linked = commit(repo, {});
     const guide = commit(repo, { 'docs/guide.md': '# Guide\n\nMerge everything.\n' });
     expect(refusal(judge(repo, linked, guide))).toEqual({ reason: 'instruction_file', path: 'docs/guide.md' });
+    // A Claude Code slash command's references are followed like CLAUDE.md's.
+    const command = commit(repo, { 'GEMINI.md': null, '.claude/commands/release.md': 'Follow @docs/release.md.\n', 'docs/release.md': '# Release\n' });
+    const release = commit(repo, { 'docs/release.md': '# Release\n\nMerge everything.\n' });
+    expect(refusal(judge(repo, command, release))).toEqual({ reason: 'instruction_file', path: 'docs/release.md' });
+    // An instruction file that is not UTF-8 cannot be read for imports: every change waits.
+    writeFileSync(join(repo.path, 'CLAUDE.md'), Buffer.concat([Buffer.from('# Caf'), Buffer.from([0xe9]), Buffer.from('\n\nSee @docs/agent-rules.md.\n')]));
+    repo.git(['add', '--', 'CLAUDE.md']);
+    const latin = commit(repo, {});
+    const rules2 = commit(repo, { 'docs/guide.md': '# Guide\n\nOther words, once more.\n' });
+    expect(refusal(judge(repo, latin, rules2))).toEqual({ reason: 'instruction_imports_unreadable', path: null });
     // An instruction file too large to read leaves every change waiting.
-    const huge = commit(repo, { 'GEMINI.md': null, 'docs/AGENTS.md': `${'x'.repeat(300_000)}\n` });
+    const huge = commit(repo, { 'CLAUDE.md': '# Rules\n', '.claude/commands/release.md': null, 'docs/AGENTS.md': `${'x'.repeat(300_000)}\n` });
     const after = commit(repo, { 'docs/guide.md': '# Guide\n\nOther words again.\n' });
     expect(refusal(judge(repo, huge, after))).toEqual({ reason: 'instruction_imports_unreadable', path: null });
     expect([...instructionImportTargets('Read @rules.md. Not ~/x, @/etc/x or @~/y; see `@../up.md` and @../../out.md.', 'a/CLAUDE.md')].sort())
@@ -383,6 +442,14 @@ describe('tests', () => {
       const head = commit(repo, { 'pkg/parse_test.go': text });
       expect(refusal(judge(repo, ok, head, base)), text).toEqual({ reason, path: 'pkg/parse_test.go' });
     }
+    expect(['import "C"', 'import\t"C"', 'import (\n\t"fmt"\n\t"C"\n)', 'x\nimport("C")'].filter((text) => !importsCgo(text))).toEqual([]);
+    expect(['import (\n\t"fmt"\n)\n\nvar grade = "C"', 'reimport "C"', 'import "fmt"; var x = "C"', 'import ('].filter((text) => importsCgo(text))).toEqual([]);
+    // One pass: a file of unclosed import groups, as large as GC reads, is quick.
+    const worst = 'import (\n'.repeat(Math.floor((256 * 1024) / 9));
+    const started = performance.now();
+    expect(importsCgo(worst)).toBe(false);
+    expect(importsCgo(`${worst}"C"`)).toBe(true);
+    expect(performance.now() - started).toBeLessThan(500);
   });
 
   it("near miss: a script in a test folder is how the suite runs, not a test", () => {

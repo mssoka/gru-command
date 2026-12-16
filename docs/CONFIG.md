@@ -1099,7 +1099,9 @@ with its target branch to its head, must be in one of two classes:
   does not count (`django/test/client.py` is shipped code), and neither does
   a name that only ends like one (`api-spec/`, `ab-test/`). Nothing under a
   folder named `pages` or `routes` is a test, whatever its name: frameworks
-  such as Next.js, Astro and SvelteKit serve the files there. A test name
+  such as Next.js, Astro and SvelteKit serve the files there. Expo Router's
+  `app/` folder is not ruled out: it serves its files as screens, so a
+  test-named file there counts as a test. A test name
   holding `setup`, `teardown`, `global`, `hooks` or `helper`
   (`test_helper.py`, `global-setup.test.ts`) waits, and so do build and
   configuration files (`*.config.*`, `setup*`, `package.json` and the
@@ -1112,19 +1114,28 @@ with its target branch to its head, must be in one of two classes:
   ([WORKTREES.md](./WORKTREES.md); by default `docs/**` pages and images,
   `README`, `CHANGELOG`), that is Markdown, plain text or a picture: `.md`,
   `.markdown`, `.txt`, `.png`, `.jpg`, `.jpeg`, `.gif` or `.webp`. MDX, HTML,
-  SVG, reStructuredText and AsciiDoc wait. A document may not gain anything
-  active: GC compares the whole file before and after (a new document with
-  an empty one), and the change waits when the file afterwards has an active
-  line it did not have before, counting repeats. A line is active when,
-  outside a fenced code block, it holds `<` followed by a letter, `/`, `!` or
-  `?` (HTML, comments, autolinks), a `{` (an MDX expression), a
-  `javascript:` link in any case or spelled with character references, or
-  starts with `import` or `export` (site generators such as Docusaurus run
-  those). Inline code does not excuse a line. A fence counts only in its
-  plain form: three or more backticks or tildes at the start of a line, then
-  at most one word; any other line with three of them is active, and so is
-  a fence that is never closed. So an old page that always held HTML can
-  still have its words fixed, while removing a closing fence waits. Build and
+  SVG, reStructuredText and AsciiDoc wait. **A page with HTML in it waits**,
+  whatever the change ("it changes a page with HTML in it"): when the old or
+  the new version holds raw HTML outside fenced code, that is `<` followed
+  by a letter, `/`, `!` or `?` anywhere in a line (a tag, a closing tag, a
+  comment). An HTML block can swallow the lines after it, a fence included,
+  and a tag can run over several lines, so GC does not read such a page
+  line by line. Autolinks (`<https://…>`, `<name@example.com>`) are links,
+  not HTML. Otherwise a document may not gain anything active: GC compares
+  the whole file before and after (a new document with an empty one), and
+  the change waits when the file afterwards has an active line it did not
+  have before, counting repeats. Active lines are every line of front
+  matter (`---` or `+++` at the top), and, outside a fenced code block, a
+  line holding a `{` (an MDX or template expression), a `javascript:` link
+  in any case or spelled with character references, an include
+  (VitePress's `<<<`, pymdownx's `--8<--`), or starting with `import`,
+  `export` (site generators such as Docusaurus run those) or `::` (a
+  directive). Inline code does not excuse a line. A fence counts only in
+  its plain form: three or more backticks or tildes at the start of a line,
+  then at most one word. Any other line with three of them is active, and
+  then no fence on that page excuses anything; a fence that is never closed
+  is active too. So an old page with an expression can still have its words
+  fixed, while removing a closing fence waits. Build and
   configuration files and code of any kind are ruled out before the globs
   are read, so `docs = ["docs/**"]` never makes `docs/package.json` or
   `docs/build.mjs` documentation. `docs = []` turns this class off.
@@ -1135,11 +1146,13 @@ this version: a change to code waits for you ("it changes code").
 Never low-risk, in any class: a **deleted file** (a rename reads as a
 deletion and an addition, so it waits too); a hidden file or folder (`.github/`
 and the like); an instruction file (`AGENTS.md`, `AGENT.md`, `CLAUDE.md`,
-`SKILL.md`, …), and any file an instruction file at the merge base imports
-with `@path`, followed through further imports (a `CLAUDE.md` that says
-`@docs/agent-rules.md` makes that page instructions); an executable file, a
-symlink or a submodule; GC's own `.gru-command/` folder; more than 500
-changed files.
+`SKILL.md`, …), and any file an instruction file, or a Markdown file in
+`.claude/commands/`, `.claude/agents/` or `.claude/skills/`, imports with
+`@path` at the merge base, followed through further imports (a `CLAUDE.md`
+that says `@docs/agent-rules.md` makes that page instructions; when a file
+in that chain cannot be read whole as UTF-8 text, every change waits); an
+executable file, a symlink or a submodule; GC's own `.gru-command/` folder;
+more than 500 changed files.
 
 **When.** GC's GitHub poll considers a pull request once Perkins is READY
 on its exact head (a complete review of the whole change), and merges it only
@@ -1210,7 +1223,9 @@ reStructuredText and AsciiDoc pages, test helpers and test files without a
 test's name, squash and rebase merges, and GitLab merge requests. A test file
 GC counts can still change how other tests in the same run behave where one
 process runs them all (Mocha's root hooks, `RSpec.configure`, a pytest
-module's imports): Perkins reads it, and GC does not.
+module's imports), and so can a test-named base class that whole suites
+extend (`AbstractIntegrationTest.java`, `tests/test_utils.py`): Perkins
+reads it, and GC does not.
 
 To see how a change would be judged, run `node tools/check-low-risk.mjs
 --repo <dir> [--target <tip>] <base> <head>` (after `npm run build`);

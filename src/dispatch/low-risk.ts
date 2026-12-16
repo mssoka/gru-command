@@ -80,6 +80,7 @@ export type LowRiskRefusal =
   | 'code_changed'
   | 'documentation_format'
   | 'documentation_unreadable'
+  | 'documentation_html'
   | 'documentation_active_content'
   | 'outside_classes';
 
@@ -114,7 +115,8 @@ export const LOW_RISK_REFUSAL_TEXT: Readonly<Record<LowRiskRefusal, string>> = {
   code_changed: 'it changes code',
   documentation_format: 'it changes a document in a format GC does not check (only Markdown, plain text and pictures count)',
   documentation_unreadable: 'GC could not read a changed document',
-  documentation_active_content: 'a changed document gains markup, an expression, a script link or an import',
+  documentation_html: 'it changes a page with HTML in it',
+  documentation_active_content: 'a changed document gains front matter, an expression, a directive, an include, a script link or an import',
   outside_classes: 'it changes more than documentation or tests',
 };
 
@@ -302,6 +304,33 @@ export function isTestPath(path: string): boolean {
   return !isBuildOrConfigName(path) && testStanding(path) === 'test';
 }
 
+/** Whether Go source imports cgo: `import "C"`, or an import group that
+ * names `"C"` before its closing parenthesis. One pass over the text: the
+ * next `)` and the next `"C"` are each searched for once and reused while
+ * they lie ahead, so a file of unclosed `import (` lines costs no more than
+ * reading it. */
+export function importsCgo(text: string): boolean {
+  let close = -1;
+  let quote = -1;
+  for (let at = text.indexOf('import'); at >= 0; at = text.indexOf('import', at + 6)) {
+    if (at > 0 && /[A-Za-z0-9_]/u.test(text[at - 1]!)) continue;
+    let next = at + 6;
+    while (next < text.length && /\s/u.test(text[next]!)) next += 1;
+    if (text.startsWith('"C"', next)) return true;
+    if (text[next] !== '(') continue;
+    if (close < next) {
+      close = text.indexOf(')', next);
+      if (close < 0) close = text.length;
+    }
+    if (quote < next) {
+      quote = text.indexOf('"C"', next);
+      if (quote < 0) quote = text.length;
+    }
+    if (quote < close) return true;
+  }
+  return false;
+}
+
 /** What a Go test file's text makes of it: `test_directive` when it
  * holds a `//go:` directive (`go:generate`, `go:embed`, `go:linkname`) or
  * imports cgo, wherever in the file, since either can change what
@@ -309,7 +338,7 @@ export function isTestPath(path: string): boolean {
  * `TestMain`, which decides whether the package's tests run at all; null
  * for a plain test. */
 export function goTestRefusal(text: string): 'test_directive' | 'test_setup_file' | null {
-  if (text.includes('//go:') || /\bimport\s*(?:\([^)]*)?"C"/u.test(text)) return 'test_directive';
+  if (text.includes('//go:') || importsCgo(text)) return 'test_directive';
   return /\bfunc\s+TestMain\s*\(/u.test(text) ? 'test_setup_file' : null;
 }
 
@@ -322,9 +351,77 @@ export function goTestRefusal(text: string): 'test_directive' | 'test_setup_file
  * active, since a renderer may read it as a fence where GC does not. */
 const PLAIN_FENCE = /^(`{3,}|~{3,})([A-Za-z0-9+_.#-]*)$/u;
 const THREE_MARKS = /`{3}|~{3}/u;
-/** Markup (`<` before a letter, `/`, `!` or `?`), an expression (`{`), or
- * a module line (`import`, `export`), which MDX and site generators run. */
-const ACTIVE_TEXT = /<[A-Za-z/!?]|\{|^\s*(?:import|export)\b/u;
+/** What a site generator runs or pulls in, line by line: an expression
+ * (`{`, MDX and templates), a module line (`import`, `export`, MDX), a
+ * directive (`:::note`, `::name`), and the build-time includes of
+ * VitePress (`<<< @/path`) and pymdownx snippets (`--8<--`). */
+const ACTIVE_TEXT = /\{|^\s*(?:import|export)\b|^\s*::|^\s*<<<|--8<--/u;
+/** Raw HTML: `<` before a letter (a tag), `/` (a closing tag), `!` (a
+ * comment or declaration) or `?` (an instruction). */
+const RAW_HTML = /<[A-Za-z/!?]/u;
+/** CommonMark autolinks, which are links and never HTML: a scheme of two or
+ * more letters and a colon (`<https://…>`), or an email address. A tag name
+ * holds neither `:` nor `@`, so no tag reads as one. */
+const AUTOLINK = /<[A-Za-z][A-Za-z0-9+.-]{1,31}:[^\s<>]*>|<[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*>/gu;
+
+/** One line of a document as GC reads it. */
+interface DocumentLine {
+  readonly text: string;
+  /** Inside a fenced code block (its fence lines included). */
+  readonly code: boolean;
+  /** In the front matter at the top (`---` or `+++` to the same line). */
+  readonly frontMatter: boolean;
+}
+
+/**
+ * A document's lines, each marked as fenced code or front matter, and the
+ * opening line of a fence that never closes. Only a plain fence opens or
+ * closes a code block. A page that holds three marks in any other form
+ * anywhere (an indented fence, a closer with trailing blanks, a fence with
+ * a longer info string) has no code lines at all: a renderer may open or
+ * close a fence there where GC does not, so no fence excuses anything in
+ * it. Front matter with no closing line runs to the end.
+ */
+function documentLines(text: string): { readonly lines: readonly DocumentLine[]; readonly unclosed: string | null } {
+  const texts = text.split('\n').map((raw) => (raw.endsWith('\r') ? raw.slice(0, -1) : raw));
+  let matterEnd = -1;
+  if (texts[0] === '---' || texts[0] === '+++') {
+    const close = texts.indexOf(texts[0], 1);
+    matterEnd = close < 0 ? texts.length - 1 : close;
+  }
+  const lines: DocumentLine[] = [];
+  let open: { readonly mark: string; readonly length: number; readonly line: string } | null = null;
+  let trusted = true;
+  for (const [index, line] of texts.entries()) {
+    if (index <= matterEnd) {
+      lines.push({ text: line, code: false, frontMatter: true });
+      continue;
+    }
+    const fence = PLAIN_FENCE.exec(line);
+    if (fence === null && THREE_MARKS.test(line)) trusted = false;
+    if (open !== null) {
+      if (fence !== null && fence[2] === '' && fence[1]![0] === open.mark && fence[1]!.length >= open.length) open = null;
+      lines.push({ text: line, code: true, frontMatter: false });
+      continue;
+    }
+    if (fence !== null) open = { mark: fence[1]![0]!, length: fence[1]!.length, line };
+    lines.push({ text: line, code: fence !== null, frontMatter: false });
+  }
+  return { lines: trusted ? lines : lines.map((line) => ({ ...line, code: false })), unclosed: open?.line ?? null };
+}
+
+/**
+ * Whether a document holds raw HTML outside fenced code: a tag, closing
+ * tag, comment or instruction anywhere in a line (inline code does not
+ * excuse it), autolinks aside. Such a page waits whatever the change: an
+ * HTML block can swallow the lines after it, a fence among them included,
+ * and a tag can run over several lines, so no line-by-line reading of it is
+ * safe. A tag inside a fence counts only when raw HTML comes before that
+ * fence, and then the page already holds raw HTML.
+ */
+export function hasRawHtml(text: string): boolean {
+  return documentLines(text).lines.some((line) => !line.code && RAW_HTML.test(line.text.replace(AUTOLINK, '')));
+}
 
 /** A line with HTML character references decoded, as a browser reads an
  * attribute: numeric references, and the named ones that spell a URL
@@ -346,9 +443,9 @@ function isIgnoredInScheme(character: string): boolean {
     (code >= 0x200b && code <= 0x200f) || code === 0x2060 || code === 0xfeff;
 }
 
-/** Whether one line outside a fence is active: markup, an expression, a
- * module line, or a `javascript:` or `vbscript:` link in any case, with
- * character references or blanks inside it. */
+/** Whether one line outside a fence is active: an expression, a module
+ * line, a directive, an include, or a `javascript:` or `vbscript:` link in
+ * any case, with character references or blanks inside it. */
 function isActiveLine(line: string): boolean {
   if (ACTIVE_TEXT.test(line)) return true;
   const compact = [...decodedForSchemes(line)].filter((character) => !isIgnoredInScheme(character)).join('').toLowerCase();
@@ -356,36 +453,24 @@ function isActiveLine(line: string): boolean {
 }
 
 /**
- * The active lines of a document, repeats kept, in order: every line
- * outside a plain fenced code block that holds markup, an expression, a
- * module line or a script link, every line anywhere that holds three fence
- * marks other than as a plain fence, and the opening line of a fence that
- * never closes. Inline code does not excuse a line.
+ * The active lines of a document, repeats kept, in order: every line of
+ * its front matter; every line outside fenced code that holds an
+ * expression, a module line, a directive, an include or a script link;
+ * every line that holds three fence marks other than as a plain fence; and
+ * the opening line of a fence that never closes. Inline code does not
+ * excuse a line. Raw HTML is judged for the whole page ({@link hasRawHtml}).
  */
 export function activeLines(text: string): readonly string[] {
-  const active: string[] = [];
-  let open: { readonly mark: string; readonly length: number; readonly line: string } | null = null;
-  for (const raw of text.split('\n')) {
-    const line = raw.endsWith('\r') ? raw.slice(0, -1) : raw;
-    const fence = PLAIN_FENCE.exec(line);
-    if (open !== null) {
-      if (fence !== null && fence[2] === '' && fence[1]![0] === open.mark && fence[1]!.length >= open.length) open = null;
-      else if (fence === null && THREE_MARKS.test(line)) active.push(line);
-      continue;
-    }
-    if (fence !== null) {
-      open = { mark: fence[1]![0]!, length: fence[1]!.length, line };
-      continue;
-    }
-    if (THREE_MARKS.test(line) || isActiveLine(line)) active.push(line);
-  }
-  if (open !== null) active.push(open.line);
-  return active;
+  const { lines, unclosed } = documentLines(text);
+  const active = lines
+    .filter((line) => line.frontMatter || (THREE_MARKS.test(line.text) && !PLAIN_FENCE.test(line.text)) || (!line.code && isActiveLine(line.text)))
+    .map((line) => line.text);
+  return unclosed === null ? active : [...active, unclosed];
 }
 
 /** The first active line `after` has that `before` did not (repeats
- * counted), or null: an old page that always held markup can have its
- * words fixed; a change that adds markup, or unbalances a fence, waits. */
+ * counted), or null: an old page that always held an expression can have
+ * its words fixed; a change that adds one, or unbalances a fence, waits. */
 export function newActiveLine(before: string, after: string): string | null {
   const left = new Map<string, number>();
   for (const line of activeLines(before)) left.set(line, (left.get(line) ?? 0) + 1);
@@ -479,20 +564,15 @@ interface TreeBlob {
   readonly oid: string;
 }
 
-/** A blob's text for import reading: the text, `binary` when it is not
- * UTF-8 text (a picture has no imports), or null when it cannot be read or
- * is too large to read whole. */
-function importableText(read: CarryRead, oid: string): string | 'binary' | null {
-  const size = read(['cat-file', '-s', oid]);
-  if (size.status !== 0 || !(Number(size.stdout.toString('utf-8')) <= DOCUMENT_READ_MAX_BYTES)) return null;
-  const blob = read(['cat-file', 'blob', oid]);
-  if (blob.status !== 0 || blob.overflow) return null;
-  if (blob.stdout.includes(0)) return 'binary';
-  try {
-    return new TextDecoder('utf-8', { fatal: true }).decode(blob.stdout);
-  } catch {
-    return 'binary';
-  }
+/** Claude Code's slash commands, subagents and skills, whose Markdown
+ * files hold `@path` references read like a `CLAUDE.md`'s. */
+const CLAUDE_EXTENSION_FOLDER = /(?:^|\/)\.claude\/(?:commands|agents|skills)\/(?:.*\/)?[^/]+\.(?:md|markdown)$/u;
+
+/** Whether a file starts an import walk: an agent instruction file, or a
+ * Markdown file in a `.claude/commands`, `.claude/agents` or
+ * `.claude/skills` folder. */
+export function startsInstructionImports(path: string): boolean {
+  return isAgentInstructionFile(path) || CLAUDE_EXTENSION_FOLDER.test(foldedPath(path));
 }
 
 /**
@@ -521,7 +601,7 @@ export function instructionImportsAt(read: CarryRead, commit: string, check: () 
   const queue: { readonly blob: TreeBlob; readonly depth: number }[] = [];
   const seen = new Set<string>();
   for (const [folded, blob] of blobs) {
-    if (!isAgentInstructionFile(blob.path)) continue;
+    if (!startsInstructionImports(blob.path)) continue;
     seen.add(folded);
     queue.push({ blob, depth: 0 });
   }
@@ -530,9 +610,10 @@ export function instructionImportsAt(read: CarryRead, commit: string, check: () 
     check();
     reads += 1;
     if (reads > INSTRUCTION_IMPORT_MAX_FILES) return null;
-    const text = importableText(read, next.blob.oid);
+    // A file in the chain that is not UTF-8 text is not read as harmless:
+    // its imports cannot be seen, so every change waits.
+    const text = readBlobText(read, next.blob.oid);
     if (text === null) return null;
-    if (text === 'binary') continue;
     const slash = next.blob.path.lastIndexOf('/');
     const names = next.blob.mode === '120000'
       ? [normalRepoPath(slash < 0 ? text.trim() : `${next.blob.path.slice(0, slash)}/${text.trim()}`)].filter((name): name is string => name !== null)
@@ -627,6 +708,7 @@ function judge(read: CarryRead, input: LowRiskInput, deadline: CarryDeadline): L
       const after = readText(read, head, record.path);
       const before = record.status === 'A' ? '' : readText(read, base, record.path);
       if (after === null || before === null) return refuse('documentation_unreadable', record.path);
+      if (hasRawHtml(before) || hasRawHtml(after)) return refuse('documentation_html', record.path);
       if (newActiveLine(before, after) !== null) return refuse('documentation_active_content', record.path);
     }
     files.push({ path: record.path, class: judged });
