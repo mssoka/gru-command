@@ -19,6 +19,7 @@ import {
 } from '../src/dispatch/auto-merge.js';
 import {
   GhApiError,
+  GhCliApi,
   repoFullName,
   type GhCheckRun,
   type GhCommandRunner,
@@ -48,6 +49,7 @@ import {
   mainChecksOutcome,
   MAIN_CHECKS_LIMIT_MS,
   NOTHING_RAN_AFTER_MS,
+  recordedAutoMerges,
   recordStop,
   redMainWorkflow,
   REVERT_SCAN_MAX_COMMITS,
@@ -835,6 +837,23 @@ describe('a revert of a pull request GC merged stops the repository', () => {
     expect(revertedMerge([{ sha: NEW_TIP, message: 'Reverts acme/site#7' }], merges, REPO)).toBeNull();
     expect(revertedMerge([{ sha: NEW_TIP, message: 'Merge pull request #12 from acme/revert-17-x' }], merges, REPO)).toBeNull();
     expect(revertedMerge([{ sha: NEW_TIP, message: `This reverts commit ${'9'.repeat(40)}.` }], merges, REPO)).toBeNull();
+  });
+
+  it('found by its title alone when a squash merge kept only Revert "<title>" (#N)', async () => {
+    const titled: RecordedAutoMerge = { ...merged(7, MERGE_COMMIT), title: 'Add the export button' };
+    expect(revertedMerge([{ sha: NEW_TIP, message: 'Revert "Add the export button" (#12)' }], [titled], REPO)?.merge.pr).toBe(7);
+    expect(revertedMerge([{ sha: NEW_TIP, message: 'Revert "Add the export button"' }], [titled], REPO)?.merge.pr).toBe(7);
+    expect(revertedMerge([{ sha: NEW_TIP, message: 'Revert "Add the import button" (#12)' }], [titled], REPO)).toBeNull();
+    expect(revertedMerge([{ sha: NEW_TIP, message: 'Revert "Add the export button" (#12)' }], [merged(7, MERGE_COMMIT)], REPO)).toBeNull();
+    // The pull read carries the title, and GC records the title it merged under.
+    const read = new GhCliApi(async () => ({
+      status: 0, stdout: JSON.stringify({ number: 7, title: 'Add the export button', head: { ref: 'gru/job-1', sha: H }, state: 'open', merged_at: null }), stderr: '',
+    }));
+    expect(await read.getPull({ repo: REPO, number: 7 })).toMatchObject({ title: 'Add the export button' });
+    const r = rig();
+    const lane = seedReady(r.ledger, { jobId: 'job-1', number: 7 });
+    await consider(r.merger(), lane, openPull(lane, { title: 'Add the export button' }));
+    expect(recordedAutoMerges(r.ledger, AUTO_MERGE_MERGED_EVENT, REPO, 1)[0]?.title).toBe('Add the export button');
   });
 
   it('is looked for right before the next merge, from GC\'s first merge on, and the mark moves on', async () => {
