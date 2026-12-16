@@ -63,6 +63,8 @@ interface MockPlan {
   /** The owner's notes, oldest first (none withdrawn), and how many were
    * ever added: the next id. */
   notes: PlanNote[];
+  /** Notes an event GC cannot read left out: only an example sets it. */
+  unreadableNotes?: number;
   notesAdded: number;
   questions: PlanQuestionJson[];
   messages: PlanMessageJson[];
@@ -525,7 +527,11 @@ function notes(entry: MockPlan, res: ServerResponse, key: string | undefined, ac
   const note = entry.notes.find((candidate) => candidate.id === key);
   if (note === undefined) throw new Refusal(404, 'note_not_found', `this plan has no note ${key}`);
   let next: PlanNote | null;
-  if (action === 'change' || action === 'withdraw') {
+  if (action === 'withdraw' && note.status === 'sent') {
+    // With her, it comes back while no turn of hers runs, as GC's.
+    if (turnOf(entry.record.id).state === 'thinking') throw new Refusal(409, 'note_sent', `Margo is working with note ${key} now: take it back once her turn ends`);
+    next = null;
+  } else if (action === 'change' || action === 'withdraw') {
     if (note.status !== 'draft') throw new Refusal(409, 'note_sent', `note ${key} went to the planner already`);
     next = action === 'change' ? { ...note, text: text(body['text'], 'note text', 1000) } : null;
   } else if (action === 'reopen') {
@@ -570,7 +576,7 @@ async function handle(req: IncomingMessage, res: ServerResponse, url: URL): Prom
   const entry = plan(segments[0] ?? '');
   const [, part, key, action] = segments;
   if (method === 'GET' && part === undefined) {
-    json(res, 200, { plan: entry.record, blueprint: entry.blueprint, questions: viewQuestions(entry), marks: entry.marks, notes: entry.notes });
+    json(res, 200, { plan: entry.record, blueprint: entry.blueprint, questions: viewQuestions(entry), marks: entry.marks, notes: entry.notes, unreadableNotes: entry.unreadableNotes ?? 0 });
     return;
   }
   if (method === 'GET' && part === 'blueprint' && key !== undefined && action === undefined) {

@@ -139,8 +139,9 @@ function harness(options: { path?: string | null; mountDeck?: PlanDeckMount; sto
       ],
       marks: [],
       notes: [],
+      unreadableNotes: 0,
     }],
-    [OTHER, { plan: summary(OTHER, 'Invoice export'), blueprint: null, questions: [], marks: [], notes: [] }],
+    [OTHER, { plan: summary(OTHER, 'Invoice export'), blueprint: null, questions: [], marks: [], notes: [], unreadableNotes: 0 }],
   ]);
   const conversations = new Map<string, PlanMessageJson[]>([
     [PLAN, [msg(1, 'owner', 'A pantry app <b>for us</b>'), msg(2, 'planner', 'Got it. **Two** questions.'), msg(3, 'notice', 'Margo stopped before she finished.')]],
@@ -162,7 +163,7 @@ function harness(options: { path?: string | null; mountDeck?: PlanDeckMount; sto
     list: vi.fn(async () => [summary(PLAN, 'Pantry Pal', 2), summary(OTHER, 'Invoice export')]),
     create: vi.fn(async (input: { name: string; repo?: string | null }) => {
       const id = 'plan-0000000000c3';
-      views.set(id, { plan: { ...summary(id, input.name), repo: input.repo ?? null }, blueprint: null, questions: [], marks: [], notes: [] });
+      views.set(id, { plan: { ...summary(id, input.name), repo: input.repo ?? null }, blueprint: null, questions: [], marks: [], notes: [], unreadableNotes: 0 });
       conversations.set(id, []);
       return views.get(id)!.plan;
     }),
@@ -1078,7 +1079,7 @@ describe('the page follows the plan shown, and only it', () => {
         }
         if (path.endsWith('/messages')) return json({ messages: [], turn: { state: 'idle', partial: '' }, owed: 0 });
         if (path === '/api/plans') return json({ plans: [summary(PLAN, 'Pantry Pal')] });
-        return json({ plan: summary(PLAN, 'Pantry Pal'), blueprint: null, questions: [], marks: [], notes: [] });
+        return json({ plan: summary(PLAN, 'Pantry Pal'), blueprint: null, questions: [], marks: [], notes: [], unreadableNotes: 0 });
       }) as typeof fetch;
       const root = document.createElement('div');
       const pickerRoot = document.createElement('div');

@@ -6,8 +6,9 @@
  * The DOM is only read here; web/src/ui/plan-notes.ts draws.
  */
 
-import { BLUEPRINT_QUOTE_MAX_CHARS, BLUEPRINT_SECTION_TITLES, BUILD_PLAN_TITLE, type BlueprintSectionKey } from '../../../src/plans/blueprint-doc.js';
-import { quoteStarts, type PlanNote, type PlanNotePart, type PlanNoteStatus } from '../../../src/plans/notes.js';
+import { BLUEPRINT_QUOTE_MAX_CHARS, BLUEPRINT_SECTION_TITLES, BUILD_PLAN_TITLE, type BlueprintDocument, type BlueprintSectionKey } from '../../../src/plans/blueprint-doc.js';
+import { notePartText, PLAN_NOTE_TEXT_MAX_CHARS, quoteStarts, type PlanNote, type PlanNotePart, type PlanNoteStatus } from '../../../src/plans/notes.js';
+import { PlanClientError } from './plan-client.js';
 import { PLANNER_NAME } from './plan-deck.js';
 
 export { PLAN_NOTE_BUILD_KEY, PLAN_NOTE_TEXT_MAX_CHARS, PLAN_NOTES_TRAY_MAX, quoteStarts } from '../../../src/plans/notes.js';
@@ -24,6 +25,72 @@ export const NOTE_STATUS_CHIPS: Readonly<Record<PlanNoteStatus, { readonly label
   done: { label: 'Done', tone: 'done' },
   replied: { label: 'Replied', tone: 'work' },
 };
+
+/** A note's chip: on an archived plan, one never sent reads Not sent. */
+export function noteChip(status: PlanNoteStatus, writable: boolean): { readonly label: string; readonly tone: NoteTone } {
+  return status === 'draft' && !writable ? { label: 'Not sent', tone: 'plain' } : NOTE_STATUS_CHIPS[status];
+}
+
+/** What the tray says above its notes, or '' for nothing. */
+export function trayStatus(notes: number, toSend: number, writable: boolean): string {
+  if (notes === 0) return writable ? `Select words in the Blueprint, or press Add a note on a part, to tell ${PLANNER_NAME} what to change.` : '';
+  if (toSend === 0) return '';
+  if (!writable) return toSend === 1 ? '1 note was not sent before the plan was archived.' : `${toSend} notes were not sent before the plan was archived.`;
+  return toSend === 1 ? `1 note to send. ${PLANNER_NAME} sees it once you send it.` : `${toSend} notes to send. ${PLANNER_NAME} sees them once you send them.`;
+}
+
+/** The tray's line for notes this version of GC cannot read, or null. */
+export function unreadableWords(count: number): string | null {
+  if (count <= 0) return null;
+  return count === 1 ? 'One note can\'t be read by this version of Gru Command.' : `${count} notes can't be read by this version of Gru Command.`;
+}
+
+/** Why a note's words cannot be added as they are, or null: a note holds
+ * `PLAN_NOTE_TEXT_MAX_CHARS` characters, and a longer one (a paste, say) is
+ * shown as over, never cut. */
+export function noteTextOver(text: string): string | null {
+  const length = text.trim().length;
+  if (length <= PLAN_NOTE_TEXT_MAX_CHARS) return null;
+  return `Your note is ${length.toLocaleString('en')} characters; a note holds ${PLAN_NOTE_TEXT_MAX_CHARS.toLocaleString('en')}. Shorten it to add it.`;
+}
+
+/** A refused or failed note write, in the page's own words: GC's sentences
+ * are written for the owner, but name a plan by its id, which the page
+ * calls "this plan". */
+export function noteRefusal(error: unknown): string {
+  if (error instanceof PlanClientError) {
+    if (error.code === 'plan_unreachable') return 'GC did not answer. Check the connection and try again.';
+    if (error.code === 'note_not_found') return 'This note is not there any more: the tray shows your notes as they are now.';
+  }
+  const text = (error instanceof Error ? error.message : String(error)).trim();
+  if (text === '') return 'That did not go through. Try again.';
+  const plain = text.replace(/\bplan "plan-[0-9a-f]+"/gu, 'this plan');
+  return plain.charAt(0).toUpperCase() + plain.slice(1);
+}
+
+/** Where a note being written goes, as its form names it: a heist by its
+ * title, an assumption or an idea by its words. */
+export function formPlace(doc: BlueprintDocument, part: PlanNotePart, key: string): string {
+  const named = (words: string | undefined): string => (words === undefined ? notePlace(part, key) : `${notePlace(part, key)}, “${words}”`);
+  switch (part) {
+    case 'heist': return named(doc.build?.heists.find((heist) => heist.key === key)?.title);
+    case 'assumption': return named(doc.assumptions.find((assumption) => assumption.key === key)?.says);
+    case 'idea': return named(doc.ideas.find((idea) => idea.key === key)?.text);
+    default: return notePlace(part, key);
+  }
+}
+
+/** What a newer version does to a note being written on `target`: it takes
+ * it as it is, its words are gone (the note goes on the whole part), or the
+ * part is gone (or empty), so it needs another. */
+export type NoteOnVersion = 'same' | 'whole' | 'gone';
+
+export function noteOnVersion(doc: BlueprintDocument, target: { readonly part: PlanNotePart; readonly key: string; readonly quote: string | null; readonly occurrence: number | null }): NoteOnVersion {
+  const text = notePartText(doc, target.part, target.key);
+  if (text === undefined || text === null) return 'gone';
+  if (target.quote === null) return 'same';
+  return quoteStarts(text, target.quote).length >= (target.occurrence ?? 1) ? 'same' : 'whole';
+}
 
 /** How Margo closed a note, in words, before her own line. Only a reply
  * says she changed nothing: it is never read as done. */
@@ -214,4 +281,24 @@ export function barSpot(
     if (left !== undefined) return { left, top };
   }
   return { left: start, top: above >= area.top + BAR_GAP ? above : below };
+}
+
+/** Where the bar for selected words goes on a touch screen: at the bottom
+ * of the screen, out of the way of the system's own menu by the words,
+ * unless it would cover the words or a control there (a note's buttons,
+ * say); then at the top of the part's column (`column`), or of the screen,
+ * whichever is clear first. A `top` is in the window. */
+export function touchBarSpot(
+  words: WindowBox,
+  barHeight: number,
+  screenHeight: number,
+  column: WindowBox,
+  controls: readonly WindowBox[],
+): { readonly edge: 'bottom' } | { readonly edge: 'top'; readonly top: number } {
+  const band = (top: number): WindowBox => ({ left: column.left, top: top - BAR_GAP, width: column.width, height: barHeight + 2 * BAR_GAP });
+  const meets = (a: WindowBox, b: WindowBox): boolean => a.top < b.top + b.height && b.top < a.top + a.height && a.left < b.left + b.width && b.left < a.left + a.width;
+  const clear = (top: number): boolean => !meets(band(top), words) && controls.every((box) => !meets(band(top), box));
+  if (clear(screenHeight - barHeight - BAR_GAP)) return { edge: 'bottom' };
+  const top = [Math.max(column.top, 0) + BAR_GAP, BAR_GAP].find((candidate) => candidate + barHeight + BAR_GAP <= screenHeight && clear(candidate));
+  return top === undefined ? { edge: 'bottom' } : { edge: 'top', top };
 }

@@ -111,6 +111,8 @@ export interface PlanViewJson {
   /** The owner's notes, oldest first: in the tray (`draft`), with the
    * planner (`sent`), and closed (`done` or `replied`). */
   readonly notes: readonly PlanNoteJson[];
+  /** Notes left out because this version of GC cannot read an event of theirs. */
+  readonly unreadableNotes: number;
 }
 
 export interface PlanMessageJson {
