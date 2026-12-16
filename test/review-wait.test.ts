@@ -552,8 +552,14 @@ describe('waiting for reviews and CI (#704)', () => {
     await settleTicks();
     expect(h.waits.openCount).toBe(1);
     expect(providerResumeOf(h.ledger, 'rv-race', { recoveryOn: true, now: stoppedAt })).toMatchObject({ state: 'waiting' });
+    // A directive recovery hold keeps recovery from resuming it, so the wait does not wait for it.
+    const held = new Proxy(h.ledger, { get: (target, key) => key === 'hasOpenDirectiveRecoveryHold' ? () => true : Reflect.get(target, key, target) as unknown });
+    expect(providerResumeOf(held, 'rv-race', { recoveryOn: true, now: stoppedAt })).toBeNull();
     h.waits.stop();
     expect((await waiting).json).toMatchObject({ outcome: 'service_stopping' });
+    // A provider wait the sensor recorded and closed has decided the stop.
+    h.ledger.setProviderWaitStatus('wait-rv-race', 'cancelled', { why: 'recovery evidence no longer current' });
+    expect(providerResumeOf(h.ledger, 'rv-race', { recoveryOn: true, now: stoppedAt })).toBeNull();
 
     // Without that wait the stop is final once GC had its time to decide, with
     // provider recovery off, after another kind of stop, or after a plain crash.
@@ -566,9 +572,14 @@ describe('waiting for reviews and CI (#704)', () => {
     expect(providerResumeOf(h.ledger, 'rv-plain', { recoveryOn: false, now: at })).toBeNull();
     quotaStop(h, plain, 'authentication_wall');
     expect(providerResumeOf(h.ledger, 'rv-plain', { recoveryOn: true, now: at })).toBeNull();
-    // A person's hold is final whatever stopped the reviewer.
+    // A person's hold is final whatever stopped the reviewer, and so is a
+    // block that is not its reviewer's own failing turn, even with a provider wait.
     quotaStop(h, plain);
     h.ledger.setJobStatus('rv-plain', 'parked');
+    expect(providerResumeOf(h.ledger, 'rv-plain', { recoveryOn: true, now: at })).toBeNull();
+    h.ledger.setJobStatus('rv-plain', 'blocked');
+    expect(providerResumeOf(h.ledger, 'rv-plain', { recoveryOn: true, now: at })).toBeNull();
+    providerWait(h, 'rv-plain', plain);
     expect(providerResumeOf(h.ledger, 'rv-plain', { recoveryOn: true, now: at })).toBeNull();
   });
 
