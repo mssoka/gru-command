@@ -2989,10 +2989,12 @@ body {
   color: var(--on-state);
 }
 
-/* A build plan ready to approve (#693 phase 3): yellow, as "ready for
- * you" is in Where this stands. Its ink is the same dark state ink. */
+/* A build plan ready to approve (#693 phase 3): green, one step from the
+ * owner, as a pull request ready to merge is (owner ruling: green for one
+ * step from the owner, coral for a question, yellow for "Gru is on it").
+ * Its ink is the same dark state ink. */
 .board-owner__row--plan-build .board-owner__plan-strip {
-  background: var(--work);
+  background: var(--done);
 }
 
 /* Neutral chip on the strip, as on every look-A strip. */

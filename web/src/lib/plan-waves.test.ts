@@ -349,7 +349,7 @@ describe('the lines', () => {
 });
 
 describe('status colours', () => {
-  it('puts a pull request waiting for the owner\'s merge in coral, with a failed or held heist; work under way in yellow; merged in green', () => {
+  it('gives a pull request waiting for the owner\'s merge its own tone (green, a chip to it), a failed or held heist coral, work under way yellow, merged green', () => {
     expect(Object.keys(WAVE_TONES).sort()).toEqual([...HEIST_STATES].sort());
     expect([WAVE_TONES['ready-to-merge'], WAVE_TONES.failed, WAVE_TONES.held, WAVE_TONES.working, WAVE_TONES['with-perkins'], WAVE_TONES.merged, WAVE_TONES.merging, WAVE_TONES.planned])
       .toEqual(['you', 'stopped', 'stopped', 'work', 'perkins', 'done', 'done', 'quiet']);

@@ -462,9 +462,9 @@ export function heistSteps(doc: Pick<BlueprintDocument, 'flow'>, heist: Pick<Bui
 // Status
 // ---------------------------------------------------------------------
 
-/** A state's colour on the card: what needs the owner in coral, work under
- * way in the board's yellow, Perkins's purple, merged green, the rest
- * quiet. */
+/** A state's colour on the card: ready for the owner to merge green with a
+ * chip to the pull request (`you`), stopped or held coral, work under way
+ * in the board's yellow, Perkins's purple, merged green, the rest quiet. */
 export type WaveTone = 'quiet' | 'work' | 'perkins' | 'you' | 'done' | 'stopped';
 
 export const WAVE_TONES: Readonly<Record<HeistState, WaveTone>> = {
