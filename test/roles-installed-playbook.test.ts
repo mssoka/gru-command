@@ -315,6 +315,11 @@ describe('installed-layout playbook loading (shipped artifact, clean install)', 
     expect(flat).toContain('Wait for your reviews with one call, never a loop of sleeps and readbacks: `POST /api/dispatch/jobs/<your job id>/wait`');
     expect(flat).toContain('If a wait of the full 540 s ends at its limit with a request still queued');
     expect(flat).not.toContain('bounded client wait');
+    // #704 round 1: each outcome says what comes next; a stop GC resumes is waited for.
+    expect(flat).toContain('keep waiting for a `stopped` row with `resume` set, which GC resumes by itself once its provider\'s usage limit lifts');
+    expect(flat).toContain('wait again naming the new job id in its place and every other review not yet delivered');
+    expect(flat).toContain('never name it in another wait, which would answer at once');
+    expect(flat).toContain('or a wait answers `review_stopped`, stop and report the nested-admission capability gap loudly');
     // Owner clarification j-761: never a fixed skill-name dependency —
     // not just the retired `bmad-build` literal.
     expect(staged.minion).not.toMatch(/bmad-[a-z][a-z-]*/u);

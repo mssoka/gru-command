@@ -191,11 +191,19 @@ describe('GC-owned workflow resources', () => {
     for (const outcome of ['settled', 'review_failed', 'review_stopped', 'limit', 'service_stopping']) expect(flatReview).toContain(`\`${outcome}\``);
     expect(flatReview).toContain('`report`: the reviewer\'s session transcript, whose last message is its report');
     expect(flatReview).toContain('Give the command a timeout longer than `wait_s`');
+    // #704 round 1: what to do next for each outcome, and which ids go into the next wait.
+    expect(flatReview).toContain('naming every review you are waiting for: a review the call does not name is not covered by its answer.');
+    expect(flatReview).toContain('`limit`: nothing settled within `wait_s` (at most 540, default 100): call it again with the same body.');
+    expect(flatReview).toContain('A `stopped` row with `resume` set was stopped by its provider\'s usage limit, and GC resumes it by itself: keep waiting for it.');
+    expect(flatReview).toContain('then wait again naming the new job id in its place and every other review that has not delivered.');
+    expect(flatReview).toContain('so its part is not covered and you may not replace it. Report it, naming its request id and state, and end your turn');
+    expect(flatReview).toContain('Never name it in another wait: that wait answers at once.');
     expect(flatReview).not.toMatch(/\bsleep\b(?! and)|\bpoll/u);
     const flatPresent = textAt(invocation.snapshotDir, 'present.md').replace(/\s+/gu, ' ');
     expect(flatPresent).toContain('Wait for it with the wait call');
     expect(flatPresent).toContain('`{ "ci_sha": "<full final head>", "wait_s": 540 }`');
     expect(flatPresent).toContain('a wait refused `409 ci_not_watched`');
+    expect(flatPresent).toContain('wait again adding `"ci_after_seq"` set to the answer\'s `ci.observed_seq`, so the old result is not read again.');
     // Each lens is tied to its dispatch role: only the adversarial lens is blind.
     expect(bullet('adversarial')).toContain('"review_role": "blind"');
     for (const lens of ['edge-cases', 'verification', 'intent-alignment']) {

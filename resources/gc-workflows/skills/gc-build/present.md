@@ -16,8 +16,11 @@ project knowledge under {{context.knowledgeRoot}} through the assigned worktree.
    - When the code host reports CI checks for the PR or MR head, the CI result on
      the exact final head is the full check. Wait for it with the wait call
      [[gc-resource:skills/gc-build/review.md]] describes, naming the head:
-     `{ "ci_sha": "<full final head>", "wait_s": 540 }` (it answers `settled` when
-     CI passed, `ci_failed` when it failed, `limit` while it runs). Record the
+     `{ "ci_sha": "<full final head>", "wait_s": 540 }`. It answers `settled` when
+     CI passed; `limit` while it runs: call it again with the same body; and
+     `ci_failed` when it failed: fix it and wait on the new head, or, after you
+     re-run CI on the same head, wait again adding `"ci_after_seq"` set to the
+     answer's `ci.observed_seq`, so the old result is not read again. Record the
      check names, their conclusions, the run link and the head SHA as the
      evidence. Do not also require a local full-suite run.
    - When the code host reports no CI for the head, run the repository's full

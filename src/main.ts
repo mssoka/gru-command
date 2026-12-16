@@ -82,7 +82,7 @@ import { routeFixDirectiveToMinion } from './dispatch/fix-directive.js';
 import { reconcilePendingLegacyDirectives, reconcilePendingRebriefs } from './dispatch/rebrief-recovery.js';
 import { adoptBlockedLanes, observeFollowUpDelivery, observePhaseCompletion, reconcilePhaseHandoffs, reconcileUnmarkedHandbacks } from './dispatch/obligations.js';
 import { createDispatchServer } from './dispatch/server.js';
-import { laneCiWatch, latestCiObservation, ReviewWaits, reviewReportLocation } from './dispatch/review-wait.js';
+import { laneCiWatch, latestCiObservation, providerResumeOf, ReviewWaits, reviewReportLocation } from './dispatch/review-wait.js';
 import { createPropertyCampaignService } from './dispatch/property-campaigns.js';
 import { PipelineService } from './dispatch/pipeline.js';
 import { IntakeService } from './intake/service.js';
@@ -1953,19 +1953,18 @@ async function main(): Promise<number> {
   if (ownerApprovals === undefined) withdrawUnhostedOwnerApprovals({ ledger, log: (level, msg, fields) => logger.log(level, msg, fields) });
   // #704: a lane waits for its reviews and CI with one call that the event
   // bus settles; the service's stop answers every open wait.
-  const waitOrigins = new Map<string, string | null>();
   const reviewWaits = new ReviewWaits({
     bus,
     readReview: (jobId) => dispatcher.reviewRequest(jobId),
     reportOf: (jobId) => reviewReportLocation(ledger, jobId),
+    resumeOf: (jobId) => providerResumeOf(ledger, jobId, { recoveryOn: providerRecoverySensor.enabled, now: Date.now() }),
     latestCi: (jobId) => latestCiObservation(ledger, jobId),
+    // The origin is read when a CI wait starts, as the GitLab poll reads it
+    // on every tick.
     ciWatch: (jobId) => laneCiWatch({
       ledger,
       pollOn: config.silas.enabled && config.silas.pollIntervalMs > 0,
-      originHost: (repoPath) => {
-        if (!waitOrigins.has(repoPath)) waitOrigins.set(repoPath, repoRemote(repoPath)?.host ?? null);
-        return waitOrigins.get(repoPath) ?? null;
-      },
+      originRemote: (repoPath) => repoRemote(repoPath),
     }, jobId),
     log: (level, msg, fields) => logger.log(level, msg, fields),
   });
