@@ -34,12 +34,15 @@ type Log = (level: LogLevel, msg: string, fields?: Record<string, unknown>) => v
  *   POST /api/plans/:id/messages                 the owner says something {text, questionKey?, about?}
  *   POST /api/plans/:id/messages/retry           run a turn for messages a failed turn left owed
  *   GET  /api/plans/:id/stream                   live events while a page is open (text/event-stream)
- *   GET  /api/plans/:id/build                    the build plan's version, sha256, holds and approvals
- *   POST /api/plans/:id/build/approve            the owner approves heists of the build {revision, sha256, selected}
+ *   GET  /api/plans/:id/build                    the build plan: version, sha256, holds, limits, each heist's hand-over, dropped heists, the copy's path, approvals
+ *   POST /api/plans/:id/build/approve            the owner approves heists of the build on the Plan page {surface, revision, sha256, selected, blueprintFile}
  *
- * The approval is the owner's alone (src/plans/build-handoff.ts): a job
- * token is refused before any route here sees it (src/job-token.ts), and
- * while any planner turn runs it is refused, since Margo holds this token.
+ * The approval is meant for the owner alone (src/plans/build-handoff.ts):
+ * a job token is refused before any route here sees it (src/job-token.ts),
+ * a body without `surface: "plan-room"` is refused, and so is any approval
+ * while a planner turn runs, since Margo holds this token. GC can't tell
+ * the Plan page from another holder of the instance token; the roles
+ * forbid the others to call it, and each approval is shown on the FEED.
  */
 
 export type PlanServerLedger = Pick<
@@ -71,7 +74,7 @@ export interface PlanServerOptions {
   /** How often an open stream is sent a keep-alive comment. */
   readonly streamPingMs?: number;
   /** The build hand-off (#693 phase 3); its routes answer 503 without it. */
-  readonly build?: Pick<BuildHandoff, 'view' | 'approve'>;
+  readonly build?: Pick<BuildHandoff, 'view' | 'approve' | 'limits'>;
 }
 
 export interface PlanServer {
@@ -304,7 +307,9 @@ export function createPlanServer(options: PlanServerOptions): PlanServer {
     }
     if (segments.length === 2 && segments[1] === 'blueprint') {
       duringItsTurn(planId);
-      json(res, 200, { blueprint: ledger.recordPlanBlueprint(planId, body) });
+      const blueprint = ledger.recordPlanBlueprint(planId, body);
+      // What GC can't hand to the minions as written, so she fixes it now.
+      json(res, 200, { blueprint, ...(options.build === undefined ? {} : { buildLimits: options.build.limits(planId) }) });
       return;
     }
     if (segments.length === 2 && segments[1] === 'questions') {

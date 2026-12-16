@@ -2160,6 +2160,7 @@ async function main(): Promise<number> {
       if (state.handle === undefined) throw new Error('the service is not listening yet');
       return { baseUrl: `http://${dialHost(state.handle.host)}:${state.handle.port}`, configPath: configPathFor(config.instanceDir) };
     },
+    buildLimits: (planId) => buildHandoff.limits(planId),
     log: (level, msg, fields) => logger.log(level, msg, fields),
   });
   plannerBusy = () => planner.busy();
