@@ -1,0 +1,379 @@
+/**
+ * Plan room client (#693, docs/PLAN-ROOM.md): the page's typed calls to the
+ * plan routes and the reader for a plan's live stream.
+ *
+ * Every route takes the instance token in the Authorization header, so the
+ * stream is read with `fetch`, not `EventSource`. A refused request rejects
+ * with a `PlanClientError` carrying the API's `code` (`question_changed`,
+ * `nothing_owed`, …) and its `detail`, which says what to do instead.
+ *
+ * The page calls the page's routes only. The planner's four writes
+ * (`blueprint`, `questions`, `withdraw`, `settle`) are hers: GC takes them
+ * only while her turn of that plan runs, so the page has no use for them.
+ */
+
+import type { PlanAnswerJson, PlanQuestionJson } from './plan-deck.js';
+
+/** The wire shapes, as the routes send them (they mirror src/ledger/plans.ts
+ * and src/plans/planner.ts). */
+export type PlanStatusJson = 'planning' | 'archived';
+
+export interface PlanRecordJson {
+  readonly id: string;
+  readonly name: string;
+  readonly repo: string | null;
+  readonly status: PlanStatusJson;
+  readonly blueprintRevision: number;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+export interface PlanSummaryJson extends PlanRecordJson {
+  readonly openQuestions: number;
+}
+
+export interface PlanBlueprintJson {
+  readonly planId: string;
+  readonly revision: number;
+  readonly createdAt: string;
+  readonly body: string;
+}
+
+/** The cards: the question deck's own types (web/src/lib/plan-deck.ts),
+ * which mirror `PlanQuestion` in src/ledger/plans.ts. */
+export type { PlanAnswerJson, PlanCardJson, PlanCardOptionJson, PlanQuestionJson } from './plan-deck.js';
+
+export interface PlanViewJson {
+  readonly plan: PlanRecordJson;
+  readonly blueprint: PlanBlueprintJson | null;
+  readonly questions: readonly PlanQuestionJson[];
+}
+
+export interface PlanMessageJson {
+  readonly id: number;
+  readonly planId: string;
+  readonly author: 'owner' | 'planner' | 'notice';
+  readonly questionKey: string | null;
+  readonly createdAt: string;
+  readonly deliveredAt: string | null;
+  readonly body: string;
+}
+
+export type PlanTurnStateJson = 'idle' | 'queued' | 'thinking';
+
+export interface PlanTurnJson {
+  readonly state: PlanTurnStateJson;
+  readonly partial: string;
+}
+
+export interface PlanConversationJson {
+  readonly messages: readonly PlanMessageJson[];
+  readonly turn: PlanTurnJson;
+  /** The owner's messages no turn has answered yet. */
+  readonly owed: number;
+}
+
+export type PlanStreamEventJson =
+  | { readonly type: 'turn'; readonly state: PlanTurnStateJson; readonly partial: string }
+  | { readonly type: 'delta'; readonly text: string }
+  | { readonly type: 'tool'; readonly name: string }
+  | { readonly type: 'plan' };
+
+/** A managed repository a new plan can be tied to. */
+export interface PlanRepositoryJson {
+  readonly name: string;
+  readonly displayName: string;
+}
+
+/** A refused or failed plan request. `code` is the API's stable name;
+ * `plan_unreachable` means no answer came back at all. */
+export class PlanClientError extends Error {
+  constructor(readonly code: string, message: string, readonly status: number | null = null) {
+    super(message);
+    this.name = 'PlanClientError';
+  }
+}
+
+export interface PlanClientOptions {
+  readonly token: string;
+  readonly host: string;
+  readonly secure?: boolean;
+  /** Per request, not for the stream. */
+  readonly timeoutMs?: number;
+  /** How long the stream may say nothing before it counts as lost. */
+  readonly streamQuietMs?: number;
+  /** Tests hand in their own. */
+  readonly fetch?: typeof fetch;
+}
+
+const PREFIX = '/api/plans';
+
+/** GC writes a keep-alive on the stream every 25 s (`PLAN_STREAM_PING_MS`,
+ * src/plans/server.ts). Silence for well past that is a connection cut
+ * without a word (a phone changing networks, a proxy holding the socket). */
+export const PLAN_STREAM_QUIET_MS = 60_000;
+
+export class PlanClient {
+  private readonly fetchImpl: typeof fetch;
+
+  constructor(private readonly options: PlanClientOptions) {
+    this.fetchImpl = options.fetch ?? ((input, init) => fetch(input, init));
+  }
+
+  /** Every plan, the most recently changed first. */
+  async list(): Promise<readonly PlanSummaryJson[]> {
+    return (await this.request<{ plans: readonly PlanSummaryJson[] }>('GET', '')).plans;
+  }
+
+  async create(input: { readonly name: string; readonly repo?: string | null }): Promise<PlanRecordJson> {
+    const body = input.repo === undefined || input.repo === null ? { name: input.name } : { name: input.name, repo: input.repo };
+    return (await this.request<{ plan: PlanRecordJson }>('POST', '', body)).plan;
+  }
+
+  view(planId: string): Promise<PlanViewJson> {
+    return this.request('GET', `/${encodeURIComponent(planId)}`);
+  }
+
+  async archive(planId: string): Promise<PlanRecordJson> {
+    return (await this.request<{ plan: PlanRecordJson }>('POST', `/${encodeURIComponent(planId)}/archive`)).plan;
+  }
+
+  /** `cardRevision` is the wording the owner was shown; a card that moved on
+   * is refused with `question_changed` and nothing is recorded. */
+  async answer(
+    planId: string,
+    key: string,
+    input: { readonly answer: PlanAnswerJson; readonly note?: string | null; readonly cardRevision: number },
+  ): Promise<PlanQuestionJson> {
+    const body = input.note === undefined || input.note === null || input.note === ''
+      ? { answer: input.answer, cardRevision: input.cardRevision }
+      : { answer: input.answer, note: input.note, cardRevision: input.cardRevision };
+    return (await this.request<{ question: PlanQuestionJson }>('POST', `${this.card(planId, key)}/answer`, body)).question;
+  }
+
+  async park(planId: string, key: string): Promise<PlanQuestionJson> {
+    return (await this.request<{ question: PlanQuestionJson }>('POST', `${this.card(planId, key)}/park`)).question;
+  }
+
+  /** The conversation, or only the messages newer than `after`. */
+  messages(planId: string, after?: number): Promise<PlanConversationJson> {
+    const query = after === undefined || after <= 0 ? '' : `?${new URLSearchParams({ after: String(after) })}`;
+    return this.request('GET', `/${encodeURIComponent(planId)}/messages${query}`);
+  }
+
+  /** Say something to the planner; `questionKey` names the card it is about. */
+  say(planId: string, text: string, questionKey?: string | null): Promise<{ readonly message: PlanMessageJson; readonly turn: PlanTurnJson }> {
+    const body = questionKey === undefined || questionKey === null ? { text } : { text, questionKey };
+    return this.request('POST', `/${encodeURIComponent(planId)}/messages`, body);
+  }
+
+  /** Run a turn for every message still owed (`nothing_owed` if none is). */
+  async retry(planId: string): Promise<PlanTurnJson> {
+    return (await this.request<{ turn: PlanTurnJson }>('POST', `/${encodeURIComponent(planId)}/messages/retry`)).turn;
+  }
+
+  /** The managed repositories a plan can be tied to, read from the board's
+   * repository overview (its row key is the repository's name). */
+  async repositories(): Promise<readonly PlanRepositoryJson[]> {
+    const snapshot = await this.fetchJson<{ repoOverview?: { rows?: readonly { key?: unknown; displayName?: unknown }[] } | null }>('GET', '/api/board');
+    const rows = snapshot.repoOverview?.rows ?? [];
+    return rows.flatMap((row) => typeof row.key === 'string' && row.key !== ''
+      ? [{ name: row.key, displayName: typeof row.displayName === 'string' && row.displayName !== '' ? row.displayName : row.key }]
+      : []);
+  }
+
+  /**
+   * Read a plan's live events until the stream ends, `signal` aborts or the
+   * connection fails. Resolves when the service ends the stream; rejects
+   * with a `PlanClientError` when it is refused (`unauthorized`,
+   * `plan_not_found`, `shutting_down`, …) or lost (`plan_unreachable`).
+   * Nothing is replayed: after a reconnect the caller reads the plan and
+   * the messages after the last id it has. A stream that says nothing, not
+   * even a keep-alive, for `streamQuietMs` is dropped and rejects as
+   * `plan_unreachable`, so the caller reconnects.
+   */
+  async stream(planId: string, onEvent: (event: PlanStreamEventJson) => void, signal: AbortSignal): Promise<void> {
+    const quietMs = this.options.streamQuietMs ?? PLAN_STREAM_QUIET_MS;
+    const cut = new AbortController();
+    const forward = (): void => cut.abort();
+    if (signal.aborted) cut.abort();
+    else signal.addEventListener('abort', forward, { once: true });
+    let quiet = false;
+    let reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const watch = (): void => {
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        quiet = true;
+        cut.abort();
+        void reader?.cancel().catch(() => undefined);
+      }, quietMs);
+    };
+    const wentQuiet = (): PlanClientError => new PlanClientError(
+      'plan_unreachable',
+      `The live stream said nothing for ${Math.round(quietMs / 1_000)} s, though GC sends a keep-alive every 25 s.`,
+    );
+    try {
+      watch();
+      let response: Response;
+      try {
+        response = await this.fetchImpl(this.url(`${PREFIX}/${encodeURIComponent(planId)}/stream`), {
+          method: 'GET',
+          headers: { authorization: `Bearer ${this.options.token}`, accept: 'text/event-stream' },
+          signal: cut.signal,
+        });
+      } catch (error) {
+        throw quiet ? wentQuiet() : unreachable(error);
+      }
+      if (!response.ok) throw await refusal(response);
+      if (response.body === null) throw new PlanClientError('plan_unreachable', 'The live stream answered with no body.', response.status);
+      reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      const parser = new PlanStreamParser();
+      try {
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (quiet) throw wentQuiet();
+          if (done) break;
+          // Any bytes at all, a keep-alive included, say the line is up.
+          watch();
+          for (const event of parser.push(decoder.decode(value, { stream: true }))) onEvent(event);
+        }
+        for (const event of parser.push(decoder.decode())) onEvent(event);
+      } catch (error) {
+        if (quiet) throw wentQuiet();
+        if (signal.aborted) return;
+        throw unreachable(error);
+      } finally {
+        reader.releaseLock();
+      }
+    } finally {
+      clearTimeout(timer);
+      signal.removeEventListener('abort', forward);
+    }
+  }
+
+  private card(planId: string, key: string): string {
+    return `/${encodeURIComponent(planId)}/questions/${encodeURIComponent(key)}`;
+  }
+
+  private request<T>(method: 'GET' | 'POST', path: string, body?: unknown): Promise<T> {
+    return this.fetchJson(method, `${PREFIX}${path}`, body);
+  }
+
+  private url(path: string): string {
+    return `${this.options.secure === false ? 'http' : 'https'}://${this.options.host}${path}`;
+  }
+
+  private async fetchJson<T>(method: 'GET' | 'POST', path: string, body?: unknown): Promise<T> {
+    let response: Response;
+    try {
+      response = await this.fetchImpl(this.url(path), {
+        method,
+        headers: {
+          authorization: `Bearer ${this.options.token}`,
+          ...(body === undefined ? {} : { 'content-type': 'application/json' }),
+        },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+        signal: AbortSignal.timeout(this.options.timeoutMs ?? 30_000),
+      });
+    } catch (error) {
+      throw unreachable(error);
+    }
+    if (!response.ok) throw await refusal(response);
+    try {
+      return (await response.json()) as T;
+    } catch (error) {
+      throw new PlanClientError('plan_unreachable', `The answer could not be read: ${String(error)}`, response.status);
+    }
+  }
+}
+
+function unreachable(error: unknown): PlanClientError {
+  return new PlanClientError('plan_unreachable', `GC did not answer: ${error instanceof Error ? error.message : String(error)}`);
+}
+
+async function refusal(response: Response): Promise<PlanClientError> {
+  let code = 'plan_failed';
+  let detail = `The request failed (${response.status}).`;
+  try {
+    const body = (await response.json()) as { error?: unknown; detail?: unknown };
+    if (typeof body.error === 'string' && body.error !== '') code = body.error;
+    if (typeof body.detail === 'string' && body.detail !== '') detail = body.detail;
+  } catch {
+    /* not JSON: the status alone says what happened */
+  }
+  return new PlanClientError(code, detail, response.status);
+}
+
+/**
+ * Server-sent events, incrementally. Chunks may split anywhere, a line
+ * included; `\n`, `\r\n` and `\r` all end a line; a line starting with `:`
+ * is a comment (the 25-second keep-alive) and carries nothing; a blank line
+ * ends an event. Events of a type this page does not know, and data that is
+ * not the JSON that type carries, are skipped.
+ */
+export class PlanStreamParser {
+  private buffer = '';
+  private type = '';
+  private data: string[] = [];
+  /** A chunk that ended in `\r`: a `\n` starting the next one belongs to it. */
+  private pendingCr = false;
+
+  push(chunk: string): PlanStreamEventJson[] {
+    let text = chunk;
+    if (this.pendingCr && text.startsWith('\n')) text = text.slice(1);
+    this.pendingCr = text.endsWith('\r');
+    this.buffer += text;
+    const events: PlanStreamEventJson[] = [];
+    const lineEnd = /\r\n|\r|\n/g;
+    let start = 0;
+    for (let match = lineEnd.exec(this.buffer); match !== null; match = lineEnd.exec(this.buffer)) {
+      // A trailing `\r` may be the first half of `\r\n`: it still ends this
+      // line, and the `\n` is dropped when it arrives (pendingCr).
+      this.line(this.buffer.slice(start, match.index), events);
+      start = match.index + match[0].length;
+    }
+    this.buffer = this.buffer.slice(start);
+    return events;
+  }
+
+  private line(line: string, events: PlanStreamEventJson[]): void {
+    if (line === '') {
+      const event = parseStreamEvent(this.type, this.data.join('\n'));
+      this.type = '';
+      this.data = [];
+      if (event !== null) events.push(event);
+      return;
+    }
+    if (line.startsWith(':')) return;
+    const colon = line.indexOf(':');
+    const field = colon === -1 ? line : line.slice(0, colon);
+    let value = colon === -1 ? '' : line.slice(colon + 1);
+    if (value.startsWith(' ')) value = value.slice(1);
+    if (field === 'event') this.type = value;
+    else if (field === 'data') this.data.push(value);
+  }
+}
+
+/** One event's data, checked against what its type carries. */
+export function parseStreamEvent(type: string, data: string): PlanStreamEventJson | null {
+  let raw: unknown;
+  try {
+    raw = JSON.parse(data);
+  } catch {
+    return null;
+  }
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null;
+  const value = raw as Record<string, unknown>;
+  const name = type === '' ? value['type'] : type;
+  if (name === 'turn') {
+    const state = value['state'];
+    if (state !== 'idle' && state !== 'queued' && state !== 'thinking') return null;
+    return { type: 'turn', state, partial: typeof value['partial'] === 'string' ? value['partial'] : '' };
+  }
+  if (name === 'delta') return typeof value['text'] === 'string' ? { type: 'delta', text: value['text'] } : null;
+  if (name === 'tool') return { type: 'tool', name: typeof value['name'] === 'string' ? value['name'] : '' };
+  if (name === 'plan') return { type: 'plan' };
+  return null;
+}

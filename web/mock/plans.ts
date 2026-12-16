@@ -1,0 +1,491 @@
+/**
+ * ──────────────────────────── DEV TOOLING ONLY ────────────────────────────
+ * The mock's Plan room routes (#693, docs/PLAN-ROOM.md): the page's routes
+ * in memory, the live stream, and a scripted planner whose replies are the
+ * same every run. Her turns run one at a time, like the real planner's:
+ * working talk, a tool call, then she writes through her routes while she
+ * is still thinking (the first turn of a plan writes the Blueprint and asks
+ * two questions, every later one adds to the Blueprint), each write sending
+ * `plan`; then her reply word by word, recorded at the end of the turn.
+ *
+ * Test controls (token-authed, on the mock's own server): POST
+ * /__plan-turn-hold parks the next turn after its last words until POST
+ * /__plan-turn-release (a release that arrives before the turn reaches its
+ * last words is kept: the turn goes straight on); POST /__plan-turn-fail
+ * makes the next turn fail the way a real one does (a notice, the message
+ * left owed) before she writes anything. /__reset clears it all through
+ * `resetPlans`. GRU_MOCK_PLAN_DELTA_MS sets the wait between her words.
+ * ───────────────────────────────────────────────────────────────────────────
+ */
+
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import type {
+  PlanAnswerJson,
+  PlanBlueprintJson,
+  PlanMessageJson,
+  PlanQuestionJson,
+  PlanRecordJson,
+  PlanStreamEventJson,
+  PlanTurnJson,
+} from '../src/lib/plan-client.js';
+
+const PREFIX = '/api/plans';
+const DELTA_MS = Number(process.env.GRU_MOCK_PLAN_DELTA_MS ?? 40);
+const PING_MS = Number(process.env.GRU_MOCK_PLAN_PING_MS ?? 25_000);
+/** The mock manages no repository: a plan starts without one. */
+const MANAGED_REPOS: readonly string[] = [];
+
+interface MockPlan {
+  record: PlanRecordJson;
+  blueprint: PlanBlueprintJson | null;
+  questions: PlanQuestionJson[];
+  messages: PlanMessageJson[];
+  partial: string;
+  readonly streams: Set<(event: PlanStreamEventJson) => void>;
+}
+
+const plans = new Map<string, MockPlan>();
+const queue: string[] = [];
+let running: string | null = null;
+let messageSeq = 0;
+let planSeq = 0;
+/** The next turn waits here after its last words. Released early, the
+ * promise is already settled, so the turn does not wait at all. */
+let hold: { readonly promise: Promise<void>; readonly release: () => void } | null = null;
+let failNext = false;
+/** Bumped by a reset: a turn from before it never writes again. */
+let generation = 0;
+const openStreams = new Set<() => void>();
+
+class Refusal extends Error {
+  constructor(readonly status: number, readonly code: string, detail: string) {
+    super(detail);
+  }
+}
+
+function now(): string {
+  return new Date().toISOString();
+}
+
+function json(res: ServerResponse, status: number, body: unknown): void {
+  res.writeHead(status, { 'content-type': 'application/json; charset=utf-8' });
+  res.end(`${JSON.stringify(body)}\n`);
+}
+
+function readBody(req: IncomingMessage): Promise<Record<string, unknown>> {
+  return new Promise((resolve, reject) => {
+    let text = '';
+    req.on('data', (chunk: Buffer) => {
+      text += chunk.toString('utf-8');
+    });
+    req.on('end', () => {
+      if (text === '') {
+        resolve({});
+        return;
+      }
+      try {
+        const parsed = JSON.parse(text) as unknown;
+        if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) throw new Error('not an object');
+        resolve(parsed as Record<string, unknown>);
+      } catch {
+        reject(new Refusal(400, 'plan_invalid', 'request body must be a JSON object'));
+      }
+    });
+    req.on('error', () => reject(new Refusal(400, 'plan_invalid', 'request body could not be read')));
+  });
+}
+
+function plan(id: string): MockPlan {
+  const found = plans.get(id);
+  if (found === undefined) throw new Refusal(404, 'plan_not_found', `no plan "${id}"; GET /api/plans lists them`);
+  return found;
+}
+
+function planning(entry: MockPlan): void {
+  if (entry.record.status === 'archived') throw new Refusal(409, 'plan_archived', 'this plan is archived and takes no more changes');
+}
+
+function touch(entry: MockPlan): void {
+  entry.record = { ...entry.record, updatedAt: now() };
+}
+
+function emit(entry: MockPlan, event: PlanStreamEventJson): void {
+  for (const send of entry.streams) send(event);
+}
+
+function turnOf(id: string): PlanTurnJson {
+  if (running === id) return { state: 'thinking', partial: plans.get(id)?.partial ?? '' };
+  return { state: queue.includes(id) ? 'queued' : 'idle', partial: '' };
+}
+
+function owed(entry: MockPlan): readonly PlanMessageJson[] {
+  return entry.messages.filter((message) => message.author === 'owner' && message.deliveredAt === null);
+}
+
+function text(value: unknown, what: string, max: number): string {
+  if (typeof value !== 'string' || value.trim() === '') throw new Refusal(400, 'plan_invalid', `${what} must be a non-blank string`);
+  if (value.trim().length > max) throw new Refusal(400, 'plan_invalid', `${what} must be at most ${max} characters`);
+  return value.trim();
+}
+
+function record(entry: MockPlan, author: PlanMessageJson['author'], body: string, questionKey: string | null): PlanMessageJson {
+  messageSeq += 1;
+  const message: PlanMessageJson = { id: messageSeq, planId: entry.record.id, author, questionKey, createdAt: now(), deliveredAt: null, body };
+  entry.messages.push(message);
+  return message;
+}
+
+function writeBlueprint(entry: MockPlan, body: string): void {
+  const revision = (entry.blueprint?.revision ?? 0) + 1;
+  entry.blueprint = { planId: entry.record.id, revision, createdAt: now(), body };
+  entry.record = { ...entry.record, blueprintRevision: revision };
+  touch(entry);
+}
+
+function firstBlueprint(name: string, said: string): string {
+  return [
+    `# ${name}`,
+    '',
+    '## Why and who',
+    '',
+    `What you told me: ${said}`,
+    '',
+    '## Done looks like',
+    '',
+    'You open it and it already knows what you need. *Assumed for now: one household, two people.*',
+    '',
+    '## Requirements',
+    '',
+    '- **R1** Both people see the same list on their own phone.',
+    '- **R2** A change made by one shows for the other within a minute.',
+    '',
+    '## How it is built',
+    '',
+    'A web app you add to the home screen, with one shared record.',
+  ].join('\n');
+}
+
+function firstQuestions(entry: MockPlan): void {
+  const at = now();
+  const base = { planId: entry.record.id, status: 'open' as const, cardRevision: 1, answer: null, note: null, answeredBy: null, askedAt: at, answeredAt: null, parkedAt: null };
+  entry.questions.push(
+    {
+      ...base,
+      key: 'data-storage',
+      seq: entry.questions.length + 1,
+      card: {
+        kind: 'options',
+        question: 'Where does the list live?',
+        context: 'Both of you need the same list on two phones.',
+        tag: 'hard to undo later',
+        options: [
+          { id: 'shared', label: 'A shared account', consequence: 'Both phones always agree. Needs a small server.' },
+          { id: 'local', label: 'On each phone', consequence: 'No server. The list can be hours out of date.' },
+        ],
+        recommendedOption: 'shared',
+        recommendation: 'A shared account: the only one that keeps both phones in step.',
+        keep: null,
+      },
+    },
+    {
+      ...base,
+      key: 'sign-in',
+      seq: entry.questions.length + 2,
+      card: {
+        kind: 'keep',
+        question: 'How do you two sign in?',
+        context: 'Nobody wants another password.',
+        tag: null,
+        options: [],
+        recommendedOption: null,
+        recommendation: 'An emailed link: nothing to remember.',
+        keep: 'Sign in with a link sent by email',
+      },
+    },
+  );
+  touch(entry);
+}
+
+function words(reply: string): string[] {
+  return reply.match(/\S+\s*/g) ?? [reply];
+}
+
+function wait(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function say(entry: MockPlan, mine: number, reply: string): Promise<void> {
+  for (const word of words(reply)) {
+    if (mine !== generation) return;
+    entry.partial += word;
+    emit(entry, { type: 'delta', text: word });
+    await wait(DELTA_MS);
+  }
+}
+
+/** One turn; true when a message sent while she replied is still owed. */
+async function runTurn(id: string, mine: number): Promise<boolean> {
+  const entry = plans.get(id);
+  if (entry === undefined) return false;
+  entry.partial = '';
+  emit(entry, { type: 'turn', state: 'thinking', partial: '' });
+  await say(entry, mine, 'Reading the plan first. ');
+  if (mine !== generation) return false;
+  entry.partial = '';
+  emit(entry, { type: 'tool', name: 'Bash' });
+  await wait(DELTA_MS * 3);
+  if (mine !== generation) return false;
+  if (failNext) {
+    // She stops before she writes anything: GC records why, the message stays owed.
+    failNext = false;
+    record(entry, 'notice', 'Margo stopped before she finished (the mock was told to fail this turn). Your message is kept: ask her again.', null);
+    touch(entry);
+    entry.partial = '';
+    emit(entry, { type: 'plan' });
+    return false;
+  }
+  const heard = owed(entry);
+  const last = heard.at(-1);
+  const first = entry.blueprint === null;
+  const reply = first
+    ? 'Got it. Before I draft more: who uses it first, and what goes wrong for them today? I have started the Blueprint and put two questions in your deck.'
+    : `Noted. I have added that to the Blueprint (revision ${(entry.blueprint?.revision ?? 0) + 1}).`;
+  // She writes through her routes while she is still thinking, as the real
+  // planner does: the page hears `plan` mid-turn.
+  if (first) {
+    writeBlueprint(entry, firstBlueprint(entry.record.name, last?.body ?? ''));
+    firstQuestions(entry);
+  } else if (entry.blueprint !== null) {
+    writeBlueprint(entry, `${entry.blueprint.body}\n\n## Notes from you\n\n${heard.map((message) => `- ${message.body}`).join('\n')}`);
+  }
+  emit(entry, { type: 'plan' });
+  await say(entry, mine, reply);
+  const held = hold;
+  if (held !== null) {
+    await held.promise;
+    if (hold === held) hold = null;
+  }
+  if (mine !== generation) return false;
+  const about = heard.length > 0 && heard.every((message) => message.questionKey === heard[0]!.questionKey) ? heard[0]!.questionKey : null;
+  const delivered = now();
+  entry.messages = entry.messages.map((message) => (heard.includes(message) ? { ...message, deliveredAt: delivered } : message));
+  record(entry, 'planner', reply, about);
+  touch(entry);
+  entry.partial = '';
+  emit(entry, { type: 'plan' });
+  return owed(entry).length > 0;
+}
+
+async function drain(): Promise<void> {
+  if (running !== null) return;
+  const mine = generation;
+  for (let next = queue.shift(); next !== undefined; next = queue.shift()) {
+    running = next;
+    let more = false;
+    try {
+      more = await runTurn(next, mine);
+    } finally {
+      if (mine === generation) {
+        running = null;
+        const entry = plans.get(next);
+        if (entry !== undefined) emit(entry, { type: 'turn', state: 'idle', partial: '' });
+      }
+    }
+    if (mine !== generation) return;
+    // A message sent while she replied: she answers it in a turn of its
+    // own, as the real planner's follow-up turn does (src/plans/planner.ts).
+    if (more && !queue.includes(next)) queue.push(next);
+  }
+}
+
+function enqueue(entry: MockPlan): void {
+  if (running === entry.record.id || queue.includes(entry.record.id)) return;
+  queue.push(entry.record.id);
+  if (running !== null) emit(entry, { type: 'turn', state: 'queued', partial: '' });
+  void drain();
+}
+
+function stream(req: IncomingMessage, res: ServerResponse, entry: MockPlan): void {
+  res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-store', 'x-accel-buffering': 'no' });
+  const send = (event: PlanStreamEventJson): void => {
+    res.write(`event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`);
+  };
+  send({ type: 'turn', ...turnOf(entry.record.id) });
+  entry.streams.add(send);
+  const ping = setInterval(() => res.write(': keep-alive\n\n'), PING_MS);
+  const end = (): void => {
+    if (!openStreams.delete(end)) return;
+    clearInterval(ping);
+    entry.streams.delete(send);
+    res.end();
+  };
+  openStreams.add(end);
+  res.on('close', end);
+  req.resume();
+}
+
+function answerOf(question: PlanQuestionJson, value: unknown): PlanAnswerJson {
+  if (typeof value !== 'object' || value === null) throw new Refusal(400, 'plan_invalid', 'answer must be an object');
+  const raw = value as Record<string, unknown>;
+  const { kind } = question.card;
+  switch (raw['kind']) {
+    case 'your-call':
+      return { kind: 'your-call' };
+    case 'option':
+      if (kind === 'options' && question.card.options.some((option) => option.id === raw['optionId'])) return { kind: 'option', optionId: String(raw['optionId']) };
+      break;
+    case 'keep':
+      if (kind === 'keep') return { kind: 'keep' };
+      break;
+    case 'change':
+      if (kind === 'keep') return { kind: 'change', text: text(raw['text'], 'change text', 2_000) };
+      break;
+    case 'text':
+      if (kind === 'open') return { kind: 'text', text: text(raw['text'], 'answer text', 2_000) };
+      break;
+  }
+  throw new Refusal(400, 'plan_invalid', `that answer does not fit a ${kind} card`);
+}
+
+async function handle(req: IncomingMessage, res: ServerResponse, url: URL): Promise<void> {
+  const method = req.method ?? 'GET';
+  const segments = url.pathname.slice(PREFIX.length).split('/').filter((segment) => segment !== '').map((segment) => decodeURIComponent(segment));
+  let body: Record<string, unknown> = {};
+  if (method === 'POST') body = await readBody(req);
+  else req.resume();
+  if (segments.length === 0) {
+    if (method === 'GET') {
+      const list = [...plans.values()]
+        .map((entry) => ({ ...entry.record, openQuestions: entry.record.status === 'archived' ? 0 : entry.questions.filter((question) => question.status === 'open').length }))
+        .sort((a, b) => (a.updatedAt < b.updatedAt ? 1 : a.updatedAt > b.updatedAt ? -1 : 0));
+      json(res, 200, { plans: list });
+      return;
+    }
+    const name = text(body['name'], 'plan name', 80);
+    const repo = body['repo'];
+    if (repo !== undefined && repo !== null && (typeof repo !== 'string' || !MANAGED_REPOS.includes(repo))) {
+      throw new Refusal(400, 'plan_invalid', `plan repo ${JSON.stringify(repo)} is not one of this instance's managed repositories; leave it out for a project that has no repository yet`);
+    }
+    planSeq += 1;
+    const at = now();
+    const id = `plan-${planSeq.toString(16).padStart(12, '0')}`;
+    const record: PlanRecordJson = { id, name, repo: typeof repo === 'string' ? repo : null, status: 'planning', blueprintRevision: 0, createdAt: at, updatedAt: at };
+    plans.set(id, { record, blueprint: null, questions: [], messages: [], partial: '', streams: new Set() });
+    json(res, 201, { plan: record });
+    return;
+  }
+  const entry = plan(segments[0] ?? '');
+  const [, part, key, action] = segments;
+  if (method === 'GET' && part === undefined) {
+    json(res, 200, { plan: entry.record, blueprint: entry.blueprint, questions: entry.questions });
+    return;
+  }
+  if (method === 'GET' && part === 'messages' && key === undefined) {
+    const after = Number(url.searchParams.get('after') ?? '0');
+    json(res, 200, { messages: entry.messages.filter((message) => message.id > after), turn: turnOf(entry.record.id), owed: owed(entry).length });
+    return;
+  }
+  if (method === 'GET' && part === 'stream') {
+    stream(req, res, entry);
+    return;
+  }
+  if (method !== 'POST') throw new Refusal(404, 'not_found', url.pathname);
+  if (part === 'messages' && key === undefined) {
+    planning(entry);
+    const questionKey = typeof body['questionKey'] === 'string' ? body['questionKey'] : null;
+    const message = record(entry, 'owner', text(body['text'], 'message text', 20_000), questionKey);
+    touch(entry);
+    emit(entry, { type: 'plan' });
+    enqueue(entry);
+    json(res, 202, { message, turn: turnOf(entry.record.id) });
+    return;
+  }
+  if (part === 'messages' && key === 'retry') {
+    planning(entry);
+    if (owed(entry).length === 0) throw new Refusal(409, 'nothing_owed', 'every message has its answer; say something new instead');
+    enqueue(entry);
+    json(res, 202, { turn: turnOf(entry.record.id) });
+    return;
+  }
+  if (part === 'archive') {
+    entry.record = { ...entry.record, status: 'archived', updatedAt: now() };
+    emit(entry, { type: 'plan' });
+    json(res, 200, { plan: entry.record });
+    return;
+  }
+  if (part === 'questions' && key !== undefined && (action === 'answer' || action === 'park')) {
+    planning(entry);
+    const index = entry.questions.findIndex((question) => question.key === key);
+    const question = entry.questions[index];
+    if (question === undefined) throw new Refusal(404, 'question_not_found', `no card "${key}" in this plan`);
+    if (question.status === 'withdrawn') throw new Refusal(409, 'question_withdrawn', 'the planner took this card back');
+    let next: PlanQuestionJson;
+    if (action === 'park') {
+      if (question.status !== 'open') throw new Refusal(409, 'question_answered', 'an answered card cannot be parked');
+      next = { ...question, parkedAt: now() };
+    } else {
+      if (body['cardRevision'] !== question.cardRevision) {
+        throw new Refusal(409, 'question_changed', 'the card was reworded since you saw it; read the plan again and answer the card as it is now');
+      }
+      const note = typeof body['note'] === 'string' && body['note'].trim() !== '' ? body['note'].trim() : null;
+      next = { ...question, status: 'answered', answer: answerOf(question, body['answer']), note, answeredBy: 'owner', answeredAt: now(), parkedAt: null };
+    }
+    entry.questions[index] = next;
+    touch(entry);
+    emit(entry, { type: 'plan' });
+    json(res, 200, { question: next });
+    return;
+  }
+  throw new Refusal(404, 'not_found', url.pathname);
+}
+
+/** Claim the request when it is a plan route; false lets the mock go on. */
+export function handlePlanRequest(req: IncomingMessage, res: ServerResponse, url: URL, token: string): boolean {
+  if (url.pathname !== PREFIX && !url.pathname.startsWith(`${PREFIX}/`)) return false;
+  if (req.headers.authorization !== `Bearer ${token}`) {
+    req.resume();
+    json(res, 401, { error: 'unauthorized' });
+    return true;
+  }
+  handle(req, res, url).catch((error: unknown) => {
+    if (res.headersSent) return;
+    if (error instanceof Refusal) json(res, error.status, { error: error.code, detail: error.message });
+    else json(res, 500, { error: 'plan_failed', detail: String(error) });
+  });
+  return true;
+}
+
+/** The test controls: hold, release and fail the planner's next turn. */
+export function planControl(path: string): boolean {
+  if (path === '/__plan-turn-hold') {
+    let release: () => void = () => undefined;
+    const promise = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    hold = { promise, release };
+    return true;
+  }
+  if (path === '/__plan-turn-release') {
+    // Kept when the turn has not reached its last words yet.
+    hold?.release();
+    return true;
+  }
+  if (path === '/__plan-turn-fail') {
+    failNext = true;
+    return true;
+  }
+  return false;
+}
+
+export function resetPlans(): void {
+  generation += 1;
+  for (const end of [...openStreams]) end();
+  plans.clear();
+  queue.length = 0;
+  running = null;
+  messageSeq = 0;
+  planSeq = 0;
+  failNext = false;
+  hold?.release();
+  hold = null;
+}

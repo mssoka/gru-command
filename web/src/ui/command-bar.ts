@@ -1,6 +1,6 @@
 /**
  * Command bar (cockpit rework 2026-10-17): the full-width cockpit chrome —
- * logo badge + tagline, the RADAR and ROUND pills, the health pill
+ * logo badge + the PLAN | BUILD switch, the RADAR and ROUND pills, the health pill
  * (rendered by BoardView), the chime, bell, theme and settings. The bar
  * itself lives in index.html; this controller writes the two pills in
  * place — never rebuilding them, so the connection dot inside RADAR keeps

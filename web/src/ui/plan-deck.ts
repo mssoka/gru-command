@@ -1,0 +1,877 @@
+/**
+ * The question deck (Plan room, #693; docs/PLAN-ROOM.md, "The question
+ * deck"): Margo's cards, one at a time, the way the owner approved them in
+ * the demo ("Deck feel: as demoed").
+ *
+ * Margo's pick is shown and pre-selected, so agreeing is one tap. "Lock it
+ * in" stamps the card, it flies off and the next one springs up. "Your
+ * call, Margo" and "Park it" are always there. One "Add context or ask" box
+ * takes the owner's own words: they go along with the answer as its note,
+ * or "Ask Margo first" sends them as a question about the card without
+ * answering it. The end screen lists every answer of the sitting, each with
+ * Change.
+ *
+ * The page owns the network: every answer, park and question goes through
+ * its handlers, and a card leaves the deck only once its handler resolved.
+ * A handler that rejects leaves the card where it is with a line saying
+ * what happened. The motion is decoration over those state changes and is
+ * off when the system asks for reduced motion. State lives in
+ * ../lib/plan-deck.ts.
+ */
+
+import '../styles/plan-deck.css';
+import {
+  PLANNER_NAME,
+  PLAN_ANSWER_TEXT_MAX_CHARS,
+  PLAN_MESSAGE_MAX_CHARS,
+  PLAN_NOTE_MAX_CHARS,
+  actionRefused,
+  answerSaved,
+  askSent,
+  askedBefore,
+  beginAction,
+  boxIsNote,
+  cancelChange,
+  choicesOf,
+  choose,
+  chooseNumber,
+  createDeck,
+  deckKeyCommand,
+  deckOrder,
+  deckScreen,
+  describeAnswer,
+  draftFor,
+  mergeQuestions,
+  parkSaved,
+  pendingAnswer,
+  selectedChoice,
+  setNote,
+  setWords,
+  skipGone,
+  stampFor,
+  startChange,
+  withProblem,
+  yourCallAnswer,
+  type CardDraft,
+  type CardNotice,
+  type DeckCommand,
+  type DeckScreen,
+  type PlanAnswerJson,
+  type PlanDeckState,
+  type PlanQuestionJson,
+  type SittingAnswer,
+  type Stamp,
+} from '../lib/plan-deck.js';
+import { el } from './dom.js';
+
+export type { CardDraft, CardNotice, PlanAnswerJson, PlanQuestionJson } from '../lib/plan-deck.js';
+
+export interface PlanDeckOptions {
+  readonly planName: string;
+  /** The API's cards (`GET /api/plans/:id` `questions`), every status. */
+  readonly questions: readonly PlanQuestionJson[];
+  /** What the owner typed in an earlier sitting and did not send, from
+   * `PlanDeckHandle.drafts()`: closing the deck never drops typed words. */
+  readonly drafts?: Readonly<Record<string, CardDraft>>;
+  /** The lines an earlier sitting left on its cards, from
+   * `PlanDeckHandle.notices()`: an answer refused after it closed says so. */
+  readonly notices?: Readonly<Record<string, CardNotice>>;
+  /** Record the answer: the page POSTs `/answer` with the card's
+   * `cardRevision`. Reject with an Error carrying `code` to refuse. */
+  onAnswer(question: PlanQuestionJson, answer: PlanAnswerJson, note: string | null): Promise<void>;
+  onPark(question: PlanQuestionJson): Promise<void>;
+  /** Send the owner's words to Margo as a message with this card's key. */
+  onAsk(question: PlanQuestionJson, text: string): Promise<void>;
+  onClose(): void;
+}
+
+export interface PlanDeckHandle {
+  /** The page's cards again: new and changed cards merge in without moving
+   * the owner off the card on screen or losing an unsent note. A destroyed
+   * deck takes no more updates. */
+  update(questions: readonly PlanQuestionJson[]): void;
+  /** What the owner typed and has not sent, card by card: the page keeps
+   * it for the next sitting (`PlanDeckOptions.drafts`). A deck destroyed
+   * while a handler runs still settles it here (a question sent leaves the
+   * box empty), so the page reads this when the next sitting starts. */
+  drafts(): Readonly<Record<string, CardDraft>>;
+  /** The lines on the cards, settled the same way (`PlanDeckOptions.notices`). */
+  notices(): Readonly<Record<string, CardNotice>>;
+  /** A question an earlier, closed deck of this plan sent about a card got
+   * through after this one opened with its words: they leave the box if it
+   * still holds them, and the card says Margo was asked. A deck destroyed
+   * since still settles it, for the sitting that starts from it. */
+  asked(question: PlanQuestionJson, text: string): void;
+  destroy(): void;
+}
+
+/** How long a stamp shows before the card flies, and how long it flies. */
+export const DECK_STAMP_MS = 560;
+export const DECK_FLY_MS = 430;
+const BURST_MS = 1_500;
+const BURST_PIECES = 24;
+
+let mounts = 0;
+
+function button(className: string, text: string, glyph?: string): HTMLButtonElement {
+  const node = el('button', className);
+  node.type = 'button';
+  setLabel(node, text, glyph);
+  return node;
+}
+
+/** A button's words, with a decorative glyph screen readers skip. */
+function setLabel(node: HTMLElement, text: string, glyph?: string): void {
+  if (glyph === undefined) {
+    node.textContent = text;
+    return;
+  }
+  const mark = el('span', 'plan-deck__glyph', glyph);
+  mark.setAttribute('aria-hidden', 'true');
+  node.replaceChildren(mark, ` ${text}`);
+}
+
+/** The key belongs to an input method's composition (Safari reports the
+ * confirming key with keyCode 229 and isComposing false). */
+export function isComposing(event: KeyboardEvent): boolean {
+  return event.isComposing || event.keyCode === 229;
+}
+
+function reducedMotion(): boolean {
+  return typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+}
+
+function screenId(screen: DeckScreen): string {
+  if (screen.kind === 'end') return 'end';
+  return `${screen.mode}:${screen.question.key}:${screen.question.cardRevision}:${screen.gone?.kind ?? 'open'}`;
+}
+
+function plural(count: number, one: string, many: string): string {
+  return `${count} ${count === 1 ? one : many}`;
+}
+
+/** The parts of the card on screen that change without drawing it again. */
+interface CardParts {
+  readonly card: HTMLElement;
+  readonly tiles: ReadonlyMap<string, HTMLButtonElement>;
+  readonly words: HTMLInputElement | HTMLTextAreaElement | null;
+  /** Shown only while it applies (a keep card's "what instead"). */
+  readonly wordsWrap: HTMLElement | null;
+  readonly notice: HTMLElement;
+  /** What the card says besides its name: the context (and why it takes
+   * no answer); the line on it joins while it shows. */
+  readonly describedBy: string;
+  readonly talk: HTMLElement;
+  readonly box: HTMLTextAreaElement;
+  readonly toggle: HTMLButtonElement;
+  /** The box's words go with the answer as its note (else it only asks). */
+  readonly isNote: boolean;
+  readonly actions: readonly HTMLButtonElement[];
+}
+
+class PlanDeck implements PlanDeckHandle {
+  private state: PlanDeckState;
+  private readonly uid = (mounts += 1);
+  private readonly host = el('section', 'plan-deck');
+  private readonly title = el('span', 'lbl plan-deck__title');
+  private readonly dots = el('div', 'plan-deck__dots');
+  private readonly stage = el('div', 'plan-deck__stage');
+  private readonly live = el('p', 'plan-deck__live');
+  private readonly timers = new Set<ReturnType<typeof setTimeout>>();
+  private parts: CardParts | null = null;
+  private shownId = '';
+  private boxOpen = false;
+  private animating = false;
+  private destroyed = false;
+  /** The owner has pointed or typed in the deck: their own actions move
+   * focus with the card (a click does not focus a button everywhere). */
+  private touched = false;
+  private startedAt: number | null = null;
+  private cleared: { readonly count: number; readonly seconds: number | null } | null = null;
+
+  constructor(root: HTMLElement, private readonly options: PlanDeckOptions) {
+    if (root.querySelector(':scope > .plan-deck') !== null) {
+      throw new Error('mountPlanDeck: this element already holds a question deck; destroy that one first');
+    }
+    this.state = createDeck(options.questions, options.drafts, options.notices);
+    this.host.setAttribute('aria-label', `${PLANNER_NAME}'s questions on ${options.planName}`);
+    this.dots.setAttribute('aria-hidden', 'true');
+    this.live.setAttribute('role', 'status');
+    this.live.setAttribute('aria-live', 'polite');
+    this.live.setAttribute('aria-atomic', 'true');
+    const close = button('plan-deck__btn plan-deck__btn--quiet plan-deck__close', 'Close');
+    close.addEventListener('click', () => this.options.onClose());
+    const top = el('div', 'plan-deck__top');
+    const heading = el('div', 'plan-deck__heading');
+    heading.append(this.title, this.dots);
+    top.append(heading, close);
+    const keys = el('p', 'plan-deck__keys', 'Keys: number keys choose · Enter locks it in · C adds context or asks · M leaves it to ' + PLANNER_NAME);
+    this.host.append(top, this.stage, keys, this.live);
+    this.host.addEventListener('pointerdown', () => this.touch(), true);
+    this.host.addEventListener('keydown', (event) => this.onKey(event));
+    root.append(this.host);
+    this.render(false);
+  }
+
+  update(questions: readonly PlanQuestionJson[]): void {
+    if (this.destroyed) return;
+    this.state = mergeQuestions(this.state, questions);
+    if (this.animating) return; // the next card is drawn when the flight ends
+    if (screenId(deckScreen(this.state)) === this.shownId) {
+      this.paintTop();
+      this.paint();
+    } else {
+      this.render(false);
+    }
+  }
+
+  drafts(): Readonly<Record<string, CardDraft>> {
+    return this.state.drafts;
+  }
+
+  notices(): Readonly<Record<string, CardNotice>> {
+    return this.state.notices;
+  }
+
+  asked(question: PlanQuestionJson, text: string): void {
+    // Closed: it is settled all the same, for the next sitting.
+    this.state = askedBefore(this.state, question, text);
+    if (this.destroyed) return;
+    const screen = deckScreen(this.state);
+    if (this.animating || screen.kind !== 'card' || screen.question.key !== question.key) return;
+    const note = draftFor(this.state, screen.question).note;
+    if (this.parts !== null && this.parts.box.value !== note) this.parts.box.value = note;
+    this.paint();
+    this.announce(this.state.notices[question.key]?.text ?? '');
+  }
+
+  destroy(): void {
+    if (this.destroyed) return;
+    this.destroyed = true;
+    for (const timer of this.timers) clearTimeout(timer);
+    this.timers.clear();
+    this.host.remove();
+  }
+
+  private touch(): void {
+    this.touched = true;
+    this.startedAt ??= Date.now();
+  }
+
+  private later(ms: number, run: () => void): void {
+    const timer = setTimeout(() => {
+      this.timers.delete(timer);
+      if (!this.destroyed) run();
+    }, ms);
+    this.timers.add(timer);
+  }
+
+  private announce(text: string): void {
+    this.live.textContent = text;
+  }
+
+  private blocked(): boolean {
+    return this.destroyed || this.animating || this.state.busy !== null;
+  }
+
+  /* ---------------------------------------------------------------- */
+  /* Drawing                                                           */
+  /* ---------------------------------------------------------------- */
+
+  /** Draw the screen again. `owned`: the owner's own action did this, so
+   * focus goes to the new card; otherwise focus is only kept where it was. */
+  private render(owned: boolean): void {
+    const active = document.activeElement;
+    const hadFocus = active instanceof HTMLElement && this.host.contains(active);
+    const screen = deckScreen(this.state);
+    // A field the owner was typing in keeps the focus when the same card is
+    // drawn again (reworded); a new card takes the focus itself.
+    const sameCard = screen.kind === 'card' && this.parts?.card.dataset['key'] === screen.question.key;
+    const field = hadFocus && sameCard ? active.dataset['deckField'] ?? null : null;
+    this.shownId = screenId(screen);
+    this.paintTop();
+    // More cards wait behind this one: their edges show under it.
+    this.stage.classList.toggle('plan-deck__stage--stacked', screen.kind === 'card' && !screen.last);
+    if (screen.kind === 'end') {
+      this.parts = null;
+      const card = this.endCard(screen.answers);
+      this.stage.replaceChildren(card);
+      if (hadFocus || (owned && this.touched)) card.focus({ preventScroll: true });
+      return;
+    }
+    const draft = draftFor(this.state, screen.question);
+    this.boxOpen = draft.note !== '';
+    const parts = this.questionCard(screen);
+    this.parts = parts;
+    this.stage.replaceChildren(parts.card);
+    this.paint();
+    const again = field === null ? null : parts.card.querySelector<HTMLElement>(`[data-deck-field="${field}"]`);
+    if (again !== null && field === 'note') this.openBox();
+    if (again !== null && again.closest('[hidden]') === null) again.focus({ preventScroll: true });
+    else if (hadFocus || (owned && this.touched)) parts.card.focus({ preventScroll: true });
+  }
+
+  private paintTop(): void {
+    const waiting = deckOrder(this.state).length;
+    this.title.textContent = waiting === 0
+      ? `${this.options.planName} · no questions waiting`
+      : `${this.options.planName} · ${PLANNER_NAME} has ${plural(waiting, 'question', 'questions')} for you`;
+    const screen = deckScreen(this.state);
+    const shownKey = screen.kind === 'card' && screen.mode === 'ask' ? screen.question.key : null;
+    const keys = deckOrder(this.state).map((question) => question.key);
+    if (shownKey !== null && !keys.includes(shownKey)) keys.unshift(shownKey);
+    const dots = [
+      ...this.state.answeredHere.map(() => 'plan-deck__dot plan-deck__dot--done'),
+      ...keys.map((key) => (key === shownKey ? 'plan-deck__dot plan-deck__dot--now' : 'plan-deck__dot')),
+    ];
+    this.dots.replaceChildren(...dots.map((className) => el('i', className)));
+  }
+
+  private questionCard(screen: Extract<DeckScreen, { kind: 'card' }>): CardParts {
+    const { question, gone, mode } = screen;
+    const { card: content } = question;
+    const id = `plan-deck-${this.uid}-${question.key}`;
+    const card = el('article', screen.last ? 'plan-deck__card plan-deck__card--last' : 'plan-deck__card');
+    card.tabIndex = -1;
+    card.dataset['key'] = question.key;
+    card.setAttribute('aria-labelledby', `${id}-place ${id}-q`);
+    card.setAttribute('aria-describedby', `${id}-context`);
+
+    const head = el('div', 'plan-deck__head');
+    const place = el('span', 'lbl', mode === 'change' ? 'Changing your answer' : `Question ${screen.position} of ${screen.total}`);
+    place.id = `${id}-place`;
+    head.append(place);
+    if (content.tag !== null && content.tag !== '') head.append(el('span', 'pp-chip plan-deck__tag', content.tag));
+    const heading = el('h3', 'plan-deck__question', content.question);
+    heading.id = `${id}-q`;
+    const context = el('p', 'plan-deck__context', content.context);
+    context.id = `${id}-context`;
+    card.append(head, heading, context);
+
+    const notice = el('p', 'plan-deck__notice');
+    notice.id = `${id}-notice`;
+    const tiles = new Map<string, HTMLButtonElement>();
+    let words: HTMLInputElement | HTMLTextAreaElement | null = null;
+    let wordsWrap: HTMLElement | null = null;
+    const actions: HTMLButtonElement[] = [];
+
+    if (gone !== null) {
+      const says = gone.kind === 'withdrawn'
+        ? `${PLANNER_NAME} took this card back, so there is nothing to answer here.`
+        : gone.by === 'planner'
+          ? `${PLANNER_NAME} recorded your answer from the conversation: ${gone.says}.`
+          : `This card was answered somewhere else: ${gone.says}.`;
+      const line = el('p', 'plan-deck__gone', says);
+      card.append(line);
+      card.setAttribute('aria-describedby', `${id}-context ${id}-gone`);
+      line.id = `${id}-gone`;
+      const next = button('plan-deck__btn', 'Next card');
+      next.addEventListener('click', () => this.next());
+      actions.push(next);
+    } else {
+      if (content.kind === 'options') {
+        if (content.recommendation !== null && content.recommendation !== '') card.append(this.recommends(content.recommendation));
+        card.append(this.tileGroup(heading.id, tiles, content.options.map((option, index) => ({
+          choice: option.id,
+          label: option.label,
+          detail: option.consequence,
+          pick: option.id === content.recommendedOption,
+          number: index + 1,
+        }))));
+      } else if (content.kind === 'keep') {
+        const assumed = el('div', 'plan-deck__says');
+        assumed.append(el('b', '', `${PLANNER_NAME} assumed: `), content.keep ?? '');
+        if (content.recommendation !== null && content.recommendation !== '') assumed.append(el('span', 'plan-deck__why', content.recommendation));
+        card.append(assumed, this.tileGroup(heading.id, tiles, [
+          { choice: 'keep', label: 'Keep it', detail: content.keep ?? '', pick: false, number: 1, glyph: '👍' },
+          { choice: 'change', label: 'Change it', detail: 'Say what instead, in your own words.', pick: false, number: 2, glyph: '✋' },
+        ]));
+        wordsWrap = el('div', 'plan-deck__words');
+        const label = el('label', 'lbl', 'What instead?');
+        const input = el('input', 'plan-deck__field');
+        input.type = 'text';
+        input.id = `${id}-words`;
+        label.htmlFor = input.id;
+        input.maxLength = PLAN_ANSWER_TEXT_MAX_CHARS;
+        input.placeholder = 'In your own words';
+        wordsWrap.append(label, input);
+        card.append(wordsWrap);
+        words = input;
+      } else {
+        if (content.recommendation !== null && content.recommendation !== '') card.append(this.recommends(content.recommendation));
+        const wrap = el('div', 'plan-deck__words');
+        const label = el('label', 'lbl', 'Your answer');
+        const area = el('textarea', 'plan-deck__field');
+        area.id = `${id}-words`;
+        label.htmlFor = area.id;
+        area.rows = 3;
+        area.maxLength = PLAN_ANSWER_TEXT_MAX_CHARS;
+        area.placeholder = 'In your own words. One line is enough.';
+        wrap.append(label, area);
+        card.append(wrap);
+        words = area;
+      }
+      if (words !== null) {
+        const field = words;
+        field.dataset['deckField'] = 'words';
+        field.value = draftFor(this.state, question).words;
+        field.addEventListener('input', () => {
+          this.state = setWords(this.state, field.value);
+          this.paintNotice();
+        });
+      }
+      const lock = button('plan-deck__btn plan-deck__btn--lock', 'Lock it in');
+      lock.addEventListener('click', () => void this.lock());
+      const call = button('plan-deck__btn plan-deck__btn--quiet', `Your call, ${PLANNER_NAME}`);
+      call.addEventListener('click', () => void this.yourCall());
+      actions.push(lock, call);
+      if (mode === 'change') {
+        const keep = button('plan-deck__btn plan-deck__btn--quiet', 'Keep my answer');
+        keep.addEventListener('click', () => this.keepAnswer());
+        actions.push(keep);
+      } else {
+        const park = button('plan-deck__btn plan-deck__btn--quiet', 'Park it');
+        park.addEventListener('click', () => void this.park());
+        actions.push(park);
+      }
+    }
+
+    card.append(notice);
+    const isNote = gone === null && boxIsNote(content);
+    const talk = this.talkBox(id, isNote, draftFor(this.state, question).note);
+    card.append(talk.wrap);
+    const toggle = button('plan-deck__btn plan-deck__btn--quiet plan-deck__toggle', isNote ? 'Add context or ask' : `Ask ${PLANNER_NAME}`, '💬');
+    toggle.setAttribute('aria-controls', talk.wrap.id);
+    toggle.addEventListener('click', () => {
+      if (this.boxOpen) {
+        this.boxOpen = false;
+        this.paint();
+      } else {
+        this.openBox();
+        talk.box.focus();
+      }
+    });
+    actions.push(toggle);
+    const row = el('div', 'plan-deck__acts');
+    row.append(...actions);
+    card.append(row);
+    const describedBy = card.getAttribute('aria-describedby') ?? `${id}-context`;
+    return { card, tiles, words, wordsWrap, notice, describedBy, talk: talk.wrap, box: talk.box, toggle, isNote, actions: [...actions, talk.ask] };
+  }
+
+  private recommends(text: string): HTMLElement {
+    const says = el('div', 'plan-deck__says');
+    says.append(el('b', '', `${PLANNER_NAME} recommends: `), text);
+    return says;
+  }
+
+  private tileGroup(
+    labelledBy: string,
+    tiles: Map<string, HTMLButtonElement>,
+    entries: readonly { readonly choice: string; readonly label: string; readonly detail: string; readonly pick: boolean; readonly number: number; readonly glyph?: string }[],
+  ): HTMLElement {
+    const group = el('div', 'plan-deck__tiles');
+    group.setAttribute('role', 'radiogroup');
+    group.setAttribute('aria-labelledby', labelledBy);
+    for (const entry of entries) {
+      const tile = el('button', 'plan-deck__tile');
+      tile.type = 'button';
+      tile.setAttribute('role', 'radio');
+      tile.dataset['choice'] = entry.choice;
+      const name = el('b', 'plan-deck__tile-name');
+      if (entry.glyph !== undefined) {
+        const glyph = el('span', 'plan-deck__glyph', `${entry.glyph} `);
+        glyph.setAttribute('aria-hidden', 'true');
+        name.append(glyph);
+      }
+      name.append(entry.label);
+      if (entry.pick) name.append(' ', el('span', 'plan-deck__pick', `${PLANNER_NAME}'s pick`));
+      tile.append(name);
+      if (entry.detail !== '') tile.append(el('span', 'plan-deck__cons', entry.detail));
+      const key = el('span', 'plan-deck__key', String(entry.number));
+      key.setAttribute('aria-hidden', 'true');
+      tile.append(key);
+      tile.addEventListener('click', () => this.pick(entry.choice, true));
+      tiles.set(entry.choice, tile);
+      group.append(tile);
+    }
+    return group;
+  }
+
+  private talkBox(id: string, isNote: boolean, note: string): { readonly wrap: HTMLElement; readonly box: HTMLTextAreaElement; readonly ask: HTMLButtonElement } {
+    const wrap = el('div', 'plan-deck__talk');
+    wrap.id = `${id}-talk`;
+    const label = el('label', 'lbl', isNote ? 'Your words on this one' : `A question for ${PLANNER_NAME}`);
+    const box = el('textarea', 'plan-deck__field plan-deck__box');
+    box.id = `${id}-box`;
+    label.htmlFor = box.id;
+    box.rows = 2;
+    box.maxLength = isNote ? PLAN_NOTE_MAX_CHARS : PLAN_MESSAGE_MAX_CHARS;
+    box.placeholder = isNote ? 'e.g. only if it stays under €5 a month · or a question for ' + PLANNER_NAME : `Ask ${PLANNER_NAME} about this one`;
+    box.dataset['deckField'] = 'note';
+    box.value = note;
+    box.addEventListener('input', () => {
+      this.state = setNote(this.state, box.value);
+      this.paintToggle();
+      this.paintNotice();
+    });
+    const row = el('div', 'plan-deck__say-row');
+    const hint = el('span', 'plan-deck__hint', isNote
+      ? 'Lock it in and these words go with your answer as a note.'
+      : `${PLANNER_NAME} answers in the conversation; this card stays as it is.`);
+    const ask = button('plan-deck__btn plan-deck__btn--quiet', isNote ? `Ask ${PLANNER_NAME} first` : `Ask ${PLANNER_NAME}`);
+    ask.addEventListener('click', () => void this.ask());
+    row.append(hint, ask);
+    wrap.append(label, box, row);
+    return { wrap, box, ask };
+  }
+
+  private endCard(answers: readonly SittingAnswer[]): HTMLElement {
+    const id = `plan-deck-${this.uid}-end`;
+    const card = el('article', 'plan-deck__card plan-deck__card--last plan-deck__card--end');
+    card.tabIndex = -1;
+    card.setAttribute('aria-labelledby', `${id}-title`);
+    const count = answers.length;
+    if (this.cleared?.count !== count) {
+      this.cleared = { count, seconds: this.startedAt === null ? null : Math.max(1, Math.round((Date.now() - this.startedAt) / 1000)) };
+    }
+    const seconds = this.cleared.seconds;
+    const title = el('h3', 'plan-deck__question', count === 0
+      ? `No questions from ${PLANNER_NAME} right now`
+      : `${plural(count, 'answer', 'answers')}${seconds === null ? '' : ` in ${plural(seconds, 'second', 'seconds')}`}`);
+    title.id = `${id}-title`;
+    card.append(
+      el('span', 'lbl', count === 0 ? 'Nothing waiting' : 'Deck cleared'),
+      title,
+      el('p', 'plan-deck__context', count === 0
+        ? `${PLANNER_NAME} puts a card here when she needs you to decide something.`
+        : `${PLANNER_NAME} works from these the next time you write to her. Change any of them whenever you like.`),
+    );
+    const list = el('ul', 'plan-deck__summary');
+    answers.forEach((entry, index) => {
+      const row = el('li', 'plan-deck__sum-row');
+      row.style.setProperty('--plan-deck-delay', `${index * 70}ms`);
+      const words = el('div', 'plan-deck__sum-words');
+      words.append(el('b', '', entry.question.card.question), el('span', 'plan-deck__sum-answer', describeAnswer(entry.question.card, entry.answer)));
+      if (entry.note !== null) words.append(el('span', 'plan-deck__note-line', `Your note: ${entry.note}`));
+      const change = button('plan-deck__btn plan-deck__btn--quiet', 'Change');
+      change.setAttribute('aria-label', `Change your answer to: ${entry.question.card.question}`);
+      change.addEventListener('click', () => this.change(entry.key));
+      row.append(words, change);
+      list.append(row);
+    });
+    if (count > 0) card.append(list);
+    const done = button('plan-deck__btn', 'Done');
+    done.addEventListener('click', () => this.options.onClose());
+    const row = el('div', 'plan-deck__acts');
+    row.append(done);
+    card.append(row);
+    return card;
+  }
+
+  private burst(): void {
+    if (reducedMotion()) return;
+    const burst = el('div', 'plan-deck__burst');
+    burst.setAttribute('aria-hidden', 'true');
+    const tones = ['work', 'done', 'rev', 'alert', 'perkins'];
+    for (let index = 0; index < BURST_PIECES; index += 1) {
+      const angle = (index / BURST_PIECES) * Math.PI * 2;
+      const distance = 140 + (index % 4) * 60;
+      const piece = el('i', `plan-deck__confetti plan-deck__confetti--${tones[index % tones.length] ?? 'work'}`);
+      piece.style.setProperty('--dx', `${Math.round(Math.cos(angle) * distance)}px`);
+      piece.style.setProperty('--dy', `${Math.round(Math.sin(angle) * distance - 40)}px`);
+      piece.style.setProperty('--r', `${(index * 97) % 720 - 360}deg`);
+      burst.append(piece);
+    }
+    this.stage.append(burst);
+    this.later(BURST_MS, () => burst.remove());
+  }
+
+  /** Bring the card on screen up to date without drawing it again, so a
+   * field being typed in keeps its caret. */
+  private paint(): void {
+    const parts = this.parts;
+    const screen = deckScreen(this.state);
+    if (parts === null || screen.kind !== 'card') return;
+    const draft = draftFor(this.state, screen.question);
+    const selected = selectedChoice(screen.question, draft);
+    for (const [choice, tile] of parts.tiles) {
+      const on = choice === selected;
+      tile.classList.toggle('plan-deck__tile--on', on);
+      tile.setAttribute('aria-checked', String(on));
+      tile.tabIndex = on ? 0 : -1;
+    }
+    if (parts.wordsWrap !== null) parts.wordsWrap.hidden = selected !== 'change';
+    const busy = this.state.busy !== null || this.animating;
+    parts.card.setAttribute('aria-busy', String(busy));
+    for (const action of [...parts.actions, ...parts.tiles.values()]) action.setAttribute('aria-disabled', String(busy));
+    this.paintNotice();
+    this.paintToggle();
+  }
+
+  private paintNotice(): void {
+    const parts = this.parts;
+    const screen = deckScreen(this.state);
+    if (parts === null || screen.kind !== 'card') return;
+    const notice = this.state.notices[screen.question.key];
+    parts.notice.hidden = notice === undefined;
+    parts.notice.textContent = notice?.text ?? '';
+    parts.notice.className = notice === undefined ? 'plan-deck__notice' : `plan-deck__notice plan-deck__notice--${notice.tone}`;
+    // A card that comes up with a line on it (Margo changed it, an answer
+    // was not saved) says it with the rest as the focus lands on it.
+    parts.card.setAttribute('aria-describedby', notice === undefined ? parts.describedBy : `${parts.describedBy} ${parts.notice.id}`);
+  }
+
+  private paintToggle(): void {
+    const parts = this.parts;
+    if (parts === null) return;
+    parts.talk.hidden = !this.boxOpen;
+    parts.toggle.setAttribute('aria-expanded', String(this.boxOpen));
+    const noted = parts.box.value.trim() !== '';
+    const closed = parts.isNote ? (noted ? 'Note added' : 'Add context or ask') : `Ask ${PLANNER_NAME}`;
+    setLabel(parts.toggle, this.boxOpen ? 'Hide the box' : closed, '💬');
+  }
+
+  private openBox(): void {
+    this.boxOpen = true;
+    this.paintToggle();
+  }
+
+  /* ---------------------------------------------------------------- */
+  /* The owner's actions                                               */
+  /* ---------------------------------------------------------------- */
+
+  private pick(choice: string, focusWords: boolean): void {
+    if (this.blocked()) return;
+    this.state = choose(this.state, choice);
+    this.paint();
+    if (choice === 'change' && focusWords) this.parts?.words?.focus();
+  }
+
+  private onKey(event: KeyboardEvent): void {
+    // A key that confirms or cancels an input method's composition is the
+    // input method's, never the deck's (Enter would send half a word).
+    if (this.destroyed || isComposing(event)) return;
+    this.touch();
+    const target = event.target instanceof HTMLElement ? event.target : null;
+    if (target === null) return;
+    if (target instanceof HTMLTextAreaElement || target instanceof HTMLInputElement) {
+      if (event.key !== 'Enter' || event.shiftKey || event.altKey) return;
+      const withMod = event.metaKey || event.ctrlKey;
+      const singleLine = target instanceof HTMLInputElement;
+      if (!withMod && !singleLine) return;
+      event.preventDefault();
+      const askOnly = target.dataset['deckField'] === 'note' && this.parts?.isNote === false;
+      void (askOnly ? this.ask() : this.lock());
+      return;
+    }
+    if (event.metaKey || event.ctrlKey || event.altKey) return;
+    if (target.getAttribute('role') === 'radio' && ['ArrowDown', 'ArrowRight', 'ArrowUp', 'ArrowLeft'].includes(event.key)) {
+      event.preventDefault();
+      this.step(event.key === 'ArrowDown' || event.key === 'ArrowRight' ? 1 : -1);
+      return;
+    }
+    if (event.key === 'Enter' && target instanceof HTMLButtonElement && target.getAttribute('role') !== 'radio') return;
+    const command = this.animating ? null : deckKeyCommand(this.state, event.key);
+    if (command === null) return;
+    event.preventDefault();
+    this.run(command, target.getAttribute('role') === 'radio');
+  }
+
+  private run(command: DeckCommand, onTile: boolean): void {
+    switch (command.kind) {
+      case 'choose': {
+        const screen = deckScreen(this.state);
+        if (screen.kind !== 'card') return;
+        const before = selectedChoice(screen.question, draftFor(this.state, screen.question));
+        this.state = chooseNumber(this.state, command.number);
+        this.paint();
+        const after = selectedChoice(screen.question, draftFor(this.state, screen.question));
+        if (after === 'change' && before !== 'change') this.parts?.words?.focus();
+        else if (onTile && after !== null) this.parts?.tiles.get(after)?.focus();
+        return;
+      }
+      case 'lock':
+        void this.lock();
+        return;
+      case 'box':
+        this.openBox();
+        this.parts?.box.focus();
+        return;
+      case 'your-call':
+        void this.yourCall();
+        return;
+      case 'next':
+        this.next();
+        return;
+    }
+  }
+
+  /** Arrow keys move the choice within the card's tiles, round the ends. */
+  private step(by: number): void {
+    const screen = deckScreen(this.state);
+    if (screen.kind !== 'card' || this.blocked()) return;
+    const choices = choicesOf(screen.question.card);
+    const at = choices.indexOf(selectedChoice(screen.question, draftFor(this.state, screen.question)) ?? '');
+    const next = choices[(at + by + choices.length) % choices.length];
+    if (next === undefined) return;
+    this.state = choose(this.state, next);
+    this.paint();
+    this.parts?.tiles.get(next)?.focus();
+  }
+
+  private shownQuestion(): PlanQuestionJson | null {
+    const screen = deckScreen(this.state);
+    return screen.kind === 'card' && screen.gone === null ? screen.question : null;
+  }
+
+  private async lock(): Promise<void> {
+    if (this.blocked() || this.shownQuestion() === null) return;
+    const pending = pendingAnswer(this.state);
+    if (!pending.ok) {
+      this.state = withProblem(this.state, pending.problem);
+      this.paint();
+      this.announce(pending.problem);
+      this.parts?.words?.focus();
+      return;
+    }
+    await this.send(pending.answer, pending.note);
+  }
+
+  private async yourCall(): Promise<void> {
+    if (this.blocked() || this.shownQuestion() === null) return;
+    const pending = yourCallAnswer(this.state);
+    if (pending.ok) await this.send(pending.answer, pending.note);
+  }
+
+  private async send(answer: PlanAnswerJson, note: string | null): Promise<void> {
+    const question = this.shownQuestion();
+    if (question === null) return;
+    this.state = beginAction(this.state, question.key, 'answer');
+    this.paint();
+    try {
+      await this.options.onAnswer(question, answer, note);
+    } catch (error) {
+      this.refused(question, 'answer', error);
+      return;
+    }
+    // A deck closed meanwhile still settles what it sent, unseen: the next
+    // sitting starts from it.
+    this.state = answerSaved(this.state, question, answer, note);
+    if (this.destroyed) return;
+    const stamp = stampFor(question.card, answer);
+    this.fly(stamp, `${stamp.text}: ${describeAnswer(question.card, answer)}`);
+  }
+
+  private async park(): Promise<void> {
+    const question = this.shownQuestion();
+    if (this.blocked() || question === null) return;
+    this.state = beginAction(this.state, question.key, 'park');
+    this.paint();
+    try {
+      await this.options.onPark(question);
+    } catch (error) {
+      this.refused(question, 'park', error);
+      return;
+    }
+    this.state = parkSaved(this.state, question);
+    if (this.destroyed) return;
+    this.fly(stampFor(question.card, 'park'), `Parked: ${question.card.question} It comes back at the end of the deck.`);
+  }
+
+  private async ask(): Promise<void> {
+    const screen = deckScreen(this.state);
+    if (this.blocked() || screen.kind !== 'card') return;
+    const { question } = screen;
+    const text = draftFor(this.state, question).note.trim();
+    if (text === '') {
+      const problem = `Type your question for ${PLANNER_NAME} in the box first.`;
+      this.state = withProblem(this.state, problem);
+      this.openBox();
+      this.paint();
+      this.announce(problem);
+      this.parts?.box.focus();
+      return;
+    }
+    this.state = beginAction(this.state, question.key, 'ask');
+    this.paint();
+    try {
+      await this.options.onAsk(question, text);
+    } catch (error) {
+      this.refused(question, 'ask', error);
+      return;
+    }
+    // Closed meanwhile: the words went to her, so they leave the box all the same.
+    this.state = askSent(this.state, question, text);
+    if (this.destroyed) return;
+    if (this.parts !== null) this.parts.box.value = '';
+    this.paint();
+    this.announce(this.state.notices[question.key]?.text ?? '');
+  }
+
+  private refused(question: PlanQuestionJson, action: 'answer' | 'park' | 'ask', error: unknown): void {
+    // Closed meanwhile: the line waits for the next sitting.
+    this.state = actionRefused(this.state, question, action, error);
+    if (this.destroyed) return;
+    if (screenId(deckScreen(this.state)) === this.shownId) this.paint();
+    else this.render(false);
+    this.announce(this.state.notices[question.key]?.text ?? '');
+  }
+
+  /** Stamp the card, let it fly off, then bring up the next screen. */
+  private fly(stamp: Stamp, announcement: string): void {
+    this.announce(announcement);
+    const card = this.parts?.card;
+    if (card === undefined || reducedMotion()) {
+      this.render(true);
+      return;
+    }
+    // The state has moved on to the next card: the leaving one is no longer
+    // painted from it, only taken out of reach while it flies.
+    this.animating = true;
+    card.setAttribute('aria-busy', 'true');
+    card.setAttribute('inert', '');
+    const mark = el('div', `plan-deck__stamp plan-deck__stamp--${stamp.tone}`, stamp.text);
+    mark.setAttribute('aria-hidden', 'true');
+    card.append(mark);
+    card.classList.add('plan-deck__card--thud');
+    this.later(DECK_STAMP_MS, () => {
+      card.classList.add(`plan-deck__card--fly-${stamp.fly}`);
+      this.later(DECK_FLY_MS, () => {
+        this.animating = false;
+        this.render(true);
+        if (deckScreen(this.state).kind === 'end') this.burst();
+      });
+    });
+  }
+
+  private next(): void {
+    if (this.blocked()) return;
+    this.state = skipGone(this.state);
+    this.render(true);
+  }
+
+  private change(key: string): void {
+    if (this.blocked()) return;
+    this.state = startChange(this.state, key);
+    this.render(true);
+  }
+
+  private keepAnswer(): void {
+    if (this.blocked()) return;
+    this.state = cancelChange(this.state);
+    this.render(true);
+  }
+}
+
+/** Put the question deck for one plan into `root`. */
+export function mountPlanDeck(root: HTMLElement, options: PlanDeckOptions): PlanDeckHandle {
+  const deck = new PlanDeck(root, options);
+  return {
+    update: (questions) => deck.update(questions),
+    drafts: () => deck.drafts(),
+    notices: () => deck.notices(),
+    asked: (question, text) => deck.asked(question, text),
+    destroy: () => deck.destroy(),
+  };
+}
