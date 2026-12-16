@@ -45,8 +45,9 @@ function card(key: string, question: string, status: 'open' | 'answered'): PlanV
   };
 }
 
-/** What each heist is now, as the status function words it. */
-function status(states: Readonly<Record<string, HeistState>>): BuildStatus {
+/** What each heist is now, as the status function words it; `said` gives a
+ * heist its own words (what it waits on). */
+function status(states: Readonly<Record<string, HeistState>>, said: Readonly<Record<string, string>> = {}): BuildStatus {
   const words: Readonly<Record<HeistState, string>> = {
     planned: 'Not approved yet', waiting: 'Waiting on Shared list', queued: 'Waiting for a free minion', working: 'A minion is building it',
     'with-perkins': 'Perkins is checking it', 'ready-to-merge': 'Ready for you to merge', merging: 'Merging', merged: 'Merged', failed: 'It stopped', held: 'Held by you',
@@ -54,7 +55,7 @@ function status(states: Readonly<Record<string, HeistState>>): BuildStatus {
   const heists = KEYS.map((key) => {
     const state = states[key] ?? 'planned';
     return {
-      key, state, requirements: [], steps: [], words: words[state], waitingOn: [], reason: state === 'failed' ? 'The checks failed three times.' : null,
+      key, state, requirements: [], steps: [], words: said[key] ?? words[state], waitingOn: [], reason: state === 'failed' ? 'The checks failed three times.' : null,
       heldBy: null, jobId: null, prUrl: state === 'ready-to-merge' ? 'https://example.com/pantry-pal/pull/1' : null, revision: state === 'planned' ? null : 3,
       changed: null,
     };
@@ -308,16 +309,20 @@ describe('after approving', () => {
       build: buildView({
         approvals: [approval(KEYS)],
         blueprintFile: { path: COPY, current: true },
-        status: status({ 'shared-list': 'ready-to-merge', 'barcode-scanning': 'working', 'quick-add': 'waiting', 'live-updates': 'with-perkins', 'offline-ticks': 'with-perkins' }),
+        // Each one a build can be in: only what all it waits for is merged has started.
+        status: status(
+          { 'shared-list': 'merged', 'barcode-scanning': 'ready-to-merge', 'quick-add': 'waiting', 'live-updates': 'with-perkins', 'offline-ticks': 'waiting' },
+          { 'quick-add': 'Waiting for you to merge Barcode scanning', 'offline-ticks': 'Waiting on Live updates' },
+        ),
       }, handedAll),
     });
     expect(rows()).toEqual([1, 1, 1, 1, 1]);
     expect(r.$$('.plan-waves__approve')).toHaveLength(0);
-    expect(r.text('.plan-waves__row')).toEqual(['Ready for you to merge ↗', 'A minion is building it', 'Waiting on Shared list', 'Perkins is checking it', 'Perkins is checking it']);
-    expect(r.$$('.plan-waves__card').map((node) => node.dataset['tone'])).toEqual(['you', 'work', 'quiet', 'perkins', 'perkins']);
+    expect(r.text('.plan-waves__row')).toEqual(['Merged', 'Ready for you to merge ↗', 'Waiting for you to merge Barcode scanning', 'Perkins is checking it', 'Waiting on Live updates']);
+    expect(r.$$('.plan-waves__card').map((node) => node.dataset['tone'])).toEqual(['done', 'you', 'quiet', 'perkins', 'quiet']);
     const link = r.$<HTMLAnchorElement>('.plan-waves__pr');
-    expect([link.href, link.getAttribute('aria-label')]).toEqual(['https://example.com/pantry-pal/pull/1', 'Ready for you to merge: open the pull request for Shared list']);
-    expect(r.$('.plan-waves__sum').textContent).toBe('0 of 5 merged');
+    expect([link.href, link.getAttribute('aria-label')]).toEqual(['https://example.com/pantry-pal/pull/1', 'Ready for you to merge: open the pull request for Barcode scanning']);
+    expect(r.$('.plan-waves__sum').textContent).toBe('1 of 5 merged');
   });
 
   it('keeps Approve for the heists left, with what was approved said there', async () => {
@@ -339,6 +344,41 @@ describe('after approving', () => {
     expect(r.text('.plan-waves__approve .plan-waves__approved')).toEqual(['Approved: Shared list, Barcode scanning and Quick add are with the minions now. Each card says how its heist goes.']);
     expect(r.$$('.plan-waves__tick-box').map((node) => node.closest<HTMLElement>('.plan-waves__card')!.dataset['key'])).toEqual(['live-updates', 'offline-ticks']);
     expect(r.text('.plan-waves__sentence')).toEqual(['GC starts 2 heists as they become free to start, in pantry-pal.']);
+  });
+
+  it('says "Approved" only for the moment after the press: it goes once a heist it handed over moves on, and never comes back', async () => {
+    const r = rig();
+    r.draw();
+    r.$('.plan-waves__go').click();
+    await r.settle();
+    const after = (states: Readonly<Record<string, HeistState>>): void =>
+      r.draw({ build: buildView({ approvals: [approval(KEYS)], blueprintFile: { path: COPY, current: true }, status: status(states) }, handedAll) });
+    const words = ['Approved: 5 heists are with the minions now. Each card says how its heist goes.'];
+    // The status has not heard of the approval yet: it still reads as at the press.
+    after({});
+    expect(r.text('.plan-waves__approved')).toEqual(words);
+    const queued = { 'shared-list': 'queued', 'barcode-scanning': 'queued', 'quick-add': 'waiting', 'live-updates': 'waiting', 'offline-ticks': 'waiting' } as const;
+    after(queued);
+    expect(r.text('.plan-waves__approved')).toEqual(words);
+    after({ ...queued, 'shared-list': 'working' });
+    expect(r.$$('.plan-waves__approved')).toHaveLength(0);
+    after(queued);
+    expect(r.$$('.plan-waves__approved')).toHaveLength(0);
+  });
+
+  it('drops "Approved" once a heist has stopped, and then says only what can be done', async () => {
+    const r = rig();
+    r.draw();
+    r.$('.plan-waves__go').click();
+    await r.settle();
+    r.draw({
+      build: buildView({
+        approvals: [approval(KEYS)],
+        blueprintFile: { path: COPY, current: true },
+        status: status({ 'shared-list': 'failed', 'barcode-scanning': 'queued', 'quick-add': 'waiting', 'live-updates': 'waiting', 'offline-ticks': 'waiting' }),
+      }, { ...handedAll, 'shared-list': 'failed' }),
+    });
+    expect([r.text('.plan-waves__lead'), r.$$('.plan-waves__approved').length]).toEqual([['Try again what stopped'], 0]);
   });
 
   it('shows an earlier version read only: no Approve and no row', () => {

@@ -26,7 +26,7 @@ import '../styles/plan-flow.css';
 import '../styles/plan-waves.css';
 import type { BlueprintDocument, BuildHeist, BuildPlan } from '../../../src/plans/blueprint-doc.js';
 import { buildHolds, holdWords, joinNames, markdownWithoutHeadings, type BuildHold } from '../../../src/plans/build-plan.js';
-import type { HeistStatus } from '../../../src/plans/build-status-types.js';
+import type { HeistState, HeistStatus } from '../../../src/plans/build-status-types.js';
 import { renderMarkdown } from '../lib/markdown.js';
 import { PlanClientError, type PlanBuildJson, type PlanBuildLimitJson, type PlanHandover } from '../lib/plan-client.js';
 import { PLANNER_NAME, PLAN_MESSAGE_MAX_CHARS } from '../lib/plan-deck.js';
@@ -34,6 +34,9 @@ import {
   WAVES_TOGETHER_NOTE,
   WAVE_TONES,
   approveSentence,
+  approvedStill,
+  pressOf,
+  type ApprovedPress,
   approveWait,
   approvedBeforeWords,
   blockedTicks,
@@ -82,6 +85,10 @@ interface Talk {
 /** What each heist is now, by key; empty before the status function. */
 function statuses(build: PlanBuildJson | null | undefined): ReadonlyMap<string, HeistStatus> {
   return new Map((build?.status?.heists ?? []).map((status) => [status.key, status]));
+}
+
+function stateMap(status: ReadonlyMap<string, HeistStatus>): ReadonlyMap<string, HeistState> {
+  return new Map([...status].map(([key, heist]) => [key, heist.state]));
 }
 
 /** How each heist stands against what was handed over, by key. */
@@ -146,7 +153,8 @@ class WavesView implements BlueprintPartHandle {
   private choiceFor: string | null = null;
   private approving = false;
   private refusal: Refusal | null = null;
-  private approved: string | null = null;
+  /** "Approved: …", with what was pressed, until it no longer holds. */
+  private approved: { readonly words: string; readonly press: ApprovedPress } | null = null;
   private open: string | null = null;
   private talk: Talk | null = null;
   private readonly drafts = new Map<string, string>();
@@ -255,6 +263,10 @@ class WavesView implements BlueprintPartHandle {
     const build = doc.build;
     const facts = this.facts(doc);
     if (this.open !== null && !build.heists.some((heist) => heist.key === this.open)) this.closePanel(false);
+    if (this.approved !== null) {
+      const press = approvedStill(this.approved.press, stateMap(facts.status));
+      this.approved = press === null ? null : { words: this.approved.words, press };
+    }
 
     this.root.classList.toggle('is-large', this.layer !== null);
     this.root.classList.toggle('is-open', this.open !== null);
@@ -497,7 +509,7 @@ class WavesView implements BlueprintPartHandle {
   }
 
   private drawApproved(): HTMLElement {
-    const done = el('p', 'plan-waves__approved', this.approved!);
+    const done = el('p', 'plan-waves__approved', this.approved!.words);
     done.setAttribute('role', 'status');
     done.tabIndex = -1;
     done.dataset['focus'] = 'approved';
@@ -640,6 +652,7 @@ class WavesView implements BlueprintPartHandle {
     const approve = view?.actions.approveBuild;
     if (view === null || doc === null || buildView === null || buildView === undefined || buildView.sha256 === null || approve === undefined || this.approving) return;
     const f = this.facts(doc);
+    const before = stateMap(f.status);
     const selected = doc.build.heists.map((heist) => heist.key).filter((key) => f.ticked.has(key));
     if (selected.length === 0 && !f.copy && f.cancels.length === 0) return;
     this.approving = true;
@@ -650,7 +663,10 @@ class WavesView implements BlueprintPartHandle {
       const result = await approve.call(view.actions, { revision: buildView.revision, sha256: buildView.sha256, selected, blueprintFile: f.copyCurrent || f.copy });
       // An entry replaced by a new one is not gone: only what goes is said cancelled.
       const again = new Set(result.handedOver.map((entry) => entry.key));
-      this.approved = approvedWords(result.handedOver.map((entry) => entry.title), result.cancelled.filter((entry) => !again.has(entry.key)).map((entry) => entry.title), result.again);
+      this.approved = {
+        words: approvedWords(result.handedOver.map((entry) => entry.title), result.cancelled.filter((entry) => !again.has(entry.key)).map((entry) => entry.title), result.again),
+        press: pressOf(result.handedOver.map((entry) => entry.key), before),
+      };
       this.ticks = null;
       this.copyChoice = null;
     } catch (error) {

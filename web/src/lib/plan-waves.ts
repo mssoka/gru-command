@@ -303,6 +303,42 @@ export function approveSentence(what: ApproveWhat): string {
 }
 
 // ---------------------------------------------------------------------
+// How long "Approved: …" stays
+// ---------------------------------------------------------------------
+
+/** What the owner pressed: the heists it handed over, how every heist stood
+ * then, and which handed-over heists the status has since shown waiting or
+ * queued. */
+export interface ApprovedPress {
+  readonly handed: ReadonlySet<string>;
+  readonly before: ReadonlyMap<string, HeistState>;
+  readonly settled: ReadonlySet<string>;
+}
+
+export function pressOf(handed: readonly string[], before: ReadonlyMap<string, HeistState>): ApprovedPress {
+  return { handed: new Set(handed), before, settled: new Set() };
+}
+
+/**
+ * "Approved: 5 heists are with the minions now" is for the moment after the
+ * press, and never says what is no longer true. It holds while each heist it
+ * handed over waits or is queued (or the status has not heard of the
+ * approval yet: it still reads as at the press) and no other heist has
+ * stopped since. The press, with what has settled, while it holds; null
+ * once it does not, and then the box says only what can be done.
+ */
+export function approvedStill(press: ApprovedPress, now: ReadonlyMap<string, HeistState>): ApprovedPress | null {
+  const settled = new Set(press.settled);
+  for (const [key, state] of now) {
+    if (press.handed.has(key)) {
+      if (state === 'queued' || state === 'waiting') settled.add(key);
+      else if (settled.has(key) || state !== press.before.get(key)) return null;
+    } else if ((state === 'failed' || state === 'held') && press.before.get(key) !== state) return null;
+  }
+  return { ...press, settled };
+}
+
+// ---------------------------------------------------------------------
 // What can be ticked, and why Approve waits
 // ---------------------------------------------------------------------
 

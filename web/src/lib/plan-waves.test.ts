@@ -1,11 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import { parseBlueprintDocument, type BlueprintDocument, type BuildPlan } from '../../../src/plans/blueprint-doc.js';
-import { HEIST_STATES } from '../../../src/plans/build-status-types.js';
+import { HEIST_STATES, type HeistState } from '../../../src/plans/build-status-types.js';
 import { PANTRY_AGREED, exampleDocument, largestBuildDocument } from '../../mock/plan-examples.js';
 import {
   WAVE_TONES,
   WavesError,
   approveSentence,
+  approvedStill,
+  pressOf,
   approveWait,
   approvedBeforeWords,
   blockedTicks,
@@ -351,5 +353,32 @@ describe('status colours', () => {
     expect(Object.keys(WAVE_TONES).sort()).toEqual([...HEIST_STATES].sort());
     expect([WAVE_TONES['ready-to-merge'], WAVE_TONES.failed, WAVE_TONES.held, WAVE_TONES.working, WAVE_TONES['with-perkins'], WAVE_TONES.merged, WAVE_TONES.merging, WAVE_TONES.planned])
       .toEqual(['you', 'stopped', 'stopped', 'work', 'perkins', 'done', 'done', 'quiet']);
+  });
+});
+
+describe('how long "Approved" stays', () => {
+  const before = new Map<string, HeistState>([['a', 'planned'], ['b', 'planned'], ['c', 'failed'], ['d', 'working']]);
+  const press = pressOf(['a', 'b'], before);
+  const now = (entries: readonly (readonly [string, HeistState])[]): ReadonlyMap<string, HeistState> => new Map([...before, ...entries]);
+
+  it('holds while what it handed over waits or is queued, or still reads as at the press', () => {
+    expect(approvedStill(press, now([]))).not.toBeNull();
+    const settled = approvedStill(press, now([['a', 'queued'], ['b', 'waiting']]));
+    expect([...settled!.settled].sort()).toEqual(['a', 'b']);
+    // Another heist moving on, or one that had stopped before, changes nothing it said.
+    expect(approvedStill(settled!, now([['a', 'queued'], ['b', 'waiting'], ['d', 'merged']]))).not.toBeNull();
+  });
+
+  it('goes once a heist it handed over moves on, once one settled goes back to how it read, or once another heist stops', () => {
+    expect(approvedStill(press, now([['a', 'working']]))).toBeNull();
+    const settled = approvedStill(press, now([['a', 'queued']]))!;
+    expect(approvedStill(settled, now([['a', 'planned']]))).toBeNull();
+    expect(approvedStill(press, now([['d', 'failed']]))).toBeNull();
+    expect(approvedStill(press, now([['d', 'held']]))).toBeNull();
+    // A heist handed over again after it stopped: failed until the status hears of it, then queued, then failed again.
+    const retry = pressOf(['c'], before);
+    const queued = approvedStill(retry, now([]))!;
+    expect(queued).not.toBeNull();
+    expect(approvedStill(approvedStill(queued, now([['c', 'queued']]))!, now([['c', 'failed']]))).toBeNull();
   });
 });
