@@ -42,6 +42,8 @@
 .plan-new-repo__failure[hidden] { display: none; }
 .plan-new-repo__failure-words { margin: 0; font-size: 13.5px; font-weight: 700; overflow-wrap: anywhere; }
 .plan-new-repo__failure-row { display: flex; flex-wrap: wrap; gap: 8px; }
+/* What GC made on the host stays there: said before another name is chosen. */
+.plan-new-repo__stays { margin: 0; font-size: 13px; overflow-wrap: anywhere; }
 
 @media (max-width: 640px) {
   .plan-new-repo__row { flex-direction: column; align-items: stretch; width: 100%; }

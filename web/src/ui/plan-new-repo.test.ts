@@ -202,6 +202,17 @@ describe('the repository GC creates, after the press', () => {
     input.dispatchEvent(new Event('input'));
     expect(box.hidden).toBe(true);
     expect(r.$('.plan-waves__go').textContent).toBe('Approve');
+    // Nothing made on the host: nothing said to stay.
+    expect(r.mount.querySelector('.plan-new-repo__stays')).toBeNull();
+
+    // Made on the host before it failed: that it stays, before Use another name.
+    const stays = 'pantry-pal is on GitHub now, private and empty: Try again finishes it. With another name it stays there as it is, since GC never deletes a repository; you can delete it on GitHub, in its Settings, under Danger Zone.';
+    input.value = 'pantry-pal';
+    input.dispatchEvent(new Event('input'));
+    r.draw({ build: buildView({ ...fresh, failure: { ...failure, step: 'push', words: 'git took too long to push to the new repository on GitHub: the connection may be slow, or the computer GC runs on was asleep. Try again.', stays, failedAt: '2026-12-16T12:05:00.000Z' } }) });
+    await r.settle();
+    expect([...box.children].map((child) => child.className)).toEqual(['plan-new-repo__failure-words', 'plan-new-repo__stays', 'plan-new-repo__failure-row']);
+    expect(r.$('.plan-new-repo__stays').textContent).toBe(stays);
   });
 
   it('when the host said CI can\'t run in it, the set-up card says so and what to do, until the set-up is merged', () => {
