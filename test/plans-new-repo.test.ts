@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createServer, type Server } from 'node:http';
@@ -17,7 +17,7 @@ import { LedgerDb } from '../src/ledger/db.js';
 import { PlanError } from '../src/ledger/plans.js';
 import { BuildHandoffError, createBuildHandoff, type BuildHandoff } from '../src/plans/build-handoff.js';
 import { addManagedRepo, managedRepoAddProblem } from '../src/config-managed-repos.js';
-import { createNewRepoService, NEW_REPO_MARKER, NEW_REPO_STEPS, NewRepoError, suggestRepoName, type NewRepoService, type NewRepoStep } from '../src/plans/new-repo.js';
+import { createNewRepoService, gitFailure, NEW_REPO_MARKER, NEW_REPO_STEPS, NewRepoError, suggestRepoName, type NewRepoService, type NewRepoStep } from '../src/plans/new-repo.js';
 import { assertNoRealHost, defaultSite, fakeCodeHost, type FakeCodeHost, type FakeSite } from './helpers/fake-code-host.js';
 import { BLUEPRINT_SECTION_MAX_CHARS, BUILD_HEIST_GOAL_MAX_CHARS, BUILD_HEIST_VERIFY_MAX_CHARS, type BlueprintDocument } from '../src/plans/blueprint-doc.js';
 import {
@@ -243,7 +243,7 @@ describe('GC creates a plan\'s repository on the owner\'s approval', () => {
     expect(posts(box)).toBe(0);
     expect(readdirSync(box.workspace)).toEqual([]);
     const words = async (name: string): Promise<string> => (await box.service.check({ ...PLAN, name })).words;
-    expect(await words('Pantry_Pal')).toBe('A repository name is lowercase letters, digits and dashes, at most 64, starting and ending with a letter or digit.');
+    expect(await words('Pantry_Pal')).toBe('A repository name is lowercase letters, digits and dashes, at most 64, starting and ending with a letter or digit: change the name to fit.');
     mkdirSync(join(box.workspace, 'Taken-Here'));
     expect(await words('taken-here')).toBe('taken-here is taken in your workspace: a folder by that name is there already. Choose another name.');
     box.managed.push('listed');
@@ -346,7 +346,7 @@ describe('GC creates a plan\'s repository on the owner\'s approval', () => {
     box.host.update((state) => { state.hosts['github.com']!.createPublic = true; });
     const before = readFileSync(box.configPath, 'utf8');
     const refused = await refusal(create(box));
-    expect([refused.step, refused.message]).toEqual(['private', 'GC created pantry-pal on GitHub, but GitHub shows it as public, so GC pushed nothing to it. Make it private there, then try again.']);
+    expect([refused.step, refused.message]).toEqual(['private', 'GC created pantry-pal on GitHub, but GitHub shows it as public, so GC put nothing in it. Make it private in its Settings, under Danger Zone, then try again.']);
     expect(git(box.host.remote('github.com', 'mona', 'pantry-pal'), 'for-each-ref')).toBe('');
     expect(readFileSync(box.configPath, 'utf8')).toBe(before);
     expect(box.managed).toEqual([]);
@@ -359,13 +359,34 @@ describe('GC creates a plan\'s repository on the owner\'s approval', () => {
   it('fails in one plain line: no right to create, no network, signed out', async () => {
     const box = sandbox();
     box.host.update((state) => { state.hosts['github.com']!.forbidCreate = true; });
-    expect((await refusal(create(box))).message).toBe('GitHub refused to create pantry-pal: your account may not create repositories there.');
+    expect((await refusal(create(box))).message).toBe('GitHub refused to create pantry-pal: gh\'s sign-in may not create repositories for mona. Sign it in again with `gh auth login --hostname github.com`, or ask whoever manages mona on GitHub to allow it, then try again.');
     box.host.update((state) => { state.hosts['github.com']!.forbidCreate = false; state.hosts['github.com']!.down = true; });
     expect((await refusal(create(box))).message).toBe('GitHub couldn\'t be reached: check the connection, then try again.');
     box.host.update((state) => { state.hosts['github.com']!.down = false; state.hosts['github.com']!.signedIn = false; });
     expect((await refusal(create(box))).message).toBe('gh is signed out of github.com: run `gh auth login --hostname github.com`, then try again.');
-    expect(posts(box)).toBe(1);
+    // A failure GC can't name a way out of still says what the owner can do.
+    box.host.update((state) => { state.hosts['github.com']!.signedIn = true; state.hosts['github.com']!.createStatus = 500; });
+    expect((await refusal(create(box))).message).toBe('GitHub refused to create pantry-pal (HTTP 500). Try again; if it fails the same way, ask Gru about it in the chat.');
+    expect(posts(box)).toBe(2);
     expect(box.host.state().repos).toEqual({});
+    // No CLI: where to get it.
+    renameSync(join(box.root, 'fake-bin', 'gh'), join(box.root, 'gh-away'));
+    expect((await refusal(create(box))).message).toBe('GC needs the GitHub CLI, gh, to create the repository, and it isn\'t installed on the computer GC runs on: install it from cli.github.com, then try again.');
+    renameSync(join(box.root, 'gh-away'), join(box.root, 'fake-bin', 'gh'));
+    assertNoRealHost(box.host);
+  });
+
+  it('a git failure says what to do: a host it doesn\'t know yet, a key or sign-in it lacks, no network, or ask Gru', () => {
+    expect(gitFailure('Host key verification failed.\nfatal: Could not read from remote repository.', 'push to', 'github.com', 'github'))
+      .toBe('The computer GC runs on doesn\'t know github.com\'s ssh key yet, so git couldn\'t push to the new repository: run `ssh -T git@github.com` and answer yes, then try again.');
+    expect(gitFailure('git@gitlab.com: Permission denied (publickey).', 'read', 'gitlab.com', 'gitlab'))
+      .toBe('git couldn\'t sign in to gitlab.com over ssh to read the new repository: add the ssh key of the computer GC runs on to your GitLab account (Preferences, under SSH Keys), then try again.');
+    expect(gitFailure('fatal: could not read Username for \'https://github.com\': terminal prompts disabled', 'push to', 'github.com', 'github'))
+      .toBe('git couldn\'t sign in to github.com to push to the new repository: run `gh auth setup-git --hostname github.com`, then try again.');
+    expect(gitFailure('fatal: unable to access \'https://github.com/mona/pantry-pal.git/\': Could not resolve host: github.com', 'read', 'github.com', 'github'))
+      .toBe('GitHub couldn\'t be reached: check the connection, then try again.');
+    expect(gitFailure('remote: fatal error in commit_refs', 'push to', 'git.example.org', 'gitlab'))
+      .toBe('git couldn\'t push to the new repository on git.example.org: remote: fatal error in commit_refs. Try again; if it fails the same way, ask Gru about it in the chat.');
   });
 
   it('on GitLab, through glab, and on the host the managed repositories use; the owner picks when they use several', async () => {
@@ -376,7 +397,7 @@ describe('GC creates a plan\'s repository on the owner\'s approval', () => {
     expect(lab.host.state().repos['gitlab.com/mona/pantry-pal']).toEqual({ private: true, description: DESCRIPTION });
     expect(git(lab.host.remote('gitlab.com', 'mona', 'pantry-pal'), 'rev-parse', 'refs/heads/main')).toBe(made.commit);
     lab.host.update((state) => { state.hosts['gitlab.com']!.scopes = 'read_api, write_repository'; });
-    expect((await lab.service.check({ ...PLAN, name: 'jars' })).words).toBe('glab\'s sign-in can\'t create projects: run `glab auth login --hostname gitlab.com` with the api scope, then check again.');
+    expect((await lab.service.check({ ...PLAN, name: 'jars' })).words).toBe('glab\'s sign-in can\'t create projects: sign it in again with a token that has the api scope, with `glab auth login --hostname gitlab.com`, then check again.');
 
     const both = sandbox({ 'github.com': defaultSite('gh', 'mona'), 'gitlab.com': defaultSite('glab', 'mona-lab') }, {
       kitchen: 'git@gitlab.com:mona-lab/kitchen.git', larder: 'https://github.com/mona/larder.git',
@@ -549,7 +570,7 @@ describe('the owner\'s approval creates the repository, then hands the heists ov
     f.box.host.update((state) => { state.hosts['github.com']!.forbidCreate = true; });
     const failed = await handoffRefusal(f.approve(['set-up']));
     expect([failed.code, failed.status, failed.message, failed.details]).toEqual([
-      'build_repository', 409, 'GitHub refused to create pantry-pal: your account may not create repositories there.', { step: 'remote', name: 'pantry-pal', host: 'github.com' },
+      'build_repository', 409, 'GitHub refused to create pantry-pal: gh\'s sign-in may not create repositories for mona. Sign it in again with `gh auth login --hostname github.com`, or ask whoever manages mona on GitHub to allow it, then try again.', { step: 'remote', name: 'pantry-pal', host: 'github.com' },
     ]);
     expect(f.build.view(f.planId).newRepository?.failure).toMatchObject({ step: 'remote', name: 'pantry-pal', words: failed.message });
     expect(f.ledger.listPipelineEntries()).toEqual([]);

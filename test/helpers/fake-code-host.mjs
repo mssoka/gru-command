@@ -111,6 +111,7 @@ if (method === 'GET' && (github !== null || gitlab !== null)) {
 }
 if (method === 'POST' && (path === 'user/repos' || path === 'projects')) {
   if (site.forbidCreate) reply(403, { message: 'Resource not accessible by personal access token' });
+  if (site.createStatus !== null) reply(site.createStatus, { message: 'Server Error' });
   const name = fields.name;
   const key = `${host}/${site.login}/${name}`;
   if (state.repos[key] !== undefined) reply(cli === 'gh' ? 422 : 400, { message: cli === 'gh' ? 'Repository creation failed. name already exists on this account' : 'has already been taken' });

@@ -1179,9 +1179,10 @@ second; a page opened meanwhile shows the step too, and Approve waits):
    `gh api` (`user/repos`, `private=true`) or `glab api` (`projects`,
    `visibility=private`), its description "Pantry Pal (Gru Command plan
    <id>)", nothing else of the plan.
-5. *Checking GitHub keeps it private*: read back. Public: GC pushes nothing and says
-   so: "GC created pantry-pal on GitHub, but GitHub shows it as public, so
-   GC pushed nothing to it. Make it private there, then try again."
+5. *Checking GitHub keeps it private*: read back. Public: GC pushes
+   nothing and says so: "GC created pantry-pal on GitHub, but GitHub shows
+   it as public, so GC put nothing in it. Make it private in its Settings,
+   under Danger Zone, then try again."
 6. *Sending its first page to GitHub*: `origin` over the protocol the
    repositories on that host use, or the CLI's `git_protocol`; pushed
    only when `main` there is not already GC's commit.
@@ -1210,7 +1211,11 @@ CI can't run and the set-up heist can't pass: turn Actions on in
 mona/pantry-pal's Settings, under Actions → General." A reply GC can't
 read claims nothing; the set-up's own review is what proves CI runs.
 
-**A failure** is one plain line, recorded as `plan.repo-failed` with the
+**A failure** is one plain line that says what the owner can do, or whom
+to ask: a command to run, a setting on the host, another name, or, when GC
+can't name a way, "Try again; if it fails the same way, ask Gru about it
+in the chat." A plan can't switch to a repository GC already manages, so
+no failure offers that. It is recorded as `plan.repo-failed` with the
 step, and nothing is handed over or queued (`409 build_repository`, with
 `step`, `name` and `host`). The page shows it in coral under the name with
 **Try again** (the same press) and **Use another name** (to the field);

@@ -96,13 +96,13 @@ test('Approve names the repository GC creates; a failure is one line here and on
   // The press, failing at the host: each step shown, then one line.
   await block.locator('#plan-new-repo-name').fill('pantry-pal');
   await expect(approve.locator('.plan-waves__why-wait')).toHaveText('');
-  await control(page, `/__plan-new-repo-fail?step=remote&words=${encodeURIComponent('GitHub refused to create pantry-pal: your account may not create repositories there.')}`);
+  await control(page, `/__plan-new-repo-fail?step=remote&words=${encodeURIComponent('GitHub refused to create pantry-pal: gh\'s sign-in may not create repositories for mona. Sign it in again with `gh auth login --hostname github.com`, or ask whoever manages mona on GitHub to allow it, then try again.')}`);
   await approve.locator('.plan-waves__go').click();
   await expect(block.locator('.plan-new-repo__step[aria-current="step"]')).toBeVisible();
   await expect(block.locator('#plan-new-repo-name')).toBeDisabled();
   await shot(page, info, '3-creating');
   const failure = block.locator('.plan-new-repo__failure');
-  await expect(failure.locator('.plan-new-repo__failure-words')).toHaveText('GitHub refused to create pantry-pal: your account may not create repositories there.');
+  await expect(failure.locator('.plan-new-repo__failure-words')).toHaveText('GitHub refused to create pantry-pal: gh\'s sign-in may not create repositories for mona. Sign it in again with `gh auth login --hostname github.com`, or ask whoever manages mona on GitHub to allow it, then try again.');
   await expect(approve.locator('.plan-waves__refusal')).toHaveCount(0);
   await expect(failure.getByRole('button', { name: 'Try again' })).toBeVisible();
   await shot(page, info, '4-failed');
@@ -111,7 +111,7 @@ test('Approve names the repository GC creates; a failure is one line here and on
   await page.goto('/');
   const row = page.locator('#board-owner .board-owner__row--plan-repository');
   await expect(row.locator('.board-owner__plan-headline')).toHaveText('GC couldn\'t create pantry-pal for Pantry Pal');
-  await expect(row.locator('.board-owner__plan-consequence')).toHaveText('GitHub refused to create pantry-pal: your account may not create repositories there. Nothing was handed over.');
+  await expect(row.locator('.board-owner__plan-consequence')).toHaveText('GitHub refused to create pantry-pal: gh\'s sign-in may not create repositories for mona. Sign it in again with `gh auth login --hostname github.com`, or ask whoever manages mona on GitHub to allow it, then try again. Nothing was handed over.');
   await row.screenshot({ path: info.outputPath('new-repo', '5-for-you.png') });
   await row.getByRole('link', { name: 'Open the build plan' }).click();
   await expect(page).toHaveURL(new RegExp(`${path}$`, 'u'));

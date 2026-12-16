@@ -170,7 +170,7 @@ describe('the repository GC creates, after the press', () => {
 
   it('after a try that failed: its one line in coral, Try again presses Approve again, Use another name goes to the field', async () => {
     const r = rig();
-    const failure = { approvalId: 'v3-1', name: 'pantry-pal', host: 'github.com', step: 'remote', words: 'GitHub refused to create pantry-pal: your account may not create repositories there.', failedAt: '2026-12-16T12:00:00.000Z' };
+    const failure = { approvalId: 'v3-1', name: 'pantry-pal', host: 'github.com', step: 'remote', words: 'GitHub refused to create pantry-pal: gh\'s sign-in may not create repositories for mona. Sign it in again with `gh auth login --hostname github.com`, or ask whoever manages mona on GitHub to allow it, then try again.', failedAt: '2026-12-16T12:00:00.000Z' };
     r.actions.approveBuild.mockRejectedValueOnce(new PlanClientError('build_repository', failure.words, 409, { step: 'remote', name: 'pantry-pal', host: 'github.com' }));
     r.draw();
     await r.settle();

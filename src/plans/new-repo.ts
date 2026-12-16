@@ -147,7 +147,7 @@ export interface NewRepoService {
 const NAME = /^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/u;
 
 export function newRepoNameProblem(name: string): string | null {
-  return NAME.test(name) ? null : 'A repository name is lowercase letters, digits and dashes, at most 64, starting and ending with a letter or digit.';
+  return NAME.test(name) ? null : 'A repository name is lowercase letters, digits and dashes, at most 64, starting and ending with a letter or digit: change the name to fit.';
 }
 
 /** A name from the plan's: lowercase letters, digits and dashes. */
@@ -207,7 +207,7 @@ function cliFailure(result: GhCommandResult, cli: 'gh' | 'glab', host: string, k
   const text = `${result.error ?? ''}\n${result.stderr}`;
   const where = hostName(host, kind);
   if (/ENOENT|not found|no such file/iu.test(result.error ?? '')) {
-    return `GC needs the ${where} CLI, ${cli}, to create the repository, and it isn't installed here.`;
+    return `GC needs the ${HOST_NAMES[kind]} CLI, ${cli}, to create the repository, and it isn't installed on the computer GC runs on: install it from ${CLI_HOMES[kind]}, then try again.`;
   }
   if (result.timedOut === true || /error connecting|could not resolve|no such host|dial tcp|network is unreachable|connection refused|timed? ?out|TLS handshake/iu.test(text)) {
     return `${where} couldn't be reached: check the connection, then try again.`;
@@ -218,15 +218,28 @@ function cliFailure(result: GhCommandResult, cli: 'gh' | 'glab', host: string, k
   return null;
 }
 
+/** The end of a failure GC can't name a way out of: what the owner can
+ * still do. */
+const UNKNOWN_WAY = 'Try again; if it fails the same way, ask Gru about it in the chat.';
+
+/** Where each host's CLI is installed from. */
+const CLI_HOMES: Readonly<Record<RepoHostKind, string>> = { github: 'cli.github.com', gitlab: 'gitlab.com/gitlab-org/cli' };
+
+/** Where on each host a repository is made private. */
+const PRIVATE_SETTING: Readonly<Record<RepoHostKind, string>> = { github: 'Settings, under Danger Zone', gitlab: 'Settings, under General → Visibility' };
+
 function configWords(name: string, why: string, then: 'check again' | 'try again'): string {
   return `GC can't add ${name} to managed_repos in config.toml safely (${why}). Write managed_repos as one list of names, then ${then}.`;
 }
 
 /** Why git could not read or push the new repository, in the owner's words. */
-function gitFailure(stderr: string, doing: 'read' | 'push to', host: string, kind: RepoHostKind): string {
+export function gitFailure(stderr: string, doing: 'read' | 'push to', host: string, kind: RepoHostKind): string {
   const where = hostName(host, kind);
-  if (/Permission denied \(publickey|Host key verification failed/iu.test(stderr)) {
-    return `git couldn't sign in to ${host} over ssh to ${doing} the new repository: add this machine's ssh key to your ${where} account, then try again.`;
+  if (/Host key verification failed/iu.test(stderr)) {
+    return `The computer GC runs on doesn't know ${host}'s ssh key yet, so git couldn't ${doing} the new repository: run \`ssh -T git@${host}\` and answer yes, then try again.`;
+  }
+  if (/Permission denied \(publickey/iu.test(stderr)) {
+    return `git couldn't sign in to ${host} over ssh to ${doing} the new repository: add the ssh key of the computer GC runs on to your ${where} account (${kind === 'github' ? 'Settings, under SSH and GPG keys' : 'Preferences, under SSH Keys'}), then try again.`;
   }
   if (/could not read Username|terminal prompts disabled|Authentication failed|HTTP Basic: Access denied|403/iu.test(stderr)) {
     return kind === 'github'
@@ -236,7 +249,7 @@ function gitFailure(stderr: string, doing: 'read' | 'push to', host: string, kin
   if (/could not resolve host|unable to access|Connection (refused|timed out|reset)|Could not resolve hostname|Network is unreachable/iu.test(stderr)) {
     return `${where} couldn't be reached: check the connection, then try again.`;
   }
-  return `git couldn't ${doing} the new repository on ${where}: ${firstLine(stderr) || 'it gave no reason'}.`;
+  return `git couldn't ${doing} the new repository on ${where}: ${firstLine(stderr) || 'it gave no reason'}. ${UNKNOWN_WAY}`;
 }
 
 /** Split `--include` output: a status line, headers, a blank line, the body. */
@@ -351,7 +364,7 @@ export function createNewRepoService(options: NewRepoOptions): NewRepoService {
     const reply = included(result.stdout);
     if (reply.status !== null) return reply;
     const failure = cliFailure(result, name, host, kind);
-    throw new NewRepoError('check', failure ?? `${hostName(host, kind)} refused: ${firstLine(`${result.stderr}\n${result.error ?? ''}`) || `${name} exited ${String(result.status)}`}.`);
+    throw new NewRepoError('check', failure ?? `${hostName(host, kind)} refused: ${firstLine(`${result.stderr}\n${result.error ?? ''}`) || `${name} exited ${String(result.status)}`}. ${UNKNOWN_WAY}`);
   }
 
   /** The signed-in account on a host, and what its sign-in may not do. */
@@ -360,7 +373,7 @@ export function createNewRepoService(options: NewRepoOptions): NewRepoService {
     const user = await api(kind, host, 'user');
     if (user.status === 401) throw new NewRepoError('check', `${name} is signed out of ${host}: run \`${name} auth login --hostname ${host}\`, then try again.`);
     const login = textField(user.body, kind === 'github' ? 'login' : 'username');
-    if (user.status !== 200 || login === null) throw new NewRepoError('check', `${hostName(host, kind)} didn't say which account ${name} is signed in as (HTTP ${String(user.status)}).`);
+    if (user.status !== 200 || login === null) throw new NewRepoError('check', `${hostName(host, kind)} didn't say which account ${name} is signed in as (HTTP ${String(user.status)}): sign ${name} in again with \`${name} auth login --hostname ${host}\`, then try again.`);
     if (kind === 'github') {
       // A classic token says what it may do; one that says nothing (a
       // fine-grained token) is tried, and the step that fails says why.
@@ -377,7 +390,7 @@ export function createNewRepoService(options: NewRepoOptions): NewRepoService {
     const token = await api(kind, host, 'personal_access_tokens/self');
     const scopes = field(token.body, 'scopes');
     if (token.status === 200 && Array.isArray(scopes) && !scopes.includes('api')) {
-      return { account: login, problem: `${name}'s sign-in can't create projects: run \`glab auth login --hostname ${host}\` with the api scope, then check again.` };
+      return { account: login, problem: `${name}'s sign-in can't create projects: sign it in again with a token that has the api scope, with \`glab auth login --hostname ${host}\`, then check again.` };
     }
     return { account: login, problem: null };
   }
@@ -413,7 +426,7 @@ export function createNewRepoService(options: NewRepoOptions): NewRepoService {
     const path = kind === 'github' ? `repos/${owner}/${name}` : `projects/${encodeURIComponent(`${owner}/${name}`)}`;
     const reply = await api(kind, host, path);
     if (reply.status === 404) return null;
-    if (reply.status !== 200) throw new NewRepoError('remote', `${hostName(host, kind)} didn't say whether ${name} exists (HTTP ${String(reply.status)}).`);
+    if (reply.status !== 200) throw new NewRepoError('remote', `${hostName(host, kind)} didn't say whether ${name} exists (HTTP ${String(reply.status)}). ${UNKNOWN_WAY}`);
     return kind === 'github'
       ? { private: field(reply.body, 'private') === true, description: textField(reply.body, 'description'), sshUrl: textField(reply.body, 'ssh_url'), httpsUrl: textField(reply.body, 'clone_url') }
       : { private: field(reply.body, 'visibility') === 'private', description: textField(reply.body, 'description'), sshUrl: textField(reply.body, 'ssh_url_to_repo'), httpsUrl: textField(reply.body, 'http_url_to_repo') };
@@ -497,7 +510,7 @@ export function createNewRepoService(options: NewRepoOptions): NewRepoService {
     const kind = kindOf(host);
     const nameProblem = newRepoNameProblem(name);
     if (nameProblem !== null) throw new NewRepoError('check', nameProblem);
-    if (kind === null) throw new NewRepoError('check', `GC doesn't create repositories on ${host}.`);
+    if (kind === null) throw new NewRepoError('check', `GC doesn't create repositories on ${host}: choose one of the hosts it offers.`);
     const signedIn = await account(host, kind).catch((error: unknown) => {
       throw error instanceof NewRepoError ? new NewRepoError('check', error.message) : error;
     });
@@ -530,7 +543,7 @@ export function createNewRepoService(options: NewRepoOptions): NewRepoService {
       }
       if (!existsSync(join(path, '.git'))) {
         const init = await options.git(path, ['init', '-q', '-b', 'main']);
-        if (init.status !== 0) throw new NewRepoError('folder', `GC couldn't start a git repository for ${name}: ${firstLine(init.stderr)}.`);
+        if (init.status !== 0) throw new NewRepoError('folder', `GC couldn't start a git repository for ${name}: ${firstLine(init.stderr)}. ${UNKNOWN_WAY}`);
       }
       const marker = join(path, '.git', NEW_REPO_MARKER);
       if (!existsSync(marker)) writeFileSync(marker, `${JSON.stringify({ planId, name })}\n`, { flag: 'wx' });
@@ -545,7 +558,7 @@ export function createNewRepoService(options: NewRepoOptions): NewRepoService {
       writeFileSync(join(path, 'README.md'), readme);
       const add = await options.git(path, ['add', 'README.md']);
       const commit = add.status === 0 ? await options.git(path, ['commit', '-q', '-m', `Start ${planName}`], { identity: true }) : add;
-      if (commit.status !== 0) throw new NewRepoError('commit', `GC couldn't make ${name}'s first commit: ${firstLine(commit.stderr)}.`);
+      if (commit.status !== 0) throw new NewRepoError('commit', `GC couldn't make ${name}'s first commit: ${firstLine(commit.stderr)}. ${UNKNOWN_WAY}`);
     } else {
       const files = await options.git(path, ['ls-tree', '-r', '--name-only', 'HEAD']);
       const shown = await options.git(path, ['show', 'HEAD:README.md']);
@@ -570,10 +583,12 @@ export function createNewRepoService(options: NewRepoOptions): NewRepoService {
       const created = kind === 'github'
         ? await api(kind, host, 'user/repos', { method: 'POST', fields: ['-f', `name=${name}`, '-F', 'private=true', '-f', `description=${description}`] })
         : await api(kind, host, 'projects', { method: 'POST', fields: ['-f', `name=${name}`, '-f', `path=${name}`, '-f', 'visibility=private', '-f', `description=${description}`] });
-      if (created.status === 403) throw new NewRepoError('remote', `${where} refused to create ${name}: your account may not create repositories there.`);
+      if (created.status === 403) {
+        throw new NewRepoError('remote', `${where} refused to create ${name}: ${cli(kind).name}'s sign-in may not create repositories for ${owner}. Sign it in again with \`${cli(kind).name} auth login --hostname ${host}\`, or ask whoever manages ${owner} on ${where} to allow it, then try again.`);
+      }
       if (created.status === 401) throw new NewRepoError('remote', `${cli(kind).name} is signed out of ${host}: run \`${cli(kind).name} auth login --hostname ${host}\`, then try again.`);
       if (created.status !== 201 && created.status !== 200 && created.status !== 422 && created.status !== 400) {
-        throw new NewRepoError('remote', `${where} refused to create ${name} (HTTP ${String(created.status)}).`);
+        throw new NewRepoError('remote', `${where} refused to create ${name} (HTTP ${String(created.status)}). ${UNKNOWN_WAY}`);
       }
       // Made now, or made a moment ago by another hand: read it either way.
       found = await hostRepo(kind, host, owner, name);
@@ -584,11 +599,11 @@ export function createNewRepoService(options: NewRepoOptions): NewRepoService {
     // Private, as the host itself says, before anything is pushed.
     onStep('private');
     if (!found.private) {
-      throw new NewRepoError('private', `GC created ${name} on ${where}, but ${where} shows it as public, so GC pushed nothing to it. Make it private there, then try again.`);
+      throw new NewRepoError('private', `GC created ${name} on ${where}, but ${where} shows it as public, so GC put nothing in it. Make it private in its ${PRIVATE_SETTING[kind]}, then try again.`);
     }
     const ssh = managedOverSsh(host) ?? await gitProtocol(kind, host) === 'ssh';
     const url = ssh ? found.sshUrl : found.httpsUrl;
-    if (url === null) throw new NewRepoError('remote', `${where} gave no address for ${name}.`);
+    if (url === null) throw new NewRepoError('remote', `${where} gave no address for ${name}. ${UNKNOWN_WAY}`);
     const holds = await remoteHolds(url, host, kind);
     if (holds === 'other') throw new NewRepoError('remote', `${name} on ${where} holds branches GC didn't push: choose another name.`);
 
@@ -598,7 +613,7 @@ export function createNewRepoService(options: NewRepoOptions): NewRepoService {
     const origin = await options.git(path, ['config', '--get', 'remote.origin.url']);
     if (origin.status !== 0) {
       const added = await options.git(path, ['remote', 'add', 'origin', url]);
-      if (added.status !== 0) throw new NewRepoError('push', `GC couldn't set ${name}'s remote: ${firstLine(added.stderr)}.`);
+      if (added.status !== 0) throw new NewRepoError('push', `GC couldn't set ${name}'s remote: ${firstLine(added.stderr)}. ${UNKNOWN_WAY}`);
     } else {
       const was = parseRepoRemote(origin.stdout.trim());
       if (was === null || was.host.toLowerCase() !== host || was.owner !== owner || was.repo !== name) {
