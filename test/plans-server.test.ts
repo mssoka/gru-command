@@ -823,11 +823,12 @@ describe('plan routes', () => {
       '      repoPath: (name) => managedRepoPathByName(config.workspaceRoot, config.managedRepos, name),',
       '      busy: () => planner.busy(),',
       '    }),',
+      '    status: buildStatus,',
       '    log: (level, msg, fields) => logger.log(level, msg, fields),',
       '  });',
       '',
     ].join('\n'));
-    expect(main).toContain('\n  state.planRoom = { dispose: () => { planServer.dispose(); planner.dispose(); } };\n');
+    expect(main).toContain('\n  state.planRoom = { dispose: () => { planServer.dispose(); planner.dispose(); buildStatus.dispose(); } };\n');
     expect(main.match(/state\.planRoom/gu)).toHaveLength(1);
     // Each line of the chain is one hook call and nothing else, so a
     // commented-out or reordered line does not match.
