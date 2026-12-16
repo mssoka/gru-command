@@ -7,8 +7,9 @@ import { expect, test, type Page, type TestInfo } from '@playwright/test';
  * repository GC creates, in GC's words, and waits on a name the host has
  * already; the press shows each step; a try that fails is one line on the
  * page and on FOR YOU, with Try again and Use another name; another name
- * then creates it and hands the heists over. On a phone, one column and
- * 44px controls.
+ * then creates it and hands the heists over, and the set-up card says when
+ * the host said CI can't run there. On a phone, one column and 44px
+ * controls.
  */
 
 const MOCK_TOKEN = process.env.GRU_MOCK_TOKEN ?? 'dev-token';
@@ -70,7 +71,7 @@ test.afterAll(async ({ request }) => {
 });
 
 test('Approve names the repository GC creates; a failure is one line here and on FOR YOU; another name creates it and hands the heists over', async ({ page }, info) => {
-  await control(page, '/__plan-new-repo?slow=300');
+  await control(page, '/__plan-new-repo?slow=300&ci=off');
   const path = await agreedPlan(page);
   const approve = page.locator('#plan-build .plan-waves__approve');
   const block = approve.locator('.plan-new-repo');
@@ -124,6 +125,8 @@ test('Approve names the repository GC creates; a failure is one line here and on
   // Every heist went: what happened is said where Approve was.
   await expect(page.locator('#plan-build .plan-waves__approved')).toHaveText('Approved: 6 heists are with the minions now. Each card says how its heist goes.');
   await expect(page.locator('#plan-build .plan-new-repo')).toHaveCount(0);
+  // The host said CI can't run there: the set-up card says so, and what to do.
+  await expect(page.locator('#plan-build .plan-waves__card[data-key="set-up"] .plan-waves__ci')).toHaveText('GitHub Actions is off for mona/pantry-pal-app, so its CI can\'t run and the set-up heist can\'t pass: turn Actions on in mona/pantry-pal-app\'s Settings, under Actions → General.');
   await shot(page, info, '6-created');
 
   // FOR YOU has nothing about it any more.
