@@ -71,7 +71,8 @@ import {
 } from './provider-recovery/composition.js';
 import { claimProviderRecoveryContinuation } from './provider-recovery/resume.js';
 import { GhCliApi, GitHubSignalPoll, type LaneRemoteResolver } from './dispatch/github-poll.js';
-import { AutoMerger, managedRepoNameResolver } from './dispatch/auto-merge.js';
+import { AutoMerger, AutoMergeUndoRefusal, managedRepoNameResolver } from './dispatch/auto-merge.js';
+import { GhReviewedApi } from './dispatch/reviewed-merge.js';
 import { GitLabSignalPoll } from './dispatch/gitlab-poll.js';
 import { GitLabRepoOverviewApi } from './repos/gitlab-overview.js';
 import { GhRepoOverviewApi } from './repos/overview.js';
@@ -714,7 +715,13 @@ async function main(): Promise<number> {
       generation: 0,
     },
     buildDrift: () => deployDrift.view(),
-    repoOverview: () => repoOverview.view(),
+    // Each row says whether GC merges code there by itself (#712).
+    repoOverview: () => {
+      const view = repoOverview.view();
+      if (view === null || autoMerger === undefined) return view;
+      const merger = autoMerger;
+      return { rows: view.rows.map((row) => ({ ...row, merge: merger.repositoryLabel(row) })) };
+    },
     verifyQueue: () => verificationView(),
     disk: () => diskBoardView(),
     vector: () => vectorBoardView(),
@@ -1285,6 +1292,9 @@ async function main(): Promise<number> {
   // pattern as `briefingReviewBoardCounts`. Until it is set the board's
   // binning route answers `null` and today's status write runs.
   let closeout: CanceledRequestCloseout | undefined = undefined;
+  // The automatic merge step exists once Silas does; until then Undo is
+  // refused (#712).
+  let autoMerger: AutoMerger | undefined = undefined;
   const board = createBoardServer({
     config,
     engine,
@@ -1293,6 +1303,10 @@ async function main(): Promise<number> {
     bus,
     notifications,
     binningCloseout: binningCloseoutRoute(() => closeout),
+    undoAutoMerge: (id) => {
+      if (autoMerger === undefined) throw new AutoMergeUndoRefusal('in_progress', 'GC is still starting; try Undo again in a moment');
+      return autoMerger.undo(id);
+    },
     onNotificationAck: (id) => supervisorLive.onNotificationAcked(id),
     onNotificationDisposition: bindSupervisorNotificationDisposition(supervisorLive),
     decisionsStatus: () => decisionRuntime.status(),
@@ -2525,18 +2539,20 @@ async function main(): Promise<number> {
         notifications,
         api: githubApi,
         resolveRemote: resolveLaneRemote,
-        // Low-risk pull requests GC merges by itself (#702), decided on the
-        // same observation, inside the same per-tick call budget.
-        autoMerge: new AutoMerger({
+        // Pull requests GC merges by itself (#702 low-risk, #712
+        // "reviewed"), decided on the same observation, inside the same
+        // per-tick call budget.
+        autoMerge: (autoMerger = new AutoMerger({
           ledger,
           notifications,
           host: githubApi,
+          reviewedHost: new GhReviewedApi(),
           config: () => config.merge,
           managedRepos: () => config.managedRepos,
           repoNameFor: managedRepoNameResolver(config.workspaceRoot, () => config.managedRepos),
           laneRemote: resolveLaneRemote,
           log: (level, msg, fields) => logger.log(level, msg, fields),
-        }),
+        })),
         log: (level, msg, fields) => logger.log(level, msg, fields),
       }),
       // The GitLab merge-request poll (#568) rides the same interval and the

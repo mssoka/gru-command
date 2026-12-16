@@ -377,6 +377,12 @@ export const DEFAULT_PR_MEDIA_CONFIG: PrMediaConfig = {
  * condition docs/CONFIG.md names; `off`: the owner merges every pull request. */
 export const MERGE_AUTO_MODES = ['low-risk', 'off'] as const;
 export type MergeAutoMode = (typeof MERGE_AUTO_MODES)[number];
+/** A repository's own line may also say `reviewed` (issue #712): GC merges
+ * any pull request Perkins passed and CI found green, code included, except
+ * what always waits for the owner. Off by default, and per repository only:
+ * `[merge] auto` never takes it. */
+export const MERGE_REPO_MODES = [...MERGE_AUTO_MODES, 'reviewed'] as const;
+export type MergeRepoMode = (typeof MERGE_REPO_MODES)[number];
 
 /** `[merge]` and `[merge.repos]` (issue #702). On by default (owner ruling
  * 2026-12-16). It lives in GC's own config, never in a repository's
@@ -389,13 +395,105 @@ export interface MergeConfig {
   readonly autoExplicit: boolean;
   /** One repository's own setting, by its managed name (each one is also
    * the owner's own decision for that repository). */
-  readonly repos: Readonly<Record<string, MergeAutoMode>>;
+  readonly repos: Readonly<Record<string, MergeRepoMode>>;
+  /** `[merge.wait]` (#712): paths of one repository that always wait for
+   * the owner, in both modes, read like `.gitignore` lines
+   * ({@link mergeWaitMatch}). Absent: none. */
+  readonly wait?: Readonly<Record<string, readonly string[]>>;
 }
 
 export const DEFAULT_MERGE_CONFIG: MergeConfig = { auto: 'low-risk', autoExplicit: false, repos: {} };
 
+/** The owner's own paths of a repository that always wait (`[merge.wait]`). */
+export function mergeWaitFor(merge: MergeConfig, repoName: string): readonly string[] {
+  return merge.wait !== undefined && Object.hasOwn(merge.wait, repoName) ? merge.wait[repoName]! : [];
+}
+
+/** A path or pattern as a case-folding filesystem may match it. */
+function foldedWaitText(text: string): string {
+  return text.normalize('NFKC').toUpperCase().toLowerCase().normalize('NFKC');
+}
+
+/**
+ * Why a `[merge.wait]` pattern can match nothing, or null when it can. GC
+ * refuses such a pattern at load rather than read it as narrower than the
+ * owner meant: empty or blank, an exception (`!`, which GC does not have),
+ * a comment (`#`, which `.gitignore` skips), no path at all (`/`), an empty, `.` or `..` folder, and the characters
+ * `.gitignore` gives a meaning GC does not read (`[`, `]`, `{`, `}`, `\`).
+ */
+export function mergeWaitPatternProblem(pattern: string): string | null {
+  const text = pattern.trim();
+  if (text === '') return 'is empty';
+  if (text.startsWith('!')) return 'starts with "!": GC has no exceptions to a path that waits';
+  if (text.startsWith('#')) return 'starts with "#", which .gitignore reads as a comment: write the path without it';
+  if (/[[\]{}\\]/u.test(text)) return 'uses [ ], { } or \\, which GC does not read here: write each path or a * pattern';
+  const body = text.replace(/^\/+/u, '').replace(/\/+$/u, '');
+  if (body === '') return 'names no path';
+  if (body.split('/').some((segment) => segment === '' || segment === '.' || segment === '..')) return 'has an empty, "." or ".." folder, so it names no path';
+  return null;
+}
+
+interface WaitPattern {
+  /** Tied to the top of the repository: written with a leading `/` or a
+   * `/` inside it. Otherwise it matches a file or folder at any depth. */
+  readonly anchored: boolean;
+  /** Written with a trailing `/`: only a folder, and all under it. */
+  readonly folderOnly: boolean;
+  /** One entry per folder level: `**` any number of levels. */
+  readonly parts: readonly (RegExp | '**')[];
+}
+
+function waitSegment(segment: string): RegExp | '**' {
+  if (segment === '**') return '**';
+  const source = [...segment].map((char) => (char === '*' ? '[^/]*' : char === '?' ? '[^/]' : char.replace(/[.*+?^${}()|[\]\\]/u, '\\$&'))).join('');
+  return new RegExp(`^${source}$`, 'u');
+}
+
+function compileWaitPattern(pattern: string): WaitPattern {
+  const text = foldedWaitText(pattern.trim());
+  const folderOnly = text.endsWith('/');
+  const body = text.replace(/^\/+/u, '').replace(/\/+$/u, '');
+  return { anchored: text.startsWith('/') || body.includes('/'), folderOnly, parts: body.split('/').map(waitSegment) };
+}
+
+/** Whether `parts` match exactly the folder levels `segments`. */
+function waitPartsMatch(parts: readonly (RegExp | '**')[], segments: readonly string[]): boolean {
+  if (parts.length === 0) return segments.length === 0;
+  const [part, ...rest] = parts;
+  if (part === '**') return segments.some((_, skip) => waitPartsMatch(rest, segments.slice(skip))) || waitPartsMatch(rest, []);
+  return segments.length > 0 && part!.test(segments[0]!) && waitPartsMatch(rest, segments.slice(1));
+}
+
+/**
+ * The first `[merge.wait]` pattern that holds `path`, or null. Patterns read
+ * like `.gitignore` lines, with letter case folded: `payments` is any file
+ * or folder of that name at any depth, and all under it; `*.sql` matches at
+ * any depth; a leading `/` or a `/` inside ties it to the top of the
+ * repository; a trailing `/` matches only a folder; `*` and `?` stay
+ * inside one folder level and `**` spans any number of them. A pattern that
+ * names a folder holds everything under it. The patterns were checked at
+ * load ({@link mergeWaitPatternProblem}).
+ */
+export function mergeWaitMatch(patterns: readonly string[], path: string): string | null {
+  const segments = foldedWaitText(path).split('/');
+  for (const pattern of patterns) {
+    const compiled = compileWaitPattern(pattern);
+    // The levels a pattern may name: the file itself, or any folder above it.
+    const last = compiled.folderOnly ? segments.length - 1 : segments.length;
+    if (!compiled.anchored) {
+      const [part] = compiled.parts;
+      if (part === '**' ? last > 0 : segments.slice(0, last).some((segment) => part!.test(segment))) return pattern;
+      continue;
+    }
+    for (let length = 1; length <= last; length += 1) {
+      if (waitPartsMatch(compiled.parts, segments.slice(0, length))) return pattern;
+    }
+  }
+  return null;
+}
+
 /** A managed repository's setting and whether the owner wrote it. */
-export function mergeSettingFor(merge: MergeConfig, repoName: string): { readonly mode: MergeAutoMode; readonly explicit: boolean } {
+export function mergeSettingFor(merge: MergeConfig, repoName: string): { readonly mode: MergeRepoMode; readonly explicit: boolean } {
   const own = Object.hasOwn(merge.repos, repoName) ? merge.repos[repoName] : undefined;
   return own !== undefined ? { mode: own, explicit: true } : { mode: merge.auto, explicit: merge.autoExplicit };
 }
@@ -893,7 +991,7 @@ export interface GruCommandConfig {
   readonly vector: VectorConfig;
   /** `[pr_media]`: screenshots and clips in PRs and on FOR YOU. */
   readonly prMedia: PrMediaConfig;
-  /** `[merge]`: low-risk pull requests GC merges by itself (#702). */
+  /** `[merge]`: pull requests GC merges by itself (#702, #712). */
   readonly merge: MergeConfig;
   readonly onboarding: OnboardingConfig;
   readonly roll: RollConfig;
@@ -1155,33 +1253,62 @@ function requireString(
 }
 
 /** `[merge]` (#702): `auto` and the `[merge.repos]` table, each value
- * `"low-risk"` or `"off"`. A repository line must name a managed
- * repository: a typo fails loud instead of silently merging another. */
+ * `"low-risk"` or `"off"`; a repository line may also be `"reviewed"`
+ * (#712), and `[merge.wait]` lists a repository's paths that always wait. A
+ * repository line must name a managed repository: a typo fails loud instead
+ * of silently merging another. */
 function parseMergeTable(raw: unknown, managedRepos: readonly string[], file: string): MergeConfig {
   const table = requireTable(raw, file, 'merge');
-  const mode = (value: unknown, field: string): MergeAutoMode => {
-    if (typeof value !== 'string' || !(MERGE_AUTO_MODES as readonly string[]).includes(value)) {
-      throw new ConfigError(`${field} must be one of ${MERGE_AUTO_MODES.map((entry) => `"${entry}"`).join(', ')}, got: ${JSON.stringify(value)}`, file, field);
+  const mode = <T extends string>(value: unknown, field: string, modes: readonly T[]): T => {
+    if (typeof value !== 'string' || !(modes as readonly string[]).includes(value)) {
+      const reviewedHere = value === 'reviewed' && !(modes as readonly string[]).includes('reviewed');
+      throw new ConfigError(
+        reviewedHere
+          ? `${field} cannot be "reviewed": GC merges code by itself only in a repository you name under [merge.repos] (for example my-app = "reviewed")`
+          : `${field} must be one of ${modes.map((entry) => `"${entry}"`).join(', ')}, got: ${JSON.stringify(value)}`,
+        file, field,
+      );
     }
-    return value as MergeAutoMode;
+    return value as T;
   };
   for (const key of Object.keys(table)) {
-    if (key !== 'auto' && key !== 'repos') throw new ConfigError(`unknown key \`${key}\` in [merge] (valid keys: auto, repos)`, file, `merge.${key}`);
+    if (key !== 'auto' && key !== 'repos' && key !== 'wait') throw new ConfigError(`unknown key \`${key}\` in [merge] (valid keys: auto, repos, wait)`, file, `merge.${key}`);
   }
-  const repos: Record<string, MergeAutoMode> = {};
+  const managed = (name: string, field: string): void => {
+    if (!managedRepos.includes(name)) {
+      throw new ConfigError(`${field} names "${name}", which is not in managed_repos (a repository is named here exactly as in managed_repos)`, file, `${field}.${name}`);
+    }
+  };
+  const repos: Record<string, MergeRepoMode> = {};
   if (table['repos'] !== undefined) {
     const entries = requireTable(table['repos'], file, 'merge.repos');
     for (const [name, value] of Object.entries(entries)) {
-      if (!managedRepos.includes(name)) {
-        throw new ConfigError(`merge.repos names "${name}", which is not in managed_repos (a repository is named here exactly as in managed_repos)`, file, `merge.repos.${name}`);
+      managed(name, 'merge.repos');
+      repos[name] = mode(value, `merge.repos.${name}`, MERGE_REPO_MODES);
+    }
+  }
+  const wait: Record<string, readonly string[]> = {};
+  if (table['wait'] !== undefined) {
+    const entries = requireTable(table['wait'], file, 'merge.wait');
+    for (const [name, value] of Object.entries(entries)) {
+      managed(name, 'merge.wait');
+      const field = `merge.wait.${name}`;
+      if (!Array.isArray(value) || value.some((pattern) => typeof pattern !== 'string')) {
+        throw new ConfigError(`${field} must be a list of paths, read like .gitignore lines, for example ["db", "payments/", "*.sql"]`, file, field);
       }
-      repos[name] = mode(value, `merge.repos.${name}`);
+      for (const pattern of value as string[]) {
+        const problem = mergeWaitPatternProblem(pattern);
+        if (problem !== null) throw new ConfigError(`${field}: the path ${JSON.stringify(pattern)} ${problem}`, file, field);
+      }
+      wait[name] = [...(value as string[])];
     }
   }
   return {
-    auto: table['auto'] === undefined ? DEFAULT_MERGE_CONFIG.auto : mode(table['auto'], 'merge.auto'),
+    auto: table['auto'] === undefined ? DEFAULT_MERGE_CONFIG.auto : mode(table['auto'], 'merge.auto', MERGE_AUTO_MODES),
     autoExplicit: table['auto'] !== undefined,
     repos,
+    // Present only when written, so a config without it reads as before.
+    ...(Object.keys(wait).length > 0 ? { wait } : {}),
   };
 }
 

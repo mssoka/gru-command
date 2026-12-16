@@ -27,6 +27,8 @@ import type { MailboxItem } from '../src/ledger/mailbox.js';
 import { reconcileReportClosures } from '../src/dispatch/durable-reconcile.js';
 import { markHistoricalDirectiveFixture } from './helpers/directive-native-fixture.js';
 import { binningCloseoutRoute, CanceledRequestCloseout } from '../src/dispatch/canceled-request-closeout.js';
+import { AutoMergeUndoFailed, AutoMergeUndoRefusal, type AutoMergeUndoResult } from '../src/dispatch/auto-merge.js';
+import { GhApiError } from '../src/dispatch/github-poll.js';
 import { surfaceDirectiveRecovery } from '../src/dispatch/directive-progress.js';
 import { InMemoryWorktreePort } from './helpers/in-memory-worktrees.js';
 import { makeFixtureRepo } from './helpers/fixture-repo.js';
@@ -71,6 +73,7 @@ async function boot(
       action?: 'close-stop',
     ) => { readonly ok: boolean; readonly rearmed?: boolean; readonly superseded?: boolean; readonly closed?: boolean; readonly reason?: string } | void;
     binningCloseout: (jobId: string, body: Record<string, unknown>) => { readonly status: number; readonly body: unknown } | null;
+    undoAutoMerge: (notificationId: string) => Promise<AutoMergeUndoResult>;
   }> = {},
 ): Promise<{
   port: number;
@@ -383,6 +386,45 @@ describe('board server — HTTP API', () => {
       expect(body.repoOverview).toEqual(view);
     } finally {
       await wired.close();
+    }
+  });
+
+  it('#712 Undo answers only the paired board, with the revert, a named refusal or GitHub\'s failure', async () => {
+    const seen: string[] = [];
+    const wired = await boot('undo-token', {
+      undoAutoMerge: async (id) => {
+        seen.push(id);
+        if (id === 'missing') throw new AutoMergeUndoRefusal('not_found', 'not a merge GC made');
+        if (id === 'busy') throw new AutoMergeUndoRefusal('in_progress', 'already asking');
+        if (id === 'down') throw new GhApiError('revert: down');
+        if (id === 'refused') throw new AutoMergeUndoFailed('GitHub did not open a revert of acme/app PR #7', ['GitHub said: "Not revertible".', 'Press Undo again.'], new GhApiError('raw gh text'));
+        return { revertNumber: 9, revertUrl: 'https://github.com/acme/app/pull/9', already: false };
+      },
+    });
+    const bare = await boot('undo-token');
+    try {
+      expect((await postJson(wired.port, '/api/merge/undo', null, { notificationId: 'merged' })).status).toBe(401);
+      expect((await postJson(wired.port, '/api/merge/undo', 'wrong', { notificationId: 'merged' })).status).toBe(401);
+      expect(seen).toEqual([]);
+      expect(await postJson(wired.port, '/api/merge/undo', 'undo-token', { notificationId: 'merged' }))
+        .toEqual({ status: 200, body: { revertNumber: 9, revertUrl: 'https://github.com/acme/app/pull/9', already: false } });
+      expect(await postJson(wired.port, '/api/merge/undo', 'undo-token', { notificationId: 'missing' })).toMatchObject({ status: 404, body: { error: 'not_found' } });
+      expect(await postJson(wired.port, '/api/merge/undo', 'undo-token', { notificationId: 'busy' })).toMatchObject({ status: 409, body: { error: 'in_progress' } });
+      const down = await postJson(wired.port, '/api/merge/undo', 'undo-token', { notificationId: 'down' });
+      expect(down).toMatchObject({ status: 502, body: { error: 'github_failed' } });
+      expect((down.body as { detail: string }).detail).toContain('GC stays stopped in this repository');
+      expect((down.body as { detail: string }).detail).not.toContain('revert: down');
+      // The row's own words, never gh's raw error (#712 review L-e).
+      expect(await postJson(wired.port, '/api/merge/undo', 'undo-token', { notificationId: 'refused' })).toEqual({ status: 502, body: {
+        error: 'github_failed',
+        detail: 'GitHub did not open a revert of acme/app PR #7. GitHub said: "Not revertible". Press Undo again. GC stays stopped in this repository.',
+      } });
+      expect((await postJson(wired.port, '/api/merge/undo', 'undo-token', {})).status).toBe(400);
+      expect(seen).toEqual(['merged', 'missing', 'busy', 'down', 'refused']);
+      expect(await postJson(bare.port, '/api/merge/undo', 'undo-token', { notificationId: 'merged' })).toMatchObject({ status: 503, body: { error: 'unavailable' } });
+    } finally {
+      await wired.close();
+      await bare.close();
     }
   });
 

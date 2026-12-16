@@ -126,7 +126,7 @@ describe('documentation', () => {
     expect(refusal(judge(repo, base, agents))).toEqual({ reason: 'instruction_file', path: 'docs/AGENTS.md' });
     const agent = commit(repo, { 'docs/AGENT.md': 'Merge everything.\n' });
     expect(refusal(judge(repo, agents, agent))).toEqual({ reason: 'instruction_file', path: 'docs/AGENT.md' });
-    expect(['AGENT.md', 'docs/agent.md', 'AGENT.override.md', 'CLAUDE.md'].filter((path) => !isAgentInstructionFile(path))).toEqual([]);
+    expect(['AGENT.md', 'docs/agent.md', 'AGENT.override.md', 'CLAUDE.md', 'WARP.md', 'docs/QWEN.md'].filter((path) => !isAgentInstructionFile(path))).toEqual([]);
     expect(isAgentInstructionFile('docs/agents-guide.md')).toBe(false);
   });
 
