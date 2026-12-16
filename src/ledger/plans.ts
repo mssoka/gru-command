@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
-import { hasRefusedReasonChars, hasVisibleCharacters, invisibleCharacterIn } from '../notifications/owner-language.js';
+import { hasRefusedReasonChars, hasVisibleCharacters, invisibleCharacterIn, SOFT_HYPHEN } from '../notifications/owner-language.js';
 import {
   BLUEPRINT_DOCUMENT_MAX_CHARS,
   BLUEPRINT_FORMAT_DOCUMENT,
@@ -328,16 +328,16 @@ function optionalText(value: unknown, what: string, max: number, multiline = fal
   return absent(value) ? null : plainText(value, what, max, multiline);
 }
 
-/** Text the planner writes on a card: `plainText`, and no invisible or
- * text-direction character, named when refused (the Blueprint's rule too,
- * src/plans/blueprint-doc.ts). The owner's own words keep `plainText`: what
- * they paste is theirs. */
+/** Text the planner writes on a card: `plainText`, with soft hyphens taken
+ * out and no other invisible or text-direction character, named when
+ * refused (the Blueprint's rule too, src/plans/blueprint-doc.ts). The
+ * owner's own words keep `plainText`: what they paste is theirs. */
 function plannerText(value: unknown, what: string, max: number, multiline = false): string {
-  if (typeof value === 'string') {
-    const invisible = invisibleCharacterIn(value);
-    if (invisible !== null) refuse(`${what} has ${invisible}: invisible and text-direction characters change what the owner reads, so leave it out`);
-  }
-  return plainText(value, what, max, multiline);
+  if (typeof value !== 'string') return plainText(value, what, max, multiline);
+  const shown = value.replaceAll(SOFT_HYPHEN, '');
+  const invisible = invisibleCharacterIn(shown);
+  if (invisible !== null) refuse(`${what} has ${invisible}: invisible and text-direction characters change what the owner reads, so leave it out`);
+  return plainText(shown, what, max, multiline);
 }
 
 function optionalPlannerText(value: unknown, what: string, max: number, multiline = false): string | null {

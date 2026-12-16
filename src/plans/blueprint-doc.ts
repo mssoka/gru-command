@@ -1,4 +1,4 @@
-import { hasRefusedReasonChars, invisibleCharacterIn, isRefusedReasonCharacter } from '../notifications/owner-language.js';
+import { hasRefusedReasonChars, invisibleCharacterIn, isRefusedReasonCharacter, SOFT_HYPHEN } from '../notifications/owner-language.js';
 import { buildCycle, buildOrderLines, BUILD_TOGETHER_NOTE, markdownLiteral, markdownUnescape, markdownWithoutHeadings, orderPartsMarkdown } from './build-plan.js';
 
 /**
@@ -386,7 +386,7 @@ function text(p: Problems, value: unknown, path: string, rule: TextRule): string
     p.add(path, 'must be a string');
     return undefined;
   }
-  const normal = value.replaceAll('\r\n', '\n');
+  const normal = value.replaceAll('\r\n', '\n').replaceAll(SOFT_HYPHEN, '');
   const invisible = invisibleCharacterIn(normal);
   if (invisible !== null) {
     p.add(path, `has ${invisible}: invisible and text-direction characters change what the owner reads, so leave it out`);
@@ -612,7 +612,7 @@ const HEIST_FIELDS = ['key', 'title', 'goal', 'verify', 'covers', 'after', 'beca
 
 /** Punctuation a heist's title may not end in: the order puts titles inside
  * its sentences ("once Accounts is merged"). */
-const TITLE_END = /[.,;:!?…。、，！？；：]$/u;
+const TITLE_END = /[.,;:!?…。、，！？；：؟،؛]$/u;
 
 /** Two titles are the same name when they match like this: compatibility
  * forms folded (NFKC), case folded, and the zero-width joiners some scripts
@@ -626,7 +626,9 @@ function parseHeist(p: Problems, value: unknown, path: string): BuildHeist | und
   if (raw === undefined) return undefined;
   const key = slug(p, raw['key'], `${path}.key`);
   const title = text(p, raw['title'], `${path}.title`, { max: BUILD_HEIST_TITLE_MAX_CHARS, tidy: true });
-  if (title !== undefined && TITLE_END.test(title)) {
+  if (title !== undefined && !/[\p{L}\p{N}]/u.test(title)) {
+    p.add(`${path}.title`, 'has no letter or digit: a title is a name the owner reads in the order');
+  } else if (title !== undefined && TITLE_END.test(title)) {
     p.add(`${path}.title`, `ends in "${[...title].at(-1)!}": a title is a name, not a sentence, so leave it off`);
   }
   const goal = text(p, raw['goal'], `${path}.goal`, { max: BUILD_HEIST_GOAL_MAX_CHARS, multiline: true, tidy: true });
