@@ -75,10 +75,12 @@ async function fixture() {
   });
   const approval = new IntakeApprovalService({ intake, ledger, pipeline });
   const turn = { busy: null as string | null };
+  const feed: { id: string; title: string }[] = [];
   const build = createBuildHandoff({
     ledger, intake, approval, pipeline,
     repoPath: (name) => managedRepoPathByName(workspace, [REPO], name),
     busy: () => turn.busy,
+    notify: (row) => { if (!feed.some((item) => item.id === row.id)) feed.push(row); },
   });
   const plans = createPlanServer({
     config: { auth: { token: TOKEN }, managedRepos: [REPO] },
@@ -132,9 +134,9 @@ async function fixture() {
   };
   const approve = async (planId: string, selected: readonly string[], overrides: Record<string, unknown> = {}, auth: string | null = TOKEN): Promise<Reply> => {
     const view = await buildView(planId);
-    return call('POST', `/api/plans/${planId}/build/approve`, { revision: view.revision, sha256: view.sha256, selected, ...overrides }, auth);
+    return call('POST', `/api/plans/${planId}/build/approve`, { surface: 'plan-room', revision: view.revision, sha256: view.sha256, selected, blueprintFile: true, ...overrides }, auth);
   };
-  return { root, repoPath, db, ledger, pipeline, intake, approval, dispatch, turn, call, agreedPlan, buildView, approve };
+  return { root, repoPath, db, ledger, pipeline, intake, approval, dispatch, turn, feed, build, call, agreedPlan, buildView, approve };
 }
 
 type Fixture = Awaited<ReturnType<typeof fixture>>;
@@ -189,11 +191,20 @@ describe('the owner approves the build, and intake and the pipeline take it', ()
 
   it('gives each heist only its slice of the plan, under GC\'s plan policy, with hashes in place of the plan\'s other text', async () => {
     const h = await fixture();
-    const planId = h.agreedPlan();
+    const planId = h.agreedPlan(REPO, pantryPalAgreedDocument(), ['colours']);
     expect((await h.approve(planId, ALL)).status).toBe(200);
     const quick = briefingOf(h, 'quick-add');
     const doc = pantryPalAgreedDocument() as { requirements: { id: string; text: string }[]; sections: { how: string } };
     const text = (id: string): string => doc.requirements.find((requirement) => requirement.id === id)!.text;
+    // Calls for the whole plan: the assumptions only steps of no slice name
+    // (or about no requirement), and an answer no step names.
+    const everywhere = [
+      { assumed: 'One household of two people; no sharing beyond it.' },
+      { assumed: 'Your partner\'s phone buzzes quietly when you add something.' },
+      { assumed: 'With no signal, the phone tries again every few seconds.' },
+      { assumed: 'When two changes clash, the newest one wins.' },
+    ];
+    const colours = { question: 'What about colours?', answer: 'As you think best for colours', note: null };
     expect(quick.plan).toEqual({
       policy: PLAN_POLICY,
       name: 'Pantry Pal',
@@ -201,23 +212,32 @@ describe('the owner approves the build, and intake and the pipeline take it', ()
       requirements: [{ id: 'R3', text: text('R3') }],
       architecture: doc.sections.how,
       steps: [{ title: 'You add oat milk', sub: 'scan it or type it', who: 'You', requirements: ['R3'], what: expect.stringContaining('emailed link') }],
+      // R3 is split with Barcode scanning: it says so, and which steps both hold.
+      sharedWith: [{ title: 'Barcode scanning', requirements: ['R3'], steps: [0] }],
       // The answer the step was drawn from; the other card decides a step
-      // of another heist, and no assumption sits on R3.
-      decisions: [{ question: 'How should you sign in?', answer: 'An emailed link, no password', note: null }],
+      // of another heist.
+      decisions: [{ question: 'How should you sign in?', answer: 'An emailed link, no password', note: null }, colours, ...everywhere],
       waitsFor: [
         { title: 'Shared list', because: 'it puts what you scan on the shared list' },
         { title: 'Barcode scanning', because: 'it puts what you scan on the shared list' },
       ],
-      blueprintFile: '.gru-command/plans/pantry-pal.md',
+      blueprintFile: blueprintFilePath('Pantry Pal', planId),
     });
     const briefing = JSON.stringify(quick);
     for (const other of ['R1', 'R2', 'R4']) expect(briefing).not.toContain(text(other));
     expect(briefing).not.toContain('On a small server we rent');
     // Provenance names the parts it drew from by hash, never by their text.
-    expect(quick.provenance.snapshots.map((snapshot) => snapshot['id']).sort()).toEqual(['blueprint', 'decision-sign-in', 'heist-barcode-scanning', 'heist-quick-add', 'heist-shared-list', 'how', 'requirement-R3', 'step-add']);
+    expect(quick.provenance.snapshots.map((snapshot) => snapshot['id']).sort()).toEqual([
+      'assumption-household', 'assumption-newest-wins', 'assumption-quiet-buzz', 'assumption-retry-often',
+      'blueprint', 'decision-colours', 'decision-sign-in', 'heist-barcode-scanning', 'heist-quick-add', 'heist-shared-list', 'how', 'requirement-R3', 'step-add',
+    ]);
     expect(quick.provenance.snapshots.every((snapshot) => Object.keys(snapshot).sort().join() === 'id,kind,locator,revision,sha256')).toBe(true);
-    // An assumption about a heist's requirement comes along.
-    expect(briefingOf(h, 'live-updates').plan['decisions']).toEqual([{ assumed: 'Within a minute is fast enough; it need not be instant.' }]);
+    // An assumption about a heist's requirement goes with the heists that
+    // build it, and only them.
+    const speed = { assumed: 'Within a minute is fast enough; it need not be instant.' };
+    expect(briefingOf(h, 'live-updates').plan['decisions']).toEqual([colours, everywhere[0], speed, ...everywhere.slice(1)]);
+    expect(briefingOf(h, 'offline-ticks').plan['decisions']).toEqual([colours, ...everywhere]);
+    expect(briefingOf(h, 'shared-list').plan['sharedWith']).toEqual([]);
   });
 
   it('puts the Blueprint in the repository through a heist that names no tool, language or host', async () => {
@@ -228,7 +248,7 @@ describe('the owner approves the build, and intake and the pipeline take it', ()
     const source = h.ledger.planBuildSource(planId, 1);
     expect(file.plan).toEqual({
       policy: PLAN_POLICY, name: 'Pantry Pal', version: 1,
-      blueprintFile: { path: '.gru-command/plans/pantry-pal.md', markdown: blueprintMarkdown(source.document, source.decisions, { title: 'Pantry Pal' }) },
+      blueprintFile: { path: blueprintFilePath('Pantry Pal', planId), markdown: blueprintMarkdown(source.document, source.decisions, { title: 'Pantry Pal', repositoryCopy: true }) },
     });
     // Any language, either runtime, GitHub or GitLab: the words GC writes
     // for its heists assume none of them.
@@ -272,7 +292,7 @@ describe('the owner approves the build, and intake and the pipeline take it', ()
     expect(planEvents(h)).toBe(1);
     // Ticked again on their own, they are refused: they are handed over.
     const twice = await h.approve(planId, ['shared-list']);
-    expect(twice).toMatchObject({ status: 409, body: { error: 'build_selection', detail: 'Shared list is already handed over as they read in this version: untick it.' } });
+    expect(twice).toMatchObject({ status: 409, body: { error: 'build_selection', detail: 'Shared list is already handed over as it reads in this version: untick it.' } });
     // Quick add waits on both, now handed over; the Blueprint heist is not
     // handed over twice.
     const rest = await h.approve(planId, ['quick-add']);
@@ -295,7 +315,7 @@ describe('the owner approves the build, and intake and the pipeline take it', ()
     });
     expect(await h.approve(planId, ALL)).toMatchObject({
       status: 503,
-      body: { error: 'build_interrupted', detail: 'GC was interrupted while handing the heists to the minions: approve again with the same ticks to finish. Nothing is handed over twice.' },
+      body: { error: 'build_interrupted', detail: 'GC was interrupted while handing the heists over. It finishes them at its next start, or now if you approve again with the same ticks. Nothing is handed over twice.' },
     });
     expect([h.ledger.listPipelineEntries().length, planEvents(h)]).toEqual([2, 1]);
     cut.mockRestore();
@@ -303,7 +323,7 @@ describe('the owner approves the build, and intake and the pipeline take it', ()
     expect([h.ledger.listPipelineEntries().length, planEvents(h)]).toEqual([ALL.length + 1, 1]);
   });
 
-  it('refreshes the Blueprint in the repository with each approved change, and leaves a heist already handed over to finish as approved', async () => {
+  it('replaces a changed heist that has not started, and refreshes the Blueprint in the repository with each approved change', async () => {
     const h = await fixture();
     const planId = h.agreedPlan();
     expect((await h.approve(planId, ALL)).status).toBe(200);
@@ -311,17 +331,49 @@ describe('the owner approves the build, and intake and the pipeline take it', ()
     const heists = [...(PANTRY_BUILD['heists'] as Record<string, unknown>[])];
     heists[2] = { ...heists[2], goal: 'One scan adds it to the shared list.' };
     h.ledger.recordPlanBlueprint(planId, { document: { ...pantryPalAgreedDocument(), build: { heists } } });
-    // The changed heist goes again as a follow-up, with a new Blueprint file;
-    // what it waits on is handed over as it reads in this version too.
+    const view = await h.buildView(planId) as unknown as { heists: { key: string; handover: string }[]; blueprintFile: { current: boolean } };
+    expect(view.heists.map((heist) => [heist.key, heist.handover])).toEqual([
+      ['shared-list', 'handed-over'], ['barcode-scanning', 'handed-over'], ['quick-add', 'changed'], ['live-updates', 'handed-over'], ['offline-ticks', 'handed-over'],
+    ]);
+    expect(view.blueprintFile.current).toBe(false);
+    // The changed heist goes again, and its entry from version 1, not
+    // started, is cancelled; so is the copy's. What it waits on is handed
+    // over as it reads in this version.
     const next = await h.approve(planId, ['quick-add']);
-    expect([next.status, next.body['approval']]).toMatchObject([200, { revision: 2, selected: ['quick-add'], blueprintFile: true }]);
-    const now = entriesByHeist(h);
-    expect(h.ledger.listPipelineEntries()).toHaveLength(ALL.length + 1 + 2);
-    expect([now.get('quick-add')!.id, now.get(BLUEPRINT_FILE_HEIST)!.id].some((id) => [...first.values()].some((entry) => entry.id === id))).toBe(false);
+    expect([next.status, next.body['approval']]).toMatchObject([200, { revision: 2, selected: ['quick-add'], moved: [], cancelled: ['quick-add', BLUEPRINT_FILE_HEIST], blueprintFile: true }]);
+    expect(next.body['words']).toBe('The build plan for Pantry Pal was approved on the Plan page: 1 heist waits. A copy of the plan goes into the repository. Quick add replaces the one handed over before, which had not started.');
+    expect(next.body['cancelled']).toEqual([
+      { key: 'quick-add', title: 'Quick add', entryId: first.get('quick-add')!.id },
+      { key: BLUEPRINT_FILE_HEIST, title: 'Put the Blueprint in the repository', entryId: first.get(BLUEPRINT_FILE_HEIST)!.id },
+    ]);
+    for (const key of ['quick-add', BLUEPRINT_FILE_HEIST]) expect(h.pipeline.entry(first.get(key)!.id)?.state).toBe('cancelled');
+    const live = h.ledger.listPipelineEntries().filter((entry) => entry.state !== 'cancelled');
+    expect(live).toHaveLength(ALL.length + 1);
+    const now = new Map(live.map((entry) => [(JSON.parse(entry.briefing) as { heist: Heist }).heist.id, entry]));
     expect(now.get('quick-add')!.prerequisites).toEqual(first.get('quick-add')!.prerequisites);
-    expect(String((briefingOf(h, BLUEPRINT_FILE_HEIST).plan['blueprintFile'] as { markdown: string }).markdown)).toContain('One scan adds it to the shared list.');
-    // The first version's heists stay as they were approved.
-    expect(h.pipeline.entry(first.get('quick-add')!.id)?.state).toBe(first.get('quick-add')!.state);
+    expect(String(((JSON.parse(now.get(BLUEPRINT_FILE_HEIST)!.briefing) as { plan: { blueprintFile: { markdown: string } } }).plan.blueprintFile.markdown))).toContain('One scan adds it to the shared list.');
+    expect((await h.buildView(planId) as unknown as { blueprintFile: { current: boolean } }).blueprintFile.current).toBe(true);
+  });
+
+  it('leaves a changed heist that has started to finish as approved, and queues the change as a follow-up', async () => {
+    const h = await fixture();
+    const planId = h.agreedPlan();
+    expect((await h.approve(planId, ['shared-list'])).status).toBe(200);
+    const shared = entriesByHeist(h).get('shared-list')!;
+    // Its minion has started.
+    h.db.handle.prepare("UPDATE pipeline_entries SET state = 'admitting' WHERE id = ?").run(shared.id);
+    h.ledger.addJob({ id: shared.id, repo: REPO, title: 'Shared list', briefing: shared.briefing });
+    h.db.handle.prepare("UPDATE pipeline_entries SET state = 'admitted', job_id = id WHERE id = ?").run(shared.id);
+    const heists = [...(PANTRY_BUILD['heists'] as Record<string, unknown>[])];
+    heists[0] = { ...heists[0], goal: 'One list for the household, on a server.' };
+    h.ledger.recordPlanBlueprint(planId, { document: { ...pantryPalAgreedDocument(), build: { heists } } });
+    const view = await h.buildView(planId) as unknown as { heists: { key: string; handover: string; entry: { id: string; state: string } | null }[] };
+    expect(view.heists[0]).toMatchObject({ key: 'shared-list', handover: 'started', entry: { id: shared.id, state: 'admitted' } });
+    const next = await h.approve(planId, ['shared-list']);
+    // Only the copy's earlier entry, not started, is replaced.
+    expect([next.status, (next.body['cancelled'] as { key: string }[]).map((item) => item.key)]).toEqual([200, [BLUEPRINT_FILE_HEIST]]);
+    expect(h.pipeline.entry(shared.id)?.state).toBe('admitted');
+    expect(h.ledger.listPipelineEntries().filter((entry) => entry.title === 'Shared list')).toHaveLength(2);
   });
 });
 
@@ -377,7 +429,7 @@ describe('the approval binds to what the owner read', () => {
     heists[2] = { ...heists[2], goal: 'One scan adds it to the shared list.' };
     heists.push({ key: 'stock-photos', title: 'Stock photos', goal: 'Each item shows a picture.', verify: 'Oat milk shows a carton.', covers: ['R1'] });
     h.ledger.recordPlanBlueprint(planId, { document: { ...next, build: { heists } } });
-    const stale = await h.call('POST', `/api/plans/${planId}/build/approve`, { revision: read.revision, sha256: read.sha256, selected: ALL });
+    const stale = await h.call('POST', `/api/plans/${planId}/build/approve`, { surface: 'plan-room', revision: read.revision, sha256: read.sha256, selected: ALL, blueprintFile: true });
     expect(stale).toMatchObject({
       status: 409,
       body: {
@@ -387,9 +439,9 @@ describe('the approval binds to what the owner read', () => {
         changes: [{ key: 'quick-add', title: 'Quick add', change: 'changed' }, { key: 'stock-photos', title: 'Stock photos', change: 'new' }],
       },
     });
-    expect(await h.call('POST', `/api/plans/${planId}/build/approve`, { revision: 2, sha256: read.sha256, selected: ALL }))
+    expect(await h.call('POST', `/api/plans/${planId}/build/approve`, { surface: 'plan-room', revision: 2, sha256: read.sha256, selected: ALL, blueprintFile: true }))
       .toMatchObject({ status: 409, body: { error: 'build_changed', detail: 'This is not the build plan of version 2 as GC keeps it: read it again, then approve what you see.' } });
-    expect(await h.call('POST', `/api/plans/${planId}/build/approve`, { revision: 3, sha256: read.sha256, selected: ALL }))
+    expect(await h.call('POST', `/api/plans/${planId}/build/approve`, { surface: 'plan-room', revision: 3, sha256: read.sha256, selected: ALL, blueprintFile: true }))
       .toMatchObject({ status: 400, body: { error: 'plan_invalid' } });
     expect(h.ledger.listPipelineEntries()).toEqual([]);
     expect((await h.approve(planId, ALL)).status).toBe(200);
@@ -405,7 +457,7 @@ describe('the approval binds to what the owner read', () => {
     h.db.handle.prepare('UPDATE plan_blueprints SET body = ? WHERE plan_id = ? AND revision = 1').run(JSON.stringify(before), unbuilt);
     const view = await h.buildView(unbuilt);
     expect(view.sha256).toBeNull();
-    expect(await h.call('POST', `/api/plans/${unbuilt}/build/approve`, { revision: 1, sha256: '0'.repeat(64), selected: ['shared-list'] }))
+    expect(await h.call('POST', `/api/plans/${unbuilt}/build/approve`, { surface: 'plan-room', revision: 1, sha256: '0'.repeat(64), selected: ['shared-list'], blueprintFile: true }))
       .toMatchObject({ status: 409, body: { error: 'build_not_ready', detail: 'Version 1 of Pantry Pal was agreed before Blueprints carried a build plan: ask Margo to write it again with one, then approve that.' } });
     const homeless = h.agreedPlan(null);
     expect(await h.approve(homeless, ALL)).toMatchObject({ status: 409, body: { error: 'build_no_repository', detail: "Pantry Pal has no repository yet, so its build can't start." } });
@@ -424,7 +476,12 @@ describe('the approval binds to what the owner read', () => {
       status: 409, body: { error: 'build_selection', detail: 'Offline ticks waits on Live updates: tick Live updates too, or approve it first.' },
     });
     expect(await h.approve(planId, ['shared-list', 'recipes'])).toMatchObject({ status: 400, body: { error: 'plan_invalid', detail: 'version 1\'s build plan has no heist "recipes"' } });
-    expect(await h.approve(planId, [])).toMatchObject({ status: 400, body: { error: 'plan_invalid' } });
+    expect(await h.approve(planId, ['shared-list', 'shared-list'])).toMatchObject({ status: 400, body: { error: 'plan_invalid' } });
+    expect(await h.approve(planId, [], { blueprintFile: 'yes' })).toMatchObject({ status: 400, body: { error: 'plan_invalid' } });
+    // No tick and the copy left out: nothing would happen.
+    expect(await h.approve(planId, [], { blueprintFile: false })).toMatchObject({
+      status: 409, body: { error: 'build_selection', detail: 'There is nothing to approve: every heist is handed over as it reads in this version, and the repository\'s copy is current.' },
+    });
     expect(h.ledger.listPipelineEntries()).toEqual([]);
   });
 });
@@ -467,13 +524,23 @@ describe('open questions hold heists back', () => {
 });
 
 describe('the size of a plan heist\'s briefing', () => {
-  it('fits every briefing of the largest plan the Blueprint allows in its own limit, all approved at once', async () => {
+  it('fits every briefing of the largest plan the Blueprint allows in its own limit, and says before the press that it goes in two approvals', async () => {
     const h = await fixture();
     const largest = largestBuildDocument();
     const planId = h.agreedPlan(REPO, largest);
     const keys = ((largest['build'] as { heists: { key: string }[] }).heists).map((heist) => heist.key);
-    const reply = await h.approve(planId, keys);
-    expect(reply.status).toBe(200);
+    expect((await h.buildView(planId) as unknown as { limits: unknown[] }).limits).toEqual([
+      { kind: 'approval', heists: [], words: 'Together the heists carry more of the plan than GC hands over in one approval: approve them in parts.' },
+    ]);
+    // Ticked all at once, it is refused in the owner's words, and nothing is
+    // handed over.
+    expect(await h.approve(planId, keys)).toMatchObject({
+      status: 413, body: { error: 'build_too_large', detail: 'These heists carry more of the plan than GC hands over in one approval: tick fewer heists, approve them, then approve the rest.' },
+    });
+    expect(h.ledger.listPipelineEntries()).toEqual([]);
+    // In two approvals, the first half first: each waits on earlier heists.
+    expect((await h.approve(planId, keys.slice(0, 15))).status).toBe(200);
+    expect((await h.approve(planId, keys.slice(15))).status).toBe(200);
     const entries = h.ledger.listPipelineEntries();
     expect(entries).toHaveLength(keys.length + 1);
     const sizes = entries.map((entry) => Buffer.byteLength(entry.briefing));
@@ -486,9 +553,9 @@ describe('the size of a plan heist\'s briefing', () => {
   });
 
   it('refuses in plain words a heist whose slice does not fit, and the Blueprint heist when the Blueprint does not', () => {
-    const doc = (how: string, today: string | null, what = 'Big.'): BlueprintDocument => ({
+    const doc = (how: string, today: string | null, what = 'Big.', done = 'It is refused.'): BlueprintDocument => ({
       shape: 'agreed',
-      sections: { what, who: 'A test.', done: 'It is refused.', scope: 'All.', today, how },
+      sections: { what, who: 'A test.', done, scope: 'All.', today, how },
       requirements: [{ id: 'R1', text: 'One thing.', dropped: false }],
       assumptions: [], ideas: [], flow: null,
       build: { heists: [{ key: 'one', title: 'One', goal: 'Do it.', verify: 'It is done.', covers: ['R1'], after: [], because: null }] },
@@ -503,9 +570,9 @@ describe('the size of a plan heist\'s briefing', () => {
     };
     const fits = doc(wide(BLUEPRINT_SECTION_MAX_CHARS), null);
     expect(Buffer.byteLength(briefing(fits, 'one'))).toBeLessThanOrEqual(PLAN_BRIEFING_MAX_BYTES);
-    // The Blueprint heist carries the whole Blueprint: two long sections of
-    // wide characters are more than one briefing holds.
-    const tooWide = doc(wide(BLUEPRINT_SECTION_MAX_CHARS), wide(BLUEPRINT_SECTION_MAX_CHARS), wide(BLUEPRINT_SECTION_MAX_CHARS));
+    // The Blueprint heist carries the whole Blueprint (but "today"): three
+    // long sections of wide characters are more than one briefing holds.
+    const tooWide = doc(wide(BLUEPRINT_SECTION_MAX_CHARS), null, wide(BLUEPRINT_SECTION_MAX_CHARS), wide(BLUEPRINT_SECTION_MAX_CHARS));
     expect(thrown(() => briefing(tooWide, BLUEPRINT_FILE_HEIST))).toMatchObject({
       code: 'intake_plan_briefing_bounds', status: 413,
       message: expect.stringMatching(/^The Blueprint is too long to hand to one minion as a file: it needs \d+ KiB, and one heist's briefing holds at most 160 KiB\. Ask Margo to shorten it\.$/u),
@@ -556,11 +623,15 @@ describe('a plan version as intake reads it', () => {
     });
   });
 
-  it('names the Blueprint\'s file from the plan\'s name', () => {
-    expect(blueprintFilePath('Pantry Pal', 'plan-1')).toBe('.gru-command/plans/pantry-pal.md');
-    expect(blueprintFilePath('Crème brûlée & co!', 'plan-1')).toBe('.gru-command/plans/creme-brulee-co.md');
-    expect(blueprintFilePath('../../etc', 'plan-1')).toBe('.gru-command/plans/etc.md');
+  it('names the Blueprint\'s file from the plan\'s name and a piece of its id, so two plans never share one', () => {
+    expect(blueprintFilePath('Pantry Pal', 'plan-0123456789ab')).toBe('.gru-command/plans/pantry-pal-01234567.md');
+    expect(blueprintFilePath('PANTRY  pal!', 'plan-fedcba987654')).toBe('.gru-command/plans/pantry-pal-fedcba98.md');
+    expect(blueprintFilePath('Crème brûlée & co!', 'plan-1')).toBe('.gru-command/plans/creme-brulee-co-1.md');
+    expect(blueprintFilePath('../../etc', 'plan-1')).toBe('.gru-command/plans/etc-1.md');
     expect(blueprintFilePath('???', 'plan-1')).toBe('.gru-command/plans/plan-1.md');
+    // A long name is kept to 64 characters of slug, not cut shorter.
+    expect(blueprintFilePath('A shopping list for the whole household', 'plan-1')).toBe('.gru-command/plans/a-shopping-list-for-the-whole-household-1.md');
+    expect(blueprintFilePath('x'.repeat(80), 'plan-1')).toBe(`.gru-command/plans/${'x'.repeat(64)}-1.md`);
     expect(buildPlanSha256({ heists: [] })).toMatch(/^[0-9a-f]{64}$/u);
   });
 });
