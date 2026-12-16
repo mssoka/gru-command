@@ -71,3 +71,13 @@ describe('Approve, when the build plan is ready', () => {
     expect(declared(ready, 'border-color')).toBe('var(--line)');
   });
 });
+
+describe('a heist ready for the owner to merge', () => {
+  it('is green, as on the board, and a filled chip, which merged is not; coral is for a heist that stopped', () => {
+    expect(declared(rule(WAVES, '.plan-waves__chip--you'), 'background')).toBe('var(--done)');
+    expect(declared(rule(WAVES, ".plan-waves__card[data-tone='you']::before,\n.plan-waves__card[data-tone='done']::before"), 'background')).toBe('var(--done)');
+    expect(declared(rule(WAVES, '.plan-waves__chip--stopped'), 'background')).toBe('var(--alert)');
+    expect(declared(rule(WAVES, ".plan-waves__card[data-tone='stopped']::before"), 'background')).toBe('var(--band-needs-you)');
+    expect(() => rule(WAVES, '.plan-waves__chip--done')).toThrow(LookTestError);
+  });
+});

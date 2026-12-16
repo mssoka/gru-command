@@ -196,8 +196,12 @@ body.plan-waves-open { overflow: hidden; }
 }
 .plan-waves__card[data-tone='work']::before { background: var(--work); }
 .plan-waves__card[data-tone='perkins']::before { background: var(--perkins); }
-.plan-waves__card[data-tone='you']::before,
+/* Ready for the owner to merge is green, good news one step from them, as
+   on the board (owner ruling); a filled chip that leads to the pull
+   request tells it from merged, which is plain words. Coral is a heist that
+   stopped or is held. */
 .plan-waves__card[data-tone='stopped']::before { background: var(--band-needs-you); }
+.plan-waves__card[data-tone='you']::before,
 .plan-waves__card[data-tone='done']::before { background: var(--done); }
 .plan-waves__card.is-open { box-shadow: 0 0 0 3px var(--work), var(--shadow-card); }
 .plan-waves__card:has(.plan-waves__open:focus-visible) { outline: 3px solid var(--ink); outline-offset: 3px; }
@@ -272,7 +276,7 @@ body.plan-waves-open { overflow: hidden; }
   color: var(--ink);
 }
 .plan-waves__chip--quiet { color: var(--muted); }
-.plan-waves__chip--you,
+.plan-waves__chip--you { padding: 1px 7px; border-radius: 8px; background: var(--done); color: var(--on-state); }
 .plan-waves__chip--stopped { padding: 1px 7px; border-radius: 8px; background: var(--alert); color: var(--on-state); }
 p.plan-waves__chip { margin: 0; justify-self: start; }
 p.plan-waves__chip--work { padding: 1px 8px; border-radius: 8px; background: var(--work); color: var(--on-state); }

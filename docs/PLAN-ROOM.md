@@ -23,8 +23,9 @@ with her own conversation per plan.
 This page describes what is built: the storage, the routes, the planner and
 the Plan room page below, the build plan inside the Blueprint ("The build
 plan"), and the hand-off, where the owner's approval of the build plan
-puts its heists in the queue ("From the plan to the build"). The hand-off
-is a route for now: the page's approve button is a later step of #693.
+puts its heists in the queue ("From the plan to the build"). The page
+approves it from the build plan's waves ("Approving it: the waves"), and
+FOR YOU says when a build plan is ready.
 
 ## The Plan room page
 
@@ -281,6 +282,13 @@ BUILD shows the plans in two places ([BOARD.md](./BOARD.md)):
   which goes to `/plan/<planId>?deck=1`. It is a projection of the plan
   list, not a notification: it rings nothing and goes when the last card
   is answered.
+- **FOR YOU** also says `The build plan for Pantry Pal is ready` once the
+  Blueprint is agreed, no card waits and its build plan has heists none of
+  which has started (the plan list's `build` summary): "Nothing is built
+  until you approve it. Read it, untick what should wait, then approve.",
+  and **Open the build plan**, which goes to `/plan/<planId>`. It goes
+  with the first approval. Like a pull request ready to merge, it counts
+  as ready, not as a question.
 - **PLANS**, right after FOR YOU, lists up to five plans that are not
   archived, with the stage each is at, then **All plans** (`/plan`).
 
@@ -734,9 +742,82 @@ server share.
   card with no step to go by, "… so it holds every heist" (until Margo
   writes the Blueprint again, for a newer answer). These are `holdWords`
   in `src/plans/build-plan.ts`, the words the approval uses too. Each heist held wears a coral "Waits on you" chip.
-  Compare reads the block as its Markdown. There is nothing to press yet:
-  the approval is a route ("From the plan to the build"), and its button
-  comes later.
+  Compare reads the block as its Markdown. On the page the waves draw it,
+  with Approve ("Approving it: the waves").
+
+### Approving it: the waves
+
+The build plan on the page is the waves view (`web/src/ui/plan-waves.ts`,
+its rules in `web/src/lib/plan-waves.ts`), above "How it works" and in its
+look: columns **First**, **Then** and **Last** ("2 at the same time"), and
+a card per heist with its title, what it builds in the requirements' words
+(their ids small) and why it waits ("After Shared list is merged, because
+…"). Lines join a heist only to what it waits for; they run in lanes under
+the columns and never cross a card. Nothing lights up under the pointer.
+**See it large** opens the waves over the window, so thirty heists still
+read; on a phone the waves are one column, read top to bottom, without
+lines.
+
+**A card** is a button. It opens a panel like a step's: what the heist is
+now, what it delivers, done when, its requirements, its steps in "How it
+works" (a step opens there, in the large view), what it waits for and what
+waits for it (each opens that heist), and **Ask Margo about this heist**,
+a message to her that names it. Escape closes it and gives the focus back
+to the card; on a phone it is a sheet from the bottom.
+
+**Approve** sits at the top, once, butter yellow with dark ink when the
+plan is ready (both themes). Its lead says what is left: "Approve the build
+plan", "Approve the rest of the build plan", "Approve what changed" or "Try
+again what stopped". One sentence says what pressing does: "GC starts 2
+heists now and the other 3 as they become free to start, in pantry-pal.",
+then what else it does: builds a heist again as the newest version reads it
+once the version being built finishes, puts this version of the Blueprint
+in the repository, cancels a heist this version no longer has.
+
+- **Ticks.** Each heist not yet handed over as it reads now has one: "Build
+  it now", "Build the new version" (changed since it was approved), "Build
+  it again after" (changed since it started) and "Try it again" (it
+  stopped). The first two start ticked; the last two are the owner's
+  choice. Unticking one unticks what waits on it, unless what it waits on
+  was handed over as it reads now, and Approve says so before it is
+  pressed: "Live updates waits for a later approval, and so does Offline
+  ticks: it waits for it." The button then says "Approve 3 of 5".
+- **The Blueprint in the repository**: "Put the Blueprint in pantry-pal
+  too", ticked by default, with where it goes. When GC says the Blueprint
+  is too large to put there, the box is off and says why.
+- **What holds heists**: each card that holds some, in coral, with
+  **Answer it**; each limit GC names, with **Ask Margo about it**. A held
+  heist has no tick but says why: "Waits on your answer."
+- **No longer in the plan**: a heist approved before that this version
+  dropped, said under the waves; the next approval cancels it if it has not
+  started.
+- **Why it waits.** While nothing can be approved, the button is off and
+  says why under it: "Margo is working on the plan. Approve once she has
+  finished, so what you approve is what you read.", "Pantry Pal has no
+  repository yet, so its build can't start.", "Tick at least one heist to
+  approve it."
+- **Refusals.** Every refusal of the route is shown beside the button in
+  its own words, with the next step where there is one: "The build plan
+  below is the newest version now: read it, then approve it." for a newer
+  version, **Answer it** for a card that holds heists, **Approve again**
+  when GC was interrupted while handing over.
+
+After approving, Approve says what happened: "Approved: Shared list,
+Barcode scanning and Quick add are with the minions now. Each card says how
+its heist goes.", and each card says what its heist is now, from `GET
+/api/plans/:id/build`'s status: waiting, waiting for a free minion, a
+minion is building it, Perkins is checking it, ready for you to merge (a
+green chip that leads to the pull request, as green is on the board),
+merged, stopped (coral). A heist behind one
+ready to merge says "Waiting for you to merge Shared list". The status row
+is three lines tall whatever it says, so nothing moves when a status
+changes; longer words are said whole in the card's panel.
+
+Keyboard, screen reader, text at 200%, dark mode, forced colours and
+reduced motion are as in "How it works". The mock (`web/mock/plans.ts`)
+answers `GET /build` and approve as GC does, with test controls under
+`/__plan-build-*` for repositories, statuses, handovers, dropped heists,
+limits and refusals.
 
 ## The question deck
 
