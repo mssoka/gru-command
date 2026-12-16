@@ -951,7 +951,8 @@ A heist the owner changed after approving it shows as planned again, its
 words saying which version it is built as ("Being built as version 1 read
 it; version 2 changes it"); the next approval hands it over again. A heist
 the newest version dropped is still told, after the plan's heists, while
-its work goes on.
+its work goes on; once its entry is cancelled before a minion started it,
+it is gone with the change.
 
 **Automatic merging.** A heist GC merges by itself (#709) never claims to
 wait for the owner: the reader asks `mergesItself(jobId, head)` (the same

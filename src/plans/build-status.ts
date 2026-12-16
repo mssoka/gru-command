@@ -113,8 +113,14 @@ export function buildStatus(input: BuildStatusInput): BuildStatus | null {
     if (heist.entryId !== null) byEntry.set(heist.entryId, heist);
   }
   // The plan's heists in its order, then any heist handed over that the
-  // newest version no longer has: its work goes on, so it is still told.
-  const keys = [...planned.map((heist) => heist.key), ...[...newest.keys()].filter((key) => !inPlan.has(key))];
+  // newest version no longer has, while its work goes on: one cancelled
+  // before a minion started it is gone with the plan's change.
+  const gone = (key: string): boolean => {
+    const entryId = newest.get(key)?.entryId ?? null;
+    const entry = entryId === null ? undefined : input.entries.get(entryId);
+    return entry?.state === 'cancelled' && entry.jobId === null;
+  };
+  const keys = [...planned.map((heist) => heist.key), ...[...newest.keys()].filter((key) => !inPlan.has(key) && !gone(key))];
   const title = (key: string): string => inPlan.get(key)?.title ?? newest.get(key)?.title ?? key;
   const covers = (key: string): readonly string[] => inPlan.get(key)?.covers ?? newest.get(key)?.covers ?? [];
 
@@ -137,7 +143,7 @@ export function buildStatus(input: BuildStatusInput): BuildStatus | null {
   function entryStatusOf(id: string): EntryStatus {
     const entry = input.entries.get(id);
     if (entry === undefined) {
-      const reason = 'GC was interrupted while handing it over: approve the same heists again to finish';
+      const reason = 'GC was interrupted while handing it over: it finishes at GC\'s next start, or now if you approve the same heists again';
       return { ...NOTHING, state: 'held', words: `Held: ${reason}`, reason, heldBy: 'gc' };
     }
     const job = entry.jobId === null ? undefined : input.jobs.get(entry.jobId);

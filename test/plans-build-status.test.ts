@@ -393,7 +393,7 @@ describe('how a plan\'s build stands, from the records a heist leaves as it goes
     });
     expect(await h.approve(planId, ALL)).toBe(503);
     const cutShort = await h.read(planId);
-    const interrupted = 'Held: GC was interrupted while handing it over: approve the same heists again to finish';
+    const interrupted = 'Held: GC was interrupted while handing it over: it finishes at GC\'s next start, or now if you approve the same heists again';
     expect(cutShort.heists.filter((item) => item.words === interrupted).map((item) => item.key)).toEqual(['shared-list', 'quick-add', 'offline-ticks']);
     expect(heist(cutShort, 'quick-add')).toMatchObject({ state: 'held', heldBy: 'gc' });
     cut.mockRestore();
@@ -423,6 +423,12 @@ describe('how a plan\'s build stands, from the records a heist leaves as it goes
     expect(status.requirements.find((part) => part.id === 'R4')).toEqual({ id: 'R4', state: 'planned', heists: ['live-updates', 'offline-ticks'] });
     expect(status.lines).toContain('Shared list: being built as version 1 read it; version 2 changes it.');
     expect(status.summary.total).toBe(5);
+    // Once its entry is cancelled before a minion started it, it is gone with
+    // the plan's change.
+    h.pipeline.cancel(h.jobOf('offline-ticks'), 'version 2 drops it');
+    const after = await h.read(planId);
+    expect(after.heists.map((item) => item.key)).toEqual(['shared-list', 'barcode-scanning', 'quick-add', 'live-updates']);
+    expect(after.requirements.find((part) => part.id === 'R4')!.heists).toEqual(['live-updates']);
   });
 
   it('says every heist is merged once they all are', async () => {
