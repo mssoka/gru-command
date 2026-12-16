@@ -549,7 +549,7 @@ function parseAbout(value: unknown): PlanMessageAbout {
   onlyKeys(raw, ['kind', 'key', 'intent', 'revision'], 'message about');
   const { kind, key, intent, revision } = raw;
   if (typeof kind !== 'string' || !(PLAN_ABOUT_KINDS as readonly string[]).includes(kind)) refuse(`message about.kind must be one of ${PLAN_ABOUT_KINDS.join(', ')}`);
-  if (typeof key !== 'string' || !SLUG.test(key)) refuse('message about.key must be the id of a step or the key of an assumption');
+  if (typeof key !== 'string' || !SLUG.test(key)) refuse('message about.key must be the id of a step or the key of an assumption or a heist');
   if (typeof intent !== 'string' || !(PLAN_ABOUT_INTENTS as readonly string[]).includes(intent)) refuse(`message about.intent must be one of ${PLAN_ABOUT_INTENTS.join(', ')}`);
   if (typeof revision !== 'number' || !Number.isInteger(revision) || revision < 1) refuse('message about.revision must be the Blueprint revision that was shown');
   return { kind: kind as PlanMessageAbout['kind'], key, intent: intent as PlanMessageAbout['intent'], revision };

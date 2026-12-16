@@ -251,14 +251,14 @@ export interface PlanMark {
   readonly markedAt: string;
 }
 
-export const PLAN_ABOUT_KINDS = ['step', 'assumption'] as const;
+export const PLAN_ABOUT_KINDS = ['step', 'assumption', 'heist'] as const;
 export const PLAN_ABOUT_INTENTS = ['change', 'ask'] as const;
 
-/** What an owner message is about, when it was sent from a step or an
- * assumption of the Blueprint rather than from a card. */
+/** What an owner message is about, when it was sent from a step, an
+ * assumption or a heist of the build plan rather than from a card. */
 export interface PlanMessageAbout {
   readonly kind: (typeof PLAN_ABOUT_KINDS)[number];
-  /** The step's id or the assumption's key. */
+  /** The step's id, the assumption's key or the heist's key. */
   readonly key: string;
   /** `change`: the owner wants it different. `ask`: a question about it. */
   readonly intent: (typeof PLAN_ABOUT_INTENTS)[number];
