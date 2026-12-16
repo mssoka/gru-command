@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import type { BoardSnapshot, NotificationView, OwnerPrView } from './board-protocol.js';
+import type { BoardSnapshot, NotificationView, OwnerPrView, PlanBoardView } from './board-protocol.js';
 import {
   LESSONS_PROPOSAL_CONSEQUENCE,
   OWNER_WINDOW_SIZE,
+  PLAN_ROW_CONSEQUENCE,
   decidedOptionLabel,
   isDestructiveAsk,
   kindOfAsk,
@@ -13,6 +14,7 @@ import {
   ownerHiddenLabel,
   ownerNoticeGuidance,
   ownerPendingCount,
+  ownerPlanRows,
   ownerRows,
   ownerWindow,
   recommendedOptionId,
@@ -50,7 +52,9 @@ function pr(jobId: string, overrides: Partial<OwnerPrView> = {}): OwnerPrView {
   };
 }
 
-function snapshot(options: { notifications?: readonly NotificationView[]; ownerPrs?: readonly OwnerPrView[] } = {}): BoardSnapshot {
+function snapshot(
+  options: { notifications?: readonly NotificationView[]; ownerPrs?: readonly OwnerPrView[]; plans?: readonly PlanBoardView[] | null } = {},
+): BoardSnapshot {
   return {
     repos: [],
     agents: [],
@@ -71,6 +75,20 @@ function snapshot(options: { notifications?: readonly NotificationView[]; ownerP
     unackedNeedsOwner: 0,
     wakes: { count: 0, lastAt: null },
     ownerPrs: options.ownerPrs,
+    ...(options.plans === undefined ? {} : { plans: options.plans }),
+  };
+}
+
+function plan(id: string, overrides: Partial<PlanBoardView> = {}): PlanBoardView {
+  return {
+    id,
+    name: `Plan ${id}`,
+    blueprintRevision: 1,
+    shape: 'drafting',
+    openQuestions: 0,
+    oldestWaitingAt: null,
+    updatedAt: '2026-09-28T00:20:00.000Z',
+    ...overrides,
   };
 }
 
@@ -430,5 +448,84 @@ describe('owner look — kind of ask and what the pill says', () => {
     // A mark that names none of the options marks nothing.
     expect(recommendedOptionId({ ...two, recommendedOption: 'first' })).toBeNull();
     expect(recommendedOptionId({ ...two, options: [], discussion: true, recommendedOption: 'keep' })).toBeNull();
+  });
+});
+
+describe('FOR YOU plan rows (#693 phase 2)', () => {
+  const decision = {
+    question: 'Delete the stale branch?',
+    context: 'It has no open PR.',
+    recommendation: 'Delete it.',
+    reservedClass: 'destructive',
+    whyNotDelegable: 'It cannot be undone.',
+    options: [{ id: 'delete', label: 'Delete it', consequence: 'Gone for good.' }],
+    discussion: false,
+  };
+
+  it('raises one row per plan whose cards wait, never one per card, and none for a plan with nothing waiting', () => {
+    const pantry = plan('plan-pantry', { name: 'Pantry Pal', openQuestions: 4, oldestWaitingAt: '2026-09-28T00:03:00.000Z' });
+    const single = plan('plan-single', { name: 'Invoice export', openQuestions: 1, oldestWaitingAt: '2026-09-28T00:04:00.000Z' });
+    const shaping = plan('plan-shaping', { name: 'Fresh idea' });
+    const agreed = plan('plan-agreed', { shape: 'agreed' });
+    const rows = ownerRows(snapshot({ plans: [pantry, single, shaping, agreed] }));
+    expect(rows.map((row) => row.actionId)).toEqual(['owner-plan:plan-single', 'owner-plan:plan-pantry']);
+    const [first, second] = rows;
+    expect(first).toMatchObject({
+      kind: 'plan',
+      ts: '2026-09-28T00:04:00.000Z',
+      headline: 'Margo has 1 question on Invoice export',
+      deckHref: '/plan/plan-single?deck=1',
+    });
+    expect(second).toMatchObject({ kind: 'plan', headline: 'Margo has 4 questions on Pantry Pal', deckHref: '/plan/plan-pantry?deck=1' });
+    // A plan id is put in the address as one segment.
+    expect(ownerPlanRows([plan('a b/c', { openQuestions: 2, oldestWaitingAt: '2026-09-28T00:03:00.000Z' })])[0]?.deckHref).toBe('/plan/a%20b%2Fc?deck=1');
+    expect(PLAN_ROW_CONSEQUENCE).toBe('Planning carries on with Margo\'s picks. The build plan waits for your answers.');
+  });
+
+  it('counts each plan once, however many cards wait, and asks the pill for a question', () => {
+    const many = plan('plan-many', { openQuestions: 7, oldestWaitingAt: '2026-09-28T00:03:00.000Z' });
+    const one = plan('plan-one', { openQuestions: 1, oldestWaitingAt: '2026-09-28T00:01:00.000Z' });
+    const board = snapshot({ plans: [many, one], ownerPrs: [pr('job-1')] });
+    const rows = ownerRows(board);
+    expect(ownerCounts(rows)).toEqual({ needsYou: 3, answered: 0 });
+    expect(ownerPendingCount(board)).toBe(3);
+    // A plan's cards are a question only the owner can answer, beside good news too.
+    expect(ownerAttention(rows)).toBe('question');
+    expect(ownerAttention(ownerRows(snapshot({ plans: [one] })))).toBe('question');
+    // Never answered: the row goes when the last card is answered.
+    expect(rows.some(isAnsweredRow)).toBe(false);
+    expect(ownerRows(snapshot({ plans: [{ ...one, openQuestions: 0, oldestWaitingAt: null }] }))).toEqual([]);
+  });
+
+  it('places each plan row by when its oldest card was asked, in the band\'s newest-first order with the other owed rows', () => {
+    const open = notification('n05', { routing: 'needs-owner', decision, ts: '2026-09-28T00:02:00.000Z' });
+    const answered = notification('n06', {
+      routing: 'needs-owner', decision, ts: '2026-09-28T00:09:00.000Z', decidedAt: '2026-09-28T00:09:30.000Z', decidedOption: 'delete',
+    });
+    const older = plan('plan-older', { openQuestions: 2, oldestWaitingAt: '2026-09-28T00:01:00.000Z', updatedAt: '2026-09-28T00:30:00.000Z' });
+    const newer = plan('plan-newer', { openQuestions: 3, oldestWaitingAt: '2026-09-28T00:04:00.000Z', updatedAt: '2026-09-28T00:05:00.000Z' });
+    const tied = plan('plan-alpha', { openQuestions: 1, oldestWaitingAt: '2026-09-28T00:04:00.000Z' });
+    const rows = ownerRows(snapshot({
+      notifications: [open, answered],
+      ownerPrs: [pr('job-1', { checkedAt: '2026-09-28T00:03:00.000Z' })],
+      plans: [older, newer, tied],
+    }));
+    // The plan's last change never moves it: only how long its cards wait.
+    // An identical wait falls back to the action id; answered rows stay last.
+    expect(rows.map((row) => row.actionId)).toEqual([
+      'owner-plan:plan-alpha',
+      'owner-plan:plan-newer',
+      'owner-pr:job-1',
+      'owner-decision:n05',
+      'owner-plan:plan-older',
+      'owner-decision:n06',
+    ]);
+  });
+
+  it('raises no plan row when the server sends no plans or could not read them', () => {
+    expect(ownerRows(snapshot())).toEqual([]);
+    expect(ownerRows(snapshot({ plans: null }))).toEqual([]);
+    expect(ownerRows(snapshot({ plans: [] }))).toEqual([]);
+    expect(ownerPlanRows(undefined)).toEqual([]);
   });
 });

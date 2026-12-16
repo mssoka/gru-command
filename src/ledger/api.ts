@@ -88,7 +88,7 @@ import {
   type NotificationDecision,
   type NotificationDecisionOption,
 } from './notification-decision.js';
-import { assertOwnerCardLanguage } from '../notifications/owner-language.js';
+import { assertOwnerCardLanguage, hasVisibleCharacters } from '../notifications/owner-language.js';
 import {
   canonicalIsoTimestamp,
   categoryKey,
@@ -389,12 +389,9 @@ export const DEFAULT_LENSES = [
  * the board renders. */
 export const JOB_DISPLAY_NAME_MAX_LENGTH = 100;
 
-/** True when the value carries at least one visible character: zero-width
- * and format controls (Unicode Cf), controls (Cc), and combining marks
- * (M) do not count — a name made only of them renders an empty card. */
-export function hasVisibleCharacters(value: string): boolean {
-  return value.replace(/[\p{Cf}\p{Cc}\p{M}\s]/gu, '') !== '';
-}
+/** The visibility rule job display names and plan names share; it lives
+ * with the owner-language rules so the plan parser reads the same one. */
+export { hasVisibleCharacters };
 
 export type JobDeliverable = 'pr' | 'review' | 'artifact' | 'investigation';
 
@@ -14607,7 +14604,14 @@ export class LedgerApi {
 
   /** Every plan, newest change first. */
   listPlans(): readonly PlanSummary[] {
-    return selectPlanSummaries(this.db);
+    return selectPlanSummaries(this.db, 'all');
+  }
+
+  /** The plans still in planning, for the board: an archived plan is left
+   * out in SQL, so it costs the snapshot nothing and no archived row can
+   * fail the read. */
+  listPlansInPlanning(): readonly PlanSummary[] {
+    return selectPlanSummaries(this.db, 'in-planning');
   }
 
   /** The plan, its current Blueprint, every question in asking order (each

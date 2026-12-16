@@ -1820,7 +1820,11 @@ describe('board v6 — bands', () => {
     ]);
     const owner = document.querySelector<HTMLElement>('#board-owner');
     expect(owner?.querySelector('.board-band__label')?.textContent).toBe('FOR YOU');
-    expect(owner?.nextElementSibling?.id).toBe('board-jobs');
+    // PLANS (#693) sits between FOR YOU and the job bands, hidden here:
+    // this board has no plan.
+    expect(owner?.nextElementSibling?.id).toBe('board-plans');
+    expect((owner?.nextElementSibling as HTMLElement | null)?.hidden).toBe(true);
+    expect(owner?.nextElementSibling?.nextElementSibling?.id).toBe('board-jobs');
     for (const band of bands) {
       expect(band.querySelector('.board-band__head')).not.toBeNull();
     }
