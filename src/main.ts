@@ -664,6 +664,13 @@ async function main(): Promise<number> {
     ledger,
     stopSignal: serviceStop.signal,
   });
+  // A slow-removal row the process before left open names a removal that
+  // ended with it (#707): closed before any release runs.
+  try {
+    laneHooks.closeStoppedRemovalRows();
+  } catch (error) {
+    logger.log('warn', 'the slow-removal rows of the process before could not be closed; they close when their lanes are released', { error: String(error) });
+  }
   const pacing = resolvePacingPolicy(config.pacing, {
     record: (event) => {
       ledger.appendCustomEvent({
@@ -1355,6 +1362,8 @@ async function main(): Promise<number> {
     onSubmoduleWorkRefused: laneHooks.onSubmoduleWorkRefused,
     onRestoreIncomplete: laneHooks.onRestoreIncomplete,
     onSparseCheckoutRefused: laneHooks.onSparseCheckoutRefused,
+    // A lane removal that runs long tells Gru which repository waits (#707).
+    onRemovalSlow: laneHooks.onRemovalSlow,
     log: (level, msg, fields) => logger.log(level, msg, fields),
   });
   laneManager = worktreeManager;
