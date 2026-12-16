@@ -166,8 +166,8 @@ test('the build plan says what runs first and why the others wait, which questio
   await layer.locator('.plan-deck__card--end').getByRole('button', { name: 'Done' }).click();
   await expect(layer).toBeHidden();
   await expect(holds.locator('.plan-build__hold')).toHaveText([
-    'You answered “Where does the list live?” after this version was written. “It goes on the shared list” was drawn before your answer, so it holds Shared list until Margo redraws it.',
-    'You answered “How do you two sign in?” after this version was written. “You add oat milk” was drawn before your answer, so it holds Barcode scanning and Quick add until Margo redraws it.',
+    'Your answer to “Where does the list live?” is newer than this version. “It goes on the shared list” was drawn without it, so it holds Shared list until Margo redraws it.',
+    'Your answer to “How do you two sign in?” is newer than this version. “You add oat milk” was drawn without it, so it holds Barcode scanning and Quick add until Margo redraws it.',
   ]);
 
   // She redraws from the answers, and the owner agrees: nothing holds it.

@@ -300,6 +300,11 @@ function filler(tag: string, count: number): string {
   return `${words.slice(0, count - 1)}.`;
 }
 
+/** `filler` for a name: it ends in a letter, as a heist's title does. */
+function fillerName(tag: string, count: number): string {
+  return `${filler(tag, count).slice(0, -1)}z`;
+}
+
 /**
  * The largest document the build plan allows: the most heists, each at the
  * longest title, goal, verify and reason, covering the most requirements
@@ -317,7 +322,7 @@ export function largestBuildDocument(): Record<string, unknown> {
     const after = keys.slice(Math.max(0, index - BUILD_MAX_AFTER), index);
     return {
       key,
-      title: filler(`Heist ${index + 1}`, BUILD_HEIST_TITLE_MAX_CHARS),
+      title: fillerName(`Heist ${index + 1}`, BUILD_HEIST_TITLE_MAX_CHARS),
       goal: filler(`Goal ${index + 1}`, BUILD_HEIST_GOAL_MAX_CHARS),
       verify: filler(`Check ${index + 1}`, BUILD_HEIST_VERIFY_MAX_CHARS),
       covers: requirementIds,

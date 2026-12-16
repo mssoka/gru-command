@@ -357,7 +357,8 @@ turn delivered count as dealt with. Clocks play no part otherwise.
 `changedSinceBlueprint` (below), every turn's message names it, its answer
 now, and the steps whose `decidedBy` names it: "these steps were drawn from
 an older answer: redraw them, or send the Blueprint again unchanged if they
-still hold". That includes an answer she recorded herself after she drew.
+still hold". That includes an answer she recorded herself after she drew,
+in the same turn and from the same message too.
 Either write records the answers she read as the ones the revision is
 drawn from, and the list empties. Every turn's message also names each
 dashed step whose card is answered, whether or not the revision knew the
@@ -370,8 +371,10 @@ answered draws solid at once, from the card. Whether an answer is newer
 than the drawing is decided by GC, comparing answers, not clocks: each
 document revision records what its writer knew of every card's answer and
 note (the read of the running turn that wrote it, with her own settles in
-that turn; a write outside a running turn, which only GC's own tools and
-tests make, records the answers as they stand). Sending the current
+that turn before the write; a settle after the write is newer than it,
+whoever wrote it down and from whichever message; a write outside a
+running turn, which only GC's own tools and tests make, records the
+answers as they stand). Sending the current
 document again unchanged refreshes that record from the turn's read when
 it differs (event `plan.blueprint.read`) and makes no revision. The view gives each card
 `changedSinceBlueprint`: true when it is answered and its answer or note
@@ -480,8 +483,13 @@ it existed reads as having none (`build: null`). How it is read is in
 server share.
 
 - **A heist** is `{key, title, goal, verify, covers, after?, because?}`.
-  `key` is a slug, unique. `title` is one line of at most 60 characters,
-  unique whatever its case, because the order names heists by it. `goal`
+  `key` is a slug, unique. `title` is one line of at most 60 characters
+  that does not end in punctuation (`.`, `,`, `;`, `:`, `!`, `?`, `…`),
+  because the order puts it inside its sentences. Two titles are the same
+  name, refused, when they match with compatibility forms and case folded
+  and the zero-width joiners left out, because the order names heists by
+  their titles. `title`, `goal` and `because` are stored in NFC, with each
+  run of blanks in a line as one space. `goal`
   (what it delivers) and `verify` (how anyone can tell it works) may span
   lines, at most 1 000 characters each. `covers` names 1 to 12 requirement
   ids it builds. `after` names at most 8 heists it waits on: each must be
@@ -495,7 +503,20 @@ server share.
   itself, and no heists wait on each other in a circle (refused as `a → b
   → a`). A heist with `after` has `because`; one without has none. Every
   problem is named by its path, as for the rest of the document, and the
-  build plan's text counts toward the Blueprint's 100 000 characters.
+  build plan's text counts toward the Blueprint's 100 000 characters. An
+  `agreed` Blueprint carries its build plan: one without is refused by
+  name, with what to add (and, with no requirement that still applies, to
+  write the requirements first). A draft may leave it out.
+- **Invisible and text-direction characters** are refused by name in
+  every text Margo writes, the Blueprint's and her cards' alike: every
+  format character (Unicode Cf: zero-width spaces, direction marks,
+  embeddings, overrides and isolates, the tag characters that can hide
+  text) but the zero-width joiner and non-joiner that emoji and some
+  scripts need, as "has a zero-width space (U+200B): invisible and
+  text-direction characters change what the owner reads, so leave it out"
+  (`invisibleCharacterIn`, `src/notifications/owner-language.ts`). The
+  owner's own words (answers, notes, messages) are theirs and keep the
+  older rule.
   `largestBuildDocument` in `web/mock/plan-examples.ts` is a document at
   every one of these limits whose text fills that allowance exactly.
 - **Waves.** A heist that waits on nothing is in the first wave; any other
@@ -508,16 +529,21 @@ server share.
   phones share."; of several, "Then, at the same time:" with one line each.
   A heist that waits on exactly the whole wave above, of two or more, says
   "once both are merged" or "once all three are merged"; otherwise it names
-  the heists. The last wave of three or more says "Last". Under the order:
-  "Heists on the same line may run at the same time; how many run at once
+  the heists. The last wave of three or more says "Last". Each heist's
+  title stands out, bold on the page and in the Markdown (its Markdown
+  marks escaped), so "Search and filter" reads as one name. Under the order:
+  "Heists listed together may run at the same time; how many run at once
   depends on how many minions are free." The Markdown (`blueprintMarkdown`)
   ends with a `## Build plan` section: the order, that sentence, then each
-  heist with what it builds, its goal and "Done when: …".
+  heist with what it builds, its goal and "Done when: …". No line of a goal
+  or check opens a heading there or on the page: one that would
+  (`## Decisions`, or `===` or `---` under a line) is escaped.
 - **What holds a heist** (`buildHolds`), which is what will block approving
   it. A card holds heists when it waits for the owner (open or parked), or
-  when the owner answered it, or changed its answer, since this version was
-  written (`changedSinceBlueprint`); a withdrawn card, and an answered one
-  the version was drawn from, hold nothing. Such a card holds a heist when a
+  when its answer is newer than this version (`changedSinceBlueprint`:
+  given or changed after it was written, by the owner or written down by
+  Margo, in any turn and from any message); a withdrawn card, and an
+  answered one the version was drawn from, hold nothing. Such a card holds a heist when a
   step resting on it (dashed on it in `unsure`, or drawn from it in
   `decidedBy`) names a requirement the heist covers. When no step rests on
   it, or one that does names no requirement, nothing says what it decides,
@@ -533,11 +559,13 @@ server share.
   "Waiting on you before it can be built" names each card that holds
   heists, which and why: "“Where does the list live?” waits for your
   answer. Margo isn't sure yet how “It goes on the shared list” works, so it
-  holds Shared list."; "You answered “…” after this version was written.
-  “…” was drawn before your answer, so it holds … until Margo redraws it.";
-  "You changed your answer to “…” since this version. “…” was drawn from
-  your old answer, so …"; and, for a card with no step to go by, "… so it
-  holds every heist". Each heist held wears a coral "Waits on you" chip.
+  holds Shared list."; for a newer answer, one sentence whoever gave it and
+  however, so it is never wrong: "Your answer to “Where does the list
+  live?” is newer than this version. “It goes on the shared list” was drawn
+  without it, so it holds Shared list until Margo redraws it."; and, for a
+  card with no step to go by, "… so it holds every heist" (until Margo
+  writes the Blueprint again, for a newer answer). These are `holdWords`
+  in `src/plans/build-plan.ts`, the words the approval uses too. Each heist held wears a coral "Waits on you" chip.
   Compare reads the block as its Markdown. There is nothing to press: the
   approval comes with the hand-off.
 

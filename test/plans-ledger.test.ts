@@ -82,6 +82,14 @@ const doc = (what = 'Two people, one list.', more: Record<string, unknown> = {})
   ...more,
 });
 
+/** What an agreed Blueprint carries besides its shape: a requirement and the
+ * build plan that builds it. */
+const AGREED = {
+  shape: 'agreed',
+  requirements: [{ id: 'R1', text: 'One list.' }],
+  build: { heists: [{ key: 'list', title: 'One list', goal: 'One list for both.', verify: 'Both phones show it.', covers: ['R1'] }] },
+} as const;
+
 function refusal(run: () => unknown): PlanError {
   try {
     run();
@@ -164,7 +172,7 @@ describe('plans: the plan and its Blueprint', () => {
       ['must not contain control or text-direction characters', `bell${String.fromCharCode(7)}`],
       ['must not contain control or text-direction characters', `del${String.fromCharCode(0x7f)}`],
       ['must not contain control or text-direction characters', 'bare\rreturn'],
-      ['must not contain control or text-direction characters', `flipped${String.fromCodePoint(0x202e)}text`],
+      ['has a text-direction control (U+202E): invisible and text-direction characters change what the owner reads, so leave it out', `flipped${String.fromCodePoint(0x202e)}text`],
     ];
     for (const [detail, what] of sections) {
       expect(problems(() => ledger.recordPlanBlueprint(id, { document: doc(what as string) }))).toEqual([{ path: 'document.sections.what', detail }]);
@@ -772,16 +780,18 @@ describe('plans: what the write boundary accepts', () => {
       expect(() => parsePlanQuestion(card(`  ${'x'.repeat(max)}  `))).not.toThrow();
       expect(refusal(() => parsePlanQuestion(card('x'.repeat(max + 1)))).message).toBe(`${field} must be at most ${max} characters`);
       const hidden = refusal(() => parsePlanQuestion(card(`left${String.fromCodePoint(0x2066)}right`)));
-      expect(hidden.message).toBe(`${field} must not contain control or text-direction characters`);
+      expect(hidden.message).toBe(`${field} has a text-direction control (U+2066): invisible and text-direction characters change what the owner reads, so leave it out`);
       const lined = (): unknown => parsePlanQuestion(card('one\r\ntwo'));
       if (field.endsWith('context') || field.endsWith('consequence')) expect(lined).not.toThrow();
       else expect(refusal(lined).message).toBe(`${field} must be a single line`);
     }
     expect(parsePlanQuestion(openCard('q', { context: 'one\r\ntwo' })).card.context).toBe('one\ntwo');
-    for (const code of [0x85, 0x2028, 0x202a, 0x7f, 0x1b]) {
+    for (const code of [0x85, 0x2028, 0x7f, 0x1b]) {
       expect(refusal(() => parsePlanQuestion(openCard('q', { question: `a${String.fromCodePoint(code)}b` }))).message)
         .toBe('question "q" question must not contain control or text-direction characters');
     }
+    expect(refusal(() => parsePlanQuestion(openCard('q', { question: `a${String.fromCodePoint(0x202a)}b` }))).message)
+      .toBe('question "q" question has a text-direction control (U+202A): invisible and text-direction characters change what the owner reads, so leave it out');
   });
 
   it('takes a batch only as a non-empty list of distinct keys, 32 at most', () => {
@@ -1067,7 +1077,7 @@ describe('plans: the Blueprint document', () => {
     ]);
     // Agreed waits for the deck to be empty, parked cards included.
     ledger.parkPlanQuestion(id, 'sync');
-    expect(problems(() => ledger.recordPlanBlueprint(id, { document: flowWith({ unsure: 'buzz' }, { shape: 'agreed' }) }))).toEqual([
+    expect(problems(() => ledger.recordPlanBlueprint(id, { document: flowWith({ unsure: 'buzz' }, AGREED) }))).toEqual([
       { path: 'document.shape', detail: 'cannot be "agreed" while cards wait for the owner (buzz, sync); a Blueprint is settled only when no card is waiting' },
     ]);
     ledger.answerPlanQuestion(id, 'buzz', { answer: { kind: 'text', text: 'A quiet buzz.' }, cardRevision: 1 });
@@ -1076,9 +1086,9 @@ describe('plans: the Blueprint document', () => {
     // as decided, so an agreed Blueprint never has one. Sent again as it
     // was, the dashed step is refused too.
     const answered = { path: 'document.flow.steps[1].unsure', detail: 'the card "buzz" is answered: draw the step as decided (leave "unsure" out and name the card in "decidedBy")' };
-    expect(problems(() => ledger.recordPlanBlueprint(id, { document: flowWith({ unsure: 'buzz' }, { shape: 'agreed' }) }))).toEqual([answered]);
+    expect(problems(() => ledger.recordPlanBlueprint(id, { document: flowWith({ unsure: 'buzz' }, AGREED) }))).toEqual([answered]);
     expect(problems(() => ledger.recordPlanBlueprint(id, { document: flowWith({ unsure: 'buzz', decidedBy: ['quiet'], requirements: ['R1'] }) }))).toEqual([answered]);
-    const agreed = ledger.recordPlanBlueprint(id, { document: flowWith({ decidedBy: ['buzz'] }, { shape: 'agreed' }) });
+    const agreed = ledger.recordPlanBlueprint(id, { document: flowWith({ decidedBy: ['buzz'] }, AGREED) });
     expect(agreed.format === 2 && [agreed.document.shape, agreed.document.flow?.steps.filter((step) => step.unsure !== null)]).toEqual(['agreed', []]);
   });
 
@@ -1438,7 +1448,7 @@ describe('plans: the Blueprint document', () => {
     // Agreed: a new card, a reworded one or one asked again waits for the Blueprint back in drafting.
     ledger.askPlanQuestions(id, [openCard('settled')]);
     ledger.answerPlanQuestion(id, 'settled', { answer: { kind: 'your-call' }, cardRevision: 1 });
-    ledger.recordPlanBlueprint(id, { document: withFlow(steps(), { shape: 'agreed' }) });
+    ledger.recordPlanBlueprint(id, { document: withFlow(steps(), AGREED) });
     const before = events.length;
     // A card sent again as it stands changes nothing, so it is no ask.
     expect(ledger.askPlanQuestions(id, [openCard('settled')]).map((question) => question.status)).toEqual(['answered']);
@@ -1448,7 +1458,7 @@ describe('plans: the Blueprint document', () => {
         'the Blueprint is agreed, and an agreed Blueprint has no card waiting: write the Blueprint back to drafting first ("shape": "drafting"), then ask']);
     }
     expect([events.length, ledger.getPlanView(id).questions.map((question) => question.status)]).toEqual([before, ['withdrawn', 'answered']]);
-    ledger.recordPlanBlueprint(id, { document: withFlow(steps(), { shape: 'drafting' }) });
+    ledger.recordPlanBlueprint(id, { document: withFlow(steps(), { ...AGREED, shape: 'drafting' }) });
     expect(ledger.askPlanQuestions(id, [openCard('late')]).map((question) => question.key)).toEqual(['late']);
   });
 
@@ -1465,7 +1475,7 @@ describe('plans: the Blueprint document', () => {
     const agreed = start('Agreed', at(7));
     ledger.askPlanQuestions(agreed, [openCard('answered')], at(8));
     ledger.answerPlanQuestion(agreed, 'answered', { answer: { kind: 'your-call' }, cardRevision: 1 }, 'owner', at(9));
-    ledger.recordPlanBlueprint(agreed, { document: doc('A list.', { shape: 'agreed' }) }, at(10));
+    ledger.recordPlanBlueprint(agreed, { document: doc('A list.', AGREED) }, at(10));
     const archived = start('Archived', at(11));
     ledger.askPlanQuestions(archived, [openCard('left')], at(12));
     ledger.archivePlan(archived, at(13));
@@ -1637,7 +1647,7 @@ describe('plans: what the Blueprint was drawn from', () => {
     choose(before, read, 'on-phone', 1);
     before.ledger.plannerReadsPlan(read);
     expect(problems(() => before.ledger.recordPlanBlueprint(read, { document: dashed }, at(2)))).toEqual([answered]);
-    expect(problems(() => before.ledger.recordPlanBlueprint(read, { document: { ...dashed, shape: 'agreed' } }, at(2)))).toEqual([answered]);
+    expect(problems(() => before.ledger.recordPlanBlueprint(read, { document: { ...dashed, ...AGREED } }, at(2)))).toEqual([answered]);
     before.ledger.recordPlanBlueprint(read, { document: drawn() }, at(2));
     expect(changed(before, read)).toBe(false);
     // Answered after her read, before her write: drawn as decided, from an
@@ -1726,13 +1736,22 @@ describe('plans: what the Blueprint was drawn from', () => {
     expect(f.events.length).toBe(before + 1);
   });
 
-  it('an answer she settled herself in the turn that wrote the revision is one it knew', () => {
+  it('an answer she settles after she wrote the revision is newer than it, in the same turn and from the same message', () => {
     const f = fixture();
     const id = speedPlan(f);
     f.ledger.beginPlannerTurn(id);
     f.ledger.recordPlanBlueprint(id, { document: doc() }, at(1));
     f.ledger.answerPlanQuestion(id, 'speed', { answer: { kind: 'option', optionId: 'shared-account' }, note: 'a shared account', cardRevision: 1 }, 'planner', at(2));
-    expect(changed(f, id)).toBe(false);
+    expect(changed(f, id)).toBe(true);
+    // Settled, drawn from, then settled again from the same owner message:
+    // the step was drawn from the first answer, so the second is newer.
+    const again = speedPlan(f);
+    f.ledger.beginPlannerTurn(again);
+    f.ledger.answerPlanQuestion(again, 'speed', { answer: { kind: 'option', optionId: 'shared-account' }, note: 'a shared account', cardRevision: 1 }, 'planner', at(1));
+    f.ledger.recordPlanBlueprint(again, { document: drawn() }, at(2));
+    expect(changed(f, again)).toBe(false);
+    f.ledger.answerPlanQuestion(again, 'speed', { answer: { kind: 'option', optionId: 'on-phone' }, note: 'Put it on a shared account.', cardRevision: 1 }, 'planner', at(3));
+    expect(changed(f, again)).toBe(true);
     // A later turn's settle is news to a revision an earlier turn wrote.
     const other = speedPlan(f);
     f.ledger.beginPlannerTurn(other);

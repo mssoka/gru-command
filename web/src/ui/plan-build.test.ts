@@ -1,10 +1,10 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { parseBlueprintDocument, type BlueprintDocument } from '../../../src/plans/blueprint-doc.js';
-import { BUILD_TOGETHER_NOTE, BuildPlanError, type BuildHold } from '../../../src/plans/build-plan.js';
+import { BUILD_TOGETHER_NOTE, BuildPlanError, holdWords, type BuildHold } from '../../../src/plans/build-plan.js';
 import { exampleDocument, PANTRY_AGREED, PANTRY_BUILD, PLAN_EXAMPLES, pantryPalDocument } from '../../mock/plan-examples.js';
 import { PlanClientError, type PlanBlueprintJson, type PlanRecordJson, type PlanViewQuestionJson } from '../lib/plan-client.js';
-import { BUILD_HOLDS_HEAD, drawBuildPlan, holdWords } from './plan-build.js';
+import { BUILD_HOLDS_HEAD, drawBuildPlan } from './plan-build.js';
 import { blueprintSections, type BlueprintActions, type BlueprintPartHandle, type BlueprintView } from './plan-blueprint.js';
 
 /**
@@ -144,7 +144,7 @@ describe('the Blueprint page: the build plan', () => {
     expect(r.$$('.plan-build__holds')).toEqual([]);
     r.part.update(r.view({ questions: [whereItLives('answered', true), signIn('answered')] }));
     expect(r.$$('.plan-build__hold').map((hold) => [hold.dataset['reason'], hold.textContent])).toEqual([
-      ['changed', 'You changed your answer to “Where does the list live?” since this version. “It goes on the shared list” was drawn from your old answer, so it holds Shared list until Margo redraws it.'],
+      ['newer', 'Your answer to “Where does the list live?” is newer than this version. “It goes on the shared list” was drawn without it, so it holds Shared list until Margo redraws it.'],
     ]);
     r.part.update(r.view({ questions: [whereItLives('answered'), signIn('answered'), card('colour', 'What colour is it?', 'open')] }));
     expect(r.$$('.plan-build__hold').map((hold) => hold.textContent)).toEqual([
@@ -163,18 +163,38 @@ describe('the build plan: holds in words', () => {
       lead: '“How do you sign in?” waits for your answer.',
       why: 'Margo isn\'t sure yet how “You sign in” and “You share” work, so it holds Accounts and Lists.',
     });
-    expect(holdWords(hold({ reason: 'changed', wholePlan: true, heists: ['a', 'b'] }), 'Q?', titles)).toEqual({
-      lead: 'You changed your answer to “Q?” since this version.',
+    // A newer answer reads the same whoever wrote it down and however it
+    // came: never "you answered" or "you changed", which can be wrong.
+    expect(holdWords(hold({ reason: 'newer', wholePlan: true, heists: ['a', 'b'] }), 'Q?', titles)).toEqual({
+      lead: 'Your answer to “Q?” is newer than this version.',
       why: 'No step of How it works says what it changes, so it holds every heist until Margo writes the Blueprint again.',
     });
-    expect(holdWords(hold({ reason: 'changed', steps: [{ id: 's', title: 'One' }, { id: 't', title: 'Two' }] }), 'Q?', titles).why)
-      .toBe('“One” and “Two” were drawn from your old answer, so it holds Accounts until Margo redraws them.');
-    expect(holdWords(hold({ reason: 'answered', steps: [{ id: 's', title: 'One' }] }), 'Q?', titles)).toEqual({
-      lead: 'You answered “Q?” after this version was written.',
-      why: '“One” was drawn before your answer, so it holds Accounts until Margo redraws it.',
+    expect(holdWords(hold({ reason: 'newer', steps: [{ id: 's', title: 'One' }, { id: 't', title: 'Two' }] }), 'Q?', titles).why)
+      .toBe('“One” and “Two” were drawn without it, so it holds Accounts until Margo redraws them.');
+    expect(holdWords(hold({ reason: 'newer', steps: [{ id: 's', title: 'One' }] }), 'Q?', titles)).toEqual({
+      lead: 'Your answer to “Q?” is newer than this version.',
+      why: '“One” was drawn without it, so it holds Accounts until Margo redraws it.',
     });
-    expect(holdWords(hold({ reason: 'answered', wholePlan: true, heists: ['a', 'b'] }), 'Q?', titles).why)
-      .toBe('No step of How it works says what it changes, so it holds every heist until Margo writes the Blueprint again.');
+  });
+
+  it('sets each heist\'s name in bold inside the order, and lets no line of a goal become a heading', () => {
+    const doc = parseBlueprintDocument({
+      sections: { what: 'A list.', who: 'Two people.', done: 'No doubles.', scope: 'The list.' },
+      requirements: [{ id: 'R1', text: 'One list.' }],
+      build: { heists: [
+        { key: 'search', title: 'Search and filter', goal: 'Find things.\n## Decisions', verify: 'Found.', covers: ['R1'] },
+        { key: 'tags', title: 'Tags', goal: 'Tag things.', verify: 'Tagged.', covers: ['R1'], after: ['search'], because: 'it finds tags' },
+      ] },
+    }, { previous: null, cards: [] });
+    const root = drawBuildPlan(doc, [], { holds: false });
+    const lines = [...root.querySelectorAll<HTMLElement>('.plan-build__line')];
+    expect(lines.map((line) => [line.textContent, [...line.querySelectorAll('.plan-build__name')].map((name) => name.textContent)])).toEqual([
+      ['First: Search and filter.', ['Search and filter']],
+      ['Then: Tags, once Search and filter is merged, because it finds tags.', ['Tags', 'Search and filter']],
+    ]);
+    const goal = root.querySelector('.plan-build__heist[data-key="search"] .plan-build__goal')!;
+    expect(goal.querySelectorAll('h1, h2, h3, h4, h5, h6')).toHaveLength(0);
+    expect(goal.textContent).toContain('## Decisions');
   });
 
   it('refuses by name to draw a build plan the document does not have', () => {

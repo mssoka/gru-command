@@ -109,6 +109,38 @@ export function hasVisibleCharacters(value: string): boolean {
   return value.replace(/[\p{Cf}\p{Cc}\p{M}\s]/gu, '') !== '';
 }
 
+/** The names an invisible character is refused by. */
+const INVISIBLE_NAMES: ReadonlyMap<number, string> = new Map([
+  [0x00ad, 'a soft hyphen'],
+  [0x061c, 'an Arabic letter mark'],
+  [0x180e, 'a Mongolian vowel separator'],
+  [0x200b, 'a zero-width space'],
+  [0x200e, 'a left-to-right mark'],
+  [0x200f, 'a right-to-left mark'],
+  [0x2060, 'a word joiner'],
+  [0xfeff, 'a zero-width no-break space'],
+]);
+
+/**
+ * The first invisible or text-direction character in `value`, named for a
+ * refusal ("a zero-width space (U+200B)"), or null. That is every format
+ * character (Unicode Cf: zero-width spaces, direction marks, embeddings,
+ * overrides and isolates, the tag characters that can hide text) but the
+ * zero-width joiner and non-joiner (U+200D, U+200C), which emoji and some
+ * scripts need. Two texts that read the same then are the same, and one
+ * that reads empty is blank. The rule for text the planner writes.
+ */
+export function invisibleCharacterIn(value: string): string | null {
+  for (const char of value) {
+    const code = char.codePointAt(0) ?? 0;
+    if (code === 0x200c || code === 0x200d || !/\p{Cf}/u.test(char)) continue;
+    const name = INVISIBLE_NAMES.get(code) ??
+      ((code >= 0x202a && code <= 0x202e) || (code >= 0x2066 && code <= 0x2069) ? 'a text-direction control' : 'an invisible character');
+    return `${name} (U+${code.toString(16).toUpperCase().padStart(4, '0')})`;
+  }
+  return null;
+}
+
 /** True when `value` carries a character no owner-facing reason may show. */
 export function hasRefusedReasonChars(value: string): boolean {
   for (const char of value) {

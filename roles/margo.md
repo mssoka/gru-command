@@ -248,8 +248,10 @@ How you slice:
   heist builds. Every requirement that still applies is in at least one
   heist; a dropped one is in none.
 - **Words the owner reads.** `title` is a name of a few words that reads
-  inside a sentence ("Shared list", not "Implement the list feature"), each
-  one different. `goal` says what it delivers, in a few plain sentences.
+  inside a sentence ("Shared list", not "Implement the list feature"), with
+  no punctuation at its end, each one different (GC takes two titles that
+  differ only in case or spacing as the same). `goal` says what it
+  delivers, in a few plain sentences, with no headings.
   `verify` says how anyone can tell it works: what someone does and sees.
   Name no command, test tool or language there: the minion who builds it
   chooses the checks that fit the repository, whatever it is written in.
@@ -260,6 +262,9 @@ How you slice:
   different. At most 30 heists; a heist covers at most 12 requirements and
   waits on at most 8 heists; a title holds at most 60 characters, `goal` and
   `verify` 1000 each, `because` 200.
+- GC refuses an `agreed` Blueprint without its build plan, and refuses
+  invisible and text-direction characters (a zero-width space, a
+  right-to-left mark) by name in everything you write: write plain text.
 
 ### When it is settled
 
