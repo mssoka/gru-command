@@ -21,12 +21,15 @@ import { resolveManagedRepoPathSync } from '../repos/managed-names.js';
  * a crash or a failure finishes the job and never uses a folder or a
  * repository that is not provably GC's:
  *
- *   folder  workspace_root/.gc-new-<name>-<plan>, `git init -b main`, and a
- *           marker in its .git naming the plan; then renamed to <name>
- *   commit  README.md, committed as GC (`Gru Command <gru-command@localhost>`)
+ *   folder  workspace_root/.gc-new-<name>-<plan>, `git init -b main` with
+ *           no template, and a marker in its .git naming the plan, the host
+ *           and the account; then renamed to <name>
+ *   commit  README.md, committed as GC (`Gru Command <gru-command@localhost>`);
+ *           GC goes on only where every file and commit is its own
  *   remote  created private through `gh api` or `glab api`, its description
  *           naming the plan; one found is GC's only when private, so
- *           described, and empty or holding only GC's commit
+ *           described, and empty or holding only GC's commit. From here
+ *           the marker holds the host and the account: another is refused
  *   private read back from the host before anything is pushed
  *   push    `git push origin main`
  *   config  `managed_repos` in config.toml (src/config-managed-repos.ts)
@@ -56,6 +59,10 @@ export class NewRepoError extends Error {
   constructor(
     readonly step: NewRepoStep,
     message: string,
+    /** When GC made the repository on the host before it failed: that it
+     * stays there, that Try again finishes it, and where the owner can
+     * delete it. Null when nothing was made there. */
+    readonly stays: string | null = null,
   ) {
     super(message);
     this.name = 'NewRepoError';
@@ -115,6 +122,8 @@ export interface GitResult {
   readonly status: number;
   readonly stdout: string;
   readonly stderr: string;
+  /** git ran past its time and was stopped. */
+  readonly timedOut?: boolean;
 }
 
 /** Run git in `cwd`; never throws, a spawn failure is status -1. */
@@ -150,15 +159,84 @@ export function newRepoNameProblem(name: string): string | null {
   return NAME.test(name) ? null : 'A repository name is lowercase letters, digits and dashes, at most 64, starting and ending with a letter or digit: change the name to fit.';
 }
 
-/** A name from the plan's: lowercase letters, digits and dashes. */
+/** The project names GitLab keeps for its own pages that fit GC's names
+ * (docs.gitlab.com/user/reserved_names). GitHub documents none. */
+export const GITLAB_RESERVED_NAMES: ReadonlySet<string> = new Set([
+  'badges', 'blame', 'blob', 'builds', 'commits', 'create', 'edit', 'files', 'new', 'preview', 'raw', 'refs', 'tree', 'update', 'wikis',
+]);
+
+/** Why a host won't take a name GC's own rule allows; null when it will. */
+export function reservedNameProblem(name: string, kind: RepoHostKind): string | null {
+  return kind === 'gitlab' && GITLAB_RESERVED_NAMES.has(name)
+    ? `GitLab keeps ${name} for its own pages, so no project can be called that: change the name.`
+    : null;
+}
+
+/** A name from the plan's: lowercase letters, digits and dashes, and one
+ * either host takes. */
 export function suggestRepoName(planName: string): string {
   const slug = planName.normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase()
     .replace(/[^a-z0-9]+/gu, '-').replace(/^-+/u, '').slice(0, 64).replace(/-+$/u, '');
-  return slug === '' ? 'new-project' : slug;
+  if (slug === '') return 'new-project';
+  return GITLAB_RESERVED_NAMES.has(slug) ? `${slug}-project` : slug;
 }
 
 /** The marker in a new folder's .git: what proves it GC's, for this plan. */
 export const NEW_REPO_MARKER = 'gru-command-new-repo.json';
+
+/** What the marker holds: the plan and name, and the host and account the
+ * repository goes to; `remote` once GC asked that host to make it, from
+ * which point it is that host's and that account's. */
+interface Marker {
+  readonly planId: string;
+  readonly name: string;
+  readonly host: string | null;
+  readonly account: string | null;
+  readonly remote: boolean;
+}
+
+/** A real folder, not a link to one. */
+function isFolder(path: string): boolean {
+  try { return lstatSync(path).isDirectory(); } catch { return false; }
+}
+
+/** The marker in `path`'s own .git; null when there is none, it doesn't
+ * read, or the folder or its .git is a link. */
+function readMarker(path: string): Marker | null {
+  if (!isFolder(path) || !isFolder(join(path, '.git'))) return null;
+  try {
+    const raw = JSON.parse(readFileSync(join(path, '.git', NEW_REPO_MARKER), 'utf8')) as Record<string, unknown>;
+    const text = (key: string): string | null => (typeof raw[key] === 'string' && raw[key] !== '' ? raw[key] as string : null);
+    const planId = text('planId');
+    const name = text('name');
+    if (planId === null || name === null) return null;
+    return { planId, name, host: text('host'), account: text('account'), remote: raw['remote'] === true };
+  } catch {
+    return null;
+  }
+}
+
+/** Written whole, through a file renamed over it. */
+function writeMarker(path: string, marker: Marker): void {
+  const file = join(path, '.git', NEW_REPO_MARKER);
+  const temporary = `${file}.${String(process.pid)}.tmp`;
+  writeFileSync(temporary, `${JSON.stringify(marker)}\n`);
+  renameSync(temporary, file);
+}
+
+/** Only what GC writes is there: its .git, and README.md as GC writes it. */
+function onlyOurs(path: string, readme: string): boolean {
+  if (!isFolder(path)) return false;
+  const entries = readdirSync(path);
+  if (entries.some((entry) => entry !== '.git' && entry !== 'README.md')) return false;
+  if (entries.includes('.git') && !isFolder(join(path, '.git'))) return false;
+  if (!entries.includes('README.md')) return true;
+  try {
+    return lstatSync(join(path, 'README.md')).isFile() && readFileSync(join(path, 'README.md'), 'utf8') === readme;
+  } catch {
+    return false;
+  }
+}
 
 /** Whether GC created the repository at `path` for a plan: its marker. */
 export function isPlanCreatedRepo(path: string): boolean {
@@ -177,6 +255,9 @@ function descriptionOf(planName: string, planId: string): string {
   return `${planName} (Gru Command plan ${planId})`;
 }
 
+/** Where on each host a repository is deleted. */
+const DELETE_SETTING: Readonly<Record<RepoHostKind, string>> = { github: 'Settings, under Danger Zone', gitlab: 'Settings, under General → Advanced' };
+
 const HOST_NAMES: Readonly<Record<RepoHostKind, string>> = { github: 'GitHub', gitlab: 'GitLab' };
 
 function hostName(host: string, kind: RepoHostKind): string {
@@ -189,10 +270,18 @@ function kindOf(host: string): RepoHostKind | null {
   return null;
 }
 
-/** The first line of a CLI's or git's complaint, short enough for one line. */
+/** The first line of a CLI's or git's complaint, short enough for one
+ * line, without its closing period (the sentence it goes in has one). */
 function firstLine(text: string): string {
-  const line = text.split(/\r?\n/u).map((part) => part.trim()).find((part) => part !== '') ?? '';
+  const line = (text.split(/\r?\n/u).map((part) => part.trim()).find((part) => part !== '') ?? '').replace(/[.\s]+$/u, '');
   return line.length > 160 ? `${line.slice(0, 157)}…` : line;
+}
+
+/** git's complaint in one line, with no command line and no path in it:
+ * where GC keeps its folders is GC's business. */
+function gitLine(stderr: string): string {
+  const kept = stderr.split(/\r?\n/u).filter((line) => !/^\s*Command failed:/u.test(line)).join('\n');
+  return firstLine(kept.replace(/'[^'\n]*\/[^'\n]*'|"[^"\n]*\/[^"\n]*"|(?<![\w:])\/[^\s'"]+/gu, 'a file'));
 }
 
 interface CliReply {
@@ -236,9 +325,20 @@ function configWords(name: string, error: unknown, then: 'check again' | 'try ag
   return `can't add ${name} to its settings file, config.toml: ${why}. Add ${name} to managed_repos in that file yourself, then ${then}.`;
 }
 
-/** Why git could not read or push the new repository, in the owner's words. */
-export function gitFailure(stderr: string, doing: 'read' | 'push to', host: string, kind: RepoHostKind): string {
+/** Why git could not read or push the new repository, in the owner's
+ * words; `as` is the account the CLI is signed in as and how git reaches
+ * the host, when known. */
+export function gitFailure(stderr: string, doing: 'read' | 'push to', host: string, kind: RepoHostKind, as?: { readonly account: string; readonly ssh: boolean }): string {
   const where = hostName(host, kind);
+  // The CLI sees it, git doesn't: git signs in as someone else.
+  if (as !== undefined && /Repository not found|project you were looking for could not be found|repository '[^']*' not found/iu.test(stderr)) {
+    if (as.ssh) {
+      return `git reaches ${host} over ssh with a key of another account than ${as.account}, so it can't see the new repository: add the ssh key of the computer GC runs on to ${as.account}'s ${where} account (${kind === 'github' ? 'Settings, under SSH and GPG keys' : 'Preferences, under SSH Keys'}), then try again.`;
+    }
+    return kind === 'github'
+      ? `git signs in to ${host} as another account than ${as.account}, so it can't see the new repository: run \`gh auth setup-git --hostname ${host}\` so git signs in as gh does, then try again.`
+      : `git signs in to ${host} as another account than ${as.account}, so it can't see the new repository: sign git in as ${as.account} there (\`glab auth login --hostname ${host}\` offers it), then try again.`;
+  }
   if (/Host key verification failed/iu.test(stderr)) {
     return `The computer GC runs on doesn't know ${host}'s ssh key yet, so git couldn't ${doing} the new repository: run \`ssh -T git@${host}\` and answer yes, then try again.`;
   }
@@ -253,7 +353,24 @@ export function gitFailure(stderr: string, doing: 'read' | 'push to', host: stri
   if (/could not resolve host|unable to access|Connection (refused|timed out|reset)|Could not resolve hostname|Network is unreachable/iu.test(stderr)) {
     return `${where} couldn't be reached: check the connection, then try again.`;
   }
-  return `git couldn't ${doing} the new repository on ${where}: ${firstLine(stderr) || 'it gave no reason'}. ${UNKNOWN_WAY}`;
+  return `git couldn't ${doing} the new repository on ${where}: ${gitLine(stderr) || 'it gave no reason'}. ${UNKNOWN_WAY}`;
+}
+
+/** What went wrong with git in GC's own folder, in the owner's words. */
+function localGitFailure(result: GitResult, doing: string): string {
+  if (result.timedOut === true) return `git took too long to ${doing}: try again; if it is slow again, ask Gru about it in the chat.`;
+  if (/index\.lock|\.lock'?: File exists/iu.test(result.stderr)) {
+    return `git couldn't ${doing}: a git command that stopped halfway left a lock in GC's folder for it. Ask Gru in the chat to remove the lock, then try again.`;
+  }
+  return `git couldn't ${doing}: ${gitLine(result.stderr) || 'it gave no reason'}. ${UNKNOWN_WAY}`;
+}
+
+/** Why git couldn't read or push the repository on the host. */
+function remoteGitFailure(result: GitResult, doing: 'read' | 'push to', host: string, kind: RepoHostKind, as: { readonly account: string; readonly ssh: boolean }): string {
+  if (result.timedOut === true) {
+    return `git took too long to ${doing} the new repository on ${hostName(host, kind)}: the connection may be slow, or the computer GC runs on was asleep. Try again.`;
+  }
+  return gitFailure(result.stderr, doing, host, kind, as);
 }
 
 /** Split `--include` output: a status line, headers, a blank line, the body. */
@@ -314,9 +431,11 @@ export function defaultGitRunner(env: NodeJS.ProcessEnv = repositoryGitEnv(false
         ...(options.identity === true ? GC_GIT_IDENTITY : {}),
       },
     }, (error, stdout, stderr) => {
-      const exit = (error as { readonly code?: unknown } | null)?.code;
-      const code = error === null ? 0 : typeof exit === 'number' ? exit : -1;
-      resolve({ status: code, stdout: stdout ?? '', stderr: `${stderr ?? ''}${error !== null && code === -1 ? `\n${error.message}` : ''}` });
+      const failed = error as { readonly code?: unknown; readonly killed?: boolean } | null;
+      const code = failed === null ? 0 : typeof failed.code === 'number' ? failed.code : -1;
+      // error.message holds git's whole command line: never passed on.
+      const why = failed !== null && code === -1 && typeof failed.code === 'string' ? `\ngit could not run: ${failed.code}` : '';
+      resolve({ status: code, stdout: stdout ?? '', stderr: `${stderr ?? ''}${why}`, ...(failed?.killed === true ? { timedOut: true } : {}) });
     });
   });
 }
@@ -436,33 +555,38 @@ export function createNewRepoService(options: NewRepoOptions): NewRepoService {
       : { private: field(reply.body, 'visibility') === 'private', description: textField(reply.body, 'description'), sshUrl: textField(reply.body, 'ssh_url_to_repo'), httpsUrl: textField(reply.body, 'http_url_to_repo') };
   }
 
-  /** What a remote's branches are: none, or only `main` at `commit`. */
-  async function remoteHolds(url: string, host: string, kind: RepoHostKind): Promise<'empty' | 'ours' | 'other'> {
-    const listed = await options.git(workspace(), ['ls-remote', url], { timeoutMs: 60_000 });
-    if (listed.status !== 0) throw new NewRepoError('remote', gitFailure(listed.stderr, 'read', host, kind));
-    const refs = listed.stdout.split('\n').filter((line) => line.trim() !== '').map((line) => line.split('\t'));
-    return refs.length === 0 ? 'empty' : refs.every(([, ref]) => ref === 'refs/heads/main' || ref === 'HEAD') ? 'ours' : 'other';
-  }
-
-  /** The folder now: absent, GC's for this plan, or someone else's. */
-  function folderState(name: string, planId: string): { readonly kind: 'absent' } | { readonly kind: 'ours'; readonly path: string } | { readonly kind: 'taken' } {
+  /** The folder now: absent, GC's for this plan, or someone else's. The
+   * marker alone proves nothing: every file there is GC's too. */
+  function folderState(name: string, planId: string, readme: string): { readonly kind: 'absent' } | { readonly kind: 'ours'; readonly path: string; readonly marker: Marker } | { readonly kind: 'taken' } {
     const root = workspace();
     const entries = readdirSync(root);
     const clash = entries.find((entry) => entry.toLowerCase() === name);
     if (clash === undefined) return { kind: 'absent' };
     const path = join(root, clash);
-    if (clash !== name || !markerNames(path, planId, name)) return { kind: 'taken' };
-    return { kind: 'ours', path };
+    const marker = readMarker(path);
+    if (clash !== name || marker === null || marker.planId !== planId || marker.name !== name || !onlyOurs(path, readme)) return { kind: 'taken' };
+    return { kind: 'ours', path, marker };
   }
 
-  function markerNames(path: string, planId: string, name: string): boolean {
-    try {
-      if (!lstatSync(path).isDirectory()) return false;
-      const marker = JSON.parse(readFileSync(join(path, '.git', NEW_REPO_MARKER), 'utf8')) as { planId?: unknown; name?: unknown };
-      return marker.planId === planId && marker.name === name;
-    } catch {
-      return false;
-    }
+  /** Once GC asked a host for the repository, it is there, under that
+   * account: another host or account would make a second one. */
+  function pinnedProblem(name: string, marker: Marker | null, host: string, account: string | null): string | null {
+    if (marker === null || !marker.remote || marker.host === null || marker.account === null) return null;
+    if (marker.host === host && (account === null || marker.account === account)) return null;
+    const pinnedKind = kindOf(marker.host) ?? 'github';
+    const where = hostName(marker.host, pinnedKind);
+    const made = `GC already made ${name} on ${where} as ${marker.account} for this plan`;
+    if (marker.host !== host) return `${made}: choose ${where} to finish it, or use another name.`;
+    return pinnedKind === 'github'
+      ? `${made}: sign gh in as ${marker.account} again (\`gh auth switch --hostname ${marker.host} --user ${marker.account}\`), then try again, or use another name.`
+      : `${made}: sign glab in as ${marker.account} again (\`glab auth login --hostname ${marker.host}\`), then try again, or use another name.`;
+  }
+
+  /** What stays on the host when a press fails after GC made it there. */
+  function staysWords(name: string, host: string, kind: RepoHostKind, state: { readonly private: boolean; readonly pushed: boolean }): string {
+    const where = hostName(host, kind);
+    const held = state.pushed ? 'with only its first page' : 'empty';
+    return `${name} is on ${where} now, ${state.private ? 'private' : 'public'} and ${held}: Try again finishes it. With another name it stays there as it is, since GC never deletes a repository; you can delete it on ${where}, in its ${DELETE_SETTING[kind]}.`;
   }
 
   function takenWords(name: string, where: 'workspace' | 'managed'): string {
@@ -473,18 +597,26 @@ export function createNewRepoService(options: NewRepoOptions): NewRepoService {
 
   async function check(input: { readonly planId: string; readonly planName: string; readonly name: string; readonly host?: string | null }): Promise<NewRepoCheck> {
     const { name } = input;
-    const hosts = await hostChoices();
+    const nameOk = newRepoNameProblem(name) === null;
+    const folder = nameOk ? folderState(name, input.planId, readmeOf(input.planName)) : { kind: 'absent' as const };
+    // A repository GC already asked a host for is offered on that host only.
+    const pinnedHost = folder.kind === 'ours' && folder.marker.remote ? folder.marker.host : null;
+    const every = await hostChoices();
+    const hosts = every.some((choice) => choice.host === pinnedHost) ? every.filter((choice) => choice.host === pinnedHost) : every;
     const chosen = input.host === undefined || input.host === null
       ? hosts.find((choice) => choice.account !== null && choice.problem === null) ?? hosts.find((choice) => choice.account !== null) ?? hosts[0] ?? null
-      : hosts.find((choice) => choice.host === input.host) ?? null;
+      : every.find((choice) => choice.host === input.host) ?? null;
     const base = { name, host: chosen?.host ?? null, kind: chosen?.kind ?? null, account: chosen?.account ?? null, hosts };
     const no = (words: string): NewRepoCheck => ({ ...base, ready: false, words });
     const nameProblem = newRepoNameProblem(name);
     if (nameProblem !== null) return no(nameProblem);
     if (chosen === null) return no(`GC doesn't create repositories on ${String(input.host)}: choose one of the hosts it offers.`);
-    const folder = folderState(name, input.planId);
+    const reserved = reservedNameProblem(name, chosen.kind);
+    if (reserved !== null) return no(reserved);
     if (folder.kind === 'taken') return no(takenWords(name, 'workspace'));
     if (folder.kind === 'absent' && options.managedRepos().includes(name)) return no(takenWords(name, 'managed'));
+    const pinned = pinnedProblem(name, folder.kind === 'ours' ? folder.marker : null, chosen.host, chosen.account);
+    if (pinned !== null) return no(pinned);
     const config = options.configProblem(name);
     if (config !== null) return no(`GC ${configWords(name, config, 'check again')}`);
     if (chosen.account === null || chosen.problem !== null) return no(chosen.problem ?? `${hostName(chosen.host, chosen.kind)} can't be used.`);
@@ -496,10 +628,16 @@ export function createNewRepoService(options: NewRepoOptions): NewRepoService {
       if (error instanceof NewRepoError) return no(error.message);
       throw error;
     }
-    if (found !== null && !(found.private && found.description === descriptionOf(input.planName, input.planId))) {
+    const ours = found !== null && found.description === descriptionOf(input.planName, input.planId);
+    if (found !== null && !ours) {
       return no(`${name} is taken on ${hostName(chosen.host, chosen.kind)} (${chosen.account}/${name}). Choose another name.`);
     }
-    const started = found !== null || folder.kind === 'ours';
+    if (found !== null && !found.private) {
+      const at = hostName(chosen.host, chosen.kind);
+      return no(`GC made ${name} on ${at}, but ${at} shows it as public, so GC put nothing in it. Make it private in its ${PRIVATE_SETTING[chosen.kind]}, then check again.`);
+    }
+    // Started means the host has it: a folder alone is GC's own business.
+    const started = found !== null;
     return {
       ...base, ready: true,
       words: started
@@ -515,6 +653,8 @@ export function createNewRepoService(options: NewRepoOptions): NewRepoService {
     const nameProblem = newRepoNameProblem(name);
     if (nameProblem !== null) throw new NewRepoError('check', nameProblem);
     if (kind === null) throw new NewRepoError('check', `GC doesn't create repositories on ${host}: choose one of the hosts it offers.`);
+    const reserved = reservedNameProblem(name, kind);
+    if (reserved !== null) throw new NewRepoError('check', reserved);
     const signedIn = await account(host, kind).catch((error: unknown) => {
       throw error instanceof NewRepoError ? new NewRepoError('check', error.message) : error;
     });
@@ -524,12 +664,31 @@ export function createNewRepoService(options: NewRepoOptions): NewRepoService {
     // Nothing is made on the host for a name config.toml can't take.
     const config = options.configProblem(name);
     if (config !== null) throw new NewRepoError('check', `GC ${configWords(name, config, 'try again')}`);
+    // From the moment the host has it: what stays there if a later step fails.
+    let made: { private: boolean; pushed: boolean } | null = null;
+    try {
+      return await createIn({ name, planId, planName, host, kind, owner, where }, onStep, (state) => { made = state; });
+    } catch (error) {
+      const state = made as { private: boolean; pushed: boolean } | null;
+      if (error instanceof NewRepoError && state !== null && error.stays === null) {
+        throw new NewRepoError(error.step, error.message, staysWords(name, host, kind, state));
+      }
+      throw error;
+    }
+  }
 
-    // The folder, GC's by its name and its marker.
+  async function createIn(
+    at: { readonly name: string; readonly planId: string; readonly planName: string; readonly host: string; readonly kind: RepoHostKind; readonly owner: string; readonly where: string },
+    onStep: (step: NewRepoStep) => void,
+    onHost: (state: { private: boolean; pushed: boolean }) => void,
+  ): Promise<NewRepoCreated> {
+    const { name, planId, planName, host, kind, owner, where } = at;
+    // The folder, GC's by its name, its marker and every file in it.
     onStep('folder');
     const root = workspace();
     const target = join(root, name);
-    let folder = folderState(name, planId);
+    const readme = readmeOf(planName);
+    let folder = folderState(name, planId, readme);
     if (folder.kind === 'taken') throw new NewRepoError('folder', takenWords(name, 'workspace'));
     if (folder.kind === 'absent' && options.managedRepos().includes(name)) throw new NewRepoError('folder', takenWords(name, 'managed'));
     let path: string;
@@ -537,46 +696,63 @@ export function createNewRepoService(options: NewRepoOptions): NewRepoService {
       path = folder.path;
     } else {
       path = join(root, stagingName(name, planId));
-      if (existsSync(path)) {
-        const extra = readdirSync(path).filter((entry) => entry !== '.git' && entry !== 'README.md');
-        if (!lstatSync(path).isDirectory() || extra.length > 0) {
-          throw new NewRepoError('folder', `GC's half-made folder for ${name} holds files it did not write: choose another name.`);
-        }
-      } else {
-        mkdirSync(path);
+      const there = existsSync(path) || readdirSync(root).includes(stagingName(name, planId));
+      if (there && !onlyOurs(path, readme)) {
+        throw new NewRepoError('folder', `GC's half-made folder for ${name} holds files it did not write: choose another name.`);
       }
+      if (!there) mkdirSync(path);
       if (!existsSync(join(path, '.git'))) {
-        const init = await options.git(path, ['init', '-q', '-b', 'main']);
-        if (init.status !== 0) throw new NewRepoError('folder', `GC couldn't start a git repository for ${name}: ${firstLine(init.stderr)}. ${UNKNOWN_WAY}`);
+        // No template: the owner's could name an origin or bring hooks.
+        const init = await options.git(path, ['init', '-q', '--template=', '-b', 'main']);
+        if (init.status !== 0) throw new NewRepoError('folder', localGitFailure(init, `start a git repository for ${name}`));
       }
-      const marker = join(path, '.git', NEW_REPO_MARKER);
-      if (!existsSync(marker)) writeFileSync(marker, `${JSON.stringify({ planId, name })}\n`, { flag: 'wx' });
-      else if (!markerNames(path, planId, name)) throw new NewRepoError('folder', `GC's half-made folder for ${name} belongs to another plan: choose another name.`);
+      const marker = readMarker(path);
+      if (marker !== null && (marker.planId !== planId || marker.name !== name)) {
+        throw new NewRepoError('folder', `GC's half-made folder for ${name} belongs to another plan: choose another name.`);
+      }
     }
+    // One host and one account: once GC asked a host for it, it stays there.
+    const marker = readMarker(path);
+    const pinned = pinnedProblem(name, marker, host, owner);
+    if (pinned !== null) throw new NewRepoError('folder', pinned);
+    const pin = (remote: boolean): void => writeMarker(path, { planId, name, host, account: owner, remote });
+    if (marker?.remote !== true) pin(false);
 
     // The first commit: GC's README, nothing else.
     onStep('commit');
-    const readme = readmeOf(planName);
     const head = await options.git(path, ['rev-parse', '--verify', '-q', 'HEAD']);
     if (head.status !== 0) {
+      if (!onlyOurs(path, readme)) throw new NewRepoError('commit', `${name}'s folder holds files GC didn't write: choose another name.`);
       writeFileSync(join(path, 'README.md'), readme);
-      const add = await options.git(path, ['add', 'README.md']);
+      // -f: an ignore rule of the owner's never hides GC's one file.
+      const add = await options.git(path, ['add', '-f', '--', 'README.md']);
       const commit = add.status === 0 ? await options.git(path, ['commit', '-q', '-m', `Start ${planName}`], { identity: true }) : add;
-      if (commit.status !== 0) throw new NewRepoError('commit', `GC couldn't make ${name}'s first commit: ${firstLine(commit.stderr)}. ${UNKNOWN_WAY}`);
-    } else {
-      const files = await options.git(path, ['ls-tree', '-r', '--name-only', 'HEAD']);
-      const shown = await options.git(path, ['show', 'HEAD:README.md']);
-      const parents = await options.git(path, ['rev-list', '--count', 'HEAD']);
-      if (files.stdout.trim() !== 'README.md' || shown.stdout !== readme || parents.stdout.trim() !== '1') {
-        throw new NewRepoError('commit', `${name}'s folder holds commits GC didn't make: choose another name.`);
-      }
+      if (commit.status !== 0) throw new NewRepoError('commit', localGitFailure(commit, `make ${name}'s first commit`));
+    }
+    // Every commit and file GC's own: one commit, holding README.md alone,
+    // in GC's words.
+    const files = await options.git(path, ['ls-tree', '-r', '--name-only', 'HEAD']);
+    const shown = await options.git(path, ['show', 'HEAD:README.md']);
+    const parents = await options.git(path, ['rev-list', '--count', 'HEAD']);
+    if (files.stdout.trim() !== 'README.md' || shown.stdout !== readme || parents.stdout.trim() !== '1') {
+      throw new NewRepoError('commit', `${name}'s folder holds commits GC didn't make: choose another name.`);
     }
     const commit = (await options.git(path, ['rev-parse', 'HEAD'])).stdout.trim();
     if (folder.kind !== 'ours') {
-      if (existsSync(target)) throw new NewRepoError('folder', takenWords(name, 'workspace'));
+      if (existsSync(target) || readdirSync(root).some((entry) => entry.toLowerCase() === name)) throw new NewRepoError('folder', takenWords(name, 'workspace'));
       renameSync(path, target);
       path = target;
-      folder = { kind: 'ours', path };
+      folder = { kind: 'ours', path, marker: readMarker(path)! };
+    }
+    // An origin the folder has already is this repository on this host:
+    // looked at before anything is made there. The URL as written: `remote
+    // get-url` would apply the owner's insteadOf rules.
+    const origin = await options.git(path, ['config', '--get', 'remote.origin.url']);
+    if (origin.status === 0) {
+      const was = parseRepoRemote(origin.stdout.trim());
+      if (was === null || was.host.toLowerCase() !== host || was.owner !== owner || was.repo !== name) {
+        throw new NewRepoError('folder', `${name}'s folder points at another repository: choose another name.`);
+      }
     }
 
     // The repository on the host: created private, or found and proven GC's.
@@ -584,21 +760,33 @@ export function createNewRepoService(options: NewRepoOptions): NewRepoService {
     const description = descriptionOf(planName, planId);
     let found = await hostRepo(kind, host, owner, name);
     if (found === null) {
+      // Asked from here on: a lost answer may still have made it.
+      pin(true);
       const created = kind === 'github'
         ? await api(kind, host, 'user/repos', { method: 'POST', fields: ['-f', `name=${name}`, '-F', 'private=true', '-f', `description=${description}`] })
         : await api(kind, host, 'projects', { method: 'POST', fields: ['-f', `name=${name}`, '-f', `path=${name}`, '-f', 'visibility=private', '-f', `description=${description}`] });
+      // The host said no: nothing was made, so another host or account may still be chosen.
       if (created.status === 403) {
+        pin(false);
         throw new NewRepoError('remote', `${where} refused to create ${name}: ${cli(kind).name}'s sign-in may not create repositories for ${owner}. Sign it in again with \`${cli(kind).name} auth login --hostname ${host}\`, or ask whoever manages ${owner} on ${where} to allow it, then try again.`);
       }
-      if (created.status === 401) throw new NewRepoError('remote', `${cli(kind).name} is signed out of ${host}: run \`${cli(kind).name} auth login --hostname ${host}\`, then try again.`);
+      if (created.status === 401) {
+        pin(false);
+        throw new NewRepoError('remote', `${cli(kind).name} is signed out of ${host}: run \`${cli(kind).name} auth login --hostname ${host}\`, then try again.`);
+      }
       if (created.status !== 201 && created.status !== 200 && created.status !== 422 && created.status !== 400) {
         throw new NewRepoError('remote', `${where} refused to create ${name} (HTTP ${String(created.status)}). ${UNKNOWN_WAY}`);
       }
       // Made now, or made a moment ago by another hand: read it either way.
       found = await hostRepo(kind, host, owner, name);
-      if (found === null) throw new NewRepoError('remote', `${where} didn't create ${name}: try again.`);
+      if (found === null) {
+        pin(false);
+        throw new NewRepoError('remote', `${where} wouldn't create ${name}, which usually means it doesn't take that name: choose another name.`);
+      }
     }
     if (found.description !== description) throw new NewRepoError('remote', `${name} is taken on ${where} (${owner}/${name}). Choose another name.`);
+    pin(true);
+    onHost({ private: found.private, pushed: false });
 
     // Private, as the host itself says, before anything is pushed.
     onStep('private');
@@ -606,32 +794,29 @@ export function createNewRepoService(options: NewRepoOptions): NewRepoService {
       throw new NewRepoError('private', `GC created ${name} on ${where}, but ${where} shows it as public, so GC put nothing in it. Make it private in its ${PRIVATE_SETTING[kind]}, then try again.`);
     }
     const ssh = managedOverSsh(host) ?? await gitProtocol(kind, host) === 'ssh';
+    const as = { account: owner, ssh };
     const url = ssh ? found.sshUrl : found.httpsUrl;
     if (url === null) throw new NewRepoError('remote', `${where} gave no address for ${name}. ${UNKNOWN_WAY}`);
-    const holds = await remoteHolds(url, host, kind);
-    if (holds === 'other') throw new NewRepoError('remote', `${name} on ${where} holds branches GC didn't push: choose another name.`);
+    const listed = await options.git(workspace(), ['ls-remote', url], { timeoutMs: 60_000 });
+    if (listed.status !== 0) throw new NewRepoError('remote', remoteGitFailure(listed, 'read', host, kind, as));
+    const refs = listed.stdout.split('\n').filter((line) => line.trim() !== '').map((line) => line.split('\t'));
+    if (!refs.every(([, ref]) => ref === 'refs/heads/main' || ref === 'HEAD')) throw new NewRepoError('remote', `${name} on ${where} holds branches GC didn't push: choose another name.`);
 
     // origin, then the push.
     onStep('push');
-    // The URL as written: `remote get-url` would apply the owner's insteadOf rules.
-    const origin = await options.git(path, ['config', '--get', 'remote.origin.url']);
     if (origin.status !== 0) {
       const added = await options.git(path, ['remote', 'add', 'origin', url]);
-      if (added.status !== 0) throw new NewRepoError('push', `GC couldn't set ${name}'s remote: ${firstLine(added.stderr)}. ${UNKNOWN_WAY}`);
-    } else {
-      const was = parseRepoRemote(origin.stdout.trim());
-      if (was === null || was.host.toLowerCase() !== host || was.owner !== owner || was.repo !== name) {
-        throw new NewRepoError('push', `${name}'s folder points at another repository: choose another name.`);
-      }
+      if (added.status !== 0) throw new NewRepoError('push', localGitFailure(added, `set ${name}'s remote`));
     }
     const remoteMain = await options.git(path, ['ls-remote', 'origin', 'refs/heads/main'], { timeoutMs: 60_000 });
-    if (remoteMain.status !== 0) throw new NewRepoError('push', gitFailure(remoteMain.stderr, 'read', host, kind));
-    const pushed = remoteMain.status === 0 && remoteMain.stdout.split('\t')[0]?.trim() === commit;
+    if (remoteMain.status !== 0) throw new NewRepoError('push', remoteGitFailure(remoteMain, 'read', host, kind, as));
+    const pushed = remoteMain.stdout.split('\t')[0]?.trim() === commit;
     if (!pushed) {
-      if (remoteMain.status === 0 && remoteMain.stdout.trim() !== '') throw new NewRepoError('push', `${name} on ${where} holds a main branch GC didn't push: choose another name.`);
+      if (remoteMain.stdout.trim() !== '') throw new NewRepoError('push', `${name} on ${where} holds a main branch GC didn't push: choose another name.`);
       const push = await options.git(path, ['push', '-q', 'origin', 'main'], { timeoutMs: 120_000 });
-      if (push.status !== 0) throw new NewRepoError('push', gitFailure(push.stderr, 'push to', host, kind));
+      if (push.status !== 0) throw new NewRepoError('push', remoteGitFailure(push, 'push to', host, kind, as));
     }
+    onHost({ private: true, pushed: true });
 
     // config.toml, then the running registry.
     onStep('config');

@@ -220,7 +220,7 @@ export class NewRepoBlock {
     // A try that failed, while the name is the one that failed: Approve says Try again.
     const failure = this.retrying() ? repository.failure : null;
     this.failure.hidden = failure === null;
-    const key = failure === null ? null : `${failure.failedAt}\n${failure.words}`;
+    const key = failure === null ? null : `${failure.failedAt}\n${failure.words}\n${failure.stays ?? ''}`;
     if (key === this.failureSaid) return;
     this.failureSaid = key;
     if (failure === null) {
@@ -236,7 +236,9 @@ export class NewRepoBlock {
     });
     const buttons = el('div', 'plan-new-repo__failure-row');
     buttons.append(rename);
-    this.failure.replaceChildren(...commandWords(failure.words, 'plan-new-repo__failure-words'), buttons);
+    // What GC made on the host stays there: said before another name is chosen.
+    const stays = failure.stays === undefined || failure.stays === null ? [] : [el('p', 'plan-new-repo__stays', failure.stays)];
+    this.failure.replaceChildren(...commandWords(failure.words, 'plan-new-repo__failure-words'), ...stays, buttons);
   }
 }
 

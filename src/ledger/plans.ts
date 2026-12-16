@@ -214,6 +214,10 @@ export interface PlanRepoFailed {
   readonly step: string;
   /** The owner's one line. */
   readonly words: string;
+  /** When GC made the repository on the host before the step failed: that
+   * it stays there and how to finish or delete it; null when nothing was
+   * made there. */
+  readonly stays: string | null;
   readonly failedAt: string;
 }
 
@@ -248,7 +252,9 @@ export function planRepoFailedOf(payload: unknown, ts: string): PlanRepoFailed {
   const kind = 'plan.repo-failed';
   const raw = eventRecord(payload, kind);
   const text = (key: string): string => eventText(raw, key, kind);
-  return { planId: text('planId'), approvalId: text('approvalId'), name: text('name'), host: text('host'), step: text('step'), words: text('words'), failedAt: ts };
+  const stays = raw['stays'];
+  if (stays !== undefined && stays !== null && (typeof stays !== 'string' || stays === '')) throw new Error(`a ${kind} event's stays is malformed`);
+  return { planId: text('planId'), approvalId: text('approvalId'), name: text('name'), host: text('host'), step: text('step'), words: text('words'), stays: stays ?? null, failedAt: ts };
 }
 
 /** A stored approval event, read back: every field checked, since the build

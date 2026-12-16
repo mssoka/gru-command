@@ -233,6 +233,18 @@ function notOurs(approvalId: string): BuildHandoffError {
   return new BuildHandoffError('build_refused', `GC found an approval of this plan it did not make (${approvalId.slice(0, 80)}), so it hands nothing over from this plan. Tell Gru.`, {}, 500);
 }
 
+/** A failure the creation did not name, for the owner: the system's code
+ * (EACCES, ENOSPC…) in words, never its message, which names paths. */
+function unexpectedWords(name: string, error: unknown): string {
+  const code = (error as { readonly code?: unknown } | null)?.code;
+  const why = code === 'EACCES' || code === 'EPERM'
+    ? 'GC may not write in your workspace folder'
+    : code === 'ENOSPC'
+      ? 'the disk is full'
+      : 'something went wrong on the computer GC runs on';
+  return `GC couldn't create ${name}: ${why}. Try again; if it fails the same way, ask Gru about it in the chat.`;
+}
+
 function approvalRevision(approvalId: string): number {
   const match = APPROVAL_ID.exec(approvalId);
   if (match === null) throw notOurs(approvalId);
@@ -652,8 +664,9 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
     } catch (error) {
       if (error instanceof BuildHandoffError || error instanceof PlanError) throw error;
       const step = error instanceof NewRepoError ? error.step : creating.get(planId)?.step ?? 'check';
-      const words = error instanceof NewRepoError ? error.message : `GC couldn't create ${wanted.name}: ${error instanceof Error ? error.message : String(error)}`;
-      ledger.recordPlanRepoFailed({ planId, approvalId, name: wanted.name, host: wanted.host, step, words });
+      // Anything else names no path: what the computer said, in a word.
+      const words = error instanceof NewRepoError ? error.message : unexpectedWords(wanted.name, error);
+      ledger.recordPlanRepoFailed({ planId, approvalId, name: wanted.name, host: wanted.host, step, words, stays: error instanceof NewRepoError ? error.stays : null });
       throw new BuildHandoffError('build_repository', words, { step, name: wanted.name, host: wanted.host });
     } finally {
       creating.delete(planId);

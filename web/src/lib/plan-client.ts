@@ -232,7 +232,9 @@ export interface PlanNewRepositoryJson {
   /** Under way now, in GC's memory. */
   readonly creating: { readonly approvalId: string; readonly name: string; readonly host: string; readonly step: PlanRepoStep; readonly startedAt: string } | null;
   /** The newest try that failed, while the plan has no repository. */
-  readonly failure: { readonly approvalId: string; readonly name: string; readonly host: string; readonly step: string; readonly words: string; readonly failedAt: string } | null;
+  /** `stays`: GC made it on the host before the step failed; what stays
+   * there, and how to finish or delete it. */
+  readonly failure: { readonly approvalId: string; readonly name: string; readonly host: string; readonly step: string; readonly words: string; readonly stays?: string | null; readonly failedAt: string } | null;
   readonly created: {
     readonly approvalId: string; readonly name: string; readonly host: string; readonly account: string; readonly url: string; readonly createdAt: string;
     /** The host said CI can't run there: why and what to do; null when it didn't. */

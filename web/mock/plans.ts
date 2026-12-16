@@ -887,7 +887,12 @@ async function createRepo(entry: MockPlan, sent: unknown): Promise<void> {
       if (failing?.step === step || takenNow) {
         mode.fail = null;
         const words = takenNow ? `${name} is taken on GitHub (${MOCK_ACCOUNT}/${name}). Choose another name.` : failing!.words;
-        repository.failure = { approvalId: 'v-mock', name, host, step, words, failedAt: now() };
+        // Past the remote step the repository is on GitHub: it stays.
+        const past = ['private', 'push', 'config', 'manage'].indexOf(step);
+        const stays = takenNow || past < 0
+          ? null
+          : `${name} is on GitHub now, ${step === 'private' ? 'public' : 'private'} and ${past >= 2 ? 'with only its first page' : 'empty'}: Try again finishes it. With another name it stays there as it is, since GC never deletes a repository; you can delete it on GitHub, in its Settings, under Danger Zone.`;
+        repository.failure = { approvalId: 'v-mock', name, host, step, words, stays, failedAt: now() };
         touch(entry);
         throw new BuildRefusal(409, 'build_repository', words, { step, name, host });
       }

@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { createServer, type Server } from 'node:http';
@@ -17,7 +17,7 @@ import { LedgerDb } from '../src/ledger/db.js';
 import { PlanError } from '../src/ledger/plans.js';
 import { BuildHandoffError, createBuildHandoff, type BuildHandoff } from '../src/plans/build-handoff.js';
 import { addManagedRepo, managedRepoAddProblem } from '../src/config-managed-repos.js';
-import { createNewRepoService, gitFailure, NEW_REPO_MARKER, NEW_REPO_STEPS, NewRepoError, suggestRepoName, type NewRepoService, type NewRepoStep } from '../src/plans/new-repo.js';
+import { createNewRepoService, defaultGitRunner, gitFailure, NEW_REPO_MARKER, NEW_REPO_STEPS, NewRepoError, reservedNameProblem, suggestRepoName, type NewRepoService, type NewRepoStep } from '../src/plans/new-repo.js';
 import { assertNoRealHost, defaultSite, fakeCodeHost, type FakeCodeHost, type FakeSite } from './helpers/fake-code-host.js';
 import { BLUEPRINT_SECTION_MAX_CHARS, BUILD_HEIST_GOAL_MAX_CHARS, BUILD_HEIST_VERIFY_MAX_CHARS, type BlueprintDocument } from '../src/plans/blueprint-doc.js';
 import {
@@ -299,7 +299,7 @@ describe('GC creates a plan\'s repository on the owner\'s approval', () => {
     expect(readFileSync(join(path, 'README.md'), 'utf8')).toBe('# Pantry Pal\n\nPlanned in Gru Command.\n');
     expect(git(path, 'log', '--format=%an <%ae>|%cn <%ce>|%s')).toBe('Gru Command <gru-command@localhost>|Gru Command <gru-command@localhost>|Start Pantry Pal');
     expect(git(path, 'rev-parse', '--abbrev-ref', 'HEAD')).toBe('main');
-    expect(JSON.parse(readFileSync(join(path, '.git', NEW_REPO_MARKER), 'utf8'))).toEqual({ planId: PLAN.planId, name: 'pantry-pal' });
+    expect(JSON.parse(readFileSync(join(path, '.git', NEW_REPO_MARKER), 'utf8'))).toEqual({ planId: PLAN.planId, name: 'pantry-pal', host: 'github.com', account: 'mona', remote: true });
     expect(box.host.state().repos['github.com/mona/pantry-pal']).toEqual({ private: true, description: DESCRIPTION });
     expect(git(box.host.remote('github.com', 'mona', 'pantry-pal'), 'rev-parse', 'refs/heads/main')).toBe(made.commit);
     expect(readFileSync(box.configPath, 'utf8')).toContain('managed_repos = ["pantry-pal"]');
@@ -473,6 +473,236 @@ describe('GC creates a plan\'s repository on the owner\'s approval', () => {
 // ---------------------------------------------------------------------------
 // Inside the owner's approval.
 // ---------------------------------------------------------------------------
+
+// ---------------------------------------------------------------------------
+// What GC makes on the host and on disk is its own (#693 review round 1).
+// ---------------------------------------------------------------------------
+
+const STAGING = '.gc-new-pantry-pal-0123456789ab';
+const README = '# Pantry Pal\n\nPlanned in Gru Command.\n';
+const AS = ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid'];
+/** A press stopped by a crash as the step starts. */
+const crashAt = (box: Sandbox, stop: NewRepoStep, host = 'github.com', name = 'pantry-pal'): Promise<string> =>
+  box.service.create({ ...PLAN, name, host }, (step) => { if (step === stop) throw new Error(`stopped at ${stop}`); }).then(() => 'made', (error: Error) => error.message);
+/** The sandbox's service with some CLI or git calls answered otherwise. */
+function withRunners(box: Sandbox, wrap: { readonly gh?: (args: readonly string[]) => ReturnType<FakeCodeHost['gh']> | null; readonly git?: (cwd: string, args: readonly string[]) => ReturnType<FakeCodeHost['git']> | null }, managed: () => readonly string[] = () => box.managed): NewRepoService {
+  return createNewRepoService({
+    workspaceRoot: box.workspace, managedRepos: managed,
+    gh: (args) => wrap.gh?.(args) ?? box.host.gh(args), glab: box.host.glab,
+    git: (cwd, args, options) => wrap.git?.(cwd, args) ?? box.host.git(cwd, args, options),
+    configProblem: () => null, addToConfig: () => ({ status: 'listed' }), manage: () => {},
+  });
+}
+const forged = (path: string, marker: Record<string, unknown> = {}): void => {
+  writeFileSync(join(path, '.git', NEW_REPO_MARKER), JSON.stringify({ planId: PLAN.planId, name: 'pantry-pal', host: 'github.com', account: 'mona', remote: false, ...marker }));
+};
+
+describe('what GC makes on the host and on disk is its own', () => {
+  it('one host and one account: once GC asked a host for it, another host or account is refused by name, before anything is made there', async () => {
+    const both = { 'github.com': defaultSite('gh', 'mona'), 'gitlab.com': defaultSite('glab', 'mona') };
+    const box = sandbox(both);
+    expect(await crashAt(box, 'push')).toBe('stopped at push');
+    expect(JSON.parse(readFileSync(join(box.workspace, 'pantry-pal', '.git', NEW_REPO_MARKER), 'utf8'))).toEqual({ planId: PLAN.planId, name: 'pantry-pal', host: 'github.com', account: 'mona', remote: true });
+    // Offered where it is, and only there.
+    const offered = await box.service.check({ ...PLAN, name: 'pantry-pal' });
+    expect([offered.hosts.map((choice) => choice.host), offered.ready, offered.words]).toEqual([['github.com'], true, 'GC will finish the private repository pantry-pal it started on GitHub as mona, when you approve.']);
+    const elsewhere = 'GC already made pantry-pal on GitHub as mona for this plan: choose GitHub to finish it, or use another name.';
+    expect(await box.service.check({ ...PLAN, name: 'pantry-pal', host: 'gitlab.com' })).toMatchObject({ ready: false, words: elsewhere });
+    expect([(await refusal(create(box, [], 'pantry-pal', 'gitlab.com'))).message]).toEqual([elsewhere]);
+    // Another account on the same host.
+    box.host.update((state) => { state.hosts['github.com']!.login = 'mona-work'; });
+    const other = 'GC already made pantry-pal on GitHub as mona for this plan: sign gh in as mona again (`gh auth switch --hostname github.com --user mona`), then try again, or use another name.';
+    expect((await box.service.check({ ...PLAN, name: 'pantry-pal' })).words).toBe(other);
+    expect((await refusal(create(box))).message).toBe(other);
+    expect([posts(box), Object.keys(box.host.state().repos)]).toEqual([1, ['github.com/mona/pantry-pal']]);
+    box.host.update((state) => { state.hosts['github.com']!.login = 'mona'; });
+    expect((await create(box)).url).toBe('https://github.com/mona/pantry-pal.git');
+    expect([posts(box), Object.keys(box.host.state().repos)]).toEqual([1, ['github.com/mona/pantry-pal']]);
+
+    // Before the host was asked, or after it said no, another host is free.
+    const early = sandbox(both);
+    expect(await crashAt(early, 'commit')).toBe('stopped at commit');
+    expect((await create(early, [], 'pantry-pal', 'gitlab.com')).url).toBe('https://gitlab.com/mona/pantry-pal.git');
+    const refused = sandbox(both);
+    refused.host.update((state) => { state.hosts['github.com']!.forbidCreate = true; });
+    expect((await refusal(create(refused))).step).toBe('remote');
+    expect((await refused.service.check({ ...PLAN, name: 'pantry-pal', host: 'gitlab.com' })).words).toBe('GC will create a private repository, pantry-pal, on GitLab as mona, when you approve.');
+    for (const sand of [box, early, refused]) assertNoRealHost(sand.host);
+  });
+
+  it('goes on only where every file and commit is its own: the marker alone proves nothing, and a file it did not write is never written over', async () => {
+    // The marker copied into a folder with the owner's own README: theirs.
+    const copied = sandbox();
+    const path = join(copied.workspace, 'pantry-pal');
+    execFileSync('git', ['init', '-q', path]);
+    writeFileSync(join(path, 'README.md'), 'My own notes, never committed.\n');
+    forged(path);
+    expect((await copied.service.check({ ...PLAN, name: 'pantry-pal' })).words).toBe('pantry-pal is taken in your workspace: a folder by that name is there already. Choose another name.');
+    expect((await refusal(create(copied))).step).toBe('folder');
+    expect(readFileSync(join(path, 'README.md'), 'utf8')).toBe('My own notes, never committed.\n');
+    // Named in another case, or a link to a folder: not GC's.
+    const cased = sandbox();
+    execFileSync('git', ['init', '-q', join(cased.workspace, 'Pantry-Pal')]);
+    forged(join(cased.workspace, 'Pantry-Pal'));
+    expect((await refusal(create(cased))).message).toBe('pantry-pal is taken in your workspace: a folder by that name is there already. Choose another name.');
+    const linked = sandbox();
+    const away = join(linked.root, 'away');
+    execFileSync('git', ['init', '-q', away]);
+    forged(away);
+    symlinkSync(away, join(linked.workspace, 'pantry-pal'));
+    expect((await refusal(create(linked))).step).toBe('folder');
+    // A half-made folder holding a file GC did not write, or whose .git leads elsewhere.
+    const extra = sandbox();
+    mkdirSync(join(extra.workspace, STAGING));
+    writeFileSync(join(extra.workspace, STAGING, 'notes.txt'), 'mine\n');
+    expect((await refusal(create(extra))).message).toBe('GC\'s half-made folder for pantry-pal holds files it did not write: choose another name.');
+    const theirs = sandbox();
+    const other = join(theirs.root, 'theirs');
+    execFileSync('git', ['init', '-q', other]);
+    mkdirSync(join(theirs.workspace, STAGING));
+    symlinkSync(join(other, '.git'), join(theirs.workspace, STAGING, '.git'));
+    expect((await refusal(create(theirs))).step).toBe('folder');
+    expect(existsSync(join(other, '.git', NEW_REPO_MARKER))).toBe(false);
+
+    // GC's folder, with a commit that is not GC's alone: a second file, a
+    // second commit, or other words in README.md.
+    const tampered = async (change: (folder: string) => void): Promise<string> => {
+      const box = sandbox();
+      expect(await crashAt(box, 'remote')).toBe('stopped at remote');
+      const folder = join(box.workspace, 'pantry-pal');
+      change(folder);
+      const failure = await refusal(create(box));
+      expect(posts(box)).toBe(0);
+      return `${failure.step}: ${failure.message}`;
+    };
+    const notOurs = 'commit: pantry-pal\'s folder holds commits GC didn\'t make: choose another name.';
+    expect(await tampered((folder) => {
+      writeFileSync(join(folder, 'other.txt'), 'x\n');
+      git(folder, 'add', 'other.txt');
+      git(folder, ...AS, 'commit', '-q', '--amend', '--no-edit');
+      rmSync(join(folder, 'other.txt'));
+    })).toBe(notOurs);
+    expect(await tampered((folder) => { git(folder, ...AS, 'commit', '-q', '--allow-empty', '-m', 'more'); })).toBe(notOurs);
+    expect(await tampered((folder) => {
+      writeFileSync(join(folder, 'README.md'), '# Something else\n');
+      git(folder, 'add', 'README.md');
+      git(folder, ...AS, 'commit', '-q', '--amend', '--no-edit');
+      writeFileSync(join(folder, 'README.md'), README);
+    })).toBe(notOurs);
+    // A folder by the name that appears while GC works is never renamed over.
+    const raced = sandbox();
+    const racing = raced.service.create({ ...PLAN, name: 'pantry-pal', host: 'github.com' }, (step) => { if (step === 'commit') mkdirSync(join(raced.workspace, 'pantry-pal')); });
+    expect((await refusal(racing)).message).toBe('pantry-pal is taken in your workspace: a folder by that name is there already. Choose another name.');
+    expect(readdirSync(join(raced.workspace, 'pantry-pal'))).toEqual([]);
+    expect(existsSync(join(raced.workspace, STAGING, 'README.md'))).toBe(true);
+    for (const box of [copied, cased, linked, extra, theirs, raced]) expect(posts(box)).toBe(0);
+  });
+
+  it('the repository on the host is GC\'s only when private, so described, holding only GC\'s main, and the folder\'s origin is that repository', async () => {
+    // An origin naming another owner's repository: refused before the host is asked.
+    const elsewhere = sandbox();
+    expect(await crashAt(elsewhere, 'remote')).toBe('stopped at remote');
+    git(join(elsewhere.workspace, 'pantry-pal'), 'remote', 'add', 'origin', 'https://github.com/someone/pantry-pal.git');
+    expect((await refusal(create(elsewhere))).message).toBe('pantry-pal\'s folder points at another repository: choose another name.');
+    expect(posts(elsewhere)).toBe(0);
+    // On the host, a main or a branch GC didn't push.
+    const pushedBy = async (ref: string): Promise<string> => {
+      const box = sandbox();
+      expect(await crashAt(box, 'push')).toBe('stopped at push');
+      const theirs = join(box.root, 'theirs');
+      execFileSync('git', ['init', '-q', '-b', 'main', theirs]);
+      git(theirs, ...AS, 'commit', '-q', '--allow-empty', '-m', 'theirs');
+      git(theirs, 'push', '-q', box.host.remote('github.com', 'mona', 'pantry-pal'), `HEAD:${ref}`);
+      return (await refusal(create(box))).message;
+    };
+    expect(await pushedBy('refs/heads/main')).toBe('pantry-pal on GitHub holds a main branch GC didn\'t push: choose another name.');
+    expect(await pushedBy('refs/heads/notes')).toBe('pantry-pal on GitHub holds branches GC didn\'t push: choose another name.');
+    // GC's own, made public by the host: the check and the press say the same.
+    const shown = sandbox();
+    shown.host.update((state) => { state.hosts['github.com']!.createPublic = true; });
+    expect((await refusal(create(shown))).message).toBe('GC created pantry-pal on GitHub, but GitHub shows it as public, so GC put nothing in it. Make it private in its Settings, under Danger Zone, then try again.');
+    expect((await shown.service.check({ ...PLAN, name: 'pantry-pal' })).words).toBe('GC made pantry-pal on GitHub, but GitHub shows it as public, so GC put nothing in it. Make it private in its Settings, under Danger Zone, then check again.');
+    assertNoRealHost(shown.host);
+  });
+
+  it('the owner\'s git settings change nothing: no template, hook, signing or ignore rule of theirs reaches GC\'s commit', async () => {
+    const box = sandbox();
+    const template = join(box.root, 'template');
+    mkdirSync(join(template, 'hooks'), { recursive: true });
+    writeFileSync(join(template, 'config'), '[remote "origin"]\n\turl = https://github.com/someone/else.git\n');
+    const hooks = join(box.root, 'hooks');
+    mkdirSync(hooks);
+    for (const hook of ['pre-commit', 'commit-msg', 'pre-push']) {
+      writeFileSync(join(hooks, hook), '#!/bin/sh\nexit 1\n');
+      chmodSync(join(hooks, hook), 0o755);
+    }
+    writeFileSync(join(box.root, 'ignore'), '*.md\n');
+    writeFileSync(box.host.env['GIT_CONFIG_GLOBAL']!, `[init]\n\ttemplateDir = ${template}\n[core]\n\thooksPath = ${hooks}\n\texcludesFile = ${join(box.root, 'ignore')}\n[commit]\n\tgpgSign = true\n`);
+    const made = await create(box);
+    expect(made.url).toBe('https://github.com/mona/pantry-pal.git');
+    const path = join(box.workspace, 'pantry-pal');
+    expect(git(path, 'config', '--get', 'remote.origin.url')).toBe('https://github.com/mona/pantry-pal.git');
+    expect(git(path, 'log', '--format=%G?')).toBe('N');
+    expect(git(path, 'ls-tree', '-r', '--name-only', 'HEAD')).toBe('README.md');
+    assertNoRealHost(box.host);
+  });
+
+  it('says what to do when it fails, in words with no command line and no path: too slow, a lock, git signed in as another account, a name the host keeps', async () => {
+    // git's own runner says when it was stopped for time, and never its command line.
+    const slow = await defaultGitRunner({ ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' })(tmpdir(), ['-c', 'alias.wait=!sleep 2', 'wait'], { timeoutMs: 200 });
+    expect([slow.timedOut, slow.stderr.includes('Command failed'), slow.stderr.includes('core.hooksPath')]).toEqual([true, false, false]);
+    const box = sandbox();
+    const failing = (stderr: string, timedOut = false) => withRunners(box, { git: (_cwd, args) => (args.includes('push') ? Promise.resolve({ status: timedOut ? -1 : 128, stdout: '', stderr, ...(timedOut ? { timedOut: true } : {}) }) : null) });
+    const said = async (service: NewRepoService): Promise<string> => (await refusal(service.create({ ...PLAN, name: 'pantry-pal', host: 'github.com' }, () => {}))).message;
+    expect(await said(failing('', true))).toBe('git took too long to push to the new repository on GitHub: the connection may be slow, or the computer GC runs on was asleep. Try again.');
+    expect(await said(failing('remote: Repository not found.\nfatal: repository \'https://github.com/mona/pantry-pal.git/\' not found\n'))).toBe('git signs in to github.com as another account than mona, so it can\'t see the new repository: run `gh auth setup-git --hostname github.com` so git signs in as gh does, then try again.');
+    expect(await said(failing('fatal: the remote end hung up unexpectedly.\n'))).toBe('git couldn\'t push to the new repository on GitHub: fatal: the remote end hung up unexpectedly. Try again; if it fails the same way, ask Gru about it in the chat.');
+    // A lock a stopped git left in GC's folder: a way on, and no path.
+    const locked = sandbox();
+    expect(await crashAt(locked, 'commit')).toBe('stopped at commit');
+    writeFileSync(join(locked.workspace, STAGING, '.git', 'index.lock'), '');
+    const lock = (await refusal(create(locked))).message;
+    expect(lock).toBe('git couldn\'t make pantry-pal\'s first commit: a git command that stopped halfway left a lock in GC\'s folder for it. Ask Gru in the chat to remove the lock, then try again.');
+    expect(lock).not.toContain(locked.root);
+    // A name GitLab keeps for itself: refused before the press, and never suggested.
+    const lab = sandbox({ 'gitlab.com': defaultSite('glab', 'mona') });
+    expect(suggestRepoName('New')).toBe('new-project');
+    expect((await lab.service.check({ ...PLAN, name: 'new' })).words).toBe('GitLab keeps new for its own pages, so no project can be called that: change the name.');
+    expect((await refusal(create(lab, [], 'new', 'gitlab.com'))).message).toBe('GitLab keeps new for its own pages, so no project can be called that: change the name.');
+    expect(posts(lab)).toBe(0);
+    expect(reservedNameProblem('new', 'github')).toBeNull();
+    // A host that won't take a name for a reason it keeps: never only "try again".
+    lab.host.update((state) => { state.hosts['gitlab.com']!.createStatus = 400; });
+    expect((await refusal(create(lab, [], 'pantry-pal', 'gitlab.com'))).message).toBe('GitLab wouldn\'t create pantry-pal, which usually means it doesn\'t take that name: choose another name.');
+    // ...and the next host may still be chosen, since nothing was made.
+    expect(JSON.parse(readFileSync(join(lab.workspace, 'pantry-pal', '.git', NEW_REPO_MARKER), 'utf8'))).toMatchObject({ remote: false });
+    for (const sand of [box, locked, lab]) assertNoRealHost(sand.host);
+  });
+
+  it('reads before the press what the sign-in may do and which hosts it can use; a managed name, a config.toml it can\'t write and a CI read never get past it', async () => {
+    // A sign-in without the repo scope.
+    const scoped = sandbox({ 'github.com': { ...defaultSite('gh', 'mona'), scopes: 'workflow' } });
+    expect((await scoped.service.check({ ...PLAN, name: 'pantry-pal' })).words).toBe('gh\'s sign-in can\'t create private repositories: run `gh auth refresh -h github.com -s repo`, then check again.');
+    // With no managed repository to follow, a host GC can't use is no choice while another is.
+    const half = sandbox({ 'github.com': defaultSite('gh', 'mona'), 'gitlab.com': { ...defaultSite('glab', 'mona'), signedIn: false } });
+    expect((await half.service.check({ ...PLAN, name: 'pantry-pal' })).hosts.map((choice) => choice.host)).toEqual(['github.com']);
+    // A name GC manages, with no folder: refused by the press too.
+    const managed = sandbox();
+    expect((await refusal(withRunners(managed, {}, () => ['pantry-pal']).create({ ...PLAN, name: 'pantry-pal', host: 'github.com' }, () => {}))).message).toBe('pantry-pal is one of GC\'s repositories already. Choose another name.');
+    // config.toml that can't take the name: nothing is made on the host.
+    const unlisted = sandbox();
+    writeFileSync(unlisted.configPath, readFileSync(unlisted.configPath, 'utf8').replace('managed_repos = []', 'managed_repos = "nothing"'));
+    expect((await refusal(create(unlisted))).step).toBe('check');
+    // A reply that is no HTTP reply, though it names one, is a failure.
+    const garbled = withRunners(sandbox(), { gh: (args) => (args.at(-1) === 'user' ? Promise.resolve({ status: 1, stdout: 'warning: HTTP/2.0 200 OK seen\n', stderr: 'gh: odd reply\n' }) : null) });
+    expect((await garbled.check({ ...PLAN, name: 'pantry-pal' })).words).toBe('GitHub refused: gh: odd reply. Try again; if it fails the same way, ask Gru about it in the chat.');
+    // The CI read failing outright never stops a creation.
+    const box = sandbox();
+    const quiet = withRunners(box, { gh: (args) => (args.some((arg) => arg.includes('actions/permissions')) ? Promise.resolve({ status: 1, stdout: '', stderr: 'gh: lost\n' }) : null) });
+    expect(await quiet.create({ ...PLAN, name: 'pantry-pal', host: 'github.com' }, () => {})).toMatchObject({ name: 'pantry-pal', ci: null });
+    for (const sand of [scoped, half, managed, unlisted, box]) expect(posts(sand)).toBe(sand === box ? 1 : 0);
+  });
+});
 
 const TOKEN = 'new-repo-test-token';
 
@@ -674,7 +904,8 @@ describe('the owner\'s approval creates the repository, then hands the heists ov
     expect([failed.code, failed.status, failed.message, failed.details]).toEqual([
       'build_repository', 409, 'GitHub refused to create pantry-pal: gh\'s sign-in may not create repositories for mona. Sign it in again with `gh auth login --hostname github.com`, or ask whoever manages mona on GitHub to allow it, then try again.', { step: 'remote', name: 'pantry-pal', host: 'github.com' },
     ]);
-    expect(f.build.view(f.planId).newRepository?.failure).toMatchObject({ step: 'remote', name: 'pantry-pal', words: failed.message });
+    // Nothing made on the host: nothing stays there.
+    expect(f.build.view(f.planId).newRepository?.failure).toMatchObject({ step: 'remote', name: 'pantry-pal', words: failed.message, stays: null });
     expect(f.ledger.listPipelineEntries()).toEqual([]);
     expect(f.ledger.listPlanBuildApprovals(f.planId)).toEqual([]);
     expect(f.registry.names()).toEqual([]);
@@ -691,6 +922,19 @@ describe('the owner\'s approval creates the repository, then hands the heists ov
     expect(f.build.view(f.planId).newRepository?.failure).toBeNull();
     // GC's folder for the first name stays: nothing is ever deleted.
     expect(readdirSync(f.box.workspace).sort()).toEqual(['pantry-pal', 'pantry-pal-app']);
+
+    // Past the host's step, what GC made there stays: said before another name is chosen.
+    const g = await approvalFixture();
+    const remote = g.box.host.remote('github.com', 'mona', 'pantry-pal');
+    g.atStep.run = (step) => { if (step === 'push') execFileSync('chmod', ['-R', 'a-w', join(remote, 'objects'), join(remote, 'refs')]); };
+    const pushFailed = await handoffRefusal(g.approve(['set-up']));
+    execFileSync('chmod', ['-R', 'u+w', remote]);
+    expect(pushFailed.details).toMatchObject({ step: 'push' });
+    expect(g.build.view(g.planId).newRepository?.failure?.stays).toBe('pantry-pal is on GitHub now, private and empty: Try again finishes it. With another name it stays there as it is, since GC never deletes a repository; you can delete it on GitHub, in its Settings, under Danger Zone.');
+    expect(g.ledger.listEventsAfter(0, { kinds: ['plan.repo-failed'], limit: 10 }).map((event) => (event.payload as { stays: unknown }).stays)).toEqual([expect.stringContaining('stays there as it is')]);
+    g.atStep.run = () => {};
+    expect((await g.approve(['set-up'])).approval.repo).toBe('pantry-pal');
+    expect(posts(g.box)).toBe(1);
   });
 
   it('a closed page changes nothing: the creation goes on, and the owner finds the result on return', async () => {

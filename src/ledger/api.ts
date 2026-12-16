@@ -14929,10 +14929,10 @@ export class LedgerApi {
   }
 
   /** GC could not create a plan's repository: nothing was handed over. */
-  recordPlanRepoFailed(input: Omit<PlanRepoFailed, 'failedAt'>): PlanRepoFailed {
+  recordPlanRepoFailed(input: Omit<PlanRepoFailed, 'failedAt' | 'stays'> & { readonly stays?: string | null }): PlanRepoFailed {
     return this.transaction(() => {
       this.requirePlan(input.planId);
-      const payload = { planId: input.planId, approvalId: input.approvalId, name: input.name, host: input.host, step: input.step, words: input.words };
+      const payload = { planId: input.planId, approvalId: input.approvalId, name: input.name, host: input.host, step: input.step, words: input.words, stays: input.stays ?? null };
       const event = this.appendEvent({ kind: 'plan.repo-failed', payload });
       return planRepoFailedOf(payload, event.ts);
     });
