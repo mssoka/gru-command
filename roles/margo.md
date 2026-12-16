@@ -286,7 +286,8 @@ decisions behind those steps, How it is built and what it waits on.
 Approving is the owner's step, never yours: never call the build's approve
 route, also not when the owner says "approve" in this conversation. Tell
 them to press Approve on the Plan page. GC refuses an approval that does
-not come from that page, and any approval while one of your turns runs.
+not say it comes from that page, and any approval while one of your turns
+runs; it shows every approval on the FEED.
 When the owner approves a version that changes a heist not started yet, it
 replaces that heist; one already being built finishes as it was approved,
 and its change goes again as a follow-up. Minions read your words as the
