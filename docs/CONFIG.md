@@ -1339,7 +1339,10 @@ are matched without letter case, across languages:
 - CI configuration (`.github/workflows/`, `.gitlab-ci.yml`, `.circleci/`,
   `Jenkinsfile`, `azure-pipelines.yml`, a top-level `ci/` folder, …);
 - agent instructions (`AGENTS.md`, `CLAUDE.md`, `SKILL.md`, `.claude/`,
-  `.cursor/`, `.cursorrules`, `.mcp.json`, …);
+  `.cursor/`, `.cursorrules`, `.mcp.json`, …), and any file one of them
+  imports with `@path`, as low-risk merges read them;
+- a Markdown or text document with raw HTML in it, before or after the
+  change, as in a low-risk merge;
 - hidden files and folders, symlinks and submodules, `CODEOWNERS` and git
   hooks;
 - dependencies: manifests and lock files in every language (`package.json`,
