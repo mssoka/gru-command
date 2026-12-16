@@ -449,4 +449,24 @@ describe('#712: whether GC merges code in a repository by itself', () => {
     expect(labels[1]?.classList.contains('repo-row__merge--stopped')).toBe(true);
     expect(labels[2]).toBeNull();
   });
+
+  it('a reason the owner opened stays open, and keeps focus, when the board pushes again', async () => {
+    const { mount, view } = panel();
+    const rows = { rows: [row({ key: 'alpha', merge: { state: 'reviewed', label: 'Merges code Perkins passed by itself', detail: 'Why.' } })] };
+    view.render(rows);
+    const first = mount.querySelector<HTMLDetailsElement>('.repo-row__merge')!;
+    first.open = true;
+    first.dispatchEvent(new Event('toggle'));
+    first.querySelector<HTMLElement>('summary')!.focus();
+    view.render(rows);
+    const again = mount.querySelector<HTMLDetailsElement>('.repo-row__merge')!;
+    expect(again).not.toBe(first);
+    expect(again.open).toBe(true);
+    expect(document.activeElement).toBe(again.querySelector('summary'));
+    // Closed by the owner, it stays closed.
+    again.open = false;
+    again.dispatchEvent(new Event('toggle'));
+    view.render(rows);
+    expect(mount.querySelector<HTMLDetailsElement>('.repo-row__merge')!.open).toBe(false);
+  });
 });
