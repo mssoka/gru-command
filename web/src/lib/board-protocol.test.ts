@@ -540,6 +540,19 @@ describe('board server-frame validator', () => {
     expect(isValidSnapshot({ ...snapshot(), plans: 'none' } as unknown)).toBe(false);
   });
 
+  it('why GC could not create a plan\'s repository (#693 phase 3): absent from an older server, null, or a name and one line with its time', () => {
+    const plan = {
+      id: 'plan-0123456789ab', name: 'Pantry Pal', blueprintRevision: 3, shape: 'agreed', openQuestions: 0, oldestWaitingAt: null, updatedAt: '2026-12-16T09:00:00.000Z',
+    };
+    const failure = { name: 'pantry-pal', words: 'GitHub couldn\'t be reached: check the connection, then try again.', failedAt: '2026-12-16T09:05:00.000Z' };
+    for (const fine of [plan, { ...plan, repoFailure: null }, { ...plan, repoFailure: failure }]) {
+      expect(isValidSnapshot({ ...snapshot(), plans: [fine] } as unknown), JSON.stringify(fine)).toBe(true);
+    }
+    for (const repoFailure of [{ ...failure, name: '' }, { ...failure, words: ' ' }, { ...failure, failedAt: 'yesterday' }, { ...failure, words: undefined }, 'pantry-pal']) {
+      expect(isValidSnapshot({ ...snapshot(), plans: [{ ...plan, repoFailure }] } as unknown), JSON.stringify(repoFailure)).toBe(false);
+    }
+  });
+
   it('the build numbers of a plan (#693 phase 3): absent from an older server, null without a build plan, otherwise whole counts that fit the total', () => {
     const plan = {
       id: 'plan-0123456789ab', name: 'Pantry Pal', blueprintRevision: 3, shape: 'agreed', openQuestions: 0, oldestWaitingAt: null,

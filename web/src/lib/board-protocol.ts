@@ -832,6 +832,10 @@ export interface PlanBoardView {
    * Blueprint has no build plan; absent from a server older than the
    * build status. */
   readonly build?: BuildSummary | null;
+  /** Why GC could not create the repository of a plan that has none (its
+   * newest try): one line, for a FOR YOU row that opens the plan. Absent
+   * from a server from before GC created repositories. */
+  readonly repoFailure?: { readonly name: string; readonly words: string; readonly failedAt: string } | null;
 }
 
 export interface BoardSnapshot {
@@ -1688,7 +1692,15 @@ export function isPlanBoardView(value: unknown): value is PlanBoardView {
   if (!isIsoStamp(updatedAt)) return false;
   if ((openQuestions > 0) !== (oldestWaitingAt !== null)) return false;
   if (value.build !== undefined && value.build !== null && !isBuildSummary(value.build)) return false;
+  if (value.repoFailure !== undefined && value.repoFailure !== null && !isRepoFailure(value.repoFailure)) return false;
   return !(shape === 'agreed' && openQuestions > 0);
+}
+
+/** Why GC could not create a plan's repository: its name and one line. */
+function isRepoFailure(value: unknown): boolean {
+  if (!isRecord(value)) return false;
+  const { name, words, failedAt } = value;
+  return typeof name === 'string' && name !== '' && typeof words === 'string' && words.trim() !== '' && isIsoStamp(failedAt);
 }
 
 /** A plan's build numbers: whole counts, none past the total, and a build

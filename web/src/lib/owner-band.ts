@@ -131,8 +131,9 @@ export interface OwnerPlanRow {
   readonly kind: 'plan';
   readonly actionId: string;
   /** `questions`: cards wait for answers. `build`: the Blueprint is agreed
-   * and nothing of its build plan is approved yet. */
-  readonly reason: 'questions' | 'build';
+   * and nothing of its build plan is approved yet. `repository`: GC could
+   * not create the plan's repository when the owner approved. */
+  readonly reason: 'questions' | 'build' | 'repository';
   /** When the plan's oldest waiting card was asked, or when the plan last
    * changed for a ready build plan: the row's place in the band's
    * newest-first order. */
@@ -143,6 +144,8 @@ export interface OwnerPlanRow {
   readonly headline: string;
   /** The plan's page, with its deck open for questions (`/plan/<id>?deck=1`). */
   readonly href: string;
+  /** What it means for the owner, when GC says it in the row's own words. */
+  readonly words?: string;
 }
 
 /** What waiting cards mean for the owner — static copy, as on the mock. */
@@ -173,6 +176,20 @@ export function ownerPlanRows(plans: readonly PlanBoardView[] | null | undefined
         plan,
         headline: `${PLANNER_NAME} has ${questionCount(plan.openQuestions)} on ${planNameInText(plan.name)}`,
         href: planRoomHref(plan.id, true),
+      }];
+    }
+    // Approved, and GC could not create its repository: nothing was handed
+    // over, and the page offers Try again and another name.
+    if (plan.repoFailure !== undefined && plan.repoFailure !== null) {
+      return [{
+        kind: 'plan',
+        actionId: `owner-plan-repository:${plan.id}`,
+        reason: 'repository',
+        ts: plan.repoFailure.failedAt,
+        plan,
+        headline: `GC couldn't create ${plan.repoFailure.name} for ${planNameInText(plan.name)}`,
+        href: planRoomHref(plan.id),
+        words: `${plan.repoFailure.words} Nothing was handed over.`,
       }];
     }
     if (buildPlanReady(plan)) {

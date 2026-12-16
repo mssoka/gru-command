@@ -272,6 +272,23 @@ describe('the PLANS band', () => {
 describe('FOR YOU plan rows', () => {
   beforeEach(mountBoardDom);
 
+  it('says in GC\'s one line why it could not create a plan\'s repository, and opens the plan', () => {
+    const view = new BoardView(() => {});
+    const failed = plan('plan-pantry', {
+      name: 'Pantry Pal', shape: 'agreed',
+      repoFailure: { name: 'pantry-pal', words: 'gh is signed out of github.com: run `gh auth login --hostname github.com`, then try again.', failedAt: minutesAgo(3) },
+    });
+    view.render(snapshot([failed]));
+    const row = document.querySelector<HTMLElement>('#board-owner .board-owner__row--plan')!;
+    expect(row.classList.contains('board-owner__row--plan-repository')).toBe(true);
+    expect(row.dataset.reason).toBe('repository');
+    expect(row.querySelector('.board-owner__plan-headline')?.textContent).toBe('GC couldn\'t create pantry-pal for Pantry Pal');
+    expect(row.querySelector('.board-owner__plan-when')?.textContent).toBe('failed 3m');
+    expect(row.querySelector('.board-owner__plan-consequence')?.textContent).toBe('gh is signed out of github.com: run `gh auth login --hostname github.com`, then try again. Nothing was handed over.');
+    const open = row.querySelector<HTMLAnchorElement>('a.board-owner__plan-open');
+    expect([open?.textContent, open?.getAttribute('href'), open?.dataset.actionId]).toEqual(['Open the build plan', '/plan/plan-pantry', 'owner-plan-repository:plan-pantry']);
+  });
+
   it('raises one row per plan whose cards wait — never one per card — that opens its deck, counts once, and rings no bell', () => {
     const view = new BoardView(() => {});
     const toast = vi.fn();
