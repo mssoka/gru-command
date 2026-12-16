@@ -33,6 +33,8 @@ import {
   admitReviewHead,
   bindReviewDelta,
   redOnBasePayload,
+  reviewDeliveredOn,
+  reviewKindOf,
   REVIEW_HEAD_RED_ON_BASE_EVENT,
   recordedReviewDelta,
   reviewRoundsOf,
@@ -931,6 +933,7 @@ export class DispatchService {
       requiredInputs: input.requiredInputs,
       priorFindings: reviewDelta?.priorFindings,
       ...(reviewSource !== null ? { bindPackage: bindBlindPackage(reviewSource) } : {}),
+      reviewKind: { kind: reviewDeltaBinding?.kind ?? 'round', of: (id) => reviewKindOf(this.opts.ledger, id) },
     });
 
     // #703: a focused check of one fix commit is admitted only on what the
@@ -947,8 +950,13 @@ export class DispatchService {
         blind: blindAdmission?.payload.role === 'blind',
       });
     }
+    // A review is a first round unless it answers one: an admitted fix-check,
+    // or a delta from a head one of this job's reviews was delivered on. A
+    // first round called round 2 is gated all the same.
+    const answersAReview = reviewDeltaBinding !== null && input.parentJobId !== undefined &&
+      (reviewDeltaBinding.fixCheck !== null || reviewDeliveredOn(this.opts.ledger, input.parentJobId, reviewDeltaBinding.lastReviewedSha));
     let redOnBase: RedOnBase | null = null;
-    if (input.deliverable === 'review' && input.parentJobId !== undefined && reviewDelta === null &&
+    if (input.deliverable === 'review' && input.parentJobId !== undefined && !answersAReview &&
         input.creationContinuation === undefined && recordedTargetSha !== undefined) {
       redOnBase = admitReviewHead({
         ledger: this.opts.ledger,

@@ -157,6 +157,11 @@ export interface VerificationOutcome {
    * how each ended, and which build step was satisfied by an earlier run.
    */
   readonly checks?: readonly VerificationCheck[];
+  /**
+   * #703: the service's shutdown ended this run before it could finish, so
+   * it says nothing about the head. Present (true) only then.
+   */
+  readonly endedByShutdown?: true;
 }
 
 export type VerificationProgress =
@@ -3101,6 +3106,10 @@ export class VerificationScheduler {
       outputTail,
       error: runError === null ? null : String(runError),
       ...(planned ? { checks } : {}),
+      // #703: a run that ended after the shutdown began was ended by it
+      // (dispose signals every running group): pass or fail, its exit says
+      // nothing about the head.
+      ...(this.disposed ? { endedByShutdown: true as const } : {}),
     };
     if (cancellation !== null) {
       // The record's cessation proof IS the stop verdict's: wait (bounded) for
@@ -3345,6 +3354,7 @@ export function outcomePayload(outcome: VerificationOutcome): Record<string, unk
     output_tail: outcome.outputTail,
     error: outcome.error,
     ...(outcome.checks === undefined ? {} : { checks: outcome.checks }),
+    ...(outcome.endedByShutdown === true ? { ended_by_shutdown: true } : {}),
   };
 }
 

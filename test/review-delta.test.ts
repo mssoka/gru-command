@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { loadConfig } from '../src/config.js';
 import { BlindInputRefusal } from '../src/dispatch/blind-input.js';
+import { blindCoverageOf } from '../src/dispatch/blind-review.js';
 import { freshReviewInput, ReviewInputUnavailableError } from '../src/dispatch/fix-directive.js';
 import type { WaveRunner } from '../src/dispatch/perkins.js';
 import {
@@ -17,6 +18,7 @@ import {
   ReviewDeltaError,
   ReviewHeadFailingError,
   REVIEW_HEAD_RED_ON_BASE_EVENT,
+  COVERAGE_CARRIED_EVENT,
   ReviewSourceUnavailableError,
   type ReviewPriorFinding,
 } from '../src/dispatch/review-source.js';
@@ -132,12 +134,15 @@ function rig(opts: { wired?: boolean } = {}): Rig {
     ...(opts.wired === false ? {} : { reviewSource: gitReviewSourcePreflight }),
     spawner: async (role): Promise<AgentHandle> => {
       spawns.count += 1;
+      // An empty transcript: a blind reviewer that read nothing prohibited.
+      const sessionFile = join(home, `agent-${spawns.count}.jsonl`);
+      writeFileSync(sessionFile, '');
       return {
-        role, id: `agent-${spawns.count}`, sessionFile: null, capabilities: CAPS,
+        role, id: `agent-${spawns.count}`, sessionFile, capabilities: CAPS,
         async prompt(text: string) { prompts.push(text); },
         async steer() {}, async followUp() {},
         subscribe() { return () => {}; },
-        health() { return { state: 'idle', lastActivity: null, sessionFile: null }; },
+        health() { return { state: 'idle', lastActivity: null, sessionFile }; },
         async dispose() {},
       };
     },
@@ -726,6 +731,13 @@ describe('fix-checks (#703, service)', () => {
       expect(deltaBlock(r.prompts[2]!)[0]).toBe('REVIEW DELTA (round 2: this round is incremental; the host read the delta from git):');
       expect(r.ledger.latestJobEvent('rev-round', REVIEW_DELTA_EVENT)!.payload).toMatchObject({ kind: 'round' });
       expect(r.ledger.latestJobEvent('rev-round', REVIEW_DELTA_EVENT)!.payload).not.toHaveProperty('round_head');
+
+      // A fix-check record missing what it stood on is malformed, never re-briefed.
+      const recorded = r.ledger.latestJobEvent('rev-claims', REVIEW_DELTA_EVENT)!.payload as Record<string, unknown>;
+      for (const broken of [{ round_head: undefined }, { carry_receipt: 'seq-1' }, { outside_reviewed: [{ path: REGRESSION.path }] }, { outside_reviewed: undefined }]) {
+        r.ledger.appendCustomEvent({ kind: REVIEW_DELTA_EVENT, jobId: 'rev-claims', payload: { ...recorded, ...broken } });
+        expect(() => freshReviewInput(r.ledger, 'rev-claims', claims.worktree.path), JSON.stringify(broken)).toThrow(/review delta record \(event \d+\) is malformed/u);
+      }
     } finally {
       r.close();
     }
@@ -771,8 +783,10 @@ describe('fix-checks (#703, service)', () => {
       const docs = commitOn(w.repo, w.round, { 'docs/guide.md': 'guide, corrected\n' }, 'docs');
       w.repo.git(['update-ref', `refs/heads/gru/${PARENT}`, docs]);
       const carried = r.service.coverageCarry(PARENT, { lastReviewedSha: w.round, targetSha: docs });
-      expect(carried).toMatchObject({ carried: true, class: 'documentation' });
+      // The answer and its receipt name the kind of review the source head had.
+      expect(carried).toMatchObject({ carried: true, class: 'documentation', source_kind: 'round' });
       const receipt = (carried as { readonly receipt: number }).receipt;
+      expect(r.ledger.latestJobEvent(PARENT, COVERAGE_CARRIED_EVENT)!.payload).toMatchObject({ source_kind: 'round' });
       const fix = commitOn(w.repo, docs, { 'src/feature.ts': 'export const limit = 11;\n' }, 'review fixes');
       const outcome = await r.service.dispatch(fixCheck('rev-carried', w, fix, docs));
       expect((await outcome.settled).ok).toBe(true);
@@ -785,9 +799,30 @@ describe('fix-checks (#703, service)', () => {
       lensAt(r, fixChecked, { kind: 'fix-check', from: w.round });
       const docs2 = commitOn(w.repo, fixChecked, { 'docs/guide.md': 'guide, corrected twice\n' }, 'docs again');
       w.repo.git(['update-ref', `refs/heads/gru/${PARENT}`, docs2]);
-      expect(r.service.coverageCarry(PARENT, { lastReviewedSha: fixChecked, targetSha: docs2 })).toMatchObject({ carried: true });
+      expect(r.service.coverageCarry(PARENT, { lastReviewedSha: fixChecked, targetSha: docs2 })).toMatchObject({ carried: true, source_kind: 'fix-check' });
       const later = commitOn(w.repo, docs2, { 'src/feature.ts': 'export const limit = 12;\n' }, 'a second fix');
       await refusedWith(r, r.service.dispatch(fixCheck('rev-carried-check', w, later, docs2)), 'rev-carried-check',
+        'no carried receipt brings a full round\'s coverage to it');
+
+      // A head only a lone round review covered carries as a partial round.
+      const lone = commitOn(w.repo, w.round, { 'src/feature.ts': 'export const limit = 15;\n' }, 'a lone round');
+      lensAt(r, lone);
+      const docs4 = commitOn(w.repo, lone, { 'docs/guide.md': 'guide, corrected a fourth way\n' }, 'docs, fourth');
+      w.repo.git(['update-ref', `refs/heads/gru/${PARENT}`, docs4]);
+      expect(r.service.coverageCarry(PARENT, { lastReviewedSha: lone, targetSha: docs4 })).toMatchObject({ carried: true, source_kind: 'partial-round' });
+
+      // A receipt recorded before kinds reads as unknown.
+      const docs3 = commitOn(w.repo, w.round, { 'docs/guide.md': 'guide, corrected a third way\n' }, 'docs, third');
+      w.repo.git(['update-ref', `refs/heads/gru/${PARENT}`, docs3]);
+      const old = r.ledger.appendCustomEvent({ kind: COVERAGE_CARRIED_EVENT, jobId: PARENT, payload: {
+        range: `${w.round}..${docs3}`, last_reviewed_sha: w.round, target_sha: docs3, class: 'documentation', lane_base_sha: w.base,
+      } });
+      expect(r.service.coverageCarry(PARENT, { lastReviewedSha: w.round, targetSha: docs3 }))
+        .toEqual({ carried: true, class: 'documentation', receipt: old.seq, source_kind: 'unknown' });
+
+      // A receipt judged under another lane base never starts a fix-check.
+      r.ledger.appendCustomEvent({ kind: LANE_BASE_BRANCH_EVENT, jobId: PARENT, payload: { id: PARENT, base_branch: 'main', base_sha: w.round } });
+      await refusedWith(r, r.service.dispatch(fixCheck('rev-old-base', w, fix, docs)), 'rev-old-base',
         'no carried receipt brings a full round\'s coverage to it');
     } finally {
       r.close();
@@ -824,7 +859,14 @@ describe('fix-checks (#703, service)', () => {
         `the fix commit changes 1 file(s) outside the change the round reviewed ("${REGRESSION.path}"): name each in review_delta.outside_reviewed`);
       const inside = commitOn(w.repo, w.round, { 'src/feature.ts': 'export const limit = 11;\n' }, 'fix only');
       await refusedWith(r, r.service.dispatch(fixCheck('rev-absent', w, inside, w.round, { outsideReviewed: [REGRESSION] })), 'rev-absent',
-        `review_delta.outside_reviewed names "${REGRESSION.path}", which the fix commit does not change`);
+        `review_delta.outside_reviewed names "${REGRESSION.path}", which the fix commit does not change; every file it changes outside the reviewed change is already named`);
+      // A misspelling (another case, git's quoted form, NFD) is refused with git's own spelling of what is still unnamed.
+      const accented = 'test/régression.test.ts';
+      const withAccent = commitOn(w.repo, w.round, { 'src/feature.ts': 'export const limit = 11;\n', [accented]: 'regression\n' }, 'fix and an accented test');
+      for (const misspelled of ['test/Régression.test.ts', '"test/r\\303\\251gression.test.ts"', accented.normalize('NFD')]) {
+        await refusedWith(r, r.service.dispatch(fixCheck('rev-misspelled', w, withAccent, w.round, { outsideReviewed: [{ path: misspelled, reason: 'regression test for R1-E1' }] })),
+          'rev-misspelled', `which the fix commit does not change; the files it changes outside the reviewed change still unnamed, exactly as git spells them, are "${accented}"`);
+      }
       await refusedWith(r, r.service.dispatch(fixCheck('rev-in', w, inside, w.round, { outsideReviewed: [{ path: 'src/feature.ts', reason: 'only a rename' }] })), 'rev-in',
         'review_delta.outside_reviewed names "src/feature.ts", which is inside the change the round reviewed: name only files outside it');
       // A file the base holds but the change never touched is outside it too.
@@ -832,6 +874,35 @@ describe('fix-checks (#703, service)', () => {
       await refusedWith(r, r.service.dispatch(fixCheck('rev-app', w, baseFile, w.round)), 'rev-app', '("src/app.ts")');
       const named = await r.service.dispatch(fixCheck('rev-named', w, withTest, w.round, { outsideReviewed: [REGRESSION] }));
       expect((await named.settled).ok).toBe(true);
+    } finally {
+      r.close();
+    }
+  });
+
+  it('refuses a fix-check, and names no merge base for a red head, when the round head and origin/main have more than one merge base', async () => {
+    const r = rig();
+    try {
+      const w = await fixWorld(r);
+      // A criss-cross history: the lane merged y into x, main merged x into y.
+      const x = commitOn(w.repo, w.base, { 'src/x.ts': 'x\n' }, 'x');
+      const y = commitOn(w.repo, w.base, { 'src/y.ts': 'y\n' }, 'y');
+      w.repo.git(['checkout', '--quiet', '--detach', x]);
+      w.repo.git([...IDENTITY, 'merge', '--quiet', '--no-edit', y]);
+      const laneMerge = w.repo.head();
+      w.repo.git(['checkout', '--quiet', '--detach', y]);
+      w.repo.git([...IDENTITY, 'merge', '--quiet', '--no-edit', x]);
+      w.repo.git(['update-ref', 'refs/remotes/origin/main', w.repo.head()]);
+      const round = commitOn(w.repo, laneMerge, { 'src/feature.ts': 'export const limit = 10;\n' }, 'the change');
+      lensAt(r, round);
+      lensAt(r, round);
+      const fix = commitOn(w.repo, round, { 'src/feature.ts': 'export const limit = 11;\n' }, 'review fixes');
+      await refusedWith(r, r.service.dispatch(fixCheck('rev-criss-cross', w, fix, round)), 'rev-criss-cross',
+        'cannot be read against origin/main (no single merge base with origin/main) — a full round is earned');
+      verificationRun(r, 'full', fix, false);
+      const red = (await rejection(r.service.dispatch(review('rev-red', w.repo.path, fix, { parentJobId: PARENT })))) as ReviewHeadFailingError;
+      expect(red).toBeInstanceOf(ReviewHeadFailingError);
+      expect(red.mergeBaseSha).toBeNull();
+      expect(red.message).toContain("The lane's merge base cannot be read (no single merge base with origin/main)");
     } finally {
       r.close();
     }
@@ -854,9 +925,9 @@ describe('fix-checks (#703, service)', () => {
 });
 
 /** A completed verification run of the parent on `sha`, as the scheduler records it. */
-function verificationRun(r: Rig, scope: string, sha: string, ok: boolean, options: { readonly dirty?: boolean; readonly timedOut?: boolean } = {}): void {
+function verificationRun(r: Rig, scope: string, sha: string, ok: boolean, options: { readonly dirty?: boolean; readonly timedOut?: boolean; readonly jobId?: string } = {}): void {
   lensCount += 1;
-  r.ledger.appendCustomEvent({ kind: 'verification.completed', jobId: PARENT, payload: {
+  r.ledger.appendCustomEvent({ kind: 'verification.completed', jobId: options.jobId ?? PARENT, payload: {
     run_id: `run-${lensCount}`, scope, sha, ok, exit_code: ok ? 0 : 1, timed_out: options.timedOut === true,
     signal: null, tracked_dirty: options.dirty === true,
   } });
@@ -899,8 +970,74 @@ describe('the ready gate before a first round (#703)', () => {
         parentJobId: PARENT, reviewDelta: { round: 2, lastReviewedSha: w.round, priorFindings: [] },
       }));
       expect((await later.settled).ok).toBe(true);
+      // A first round called round 2 — its last_reviewed_sha a head none of
+      // this job's reviews was delivered on — is gated all the same.
+      const disguised = await rejection(r.service.dispatch(review('rev-disguised', w.repo.path, head, {
+        parentJobId: PARENT, reviewDelta: { round: 2, lastReviewedSha: w.base, priorFindings: [] },
+      })));
+      expect(disguised).toBeInstanceOf(ReviewHeadFailingError);
+      expect(r.ledger.getJob('rev-disguised')).toBeNull();
+      // A fix-check from a head carried from a full round answers a review: not gated.
+      const docs = commitOn(w.repo, w.round, { 'docs/guide.md': 'guide, corrected\n' }, 'docs');
+      w.repo.git(['update-ref', `refs/heads/gru/${PARENT}`, docs]);
+      expect(r.service.coverageCarry(PARENT, { lastReviewedSha: w.round, targetSha: docs })).toMatchObject({ carried: true });
+      const fixOnDocs = commitOn(w.repo, docs, { 'src/feature.ts': 'export const limit = 12;\n' }, 'review fixes');
+      verificationRun(r, 'full', fixOnDocs, false);
+      const carriedCheck = await r.service.dispatch(fixCheck('rev-carried-check', w, fixOnDocs, docs));
+      expect((await carriedCheck.settled).ok).toBe(true);
+      // Another job's runs on the same commit never gate this job's review.
+      const other = commitOn(w.repo, w.round, { 'src/feature.ts': 'export const limit = 13;\n' }, 'another head');
+      r.ledger.addJob({ id: 'job-other', repo: 'fix-app', title: 'another job', briefing: 'another change' });
+      verificationRun(r, 'full', other, false, { jobId: 'job-other' });
+      const notOurs = await r.service.dispatch(review('rev-not-ours', w.repo.path, other, { parentJobId: PARENT }));
+      expect((await notOurs.settled).ok).toBe(true);
       const orphan = await r.service.dispatch(review('rev-orphan', w.repo.path, head));
       expect((await orphan.settled).ok).toBe(true);
+    } finally {
+      r.close();
+    }
+  });
+});
+
+describe('blind coverage across review kinds on one head (#703 review)', () => {
+  it("a blind fix-check on a commit does not own the blind lens of a full round later earned on it, while two blind reviews of one kind still do", async () => {
+    const r = rig();
+    try {
+      const w = await fixWorld(r);
+      const fix = commitOn(w.repo, w.round, { 'src/feature.ts': 'export const limit = 11;\n' }, 'review fixes');
+      const blindInput = { reviewRole: 'blind', inputPackage: { baseSha: w.round, targetSha: fix, files: [{ path: 'src/feature.ts', content: 'export const limit = 11;\n' }] } };
+      // A sibling whose kind cannot be read might own the coverage: refused by name, never replaced.
+      const claims = await r.service.dispatch(fixCheck('rev-claims', w, fix, w.round));
+      expect((await claims.settled).ok).toBe(true);
+      const recorded = r.ledger.latestJobEvent('rev-claims', REVIEW_DELTA_EVENT)!.payload as Record<string, unknown>;
+      r.ledger.appendCustomEvent({ kind: REVIEW_DELTA_EVENT, jobId: 'rev-claims', payload: { ...recorded, round_head: undefined } });
+      const unreadable = await rejection(r.service.dispatch(fixCheck('rev-blind-unreadable', w, fix, w.round, { priorFindings: [] }, blindInput)));
+      expect((unreadable as BlindInputRefusal).code).toBe('blind_coverage_unreadable');
+      expect((unreadable as Error).message).toContain('the review kind of sibling review "rev-claims" cannot be read');
+      r.ledger.appendCustomEvent({ kind: REVIEW_DELTA_EVENT, jobId: 'rev-claims', payload: recorded });
+
+      const check = await r.service.dispatch(fixCheck('rev-blind-check', w, fix, w.round, { priorFindings: [] }, blindInput));
+      expect((await check.settled).ok).toBe(true);
+      expect(blindCoverageOf(r.ledger, 'rev-blind-check').qualifying).toBe(true);
+
+      // The check found a behaviour change outside the reviewed change: a full round on the same commit.
+      const round = await r.service.dispatch(review('rev-blind-round', w.repo.path, fix, {
+        parentJobId: PARENT, reviewDelta: { round: 3, lastReviewedSha: w.round, priorFindings: [], kind: 'round' }, ...blindInput,
+      }));
+      expect((await round.settled).ok).toBe(true);
+      expect(blindCoverageOf(r.ledger, 'rev-blind-round').qualifying).toBe(true);
+
+      // #513 stands within one kind: a second blind full round of that commit is owned.
+      const again = await rejection(r.service.dispatch(review('rev-blind-round-2', w.repo.path, fix, {
+        parentJobId: PARENT, reviewDelta: { round: 3, lastReviewedSha: w.round, priorFindings: [], kind: 'round' }, ...blindInput,
+      })));
+      expect(again).toBeInstanceOf(BlindInputRefusal);
+      expect((again as BlindInputRefusal).code).toBe('blind_coverage_owned');
+      expect((again as Error).message).toContain('"rev-blind-round"');
+      // And a second blind fix-check of it is owned by the first.
+      const checkAgain = await rejection(r.service.dispatch(fixCheck('rev-blind-check-2', w, fix, w.round, { priorFindings: [] }, blindInput)));
+      expect((checkAgain as BlindInputRefusal).code).toBe('blind_coverage_owned');
+      expect((checkAgain as Error).message).toContain('"rev-blind-check"');
     } finally {
       r.close();
     }
@@ -999,6 +1136,11 @@ describe('fix-checks and the ready gate (#703, HTTP)', () => {
         [entry({ reason: 'r'.repeat(501) }), 'review_delta.outside_reviewed[0].reason is longer than 500 characters'],
         [entry({ path: '/etc/passwd' }), 'review_delta.outside_reviewed[0].path must be a repo-relative path inside the repository'],
         [entry({ path: '' }), 'review_delta.outside_reviewed[0].path must be a non-empty repo-relative path'],
+        [entry({ path: 'test/../src/app.ts' }), 'review_delta.outside_reviewed[0].path must be a repo-relative path inside the repository'],
+        [entry({ path: './test/t.ts' }), 'review_delta.outside_reviewed[0].path must be a repo-relative path inside the repository'],
+        [entry({ path: 'test//t.ts' }), 'review_delta.outside_reviewed[0].path must be a repo-relative path inside the repository'],
+        [entry({ path: 'test/t.ts\nreason: none' }), 'review_delta.outside_reviewed[0].path holds a control, separator or other line-unsafe character'],
+        [entry({ path: ' test/t.ts' }), 'review_delta.outside_reviewed[0].path must not start or end with whitespace'],
         [{ ...good, outside_reviewed: [REGRESSION, REGRESSION] }, 'review_delta.outside_reviewed[1].path "test/regression.test.ts" is named twice'],
         [{ ...good, outside_reviewed: Array.from({ length: 65 }, (_unused, index) => ({ path: `test/t${index}.ts`, reason: 'a test' })) },
           'review_delta.outside_reviewed names 65 files; at most 64 are accepted'],
@@ -1044,17 +1186,27 @@ describe('reading the effect from the ledger (#703)', () => {
       const fixLens = lensAt(r, fix, { kind: 'fix-check', from: w.round });
       const later = commitOn(w.repo, fix, { 'src/feature.ts': 'export const limit = 12;\n' }, 'more');
       const legacy = lensAt(r, later, { kind: 'legacy', from: fix });
+      // A head fix-checked first and then given a round reads as a round.
+      const both = commitOn(w.repo, later, { 'src/feature.ts': 'export const limit = 13;\n' }, 'checked, then a round');
+      lensAt(r, both, { kind: 'fix-check', from: later });
+      lensAt(r, both);
+      // A head whose only review never delivered is listed, never counted.
+      const undelivered = commitOn(w.repo, both, { 'src/feature.ts': 'export const limit = 14;\n' }, 'reviewed by nobody');
+      r.ledger.addJob({ id: 'lens-failed', repo: 'fix-app', title: 'lens-failed', briefing: 'review', deliverable: 'review', parentJobId: PARENT, targetSha: undelivered });
+      r.ledger.setJobStatus('lens-failed', 'working');
+      r.ledger.setJobStatus('lens-failed', 'blocked');
+      r.ledger.setJobStatus('lens-failed', 'binned');
       const rounds = r.service.reviewRounds(PARENT);
-      expect(rounds).toMatchObject({ job_id: PARENT, reviewer_jobs: 4, rounds: 2, fix_checks: 1 });
-      expect(rounds.heads.map((head) => [head.sha, head.kind, head.jobs.length])).toEqual([
-        [w.round, 'round', 2], [fix, 'fix-check', 1], [later, 'round', 1],
+      expect(rounds).toMatchObject({ job_id: PARENT, reviewer_jobs: 7, rounds: 3, fix_checks: 1 });
+      expect(rounds.heads.map((head) => [head.sha, head.kind, head.jobs.length, head.counted_reviews])).toEqual([
+        [w.round, 'round', 2, 2], [fix, 'fix-check', 1, 1], [later, 'round', 1, 1], [both, 'round', 2, 2], [undelivered, 'round', 1, 0],
       ]);
       expect(rounds.heads[1]!.jobs).toEqual([fixLens]);
       expect(rounds.heads[2]!.jobs).toEqual([legacy]);
       // What the service reads of each head's standing: the first round's two
       // lenses make it a round head; a lone round later does not.
       expect(rounds.heads.map((head) => [head.counted_rounds, head.rounds_needed, head.round_head])).toEqual([
-        [2, 1, true], [0, 2, false], [1, 2, false],
+        [2, 1, true], [0, 2, false], [1, 2, false], [1, 2, false], [0, 2, false],
       ]);
 
       const res = await fetch(`${http.url}/api/dispatch/jobs/${PARENT}/review-rounds`, { headers: { authorization: `Bearer ${TOKEN}` } });

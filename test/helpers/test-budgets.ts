@@ -170,6 +170,7 @@ export const HEAVY_TESTS: readonly HeavyTestEntry[] = Object.freeze([
   },
   { file: 'review-git-environment.test.ts', workload: 'real review admission, canonical Git identities, invocation-custody races, worktree lifecycle and environment isolation' },
   { file: 'review-coverage-carry.test.ts', workload: 'real git histories, merges, partial and shallow clones and a real worktree manager behind the review coverage carry' },
+  { file: 'review-ready-gate.test.ts', workload: 'the real verification scheduler spawning scope commands on real git heads, a detached checkout at the merge base and a scheduler shutdown, behind the first-round ready gate' },
   { file: 'service-port-guard.test.ts', workload: 'real service spawns and port behavior' },
   { file: 'shutdown.test.ts', workload: 'real service signal lifecycle' },
   {

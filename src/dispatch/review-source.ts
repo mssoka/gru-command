@@ -947,8 +947,15 @@ export interface CoverageCarryRequest {
   readonly baseSha?: string;
 }
 
+/** #703: the kind of review the head a carry starts from had: `round` (a
+ * full round's head), `fix-check` (only a fix-check made it count, so the
+ * new head stays fix-checked), `partial-round` (round reviews, fewer than a
+ * full round there needs), or `unknown` on a receipt recorded before kinds. */
+export const CARRY_SOURCE_KINDS = ['round', 'fix-check', 'partial-round'] as const;
+export type CarrySourceKind = (typeof CARRY_SOURCE_KINDS)[number] | 'unknown';
+
 export type CoverageCarryAnswer =
-  | { readonly carried: true; readonly class: CoverageCarryClass; readonly receipt: number }
+  | { readonly carried: true; readonly class: CoverageCarryClass; readonly receipt: number; readonly source_kind: CarrySourceKind }
   | { readonly carried: false; readonly reason: CoverageNotCarriedReason };
 
 /** A malformed coverage-carry request. */
@@ -1365,28 +1372,11 @@ function judgeCoverage(
   return typeof integration === 'string' ? integration : { class: 'base-integration', changedPaths, base: integration, manifestBlob, laneBaseSha };
 }
 
-/** Whether a review job this job commissioned delivered on exactly `commit`
- * and still lends its coverage: a finished one only with its delivery
- * receipt, and one admitted as a blind review only while its blind coverage
- * qualifies (not released by the commissioner, not invalidated by observed
- * access; `GET /api/dispatch/jobs/<id>/blind-coverage`). */
-function hasDeliveredReview(ledger: LedgerApi, jobId: string, commit: string): boolean {
-  return countedReviewsAt(ledger, jobId, commit).length > 0;
-}
-
-/** The review jobs `jobId` commissioned whose delivery on exactly `commit`
- * still counts ({@link hasDeliveredReview}). */
-function countedReviewsAt(ledger: LedgerApi, jobId: string, commit: string): readonly { readonly id: string }[] {
-  return ledger.listChildJobs(jobId).filter((review) => {
-    if (review.deliverable !== 'review' || review.targetSha === null) return false;
-    // Exactly the full id: git resolves a branch named like a short one first.
-    if (review.targetSha.trim().toLowerCase() !== commit) return false;
-    return reviewStillCounts(ledger, review);
-  });
-}
-
-/** Whether a review job's delivery still lends its coverage
- * ({@link hasDeliveredReview}). */
+/** Whether a review job's delivery still lends its coverage: a finished
+ * one only with its delivery receipt, and one admitted as a blind review
+ * only while its blind coverage qualifies (not released by the
+ * commissioner, not invalidated by observed access;
+ * `GET /api/dispatch/jobs/<id>/blind-coverage`). */
 function reviewStillCounts(ledger: LedgerApi, review: Parameters<typeof deliveryCounts>[1]): boolean {
   if (!deliveryCounts(ledger, review)) return false;
   const blind = blindCoverageOf(ledger, review.id);
@@ -1625,13 +1615,16 @@ export function carryReviewCoverage(
       // Only a head a lens reviewed can lend its coverage, so carries never
       // chain; only the lane's own head can take it. Checked again on every
       // question, a stored receipt included.
-      if (!hasDeliveredReview(ledger, jobId, last)) return refuse('last_not_reviewed');
+      // One read of the job's reviews answers both whether the head lends
+      // coverage and what kind of review it had.
+      const standing = roundStandings(ledger, jobId).get(last);
+      if (standing === undefined || standing.delivered === 0) return refuse('last_not_reviewed');
       if (lane.branch === null || refTip(read, `refs/heads/${lane.branch}`) !== target) return refuse('target_not_lane_head');
       const range = `${last}..${target}`;
       let laneBase: LaneBase | null | undefined;
       const currentLaneBase = (): LaneBase | null => (laneBase ??= recordedLaneBase(ledger, jobId, lane.id));
       const recorded = ledger.latestJobEventByPayloadField(jobId, COVERAGE_CARRIED_EVENT, 'range', range);
-      const stored = recorded?.payload as { readonly class?: unknown; readonly lane_base_sha?: unknown } | null | undefined;
+      const stored = recorded?.payload as { readonly class?: unknown; readonly lane_base_sha?: unknown; readonly source_kind?: unknown } | null | undefined;
       // A receipt stands only under the recorded base whose rules it was
       // judged by; under another, the pair is judged again.
       const judgedUnder = currentLaneBase();
@@ -1639,10 +1632,13 @@ export function carryReviewCoverage(
         if (!(COVERAGE_CARRY_CLASSES as readonly unknown[]).includes(stored?.class)) {
           throw new ReviewSourceRecordError(`job "${jobId}": its carried coverage record (event ${String(recorded.seq)}) is malformed — the receipt cannot be re-issued`);
         }
-        return { carried: true, class: stored!.class as CoverageCarryClass, receipt: recorded.seq };
+        const sourceKind = (CARRY_SOURCE_KINDS as readonly unknown[]).includes(stored?.source_kind)
+          ? stored!.source_kind as CarrySourceKind : 'unknown';
+        return { carried: true, class: stored!.class as CoverageCarryClass, receipt: recorded.seq, source_kind: sourceKind };
       }
       const proof = judgeCoverage(read, last, target, request.baseSha, currentLaneBase, deadline.check);
       if (typeof proof === 'string') return refuse(proof);
+      const sourceKind = carrySourceKind(standing);
       const event = ledger.appendCustomEvent({
         kind: COVERAGE_CARRIED_EVENT,
         jobId,
@@ -1655,9 +1651,10 @@ export function carryReviewCoverage(
           ...(proof.base === null ? {} : { base_sha: proof.base.baseSha, base_branch: proof.base.baseBranch }),
           manifest_blob: proof.manifestBlob,
           lane_base_sha: proof.laneBaseSha,
+          source_kind: sourceKind,
         },
       });
-      return { carried: true, class: proof.class, receipt: event.seq };
+      return { carried: true, class: proof.class, receipt: event.seq, source_kind: sourceKind };
     } catch (error) {
       if (error instanceof CoverageDeadlineError) return refuse('deadline_exceeded');
       throw error;
@@ -1799,6 +1796,8 @@ export function reviewKindOf(ledger: Pick<LedgerApi, 'latestJobEvent'>, jobId: s
  * many first or full rounds still count there, how many a round head needs,
  * and whether it is one. */
 interface RoundStanding {
+  /** Reviews of any kind whose delivery still counts there. */
+  readonly delivered: number;
   readonly counted: number;
   readonly needed: number;
   readonly roundHead: boolean;
@@ -1816,22 +1815,40 @@ interface RoundStanding {
  * the service takes the first round head's count as given.
  */
 function roundStandings(ledger: LedgerApi, jobId: string): ReadonlyMap<string, RoundStanding> {
-  const counted = new Map<string, number>();
+  const counted = new Map<string, { delivered: number; rounds: number }>();
   for (const review of ledger.listChildJobs(jobId)) {
     if (review.deliverable !== 'review' || review.targetSha === null) continue;
     const sha = review.targetSha.trim().toLowerCase();
-    const round = reviewKindOf(ledger, review.id) === 'round' && reviewStillCounts(ledger, review);
-    counted.set(sha, (counted.get(sha) ?? 0) + (round ? 1 : 0));
+    const head = counted.get(sha) ?? { delivered: 0, rounds: 0 };
+    if (reviewStillCounts(ledger, review)) {
+      head.delivered += 1;
+      if (reviewKindOf(ledger, review.id) === 'round') head.rounds += 1;
+    }
+    counted.set(sha, head);
   }
   const standings = new Map<string, RoundStanding>();
   let previous = 0;
-  for (const [sha, count] of counted) {
+  for (const [sha, { delivered, rounds }] of counted) {
     const needed = Math.max(1, previous);
-    const roundHead = count >= needed;
-    if (roundHead) previous = count;
-    standings.set(sha, { counted: count, needed, roundHead });
+    const roundHead = rounds >= needed;
+    if (roundHead) previous = rounds;
+    standings.set(sha, { delivered, counted: rounds, needed, roundHead });
   }
   return standings;
+}
+
+/** #703: whether a review job of `jobId` delivered on exactly `commit` (a
+ * later review answers a review only when one was delivered there). */
+export function reviewDeliveredOn(ledger: LedgerApi, jobId: string, commit: string): boolean {
+  const sha = commit.trim().toLowerCase();
+  return ledger.listChildJobs(jobId).some((review) => review.deliverable === 'review' &&
+    (review.targetSha ?? '').trim().toLowerCase() === sha && deliveryCounts(ledger, review));
+}
+
+/** #703: the kind of review a carry's source head had ({@link CarrySourceKind}). */
+function carrySourceKind(standing: RoundStanding): Exclude<CarrySourceKind, 'unknown'> {
+  if (standing.roundHead) return 'round';
+  return standing.delivered > standing.counted ? 'fix-check' : 'partial-round';
 }
 
 /** Whether a full round of `jobId` reviewed exactly `commit` with coverage
@@ -1927,9 +1944,20 @@ export function admitFixCheck(input: {
     );
   }
   const fixPaths = new Set(delta.deltaPaths);
+  const named = new Set(delta.outsideReviewed.map((entry) => entry.path));
+  const unnamed = delta.deltaPaths.filter((path) => !reviewed.has(path) && !named.has(path));
+  const listed = (paths: readonly string[]): string =>
+    `${paths.slice(0, 10).map(lineSafeLiteral).join(', ')}${paths.length > 10 ? ', …' : ''}`;
   for (const { path } of delta.outsideReviewed) {
     if (!fixPaths.has(path)) {
-      throw new ReviewDeltaError(`job "${jobId}": review_delta.outside_reviewed names ${lineSafeLiteral(path)}, which the fix commit does not change`);
+      // A misspelling (git's quoted form, another Unicode normal form) is
+      // refused with the commit's own spelling of what is still unnamed.
+      throw new ReviewDeltaError(
+        `job "${jobId}": review_delta.outside_reviewed names ${lineSafeLiteral(path)}, which the fix commit does not change; ` +
+          (unnamed.length === 0
+            ? 'every file it changes outside the reviewed change is already named'
+            : `the files it changes outside the reviewed change still unnamed, exactly as git spells them, are ${listed(unnamed)}`),
+      );
     }
     if (reviewed.has(path)) {
       throw new ReviewDeltaError(
@@ -1937,12 +1965,9 @@ export function admitFixCheck(input: {
       );
     }
   }
-  const named = new Set(delta.outsideReviewed.map((entry) => entry.path));
-  const unnamed = delta.deltaPaths.filter((path) => !reviewed.has(path) && !named.has(path));
   if (unnamed.length > 0) {
-    const shown = unnamed.slice(0, 10).map(lineSafeLiteral).join(', ');
     throw new ReviewDeltaError(
-      `job "${jobId}": the fix commit changes ${unnamed.length} file(s) outside the change the round reviewed (${shown}${unnamed.length > 10 ? ', …' : ''}): ` +
+      `job "${jobId}": the fix commit changes ${unnamed.length} file(s) outside the change the round reviewed (${listed(unnamed)}): ` +
         `name each in review_delta.outside_reviewed with why it changes no behaviour, or, when it does change behaviour, ${FULL_ROUND_EARNED}`,
     );
   }
@@ -1958,14 +1983,18 @@ export interface ReviewRoundsHead {
   readonly sha: string;
   readonly kind: ReviewDeltaKind;
   readonly jobs: readonly string[];
+  /** Reviews of any kind whose delivery still counts on the head: a head
+   * with none is listed, never counted as a round or a fix-check. */
+  readonly counted_reviews: number;
   readonly counted_rounds: number;
   readonly rounds_needed: number;
   readonly round_head: boolean;
 }
 
 /** A job's reviews, counted (#703): every review job it commissioned, the
- * heads full rounds reviewed and the heads only fix-checks reviewed. A job
- * from before kinds existed reads as rounds only. */
+ * heads full rounds reviewed and the heads only fix-checks reviewed — a head
+ * counts only when a review's delivery there still counts. A job from before
+ * kinds existed reads as rounds only. */
 export interface ReviewRounds {
   readonly job_id: string;
   readonly reviewer_jobs: number;
@@ -1990,17 +2019,17 @@ export function reviewRoundsOf(ledger: LedgerApi, jobId: string): ReviewRounds {
   }
   const standings = roundStandings(ledger, jobId);
   const list = [...heads].map(([sha, head]): ReviewRoundsHead => {
-    const standing = standings.get(sha) ?? { counted: 0, needed: 1, roundHead: false };
+    const standing = standings.get(sha) ?? { delivered: 0, counted: 0, needed: 1, roundHead: false };
     return {
-      sha, kind: head.kind, jobs: head.jobs,
+      sha, kind: head.kind, jobs: head.jobs, counted_reviews: standing.delivered,
       counted_rounds: standing.counted, rounds_needed: standing.needed, round_head: standing.roundHead,
     };
   });
   return {
     job_id: jobId,
     reviewer_jobs: reviews.length,
-    rounds: list.filter((head) => head.kind === 'round').length,
-    fix_checks: list.filter((head) => head.kind === 'fix-check').length,
+    rounds: list.filter((head) => head.kind === 'round' && head.counted_reviews > 0).length,
+    fix_checks: list.filter((head) => head.kind === 'fix-check' && head.counted_reviews > 0).length,
     heads: list,
   };
 }

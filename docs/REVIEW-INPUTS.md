@@ -926,7 +926,11 @@ terminal report). A blind commission for a target whose blind coverage is
 already `qualifying` under the same parent answers `409 blind_coverage_owned`
 naming the job to reuse (or `409 blind_coverage_unreadable` naming a sibling
 whose recorded blind-access facts cannot be counted — repair them in the ledger
-first). A blocked, parked or binned sibling is skipped. Any other blind sibling
+first). A blocked, parked or binned sibling is skipped, and so is a sibling of
+another review kind (#703): a blind fix-check of a commit never owns the blind
+lens of a full round later earned on that commit, nor the other way round. Two
+reviews of one kind keep this rule. A sibling whose review delta record cannot
+be read answers `409 blind_coverage_unreadable` too. Any other blind sibling
 whose coverage is not `qualifying` (`invalidated`, `unattested` or `unobserved`,
 terminal or not, or `qualifying` but released, below) may be replaced: the new
 admission lists it in `replaces`, and its report stays exactly as recorded.
@@ -1111,9 +1115,14 @@ unreviewed, though the tree they leave is the reviewed one.
   "base_sha": "<the base commit merged in; only for a base merge>" }
 ```
 
-It answers `200` with `{ "carried": true, "class", "receipt" }` or
+It answers `200` with `{ "carried": true, "class", "receipt", "source_kind" }` or
 `{ "carried": false, "reason" }`. "Not carried" is an ordinary answer: run the
-review round. `receipt` is the carried record's event sequence number. Other
+review round. `receipt` is the carried record's event sequence number.
+`source_kind` (#703), recorded on the receipt too, is the kind of review
+`last_reviewed_sha` had when the receipt was written: `round` (a round head,
+§12), `fix-check` (a fix-check was delivered there) or `partial-round` (only a
+round thinner than the one before it); a receipt written before #703 answers
+`unknown`. Other
 statuses: `400 invalid_request` (each id must be an exact commit id of 7-64 hex
 characters; unknown fields are refused), `404 job_not_found`, `409 job_terminal`,
 and `409 report_job` for a `review`, `investigation` or `artifact` job (ask on
@@ -1503,10 +1512,16 @@ The workflow counts a head as fix-checked only when at least one claims lens
 checked the fix commit and the final head is that commit or one carry from it;
 a carry from a fix-checked head keeps the new head fix-checked.
 
-**Ready before the first round.** A first-round review (no `review_delta`)
-commissioned by a job is refused `409 review_head_failing` when the newest
-clean-tree completed run, on `target_sha`, of one of the repository's standing
-scopes failed or timed out. The answer names the head and, per scope, `scope`,
+**Ready before the first round.** A first-round review commissioned by a job
+is refused `409 review_head_failing` when the newest clean-tree completed run,
+on `target_sha`, of one of the repository's standing scopes failed or timed
+out. A review is a first round unless it answers one: a fix-check, or a
+`review_delta` whose `last_reviewed_sha` is a head one of this job's reviews
+was delivered on. Calling a first round round 2 does not pass the gate. A run
+that never started because the lane moved (`error` starting `head_changed:`)
+or that the shutdown ended (`ended_by_shutdown: true` on its record) is no
+evidence, on the head and on the merge base alike: the run before it
+decides. The answer names the head and, per scope, `scope`,
 `run_id`, `exit_code` and `timed_out`; `retry_authorized` is `false`. A later
 passing run of the same scope on that head clears it. A dirty-tree run is no
 evidence either way. A job's own registered scopes (§2, #665) never block a
@@ -1533,13 +1548,16 @@ instance token) reads the job's review jobs from the ledger:
 ```json
 { "job_id": "…", "reviewer_jobs": 4, "rounds": 2, "fix_checks": 1,
   "heads": [{ "sha": "…", "kind": "round", "jobs": ["…", "…"],
-              "counted_rounds": 2, "rounds_needed": 1, "round_head": true }, …] }
+              "counted_reviews": 2, "counted_rounds": 2, "rounds_needed": 1,
+              "round_head": true }, …] }
 ```
 
 Each reviewed head appears once, in the order its first review was
 commissioned. Its kind is `round` when any review on it was a first or full
-round, else `fix-check`. `rounds` and `fix_checks` count those heads, and
-`reviewer_jobs` counts every review job. A job reviewed before kinds existed
+round, else `fix-check`. `counted_reviews` is how many of its reviews were
+delivered and still count. `rounds` and `fix_checks` count the heads of each
+kind with at least one counted review; a head with none is listed, never
+counted. `reviewer_jobs` counts every review job. A job reviewed before kinds existed
 reads as rounds only, so heists before and after compare directly.
 `counted_rounds` is how many first or full rounds still count on the head,
 `rounds_needed` how many a round head needs there, and `round_head` whether

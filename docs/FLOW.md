@@ -672,7 +672,8 @@ verification budget.
   killed on expiry.
 - **Outcomes are recorded evidence.** Every run lands as
   `verification.started` / `verification.completed` with ok, exit code,
-  duration, sha, worker count, and bounded output hash/tail. Review
+  duration, sha, worker count, and bounded output hash/tail; a run the
+  scheduler's shutdown ended says so (`ended_by_shutdown: true`). Review
   consumes the RECORDED run: when a completed run binds to the exact
   frozen review target SHA (clean tracked tree), the host freezes a
   clearly-delimited evidence block into the review spec context, so the
