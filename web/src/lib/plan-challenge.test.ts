@@ -75,14 +75,15 @@ describe('plan challenge: who reads, and what it costs', () => {
 });
 
 describe('plan challenge: a run', () => {
-  it('says how many readers are at work, or that they wait for a turn', () => {
+  it('says who is reading, or who waits for a turn', () => {
     const waiting = { reader: 'skeptic', state: 'waiting', detail: null, endedAt: null } as const;
     const reading = { ...waiting, state: 'reading' } as const;
     expect([
       workingWords(run([waiting, { ...waiting, reader: 'newcomer' }])),
       workingWords(run([reading, { ...waiting, reader: 'newcomer' }])),
       workingWords(run([reading, { ...reading, reader: 'newcomer' }])),
-    ]).toEqual(['Waiting for a turn', '1 reader at work', '2 readers at work']);
+      workingWords(run([waiting])),
+    ]).toEqual(['The skeptic and someone new wait for a turn', 'The skeptic is reading', 'The skeptic and someone new are reading', 'The skeptic waits for a turn']);
   });
 
   it('says what each reader that did not finish ran into, and nothing for one that finished or was stopped', () => {

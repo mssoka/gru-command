@@ -83,7 +83,7 @@ test('Challenge it says who reads and what it costs, its readers read with Stop 
   expect(await focusName(page)).toBe('start');
   await shot(page, testInfo, '1440-light-1-ask');
   await page.keyboard.press('Enter');
-  await expect(page.locator('#plan-challenge-working')).toHaveText('1 reader at work');
+  await expect(page.locator('#plan-challenge-working')).toHaveText('The skeptic is reading');
   expect(await focusName(page)).toBe('stop');
   await shot(page, testInfo, '1440-light-2-reading');
   await control(page, '/__plan-challenge-release');
@@ -123,7 +123,7 @@ test('Stop ends the readers and puts the focus on Challenge it; a usage limit sa
   await control(page, '/__plan-challenge-hold');
   await page.locator('#plan-challenge-go').click();
   await page.locator('.plan-challenge__start').click();
-  await expect(page.locator('#plan-challenge-working')).toHaveText('1 reader at work');
+  await expect(page.locator('#plan-challenge-working')).toHaveText('The skeptic is reading');
   await page.locator('#plan-challenge-stop').click();
   await expect(page.locator('#plan-challenge-working')).toBeHidden();
   await expect.poll(() => focusName(page)).toBe('go');
@@ -158,7 +158,7 @@ test.describe('on a touch phone', () => {
       await expect.poll(() => phoneCheck(page)).toEqual({ short: [], sideways: false });
       await shot(page, testInfo, `390-${theme}-1-ask`);
       await page.locator('.plan-challenge__start').click();
-      await expect(page.locator('#plan-challenge-working')).toHaveText('1 reader at work');
+      await expect(page.locator('#plan-challenge-working')).toHaveText('The skeptic is reading');
       await expect.poll(() => phoneCheck(page)).toEqual({ short: [], sideways: false });
       await control(page, '/__plan-challenge-release');
       await expect(page.locator('.plan-challenge__card .lbl')).toHaveText('Challenge · 1 of 3');

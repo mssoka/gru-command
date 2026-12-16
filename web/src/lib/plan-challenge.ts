@@ -70,11 +70,16 @@ export function challengeAsk(readers: readonly ChallengeReader[], revision: numb
   };
 }
 
-/** "1 reader at work", "2 readers at work", or "Waiting for a turn" while none has started. */
+/** Who is reading ("The skeptic is reading", "The skeptic and someone
+ * new are reading"), or, before any has started, who waits for a turn. */
 export function workingWords(run: PlanHelperRun): string {
-  const reading = run.readers.filter((reader) => reader.state === 'reading').length;
-  if (reading === 0) return 'Waiting for a turn';
-  return `${reading} reader${reading === 1 ? '' : 's'} at work`;
+  const named = (state: 'reading' | 'waiting'): readonly ChallengeReader[] =>
+    run.readers.filter((reader) => reader.state === state).map((reader) => reader.reader);
+  const reading = named('reading');
+  if (reading.length > 0) return `${readerList(reading)} ${reading.length === 1 ? 'is' : 'are'} reading`;
+  const waiting = named('waiting');
+  if (waiting.length === 0) return 'Waiting for a turn';
+  return `${readerList(waiting)} ${waiting.length === 1 ? 'waits' : 'wait'} for a turn`;
 }
 
 /** The line a finding is about, from the latest version: the words before,

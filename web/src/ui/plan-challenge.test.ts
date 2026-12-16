@@ -133,7 +133,7 @@ describe('plan challenge: Challenge it', () => {
     panel.update(viewOf(act, [run([reader('waiting')])]));
     act.finish();
     await settle();
-    expect([text('#plan-challenge-working'), focus(), document.querySelector('.plan-challenge__ask')]).toEqual(['Waiting for a turn', 'stop', null]);
+    expect([text('#plan-challenge-working'), focus(), document.querySelector('.plan-challenge__ask')]).toEqual(['The skeptic waits for a turn', 'stop', null]);
   });
 
   it('says a refused Start in the page\'s words, and the focus stays on Start', async () => {
@@ -155,7 +155,7 @@ describe('plan challenge: readers at work', () => {
   it('says how many read, and Stop holds while it runs, then puts the focus on Challenge it', async () => {
     const act = actions();
     const panel = mount(viewOf(act, [run([reader('reading'), reader('waiting', 'newcomer')])]));
-    expect(text('#plan-challenge-working')).toBe('1 reader at work');
+    expect(text('#plan-challenge-working')).toBe('The skeptic is reading');
     pressed('Stop').focus();
     pressed('Stop').click();
     pressed('Stop').click();

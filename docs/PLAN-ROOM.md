@@ -1026,7 +1026,8 @@ once the limit resets.").
 - **Challenge it** shows only on the latest version of a plan still being
   planned. It opens the ask: who reads, what they read, what it costs,
   **Start** and **Not now**. While readers read, a chip beside the title
-  says "1 reader at work" with **Stop**.
+  says who reads ("The skeptic is reading", or "The skeptic waits for a
+  turn" until its turn comes) with **Stop**.
 - **One finding at a time**, over the Blueprint: its card says who found
   it, how much it weighs, its words, and the line of the latest version
   it is on with the words marked, cut at a word to a readable length
