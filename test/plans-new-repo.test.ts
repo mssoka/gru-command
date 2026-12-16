@@ -424,6 +424,9 @@ describe('GC creates a plan\'s repository on the owner\'s approval', () => {
       .toBe('GitHub couldn\'t be reached: check the connection, then try again.');
     expect(gitFailure('remote: fatal error in commit_refs', 'push to', 'git.example.org', 'gitlab'))
       .toBe('git couldn\'t push to the new repository on git.example.org: remote: fatal error in commit_refs. Try again; if it fails the same way, ask Gru about it in the chat.');
+    // A path in git's line is GC's business: never shown.
+    expect(gitFailure('fatal: could not read \'/srv/fixture/workspace/pantry-pal/.git/config\': Permission denied\n', 'push to', 'github.com', 'github'))
+      .toBe('git couldn\'t push to the new repository on GitHub: fatal: could not read a file: Permission denied. Try again; if it fails the same way, ask Gru about it in the chat.');
   });
 
   it('on GitLab, through glab, and on the host the managed repositories use; the owner picks when they use several', async () => {
@@ -922,6 +925,12 @@ describe('the owner\'s approval creates the repository, then hands the heists ov
     expect(f.build.view(f.planId).newRepository?.failure).toBeNull();
     // GC's folder for the first name stays: nothing is ever deleted.
     expect(readdirSync(f.box.workspace).sort()).toEqual(['pantry-pal', 'pantry-pal-app']);
+
+    // A failure GC didn't name says what the computer said, in a word, with no path.
+    const h = await approvalFixture();
+    chmodSync(h.box.workspace, 0o500);
+    const unnamed = await handoffRefusal(h.approve(['set-up'])).finally(() => chmodSync(h.box.workspace, 0o700));
+    expect(unnamed.message).toBe('GC couldn\'t create pantry-pal: GC may not write in your workspace folder. Try again; if it fails the same way, ask Gru about it in the chat.');
 
     // Past the host's step, what GC made there stays: said before another name is chosen.
     const g = await approvalFixture();
