@@ -3998,7 +3998,9 @@ export class BoardView {
         })
         .catch((error: unknown) => {
           button.disabled = false;
-          note.textContent = error instanceof BoardApiError && error.detail !== null ? error.detail : 'GitHub did not open the revert. Try again, or revert it on GitHub.';
+          note.textContent = error instanceof BoardApiError && error.detail !== null
+            ? error.detail
+            : 'GC could not tell whether a revert exists: look on GitHub, or press Undo again.';
         });
     });
     wrap.append(button, note);

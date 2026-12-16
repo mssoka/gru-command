@@ -17,7 +17,7 @@ import { hasForbiddenControlChars, withdrawalVerdict } from '../notifications/wi
 import type { TranscriptService } from '../transcripts/service.js';
 import { BOARD_WS_PATH, parseBoardClientFrame, type BoardServerFrame } from './frames.js';
 import type { BoardEngine } from './engine.js';
-import { AutoMergeUndoRefusal, type AutoMergeUndoResult } from '../dispatch/auto-merge.js';
+import { AutoMergeUndoFailed, AutoMergeUndoRefusal, type AutoMergeUndoResult } from '../dispatch/auto-merge.js';
 import { GhApiError } from '../dispatch/github-poll.js';
 import type { DecisionRuntimeStatus } from '../decisions/runtime.js';
 import type { NotificationDispositionAction } from '../supervision/supervisor.js';
@@ -742,8 +742,14 @@ export function createBoardServer(options: BoardServerOptions): BoardServer {
               json(res, error.code === 'not_found' ? 404 : 409, { error: error.code, detail: error.message });
               return;
             }
+            // What the owner reads is true whether or not a revert exists
+            // (#712 review L-e): the same words as the FOR YOU row.
+            if (error instanceof AutoMergeUndoFailed) {
+              json(res, 502, { error: 'github_failed', detail: `${error.title}. ${error.lines.join(' ')} GC stays stopped in this repository.` });
+              return;
+            }
             if (error instanceof GhApiError) {
-              json(res, 502, { error: 'github_failed', detail: `GitHub did not open the revert: ${error.message.slice(0, 300)}. No revert exists: to undo it by hand, open the pull request on GitHub and press Revert, or press Undo again. GC stays stopped in this repository.` });
+              json(res, 502, { error: 'github_failed', detail: 'GC could not tell whether a revert exists: look on GitHub, or press Undo again. GC stays stopped in this repository.' });
               return;
             }
             throw error;

@@ -46,6 +46,7 @@ import {
   AUTO_MERGE_UNDO_REQUESTED_EVENT,
   currentStop,
   followStopCards,
+  githubSentence,
   latestSetting,
   LATE_WATCHED_MERGES,
   LOST_MERGE_WATCH_MS,
@@ -60,6 +61,7 @@ import {
   repoKeyOf,
   revertedMerge,
   RevertScanGapError,
+  revertSurelyMissing,
   postStopCard,
   standingStop,
   stopAnswered,
@@ -233,7 +235,7 @@ export type AutoMergeLedger = Pick<
   | 'getNotification' | 'firstNotificationShownOn' | 'resolveOwnerDecision' | 'withdrawOwnerProposal' | 'countEvents'
   | 'listPendingDirectives' | 'listPendingRebriefs' | 'hasOpenDirectiveRecoveryHold'
   | 'listEventsByPayloadFieldNoCase' | 'latestEventsPerPayloadGroup' | 'latestEventByPayloadField'
-  | 'resolveNotificationById' | 'getEvent'
+  | 'resolveNotificationById' | 'resolveNotificationsByIdPrefix' | 'getEvent'
 >;
 
 export interface AutoMergeOptions {
@@ -314,6 +316,20 @@ export class AutoMergeUndoRefusal extends Error {
   constructor(readonly code: 'not_found' | 'not_undoable' | 'in_progress', message: string) {
     super(message);
     this.name = 'AutoMergeUndoRefusal';
+  }
+}
+
+/** Undo asked GitHub and failed: `title` and `lines` are what its FOR YOU
+ * row says, true whether or not a revert exists (review L-e). */
+export class AutoMergeUndoFailed extends Error {
+  readonly title: string;
+  readonly lines: readonly string[];
+
+  constructor(title: string, lines: readonly string[], cause: unknown) {
+    super(`${title}: ${cause instanceof Error ? cause.message : String(cause)}`, { cause });
+    this.name = 'AutoMergeUndoFailed';
+    this.title = title;
+    this.lines = lines;
   }
 }
 
@@ -897,7 +913,7 @@ export class AutoMerger implements AutoMergeStep {
         `Merged head ${head}${input.merge_commit_sha !== null ? `, merge commit ${input.merge_commit_sha}` : ''}.`,
         ...(reviewed
           ? [
-            'GC merges nothing else here until the checks on this merge pass; if they fail, it stops and asks you.',
+            'GC merges nothing else here until the checks on this merge pass, or until ten minutes pass with nothing running on it; if they fail within the hour, it stops and asks you.',
             'Undo opens a pull request that reverts this one, for you to merge; GC never merges it. Undo also stops GC merging by itself here until you start it again.',
             'To stop automatic merges here: set the repository to "low-risk" or "off" under [merge.repos] in config.toml, then gru restart (docs/CONFIG.md).',
           ]
@@ -1146,7 +1162,7 @@ export class AutoMerger implements AutoMergeStep {
     if (hit !== null) this.stop(repo, repoName, 'reverted', { pull_request: hit.merge.url ?? `#${hit.merge.pr}`, revert_commit: hit.commit });
     for (const merge of merges.filter(undone)) {
       if (revertedMerge(read.commits, [merge], repo) === null) continue;
-      this.ledger.resolveNotificationById(`${AUTO_MERGE_UNDO_FAILED_NOTICE}:${merge.jobId!}:${merge.head}`, 'revert-found');
+      this.ledger.resolveNotificationsByIdPrefix(`${AUTO_MERGE_UNDO_FAILED_NOTICE}:${merge.jobId!}:${merge.head}:`, 'revert-found');
     }
     if (read.tip !== start) {
       this.ledger.appendCustomEvent({ kind: AUTO_MERGE_REVERT_SCAN_EVENT, payload: { repo_key: key, repo: repoFullName(repo), tip: read.tip } });
@@ -1269,30 +1285,41 @@ export class AutoMerger implements AutoMergeStep {
       this.ledger.appendCustomEvent({ kind: AUTO_MERGE_UNDO_REQUESTED_EVENT, jobId, payload: { notification: notificationId, repo: repoFullName(repo), pr: parsed.number, head } });
       let revert: { readonly number: number; readonly url: string };
       let found = false;
+      let asked = false;
       try {
         // A revert already there (opened before a crash cut off its record,
         // or with the Revert button by hand) is used, never a second one.
         const existing = await host.findRevertPull({ repo, number: parsed.number });
         found = existing !== null;
+        asked = existing === null;
         revert = existing ?? await host.revertPull({ repo, number: parsed.number });
       } catch (error) {
         const message = error instanceof Error ? error.message.slice(0, 300) : String(error).slice(0, 300);
-        this.ledger.appendCustomEvent({ kind: AUTO_MERGE_UNDO_FAILED_EVENT, jobId, payload: { notification: notificationId, repo: repoFullName(repo), pr: parsed.number, message } });
-        // The row stays until the owner marks it seen, Undo works, or a
-        // revert of the merge appears on the main branch.
+        const failed = this.ledger.appendCustomEvent({ kind: AUTO_MERGE_UNDO_FAILED_EVENT, jobId, payload: { notification: notificationId, repo: repoFullName(repo), pr: parsed.number, message } });
+        // Each failure leaves its own unseen row (review M2). The rows stay
+        // until the owner marks them seen, Undo works, or a revert of the
+        // merge appears on the main branch. Every sentence stays true
+        // (review L-e): only a revert GitHub refused is surely missing.
+        const missing = asked && revertSurelyMissing(error);
+        const said = githubSentence(error);
+        const title = missing
+          ? `GitHub did not open a revert of ${repoFullName(repo)} PR #${parsed.number}`
+          : `GC could not tell whether a revert of ${repoFullName(repo)} PR #${parsed.number} exists`;
+        const lines = [
+          said !== null ? `GitHub said: "${said}".` : 'GitHub did not answer in time, or GC could not read its answer.',
+          missing
+            ? `To undo it by hand, open ${url!} on GitHub, press Revert, then merge the pull request GitHub opens. You can also press Undo again.`
+            : `Look on GitHub for a pull request that reverts ${url!}; if there is none, press Undo again, or press Revert there yourself.`,
+        ];
         this.notifications.post({
-          id: `${AUTO_MERGE_UNDO_FAILED_NOTICE}:${jobId}:${head}`,
+          id: `${AUTO_MERGE_UNDO_FAILED_NOTICE}:${jobId}:${head}:${failed.seq}`,
           kind: AUTO_MERGE_UNDO_FAILED_NOTICE,
           routing: 'fyi',
           severity: 'error',
-          title: `No revert exists for ${repoFullName(repo)} PR #${parsed.number}: GitHub did not open it`,
-          detail: [
-            `GitHub said: ${message}`,
-            `To undo it by hand, open ${url!} on GitHub, press Revert, then merge the pull request GitHub opens. You can also press Undo again.`,
-            'GC merges nothing by itself in this repository until you start it again on FOR YOU.',
-          ].join('\n'),
+          title,
+          detail: [...lines, 'Pressing Undo stopped GC merging by itself in this repository until you start it again on FOR YOU.'].join('\n'),
         });
-        throw error;
+        throw new AutoMergeUndoFailed(title, lines, error);
       }
       this.ledger.appendCustomEvent({
         kind: AUTO_MERGE_UNDO_OPENED_EVENT, jobId,
@@ -1312,11 +1339,11 @@ export class AutoMerger implements AutoMergeStep {
         detail: [
           revert.url,
           `It reverts ${url!}. GC never merges it: merge it yourself on GitHub, or close it to keep the change.`,
-          'GC merges nothing by itself in this repository until you start it again on FOR YOU.',
+          'Pressing Undo stopped GC merging by itself in this repository until you start it again on FOR YOU.',
         ].join('\n'),
       });
       this.ledger.resolveNotificationById(notificationId, 'undo');
-      this.ledger.resolveNotificationById(`${AUTO_MERGE_UNDO_FAILED_NOTICE}:${jobId}:${head}`, 'undo');
+      this.ledger.resolveNotificationsByIdPrefix(`${AUTO_MERGE_UNDO_FAILED_NOTICE}:${jobId}:${head}:`, 'undo');
       this.log('info', 'automatic merge: the owner pressed Undo; GitHub opened the revert', { job: jobId, pr: parsed.number, revert: revert.number });
       return { revertNumber: revert.number, revertUrl: revert.url, already: found };
     } finally {

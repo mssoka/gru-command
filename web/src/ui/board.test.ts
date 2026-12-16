@@ -6701,14 +6701,26 @@ describe('#712: Undo on a merge GC made, and why a ready pull request waits', ()
   });
 
   it('a refusal shows the server\'s words and the button can be pressed again', async () => {
-    const undoAutoMerge = vi.fn(() => Promise.reject(new BoardApiError('/api/merge/undo', 502, 'github_failed', 'GitHub did not open the revert: down. GC stays stopped in this repository.')));
+    const undoAutoMerge = vi.fn(() => Promise.reject(new BoardApiError('/api/merge/undo', 502, 'github_failed', 'GitHub did not open a revert of acme/app PR #7. GC stays stopped in this repository.')));
     const view = new BoardView(() => {}, undoClient(undoAutoMerge));
     view.render(snapshot({ notifications: [notification(merged, { kind: 'merge.auto-merged', routing: 'fyi', severity: 'info' })] }));
     const button = document.querySelector<HTMLButtonElement>('.board-notification__undo-button')!;
     button.click();
     button.click();
-    await vi.waitFor(() => expect(document.querySelector('.board-notification__undo-note')?.textContent).toBe('GitHub did not open the revert: down. GC stays stopped in this repository.'));
+    await vi.waitFor(() => expect(document.querySelector('.board-notification__undo-note')?.textContent).toBe('GitHub did not open a revert of acme/app PR #7. GC stays stopped in this repository.'));
     expect(button.disabled).toBe(false);
+  });
+
+  it('a failure with no words from the server says GC could not tell whether a revert exists', async () => {
+    const undoAutoMerge = vi.fn(() => Promise.reject(new Error('the network is down')));
+    const view = new BoardView(() => {}, undoClient(undoAutoMerge));
+    view.render(snapshot({ notifications: [notification(merged, { kind: 'merge.auto-merged', routing: 'fyi', severity: 'info' })] }));
+    const button = document.querySelector<HTMLButtonElement>('.board-notification__undo-button')!;
+    // The first press asks for a second one.
+    button.click();
+    button.click();
+    await vi.waitFor(() => expect(document.querySelector('.board-notification__undo-note')?.textContent)
+      .toBe('GC could not tell whether a revert exists: look on GitHub, or press Undo again.'));
   });
 
   it('only an open notice of a merge GC made offers Undo', () => {

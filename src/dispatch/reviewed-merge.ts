@@ -10,6 +10,8 @@ import {
   GhApiError,
   ghApiJson,
   ghApiWriteJson,
+  ghHttpStatus,
+  GhTimeoutError,
   repoFullName,
   type GhCommandRunner,
   type RepoRef,
@@ -285,6 +287,49 @@ export function mainChecksOutcome(
   return sinceMergeMs >= MAIN_CHECKS_LIMIT_MS ? 'undecided' : null;
 }
 
+/** GitHub refused to revert a pull request, for a reason it named: no revert
+ * was opened. `sentence` says why, for the owner. */
+export class RevertRefusedError extends GhApiError {
+  readonly sentence: string;
+
+  constructor(label: string, sentence: string) {
+    super(`${label}: ${sentence}`);
+    this.name = 'RevertRefusedError';
+    this.sentence = sentence;
+  }
+}
+
+/**
+ * What GitHub said when a call failed, in its own words (review L-e): the
+ * line gh printed from GitHub's answer, without gh's prefix, the HTTP code or
+ * a documentation link; null when GitHub said nothing GC can quote (gh did
+ * not run, the answer came too late, or it could not be read).
+ */
+export function githubSentence(error: unknown): string | null {
+  if (error instanceof RevertRefusedError) return error.sentence;
+  if (!(error instanceof GhApiError) || error instanceof GhTimeoutError || error.causeText === null) return null;
+  // Only an answer gh got from GitHub: gh ran and exited with an error.
+  if (!/ exited \d+: /u.test(error.message)) return null;
+  const line = error.causeText.split('\n').map((part) => part.trim()).find((part) => part !== '') ?? '';
+  let sentence = line.replace(/^(?:gh: |GraphQL: |HTTP \d{3}: )/u, '');
+  for (let before = ''; before !== sentence;) {
+    before = sentence;
+    sentence = sentence.replace(/\s*\((?:HTTP \d{3}|https?:\/\/[^)\s]*|[A-Za-z][\w.]*)\)\s*$/u, '').trim();
+  }
+  return sentence === '' ? null : sentence.slice(0, 200);
+}
+
+/** Whether a failed revert request left no revert behind for sure: GitHub
+ * refused it in an answer GC read. A late answer, one that could not be
+ * read, or GitHub's own fault (5xx) may have opened one anyway. */
+export function revertSurelyMissing(error: unknown): boolean {
+  if (error instanceof RevertRefusedError) return true;
+  // gh names the status as `… (HTTP 502)` or `HTTP 502: …`.
+  const leading = error instanceof GhApiError && error.causeText !== null ? /^HTTP (\d{3}):/mu.exec(error.causeText) : null;
+  const status = ghHttpStatus(error) ?? (leading === null ? null : Number(leading[1]));
+  return githubSentence(error) !== null && (status === null || status < 500);
+}
+
 /** Whether a merge GC made was found gone from the main branch (review F1). */
 export function mergeLost(ledger: Pick<LedgerApi, 'latestEventByPayloadField'>, merge: RecordedAutoMerge): boolean {
   return ledger.latestEventByPayloadField(AUTO_MERGE_LOST_EVENT, 'merged_seq', String(merge.seq)) !== null;
@@ -378,7 +423,7 @@ export function stopDecision(repoName: string, reason: AutoMergeStopReason): Not
       {
         id: AUTO_MERGE_START_AGAIN,
         label: 'Start again',
-        consequence: `GC merges by itself in ${repoName} again, under the same rules, starting with the pull requests that waited.`,
+        consequence: `GC merges by itself in ${repoName} again, under the same rules. A pull request behind the main branch, as one is after a revert merges, must be updated first.`,
       },
     ],
     discussion: false,
@@ -673,8 +718,8 @@ export class GhReviewedApi implements GhReviewedPort {
     }));
     const pull = record(record(record(found?.['data'])?.['repository'])?.['pullRequest']);
     const id = pull?.['id'];
-    if (typeof id !== 'string' || id === '') throw new GhApiError(`${label}: GitHub names no such pull request`);
-    if (pull?.['merged'] !== true) throw new GhApiError(`${label}: the pull request is not merged`);
+    if (typeof id !== 'string' || id === '') throw new RevertRefusedError(label, 'GitHub knows no such pull request');
+    if (pull?.['merged'] !== true) throw new RevertRefusedError(label, 'GitHub says the pull request is not merged');
     const made = record(await ghApiWriteJson(this.run, this.binary, label, input.repo.host, 'POST', 'graphql', {
       query: 'mutation($id: ID!) { revertPullRequest(input: { pullRequestId: $id }) { revertPullRequest { number url } } }',
       id,

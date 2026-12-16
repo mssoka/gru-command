@@ -20,6 +20,7 @@ import {
 import {
   GhApiError,
   GhCliApi,
+  GhTimeoutError,
   repoFullName,
   type GhCheckRun,
   type GhCommandRunner,
@@ -46,6 +47,7 @@ import {
   AUTO_MERGE_UNDO_OPENED_EVENT,
   currentStop,
   GhReviewedApi,
+  githubSentence,
   mainChecksOutcome,
   MAIN_CHECKS_LIMIT_MS,
   NOTHING_RAN_AFTER_MS,
@@ -185,10 +187,11 @@ class FakeHost implements GhMergePort, GhReviewedPort {
     return { merged: true, sha: this.mergeCommits.shift() ?? MERGE_COMMIT, message: 'merged' };
   }
 
-  existingRevert: { readonly number: number; readonly url: string } | null = null;
+  existingRevert: { readonly number: number; readonly url: string } | Error | null = null;
 
   async findRevertPull(input: { readonly repo: RepoRef; readonly number: number }): Promise<{ readonly number: number; readonly url: string } | null> {
     this.calls.push(`find reverts #${input.number}`);
+    if (this.existingRevert instanceof Error) throw this.existingRevert;
     return this.existingRevert;
   }
 
@@ -401,6 +404,8 @@ describe('a pull request Perkins passed in a "reviewed" repository', () => {
     expect(notice?.title).toBe('GC merged acme/app PR #7 by itself (code Perkins passed)');
     expect(notice?.detail).toContain('- src/app.ts: changed');
     expect(notice?.detail).toContain('Undo opens a pull request that reverts this one');
+    // What happens when nothing runs on the merge is said too (review L-e).
+    expect(notice?.detail).toContain('GC merges nothing else here until the checks on this merge pass, or until ten minutes pass with nothing running on it; if they fail within the hour, it stops and asks you.');
   });
 
   it('needs no card and no first day: writing the line is the answer, and it is announced once in the feed', async () => {
@@ -719,6 +724,10 @@ describe('one at a time: the next merge waits for the checks on GC\'s last one',
     const card = r.ledger.getNotification(stopCardId(stop!.seq));
     expect(card).toMatchObject({ routing: 'needs-owner', kind: 'merge.auto-stopped', title: 'GC stopped merging by itself in app' });
     expect(card?.decision?.options.map((option) => option.id)).toEqual([AUTO_MERGE_START_AGAIN]);
+    // Pull requests that waited do not merge at once: one behind the main
+    // branch must be updated first (review L-e).
+    expect(card?.decision?.options[0]?.consequence).toBe(
+      'GC merges by itself in app again, under the same rules. A pull request behind the main branch, as one is after a revert merges, must be updated first.');
     // What the card says is true in either setting: a new "low-risk" line
     // lifts the stop at once and GC still merges documentation and tests.
     expect(card?.decision?.question).toBe('Should GC start merging by itself in app again?');
@@ -1179,6 +1188,8 @@ describe('Undo', () => {
     expect(currentStop(r.ledger, REPO)?.payload).toMatchObject({ reason: 'undo' });
     expect(allEvents(r.ledger, AUTO_MERGE_UNDO_OPENED_EVENT)).toEqual([expect.objectContaining({ revert_pr: 99, pr: 7 })]);
     expect(notices(r.ledger, 'merge.auto-undo')[0]?.title).toBe('GC opened PR #99, which reverts acme/app PR #7: merge it to undo the change');
+    // True after "Start again" too (review round 2, L1 of what waits).
+    expect(notices(r.ledger, 'merge.auto-undo')[0]?.detail?.split('\n').at(-1)).toBe('Pressing Undo stopped GC merging by itself in this repository until you start it again on FOR YOU.');
     expect(r.ledger.getNotification(id)?.resolvedAt).not.toBeNull();
     expect(await merger.undo(id)).toEqual({ revertNumber: 99, revertUrl: prUrl(99), already: true });
     expect(r.host.calls.filter((call) => call.startsWith('revert'))).toHaveLength(1);
@@ -1186,21 +1197,72 @@ describe('Undo', () => {
     expect(r.host.merges()).toEqual(['merge #7']);
   });
 
-  it('a GitHub failure is recorded, the repository stays stopped, and a row says no revert exists until one does', async () => {
+  it('a revert GitHub refused is recorded, the repository stays stopped, and each failure leaves its own unseen row quoting GitHub', async () => {
     const r = rig();
     const { merger, id } = await merged(r);
-    r.host.revertAnswer = new GhApiError('revert: refused');
-    await expect(merger.undo(id)).rejects.toThrow('revert: refused');
-    expect(allEvents(r.ledger, AUTO_MERGE_UNDO_FAILED_EVENT)).toEqual([expect.objectContaining({ pr: 7, message: 'revert: refused' })]);
+    const stderr = 'GraphQL: Pull request is not revertible (revertPullRequest)';
+    r.host.revertAnswer = new GhApiError(`revert acme/app#7: gh exited 1: ${stderr}`, stderr);
+    await expect(merger.undo(id)).rejects.toThrow('not revertible');
+    expect(allEvents(r.ledger, AUTO_MERGE_UNDO_FAILED_EVENT)).toEqual([expect.objectContaining({ pr: 7, message: `revert acme/app#7: gh exited 1: ${stderr}` })]);
     expect(currentStop(r.ledger, REPO)).not.toBeNull();
     expect(r.ledger.getNotification(id)?.resolvedAt).toBeNull();
-    const missing = r.ledger.getNotification(`merge.auto-undo-missing:job-1:${H}`);
-    expect(missing).toMatchObject({ routing: 'fyi', severity: 'error', resolvedAt: null, title: 'No revert exists for acme/app PR #7: GitHub did not open it' });
-    expect(missing?.detail).toContain(`To undo it by hand, open ${prUrl(7)} on GitHub, press Revert, then merge the pull request GitHub opens.`);
-    // A second press that works ends the row.
+    const [missing] = notices(r.ledger, 'merge.auto-undo-missing');
+    expect(missing).toMatchObject({ resolvedAt: null, title: 'GitHub did not open a revert of acme/app PR #7' });
+    expect(r.ledger.getNotification(missing!.id)).toMatchObject({ routing: 'fyi', severity: 'error' });
+    expect(missing?.detail?.split('\n')).toEqual([
+      'GitHub said: "Pull request is not revertible".',
+      `To undo it by hand, open ${prUrl(7)} on GitHub, press Revert, then merge the pull request GitHub opens. You can also press Undo again.`,
+      'Pressing Undo stopped GC merging by itself in this repository until you start it again on FOR YOU.',
+    ]);
+    // Seen, then a second failure: a new unseen row (review M2).
+    r.ledger.ackNotification(missing!.id, 'web');
+    await expect(merger.undo(id)).rejects.toThrow('not revertible');
+    const rows = notices(r.ledger, 'merge.auto-undo-missing');
+    expect(rows).toHaveLength(2);
+    expect(rows.filter((row) => r.ledger.getNotification(row.id)?.ackedAt === null)).toHaveLength(1);
+    // A press that works ends every row.
     r.host.revertAnswer = { number: 99, url: prUrl(99) };
     await merger.undo(id);
-    expect(r.ledger.getNotification(`merge.auto-undo-missing:job-1:${H}`)).toMatchObject({ resolvedBy: 'undo' });
+    expect(rows.map((row) => r.ledger.getNotification(row.id)?.resolvedBy)).toEqual(['undo', 'undo']);
+  });
+
+  it('a lookup or a late answer that failed says GC could not tell whether a revert exists', async () => {
+    const r = rig();
+    const { merger, id } = await merged(r);
+    // The lookup for an existing revert failed: nothing was asked of GitHub yet.
+    const stderr = 'gh: Not Found (HTTP 404)';
+    r.host.existingRevert = new GhApiError(`find reverts: gh exited 1: ${stderr}`, stderr);
+    await expect(merger.undo(id)).rejects.toThrow('Not Found');
+    // The revert request got no answer in time.
+    r.host.existingRevert = null;
+    r.host.revertAnswer = new GhTimeoutError('revert acme/app#7: gh is unavailable (timed out)', 'timed out');
+    await expect(merger.undo(id)).rejects.toThrow('timed out');
+    // GitHub's own fault may have opened it anyway.
+    const failing = 'HTTP 502: Bad Gateway (https://api.github.com/graphql)';
+    r.host.revertAnswer = new GhApiError(`revert acme/app#7: gh exited 1: ${failing}`, failing);
+    await expect(merger.undo(id)).rejects.toThrow('Bad Gateway');
+    // In failure order: each id ends with its failure's event number.
+    const rows = [...notices(r.ledger, 'merge.auto-undo-missing')].sort((left, right) => Number(left.id.split(':').at(-1)) - Number(right.id.split(':').at(-1)))
+      .map((row) => [row.title, row.detail?.split('\n')[0]]);
+    expect(rows).toEqual([
+      ['GC could not tell whether a revert of acme/app PR #7 exists', 'GitHub said: "Not Found".'],
+      ['GC could not tell whether a revert of acme/app PR #7 exists', 'GitHub did not answer in time, or GC could not read its answer.'],
+      ['GC could not tell whether a revert of acme/app PR #7 exists', 'GitHub said: "Bad Gateway".'],
+    ]);
+    expect(notices(r.ledger, 'merge.auto-undo-missing')[0]?.detail).toContain(`Look on GitHub for a pull request that reverts ${prUrl(7)}; if there is none, press Undo again`);
+  });
+
+  it('quotes GitHub\'s own sentence, never gh\'s raw error', () => {
+    const said = (stderr: string, message = `x: gh exited 1: ${stderr}`): string | null => githubSentence(new GhApiError(message, stderr));
+    expect(said('gh: Resource not accessible by integration (HTTP 403)')).toBe('Resource not accessible by integration');
+    expect(said('HTTP 422: Validation Failed (https://docs.github.com/rest)\n{"message":"x"}')).toBe('Validation Failed');
+    expect(said('GraphQL: Could not resolve to a PullRequest with the number of 7. (repository.pullRequest)')).toBe('Could not resolve to a PullRequest with the number of 7.');
+    expect(said('   ')).toBeNull();
+    // gh did not run, or the answer was late: GitHub said nothing.
+    expect(said('spawn gh ENOENT', 'x: gh is unavailable (spawn gh ENOENT)')).toBeNull();
+    expect(githubSentence(new GhTimeoutError('x: gh exited 1: late', 'late'))).toBeNull();
+    expect(githubSentence(new GhApiError('x: the answer carries no list'))).toBeNull();
+    expect(githubSentence(new Error('x'))).toBeNull();
   });
 
   it('a revert made by hand after a failed Undo ends its row, and stops nothing again', async () => {
@@ -1208,13 +1270,14 @@ describe('Undo', () => {
     const { merger, id } = await merged(r);
     r.host.revertAnswer = new GhApiError('revert: refused');
     await expect(merger.undo(id)).rejects.toThrow('revert: refused');
+    const [row] = notices(r.ledger, 'merge.auto-undo-missing');
     const stop = currentStop(r.ledger, REPO)!;
     r.ledger.recordNotificationDecision(stopCardId(stop.seq), AUTO_MERGE_START_AGAIN, 'web');
     merger.beginPass();
     r.host.branchCommits = [{ sha: NEW_TIP, message: `Revert "Merge pull request #7"\n\nThis reverts commit ${MERGE_COMMIT}.` }];
     const second = seedReady(r.ledger, { jobId: 'job-2', number: 8, head: H2 });
     await consider(merger, second, openPull(second, { headSha: H2 }));
-    expect(r.ledger.getNotification(`merge.auto-undo-missing:job-1:${H}`)).toMatchObject({ resolvedBy: 'revert-found' });
+    expect(r.ledger.getNotification(row!.id)).toMatchObject({ resolvedBy: 'revert-found' });
     expect(currentStop(r.ledger, REPO)).toBeNull();
     expect(r.host.merges()).toEqual(['merge #7', 'merge #8']);
   });
