@@ -1,12 +1,16 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { BoardEngine } from '../src/board/engine.js';
 import { BriefingReviewError } from '../src/briefing-review/types.js';
+import { DEFAULT_MERGE_CONFIG, type MergeConfig } from '../src/config.js';
+import { AUTO_MERGE_LEFT_EVENT, AUTO_MERGE_MERGED_EVENT, AutoMerger, autoMergeHasHead } from '../src/dispatch/auto-merge.js';
+import type { GhMergePort, GhPull, RepoRef, TrackedLane } from '../src/dispatch/github-poll.js';
+import { LANE_BASE_BRANCH_EVENT } from '../src/dispatch/worktree-port.js';
 import { GruAwareness } from '../src/chat/awareness.js';
 import { PipelineService } from '../src/dispatch/pipeline.js';
 import { EventBus } from '../src/events/bus.js';
@@ -16,6 +20,7 @@ import type { Heist } from '../src/intake/types.js';
 import { jobTokenRouteGate } from '../src/job-token.js';
 import { LedgerApi } from '../src/ledger/api.js';
 import { LedgerDb } from '../src/ledger/db.js';
+import { NotificationCenter } from '../src/notifications/center.js';
 import { createBuildHandoff } from '../src/plans/build-handoff.js';
 import { createBuildStatusReader } from '../src/plans/build-status-reader.js';
 import type { BuildStatus, BuildSummary, HeistStatus } from '../src/plans/build-status-types.js';
@@ -37,6 +42,7 @@ const TOKEN = 'build-status-test-token';
 const REPO = 'pantry';
 const SHA = 'aaaa1111bbbb2222cccc3333dddd4444eeee5555';
 const ALL = ['shared-list', 'barcode-scanning', 'quick-add', 'live-updates', 'offline-ticks'];
+const GITHUB: RepoRef = { host: 'github.com', owner: 'example', repo: 'pantry' };
 const cleanups: (() => void)[] = [];
 afterEach(() => { for (const cleanup of cleanups.splice(0)) cleanup(); });
 
@@ -93,9 +99,8 @@ async function fixture() {
   const approval = new IntakeApprovalService({ intake, ledger, pipeline });
   const repoPathOf = (name: string): string | null => managedRepoPathByName(workspace, [REPO], name);
   const build = createBuildHandoff({ ledger, intake, approval, pipeline, repoPath: repoPathOf, busy: () => null });
-  // Heists GC merges by itself (#709), by job id.
-  const merging = new Set<string>();
-  const status = createBuildStatusReader({ ledger, bus, repoPath: repoPathOf, mergesItself: (jobId) => merging.has(jobId) });
+  // As the service wires it: a head GC merges by itself (#709) is GC's.
+  const status = createBuildStatusReader({ ledger, bus, repoPath: repoPathOf, mergesItself: (jobId, sha) => autoMergeHasHead(ledger, jobId, sha, Date.now()) });
   const plans = createPlanServer({
     config: { auth: { token: TOKEN }, managedRepos: [REPO] },
     ledger,
@@ -191,7 +196,7 @@ async function fixture() {
       },
     });
   };
-  return { root, db, bus, ledger, pipeline, status, repoPathOf, gate, refuse, merging, call, agreedPlan, approve, read, settle, jobOf, prUrl, openPr, pass, base };
+  return { root, repoPath, db, bus, ledger, pipeline, status, repoPathOf, gate, refuse, call, agreedPlan, approve, read, settle, jobOf, prUrl, openPr, pass, base };
 }
 
 type Fixture = Awaited<ReturnType<typeof fixture>>;
@@ -266,24 +271,58 @@ describe('how a plan\'s build stands, from the records a heist leaves as it goes
     expect(merged.lines[0]).toBe('1 of 5 heists merged.');
   });
 
-  it('says a heist GC merges by itself is being merged, never that it waits for the owner (#709)', async () => {
+  it('says a heist whose pull request changes only tests is being merged once GC merges it by itself, never that it waits for the owner, as FOR YOU does (#709)', async () => {
     const h = await fixture();
     const planId = h.agreedPlan();
     await h.approve(planId, ALL);
     await h.settle(2);
     const shared = h.jobOf('shared-list');
-    h.ledger.setJobStatus(shared, 'working');
-    h.pass(shared, h.openPr(shared));
+    const pr = readyForMerge(h, shared, { 'test/shared-list.test.ts': 'it.todo("shares the list");\n' });
+    const board = new BoardEngine({ ledger: h.ledger, bus: h.bus });
+    // Perkins passed and GC has not decided yet: the owner is offered it, here and on FOR YOU.
     expect(heist(await h.read(planId), 'shared-list').state).toBe('ready-to-merge');
-    h.merging.add(shared);
-    // The job records a newer event, as GC's merge does.
-    h.ledger.appendCustomEvent({ kind: 'auto-merge.test-marker', jobId: shared, payload: {} });
+    expect(board.snapshot().ownerPrs?.map((row) => row.jobId)).toEqual([shared]);
+
+    await considerMerge(h, pr, { auto: 'low-risk', autoExplicit: true, repos: {} });
+    expect(h.ledger.listJobEvents(shared, { limit: 100 }).filter((event) => event.kind === AUTO_MERGE_MERGED_EVENT)).toHaveLength(1);
+    const merging = await h.read(planId);
+    expect(heist(merging, 'shared-list')).toMatchObject({ state: 'merging', words: 'Passed: GC is merging it', prUrl: pr.url });
+    expect(heist(merging, 'live-updates').words).toBe('Waiting on Shared list');
+    expect(merging.summary.ready).toBe(0);
+    expect(merging.lines).toContain('Shared list passed; GC is merging it.');
+    expect(merging.lines.join(' ')).not.toContain('for you to merge');
+    expect(board.snapshot().ownerPrs ?? []).toEqual([]);
+    // GitHub's merge reaches the ledger as the pull request merged.
+    h.ledger.setJobStatus(shared, 'merged');
+    expect(heist(await h.read(planId), 'shared-list').state).toBe('merged');
+    // The service asks the same question as this fixture and FOR YOU.
+    const main = readFileSync(new URL('../src/main.ts', import.meta.url), 'utf8');
+    expect(main).toContain('\n    mergesItself: (jobId, sha) => autoMergeHasHead(ledger, jobId, sha, Date.now()),\n');
+  });
+
+  it('says ready for you to merge while GC only waits or is stopped, as FOR YOU does (#709)', async () => {
+    const h = await fixture();
+    const planId = h.agreedPlan();
+    await h.approve(planId, ALL);
+    await h.settle(2);
+    const board = new BoardEngine({ ledger: h.ledger, bus: h.bus });
+    // The first day: GC asks the owner on FOR YOU and waits a day after the
+    // board first showed the card.
+    const shared = h.jobOf('shared-list');
+    const sharedPr = readyForMerge(h, shared, { 'test/shared-list.test.ts': 'it.todo("shares the list");\n' });
+    await considerMerge(h, sharedPr, DEFAULT_MERGE_CONFIG);
+    // Stopped: automatic merging is off.
+    const scanning = h.jobOf('barcode-scanning');
+    const scanningPr = readyForMerge(h, scanning, { 'test/scanning.test.ts': 'it.todo("scans");\n' });
+    await considerMerge(h, scanningPr, { auto: 'off', autoExplicit: true, repos: {} });
+    const left = (jobId: string): unknown[] => h.ledger.listJobEvents(jobId, { limit: 100 }).filter((event) => event.kind === AUTO_MERGE_LEFT_EVENT).map((event) => (event.payload as { reason: unknown }).reason);
+    expect([left(shared), left(scanning)]).toEqual([['first_day'], ['auto_off']]);
     const status = await h.read(planId);
-    expect(heist(status, 'shared-list')).toMatchObject({ state: 'merging', words: 'Passed: GC is merging it' });
-    expect(heist(status, 'live-updates').words).toBe('Waiting on Shared list');
-    expect(status.summary.ready).toBe(0);
-    expect(status.lines).toContain('Shared list passed; GC is merging it.');
-    expect(status.lines.join(' ')).not.toContain('for you to merge');
+    expect(heist(status, 'shared-list')).toMatchObject({ state: 'ready-to-merge', words: 'Ready for you to merge', prUrl: sharedPr.url });
+    expect(heist(status, 'barcode-scanning')).toMatchObject({ state: 'ready-to-merge', prUrl: scanningPr.url });
+    expect(status.summary.ready).toBe(2);
+    expect(status.lines).toContain(`Shared list is ready for you to merge: ${sharedPr.url}.`);
+    expect(board.snapshot().ownerPrs?.map((row) => row.jobId).sort()).toEqual([shared, scanning].sort());
   });
 
   it('says why a heist failed, in plain words: no minion would start, cancelled, set aside, closed unmerged, ended with nothing to merge', async () => {
@@ -607,6 +646,73 @@ describe('what reading the build costs', () => {
     expect(calls()).toEqual({ listPlanBuildApprovalsOf: 2, listApprovedIntakeReviews: 20, getPlanBlueprint: 20, pipelineEntryStatuses: 2, jobsByIds: 2, latestJobEventSeqs: 2, listRounds: 3 });
   }, 90_000); // twenty real approvals through intake take a few seconds
 });
+
+/** A pull request Perkins passed on its exact head, as the real flow leaves
+ * it: a commit on the lane's branch that changes `files`, the lane's base
+ * recorded, the job in review with its PR, a complete whole-change READY on
+ * the head, and the branch read open, clean and green. */
+function readyForMerge(h: Fixture, jobId: string, files: Readonly<Record<string, string>>): { readonly url: string; readonly lane: TrackedLane; readonly pull: GhPull } {
+  const main = git(h.repoPath, 'rev-parse', '--abbrev-ref', 'HEAD');
+  const base = git(h.repoPath, 'rev-parse', 'HEAD');
+  const branch = `gru/${jobId}`;
+  git(h.repoPath, 'checkout', '-q', '-b', branch);
+  for (const [path, text] of Object.entries(files)) {
+    mkdirSync(join(h.repoPath, dirname(path)), { recursive: true });
+    writeFileSync(join(h.repoPath, path), text);
+  }
+  git(h.repoPath, 'add', '.');
+  git(h.repoPath, 'commit', '-q', '-m', 'tests');
+  const head = git(h.repoPath, 'rev-parse', 'HEAD');
+  git(h.repoPath, 'checkout', '-q', main);
+  const number = h.ledger.listJobs().findIndex((job) => job.id === jobId) + 7;
+  const url = `https://github.com/${GITHUB.owner}/${GITHUB.repo}/pull/${number}`;
+  const laneId = `lane-${jobId}`;
+  h.ledger.registerWorktree({ id: laneId, kind: 'job', repoPath: h.repoPath, repoName: REPO, path: join(h.root, 'lanes', jobId), branch, sha: base, jobId });
+  h.ledger.appendCustomEvent({ kind: LANE_BASE_BRANCH_EVENT, jobId, payload: { id: laneId, base_branch: main, base_sha: base } });
+  h.ledger.setJobStatus(jobId, 'working');
+  h.ledger.setJobPr(jobId, url);
+  h.ledger.setJobStatus(jobId, 'in-review');
+  const round = h.ledger.addRound({ jobId, targetRef: head });
+  h.ledger.setRoundStatus(round.id, 'live');
+  h.ledger.appendCustomEvent({
+    kind: 'round.perkins-review', roundId: round.id, jobId,
+    payload: { canonicalVerdict: 'READY TO MERGE', blockers: 0, complete: true, headMoved: false, reviewScope: 'whole', targetSha: head },
+  });
+  h.ledger.setRoundVerdict(round.id, 'approved');
+  h.ledger.setRoundStatus(round.id, 'verdict-posted');
+  h.ledger.appendCustomEvent({
+    kind: 'github.branch-state', jobId,
+    payload: {
+      repo: `${GITHUB.owner}/${GITHUB.repo}`, branch, sha: head, merged: false, pr_open: true, mergeable_state: 'clean', pr_number: number, pr_url: url,
+      merge_commit_sha: null, ci: { sha: head, status: 'green', signature: '', failures: [], checks: ['ci'] },
+    },
+  });
+  return {
+    url,
+    lane: { jobId, repo: GITHUB, branch, prNumber: number, prUrl: url },
+    pull: { number, headRef: branch, headSha: head, state: 'open', merged: false, mergeableState: 'clean', mergeCommitSha: null, url, draft: false, baseRef: main, defaultBranch: main },
+  };
+}
+
+/** One pass of GC's automatic merging over the pull request, with GitHub
+ * answering: checks green, no reviews, the merge base, and the merge done.
+ * The classifier is the real one, reading the commit in the repository. */
+async function considerMerge(h: Fixture, pr: { readonly lane: TrackedLane; readonly pull: GhPull }, config: MergeConfig): Promise<void> {
+  const base = git(h.repoPath, 'rev-parse', `${pr.pull.headSha}^`);
+  const host: GhMergePort = {
+    readHeadChecks: async () => ({ checkRuns: [{ name: 'ci', status: 'completed', conclusion: 'success', url: null }], checkRunTotal: 1, statuses: [], statusTotal: 0 }),
+    listPullReviews: async () => [],
+    mergeBase: async () => ({ mergeBase: base, targetTip: base }),
+    mergePull: async () => ({ merged: true, sha: 'e'.repeat(40), message: 'Pull Request successfully merged' }),
+  };
+  const merger = new AutoMerger({
+    ledger: h.ledger, notifications: new NotificationCenter({ ledger: h.ledger, bus: h.bus }), host,
+    config: () => config, managedRepos: () => [REPO],
+    repoNameFor: (path) => (path === h.repoPath ? REPO : null),
+    laneRemote: () => ({ ...GITHUB }),
+  });
+  await merger.consider(merger.beginPass(), { lane: pr.lane, pull: pr.pull, call: async (_label, work) => work(), callsLeft: () => 50 });
+}
 
 /** Count calls to the ledger's reads the status makes. */
 function countCalls(h: Fixture, names: readonly string[]): () => Record<string, number> {
