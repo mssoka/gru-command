@@ -1239,12 +1239,17 @@ reply to her Blueprint write, so she can fix them; nothing is ever cut.
   minions in one piece: shorten the Blueprint."
 - `blueprint`: the copy is over 160 KiB: the copy is held. "The Blueprint
   is too long to put in the repository as one file: shorten it."
-- `approval`: all heists together are over intake's 2 MiB per approval.
-  It holds nothing: the owner approves in parts. "Together the heists
-  carry more of the plan than GC hands over in one approval: approve them
-  in parts." Ticked all at once, the approval is refused in those words
-  (`build_too_large`, 413). The largest plan the Blueprint's limits allow
-  (`largestBuildDocument`, 30 heists) goes in two approvals.
+- `approval`: all heists that fit their own limit, with the copy, are
+  over intake's 2 MiB per approval. It holds nothing: the owner approves
+  in parts. "Together the heists carry more of the plan than GC hands over
+  in one approval: approve them in parts." GC measures it with intake's
+  own `freezeDecision`, on the version as the press will read it, with the
+  real workflow and repository path and ids of the real length, so the
+  press refuses exactly what the view calls too large, in those words
+  (`build_too_large`, 413), and takes what is a byte under. A plan with no
+  repository yet shows no `approval` limit: only the press measures it.
+  The largest plan the Blueprint's limits allow (`largestBuildDocument`,
+  30 heists) goes in two approvals.
 
 **Approvals over the years.** Each approval has an intake id of its own,
 `<planId>.<approvalId>`, so intake's bound of 4 096 decisions and 8 MiB
