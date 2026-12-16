@@ -439,10 +439,13 @@ describe('#712: whether GC merges code in a repository by itself', () => {
       ],
     });
     const labels = [...mount.querySelectorAll<HTMLElement>('.repo-row')].map((article) => article.querySelector<HTMLElement>('.repo-row__merge'));
-    expect(labels[0]?.textContent).toBe('Merges code Perkins passed by itself');
+    expect(labels[0]?.querySelector('summary')?.textContent).toBe('Merges code Perkins passed by itself');
     expect(labels[0]?.dataset.mergeState).toBe('reviewed');
-    expect(labels[0]?.title).toBe('Code that Perkins passed reaches your main branch without you reading it first.');
-    expect(labels[1]?.textContent).toBe('Automatic merges stopped');
+    // The reason is text in the row, not a hover-only title.
+    expect(labels[0]?.tagName).toBe('DETAILS');
+    expect(labels[0]?.querySelector('.repo-row__merge-detail')?.textContent).toBe('Code that Perkins passed reaches your main branch without you reading it first.');
+    expect(labels[0]?.title).toBe('');
+    expect(labels[1]?.querySelector('summary')?.textContent).toBe('Automatic merges stopped');
     expect(labels[1]?.classList.contains('repo-row__merge--stopped')).toBe(true);
     expect(labels[2]).toBeNull();
   });

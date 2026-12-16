@@ -6630,6 +6630,7 @@ describe('#712: Undo on a merge GC made, and why a ready pull request waits', ()
     expect(undoAutoMerge).not.toHaveBeenCalled();
     expect(button.textContent).toBe('Open a revert pull request');
     expect(document.querySelector('.board-notification__undo-note')?.textContent).toContain('you merge it');
+    expect(document.querySelector('.board-notification__undo-note')?.getAttribute('aria-live')).toBe('polite');
     button.click();
     expect(undoAutoMerge).toHaveBeenCalledWith(merged);
     await vi.waitFor(() => expect(document.querySelector('.board-notification__undo-note a')?.textContent).toBe('Revert pull request #99'));

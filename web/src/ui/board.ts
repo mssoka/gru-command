@@ -3910,6 +3910,9 @@ export class BoardView {
     button.dataset.actionId = `merge-undo:${notificationId}`;
     button.dataset.focusKey = `notif:${notificationId}:undo`;
     const note = el('span', 'board-notification__undo-note');
+    // What Undo did, or why it could not, is read out as it changes.
+    note.setAttribute('role', 'status');
+    note.setAttribute('aria-live', 'polite');
     let armed = false;
     button.addEventListener('click', () => {
       if (!this.snapshotIsCurrent || this.boardClient === null) return;

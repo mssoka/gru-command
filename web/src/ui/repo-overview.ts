@@ -238,9 +238,12 @@ export class RepoOverviewPanel {
     meta.append(ciNode);
     // #712: GC merges code here by itself, or has stopped doing so.
     if (row.merge !== undefined && row.merge !== null) {
-      const merge = el('span', `repo-row__merge repo-row__merge--${row.merge.state}`, row.merge.label);
-      merge.title = row.merge.detail;
+      // The reason opens under the label on a tap or a key, so a phone and a
+      // screen reader can read it (a title is hover-only).
+      const merge = document.createElement('details');
+      merge.className = `repo-row__merge repo-row__merge--${row.merge.state}`;
       merge.dataset.mergeState = row.merge.state;
+      merge.append(el('summary', 'repo-row__merge-label', row.merge.label), el('span', 'repo-row__merge-detail', row.merge.detail));
       meta.append(merge);
     }
 
