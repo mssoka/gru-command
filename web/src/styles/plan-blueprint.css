@@ -1,0 +1,459 @@
+/* ------------------------------------------------------------------ */
+/* The Blueprint page (#693 phase 2, step 2): the sections part in the */
+/* Plan room's Blueprint pane (web/src/ui/plan-blueprint.ts).          */
+/* Yellow is what Margo assumed; green is what the owner kept or       */
+/* decided. Motion is transform only, and none under reduced motion.   */
+/* ------------------------------------------------------------------ */
+
+.plan-bp { display: grid; gap: 16px; min-width: 0; }
+
+/* ── The revision picker and Compare ── */
+.plan-bp__bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding-bottom: 12px;
+  border-bottom: 2.5px dashed var(--line);
+}
+
+.plan-bp__pick,
+.plan-bp__against {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
+}
+
+.plan-bp__select {
+  font: inherit;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--ink);
+  background: var(--card);
+  border: var(--outline-thin);
+  border-radius: 10px;
+  padding: 4px 8px;
+  max-width: 100%;
+}
+
+.plan-bp__select:focus-visible,
+.plan-bp .pp-btn:focus-visible,
+.plan-bp__abtn:focus-visible,
+.plan-bp__idea:focus-visible,
+.plan-bp__input:focus-visible {
+  outline: 3px solid var(--rev);
+  outline-offset: 2px;
+}
+
+.plan-bp__comparebtn,
+.plan-bp__back,
+.plan-bp__cdone,
+.plan-bp__close {
+  font-size: 12px;
+  padding: 5px 12px;
+  border-width: 2.5px;
+  border-radius: 10px;
+  box-shadow: none;
+}
+
+.plan-bp__comparebtn[aria-pressed='true'] { background: var(--rev); color: var(--on-state); }
+
+.plan-bp__older {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  border: var(--outline-thin);
+  border-left: 8px solid var(--rev);
+  border-radius: var(--radius-md);
+  background: var(--soft);
+  padding: 9px 12px;
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.plan-bp__reading { margin: 0; color: var(--muted); font-size: 14px; }
+
+/* ── The blocks ── */
+.plan-bp__block { display: grid; gap: 8px; min-width: 0; }
+
+.plan-bp__title {
+  margin: 0;
+  font-size: 11px;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  font-weight: 800;
+  color: var(--faint);
+}
+
+.plan-bp__md { font-size: 14.5px; }
+
+/* ── Requirements: the id beside each, quietly; a dropped one struck in place ── */
+.plan-bp__reqs,
+.plan-bp__decs,
+.plan-bp__assumed,
+.plan-bp__ideas,
+.plan-bp__creqs {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+
+.plan-bp__req {
+  display: grid;
+  grid-template-columns: 2.6em minmax(0, 1fr) auto;
+  align-items: baseline;
+  column-gap: 6px;
+  row-gap: 8px;
+  font-size: 14.5px;
+}
+
+.plan-bp__req > .plan-bp__panel { grid-column: 1 / -1; }
+
+.plan-bp__rid {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--muted);
+}
+
+.plan-bp__req--dropped .plan-bp__rtext {
+  text-decoration: line-through;
+  text-decoration-thickness: 2px;
+  color: var(--muted);
+}
+
+.plan-bp__dropped { font-size: 10px; padding: 1px 8px; border-style: dashed; color: var(--muted); background: transparent; }
+
+/* ── What Margo assumed, where its words are ── */
+.plan-bp__assume {
+  background: var(--gru-soft);
+  color: var(--on-state);
+  border-radius: 6px;
+  padding: 0 4px;
+  font-weight: 700;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+  cursor: pointer;
+}
+
+/* Kept by the owner: still her words, with the owner's green under them. */
+.plan-bp__assume--kept { box-shadow: inset 0 -3px 0 var(--done); }
+.plan-bp__assume--open { outline: 2.5px solid var(--line); outline-offset: 1px; }
+.plan-bp__assume:focus-visible { outline: 3px solid var(--line); outline-offset: 2px; }
+
+/* ── Decisions ── */
+.plan-bp__dec {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 10px;
+  align-items: start;
+  font-size: 14px;
+}
+
+.plan-bp__tick {
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  border: 2px solid var(--line);
+  background: var(--done);
+  color: var(--on-state);
+  font-size: 12px;
+  font-weight: 900;
+}
+
+.plan-bp__dec-body { display: grid; gap: 1px; min-width: 0; }
+.plan-bp__dec-q { font-size: 14px; }
+.plan-bp__dec-a { color: var(--ink); }
+.plan-bp__dec-note { color: var(--muted); font-size: 12.5px; font-style: italic; }
+
+/* ── Assumed: the counter and one row each ── */
+.plan-bp__count { margin: 0; font-weight: 800; font-size: 14px; }
+
+.plan-bp__abtn {
+  font: inherit;
+  width: 100%;
+  text-align: left;
+  color: var(--ink);
+  background: var(--card);
+  border: var(--outline-thin);
+  border-left: 8px solid var(--gru-soft);
+  border-radius: var(--radius-md);
+  padding: 8px 11px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 10px;
+  cursor: pointer;
+  transition: transform 0.12s var(--ease-pop);
+}
+
+.plan-bp__abtn:hover { transform: translate(-1px, -1px); }
+.plan-bp__abtn[aria-expanded='true'] { border-left-color: var(--work); }
+.plan-bp__arow--kept .plan-bp__abtn { border-left-color: var(--done); }
+.plan-bp__asays { font-size: 14px; font-weight: 700; flex: 1 1 16em; min-width: 0; }
+.plan-bp__ahint { font-size: 12px; color: var(--muted); font-weight: 700; white-space: nowrap; }
+.plan-bp__akept,
+.plan-bp__kept { font-size: 11px; padding: 2px 10px; }
+
+.plan-bp__arow { display: grid; gap: 8px; }
+
+.plan-bp__legend,
+.plan-bp__hint,
+.plan-bp__same { margin: 0; color: var(--muted); font-size: 12.5px; }
+
+/* ── An assumption's panel ── */
+.plan-bp__panel {
+  border: var(--outline-thin);
+  border-radius: var(--radius-md);
+  background: var(--soft);
+  box-shadow: var(--shadow-card);
+  padding: 12px 14px;
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+  font-size: 14px;
+  animation: plan-bp-open 0.24s var(--ease-pop) both;
+}
+
+@keyframes plan-bp-open {
+  from { transform: translateY(-6px); }
+  to { transform: none; }
+}
+
+.plan-bp__panel-info { display: grid; gap: 8px; min-width: 0; }
+
+.plan-bp__panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.plan-bp__close { width: 32px; height: 32px; padding: 0; }
+
+.plan-bp__says {
+  margin: 0;
+  background: var(--gru-soft);
+  color: var(--on-state);
+  border: var(--outline-thin);
+  border-radius: 12px;
+  padding: 8px 11px;
+  font-size: 15px;
+  font-weight: 700;
+  outline: none;
+}
+
+.plan-bp__says:focus-visible { outline: 3px solid var(--line); outline-offset: 2px; }
+
+.plan-bp__where { margin: 0; font-size: 13px; color: var(--muted); }
+.plan-bp__where-on { font-weight: 800; color: var(--ink); }
+.plan-bp__line { color: var(--ink); }
+
+.plan-bp__quote {
+  background: var(--gru-soft);
+  color: var(--on-state);
+  border-radius: 5px;
+  padding: 0 3px;
+  font-weight: 700;
+}
+
+.plan-bp__keep,
+.plan-bp__acts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+
+.plan-bp__keepbtn { background: var(--done); color: var(--on-state); padding: 7px 16px; font-size: 13px; }
+
+.plan-bp__talk {
+  display: grid;
+  gap: 8px;
+  border-top: 2.5px dashed var(--line);
+  padding-top: 10px;
+}
+
+.plan-bp__talk[hidden] { display: none; }
+
+.plan-bp__input {
+  font: inherit;
+  font-size: 14px;
+  width: 100%;
+  min-height: 58px;
+  border: var(--outline-thin);
+  border-radius: var(--radius-sm);
+  background: var(--card);
+  color: var(--ink);
+  padding: 8px 11px;
+  resize: vertical;
+  box-sizing: border-box;
+}
+
+.plan-bp__change,
+.plan-bp__ask { padding: 7px 16px; font-size: 13px; }
+
+.plan-bp__status { margin: 0; font-size: 13px; font-weight: 700; color: var(--ink); }
+.plan-bp__status:empty { display: none; }
+.plan-bp__barstatus { color: var(--band-needs-you-ink); }
+
+/* ── Parked ideas: chips with a star ── */
+.plan-bp__ideas { display: flex; flex-wrap: wrap; gap: 8px; }
+.plan-bp__idea-item { display: flex; min-width: 0; max-width: 100%; }
+
+.plan-bp__idea {
+  font: inherit;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  max-width: 100%;
+  font-size: 13px;
+  font-weight: 700;
+  text-align: left;
+  color: var(--muted);
+  background: transparent;
+  border: 2.5px dashed var(--line);
+  border-radius: 999px;
+  padding: 4px 12px 4px 5px;
+  cursor: pointer;
+  transition: transform 0.12s var(--ease-pop);
+}
+
+.plan-bp__idea:hover:not(:disabled) { transform: translate(-1px, -1px); }
+.plan-bp__idea:disabled { cursor: default; }
+
+.plan-bp__idea--starred {
+  color: var(--ink);
+  background: var(--card);
+  border-style: solid;
+  box-shadow: var(--shadow-btn);
+}
+
+.plan-bp__star {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  border: 2px solid var(--line);
+  background: var(--card);
+  color: var(--ink);
+  font-size: 13px;
+  line-height: 1;
+}
+
+.plan-bp__idea--starred .plan-bp__star { background: var(--work); color: var(--on-state); }
+.plan-bp__idea[aria-busy='true'] .plan-bp__star { animation: plan-bp-pop 0.3s var(--ease-pop); }
+
+@keyframes plan-bp-pop {
+  0% { transform: scale(0.7); }
+  100% { transform: none; }
+}
+
+.plan-bp__idea-text { min-width: 0; overflow-wrap: anywhere; }
+
+/* ── Compare ── */
+.plan-bp__compare { display: grid; gap: 14px; min-width: 0; }
+
+.plan-bp__chead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+}
+
+.plan-bp__csum {
+  margin: 0;
+  font-weight: 800;
+  font-size: 14px;
+  border: var(--outline-thin);
+  border-left: 8px solid var(--rev);
+  border-radius: var(--radius-md);
+  background: var(--soft);
+  padding: 8px 12px;
+}
+
+.plan-bp__cpart { display: grid; gap: 6px; min-width: 0; }
+.plan-bp__cpart .plan-bp__title { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
+.plan-bp__cchip { font-size: 10px; padding: 1px 8px; letter-spacing: 0.04em; text-transform: none; color: var(--ink); }
+.plan-bp__cchip.pp-chip--done,
+.plan-bp__cchip.pp-chip--rev { color: var(--on-state); }
+.plan-bp__cchip--rewritten { background: var(--rev); color: var(--on-state); }
+
+.plan-bp__creq {
+  display: grid;
+  grid-template-columns: auto auto minmax(0, 1fr);
+  align-items: baseline;
+  gap: 6px 8px;
+}
+
+.plan-bp__creq > .plan-bp__pair { grid-column: 1 / -1; }
+
+.plan-bp__diff {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.plan-bp__ins {
+  background: var(--diff-ins-bg);
+  color: var(--diff-ins-ink);
+  text-decoration: none;
+  border-radius: 4px;
+  padding: 0 2px;
+}
+
+.plan-bp__del {
+  background: var(--diff-del-bg);
+  color: var(--diff-del-ink);
+  text-decoration: line-through;
+  border-radius: 4px;
+  padding: 0 2px;
+}
+
+.plan-bp__pair {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 10px;
+}
+
+.plan-bp__side {
+  display: grid;
+  gap: 4px;
+  align-content: start;
+  border: var(--outline-thin);
+  border-radius: 12px;
+  background: var(--soft);
+  padding: 8px 10px;
+  min-width: 0;
+}
+
+@media (max-width: 640px) {
+  .plan-bp__pair { grid-template-columns: minmax(0, 1fr); }
+  .plan-bp__req { grid-template-columns: 2.4em minmax(0, 1fr); }
+  .plan-bp__req > .plan-bp__dropped { grid-column: 2; justify-self: start; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .plan-bp__panel,
+  .plan-bp__idea[aria-busy='true'] .plan-bp__star { animation: none; }
+  .plan-bp__abtn,
+  .plan-bp__idea { transition: none; }
+  .plan-bp__abtn:hover,
+  .plan-bp__idea:hover:not(:disabled) { transform: none; }
+}

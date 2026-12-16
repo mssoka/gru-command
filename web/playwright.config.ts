@@ -139,6 +139,13 @@ export default defineConfig({
       use: { baseURL: `http://localhost:${PREVIEW_PORT}` },
     },
     {
+      // The Blueprint page (#693 phase 2): keep, change, stars and Compare
+      // against the mock's plan routes.
+      name: 'plan-blueprint',
+      testMatch: 'plan-blueprint.spec.ts',
+      use: { baseURL: `http://localhost:${PREVIEW_PORT}` },
+    },
+    {
       name: 'intake',
       testMatch: 'intake.spec.ts',
       use: { baseURL: `http://localhost:${REAL_PORT}` },

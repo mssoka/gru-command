@@ -24,7 +24,7 @@ import { renderMarkdown } from '../lib/markdown.js';
 // The planner's working name lives in one place, the deck's state module.
 import { PLANNER_NAME, describeAnswer } from '../lib/plan-deck.js';
 import { el } from './dom.js';
-import { mountPlanBlueprint, type BlueprintActions, type PlanBlueprintHost, type PlanBlueprintParts } from './plan-blueprint.js';
+import { BLUEPRINT_SHOWN_EVENT, blueprintPaneTitle, blueprintSections, mountPlanBlueprint, type BlueprintActions, type PlanBlueprintHost, type PlanBlueprintParts } from './plan-blueprint.js';
 import { isComposing, type PlanDeckHandle, type PlanDeckOptions } from './plan-deck.js';
 
 /** How the page puts the question deck up: `mountPlanDeck` from
@@ -44,7 +44,8 @@ export type PlanRoomClient = Pick<
  * empty.
  */
 export const BLUEPRINT_PARTS: PlanBlueprintParts = {
-  // sections: the Blueprint page (#693 phase 2, step 2).
+  // The Blueprint page (#693 phase 2, step 2).
+  sections: blueprintSections,
 
   // flow: the flow diagram (#693 phase 2, step 3).
 };
@@ -166,6 +167,8 @@ export class PlanRoomView {
   private readonly docTitle: HTMLElement;
   private readonly docBody: HTMLElement;
   private readonly blueprint: PlanBlueprintHost;
+  /** The earlier revision the Blueprint page shows; null for the latest. */
+  private shownRevision: number | null = null;
   private readonly waitCount: HTMLElement;
   private readonly sidePane: HTMLElement;
   private readonly waitList: HTMLElement;
@@ -357,6 +360,11 @@ export class PlanRoomView {
     this.docBody.id = 'plan-doc-body';
     doc.append(docHead, this.docBody);
     this.blueprint = mountPlanBlueprint(this.docBody, options.blueprintParts ?? BLUEPRINT_PARTS);
+    // The pane's heading names an earlier revision while the page shows one.
+    this.docBody.addEventListener(BLUEPRINT_SHOWN_EVENT, (event) => {
+      this.shownRevision = (event as CustomEvent<number | null>).detail;
+      this.docTitle.textContent = blueprintPaneTitle(this.view?.blueprint?.revision ?? null, this.shownRevision);
+    });
 
     // ── Waiting on you.
     const side = el('section', 'plan-pane plan-side');
@@ -1137,7 +1145,7 @@ export class PlanRoomView {
   private renderBlueprint(): void {
     const view = this.view;
     const blueprint = view?.blueprint ?? null;
-    this.docTitle.textContent = blueprint === null ? 'Blueprint' : `Blueprint · revision ${blueprint.revision}`;
+    this.docTitle.textContent = blueprintPaneTitle(blueprint?.revision ?? null, this.shownRevision);
     if (view === null) this.blueprint.showEmpty();
     else this.blueprint.render({ plan: view.plan, blueprint, questions: view.questions, marks: view.marks, actions: this.blueprintActions(view.plan.id) });
   }

@@ -113,7 +113,7 @@ test('BUILD → PLAN: start a plan, her reply streams in, the Blueprint renders,
 
   // The Blueprint she wrote, formatted, and what now waits on the owner.
   await expect(page.locator('#plan-doc-title')).toHaveText('Blueprint · revision 1');
-  await expect(page.locator('#plan-doc-body .md-h1')).toHaveText('Pantry Pal');
+  await expect(page.locator('#plan-sections [data-block="what"]')).toContainText('Pantry Pal is one shared pantry list');
   await expect(page.locator('#plan-doc-body li').first()).toHaveText('R1 Both people see the same list on their own phone.');
   await expect(page.locator('#plan-waiting .plan-q')).toHaveCount(2);
   await expect(page.locator('#plan-waiting .plan-q').first()).toContainText("Margo's pick: A shared account");

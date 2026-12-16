@@ -625,8 +625,12 @@ whose card types the client uses too.
   are not read out one by one. When messages are owed and she is idle,
   **Ask her again** calls `messages/retry`. A line says the conversation
   is about this plan only.
-- **Blueprint** — the current revision, numbered, rendered with the chat's
-  markdown module.
+- **Blueprint** — the current revision, numbered: the sections in their
+  fixed order with requirement ids, what Margo assumed in yellow (Keep,
+  Change it, Ask Margo), the parked ideas with stars, a revision picker
+  (the heading names an earlier revision shown, "revision 1 of 3") and
+  Compare ([PLAN-ROOM.md](./PLAN-ROOM.md), "The Blueprint page"). A
+  phase-1 revision is rendered with the chat's markdown module.
 - **Waiting on you** — the open cards in deck order (unparked as asked,
   then parked), each with her pick or her assumption; **Answer the deck**
   opens the question deck. Below, what was decided, and who recorded it.
@@ -703,7 +707,14 @@ whole screen.
   and reduced motion stops every deck animation; a reduce block narrowed
   by a width counts only there), and
   `mock-plans.test.ts` (the mock planner writes mid-turn, and keeps a
-  release sent before its hold). The
+  release sent before its hold), and the Blueprint page's
+  `plan-blueprint.test.ts` in `lib/` (the order, the counter, where a
+  quote sits, Compare in both formats), `plan-blueprint-page.test.ts` in
+  `ui/` (the sections, the panel's Keep, Change and Ask, stars, the
+  picker and Compare) and `plan-blueprint-motion.test.ts`. The
+  `plan-blueprint` e2e project keeps an assumption through a reload,
+  sends Change with its `about`, shows her next revision in Compare,
+  stars an idea through a reload, and checks the phone width. The
   `plan-room` e2e project runs BUILD → PLAN, starting a plan, her reply
   streaming in, the Blueprint, a failed turn asked again, the deck (ask
   about a card, park, change, lock in her pick with the stamp, Change from
