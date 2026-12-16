@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ConfigError, configPathFor, DEFAULT_MERGE_CONFIG, loadConfig, mergeSettingFor, type MergeConfig } from '../src/config.js';
 import { renderReferenceConfig } from '../src/config-reference.js';
+import { GruAwareness } from '../src/chat/awareness.js';
 import {
   AUTO_MERGE_FIRST_DAY_MS,
   AUTO_MERGE_KEEP_ON,
@@ -852,5 +853,26 @@ describe('the [merge] setting', () => {
     expect(preserved.merge).toEqual({ auto: 'off', autoExplicit: true, repos: { 'my-site': 'low-risk' } });
     writeFileSync(configPathFor(dir), renderReferenceConfig(values, preserved), 'utf-8');
     expect(loadConfig({ GRU_COMMAND_HOME: dir }, dir).merge).toEqual(preserved.merge);
+  });
+});
+
+describe("Gru's view", () => {
+  it('Gru reads what GC merged by itself and why a pull request still waits for the owner', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'gru-command-auto-merge-awareness-'));
+    const db = new LedgerDb(dir);
+    cleanups.push(() => {
+      db.close();
+      rmSync(dir, { recursive: true, force: true });
+    });
+    const bus = new EventBus();
+    const ledger = new LedgerApi(db.handle, { bus });
+    const awareness = new GruAwareness({ dir, ledger, bus, wakeMode: 'never', wakeMinIntervalMs: 0 });
+    seedReady(ledger, { jobId: 'job-1', number: 7 });
+    seedReady(ledger, { jobId: 'job-2', number: 8 });
+    ledger.appendCustomEvent({ kind: AUTO_MERGE_MERGED_EVENT, jobId: 'job-1', payload: { head: H, pr: 7 } });
+    ledger.appendCustomEvent({ kind: AUTO_MERGE_LEFT_EVENT, jobId: 'job-2', payload: { head: H, pr: 8, reason: 'no_ci', why: 'no CI ran on this commit' } });
+    const text = awareness.prepare()?.text ?? '';
+    expect(text).toContain('job job-1: GC merged the low-risk pull request by itself');
+    expect(text).toContain('job job-2: not merged automatically — no CI ran on this commit; the owner merges it');
   });
 });

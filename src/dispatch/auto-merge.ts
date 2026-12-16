@@ -502,7 +502,7 @@ export class AutoMerger implements AutoMergeStep {
         id: `${AUTO_MERGE_LEFT_NOTICE}:${lane.jobId}:${head}`,
         kind: AUTO_MERGE_LEFT_NOTICE,
         routing: 'fyi',
-        severity: 'error',
+        severity: 'info',
         title: `${repoFullName(lane.repo)} PR #${pr.number} waits for you to merge it: ${AUTO_MERGE_REASON_TEXT[reason]}`,
         detail: [
           ...(pr.url !== null ? [pr.url] : []),
