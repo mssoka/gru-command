@@ -132,6 +132,13 @@ export default defineConfig({
       use: { baseURL: `http://localhost:${PREVIEW_PORT}` },
     },
     {
+      // The PLANS band and FOR YOU's plan row (#693 phase 2): the mock's
+      // scripted planner asks, the mock board pushes on /__pulse.
+      name: 'plans-band',
+      testMatch: 'plans-band.spec.ts',
+      use: { baseURL: `http://localhost:${PREVIEW_PORT}` },
+    },
+    {
       // The Plan room page (#693): the mock's plan routes and scripted
       // planner (web/mock/plans.ts) behind the preview's /plan address.
       name: 'plan-room',

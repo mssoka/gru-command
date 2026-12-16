@@ -209,6 +209,57 @@ and — as the last-attached handler — terminates unclaimed upgrade paths
   for the head to settle, a refused shot list, or the failure it could not
   get past).
 
+  **Plans** (#693 phase 2, [PLAN-ROOM.md](./PLAN-ROOM.md#on-the-board)).
+  While Margo's cards wait on a plan, FOR YOU carries ONE row for that
+  plan, never one per card (`owner-plan:{planId}`): a coral strip,
+  `Margo has 4 questions on Pantry Pal` and how long the oldest has
+  waited, then "Planning carries on with Margo's picks. The build plan
+  waits for your answers." and **Open the deck**, a link to
+  `/plan/<planId>?deck=1`, where the Plan room opens that plan's deck. The
+  row counts once in `N pending`, the headline and the section strip, and
+  asks the pill for a question (`data-attention="question"`); it sorts
+  among the owed rows by when the plan's oldest waiting card was asked.
+  Like a ready PR it is a projection, not a notification: it raises no
+  bell, badge, toast or chime, and goes when the last card is answered.
+  The bell's FOR YOU list shows the same row. Then the **PLANS** band,
+  right after FOR YOU: up to five plans (those with cards waiting first,
+  newest wait first, then the newest change), each a row that opens the
+  plan in the Plan room, with its three stages as chips — Shape, Decide,
+  Build plan — drawn from the same table as the Plan room's "Where this
+  stands" strip, so the two read alike (see
+  [PLAN-ROOM.md](./PLAN-ROOM.md#on-the-board) for the words): passed
+  ticked green, in motion yellow (Shape while Margo drafts, also beside
+  waiting cards; Build plan once agreed), Decide coral with the number
+  waiting, the rest dashed; each chip's words follow for a screen reader,
+  and no chip has hover text — then **All plans** (`/plan`) and `+N more`
+  past five. The stage is Decide while a card waits (parked ones too),
+  Build plan once the Blueprint is agreed, and Shape otherwise; a phase-1
+  plan has no shape, so it is Shape or Decide. While the band shows, the
+  sticky section nav carries a **Plans** shortcut (with the number in
+  planning, `—` when they could not be read) between FOR YOU and IN
+  FLIGHT. The band is hidden when no plan is in planning and when the
+  server sends no `plans` block (one from before the band). The server
+  sends `plans: null` when it could not read them, logged once when the
+  read starts failing and once when it reads again; the band then says
+  "The plans could not be read, so questions from Margo may be waiting"
+  with the link, never a calm "no plans". A present `plans` list is
+  validated strictly (`isPlanBoardView` in
+  `web/src/lib/board-protocol.ts`): field types, each plan once, a
+  waiting count only with the time its oldest card was asked, a shape
+  only with a drawn revision, and no card waiting on an agreed Blueprint;
+  a malformed list refuses the snapshot, as any malformed block does. A
+  plan's name is the one exception: it takes any text the ledger reads
+  back from `plans.name`, so a row stored before names needed a visible
+  character never refuses the board; the band and the FOR YOU row draw
+  such a name as "A plan with no name" ("a plan with no name" inside a
+  sentence). Focus on a plan name that leaves the band moves to **All
+  plans**; when the band or its **Plans** shortcut goes with the focus in
+  it, the focus moves to the **In flight** shortcut, never to the page. The board engine reads the plans
+  still in planning on every snapshot, in one statement that leaves
+  archived plans out in SQL (an archived row costs nothing and cannot
+  fail the read), and every plan write appends a `plan.*` event, so a new
+  card, an answer or a park pushes a fresh snapshot.
+
   Then the **attention
   bands** — NEEDS GRU → IN FLIGHT → SETTLED →
   COLD, recency inside each band — rendered as full-width **dense rows**
@@ -487,8 +538,10 @@ and — as the last-attached handler — terminates unclaimed upgrade paths
 `npm run dev:web` proxies `/api` + `/board/ws` to the dev-only mock
 (`web/mock/server.ts`), which serves a GENERIC sample snapshot
 (`demo-api`, `sample-site`, one live 9-lens round in mixed states) —
-`POST /__pulse` on the mock port pushes a fresh copy. No real project
-names anywhere, ever.
+`POST /__pulse` on the mock port pushes a fresh copy. Its `plans` are the
+mock planner's (`web/mock/plans.ts`) as they stand when a snapshot is
+sent: the mock pushes on `/__pulse`, not on each plan write. No real
+project names anywhere, ever.
 
 ## Tests
 
@@ -500,7 +553,9 @@ names anywhere, ever.
 - Web (`web/src/lib/*.test.ts`): board validators + client contract
   against an in-test WS/HTTP server (auth, snapshot push, fatal, noise
   tolerance, stop).
-- E2E (`web/e2e/`): mock board render + transcript drawer; real-service
+- E2E (`web/e2e/`): mock board render + transcript drawer; the PLANS band
+  and FOR YOU's plan row against the mock planner (`plans-band.spec.ts`);
+  real-service
   board (API-seeded jobs, live push, crew rail, real transcript open +
   search, 401 doors, phone board-first).
 
