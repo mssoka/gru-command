@@ -68,6 +68,37 @@ async function approveAll(request: APIRequestContext, planId: string): Promise<v
   expect(approved.status(), await approved.text()).toBe(200);
 }
 
+/** What a screen reader reads of an element: the text runs of Chromium's
+ * own accessibility tree under it, in order, without what is hidden from it
+ * (aria-hidden). Not the DOM's text, and not Playwright's name algorithm. */
+async function heard(page: Page, selector: string): Promise<string> {
+  const cdp = await page.context().newCDPSession(page);
+  try {
+    const { root } = await cdp.send('DOM.getDocument', { depth: 0 });
+    const { nodeId } = await cdp.send('DOM.querySelector', { nodeId: root.nodeId, selector });
+    const { node } = await cdp.send('DOM.describeNode', { nodeId });
+    const { nodes } = await cdp.send('Accessibility.getFullAXTree');
+    const byId = new Map(nodes.map((item) => [item.nodeId, item]));
+    const start = nodes.find((item) => item.backendDOMNodeId === node.backendNodeId);
+    if (start === undefined) throw new Error(`Chromium has no accessibility node for ${selector}`);
+    const runs: string[] = [];
+    const walk = (item: (typeof nodes)[number]): void => {
+      if (item.role?.value === 'StaticText') {
+        if (item.ignored !== true) runs.push(String(item.name?.value ?? ''));
+        return;
+      }
+      for (const child of item.childIds ?? []) {
+        const next = byId.get(child);
+        if (next !== undefined) walk(next);
+      }
+    };
+    walk(start);
+    return runs.join('');
+  } finally {
+    await cdp.detach();
+  }
+}
+
 test.beforeEach(async ({ request }) => {
   await control(request, '/__reset');
 });
@@ -103,12 +134,11 @@ test('the band counts the build: ready for you, then "2 of 5 merged" with "1 rea
   await control(request, '/__pulse');
   await expect(build.locator('.board-plan__mark')).toHaveText('· 2 of 5 merged');
   await expect(build).toHaveAttribute('data-tone', 'work');
-  // Seen once, heard once: the browser's accessibility tree has the step
-  // and its words, "Build plan, 2 of 5 merged", and the count only there.
+  // Seen once, heard once: the browser's accessibility tree reads the step
+  // and its words, "Build plan, 2 of 5 merged", the count only once.
   await expect(build.locator('.board-plan__mark')).toHaveAttribute('aria-hidden', 'true');
-  const heard = await build.ariaSnapshot();
-  expect(heard).toContain('Build plan, 2 of 5 merged');
-  expect(heard.split('2 of 5 merged')).toHaveLength(2);
+  expect(await heard(page, '#board-plans [data-step="build"]')).toBe('Build plan, 2 of 5 merged');
+  expect(await heard(page, '#board-plans [data-step="decide"]')).toBe('Decide, none waiting');
   const ready = row.locator('.board-plan__ready');
   await expect(ready).toHaveText('1 ready for you to merge');
   // Green, the colour of a pull request ready to merge.
@@ -129,6 +159,7 @@ test('the band counts the build: ready for you, then "2 of 5 merged" with "1 rea
   for (const key of HEISTS) await control(request, `/__plan-build-state?key=${key}&state=merged`);
   await control(request, '/__pulse');
   await expect(build).toHaveText('Build plan ✓, all 5 merged');
+  expect(await heard(page, '#board-plans [data-step="build"]')).toBe('Build plan, all 5 merged');
   await expect(build).toHaveAttribute('data-state', 'done');
   await expect(row.locator('.board-plan__ready')).toHaveCount(0);
 });
