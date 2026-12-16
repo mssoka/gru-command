@@ -42,6 +42,7 @@ import {
 import { HEIST_STATES, attentionState, type BuildStatus, type BuildSummary, type HeistState, type HeistStatus } from '../../src/plans/build-status-types.js';
 import type {
   PlanBuildApprovalJson,
+  PlanHandedOverJson,
   PlanBuildApprovedJson,
   PlanBuildDroppedJson,
   PlanBuildJson,
@@ -91,6 +92,8 @@ interface MockPlan {
   handed: Map<string, MockHanded>;
   /** The build plan (its sha256) the repository's copy of the Blueprint reads as. */
   copyFor: string | null;
+  /** What each approval handed over, by its id: the answer a repeat of it gets, as the route keeps its entries. */
+  handedBy: Map<string, readonly PlanHandedOverJson[]>;
 }
 
 interface MockHanded {
@@ -521,7 +524,7 @@ async function handle(req: IncomingMessage, res: ServerResponse, url: URL): Prom
     const at = now();
     const id = `plan-${planSeq.toString(16).padStart(12, '0')}`;
     const record: PlanRecordJson = { id, name, repo: typeof repo === 'string' ? repo : null, status: 'planning', blueprintRevision: 0, createdAt: at, updatedAt: at };
-    plans.set(id, { record, blueprint: null, revisions: [], marks: [], questions: [], messages: [], partial: '', turnRead: null, knew: {}, streams: new Set(), approvals: [], handed: new Map(), copyFor: null });
+    plans.set(id, { record, blueprint: null, revisions: [], marks: [], questions: [], messages: [], partial: '', turnRead: null, knew: {}, streams: new Set(), approvals: [], handed: new Map(), copyFor: null, handedBy: new Map() });
     json(res, 201, { plan: record });
     return;
   }
@@ -1017,7 +1020,8 @@ function approveBuild(entry: MockPlan, body: Record<string, unknown>): PlanBuild
   const full = doc as Doc;
   const failedSince = same && full.build !== null && last.selected.some((key) => view.heists.find((heist) => heist.key === key)?.handover === 'failed');
   if (same && !failedSince) {
-    const handed = [...last.selected, ...last.moved].map((key) => ({ key, title: entry.handed.get(key)?.title ?? key, entryId: entry.handed.get(key)?.entryId ?? `entry-${key}`, state: view.heists.find((heist) => heist.key === key)?.entry?.state ?? null }));
+    // Its own entries, as the pipeline sees them now.
+    const handed = (entry.handedBy.get(last.approvalId) ?? []).map((item) => ({ ...item, state: view.heists.find((heist) => heist.key === item.key)?.entry?.state ?? item.state }));
     return { approval: last, handedOver: handed, cancelled: [], again: true, words: alreadyWords(name) };
   }
   if (read.revision > latest) throw new BuildRefusal(400, 'plan_invalid', BUILD_REFUSAL_WORDS.noVersion(name, read.revision, latest));
@@ -1077,9 +1081,11 @@ function approveBuild(entry: MockPlan, body: Record<string, unknown>): PlanBuild
   emit(entry, { type: 'plan' });
   // The pipeline's states once it has looked: free to start, or waiting.
   const handedOver = effect.going.map((key) => ({ key, title: titles.get(key)!, entryId: entry.handed.get(key)!.entryId, state: (effect.waits.get(key) ?? []).length === 0 ? 'ready' : 'waiting' }));
+  const own = [...handedOver, ...(effect.copy ? [{ key: 'plan.blueprint', title: 'The Blueprint in the repository', entryId: `entry-blueprint-${entry.approvals.length}`, state: 'ready' }] : [])];
+  entry.handedBy.set(approval.approvalId, own);
   return {
     approval,
-    handedOver: [...handedOver, ...(effect.copy ? [{ key: 'plan.blueprint', title: 'The Blueprint in the repository', entryId: `entry-blueprint-${entry.approvals.length}`, state: 'ready' }] : [])],
+    handedOver: own,
     cancelled,
     again: false,
     words: approvalWords(name, handedOver, effect.copy, cancelled, failedAgain, false),
