@@ -7,26 +7,32 @@ import type { PlanNewRepositoryJson, PlanRepoCheckJson, PlanRepoStep } from './p
  * page adds only what it is doing meanwhile.
  */
 
-/** The steps GC takes, in order, as the page shows them while it works
- * (src/plans/new-repo.ts, NEW_REPO_STEPS). */
-export const NEW_REPO_STEP_WORDS: readonly { readonly step: PlanRepoStep; readonly words: string }[] = [
-  { step: 'check', words: 'Checking the name is still free' },
-  { step: 'folder', words: 'Making its folder' },
-  { step: 'commit', words: 'Writing its README' },
-  { step: 'remote', words: 'Creating it on the host' },
-  { step: 'private', words: 'Checking it is private' },
-  { step: 'push', words: 'Pushing the first commit' },
-  { step: 'config', words: 'Adding it to config.toml' },
-  { step: 'manage', words: 'Handing the heists over' },
+/** The steps GC takes, in order, as the page shows them while it works,
+ * in the owner's words (src/plans/new-repo.ts, NEW_REPO_STEPS). */
+export const NEW_REPO_STEP_WORDS: readonly { readonly step: PlanRepoStep; readonly words: (where: string) => string }[] = [
+  { step: 'check', words: () => 'Checking the name is still free' },
+  { step: 'folder', words: () => 'Making its folder' },
+  { step: 'commit', words: () => 'Writing its first page' },
+  { step: 'remote', words: (where) => `Putting it on ${where}` },
+  { step: 'private', words: (where) => `Checking ${where} keeps it private` },
+  { step: 'push', words: (where) => `Sending its first page to ${where}` },
+  { step: 'config', words: () => "Adding it to GC's settings" },
+  { step: 'manage', words: () => 'Handing the heists over' },
 ];
+
+/** A host as the owner knows it: GitHub, GitLab, or a self-hosted host's
+ * name, as GC's own words name it. */
+export function hostName(host: string): string {
+  return host === 'github.com' ? 'GitHub' : host === 'gitlab.com' ? 'GitLab' : host;
+}
 
 export type StepState = 'done' | 'now' | 'next';
 
 /** Each step with where GC is: the ones before the step it is on done, that
  * one now, the rest next. */
-export function stepStates(step: PlanRepoStep): readonly { readonly step: PlanRepoStep; readonly words: string; readonly state: StepState }[] {
+export function stepStates(step: PlanRepoStep, host: string): readonly { readonly step: PlanRepoStep; readonly words: string; readonly state: StepState }[] {
   const at = NEW_REPO_STEP_WORDS.findIndex((entry) => entry.step === step);
-  return NEW_REPO_STEP_WORDS.map((entry, index) => ({ ...entry, state: index < at ? 'done' : index === at ? 'now' : 'next' }));
+  return NEW_REPO_STEP_WORDS.map((entry, index) => ({ step: entry.step, words: entry.words(hostName(host)), state: index < at ? 'done' : index === at ? 'now' : 'next' }));
 }
 
 /** What the name field knows: nothing checked yet, a check under way, GC's

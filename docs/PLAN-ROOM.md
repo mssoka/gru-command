@@ -1171,21 +1171,21 @@ second; a page opened meanwhile shows the step too, and Approve waits):
 2. *Making its folder*: `.gc-new-<name>-<the plan id's last 12 characters>`
    under `workspace_root`, `git init -b main`, and a marker in its `.git`
    naming the plan and the name (`gru-command-new-repo.json`).
-3. *Writing README*: one commit, `README.md` = "# Pantry Pal" and
+3. *Writing its first page*: one commit, `README.md` = "# Pantry Pal" and
    "Planned in Gru Command.", as GC (`Gru Command
    <gru-command@localhost>`), no hooks, no signing. Then the folder is
    renamed to the name.
-4. *Creating it on the host*: read first; when absent, created through
+4. *Putting it on GitHub* (or GitLab, or the self-hosted host's name): read first; when absent, created through
    `gh api` (`user/repos`, `private=true`) or `glab api` (`projects`,
    `visibility=private`), its description "Pantry Pal (Gru Command plan
    <id>)", nothing else of the plan.
-5. *Checking it is private*: read back. Public: GC pushes nothing and says
+5. *Checking GitHub keeps it private*: read back. Public: GC pushes nothing and says
    so: "GC created pantry-pal on GitHub, but GitHub shows it as public, so
    GC pushed nothing to it. Make it private there, then try again."
-6. *Pushing the first commit*: `origin` over the protocol the
+6. *Sending its first page to GitHub*: `origin` over the protocol the
    repositories on that host use, or the CLI's `git_protocol`; pushed
    only when `main` there is not already GC's commit.
-7. *Adding it to config.toml*: `managed_repos` through GC's editor, the
+7. *Adding it to GC's settings*: `managed_repos` through GC's editor, the
    previous file kept beside it (CONFIG.md, "Settings GC writes").
 8. *Handing the heists over*: the running registry takes the name (no
    restart), `plans.repo` is set and `plan.repo-created` recorded with the

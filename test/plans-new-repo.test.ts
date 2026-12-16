@@ -496,7 +496,8 @@ async function handoffRefusal(run: Promise<unknown>): Promise<BuildHandoffError>
 
 describe('the owner\'s approval creates the repository, then hands the heists over', () => {
   it('the page names GC\'s steps as GC does', () => {
-    expect(NEW_REPO_STEP_WORDS).toEqual(NEW_REPO_STEPS);
+    const said = (steps: typeof NEW_REPO_STEPS | typeof NEW_REPO_STEP_WORDS) => steps.map((entry) => [entry.step, entry.words('GitHub'), entry.words('git.example.org')]);
+    expect(said(NEW_REPO_STEP_WORDS)).toEqual(said(NEW_REPO_STEPS));
   });
 
   it('names it before the press, creates it on the press with each step shown, and queues the set-up heist and the copy in it', async () => {

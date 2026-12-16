@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { parseBlueprintDocument, type BlueprintDocument } from '../../../src/plans/blueprint-doc.js';
 import { PANTRY_AGREED, pantryPalNewRepoDocument } from '../../mock/plan-examples.js';
 import { approveWait, blockedTicks, heldHeists } from '../lib/plan-waves.js';
-import { hostLabel, NEW_REPO_STEP_WORDS, newRepoWait, repoChoice, stepStates } from '../lib/plan-new-repo.js';
+import { hostLabel, newRepoWait, repoChoice, stepStates } from '../lib/plan-new-repo.js';
 import {
   PlanClientError,
   type PlanBuildApprovedJson,
@@ -158,7 +158,10 @@ describe('the repository GC creates, after the press', () => {
     await r.settle();
     expect(r.$('.plan-new-repo__steps').hidden).toBe(false);
     const steps = [...r.mount.querySelectorAll<HTMLElement>('.plan-new-repo__step')];
-    expect(steps.map((step) => [step.textContent, step.className.replace('plan-new-repo__step ', '')])).toEqual(NEW_REPO_STEP_WORDS.map((entry, index) => [entry.words, index < 5 ? 'is-done' : index === 5 ? 'is-now' : 'is-next']));
+    expect(steps.map((step) => [step.textContent, step.className.replace('plan-new-repo__step ', '')])).toEqual([
+      ['Checking the name is still free', 'is-done'], ['Making its folder', 'is-done'], ['Writing its first page', 'is-done'], ['Putting it on GitHub', 'is-done'],
+      ['Checking GitHub keeps it private', 'is-done'], ['Sending its first page to GitHub', 'is-now'], ["Adding it to GC's settings", 'is-next'], ['Handing the heists over', 'is-next'],
+    ]);
     expect(steps[5]?.getAttribute('aria-current')).toBe('step');
     expect(r.$<HTMLInputElement>('#plan-new-repo-name').disabled).toBe(true);
     // A page opened while another press creates it: Approve waits for it.
@@ -234,14 +237,16 @@ describe('the repository GC creates, after the press', () => {
 
 describe('the words around it', () => {
   it('steps, the choice, why Approve waits and the host\'s label', () => {
-    expect(stepStates('check').map((entry) => entry.state)).toEqual(['now', 'next', 'next', 'next', 'next', 'next', 'next', 'next']);
-    expect(stepStates('manage').map((entry) => entry.state)).toEqual(['done', 'done', 'done', 'done', 'done', 'done', 'done', 'now']);
+    expect(stepStates('check', 'github.com').map((entry) => entry.state)).toEqual(['now', 'next', 'next', 'next', 'next', 'next', 'next', 'next']);
+    expect(stepStates('manage', 'gitlab.com').map((entry) => entry.state)).toEqual(['done', 'done', 'done', 'done', 'done', 'done', 'done', 'now']);
     const ready = { kind: 'checked', check: check('pantry-pal') } as const;
     expect(repoChoice('pantry-pal', ready)).toEqual({ name: 'pantry-pal', host: 'github.com' });
     expect(repoChoice('pantry-pals', ready)).toBeNull();
     expect(repoChoice('pantry-pal', { kind: 'checked', check: check('pantry-pal', false, 'no') })).toBeNull();
     expect(newRepoWait('pantry-pal', ready, fresh, false)).toBeNull();
     expect(newRepoWait('pantry-pal', { kind: 'unchecked', name: 'pantry-pal', words: 'GC couldn\'t check the name: offline' }, fresh, false)).toBe('Waiting until GC can check the name.');
+    expect(stepStates('remote', 'git.example.org')[3]).toEqual({ step: 'remote', words: 'Putting it on git.example.org', state: 'now' });
+    expect(stepStates('push', 'gitlab.com')[5]?.words).toBe('Sending its first page to GitLab');
     expect(hostLabel({ host: 'git.example.org', kind: 'gitlab', account: null, problem: 'signed out' })).toBe('git.example.org (not signed in)');
   });
 

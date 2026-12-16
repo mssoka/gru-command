@@ -188,8 +188,9 @@ export class NewRepoBlock {
     this.sentence.dataset['tone'] = ready ? 'ready' : state.kind === 'checking' ? 'quiet' : 'stop';
     // While GC creates it: the step it is on.
     const step = creating?.step ?? (this.approving ? 'check' : null);
-    this.steps.hidden = step === null;
-    this.steps.replaceChildren(...(step === null ? [] : stepStates(step).map((entry) => {
+    const where = creating?.host ?? this.choice()?.host ?? null;
+    this.steps.hidden = step === null || where === null;
+    this.steps.replaceChildren(...(step === null || where === null ? [] : stepStates(step, where).map((entry) => {
       const item = el('li', `plan-new-repo__step is-${entry.state}`, entry.words);
       if (entry.state === 'now') item.setAttribute('aria-current', 'step');
       return item;

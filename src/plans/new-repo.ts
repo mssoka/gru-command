@@ -37,16 +37,18 @@ import { resolveManagedRepoPathSync } from '../repos/managed-names.js';
 
 export type NewRepoStep = 'check' | 'folder' | 'commit' | 'remote' | 'private' | 'push' | 'config' | 'manage';
 
-/** The steps in order, with what the page says while each runs. */
-export const NEW_REPO_STEPS: readonly { readonly step: NewRepoStep; readonly words: string }[] = [
-  { step: 'check', words: 'Checking the name is still free' },
-  { step: 'folder', words: 'Making its folder' },
-  { step: 'commit', words: 'Writing its README' },
-  { step: 'remote', words: 'Creating it on the host' },
-  { step: 'private', words: 'Checking it is private' },
-  { step: 'push', words: 'Pushing the first commit' },
-  { step: 'config', words: 'Adding it to config.toml' },
-  { step: 'manage', words: 'Handing the heists over' },
+/** The steps in order, with what the page says while each runs, in the
+ * owner's words; `where` names the host ("GitHub", "GitLab", or a
+ * self-hosted host's name). */
+export const NEW_REPO_STEPS: readonly { readonly step: NewRepoStep; readonly words: (where: string) => string }[] = [
+  { step: 'check', words: () => 'Checking the name is still free' },
+  { step: 'folder', words: () => 'Making its folder' },
+  { step: 'commit', words: () => 'Writing its first page' },
+  { step: 'remote', words: (where) => `Putting it on ${where}` },
+  { step: 'private', words: (where) => `Checking ${where} keeps it private` },
+  { step: 'push', words: (where) => `Sending its first page to ${where}` },
+  { step: 'config', words: () => "Adding it to GC's settings" },
+  { step: 'manage', words: () => 'Handing the heists over' },
 ];
 
 /** Why the repository was not created, in one line the owner reads. */
