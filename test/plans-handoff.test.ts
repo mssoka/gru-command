@@ -21,12 +21,14 @@ import { buildPlanSha256, createBuildHandoff } from '../src/plans/build-handoff.
 import {
   BLUEPRINT_FILE_HEIST,
   blueprintFilePath,
+  OWNER_NOTE_WITHHELD,
   PLAN_BRIEFING_MAX_BYTES,
   PLAN_POLICY,
   planBuildCapture,
   planBuildIntakePlan,
   planHeistBriefing,
   type PlanBuildSource,
+  withoutOwnerNotes,
 } from '../src/plans/build-slice.js';
 import { createPlanServer } from '../src/plans/server.js';
 import { createManagedRepoIntakeResolver, managedRepoPathByName } from '../src/repos/managed-names.js';
@@ -283,11 +285,16 @@ describe('the owner approves the build, and intake and the pipeline take it', ()
     }
   });
 
-  it('carries a heist\'s requirement and decision into the spec Perkins freezes for it', async () => {
+  it('carries a heist\'s requirement and decision into the spec Perkins freezes for it, and keeps the owner\'s note for the minion only', async () => {
     const h = await fixture();
     const planId = h.agreedPlan();
+    const note = 'Our flat has bad signal; keep it cheap.';
+    h.ledger.answerPlanQuestion(planId, 'data-storage', { answer: { kind: 'text', text: 'On a small server we rent' }, note, cardRevision: 1 });
+    h.ledger.recordPlanBlueprint(planId, { document: pantryPalAgreedDocument() });
     expect((await h.approve(planId, ['shared-list'])).status).toBe(200);
     const entry = entriesByHeist(h).get('shared-list')!;
+    // The minion gets the note whole.
+    expect(entry.briefing).toContain(note);
     // The job the pipeline would start from this entry carries its briefing.
     h.ledger.addJob({ id: 'shared-list-build', repo: REPO, title: 'Shared list', briefing: entry.briefing });
     const contract = h.ledger.effectiveContract('shared-list-build')!;
@@ -296,12 +303,24 @@ describe('the owner approves the build, and intake and the pipeline take it', ()
     git(h.repoPath, 'add', '.');
     git(h.repoPath, 'commit', '-q', '-m', 'shared list');
     const target = git(h.repoPath, 'rev-parse', 'HEAD');
-    const frozen = freezeReviewInputs({ roundId: 'round-shared-list', repoPath: h.repoPath, artifactRoot: join(h.root, 'artifacts'), baseRef: base, targetRef: target, spec: contract.text!, jobId: 'shared-list-build' });
+    const acceptance = { contractText: contract.text!, version: contract.version, baseSha256: contract.baseSha256, amendmentIds: contract.amendmentIds };
+    const frozen = freezeReviewInputs({ roundId: 'round-shared-list', repoPath: h.repoPath, artifactRoot: join(h.root, 'artifacts'), baseRef: base, targetRef: target, spec: `${contract.text!}\n\nCI: none yet.`, acceptance, jobId: 'shared-list-build' });
     const spec = readFileSync(join(frozen.directory, 'spec-context.md'), 'utf8');
     expect(spec).toContain('Both people see the same list on their own phone.');
     expect(spec).toContain('On a small server we rent');
     expect(spec).toContain(PLAN_POLICY);
+    // A review quotes its spec on a pull request: the note is not in it.
+    expect(spec).not.toContain(note);
+    expect((JSON.parse(spec.split('\n')[0]!) as { plan: { decisions: unknown[] } }).plan.decisions).toContainEqual({ question: 'Where should the list live?', answer: 'On a small server we rent', note: OWNER_NOTE_WITHHELD });
+    expect(OWNER_NOTE_WITHHELD).toBe('The owner added a note for the minion; it is not shown here.');
+    // Everything after the briefing is as it was, and the acceptance still
+    // binds the contract the minion has.
+    expect(spec.endsWith('\n\nCI: none yet.\n')).toBe(true);
+    expect(frozen.manifest.acceptance?.contractSha256).toBe(contract.contractSha256);
     expect(Buffer.byteLength(spec)).toBeLessThan(FROZEN_SPEC_MAX_BYTES);
+    // A spec that is not a plan briefing is frozen as given.
+    const other = 'Build the list.\n{"note":"kept"}';
+    expect(withoutOwnerNotes(other)).toBe(other);
   });
 
   it('finishes the same approval sent again and hands nothing over twice; a later approval brings the rest', async () => {

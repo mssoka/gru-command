@@ -389,6 +389,39 @@ export function renderPlanHeistBriefing(input: PlanHeistBriefingInput): string {
   });
 }
 
+/** What a review reads in place of a note the owner wrote on an answer. */
+export const OWNER_NOTE_WITHHELD = 'The owner added a note for the minion; it is not shown here.';
+
+/**
+ * A heist's spec as a review reads it: the plan briefing it starts with,
+ * each owner's note replaced by OWNER_NOTE_WITHHELD, and every other byte
+ * as it was. The minion gets the note whole; a review quotes its spec on a
+ * pull request, which may be public. A plan briefing is canonical JSON, so
+ * it is the spec's first line and re-canonicalizing it changes only the
+ * notes. Any other spec comes back unchanged.
+ */
+export function withoutOwnerNotes(spec: string): string {
+  const end = spec.indexOf('\n');
+  const head = end < 0 ? spec : spec.slice(0, end);
+  let briefing: unknown;
+  try { briefing = JSON.parse(head); } catch { return spec; }
+  if (typeof briefing !== 'object' || briefing === null || canonical(briefing) !== head) return spec;
+  const plan = (briefing as { readonly plan?: unknown }).plan;
+  if (typeof plan !== 'object' || plan === null || (plan as { readonly policy?: unknown }).policy !== PLAN_POLICY) return spec;
+  const decisions = (plan as { readonly decisions?: unknown }).decisions;
+  if (!Array.isArray(decisions) || !decisions.some((decision) => typeof (decision as { readonly note?: unknown } | null)?.note === 'string')) return spec;
+  const shown = {
+    ...(briefing as Record<string, unknown>),
+    plan: {
+      ...(plan as Record<string, unknown>),
+      decisions: decisions.map((decision: unknown) => (typeof (decision as { readonly note?: unknown } | null)?.note === 'string'
+        ? { ...(decision as Record<string, unknown>), note: OWNER_NOTE_WITHHELD }
+        : decision)),
+    },
+  };
+  return `${canonical(shown)}${end < 0 ? '' : spec.slice(end)}`;
+}
+
 /** The briefing of one heist of a plan's build: the heist, its slice of the
  * plan under GC's plan policy, the approval, and the hashes of the snapshots
  * the slice drew from. Refused in plain words past PLAN_BRIEFING_MAX_BYTES;
