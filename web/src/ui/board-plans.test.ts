@@ -322,7 +322,7 @@ describe('FOR YOU plan rows', () => {
 
   it('says on FOR YOU that an agreed plan\'s build plan is ready, in yellow, as good news, until a heist is handed over', () => {
     const view = new BoardView(() => {});
-    const summary = { total: 5, merged: 0, ready: 0, failed: 0, held: 0, started: false };
+    const summary = { total: 5, merged: 0, ready: 0, failed: 0, held: 0, started: false, unreadable: false };
     const pantry = plan('plan-pantry', { name: 'Pantry Pal', shape: 'agreed', blueprintRevision: 3, updatedAt: minutesAgo(4), build: summary });
     view.render(snapshot([pantry]));
     const owner = document.getElementById('board-owner')!;

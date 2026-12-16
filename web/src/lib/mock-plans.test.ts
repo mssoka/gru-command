@@ -225,7 +225,7 @@ describe('the mock planner (#693)', () => {
     // The plans list says how its build goes, as GC does: null with no build plan.
     expect(await summary()).toBeNull();
     const second = await turn('I agree with all of it.', 2);
-    expect(await summary()).toEqual({ total: 5, merged: 0, ready: 0, failed: 0, held: 0, started: false });
+    expect(await summary()).toEqual({ total: 5, merged: 0, ready: 0, failed: 0, held: 0, started: false, unreadable: false });
     // Cards still wait: a draft, whatever the owner says.
     expect([second.shape, second.build?.heists.map((heist) => heist.key)]).toEqual(['drafting', ['shared-list', 'barcode-scanning', 'quick-add', 'live-updates', 'offline-ticks']]);
     for (const key of ['data-storage', 'sign-in']) await call('POST', `/api/plans/${planId}/questions/${key}/answer`, { answer: { kind: 'your-call' }, cardRevision: 1 });

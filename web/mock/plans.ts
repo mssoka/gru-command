@@ -726,6 +726,7 @@ function buildStatus(entry: MockPlan, doc: Doc): BuildStatus {
       jobId: state === 'planned' ? null : `job-${index + 1}`,
       prUrl: state === 'ready-to-merge' || state === 'merging' || state === 'merged' ? `https://example.com/pantry-pal/pull/${index + 1}` : null,
       revision: state === 'planned' ? null : entry.handed.get(heist.key)?.revision ?? entry.blueprint?.revision ?? null,
+      changed: null,
     };
   });
   // Dropped heists come after the plan's, as GC's status function puts them.
@@ -733,7 +734,7 @@ function buildStatus(entry: MockPlan, doc: Doc): BuildStatus {
     const state = buildStates.get(heist.key) ?? (heist.started ? 'working' : 'queued');
     return {
       key: heist.key, state, requirements: [], steps: [], words: stateWords(state, []), waitingOn: [], reason: null, heldBy: null,
-      jobId: `job-${heist.key}`, prUrl: null, revision: entry.handed.get(heist.key)?.revision ?? null,
+      jobId: `job-${heist.key}`, prUrl: null, revision: entry.handed.get(heist.key)?.revision ?? null, changed: null,
     };
   });
   const part = (id: string, keys: readonly string[]): { id: string; state: HeistState; heists: readonly string[] } =>
@@ -743,7 +744,7 @@ function buildStatus(entry: MockPlan, doc: Doc): BuildStatus {
     heists: [...heists, ...dropped],
     requirements: doc.requirements.map((requirement) => part(requirement.id, doc.build.heists.filter((heist) => heist.covers.includes(requirement.id)).map((heist) => heist.key))),
     steps: (doc.flow?.steps ?? []).map((step) => part(step.id, doc.build.heists.filter((heist) => heist.covers.some((id) => step.requirements.includes(id))).map((heist) => heist.key))),
-    summary: { total: heists.length, merged: of('merged'), ready: of('ready-to-merge'), failed: of('failed'), held: of('held'), started: heists.some((heist) => heist.state !== 'planned') },
+    summary: { total: heists.length, merged: of('merged'), ready: of('ready-to-merge'), failed: of('failed'), held: of('held'), started: heists.some((heist) => heist.state !== 'planned'), unreadable: false },
     lines: [],
   };
 }

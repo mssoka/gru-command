@@ -56,10 +56,11 @@ function status(states: Readonly<Record<string, HeistState>>): BuildStatus {
     return {
       key, state, requirements: [], steps: [], words: words[state], waitingOn: [], reason: state === 'failed' ? 'The checks failed three times.' : null,
       heldBy: null, jobId: null, prUrl: state === 'ready-to-merge' ? 'https://example.com/pantry-pal/pull/1' : null, revision: state === 'planned' ? null : 3,
+      changed: null,
     };
   });
   const count = (state: HeistState): number => heists.filter((heist) => heist.state === state).length;
-  return { heists, requirements: [], steps: [], summary: { total: 5, merged: count('merged'), ready: count('ready-to-merge'), failed: count('failed'), held: count('held'), started: heists.some((heist) => heist.state !== 'planned') }, lines: [] };
+  return { heists, requirements: [], steps: [], summary: { total: 5, merged: count('merged'), ready: count('ready-to-merge'), failed: count('failed'), held: count('held'), started: heists.some((heist) => heist.state !== 'planned'), unreadable: false }, lines: [] };
 }
 
 const COPY = '.gru-command/plans/pantry-pal-01234567.md';

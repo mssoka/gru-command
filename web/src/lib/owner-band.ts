@@ -156,7 +156,8 @@ export type OwnerRow = OwnerDecisionRow | OwnerNoticeRow | OwnerPrRow | OwnerPro
 /** A plan's build plan waits for the owner's approval: the Blueprint is
  * agreed, no card waits, and nothing of it is approved yet. */
 export function buildPlanReady(plan: PlanBoardView): boolean {
-  return plan.shape === 'agreed' && plan.openQuestions === 0 && plan.build !== undefined && plan.build !== null && !plan.build.started && plan.build.total > 0;
+  // A build GC can't read says nothing true about being ready.
+  return plan.shape === 'agreed' && plan.openQuestions === 0 && plan.build !== undefined && plan.build !== null && !plan.build.unreadable && !plan.build.started && plan.build.total > 0;
 }
 
 /** The plan rows of a snapshot: one per plan with a card waiting, or with

@@ -486,7 +486,7 @@ describe('FOR YOU plan rows (#693 phase 2)', () => {
   });
 
   it('raises a row for a build plan ready to approve: agreed, no card waiting, a heist in it and none handed over yet', () => {
-    const summary = { total: 5, merged: 0, ready: 0, failed: 0, held: 0, started: false };
+    const summary = { total: 5, merged: 0, ready: 0, failed: 0, held: 0, started: false, unreadable: false };
     const ready = plan('plan-pantry', { name: 'Pantry Pal', shape: 'agreed', build: summary });
     expect(buildPlanReady(ready)).toBe(true);
     expect([
@@ -494,9 +494,10 @@ describe('FOR YOU plan rows (#693 phase 2)', () => {
       plan('b', { shape: 'agreed', build: summary, openQuestions: 1, oldestWaitingAt: '2026-09-28T00:03:00.000Z' }),
       plan('c', { shape: 'agreed', build: { ...summary, started: true } }),
       plan('d', { shape: 'agreed', build: { ...summary, total: 0 } }),
-      plan('e', { shape: 'agreed', build: null }),
-      plan('f', { shape: 'agreed' }),
-    ].map(buildPlanReady)).toEqual([false, false, false, false, false, false]);
+      plan('e', { shape: 'agreed', build: { ...summary, unreadable: true } }),
+      plan('f', { shape: 'agreed', build: null }),
+      plan('g', { shape: 'agreed' }),
+    ].map(buildPlanReady)).toEqual([false, false, false, false, false, false, false]);
     expect(ownerPlanRows([ready])).toEqual([{
       kind: 'plan', actionId: 'owner-plan-build:plan-pantry', reason: 'build', ts: ready.updatedAt, plan: ready,
       headline: 'The build plan for Pantry Pal is ready', href: '/plan/plan-pantry',
