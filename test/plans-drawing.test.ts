@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import {
   checkDrawing,
   contrastRatio,
@@ -171,7 +173,15 @@ describe('what GC can tell of how it looks', () => {
     expect(problemsOf(svg('<text x="10" y="40" font-size="16">Wide</text>', '<svg viewBox="0 0 2560 400"><title>t</title><desc>d</desc>')).join()).toMatch(/is 8 px even at full size: make it at least 22/);
     const desk = '<svg viewBox="0 0 1200 800"><title>Bookings</title><desc>The clinic\'s week.</desc>';
     const hinted = checkDrawing(svg('<text x="10" y="40" font-size="14">Monday</text>', desk));
-    expect(hinted.hints.map((hint) => hint.detail).join()).toMatch(/shows at 7 px beside the plan .* reads only in the large view/);
+    expect(hinted.hints.map((hint) => hint.detail)).toEqual([
+      'here is a line that shows under 11 px beside the plan (down to 7 px): the drawing is 1200 wide and shown 560, so it reads only in the large view. If it should read in place, draw the part that matters at most 712 wide',
+    ]);
+    // One cause, one hint, however many lines it touches.
+    const many = checkDrawing(svg('<text x="10" y="40" font-size="14">Monday</text><text x="10" y="80" font-size="16">Tuesday</text><text x="10" y="120" font-size="28">Week 3</text>', desk));
+    expect(many.hints).toEqual([{
+      path: 'line 1 <text> “Monday”',
+      detail: 'here are 2 lines that show under 11 px beside the plan (down to 7 px): the drawing is 1200 wide and shown 560, so they read only in the large view. If they should read in place, draw the part that matters at most 712 wide',
+    }]);
   });
 
   it('refuses words that cannot be read in one of the themes', () => {
@@ -283,5 +293,17 @@ describe('writing a drawing', () => {
     tamper((copy) => { (copy['children'] as unknown[]).push({ text: 'loose words' }); });
     tamper((copy) => { copy['format'] = 2; });
     expect(() => drawingSvg({ ...drawing, children: [{ name: 'script' as 'g', attrs: {}, children: [] }] }, 'light')).toThrow(StoredDrawingError);
+  });
+});
+
+describe('the drawing in roles/margo.md', () => {
+  it('is one GC takes as it is written there, with nothing to say about its look', () => {
+    const role = readFileSync(join(import.meta.dirname, '..', 'roles', 'margo.md'), 'utf-8');
+    const example = /A phone screen, small:\n\n```\n([\s\S]*?)\n```/.exec(role)?.[1];
+    expect(example).toMatch(/^<svg /);
+    const checked = checkDrawing(example!);
+    expect(checked.hints).toEqual([]);
+    expect(checked.drawing.title).toBe('Pantry Pal: the shared list');
+    expect(checked.reads).toEqual(['Our pantry', 'Shared with Sam · updated 2 min ago', 'Oat milk · Running low', 'Add an item']);
   });
 });

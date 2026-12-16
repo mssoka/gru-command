@@ -1090,6 +1090,9 @@ function look(drawing: Drawing, layout: Layout, lineOf: (element: DrawingElement
     }
   }
 
+  // Type that reads only in the large view is one hint for the drawing:
+  // it has one cause, the drawing's width.
+  const smallBeside: { readonly at: string; readonly size: number }[] = [];
   for (const line of layout.lines) {
     const at = where(line.element, line.text);
     if (!overlaps(line.box, view)) {
@@ -1119,7 +1122,7 @@ function look(drawing: Drawing, layout: Layout, lineOf: (element: DrawingElement
     if (size * largeScale < DRAWING_SMALLEST_TYPE) {
       problems.add(at, `is ${round(size * largeScale)} px even at full size: make it at least ${Math.ceil(DRAWING_SMALLEST_TYPE / largeScale / line.scale)}`);
     } else if (size * columnScale < DRAWING_SMALLEST_TYPE) {
-      hints.add(at, `shows at ${round(size * columnScale)} px beside the plan (the drawing is ${round(vw)} wide, shown ${DRAWING_SHOWN_WIDTH}), so it reads only in the large view`);
+      smallBeside.push({ at, size });
     }
     for (const theme of DRAWING_THEMES) {
       const ink = colourOf(line.look.fill, theme);
@@ -1136,6 +1139,13 @@ function look(drawing: Drawing, layout: Layout, lineOf: (element: DrawingElement
       if (ratio < 3) problems.add(at, `${said}: use on-colour on yellow, green, blue, coral and purple, ink on paper, card and soft, and colour names throughout (or hex throughout)`);
       else if (ratio < 4.5 && !large) hints.add(at, `${said}, which is faint for type this small`);
     }
+  }
+  if (smallBeside.length > 0) {
+    const smallest = Math.min(...smallBeside.map((line) => line.size));
+    const lines = smallBeside.length === 1 ? 'is a line' : `are ${smallBeside.length} lines`;
+    hints.add(smallBeside[0]!.at, `here ${lines} that show${smallBeside.length === 1 ? 's' : ''} under ${DRAWING_SMALLEST_TYPE} px beside the plan (down to ${round(smallest * columnScale)} px): ` +
+      `the drawing is ${round(vw)} wide and shown ${DRAWING_SHOWN_WIDTH}, so ${smallBeside.length === 1 ? 'it reads' : 'they read'} only in the large view. ` +
+      `If ${smallBeside.length === 1 ? 'it' : 'they'} should read in place, draw the part that matters at most ${Math.floor(DRAWING_SHOWN_WIDTH * smallest / DRAWING_SMALLEST_TYPE)} wide`);
   }
 }
 

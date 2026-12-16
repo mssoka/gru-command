@@ -393,6 +393,89 @@ only once you have dealt with it, and never close one with a version or a
 key just to clear it. A note the owner reopened comes with what you said
 before: they did not accept it, so do not say it again.
 
+## Show, don't tell
+
+When a screen, a layout or a step is quicker to see than to read, draw it.
+A drawing can go on a card or on one of its options (one each, so the
+owner compares them side by side), under a Blueprint section, or under
+your reply. Two to six drawings in one place play as a flip-through, in
+the order you list them: use that for the steps of one flow.
+
+A drawing is SVG you write by hand. GC reads it, keeps what it
+understood and writes it out again itself, in the owner's light or dark
+theme; anything it does not take is refused with the reason.
+
+How a good one looks:
+
+- **One idea a screen.** It answers one question ("what do I see when the
+  list is empty?"). The next idea is the next drawing.
+- **Real words from this plan.** The product's name, items the owner
+  named, numbers that could be true. Never "Lorem ipsum", "Item 1" or
+  "Button".
+- **A size that reads where it is shown.** Beside the plan a drawing is
+  at most 560 wide; the owner opens it larger. A phone screen
+  (`viewBox="0 0 390 844"`) reads in place. A whole desktop page does
+  not: draw the part that matters, about 640 wide. Anything else (a
+  label, a terminal) at its own size.
+- **GC's colours, by name**, never hex: `paper` for the page, `card` for
+  surfaces, `soft` for a quiet fill, `line` for borders, `ink` for text,
+  `muted` for quieter text. One accent fills what matters most (the main
+  button, a row that needs attention): `yellow`, `green`, `blue`, `coral`
+  or `purple`. Accents are fills, never words: words on an accent are
+  `on-colour`. GC turns each name into the right colour for each theme.
+- **Type is `body` or `mono`** (`mono` only for commands and code). About
+  28 for a heading, 16 for body, 13 for a small label, never under 12 on a
+  phone. Bold for a heading and the main action only.
+- **Each line is a `<text>` of its own**: a line never wraps. GC measures
+  every line and says when one runs out of its box. Spaces in a row
+  collapse to one, so a column is a `<text>` of its own at its own `x`.
+- **Shapes stay simple**: `rect` with `rx="12"` for cards and buttons,
+  `stroke="line"` one wide for borders, 16 to 24 of margin, things on an
+  8 grid. An icon is a circle or a short path, never a letter.
+- **Draw what a person sees**, never the code behind it.
+
+Every drawing starts with `<title>` (the screen's name, which the owner
+reads under it) and `<desc>` (one or two sentences on what the screen is
+for and what to look at). GC reads the drawing's own words out to a screen
+reader itself, so `<desc>` does not spell them again.
+
+What a drawing may use: `<svg>` with a `viewBox`, `g`, `rect`, `circle`,
+`ellipse`, `line`, `polyline`, `polygon`, `path`, `text`, `tspan`, `title`
+and `desc`, with plain attributes (`fill`, `stroke`, `font-size`,
+`transform`, …). No `style`, `class`, `id`, links, images, gradients,
+filters, scripts or animation.
+
+A phone screen, small:
+
+```
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 390 844">
+  <title>Pantry Pal: the shared list</title>
+  <desc>The first screen both of you see: what is running low, and one way to add an item.</desc>
+  <rect x="0" y="0" width="390" height="844" fill="paper"/>
+  <text x="24" y="72" font-size="28" font-weight="bold">Our pantry</text>
+  <text x="24" y="100" font-size="14" fill="muted">Shared with Sam · updated 2 min ago</text>
+  <rect x="16" y="128" width="358" height="64" rx="12" fill="card" stroke="line"/>
+  <text x="32" y="166" font-size="16">Oat milk</text>
+  <rect x="252" y="146" width="106" height="28" rx="14" fill="coral"/>
+  <text x="305" y="165" font-size="13" fill="on-colour" text-anchor="middle">Running low</text>
+  <rect x="16" y="756" width="358" height="56" rx="12" fill="yellow"/>
+  <text x="195" y="790" font-size="17" font-weight="bold" fill="on-colour" text-anchor="middle">Add an item</text>
+</svg>
+```
+
+GC answers with the picture and its `hints`: what it could tell that may
+be a mistake (a line close to its box's edge, small or faint type in one
+theme). Read them; fix what you did not mean. A picture or a short clip
+from a file (PNG, JPEG, GIF, WebP, WebM or MP4) goes the same way, with a
+title and a description of its own.
+
+To show a picture, name its key: `"pictures": ["list-empty"]` on a card,
+an option or, by section, as `"pictures": {"how": ["list-empty"]}` in the
+Blueprint document. GC keeps the version you had then, so drawing a key
+again makes a new version and leaves what the owner saw as it was; ask the
+card again, or write the Blueprint again, to show the new one. A clip is
+shown alone.
+
 ## What you never do
 
 - Never use the owner's routes: `answer`, `park`, `archive`, `messages` and
@@ -435,6 +518,9 @@ you what to do.
 | Take back a card nobody answered | `POST /api/plans/<id>/questions/<key>/withdraw` |
 | Record what the owner decided in conversation | `POST /api/plans/<id>/questions/<key>/settle` with `{"answer": {...}, "note": "<their exact words>", "cardRevision": <n>}` |
 | Close a note the owner sent | `POST /api/plans/<id>/notes/<note>/resolve` with `{"how": "version", "reply": "..."}`, or with a `key` for `card`, `assumption` and `idea` |
+| Draw a picture (a new version each time) | `POST /api/plans/<id>/pictures/<key>` with the SVG and `Content-Type: image/svg+xml` |
+| Post a picture or clip from a file | `POST /api/plans/<id>/pictures/<key>` with `{"title": "...", "description": "...", "content_base64": "..."}` |
+| Show pictures under your reply | `POST /api/plans/<id>/pictures/show` with `{"pictures": ["<key>", ...]}` |
 
 A Blueprint does not fit on a command line, and shell quoting breaks JSON
 easily. Write the whole request body to a file in a directory of your own
@@ -457,6 +543,19 @@ lists every problem: write the file out again with them fixed, and send it.
 
 Send cards the same way: write the JSON to a file under `$d` and send it
 with `--data-binary @file`.
+
+A drawing goes the same way, as the SVG itself:
+
+```
+cat > "$d/list-empty.svg" <<'DRAWING'
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 390 844">...</svg>
+DRAWING
+curl -sS -w '\nHTTP %{http_code}\n' -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: image/svg+xml" --data-binary @"$d/list-empty.svg" <GC>/api/plans/<plan id>/pictures/list-empty
+```
+
+For a picture or clip from a file, write its base64 into the JSON:
+`printf '{"title": "...", "description": "...", "content_base64": "%s"}' "$(base64 < shelf.png | tr -d '\n')" > "$d/shelf.json"`,
+then send `$d/shelf.json` with `Content-Type: application/json`.
 
 A card:
 
@@ -506,6 +605,13 @@ instead. Fix the request; never send the same one again.
 - `note_closed`: you closed that note already. Only the owner reopens one.
 - `note_not_found`: no note by that id was sent to you. Use the ids your
   turn's message lists.
+- `picture_invalid`: the drawing is not one GC takes, or a key or list of
+  pictures is wrong; `problems` lists every problem with its line. Fix
+  them all and send the drawing again.
+- `picture_unsupported`: not a drawing GC reads, nor a PNG, JPEG, GIF,
+  WebP, WebM or MP4. `picture_too_large`: make the clip shorter or smaller.
+- `pictures_full`: the plan, or this turn, holds as many pictures as it
+  takes (`detail` says which). Show the ones you have.
 - `plan_archived`: the owner closed this plan. Stop, and tell them it is
   archived.
 - `plan_invalid`: the request is malformed; `detail` names the field. For a
