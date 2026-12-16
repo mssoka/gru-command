@@ -825,7 +825,7 @@ describe('Undo', () => {
     expect(r.host.merges()).toEqual(['merge #7']);
   });
 
-  it('a GitHub failure is recorded and the repository stays stopped', async () => {
+  it('a GitHub failure is recorded, the repository stays stopped, and a row says no revert exists until one does', async () => {
     const r = rig();
     const { merger, id } = await merged(r);
     r.host.revertAnswer = new GhApiError('revert: refused');
@@ -833,6 +833,44 @@ describe('Undo', () => {
     expect(allEvents(r.ledger, AUTO_MERGE_UNDO_FAILED_EVENT)).toEqual([expect.objectContaining({ pr: 7, message: 'revert: refused' })]);
     expect(currentStop(r.ledger, REPO)).not.toBeNull();
     expect(r.ledger.getNotification(id)?.resolvedAt).toBeNull();
+    const missing = r.ledger.getNotification(`merge.auto-undo-missing:job-1:${H}`);
+    expect(missing).toMatchObject({ routing: 'fyi', severity: 'error', resolvedAt: null, title: 'No revert exists for acme/app PR #7: GitHub did not open it' });
+    expect(missing?.detail).toContain(`To undo it by hand, open ${prUrl(7)} on GitHub, press Revert, then merge the pull request GitHub opens.`);
+    // A second press that works ends the row.
+    r.host.revertAnswer = { number: 99, url: prUrl(99) };
+    await merger.undo(id);
+    expect(r.ledger.getNotification(`merge.auto-undo-missing:job-1:${H}`)).toMatchObject({ resolvedBy: 'undo' });
+  });
+
+  it('a revert made by hand after a failed Undo ends its row, and stops nothing again', async () => {
+    const r = rig();
+    const { merger, id } = await merged(r);
+    r.host.revertAnswer = new GhApiError('revert: refused');
+    await expect(merger.undo(id)).rejects.toThrow('revert: refused');
+    const stop = currentStop(r.ledger, REPO)!;
+    r.ledger.recordNotificationDecision(stopCardId(stop.seq), AUTO_MERGE_START_AGAIN, 'web');
+    merger.beginPass();
+    r.host.branchCommits = [{ sha: NEW_TIP, message: `Revert "Merge pull request #7"\n\nThis reverts commit ${MERGE_COMMIT}.` }];
+    const second = seedReady(r.ledger, { jobId: 'job-2', number: 8, head: H2 });
+    await consider(merger, second, openPull(second, { headSha: H2 }));
+    expect(r.ledger.getNotification(`merge.auto-undo-missing:job-1:${H}`)).toMatchObject({ resolvedBy: 'revert-found' });
+    expect(currentStop(r.ledger, REPO)).toBeNull();
+    expect(r.host.merges()).toEqual(['merge #7', 'merge #8']);
+  });
+
+  it('merging the revert Undo opened does not stop GC again', async () => {
+    const r = rig();
+    const { merger, id } = await merged(r);
+    await merger.undo(id);
+    const stop = currentStop(r.ledger, REPO)!;
+    r.ledger.recordNotificationDecision(stopCardId(stop.seq), AUTO_MERGE_START_AGAIN, 'web');
+    merger.beginPass();
+    r.host.branchCommits = [{ sha: NEW_TIP, message: 'Merge pull request #99 from acme/revert-7-gru/job-1\n\nReverts acme/app#7' }];
+    const second = seedReady(r.ledger, { jobId: 'job-2', number: 8, head: H2 });
+    await consider(merger, second, openPull(second, { headSha: H2 }));
+    expect(allEvents(r.ledger, AUTO_MERGE_STOPPED_EVENT)).toHaveLength(1);
+    expect(currentStop(r.ledger, REPO)).toBeNull();
+    expect(r.host.merges()).toEqual(['merge #7', 'merge #8']);
   });
 
   it('only a notice of a merge GC made can be undone', async () => {
