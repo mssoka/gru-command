@@ -1157,8 +1157,6 @@ export class AutoMerger implements AutoMergeStep {
     return pendingAutoMerge(this.ledger, jobId);
   }
 
-  /** Whether `head` already has an outcome (a pending request is read
-   * separately; a throttled one leaves the head undecided). */
   /** Record once per head and stop that the stop holds it, for its FOR YOU
    * note; the head stays undecided. */
   private recordHeld(lane: TrackedLane, pr: GhPull, head: string, stop: EventRecord): void {
@@ -1171,6 +1169,8 @@ export class AutoMerger implements AutoMergeStep {
     });
   }
 
+  /** Whether `head` already has an outcome (a pending request is read
+   * separately; a throttled one leaves the head undecided). */
   private decided(jobId: string, head: string): boolean {
     return OUTCOME_EVENTS.some((kind) => this.ledger.latestJobEventByPayloadField(jobId, kind, 'head', head) !== null);
   }
