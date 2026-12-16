@@ -24,6 +24,7 @@ import {
 import { renderMarkdown } from '../lib/markdown.js';
 // The planner's working name lives in one place, the deck's state module.
 import { PLANNER_NAME, describeAnswer } from '../lib/plan-deck.js';
+import { traySummary } from '../lib/plan-notes.js';
 import { el } from './dom.js';
 import { BLUEPRINT_SHOWN_EVENT, blueprintPaneTitle, blueprintSections, mountPlanBlueprint, type BlueprintActions, type PlanBlueprintHost, type PlanBlueprintParts } from './plan-blueprint.js';
 import { flowPart } from './plan-flow.js';
@@ -42,6 +43,7 @@ export type PlanDeckMount = (root: HTMLElement, options: PlanDeckOptions) => Pla
 export type PlanRoomClient = Pick<
   PlanClient,
   | 'list' | 'create' | 'view' | 'answer' | 'park' | 'messages' | 'say' | 'sayAbout' | 'keep' | 'star' | 'revisions' | 'blueprint'
+  | 'addNote' | 'changeNote' | 'withdrawNote' | 'sendNotes' | 'reopenNote'
   | 'retry' | 'repositories' | 'stream' | 'build' | 'approveBuild'
 >;
 
@@ -199,6 +201,9 @@ export class PlanRoomView {
   private deckFor: string | null;
   private readonly waitList: HTMLElement;
   private readonly deckButton: HTMLButtonElement;
+  /** "2 notes to send", under Waiting on you while notes wait in the tray:
+   * it leads to them. */
+  private readonly notesRow: HTMLButtonElement;
   private readonly deckStatus: HTMLElement;
   private readonly decidedHead: HTMLElement;
   private readonly decidedList: HTMLElement;
@@ -417,6 +422,11 @@ export class PlanRoomView {
     this.deckButton.id = 'plan-deck-open';
     this.deckButton.hidden = true;
     this.deckButton.addEventListener('click', () => this.openDeck());
+    this.notesRow = el('button', 'plan-side__notes');
+    this.notesRow.type = 'button';
+    this.notesRow.id = 'plan-notes-waiting';
+    this.notesRow.hidden = true;
+    this.notesRow.addEventListener('click', () => { this.blueprint.showNotes(); });
     this.deckStatus = el('div', 'plan-side__status');
     this.deckStatus.setAttribute('role', 'status');
     this.decidedHead = el('span', 'lbl plan-side__decided-head', 'Decided');
@@ -424,7 +434,7 @@ export class PlanRoomView {
     this.decidedList = el('div', 'plan-side__list plan-side__decided');
     this.decidedList.id = 'plan-decided';
     this.stageStrip = mountPlanStageStrip();
-    side.append(this.stageStrip.root, sideHead, this.waitList, this.deckButton, this.deckStatus, this.decidedHead, this.decidedList);
+    side.append(this.stageStrip.root, sideHead, this.waitList, this.deckButton, this.notesRow, this.deckStatus, this.decidedHead, this.decidedList);
 
     this.panes = el('div', 'plan-room__panes');
     this.panes.hidden = true;
@@ -1164,6 +1174,10 @@ export class PlanRoomView {
     node.dataset['messageId'] = String(message.id);
     node.title = new Date(message.createdAt).toLocaleString();
     if (question !== undefined) node.append(el('div', 'plan-msg__about', `About: ${question.card.question}`));
+    else if (message.about?.kind === 'notes') {
+      const count = message.about.notes.length;
+      node.append(el('div', 'plan-msg__about', `With ${count === 1 ? 'your note' : `your ${count} notes`} on version ${message.about.revision} of the Blueprint`));
+    }
     if (message.author === 'planner') {
       node.append(renderMarkdown(message.body, el('div', 'plan-msg__body')));
     } else {
@@ -1215,15 +1229,16 @@ export class PlanRoomView {
     if (view === null) this.blueprint.showEmpty();
     else {
       this.blueprint.render({
-        plan: view.plan, blueprint, questions: view.questions, marks: view.marks, actions: this.blueprintActions(view.plan.id),
+        plan: view.plan, blueprint, questions: view.questions, marks: view.marks, notes: view.notes, unreadableNotes: view.unreadableNotes, actions: this.blueprintActions(view.plan.id),
         build: this.build?.planId === view.plan.id ? this.build : null, buildError: this.buildError, turn: this.turn.state,
       });
     }
   }
 
-  /** What the Blueprint's parts can do, for the plan shown. Keeping and
-   * starring start no turn; writing about a step or an assumption does.
-   * Each write reads the plan again after it, refused or not. */
+  /** What the Blueprint's parts can do, for the plan shown. Keeping,
+   * starring and the notes in the tray start no turn; writing about a step
+   * or an assumption, and sending the notes, do. Each write reads the plan
+   * again after it, refused or not. */
   private blueprintActions(planId: string): BlueprintActions {
     return {
       keep: (key, revision) => this.cardWrite(planId, () => this.client.keep(planId, key, revision)),
@@ -1243,6 +1258,17 @@ export class PlanRoomView {
       readBuildAgain: () => {
         if (planId === this.planId) void this.refresh();
       },
+      addNote: (text, on) => this.cardWrite(planId, () => this.client.addNote(planId, text, on)),
+      changeNote: (note, text) => this.cardWrite(planId, () => this.client.changeNote(planId, note, text)),
+      withdrawNote: (note) => this.cardWrite(planId, () => this.client.withdrawNote(planId, note)),
+      reopenNote: (note) => this.cardWrite(planId, () => this.client.reopenNote(planId, note)),
+      sendNotes: () => this.cardWrite(planId, async () => {
+        const sent = await this.client.sendNotes(planId);
+        if (planId !== this.planId) return;
+        this.addMessages([sent.message]);
+        this.owed = Math.max(this.owed, 1);
+        this.applyTurn(sent.turn);
+      }),
       revisions: () => this.client.revisions(planId),
       revision: (revision) => this.client.blueprint(planId, revision),
       openDeckAt: (cardKey) => {
@@ -1271,9 +1297,13 @@ export class PlanRoomView {
     this.waitCount.dataset['count'] = String(count);
     this.waitCount.dataset['tone'] = planning && count > 0 ? 'alert' : 'quiet';
     this.stageStrip.update(view, build?.summary ?? null);
+    // Notes in the tray wait on the owner too: a row leads to them.
+    const toSend = planning ? view.notes.filter((note) => note.status === 'draft').length : 0;
+    this.notesRow.hidden = toSend === 0;
+    this.notesRow.replaceChildren(el('b', 'plan-side__notes-count', traySummary(toSend)), el('span', 'plan-side__notes-where', 'In Your notes, under the Blueprint'));
     this.waitList.replaceChildren(
       ...(count === 0
-        ? [el('p', 'plan-side__empty', 'Nothing is waiting on you.')]
+        ? (toSend === 0 ? [el('p', 'plan-side__empty', 'Nothing is waiting on you.')] : [])
         : [...buildRows, ...waiting.map((question) => this.waitingRow(question, planning))]),
     );
     this.deckButton.hidden = waiting.length === 0 || !planning;

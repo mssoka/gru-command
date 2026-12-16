@@ -9,6 +9,8 @@ import {
   type PlanConversationJson,
   type PlanMessageAboutJson,
   type PlanMessageJson,
+  type PlanNoteJson,
+  type PlanNoteOnJson,
   type PlanQuestionJson,
   type PlanStreamEventJson,
   type PlanSummaryJson,
@@ -140,8 +142,10 @@ function harness(options: { path?: string | null; mountDeck?: PlanDeckMount; sto
         card('gone', 5, { status: 'withdrawn' }),
       ],
       marks: [],
+      notes: [],
+      unreadableNotes: 0,
     }],
-    [OTHER, { plan: summary(OTHER, 'Invoice export'), blueprint: null, questions: [], marks: [] }],
+    [OTHER, { plan: summary(OTHER, 'Invoice export'), blueprint: null, questions: [], marks: [], notes: [], unreadableNotes: 0 }],
   ]);
   const conversations = new Map<string, PlanMessageJson[]>([
     [PLAN, [msg(1, 'owner', 'A pantry app <b>for us</b>'), msg(2, 'planner', 'Got it. **Two** questions.'), msg(3, 'notice', 'Margo stopped before she finished.')]],
@@ -163,7 +167,7 @@ function harness(options: { path?: string | null; mountDeck?: PlanDeckMount; sto
     list: vi.fn(async () => [summary(PLAN, 'Pantry Pal', 2), summary(OTHER, 'Invoice export')]),
     create: vi.fn(async (input: { name: string; repo?: string | null }) => {
       const id = 'plan-0000000000c3';
-      views.set(id, { plan: { ...summary(id, input.name), repo: input.repo ?? null }, blueprint: null, questions: [], marks: [] });
+      views.set(id, { plan: { ...summary(id, input.name), repo: input.repo ?? null }, blueprint: null, questions: [], marks: [], notes: [], unreadableNotes: 0 });
       conversations.set(id, []);
       return views.get(id)!.plan;
     }),
@@ -212,6 +216,38 @@ function harness(options: { path?: string | null; mountDeck?: PlanDeckMount; sto
       turnState = 'thinking';
       owed = 1;
       return { message, turn: { state: 'thinking' as const, partial: '' } };
+    }),
+    // Notes record on the plan as the routes do; only sending starts a turn.
+    addNote: vi.fn(async (planId: string, text: string, on: PlanNoteOnJson) => {
+      const view = views.get(planId)!;
+      const note: PlanNoteJson = { id: `N${view.notes.length + 1}`, from: 'owner', text, on, status: 'draft', addedAt: 't', sent: null, closing: null, earlier: [] };
+      views.set(planId, { ...view, notes: [...view.notes, note] });
+      return note;
+    }),
+    changeNote: vi.fn(async (planId: string, id: string, text: string) => {
+      const view = views.get(planId)!;
+      views.set(planId, { ...view, notes: view.notes.map((note) => (note.id === id ? { ...note, text } : note)) });
+      return views.get(planId)!.notes.find((note) => note.id === id)!;
+    }),
+    withdrawNote: vi.fn(async (planId: string, id: string) => {
+      const view = views.get(planId)!;
+      views.set(planId, { ...view, notes: view.notes.filter((note) => note.id !== id) });
+    }),
+    reopenNote: vi.fn(async (planId: string, id: string) => {
+      const view = views.get(planId)!;
+      views.set(planId, { ...view, notes: view.notes.map((note) => (note.id === id && note.closing !== null ? { ...note, status: 'draft', closing: null, sent: null, earlier: [note.closing] } : note)) });
+      return views.get(planId)!.notes.find((note) => note.id === id)!;
+    }),
+    sendNotes: vi.fn(async (planId: string) => {
+      const view = views.get(planId)!;
+      const tray = view.notes.filter((note) => note.status === 'draft');
+      const message: PlanMessageJson = { ...msg(nextId++, 'owner', tray.length === 1 ? 'Here is a note on the Blueprint.' : `Here are ${tray.length} notes on the Blueprint.`), planId, about: { kind: 'notes', notes: tray.map((note) => note.id), revision: 3 } };
+      conversations.get(planId)!.push(message);
+      const sent = { at: 't', messageId: message.id, revision: 3 };
+      views.set(planId, { ...view, notes: view.notes.map((note) => (note.status === 'draft' ? { ...note, status: 'sent', sent } : note)) });
+      turnState = 'thinking';
+      owed = 1;
+      return { message, notes: views.get(planId)!.notes.filter((note) => note.sent === sent), turn: { state: 'thinking' as const, partial: '' } };
     }),
     revisions: vi.fn(async (_planId: string) => [{ planId: PLAN, revision: 3, createdAt: 't', format: 1 as const, shape: null, chars: 60 }]),
     blueprint: vi.fn(async (planId: string, revision: number) => ({ ...views.get(planId)!.blueprint!, revision })),
@@ -1053,7 +1089,7 @@ describe('the page follows the plan shown, and only it', () => {
         }
         if (path.endsWith('/messages')) return json({ messages: [], turn: { state: 'idle', partial: '' }, owed: 0 });
         if (path === '/api/plans') return json({ plans: [summary(PLAN, 'Pantry Pal')] });
-        return json({ plan: summary(PLAN, 'Pantry Pal'), blueprint: null, questions: [], marks: [] });
+        return json({ plan: summary(PLAN, 'Pantry Pal'), blueprint: null, questions: [], marks: [], notes: [], unreadableNotes: 0 });
       }) as typeof fetch;
       const root = document.createElement('div');
       const pickerRoot = document.createElement('div');
@@ -1280,6 +1316,96 @@ describe('the deck on the Plan room page', () => {
     h.client.build.mockRejectedValueOnce(new PlanClientError('plan_unreachable', 'GC did not answer'));
     await drawn.at(-1)!.actions.keep('speed', 3);
     expect(drawn.at(-1)!.build).toEqual(read);
+  });
+
+  it('gives the Blueprint\'s parts the owner\'s notes and their actions: the tray\'s writes read the plan again with no turn; sending the notes starts one, and its message says it carries them', async () => {
+    const drawn: BlueprintView[] = [];
+    const sections = vi.fn((mount: HTMLElement) => {
+      const line = Object.assign(document.createElement('p'), { className: 'part' });
+      mount.append(line);
+      return {
+        update: (view: BlueprintView) => {
+          drawn.push(view);
+          line.textContent = view.notes.map((note) => `${note.id} ${note.status}`).join(', ');
+        },
+        dispose: vi.fn(),
+      };
+    });
+    const h = harness({ blueprintParts: { sections } });
+    await h.view.start();
+    const { actions } = drawn.at(-1)!;
+    const on = { part: 'section', key: 'what', quote: null, occurrence: null, revision: 3 } as const;
+    let reads = h.client.view.mock.calls.length;
+    await actions.addNote('Make it two lists.', on);
+    await actions.addNote('Say who it is for.', { ...on, key: 'who' });
+    expect(h.client.addNote.mock.calls).toEqual([[PLAN, 'Make it two lists.', on], [PLAN, 'Say who it is for.', { ...on, key: 'who' }]]);
+    expect([h.client.view.mock.calls.length, h.text('#plan-sections')]).toEqual([reads + 2, 'N1 draft, N2 draft']);
+    await actions.changeNote('N1', 'Make it one list per shop.');
+    await actions.withdrawNote('N2');
+    expect([h.client.changeNote.mock.calls, h.client.withdrawNote.mock.calls]).toEqual([[[PLAN, 'N1', 'Make it one list per shop.']], [[PLAN, 'N2']]]);
+    expect([h.text('#plan-sections'), h.text('#plan-turn')]).toEqual(['N1 draft', 'ready']);
+    // Sending: the message shows with what it carries, and her turn is under way.
+    // The route's answer shows at once, before the plan is read again.
+    reads = h.client.view.mock.calls.length;
+    const reread = gate<PlanViewJson>();
+    h.client.view.mockImplementationOnce(() => reread.promise);
+    const sending = actions.sendNotes();
+    await h.settle();
+    expect(h.client.sendNotes).toHaveBeenCalledWith(PLAN);
+    expect([h.text('#plan-turn'), h.text('#plan-live'), h.client.view.mock.calls.length]).toEqual(['thinking', `${PLANNER_NAME} is thinking…`, reads + 1]);
+    expect(h.said().at(-1)).toBe('With your note on version 3 of the BlueprintHere is a note on the Blueprint.');
+    reread.open(h.views.get(PLAN)!);
+    await sending;
+    expect([h.text('#plan-sections'), h.text('#plan-turn')]).toEqual(['N1 sent', 'thinking']);
+    expect(h.said().filter((bubble) => bubble.includes('Here is a note'))).toHaveLength(1);
+    // A refused write rejects with its code after reading the plan again.
+    h.client.reopenNote.mockRejectedValueOnce(new PlanClientError('note_not_closed', 'note N1 is not closed', 409));
+    reads = h.client.view.mock.calls.length;
+    await expect(actions.reopenNote('N1')).rejects.toMatchObject({ code: 'note_not_closed' });
+    expect(h.client.view.mock.calls.length).toBe(reads + 1);
+    expect(h.client.say).not.toHaveBeenCalled();
+  });
+
+  it('says under Waiting on you how many notes wait to be sent, and leads to them; a sent note, an archived plan or none leaves it out', async () => {
+    const showNotes = vi.fn(() => true);
+    const sections = (mount: HTMLElement) => {
+      mount.append(Object.assign(document.createElement('p'), { textContent: 'sections' }));
+      return { update: vi.fn(), showNotes, dispose: vi.fn() };
+    };
+    const h = harness({ blueprintParts: { sections } });
+    const note = (id: string, status: 'draft' | 'sent'): PlanNoteJson => ({
+      id, from: 'owner', text: 'Make it two lists.', on: { part: 'section', key: 'what', quote: null, occurrence: null, revision: 3 }, status, addedAt: 't',
+      sent: status === 'sent' ? { at: 't', messageId: 1, revision: 3 } : null, closing: null, earlier: [],
+    });
+    const notes = async (planId: string, list: readonly PlanNoteJson[], status: 'planning' | 'archived' = 'planning'): Promise<void> => {
+      const view = h.views.get(planId)!;
+      h.views.set(planId, { ...view, plan: { ...view.plan, status }, notes: [...list] });
+      h.stream().onEvent({ type: 'plan' });
+      await h.settle();
+    };
+    const row = () => h.$<HTMLButtonElement>('#plan-notes-waiting');
+    const side = () => [...h.$('#plan-side').children].filter((child) => !(child as HTMLElement).hidden).map((child) => child.id || child.className);
+    await h.view.start();
+    expect(row().hidden).toBe(true);
+    await notes(PLAN, [note('N1', 'draft'), note('N2', 'sent'), note('N3', 'draft')]);
+    expect([row().hidden, row().textContent]).toEqual([false, '2 notes to send' + 'In Your notes, under the Blueprint']);
+    // Under the cards that wait, the deck's button with them; the count of cards is the cards' alone.
+    expect(side().slice(1, 5)).toEqual(['plan-pane__head', 'plan-waiting', 'plan-deck-open', 'plan-notes-waiting']);
+    expect(h.text('#plan-waiting-count')).toBe('3 for you');
+    row().click();
+    expect(showNotes).toHaveBeenCalledTimes(1);
+    await notes(PLAN, [note('N1', 'draft'), note('N2', 'sent')]);
+    expect(row().textContent).toBe('1 note to send' + 'In Your notes, under the Blueprint');
+    await notes(PLAN, [note('N2', 'sent')]);
+    expect(row().hidden).toBe(true);
+    // An archived plan sends nothing.
+    await notes(PLAN, [note('N1', 'draft')], 'archived');
+    expect(row().hidden).toBe(true);
+    // With no card waiting, the notes are what waits: "nothing is waiting" would say otherwise.
+    await h.view.show(OTHER);
+    expect(h.text('#plan-waiting')).toBe('Nothing is waiting on you.');
+    await notes(OTHER, [note('N1', 'draft')]);
+    expect([h.text('#plan-waiting'), row().hidden, row().textContent]).toEqual(['', false, '1 note to send' + 'In Your notes, under the Blueprint']);
   });
 
   it('keeps a Blueprint part\'s elements while its plan is shown: the focus and what the owner typed survive a read the plan\'s stream asks for', async () => {

@@ -148,9 +148,9 @@ export default defineConfig({
     },
     {
       // The Blueprint page (#693 phase 2): keep, change, stars and Compare
-      // against the mock's plan routes.
+      // against the mock's plan routes; and the owner's notes (phase 4).
       name: 'plan-blueprint',
-      testMatch: 'plan-blueprint.spec.ts',
+      testMatch: ['plan-blueprint.spec.ts', 'plan-notes.spec.ts'],
       use: { baseURL: `http://localhost:${PREVIEW_PORT}` },
     },
     {

@@ -1,22 +1,23 @@
-import { IntakePartialFailure, INTAKE_SOURCE_POLICY, type IntakeApprovalService } from '../intake/approval.js';
+import { INTAKE_SOURCE_POLICY, type Accepted, type IntakeApprovalService, type PlanApprovalRecords } from '../intake/approval.js';
 import { INTAKE_MAX_OUTPUT_BYTES, type IntakeService } from '../intake/service.js';
 import { INTAKE_MAX_AGGREGATE_BYTES } from '../intake/sources.js';
-import { canonical, digest, IntakeError, type IntakeReadback, type IntakeReviewRecord, type Snapshot } from '../intake/types.js';
+import { canonical, digest, IntakeError, type FrozenIntakeEntry, type Snapshot } from '../intake/types.js';
 import type { PipelineService } from '../dispatch/pipeline.js';
 import type { LedgerApi } from '../ledger/api.js';
 import type { PipelineEntryRecord } from '../ledger/pipeline.js';
-import { PlanError, type PlanBuildApproval, type PlanViewQuestion } from '../ledger/plans.js';
+import { PlanError, type PlanBuildApproval, type PlanHandOver, type PlanViewQuestion } from '../ledger/plans.js';
 import type { BlueprintDocument, BuildHeist } from './blueprint-doc.js';
+import { notePartName, type PlanNote } from './notes.js';
 import { buildHolds, holdWords, joinNames, type BuildHold } from './build-plan.js';
 import {
   BLUEPRINT_FILE_HEIST,
   BLUEPRINT_FILE_TITLE,
   blueprintFilePath,
-  isPlanCapture,
   PLAN_BRIEFING_MAX_BYTES,
   planBuildCapture,
   planBuildIntakePlan,
   planEntryIdentity,
+  planIntakeId,
   planVersionIdentities,
   renderPlanHeistBriefing,
   type PlanBuildSource,
@@ -40,11 +41,19 @@ import {
  *   version; the heists whose entries waited on it, or on one that failed,
  *   move onto the new entry. A heist the version dropped is cancelled if it
  *   has not started.
- * - The same approval sent again finishes what an interruption left; an
- *   older one after a newer approval is refused. GC also finishes the
- *   newest approval of each plan at its next start (`finishInterrupted`).
- * - Approvals of one plan run one at a time; one that waited behind another
- *   is refused unless it is the same.
+ * - An approval writes in one transaction, with no pipeline pass inside it:
+ *   intake's records of it, the entries it queues and cancels, the plan's
+ *   record of it, its line in the plan's conversation and its FEED row. All
+ *   of it is written, or none: one an interruption cut off changed nothing
+ *   and goes through when it is sent again. Everything it reads, renders
+ *   and measures comes before (`PipelineService.atomically`).
+ * - Each approval has an intake id of its own (`<planId>.<approvalId>`), and
+ *   the plan's record of the newest approval keeps each heist's hand-over
+ *   (`PlanHandOver`): what the view and the next approval read, however
+ *   many approvals came before.
+ * - The same approval sent again hands nothing over twice; an older one after
+ *   a newer approval is refused. Approvals of one plan run one at a time; one
+ *   that waited behind another is refused unless it is the same.
  */
 
 export const BUILD_ERROR_STATUS = {
@@ -56,9 +65,7 @@ export const BUILD_ERROR_STATUS = {
   build_changed: 409,
   build_selection: 409,
   build_held: 409,
-  build_started: 409,
   build_overtaken: 409,
-  build_history_full: 409,
   build_too_large: 413,
   build_interrupted: 503,
   build_refused: 409,
@@ -74,8 +81,8 @@ export const BUILD_SURFACE = 'plan-room';
  * what it is about (`holds`, `changes`, `heists`) for the page. */
 export class BuildHandoffError extends Error {
   readonly status: number;
-  constructor(readonly code: BuildErrorCode, message: string, readonly details: Readonly<Record<string, unknown>> = {}, status?: number) {
-    super(message);
+  constructor(readonly code: BuildErrorCode, message: string, readonly details: Readonly<Record<string, unknown>> = {}, status?: number, cause?: unknown) {
+    super(message, cause === undefined ? undefined : { cause });
     this.name = 'BuildHandoffError';
     this.status = status ?? BUILD_ERROR_STATUS[code];
   }
@@ -83,22 +90,25 @@ export class BuildHandoffError extends Error {
 
 export interface BuildHandoffOptions {
   readonly ledger: Pick<LedgerApi,
-    | 'getPlanView' | 'getPlanBlueprint' | 'planBuildSource' | 'recordPlanBuildApproval' | 'listPlanBuildApprovals' | 'recordPlanNotice' | 'listPlans'
-    | 'listApprovedIntakeReviews' | 'getIntakeReview' | 'getJob'>;
-  readonly intake: Pick<IntakeService, 'previewPlan' | 'read'>;
-  readonly approval: Pick<IntakeApprovalService, 'review' | 'approve'>;
-  readonly pipeline: Pick<PipelineService, 'entry' | 'cancel'>;
+    | 'getPlanView' | 'getPlanBlueprint' | 'planBuildSource' | 'recordPlanBuildApproval' | 'listPlanBuildApprovals' | 'planBuildState' | 'recordPlanNotice'
+    | 'listApprovedIntakeReviews' | 'getJob'>;
+  readonly intake: Pick<IntakeService, 'previewPlan'>;
+  readonly approval: Pick<IntakeApprovalService, 'preparePlan' | 'commitPlan'>;
+  readonly pipeline: Pick<PipelineService, 'entry' | 'cancel' | 'assess' | 'atomically'>;
   /** The path of a managed repository, by its name; null when the name is
    * not one now. */
   readonly repoPath: (name: string) => string | null;
   /** The plan whose planner turn is running, or null. */
   readonly busy: () => string | null;
-  /** A FEED row (routing `fyi`), posted once per id. */
+  /** A FEED row (routing `fyi`), posted once per id, inside the approval's
+   * transaction: its listeners hear of it after the commit. */
   readonly notify: (row: { readonly id: string; readonly title: string }) => void;
   /** Who merges a pull request in a managed repository, by its name: GC
    * once Perkins passed it (`[merge.repos]` says "reviewed" and GC has not
    * stopped merging there), else the owner. Absent: the owner. */
   readonly mergedBy?: (repo: string) => 'owner' | 'gc';
+  /** How long intake's preview of an approval may take; 60 s when absent. */
+  readonly previewTimeoutMs?: number;
 }
 
 /** How a heist of the newest version stands against what was handed over,
@@ -157,6 +167,9 @@ export interface BuildView {
   /** Who merges each heist's pull request: the owner, or GC once Perkins
    * passed it. The page says it before the owner approves. */
   readonly mergedBy: 'owner' | 'gc';
+  /** The notes the owner sent that Margo has not closed, with what each is
+   * on: while one waits, nothing of the plan is approved. */
+  readonly notesWaiting: readonly { readonly id: string; readonly on: string }[];
 }
 
 /** A heist the approval handed over, with its pipeline entry. */
@@ -164,8 +177,9 @@ export interface HandedOver {
   readonly key: string;
   readonly title: string;
   readonly entryId: string;
-  /** The pipeline entry's state; null while intake holds it but the
-   * pipeline does not yet (an interrupted approval). */
+  /** The pipeline entry's state once the pipeline has looked at it
+   * (`ready`: it can start now; `waiting`: on others); null while intake
+   * holds it but the pipeline does not yet (an interrupted approval). */
   readonly state: string | null;
 }
 
@@ -186,10 +200,18 @@ export interface BuildHandoff {
    * in the answer to her Blueprint. Empty without a build plan. */
   limits(planId: string): readonly BuildLimit[];
   approve(planId: string, body: Readonly<Record<string, unknown>>): Promise<BuildApproved>;
-  /** At GC's start: finish the newest approval of each open plan that an
-   * interruption cut off after intake recorded it. A plan that could not be
-   * finished says why (`error`); the others still are. */
-  finishInterrupted(): readonly { readonly planId: string; readonly approvalId: string; readonly error: string | null }[];
+  /** The entry an earlier approval of this plan handed over for heist `key`,
+   * as intake froze it, with its pipeline row: what a follow-up names as the
+   * work it changes (`builtOn`). The plan keeps, by heist, its newest
+   * hand-over and the newest one that had started before it; any other
+   * entry, or one of another heist or plan, gives null. */
+  handedOverEntry(planId: string, key: string, entryId: string): { readonly entry: FrozenIntakeEntry; readonly row: PipelineEntryRecord } | null;
+}
+
+/** The notes the owner sent that Margo has not closed. A draft waits for
+ * the owner, not for her. */
+function waitingNotes(notes: readonly PlanNote[]): readonly PlanNote[] {
+  return notes.filter((note) => note.status === 'sent');
 }
 
 /** sha256 of a build plan as GC stores it: what an approval binds to. */
@@ -197,29 +219,6 @@ export function buildPlanSha256(build: NonNullable<BlueprintDocument['build']>):
   return digest(JSON.stringify(build));
 }
 
-/** An approval's id: `v<version>-<16 hex>`. Only the Plan page's approvals
- * have one; intake's routes never reach a plan's intake id. */
-const APPROVAL_ID = /^v([1-9][0-9]{0,8})-[0-9a-f]{16}$/u;
-
-/** An approval under a plan's intake id the Plan page did not make. */
-function notOurs(approvalId: string): BuildHandoffError {
-  return new BuildHandoffError('build_refused', `GC found an approval of this plan it did not make (${approvalId.slice(0, 80)}), so it hands nothing over from this plan. Tell Gru.`, {}, 500);
-}
-
-function approvalRevision(approvalId: string): number {
-  const match = APPROVAL_ID.exec(approvalId);
-  if (match === null) throw notOurs(approvalId);
-  return Number(match[1]);
-}
-
-function isPlanBriefing(briefing: string): boolean {
-  try {
-    const parsed = JSON.parse(briefing) as { readonly heist?: unknown; readonly plan?: unknown };
-    return typeof parsed.heist === 'object' && parsed.heist !== null && typeof parsed.plan === 'object' && parsed.plan !== null;
-  } catch {
-    return false;
-  }
-}
 
 interface ApproveBody {
   readonly revision: number;
@@ -326,7 +325,8 @@ function limitsOf(source: PlanBuildSource): readonly BuildLimit[] {
       : { kind: 'plan', heists: keys, words: 'The plan is too long to hand to the minions in one piece: shorten the Blueprint.' }];
   }
   // Stand-ins as long as the real ids, and every heist ticked.
-  const approval = { intakeId: source.planId, requestId: `v${source.revision}-${'0'.repeat(16)}`, revisionId: '0'.repeat(64), selected: plan.heists.map((heist) => heist.id).sort() };
+  const requestId = `v${source.revision}-${'0'.repeat(16)}`;
+  const approval = { intakeId: planIntakeId(source.planId, requestId), requestId, revisionId: '0'.repeat(64), selected: plan.heists.map((heist) => heist.id).sort() };
   const workflow = { id: 'w'.repeat(64), sha256: '0'.repeat(64) } as never;
   const render = (snapshots: readonly Snapshot[], heist: (typeof plan.heists)[number]): string =>
     renderPlanHeistBriefing({ proposal: { snapshots: [...snapshots], workflow }, heist, sourcePolicy: INTAKE_SOURCE_POLICY, approval });
@@ -353,34 +353,28 @@ function limitsOf(source: PlanBuildSource): readonly BuildLimit[] {
   return limits;
 }
 
-/** One hand-over of a heist: an entry of an approval intake holds for the
- * plan, with its pipeline row. */
-interface Handed {
-  readonly key: string;
-  readonly entryId: string;
-  readonly title: string;
-  readonly identity: string;
-  readonly prerequisites: readonly string[];
-  /** Which approval, oldest first. */
-  readonly review: number;
-  /** Null when the approval was cut off before the pipeline took it. */
-  readonly row: PipelineEntryRecord | null;
+/** One hand-over of a heist as the plan keeps it, with its pipeline row. */
+interface Handed extends PlanHandOver {
+  readonly row: PipelineEntryRecord;
   /** Failed, cancelled, or its job binned. */
   readonly dead: boolean;
+  /** Claimed by the pipeline (`admitting`) or admitted. */
   readonly started: boolean;
 }
 
 interface BuildState {
-  readonly reviews: readonly IntakeReviewRecord[];
+  /** The newest approval, or null before the first. */
+  readonly newest: PlanBuildApproval | null;
+  /** What the plan keeps of its hand-overs, oldest first. */
   readonly handed: readonly Handed[];
-  /** By key: the hand-over of the newest approval with a pipeline entry. */
+  /** By key: the newest hand-over. */
   readonly current: ReadonlyMap<string, Handed>;
 }
 
-const EMPTY_STATE: BuildState = { reviews: [], handed: [], current: new Map() };
+const EMPTY_STATE: BuildState = { newest: null, handed: [], current: new Map() };
 
 function waiting(item: Handed): boolean {
-  return item.row !== null && !item.dead && !item.started;
+  return !item.dead && !item.started;
 }
 
 /** What an approval does, beyond the heists ticked. */
@@ -395,31 +389,33 @@ interface Effect {
   readonly replace: readonly Handed[];
 }
 
+/** How long intake's preview of an approval may take before the approval
+ * is given up, with nothing changed. It reads only GC's own records. */
+const PREVIEW_TIMEOUT_MS = 60_000;
+
+function overtaken(planName: string): BuildHandoffError {
+  return new BuildHandoffError('build_overtaken', `Another approval of ${planName} went through a moment ago: read the plan again, then approve what is left.`);
+}
+
 export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
   const { ledger } = options;
   /** One approval of a plan at a time. */
   const queues = new Map<string, Promise<unknown>>();
 
-  function stateOf(repoPath: string, planId: string): BuildState {
-    const reviews = ledger.listApprovedIntakeReviews(repoPath, planId);
-    const handed: Handed[] = [];
-    reviews.forEach((review, index) => {
-      approvalRevision(review.requestId);
-      if (!review.entries.every((item) => isPlanBriefing(item.briefing))) throw notOurs(review.requestId);
-      review.selected.forEach((key, at) => {
-        const entry = review.entries[at]!;
-        const row = options.pipeline.entry(entry.id);
-        const dead = row !== null && (row.state === 'failed' || row.state === 'cancelled' || ledger.getJob(row.jobId ?? entry.id)?.status === 'binned');
-        handed.push({
-          key, entryId: entry.id, title: entry.title, identity: planEntryIdentity(entry.briefing),
-          prerequisites: entry.prerequisites.map((prerequisite) => prerequisite.id), review: index, row, dead,
-          started: row !== null && !dead && (row.state === 'admitting' || row.state === 'admitted'),
-        });
-      });
-    });
-    const current = new Map<string, Handed>();
-    for (const item of handed) if (item.row !== null) current.set(item.key, item);
-    return { reviews, handed, current };
+  function handedOf(item: PlanHandOver): Handed {
+    const row = options.pipeline.entry(item.entryId);
+    if (row === null) throw new BuildHandoffError('build_refused', `GC's record of this plan's build names an entry its queue does not have (${item.entryId.slice(0, 80)}), so it hands nothing over from this plan. Tell Gru.`, {}, 500);
+    const dead = row.state === 'failed' || row.state === 'cancelled' || ledger.getJob(row.jobId ?? item.entryId)?.status === 'binned';
+    return { ...item, row, dead, started: !dead && (row.state === 'admitting' || row.state === 'admitted') };
+  }
+
+  /** The plan's build as its newest approval left it: one record and the
+   * rows of what it keeps, however many approvals came before. */
+  function stateOf(planId: string): BuildState {
+    const kept = ledger.planBuildState(planId);
+    if (kept === null) return EMPTY_STATE;
+    const handed = kept.handOvers.map(handedOf);
+    return { newest: kept.approval, handed, current: new Map(handed.map((item) => [item.key, item])) };
   }
 
   function handoverOf(state: BuildState, identities: ReadonlyMap<string, string>, key: string): BuildHandover {
@@ -499,16 +495,42 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
       copy, replace: [...replace],
     };
   }
+  /** What the plan keeps after an approval, oldest first: by heist, the
+   * newest hand-over, and the newest one that had started before it (what a
+   * follow-up changes); a heist no longer in the plan only while its newest
+   * hand-over is alive. */
+  function keptAfter(state: BuildState, cancelled: ReadonlySet<string>, added: readonly PlanHandOver[], inPlan: ReadonlySet<string>): readonly PlanHandOver[] {
+    const all = [
+      ...state.handed.filter((item) => !cancelled.has(item.entryId)),
+      ...added.map((item) => ({ ...item, dead: false, started: false })),
+    ];
+    const keep = new Set<string>();
+    for (const key of new Set(all.map((item) => item.key))) {
+      const own = all.filter((item) => item.key === key);
+      const newest = own.at(-1)!;
+      if (newest.dead && key !== BLUEPRINT_FILE_HEIST && !inPlan.has(key)) continue;
+      keep.add(newest.entryId);
+      const base = own.slice(0, -1).reverse().find((item) => item.started && !item.dead);
+      if (base !== undefined) keep.add(base.entryId);
+    }
+    return all.filter((item) => keep.has(item.entryId)).map(({ key, title, entryId, identity, prerequisites, approvalId }) => ({ key, title, entryId, identity, prerequisites, approvalId }));
+  }
 
-  /** The entries the newest approval (`index`) leaves behind: not started,
-   * from older approvals, of a heist it hands over or one its version
-   * dropped. The same set its approval cancelled, or would have. */
-  function leftBehind(state: BuildState, index: number, keys: readonly string[]): readonly Handed[] {
-    const review = state.reviews[index]!;
-    const selected = new Set(review.selected);
-    const inPlan = new Set(keys);
-    return state.handed.filter((item) => item.review < index && waiting(item)
-      && (selected.has(item.key) || (item.key !== BLUEPRINT_FILE_HEIST && !inPlan.has(item.key))));
+  /** By heist, what earlier approvals handed over that still counts for
+   * this one: the newest hand-over, alive and not replaced now. */
+  function acceptedOf(state: BuildState, replace: readonly Handed[]): Accepted {
+    const gone = new Set(replace.map((item) => item.entryId));
+    return new Map([...state.current.values()].filter((item) => !item.dead && !gone.has(item.entryId)).map((item) => [item.key, { entryId: item.entryId, identity: item.identity }]));
+  }
+
+  /** The heists among `keys` whose newest entry the pipeline is starting
+   * right now: it can still go back to waiting, so an approval that hands
+   * them over again, or cancels them, waits until it has settled. */
+  function startingNow(state: BuildState, keys: Iterable<string>, titles: ReadonlyMap<string, string>, revision: number): void {
+    const starting = [...new Set(keys)].filter((key) => state.current.get(key)?.row.state === 'admitting');
+    if (starting.length === 0) return;
+    const names = joinNames(starting.map((key) => (key === BLUEPRINT_FILE_HEIST ? BLUEPRINT_FILE_TITLE : titles.get(key) ?? state.current.get(key)!.title)));
+    throw new BuildHandoffError('build_stale', `GC is starting ${names} right now: look again in a moment.`, { heists: starting, revision, changes: [] });
   }
 
   function repoOf(planId: string): { readonly name: string; readonly path: string } | null {
@@ -531,12 +553,12 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
       holds: doc === null ? [] : buildHolds(doc, cardsOf(view.questions)),
       approvals: ledger.listPlanBuildApprovals(planId),
       mergedBy: view.plan.repo === null ? 'owner' as const : options.mergedBy?.(view.plan.repo) ?? 'owner',
+      notesWaiting: waitingNotes(view.notes).map((note) => ({ id: note.id, on: notePartName(note.on.part, note.on.key) })),
     };
     if (doc === null || doc.build === null) return { ...base, limits: [], heists: [], dropped: [], blueprintFile: { path, current: false } };
     const source = ledger.planBuildSource(planId, view.blueprint!.revision);
     const identities = planVersionIdentities(source);
-    const repo = repoOf(planId);
-    const state = repo === null ? EMPTY_STATE : stateOf(repo.path, planId);
+    const state = stateOf(planId);
     const keys = doc.build.heists.map((heist) => heist.key);
     const inPlan = new Set(keys);
     const heists = doc.build.heists.map((heist): BuildHeistView => {
@@ -544,7 +566,7 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
       const handover = handoverOf(state, identities, heist.key);
       return {
         key: heist.key, title: heist.title, handover,
-        entry: current === undefined ? null : { id: current.entryId, state: current.row!.state, job: current.row!.jobId === null ? null : ledger.getJob(current.row!.jobId)?.status ?? null },
+        entry: current === undefined ? null : { id: current.entryId, state: current.row.state, job: current.row.jobId === null ? null : ledger.getJob(current.row.jobId)?.status ?? null },
         moves: current === undefined || current.started ? [] : [...new Set(waitingOn(state, current.entryId).map((item) => item.key))].filter((key) => key !== heist.key),
       };
     });
@@ -557,19 +579,39 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
     };
   }
 
+  /** Refuses while the plan is not as the owner read it: Margo's turn
+   * runs, a newer version was written, or a note the owner sent waits for
+   * her. Checked before the preview and again inside the transaction. */
+  function stillAsRead(planId: string, revision: number): void {
+    notBusy();
+    const view = ledger.getPlanView(planId);
+    const latest = view.blueprint?.revision ?? 0;
+    if (latest !== revision) {
+      throw new BuildHandoffError('build_stale', `Margo wrote version ${latest} a moment ago: read it, then approve it.`, { revision: latest, changes: [] });
+    }
+    const waiting = waitingNotes(view.notes);
+    if (waiting.length > 0) {
+      const ids = joinNames(waiting.map((note) => note.id));
+      const which = waiting.length === 1 ? `your note ${ids} on ${notePartName(waiting[0]!.on.part, waiting[0]!.on.key)}` : `your notes ${ids}`;
+      throw new BuildHandoffError('build_not_ready', `Margo has not closed ${which} yet: approve once she has, so the plan you approve takes ${waiting.length === 1 ? 'it' : 'them'} in.`, { notes: waiting.map((note) => note.id) });
+    }
+  }
+
   function limits(planId: string): readonly BuildLimit[] {
     const view = ledger.getPlanView(planId);
     if (view.blueprint?.format !== 2 || view.blueprint.document.build === null) return [];
     return limitsOf(ledger.planBuildSource(planId, view.blueprint.revision));
   }
 
-  /** The heists intake holds for an approval, with the pipeline's state. */
-  function handedOver(readback: IntakeReadback, titles: ReadonlyMap<string, string>, fallback: ReadonlyMap<string, string>): readonly HandedOver[] {
-    const title = (key: string): string => (key === BLUEPRINT_FILE_HEIST ? BLUEPRINT_FILE_TITLE : titles.get(key) ?? fallback.get(key) ?? key);
-    return [
-      ...readback.accepted.map(({ heistId, entryId, state }) => ({ key: heistId, title: title(heistId), entryId, state })),
-      ...readback.remaining.map(({ heistId, entryId }) => ({ key: heistId, title: title(heistId), entryId, state: null })),
-    ];
+  /** Heists an approval queued, with the pipeline's view of each. */
+  function handedOver(items: readonly { readonly key: string; readonly title: string; readonly entryId: string }[], titles: ReadonlyMap<string, string> = new Map()): readonly HandedOver[] {
+    // The states as the pipeline sees them, not as they were queued.
+    const seen = options.pipeline.assess(items.map((item) => item.entryId));
+    return items.map((item) => {
+      const state = seen.get(item.entryId);
+      if (state === undefined) throw new Error(`the pipeline has no entry ${item.entryId} for ${item.key}`);
+      return { key: item.key, title: item.key === BLUEPRINT_FILE_HEIST ? BLUEPRINT_FILE_TITLE : titles.get(item.key) ?? item.title, entryId: item.entryId, state };
+    });
   }
 
   /** Cancel what an approval leaves behind, each only if it has not
@@ -582,19 +624,12 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
       return { key: item.key, title: item.title, entryId: item.entryId };
     });
   }
-
   /** The approval's words: the FEED row and the line in the plan's
    * conversation, so an approval the owner did not make is seen. */
-  function approvalWords(planName: string, handed: readonly HandedOver[], cancelled: readonly { readonly key: string; readonly title: string }[], failedAgain: readonly string[], finished: boolean): string {
-    const heists = handed.filter((item) => item.key !== BLUEPRINT_FILE_HEIST);
-    const waits = heists.filter((item) => item.state === 'waiting' || item.state === null).length;
-    const started = heists.length - waits;
-    const count = (n: number, one: string, many: string): string => `${n} ${n === 1 ? one : many}`;
-    const parts = [
-      ...(started > 0 ? [`GC started ${count(started, 'heist', 'heists')}`] : []),
-      ...(waits > 0 ? [started > 0 ? count(waits, 'waits', 'wait') : count(waits, 'heist waits', 'heists wait')] : []),
-    ];
-    const lines = [`The build plan for ${planName} was approved on the Plan page: ${parts.length === 0 ? 'GC handed no heist over' : parts.join(', ')}.`];
+  function approvalWords(planName: string, handed: readonly HandedOver[], cancelled: readonly { readonly key: string; readonly title: string }[], failedAgain: readonly string[]): string {
+    const lines = [`The build plan for ${planName} was approved.`];
+    const queued = queuedWords(handed.filter((item) => item.key !== BLUEPRINT_FILE_HEIST));
+    if (queued !== null) lines.push(queued);
     if (handed.some((item) => item.key === BLUEPRINT_FILE_HEIST)) lines.push('A copy of the plan goes into the repository.');
     if (failedAgain.length > 0) lines.push(`${joinNames(failedAgain)} ${failedAgain.length === 1 ? 'goes' : 'go'} again: the earlier hand-over failed or was cancelled.`);
     const going = new Set(handed.map((item) => item.key));
@@ -602,84 +637,12 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
     const dropped = cancelled.filter((item) => !going.has(item.key) && item.key !== BLUEPRINT_FILE_HEIST).map((item) => item.title);
     if (replaced.length > 0) lines.push(`${joinNames(replaced)} ${replaced.length === 1 ? 'replaces the one' : 'replace the ones'} handed over before, which had not started.`);
     if (dropped.length > 0) lines.push(`${joinNames(dropped)} ${dropped.length === 1 ? 'is' : 'are'} no longer in the plan and ${dropped.length === 1 ? 'was' : 'were'} cancelled before ${dropped.length === 1 ? 'it' : 'they'} started.`);
-    if (finished) lines.push('GC finished handing it over after an interruption.');
     return lines.join(' ');
   }
-
-  /** Record the approval once, with its FEED row and its line in the plan's
-   * conversation the first time. */
-  function recordOnce(planId: string, approval: Omit<PlanBuildApproval, 'approvedAt'>, words: () => string): { readonly approval: PlanBuildApproval; readonly words: string } {
-    const before = ledger.listPlanBuildApprovals(planId).find((item) => item.approvalId === approval.approvalId);
-    if (before !== undefined) return { approval: before, words: words() };
-    const recorded = ledger.recordPlanBuildApproval(approval);
-    const said = words();
-    ledger.recordPlanNotice(planId, said);
-    options.notify({ id: `plan-build-approved-${planId}-${approval.approvalId}`, title: said });
-    return { approval: recorded, words: said };
-  }
-
-  /**
-   * Finish the newest approval (`index`) intake holds for a plan: enqueue
-   * what an interruption left, cancel what it leaves behind, and record it.
-   * Trusts only a plan capture of this plan and version.
-   */
-  function finish(planId: string, repo: { readonly name: string; readonly path: string }, state: BuildState, index: number, recorded: PlanBuildApproval | undefined): { readonly readback: IntakeReadback; readonly approval: PlanBuildApproval; readonly cancelled: readonly { readonly key: string; readonly title: string; readonly entryId: string }[]; readonly words: string; readonly titles: ReadonlyMap<string, string> } {
-    const review = state.reviews[index]!;
-    const revision = approvalRevision(review.requestId);
-    const proposal = options.intake.read(repo.path, planId, review.requestId);
-    const ours = isPlanCapture(proposal) && proposal.snapshots.every((snapshot) => snapshot.identifiers['plan'] === planId && snapshot.identifiers['version'] === String(revision));
-    if (!ours) throw notOurs(review.requestId);
-    const { plan } = ledger.getPlanView(planId);
-    const shown = ledger.getPlanBlueprint(planId, revision);
-    const doc = shown.format === 2 ? shown.document : null;
-    if (doc === null || doc.build === null) throw new BuildHandoffError('build_refused', `Version ${revision} of ${plan.name} has no build plan, so GC can't finish its approval. Tell Gru.`, {}, 500);
-    const keys = doc.build.heists.map((heist) => heist.key);
-    const titles = new Map(doc.build.heists.map((heist) => [heist.key, heist.title]));
-    const behind = leftBehind(state, index, keys);
-    const own = new Map(review.selected.map((key, at) => [key, review.entries[at]!]));
-    // Ticked or moved, when the event was not recorded: a heist moved when
-    // an entry it replaced was handed over as it reads in this approval.
-    const moved = keys.filter((key) => own.has(key) && behind.some((item) => item.key === key && item.identity === planEntryIdentity(own.get(key)!.briefing)));
-    const approval: Omit<PlanBuildApproval, 'approvedAt'> = recorded ?? {
-      approvalId: review.requestId, planId, revision, sha256: buildPlanSha256(doc.build),
-      selected: keys.filter((key) => own.has(key) && !moved.includes(key)), moved,
-      cancelled: [...new Set([...keys, BLUEPRINT_FILE_HEIST, ...behind.map((item) => item.key)])].filter((key) => behind.some((item) => item.key === key)), blueprintFile: own.has(BLUEPRINT_FILE_HEIST), repo: repo.name,
-    };
-    const open = isOpen(state, index, keys, recorded);
-    let cancelled: ReturnType<typeof cancel> = [];
-    const readback = handOver(plan.name, () => options.approval.approve({
-      repoPath: repo.path, intakeId: planId, requestId: review.requestId, revisionId: review.revisionId, expectedToken: review.previousToken, selected: review.selected,
-    }, 'plan'), () => {
-      cancelled = cancel(plan.name, behind, keys);
-      recordOnce(planId, approval, () => interruptedWords(plan.name));
-    });
-    if (!open) return { readback, approval: recorded!, cancelled: [], words: `This approval of ${plan.name} went through already: nothing is handed over twice.`, titles };
-    cancelled = cancel(plan.name, behind, keys);
-    const handed = handedOver(readback, titles, new Map(state.handed.map((item) => [item.key, item.title])));
-    const said = approvalWords(plan.name, handed, cancelled.map((item) => ({ key: item.key, title: titles.get(item.key) ?? item.title })), [], true);
-    if (recorded === undefined) {
-      const result = recordOnce(planId, approval, () => said);
-      return { readback, approval: result.approval, cancelled, words: result.words, titles };
-    }
-    // Recorded when it was cut off: its finish is seen too.
-    ledger.recordPlanNotice(planId, said);
-    options.notify({ id: `plan-build-finished-${planId}-${review.requestId}`, title: said });
-    return { readback, approval: recorded, cancelled, words: said, titles };
-  }
-
-  /** Whether the newest approval (`index`) has something left to finish:
-   * an entry the pipeline never took, an older entry it leaves behind not
-   * yet cancelled, or its record. */
-  function isOpen(state: BuildState, index: number, keys: readonly string[], recorded: PlanBuildApproval | undefined): boolean {
-    return recorded === undefined || state.handed.some((item) => item.review === index && item.row === null) || leftBehind(state, index, keys).length > 0;
-  }
-
   async function approve(planId: string, body: Readonly<Record<string, unknown>>): Promise<BuildApproved> {
     const input = parseBody(body);
     ledger.getPlanView(planId);
-    const repo = repoOf(planId);
-    const newestId = (): string | null => (repo === null ? null : ledger.listApprovedIntakeReviews(repo.path, planId).at(-1)?.requestId ?? null);
-    const seen = newestId();
+    const seen = ledger.planBuildState(planId)?.approval.approvalId ?? null;
     const previous = queues.get(planId) ?? Promise.resolve();
     const run = previous.catch(() => undefined).then(() => approveNow(planId, input, seen));
     queues.set(planId, run);
@@ -689,40 +652,36 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
       if (queues.get(planId) === run) queues.delete(planId);
     }
   }
+  /** No planner turn runs, for any plan: Margo holds the page's token. */
+  function notBusy(): void {
+    const busy = options.busy();
+    if (busy === null) return;
+    let name = 'a plan';
+    try { name = ledger.getPlanView(busy).plan.name; } catch { /* the busy plan's name is a courtesy */ }
+    throw new BuildHandoffError('planner_working', `Margo is working on ${name} right now. Approve once she has finished, so the plan you approve is the one you read.`);
+  }
 
   async function approveNow(planId: string, input: ApproveBody, seen: string | null): Promise<BuildApproved> {
-    const busy = options.busy();
-    if (busy !== null) {
-      let name = 'a plan';
-      try { name = ledger.getPlanView(busy).plan.name; } catch { /* the busy plan's name is a courtesy */ }
-      throw new BuildHandoffError('planner_working', `Margo is working on ${name} right now. Approve once she has finished, so the plan you approve is the one you read.`);
-    }
+    notBusy();
     const view = ledger.getPlanView(planId);
     const { plan } = view;
     if (plan.status === 'archived') throw new PlanError('plan_archived', `plan "${plan.name}" is archived and takes no more changes`);
     if (plan.repo === null) throw new BuildHandoffError('build_no_repository', `${plan.name} has no repository yet, so its build can't start.`);
     const repo = repoOf(planId);
     if (repo === null) throw new BuildHandoffError('build_no_repository', `${plan.name}'s repository, ${plan.repo}, is not one GC manages now, so its build can't start.`);
-    const recorded = ledger.listPlanBuildApprovals(planId);
-
-    let state = stateOf(repo.path, planId);
-    const newest = state.reviews.at(-1);
+    const state = stateOf(planId);
+    const newest = state.newest;
     // The same approval again: the newest one, with the same version,
-    // sha256, ticks and copy choice. While none of its heists failed, finish
-    // what an interruption left (even after Margo wrote a newer version).
-    const same = newest !== undefined && newest.requestId === approvalIdOf(input, state.reviews.at(-2)?.requestId ?? null);
-    const newestIndex = state.reviews.length - 1;
-    if (same && !state.handed.some((item) => item.review === newestIndex && item.dead)) {
-      const done = finish(planId, repo, state, newestIndex, recorded.find((item) => item.approvalId === newest.requestId));
-      const fallback = new Map(state.handed.map((item) => [item.key, item.title]));
-      return { approval: done.approval, handedOver: handedOver(done.readback, done.titles, fallback), cancelled: done.cancelled, again: true, words: done.words };
+    // sha256, ticks and copy choice. While none of its heists failed, it
+    // went through already (even after Margo wrote a newer version).
+    if (newest !== null && newest.approvalId === approvalIdOf(input, newest.after) && !state.handed.some((item) => item.approvalId === newest.approvalId && item.dead)) {
+      const own = state.handed.filter((item) => item.approvalId === newest.approvalId);
+      return { approval: newest, handedOver: handedOver(own), cancelled: [], again: true, words: `This approval of ${plan.name} went through already: nothing is handed over twice.` };
     }
-    if (seen !== (newest?.requestId ?? null)) {
-      throw new BuildHandoffError('build_overtaken', `Another approval of ${plan.name} went through a moment ago: read the plan again, then approve what is left.`);
-    }
-    const approvalId = approvalIdOf(input, newest?.requestId ?? null);
-    const approvedNewer = state.reviews.some((review) => approvalRevision(review.requestId) > input.revision);
-    if (approvedNewer) throw new BuildHandoffError('build_stale', 'You approved a newer version of this plan since. Open it again.', { revision: view.blueprint?.revision ?? input.revision, changes: [] });
+    const same = newest !== null && newest.approvalId === approvalIdOf(input, newest.after);
+    if (seen !== (newest?.approvalId ?? null)) throw overtaken(plan.name);
+    const approvalId = approvalIdOf(input, newest?.approvalId ?? null);
+    if (newest !== null && newest.revision > input.revision) throw new BuildHandoffError('build_stale', 'You approved a newer version of this plan since. Open it again.', { revision: view.blueprint?.revision ?? input.revision, changes: [] });
 
     if (view.blueprint === null) throw new BuildHandoffError('build_not_ready', `${plan.name} has no Blueprint yet, so there is no build plan to approve.`);
     const latest = view.blueprint.revision;
@@ -740,6 +699,7 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
     // An agreed version carries its build plan; one agreed before GC kept
     // build plans has none.
     if (doc.build === null) throw new BuildHandoffError('build_not_ready', `Version ${latest} of ${plan.name} was agreed before Blueprints carried a build plan: ask Margo to write it again with one, then approve that.`);
+    stillAsRead(planId, latest);
     if (buildPlanSha256(doc.build) !== input.sha256) throw new BuildHandoffError('build_changed', `This is not the build plan of version ${latest} as GC keeps it: read it again, then approve what you see.`);
     const heists = doc.build.heists;
     const keys = heists.map((heist) => heist.key);
@@ -783,122 +743,137 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
       throw new BuildHandoffError('build_selection', 'There is nothing to approve: every heist is handed over as it reads in this version, and the repository\'s copy is current.');
     }
     const failedAgain = planned.ticked.filter((key) => handover(key) === 'failed').map((key) => titles.get(key)!);
+    // Heists GC hands over again, and the copy: one the pipeline is starting
+    // right now is named, and the rest can go without it.
+    const handsOver = [...planned.ticked, ...planned.moved, ...(planned.copy ? [BLUEPRINT_FILE_HEIST] : [])];
+    startingNow(state, handsOver, titles, latest);
+    const accepted = acceptedOf(state, planned.replace);
 
-    // An approval that only cancels (heists the version dropped, the copy
-    // left out) hands nothing to intake.
-    if (planned.selection.length === 0) {
-      const cancelled = cancel(plan.name, planned.replace, keys);
-      const result = recordOnce(planId, {
-        approvalId, planId, revision: latest, sha256: input.sha256, selected: [], moved: [], cancelled: [...new Set(cancelled.map((item) => item.key))], blueprintFile: false, repo: repo.name,
-      }, () => approvalWords(plan.name, [], cancelled, [], false));
-      return { approval: result.approval, handedOver: [], cancelled, again: false, words: result.words };
-    }
-
-    let proposal: Awaited<ReturnType<IntakeService['previewPlan']>>;
-    const capture = planBuildCapture(source);
-    try {
-      proposal = await options.intake.previewPlan({ repoPath: repo.path, intakeId: planId, requestId: approvalId, source: { kind: 'plan', planId, revision: latest }, plan: planBuildIntakePlan(source, capture) });
-    } catch (error) {
-      if (error instanceof IntakeError && (error.code === 'intake_output_bounds' || error.code === 'intake_aggregate_bounds')) {
-        throw new BuildHandoffError('build_too_large', `${plan.name}'s plan is too large to hand to the minions in one piece: ask Margo to shorten the Blueprint.`);
-      }
-      throw refused(error, plan.name);
-    }
-    // The preview waited: what started meanwhile is not cancelled behind the
-    // owner's back. Everything below runs at once.
-    const startedSince = planned.replace.filter((item) => {
-      const row = options.pipeline.entry(item.entryId);
-      return row !== null && (row.state === 'admitting' || row.state === 'admitted');
-    });
-    if (startedSince.length > 0) {
-      const names = joinNames([...new Set(startedSince.map((item) => titles.get(item.key) ?? item.title))]);
-      throw new BuildHandoffError('build_started', `${names} ${startedSince.length === 1 ? 'is' : 'are'} already being built: read the plan again, then approve.`, { heists: startedSince.map((item) => item.key) });
-    }
-    state = stateOf(repo.path, planId);
-    const effect = effectOf(state, keys, titles, identities, ticked, input.blueprintFile);
-    const head = ledger.getIntakeReview(repo.path, planId);
-    const decision = { repoPath: repo.path, intakeId: planId, requestId: approvalId, revisionId: proposal.revisionId };
-    let reviewed: IntakeReadback;
-    try { reviewed = options.approval.review({ ...decision, expectedToken: head?.token ?? null }, 'plan'); } catch (error) { throw refused(error, plan.name); }
-    const approval = (): Omit<PlanBuildApproval, 'approvedAt'> => ({
-      approvalId, planId, revision: latest, sha256: input.sha256, selected: effect.ticked, moved: effect.moved,
-      cancelled: [...new Set(cancelled.map((item) => item.key))], blueprintFile: effect.copy, repo: repo.name,
-    });
-    let cancelled: ReturnType<typeof cancel> = [];
-    const readback = handOver(plan.name, () => options.approval.approve({
-      ...decision, expectedToken: reviewed.review!.token, selected: effect.selection,
-    }, 'plan', new Set(effect.replace.map((item) => item.entryId))), () => {
-      cancelled = cancel(plan.name, effect.replace, keys);
-      recordOnce(planId, approval(), () => interruptedWords(plan.name));
-    });
-    cancelled = cancel(plan.name, effect.replace, keys);
-    const handed = handedOver(readback, titles, new Map());
-    const result = recordOnce(planId, approval(), () => approvalWords(plan.name, handed, cancelled.map((item) => ({ key: item.key, title: titles.get(item.key) ?? item.title })), failedAgain, false));
-    return { approval: result.approval, handedOver: handed, cancelled, again: false, words: result.words };
-  }
-
-  /** Intake's approval, with its refusals in the owner's words. An
-   * interrupted enqueue still cancels what the approval replaces and
-   * records it, so GC finishes it at its next start. */
-  function handOver(planName: string, run: () => IntakeReadback, interrupted: () => void): IntakeReadback {
-    try {
-      return run();
-    } catch (error) {
-      if (error instanceof IntakePartialFailure) {
-        interrupted();
-        throw new BuildHandoffError('build_interrupted', 'GC was interrupted while handing the heists over. It finishes them at its next start, or now if you approve again with the same ticks. Nothing is handed over twice.');
-      }
-      if (error instanceof IntakeError && error.code === 'intake_output_bounds') {
-        throw new BuildHandoffError('build_too_large', 'These heists carry more of the plan than GC hands over in one approval: tick fewer heists, approve them, then approve the rest.');
-      }
-      throw refused(error, planName);
-    }
-  }
-
-  function finishInterrupted(): readonly { readonly planId: string; readonly approvalId: string; readonly error: string | null }[] {
-    const finished: { planId: string; approvalId: string; error: string | null }[] = [];
-    for (const summary of ledger.listPlans()) {
-      if (summary.status === 'archived') continue;
-      const repo = repoOf(summary.id);
-      if (repo === null) continue;
-      const state = stateOf(repo.path, summary.id);
-      const index = state.reviews.length - 1;
-      if (index < 0) continue;
-      const newest = state.reviews[index]!;
-      const recorded = ledger.listPlanBuildApprovals(summary.id).find((item) => item.approvalId === newest.requestId);
-      const shown = ledger.getPlanBlueprint(summary.id, approvalRevision(newest.requestId));
-      const keys = shown.format === 2 ? (shown.document.build?.heists ?? []).map((heist) => heist.key) : [];
-      if (!isOpen(state, index, keys, recorded)) continue;
+    // Read, render and measure first: intake's preview, its records of the
+    // approval with every briefing, and what the plan keeps of each.
+    let records: PlanApprovalRecords | null = null;
+    let added: readonly PlanHandOver[] = [];
+    if (planned.selection.length > 0) {
+      const intakeId = planIntakeId(planId, approvalId);
+      const capture = planBuildCapture(source);
+      let proposal: Awaited<ReturnType<IntakeService['previewPlan']>>;
       try {
-        finish(summary.id, repo, state, index, recorded);
-        finished.push({ planId: summary.id, approvalId: newest.requestId, error: null });
+        proposal = await within(options.intake.previewPlan({ repoPath: repo.path, intakeId, requestId: approvalId, source: { kind: 'plan', planId, revision: latest }, plan: planBuildIntakePlan(source, capture) }), plan.name);
       } catch (error) {
-        finished.push({ planId: summary.id, approvalId: newest.requestId, error: error instanceof Error ? error.message : String(error) });
+        if (error instanceof IntakeError && (error.code === 'intake_output_bounds' || error.code === 'intake_aggregate_bounds')) {
+          throw new BuildHandoffError('build_too_large', `${plan.name}'s plan is too large to hand to the minions in one piece: ask Margo to shorten the Blueprint.`);
+        }
+        throw refused(error);
       }
+      try {
+        records = options.approval.preparePlan({ repoPath: repo.path, intakeId, requestId: approvalId, revisionId: proposal.revisionId, expectedToken: null, selected: planned.selection }, accepted);
+      } catch (error) {
+        if (error instanceof IntakeError && error.code === 'intake_output_bounds') {
+          throw new BuildHandoffError('build_too_large', 'These heists carry more of the plan than GC hands over in one approval: tick fewer heists, approve them, then approve the rest.');
+        }
+        throw refused(error);
+      }
+      const { approved } = records;
+      added = approved.selected.map((key, index) => {
+        const entry = approved.entries[index]!;
+        return { key, title: entry.title, entryId: entry.id, identity: planEntryIdentity(entry.briefing), prerequisites: entry.prerequisites.map((prerequisite) => prerequisite.id), approvalId };
+      });
     }
-    return finished;
+    const prepared = records;
+    const inPlan = new Set(keys);
+    const fingerprint = (effect: Effect, given: Accepted): string => canonical({
+      ticked: effect.ticked, moved: effect.moved, selection: effect.selection, copy: effect.copy,
+      replace: effect.replace.map((item) => item.entryId), accepted: [...given].map(([key, item]) => [key, item.entryId]),
+    });
+
+    // Then write it all at once, with no pipeline pass in between: what it
+    // cancels cannot start meanwhile, and what it queues waits for the commit.
+    return options.pipeline.atomically((): BuildApproved => {
+      stillAsRead(planId, latest);
+      const now = stateOf(planId);
+      if ((now.newest?.approvalId ?? null) !== (newest?.approvalId ?? null)) throw overtaken(plan.name);
+      startingNow(now, [...handsOver, ...planned.replace.map((item) => item.key)], titles, latest);
+      const effect = effectOf(now, keys, titles, identities, ticked, input.blueprintFile);
+      if (fingerprint(effect, acceptedOf(now, effect.replace)) !== fingerprint(planned, accepted)) {
+        const moved = new Set([...planned.replace, ...effect.replace].filter((item) => !planned.replace.some((other) => other.entryId === item.entryId) || !effect.replace.some((other) => other.entryId === item.entryId)).map((item) => item.key));
+        const names = joinNames([...moved].map((key) => titles.get(key) ?? key));
+        throw new BuildHandoffError('build_stale', moved.size > 0 ? `${names} changed in the queue a moment ago: read the plan again, then approve.` : 'The queue changed a moment ago: read the plan again, then approve.', { heists: [...moved], revision: latest, changes: [] });
+      }
+      try {
+        if (prepared !== null) options.approval.commitPlan(prepared);
+        const cancelled = cancel(plan.name, planned.replace, keys);
+        const approval = ledger.recordPlanBuildApproval({
+          approvalId, planId, revision: latest, sha256: input.sha256, selected: planned.ticked, moved: planned.moved,
+          cancelled: [...new Set(cancelled.map((item) => item.key))], blueprintFile: planned.copy, repo: repo.name, after: newest?.approvalId ?? null,
+          handOvers: keptAfter(now, new Set(cancelled.map((item) => item.entryId)), added, inPlan),
+        });
+        const handed = handedOver(added, titles);
+        const words = approvalWords(plan.name, handed, cancelled.map((item) => ({ key: item.key, title: titles.get(item.key) ?? item.title })), failedAgain);
+        ledger.recordPlanNotice(planId, words);
+        options.notify({ id: `plan-build-approved-${planId}-${approvalId}`, title: words });
+        return { approval, handedOver: handed, cancelled, again: false, words };
+      } catch (error) {
+        throw interrupted(error, plan.name);
+      }
+    });
   }
 
-  return { view, limits, approve, finishInterrupted };
-}
-
-/** The words of an approval an interruption cut off. */
-function interruptedWords(planName: string): string {
-  return `The build plan for ${planName} was approved on the Plan page, and GC was interrupted while handing it over: it finishes at its next start.`;
-}
-
-/** An intake refusal in the owner's words where it has some (a full
- * history), else its words and status under one code. Anything else is
- * GC's own failure. */
-function refused(error: unknown, planName: string): unknown {
-  if (error instanceof IntakeError) {
-    if (error.code === 'intake_storage_error' && /verification bound/u.test(error.message)) {
-      return new BuildHandoffError('build_history_full', `GC can't record more approvals of ${planName}: its record of them is full. Ask Margo to start a new plan from this Blueprint.`);
+  /** A preview that takes longer than its limit gives the approval up, with
+   * nothing changed; a later answer from it is not used. */
+  async function within<T>(work: Promise<T>, planName: string): Promise<T> {
+    let timer: NodeJS.Timeout | undefined;
+    const limit = new Promise<never>((_resolve, reject) => {
+      timer = setTimeout(() => reject(new BuildHandoffError('build_interrupted', `GC took too long to read ${planName}'s plan for the hand-over, and nothing changed: approve again.`)), options.previewTimeoutMs ?? PREVIEW_TIMEOUT_MS);
+    });
+    try {
+      return await Promise.race([work, limit]);
+    } finally {
+      clearTimeout(timer);
     }
-    if (error.code === 'intake_stale_revision' || (error.code === 'intake_invalid_request' && /cannot be reopened/u.test(error.message))) {
-      return new BuildHandoffError('build_overtaken', `Another approval of ${planName} went through a moment ago: read the plan again, then approve what is left.`);
-    }
-    return new BuildHandoffError('build_refused', error.message, { intake: error.code }, error.status);
   }
+
+  function handedOverEntry(planId: string, key: string, entryId: string): { readonly entry: FrozenIntakeEntry; readonly row: PipelineEntryRecord } | null {
+    const item = ledger.planBuildState(planId)?.handOvers.find((candidate) => candidate.key === key && candidate.entryId === entryId);
+    if (item === undefined) return null;
+    const row = options.pipeline.entry(entryId);
+    if (row === null) return null;
+    const record = ledger.listApprovedIntakeReviews(row.repoPath, planIntakeId(planId, item.approvalId))[0];
+    const index = record?.entries.findIndex((entry) => entry.id === entryId) ?? -1;
+    if (record === undefined || index < 0 || record.selected[index] !== key) return null;
+    return { entry: record.entries[index]!, row };
+  }
+
+  return { view, limits, approve, handedOverEntry };
+}
+
+/** What the pipeline made of the heists an approval queued, counted as
+ * they are: "GC queued 5 heists: 2 can start now, 3 wait for others." Null
+ * when it queued none. */
+function queuedWords(heists: readonly HandedOver[]): string | null {
+  if (heists.length === 0) return null;
+  const started = heists.filter((item) => item.state === 'admitting' || item.state === 'admitted').length;
+  const ready = heists.filter((item) => item.state === 'ready').length;
+  const waiting = heists.length - started - ready;
+  const one = heists.length === 1;
+  const parts = [
+    ...(started > 0 ? [one ? 'it has started' : `${started} ${started === 1 ? 'has' : 'have'} started`] : []),
+    ...(ready > 0 ? [one ? 'it can start now' : `${ready} can start now`] : []),
+    ...(waiting > 0 ? [one ? 'it waits for others' : `${waiting} ${waiting === 1 ? 'waits' : 'wait'} for others`] : []),
+  ];
+  return `GC queued ${heists.length} ${one ? 'heist' : 'heists'}: ${parts.join(', ')}.`;
+}
+
+/** A write of an approval's transaction that failed: all of it rolled
+ * back, so the same approval goes through when it is sent again. */
+function interrupted(error: unknown, planName: string): unknown {
+  if (error instanceof BuildHandoffError) return error;
+  if (error instanceof PlanError && error.code === 'build_approved_since') return overtaken(planName);
+  return new BuildHandoffError('build_interrupted', 'GC was interrupted while handing the heists over, and nothing changed: approve again.', {}, undefined, error);
+}
+
+/** An intake refusal: its words and status under one code. Anything else
+ * is GC's own failure. */
+function refused(error: unknown): unknown {
+  if (error instanceof IntakeError) return new BuildHandoffError('build_refused', error.message, { intake: error.code }, error.status);
   return error;
 }

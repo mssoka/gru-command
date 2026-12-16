@@ -114,6 +114,11 @@ function rig(): Rig {
     revisions: vi.fn(async () => []),
     revision: vi.fn(async () => { throw new Error('not read in these tests'); }),
     openDeckAt: vi.fn(),
+    addNote: vi.fn(async () => undefined),
+    changeNote: vi.fn(async () => undefined),
+    withdrawNote: vi.fn(async () => undefined),
+    sendNotes: vi.fn(async () => undefined),
+    reopenNote: vi.fn(async () => undefined),
     readBuildAgain: vi.fn(),
     approveBuild: vi.fn(async (input: PlanBuildApproveInput): Promise<PlanBuildApprovedJson> => ({
       approval: approval(input.selected),
@@ -125,7 +130,7 @@ function rig(): Rig {
   let part = wavesPart(mount);
   let last: BlueprintView = {
     plan, blueprint: revision(3, agreed), questions: [card('data-storage', 'Where does the list live?', 'answered'), card('sign-in', 'How do you two sign in?', 'answered')],
-    marks: [], actions, build: buildView(), turn: 'idle', showStep,
+    marks: [], notes: [], actions, build: buildView(), turn: 'idle', showStep,
   };
   return {
     mount, actions, showStep,

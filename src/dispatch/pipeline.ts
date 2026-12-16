@@ -13,6 +13,7 @@ import {
   type PipelineEntryRecord,
   type PipelineEvaluationContext,
   type PipelinePrerequisite,
+  type PipelineState,
 } from '../ledger/pipeline.js';
 import type { AgentEventEnvelope } from '../runtime/registry.js';
 import { isJobTerminal, type JobStatus } from '../ledger/states.js';
@@ -186,6 +187,11 @@ export class PipelineService {
   private readonly retryBackoffMs: number;
   private running = false;
   private pending = false;
+  /** Open `atomically` calls: a pass waits until the last one closes. */
+  private holding = 0;
+  /** A pass asked for while `holding`: run after a commit, dropped after a
+   * rollback. */
+  private heldRequest = false;
   private disposed = false;
   private unsubscribeBus: (() => void) | null = null;
   private readonly idleResolvers: Array<() => void> = [];
@@ -258,6 +264,22 @@ export class PipelineService {
 
   entry(id: string): PipelineEntryRecord | null {
     return this.opts.ledger.getPipelineEntry(id);
+  }
+
+  /** What a reconsider pass makes of each entry now, without writing:
+   * `ready` (nothing it waits on is left; it starts once a minion is
+   * free), `waiting` (on another entry, a hold or a gate), or its own state
+   * once it is past those. An unknown id is left out. */
+  assess(ids: readonly string[]): ReadonlyMap<string, PipelineState> {
+    const entries = this.opts.ledger.listPipelineEntries();
+    const ctx = this.evalContext(entries);
+    const byId = new Map(entries.map((entry) => [entry.id, entry] as const));
+    return new Map(ids.flatMap((id): [string, PipelineState][] => {
+      const entry = byId.get(id);
+      if (entry === undefined) return [];
+      if (entry.state !== 'waiting' && entry.state !== 'ready') return [[id, entry.state]];
+      return [[id, evaluatePipelineEntry(entry, ctx).state === 'waiting' ? 'waiting' : 'ready']];
+    }));
   }
 
   /** Server-computed board projection (admitted/cancelled excluded;
@@ -436,9 +458,34 @@ export class PipelineService {
    * case where NO trigger arrives). */
   schedule(): void {
     if (this.disposed) return;
+    if (this.holding > 0) {
+      this.heldRequest = true;
+      return;
+    }
     this.disarmRetry();
     this.pending = true;
     if (!this.running) void this.run();
+  }
+
+  /** Run `write` as one ledger transaction with no pass inside it (#693:
+   * the Plan page's approval cancels, queues and records together). A pass
+   * it asks for runs once it has committed, and not at all after a
+   * rollback; its events reach listeners only after the commit. */
+  atomically<T>(write: () => T): T {
+    this.holding += 1;
+    let committed = false;
+    try {
+      const result = this.opts.ledger.atomically(write);
+      committed = true;
+      return result;
+    } finally {
+      this.holding -= 1;
+      if (this.holding === 0) {
+        const requested = this.heldRequest;
+        this.heldRequest = false;
+        if (requested && committed) this.schedule();
+      }
+    }
   }
 
   /** Test/ops seam: resolves when no reconsider pass is in flight. */

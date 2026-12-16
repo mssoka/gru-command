@@ -28,7 +28,7 @@
  */
 
 import '../styles/plan-blueprint.css';
-import { revisionMarkdown, type BlueprintAssumption, type BlueprintDocument } from '../../../src/plans/blueprint-doc.js';
+import { BLUEPRINT_SECTION_KEYS, revisionMarkdown, type BlueprintAssumption, type BlueprintDocument } from '../../../src/plans/blueprint-doc.js';
 import { CHANGE_SIZE_LABEL, type DiffSegment } from '../lib/lesson-review.js';
 import { renderMarkdown, renderMarkdownInline } from '../lib/markdown.js';
 import {
@@ -44,6 +44,7 @@ import {
   quoteSpans,
   quotesOn,
   type BlueprintComparison,
+  type BlueprintBlockKey,
   type ComparedSection,
   type RequirementChange,
 } from '../lib/plan-blueprint.js';
@@ -55,13 +56,17 @@ import {
   type PlanBuildApproveInput,
   type PlanBuildJson,
   type PlanMarkJson,
-  type PlanMessageAboutJson,
+  type PlanNoteJson,
+  type PlanNoteOnJson,
+  type PlanPartAboutJson,
   type PlanRecordJson,
   type PlanViewQuestionJson,
 } from '../lib/plan-client.js';
 import { PLANNER_NAME, describeAnswer } from '../lib/plan-deck.js';
+import { formPlace, noteOnVersion, PLAN_NOTE_BUILD_KEY, type PlanNotePart } from '../lib/plan-notes.js';
 import { isComposing } from './plan-deck.js';
 import { drawBuildPlan } from './plan-build.js';
+import { markNoteWords, NoteForm, NotesTray, SelectionBar, type NotablePart, type NoNote, type NoteChoice, type NoteFormEnd, type NoteFormKept, type NoteTarget, type NoteWhere } from './plan-notes.js';
 import { el } from './dom.js';
 
 /** What a part can do for the owner. Each write resolves once the write is
@@ -74,7 +79,17 @@ export interface BlueprintActions {
   star(key: string, starred: boolean): Promise<void>;
   /** Write to the planner about a step or an assumption; her turn follows.
    * The plan is read again after it, sent or refused. */
-  say(text: string, about: PlanMessageAboutJson): Promise<void>;
+  say(text: string, about: PlanPartAboutJson): Promise<void>;
+  /** Put a note in the tray, on the version the owner saw; no turn. */
+  addNote(text: string, on: PlanNoteOnJson): Promise<void>;
+  /** Rewrite a note still in the tray; no turn. */
+  changeNote(note: string, text: string): Promise<void>;
+  /** Take a note back out of the tray; no turn. */
+  withdrawNote(note: string): Promise<void>;
+  /** Send every note in the tray to the planner; her turn follows. */
+  sendNotes(): Promise<void>;
+  /** Open a note she closed again, back in the tray; no turn. */
+  reopenNote(note: string): Promise<void>;
   /** Every revision of the shown plan, oldest first, without content. */
   revisions(): Promise<readonly PlanBlueprintRevisionJson[]>;
   /** One revision of the shown plan, as it was written. */
@@ -110,6 +125,11 @@ export interface BlueprintView {
    * this since": the flag stays true. */
   readonly questions: readonly PlanViewQuestionJson[];
   readonly marks: readonly PlanMarkJson[];
+  /** The owner's notes on the Blueprint (docs/PLAN-ROOM.md "Notes"). */
+  readonly notes: readonly PlanNoteJson[];
+  /** Notes GC left out because this version of it cannot read an event of
+   * theirs; the tray says how many. None when not given. */
+  readonly unreadableNotes?: number;
   readonly actions: BlueprintActions;
   /** Set when `blueprint` is an earlier version than the latest, shown to
    * read only: the latest version's number. How it works gets it while the
@@ -172,6 +192,9 @@ export interface BlueprintPartHandle {
   /** The build part: open this heist's panel, in view, with the focus in
    * it; false when the build plan shown has no such heist. */
   showHeist?(key: string): boolean;
+  /** The sections: back to the latest version, the owner's notes in view,
+   * the focus on the first one to send; false when none waits to be sent. */
+  showNotes?(): boolean;
   /** The flow part only, before it goes because the latest version has no
    * flow: what the owner typed in it and did not send, and the notes on
    * show, for the page to keep on show; and whether the focus was in it. */
@@ -218,6 +241,10 @@ export interface PlanBlueprintHost {
   /** "Waiting on you"'s way to a heist that stopped, at the latest version:
    * false when the build plan has no such heist. */
   showHeist(key: string): boolean;
+  /** The owner's notes to send in view, at the latest version, the focus on
+   * the first (Waiting on you's "2 notes to send"). False when none waits,
+   * or the sections' part keeps no notes. */
+  showNotes(): boolean;
 }
 
 /** What the sections show, as they tell the host (`BLUEPRINT_READING_EVENT`),
@@ -398,6 +425,9 @@ export function mountPlanBlueprint(root: HTMLElement, parts: PlanBlueprintParts 
     sectionsMount,
     showEmpty,
     drawsFlow,
+    showNotes(): boolean {
+      return sectionsPart?.showNotes?.() ?? false;
+    },
     showFlow(): boolean {
       // The deck's way here: the plan as it stands now.
       if (reading.kind !== 'latest') sectionsPart?.showLatest?.();
@@ -506,6 +536,102 @@ interface OpenPanel {
 /** The id of what a yellow mark's assumption says, its description. */
 function describedId(key: string): string {
   return `plan-bp-says-${key}`;
+}
+
+/** The id of what a blue mark's note says, its description. */
+function noteDescribedId(note: string): string {
+  return `plan-note-says-${note}`;
+}
+
+/** A note being written: its form, the block it shows in (and the
+ * requirement, heist or build order, for a note on one), and where it was
+ * begun, which names its draft. */
+interface OpenNote {
+  readonly form: NoteForm;
+  readonly block: BlueprintBlockKey;
+  readonly item: string | null;
+  readonly key: string;
+}
+
+/** A note being written that the owner left for another form: kept, by
+ * plan and by where it was begun, while the page is open, through another
+ * plan shown and back. */
+interface NoteDraft {
+  readonly where: NoteWhere;
+  readonly block: BlueprintBlockKey;
+  readonly item: string | null;
+  /** The words, the choice and the notice, as the form had them. */
+  readonly kept: NoteFormKept;
+  readonly revision: number;
+}
+
+const noteDrafts = new Map<string, Map<string, NoteDraft>>();
+
+/** Words ending a sentence: a full stop after them, unless they end in one
+ * already (inside a closing quote, too). */
+function sentence(words: string): string {
+  return /[.!?][”’"')]*$/u.test(words) ? words : `${words}.`;
+}
+
+/** Where a note is begun, as its draft is named. */
+function draftKey(where: NoteWhere, block: BlueprintBlockKey): string {
+  if (!('target' in where)) return `block:${block}`;
+  const { part, key, quote, occurrence } = where.target;
+  return JSON.stringify([part, key, quote, occurrence]);
+}
+
+/** The parts under a block that a note can be on, for the form's Which
+ * one?: a section is its own one, while it has words. */
+function blockChoices(doc: BlueprintDocument, block: BlueprintBlockKey): readonly NoteChoice[] {
+  switch (block) {
+    case 'requirements':
+      return doc.requirements.map((requirement) => ({ part: 'requirement', key: requirement.id, label: `${requirement.id}${requirement.dropped ? ' (dropped)' : ''}: ${shortLine(requirement.text)}` }));
+    case 'assumed':
+      return doc.assumptions.map((assumption) => ({ part: 'assumption', key: assumption.key, label: shortLine(assumption.says) }));
+    case 'parked':
+      return doc.ideas.map((idea) => ({ part: 'idea', key: idea.key, label: shortLine(idea.text) }));
+    case 'build':
+      return doc.build === null ? [] : [
+        { part: 'build', key: PLAN_NOTE_BUILD_KEY, label: 'The whole build plan' },
+        ...doc.build.heists.map((heist): NoteChoice => ({ part: 'heist', key: heist.key, label: heist.title })),
+      ];
+    case 'decisions':
+      return [];
+    default:
+      return (doc.sections[block] ?? '').trim() === '' ? [] : [{ part: 'section', key: block, label: BLUEPRINT_BLOCK_TITLES[block] }];
+  }
+}
+
+/** The block a note's part shows in. */
+function blockOfNote(target: Pick<NoteTarget, 'part' | 'key'>): BlueprintBlockKey {
+  switch (target.part) {
+    case 'section': return target.key as BlueprintBlockKey;
+    case 'requirement': return 'requirements';
+    case 'assumption': return 'assumed';
+    case 'idea': return 'parked';
+    case 'build':
+    case 'heist': return 'build';
+  }
+}
+
+/** The form's place for words selected in the build plan's order: under it. */
+const BUILD_ORDER_ITEM = 'order';
+
+/** Where the form for words selected in a part goes: in a requirement's row,
+ * a heist's, or under the build plan's order; null for the end of its block. */
+function noteItem(target: Pick<NoteTarget, 'part' | 'key'>): string | null {
+  switch (target.part) {
+    case 'requirement':
+    case 'heist': return target.key;
+    case 'build': return BUILD_ORDER_ITEM;
+    default: return null;
+  }
+}
+
+/** A line short enough for a choice in a list. */
+function shortLine(text: string, max = 90): string {
+  const line = text.replace(/\s+/gu, ' ').trim();
+  return line.length <= max ? line : `${line.slice(0, max - 1).trimEnd()}…`;
 }
 
 const BLOCK_TAGS = new Set(['P', 'LI', 'UL', 'OL', 'TABLE', 'THEAD', 'TBODY', 'TR', 'TD', 'TH', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'PRE', 'BLOCKQUOTE', 'DIV', 'HR']);
@@ -702,6 +828,14 @@ class SectionsPart implements BlueprintPartHandle {
   /** The mount outlives the part (the next plan's part draws into it), so
    * its listeners go with the part. */
   private readonly listening = new AbortController();
+  /** The owner's notes: the tray under the latest version, and the bar that
+   * offers Add a note for selected words. */
+  private readonly tray: NotesTray;
+  private readonly bar: SelectionBar;
+  /** The one note being written. It is kept, with what the owner typed,
+   * while an earlier version or What changed? is up, and shows again with
+   * the latest. */
+  private noteForm: OpenNote | null = null;
 
   constructor(private readonly mount: HTMLElement) {
     mount.classList.add('plan-bp');
@@ -709,16 +843,52 @@ class SectionsPart implements BlueprintPartHandle {
     mount.addEventListener('click', (event) => this.onClick(event), { signal });
     mount.addEventListener('keydown', (event) => this.onKey(event), { signal });
     mount.addEventListener('change', (event) => this.onChange(event), { signal });
+    this.tray = new NotesTray({
+      add: (text, target) => this.addNote(text, target, this.latest()),
+      change: (note, text) => this.noteWrite((actions) => actions.changeNote(note, text)),
+      withdraw: (note) => this.noteWrite((actions) => actions.withdrawNote(note)),
+      send: () => this.noteWrite((actions) => actions.sendNotes()),
+      reopen: (note) => this.noteWrite((actions) => actions.reopenNote(note)),
+    }, (note) => this.showNoteWords(note), (part, key) => {
+      const latest = this.view?.blueprint;
+      if (latest?.format !== 2) return undefined;
+      switch (part) {
+        case 'assumption': return latest.document.assumptions.find((assumption) => assumption.key === key)?.says;
+        case 'idea': return latest.document.ideas.find((idea) => idea.key === key)?.text;
+        case 'heist': return latest.document.build?.heists.find((heist) => heist.key === key)?.title;
+      }
+    }, {
+      cardQuestion: (key) => this.view?.questions.find((question) => question.key === key && question.status !== 'withdrawn')?.card.question,
+      show: (how, key) => this.showClosedBy(how, key),
+    });
+    this.bar = new SelectionBar(
+      (node) => this.notablePart(node),
+      (target) => {
+        const latest = this.view?.blueprint;
+        if (latest?.format !== 2) return;
+        this.openNote({ target, place: formPlace(latest.document, target.part, target.key) }, blockOfNote(target), noteItem(target));
+      },
+      () => this.notable(),
+      (node) => this.noNote(node),
+    );
   }
 
   update(view: BlueprintView): void {
     const was = this.view?.blueprint;
+    // Another plan: a note being written in this one is kept for it.
+    if (this.noteForm !== null && this.view !== null && this.view.plan.id !== view.plan.id) {
+      this.leaveNote(this.noteForm);
+      this.noteForm = null;
+    }
     // The latest revision, once another comes, is an earlier one: it is
     // kept as read (it never changes), for Compare and the picker.
     if (was !== undefined && was.planId === view.blueprint.planId && was.revision < view.blueprint.revision) this.read.set(was.revision, was);
     this.view = view;
     const latest = view.blueprint.revision;
     if (this.shown !== null && this.shown >= latest) this.shown = null;
+    this.tray.update(view.notes, view.plan.status === 'planning', view.unreadableNotes ?? 0);
+    // A note being written follows Margo to her new version.
+    if (this.noteForm !== null) this.follow(this.noteForm);
     const from = this.drawingOf(view);
     if (from === this.drawnFrom) return;
     this.drawnFrom = from;
@@ -726,8 +896,12 @@ class SectionsPart implements BlueprintPartHandle {
   }
 
   dispose(): void {
+    // A note being written is kept for when this plan shows again.
+    if (this.noteForm !== null) this.leaveNote(this.noteForm);
+    this.noteForm = null;
     this.disposed = true;
     this.listening.abort();
+    this.bar.dispose();
     this.mount.classList.remove('plan-bp');
     this.tell(null);
   }
@@ -740,6 +914,12 @@ class SectionsPart implements BlueprintPartHandle {
     this.tookOut = null;
     this.close(false);
     this.draw();
+  }
+
+  showNotes(): boolean {
+    if (this.disposed) return false;
+    this.showLatest();
+    return this.tray.focusToSend();
   }
 
   showAssumption(key: string): boolean {
@@ -787,7 +967,11 @@ class SectionsPart implements BlueprintPartHandle {
     const builds = view.blueprint.format === 2 && view.blueprint.document.build !== null;
     const holding = builds ? view.questions.map((question) => [question.key, question.status, question.changedSinceBlueprint, question.card.question]) : [];
     const marks = view.marks.map((mark) => [mark.kind, mark.key, mark.text]);
-    return JSON.stringify([view.plan.id, view.plan.status, view.blueprint.revision, marks, answered, holding]);
+    // The notes the text shows in blue; the tray draws itself.
+    const notes = view.notes
+      .filter((note) => note.status === 'draft' || note.status === 'sent')
+      .map((note) => [note.id, note.status, note.text, note.on.part, note.on.key, note.on.quote, note.on.occurrence]);
+    return JSON.stringify([view.plan.id, view.plan.status, view.blueprint.revision, marks, answered, holding, notes]);
   }
 
   /** Tell the page which revision is on screen, when that changed. */
@@ -839,13 +1023,19 @@ class SectionsPart implements BlueprintPartHandle {
     const target = event.target instanceof Element ? event.target : null;
     const control = target?.closest<HTMLElement>('[data-act]');
     if (control === null || control === undefined || !this.mount.contains(control)) {
-      const mark = target?.closest<HTMLElement>('mark[data-assume]');
-      if (mark !== null && mark !== undefined && this.mount.contains(mark)) this.toggle(mark.dataset['assume']!, 'text');
+      // The innermost mark: a note's blue words in Margo's yellow, or hers
+      // in a note's. A click that ends a selection of words is the owner
+      // selecting them, not opening anything.
+      const mark = target?.closest<HTMLElement>('mark[data-note], mark[data-assume]');
+      if (mark === null || mark === undefined || !this.mount.contains(mark) || document.getSelection()?.isCollapsed === false) return;
+      if (mark.dataset['note'] !== undefined) this.tray.focusNote(mark.dataset['note']);
+      else this.toggle(mark.dataset['assume']!, 'text');
       return;
     }
     const key = control.dataset['key'] ?? '';
     switch (control.dataset['act']) {
       case 'assume': this.toggle(key, 'list'); break;
+      case 'addnote': this.openBlockNote(key as BlueprintBlockKey); break;
       case 'close': this.close(true); break;
       case 'keep': void this.keep(key); break;
       case 'star': void this.star(key); break;
@@ -862,6 +1052,11 @@ class SectionsPart implements BlueprintPartHandle {
     if (event.key === 'Escape' && this.panel !== null && !event.defaultPrevented && !isComposing(event)) {
       event.preventDefault();
       this.close(true);
+      return;
+    }
+    if ((event.key === 'Enter' || event.key === ' ') && target?.matches('mark[data-note][role="button"]') === true) {
+      event.preventDefault();
+      this.tray.focusNote(target.dataset['note']!);
       return;
     }
     if ((event.key === 'Enter' || event.key === ' ') && target?.matches('mark[data-assume][role="button"]') === true) {
@@ -1085,7 +1280,7 @@ class SectionsPart implements BlueprintPartHandle {
       panel.input.focus();
       return;
     }
-    const about: PlanMessageAboutJson = { kind: 'assumption', key, intent, revision: view.blueprint.revision };
+    const about: PlanPartAboutJson = { kind: 'assumption', key, intent, revision: view.blueprint.revision };
     // The pressed button goes off while it sends: the focus moves to the
     // box, still in the panel.
     if (document.activeElement === panel.change || document.activeElement === panel.ask) panel.input.focus({ preventScroll: true });
@@ -1146,6 +1341,237 @@ class SectionsPart implements BlueprintPartHandle {
     if (!this.disposed) this.draw();
   }
 
+  // ── Notes ──
+
+  /** Notes go on the latest version of a plan still being planned, when it
+   * is a document. */
+  private notable(): boolean {
+    return this.writable() && this.view?.blueprint.format === 2;
+  }
+
+  /** The part of the Blueprint a node of the page is in, as the bar reads
+   * a selection: a section's text or a requirement's. */
+  private notablePart(node: Node): NotablePart | null {
+    const element = node instanceof Element ? node : node.parentElement;
+    const root = element?.closest<HTMLElement>('[data-note-part]') ?? null;
+    if (root === null || !this.mount.contains(root)) return null;
+    return { root, part: root.dataset['notePart'] as PlanNotePart, key: root.dataset['noteKey'] ?? '' };
+  }
+
+  /** Why words selected in the Blueprint outside every part that takes a
+   * note take none, and what to do instead; null outside the Blueprint's
+   * blocks, or in a note being written. */
+  private noNote(node: Node): NoNote | null {
+    const element = node instanceof Element ? node : node.parentElement;
+    const block = element?.closest<HTMLElement>('[data-block]') ?? null;
+    if (element === null || element === undefined || block === null || !this.mount.contains(block) || element.closest('.plan-note-form') !== null) return null;
+    const title = BLUEPRINT_BLOCK_TITLES[block.dataset['block'] as BlueprintBlockKey];
+    const say = (reason: string): NoNote => ({ reason, root: block });
+    if (element.closest('[data-note-skip], .md-code__lang') !== null) {
+      return say(`These are the page's own words, not ${PLANNER_NAME}'s. Select her words, or press Add a note by ${title}.`);
+    }
+    switch (block.dataset['block']) {
+      case 'assumed': return say(`Words here take a note through Add a note by ${title}: choose the assumption there.`);
+      case 'parked': return say(`Words here take a note through Add a note by ${title}: choose the idea there.`);
+      case 'decisions': return say(`Your decisions take no note. To change one, tell ${PLANNER_NAME} in the conversation.`);
+      default: return say(`These words take no note. Select words under ${title}, or press its Add a note.`);
+    }
+  }
+
+  /** This plan's notes being written and left for another form. */
+  private planDrafts(): Map<string, NoteDraft> {
+    const planId = this.view?.plan.id ?? '';
+    let drafts = noteDrafts.get(planId);
+    if (drafts === undefined) {
+      drafts = new Map();
+      noteDrafts.set(planId, drafts);
+    }
+    return drafts;
+  }
+
+  /** The note being written in `block` and left for another form, the
+   * latest left first; null when there is none. */
+  private draftIn(block: BlueprintBlockKey): string | null {
+    const keys = [...this.planDrafts()].filter(([, draft]) => draft.block === block).map(([key]) => key);
+    return keys.at(-1) ?? null;
+  }
+
+  /** The open form is left: what it holds is kept as a draft, or dropped
+   * when it holds nothing. */
+  private leaveNote(open: OpenNote): void {
+    const drafts = this.planDrafts();
+    drafts.delete(open.key);
+    const { form, block, item } = open;
+    if (form.text.trim() !== '') drafts.set(open.key, { where: form.where, block, item, kept: form.kept, revision: form.revision });
+  }
+
+  /** A block's own Add a note: a section takes a note on the whole of it;
+   * the requirements, What Margo assumed and the ideas for later ask which
+   * one, and the build plan the whole of it or which heist. A note begun
+   * there and left for another form opens again, with its words. Pressed
+   * again, it closes the form, its words kept. */
+  private openBlockNote(key: BlueprintBlockKey): void {
+    const view = this.view;
+    if (view === null || view.blueprint.format !== 2 || key === 'decisions') return;
+    const open = this.noteForm;
+    if (open !== null && open.block === key && (open.item === null || this.draftIn(key) === null)) {
+      this.leaveNote(open);
+      this.noteForm = null;
+      this.draw();
+      this.mount.querySelector<HTMLElement>(`[data-focus="addnote:${CSS.escape(key)}"]`)?.focus({ preventScroll: true });
+      return;
+    }
+    const draft = this.draftIn(key);
+    if (draft !== null) {
+      const { where, block, item } = this.planDrafts().get(draft)!;
+      this.openNote(where, block, item, draft);
+      return;
+    }
+    const doc = view.blueprint.document;
+    if ((BLUEPRINT_SECTION_KEYS as readonly string[]).includes(key)) {
+      this.openNote({ target: { part: 'section', key, quote: null, occurrence: null }, place: BLUEPRINT_BLOCK_TITLES[key] }, key, null);
+      return;
+    }
+    this.openNote({ choices: blockChoices(doc, key), title: BLUEPRINT_BLOCK_TITLES[key] }, key, null);
+  }
+
+  /** Open the form for one note, on the latest version, in place of the one
+   * open, which is kept as a draft. A draft begun at `key` opens again with
+   * its words, and follows Margo to her latest version. */
+  private openNote(where: NoteWhere, block: BlueprintBlockKey, item: string | null, key = draftKey(where, block)): void {
+    if (!this.notable()) return;
+    const open = this.noteForm;
+    if (open?.key === key) {
+      open.form.focus();
+      return;
+    }
+    if (open !== null) this.leaveNote(open);
+    const drafts = this.planDrafts();
+    const draft = drafts.get(key);
+    drafts.delete(key);
+    const form: NoteForm = new NoteForm(
+      draft?.where ?? where,
+      draft?.revision ?? this.latest(),
+      (text, target, revision) => this.addNote(text, target, revision),
+      (end) => { this.closeNote(form, end); },
+      draft?.kept ?? null,
+    );
+    this.noteForm = { form, block, item: draft?.item ?? item, key };
+    this.follow(this.noteForm);
+    this.draw();
+    form.focus();
+  }
+
+  /**
+   * A note being written on an earlier version goes on the latest: as it
+   * was, when its part and words are there; on the whole part, when its
+   * words are gone; and when its part is gone, the owner chooses another
+   * under the same title. The form says which, with the words kept.
+   */
+  private follow(open: OpenNote): void {
+    const latest = this.view?.blueprint;
+    if (latest?.format !== 2 || open.form.revision >= latest.revision) return;
+    const doc = latest.document;
+    const moved = `${PLANNER_NAME} wrote version ${latest.revision} while you were writing.`;
+    const where = open.form.where;
+    const title = BLUEPRINT_BLOCK_TITLES[open.block];
+    if ('target' in where) {
+      const place = formPlace(doc, where.target.part, where.target.key);
+      switch (noteOnVersion(doc, where.target)) {
+        case 'same':
+          open.form.moveTo(latest.revision, { target: where.target, place }, `${moved} Your note now goes on that version.`);
+          return;
+        case 'whole':
+          open.form.moveTo(latest.revision, { target: { ...where.target, quote: null, occurrence: null }, place }, `${moved} The words you selected are no longer in ${place}, so your note now goes on the whole of it.`);
+          return;
+        case 'gone': {
+          const was = where.place;
+          const choices = blockChoices(doc, open.block);
+          open.form.moveTo(latest.revision, { choices, title }, choices.length === 0
+            ? `${moved} It no longer has ${was}, and nothing under ${title} can take your note. Copy your words if you want them, then Cancel.`
+            : `${moved} ${sentence(`It no longer has ${was}`)} Your note can go on another one: choose which.`);
+          this.noteForm = { ...open, item: null };
+          return;
+        }
+      }
+    }
+    // The one the owner chose stays chosen while the new version has it;
+    // gone, nothing is chosen for them, and the form says so.
+    const chosen = open.form.chosen;
+    const choices = blockChoices(doc, open.block);
+    const gone = chosen !== null && !choices.some((choice) => choice.part === chosen.part && choice.key === chosen.key);
+    open.form.moveTo(latest.revision, { choices, title }, choices.length === 0
+      ? `${moved} Nothing under ${title} can take your note now. Copy your words if you want them, then Cancel.`
+      : gone
+        ? `${moved} ${sentence(`It no longer has “${chosen.label}”`)} Your note can go on another one: choose which.`
+        : `${moved} Your note now goes on that version.`);
+  }
+
+  /** The form closes (added, or cancelled): its words go with it, and the
+   * focus goes back to the block's Add a note. */
+  private closeNote(form: NoteForm, end: NoteFormEnd): void {
+    const open = this.noteForm;
+    if (open?.form !== form) return;
+    this.noteForm = null;
+    this.planDrafts().delete(open.key);
+    this.draw();
+    if (end === 'added' || end === 'cancelled') this.mount.querySelector<HTMLElement>(`[data-focus="addnote:${CSS.escape(open.block)}"]`)?.focus({ preventScroll: true });
+  }
+
+  private async addNote(text: string, target: NoteTarget, revision: number): Promise<void> {
+    const view = this.view;
+    if (view === null || view.plan.status !== 'planning') throw new Error('This plan is archived: it takes no more notes.');
+    try {
+      await view.actions.addNote(text, { ...target, revision });
+    } catch (error) {
+      if (error instanceof PlanClientError && error.code === 'blueprint_changed') {
+        throw new Error(`${PLANNER_NAME} wrote a new version just as you added this. Your words are kept: press Add to your notes again.`, { cause: error });
+      }
+      throw error;
+    }
+  }
+
+  /** A write about the notes, through the shown plan's actions. */
+  private noteWrite(write: (actions: BlueprintActions) => Promise<void>): Promise<void> {
+    const view = this.view;
+    return view === null ? Promise.reject(new Error('No plan is shown.')) : write(view.actions);
+  }
+
+  /** The tray's words: bring them into view in the text and light them up
+   * for a moment; false when the latest version no longer has them. */
+  private showNoteWords(note: string): boolean {
+    const pieces = [...this.mount.querySelectorAll<HTMLElement>(`mark[data-note="${CSS.escape(note)}"]`)];
+    const first = pieces.find((piece) => piece.tabIndex === 0);
+    if (first === undefined) return false;
+    first.scrollIntoView?.({ block: 'center' });
+    first.focus({ preventScroll: true });
+    for (const piece of pieces) piece.classList.add('plan-note__mark--lit');
+    setTimeout(() => { for (const piece of pieces) piece.classList.remove('plan-note__mark--lit'); }, 1600);
+    return true;
+  }
+
+  /** What closed a note: the deck at its card, or the assumption or the
+   * idea in the latest version, brought into view, focused and lit. */
+  private showClosedBy(how: 'card' | 'assumption' | 'idea', key: string): void {
+    const view = this.view;
+    if (view === null) return;
+    if (how === 'card') {
+      view.actions.openDeckAt(key);
+      return;
+    }
+    this.showLatest();
+    const target = this.mount.querySelector<HTMLElement>(how === 'assumption' ? `.plan-bp__abtn[data-key="${CSS.escape(key)}"]` : `.plan-bp__idea[data-key="${CSS.escape(key)}"]`);
+    if (target === null) return;
+    target.scrollIntoView?.({ block: 'center' });
+    // On an archived plan an idea's star is disabled and takes no focus:
+    // its row takes it, as the assumption takes it.
+    const focusable = target instanceof HTMLButtonElement && target.disabled ? target.closest<HTMLElement>('li') ?? target : target;
+    if (focusable !== target) focusable.tabIndex = -1;
+    focusable.focus({ preventScroll: true });
+    target.classList.add('plan-note__lit');
+    setTimeout(() => target.classList.remove('plan-note__lit'), 1600);
+  }
+
   // ── Drawing ──
 
   private draw(): void {
@@ -1157,6 +1583,9 @@ class SectionsPart implements BlueprintPartHandle {
     // Focus on the yellow words (or the row) that opened the panel counts
     // as focus in it, if a new version takes them out.
     const opener = this.panel !== null && active?.dataset['focus'] === `${this.panel.from}:${this.panel.key}` ? active : null;
+    // The note form and the tray are kept, and drawn in again: the focus
+    // stays on what it was on in them (a box being written in, too).
+    const noteFocus = active !== null && (this.noteForm?.form.root.contains(active) === true || this.tray.root.contains(active)) ? active : null;
 
     // A panel already on screen is drawn again, not opened: it does not
     // move in again.
@@ -1177,7 +1606,10 @@ class SectionsPart implements BlueprintPartHandle {
       const revision = this.revisionOf(this.displayed());
       if (revision === null) nodes.push(el('p', 'plan-bp__reading', `Opening version ${this.displayed()}…`));
       else if (revision.format === 1) nodes.push(renderMarkdown(revision.body, el('div', 'plan-doc__md')));
-      else nodes.push(...this.drawDocument(revision.document, view));
+      else {
+        nodes.push(...this.drawDocument(revision.document, view));
+        if (this.shown === null) nodes.push(this.tray.root);
+      }
     }
     this.mount.replaceChildren(...nodes);
     const panel = this.panel;
@@ -1204,8 +1636,10 @@ class SectionsPart implements BlueprintPartHandle {
       return;
     }
     this.refocus(keepFocus, focusKey, null);
+    if (noteFocus !== null && noteFocus.isConnected && document.activeElement !== noteFocus) noteFocus.focus({ preventScroll: true });
     this.tell(this.shown);
     this.tellReading();
+    this.bar.read();
   }
 
   /** Put the focus back after a draw: on the control in the panel it was
@@ -1265,6 +1699,44 @@ class SectionsPart implements BlueprintPartHandle {
 
   private drawDocument(doc: BlueprintDocument, view: BlueprintView): HTMLElement[] {
     const writable = this.writable();
+    const notable = this.notable();
+    const form = notable ? this.noteForm : null;
+    // The notes still open (to send, or with Margo) are on the latest
+    // version's words, in blue; an earlier version shows none.
+    const openNotes = this.shown === null
+      ? view.notes.filter((note) => (note.status === 'draft' || note.status === 'sent') && note.on.quote !== null)
+      : [];
+    const noteById = new Map(openNotes.map((note) => [note.id, note]));
+    const decorateNote = (mark: HTMLElement, id: string, first: boolean): void => {
+      const note = noteById.get(id);
+      if (note === undefined) return;
+      mark.classList.add(`plan-note__mark--${note.status}`);
+      if (!first) return;
+      // In her yellow words, which open her panel: one control, whose name
+      // says both, never a button in a button.
+      const yellow = mark.parentElement?.closest<HTMLElement>('mark[data-assume][role="button"]') ?? null;
+      if (yellow !== null) {
+        yellow.setAttribute('aria-label', `${yellow.textContent ?? ''}: what ${PLANNER_NAME} assumed, with your note on it`);
+        yellow.setAttribute('aria-describedby', `${yellow.getAttribute('aria-describedby') ?? ''} ${noteDescribedId(id)}`.trim());
+        return;
+      }
+      mark.setAttribute('role', 'button');
+      mark.tabIndex = 0;
+      mark.dataset['focus'] = `mark:${id}`;
+      // Her yellow words inside split the note in pieces: this one, the
+      // note's one control, is named for all its words, never for "The".
+      const quote = note.on.quote ?? '';
+      if ((mark.textContent ?? '').trim() !== quote.trim()) mark.setAttribute('aria-label', quote);
+      mark.setAttribute('aria-describedby', noteDescribedId(id));
+    };
+    const markNotes = (root: HTMLElement, part: PlanNotePart, key: string): void => {
+      root.dataset['notePart'] = part;
+      root.dataset['noteKey'] = key;
+      const words = openNotes
+        .filter((note) => note.on.part === part && note.on.key === key)
+        .map((note) => ({ id: note.id, quote: note.on.quote!, occurrence: note.on.occurrence ?? 1 }));
+      markNoteWords(root, words, decorateNote);
+    };
     const marks = this.marksShown(view.marks);
     const panel = this.panel;
     const open = panel === null ? null : this.assumption(panel.key);
@@ -1291,21 +1763,38 @@ class SectionsPart implements BlueprintPartHandle {
       block.dataset['block'] = key;
       const title = el('h3', 'plan-bp__title', BLUEPRINT_BLOCK_TITLES[key]);
       block.append(title);
+      if (notable && key !== 'decisions') {
+        // Its own Add a note, beside its title: for a keyboard, and for
+        // anyone who would rather not select words.
+        block.classList.add('plan-bp__block--notable');
+        // A note begun here and left for another form waits to be finished.
+        const waiting = this.draftIn(key) !== null && form?.block !== key;
+        const add = el('button', 'pp-btn pp-btn--secondary plan-note-add', waiting ? 'Finish your note' : 'Add a note');
+        add.type = 'button';
+        add.dataset['act'] = 'addnote';
+        add.dataset['key'] = key;
+        add.dataset['focus'] = `addnote:${key}`;
+        add.setAttribute('aria-label', `${waiting ? 'Finish your note' : 'Add a note'} on ${BLUEPRINT_BLOCK_TITLES[key]}`);
+        add.setAttribute('aria-expanded', String(form?.block === key && form.item === null));
+        block.append(add);
+      }
       switch (key) {
-        case 'requirements': block.append(this.drawRequirements(doc, decorate)); break;
+        case 'requirements': block.append(this.drawRequirements(doc, decorate, markNotes, form)); break;
         case 'decisions': block.append(this.drawDecisions(view.questions)); break;
         case 'assumed': this.drawAssumed(block, doc, marks, writable); break;
         case 'parked': this.drawParked(block, doc, marks, writable); break;
         // The build plan (#693 phase 3) is web/src/ui/plan-build.ts's: what
         // holds it is said on the version that would be built from.
-        case 'build': block.append(drawBuildPlan(doc, view.questions, { holds: writable })); break;
+        case 'build': block.append(this.drawBuild(doc, view.questions, writable, markNotes, form)); break;
         default: {
           const body = renderMarkdown(doc.sections[key] ?? '', el('div', 'plan-doc__md plan-bp__md'));
           markQuotes(body, quotesOn(doc, key), decorate);
+          markNotes(body, 'section', key);
           block.append(body);
           if (panel?.from === 'text' && open?.on === key) block.append(panel.root);
         }
       }
+      if (form !== null && form.block === key && form.item === null) block.append(form.form.root);
       blocks.push(block);
     }
     // What each yellow mark is: outside every block, so no quote is found
@@ -1315,6 +1804,11 @@ class SectionsPart implements BlueprintPartHandle {
     for (const assumption of doc.assumptions) {
       const description = el('span', '', `${PLANNER_NAME} assumed: ${assumption.says}${isKept(assumption, marks) ? ', kept by you' : ''}`);
       description.id = describedId(assumption.key);
+      descriptions.append(description);
+    }
+    for (const note of openNotes) {
+      const description = el('span', '', `Your note, ${note.status === 'sent' ? `with ${PLANNER_NAME}` : 'to send'}: ${note.text}`);
+      description.id = noteDescribedId(note.id);
       descriptions.append(description);
     }
     blocks.push(descriptions);
@@ -1346,7 +1840,38 @@ class SectionsPart implements BlueprintPartHandle {
     return shown;
   }
 
-  private drawRequirements(doc: BlueprintDocument, decorate: (mark: HTMLElement, key: string, first: boolean) => void): HTMLElement {
+  /** The build plan (#693 phase 3, web/src/ui/plan-build.ts), whose order
+   * and heists take notes like the rest: words in the order are the build
+   * plan's, words in a heist that heist's. What holds it is said on the
+   * version that would be built from. */
+  private drawBuild(
+    doc: BlueprintDocument,
+    questions: BlueprintView['questions'],
+    writable: boolean,
+    markNotes: (root: HTMLElement, part: PlanNotePart, key: string) => void,
+    form: OpenNote | null,
+  ): HTMLElement {
+    const root = drawBuildPlan(doc, questions, { holds: writable });
+    const order = root.querySelector<HTMLElement>('.plan-build__order');
+    const together = root.querySelector<HTMLElement>('.plan-build__note');
+    if (order === null || together === null) throw new Error('drawBuildPlan drew no order: the build plan cannot take notes');
+    markNotes(order, 'build', PLAN_NOTE_BUILD_KEY);
+    if (form?.block === 'build' && form.item === BUILD_ORDER_ITEM) together.after(form.form.root);
+    for (const heist of root.querySelectorAll<HTMLElement>('.plan-build__heist')) {
+      const key = heist.dataset['key'];
+      if (key === undefined) throw new Error('drawBuildPlan drew a heist without its key');
+      markNotes(heist, 'heist', key);
+      if (form?.block === 'build' && form.item === key) heist.append(form.form.root);
+    }
+    return root;
+  }
+
+  private drawRequirements(
+    doc: BlueprintDocument,
+    decorate: (mark: HTMLElement, key: string, first: boolean) => void,
+    markNotes: (root: HTMLElement, part: PlanNotePart, key: string) => void,
+    form: OpenNote | null,
+  ): HTMLElement {
     const list = el('ul', 'plan-bp__reqs');
     const panel = this.panel;
     const open = panel === null ? null : this.assumption(panel.key);
@@ -1356,9 +1881,11 @@ class SectionsPart implements BlueprintPartHandle {
       // One line, read by the inline rules, as GC reads it to find a quote.
       const text = renderMarkdownInline(requirement.text, el('span', 'plan-bp__rtext'));
       markQuotes(text, quotesOn(doc, requirement.id), decorate);
+      markNotes(text, 'requirement', requirement.id);
       item.append(el('span', 'plan-bp__rid', requirement.id), ' ', text);
       if (requirement.dropped) item.append(' ', el('span', 'pp-chip plan-bp__dropped', 'Dropped'));
       if (panel?.from === 'text' && open?.on === requirement.id) item.append(panel.root);
+      if (form !== null && form.block === 'requirements' && form.item === requirement.id) item.append(form.form.root);
       list.append(item);
     }
     return list;

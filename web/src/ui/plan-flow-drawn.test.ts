@@ -63,7 +63,7 @@ function open(key: string): PlanViewQuestionJson {
 /** Draw `doc` with behind the scenes off, then on; the problems found each time. */
 function problems(doc: BlueprintDocument, cards: readonly string[] = []): string[] {
   const blueprint: PlanBlueprintJson = { planId: plan.id, revision: 2, createdAt: 't', format: 2, document: doc };
-  part.update({ plan, blueprint, questions: cards.map(open), marks: [], actions });
+  part.update({ plan, blueprint, questions: cards.map(open), marks: [], notes: [], actions });
   const found = drawnProblems(host, tally).map((problem) => `behind off: ${problem}`);
   const toggle = host.querySelector<HTMLInputElement>('.plan-flow__switch-input')!;
   if (!toggle.closest('label')!.hidden) {
