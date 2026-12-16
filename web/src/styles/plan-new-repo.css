@@ -48,3 +48,7 @@
   .plan-new-repo__name, .plan-new-repo__host { width: 100%; min-height: 44px; }
   .plan-new-repo__failure-row .plan-flow__btn { min-height: 44px; }
 }
+
+/* A heist that builds no requirement (the set-up) says what it does on its card. */
+.plan-waves__goal { margin: 0; font-size: 12.5px; line-height: 1.35; }
+.plan-new-repo__command { font-family: var(--font-mono, ui-monospace, monospace); font-weight: 600; overflow-wrap: anywhere; }

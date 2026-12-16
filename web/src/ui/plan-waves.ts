@@ -593,6 +593,11 @@ class WavesView implements BlueprintPartHandle {
       builds.append(line);
     }
     body.append(builds);
+    // A heist that builds no requirement (a new repository's set-up) says what it does, and so why it comes first.
+    if (card.builds.length === 0) {
+      const goal = this.doc()?.build.heists.find((heist) => heist.key === card.key)?.goal;
+      if (goal !== undefined) body.append(el('p', 'plan-waves__goal', goal));
+    }
     if (card.why !== null) body.append(el('p', 'plan-waves__after', card.why));
     const note = live ? handoverNote(handover, status) : null;
     if (note !== null) body.append(el('p', 'plan-waves__handover', note));

@@ -182,9 +182,9 @@ export class NewRepoBlock {
     }
     const state = this.state;
     const ready = state.kind === 'checked' && state.check.name === this.input.value && state.check.ready;
-    this.sentence.textContent = state.kind === 'checked' && state.check.name === this.input.value
+    this.sentence.replaceChildren(...withCommands(state.kind === 'checked' && state.check.name === this.input.value
       ? state.check.words
-      : state.kind === 'unchecked' ? state.words : this.input.value.trim() === '' ? 'Name the new repository.' : 'Checking the name…';
+      : state.kind === 'unchecked' ? state.words : this.input.value.trim() === '' ? 'Name the new repository.' : 'Checking the name…'));
     this.sentence.dataset['tone'] = ready ? 'ready' : state.kind === 'checking' ? 'quiet' : 'stop';
     // While GC creates it: the step it is on.
     const step = creating?.step ?? (this.approving ? 'check' : null);
@@ -214,6 +214,13 @@ export class NewRepoBlock {
     });
     const buttons = el('div', 'plan-new-repo__failure-row');
     buttons.append(again, rename);
-    this.failure.replaceChildren(el('p', 'plan-new-repo__failure-words', failure.words), buttons);
+    const words = el('p', 'plan-new-repo__failure-words');
+    words.append(...withCommands(failure.words));
+    this.failure.replaceChildren(words, buttons);
   }
+}
+
+/** GC's words, a command it names between backticks shown as code. */
+export function withCommands(words: string): (string | HTMLElement)[] {
+  return words.split('`').map((part, index) => (index % 2 === 1 ? el('code', 'plan-new-repo__command', part) : part)).filter((part) => part !== '');
 }

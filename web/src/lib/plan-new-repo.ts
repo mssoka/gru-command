@@ -43,13 +43,14 @@ export function repoChoice(name: string, check: NameCheck): { readonly name: str
   return { name, host: check.check.host };
 }
 
-/** Why Approve waits on the repository; null when it doesn't. */
+/** Why Approve waits on the repository; null when it doesn't. GC's own
+ * words stand under the name, so this only points there. */
 export function newRepoWait(name: string, check: NameCheck, repository: Pick<PlanNewRepositoryJson, 'creating'>, approving: boolean): string | null {
   if (repository.creating !== null && !approving) return `GC is creating ${repository.creating.name} now: its build starts when it is done.`;
   if (name.trim() === '') return 'Name the new repository first.';
-  if (check.kind === 'checking' || (check.kind === 'checked' && check.check.name !== name)) return 'Checking the name…';
-  if (check.kind === 'unchecked') return check.words;
-  return check.check.ready ? null : check.check.words;
+  if (check.kind === 'checking' || (check.kind === 'checked' && check.check.name !== name)) return 'Waiting for GC to check the name.';
+  if (check.kind === 'unchecked') return 'Waiting until GC can check the name.';
+  return check.check.ready ? null : 'Waiting for a name GC can use: see under the name.';
 }
 
 /** The host picker's label for one host. */
