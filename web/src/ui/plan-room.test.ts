@@ -17,6 +17,8 @@ import {
   PLAN_STREAM_QUIET_MS,
   PlanClient,
 } from '../lib/plan-client.js';
+import type { HeistState } from '../../../src/plans/build-status-types.js';
+import { PANTRY_AGREED, exampleDocument } from '../../mock/plan-examples.js';
 import { PLANNER_NAME } from '../lib/plan-deck.js';
 import { BLUEPRINT_EMPTY_TEXT, type BlueprintView, type PlanBlueprintParts } from './plan-blueprint.js';
 import { mountPlanDeck, type PlanDeckOptions } from './plan-deck.js';
@@ -1821,5 +1823,113 @@ describe('Plan room helpers', () => {
       card('e', 5, { status: 'answered' }),
     ];
     expect(waitingQuestions(cards).map((question) => question.key)).toEqual(['a', 'b', 'd', 'c']);
+  });
+});
+
+describe('the build in the Plan room', () => {
+  const agreed = exampleDocument(PANTRY_AGREED);
+  const KEYS = agreed.build!.heists.map((heist) => heist.key);
+  /** GC's build view of version 3 of Pantry Pal, every heist handed over,
+   * standing as `states` says (queued otherwise). */
+  const buildRead = (states: Readonly<Record<string, HeistState>> = {}, planId = PLAN): PlanBuildJson => {
+    const heists = KEYS.map((key) => {
+      const state = states[key] ?? 'queued';
+      return {
+        key, state, requirements: [], steps: [], words: state, waitingOn: [], reason: state === 'failed' ? 'it ended without a pull request to merge' : null,
+        heldBy: null, jobId: `job-${key}`, prUrl: state === 'ready-to-merge' ? `https://example.com/pantry-pal/pull/${key}` : null, revision: 3, changed: null,
+      };
+    });
+    const count = (state: HeistState): number => heists.filter((heist) => heist.state === state).length;
+    return {
+      planId, revision: 3, shape: 'agreed', sha256: 'b'.repeat(64), repo: 'pantry-pal', holds: [], limits: [],
+      heists: KEYS.map((key) => ({ key, title: agreed.build!.heists.find((heist) => heist.key === key)!.title, handover: states[key] === 'failed' ? 'failed' as const : 'handed-over' as const, entry: { id: `e-${key}`, state: 'admitted', job: states[key] === 'merged' ? 'merged' : null }, moves: [] })),
+      dropped: [], blueprintFile: { path: '.gru-command/plans/pantry-pal-00000000.md', current: true },
+      approvals: [{ approvalId: 'v3-1', planId, revision: 3, sha256: 'b'.repeat(64), selected: KEYS, moved: [], cancelled: [], blueprintFile: true, repo: 'pantry-pal', approvedAt: 't' }],
+      status: { heists, requirements: [], steps: [], summary: { total: 5, merged: count('merged'), ready: count('ready-to-merge'), failed: count('failed'), held: count('held'), started: true, unreadable: false, approvable: false }, lines: [] },
+    };
+  };
+  const withAgreed = (h: ReturnType<typeof harness>): void => {
+    const view = h.views.get(PLAN)!;
+    h.views.set(PLAN, { ...view, plan: { ...view.plan, blueprintRevision: 3, repo: 'pantry-pal' }, blueprint: { planId: PLAN, revision: 3, createdAt: 't', format: 2, document: agreed } });
+  };
+  const drawing = () => {
+    const drawn: BlueprintView[] = [];
+    const sections = (mount: HTMLElement) => {
+      mount.append(document.createElement('p'));
+      return { update: (view: BlueprintView) => { drawn.push(view); }, dispose: vi.fn() };
+    };
+    return { drawn, parts: { sections } };
+  };
+
+  it('puts what the build waits on under "Waiting on you", each row leading to it, and says where it stands as the cards do', async () => {
+    const h = harness();
+    withAgreed(h);
+    h.client.build.mockResolvedValue(buildRead({ 'shared-list': 'merged', 'barcode-scanning': 'ready-to-merge', 'live-updates': 'failed' }));
+    await h.view.start();
+    const rows = [...h.root.querySelectorAll<HTMLElement>('#plan-waiting .plan-q--build')];
+    expect(rows.map((row) => row.textContent)).toEqual([
+      'The build plan of version 3 is ready for you to approve.Go to Approve',
+      'Merge Barcode scanning.Its pull request ↗',
+      'Live updates stopped.Look at it',
+    ]);
+    expect(rows[1]!.querySelector<HTMLAnchorElement>('a')!.href).toBe('https://example.com/pantry-pal/pull/barcode-scanning');
+    expect(h.text('#plan-waiting-count')).toBe('6 for you');
+    const step = h.$('#plan-stage [data-step="build"]');
+    expect([step.dataset['state'], step.querySelector('.plan-stage__chip')?.textContent]).toEqual(['going', '1 of 5 merged']);
+    // Each row leads to its place in the build plan.
+    rows[0]!.querySelector<HTMLElement>('button')!.click();
+    expect((document.activeElement as HTMLElement).textContent).toBe('Approve');
+    rows[2]!.querySelector<HTMLElement>('button')!.click();
+    expect(h.text('#plan-waves-panel .plan-waves__p-title')).toBe('Live updates');
+    // All merged: nothing waits, and the strip says so.
+    h.client.build.mockResolvedValue(buildRead(Object.fromEntries(KEYS.map((key) => [key, 'merged' as const]))));
+    h.stream().onEvent({ type: 'plan' });
+    await h.settle();
+    expect(h.root.querySelectorAll('#plan-waiting .plan-q--build')).toHaveLength(0);
+    expect(h.$('#plan-stage [data-step="build"] .plan-stage__chip').textContent).toBe('all 5 merged');
+  });
+
+  it('draws only the shown plan\'s build, never one kept from another plan', async () => {
+    const { drawn, parts } = drawing();
+    const h = harness({ blueprintParts: parts });
+    withAgreed(h);
+    // A build view that is not the shown plan's is not drawn.
+    h.client.build.mockResolvedValueOnce(buildRead({}, OTHER));
+    await h.view.start();
+    expect(drawn.at(-1)!.build).toBeNull();
+    expect(h.root.querySelectorAll('#plan-waiting .plan-q--build')).toHaveLength(0);
+    // Read, then away and back with a read of it that fails: not the one from before.
+    h.client.build.mockResolvedValueOnce(buildRead());
+    h.stream().onEvent({ type: 'plan' });
+    await h.settle();
+    expect(drawn.at(-1)!.build?.planId).toBe(PLAN);
+    h.client.build.mockRejectedValueOnce(new PlanClientError('plan_unreachable', 'GC did not answer'));
+    await h.view.show(OTHER);
+    h.client.build.mockRejectedValueOnce(new PlanClientError('plan_unreachable', 'GC did not answer'));
+    await h.view.show(PLAN);
+    expect([drawn.at(-1)!.build, drawn.at(-1)!.buildError]).toEqual([null, 'GC did not answer. Check the connection and try again.']);
+  });
+
+  it('shows the plan when only its build could not be read, says so, and reads it again on Try again', async () => {
+    const { drawn, parts } = drawing();
+    const h = harness({ blueprintParts: parts });
+    withAgreed(h);
+    h.client.build.mockRejectedValueOnce(new PlanClientError('plan_failed', 'GC could not read the build ledger.', 500));
+    await h.view.start();
+    expect([h.text('#plan-turn'), drawn.at(-1)!.blueprint?.revision, drawn.at(-1)!.buildError]).toEqual(['ready', 3, 'GC could not read the build ledger.']);
+    h.client.build.mockResolvedValueOnce(buildRead());
+    const reads = h.client.build.mock.calls.length;
+    drawn.at(-1)!.actions.readBuildAgain!();
+    await h.settle();
+    expect(h.client.build.mock.calls.length).toBe(reads + 1);
+    expect([drawn.at(-1)!.build?.planId, drawn.at(-1)!.buildError]).toEqual([PLAN, null]);
+  });
+
+  it('tells the build plan when Margo is working, so Approve waits for her', async () => {
+    const { drawn, parts } = drawing();
+    const h = harness({ blueprintParts: parts });
+    h.client.messages.mockResolvedValueOnce({ messages: [], turn: { state: 'thinking', partial: '' }, owed: 0 });
+    await h.view.start();
+    expect(drawn.at(-1)!.turn).toBe('thinking');
   });
 });
