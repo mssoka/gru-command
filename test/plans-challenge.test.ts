@@ -96,7 +96,7 @@ describe('challenge: who reads', () => {
     expect(challengeReaders('internal')).toEqual(['skeptic', 'newcomer']);
     expect(challengeReaders('launch')).toEqual(['skeptic', 'newcomer', 'audience']);
     expect(challengeReaders('something-else')).toEqual(['skeptic']);
-    expect([challengeCostWords(1), challengeCostWords(3)]).toEqual(['about as much as one Perkins reviewer', 'about as much as three Perkins reviewers']);
+    expect([challengeCostWords(1), challengeCostWords(3)]).toEqual(['about as much as one review of a pull request', 'about as much as three reviews of a pull request']);
     const f = fixture();
     f.write();
     expect(f.ledger.startPlanChallenge(f.id, at(1)).readers.map((reader) => reader.reader)).toEqual(['skeptic']);

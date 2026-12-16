@@ -975,8 +975,13 @@ are added:
 | The person it is for (`audience`) | the person "Who it is for" describes: what they would miss, trip over or not want, and what they would need that the plan leaves out |
 
 **What it costs.** Before Start, the page says who reads and what it
-costs, in plain words: "It costs about as much as one Perkins reviewer",
-or as two or three for more readers. Readers run on Margo's runtime and model (Claude Code
+costs, in words an owner who never met Perkins knows: "It uses the same
+account as Margo, about as much as one review of a pull request, and takes
+a few minutes (a reader stops at 8)", or two or three reviews for more
+readers. It is Margo's account because readers run on her runtime and
+model, whichever provider that is. A real skeptic reader on Pantry Pal,
+with no repository, took 43 seconds in one turn; with a repository to read
+it takes longer, and the cap is 8 minutes. Readers run on Margo's runtime and model (Claude Code
 or Pi), isolated as Perkins's specialists and Vector are, and take their
 turns from the pacing gate's review turns, so they wait behind the
 factory's limits like every reviewer. A reader may read for 8 minutes.

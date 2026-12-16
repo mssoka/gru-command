@@ -9,6 +9,7 @@ import type { BlueprintDocument } from '../../../src/plans/blueprint-doc.js';
 import {
   CHALLENGE_READER_NAMES,
   challengeCostWords,
+  CHALLENGE_READER_MS,
   challengeReaders,
   FINDING_WEIGHT_WORDS,
   findingsToSort,
@@ -63,7 +64,9 @@ export function challengeAsk(readers: readonly ChallengeReader[], revision: numb
       name: CHALLENGE_READER_NAMES[reader],
       rest: ` ${READER_LOOKS_FOR[reader]}${index === 0 ? ` in version ${revision}` : ''}.`,
     })),
-    cost: `It costs ${challengeCostWords(readers.length)}.`,
+    // Readers run on Margo's runtime and model, so it is her account,
+    // whichever runtime and provider that is.
+    cost: `It uses the same account as ${PLANNER_NAME}, ${challengeCostWords(readers.length)}, and takes a few minutes (a reader stops at ${CHALLENGE_READER_MS / 60_000}).`,
   };
 }
 

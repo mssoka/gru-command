@@ -79,7 +79,7 @@ test('Challenge it says who reads and what it costs, its readers read with Stop 
   await control(page, '/__plan-challenge-hold');
   await page.locator('#plan-challenge-go').click();
   await expect(page.locator('.plan-challenge__what')).toHaveText('The skeptic looks for what could go wrong in version 1.');
-  await expect(page.locator('.plan-challenge__fine')).toContainText('It costs about as much as one Perkins reviewer.');
+  await expect(page.locator('.plan-challenge__fine')).toContainText('It uses the same account as Margo, about as much as one review of a pull request, and takes a few minutes (a reader stops at 8).');
   expect(await focusName(page)).toBe('start');
   await shot(page, testInfo, '1440-light-1-ask');
   await page.keyboard.press('Enter');

@@ -109,7 +109,7 @@ describe('plan challenge: Challenge it', () => {
     pressed('Challenge it').click();
     expect([text('.plan-challenge__what'), text('.plan-challenge__fine'), pressed('Challenge it').getAttribute('aria-expanded'), focus()]).toEqual([
       'The skeptic looks for what could go wrong in version 2.',
-      'They read the Blueprint, your decisions and the repository, never your conversation or your notes. It costs about as much as one Perkins reviewer.',
+      'They read the Blueprint, your decisions and the repository, never your conversation or your notes. It uses the same account as Margo, about as much as one review of a pull request, and takes a few minutes (a reader stops at 8).',
       'true', 'start',
     ]);
     pressed('Not now').click();

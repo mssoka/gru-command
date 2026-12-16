@@ -410,5 +410,5 @@ export function findingsToSort(runs: readonly PlanHelperRun[]): readonly PlanFin
 /** What a run of `count` readers takes, as the button says it. */
 export function challengeCostWords(count: number): string {
   const n = ['no', 'one', 'two', 'three'][count] ?? String(count);
-  return `about as much as ${n} Perkins reviewer${count === 1 ? '' : 's'}`;
+  return `about as much as ${n} review${count === 1 ? '' : 's'} of a pull request`;
 }

@@ -60,7 +60,7 @@ describe('plan challenge: who reads, and what it costs', () => {
     const lines = (ask: ReturnType<typeof challengeAsk>): readonly string[] => ask.readers.map((line) => `${line.name}${line.rest}`);
     expect([lines(challengeAsk(['skeptic'], 3)), challengeAsk(['skeptic'], 3).cost]).toEqual([
       ['The skeptic looks for what could go wrong in version 3.'],
-      'It costs about as much as one Perkins reviewer.',
+      'It uses the same account as Margo, about as much as one review of a pull request, and takes a few minutes (a reader stops at 8).',
     ]);
     // More readers: each in one short line with what they look for; the first names the version.
     expect([lines(challengeAsk(['skeptic', 'newcomer', 'audience'], 4)), challengeAsk(['skeptic', 'newcomer'], 4).cost]).toEqual([
@@ -69,7 +69,7 @@ describe('plan challenge: who reads, and what it costs', () => {
         'Someone new looks for what only the people who planned it would know.',
         'The person it is for looks for what they would miss or trip over.',
       ],
-      'It costs about as much as two Perkins reviewers.',
+      'It uses the same account as Margo, about as much as two reviews of a pull request, and takes a few minutes (a reader stops at 8).',
     ]);
   });
 });
