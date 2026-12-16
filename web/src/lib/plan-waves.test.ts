@@ -6,6 +6,11 @@ import {
   WAVE_TONES,
   WavesError,
   approveSentence,
+  approveWait,
+  blockedTicks,
+  firstTicks,
+  heistSteps,
+  heldHeists,
   leftOutWords,
   linesBottom,
   roundedPath,
@@ -108,6 +113,44 @@ describe('ticks', () => {
   });
 });
 
+describe('what can be ticked', () => {
+  const plan = build(pantry());
+
+  it('holds back a heist a question holds, and what waits on it near or far, each saying why on its card', () => {
+    const held = heldHeists([{ reason: 'waiting', heists: ['shared-list'] }, { reason: 'newer', heists: ['barcode-scanning', 'shared-list'] }]);
+    expect([...held]).toEqual([['shared-list', 'answer'], ['barcode-scanning', 'redraw']]);
+    const blocked = blockedTicks(plan, held, new Set());
+    expect([...blocked]).toEqual([
+      ['shared-list', 'Waits on your answer.'],
+      ['barcode-scanning', 'Waits for Margo to redraw it with your answer.'],
+      ['quick-add', 'Waits for Shared list, which waits on your answer.'],
+      ['live-updates', 'Waits for Shared list, which waits on your answer.'],
+      ['offline-ticks', 'Waits for Shared list, which waits on your answer.'],
+    ]);
+    // Handed over already: neither it nor what waits on it is held back by it.
+    expect([...blockedTicks(plan, new Map([['shared-list', 'answer']]), new Set(['shared-list']))]).toEqual([]);
+    expect(keys(firstTicks(plan, blockedTicks(plan, new Map([['live-updates', 'answer']]), new Set()), new Set(['shared-list'])))).toEqual(['barcode-scanning', 'quick-add']);
+  });
+
+  it('says why Approve waits, in the order GC refuses, and nothing once it can be pressed', () => {
+    const ready = { planName: 'Pantry Pal', turn: 'idle', agreed: true, repo: 'pantry-pal', sameVersion: true, ticked: 5, open: 5 } as const;
+    expect(approveWait(ready)).toBeNull();
+    expect(approveWait({ ...ready, turn: 'thinking', repo: null })).toBe('Margo is working on the plan. Approve once she has finished, so what you approve is what you read.');
+    expect(approveWait({ ...ready, turn: 'queued' })).toBe('Margo is about to work on the plan. Approve once she has finished, so what you approve is what you read.');
+    expect(approveWait({ ...ready, repo: null, agreed: false })).toBe("Pantry Pal has no repository yet, so its build can't start.");
+    expect(approveWait({ ...ready, sameVersion: false, agreed: false })).toBe('Reading the newest version…');
+    expect(approveWait({ ...ready, agreed: false, ticked: 0 })).toBe('This is a draft: agree the Blueprint with Margo first, then approve its build plan.');
+    expect(approveWait({ ...ready, ticked: 0 })).toBe('Tick at least one heist to approve it.');
+  });
+
+  it('finds the steps of How it works that build what a heist covers', () => {
+    const doc = pantry();
+    expect(heistSteps(doc, { covers: ['R1'] })).toEqual([{ id: 'save', title: 'It goes on the shared list' }]);
+    expect(heistSteps(doc, { covers: ['R9'] })).toEqual([]);
+    expect(heistSteps({ flow: null }, { covers: ['R1'] })).toEqual([]);
+  });
+});
+
 describe('the sentence over Approve', () => {
   const plan = build(pantry());
   const all = new Set(plan.heists.map((heist) => heist.key));
@@ -116,7 +159,8 @@ describe('the sentence over Approve', () => {
     expect(approveSentence(plan, all, new Set(), 'pantry-pal')).toBe('GC starts 2 heists now and the other 3 as they become free to start, in pantry-pal.');
     expect(approveSentence(plan, new Set(['shared-list']), new Set(), 'pantry-pal')).toBe('GC starts it now, in pantry-pal.');
     expect(approveSentence(plan, new Set(['shared-list', 'barcode-scanning']), new Set(), 'pantry-pal')).toBe('GC starts 2 heists now, in pantry-pal.');
-    expect(approveSentence(plan, new Set(['shared-list', 'live-updates']), new Set(), 'pantry-pal')).toBe('GC starts 1 heist now and the other 1 as they become free to start, in pantry-pal.');
+    expect(approveSentence(plan, new Set(['shared-list', 'live-updates']), new Set(), 'pantry-pal')).toBe('GC starts 1 heist now and the other one as it becomes free to start, in pantry-pal.');
+    expect(approveSentence(plan, new Set(['live-updates']), new Set(), 'pantry-pal')).toBe('GC starts it as it becomes free to start, in pantry-pal.');
     // What it waits for is merged: it starts now too.
     expect(approveSentence(plan, new Set(['live-updates']), new Set(['shared-list']), 'pantry-pal')).toBe('GC starts it now, in pantry-pal.');
     expect(approveSentence(plan, new Set(['live-updates', 'offline-ticks']), new Set(), 'pantry-pal')).toBe('GC starts 2 heists as they become free to start, in pantry-pal.');

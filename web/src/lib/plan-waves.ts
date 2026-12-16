@@ -16,8 +16,9 @@
  */
 
 import type { BlueprintDocument, BuildHeist, BuildPlan } from '../../../src/plans/blueprint-doc.js';
-import { buildOrderLines, joinNames } from '../../../src/plans/build-plan.js';
+import { buildOrderLines, joinNames, type BuildHold } from '../../../src/plans/build-plan.js';
 import type { HeistState } from '../../../src/plans/build-status-types.js';
+import { PLANNER_NAME } from './plan-deck.js';
 
 /** A page bug: a rule was given something a parsed build plan never has. */
 export class WavesError extends Error {
@@ -187,8 +188,93 @@ export function approveSentence(build: BuildPlan, ticked: ReadonlySet<string>, m
   const now = chosen.filter((heist) => heist.after.every((key) => merged.has(key))).length;
   const later = chosen.length - now;
   if (later === 0) return `GC starts ${chosen.length === 1 ? 'it' : count(now, 'heist', 'heists')} now, in ${repo}.`;
-  if (now === 0) return `GC starts ${count(later, 'heist', 'heists')} as they become free to start, in ${repo}.`;
-  return `GC starts ${count(now, 'heist', 'heists')} now and the other ${later} as they become free to start, in ${repo}.`;
+  if (now === 0) return `GC starts ${later === 1 ? 'it as it becomes' : `${count(later, 'heist', 'heists')} as they become`} free to start, in ${repo}.`;
+  return `GC starts ${count(now, 'heist', 'heists')} now and the other ${later === 1 ? 'one as it becomes' : `${later} as they become`} free to start, in ${repo}.`;
+}
+
+// ---------------------------------------------------------------------
+// What can be ticked, and why Approve waits
+// ---------------------------------------------------------------------
+
+/** Under the waves, what a column means. */
+export const WAVES_TOGETHER_NOTE = 'Heists in one column may run at the same time; how many run at once depends on how many minions are free.';
+
+/** What a heist held back by a question waits for, by the hold's reason. */
+export type HeldBy = 'answer' | 'redraw';
+
+/**
+ * The heists that can't be ticked now, each with why, on its card: held by
+ * a question (`held`: "Waits on your answer."), or waiting, near or far, on
+ * one that is held and not handed over ("Waits for Shared list, which waits
+ * on your answer."). GC refuses either (`build_held`, `build_selection`).
+ */
+export function blockedTicks(build: BuildPlan, held: ReadonlyMap<string, HeldBy>, handed: ReadonlySet<string>): ReadonlyMap<string, string> {
+  const titles = new Map(build.heists.map((heist) => [heist.key, heist.title]));
+  const own = (by: HeldBy): string => (by === 'answer' ? 'waits on your answer' : `waits for ${PLANNER_NAME} to redraw it with your answer`);
+  const out = new Map<string, string>();
+  for (const heist of build.heists) {
+    if (handed.has(heist.key)) continue;
+    const by = held.get(heist.key);
+    if (by !== undefined) {
+      out.set(heist.key, `${own(by)[0]!.toUpperCase()}${own(by).slice(1)}.`);
+      continue;
+    }
+    // The first heist it waits for, near or far, that is held: in the plan's order.
+    const before = prerequisitesOf(build, new Set([heist.key]));
+    const blocker = build.heists.find((other) => before.has(other.key) && !handed.has(other.key) && held.has(other.key));
+    if (blocker !== undefined) out.set(heist.key, `Waits for ${titles.get(blocker.key)}, which ${own(held.get(blocker.key)!)}.`);
+  }
+  return out;
+}
+
+/** Which heists the holds hold, and for what: an answer the owner owes
+ * comes before one GC waits for Margo to draw in. */
+export function heldHeists(holds: readonly Pick<BuildHold, 'reason' | 'heists'>[]): ReadonlyMap<string, HeldBy> {
+  const out = new Map<string, HeldBy>();
+  for (const hold of holds) {
+    for (const key of hold.heists) if (hold.reason === 'waiting' || !out.has(key)) out.set(key, hold.reason === 'waiting' ? 'answer' : 'redraw');
+  }
+  return out;
+}
+
+/** The ticks the page starts with: every heist not handed over that can be ticked. */
+export function firstTicks(build: BuildPlan, blocked: ReadonlyMap<string, string>, handed: ReadonlySet<string>): ReadonlySet<string> {
+  return new Set(build.heists.map((heist) => heist.key).filter((key) => !handed.has(key) && !blocked.has(key)));
+}
+
+/** What the page knows before the owner presses Approve. */
+export interface ApproveFacts {
+  readonly planName: string;
+  /** Margo's turn of this plan. */
+  readonly turn: 'idle' | 'queued' | 'thinking';
+  readonly agreed: boolean;
+  readonly repo: string | null;
+  /** The build view GC sent is of the version on screen. */
+  readonly sameVersion: boolean;
+  readonly ticked: number;
+  /** Heists not handed over yet. */
+  readonly open: number;
+}
+
+/**
+ * Why Approve waits, in the owner's words, or null when it can be pressed.
+ * The first that applies, in the order GC checks them.
+ */
+export function approveWait(facts: ApproveFacts): string | null {
+  if (facts.turn === 'thinking') return `${PLANNER_NAME} is working on the plan. Approve once she has finished, so what you approve is what you read.`;
+  if (facts.turn === 'queued') return `${PLANNER_NAME} is about to work on the plan. Approve once she has finished, so what you approve is what you read.`;
+  if (facts.repo === null) return `${facts.planName} has no repository yet, so its build can't start.`;
+  if (!facts.sameVersion) return 'Reading the newest version…';
+  if (!facts.agreed) return `This is a draft: agree the Blueprint with ${PLANNER_NAME} first, then approve its build plan.`;
+  if (facts.open > 0 && facts.ticked === 0) return 'Tick at least one heist to approve it.';
+  return null;
+}
+
+/** The steps of How it works that build what a heist covers, in the flow's order. */
+export function heistSteps(doc: Pick<BlueprintDocument, 'flow'>, heist: Pick<BuildHeist, 'covers'>): readonly { readonly id: string; readonly title: string }[] {
+  return (doc.flow?.steps ?? [])
+    .filter((step) => step.requirements.some((id) => heist.covers.includes(id)))
+    .map((step) => ({ id: step.id, title: step.title }));
 }
 
 // ---------------------------------------------------------------------
