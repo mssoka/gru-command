@@ -8,8 +8,9 @@
  * - **The order**, one line per wave (`buildOrderLines`): what runs first,
  *   what runs at the same time, and what waits for what, with why.
  * - **What holds it**, on the latest version of a plan still being planned:
- *   each question that waits for the owner, or answer they changed since,
- *   that holds a heist (`buildHolds`), which heists, and why.
+ *   each question that waits for the owner, or whose answer is newer than
+ *   the version, that holds a heist (`buildHolds`), which heists, and why
+ *   (`holdWords`, the words the approval's refusal uses too).
  * - **Each heist**: its name, the requirements it builds, what it delivers
  *   and how anyone can tell it works.
  *
@@ -18,7 +19,7 @@
 
 import '../styles/plan-build.css';
 import { BUILD_PLAN_TITLE, type BlueprintDocument, type BuildPlan } from '../../../src/plans/blueprint-doc.js';
-import { BUILD_TOGETHER_NOTE, buildHolds, buildOrderLines, BuildPlanError, joinNames, type BuildHold } from '../../../src/plans/build-plan.js';
+import { BUILD_TOGETHER_NOTE, buildHolds, buildOrderLines, BuildPlanError, holdWords, markdownWithoutHeadings, type BuildHold, type BuildOrderPart } from '../../../src/plans/build-plan.js';
 import { renderMarkdown } from '../lib/markdown.js';
 import type { PlanViewQuestionJson } from '../lib/plan-client.js';
 import { PLANNER_NAME } from '../lib/plan-deck.js';
@@ -34,31 +35,9 @@ export interface BuildPlanOptions {
 /** The heading over what holds the build plan. */
 export const BUILD_HOLDS_HEAD = 'Waiting on you before it can be built';
 
-/** `“A”`, `“A” and “B”`: step titles inside a sentence. */
-function quoted(titles: readonly string[]): string {
-  return joinNames(titles.map((title) => `“${title}”`));
-}
-
-/** One hold in words: the question, why it holds, and what. */
-export function holdWords(hold: BuildHold, question: string, titles: ReadonlyMap<string, string>): { readonly lead: string; readonly why: string } {
-  const steps = hold.steps.map((step) => step.title);
-  const held = hold.wholePlan ? 'every heist' : joinNames(hold.heists.map((key) => titles.get(key) ?? key));
-  if (hold.reason === 'waiting') {
-    const why = steps.length === 0
-      ? `No step of How it works says what it decides, so it holds ${held}.`
-      : `${PLANNER_NAME} isn't sure yet how ${quoted(steps)} ${steps.length === 1 ? 'works' : 'work'}, so it holds ${held}.`;
-    return { lead: `“${question}” waits for your answer.`, why };
-  }
-  const them = steps.length === 1 ? 'it' : 'them';
-  const why = steps.length === 0
-    ? `No step of How it works says what it changes, so it holds ${held} until ${PLANNER_NAME} writes the Blueprint again.`
-    : hold.reason === 'answered'
-      ? `${quoted(steps)} ${steps.length === 1 ? 'was' : 'were'} drawn before your answer, so it holds ${held} until ${PLANNER_NAME} redraws ${them}.`
-      : `${quoted(steps)} ${steps.length === 1 ? 'was' : 'were'} drawn from your old answer, so it holds ${held} until ${PLANNER_NAME} redraws ${them}.`;
-  const lead = hold.reason === 'answered'
-    ? `You answered “${question}” after this version was written.`
-    : `You changed your answer to “${question}” since this version.`;
-  return { lead, why };
+/** The order's pieces, each heist's title bold so it reads as one name. */
+function orderParts(parts: readonly BuildOrderPart[]): (HTMLElement | string)[] {
+  return parts.map((part) => (part.title ? el('b', 'plan-build__name', part.text) : part.text));
 }
 
 function drawOrder(build: BuildPlan): HTMLElement {
@@ -70,13 +49,14 @@ function drawOrder(build: BuildPlan): HTMLElement {
       item.append(el('b', 'plan-build__lead', `${line.lead}, at the same time:`));
       const items = el('ul', 'plan-build__items');
       for (const entry of line.items) {
-        const one = el('li', 'plan-build__item', entry.text);
+        const one = el('li', 'plan-build__item');
+        one.append(...orderParts(entry.parts));
         one.dataset['key'] = entry.key;
         items.append(one);
       }
       item.append(items);
     } else {
-      item.append(el('b', 'plan-build__lead', `${line.lead}:`), ` ${line.said}`);
+      item.append(el('b', 'plan-build__lead', `${line.lead}:`), ' ', ...orderParts(line.saidParts));
     }
     list.append(item);
   }
@@ -112,9 +92,9 @@ function drawHeists(build: BuildPlan, held: ReadonlySet<string>): HTMLElement {
     const covers = el('span', 'plan-build__covers', `Builds ${heist.covers.join(', ')}`);
     head.append(covers);
     if (held.has(heist.key)) head.append(el('span', 'pp-chip plan-build__waits', 'Waits on you'));
-    const goal = renderMarkdown(heist.goal, el('div', 'plan-doc__md plan-build__goal'));
+    const goal = renderMarkdown(markdownWithoutHeadings(heist.goal), el('div', 'plan-doc__md plan-build__goal'));
     const done = el('div', 'plan-build__done');
-    done.append(el('span', 'plan-build__done-label', 'Done when:'), renderMarkdown(heist.verify, el('div', 'plan-doc__md plan-build__verify')));
+    done.append(el('span', 'plan-build__done-label', 'Done when:'), renderMarkdown(markdownWithoutHeadings(heist.verify), el('div', 'plan-doc__md plan-build__verify')));
     item.append(head, goal, done);
     list.append(item);
   }

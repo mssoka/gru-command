@@ -25,6 +25,7 @@ import {
   buildOrderText,
   BuildPlanError,
   buildWaves,
+  markdownWithoutHeadings,
   type BuildCardRef,
 } from '../src/plans/build-plan.js';
 import {
@@ -119,11 +120,11 @@ describe('build plan: in the Blueprint document', () => {
     expect(section.split('\n').slice(0, 9)).toEqual([
       '## Build plan',
       '',
-      '- **First:** Shared list and Barcode scanning, at the same time.',
+      '- **First:** **Shared list** and **Barcode scanning**, at the same time.',
       '- **Then, at the same time:**',
-      '  - Quick add, once both are merged, because it puts what you scan on the shared list.',
-      '  - Live updates, once Shared list is merged, because it sends each change to the list both phones share.',
-      '- **Last:** Offline ticks, once Live updates is merged, because a tick made with no signal catches up through the same updates.',
+      '  - **Quick add**, once both are merged, because it puts what you scan on the shared list.',
+      '  - **Live updates**, once **Shared list** is merged, because it sends each change to the list both phones share.',
+      '- **Last:** **Offline ticks**, once **Live updates** is merged, because a tick made with no signal catches up through the same updates.',
       '',
       BUILD_TOGETHER_NOTE,
     ]);
@@ -263,12 +264,139 @@ describe('build plan: the order in words', () => {
     expect(buildOrderText(one)).toBe('First: Accounts.');
   });
 
+  it('puts a heist one line after the latest heist it waits on, and names the heists it waits on unless they are exactly the line above', () => {
+    const plan = built(withBuild([
+      heist('accounts', { title: 'Accounts' }),
+      heist('lists', { title: 'Lists', after: ['accounts'], because: 'a list belongs to an account!' }),
+      heist('photos', { title: 'Photos', after: ['accounts'], because: 'whose photos are they?' }),
+      // Waits on the line above and one more: named, not "both".
+      heist('notes', { title: 'Notes', after: ['photos', 'accounts', 'lists'], because: 'a note sits on a list…' }),
+      // Waits on half the line above: named, not "both".
+      heist('tags', { title: 'Tags', after: ['lists', 'accounts'], because: 'a tag sorts a list' }),
+      // Listed with the later heist first: still one line after it.
+      heist('search', { title: 'Search and filter', after: ['tags', 'accounts'], because: 'it finds tags' }),
+    ])).build!;
+    expect(buildWaves(plan).map((wave) => wave.heists.map((entry) => entry.key))).toEqual([['accounts'], ['lists', 'photos'], ['notes', 'tags'], ['search']]);
+    expect(buildOrderText(plan)).toBe([
+      'First: Accounts.',
+      'Then, at the same time:',
+      // A line of one above: its name, never "all one". A reason that ends
+      // a sentence gets no second full stop.
+      '- Lists, once Accounts is merged, because a list belongs to an account!',
+      '- Photos, once Accounts is merged, because whose photos are they?',
+      'Then, at the same time:',
+      '- Notes, once Accounts, Lists and Photos are merged, because a note sits on a list…',
+      '- Tags, once Accounts and Lists are merged, because a tag sorts a list.',
+      'Last: Search and filter, once Accounts and Tags are merged, because it finds tags.',
+    ].join('\n'));
+    // Each title is marked, so the page and the Markdown make it stand out.
+    expect(buildOrderLines(plan).at(-1)?.saidParts).toEqual([
+      { text: 'Search and filter', title: true }, { text: ', once ', title: false }, { text: 'Accounts', title: true }, { text: ' and ', title: false },
+      { text: 'Tags', title: true }, { text: ' are merged, because it finds tags.', title: false },
+    ]);
+    expect(blueprintMarkdown(built(withBuild([heist('a', { title: 'Search_and*filter' }), heist('b', { title: 'Tags [new]', after: ['a'], because: 'it finds them' })])), []))
+      .toContain('- **First:** **Search\\_and\\*filter**.\n- **Then:** **Tags \\[new\\]**, once **Search\\_and\\*filter** is merged, because it finds them.');
+    expect(BUILD_TOGETHER_NOTE).toBe('Heists listed together may run at the same time; how many run at once depends on how many minions are free.');
+  });
+
+  it('never lets a line of a heist\'s goal or check open a heading in the Blueprint\'s Markdown', () => {
+    expect(markdownWithoutHeadings('Lists:\n## Decisions\n   # also\nText\n===\nMore\n---\n- a list item\n#hashtag')).toBe(
+      'Lists:\n\\## Decisions\n   \\# also\nText\n\\===\nMore\n\\---\n- a list item\n#hashtag',
+    );
+    const markdown = blueprintMarkdown(built(withBuild([heist('a', { goal: 'It works.\n## Decisions', verify: 'Checked.\n# Done' })])), []);
+    expect(markdown.slice(markdown.indexOf('## Build plan')).split('\n').filter((line) => line.startsWith('#'))).toEqual(['## Build plan']);
+    expect(markdown).toContain('It works.\n\\## Decisions\n\nDone when: Checked.\n\\# Done');
+  });
+
   it('refuses, by name, to order a plan the parser would refuse: a circle, or a wait on a heist it lacks', () => {
     const plain = { title: 'A', goal: 'g', verify: 'v', covers: ['R1'], because: 'why' };
     expect(() => buildWaves({ heists: [{ ...plain, key: 'a', after: ['b'] }, { ...plain, key: 'b', after: ['a'] }] }))
       .toThrow(new BuildPlanError('the build plan\'s heists wait on each other in a circle (a → b → a)'));
     expect(() => buildWaves({ heists: [{ ...plain, key: 'a', after: ['zzz'] }] }))
       .toThrow(new BuildPlanError('heist "a" waits on "zzz", which is not a heist of this build plan'));
+  });
+});
+
+describe('build plan: the text of a heist', () => {
+  it('stores a title, goal and reason in NFC with runs of blanks as one, and takes two titles as one name when they read the same', () => {
+    const decomposed = 'Cafe\u0301 list';
+    const parsed = built(withBuild([
+      heist('a', { title: `  ${decomposed}  `, goal: 'One\t\tlist,  two\u00a0 phones.\nNext   line.  ' }),
+      heist('b', { title: 'Shared\tlist', after: ['a'], because: 'it   needs a list' }),
+    ])).build!;
+    expect(parsed.heists.map((entry) => [entry.title, entry.goal, entry.because])).toEqual([
+      ['Café list', 'One list, two phones.\nNext line.', null],
+      ['Shared list', 'It works.', 'it needs a list'],
+    ]);
+    // Stored as it reads, the second of each pair is the first's name again.
+    for (const [same, stored] of [['Shared  list', 'Shared list'], ['Shared\tlist', 'Shared list'], ['SHARED LIST', 'SHARED LIST'], ['Ｓhared list', 'Ｓhared list'], ['Shared\u200d list', 'Shared\u200d list']]) {
+      expect(problems(withBuild([heist('a', { title: 'Shared list' }), heist('b', { title: same })]))).toEqual([
+        `document.build.heists[1].title: "${stored}" is the title of heists[0] too: every heist has its own name, so the order can say which waits for which`,
+      ]);
+    }
+    expect(problems(withBuild([heist('a', { title: decomposed }), heist('b', { title: 'Café list' })]))).toHaveLength(1);
+  });
+
+  it('refuses, by name, an invisible or text-direction character in any text the planner writes', () => {
+    expect(problems(withBuild([
+      heist('a', { title: 'Shared\u200b list' }),
+      heist('b', { title: 'Shared list\u200f' }),
+      heist('c', { title: '\u200b' }),
+      heist('d', { goal: 'It works\u2066 here.', after: ['a'], because: '\u200bbecause it needs one' }),
+    ]))).toEqual([
+      'document.build.heists[0].title: has a zero-width space (U+200B): invisible and text-direction characters change what the owner reads, so leave it out',
+      'document.build.heists[1].title: has a right-to-left mark (U+200F): invisible and text-direction characters change what the owner reads, so leave it out',
+      'document.build.heists[2].title: has a zero-width space (U+200B): invisible and text-direction characters change what the owner reads, so leave it out',
+      'document.build.heists[3].goal: has a text-direction control (U+2066): invisible and text-direction characters change what the owner reads, so leave it out',
+      'document.build.heists[3].because: has a zero-width space (U+200B): invisible and text-direction characters change what the owner reads, so leave it out',
+    ]);
+    // The rest of the Blueprint too, and the cards she writes; the owner's
+    // own words are theirs.
+    expect(problems({ ...withBuild([heist('a')]), requirements: [{ id: 'R1', text: 'Both\u00ad see it.' }, { id: 'R2', text: 'Fast.' }] })).toEqual([
+      'document.requirements[0].text: has a soft hyphen (U+00AD): invisible and text-direction characters change what the owner reads, so leave it out',
+    ]);
+    const dir = mkdtempSync(join(tmpdir(), 'gru-plans-build-'));
+    const db = new LedgerDb(dir);
+    closes.push(() => { db.close(); rmSync(dir, { recursive: true, force: true }); });
+    const ledger = new LedgerApi(db.handle);
+    const id = ledger.createPlan({ name: 'Pantry Pal' }, () => false).id;
+    expect(() => ledger.askPlanQuestions(id, [{ key: 'k', kind: 'open', question: 'Where\u200b does it live?', context: 'One line.' }]))
+      .toThrow('question "k" question has a zero-width space (U+200B): invisible and text-direction characters change what the owner reads, so leave it out');
+    ledger.askPlanQuestions(id, [{ key: 'k', kind: 'open', question: 'Where does it live? 👨‍👩‍👧', context: 'One line.' }]);
+    expect(ledger.answerPlanQuestion(id, 'k', { answer: { kind: 'text', text: 'Pasted\u200b text' }, cardRevision: 1 }).answer).toEqual({ kind: 'text', text: 'Pasted\u200b text' });
+  });
+
+  it('refuses a title that ends in punctuation, and a reason that starts with "because" however it is written', () => {
+    expect(problems(withBuild([
+      heist('a', { title: 'Accounts.' }),
+      heist('b', { title: 'Lists:' }),
+      heist('c', { title: 'Search and filter, shared' , after: ['a'], because: 'because, it needs one' }),
+      heist('d', { title: 'Photos?', after: ['a'], because: 'Because it needs one' }),
+    ]))).toEqual([
+      'document.build.heists[0].title: ends in ".": a title is a name, not a sentence, so leave it off',
+      'document.build.heists[1].title: ends in ":": a title is a name, not a sentence, so leave it off',
+      'document.build.heists[2].because: starts with "because": GC writes that word, so give only the reason ("lists belong to an account")',
+      'document.build.heists[3].title: ends in "?": a title is a name, not a sentence, so leave it off',
+      'document.build.heists[3].because: starts with "because": GC writes that word, so give only the reason ("lists belong to an account")',
+    ]);
+  });
+
+  it('refuses a heist that waits on itself as that, not as a circle', () => {
+    expect(problems(withBuild([heist('a', { after: ['a'], because: 'it loops' })]))).toEqual([
+      'document.build.heists[0].after[0]: heist "a" cannot wait on itself',
+    ]);
+  });
+
+  it('refuses an agreed Blueprint without its build plan, saying what to add; a draft needs none', () => {
+    const { build: _, ...bare } = withBuild([heist('a')]);
+    expect(problems(bare)).toEqual([]);
+    expect(problems({ ...bare, shape: 'agreed' })).toEqual([
+      'document.build: is missing: an "agreed" Blueprint is built from, so it carries its build plan. Add "build": {"heists": [...]}, each heist with key, title, goal, verify and covers, so every requirement that still applies is built (roles/margo.md, "The build plan")',
+    ]);
+    expect(problems({ ...bare, shape: 'agreed', requirements: [] })).toEqual([
+      'document.build: is missing: an "agreed" Blueprint is built from, so it carries its build plan. Write the requirements first, then add "build": {"heists": [...]}, each heist with key, title, goal, verify and covers, so every requirement that still applies is built (roles/margo.md, "The build plan")',
+    ]);
+    expect(problems({ ...bare, shape: 'agreed', build: { heists: [heist('a')] } })).toEqual([]);
   });
 });
 
@@ -285,7 +413,7 @@ describe('build plan: what holds it back', () => {
     // Answered after the version, which drew its step dashed: it holds the
     // same heists until she redraws it, as a first answer, not a change.
     expect(buildHolds(drafting, cards({ 'data-storage': 'answered', 'sign-in': 'answered' }, ['sign-in']))).toEqual([
-      { key: 'sign-in', reason: 'answered', steps: [{ id: 'add', title: 'You add oat milk' }], wholePlan: false, heists: ['barcode-scanning', 'quick-add'] },
+      { key: 'sign-in', reason: 'newer', steps: [{ id: 'add', title: 'You add oat milk' }], wholePlan: false, heists: ['barcode-scanning', 'quick-add'] },
     ]);
     // A question no step rests on may change anything: it holds every heist.
     expect(buildHolds(drafting, cards({ colour: 'open' }))).toEqual([
@@ -298,7 +426,7 @@ describe('build plan: what holds it back', () => {
     const agreed = exampleDocument(PANTRY_AGREED);
     expect(buildHolds(agreed, cards({ 'data-storage': 'answered', 'sign-in': 'answered', gone: 'withdrawn' }))).toEqual([]);
     expect(buildHolds(agreed, cards({ 'data-storage': 'answered', 'sign-in': 'answered' }, ['data-storage']))).toEqual([
-      { key: 'data-storage', reason: 'changed', steps: [{ id: 'save', title: 'It goes on the shared list' }], wholePlan: false, heists: ['shared-list'] },
+      { key: 'data-storage', reason: 'newer', steps: [{ id: 'save', title: 'It goes on the shared list' }], wholePlan: false, heists: ['shared-list'] },
     ]);
     // A step drawn from it that names no requirement: nothing says what it
     // decides, so it holds every heist.
@@ -306,11 +434,32 @@ describe('build plan: what holds it back', () => {
     const vague: BlueprintDocument = { ...agreed, flow: { ...flow, steps: flow.steps.map((step) => (step.id === 'server' ? { ...step, decidedBy: ['data-storage'] } : step)) } };
     expect(buildHolds(vague, cards({ 'data-storage': 'answered' }, ['data-storage']))).toEqual([
       {
-        key: 'data-storage', reason: 'changed', wholePlan: true,
+        key: 'data-storage', reason: 'newer', wholePlan: true,
         steps: [{ id: 'save', title: 'It goes on the shared list' }, { id: 'server', title: 'A small server keeps the list' }],
         heists: ['shared-list', 'barcode-scanning', 'quick-add', 'live-updates', 'offline-ticks'],
       },
     ]);
+  });
+});
+
+describe('build plan: what holds it back, at its edges', () => {
+  const cards = (open: Record<string, 'open' | 'answered'>): BuildCardRef[] =>
+    Object.entries(open).map(([key, status]) => ({ key, status, changedSinceBlueprint: false }));
+  const drafting = (): BlueprintDocument => built({ ...pantryPalDocument(), build: PANTRY_BUILD }, [{ key: 'data-storage', status: 'open' }, { key: 'sign-in', status: 'open' }]);
+
+  it('holds a heist that builds any requirement a waiting step names, not only one that builds nothing else', () => {
+    const doc = drafting();
+    const wide: BlueprintDocument = { ...doc, build: { heists: doc.build!.heists.map((entry) => (entry.key === 'shared-list' ? { ...entry, covers: ['R1', 'R2'] } : entry)) } };
+    expect(buildHolds(wide, cards({ 'data-storage': 'open' }))).toEqual([
+      { key: 'data-storage', reason: 'waiting', steps: [{ id: 'save', title: 'It goes on the shared list' }], wholePlan: false, heists: ['shared-list'] },
+    ]);
+  });
+
+  it('says nothing of a question whose steps name only requirements no heist builds', () => {
+    const doc = drafting();
+    const requirements = [...doc.requirements, { id: 'R5', text: 'It prints the list.', dropped: true }];
+    const steps = doc.flow!.steps.map((step) => (step.id === 'add' ? { ...step, requirements: ['R5'] } : step));
+    expect(buildHolds({ ...doc, requirements, flow: { ...doc.flow!, steps } }, cards({ 'data-storage': 'answered', 'sign-in': 'open' }))).toEqual([]);
   });
 });
 

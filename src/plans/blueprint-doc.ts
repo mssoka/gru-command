@@ -1,5 +1,5 @@
-import { hasRefusedReasonChars, isRefusedReasonCharacter } from '../notifications/owner-language.js';
-import { buildCycle, buildOrderLines, BUILD_TOGETHER_NOTE } from './build-plan.js';
+import { hasRefusedReasonChars, invisibleCharacterIn, isRefusedReasonCharacter } from '../notifications/owner-language.js';
+import { buildCycle, buildOrderLines, BUILD_TOGETHER_NOTE, markdownLiteral, markdownWithoutHeadings, orderPartsMarkdown } from './build-plan.js';
 
 /**
  * The Blueprint as a document (#693 phase 2, docs/PLAN-ROOM.md "The
@@ -366,17 +366,32 @@ function list(p: Problems, value: unknown, path: string, max: number, min = 0): 
 interface TextRule {
   readonly max: number;
   readonly multiline?: boolean;
+  /** Stored in NFC, with each run of blanks in a line as one space: a
+   * heist's title, goal and reason, which the order puts side by side. */
+  readonly tidy?: boolean;
 }
 
-/** Owner-readable text: a string, CRLF read as LF, no control, line-separator
- * or text-direction characters, trimmed, non-blank and bounded. The same
- * rule as every other plan text (src/ledger/plans.ts). */
+/** NFC, and each run of blanks (spaces of any width, tabs) in a line as one
+ * space, with none at a line's end. */
+export function tidyPlanText(value: string): string {
+  return value.normalize('NFC').split('\n').map((line) => line.replace(/[\t\p{Zs}]+/gu, ' ').trimEnd()).join('\n');
+}
+
+/** Owner-readable text: a string, CRLF read as LF, no control, line-separator,
+ * invisible or text-direction characters (an invisible one is named:
+ * `invisibleCharacterIn`), trimmed, non-blank and bounded. The same rule as
+ * every other text the planner writes (src/ledger/plans.ts). */
 function text(p: Problems, value: unknown, path: string, rule: TextRule): string | undefined {
   if (typeof value !== 'string') {
     p.add(path, 'must be a string');
     return undefined;
   }
   const normal = value.replaceAll('\r\n', '\n');
+  const invisible = invisibleCharacterIn(normal);
+  if (invisible !== null) {
+    p.add(path, `has ${invisible}: invisible and text-direction characters change what the owner reads, so leave it out`);
+    return undefined;
+  }
   if (hasRefusedReasonChars(normal)) {
     p.add(path, 'must not contain control or text-direction characters');
     return undefined;
@@ -385,7 +400,7 @@ function text(p: Problems, value: unknown, path: string, rule: TextRule): string
     p.add(path, 'must be a single line');
     return undefined;
   }
-  const trimmed = normal.trim();
+  const trimmed = rule.tidy === true ? tidyPlanText(normal).trim() : normal.trim();
   if (trimmed === '') {
     p.add(path, 'must not be blank');
     return undefined;
@@ -595,17 +610,31 @@ function parseFlow(p: Problems, value: unknown): BlueprintFlow | null | undefine
 
 const HEIST_FIELDS = ['key', 'title', 'goal', 'verify', 'covers', 'after', 'because'] as const;
 
+/** Punctuation a heist's title may not end in: the order puts titles inside
+ * its sentences ("once Accounts is merged"). */
+const TITLE_END = /[.,;:!?…。、，！？；：]$/u;
+
+/** Two titles are the same name when they match like this: compatibility
+ * forms folded (NFKC), case folded, and the zero-width joiners some scripts
+ * and emoji need left out. */
+function titleKey(title: string): string {
+  return title.normalize('NFKC').replace(/[\u200c\u200d]/gu, '').toUpperCase().toLowerCase();
+}
+
 function parseHeist(p: Problems, value: unknown, path: string): BuildHeist | undefined {
   const raw = object(p, value, path, HEIST_FIELDS);
   if (raw === undefined) return undefined;
   const key = slug(p, raw['key'], `${path}.key`);
-  const title = text(p, raw['title'], `${path}.title`, { max: BUILD_HEIST_TITLE_MAX_CHARS });
-  const goal = text(p, raw['goal'], `${path}.goal`, { max: BUILD_HEIST_GOAL_MAX_CHARS, multiline: true });
+  const title = text(p, raw['title'], `${path}.title`, { max: BUILD_HEIST_TITLE_MAX_CHARS, tidy: true });
+  if (title !== undefined && TITLE_END.test(title)) {
+    p.add(`${path}.title`, `ends in "${[...title].at(-1)!}": a title is a name, not a sentence, so leave it off`);
+  }
+  const goal = text(p, raw['goal'], `${path}.goal`, { max: BUILD_HEIST_GOAL_MAX_CHARS, multiline: true, tidy: true });
   const verify = text(p, raw['verify'], `${path}.verify`, { max: BUILD_HEIST_VERIFY_MAX_CHARS, multiline: true });
   const covers = names(p, raw['covers'], `${path}.covers`, BUILD_MAX_COVERS);
   if (covers !== undefined && covers.length === 0) p.add(`${path}.covers`, 'names no requirement: every heist builds at least one (R1, R2, …)');
   const after = names(p, raw['after'], `${path}.after`, BUILD_MAX_AFTER);
-  const because = optionalText(p, raw['because'], `${path}.because`, { max: BUILD_HEIST_BECAUSE_MAX_CHARS });
+  const because = optionalText(p, raw['because'], `${path}.because`, { max: BUILD_HEIST_BECAUSE_MAX_CHARS, tidy: true });
   if (typeof because === 'string' && /^because\b/iu.test(because)) {
     p.add(`${path}.because`, 'starts with "because": GC writes that word, so give only the reason ("lists belong to an account")');
   }
@@ -685,6 +714,10 @@ function checkReferences(p: Problems, doc: BlueprintDocument, context: Blueprint
     const open = context.cards.filter((card) => card.status === 'open').map((card) => card.key);
     if (open.length > 0) {
       p.add('document.shape', `cannot be "agreed" while cards wait for the owner (${open.join(', ')}); a Blueprint is settled only when no card is waiting`);
+    }
+    if (doc.build === null) {
+      const live = doc.requirements.some((requirement) => !requirement.dropped);
+      p.add('document.build', `is missing: an "agreed" Blueprint is built from, so it carries its build plan. ${live ? '' : 'Write the requirements first, then '}${live ? 'Add' : 'add'} "build": {"heists": [...]}, each heist with key, title, goal, verify and covers, so every requirement that still applies is built (roles/margo.md, "The build plan")`);
     }
   }
 }
@@ -848,7 +881,7 @@ function checkBuild(p: Problems, doc: BlueprintDocument, build: BuildPlan): void
     const sameKey = firstKey.get(heist.key);
     if (sameKey !== undefined) p.add(`${path}.key`, `"${heist.key}" is the key of heists[${sameKey}] too: every heist has its own key`);
     else firstKey.set(heist.key, index);
-    const title = heist.title.toLowerCase();
+    const title = titleKey(heist.title);
     const sameTitle = firstTitle.get(title);
     if (sameTitle !== undefined) p.add(`${path}.title`, `"${echo(heist.title)}" is the title of heists[${sameTitle}] too: every heist has its own name, so the order can say which waits for which`);
     else firstTitle.set(title, index);
@@ -1223,14 +1256,14 @@ export const BUILD_PLAN_TITLE = 'Build plan';
  * checked. */
 export function buildPlanMarkdown(build: BuildPlan): string {
   const order = buildOrderLines(build).flatMap((line) => (line.said === ''
-    ? [`- **${line.lead}, at the same time:**`, ...line.items.map((item) => `  - ${item.text}`)]
-    : [`- **${line.lead}:** ${line.said}`]));
+    ? [`- **${line.lead}, at the same time:**`, ...line.items.map((item) => `  - ${orderPartsMarkdown(item.parts)}`)]
+    : [`- **${line.lead}:** ${orderPartsMarkdown(line.saidParts)}`]));
   const heists = build.heists.flatMap((heist) => [
-    `**${heist.title}** · builds ${heist.covers.join(', ')}`,
+    `**${markdownLiteral(heist.title)}** · builds ${heist.covers.join(', ')}`,
     '',
-    heist.goal,
+    markdownWithoutHeadings(heist.goal),
     '',
-    `Done when: ${heist.verify}`,
+    `Done when: ${markdownWithoutHeadings(heist.verify)}`,
     '',
   ]);
   return [...order, '', BUILD_TOGETHER_NOTE, '', ...heists].join('\n').trimEnd();

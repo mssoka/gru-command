@@ -12,8 +12,8 @@ import type { BlueprintCardRef, BlueprintDocument, BuildHeist, BuildPlan, FlowSt
  * - **The order in words**, the way an owner who is not technical reads it:
  *   "First: Shared list and Barcode scanning, at the same time." then
  *   "Then: Quick add, once both are merged, because …".
- * - **What holds a heist**: a question that waits for the owner, or an
- *   answer the owner changed since the version was written, when a step
+ * - **What holds a heist**: a question that waits for the owner, or one
+ *   whose answer is newer than the version, when a step
  *   resting on it names a requirement the heist covers, or when nothing
  *   says what it decides.
  */
@@ -93,7 +93,15 @@ export function buildWaves(build: BuildPlan): readonly BuildWave[] {
 // ---------------------------------------------------------------------
 
 /** Said under the order: what "at the same time" means. */
-export const BUILD_TOGETHER_NOTE = 'Heists on the same line may run at the same time; how many run at once depends on how many minions are free.';
+export const BUILD_TOGETHER_NOTE = 'Heists listed together may run at the same time; how many run at once depends on how many minions are free.';
+
+/** A piece of a line of the order: a heist's title, which stands out (bold
+ * on the page and in the Markdown) so a title such as "Search and filter"
+ * reads as one name, or the words around titles. */
+export interface BuildOrderPart {
+  readonly text: string;
+  readonly title: boolean;
+}
 
 /** One heist as its line names it. */
 export interface BuildOrderItem {
@@ -104,6 +112,8 @@ export interface BuildOrderItem {
   /** The whole item: `Quick add, once both are merged, because …`, or the
    * bare title in the first wave. */
   readonly text: string;
+  /** `text` in pieces, titles marked. */
+  readonly parts: readonly BuildOrderPart[];
 }
 
 /** One wave as a line of the order. */
@@ -117,6 +127,8 @@ export interface BuildOrderLine {
    * at the same time.`); '' for a later wave of several, whose items follow
    * one per line. */
   readonly said: string;
+  /** `said` in pieces, titles marked; empty when `said` is. */
+  readonly saidParts: readonly BuildOrderPart[];
   /** The whole line: `First: A and B, at the same time.`, `Then: …`, or for
    * a later wave of several its lead alone (`Then, at the same time:`). */
   readonly text: string;
@@ -130,22 +142,64 @@ export function joinNames(names: readonly string[]): string {
   return `${names.slice(0, -1).join(', ')} and ${names.at(-1)!}`;
 }
 
-/** Ends a phrase with a full stop unless it already ends a sentence. */
-function sentence(text: string): string {
-  return /[.!?…]$/u.test(text) ? text : `${text}.`;
+const words = (text: string): BuildOrderPart => ({ text, title: false });
+const titled = (text: string): BuildOrderPart => ({ text, title: true });
+
+/** The pieces as one string. */
+export function orderPartsText(parts: readonly BuildOrderPart[]): string {
+  return parts.map((part) => part.text).join('');
+}
+
+/** Ends a phrase with a full stop unless it already ends a sentence, with
+ * the words between two titles as one piece. */
+function sentence(parts: readonly BuildOrderPart[]): readonly BuildOrderPart[] {
+  const ended = /[.!?…]$/u.test(orderPartsText(parts)) ? parts : [...parts, words('.')];
+  return ended.reduce<BuildOrderPart[]>((out, part) => {
+    const last = out.at(-1);
+    if (last !== undefined && !last.title && !part.title) out[out.length - 1] = words(`${last.text}${part.text}`);
+    else out.push(part);
+    return out;
+  }, []);
+}
+
+/** `A`, `A and B`, `A, B and C`, as pieces with each title marked. */
+function joinTitles(titles: readonly string[]): readonly BuildOrderPart[] {
+  return titles.flatMap((title, index) => [
+    ...(index === 0 ? [] : [words(index === titles.length - 1 ? ' and ' : ', ')]),
+    titled(title),
+  ]);
 }
 
 /** `once Accounts is merged`, `once Accounts and Lists are merged`, or, when
  * it waits on exactly the whole wave before it, `once both are merged` and
  * `once all three are merged`: that wave is the line just above. */
-function onceMerged(waitsOn: readonly BuildHeist[], previous: BuildWave | undefined): string {
+function onceMerged(waitsOn: readonly BuildHeist[], previous: BuildWave | undefined): readonly BuildOrderPart[] {
   const keys = new Set(waitsOn.map((heist) => heist.key));
   const whole = previous !== undefined && previous.heists.length >= 2 && previous.heists.length === keys.size && previous.heists.every((heist) => keys.has(heist.key));
   if (whole) {
     const count = previous.heists.length;
-    return count === 2 ? 'once both are merged' : `once all ${NUMBER_WORDS[count] ?? String(count)} are merged`;
+    return [words(count === 2 ? 'once both are merged' : `once all ${NUMBER_WORDS[count] ?? String(count)} are merged`)];
   }
-  return `once ${joinNames(waitsOn.map((heist) => heist.title))} ${waitsOn.length === 1 ? 'is' : 'are'} merged`;
+  return [words('once '), ...joinTitles(waitsOn.map((heist) => heist.title)), words(` ${waitsOn.length === 1 ? 'is' : 'are'} merged`)];
+}
+
+/** Plain text inside Markdown: its marks (`\`, `` ` ``, `*`, `_`, `[`,
+ * `]`, `~`, `|`) escaped, so a title shows as it is written. */
+export function markdownLiteral(text: string): string {
+  return text.replace(/[\\`*_[\]~|]/gu, '\\$&');
+}
+
+/** The order's pieces as Markdown: each title bold. */
+export function orderPartsMarkdown(parts: readonly BuildOrderPart[]): string {
+  return parts.map((part) => (part.title ? `**${markdownLiteral(part.text)}**` : part.text)).join('');
+}
+
+/** A heist's goal or check as Markdown that opens no heading: a line that
+ * would start one (`## Decisions`, or `===` or `---` under a line) is
+ * escaped, so it reads as the text it is and the Blueprint keeps its own
+ * headings. */
+export function markdownWithoutHeadings(markdown: string): string {
+  return markdown.split('\n').map((line) => line.replace(/^( {0,3})(#{1,6}(?=[ \t]|$)|=+[ \t]*$|-+[ \t]*$)/u, '$1\\$2')).join('\n');
 }
 
 /** The build plan's order, one line per wave. */
@@ -157,16 +211,17 @@ export function buildOrderLines(build: BuildPlan): readonly BuildOrderLine[] {
     const lead = index === 0 ? 'First' : index === waves.length - 1 && waves.length >= 3 ? 'Last' : 'Then';
     const items = wave.heists.map((heist): BuildOrderItem => {
       const waitsOn = [...heist.after].sort((a, b) => order.get(a)! - order.get(b)!).map((key) => byKey.get(key)!);
-      const text = waitsOn.length === 0
-        ? heist.title
-        : sentence(`${heist.title}, ${onceMerged(waitsOn, waves[index - 1])}${heist.because === null ? '' : `, because ${heist.because}`}`);
-      return { key: heist.key, title: heist.title, waitsOn: waitsOn.map((before) => before.title), text };
+      const parts = waitsOn.length === 0
+        ? [titled(heist.title)]
+        : sentence([titled(heist.title), words(', '), ...onceMerged(waitsOn, waves[index - 1]), ...(heist.because === null ? [] : [words(`, because ${heist.because}`)])]);
+      return { key: heist.key, title: heist.title, waitsOn: waitsOn.map((before) => before.title), text: orderPartsText(parts), parts };
     });
     const together = items.length > 1;
-    const said = index === 0
-      ? sentence(`${joinNames(items.map((item) => item.text))}${together ? ', at the same time' : ''}`)
-      : together ? '' : items[0]!.text;
-    return { lead, together, items, said, text: said === '' ? `${lead}, at the same time:` : `${lead}: ${said}` };
+    const saidParts = index === 0
+      ? sentence([...joinTitles(items.map((item) => item.title)), ...(together ? [words(', at the same time')] : [])])
+      : together ? [] : items[0]!.parts;
+    const said = orderPartsText(saidParts);
+    return { lead, together, items, said, saidParts, text: said === '' ? `${lead}, at the same time:` : `${lead}: ${said}` };
   });
 }
 
@@ -192,12 +247,10 @@ export interface BuildCardRef extends BlueprintCardRef {
 export type BuildHoldReason =
   /** It waits for the owner's answer. */
   | 'waiting'
-  /** The owner answered it after this version was written, which drew no
-   * step from an answer to it (its steps are dashed on it, or none rests
-   * on it). */
-  | 'answered'
-  /** The owner changed the answer a step of this version was drawn from. */
-  | 'changed';
+  /** Its answer is newer than this version (`changedSinceBlueprint`): given,
+   * changed or written down after it, or one its writer did not know. One
+   * reason, so the words never guess which. */
+  | 'newer';
 
 /** One card that holds heists, and which. */
 export interface BuildHold {
@@ -213,11 +266,42 @@ export interface BuildHold {
   readonly heists: readonly string[];
 }
 
+/** `“A”`, `“A” and “B”`: step titles inside a sentence. */
+function quotedTitles(titles: readonly string[]): string {
+  return joinNames(titles.map((title) => `“${title}”`));
+}
+
+/**
+ * One hold in the words the owner reads, on the Blueprint page and in the
+ * approval's refusal alike: the question, why it holds, and what. A newer
+ * answer reads one way whoever wrote it down and however it came, so the
+ * words never guess whether the owner answered or changed it:
+ *
+ * "Your answer to “Where does the list live?” is newer than this version.
+ * “It goes on the shared list” was drawn without it, so it holds Shared list
+ * until Margo redraws it."
+ */
+export function holdWords(hold: BuildHold, question: string, titles: ReadonlyMap<string, string>): { readonly lead: string; readonly why: string } {
+  const steps = hold.steps.map((step) => step.title);
+  const held = hold.wholePlan ? 'every heist' : joinNames(hold.heists.map((key) => titles.get(key) ?? key));
+  if (hold.reason === 'waiting') {
+    const why = steps.length === 0
+      ? `No step of How it works says what it decides, so it holds ${held}.`
+      : `Margo isn't sure yet how ${quotedTitles(steps)} ${steps.length === 1 ? 'works' : 'work'}, so it holds ${held}.`;
+    return { lead: `“${question}” waits for your answer.`, why };
+  }
+  const why = steps.length === 0
+    ? `No step of How it works says what it changes, so it holds ${held} until Margo writes the Blueprint again.`
+    : `${quotedTitles(steps)} ${steps.length === 1 ? 'was' : 'were'} drawn without it, so it holds ${held} until Margo redraws ${steps.length === 1 ? 'it' : 'them'}.`;
+  return { lead: `Your answer to “${question}” is newer than this version.`, why };
+}
+
 /**
  * The cards that hold heists of this document's build plan, in the cards'
  * order. A card holds a heist when it waits for the owner (open or parked),
- * or when the owner answered it, or changed its answer, since this version
- * was written (`changedSinceBlueprint`), and either
+ * or when its answer is newer than this version (`changedSinceBlueprint`:
+ * given or changed after it, by the owner or written down by the planner,
+ * or not known to its writer), and either
  *
  * - a step resting on it (dashed on it in `unsure`, or drawn from it in
  *   `decidedBy`) names a requirement the heist covers, or
@@ -236,7 +320,7 @@ export function buildHolds(doc: BlueprintDocument, cards: readonly BuildCardRef[
     const since = card.status === 'answered' && card.changedSinceBlueprint;
     if (card.status !== 'open' && !since) continue;
     const resting = steps.filter((step) => step.unsure === card.key || step.decidedBy.includes(card.key));
-    const reason: BuildHoldReason = !since ? 'waiting' : resting.some((step) => step.decidedBy.includes(card.key)) ? 'changed' : 'answered';
+    const reason: BuildHoldReason = since ? 'newer' : 'waiting';
     const wholePlan = resting.length === 0 || resting.some((step) => step.requirements.length === 0);
     const requirements = new Set(resting.flatMap((step) => step.requirements));
     const held = wholePlan ? heists : heists.filter((heist) => heist.covers.some((id) => requirements.has(id)));
