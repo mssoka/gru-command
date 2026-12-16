@@ -1,7 +1,9 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { planIdFromPath } from '../ui/plan-room.js';
+import type { BuildSummary } from '../../../src/plans/build-status-types.js';
 import {
+  buildReadyWords,
   deckAsked,
   planDisplayName,
   planNameInText,
@@ -55,7 +57,11 @@ describe('plan stage', () => {
       'Shape:done:done:agreed', 'Decide:done:done:none waiting', 'Build plan:now:work:next up',
     ]);
     // Exactly one step is the stage, and it is the stage planStage reads.
+    const started = { total: 8, merged: 2, ready: 1, failed: 0, held: 0, started: true };
     for (const facts of [
+      { shape: 'drafting', openQuestions: 2, blueprintRevision: 5, build: started },
+      { shape: 'agreed', openQuestions: 0, blueprintRevision: 5, build: started },
+      { shape: 'agreed', openQuestions: 3, blueprintRevision: 5 },
       { shape: null, openQuestions: 0, blueprintRevision: 0 },
       { shape: 'drafting', openQuestions: 5, blueprintRevision: 1 },
       { shape: 'agreed', openQuestions: 0, blueprintRevision: 1 },
@@ -63,6 +69,26 @@ describe('plan stage', () => {
       const now = planStepTable({ ...facts, planning: true }).filter((step) => step.state === 'now');
       expect(now.map((step) => step.id)).toEqual([planStage(facts)]);
     }
+  });
+
+  it('counts the build once heists are handed over, and says the owner may approve it before (#693 phase 3)', () => {
+    const table = (facts: { shape: 'drafting' | 'agreed' | null; openQuestions: number; build: BuildSummary | null }): string =>
+      planStepTable({ planning: true, blueprintRevision: 3, ...facts }).map((step) => `${step.label}:${step.state}:${step.tone}:${step.word}`).at(-1)!;
+    const summary = (more: Partial<BuildSummary>): BuildSummary => ({ total: 8, merged: 0, ready: 0, failed: 0, held: 0, started: true, ...more });
+    expect(table({ shape: 'agreed', openQuestions: 0, build: summary({ merged: 2 }) })).toBe('Build plan:now:work:2 of 8 merged');
+    expect(table({ shape: 'agreed', openQuestions: 0, build: summary({ merged: 8 }) })).toBe('Build plan:done:done:all 8 merged');
+    // Margo drafts a change, or a card waits: the build goes on beside it.
+    expect(table({ shape: 'drafting', openQuestions: 0, build: summary({ merged: 2 }) })).toBe('Build plan:going:work:2 of 8 merged');
+    expect(table({ shape: 'agreed', openQuestions: 1, build: summary({ merged: 2 }) })).toBe('Build plan:going:work:2 of 8 merged');
+    // Before any approval: ready for the owner once no card waits.
+    expect(table({ shape: 'agreed', openQuestions: 0, build: summary({ started: false }) })).toBe('Build plan:now:work:ready for you');
+    expect(table({ shape: 'agreed', openQuestions: 1, build: summary({ started: false }) })).toBe('Build plan:next:dash:next up');
+    expect(table({ shape: 'agreed', openQuestions: 1, build: null })).toBe('Build plan:next:dash:next up');
+    expect(table({ shape: 'agreed', openQuestions: 0, build: null })).toBe('Build plan:now:work:next up');
+    expect(table({ shape: 'drafting', openQuestions: 0, build: summary({ started: false }) })).toBe('Build plan:next:dash:not yet');
+    expect(buildReadyWords(summary({ ready: 1 }))).toBe('1 ready for you to merge');
+    expect(buildReadyWords(summary({ ready: 3 }))).toBe('3 ready for you to merge');
+    expect([buildReadyWords(summary({})), buildReadyWords(null), buildReadyWords(undefined)]).toEqual([null, null, null]);
   });
 
   it('holds an archived plan where it was left: nothing current, nothing yellow, its open cards quiet', () => {

@@ -94,7 +94,7 @@ export function planStepTable(facts: PlanStepFacts): readonly PlanStepView[] {
     if (facts.openQuestions > 0) return { state: 'now', tone: 'alert', word: `${facts.openQuestions} for you` };
     return agreed ? { state: 'done', tone: 'done', word: 'none waiting' } : { state: 'next', tone: 'dash', word: 'none waiting' };
   })();
-  return steps(shape, decide, buildStep(facts, agreed));
+  return steps(shape, decide, buildStep(facts, agreed, stage === 'build'));
 }
 
 /**
@@ -105,14 +105,18 @@ export function planStepTable(facts: PlanStepFacts): readonly PlanStepView[] {
  * read with no card waiting is "ready for you" to approve; an agreed one
  * without build numbers is "next up"; otherwise "not yet".
  */
-function buildStep(facts: PlanStepFacts, agreed: boolean): StepLook {
+function buildStep(facts: PlanStepFacts, agreed: boolean, current: boolean): StepLook {
   const build = facts.build ?? null;
   if (build !== null && build.started) {
     if (build.total > 0 && build.merged === build.total) return { state: 'done', tone: 'done', word: `all ${build.total} merged` };
-    return { state: 'now', tone: 'work', word: `${build.merged} of ${build.total} merged` };
+    // While Margo drafts a change or a card waits, the build goes on beside
+    // the step that is the stage.
+    return { state: current ? 'now' : 'going', tone: 'work', word: `${build.merged} of ${build.total} merged` };
   }
   if (!agreed) return { state: 'next', tone: 'dash', word: 'not yet' };
-  if (build !== null && facts.openQuestions === 0) return { state: 'now', tone: 'work', word: 'ready for you' };
+  // A card that waits on an agreed plan is the stage: the build is next.
+  if (!current) return { state: 'next', tone: 'dash', word: 'next up' };
+  if (build !== null) return { state: 'now', tone: 'work', word: 'ready for you' };
   return { state: 'now', tone: 'work', word: 'next up' };
 }
 

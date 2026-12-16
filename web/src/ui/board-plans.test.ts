@@ -130,6 +130,32 @@ describe('the PLANS band', () => {
     expect(band().querySelector('.board-plans__more')?.textContent).toBe('+2 more');
   });
 
+  it('says how far the build is: "Build plan · 2 of 8 merged", a green "1 ready for you to merge", a tick once all are merged (#693 phase 3)', () => {
+    const view = new BoardView(() => {});
+    const agreed = { shape: 'agreed', openQuestions: 0 } as const;
+    const build = (overrides: Partial<NonNullable<PlanBoardView['build']>>): NonNullable<PlanBoardView['build']> => ({ total: 8, merged: 2, ready: 0, failed: 0, held: 0, started: true, ...overrides });
+    view.render(snapshot([
+      plan('building', { name: 'Pantry Pal', ...agreed, build: build({ ready: 1 }), updatedAt: minutesAgo(1) }),
+      plan('quiet', { name: 'Bakery', ...agreed, build: build({ merged: 3 }), updatedAt: minutesAgo(2) }),
+      plan('done', { name: 'Physio', ...agreed, build: build({ merged: 8 }), updatedAt: minutesAgo(3) }),
+      plan('approvable', { name: 'Garden', ...agreed, build: build({ merged: 0, started: false }), updatedAt: minutesAgo(4) }),
+      plan('no-build', { name: 'Invoices', ...agreed, build: null, updatedAt: minutesAgo(5) }),
+    ]));
+    const row = (id: string): HTMLElement => rows().find((candidate) => candidate.dataset.planId === id)!;
+    const buildChip = (id: string): string => stages(row(id)).find((chip) => chip.startsWith('build:'))!;
+    expect(buildChip('building')).toBe('build:now:work:Build plan · 2 of 8 merged');
+    // The words are on the chip, so a screen reader hears them once.
+    expect(row('building').querySelector('[data-step="build"] .board-plan__sr')).toBeNull();
+    expect(row('building').querySelector('[data-step="build"] .board-plan__mark')?.getAttribute('aria-hidden')).toBe('true');
+    expect(row('building').querySelector('.board-plan__ready')?.textContent).toBe('1 ready for you to merge');
+    expect(buildChip('quiet')).toBe('build:now:work:Build plan · 3 of 8 merged');
+    expect(row('quiet').querySelector('.board-plan__ready')).toBeNull();
+    expect(buildChip('done')).toBe('build:done:done:Build plan ✓, all 8 merged');
+    expect(buildChip('approvable')).toBe('build:now:work:Build plan, ready for you');
+    expect(buildChip('no-build')).toBe('build:now:work:Build plan, next up');
+    expect(band().querySelectorAll('[title]')).toHaveLength(0);
+  });
+
   it('says "not started" until Margo draws a Blueprint', () => {
     const view = new BoardView(() => {});
     view.render(snapshot([plan('fresh', { name: 'Weekend trip', blueprintRevision: 0, shape: null })]));

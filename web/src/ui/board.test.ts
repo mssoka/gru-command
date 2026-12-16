@@ -1280,6 +1280,23 @@ describe('board — cockpit health pill and KPI cards (cockpit rework)', () => {
 describe('board v6 — dense job rows', () => {
   beforeEach(mountBoardDom);
 
+  it('names the plan a heist builds, and the name opens the plan without opening the row (#693 phase 3)', () => {
+    const view = new BoardView(() => {});
+    view.render(snapshot({ jobs: [
+      baseJob({ id: 'job-plan', title: 'Shared list', status: 'working', plan: { id: 'plan-pantry', name: 'Pantry Pal' } }),
+      baseJob({ id: 'job-loose', title: 'Something else', status: 'working', plan: null }),
+    ] }));
+    const row = (id: string): HTMLElement => document.querySelector<HTMLElement>(`.board-job[data-job-id="${id}"]`)!;
+    const link = row('job-plan').querySelector<HTMLAnchorElement>('.board-job__meta a.board-job__plan');
+    expect(link?.textContent).toBe('📐 Pantry Pal');
+    expect(link?.getAttribute('href')).toBe('/plan/plan-pantry');
+    expect(link?.title).toBe('A heist of Pantry Pal: open the plan');
+    expect(row('job-loose').querySelector('.board-job__plan')).toBeNull();
+    link!.addEventListener('click', (event) => event.preventDefault());
+    link!.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+    expect(row('job-plan').dataset.expanded).toBe('false');
+  });
+
   it('renders one row pair: line 1 dot/title/status, line 2 branch/ages/PR link', () => {
     const view = new BoardView(() => {});
     view.render(snapshot({ jobs: [baseJob({ prUrl: 'https://github.com/acme/demo/pull/7' })] }));
