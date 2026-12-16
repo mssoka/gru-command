@@ -17,8 +17,10 @@
  *     9 and 10 decide the same;
  *   - once the bar has a shape it keeps it while the pill's content
  *     changes, as long as it still fits; when it no longer does, it grows
- *     at once. It goes back to a smaller shape only on a resize, or once
- *     that shape has fitted with SHRINK_ROOM to spare for SHRINK_AFTER_MS;
+ *     at once, in lines first, so the pill's left edge stays where it is
+ *     (RADAR and ROUND keep their place). It goes back to a smaller shape
+ *     only on a resize, or once that shape has fitted with SHRINK_ROOM to
+ *     spare for SHRINK_AFTER_MS;
  *   - a board socket lost or back takes the best shape at once, so a lost
  *     RADAR shows at once.
  *
@@ -99,11 +101,15 @@ export const SHRINK_AFTER_MS = 10_000;
 
 const sum = (values: readonly number[]): number => values.reduce((total, value) => total + value, 0);
 
-/** Every number at its reserved width: a run of fewer than two digits
- * counts as two (as the pill's number slots reserve), each as a 0, so 9
- * and 10 measure the same; 100 grows, as it does on screen. */
+/** A number as the pill draws it in one reserved slot: digits, and a
+ * decimal or clock part with them (12.3, 4:05). */
+export const NUMBER_TOKEN = /\d+(?:[.,:]\d+)*/gu;
+
+/** Every number at its reserved width: one digit counts as two (as the
+ * pill's two-digit number slots reserve), every digit as a 0, so 9 and 10
+ * measure the same; 100 grows, as it does on screen. */
 export function reserveDigits(text: string): string {
-  return text.replace(/\d+/gu, (run) => '0'.repeat(Math.max(2, run.length)));
+  return text.replace(NUMBER_TOKEN, (token) => (token.length === 1 ? '00' : token.replace(/\d/gu, '0')));
 }
 
 /** Every shape in the order the bar prefers them, and whether one fits. */
@@ -169,8 +175,16 @@ export function choosePlace(measure: HealthRowMeasure, previous: HealthRowShape 
   // A resize, a first look, or a shape no longer among the choices (the
   // tabs took their own row): the best now.
   if (cause === 'resize' || current === undefined) return { place: at(first(SPARE)), shrinkTo: null };
-  // It no longer fits: it grows at once, by as little as it can.
-  if (!fits(current, SPARE)) return { place: at(first(SPARE, now + 1)), shrinkTo: null };
+  // It no longer fits: it grows at once. The pill grows in lines first,
+  // beside the same RADAR and ROUND, so its left edge stays where it is
+  // (opening "details" never slides the next control under the pointer);
+  // where no more lines fit, by as little as it can.
+  if (!fits(current, SPARE)) {
+    const taller = order.findIndex(
+      (shape) => shape.row === current.row && shape.ticker === current.ticker && shape.lines > current.lines && fits(shape, SPARE),
+    );
+    return { place: at(taller >= 0 ? taller : first(SPARE, now + 1)), shrinkTo: null };
+  }
   const smaller = first(SHRINK_ROOM);
   if (smaller >= now) return { place: at(now), shrinkTo: null };
   if (cause === 'settle') return { place: at(smaller), shrinkTo: null };

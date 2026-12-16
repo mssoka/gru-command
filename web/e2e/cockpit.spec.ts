@@ -1807,6 +1807,211 @@ test('a count that gains a digit never moves BUILD\'s board: 9 becoming 10 leave
   }
 });
 
+/** The update presses that reach the service: the service has no update
+ * record yet, and refuses each press with `reason` (so nothing follows). */
+async function countUpdates(page: Page, reason: string): Promise<() => number> {
+  let presses = 0;
+  await page.route(/\/api\/roll$/u, async (route) => {
+    if (route.request().method() === 'POST') {
+      presses += 1;
+      await route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'update_refused', detail: reason }) });
+      return;
+    }
+    await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ roll: null }) });
+  });
+  return () => presses;
+}
+
+test('a double-click on "details" never presses Update Now: a pointer press on it counts once it has held still for 600ms (#714)', async ({ page }) => {
+  await page.setViewportSize({ width: 1650, height: 900 });
+  const updates = await countUpdates(page, 'refused in this test');
+  await harness(page, makeSnapshot(familyA(9)));
+  const update = page.locator('.command-health__update');
+  const details = page.locator('.command-health__more');
+  await expect(update).toBeVisible();
+  await expect(details).toHaveText('details');
+  await settleTransitions(page);
+  // Both have held still since the board drew them.
+  await page.waitForTimeout(700);
+  await details.dblclick();
+  await page.waitForTimeout(300);
+  expect(updates(), 'the double-click pressed details alone').toBe(0);
+  await expect(page.locator('.command-health__update-status'), 'and said nothing').toHaveCount(0);
+  // A second later the button has held still: a press counts.
+  await page.waitForTimeout(1_000);
+  await update.click();
+  await expect.poll(updates).toBe(1);
+  await expect(page.locator('.command-health__update-status')).toHaveText('update failed: refused in this test');
+});
+
+test('Update Now ignores a pointer press right after it moved, and Enter on it presses at once (#714)', async ({ page }) => {
+  await page.setViewportSize({ width: 1650, height: 900 });
+  const updates = await countUpdates(page, 'refused in this test');
+  await harness(page, makeSnapshot(familyA(9)));
+  const update = page.locator('.command-health__update');
+  await expect(update).toBeVisible();
+  await settleTransitions(page);
+  await page.waitForTimeout(700);
+  const before = (await update.boundingBox())!;
+  // "details" becomes "hide details": the button beside it moves.
+  await page.locator('.command-health__more').click();
+  await expect(page.locator('.command-health__more')).toHaveText('hide details');
+  expect((await update.boundingBox())!.x, 'Update Now moved').not.toBe(before.x);
+  await update.click();
+  await page.waitForTimeout(300);
+  expect(updates(), 'a pointer press on the button that just moved').toBe(0);
+  await expect(page.locator('.command-health__update-status')).toHaveCount(0);
+  await expect(update).toBeEnabled();
+  await update.focus();
+  await page.keyboard.press('Enter');
+  await expect.poll(updates, { message: 'Enter counts at once' }).toBe(1);
+});
+
+test('on a phone a long update-failure reason wraps inside the health pill and Update Now stays in view (#714)', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const reason = 'the deploy clone has uncommitted changes in package-lock.json, web/package.json and docs/CONFIG.md; commit or stash them there, then press Update Now again';
+  const updates = await countUpdates(page, reason);
+  await harness(page, makeSnapshot(familyA(9)));
+  const update = page.locator('.command-health__update');
+  await expect(update).toBeVisible();
+  await update.focus();
+  await page.keyboard.press('Enter');
+  await expect.poll(updates).toBe(1);
+  await expect(page.locator('.command-health__update-status')).toHaveText(`update failed: ${reason}`);
+  await expect(update).toBeVisible();
+  await settleTransitions(page);
+  const fit = await page.evaluate(() => {
+    const box = (selector: string): DOMRect => document.querySelector(selector)!.getBoundingClientRect();
+    const pill = box('#command-health');
+    const button = box('.command-health__update');
+    const status = box('.command-health__update-status');
+    return {
+      buttonInPill: button.left >= pill.left && button.right <= pill.right,
+      buttonInView: button.left >= 0 && button.right <= document.documentElement.clientWidth,
+      statusInPill: status.left >= pill.left && status.right <= pill.right,
+      statusWraps: status.height > 30,
+      sideways: document.documentElement.scrollWidth > document.documentElement.clientWidth,
+    };
+  });
+  expect(fit).toEqual({ buttonInPill: true, buttonInView: true, statusInPill: true, statusWraps: true, sideways: false });
+});
+
+/** The board with Silas's reading at an age: reconciled that long ago, or
+ * (`failed`) its last pass failed that long ago. */
+function silasAged(ageMs: number, failed: boolean): BoardSnapshot {
+  const value = makeSnapshot(familyA(9));
+  const silas = value.silas!;
+  return {
+    ...value,
+    silas: failed
+      ? { ...silas, lastReconcileFailedAt: iso(ageMs), reconcileFailedNewer: true }
+      : { ...silas, lastReconcileAt: iso(ageMs) },
+  };
+}
+
+test('an age that gains a digit never moves BUILD\'s board: "reconciled 9s ago" and "10s ago" with details open, "pass failed" with them closed, at 1515px and just around every width where the bar changes shape (#714)', async ({ page }) => {
+  await page.setViewportSize({ width: 1920, height: 900 });
+  const send = await harness(page, silasAged(9_000, false));
+  const silas = page.locator('.command-health__part[data-check="silas"]');
+  const details = page.locator('.command-health__more');
+  const widths = [1920, 1800, 1720, 1600, 1512, 1440, 1366, 1280, 1200, 1100, 1024, 880, 720];
+  for (const failed of [false, true]) {
+    const text = (seconds: number): string => (failed ? `pass failed ${seconds}s ago` : `reconciled ${seconds}s ago`);
+    await send(silasAged(9_000, failed));
+    await expect(silas).toContainText(text(9));
+    // The calm reading shows with details open. A failed pass needs a look
+    // and shows with them closed: here every reading needs one, so there is
+    // no "details" to close.
+    if ((await details.isVisible()) && (await details.textContent()) !== (failed ? 'details' : 'hide details')) await details.click();
+    await expect(silas).toBeVisible();
+    const breaks = await shapeBreaks(page, widths);
+    for (const width of [1515, ...breaks.flatMap((at) => [at, at - 1])]) {
+      await send(silasAged(9_000, failed));
+      await expect(silas).toContainText(text(9));
+      await resizeBar(page, width, 900);
+      await settleTransitions(page);
+      const before = await barAndBoard(page);
+      for (const seconds of [10, 9, 10]) {
+        await send(silasAged(seconds * 1_000, failed));
+        await expect(silas).toContainText(text(seconds));
+        await settleTransitions(page);
+        expect(await barAndBoard(page), `${width}px, ${text(seconds)}`).toEqual(before);
+      }
+    }
+  }
+});
+
+test('opening and closing "details" with no resize keeps BUILD\'s bar whole, and the pill\'s left edge where it is wherever two lines fit beside RADAR and ROUND (#714)', async ({ page }) => {
+  await page.setViewportSize({ width: 1920, height: 900 });
+  await harness(page, makeSnapshot(familyA(9)));
+  const details = page.locator('.command-health__more');
+  for (const width of [1920, 1800, 1650, 1512, 1440, 1366, 1280, 1100, 1024, 880, 720]) {
+    await resizeBar(page, width, 900);
+    await settleTransitions(page);
+    if ((await details.textContent()) !== 'details') await details.click();
+    await expect(details).toHaveText('details');
+    await settleTransitions(page);
+    const closed = await page.evaluate(() => ({
+      left: document.getElementById('command-health')!.getBoundingClientRect().left,
+      row: document.getElementById('command-bar')!.dataset.healthRow,
+      ticker: document.getElementById('command-bar')!.dataset.ticker,
+    }));
+    await details.click();
+    await expect(details).toHaveText('hide details');
+    await settleTransitions(page);
+    await expectBuildBar(page, width);
+    const open = await page.evaluate(() => ({
+      left: document.getElementById('command-health')!.getBoundingClientRect().left,
+      row: document.getElementById('command-bar')!.dataset.healthRow,
+      ticker: document.getElementById('command-bar')!.dataset.ticker,
+    }));
+    // Where the pill stays on row 1 beside the same RADAR and ROUND, its
+    // left edge has not moved.
+    if (open.row === 'shared' && open.row === closed.row && open.ticker === closed.ticker) expect(open.left, `${width}px: the pill's left edge`).toBe(closed.left);
+    await details.click();
+    await expect(details).toHaveText('details');
+    await settleTransitions(page);
+    await expectBuildBar(page, width);
+  }
+});
+
+test('the free room on BUILD\'s row 1 sits before the buttons: the pill is as wide as what it shows, right after RADAR and ROUND (#714)', async ({ page }) => {
+  await page.setViewportSize({ width: 1920, height: 900 });
+  await harness(page, makeSnapshot(familyA(0)));
+  await expect(page.locator('#command-health-summary')).toHaveText('All healthy');
+  await settleTransitions(page);
+  const room = await page.evaluate(() => {
+    const bar = document.getElementById('command-bar')!;
+    const pill = document.getElementById('command-health')!;
+    const style = getComputedStyle(pill);
+    const box = pill.getBoundingClientRect();
+    const drawn = [...pill.children].map((child) => child.getBoundingClientRect()).filter((child) => child.width > 0);
+    const before = [...bar.querySelectorAll('#command-round, #command-radar, .room-tabs')].map((piece) => piece.getBoundingClientRect()).filter((piece) => piece.width > 0);
+    const sound = document.getElementById('sound-toggle')!.getBoundingClientRect();
+    const gap = parseFloat(getComputedStyle(bar).columnGap);
+    return {
+      lines: bar.dataset.healthLines,
+      afterTicker: Math.abs(box.left - (Math.max(...before.map((piece) => piece.right)) + gap)) <= 1,
+      contentSized: box.right - Math.max(...drawn.map((child) => child.right)) - parseFloat(style.paddingRight) - parseFloat(style.borderRightWidth) <= 1,
+      freeRoom: sound.left - box.right - gap,
+    };
+  });
+  expect(room).toMatchObject({ lines: '1', afterTicker: true, contentSized: true });
+  expect(room.freeRoom, 'the free room before the buttons').toBeGreaterThan(40);
+});
+
+test('in forced colours the current tab is still marked: the system\'s selected colours (#714)', async ({ page }) => {
+  await page.emulateMedia({ forcedColors: 'active' });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto('/');
+  const look = (room: string): Promise<{ background: string; color: string }> =>
+    page.locator(`.room-tabs__tab[data-room="${room}"]`).evaluate((tab) => ({ background: getComputedStyle(tab).backgroundColor, color: getComputedStyle(tab).color }));
+  const current = await look('build');
+  const other = await look('plan');
+  expect(current.background, 'the current tab is filled apart').not.toBe(other.background);
+  expect(current.color, 'and its text apart').not.toBe(other.color);
+});
+
 test('the brand is the logo and the title, centred on the logo, and the PLAN and BUILD tabs stand outside it, right after it (#693)', async ({ page }) => {
   await harness(page, makeSnapshot(familyA(9)));
   for (const width of [800, 1000, 1512, 1920]) {

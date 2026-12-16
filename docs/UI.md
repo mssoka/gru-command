@@ -303,7 +303,11 @@ counts every number at its reserved width (two digits), so 9 and 10
 decide the same; once the bar has a shape it keeps it while the pill's
 content changes, as long as it fits, and grows at once where it no longer
 does; it goes back to a smaller shape only on a resize, or once that shape
-has fitted with 48px to spare for 10 seconds. With the mock's board (two
+has fitted with 48px to spare for 10 seconds. It grows in lines first,
+beside the same RADAR and ROUND, so opening "details" keeps the pill's
+left edge where it is wherever the width allows; and every number in the
+checks sits in a reserved two-digit slot, so a pill on a row of its own
+wraps the same at 9 and at 10. With the mock's board (two
 checks need a look) the bar is one row down to 1335px, the pill on two
 lines (on one from 1755px); with a healthy pill (one short line, 63px)
 down to 1255px. A lost board socket always shows
@@ -603,7 +607,8 @@ shape says it as well as its colour; the other is raised with a hard
 shadow, lifts 1px under the pointer and pushes in 2px on a press, and the
 keyboard's focus gets the page's ink ring. The movement is a transform
 alone and none under reduced motion. Their text keeps at least 4.5:1 in
-light and dark, hovered too. The tabs sit in the same place at the same
+light and dark, hovered too. In forced colours (Windows High Contrast)
+the current tab takes the system's selected colours (`Highlight`). The tabs sit in the same place at the same
 size on both pages at every width, so nothing moves when the owner
 switches rooms: only the brand comes before them, they hold to the top of
 row 1, and they never shrink — the rest of the bar gives way first (on
@@ -775,7 +780,8 @@ and on a phone the deck takes the whole screen.
   wherever the fonts put them) without the bar or the board moving;
   `ui/room-tabs.test.ts` pins both pages' markup,
   `ui/chrome-height.test.ts` the bar's measure and
-  `ui/health-row.test.ts` where BUILD's health pill sits.
+  `ui/health-row.test.ts` where BUILD's health pill sits, and
+  `ui/steady-press.test.ts` when a press on Update Now counts.
 - E2E (`npm run e2e`, Playwright, serial, two projects):
   - **mock** — the dev-only mock via vite preview: pair → chat → streamed
     reply, reload keeps history, socket-drop recovery, mobile sheet,

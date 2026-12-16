@@ -129,6 +129,16 @@ describe('the bar keeps its height while a count changes (#714)', () => {
     expect(named(choosePlace({ ...wide, checks: 566 }, shape('shared', 2, 'both'), 'content').place)).toBe('shared/2/radar');
   });
 
+  it('grows in lines first, beside the same RADAR and ROUND, so the pill\'s left edge stays where it is', () => {
+    // One line beside RADAR and ROUND fits at 2002px; 20px more checks and
+    // it does not. ROUND stepping aside would slide the pill left; two
+    // lines keep it where it is.
+    const grown = { ...MOCK_1440, inner: 2002, checks: 417 };
+    expect(named(choosePlace(grown, shape('shared', 1, 'both'), 'content').place)).toBe('shared/2/both');
+    // A resize takes the best shape: one line, ROUND aside.
+    expect(named(choosePlace(grown, shape('shared', 1, 'both'), 'resize').place)).toBe('shared/1/radar');
+  });
+
   it('offers a smaller shape only where it fits with 48px to spare, and takes it when the wait runs out', () => {
     // Two lines leave 48px at an inner width of 1338px, 47px at 1337px.
     expect(choosePlace({ ...ROOMY, inner: 1337 }, shape('own', 1, 'both'), 'content').shrinkTo).toBeNull();

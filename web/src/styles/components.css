@@ -272,6 +272,17 @@ body {
   .room-tabs__tab:not([aria-current='page']):active { transform: none; }
 }
 
+/* Forced colours (Windows High Contrast) draw both tabs alike: the current
+   one takes the system's selected colours, as a selected item does. */
+@media (forced-colors: active) {
+  .room-tabs__tab[aria-current='page'] {
+    forced-color-adjust: none;
+    background: Highlight;
+    color: HighlightText;
+    border-color: Highlight;
+  }
+}
+
 /* RADAR + ROUND: two mono pills. RADAR's dot is the connection dot.
    They take what row 1 leaves once the brand, the tabs, the health pill
    and the buttons have their room (#693), each only while it fits whole:
@@ -657,6 +668,10 @@ body {
   .command-health__more { display: none; }
   .command-health .board-decisions,
   .command-health .board-wakes { white-space: normal; }
+  /* A long update-failure reason wraps inside the pill: the slot gives way
+     and the reason with it, and Update Now stays in view (#714). */
+  .command-health__update-slot { flex-shrink: 1; min-width: 0; }
+  .command-health__update-status { min-width: 0; }
 }
 
 .conn-dot {

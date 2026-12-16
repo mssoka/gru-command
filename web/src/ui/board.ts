@@ -143,6 +143,21 @@ const ROUTING_LABEL: Readonly<Record<NotificationView['routing'], string>> = {
 
 /** Why the Update button's request was refused: the server's own reason,
  * or `noAnswer` when the request got none. */
+/** Text with every number in a reserved two-digit slot (`.num`): a check
+ * reading 9 and one reading 10 take the same room, so the pill's lines
+ * wrap the same and the bar keeps its height (#714). */
+function withNumberSlots(text: string): Node[] {
+  const nodes: Node[] = [];
+  let from = 0;
+  for (const match of text.matchAll(NUMBER_TOKEN)) {
+    if (match.index > from) nodes.push(document.createTextNode(text.slice(from, match.index)));
+    nodes.push(el('span', 'num', match[0]));
+    from = match.index + match[0].length;
+  }
+  if (from < text.length) nodes.push(document.createTextNode(text.slice(from)));
+  return nodes;
+}
+
 function updateRefusal(error: unknown, noAnswer: string): string {
   if (!(error instanceof BoardApiError)) return noAnswer;
   return error.detail ?? error.code ?? `HTTP ${error.status}`;
@@ -178,6 +193,8 @@ import {
 } from './lesson-review-view.js';
 import { captureLabel, openCaptureViewer, type CaptureViewerHandle } from './media-viewer.js';
 import { RepoOverviewPanel } from './repo-overview.js';
+import { watchSteadyPress, type SteadyPress } from './steady-press.js';
+import { NUMBER_TOKEN } from './health-row.js';
 
 const ROLE_EMOJI: Readonly<Record<string, string>> = {
   gru: '🧠',
@@ -279,6 +296,9 @@ export class BoardView {
   private readonly boardNav: HTMLElement;
   /** Cockpit: the command bar's health pill and the KPI cards. */
   private readonly healthMount: HTMLElement;
+  /** Update Now counts a pointer press only once it has held still: a
+   * double-click on "details" must never press it (#714). */
+  private readonly updatePress: SteadyPress;
   private readonly healthSummary: HTMLElement;
   private readonly healthParts: HTMLElement;
   private readonly kpiMount: HTMLElement;
@@ -455,6 +475,11 @@ export class BoardView {
       observer.observe(this.boardNav);
     }
     this.healthMount = mustGet('command-health');
+    this.updatePress = watchSteadyPress(
+      this.healthMount.parentElement ?? this.healthMount,
+      () => this.healthMount.querySelector<HTMLElement>('.command-health__update'),
+      window,
+    );
     this.healthSummary = mustGet('command-health-summary');
     this.healthParts = mustGet('command-health-parts');
     this.kpiMount = mustGet('board-kpis');
@@ -2000,9 +2025,14 @@ export class BoardView {
       node.dataset.check = part.id;
       node.dataset.problem = String(part.problem);
       node.title = part.title;
-      node.append(document.createTextNode(part.text));
+      // The reading, then its flag: one node each.
+      const reading = el('span', 'command-health__reading');
+      reading.append(...withNumberSlots(part.text));
+      node.append(reading);
       if (part.flag !== null) {
-        node.append(el('span', `pp-chip ${part.tone === 'alert' ? 'pp-chip--alert' : 'pp-chip--work'} command-health__flag`, part.flag));
+        const flag = el('span', `pp-chip ${part.tone === 'alert' ? 'pp-chip--alert' : 'pp-chip--work'} command-health__flag`);
+        flag.append(...withNumberSlots(part.flag));
+        node.append(flag);
       }
       this.healthParts.append(node);
     }
@@ -2044,7 +2074,11 @@ export class BoardView {
     button.title = UPDATE_BUTTON_TITLE;
     button.setAttribute('aria-label', UPDATE_BUTTON_TITLE);
     button.dataset.actionId = 'deploy-update';
-    button.addEventListener('click', () => this.startUpdate());
+    // A pointer press on a button that just moved or appeared under the
+    // pointer is a press meant for something else: it does nothing.
+    button.addEventListener('click', (event) => {
+      if (this.updatePress.counts(event)) this.startUpdate();
+    });
     slot.append(button);
   }
 
