@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process';
 import { readdir, readFile } from 'node:fs/promises';
+import { homedir } from 'node:os';
 import { join } from 'node:path';
 
 /**
@@ -13,8 +14,9 @@ import { join } from 'node:path';
  * names them, and so the owner's stall notice can say so in plain words.
  *
  * Nothing here runs during a stall or on the loop's busy path: the power is
- * read once per recorded stall, after it ended, bounded; the launchd class
- * is read once at boot. Nothing read names the machine, a person or a
+ * read once per recorded stall, after it ended, off the loop and bounded
+ * (`pmset` took 0.5–2.3 s near an empty battery, against 14 ms at 84%);
+ * the launchd class is read once at boot. Nothing read names the machine, a person or a
  * path: a reading carries the power source, the percent and whether it
  * charges, and the class.
  */
@@ -39,17 +41,22 @@ export interface ServiceClass {
   readonly processType: 'interactive' | 'standard' | 'background' | 'adaptive' | 'unknown';
   /** launchd's own word for it (`interactive`, `daemon`, …). */
   readonly spawnType: string;
-  /** The unit carries the installer's ownership marker, so `gru update`
-   * run in a terminal rewrites and reloads it (install.sh). */
+  /** The unit passes the updater's own ownership rule (install.sh
+   * `service_ownership`), so `gru update` run in a terminal rewrites and
+   * reloads it. */
   readonly installedByGru: boolean;
 }
 
 /** At or below this battery charge, a stall notice names the battery. */
 export const LOW_BATTERY_PERCENT = 10;
-/** Bound on one power read. */
-export const POWER_READ_TIMEOUT_MS = 2_000;
-/** install.sh's ownership marker (`GruCommandManagedBy`). */
-const INSTALL_MARKER = /<key>GruCommandManagedBy<\/key>\s*<string>gru-command-install-v2<\/string>/u;
+/** Bound on one read. The read is off the loop, so the bound only delays
+ * the stall's record and notice; near an empty battery `pmset` is slow. */
+export const POWER_READ_TIMEOUT_MS = 30_000;
+/** After the bound, a command that ignored SIGTERM gets SIGKILL this much later. */
+export const KILL_GRACE_MS = 1_000;
+/** The unit's name and the installer's marker, as install.sh writes them. */
+const SERVICE_LABEL = 'com.gru-command.service';
+const INSTALL_MARKER = 'gru-command-install-v2';
 
 // ------------------------------------------------------------------
 // Pure parsers
@@ -126,13 +133,33 @@ export function stallCauseSentences(input: {
 
 export type CommandRunner = (file: string, args: readonly string[], timeoutMs: number) => Promise<string>;
 
-/** Run a command for its output, ended at `timeoutMs`. */
+/** Run a command for its output. At `timeoutMs` it is given up: the
+ * command gets SIGTERM, and SIGKILL {@link KILL_GRACE_MS} later if it is
+ * still running, so no reader is left behind. */
 export const runCommand: CommandRunner = (file, args, timeoutMs) =>
   new Promise((resolve, reject) => {
-    execFile(file, [...args], { encoding: 'utf8', timeout: timeoutMs, maxBuffer: 256 * 1024, env: { PATH: '/usr/bin:/bin:/usr/sbin:/sbin' } }, (error, stdout) => {
-      if (error !== null) reject(error);
-      else resolve(stdout);
-    });
+    let settled = false;
+    const child = execFile(
+      file,
+      [...args],
+      { encoding: 'utf8', maxBuffer: 256 * 1024, env: { PATH: '/usr/bin:/bin:/usr/sbin:/sbin' } },
+      (error, stdout) => {
+        clearTimeout(timer);
+        if (settled) return;
+        settled = true;
+        if (error !== null) reject(error);
+        else resolve(stdout);
+      },
+    );
+    const timer = setTimeout(() => {
+      settled = true;
+      reject(new Error(`${[file, ...args].join(' ')} took longer than ${timeoutMs} ms`));
+      child.kill('SIGTERM');
+      setTimeout(() => {
+        if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+      }, KILL_GRACE_MS).unref();
+    }, timeoutMs);
+    timer.unref();
   });
 
 /** `work`, or a rejection once `timeoutMs` passed. */
@@ -153,7 +180,9 @@ const errorText = (error: unknown): string => {
   return (message.split('\n')[0] ?? '').replace(/\/\S+/gu, '…').slice(0, 160);
 };
 
-/** Linux: `/sys/class/power_supply/<name>/{type,online,capacity,status}`. */
+/** Linux: `/sys/class/power_supply/<name>/{type,scope,online,capacity,status}`.
+ * A supply whose `scope` is `Device` powers a peripheral (a wireless mouse,
+ * a keyboard), never the computer: it is skipped. */
 export async function readLinuxPowerSupply(root: string): Promise<PowerState | null> {
   let names: string[];
   try {
@@ -173,14 +202,18 @@ export async function readLinuxPowerSupply(root: string): Promise<PowerState | n
   let mainsOnline: boolean | null = null;
   let battery: { readonly percent: number | null; readonly status: string } | null = null;
   for (const name of [...names].sort()) {
+    if ((await read(name, 'scope')) === 'Device') continue;
     const type = await read(name, 'type');
     if (type === 'Mains' || type === 'USB') {
       const online = await read(name, 'online');
       if (online === '1') mainsOnline = true;
       else if (online === '0' && mainsOnline === null) mainsOnline = false;
     } else if (type === 'Battery' && battery === null) {
-      const capacity = Number(await read(name, 'capacity'));
-      battery = { percent: Number.isFinite(capacity) ? Math.min(100, capacity) : null, status: (await read(name, 'status')) ?? '' };
+      // A battery without a `capacity` (only charge_now/charge_full, say)
+      // has no known percent: never 0.
+      const raw = await read(name, 'capacity');
+      const capacity = raw === null || !/^\d+$/u.test(raw) ? null : Math.min(100, Number(raw));
+      battery = { percent: capacity, status: (await read(name, 'status')) ?? '' };
     }
   }
   if (battery === null && mainsOnline === null) return null;
@@ -227,9 +260,40 @@ export interface ServiceClassReadOptions {
   readonly uid?: number;
   /** The process's parent: launchd is 1. */
   readonly parentPid?: number;
+  readonly home?: string;
+  /** The script this process runs (`process.argv[1]`). */
+  readonly program?: string;
   readonly run?: CommandRunner;
-  readonly readUnit?: (path: string) => Promise<string>;
+  /** The unit file as JSON (`plutil -convert json`). */
+  readonly readUnit?: (path: string) => Promise<unknown>;
   readonly timeoutMs?: number;
+}
+
+/**
+ * install.sh's `service_ownership` rule on macOS, which `gru update` applies
+ * before it rewrites a unit: the unit is `~/Library/LaunchAgents/<label>.plist`,
+ * carries the installer's marker, runs `<…>/node <this install>/dist/main.js`
+ * and names this instance in `GRU_COMMAND_HOME`.
+ */
+export function unitOwnedByInstaller(
+  unit: unknown,
+  facts: { readonly unitPath: string; readonly label: string; readonly home: string; readonly program: string | undefined; readonly instance: string | undefined },
+): boolean {
+  if (typeof unit !== 'object' || unit === null) return false;
+  const { GruCommandManagedBy, ProgramArguments, EnvironmentVariables } = unit as Record<string, unknown>;
+  const args = Array.isArray(ProgramArguments) ? (ProgramArguments as unknown[]) : [];
+  const instance = typeof EnvironmentVariables === 'object' && EnvironmentVariables !== null
+    ? (EnvironmentVariables as Record<string, unknown>)['GRU_COMMAND_HOME']
+    : undefined;
+  return (
+    facts.label === SERVICE_LABEL &&
+    facts.unitPath === join(facts.home, 'Library', 'LaunchAgents', `${SERVICE_LABEL}.plist`) &&
+    GruCommandManagedBy === INSTALL_MARKER &&
+    args.length === 2 &&
+    typeof args[0] === 'string' && /^\/.*\/node$/u.test(args[0]) &&
+    facts.program !== undefined && args[1] === facts.program && facts.program.endsWith('/dist/main.js') &&
+    (facts.instance ?? join(facts.home, '.gru-command')) === instance
+  );
 }
 
 /**
@@ -254,9 +318,18 @@ export async function readServiceClass(opts: ServiceClassReadOptions = {}): Prom
   const unitPath = parseLaunchdUnitPath(text);
   let installedByGru = false;
   if (unitPath !== null) {
+    const readUnit = opts.readUnit ?? (async (path: string): Promise<unknown> =>
+      JSON.parse(await (opts.run ?? runCommand)('plutil', ['-convert', 'json', '-o', '-', path], timeoutMs)) as unknown);
     try {
-      const unit = await bounded((opts.readUnit ?? ((path) => readFile(path, 'utf8')))(unitPath), timeoutMs, 'the unit read');
-      installedByGru = INSTALL_MARKER.test(unit);
+      const unit = await bounded(readUnit(unitPath), timeoutMs, 'the unit read');
+      const env = opts.env ?? process.env;
+      installedByGru = unitOwnedByInstaller(unit, {
+        unitPath,
+        label,
+        home: opts.home ?? homedir(),
+        program: opts.program ?? process.argv[1],
+        instance: env['GRU_COMMAND_HOME'],
+      });
     } catch {
       installedByGru = false;
     }
@@ -270,6 +343,9 @@ export async function readServiceClass(opts: ServiceClassReadOptions = {}): Prom
 
 export interface StallContextSource {
   readonly platform: NodeJS.Platform;
+  /** The longest the supervisor waits for {@link power} before it records
+   * the stall without a reading. */
+  readonly waitMs: number;
   /** Read once per recorded stall, after it ended. Never throws. */
   power(): Promise<PowerReading>;
   /** As read at boot; null until read, or when not known. */
@@ -303,16 +379,19 @@ export function startStallContext(opts: {
     });
   return {
     platform,
+    waitMs: (opts.power?.timeoutMs ?? POWER_READ_TIMEOUT_MS) + KILL_GRACE_MS + 1_000,
     power: () => readPowerState(opts.power),
     serviceClass: () => known,
   };
 }
 
-/** The record fields for a power reading and the service class. */
-export function stallContextFields(power: PowerReading, serviceClass: ServiceClass | null): Record<string, unknown> {
+/** The record fields for a power reading, how long it took, and the
+ * service class. */
+export function stallContextFields(power: PowerReading, readMs: number, serviceClass: ServiceClass | null): Record<string, unknown> {
   return {
     power: power.state === null ? null : { source: power.state.source, percent: power.state.percent, charging: power.state.charging },
     ...(power.note !== null ? { power_note: power.note } : {}),
+    power_read_ms: Math.round(readMs),
     service_class: serviceClass === null ? null : serviceClass.processType,
   };
 }

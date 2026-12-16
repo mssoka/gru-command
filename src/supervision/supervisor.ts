@@ -48,6 +48,13 @@ import { stallCauseSentences, stallContextFields, type PowerReading, type Servic
 
 type Log = (level: LogLevel, msg: string, fields?: Record<string, unknown>) => void;
 
+/** What the machine was doing when a stall ended (#705). */
+interface StallContext {
+  readonly power: PowerReading;
+  readonly readMs: number;
+  readonly serviceClass: ServiceClass | null;
+}
+
 /** A thrown value's text for a reason or detail: never blank, never a second throw. */
 function failureText(error: unknown): string {
   try {
@@ -1982,18 +1989,29 @@ export class Supervisor {
     }
   }
 
-  /** The power the machine runs on now and the service's launchd class, or
-   * null when no source is wired. The source is bounded and never throws;
-   * a throw anyway is the reading's note. */
-  private async readStallContext(): Promise<{ readonly power: PowerReading; readonly serviceClass: ServiceClass | null } | null> {
-    if (this.stallContext === null) return null;
+  /** The power the machine runs on now, how long reading it took, and the
+   * service's launchd class, or null when no source is wired. The source is
+   * bounded and never throws; a throw anyway is the reading's note, and a
+   * reading that has not come within the source's `waitMs` is recorded as
+   * missing, so the stall's record and notice never wait for it longer. */
+  private async readStallContext(): Promise<StallContext | null> {
+    const source = this.stallContext;
+    if (source === null) return null;
+    const startedAt = this.monotonicNow();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<PowerReading>((resolve) => {
+      timer = setTimeout(() => resolve({ state: null, note: `the power reading did not come within ${source.waitMs} ms` }), source.waitMs);
+      timer.unref?.();
+    });
     let power: PowerReading;
     try {
-      power = await this.stallContext.power();
+      power = await Promise.race([source.power(), late]);
     } catch (error) {
       power = { state: null, note: `power could not be read: ${failureText(error).slice(0, 160)}` };
+    } finally {
+      clearTimeout(timer);
     }
-    return { power, serviceClass: this.stallContext.serviceClass() };
+    return { power, readMs: this.monotonicNow() - startedAt, serviceClass: source.serviceClass() };
   }
 
   /** This process's own work could not run across the gap: the machine did
@@ -2007,13 +2025,13 @@ export class Supervisor {
     gapMs: number,
     monotonicGapMs: number,
     evidence: LoopStallEvidence | null,
-    context: { readonly power: PowerReading; readonly serviceClass: ServiceClass | null } | null = null,
+    context: StallContext | null = null,
   ): void {
     const fields = {
       gap_ms: gapMs,
       monotonic_gap_ms: monotonicGapMs,
       ...(evidence !== null ? stallEvidenceFields(evidence) : {}),
-      ...(context !== null ? stallContextFields(context.power, context.serviceClass) : {}),
+      ...(context !== null ? stallContextFields(context.power, context.readMs, context.serviceClass) : {}),
     };
     this.log('warn', 'event-loop stall detected', fields);
     this.recordEvent('supervision.loop-stall', null, fields);
@@ -2032,7 +2050,7 @@ export class Supervisor {
     wallMs: number,
     gapMs: number,
     evidence: LoopStallEvidence | null,
-    context: { readonly power: PowerReading; readonly serviceClass: ServiceClass | null } | null,
+    context: StallContext | null,
   ): void {
     const key = new Date(wallMs).toISOString().slice(0, 13);
     if (this.stallHour === null || this.stallHour.key !== key) {

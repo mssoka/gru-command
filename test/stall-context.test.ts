@@ -1,17 +1,22 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it, vi } from 'vitest';
 import {
+  KILL_GRACE_MS,
   LOW_BATTERY_PERCENT,
+  POWER_READ_TIMEOUT_MS,
   parseLaunchdSpawnType,
   parseLaunchdUnitPath,
   parsePmsetBatt,
   readLinuxPowerSupply,
   readPowerState,
   readServiceClass,
+  runCommand,
   stallCauseSentences,
   stallContextFields,
+  startStallContext,
+  unitOwnedByInstaller,
   type ServiceClass,
 } from '../src/supervision/stall-context.js';
 
@@ -30,17 +35,29 @@ const ON_BATTERY = "Now drawing from 'Battery Power'\n -InternalBattery-0 (id=12
 const CHARGING = "Now drawing from 'AC Power'\n -InternalBattery-0 (id=1234567)\t37%; charging; 1:12 remaining present: true\n";
 const DESKTOP = "Now drawing from 'AC Power'\n";
 
+const HOME = '/srv/owner';
+const UNIT_PATH = `${HOME}/Library/LaunchAgents/com.gru-command.service.plist`;
+const PROGRAM = '/srv/owner/gru-command/dist/main.js';
+const INSTANCE = '/srv/owner/.gru-command';
+
 const LAUNCHCTL_PRINT = (spawnType: string): string =>
   'gui/501/com.gru-command.service = {\n' +
   '\tactive count = 1\n' +
-  '\tpath = /Library/LaunchAgents/com.gru-command.service.plist\n' +
+  `\tpath = ${UNIT_PATH}\n` +
   '\ttype = LaunchAgent\n' +
   '\tstate = running\n' +
   `\tspawn type = ${spawnType} (3)\n` +
   '\tjetsam priority = 40\n' +
   '}\n';
 
-const OWNED_UNIT = '<dict>\n  <key>Label</key>\n  <string>com.gru-command.service</string>\n  <key>GruCommandManagedBy</key>\n  <string>gru-command-install-v2</string>\n</dict>\n';
+/** The unit as `plutil -convert json` prints what install.sh writes. */
+const OWNED_UNIT = {
+  Label: 'com.gru-command.service',
+  GruCommandManagedBy: 'gru-command-install-v2',
+  ProgramArguments: ['/opt/node/bin/node', PROGRAM],
+  EnvironmentVariables: { GRU_COMMAND_HOME: INSTANCE, PATH: '/usr/bin:/bin' },
+  ProcessType: 'Standard',
+} as const;
 
 function powerSupplyDir(entries: Record<string, Record<string, string>>): string {
   const root = mkdtempSync(join(tmpdir(), 'gc-power-supply-'));
@@ -62,8 +79,8 @@ describe('the power the machine ran on', () => {
     expect(parsePmsetBatt("Now drawing from 'UPS Power'\n")).toEqual({ source: 'other', percent: null, charging: null });
     expect(parsePmsetBatt('pmset: unknown option\n')).toBeNull();
     // The reading's record fields carry no id, name or path.
-    const fields = stallContextFields({ state: parsePmsetBatt(ON_BATTERY)!, note: null }, null);
-    expect(fields).toEqual({ power: { source: 'battery', percent: 4, charging: false }, service_class: null });
+    const fields = stallContextFields({ state: parsePmsetBatt(ON_BATTERY)!, note: null }, 1_317.6, null);
+    expect(fields).toEqual({ power: { source: 'battery', percent: 4, charging: false }, power_read_ms: 1_318, service_class: null });
     expect(JSON.stringify(fields)).not.toContain('1234567');
   });
 
@@ -80,6 +97,24 @@ describe('the power the machine ran on', () => {
     expect(await readLinuxPowerSupply(plugged)).toEqual({ source: 'ac', percent: 64, charging: true });
     expect(await readLinuxPowerSupply(powerSupplyDir({}))).toBeNull();
     expect(await readLinuxPowerSupply(join(powerSupplyDir({}), 'absent'))).toBeNull();
+
+    // A desktop with a wireless mouse: the mouse's battery is not the
+    // computer's, so its 5% is never "on battery at 5%".
+    expect(await readLinuxPowerSupply(powerSupplyDir({
+      hidpp_battery_0: { type: 'Battery', scope: 'Device', capacity: '5', status: 'Discharging' },
+    }))).toBeNull();
+    expect(await readLinuxPowerSupply(powerSupplyDir({
+      AC: { type: 'Mains', online: '1' },
+      hidpp_battery_0: { type: 'Battery', scope: 'Device', capacity: '5', status: 'Discharging' },
+    }))).toEqual({ source: 'ac', percent: null, charging: null });
+    // A battery that reports no capacity (only charge_now/charge_full), or an
+    // empty one: the percent is not known, never 0.
+    expect(await readLinuxPowerSupply(powerSupplyDir({
+      BAT0: { type: 'Battery', status: 'Discharging', charge_now: '1200000', charge_full: '5000000' },
+    }))).toEqual({ source: 'battery', percent: null, charging: false });
+    expect(await readLinuxPowerSupply(powerSupplyDir({
+      BAT0: { type: 'Battery', capacity: '', status: 'Discharging' },
+    }))).toEqual({ source: 'battery', percent: null, charging: false });
 
     expect(await readPowerState({ platform: 'linux', sysRoot: laptop })).toEqual({
       state: { source: 'battery', percent: 7, charging: false },
@@ -118,6 +153,42 @@ describe('the power the machine ran on', () => {
     expect(failed).toEqual({ state: null, note: 'power could not be read: ENOENT' });
     expect(await readPowerState({ platform: 'darwin', run: async () => 'garbage' }))
       .toEqual({ state: null, note: 'pmset -g batt did not name a power source' });
+
+    // pmset took up to 2.3 s near an empty battery: the bound leaves room
+    // for that, and the supervisor waits past it for the reading.
+    expect(POWER_READ_TIMEOUT_MS).toBeGreaterThanOrEqual(30_000);
+    const source = startStallContext({ log: () => {}, serviceClass: { platform: 'linux' } });
+    expect(source.waitMs).toBeGreaterThan(POWER_READ_TIMEOUT_MS + KILL_GRACE_MS);
+  });
+
+  it('a command that ignores SIGTERM past the bound is ended, never left running', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'gc-stubborn-'));
+    cleanupDirs.push(dir);
+    const pidFile = join(dir, 'pid');
+    const stubborn = [
+      "process.on('SIGTERM', () => {});",
+      `require('node:fs').writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));`,
+      'setInterval(() => {}, 1_000);',
+    ].join('\n');
+    const alive = (pid: number): boolean => {
+      try {
+        process.kill(pid, 0);
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    let pid: number | null = null;
+    try {
+      const read = runCommand(process.execPath, ['-e', stubborn], 1_500);
+      await vi.waitFor(() => expect(existsSync(pidFile)).toBe(true), { timeout: 10_000 });
+      pid = Number(readFileSync(pidFile, 'utf8'));
+      await expect(read).rejects.toThrow(`took longer than 1500 ms`);
+      // SIGTERM was ignored; SIGKILL follows within the grace.
+      await vi.waitFor(() => expect(alive(pid!)).toBe(false), { timeout: KILL_GRACE_MS + 5_000 });
+    } finally {
+      if (pid !== null && alive(pid)) process.kill(pid, 'SIGKILL');
+    }
   });
 });
 
@@ -127,14 +198,16 @@ describe('the launchd class the service runs in', () => {
     expect(parseLaunchdSpawnType(LAUNCHCTL_PRINT('interactive'))).toEqual({ processType: 'interactive', spawnType: 'interactive' });
     expect(parseLaunchdSpawnType(LAUNCHCTL_PRINT('background'))).toEqual({ processType: 'background', spawnType: 'background' });
     expect(parseLaunchdSpawnType('no such service\n')).toBeNull();
-    expect(parseLaunchdUnitPath(LAUNCHCTL_PRINT('daemon'))).toBe('/Library/LaunchAgents/com.gru-command.service.plist');
+    expect(parseLaunchdUnitPath(LAUNCHCTL_PRINT('daemon'))).toBe(UNIT_PATH);
 
     const asked: string[] = [];
     const base = {
       platform: 'darwin' as const,
-      env: { XPC_SERVICE_NAME: 'com.gru-command.service' },
+      env: { XPC_SERVICE_NAME: 'com.gru-command.service', GRU_COMMAND_HOME: INSTANCE },
       uid: 501,
       parentPid: 1,
+      home: HOME,
+      program: PROGRAM,
     };
     const owned = await readServiceClass({
       ...base,
@@ -147,7 +220,7 @@ describe('the launchd class the service runs in', () => {
     expect(asked).toEqual(['launchctl print gui/501/com.gru-command.service']);
     expect(owned).toEqual({ processType: 'standard', spawnType: 'daemon', installedByGru: true });
     // A unit without the installer's marker: `gru update` would refuse it.
-    expect(await readServiceClass({ ...base, run: async () => LAUNCHCTL_PRINT('daemon'), readUnit: async () => '<dict></dict>' }))
+    expect(await readServiceClass({ ...base, run: async () => LAUNCHCTL_PRINT('daemon'), readUnit: async () => ({}) }))
       .toEqual({ processType: 'standard', spawnType: 'daemon', installedByGru: false });
 
     // Not started by launchd: a terminal, a test runner, or not macOS.
@@ -158,6 +231,28 @@ describe('the launchd class the service runs in', () => {
     expect(await readServiceClass({ ...base, env: { XPC_SERVICE_NAME: '0' }, run: never })).toBeNull();
     expect(await readServiceClass({ ...base, env: {}, run: never })).toBeNull();
     expect(await readServiceClass({ ...base, platform: 'linux', run: never })).toBeNull();
+  });
+});
+
+describe('whether `gru update` would rewrite the unit', () => {
+  it('follows the updater\'s own ownership rule: place, marker, program and instance', () => {
+    const facts = { unitPath: UNIT_PATH, label: 'com.gru-command.service', home: HOME, program: PROGRAM, instance: INSTANCE };
+    expect(unitOwnedByInstaller(OWNED_UNIT, facts)).toBe(true);
+    // The instance defaults as install.sh's does.
+    expect(unitOwnedByInstaller(OWNED_UNIT, { ...facts, instance: undefined })).toBe(true);
+    const refused: readonly [string, unknown, typeof facts][] = [
+      ['loaded from elsewhere', OWNED_UNIT, { ...facts, unitPath: '/Library/LaunchAgents/com.gru-command.service.plist' }],
+      ['another label', OWNED_UNIT, { ...facts, label: 'com.example.other' }],
+      ['no marker', { ...OWNED_UNIT, GruCommandManagedBy: undefined }, facts],
+      ['an older marker', { ...OWNED_UNIT, GruCommandManagedBy: 'gru-command-install-v1' }, facts],
+      ['a wrapper in front of node', { ...OWNED_UNIT, ProgramArguments: ['/bin/sh', '-c', `node ${PROGRAM}`] }, facts],
+      ['not node', { ...OWNED_UNIT, ProgramArguments: ['/opt/bun/bin/bun', PROGRAM] }, facts],
+      ['another install', { ...OWNED_UNIT, ProgramArguments: ['/opt/node/bin/node', '/srv/other/dist/main.js'] }, facts],
+      ['another instance', { ...OWNED_UNIT, EnvironmentVariables: { GRU_COMMAND_HOME: '/srv/owner/.other' } }, facts],
+      ['no instance', { ...OWNED_UNIT, EnvironmentVariables: {} }, facts],
+      ['not a unit', null, facts],
+    ];
+    for (const [why, unit, given] of refused) expect(unitOwnedByInstaller(unit, given), why).toBe(false);
   });
 });
 

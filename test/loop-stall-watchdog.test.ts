@@ -18,6 +18,7 @@ import {
   formatStallFrame,
   silenceEvidence,
   startLoopStallWatchdog,
+  silenceResourceUse,
   stallEvidenceFields,
   unknownStallEvidence,
   type LoopStallEvidence,
@@ -363,6 +364,9 @@ describe('event-loop stall attribution', () => {
       log: (level, msg, fields) => logs.push({ level, msg, fields: fields ?? {} }),
       resourceUsage: () => ({ ...process.resourceUsage(), ...counters }),
       loadAverage: () => 7.256,
+      // The split counters mean what the record says on Linux; on macOS
+      // they are null (see the record-field test).
+      platform: 'linux',
     });
     try {
       await beatAndSync(watchdog);
@@ -400,6 +404,7 @@ describe('event-loop stall attribution', () => {
     let serviceClass: ServiceClass | null = { processType: 'standard', spawnType: 'daemon', installedByGru: true };
     const context: StallContextSource = {
       platform: 'darwin',
+      waitMs: 10_000,
       power: async () => {
         calls.push('power');
         return reading;
@@ -429,6 +434,8 @@ describe('event-loop stall attribution', () => {
         service_class: 'standard',
       });
       expect(h.stallPayloads()[0]).not.toHaveProperty('power_note');
+      // How long the reading took is part of the record.
+      expect(h.stallPayloads()[0]!['power_read_ms']).toEqual(expect.any(Number));
       expect(fyi(h)).toContain(
         'The Mac was on battery at 4%. Stalls like this one come when the battery is nearly empty: plug in the charger. ' +
           'Run `gru update` in a terminal once, so macOS stops slowing the service.',
@@ -445,17 +452,44 @@ describe('event-loop stall attribution', () => {
       expect(fyi(h)).not.toContain('battery');
       expect(fyi(h)).not.toContain('gru update');
 
-      reading = { state: null, note: 'pmset -g batt took longer than 2000 ms' };
+      reading = { state: null, note: 'pmset -g batt took longer than 30000 ms' };
       h.jumpTwoMinutes();
       h.tick();
       await vi.waitFor(() => expect(h.stallPayloads()).toHaveLength(3), { timeout: 5_000 });
       expect(h.stallPayloads().find((payload) => payload['power'] === null)).toMatchObject({
         power: null,
-        power_note: 'pmset -g batt took longer than 2000 ms',
+        power_note: 'pmset -g batt took longer than 30000 ms',
         service_class: 'interactive',
       });
       expect(fyi(h)).toContain('What caused it is not known.');
       expect(calls.filter((call) => call === 'power')).toHaveLength(3);
+    } finally {
+      h.dispose();
+    }
+  });
+
+  it('a power reading that never comes still leaves the stall\'s record and notice, saying how long it waited (#705)', async () => {
+    const evidenceSource: LoopStallEvidenceSource = {
+      evidence: async () => unknownStallEvidence('no stack: a test source'),
+      dispose: () => {},
+    };
+    const context: StallContextSource = {
+      platform: 'darwin',
+      waitMs: 300,
+      power: () => new Promise<PowerReading>(() => {}),
+      serviceClass: () => null,
+    };
+    const h = bootSupervisor(evidenceSource, [], Date.parse('2026-01-15T12:10:00.000Z'), context);
+    try {
+      h.tick();
+      h.jumpTwoMinutes();
+      h.tick();
+      await vi.waitFor(() => expect(h.stallPayloads()).toHaveLength(1), { timeout: 10_000 });
+      const payload = h.stallPayloads()[0]!;
+      expect(payload).toMatchObject({ power: null, power_note: 'the power reading did not come within 300 ms', service_class: null });
+      expect(payload['power_read_ms']).toBeGreaterThanOrEqual(290);
+      const fyi = h.api.listNotifications({ limit: 10 }).find((note) => note.kind === 'supervision.loop-stall');
+      expect(fyi?.detail).toContain('What caused it is not known.');
     } finally {
       h.dispose();
     }
@@ -802,6 +836,17 @@ describe('stall evidence helpers', () => {
       block_reads: 0,
       load_1m: 31.5,
       stacks: [{ silent_ms: 10_001, pause_latency_ms: 3, frames: base.stacks[0]!.frames }],
+    });
+    // On macOS the kernel reports a blocking wait as involuntary switches
+    // and was not seen to count block reads: those three are null there.
+    const at = (counts: Partial<NodeJS.ResourceUsage>): NodeJS.ResourceUsage => ({ ...process.resourceUsage(), ...counts });
+    const before = at({ majorPageFault: 1, voluntaryContextSwitches: 10, involuntaryContextSwitches: 20, fsRead: 30 });
+    const after = at({ majorPageFault: 4, voluntaryContextSwitches: 15, involuntaryContextSwitches: 80, fsRead: 31 });
+    expect(silenceResourceUse(before, after, 'linux')).toEqual({
+      majorPageFaults: 3, voluntaryContextSwitches: 5, involuntaryContextSwitches: 60, blockReads: 1,
+    });
+    expect(silenceResourceUse(before, after, 'darwin')).toEqual({
+      majorPageFaults: 3, voluntaryContextSwitches: null, involuntaryContextSwitches: null, blockReads: null,
     });
     // Not measured: every counter is null, never a made-up zero.
     expect(stallEvidenceFields({ ...base, resourceUse: null, load1m: null })).toMatchObject({
