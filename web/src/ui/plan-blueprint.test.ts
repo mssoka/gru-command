@@ -120,11 +120,22 @@ describe('the Blueprint host', () => {
       '```ts\nconst a = 1;\n```\n\n~~~\nplain fence\n~~~',
       '**In:** the shared list, scanning, ticking off in the shop.\n\n**Out:** prices and recipes.',
       'snake_case_words stay, and _this_ leans; a lone * star and a lone _ stay.',
+      'A paragraph\non two lines with __strong__ words, and in__side__ one.',
+      '| Who | What |\n|---|---|\n| baker | bread | extra |\n| alone |',
     ];
     for (const sample of samples) {
       const page = renderMarkdown(sample, document.createElement('div')).textContent;
       expect(blueprintShownText(sample).replaceAll('\n', ''), sample).toBe(page);
     }
     expect(blueprintShownText('**In:** the shared list.\n\n- one\n- two')).toBe('In: the shared list.\none\ntwo');
+  });
+
+  it('keeps the lines the page shows in the shown text, since a quote is found within one line: a paragraph\'s lines, a list item\'s, each cell of a table row', () => {
+    const lines = (markdown: string): string[] => blueprintShownText(markdown).split('\n');
+    expect(lines('A paragraph\non two lines with __strong__ words, and in__side__ one.')).toEqual(['A paragraph', 'on two lines with strong words, and inside one.']);
+    expect(lines('- one\n  still one\n- two')).toEqual(['one', 'still one', 'two']);
+    // A row has the header's cells: one past them is dropped, a missing one is empty.
+    expect(lines('| Who | What |\n|---|---|\n| baker | bread | extra |\n| alone |')).toEqual(['Who', 'What', 'baker', 'bread', 'alone', '']);
+    expect(lines('> quoted\n> twice\n\n# Head\nText')).toEqual(['quoted', 'twice', 'Head', 'Text']);
   });
 });

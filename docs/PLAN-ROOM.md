@@ -138,12 +138,15 @@ check: GC takes her writes only during the turn of the plan they name.
   supervision restarting her session (when it hangs) is a failed turn: it
   says "Margo stopped before she finished (…)", and the message stays owed.
   None of what she said in that turn is kept.
-- **What she is told about the cards.** Each turn lists the cards answered
-  since the message she last read was written, with any note, and names the
-  card when the owner's message was sent from one. It lists the owner's
-  marks made since then the same way (kept assumptions, starred ideas), and
-  names the step or assumption, with its revision, when a message was sent
-  from the Blueprint.
+- **What she is told about the cards.** Each turn lists what differs from
+  the read of her last turn that ended well ("What her turn read", below):
+  the cards answered or answered again since, with any note, and the
+  owner's marks made or taken off since (kept assumptions, starred ideas,
+  stars taken off). It lists, on every turn until she writes the Blueprint
+  again, each answer the current revision was not drawn from, with the
+  steps that rest on it. It names the card when the owner's message was
+  sent from one, and the step or assumption, with its revision, when a
+  message was sent from the Blueprint.
 - **She writes the Blueprint from a file.** She writes the document to a
   file in a fresh temporary directory and posts it with `curl
   --data-binary @file`, so a long document never passes through the
@@ -260,24 +263,38 @@ view carries `marks: [{kind, key, text, markedAt}]`.
 
 **What her turn read.** Each planner turn records what it was given when it
 began (`LedgerApi.beginPlannerTurn`): every answered card's answer and
-note, the kept assumptions and the starred ideas. Answers she records
+note, the kept assumptions and the starred ideas. Her own read of the plan
+during the turn (`GET /api/plans/:id?for=planner`, which only she sends)
+replaces it with what that read showed her, since that is what she draws
+from; outside her turn the same call only reads. Answers she records
 herself during the turn (`settle`) are added to it. A turn that ends well
 makes that read the one she has dealt with, and the next turn's message
 lists what differs from it: each card whose answer or note is not the one
-she read (answered since, answered again, or answered while that turn ran),
-each keep and star made since, and each star taken off ("took the star off
-`<key>`"). A turn that fails deals with nothing, so the next one lists it
-all again. Clocks play no part.
+she read (answered since, answered again, or answered after her read), each
+keep and star made since, and each star taken off ("took the star off
+`<key>`"). A turn that fails, or that GC stops, deals with nothing, so the
+next one lists it all again. A plan phase 1 served starts from phase 1's
+rule: the cards answered by the time the owner wrote the newest message a
+turn delivered count as dealt with. Clocks play no part otherwise.
+
+**A step drawn from an older answer.** While any card has
+`changedSinceBlueprint` (below), every turn's message names it, its answer
+now, and the steps whose `decidedBy` names it (and any dashed step still
+waiting on it): "these steps were drawn from an older answer: redraw them,
+or send the Blueprint again unchanged if they still hold". That includes an
+answer she recorded herself after she drew. Either write records the
+answers she read as the ones the revision is drawn from, and the list
+empties.
 
 **Changing an answer never starts a turn.** A dashed step whose card is
 answered draws solid at once, from the card. Whether an answer is newer
 than the drawing is decided by GC, comparing answers, not clocks: each
 document revision records what its writer knew of every card's answer and
-note (the read of the turn that wrote it, with her own settles in that
-turn; a write outside a turn, which only GC's own tools and tests make,
-records the answers as they stand). Sending the current document again
-unchanged refreshes that record from the turn's read (event
-`plan.blueprint.read`) and makes no revision. The view gives each card
+note (the read of the running turn that wrote it, with her own settles in
+that turn; a write outside a running turn, which only GC's own tools and
+tests make, records the answers as they stand). Sending the current
+document again unchanged refreshes that record from the turn's read when
+it differs (event `plan.blueprint.read`) and makes no revision. The view gives each card
 `changedSinceBlueprint`: true when it is answered and its answer or note
 differs from what the current revision's writer knew; false while it
 waits, and while the Blueprint is absent or phase 1's Markdown. The page
@@ -373,7 +390,7 @@ objects of at most 1 MiB.
 |---|---|---|---|
 | `GET /api/plans` | page | | `{plans}`, each with `openQuestions`, `oldestWaitingAt` (when the card that has waited longest was asked; null when none waits or the plan is archived) and `shape` (the current Blueprint's, read only from a document; null without one or for phase 1's Markdown) |
 | `POST /api/plans` | page | `{name, repo?}` | `201 {plan}` |
-| `GET /api/plans/:id` | both | | `{plan, blueprint, questions, marks}`; `blueprint` is null until one is written; `questions` in asking order, each with `changedSinceBlueprint` |
+| `GET /api/plans/:id` | both | | `{plan, blueprint, questions, marks}`; `blueprint` is null until one is written; `questions` in asking order, each with `changedSinceBlueprint`. The planner adds `?for=planner`: during her turn, what it shows becomes her turn's read; any other `for` is `400 plan_invalid` |
 | `POST /api/plans/:id/archive` | page | | `{plan}` |
 | `POST /api/plans/:id/blueprint` | planner | `{document}` | `{blueprint}`; a refused document answers `plan_invalid` with `problems` |
 | `GET /api/plans/:id/blueprint/revisions` | page | | `{revisions: [{revision, createdAt, format}]}`, oldest first |
@@ -470,7 +487,10 @@ cause is in the service log.
 Five tables ([LEDGER.md](./LEDGER.md)): `plans`, `plan_blueprints` and
 `plan_questions` from migration 45, `plan_messages` from migration 46, and
 `plan_marks` from migration 47, which also gave `plan_blueprints` its
-`format` and `plan_messages` its `about`. Every write is a `LedgerApi`
+`format` and `knew` (what each revision's writer knew of the answers),
+`plan_messages` its `about`, and `plans` its `planner_read` (the newest
+turn's read, and whether that turn still runs) and `planner_dealt` (the
+read of the newest turn that ended well). Every write is a `LedgerApi`
 transaction that also appends a `plan.*` event, so the board and any other
 subscriber see a change only after it is committed.
 

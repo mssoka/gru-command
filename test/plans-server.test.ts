@@ -613,6 +613,39 @@ describe('plan routes', () => {
     expect((await call('POST', `/api/plans/${b}/blueprint`, { document: doc('x') })).body['error']).toBe('plan_archived');
   });
 
+  it('takes her own read of the plan as what she draws from, only during her turn, and refuses any other reader', async () => {
+    const reads: string[] = [];
+    const { call, newPlan, planner, session, ledger } = await fixture({
+      fenced: true,
+      ledger: (real) => ({ ...plansOf(real), plannerReadsPlan: (id) => { reads.push(id); return real.plannerReadsPlan(id); } }),
+    });
+    const a = await newPlan();
+    ledger.askPlanQuestions(a, [dataCard]);
+    const drawn = doc('Draft.', { flow: { lanes: [{ id: 'you', name: 'You' }], steps: [
+      { id: 'start', lane: 'you', kind: 'start', title: 'Open', next: 'keep' },
+      { id: 'keep', lane: 'you', kind: 'step', title: 'Keep it', next: 'end', decidedBy: ['data'] },
+      { id: 'end', lane: 'you', kind: 'end', title: 'Done' },
+    ] } });
+    // Outside her turn it only reads; another reader is refused.
+    expect((await call('GET', `/api/plans/${a}?for=planner`)).body).toEqual((await call('GET', `/api/plans/${a}`)).body);
+    const other = await call('GET', `/api/plans/${a}?for=page`);
+    expect([other.status, other.body['error'], other.body['detail']]).toEqual([400, 'plan_invalid', '"for" names who reads the plan, and only "planner" is one: the planner\'s turn sends it']);
+    expect(reads).toEqual([]);
+
+    session.script = async (stub) => {
+      // The owner answers after her turn began; her read shows it, and she draws from it.
+      await call('POST', `/api/plans/${a}/questions/data/answer`, { answer: { kind: 'option', optionId: 'local' }, cardRevision: 1 });
+      await call('GET', `/api/plans/${a}?for=planner`);
+      await call('POST', `/api/plans/${a}/blueprint`, { document: drawn });
+      stub.say('Drawn.');
+      return { ok: true, error: null };
+    };
+    await call('POST', `/api/plans/${a}/messages`, { text: 'Draw it.' });
+    await planner.idle();
+    expect(reads).toEqual([a]);
+    expect((await call('GET', `/api/plans/${a}`)).body['questions']).toMatchObject([{ key: 'data', changedSinceBlueprint: false }]);
+  });
+
   it('refuses her writes to a plan whose turn is only queued behind the running one', async () => {
     const { call, newPlan, planner, session, ledger } = await fixture({ fenced: true });
     const a = await newPlan();
@@ -810,6 +843,7 @@ function plansOf(ledger: LedgerApi): PlanServerLedger {
     createPlan: (value, isManagedRepo) => ledger.createPlan(value, isManagedRepo),
     listPlans: () => ledger.listPlans(),
     getPlanView: (id) => ledger.getPlanView(id),
+    plannerReadsPlan: (id) => ledger.plannerReadsPlan(id),
     archivePlan: (id) => ledger.archivePlan(id),
     recordPlanBlueprint: (id, value) => ledger.recordPlanBlueprint(id, value),
     listPlanBlueprints: (id) => ledger.listPlanBlueprints(id),

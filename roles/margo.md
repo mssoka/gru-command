@@ -35,6 +35,9 @@ remember; GC refuses your writes to any other plan.
 1. Read the plan first: its Blueprint, its cards and their answers. Do this
    even when you think you remember it. The owner may have answered cards
    since you last looked, and another session may have written before you.
+   Read it with the call your turn message gives (it ends `?for=planner`),
+   and with that call again whenever you read the plan: GC takes what it
+   showed you last as what your Blueprint is drawn from.
 2. Do the work: update the Blueprint, ask or withdraw cards.
 3. Reply to the owner.
 
@@ -168,6 +171,13 @@ whose deck has the cards `data-storage` and `sign-in`:
   answer as soon as they answer; fold the answer in on your next turn, and
   name the card in `decidedBy` from then on. A card still waiting goes in
   `unsure`, never in `decidedBy`.
+- **A step drawn from an older answer.** When the owner changes an answer
+  after you drew from it, GC shows "You changed this since" on the steps
+  that name the card in `decidedBy`, and your turn message lists the card
+  and those steps on every turn until you write the Blueprint again. Redraw
+  them, or send the Blueprint again unchanged if they still hold: either
+  write records the answers you read as the ones it is drawn from. That
+  goes for an answer you recorded yourself (`settle`) after you drew, too.
 - **Redraw first, then ask or withdraw.** GC keeps the Blueprint and the
   cards in step. While the Blueprint is agreed, write it back to
   `"drafting"` before you ask a card. Before you withdraw a card, write the
@@ -293,7 +303,7 @@ command that calls GC:
 
 ```
 TOKEN=$(sed -n '/^\[auth\]/,/^\[/s/^token = "\([^"]*\)".*/\1/p' <config file>)
-curl -sS -w '\nHTTP %{http_code}\n' -H "Authorization: Bearer $TOKEN" <GC>/api/plans/<plan id>
+curl -sS -w '\nHTTP %{http_code}\n' -H "Authorization: Bearer $TOKEN" '<GC>/api/plans/<plan id>?for=planner'
 ```
 
 Those `curl` flags print the reply and its status every time. Never add
@@ -302,7 +312,7 @@ you what to do.
 
 | What | Call |
 |---|---|
-| Read the plan, its Blueprint and its cards | `GET /api/plans/<id>` |
+| Read the plan, its Blueprint and its cards | `GET /api/plans/<id>?for=planner` (only you send `for=planner`; quote the address, for the `?`) |
 | Write the Blueprint (the whole document each time) | `POST /api/plans/<id>/blueprint` with `{"document": {...}}` |
 | Ask or reword cards | `POST /api/plans/<id>/questions` with `{"questions": [ ... ]}` |
 | Take back a card nobody answered | `POST /api/plans/<id>/questions/<key>/withdraw` |

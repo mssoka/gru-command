@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   PlanClientError,
   type PlanAnswerJson,
+  type PlanBlueprintJson,
   type PlanConversationJson,
   type PlanMessageAboutJson,
   type PlanMessageJson,
@@ -1154,7 +1155,7 @@ describe('the deck on the Plan room page', () => {
     const error = await options.onAnswer(options.questions[0]!, { kind: 'your-call' }, null).catch((caught: unknown) => caught);
     expect(error).toBeInstanceOf(Error);
     expect(error).toMatchObject({ code: 'question_changed' });
-    expect(deck.update).toHaveBeenCalledWith(expect.arrayContaining([expect.objectContaining({ key: 'data-storage', cardRevision: 2 })]));
+    expect(deck.update).toHaveBeenCalledWith(expect.arrayContaining([expect.objectContaining({ key: 'data-storage', cardRevision: 2 })]), false);
   });
 
   it('parks a card and asks about one in the plan conversation', async () => {
@@ -1305,7 +1306,9 @@ describe('the deck on the Plan room page', () => {
     expect(await actions.revisions()).toEqual([{ planId: PLAN, revision: 3, createdAt: 't', format: 1, shape: null, chars: 60 }]);
     expect((await actions.revision(2)).revision).toBe(2);
     expect([h.client.revisions.mock.calls, h.client.blueprint.mock.calls]).toEqual([[[PLAN]], [[PLAN, 2]]]);
-    expect(() => actions.openDeckAt('no-such-card')).toThrow('"no-such-card" is not a card of the plan shown');
+    expect(() => actions.openDeckAt('no-such-card')).toThrow('"no-such-card" is not a card the deck holds');
+    // A withdrawn card is no longer in the deck.
+    expect(() => actions.openDeckAt('gone')).toThrow('"gone" is not a card the deck holds');
     expect(deck.mounts).toHaveLength(0);
     // The answered card, to see it: the deck opens there, not at the first that waits.
     actions.openDeckAt('done');
@@ -1315,6 +1318,53 @@ describe('the deck on the Plan room page', () => {
     deck.mounts[0]!.options.onClose();
     h.$<HTMLButtonElement>('#plan-deck-open').click();
     expect(deck.mounts.map((mount) => mount.options.startAt)).toEqual(['done', undefined]);
+    deck.mounts[1]!.options.onClose();
+    // A part of the plan just left opens no deck, though the plan shown has a card of that name.
+    h.views.set(OTHER, { ...h.views.get(OTHER)!, questions: [card('done', 1, { planId: OTHER })] });
+    await h.view.show(OTHER);
+    actions.openDeckAt('done');
+    expect([deck.mounts.length, h.$('#plan-deck-layer').hidden]).toEqual([2, true]);
+  });
+
+  it('tells the deck whether the flow diagram is drawn, when it opens and with each read, and its way to the diagram closes it onto How it works', async () => {
+    const flow = (mount: HTMLElement) => ({ update: () => { mount.textContent = 'the flow'; }, dispose: () => undefined });
+    const sections = (mount: HTMLElement) => ({ update: () => { mount.textContent = 'sections'; }, dispose: () => undefined });
+    const deck = deckDouble();
+    const h = harness({ blueprintParts: { flow, sections }, mountDeck: deck.mount });
+    await h.view.start();
+    // Revision 3 is phase 1's Markdown: no flow to show.
+    h.$<HTMLButtonElement>('#plan-deck-open').click();
+    expect(deck.mounts[0]!.options.hasFlow).toBe(false);
+    // Her first flow comes in while the deck is up.
+    const view = h.views.get(PLAN)!;
+    h.views.set(PLAN, { ...view, plan: { ...view.plan, blueprintRevision: 4 }, blueprint: {
+      planId: PLAN, revision: 4, createdAt: 't', format: 2,
+      document: { flow: { lanes: [], steps: [] } } as unknown as Extract<PlanBlueprintJson, { format: 2 }>['document'],
+    } });
+    h.stream().onEvent({ type: 'plan' });
+    await h.settle();
+    expect(deck.update.mock.calls.at(-1)?.[1]).toBe(true);
+    expect(h.$('#plan-flow').hidden).toBe(false);
+    deck.mounts[0]!.options.onShowFlow();
+    expect([deck.destroy.mock.calls.length, h.$('#plan-deck-layer').hidden]).toEqual([1, true]);
+    expect(document.activeElement).toBe(h.$('#plan-flow'));
+    // Opened again, it knows the flow is drawn.
+    h.$<HTMLButtonElement>('#plan-deck-open').click();
+    expect(deck.mounts[1]!.options.hasFlow).toBe(true);
+  });
+
+  it('lets go of the last plan\'s Blueprint as soon as another plan is chosen, before that plan is read', async () => {
+    const dispose = vi.fn();
+    const sections = (mount: HTMLElement) => ({ update: () => { mount.textContent = 'Pantry Pal drawn'; }, dispose });
+    const h = harness({ blueprintParts: { sections } });
+    await h.view.start();
+    const slow = gate<PlanViewJson>();
+    h.client.view.mockImplementationOnce(async () => slow.promise);
+    const showing = h.view.show(OTHER);
+    expect([dispose.mock.calls.length, h.text('#plan-sections')]).toEqual([1, BLUEPRINT_EMPTY_TEXT]);
+    slow.open(h.views.get(OTHER)!);
+    await showing;
+    expect(h.view.shownPlanId).toBe(OTHER);
   });
 
   it('closes the deck when another plan is shown', async () => {

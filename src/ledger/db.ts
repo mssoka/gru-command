@@ -1798,8 +1798,9 @@ export const MIGRATIONS: readonly Migration[] = [
     // key), and a keep lapses (its row goes) when the assumption's words
     // change. plan_messages.about is the step or assumption an owner
     // message was sent from, as JSON. plans.planner_read is what the plan's
-    // newest planner turn read of it (answers and marks, plus the answers
-    // she recorded in that turn) and plans.planner_dealt the same for the
+    // newest planner turn read of it (answers and marks, at the turn's start
+    // and at each of her own reads, plus the answers she recorded after it,
+    // and whether the turn still runs) and plans.planner_dealt the same for the
     // newest turn that ended well; plan_blueprints.knew is what a revision's
     // writer knew of the answers, so the view can say which answers changed
     // since the revision was drawn. All three are JSON; the Markdown rows of

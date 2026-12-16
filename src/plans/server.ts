@@ -17,6 +17,7 @@ type Log = (level: LogLevel, msg: string, fields?: Record<string, unknown>) => v
  *   GET  /api/plans                              every plan, newest change first
  *   POST /api/plans                              start a plan {name, repo?}
  *   GET  /api/plans/:id                          plan + current Blueprint + questions
+ *   GET  /api/plans/:id?for=planner              the same, read by the planner: during her turn it is her turn's read
  *   POST /api/plans/:id/archive                  close a plan for good
  *   POST /api/plans/:id/blueprint                write the Blueprint {document}
  *   GET  /api/plans/:id/blueprint/revisions      every revision, without content
@@ -39,6 +40,7 @@ export type PlanServerLedger = Pick<
   | 'createPlan'
   | 'listPlans'
   | 'getPlanView'
+  | 'plannerReadsPlan'
   | 'archivePlan'
   | 'recordPlanBlueprint'
   | 'listPlanBlueprints'
@@ -228,7 +230,11 @@ export function createPlanServer(options: PlanServerOptions): PlanServer {
     // Ids and keys go to the ledger as they are: an unknown one is not found.
     const planId = segments[0] ?? '';
     if (segments.length === 1 && method === 'GET') {
-      json(res, 200, ledger.getPlanView(planId));
+      // `?for=planner` is her read (the page never sends it): during her
+      // turn, what it shows is what she draws from.
+      const reader = new URL(req.url ?? '/', 'http://localhost').searchParams.get('for');
+      if (reader !== null && reader !== 'planner') throw new PlanError('plan_invalid', '"for" names who reads the plan, and only "planner" is one: the planner\'s turn sends it');
+      json(res, 200, reader === 'planner' && planner.turnOf(planId).state === 'thinking' ? ledger.plannerReadsPlan(planId) : ledger.getPlanView(planId));
       return;
     }
     if (segments.length === 2 && segments[1] === 'messages' && method === 'GET') {

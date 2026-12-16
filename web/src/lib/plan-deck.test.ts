@@ -154,13 +154,15 @@ describe('deck order', () => {
     expect(deckScreen(createDeck([])).kind).toBe('end');
   });
 
-  it('opens at the card it is asked to (a step\'s card in the Blueprint), waiting or answered, and refuses a key that is no card', () => {
+  it('opens at the card it is asked to (a step\'s card in the Blueprint), waiting or answered, and refuses a key that is no card it holds', () => {
     const answered = { ...DATA, status: 'answered' as const, answer: { kind: 'option' as const, optionId: 'local' }, answeredBy: 'owner' as const };
     expect(shownKey(createDeck([NEVER, WEB, DATA], {}, {}, 'never'))).toBe('never');
     const atAnswered = createDeck([answered, WEB, NEVER], {}, {}, 'data-storage');
     expect(shownKey(atAnswered)).toBe('data-storage');
     expect(deckScreen(atAnswered).kind).toBe('card');
-    expect(() => createDeck([NEVER], {}, {}, 'nothing')).toThrow('createDeck: startAt "nothing" is not one of the plan\'s cards');
+    expect(() => createDeck([NEVER], {}, {}, 'nothing')).toThrow('createDeck: startAt "nothing" is not a card the deck holds (one that waits or is answered)');
+    // A withdrawn card is no longer in the deck.
+    expect(() => createDeck([{ ...WEB, status: 'withdrawn' }, NEVER], {}, {}, WEB.key)).toThrow(`startAt "${WEB.key}" is not a card the deck holds`);
   });
 });
 

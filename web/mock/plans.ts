@@ -54,8 +54,9 @@ interface MockPlan {
   questions: PlanQuestionJson[];
   messages: PlanMessageJson[];
   partial: string;
-  /** Each answered card's answer and note, as JSON, as her newest turn read
-   * them (GC's planner read); null before her first turn. */
+  /** Each answered card's answer and note, as JSON, as her running turn
+   * last read them (GC's planner read, taken when she reads the plan); null
+   * while no turn of hers runs. */
   turnRead: Record<string, string> | null;
   /** The same, as the current revision's writer knew them (GC's `knew`). */
   knew: Record<string, string>;
@@ -71,6 +72,11 @@ let planSeq = 0;
  * promise is already settled, so the turn does not wait at all. */
 let hold: { readonly promise: Promise<void>; readonly release: () => void } | null = null;
 let failNext = false;
+/** In-process tests only: the next turn waits here, at its read or at its
+ * write, until released. */
+let pause: { readonly at: 'read' | 'write'; readonly reached: () => void; readonly promise: Promise<void> } | null = null;
+/** Every pause not yet released: a reset lets its turn go. */
+const pauseReleases = new Set<() => void>();
 /** Bumped by a reset: a turn from before it never writes again. */
 let generation = 0;
 const openStreams = new Set<() => void>();
@@ -185,7 +191,8 @@ function writeBlueprint(entry: MockPlan, sent: unknown): void {
     if (error instanceof BlueprintDocumentError) throw new Error(`the mock planner wrote a document GC would refuse: ${error.message}`);
     throw error;
   }
-  // What she knew when she wrote it: her turn's read (GC's planner read).
+  // What she knew when she wrote it: her turn's read (GC's planner read),
+  // or the answers as they stand for a write outside her turn.
   entry.knew = entry.turnRead ?? answersOf(entry);
   if (JSON.stringify(currentDocument(entry)) === JSON.stringify(document)) return;
   const revision = (entry.blueprint?.revision ?? 0) + 1;
@@ -197,13 +204,17 @@ function writeBlueprint(entry: MockPlan, sent: unknown): void {
 }
 
 function firstQuestions(entry: MockPlan): void {
-  const at = now();
-  const base = { planId: entry.record.id, status: 'open' as const, cardRevision: 1, answer: null, note: null, answeredBy: null, askedAt: at, answeredAt: null, parkedAt: null };
+  // Asked one after the other, a millisecond apart: the list's longest wait
+  // is the first card's.
+  const at = Date.parse(now());
+  const askedAt = (index: number): string => new Date(at + index).toISOString();
+  const base = { planId: entry.record.id, status: 'open' as const, cardRevision: 1, answer: null, note: null, answeredBy: null, answeredAt: null, parkedAt: null };
   entry.questions.push(
     {
       ...base,
       key: 'data-storage',
       seq: entry.questions.length + 1,
+      askedAt: askedAt(0),
       card: {
         kind: 'options',
         question: 'Where does the list live?',
@@ -222,6 +233,7 @@ function firstQuestions(entry: MockPlan): void {
       ...base,
       key: 'sign-in',
       seq: entry.questions.length + 2,
+      askedAt: askedAt(1),
       card: {
         kind: 'keep',
         question: 'How do you two sign in?',
@@ -254,18 +266,40 @@ async function say(entry: MockPlan, mine: number, reply: string): Promise<void> 
   }
 }
 
+/** Waits at `at` when an in-process test paused the turn there. */
+async function pauseAt(at: 'read' | 'write'): Promise<void> {
+  const paused = pause;
+  if (paused?.at !== at) return;
+  pause = null;
+  paused.reached();
+  await paused.promise;
+}
+
 /** One turn; true when a message sent while she replied is still owed. */
 async function runTurn(id: string, mine: number): Promise<boolean> {
   const entry = plans.get(id);
   if (entry === undefined) return false;
+  try {
+    return await serveTurn(entry, mine);
+  } finally {
+    // Her turn is over, well or not: a write after it is outside any turn.
+    entry.turnRead = null;
+  }
+}
+
+async function serveTurn(entry: MockPlan, mine: number): Promise<boolean> {
   entry.partial = '';
-  entry.turnRead = answersOf(entry);
   emit(entry, { type: 'turn', state: 'thinking', partial: '' });
   await say(entry, mine, 'Reading the plan first. ');
   if (mine !== generation) return false;
   entry.partial = '';
   emit(entry, { type: 'tool', name: 'Bash' });
   await wait(DELTA_MS * 3);
+  await pauseAt('read');
+  if (mine !== generation) return false;
+  // Her read of the plan: what she draws from (GC's `?for=planner`).
+  entry.turnRead = answersOf(entry);
+  await pauseAt('write');
   if (mine !== generation) return false;
   if (failNext) {
     // She stops before she writes anything: GC records why, the message stays owed.
@@ -296,10 +330,19 @@ async function runTurn(id: string, mine: number): Promise<boolean> {
     const reworded = new Map(heard
       .filter((message) => message.about?.kind === 'assumption' && message.about.intent === 'change')
       .map((message) => [message.about!.key, message.body.split('\n')[0]!.slice(0, 300)]));
+    // A dashed step whose card she has read an answer to is drawn as
+    // decided by it.
+    const read = entry.turnRead ?? {};
     writeBlueprint(entry, {
       ...current,
       sections: { ...current.sections, what: `${current.sections.what}\n\n**Notes from you:** ${notes}` },
       assumptions: current.assumptions.map((assumption) => ({ ...assumption, says: reworded.get(assumption.key) ?? assumption.says })),
+      flow: current.flow === null ? null : {
+        ...current.flow,
+        steps: current.flow.steps.map((step) => (step.unsure !== null && step.unsure in read
+          ? { ...step, unsure: null, decidedBy: [...step.decidedBy, step.unsure] }
+          : step)),
+      },
     });
   }
   emit(entry, { type: 'plan' });
@@ -399,18 +442,7 @@ async function handle(req: IncomingMessage, res: ServerResponse, url: URL): Prom
   else req.resume();
   if (segments.length === 0) {
     if (method === 'GET') {
-      const list = [...plans.values()]
-        .map((entry): PlanSummaryJson => {
-          const waiting = entry.record.status === 'archived' ? [] : entry.questions.filter((question) => question.status === 'open');
-          return {
-            ...entry.record,
-            openQuestions: waiting.length,
-            oldestWaitingAt: waiting.map((question) => question.askedAt).sort()[0] ?? null,
-            shape: entry.blueprint?.format === 2 ? entry.blueprint.document.shape : null,
-          };
-        })
-        .sort((a, b) => (a.updatedAt < b.updatedAt ? 1 : a.updatedAt > b.updatedAt ? -1 : 0));
-      json(res, 200, { plans: list });
+      json(res, 200, { plans: listPlanSummaries() });
       return;
     }
     const name = text(body['name'], 'plan name', 80);
@@ -534,6 +566,40 @@ async function handle(req: IncomingMessage, res: ServerResponse, url: URL): Prom
   throw new Refusal(404, 'not_found', url.pathname);
 }
 
+/** Every plan as `GET /api/plans` lists it, newest change first: the
+ * board's mock reads the plans' state from here too. */
+export function listPlanSummaries(): readonly PlanSummaryJson[] {
+  return [...plans.values()]
+    .map((entry): PlanSummaryJson => {
+      const waiting = entry.record.status === 'archived' ? [] : entry.questions.filter((question) => question.status === 'open');
+      return {
+        ...entry.record,
+        openQuestions: waiting.length,
+        oldestWaitingAt: waiting.map((question) => question.askedAt).sort()[0] ?? null,
+        shape: entry.blueprint?.format === 2 ? entry.blueprint.document.shape : null,
+      };
+    })
+    .sort((a, b) => (a.updatedAt < b.updatedAt ? 1 : a.updatedAt > b.updatedAt ? -1 : 0));
+}
+
+/** In-process tests only: the next turn stops at `at` ('read': before she
+ * reads the plan; 'write': after, before she writes) until `release`;
+ * `reached` resolves when it got there. */
+export function pausePlanTurn(at: 'read' | 'write'): { readonly reached: Promise<void>; readonly release: () => void } {
+  let reached: () => void = () => undefined;
+  let release: () => void = () => undefined;
+  const got = new Promise<void>((resolve) => { reached = resolve; });
+  const promise = new Promise<void>((resolve) => {
+    release = () => {
+      pauseReleases.delete(release);
+      resolve();
+    };
+  });
+  pauseReleases.add(release);
+  pause = { at, reached, promise };
+  return { reached: got, release };
+}
+
 /** Claim the request when it is a plan route; false lets the mock go on. */
 export function handlePlanRequest(req: IncomingMessage, res: ServerResponse, url: URL, token: string): boolean {
   if (url.pathname !== PREFIX && !url.pathname.startsWith(`${PREFIX}/`)) return false;
@@ -583,4 +649,6 @@ export function resetPlans(): void {
   failNext = false;
   hold?.release();
   hold = null;
+  pause = null;
+  for (const release of [...pauseReleases]) release();
 }

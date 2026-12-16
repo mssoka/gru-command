@@ -11,6 +11,7 @@ import {
   type PlanQuestion,
   type PlanRecord,
   type PlanView,
+  type PlanViewQuestion,
 } from '../ledger/plans.js';
 import type { LogLevel } from '../logger.js';
 import { isRefusedReasonCharacter } from '../notifications/owner-language.js';
@@ -76,7 +77,7 @@ export type PlanStreamEvent =
 
 export type PlannerLedger = Pick<
   LedgerApi,
-  'addPlanOwnerMessage' | 'pendingPlanMessages' | 'listPlanMessages' | 'getPlanView' | 'beginPlannerTurn' | 'recordPlannerReply' | 'recordPlanNotice'
+  'addPlanOwnerMessage' | 'pendingPlanMessages' | 'listPlanMessages' | 'getPlanView' | 'beginPlannerTurn' | 'endPlannerTurn' | 'recordPlannerReply' | 'recordPlanNotice'
 >;
 
 export interface PlannerOptions {
@@ -149,6 +150,34 @@ export interface PlannerPromptInput {
   /** What the owner marked or unmarked in the Blueprint since that same
    * read. Marks start no turn. */
   readonly marks?: readonly PlanMarkNews[];
+  /** The answers the current revision was not drawn from: listed on every
+   * turn until she writes the Blueprint again. */
+  readonly stale?: readonly PlanStaleAnswer[];
+}
+
+/** A card whose answer the current revision was not drawn from, and the
+ * steps drawn on it. */
+export interface PlanStaleAnswer {
+  readonly question: PlanViewQuestion;
+  /** The steps whose `decidedBy` names the card. */
+  readonly steps: readonly string[];
+  /** The dashed steps whose `unsure` names it. */
+  readonly waiting: readonly string[];
+}
+
+/** Every card of the view whose answer the current revision was not drawn
+ * from (`changedSinceBlueprint`), with the steps that rest or wait on it. */
+export function staleAnswers(view: PlanView): readonly PlanStaleAnswer[] {
+  const steps = view.blueprint?.format === 2 ? view.blueprint.document.flow?.steps ?? [] : [];
+  return view.questions.filter((question) => question.changedSinceBlueprint).map((question) => ({
+    question,
+    steps: steps.filter((step) => step.decidedBy.includes(question.key)).map((step) => step.id),
+    waiting: steps.filter((step) => step.unsure === question.key).map((step) => step.id),
+  }));
+}
+
+function stepNames(ids: readonly string[]): string {
+  return ids.map((id) => `"${id}"`).join(', ');
 }
 
 /** A mark the owner made or took off since her last turn that ended well. */
@@ -202,8 +231,8 @@ export function buildPlannerPrompt(input: PlannerPromptInput): string {
     '',
     `GC is at ${ops.baseUrl}. Its token is the [auth] token in the config file. Read it into a variable at the start of every command that calls GC (a variable does not last from one command to the next), and never print it:`,
     `  TOKEN=$(sed -n '/^\\[auth\\]/,/^\\[/s/^token = "\\([^"]*\\)".*/\\1/p' ${config})`,
-    `  curl -sS -w '\\nHTTP %{http_code}\\n' -H "Authorization: Bearer $TOKEN" ${url}`,
-    `That call reads the plan (its Blueprint is at revision ${plan.blueprintRevision}). Make it before anything else.`,
+    `  curl -sS -w '\\nHTTP %{http_code}\\n' -H "Authorization: Bearer $TOKEN" '${url}?for=planner'`,
+    `That call reads the plan (its Blueprint is at revision ${plan.blueprintRevision}). Make it before anything else, and make it again, as it is, whenever you read the plan: GC takes what it shows you as what you draw from.`,
   ];
   if (input.recap.length > 0) {
     lines.push('', 'Earlier in this conversation (oldest first):');
@@ -220,6 +249,21 @@ export function buildPlannerPrompt(input: PlannerPromptInput): string {
       lines.push(`- ${question.key}${by}:`, quoted(describePlanAnswer(question.card, question.answer)));
       if (question.note !== null) lines.push('  with the note:', quoted(question.note));
     }
+  }
+  const stale = input.stale ?? [];
+  if (stale.length > 0) {
+    lines.push('', `Answers the Blueprint (revision ${plan.blueprintRevision}) was not drawn from. GC lists them on every turn until you write the Blueprint again:`);
+    for (const { question, steps, waiting } of stale) {
+      if (question.answer === null) continue;
+      lines.push(`- ${question.key} now reads:`, quoted(describePlanAnswer(question.card, question.answer)));
+      if (question.note !== null) lines.push('  with the note:', quoted(question.note));
+      if (steps.length > 0) {
+        lines.push(`  The steps ${stepNames(steps)} rest on it. These steps were drawn from an older answer: redraw them, or send the Blueprint again unchanged if they still hold.`);
+      }
+      if (waiting.length > 0) lines.push(`  The dashed steps ${stepNames(waiting)} wait on it, and it is answered now: draw them as decided.`);
+      if (steps.length === 0 && waiting.length === 0) lines.push('  No step rests on it: fold it in where it belongs, or send the Blueprint again unchanged if it changes nothing.');
+    }
+    lines.push('Writing the Blueprint, changed or sent again as it is, records the answers you read as the ones it is drawn from.');
   }
   const marks = input.marks ?? [];
   if (marks.length > 0) {
@@ -351,9 +395,35 @@ export function createPlanner(options: PlannerOptions): Planner {
 
     const history = ledger.listPlanMessages(planId);
     const owedIds = new Set(owed.map((message) => message.id));
-    // The turn's read is recorded as it is given: the next turn lists what
-    // changed after it, and what she writes records what she knew.
+    // The turn's read is recorded as it is given, and again when she reads
+    // the plan herself: the next turn lists what changed after it, and what
+    // she writes records what she knew.
     const read = ledger.beginPlannerTurn(planId);
+    let endedWell = false;
+    try {
+      endedWell = await serveTurn(planId, read, { owed, history, owedIds, through, handle });
+      return endedWell && ledger.pendingPlanMessages(planId).length > 0;
+    } finally {
+      // A turn that did not end with a reply dealt with nothing, and what is
+      // written after it is outside any turn.
+      if (!endedWell) {
+        try {
+          ledger.endPlannerTurn(planId);
+        } catch (error) {
+          log('error', 'plan turn could not be ended', { plan_id: planId, error: String(error) });
+        }
+      }
+    }
+  }
+
+  /** The turn itself, once its read is recorded. Returns true when it ended
+   * with her reply recorded. */
+  async function serveTurn(
+    planId: string,
+    read: { readonly view: PlanView; readonly dealt: PlannerRead | null },
+    context: { readonly owed: readonly PlanMessage[]; readonly history: readonly PlanMessage[]; readonly owedIds: ReadonlySet<number>; readonly through: number; readonly handle: AgentHandle },
+  ): Promise<boolean> {
+    const { owed, history, owedIds, through, handle } = context;
     const since = changedSinceRead(read.view, read.dealt);
     const fresh = served === null || served.handleId !== handle.id || served.planId !== planId;
     const prompt = buildPlannerPrompt({
@@ -364,6 +434,7 @@ export function createPlanner(options: PlannerOptions): Planner {
       answered: since.answered,
       questions: read.view.questions,
       marks: since.marks,
+      stale: staleAnswers(read.view),
     });
     // One card's question gets its answer on that card.
     const about = owed.every((message) => message.questionKey === owed[0]!.questionKey) ? owed[0]!.questionKey : null;
@@ -407,7 +478,7 @@ export function createPlanner(options: PlannerOptions): Planner {
     served = compacted ? null : { handleId: handle.id, planId };
     const reply = ledger.recordPlannerReply(planId, { text: replyText(turn.partial), throughMessageId: through, questionKey: about });
     if (reply === null) notice(planId, 'Margo finished without a reply. The Blueprint and the questions show what she changed.');
-    return ledger.pendingPlanMessages(planId).length > 0;
+    return true;
   }
 
   return {

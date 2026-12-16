@@ -245,6 +245,7 @@ import {
   blueprintWriteDocument,
   countOpenQuestions,
   deleteMark,
+  endPlannerRead,
   describePlanAnswer,
   insertBlueprint,
   insertMessage,
@@ -271,6 +272,7 @@ import {
   selectMark,
   selectMarks,
   selectMessages,
+  selectNewestDeliveredOwnerMessageAt,
   selectPlan,
   selectPlannerReads,
   selectPlanSummaries,
@@ -14628,19 +14630,50 @@ export class LedgerApi {
 
   /**
    * A planner turn of this plan begins: what it is given is recorded as the
-   * turn's read (every answered card and the owner's marks), and the answers
-   * she records during the turn are added to it. Returns the view the turn
-   * reads and the read of the newest turn that ended well (null before one
-   * did): the prompt lists what changed between the two.
+   * turn's read (every answered card and the owner's marks) until she reads
+   * the plan herself (`plannerReadsPlan`), and the answers she records
+   * during the turn are added to it. Returns the view the turn is given and
+   * the read of the newest turn that ended well: the prompt lists what
+   * changed between the two. Before any turn ended well that read is null,
+   * except on a plan phase 1 served (a turn of it delivered an owner
+   * message): there it holds the cards answered by the time the owner wrote
+   * the newest delivered message, which phase 1's turns treated as dealt
+   * with.
    */
   beginPlannerTurn(id: string): { readonly view: PlanView; readonly dealt: PlannerRead | null } {
     return this.transaction(() => {
       const view = this.getPlanView(id);
       const { read, dealt } = selectPlannerReads(this.db, id);
-      const marked = (kind: PlanMark['kind']): Record<string, string> =>
-        Object.fromEntries(view.marks.filter((mark) => mark.kind === kind).map((mark) => [mark.key, mark.text]));
-      updatePlannerRead(this.db, id, { turn: (read?.turn ?? 0) + 1, answers: knownAnswers(view.questions), kept: marked('kept'), starred: marked('starred') });
-      return { view, dealt };
+      updatePlannerRead(this.db, id, { ...this.plannerReadOf(view), turn: (read?.turn ?? 0) + 1, running: true });
+      return { view, dealt: dealt ?? this.phaseOneDealt(id, view) };
+    });
+  }
+
+  /**
+   * The planner reads the plan during her turn (`GET /api/plans/:id?for=planner`):
+   * the view she is given replaces the turn's read, since it is what she
+   * draws from, and the answers she records after it are added to it.
+   * Outside a running turn it only reads.
+   */
+  plannerReadsPlan(id: string): PlanView {
+    return this.transaction(() => {
+      const view = this.getPlanView(id);
+      const { read } = selectPlannerReads(this.db, id);
+      if (read?.running === true) updatePlannerRead(this.db, id, { ...read, ...this.plannerReadOf(view) });
+      return view;
+    });
+  }
+
+  /**
+   * A planner turn ended without a reply (it failed, or GC stopped): it
+   * dealt with nothing, so the next turn lists the same news again, and a
+   * write after it is outside any turn. A turn that ended with a reply ends
+   * in `recordPlannerReply`; ending a turn that is not running is a no-op.
+   */
+  endPlannerTurn(id: string): void {
+    this.transaction(() => {
+      this.requirePlan(id);
+      endPlannerRead(this.db, id);
     });
   }
 
@@ -14983,7 +15016,8 @@ export class LedgerApi {
     return this.transaction(() => {
       this.requirePlan(id);
       markMessagesDelivered(this.db, id, input.throughMessageId, now);
-      // The turn ended well: what it read is what she has dealt with.
+      // The turn ended well, even with nothing to say: what it read is what
+      // she has dealt with, and it runs no more.
       updatePlannerDealt(this.db, id);
       const text = input.text.trim();
       if (text === '') return null;
@@ -15015,11 +15049,28 @@ export class LedgerApi {
   }
 
   /** What a revision written now knows of the answers: the read of the
-   * plan's newest planner turn, or the answers as they stand when no turn
-   * ever read the plan (a write from GC's own tools or tests). */
+   * running planner turn, or the answers as they stand when no turn runs
+   * (a write from GC's own tools or tests). */
   private writerKnowledge(id: string): BlueprintKnowledge {
     const { read } = selectPlannerReads(this.db, id);
-    return read === null ? { turn: null, answers: knownAnswers(selectQuestions(this.db, id)) } : { turn: read.turn, answers: read.answers };
+    return read?.running === true ? { turn: read.turn, answers: read.answers } : { turn: null, answers: knownAnswers(selectQuestions(this.db, id)) };
+  }
+
+  /** The answers and marks of a view, as a turn's read records them. */
+  private plannerReadOf(view: PlanView): Pick<PlannerRead, 'answers' | 'kept' | 'starred'> {
+    const marked = (kind: PlanMark['kind']): Record<string, string> =>
+      Object.fromEntries(view.marks.filter((mark) => mark.kind === kind).map((mark) => [mark.key, mark.text]));
+    return { answers: knownAnswers(view.questions), kept: marked('kept'), starred: marked('starred') };
+  }
+
+  /** What a plan phase 1 served has been dealt with, by phase 1's rule: the
+   * cards answered by the time the owner wrote the newest message a turn
+   * delivered. Phase 1 kept no marks. Null for a plan no turn served. */
+  private phaseOneDealt(id: string, view: PlanView): PlannerRead | null {
+    const delivered = selectNewestDeliveredOwnerMessageAt(this.db, id);
+    if (delivered === null) return null;
+    const answered = view.questions.filter((question) => question.answeredAt !== null && question.answeredAt <= delivered);
+    return { turn: 0, answers: knownAnswers(answered), kept: {}, starred: {} };
   }
 
   /** A document revision's knowledge; every one has it. */
@@ -15033,7 +15084,7 @@ export class LedgerApi {
    * a revision that turn wrote. */
   private plannerKnows(id: string, key: string, known: KnownAnswer): void {
     const { read } = selectPlannerReads(this.db, id);
-    if (read === null) return;
+    if (read?.running !== true) return;
     updatePlannerRead(this.db, id, { ...read, answers: { ...read.answers, [key]: known } });
     const plan = this.requirePlan(id);
     const current = plan.blueprintRevision === 0 ? null : selectBlueprint(this.db, id, plan.blueprintRevision);

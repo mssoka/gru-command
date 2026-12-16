@@ -226,8 +226,8 @@ export function createDeck(
   notices: Readonly<Record<string, CardNotice>> = {},
   startAt: string | null = null,
 ): PlanDeckState {
-  if (startAt !== null && !questions.some((question) => question.key === startAt)) {
-    throw new PlanDeckError(`createDeck: startAt "${startAt}" is not one of the plan's cards`);
+  if (startAt !== null && !questions.some((question) => question.key === startAt && question.status !== 'withdrawn')) {
+    throw new PlanDeckError(`createDeck: startAt "${startAt}" is not a card the deck holds (one that waits or is answered)`);
   }
   checkQuestions(questions);
   // A line about an incomplete answer is for the sitting it was made in.

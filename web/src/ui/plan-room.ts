@@ -914,6 +914,8 @@ export class PlanRoomView {
       drafts: this.closedDecks.get(planId)?.drafts() ?? {},
       notices: this.closedDecks.get(planId)?.notices() ?? {},
       ...(startAt === null ? {} : { startAt }),
+      hasFlow: this.blueprint.drawsFlow(view.blueprint),
+      onShowFlow: () => this.showFlow(),
       onAnswer: async (question, answer, note) => {
         await this.cardWrite(planId, () => this.client.answer(planId, question.key, { answer, note, cardRevision: question.cardRevision }));
       },
@@ -968,6 +970,17 @@ export class PlanRoomView {
       throw error;
     }
     if (planId === this.planId) await this.refresh();
+  }
+
+  /** The deck's way to the diagram: close it and put "How it works" in
+   * view, with the focus on it. */
+  private showFlow(): void {
+    this.closeDeck();
+    const flow = this.blueprint.flowMount;
+    if (flow.hidden) return;
+    flow.tabIndex = -1;
+    flow.scrollIntoView?.({ block: 'start' });
+    flow.focus({ preventScroll: true });
   }
 
   private closeDeck(): void {
@@ -1147,8 +1160,8 @@ export class PlanRoomView {
       revision: (revision) => this.client.blueprint(planId, revision),
       openDeckAt: (cardKey) => {
         if (planId !== this.planId) return;
-        if (!(this.view?.questions ?? []).some((question) => question.key === cardKey)) {
-          throw new Error(`openDeckAt: "${cardKey}" is not a card of the plan shown`);
+        if (!(this.view?.questions ?? []).some((question) => question.key === cardKey && question.status !== 'withdrawn')) {
+          throw new Error(`openDeckAt: "${cardKey}" is not a card the deck holds: no card of the plan shown that waits or is answered`);
         }
         this.openDeck(cardKey);
       },
@@ -1171,7 +1184,7 @@ export class PlanRoomView {
         : waiting.map((question) => this.waitingRow(question, planning))),
     );
     this.deckButton.hidden = waiting.length === 0 || !planning;
-    this.deck?.update(view.questions);
+    this.deck?.update(view.questions, this.blueprint.drawsFlow(view.blueprint));
     const decided = view.questions.filter((question) => question.status === 'answered').sort((a, b) => a.seq - b.seq);
     this.decidedHead.hidden = decided.length === 0;
     this.decidedList.replaceChildren(...decided.map((question) => this.decidedRow(question)));

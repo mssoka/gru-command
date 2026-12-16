@@ -50,8 +50,9 @@ export interface BlueprintActions {
   revision(revision: number): Promise<PlanBlueprintJson>;
   /** Put the question deck up at this card (a card that waits, or one
    * answered or put aside, to see it). Nothing happens while the plan is
-   * archived or the deck is already up; a key that is no card of the plan
-   * is a page bug, and throws. */
+   * archived or the deck is already up; a key that is no card the deck
+   * holds (none of the plan's, or a withdrawn one) is a page bug, and
+   * throws. */
   openDeckAt(cardKey: string): void;
 }
 
@@ -97,6 +98,9 @@ export interface PlanBlueprintHost {
   render(view: Omit<BlueprintView, 'blueprint'> & { readonly blueprint: PlanBlueprintJson | null }): void;
   /** The empty Blueprint, while no plan is read yet; the parts are let go. */
   showEmpty(): void;
+  /** Whether `render` draws this revision's flow diagram: it has a flow,
+   * and a part draws one. */
+  drawsFlow(blueprint: PlanBlueprintJson | null): boolean;
 }
 
 export const BLUEPRINT_EMPTY_TEXT = `No Blueprint yet. ${PLANNER_NAME} writes it from your conversation: why and who, what done looks like, the requirements, and how it is built.`;
@@ -145,11 +149,14 @@ export function mountPlanBlueprint(root: HTMLElement, parts: PlanBlueprintParts 
     sectionsMount.replaceChildren(el('p', 'plan-doc__empty', BLUEPRINT_EMPTY_TEXT));
   };
   showEmpty();
+  const drawsFlow = (blueprint: PlanBlueprintJson | null): boolean =>
+    parts.flow !== undefined && blueprint?.format === 2 && blueprint.document.flow !== null;
 
   return {
     flowMount,
     sectionsMount,
     showEmpty,
+    drawsFlow,
     render(input): void {
       const blueprint = input.blueprint;
       if (blueprint === null) {
@@ -162,8 +169,7 @@ export function mountPlanBlueprint(root: HTMLElement, parts: PlanBlueprintParts 
         shownPlan = input.plan.id;
       }
       const view: BlueprintView = { ...input, blueprint };
-      const drawsFlow = parts.flow !== undefined && blueprint.format === 2 && blueprint.document.flow !== null;
-      if (!drawsFlow) dropFlow();
+      if (!drawsFlow(blueprint)) dropFlow();
       else {
         flowMount.hidden = false;
         flowPart ??= parts.flow!(flowMount);

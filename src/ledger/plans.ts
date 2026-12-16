@@ -218,11 +218,13 @@ export interface KnownAnswer {
 }
 
 /**
- * What a planner turn read of its plan when it began: every answered card's
- * answer and note, and the owner's marks. The answers she records herself
- * during the turn (`settle`) are added as she records them. The turn's
- * prompt lists what changed since the read of the last turn that ended
- * well, and a revision she writes records what its turn knew.
+ * What a planner turn read of its plan: every answered card's answer and
+ * note, and the owner's marks. It is taken when the turn begins, and taken
+ * again each time she reads the plan herself during the turn (her read sends
+ * `?for=planner`); the answers she records herself during the turn
+ * (`settle`) are added as she records them. The turn's prompt lists what
+ * changed since the read of the last turn that ended well, and a revision
+ * she writes records what its turn knew.
  */
 export interface PlannerRead {
   /** Counts the plan's planner turns, from 1. */
@@ -234,9 +236,16 @@ export interface PlannerRead {
   readonly starred: Readonly<Record<string, string>>;
 }
 
+/** The newest planner turn's read, and whether that turn still runs. */
+export interface PlannerTurnRead extends PlannerRead {
+  /** True from the turn's start until GC sees it end, well or not. */
+  readonly running: boolean;
+}
+
 /** What a revision's writer knew of the cards' answers: the read of the
- * turn that wrote it (`turn`), or, for a write outside any planner turn,
- * which only GC's own tools and tests make, the answers as they stood. */
+ * turn that wrote it (`turn`), or, for a write outside any running planner
+ * turn, which only GC's own tools and tests make, the answers as they
+ * stood. */
 export interface BlueprintKnowledge {
   readonly turn: number | null;
   readonly answers: Readonly<Record<string, KnownAnswer>>;
@@ -705,21 +714,41 @@ export function updateBlueprintKnowledge(db: DatabaseSync, planId: string, revis
 
 /** The read of the plan's newest planner turn (`read`), and of the newest
  * one that ended well (`dealt`); null before there was one. */
-export function selectPlannerReads(db: DatabaseSync, planId: string): { readonly read: PlannerRead | null; readonly dealt: PlannerRead | null } {
+export function selectPlannerReads(db: DatabaseSync, planId: string): { readonly read: PlannerTurnRead | null; readonly dealt: PlannerRead | null } {
   const row = db.prepare('SELECT planner_read, planner_dealt FROM plans WHERE id = ?').get(planId) as Row | undefined;
   if (row === undefined) throw new Error(`plans row "${planId}" is gone`);
-  const read = (value: unknown, column: string): PlannerRead | null =>
-    value === null || value === undefined ? null : jsonObject(value, column) as unknown as PlannerRead;
-  return { read: read(row['planner_read'], 'plans.planner_read'), dealt: read(row['planner_dealt'], 'plans.planner_dealt') };
+  const read = (value: unknown, column: string): Record<string, unknown> | null =>
+    value === null || value === undefined ? null : jsonObject(value, column);
+  const turnRead = read(row['planner_read'], 'plans.planner_read');
+  if (turnRead !== null && typeof turnRead['running'] !== 'boolean') throw new Error(`plans.planner_read of "${planId}" does not say whether its turn runs`);
+  return {
+    read: turnRead as unknown as PlannerTurnRead | null,
+    dealt: read(row['planner_dealt'], 'plans.planner_dealt') as unknown as PlannerRead | null,
+  };
 }
 
-export function updatePlannerRead(db: DatabaseSync, planId: string, read: PlannerRead): void {
+export function updatePlannerRead(db: DatabaseSync, planId: string, read: PlannerTurnRead): void {
   db.prepare('UPDATE plans SET planner_read = ? WHERE id = ?').run(JSON.stringify(read), planId);
 }
 
-/** The newest turn ended well: what it read is what she has dealt with. */
+/** The running turn ended well: what it read is what she has dealt with. */
 export function updatePlannerDealt(db: DatabaseSync, planId: string): void {
-  db.prepare('UPDATE plans SET planner_dealt = planner_read WHERE id = ? AND planner_read IS NOT NULL').run(planId);
+  db.prepare(`UPDATE plans SET planner_dealt = json_remove(planner_read, '$.running'), planner_read = json_set(planner_read, '$.running', json('false'))
+    WHERE id = ? AND json_extract(planner_read, '$.running') = 1`).run(planId);
+}
+
+/** The running turn ended without a reply: it dealt with nothing. */
+export function endPlannerRead(db: DatabaseSync, planId: string): void {
+  db.prepare(`UPDATE plans SET planner_read = json_set(planner_read, '$.running', json('false'))
+    WHERE id = ? AND json_extract(planner_read, '$.running') = 1`).run(planId);
+}
+
+/** When the owner wrote the newest message a planner turn delivered (null
+ * before one did): phase 1 listed the cards answered after it. */
+export function selectNewestDeliveredOwnerMessageAt(db: DatabaseSync, planId: string): string | null {
+  const row = db.prepare(`SELECT created_at FROM plan_messages WHERE plan_id = ? AND author = 'owner' AND delivered_at IS NOT NULL ORDER BY id DESC LIMIT 1`)
+    .get(planId) as Row | undefined;
+  return row === undefined ? null : text(row['created_at'], 'plan_messages.created_at');
 }
 
 /** Every answered card's answer and note, by key. */

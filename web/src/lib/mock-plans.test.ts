@@ -13,7 +13,7 @@ import { PlanStreamParser, type PlanStreamEventJson } from './plan-client.js';
 const TOKEN = 'mock-plans-test-token';
 // Her words come 1 ms apart instead of 40: the order, not the pace, is tested.
 process.env['GRU_MOCK_PLAN_DELTA_MS'] = '1';
-const { handlePlanRequest, planControl, resetPlans } = await import('../../mock/plans.js');
+const { handlePlanRequest, listPlanSummaries, pausePlanTurn, planControl, resetPlans } = await import('../../mock/plans.js');
 
 let server: Server;
 let base = '';
@@ -154,8 +154,12 @@ describe('the mock planner (#693)', () => {
       (await call<View>('GET', `/api/plans/${planId}`)).questions.map((question) => [question.key, question.changedSinceBlueprint]);
     expect(await changed()).toEqual([['data-storage', false], ['sign-in', false]]);
     const { plans } = await call<{ plans: readonly { id: string; shape: string | null; oldestWaitingAt: string | null }[] }>('GET', '/api/plans');
-    const asked = (await call<View>('GET', `/api/plans/${planId}`)).questions[0]!.askedAt;
-    expect(plans.find((plan) => plan.id === planId)).toMatchObject({ shape: 'drafting', oldestWaitingAt: asked });
+    const [first, second] = (await call<View>('GET', `/api/plans/${planId}`)).questions.map((question) => question.askedAt);
+    // Asked one after the other: the longest wait is the first card's.
+    expect(first! < second!).toBe(true);
+    expect(plans.find((plan) => plan.id === planId)).toMatchObject({ shape: 'drafting', oldestWaitingAt: first });
+    // The board's mock reads the same list.
+    expect(listPlanSummaries()).toEqual(plans);
     // She drew revision 1 before the owner answered: the answer is news to it.
     await call('POST', `/api/plans/${planId}/questions/data-storage/answer`, { answer: { kind: 'option', optionId: 'local' }, cardRevision: 1 });
     expect(await changed()).toEqual([['data-storage', true], ['sign-in', false]]);
@@ -165,6 +169,42 @@ describe('the mock planner (#693)', () => {
     // Her next revision read the answer, and reworded the kept assumption: the keep lapsed.
     expect(await changed()).toEqual([['data-storage', false], ['sign-in', false]]);
     expect((await call<View>('GET', `/api/plans/${planId}`)).marks).toEqual([]);
+  });
+
+  it('draws from what she read: an answer given before her read is drawn in, one given after it reads as changed since, as GC decides', async () => {
+    type View = { questions: readonly { key: string; changedSinceBlueprint: boolean }[]; blueprint: { revision: number; document: BlueprintDocument } };
+    const read = async (): Promise<View> => call<View>('GET', `/api/plans/${planId}`);
+    const step = async (id: string) => (await read()).blueprint.document.flow?.steps.find((entry) => entry.id === id);
+    const idle = async (revision: number) => {
+      await expect.poll(async () => (await call<Conversation>('GET', `/api/plans/${planId}/messages`)).turn.state, { timeout: 5_000 }).toBe('idle');
+      expect((await read()).blueprint.revision).toBe(revision);
+    };
+    const planId = await startPlan();
+    await call('POST', `/api/plans/${planId}/messages`, { text: 'A household app.' });
+    await idle(1);
+
+    // Answered while her turn began, before her read: she draws the dashed step as decided.
+    const beforeRead = pausePlanTurn('read');
+    await call('POST', `/api/plans/${planId}/messages`, { text: 'Go on.' });
+    await beforeRead.reached;
+    await call('POST', `/api/plans/${planId}/questions/sign-in/answer`, { answer: { kind: 'keep' }, cardRevision: 1 });
+    beforeRead.release();
+    await idle(2);
+    expect(await step('add')).toMatchObject({ unsure: null, decidedBy: ['sign-in'] });
+    expect((await read()).questions.map((question) => [question.key, question.changedSinceBlueprint])).toEqual([['data-storage', false], ['sign-in', false]]);
+    // The owner changes it after: the step was drawn from the older answer.
+    await call('POST', `/api/plans/${planId}/questions/sign-in/answer`, { answer: { kind: 'your-call' }, cardRevision: 1 });
+    expect((await read()).questions.map((question) => [question.key, question.changedSinceBlueprint])).toEqual([['data-storage', false], ['sign-in', true]]);
+
+    // Answered after her read, before her write: she did not see it.
+    const afterRead = pausePlanTurn('write');
+    await call('POST', `/api/plans/${planId}/messages`, { text: 'And the list?' });
+    await afterRead.reached;
+    await call('POST', `/api/plans/${planId}/questions/data-storage/answer`, { answer: { kind: 'option', optionId: 'local' }, cardRevision: 1 });
+    afterRead.release();
+    await idle(3);
+    expect(await step('save')).toMatchObject({ unsure: 'data-storage', decidedBy: [] });
+    expect((await read()).questions.map((question) => [question.key, question.changedSinceBlueprint])).toEqual([['data-storage', true], ['sign-in', false]]);
   });
 
   it('answers a message sent while she replies in a turn of its own, as the real planner does', async () => {
