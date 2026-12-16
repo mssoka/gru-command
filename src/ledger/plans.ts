@@ -50,10 +50,14 @@ export type { BlueprintRevisionInfo, PlanMark, PlanMarkKind, PlanMessageAbout } 
 export const PLAN_STATUSES = ['planning', 'archived'] as const;
 export type PlanStatus = (typeof PLAN_STATUSES)[number];
 
-export const PLAN_CARD_KINDS = ['options', 'keep', 'open'] as const;
+export const PLAN_CARD_KINDS = ['options', 'keep', 'open', 'conflict'] as const;
 /** `options`: pick one of 2-4. `keep`: the planner assumed something; keep
- * it or change it. `open`: the owner's own words. */
+ * it or change it. `open`: the owner's own words. `conflict`: a heist found
+ * the plan can't be built as it says (#693 phase 6); GC puts it in the deck
+ * from the report, never the planner's ask. */
 export type PlanCardKind = (typeof PLAN_CARD_KINDS)[number];
+/** The kinds the planner asks. */
+export const PLAN_ASKED_CARD_KINDS = ['options', 'keep', 'open'] as const;
 
 export const PLAN_QUESTION_STATUSES = ['open', 'answered', 'withdrawn'] as const;
 export type PlanQuestionStatus = (typeof PLAN_QUESTION_STATUSES)[number];
@@ -99,7 +103,8 @@ export type PlanErrorCode =
   | 'blueprint_not_found'
   | 'blueprint_changed'
   | 'blueprint_agreed'
-  | 'card_in_blueprint';
+  | 'card_in_blueprint'
+  | 'conflict_card';
 
 const PLAN_ERROR_STATUS: Readonly<Record<PlanErrorCode, number>> = {
   plan_invalid: 400,
@@ -116,6 +121,7 @@ const PLAN_ERROR_STATUS: Readonly<Record<PlanErrorCode, number>> = {
   blueprint_changed: 409,
   blueprint_agreed: 409,
   card_in_blueprint: 409,
+  conflict_card: 409,
 };
 
 /** A refused plan write. `code` is the stable machine name a caller branches
@@ -235,7 +241,32 @@ export interface PlanCard {
   readonly recommendation: string | null;
   /** `keep` cards only: the thing the planner assumed. */
   readonly keep: string | null;
+  /** `conflict` cards only: the facts GC took from the plan and the report.
+   * A card's JSON is read back as stored, so a field later phases add (the
+   * `pictures` of phase 5) needs no change here. */
+  readonly conflict?: PlanConflictFacts;
 }
+
+/** What a conflict card stands on. GC writes all but the planner's two. */
+export interface PlanConflictFacts {
+  /** The part of the plan, by its id in the heist's briefing. */
+  readonly part: string;
+  /** The Blueprint version the first heist that ran into it was built from. */
+  readonly revision: number;
+  /** GC's own quote of that part in that version, never the report's. */
+  readonly planSays: string;
+  /** What happens while nobody answers, in GC's words. */
+  readonly ifNothing: string;
+  /** The planner's words of what is so; null until she read the report. */
+  readonly turnedOut: string | null;
+  /** The planner's judgement of whether the plan can be built as written;
+   * null until she read the report. When false, "Leave the plan as it is"
+   * is never her pick. */
+  readonly buildable: boolean | null;
+}
+
+/** The option GC adds to every conflict card, in fixed words. */
+export const CONFLICT_LEAVE_OPTION = 'leave';
 
 export type PlanAnswer =
   | { readonly kind: 'option'; readonly optionId: string }
@@ -463,7 +494,8 @@ export function parsePlanQuestion(value: unknown): PlanQuestionInput {
   if (!SLUG.test(key)) refuse(`question key "${key}" must be a lowercase slug (a-z, 0-9, hyphen), at most 64 characters`);
   const what = `question "${key}"`;
   const kind = raw['kind'];
-  if (kind !== 'options' && kind !== 'keep' && kind !== 'open') refuse(`${what} kind must be one of ${PLAN_CARD_KINDS.join(', ')}`);
+  if (kind === 'conflict') refuse(`${what}: a conflict card comes only from a heist's report, which GC puts in the deck; ask with kind ${PLAN_ASKED_CARD_KINDS.join(', ')}`);
+  if (kind !== 'options' && kind !== 'keep' && kind !== 'open') refuse(`${what} kind must be one of ${PLAN_ASKED_CARD_KINDS.join(', ')}`);
   const base = {
     question: plannerText(raw['question'], `${what} question`, 300),
     context: plannerText(raw['context'], `${what} context`, 600, true),
@@ -530,9 +562,13 @@ export function parsePlanAnswer(card: PlanCard, value: unknown): PlanAnswerInput
   const note = optionalText(raw['note'], 'note', PLAN_NOTE_MAX_CHARS, true);
   const answer = record(raw['answer'], 'answer');
   const kind = answer['kind'];
-  const allowed = card.kind === 'options' ? ['option', 'your-call'] : card.kind === 'keep' ? ['keep', 'change', 'your-call'] : ['text', 'your-call'];
+  // A conflict card: one of its options, or the owner's own words of how
+  // the plan changes; handing it back needs the planner's pick to stand.
+  const allowed = card.kind === 'options' ? ['option', 'your-call'] : card.kind === 'keep' ? ['keep', 'change', 'your-call']
+    : card.kind === 'conflict' ? ['option', 'change', ...(card.recommendedOption === null ? [] : ['your-call'])] : ['text', 'your-call'];
   if (typeof kind !== 'string' || !allowed.includes(kind)) {
-    refuse(`${card.kind === 'options' ? 'an options' : card.kind === 'keep' ? 'a keep' : 'an open'} card is answered with kind ${allowed.map((name) => `"${name}"`).join(' or ')}`);
+    const name = card.kind === 'options' ? 'an options' : card.kind === 'keep' ? 'a keep' : card.kind === 'conflict' ? 'a conflict' : 'an open';
+    refuse(`${name} card is answered with kind ${allowed.map((option) => `"${option}"`).join(' or ')}${card.kind === 'conflict' && card.recommendedOption === null ? ' (Margo has not picked yet, so there is no call to hand back)' : ''}`);
   }
   if (kind === 'option') {
     onlyKeys(answer, ['kind', 'optionId'], 'answer');
@@ -889,8 +925,16 @@ export function selectQuestions(db: DatabaseSync, planId: string): readonly Plan
   return (db.prepare('SELECT * FROM plan_questions WHERE plan_id = ? ORDER BY seq').all(planId) as Row[]).map(questionFromRow);
 }
 
+/** The deck's unanswered cards, against its eight: conflict cards are
+ * counted apart (`countOpenConflictCards`), so a conflict never waits
+ * behind parked questions and never fills the planner's deck. */
 export function countOpenQuestions(db: DatabaseSync, planId: string): number {
-  const row = db.prepare(`SELECT COUNT(*) AS n FROM plan_questions WHERE plan_id = ? AND status = 'open'`).get(planId) as Row;
+  const row = db.prepare(`SELECT COUNT(*) AS n FROM plan_questions WHERE plan_id = ? AND status = 'open' AND json_extract(card, '$.kind') <> 'conflict'`).get(planId) as Row;
+  return Number(row['n']);
+}
+
+export function countOpenConflictCards(db: DatabaseSync, planId: string): number {
+  const row = db.prepare(`SELECT COUNT(*) AS n FROM plan_questions WHERE plan_id = ? AND status = 'open' AND json_extract(card, '$.kind') = 'conflict'`).get(planId) as Row;
   return Number(row['n']);
 }
 

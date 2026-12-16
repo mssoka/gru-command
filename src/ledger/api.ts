@@ -245,6 +245,8 @@ import {
 } from './owner-approvals.js';
 import {
   blueprintWriteDocument,
+  CONFLICT_LEAVE_OPTION,
+  countOpenConflictCards,
   countOpenQuestions,
   deleteMark,
   endPlannerRead,
@@ -306,7 +308,24 @@ import {
   type PlanView,
   planBuildApprovalOf,
 } from './plans.js';
-import type { PlanBuildSource } from '../plans/build-slice.js';
+import { planBuildCapture, type PlanBuildSource } from '../plans/build-slice.js';
+import {
+  foldPlanConflicts,
+  jobPlanSlice,
+  parsePlanConflictReport,
+  partLabel,
+  partSays,
+  planConflictKey,
+  planConflictReportOf,
+  planSaysOf,
+  PLAN_CONFLICT_OPEN_MAX,
+  PLAN_CONFLICT_REPORTS_PER_JOB,
+  PlanConflictError,
+  type PlanConflict,
+  type PlanConflictOutcome,
+  type PlanConflictReport,
+  type PlanConflictReporter,
+} from '../plans/plan-conflict.js';
 import { BlueprintDocumentError, parseBlueprintDocument, type BlueprintDocument } from '../plans/blueprint-doc.js';
 
 const VERIFICATION_KIND = 'verification.completed';
@@ -14878,6 +14897,130 @@ export class LedgerApi {
   }
 
   /**
+   * A heist's report that its plan can't be built as written (#693 phase 6,
+   * src/plans/plan-conflict.ts), from its minion or from Gru for it. Checked
+   * against the job's frozen slice: the part must be one it was handed, with
+   * the bytes it was handed, and `says` a verbatim run of that part. One
+   * card per contradiction: a report on an open card's key joins it; a new
+   * one gets a card while fewer than PLAN_CONFLICT_OPEN_MAX are open, and
+   * otherwise waits in order for a place. The same report again is the one
+   * recorded.
+   */
+  reportPlanConflict(input: { readonly jobId: string; readonly by: PlanConflictReporter; readonly body: unknown }, now = nowIso()): PlanConflictOutcome {
+    return this.transaction(() => {
+      const job = this.getJobWithBriefing(input.jobId);
+      if (job === null) throw new PlanConflictError('plan_conflict_job', `there is no job "${input.jobId}"`);
+      if (isJobTerminal(job.status)) {
+        throw new PlanConflictError('plan_conflict_ended', `job "${job.id}" is ${job.status}: its work is over, so it reports nothing more about its plan`);
+      }
+      const slice = jobPlanSlice(job.briefing);
+      if (slice === null) {
+        throw new PlanConflictError('plan_conflict_not_plan',
+          `job "${job.id}" is not a heist of a plan: a conflict with its briefing goes in its completion report, for Gru`);
+      }
+      const report = parsePlanConflictReport(input.body);
+      const plan = this.requireOpenPlan(slice.planId);
+      const given = slice.parts.get(report.part);
+      if (given === undefined || report.part === 'blueprint') {
+        const parts = [...slice.parts.keys()].filter((part) => part !== 'blueprint');
+        throw new PlanConflictError('plan_conflict_part', `"${report.part}" is not a part of the plan this heist was handed; name one of: ${parts.join(', ')}`);
+      }
+      const snapshot = planBuildCapture(this.planBuildSource(slice.planId, slice.revision)).snapshots.find((part) => part.id === report.part);
+      if (snapshot === undefined || snapshot.sha256 !== given) {
+        throw new Error(`version ${slice.revision} of plan "${plan.name}" no longer gives the part "${report.part}" job "${job.id}" was handed: a stored version changed`);
+      }
+      if (!partSays(snapshot, report.says)) {
+        throw new PlanConflictError('plan_conflict_quote',
+          `"says" is not in ${partLabel(snapshot)} as this heist's briefing gives it: quote the plan's own words exactly (line breaks may differ), so the owner reads what it says`);
+      }
+      const key = planConflictKey(report.part, report.says);
+      const reports = this.listPlanConflictReports(plan.id);
+      const mine = reports.filter((earlier) => earlier.jobId === job.id);
+      const same = mine.find((earlier) => earlier.key === key && earlier.by === input.by && earlier.instead === report.instead &&
+        earlier.proof === report.proof && earlier.proposal === report.proposal);
+      if (same !== undefined) {
+        return { planId: plan.id, key, reportId: same.reportId, state: this.conflictState(plan.id, key), reportsLeft: PLAN_CONFLICT_REPORTS_PER_JOB - mine.length, again: true };
+      }
+      const card = selectQuestion(this.db, plan.id, key);
+      if (card !== null && card.status === 'answered' && card.answer !== null) {
+        throw new PlanConflictError('plan_conflict_decided',
+          `the owner decided this conflict already: ${describePlanAnswer(card.card, card.answer)}${card.note === null ? '' : ` (their note, for this work only: ${card.note})`}. Build from that decision`);
+      }
+      if (mine.length >= PLAN_CONFLICT_REPORTS_PER_JOB) {
+        throw new PlanConflictError('plan_conflict_limit',
+          `"${slice.title}" reported ${mine.length} conflicts with its plan already, the most one heist may: stop its work and end the turn saying so; the owner talks the plan over with Margo`);
+      }
+      const reportId = `report-${randomUUID().replaceAll('-', '').slice(0, 12)}`;
+      this.appendEvent({
+        kind: 'plan.conflict-reported',
+        payload: {
+          reportId, planId: plan.id, key, jobId: job.id, heist: slice.heist, title: slice.title, by: input.by,
+          part: report.part, revision: slice.revision, says: report.says, instead: report.instead, proof: report.proof, proposal: report.proposal,
+        },
+      });
+      if (card === null && !reports.some((earlier) => earlier.key === key)) this.promotePlanConflicts(plan.id, now);
+      touchPlan(this.db, plan.id, now);
+      return { planId: plan.id, key, reportId, state: this.conflictState(plan.id, key), reportsLeft: PLAN_CONFLICT_REPORTS_PER_JOB - mine.length - 1, again: false };
+    });
+  }
+
+  /** A plan's conflict reports, oldest first. */
+  listPlanConflictReports(planId: string): readonly PlanConflictReport[] {
+    const rows = this.db.prepare(
+      "SELECT ts, payload FROM events WHERE kind = 'plan.conflict-reported' AND json_extract(payload, '$.planId') = ? ORDER BY seq",
+    ).all(planId) as Row[];
+    return rows.map((row) => planConflictReportOf(JSON.parse(str(row.payload)) as unknown, str(row.ts)));
+  }
+
+  /** A plan's conflicts, in the order they were first reported, each with
+   * its card: null while it waits for a place in the deck. */
+  listPlanConflicts(planId: string): readonly { readonly conflict: PlanConflict; readonly card: PlanQuestion | null }[] {
+    this.requirePlan(planId);
+    return foldPlanConflicts(this.listPlanConflictReports(planId)).map((conflict) => ({ conflict, card: selectQuestion(this.db, planId, conflict.key) }));
+  }
+
+  private conflictState(planId: string, key: string): PlanConflictOutcome['state'] {
+    const card = selectQuestion(this.db, planId, key);
+    return card === null ? 'waiting' : card.status === 'answered' ? 'decided' : 'carded';
+  }
+
+  /** Give waiting conflicts a card, oldest first, while fewer than
+   * PLAN_CONFLICT_OPEN_MAX are open. The card is GC's, from the first
+   * report's facts alone, until the planner reads it. */
+  private promotePlanConflicts(planId: string, now: string): void {
+    const waiting = foldPlanConflicts(this.listPlanConflictReports(planId)).filter((conflict) => selectQuestion(this.db, planId, conflict.key) === null);
+    for (const conflict of waiting) {
+      if (countOpenConflictCards(this.db, planId) >= PLAN_CONFLICT_OPEN_MAX) return;
+      const first = conflict.reports[0]!;
+      const snapshot = planBuildCapture(this.planBuildSource(planId, first.revision)).snapshots.find((part) => part.id === first.part);
+      if (snapshot === undefined) throw new Error(`version ${first.revision} of plan "${planId}" has no part "${first.part}" for the conflict "${conflict.key}"`);
+      const title = first.title;
+      insertQuestion(this.db, planId, {
+        key: conflict.key,
+        card: {
+          kind: 'conflict',
+          question: `The plan and the work disagree about ${partLabel(snapshot)}`,
+          context: `${title}'s minion found that the plan can't be built as it says here. Margo has not read this yet.`,
+          tag: null,
+          options: [{
+            id: CONFLICT_LEAVE_OPTION, label: 'Leave the plan as it is',
+            consequence: `${title}'s minion builds it as the plan says. If it can't be built as written, ${title} stops and is not merged.`,
+          }],
+          recommendedOption: null,
+          recommendation: null,
+          keep: null,
+          conflict: {
+            part: first.part, revision: first.revision, planSays: planSaysOf(snapshot),
+            ifNothing: `${title} stays stopped at this point, and the heists that wait on it wait. The rest of the build goes on.`,
+            turnedOut: null, buildable: null,
+          },
+        },
+      }, now);
+      this.appendEvent({ kind: 'plan.question.asked', payload: { planId, key: conflict.key, kind: 'conflict', cardRevision: 1 } });
+    }
+  }
+
+  /**
    * Record that the owner approved a plan's build (`plan.build-approved`),
    * once intake holds the approval (src/plans/build-handoff.ts checked the
    * version before handing it over). The same approval again (same
@@ -15140,6 +15283,10 @@ export class LedgerApi {
           `question "${key}" is not the card that was shown (it is at revision ${question.cardRevision}, not ${shown}): show the card as it is now and answer that`);
       }
       const input = parsePlanAnswer(question.card, value);
+      if (by === 'planner' && question.card.kind === 'conflict') {
+        throw new PlanError('conflict_card',
+          `"${key}" is a heist's conflict with the plan: the owner answers it on the card, so what they choose is what they read there`);
+      }
       if (by === 'planner') {
         if (question.answeredBy === 'owner' && question.answer !== null) {
           throw new PlanError('question_answered',
@@ -15167,6 +15314,8 @@ export class LedgerApi {
           says: describePlanAnswer(question.card, input.answer), changed: question.status === 'answered',
         },
       });
+      // An answered conflict leaves a place in the deck for one that waits.
+      if (question.card.kind === 'conflict') this.promotePlanConflicts(id, now);
       return this.requirePlanQuestion(id, key);
     });
   }
@@ -15193,6 +15342,10 @@ export class LedgerApi {
       this.requireOpenPlan(id);
       const question = this.requirePlanQuestion(id, key);
       if (question.status === 'withdrawn') return question;
+      if (question.card.kind === 'conflict') {
+        throw new PlanError('conflict_card',
+          `"${key}" is a heist's conflict with the plan: it stays until the owner answers it; if the plan already answers the report, say so on the card`);
+      }
       if (question.status === 'answered') {
         throw new PlanError('question_answered', `question "${key}" is already answered; work from the answer`);
       }
