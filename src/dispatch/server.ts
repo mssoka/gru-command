@@ -1893,7 +1893,21 @@ export function createDispatchServer(options: DispatchServerOptions): DispatchSe
       // The caller leaving (its command timed out or was stopped) ends the wait.
       const left = new AbortController();
       res.on('close', () => { if (!res.writableEnded) left.abort(); });
-      const answer = await waits.wait(jobId, request, left.signal);
+      let answer: Awaited<ReturnType<typeof waits.wait>>;
+      try {
+        answer = await waits.wait(jobId, request, left.signal);
+      } catch (error) {
+        // A record the wait cannot read answers the lane by name, at once.
+        const detail = redactCreationTokens(error instanceof Error ? error.message : String(error));
+        log('error', 'review wait failed', { job: jobId, error: detail });
+        if (!res.writableEnded) {
+          json(res, 500, {
+            error: 'review_wait_failed', job_id: jobId, retry_authorized: false,
+            detail: `GC could not read what this wait names: ${detail}. Report it; do not call the wait again for it.`,
+          });
+        }
+        return true;
+      }
       if (answer !== null && !res.writableEnded) json(res, 200, answer);
       return true;
     }

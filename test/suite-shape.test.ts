@@ -192,6 +192,7 @@ const PINS: Record<string, number> = {
   'canceled-request-closeout.test.ts': 66,
   'unshare-review-hardlinks.test.ts': 5,
   'admission-retry-service.test.ts': 1,
+  'review-wait-service.test.ts': 1,
   'artifact-context.test.ts': 34,
   'attachments.test.ts': 28,
 
@@ -390,7 +391,7 @@ const PINS: Record<string, number> = {
   'review-runtime-swap.test.ts': 22,
   'review-source-preflight.test.ts': 17,
   'review-request.test.ts': 14,
-  'review-wait.test.ts': 20,
+  'review-wait.test.ts': 29,
   'review-delta.test.ts': 10,
   'review-coverage-carry.test.ts': 38,
   'review-diff-git-settings.test.ts': 26,

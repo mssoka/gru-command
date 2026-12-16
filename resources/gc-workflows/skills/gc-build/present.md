@@ -28,7 +28,11 @@ project knowledge under {{context.knowledgeRoot}} through the assigned worktree.
      that ends at the full 540 s limit with `ci.state` `not-observed` while
      `ci.observed_sha` is that head means the code host reports no CI for it; so
      does a wait refused `409 ci_not_watched` (GC cannot see this lane's CI): say
-     which in the handoff.
+     which in the handoff. A wait whose `ci.unseen` is `no-pull-request` means GC
+     found no pull request for the lane's branch, and it reads CI only on one:
+     publish the head on its pull request and call it again; if it is published
+     and a full 540 s wait still says so, run the full checks and say why in the
+     handoff.
 
    A red CI result, or a missing one for this head, is never evidence of a pass,
    and an old head's CI never covers a new head. If the head changes, affected

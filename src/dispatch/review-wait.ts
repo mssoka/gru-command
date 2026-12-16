@@ -151,6 +151,9 @@ export interface CiObservation {
   /** The watch's newest read of the merge request failed: what it read
    * before is withheld, as owner readiness withholds it. */
   readonly readFailed: boolean;
+  /** The GitHub watch found no pull request for the lane's branch: it reads
+   * CI only on a pull request. */
+  readonly noPullRequest: boolean;
 }
 
 function record(value: unknown): Record<string, unknown> | null {
@@ -167,7 +170,7 @@ function text(value: unknown): string | null {
  * `gitlab.mr-read-failed` when a read fails, which withholds what it read
  * before. */
 export function ciObservationOf(event: { readonly kind: string; readonly payload: unknown; readonly seq: number; readonly ts: string }): CiObservation | null {
-  const recorded = { seq: event.seq, at: event.ts, readFailed: false } as const;
+  const recorded = { seq: event.seq, at: event.ts, readFailed: false, noPullRequest: false } as const;
   if (event.kind === GITLAB_MR_READ_FAILED_EVENT) {
     return { sha: null, state: null, checks: [], failures: [], ...recorded, readFailed: true };
   }
@@ -175,7 +178,8 @@ export function ciObservationOf(event: { readonly kind: string; readonly payload
     const payload = record(event.payload);
     if (payload === null) return null;
     const ci = record(payload['ci']);
-    if (ci === null) return { sha: text(payload['sha']), state: null, checks: [], failures: [], ...recorded };
+    const noPullRequest = payload['pr_number'] === null || payload['pr_number'] === undefined;
+    if (ci === null) return { sha: text(payload['sha']), state: null, checks: [], failures: [], ...recorded, noPullRequest };
     const status = ci['status'];
     if (status !== 'green' && status !== 'pending' && status !== 'failed') return null;
     const listed = Array.isArray(ci['runs']) ? ci['runs'] : Array.isArray(ci['checks']) ? ci['checks'] : [];
@@ -362,6 +366,10 @@ export interface ReviewWaitCi {
    * `observed_seq` as `ci_after_seq` to wait for a re-run on the same head. */
   readonly observed_seq: number | null;
   readonly observed_at: string | null;
+  /** Why the watch has no CI to show, when it knows: it found no pull
+   * request for the lane's branch, or its last read of the merge request
+   * failed. */
+  readonly unseen: 'no-pull-request' | 'read-failed' | null;
   /** The `ci_after_seq` the lane named: an observation at or before it does
    * not count. */
   readonly after_seq: number | null;
@@ -392,6 +400,7 @@ function ciRow(sha: string, afterSeq: number | null, observation: CiObservation 
     observed_sha: observation?.sha ?? null,
     observed_seq: observation?.seq ?? null,
     observed_at: observation?.at ?? null,
+    unseen: observation?.noPullRequest === true ? 'no-pull-request' : observation?.readFailed === true ? 'read-failed' : null,
     after_seq: afterSeq,
     checks: onHead ? observation.checks : [],
     failures: onHead ? observation.failures : [],
@@ -462,7 +471,11 @@ function limitDetail(waitS: number, rows: readonly ReviewWaitRow[], ci: ReviewWa
     const newer = ci.after_seq === null ? '' : ` newer than event ${String(ci.after_seq)}`;
     parts.push(ci.state === 'pending'
       ? `CI on ${short(ci.sha)} is still running`
-      : ci.observed_sha !== null && ci.observed_sha !== ci.sha
+      : ci.unseen === 'no-pull-request'
+        ? 'GC has seen no pull request for this lane\'s branch, and it reads CI only on a pull request'
+        : ci.unseen === 'read-failed'
+          ? 'GC\'s last read of the merge request failed, so it shows no CI until a read succeeds'
+          : ci.observed_sha !== null && ci.observed_sha !== ci.sha
         ? `GC has not seen a CI result on ${short(ci.sha)}${newer} yet (the last head it saw is ${short(ci.observed_sha)})`
         : `GC has not seen a CI result on ${short(ci.sha)}${newer} yet`);
   }
@@ -653,6 +666,7 @@ export class ReviewWaits {
         return;
       }
       this.open.add(entry);
+      this.log('info', 'review wait opened', { job: jobId, reviews: request.reviews.length, ci: request.ciSha !== null, wait_s: waitS });
       signal?.addEventListener('abort', onAbort, { once: true });
       settle();
       if (done) return;

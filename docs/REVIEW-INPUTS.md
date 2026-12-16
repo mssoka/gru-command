@@ -1446,7 +1446,10 @@ only a CI result recorded after that event, for a re-run on the same head;
 a correction. The call takes the lane's own job token only (§11): the instance
 token is refused `403 review_wait_job_token_only`, another job's token or a
 review another job commissioned `403 job_token_scope_refused`, and a review
-dispatched without a request id `404 review_request_not_found`.
+dispatched without a request id `404 review_request_not_found`. A record the
+wait cannot read (a named review that can no longer be read back, a malformed
+readback) answers at once `500 review_wait_failed`, naming it, and ends the
+wait; nothing is left waiting.
 
 **When it answers.** At once when what it names has already settled, and
 otherwise as soon as it does:
@@ -1483,7 +1486,10 @@ last message is its report, and `resume` (above) — and `ci`: the head asked
 about, its `state` (`green`, `pending`, `failed`, or `not-observed` while the
 watch has recorded no CI on that head newer than `ci_after_seq`), the head the
 watch last recorded (`observed_sha`), the event that recorded it and when
-(`observed_seq`, `observed_at`), the `after_seq` asked for, and the checks and
+(`observed_seq`, `observed_at`), the `after_seq` asked for, `unseen` when the
+watch knows why it shows no CI (`no-pull-request`: the GitHub watch found no
+pull request for the lane's branch, and it reads CI only on one;
+`read-failed`: its last read of the merge request failed), and the checks and
 failures it recorded. A `delivered` review whose blind coverage does
 not qualify is settled with `counts_as_coverage: false`.
 
@@ -1500,7 +1506,12 @@ at once `409 ci_not_watched`, naming why, when the watch does not see the lane:
 Silas is off or its poll interval is 0, or the lane has neither a GitHub pull
 request (its link, or its branch on a GitHub origin) nor a GitLab merge request
 link on the job's record that names the lane's origin remote (the GitLab poll's
-own rule, `originMismatch`). The shipped workflow then runs the repository's full checks
+own rule, `originMismatch`). A GitHub lane without a pull request is not
+refused: it is the usual state just after the lane publishes its head and
+before the watch's next tick, and the wait then sees the pull request and its
+CI. If the watch still finds none, the answer says so (`unseen:
+"no-pull-request"`), and the shipped workflow publishes the head and waits
+again, or runs the full checks if it is published. The shipped workflow then runs the repository's full checks
 as for a head without CI.
 
 **How it waits.** One read of the record when the call arrives; after that the
@@ -1512,7 +1523,12 @@ queue); the only other timed read is a provider stop's `decide_by`. An open wait
 worker slot. On both runtimes the lane's command is an open tool call, which
 the runtimes report as activity, so supervision never counts the lane as
 silent while it waits (SUPERVISION.md). A caller that leaves (its command
-timed out or was stopped) ends its wait.
+was killed at its timeout, or stopped) ends its wait. On Claude Code with
+background tasks on (an ordinary turn), a command still running at its timeout
+moves to the background instead of being killed: the wait goes on, and its
+answer arrives with the background task's notification in the lane's next
+turn. The shipped workflow asks for a timeout above `wait_s`, so that happens
+only to a call made without one.
 
 **Limits on each runtime.** The default of 100 s fits Claude Code's default
 command timeout of two minutes; 540 s fits its longest, 600 s, which the
