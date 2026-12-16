@@ -7,6 +7,7 @@ import {
   type PlanConversationJson,
   type PlanMessageAboutJson,
   type PlanMessageJson,
+  type PlanHelperRunJson,
   type PlanNoteJson,
   type PlanNoteOnJson,
   type PlanQuestionJson,
@@ -1360,6 +1361,36 @@ describe('the deck on the Plan room page', () => {
     expect(h.text('#plan-waiting')).toBe('Nothing is waiting on you.');
     await notes(OTHER, [note('N1', 'draft')]);
     expect([h.text('#plan-waiting'), row().hidden, row().textContent]).toEqual(['', false, '1 note to send' + 'In Your notes, under the Blueprint']);
+  });
+
+  it('says under Waiting on you how many of a Challenge\'s findings wait to be sorted, and leads to the card; sorted, or on an archived plan, it goes', async () => {
+    const h = harness();
+    const finding = (id: string, sorted: boolean): PlanHelperRunJson['findings'][number] => ({
+      id, reader: 'skeptic', weight: 'look', says: `Finding ${id}.`, on: { part: 'section', key: 'what', quote: null, occurrence: null },
+      sorted: sorted ? { how: 'dropped', note: null, at: 't' } : null,
+    });
+    const helpers = async (list: readonly PlanHelperRunJson['findings'][number][], status: 'planning' | 'archived' = 'planning'): Promise<void> => {
+      const view = h.views.get(PLAN)!;
+      h.views.set(PLAN, {
+        ...view, plan: { ...view.plan, status },
+        helpers: [{ id: 'H1', kind: 'challenge', revision: 3, startedAt: 't', readers: [{ reader: 'skeptic', state: 'done', detail: null, endedAt: 't' }], findings: [...list], running: false }],
+      });
+      h.stream().onEvent({ type: 'plan' });
+      await h.settle();
+    };
+    const row = () => h.$<HTMLButtonElement>('#plan-challenge-waiting');
+    const side = () => [...h.$('#plan-side').children].filter((child) => !(child as HTMLElement).hidden).map((child) => child.id || child.className);
+    await h.view.start();
+    expect(row().hidden).toBe(true);
+    await helpers([finding('F1', true), finding('F2', false), finding('F3', false), finding('F4', false)]);
+    expect([row().hidden, row().textContent]).toEqual([false, 'Challenge · 3 to sort' + 'One at a time, over the Blueprint']);
+    expect(side().slice(1, 5)).toEqual(['plan-pane__head', 'plan-waiting', 'plan-deck-open', 'plan-challenge-waiting']);
+    row().click();
+    expect((document.activeElement as HTMLElement | null)?.dataset['finding']).toBe('F2');
+    await helpers([finding('F1', true)]);
+    expect(row().hidden).toBe(true);
+    await helpers([finding('F1', false)], 'archived');
+    expect(row().hidden).toBe(true);
   });
 
   it('keeps a Blueprint part\'s elements while its plan is shown: the focus and what the owner typed survive a read the plan\'s stream asks for', async () => {

@@ -268,6 +268,20 @@ describe('plan notes: the tray', () => {
     expect([document.activeElement?.id, calls]).toEqual(['plan-notes-title', ['withdraw N1', 'change N2', 'reopen N3', 'send']]);
   });
 
+  it('leads a note from the Challenge with the reader who found it, and gives it Take back but no Change: its words are the reader\'s', () => {
+    const tray = new NotesTray(actions(), () => true, () => undefined);
+    document.body.append(tray.root);
+    tray.update([
+      note('N1', { from: 'challenge', finding: { run: 'H1', id: 'F2', reader: 'newcomer' }, text: 'Nothing says what to add first.' }),
+      note('N2'),
+    ], true);
+    const first = tray.root.querySelector('[data-note="N1"]')!;
+    expect([first.querySelector('.plan-note__text')?.textContent, texts(first, 'button.plan-note__btn')]).toEqual([
+      'Someone new found: Nothing says what to add first.', ['Take back'],
+    ]);
+    expect(texts(tray.root.querySelector('[data-note="N2"]')!, 'button.plan-note__btn')).toEqual(['Change', 'Take back']);
+  });
+
   it('says the words that are true: one note is "it", an archived plan\'s unsent note is Not sent, and notes it cannot read are counted', () => {
     const tray = new NotesTray(actions(), () => true, () => undefined);
     document.body.append(tray.root);
