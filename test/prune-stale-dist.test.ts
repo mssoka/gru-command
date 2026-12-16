@@ -130,11 +130,12 @@ describe('prune-stale-dist', () => {
     // The Plan room's storage and routes (dist/ledger/plans.js,
     // dist/plans/server.js, #693), then the planner's turns
     // (dist/plans/planner.js), then the Blueprint document
-    // (dist/plans/blueprint-doc.js).
+    // (dist/plans/blueprint-doc.js). A lane's wait for its reviews and CI
+    // (dist/dispatch/review-wait.js, #704).
     expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.has('dist/dispatch/gitlab-delivered-pr.js')).toBe(true);
-    expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.size).toBe(5335);
+    expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.size).toBe(5336);
     expect(createHash('sha256').update(`${[...PUBLIC_REVIEW_EXECUTABLE_PATHS].sort().join('\n')}\n`).digest('hex'))
-      .toBe('e040a8981dbf302ad7ca2adc152e9d3daa4ac0949e3baf3cc7ce24344468a50b');
+      .toBe('fd819be4a1a955e503dae6b86ad38808ac1ae66f63297a7e6a3947039f247ba9');
     const root = fixtureRoot();
     touch(root, 'src/worktrees/handoff.ts'); touch(root, 'dist/worktrees/handoff.js');
     touch(root, 'src/dispatch/gitlab-conflict.ts'); touch(root, 'dist/dispatch/gitlab-conflict.js');

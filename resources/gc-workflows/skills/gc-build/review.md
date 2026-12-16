@@ -48,6 +48,20 @@ rules below. Retain each reviewer
 job identity and its recorded findings handback/disposition using the shipped
 minion playbook.
 
+Wait for your reviewers with one call, never a loop of sleeps and readbacks of
+your own: `POST /api/dispatch/jobs/{{context.jobId}}/wait` with
+`{ "reviews": ["<review job id>", …], "wait_s": 540 }`, under the same job token.
+It answers as soon as every named review has delivered (`settled`), at once when
+one is `failed` or `stopped` (`review_failed`, `review_stopped`), and otherwise
+once `wait_s` seconds have passed (`limit`; at most 540, default 100). Each review's
+row in the answer gives its `state`, `counts_as_coverage` and, once delivered,
+`report`: the reviewer's session transcript, whose last message is its report.
+Give the command a timeout longer than `wait_s` (on Claude Code, the Bash tool's
+`timeout` of 600000 ms; Pi's bash has none by default). On `limit`, call it again;
+on `service_stopping`, GC is restarting and your turn resumes after it: call it
+again then. Act on a `review_failed` or `review_stopped` answer as above, then
+wait again for the rest.
+
 Independent terminal sessions are permitted only for explicit owner-directed
 external development outside a GC job, with durable session/pane receipts; a GC
 minion must not use this exception. The normal route uses all four lenses in

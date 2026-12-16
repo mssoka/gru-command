@@ -124,6 +124,11 @@ this is routing compatibility, not an external BMAD dependency.
   (`Authorization: Bearer $GRU_JOB_TOKEN`) and never reads the instance
   `[auth]` token (#678; routes and limits in
   [REVIEW-INPUTS.md](REVIEW-INPUTS.md#11-job-tokens-issue-678)).
+- Since `gru-command-workflows@12`, `review.md` and `present.md` wait for the
+  reviewers and for a head's CI with one call,
+  `POST /api/dispatch/jobs/<job>/wait`, and name no other way to wait (#704;
+  contract in
+  [REVIEW-INPUTS.md](REVIEW-INPUTS.md#12-waiting-for-reviews-and-ci-issue-704)).
 - Intake helpers, read by intake rather than rendered into a lane:
   `skills/gc-build/intake.md` (the planning contract) and, since
   `gru-command-workflows@3`, `skills/gc-build/slice.md` (#429).

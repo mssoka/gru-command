@@ -312,6 +312,10 @@ describe('installed-layout playbook loading (shipped artifact, clean install)', 
     expect(flat).toContain('`Authorization: Bearer $GRU_JOB_TOKEN`');
     expect(flat).toContain('never read the `[auth]` token from the service\'s instance config');
     expect(flat).not.toContain('Authenticate local service calls with the `[auth]` token');
+    // #704: one call waits for reviews and CI; no bounded client wait of its own.
+    expect(flat).toContain('Wait for your reviews with one call, never a loop of sleeps and readbacks: `POST /api/dispatch/jobs/<your job id>/wait`');
+    expect(flat).toContain('If a wait of the full 540 s ends at its limit with a request still queued');
+    expect(flat).not.toContain('bounded client wait');
     // Owner clarification j-761: never a fixed skill-name dependency —
     // not just the retired `bmad-build` literal.
     expect(staged.minion).not.toMatch(/bmad-[a-z][a-z-]*/u);

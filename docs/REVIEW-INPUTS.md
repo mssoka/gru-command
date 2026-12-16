@@ -1403,6 +1403,7 @@ Once the job is terminal (`merged`, `done`, `binned`) its token answers
 | `POST /api/dispatch/jobs/<job>/blind-coverage/release` | the token's job commissioned the report; the release rules (§7) are unchanged, and the event also records `job_token_of`, the token's job, so the audit tells a lane's release from Gru's |
 | `GET /api/dispatch/jobs/<job>/contract` | the job is the token's job |
 | `POST /api/dispatch/jobs/<job>/coverage-carry` | the same |
+| `POST /api/dispatch/jobs/<job>/wait` | the same, and every review it names is one the token's job commissioned (§12) |
 
 Any other job is refused `403 job_token_scope_refused` (with `job_id`, `detail`
 and `retry_authorized: false`) before anything is written. A review-request
@@ -1426,3 +1427,77 @@ as a lane acting on another job's reviews. It does not guard against a hostile
 worker. The prompts pass the token to `curl` in a header argument, as they
 did the instance token, so another account on the same machine could see it
 with `ps` while the call runs.
+
+## 12. Waiting for reviews and CI (issue #704)
+
+A lane that has commissioned its reviewers, or published a head for CI, waits
+with one call instead of sleeping and reading back in a loop of its own:
+
+```
+POST /api/dispatch/jobs/<its job>/wait
+{ "reviews": ["<review job id>", …], "ci_sha": "<full head sha>", "wait_s": 540 }
+```
+
+At least one of `reviews` (at most 16 review jobs, each one the lane
+commissioned with a `request_id`, §10) and `ci_sha` (a full 40- or
+64-character commit id); `wait_s` is a whole number of seconds from 1 to 540,
+default 100. Any other field, or a malformed one, is `400 invalid_request` with
+a correction. The call takes the lane's own job token only (§11): the instance
+token is refused `403 review_wait_job_token_only`, another job's token or a
+review another job commissioned `403 job_token_scope_refused`, and a review
+dispatched without a request id `404 review_request_not_found`.
+
+**When it answers.** At once when what it names has already settled, and
+otherwise as soon as it does:
+
+| `outcome` | When |
+| --- | --- |
+| `settled` | every named review is `delivered` (§10) and the CI on `ci_sha` passed |
+| `review_failed` | a named review is `failed`: the lane replaces it with a new request and a new job id, then waits for the rest |
+| `review_stopped` | a named review is `stopped` — blocked (its reviewer crashed, or its dispatch failed), parked, or never started because a restart interrupted it: the lane reports it and never replaces it |
+| `ci_failed` | the CI on `ci_sha` failed |
+| `limit` | `wait_s` seconds passed first; the lane calls again |
+| `service_stopping` | the service is stopping (below) |
+
+The answer (`200`) carries `outcome`, a plain `detail`, `waited_ms`, `wait_s`,
+one row per named review — `state`, `counts_as_coverage`, `coverage_reason`,
+`reason`, `queue` as the readback gives them (§10), and, once delivered,
+`report`: the reviewer's `agent_id` and `session_file`, the transcript whose
+last message is its report — and `ci`: the head asked about, its `state`
+(`green`, `pending`, `failed`, or `not-observed` while the watch has recorded
+no CI on that head), the head the watch last recorded (`observed_sha`), and the
+checks and failures it recorded. A `delivered` review whose blind coverage does
+not qualify is settled with `counts_as_coverage: false`.
+
+**CI comes from the pull-request watch.** The wait reads no code host. It
+takes CI from what Silas's poll records: `github.branch-state` for a GitHub
+pull request, and the head pipeline in `gitlab.mr-observed` for a GitLab merge
+request, so it answers within one poll interval (`[silas] poll_interval_ms`,
+default 60 s) of CI finishing. A wait for CI is refused at once
+`409 ci_not_watched`, naming why, when the watch does not see the lane: Silas is
+off or its poll interval is 0, or the lane has neither a GitHub pull request
+(its link, or its branch on a GitHub origin) nor a GitLab merge request link on
+the job's record. The shipped workflow then runs the repository's full checks
+as for a head without CI.
+
+**How it waits.** One read of the record when the call arrives; after that the
+ledger's event bus drives it: a review is read again only when an event names
+its job, and CI only changes with the lane's own observation events. No timer
+reads the ledger. An open wait holds an HTTP connection and one timer, and no
+worker slot. On both runtimes the lane's command is an open tool call, which
+the runtimes report as activity, so supervision never counts the lane as
+silent while it waits (SUPERVISION.md). A caller that leaves (its command
+timed out or was stopped) ends its wait.
+
+**Limits on each runtime.** The default of 100 s fits Claude Code's default
+command timeout of two minutes; 540 s fits its longest, 600 s, which the
+shipped workflow asks for with the Bash tool's `timeout`. Pi's bash tool has no
+default timeout.
+
+**Shutdown and restart.** When the service stops, every open wait answers
+`service_stopping` just before the runtime stops the sessions that made them,
+and a wait that arrives after that is answered the same way at once. A roll's
+drain (FLOW.md) does not end open waits: a lane waiting in its turn is work in
+flight, as any lane in the middle of a turn is. The lane's interrupted turn
+resumes after the restart with a new job token in its environment, and waits
+again; a call with the old token is `401 job_token_invalid` (§11).

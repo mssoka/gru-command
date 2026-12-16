@@ -1,0 +1,547 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createServer, type Server as HttpServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { EventBus, type BusEvent } from '../src/events/bus.js';
+import { LedgerApi } from '../src/ledger/api.js';
+import { LedgerDb } from '../src/ledger/db.js';
+import { loadConfig, type Role } from '../src/config.js';
+import { InMemoryWorktreePort } from './helpers/in-memory-worktrees.js';
+import { DispatchService } from '../src/dispatch/service.js';
+import { WaveRunner } from '../src/dispatch/perkins.js';
+import { createDispatchServer } from '../src/dispatch/server.js';
+import { createJobTokenAuthority, jobTokenRoute, type JobTokenAuthority } from '../src/job-token.js';
+import type { ReviewRequestReadback } from '../src/dispatch/review-request.js';
+import {
+  ciObservationOf, laneCiWatch, latestCiObservation, ReviewWaits, reviewReportLocation, REVIEW_WAIT_DEFAULT_S, REVIEW_WAIT_MAX_S,
+  type CiWatch, type ReviewWaitAnswer,
+} from '../src/dispatch/review-wait.js';
+import type { AgentCapabilities, AgentHandle, SpawnOptions } from '../src/runtime/types.js';
+import { makeFixtureRepo, type FixtureRepo } from './helpers/fixture-repo.js';
+
+/**
+ * #704: a lane waits for its reviews and its head's CI with one call that
+ * answers as soon as they settle, and otherwise at the limit it states. A
+ * failed or stopped review, failed CI, the limit and a service stop each end
+ * the wait with a named answer. The wait is settled by the event bus, takes
+ * the lane's own job token only, and holds no worker slot. Disposable
+ * fixtures, no paid reviewer.
+ */
+
+const INSTANCE = 'review-wait-instance-token';
+const PR = 'https://git.example.invalid/o/r/pull/704';
+const TARGET = 'f'.repeat(40);
+const HEAD = 'c'.repeat(40);
+const OTHER_HEAD = 'd'.repeat(40);
+const CAPS: AgentCapabilities = {
+  streaming: true, steer: 'native', resume: 'file', images: false, thinking: false, thinkingLevelControl: false, followUp: false,
+};
+
+const closers: (() => Promise<void>)[] = [];
+afterEach(async () => {
+  vi.useRealTimers();
+  while (closers.length > 0) await closers.pop()!();
+});
+
+/** A point a fake reviewer waits at until the test lets it through. */
+class Hold {
+  private held: Promise<void> | null = null;
+  private let: () => void = () => {};
+  close(): void { this.held = new Promise<void>((resolveHold) => { this.let = resolveHold; }); }
+  open(): void { this.held = null; this.let(); }
+  pass(): Promise<void> { return this.held ?? Promise.resolve(); }
+}
+
+interface Harness {
+  port: number;
+  readonly ledger: LedgerApi;
+  readonly waits: ReviewWaits;
+  readonly authority: JobTokenAuthority;
+  readonly repo: FixtureRepo;
+  /** A reviewer's briefing turn waits here, per review job. */
+  readonly turnOf: (jobId: string) => Hold;
+  /** Every reviewer waits here for its worker slot. */
+  readonly slot: Hold;
+  watch: CiWatch;
+  /** Reviews whose reviewer crashes in its turn. */
+  readonly crash: Set<string>;
+  /** How many readbacks the waits made. */
+  readonly reads: () => number;
+}
+
+async function boot(): Promise<Harness> {
+  const dir = mkdtempSync(join(tmpdir(), 'gru-command-review-wait-'));
+  writeFileSync(join(dir, 'config.toml'), `[auth]\ntoken = "${INSTANCE}"\n[server]\nhost = "127.0.0.1"\nport = 0\n`, 'utf-8');
+  mkdirSync(join(dir, 'wtroot'));
+  const cfg = loadConfig({ GRU_COMMAND_HOME: dir }, '/home/tester');
+  const db = new LedgerDb(dir);
+  const bus = new EventBus({});
+  const ledger = new LedgerApi(db.handle, { bus });
+  const worktrees = new InMemoryWorktreePort(join(dir, 'wtroot'), ledger);
+  const turns = new Map<string, Hold>();
+  const turnOf = (jobId: string): Hold => {
+    if (!turns.has(jobId)) turns.set(jobId, new Hold());
+    return turns.get(jobId)!;
+  };
+  const slot = new Hold();
+  const crash = new Set<string>();
+  let spawns = 0;
+  const spawner = async (role: Role, options?: SpawnOptions): Promise<AgentHandle> => {
+    await slot.pass();
+    options?.residentAdmitted?.();
+    spawns += 1;
+    const id = `agent-${String(spawns)}`;
+    const sessionFile = join(dir, `${id}.jsonl`);
+    writeFileSync(sessionFile, '');
+    return {
+      role, id, sessionFile, capabilities: CAPS,
+      async prompt(text: string) {
+        const job = /^Dispatch briefing — job (\S+)\n/u.exec(text)?.[1];
+        if (job !== undefined) await turnOf(job).pass();
+        if (job !== undefined && crash.has(job)) throw new Error('the reviewer session exited (code 1)');
+      },
+      async steer() {}, async followUp() {},
+      subscribe() { return () => {}; },
+      health() { return { state: 'idle' as const, lastActivity: null, sessionFile }; },
+      async dispose() {},
+    };
+  };
+  const dispatch = new DispatchService({
+    ledger, worktrees, spawner, allowUnboundBlindPackages: true,
+    sessionToolResults: () => [],
+    residency: () => ({ capacity: 4, occupied: 0, queued: 0 }),
+  });
+  let reads = 0;
+  const harness: Harness = {
+    port: 0, ledger, authority: createJobTokenAuthority(), repo: makeFixtureRepo('fixture-review-wait'), turnOf, slot,
+    watch: { watched: true },
+    crash,
+    reads: () => reads,
+    waits: undefined as unknown as ReviewWaits,
+  };
+  const waits = new ReviewWaits({
+    bus,
+    readReview: (jobId) => { reads += 1; return dispatch.reviewRequest(jobId); },
+    reportOf: (jobId) => reviewReportLocation(ledger, jobId),
+    latestCi: (jobId) => latestCiObservation(ledger, jobId),
+    ciWatch: () => harness.watch,
+  });
+  (harness as { waits: ReviewWaits }).waits = waits;
+  const wave = new WaveRunner({ ledger, worktrees, spawner, bus });
+  const server = createDispatchServer({
+    pendingProducerBlockers: () => [], config: cfg, dispatch, wave, ledger, jobTokens: harness.authority, reviewWaits: waits,
+  });
+  const http: HttpServer = createServer((req, res) => {
+    if (server.requestHook(req, res, new URL(req.url ?? '/', 'http://localhost').pathname)) return;
+    res.writeHead(404);
+    res.end();
+  });
+  await new Promise<void>((resolveListen) => http.listen(0, '127.0.0.1', resolveListen));
+  closers.push(async () => {
+    waits.stop();
+    slot.open();
+    for (const hold of turns.values()) hold.open();
+    await new Promise<void>((resolveClose) => http.close(() => resolveClose()));
+    await wave.shutdown();
+    db.close();
+    harness.repo.cleanup();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  harness.port = (http.address() as AddressInfo).port;
+  return harness;
+}
+
+async function call(port: number, bearer: string, method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<{ status: number; json: Record<string, unknown> }> {
+  const res = await fetch(`http://127.0.0.1:${String(port)}${path}`, {
+    method,
+    headers: { authorization: `Bearer ${bearer}`, ...(body === undefined ? {} : { 'content-type': 'application/json' }) },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    signal: signal ?? AbortSignal.timeout(15_000),
+  });
+  return { status: res.status, json: ((await res.json().catch(() => null)) ?? {}) as Record<string, unknown> };
+}
+
+async function waitFor(check: () => boolean): Promise<void> {
+  const deadline = Date.now() + 10_000;
+  while (!check() && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(check()).toBe(true);
+}
+
+/** Let every pending bus evaluation run. */
+const settleTicks = async (): Promise<void> => {
+  for (let i = 0; i < 5; i += 1) await new Promise((resolve) => setImmediate(resolve));
+};
+
+async function dispatchLane(h: Harness, id: string): Promise<string> {
+  const lane = await call(h.port, INSTANCE, 'POST', '/api/dispatch', { job_id: id, repo_path: h.repo.path, title: `feature ${id}`, briefing: 'Build the feature.' });
+  expect(lane.status).toBe(202);
+  await waitFor(() => h.ledger.latestJobEvent(id, 'job.delivered') !== null);
+  return h.authority.mint(id).reveal();
+}
+
+/** A review of `parent` commissioned with its job token; its reviewer holds
+ * in its turn until the test opens it. */
+async function commission(h: Harness, token: string, id: string, parent = 'parent', extra: Record<string, unknown> = {}): Promise<void> {
+  h.turnOf(id).close();
+  const accepted = await call(h.port, token, 'POST', '/api/dispatch', {
+    job_id: id, repo_path: h.repo.path, title: 'review (edges)', briefing: 'Review the change read-only.',
+    deliverable: 'review', review_role: 'claims', target_ref: PR, target_sha: TARGET, parent_job_id: parent,
+    request_id: `${id}-request`, ...extra,
+  });
+  expect(accepted.status).toBe(202);
+}
+
+const startWait = (h: Harness, token: string, body: Record<string, unknown>, job = 'parent', signal?: AbortSignal) =>
+  call(h.port, token, 'POST', `/api/dispatch/jobs/${job}/wait`, body, signal);
+
+const rowsOf = (json: Record<string, unknown>): Record<string, Record<string, unknown>> =>
+  Object.fromEntries((json['reviews'] as Record<string, unknown>[]).map((row) => [row['job_id'], row]));
+
+function branchState(h: Harness, sha: string, ci: Record<string, unknown> | null): void {
+  h.ledger.appendCustomEvent({
+    kind: 'github.branch-state', jobId: 'parent',
+    payload: { repo: 'o/r', branch: 'gru/parent', sha, merged: false, pr_open: true, mergeable_state: 'clean', pr_number: 704, pr_url: PR, merge_commit_sha: null, ci },
+  });
+}
+
+describe('waiting for reviews and CI (#704)', () => {
+  it('answers once every named review has delivered — not before — with each one\'s coverage and where its report is', async () => {
+    const h = await boot();
+    const token = await dispatchLane(h, 'parent');
+    await commission(h, token, 'rv-a');
+    await commission(h, token, 'rv-b');
+    await waitFor(() => h.ledger.latestJobEvent('rv-a', 'job.minion-spawned') !== null && h.ledger.latestJobEvent('rv-b', 'job.minion-spawned') !== null);
+
+    const waiting = startWait(h, token, { reviews: ['rv-a', 'rv-b'], wait_s: 60 });
+    await waitFor(() => h.waits.openCount === 1);
+    h.turnOf('rv-a').open();
+    await waitFor(() => h.ledger.getJob('rv-a')?.status === 'delivered');
+    await settleTicks();
+    // One review is in: the other still runs, so the wait goes on.
+    expect(h.waits.openCount).toBe(1);
+
+    h.turnOf('rv-b').open();
+    const answer = await waiting;
+    expect(answer.status).toBe(200);
+    expect(answer.json).toMatchObject({ outcome: 'settled', wait_s: 60, ci: null });
+    expect(String(answer.json['detail'])).toBe('All 2 reviews you named have delivered.');
+    const rows = rowsOf(answer.json);
+    for (const id of ['rv-a', 'rv-b']) {
+      const agentId = (h.ledger.latestJobEvent(id, 'job.delivered')!.payload as { agentId: string }).agentId;
+      expect(rows[id]).toMatchObject({
+        request_id: `${id}-request`, state: 'delivered', counts_as_coverage: true, coverage_reason: 'report delivered',
+        report: { agent_id: agentId, session_file: h.ledger.getAgent(agentId)!.sessionFile },
+      });
+      expect(String((rows[id]!['report'] as Record<string, unknown>)['session_file'])).toMatch(/agent-\d+\.jsonl$/u);
+    }
+    expect(Number(answer.json['waited_ms'])).toBeLessThan(60_000);
+    expect(h.waits.openCount).toBe(0);
+  });
+
+  it('answers at once when what it names has already settled', async () => {
+    const h = await boot();
+    const token = await dispatchLane(h, 'parent');
+    await commission(h, token, 'rv-done');
+    h.turnOf('rv-done').open();
+    await waitFor(() => h.ledger.getJob('rv-done')?.status === 'delivered');
+    branchState(h, HEAD, { sha: HEAD, status: 'green', signature: '', failures: [], checks: ['test'], runs: [{ name: 'test', url: 'https://ci.example.invalid/1' }] });
+
+    const answer = await startWait(h, token, { reviews: ['rv-done'], ci_sha: HEAD, wait_s: REVIEW_WAIT_MAX_S });
+    expect(answer.json).toMatchObject({
+      outcome: 'settled',
+      ci: { sha: HEAD, state: 'green', observed_sha: HEAD, checks: [{ name: 'test', url: 'https://ci.example.invalid/1' }], failures: [] },
+    });
+    expect(String(answer.json['detail'])).toBe(`The review you named has delivered, and CI passed on ${HEAD.slice(0, 12)}.`);
+    expect(rowsOf(answer.json)['rv-done']).toMatchObject({ state: 'delivered', counts_as_coverage: true });
+    expect(Number(answer.json['waited_ms'])).toBeLessThan(5_000);
+    expect(h.waits.openCount).toBe(0);
+  });
+
+  it('a review that fails ends the wait at once while the others still run', async () => {
+    const h = await boot();
+    const token = await dispatchLane(h, 'parent');
+    await commission(h, token, 'rv-running');
+    await commission(h, token, 'rv-dies');
+    await waitFor(() => h.ledger.latestJobEvent('rv-dies', 'job.minion-spawned') !== null);
+
+    const waiting = startWait(h, token, { reviews: ['rv-running', 'rv-dies'], wait_s: 60 });
+    await waitFor(() => h.waits.openCount === 1);
+    // Its job is closed without a report that counts.
+    h.ledger.setJobStatus('rv-dies', 'done');
+    const answer = await waiting;
+    expect(answer.json).toMatchObject({ outcome: 'review_failed' });
+    expect(String(answer.json['detail'])).toContain('Review "rv-dies" ended without a report that counts: replace it with a new request and a new job id');
+    const rows = rowsOf(answer.json);
+    expect(rows['rv-dies']).toMatchObject({ state: 'failed', counts_as_coverage: false, report: null });
+    expect(rows['rv-running']).toMatchObject({ state: 'admitted', counts_as_coverage: false, report: null });
+  });
+
+  it('a reviewer that crashes ends the wait at once, naming its error', async () => {
+    const h = await boot();
+    const token = await dispatchLane(h, 'parent');
+    await commission(h, token, 'rv-running');
+    h.crash.add('rv-crash');
+    await commission(h, token, 'rv-crash');
+    await waitFor(() => h.ledger.latestJobEvent('rv-crash', 'job.minion-spawned') !== null);
+
+    const waiting = startWait(h, token, { reviews: ['rv-running', 'rv-crash'], wait_s: 60 });
+    await waitFor(() => h.waits.openCount === 1);
+    h.turnOf('rv-crash').open();
+    const answer = await waiting;
+    expect(answer.json).toMatchObject({ outcome: 'review_stopped' });
+    const rows = rowsOf(answer.json);
+    expect(rows['rv-crash']).toMatchObject({ state: 'stopped', counts_as_coverage: false, report: null });
+    expect(String(rows['rv-crash']!['reason'])).toContain('the reviewer session exited');
+    expect(rows['rv-running']).toMatchObject({ state: 'admitted' });
+  });
+
+  it('a reviewer that never starts ends the wait with a named answer once its review stops', async () => {
+    const h = await boot();
+    const token = await dispatchLane(h, 'parent');
+    h.slot.close();
+    await commission(h, token, 'rv-never');
+    await waitFor(() => h.waits !== undefined && h.ledger.getJob('rv-never') !== null);
+
+    const waiting = startWait(h, token, { reviews: ['rv-never'], wait_s: 60 });
+    await waitFor(() => h.waits.openCount === 1);
+    // The pool never grants it a slot; operations parks it.
+    h.ledger.setJobStatus('rv-never', 'parked');
+    const answer = await waiting;
+    expect(answer.json).toMatchObject({ outcome: 'review_stopped' });
+    expect(String(answer.json['detail'])).toContain('report it; never replace it with a duplicate');
+    expect(rowsOf(answer.json)['rv-never']).toMatchObject({ state: 'stopped', counts_as_coverage: false });
+    expect(h.ledger.latestJobEvent('rv-never', 'job.minion-spawned')).toBeNull();
+  });
+
+  it('the limit ends the wait with every state as it stands', async () => {
+    const h = await boot();
+    const token = await dispatchLane(h, 'parent');
+    await commission(h, token, 'rv-slow');
+    await waitFor(() => h.ledger.latestJobEvent('rv-slow', 'job.minion-spawned') !== null);
+    branchState(h, OTHER_HEAD, { sha: OTHER_HEAD, status: 'green', signature: '', failures: [], checks: ['test'] });
+
+    const answer = await startWait(h, token, { reviews: ['rv-slow'], ci_sha: HEAD, wait_s: 1 });
+    expect(answer.json).toMatchObject({
+      outcome: 'limit', wait_s: 1,
+      ci: { sha: HEAD, state: 'not-observed', observed_sha: OTHER_HEAD, checks: [], failures: [] },
+    });
+    expect(String(answer.json['detail'])).toBe(
+      `Nothing you named settled within 1 s ("rv-slow" is admitted; GC has not seen CI on ${HEAD.slice(0, 12)} yet ` +
+      `(the last head it saw is ${OTHER_HEAD.slice(0, 12)})): call the wait again.`);
+    expect(Number(answer.json['waited_ms'])).toBeGreaterThanOrEqual(1_000);
+    expect(rowsOf(answer.json)['rv-slow']).toMatchObject({ state: 'admitted', counts_as_coverage: false });
+    expect(h.waits.openCount).toBe(0);
+  });
+
+  it('a service stop answers every open wait, and every later wait at once', async () => {
+    const h = await boot();
+    const token = await dispatchLane(h, 'parent');
+    await commission(h, token, 'rv-open');
+
+    const waiting = startWait(h, token, { reviews: ['rv-open'], wait_s: 60 });
+    await waitFor(() => h.waits.openCount === 1);
+    h.waits.stop();
+    const answer = await waiting;
+    expect(answer.json).toMatchObject({ outcome: 'service_stopping' });
+    expect(String(answer.json['detail'])).toContain('GC is stopping or restarting');
+    expect(rowsOf(answer.json)['rv-open']).toMatchObject({ counts_as_coverage: false });
+
+    const later = await startWait(h, token, { reviews: ['rv-open'], wait_s: 60 });
+    expect(later.json).toMatchObject({ outcome: 'service_stopping' });
+    expect(Number(later.json['waited_ms'])).toBeLessThan(5_000);
+    expect(h.waits.openCount).toBe(0);
+  });
+
+  it('waits for CI on the named head only: another head and a pending run go on, green settles, red ends it', async () => {
+    const h = await boot();
+    const token = await dispatchLane(h, 'parent');
+
+    const waiting = startWait(h, token, { ci_sha: HEAD.toUpperCase(), wait_s: 60 });
+    await waitFor(() => h.waits.openCount === 1);
+    branchState(h, OTHER_HEAD, { sha: OTHER_HEAD, status: 'green', signature: '', failures: [], checks: ['test'] });
+    branchState(h, HEAD, null);
+    branchState(h, HEAD, { sha: HEAD, status: 'pending', signature: '', failures: [], checks: [] });
+    await settleTicks();
+    expect(h.waits.openCount).toBe(1);
+    branchState(h, HEAD, { sha: HEAD, status: 'green', signature: '', failures: [], checks: ['build', 'test'] });
+    expect((await waiting).json).toMatchObject({
+      outcome: 'settled', reviews: [], ci: { sha: HEAD, state: 'green', checks: [{ name: 'build', url: null }, { name: 'test', url: null }] },
+    });
+
+    const red = startWait(h, token, { ci_sha: OTHER_HEAD.replace(/^d/u, 'e'), wait_s: 60 });
+    await waitFor(() => h.waits.openCount === 1);
+    const redHead = OTHER_HEAD.replace(/^d/u, 'e');
+    branchState(h, redHead, {
+      sha: redHead, status: 'failed', signature: 'x', checks: ['lint'],
+      failures: [{ name: 'lint', conclusion: 'failure', url: 'https://ci.example.invalid/9' }],
+    });
+    const failed = (await red).json;
+    expect(failed).toMatchObject({
+      outcome: 'ci_failed',
+      ci: { sha: redHead, state: 'failed', failures: [{ name: 'lint', conclusion: 'failure', url: 'https://ci.example.invalid/9' }] },
+    });
+    expect(String(failed['detail'])).toBe(`CI failed on ${redHead.slice(0, 12)}: lint (failure).`);
+  });
+
+  it('waits for a GitLab merge request\'s head pipeline the same way', async () => {
+    const h = await boot();
+    const token = await dispatchLane(h, 'parent');
+    const observed = (status: string): void => {
+      h.ledger.appendCustomEvent({
+        kind: 'gitlab.mr-observed', jobId: 'parent',
+        payload: {
+          host: 'gitlab.example.invalid', project: 'g/r', mr_iid: 7, state: 'opened', head_sha: HEAD,
+          head_pipeline: { id: 31, sha: HEAD, status, source: 'merge_request_event', web_url: 'https://gitlab.example.invalid/g/r/-/pipelines/31' },
+        },
+      });
+    };
+    const waiting = startWait(h, token, { ci_sha: HEAD, wait_s: 60 });
+    await waitFor(() => h.waits.openCount === 1);
+    observed('running');
+    await settleTicks();
+    expect(h.waits.openCount).toBe(1);
+    observed('success');
+    expect((await waiting).json).toMatchObject({
+      outcome: 'settled', ci: { sha: HEAD, state: 'green', checks: [{ name: 'pipeline 31', url: 'https://gitlab.example.invalid/g/r/-/pipelines/31' }] },
+    });
+  });
+
+  it('takes the lane\'s own job token only, names what it refuses, and waits for nothing it refused', async () => {
+    const h = await boot();
+    const token = await dispatchLane(h, 'parent');
+    const otherToken = await dispatchLane(h, 'other');
+    await commission(h, otherToken, 'rv-other', 'other');
+    const untracked = await call(h.port, INSTANCE, 'POST', '/api/dispatch', {
+      job_id: 'rv-untracked', repo_path: h.repo.path, title: 'review', briefing: 'Review read-only.', deliverable: 'review',
+      review_role: 'claims', target_ref: PR, target_sha: TARGET, parent_job_id: 'parent',
+    });
+    expect(untracked.status).toBe(202);
+
+    const instance = await startWait(h, INSTANCE, { ci_sha: HEAD });
+    expect(instance).toMatchObject({ status: 403, json: { error: 'review_wait_job_token_only', job_id: 'parent' } });
+    expect(await startWait(h, otherToken, { ci_sha: HEAD })).toMatchObject({ status: 403, json: { error: 'job_token_scope_refused', job_id: 'other' } });
+    expect(await startWait(h, token, { reviews: ['rv-other'] })).toMatchObject({ status: 403, json: { error: 'job_token_scope_refused', job_id: 'parent' } });
+    expect(await startWait(h, token, { reviews: ['rv-untracked'] })).toMatchObject({ status: 404, json: { error: 'review_request_not_found', job_id: 'rv-untracked' } });
+    for (const body of [{}, { reviews: [] }, { ci_sha: 'abc' }, { ci_sha: HEAD, wait_s: REVIEW_WAIT_MAX_S + 1 }, { ci_sha: HEAD, wait_s: 1.5 },
+      { reviews: ['rv-a', 'rv-a'] }, { reviews: 'rv-a' }, { ci_sha: HEAD, poll: true }]) {
+      const refused = await startWait(h, token, body);
+      expect(refused).toMatchObject({ status: 400, json: { error: 'invalid_request' } });
+      expect(String(refused.json['correction'])).toContain(`"wait_s" defaults to ${String(REVIEW_WAIT_DEFAULT_S)}`);
+    }
+    h.watch = { watched: false, reason: 'this lane has neither.' };
+    expect(await startWait(h, token, { ci_sha: HEAD })).toMatchObject({
+      status: 409, json: { error: 'ci_not_watched', job_id: 'parent', ci_sha: HEAD, retry_authorized: false, detail: 'GC cannot wait for CI on this lane: this lane has neither.' },
+    });
+    expect(h.waits.openCount).toBe(0);
+    // The service-wide gate lets a job token reach this route and no other new one.
+    expect(jobTokenRoute('POST', '/api/dispatch/jobs/parent/wait')).toEqual({ kind: 'review-wait', jobId: 'parent' });
+    expect(jobTokenRoute('GET', '/api/dispatch/jobs/parent/wait')).toBeNull();
+  });
+
+  it('a caller that leaves ends its wait', async () => {
+    const h = await boot();
+    const token = await dispatchLane(h, 'parent');
+    await commission(h, token, 'rv-left');
+    const left = new AbortController();
+    const waiting = startWait(h, token, { reviews: ['rv-left'], wait_s: 60 }, 'parent', left.signal).catch((error: unknown) => error);
+    await waitFor(() => h.waits.openCount === 1);
+    left.abort();
+    expect(await waiting).toBeInstanceOf(Error);
+    await waitFor(() => h.waits.openCount === 0);
+  });
+});
+
+describe('the wait is settled by events (#704)', () => {
+  const readback = (jobId: string, state: ReviewRequestReadback['state']): ReviewRequestReadback => ({
+    job_id: jobId, request_id: `${jobId}-request`, state, job_status: state === 'delivered' ? 'delivered' : 'working', stage: null,
+    queue: null, admission: null, delivery: null, reason: null, counts_as_coverage: state === 'delivered', coverage_reason: 'test',
+  });
+  const event = (seq: number, jobId: string | null, kind = 'job.status', payload: unknown = {}): BusEvent => ({
+    seq, ts: new Date(0).toISOString(), kind, agentId: null, jobId, roundId: null, lens: null, payload,
+  });
+
+  it('reads the record once when it starts, then only the review an event names, and never on a timer', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setImmediate', 'clearImmediate', 'Date'] });
+    const bus = new EventBus({});
+    const states = new Map<string, ReviewRequestReadback['state']>([['rv-1', 'admitted'], ['rv-2', 'admitted']]);
+    const reads: string[] = [];
+    let ciReads = 0;
+    const waits = new ReviewWaits({
+      bus,
+      readReview: (jobId) => { reads.push(jobId); return readback(jobId, states.get(jobId)!); },
+      reportOf: (jobId) => ({ agent_id: `agent-of-${jobId}`, session_file: null }),
+      latestCi: () => { ciReads += 1; return null; },
+      ciWatch: () => ({ watched: true }),
+    });
+    let answer: ReviewWaitAnswer | null = null;
+    void waits.wait('lane', { reviews: ['rv-1', 'rv-2'], ciSha: HEAD, limitMs: 60_000 }).then((value) => { answer = value; });
+    expect(reads).toEqual(['rv-1', 'rv-2']);
+    expect(ciReads).toBe(1);
+
+    // Time passes and other jobs change: nothing is read.
+    await vi.advanceTimersByTimeAsync(30_000);
+    bus.publish(event(1, 'another-job'));
+    bus.publish(event(2, null));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(reads).toEqual(['rv-1', 'rv-2']);
+
+    // A burst of events on one review: read once, after the burst.
+    states.set('rv-1', 'delivered');
+    bus.publish(event(3, 'rv-1'));
+    bus.publish(event(4, 'rv-1', 'job.delivered'));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(reads).toEqual(['rv-1', 'rv-2', 'rv-1']);
+
+    // CI comes from the lane's own observation event, never a read.
+    states.set('rv-2', 'delivered');
+    bus.publish(event(5, 'lane', 'github.branch-state', { sha: HEAD, ci: { sha: HEAD, status: 'green', failures: [], checks: ['t'] } }));
+    bus.publish(event(6, 'rv-2'));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(ciReads).toBe(1);
+    expect(answer).toMatchObject({ outcome: 'settled', waited_ms: 30_000, ci: { state: 'green' } });
+    expect(answer!.reviews.map((row) => row.report)).toEqual([
+      { agent_id: 'agent-of-rv-1', session_file: null }, { agent_id: 'agent-of-rv-2', session_file: null },
+    ]);
+    expect(waits.openCount).toBe(0);
+    // Once answered it listens to nothing more.
+    bus.publish(event(7, 'rv-1'));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(reads).toHaveLength(4);
+  });
+
+  it('reads CI as the watch recorded it, from either host', () => {
+    expect(ciObservationOf({ kind: 'github.branch-state', payload: { sha: HEAD, ci: null } })).toEqual({ sha: HEAD, state: null, checks: [], failures: [] });
+    expect(ciObservationOf({ kind: 'github.branch-state', payload: { sha: HEAD, ci: { sha: HEAD, status: 'unknown' } } })).toBeNull();
+    expect(ciObservationOf({ kind: 'github.branch-state', payload: { sha: HEAD, ci: { sha: HEAD, status: 'failed', checks: ['a'], failures: [{ name: 'a' }] } } }))
+      .toEqual({ sha: HEAD, state: 'failed', checks: [{ name: 'a', url: null }], failures: [{ name: 'a', conclusion: 'failure', url: null }] });
+    const gitlab = (status: string | null) => ({
+      kind: 'gitlab.mr-observed',
+      payload: { host: 'gitlab.example.invalid', project: 'g/r', mr_iid: 1, state: 'opened', head_sha: HEAD,
+        head_pipeline: status === null ? null : { id: 2, sha: HEAD, status, web_url: null } },
+    });
+    expect(ciObservationOf(gitlab(null))).toEqual({ sha: HEAD, state: null, checks: [], failures: [] });
+    expect(ciObservationOf(gitlab('canceled'))).toMatchObject({ state: 'failed', failures: [{ name: 'pipeline 2', conclusion: 'canceled' }] });
+    expect(ciObservationOf(gitlab('manual'))).toMatchObject({ state: 'pending', failures: [] });
+    expect(ciObservationOf({ kind: 'github.ci-green', payload: { sha: HEAD } })).toBeNull();
+  });
+
+  it('knows which lanes the pull-request watch sees', () => {
+    const ledger = (prUrl: string | null, repoPath: string | null) => ({
+      getJob: () => ({ prUrl }) as ReturnType<LedgerApi['getJob']>,
+      listWorktrees: () => (repoPath === null ? [] : [{ kind: 'job', status: 'active', repoPath }]) as unknown as ReturnType<LedgerApi['listWorktrees']>,
+    });
+    const hosts: Record<string, string | null> = { '/repos/hub': 'github.com', '/repos/lab': 'gitlab.example.invalid', '/repos/none': null };
+    const watch = (prUrl: string | null, repoPath: string | null, pollOn = true): CiWatch =>
+      laneCiWatch({ ledger: ledger(prUrl, repoPath), pollOn, originHost: (path) => hosts[path] ?? null }, 'lane');
+    expect(watch('https://github.com/o/r/pull/1', null, false)).toMatchObject({ watched: false, reason: expect.stringContaining('Silas is off') });
+    expect(watch('https://github.com/o/r/pull/1', null)).toEqual({ watched: true });
+    expect(watch('https://gitlab.example.invalid/g/r/-/merge_requests/4', null)).toEqual({ watched: true });
+    expect(watch('https://example.invalid/g/r/-/merge_requests/4', null)).toMatchObject({ watched: false, reason: expect.stringContaining('no token') });
+    expect(watch(null, '/repos/hub')).toEqual({ watched: true });
+    expect(watch(null, '/repos/lab')).toMatchObject({ watched: false, reason: expect.stringContaining('this lane has neither') });
+    expect(watch(null, '/repos/none')).toMatchObject({ watched: false });
+    expect(watch(null, null)).toMatchObject({ watched: false });
+  });
+});

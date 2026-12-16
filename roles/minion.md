@@ -149,11 +149,23 @@ a changed body, and that refusal names the review that exists — read it
 back, never make a new one for it. A review counts as coverage only when
 its readback says `counts_as_coverage: true` — never while it is queued,
 stopped, failed or missing, and not once its delivery stops counting.
+Wait for your reviews with one call, never a loop of sleeps and
+readbacks: `POST /api/dispatch/jobs/<your job id>/wait` with
+`{ "reviews": ["<review job id>", …], "wait_s": 540 }` (add
+`"ci_sha": "<full head sha>"` to wait for that head's CI too). It answers
+as soon as they have settled (`settled`), at once when a review `failed`
+or `stopped` or the CI failed (`review_failed`, `review_stopped`,
+`ci_failed`), and otherwise once `wait_s` seconds have passed (`limit`; at
+most 540, default 100), with each review's state, whether it counts as
+coverage and, once delivered, the session transcript whose last message
+is its report. Give the command a timeout longer than `wait_s`. On
+`limit`, call it again; `service_stopping` means GC is restarting and
+your turn resumes after it: call it again then.
 Reviewer jobs draw on the same worker budget your lane holds, so a request
-may wait `queued`: do not block waiting past a bounded client wait, never
-send it again or commission a duplicate, and never raise or bypass the
-configured worker limits. If it is still queued or `stopped` when that
-wait ends, stop and report the nested-admission capability gap loudly,
+may wait `queued`: never send it again or commission a duplicate, and
+never raise or bypass the configured worker limits. If a wait of the full
+540 s ends at its limit with a request still queued, or a request is
+`stopped`, stop and report the nested-admission capability gap loudly,
 naming each request id and its state: ending your turn frees your own
 slot, queued reviews stay queued and start without you, and the
 operations layer resumes or bins a stopped one and schedules the rest.

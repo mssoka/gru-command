@@ -6,6 +6,7 @@ import type { LogLevel } from '../logger.js';
 import type { ChildWorkerRecord, EventRecord, JobDeliverable, LedgerApi } from '../ledger/api.js';
 import { JOB_DISPLAY_NAME_MAX_LENGTH, AmbiguousDirectiveError, CreationContinuationConflictError, DirectiveConflictError, JobExistsError, LaneWriterConflictError, PhaseHandoffConflictError, PipelineConflictError, RecordNotFound, ReviewRequestConflictError, requireSafeRecordId } from '../ledger/api.js';
 import { reviewRequestPayloadSha256, type ReviewRequestReadback } from './review-request.js';
+import { parseReviewWaitRequest, REVIEW_WAIT_CORRECTION, ReviewWaitRequestError, type ReviewWaits } from './review-wait.js';
 import { DIRECTIVE_RETIREMENT_CONTEXT, DirectiveRetirementError, directiveAdmissionClass, directiveStateName, readGitLabConflictBinding, type DirectiveRequestRecord, type DirectiveRetirementIntent, type LiveDirectiveState } from '../ledger/directives.js';
 import { isJobTerminal, isObligationState } from '../ledger/states.js';
 import { isReportDispositionOutcome, parseCompletionHandoffIntent, type CompletionHandoffIntent } from '../ledger/obligations.js';
@@ -102,6 +103,9 @@ export interface DispatchServerOptions {
    * review routes only, for its own job (the list is in src/job-token.ts);
    * anywhere else it is a named 403. Absent = no job token verifies (401). */
   readonly jobTokens?: JobTokenAuthority;
+  /** #704: the open waits of a lane for its reviews and CI. Absent =
+   * `POST /api/dispatch/jobs/<job>/wait` answers 503 (not hosted). */
+  readonly reviewWaits?: ReviewWaits;
   /** Provider pacing: worker (minion turn) admission gate for directive
    * deliveries and re-briefs. Absent = off. */
   readonly workerGate?: PacingGate;
@@ -1822,6 +1826,75 @@ export function createDispatchServer(options: DispatchServerOptions): DispatchSe
         return true;
       }
       json(res, 200, readback as unknown as Record<string, unknown>);
+      return true;
+    }
+    // #704: one call that waits for a lane's own reviews and the CI of a head
+    // it names, answering as soon as they settle and otherwise at the limit it
+    // states. Only the lane's own job token: the instance token is refused.
+    const reviewWaitMatch = /^\/api\/dispatch\/jobs\/([^/]+)\/wait$/.exec(path);
+    if (req.method === 'POST' && reviewWaitMatch !== null) {
+      const who = caller(req, res, path);
+      if (who === null) return true;
+      const jobId = decodeURIComponent(reviewWaitMatch[1] ?? '');
+      if (who.kind !== 'job') {
+        json(res, 403, {
+          error: 'review_wait_job_token_only', job_id: jobId,
+          detail: 'This call waits for a lane\'s own reviews and CI: it takes that lane\'s job token ($GRU_JOB_TOKEN), never the instance token.',
+        });
+        return true;
+      }
+      if (jobId !== who.jobId) {
+        return refuseJobScope(res, who.jobId, path, `a job token waits for its own job only: the path names "${jobId}"`);
+      }
+      const waits = options.reviewWaits;
+      if (waits === undefined) {
+        json(res, 503, { error: 'review_wait_not_hosted', detail: 'waiting for reviews and CI is not hosted on this service' });
+        return true;
+      }
+      const invalid = (error: unknown): true => {
+        json(res, 400, { error: 'invalid_request', detail: error instanceof Error ? error.message : String(error), correction: REVIEW_WAIT_CORRECTION });
+        return true;
+      };
+      let body: Record<string, unknown>;
+      try {
+        body = await readBody(req);
+      } catch (error) {
+        return invalid(error);
+      }
+      let request: ReturnType<typeof parseReviewWaitRequest>;
+      try {
+        request = parseReviewWaitRequest(body);
+      } catch (error) {
+        if (error instanceof ReviewWaitRequestError) return invalid(error);
+        throw error;
+      }
+      for (const reviewJobId of request.reviews) {
+        if (!seesReview(who, reviewJobId)) {
+          return refuseJobScope(res, who.jobId, path, `job "${reviewJobId}" is not a review job "${who.jobId}" commissioned`);
+        }
+        if (options.dispatch.reviewRequest(reviewJobId) === null) {
+          json(res, 404, {
+            error: 'review_request_not_found', job_id: reviewJobId,
+            detail: `review "${reviewJobId}" was dispatched without a request_id, so it cannot be waited for; read its job instead`,
+          });
+          return true;
+        }
+      }
+      if (request.ciSha !== null) {
+        const watch = waits.ciWatch(jobId);
+        if (!watch.watched) {
+          json(res, 409, {
+            error: 'ci_not_watched', job_id: jobId, ci_sha: request.ciSha, retry_authorized: false,
+            detail: `GC cannot wait for CI on this lane: ${watch.reason}`,
+          });
+          return true;
+        }
+      }
+      // The caller leaving (its command timed out or was stopped) ends the wait.
+      const left = new AbortController();
+      res.on('close', () => { if (!res.writableEnded) left.abort(); });
+      const answer = await waits.wait(jobId, request, left.signal);
+      if (answer !== null && !res.writableEnded) json(res, 200, answer);
       return true;
     }
     // Issue #316: blind-review validity. Derived from the admission and the

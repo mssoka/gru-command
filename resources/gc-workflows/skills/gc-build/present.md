@@ -14,11 +14,18 @@ project knowledge under {{context.knowledgeRoot}} through the assigned worktree.
    full check, when publication is authorized, first publish the final head on its
    PR or MR (step 2) so the code host can run its checks. Then:
    - When the code host reports CI checks for the PR or MR head, the CI result on
-     the exact final head is the full check. Wait for it, and record the check
-     names, their conclusions, the run link and the head SHA as the evidence. Do
-     not also require a local full-suite run.
+     the exact final head is the full check. Wait for it with the wait call
+     [[gc-resource:skills/gc-build/review.md]] describes, naming the head:
+     `{ "ci_sha": "<full final head>", "wait_s": 540 }` (it answers `settled` when
+     CI passed, `ci_failed` when it failed, `limit` while it runs). Record the
+     check names, their conclusions, the run link and the head SHA as the
+     evidence. Do not also require a local full-suite run.
    - When the code host reports no CI for the head, run the repository's full
-     checks (its declared full verification scope, where it has one).
+     checks (its declared full verification scope, where it has one). A wait
+     that ends at the full 540 s limit with `ci.state` `not-observed` while
+     `ci.observed_sha` is that head means the code host reports no CI for it; so
+     does a wait refused `409 ci_not_watched` (GC cannot see this lane's CI): say
+     which in the handoff.
 
    A red CI result, or a missing one for this head, is never evidence of a pass,
    and an old head's CI never covers a new head. If the head changes, affected
