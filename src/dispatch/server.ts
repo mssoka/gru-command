@@ -1201,6 +1201,7 @@ export function createDispatchServer(options: DispatchServerOptions): DispatchSe
             error: 'review_head_failing',
             detail: error.message,
             target_sha: error.targetSha,
+            merge_base_sha: error.mergeBaseSha,
             scopes: error.failures.map((failure) => ({
               scope: failure.scope, run_id: failure.runId, exit_code: failure.exitCode, timed_out: failure.timedOut,
             })),

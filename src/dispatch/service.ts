@@ -30,8 +30,10 @@ import type { BriefingReviewProvenance } from '../briefing-review/gate.js';
 import {
   assertLaneUsesBoundStore,
   admitFixCheck,
+  admitReviewHead,
   bindReviewDelta,
-  ReviewHeadFailingError,
+  redOnBasePayload,
+  REVIEW_HEAD_RED_ON_BASE_EVENT,
   recordedReviewDelta,
   reviewRoundsOf,
   blobText,
@@ -52,6 +54,7 @@ import {
   type CoverageCarryAnswer,
   type CoverageCarryRequest,
   type ReviewDeltaRequest,
+  type RedOnBase,
   type ReviewRounds,
   type ReviewDeltaBinding,
   type ReviewRequiredInput,
@@ -944,10 +947,17 @@ export class DispatchService {
         blind: blindAdmission?.payload.role === 'blind',
       });
     }
+    let redOnBase: RedOnBase | null = null;
     if (input.deliverable === 'review' && input.parentJobId !== undefined && reviewDelta === null &&
         input.creationContinuation === undefined && recordedTargetSha !== undefined) {
-      const failures = this.opts.ledger.failingStandingScopes(input.parentJobId, recordedTargetSha.toLowerCase());
-      if (failures.length > 0) throw new ReviewHeadFailingError(input.jobId, recordedTargetSha, failures);
+      redOnBase = admitReviewHead({
+        ledger: this.opts.ledger,
+        jobId: input.jobId,
+        parentJobId: input.parentJobId,
+        targetSha: recordedTargetSha,
+        lanes: this.worktreesFor(input.parentJobId),
+        gitDir: reviewSource?.objectStore ?? null,
+      });
     }
 
     // (1) The job row: the briefing IS the contract (recorded verbatim).
@@ -995,6 +1005,10 @@ export class DispatchService {
     // session refuses by name, never a source that silently lost its delta.
     if (reviewDeltaBinding !== null) {
       this.opts.ledger.appendCustomEvent({ kind: REVIEW_DELTA_EVENT, jobId: job.id, payload: reviewDeltaPayload(reviewDeltaBinding) });
+    }
+    // #703: a first round on a head red the way its base is says so on its record.
+    if (redOnBase !== null) {
+      this.opts.ledger.appendCustomEvent({ kind: REVIEW_HEAD_RED_ON_BASE_EVENT, jobId: job.id, payload: redOnBasePayload(redOnBase) });
     }
     if (reviewSource !== null) {
       this.opts.ledger.appendCustomEvent({

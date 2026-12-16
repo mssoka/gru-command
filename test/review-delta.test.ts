@@ -16,6 +16,7 @@ import {
   REVIEW_DELTA_MAX_PATHS,
   ReviewDeltaError,
   ReviewHeadFailingError,
+  REVIEW_HEAD_RED_ON_BASE_EVENT,
   ReviewSourceUnavailableError,
   type ReviewPriorFinding,
 } from '../src/dispatch/review-source.js';
@@ -674,7 +675,7 @@ async function refusedWith(r: Rig, promise: Promise<unknown>, jobId: string, tex
 }
 
 describe('fix-checks (#703, service)', () => {
-  it('admits a fix-check of one commit on a head a full round reviewed, records what it stands on and briefs each lens with what it may see', async () => {
+  it('admits a fix-check of one commit on a head a full round reviewed, records what it stands on and briefs each lens with the outside paths, never the reasons', async () => {
     const r = rig();
     try {
       const w = await fixWorld(r);
@@ -693,13 +694,17 @@ describe('fix-checks (#703, service)', () => {
       const block = deltaBlock(r.prompts[0]!);
       expect(block[0]).toBe('REVIEW DELTA (round 2: a focused check of one commit, not a full round; the host read it from git):');
       expect(block).toContain('- R1-E1 [behaviour] src/feature.ts:1 (changed in this delta): the limit is off by one');
-      expect(block).toContain("Files this commit changes outside the change the last full round reviewed (1), each with the commissioner's reason why it changes no behaviour: judge each reason; a file that does change behaviour is a finding.");
-      expect(block).toContain(`- ${REGRESSION.path}: ${REGRESSION.reason}`);
+      // M2 (#703 review): no lens reads the commissioner's reasons — the
+      // edge-case lens gets no claims, the intent lens no author's
+      // explanation. Each judges the outside file for itself.
+      expect(block).toContain('Files this commit changes outside the change the last full round reviewed (1): say for each whether it changes behaviour; one that does is a finding.');
+      expect(block).toContain(`- ${REGRESSION.path}`);
+      expect(r.prompts[0]).not.toContain(REGRESSION.reason);
       expect(block.at(-1)).toBe(CLAIMS_SCOPE);
       // A fresh session of the lane is briefed from the record, the same block.
       expect(freshReviewInput(r.ledger, 'rev-claims', claims.worktree.path)[1]).toBe(block.join('\n'));
 
-      // The blind lens is told which files lie outside the reviewed change, never the reasons.
+      // The blind lens is told the same: the files, never the reasons.
       const blind = await r.service.dispatch(fixCheck('rev-blind', w, fix, w.round, { priorFindings: [], outsideReviewed: [REGRESSION] }, {
         reviewRole: 'blind',
         inputPackage: { baseSha: w.round, targetSha: fix, files: [{ path: 'src/feature.ts', content: 'export const limit = 11;\n' }] },
@@ -741,6 +746,14 @@ describe('fix-checks (#703, service)', () => {
       // A replacement for a fix-check lens that failed on the same commit starts from the same round head.
       const replacement = await r.service.dispatch(fixCheck('rev-replacement', w, fix, w.round));
       expect((await replacement.settled).ok).toBe(true);
+      // One lone round review at the fix-checked head does not make it a
+      // round head: a full round there has as many lenses as the round before.
+      lensAt(r, fix);
+      await refusedWith(r, r.service.dispatch(fixCheck('rev-lone', w, again, fix)), 'rev-lone',
+        `review_delta.last_reviewed_sha ${fix} was not reviewed by a full round of job "${PARENT}"`);
+      expect(r.service.reviewRounds(PARENT).heads.find((head) => head.sha === fix)).toMatchObject({
+        kind: 'round', counted_rounds: 1, rounds_needed: 2, round_head: false,
+      });
       // Once a full round reviews the fixed head, a check of the next fix starts from it.
       lensAt(r, fix);
       const next = await r.service.dispatch(fixCheck('rev-next', w, again, fix));
@@ -833,7 +846,7 @@ describe('fix-checks (#703, service)', () => {
         `job "${PARENT}" has no recorded base for its lane, so the change its round reviewed cannot be read — a full round is earned`);
       r.ledger.appendCustomEvent({ kind: LANE_BASE_BRANCH_EVENT, jobId: PARENT, payload: { id: PARENT, base_branch: 'trunk', base_sha: w.base } });
       await refusedWith(r, r.service.dispatch(fixCheck('rev-no-branch', w, fix, w.round)), 'rev-no-branch',
-        'cannot be read against origin/trunk (the base branch is not in the repository)');
+        'cannot be read against origin/trunk (the base branch origin/trunk is not in the repository)');
     } finally {
       r.close();
     }
@@ -894,6 +907,72 @@ describe('the ready gate before a first round (#703)', () => {
   });
 });
 
+describe('a head red the way its base is (#703 review, M4)', () => {
+  it("starts a first round on a red head only when the newest clean run of each failing scope on the lane's merge base failed too, and records it", async () => {
+    const r = rig();
+    try {
+      const w = await fixWorld(r);
+      const head = commitOn(w.repo, w.round, { 'src/feature.ts': 'export const limit = 11;\n' }, 'the change, finished');
+      const first = (jobId: string) => r.service.dispatch(review(jobId, w.repo.path, head, { parentJobId: PARENT }));
+      verificationRun(r, 'full', head, false);
+      const headRun = `run-${lensCount}`;
+
+      // No run at the merge base yet: refused, naming where to show it.
+      const unshown = await rejection(first('rev-unshown'));
+      expect(unshown).toBeInstanceOf(ReviewHeadFailingError);
+      expect((unshown as ReviewHeadFailingError).mergeBaseSha).toBe(w.base);
+      expect((unshown as Error).message).toContain(`show that the same scope fails on the lane's merge base ${w.base} too`);
+      // It passes there: the change caused it.
+      verificationRun(r, 'full', w.base, true);
+      await expect(first('rev-ours')).rejects.toBeInstanceOf(ReviewHeadFailingError);
+      // A dirty failing run at the base is no evidence.
+      verificationRun(r, 'full', w.base, false, { dirty: true });
+      await expect(first('rev-dirty-base')).rejects.toBeInstanceOf(ReviewHeadFailingError);
+
+      // It fails on the base too: the round starts, and its record says why.
+      verificationRun(r, 'full', w.base, false);
+      const baseRun = `run-${lensCount}`;
+      const started = await first('rev-red-on-base');
+      expect((await started.settled).ok).toBe(true);
+      expect(r.ledger.latestJobEvent('rev-red-on-base', REVIEW_HEAD_RED_ON_BASE_EVENT)!.payload).toEqual({
+        target_sha: head, merge_base_sha: w.base, base_branch: 'main',
+        scopes: [{ scope: 'full', head: { run_id: headRun, exit_code: 1, timed_out: false }, base: { run_id: baseRun, exit_code: 1, timed_out: false } }],
+      });
+
+      // A second scope red on the head alone still blocks, and only it is named.
+      verificationRun(r, 'quick', head, false);
+      const mixed = (await rejection(first('rev-mixed'))) as ReviewHeadFailingError;
+      expect(mixed.failures.map((failure) => failure.scope)).toEqual(['quick']);
+      verificationRun(r, 'quick', head, true);
+      // A green head records nothing.
+      verificationRun(r, 'full', head, true);
+      const green = await first('rev-green');
+      expect((await green.settled).ok).toBe(true);
+      expect(r.ledger.latestJobEvent('rev-green', REVIEW_HEAD_RED_ON_BASE_EVENT)).toBeNull();
+    } finally {
+      r.close();
+    }
+  });
+
+  it('refuses a red head whose merge base cannot be read, and says to report blocked', async () => {
+    const r = rig();
+    try {
+      const w = await fixWorld(r, PARENT, { recordBase: false });
+      const head = commitOn(w.repo, w.round, { 'src/feature.ts': 'export const limit = 11;\n' }, 'the change, finished');
+      verificationRun(r, 'full', head, false);
+      verificationRun(r, 'full', w.base, false);
+      const error = (await rejection(r.service.dispatch(review('rev-no-base', w.repo.path, head, { parentJobId: PARENT })))) as ReviewHeadFailingError;
+      expect(error).toBeInstanceOf(ReviewHeadFailingError);
+      expect(error.mergeBaseSha).toBeNull();
+      expect(error.message).toContain("The lane's merge base cannot be read (its lane has no recorded base)");
+      expect(error.message).toContain('report blocked with the failing run');
+      expect(r.ledger.getJob('rev-no-base')).toBeNull();
+    } finally {
+      r.close();
+    }
+  });
+});
+
 describe('fix-checks and the ready gate (#703, HTTP)', () => {
   it('answers 400 for a malformed kind or outside_reviewed, 409 review_head_failing for a red head, and admits a fix-check', async () => {
     const r = rig();
@@ -944,7 +1023,7 @@ describe('fix-checks and the ready gate (#703, HTTP)', () => {
       const red = await post('rev-red', {});
       expect(red.status).toBe(409);
       expect(red.json).toMatchObject({
-        error: 'review_head_failing', target_sha: fix, retry_authorized: false,
+        error: 'review_head_failing', target_sha: fix, merge_base_sha: w.base, retry_authorized: false,
         scopes: [{ scope: 'full', run_id: `run-${lensCount}`, exit_code: 1, timed_out: false }],
       });
       expect(r.ledger.getJob('rev-red')).toBeNull();
@@ -972,6 +1051,11 @@ describe('reading the effect from the ledger (#703)', () => {
       ]);
       expect(rounds.heads[1]!.jobs).toEqual([fixLens]);
       expect(rounds.heads[2]!.jobs).toEqual([legacy]);
+      // What the service reads of each head's standing: the first round's two
+      // lenses make it a round head; a lone round later does not.
+      expect(rounds.heads.map((head) => [head.counted_rounds, head.rounds_needed, head.round_head])).toEqual([
+        [2, 1, true], [0, 2, false], [1, 2, false],
+      ]);
 
       const res = await fetch(`${http.url}/api/dispatch/jobs/${PARENT}/review-rounds`, { headers: { authorization: `Bearer ${TOKEN}` } });
       expect(res.status).toBe(200);

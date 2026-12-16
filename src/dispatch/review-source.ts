@@ -814,17 +814,15 @@ export function renderReviewDeltaBlock(delta: ReviewDeltaBinding, options: { rea
   };
   const records = delta.priorFindings.some((finding) => anchorPath(finding.anchor) === null);
   const fixCheck = delta.kind === 'fix-check';
-  // #703: a blind lens is told which files lie outside the reviewed change
-  // (a fact the host read from git), never the commissioner's reasons.
-  const outside = !fixCheck || delta.outsideReviewed.length === 0 ? [] : options.blind
-    ? [
-        `Files this commit changes outside the change the last full round reviewed (${delta.outsideReviewed.length}): say for each whether it changes behaviour; one that does is a finding.`,
-        ...delta.outsideReviewed.map((entry) => `- ${shown(entry.path)}`),
-      ]
-    : [
-        `Files this commit changes outside the change the last full round reviewed (${delta.outsideReviewed.length}), each with the commissioner's reason why it changes no behaviour: judge each reason; a file that does change behaviour is a finding.`,
-        ...delta.outsideReviewed.map((entry) => `- ${shown(entry.path)}: ${entry.reason}`),
-      ];
+  // #703: every lens is told which files lie outside the reviewed change (a
+  // fact the host read from git) and judges each for itself. No lens reads
+  // the commissioner's reasons: they stay on the record for the handoff,
+  // since the edge-case lens gets no claims and the intent lens no author's
+  // explanation (owner ruling 2026-10-17).
+  const outside = !fixCheck || delta.outsideReviewed.length === 0 ? [] : [
+    `Files this commit changes outside the change the last full round reviewed (${delta.outsideReviewed.length}): say for each whether it changes behaviour; one that does is a finding.`,
+    ...delta.outsideReviewed.map((entry) => `- ${shown(entry.path)}`),
+  ];
   return [
     fixCheck
       ? `REVIEW DELTA (round ${delta.round}: a focused check of one commit, not a full round; the host read it from git):`
@@ -1382,10 +1380,16 @@ function countedReviewsAt(ledger: LedgerApi, jobId: string, commit: string): rea
     if (review.deliverable !== 'review' || review.targetSha === null) return false;
     // Exactly the full id: git resolves a branch named like a short one first.
     if (review.targetSha.trim().toLowerCase() !== commit) return false;
-    if (!deliveryCounts(ledger, review)) return false;
-    const blind = blindCoverageOf(ledger, review.id);
-    return blind.role !== 'blind' || blind.qualifying;
+    return reviewStillCounts(ledger, review);
   });
+}
+
+/** Whether a review job's delivery still lends its coverage
+ * ({@link hasDeliveredReview}). */
+function reviewStillCounts(ledger: LedgerApi, review: Parameters<typeof deliveryCounts>[1]): boolean {
+  if (!deliveryCounts(ledger, review)) return false;
+  const blind = blindCoverageOf(ledger, review.id);
+  return blind.role !== 'blind' || blind.qualifying;
 }
 
 function recordedLaneBase(ledger: LedgerApi, jobId: string, laneId: string): LaneBase | null {
@@ -1681,18 +1685,106 @@ export function carryReviewCoverage(
 
 const FULL_ROUND_EARNED = 'a full round is earned: dispatch it with review_delta.kind "round"';
 
+const describeRuns = (failures: readonly StandingScopeFailure[]): string =>
+  failures.map((failure) => `scope "${failure.scope}" run ${failure.runId}${failure.timedOut ? ' timed out' : ` exit ${String(failure.exitCode)}`}`).join('; ');
+
 /** #703: a first round asked for on a head where one of the repository's
- * standing verify scopes last failed. Reviewers would spend a round on what
- * the check already caught. */
+ * standing verify scopes last failed, and did not fail on the lane's merge
+ * base too. Reviewers would spend a round on what the check already caught. */
 export class ReviewHeadFailingError extends Error {
-  constructor(jobId: string, readonly targetSha: string, readonly failures: readonly StandingScopeFailure[]) {
+  constructor(
+    jobId: string,
+    readonly targetSha: string,
+    readonly failures: readonly StandingScopeFailure[],
+    /** The lane's merge base, where a run of the same scope that fails too
+     * shows the failure is not this change's; null when it cannot be read
+     * (`mergeBaseProblem` says why). */
+    readonly mergeBaseSha: string | null,
+    mergeBaseProblem: string | null = null,
+  ) {
     super(
-      `job "${jobId}": the repository's own checks failed on ${targetSha} ` +
-        `(${failures.map((failure) => `scope "${failure.scope}" run ${failure.runId}${failure.timedOut ? ' timed out' : ` exit ${String(failure.exitCode)}`}`).join('; ')}). ` +
-        'A first round starts on a head whose checks pass: fix the head, or run the scope again on it — a passing run clears this',
+      `job "${jobId}": the repository's own checks failed on ${targetSha} (${describeRuns(failures)}). ` +
+        'A first round starts on a head whose checks pass: fix the head, or run the scope again on it — a passing run clears this. ' +
+        (mergeBaseSha !== null
+          ? `When this change did not cause it, show that the same scope fails on the lane's merge base ${mergeBaseSha} too: ` +
+            'switch the lane to it (detached), run the scope there, switch back and ask again — the round then starts, and the failure is recorded as pre-existing'
+          : `The lane's merge base cannot be read (${mergeBaseProblem ?? 'unknown'}), so a failure there cannot show the failure is pre-existing: ` +
+            'when the change did not cause it, report blocked with the failing run'),
     );
     this.name = 'ReviewHeadFailingError';
   }
+}
+
+/** #703: the record that a first round started on a red head because the
+ * same standing scope fails on the lane's merge base too. */
+export const REVIEW_HEAD_RED_ON_BASE_EVENT = 'job.review-head-red-on-base';
+
+/** A first round's head that is red the way its base is (#703). */
+export interface RedOnBase {
+  readonly targetSha: string;
+  readonly mergeBaseSha: string;
+  readonly baseBranch: string;
+  readonly scopes: readonly { readonly head: StandingScopeFailure; readonly base: StandingScopeFailure }[];
+}
+
+/** The event payload for {@link REVIEW_HEAD_RED_ON_BASE_EVENT}. */
+export function redOnBasePayload(red: RedOnBase): Record<string, unknown> {
+  const run = (failure: StandingScopeFailure) => ({ run_id: failure.runId, exit_code: failure.exitCode, timed_out: failure.timedOut });
+  return {
+    target_sha: red.targetSha,
+    merge_base_sha: red.mergeBaseSha,
+    base_branch: red.baseBranch,
+    scopes: red.scopes.map(({ head, base }) => ({ scope: head.scope, head: run(head), base: run(base) })),
+  };
+}
+
+/**
+ * The ready gate before a first round (#703). Admits a head none of whose
+ * standing scopes last failed; admits a red head when each failing scope's
+ * newest clean run on the lane's merge base failed too (returned, to be
+ * recorded as pre-existing); refuses anything else with
+ * {@link ReviewHeadFailingError}, before any job row.
+ */
+export function admitReviewHead(input: {
+  readonly ledger: LedgerApi;
+  readonly jobId: string;
+  readonly parentJobId: string;
+  readonly targetSha: string;
+  readonly lanes: readonly WorktreeLane[];
+  readonly gitDir: string | null;
+}): RedOnBase | null {
+  const { ledger, jobId, parentJobId } = input;
+  const target = input.targetSha.toLowerCase();
+  const failures = ledger.failingStandingScopes(parentJobId, target);
+  if (failures.length === 0) return null;
+  const lane = input.lanes.find((candidate) => candidate.kind === 'job' && candidate.id === parentJobId);
+  const laneBase = lane === undefined ? null : recordedLaneBase(ledger, parentJobId, lane.id);
+  const gitDir = input.gitDir ?? lane?.path ?? null;
+  if (lane === undefined || laneBase === null || gitDir === null) {
+    throw new ReviewHeadFailingError(jobId, target, failures, null, lane === undefined ? 'the job has no lane' : 'its lane has no recorded base');
+  }
+  const base = laneMergeBase(gitDir, laneBase.branch, target);
+  if (typeof base !== 'string') throw new ReviewHeadFailingError(jobId, target, failures, null, base.problem);
+  const onBase = new Map(ledger.failingStandingScopes(parentJobId, base).map((failure) => [failure.scope, failure]));
+  const ours = failures.filter((failure) => !onBase.has(failure.scope));
+  if (ours.length > 0) throw new ReviewHeadFailingError(jobId, target, ours, base);
+  return {
+    targetSha: target,
+    mergeBaseSha: base,
+    baseBranch: laneBase.branch,
+    scopes: failures.map((head) => ({ head, base: onBase.get(head.scope)! })),
+  };
+}
+
+/** The single merge base of `commit` and `origin/<branch>` in `gitDir`, or
+ * why it cannot be read. */
+function laneMergeBase(gitDir: string, branch: string, commit: string): string | { readonly problem: string } {
+  const branchTip = git(gitDir, ['show-ref', '--verify', '--hash', `refs/remotes/origin/${branch}`]);
+  const tip = branchTip.ok ? resolveCommit(gitDir, branchTip.out) : null;
+  if (tip === null) return { problem: `the base branch origin/${branch} is not in the repository` };
+  const bases = git(gitDir, ['merge-base', '--all', commit, tip]);
+  const found = bases.ok ? bases.out.split('\n').filter((line) => line !== '') : [];
+  return found.length === 1 ? found[0]!.toLowerCase() : { problem: `no single merge base with origin/${branch}` };
 }
 
 /** The kind of review a review job's delivery gives: `round` for a first
@@ -1702,10 +1794,50 @@ export function reviewKindOf(ledger: Pick<LedgerApi, 'latestJobEvent'>, jobId: s
   return recordedReviewDelta(ledger, jobId)?.kind ?? 'round';
 }
 
+/** One head a job's reviews covered (#703), as the service reads it: how
+ * many first or full rounds still count there, how many a round head needs,
+ * and whether it is one. */
+interface RoundStanding {
+  readonly counted: number;
+  readonly needed: number;
+  readonly roundHead: boolean;
+}
+
+/**
+ * The heads a job's reviews covered, in the order each was first
+ * commissioned, with their round standing (#703). The service cannot tell
+ * which lens a review job is, so a full round is known by its size: a head
+ * is a round head when the first or full rounds that still count there are
+ * at least as many as at the round head before it (at least one for the
+ * first). A lone round review at a head — a replacement, or one lens sent
+ * where a fix-check or a full round was due — never makes it a round head.
+ * How many lenses the first round needed is the commissioner's to send:
+ * the service takes the first round head's count as given.
+ */
+function roundStandings(ledger: LedgerApi, jobId: string): ReadonlyMap<string, RoundStanding> {
+  const counted = new Map<string, number>();
+  for (const review of ledger.listChildJobs(jobId)) {
+    if (review.deliverable !== 'review' || review.targetSha === null) continue;
+    const sha = review.targetSha.trim().toLowerCase();
+    const round = reviewKindOf(ledger, review.id) === 'round' && reviewStillCounts(ledger, review);
+    counted.set(sha, (counted.get(sha) ?? 0) + (round ? 1 : 0));
+  }
+  const standings = new Map<string, RoundStanding>();
+  let previous = 0;
+  for (const [sha, count] of counted) {
+    const needed = Math.max(1, previous);
+    const roundHead = count >= needed;
+    if (roundHead) previous = count;
+    standings.set(sha, { counted: count, needed, roundHead });
+  }
+  return standings;
+}
+
 /** Whether a full round of `jobId` reviewed exactly `commit` with coverage
- * that still counts. A fix-check's delivery is not a round's. */
+ * that still counts ({@link roundStandings}). A fix-check's delivery is not
+ * a round's. */
 function roundReviewed(ledger: LedgerApi, jobId: string, commit: string): boolean {
-  return countedReviewsAt(ledger, jobId, commit).some((review) => reviewKindOf(ledger, review.id) === 'round');
+  return roundStandings(ledger, jobId).get(commit)?.roundHead ?? false;
 }
 
 /** The carried receipts (#644) to be read when a fix-check starts from a
@@ -1785,15 +1917,12 @@ export function admitFixCheck(input: {
 
   // 4. Files outside the change the round reviewed: each named, with why it
   // changes no behaviour, or the fix reaches past what was reviewed.
-  const branchTip = git(store, ['show-ref', '--verify', '--hash', `refs/remotes/origin/${laneBase.branch}`]);
-  const tip = branchTip.ok ? resolveCommit(store, branchTip.out) : null;
-  const bases = tip === null ? null : git(store, ['merge-base', '--all', roundHead, tip]);
-  const mergeBase = bases === null || !bases.ok ? null : bases.out.split('\n').filter((line) => line !== '');
-  const reviewed = mergeBase === null || mergeBase.length !== 1 ? null : changedPaths(store, mergeBase[0]!, roundHead);
+  const mergeBase = laneMergeBase(store, laneBase.branch, roundHead);
+  const reviewed = typeof mergeBase === 'string' ? changedPaths(store, mergeBase, roundHead) : null;
   if (reviewed === null) {
     throw new ReviewDeltaError(
       `job "${jobId}": the change the round reviewed at ${roundHead} cannot be read against origin/${laneBase.branch} ` +
-        `(${tip === null ? 'the base branch is not in the repository' : 'no single merge base, or the diff is unreadable'}) — ${FULL_ROUND_EARNED}`,
+        `(${typeof mergeBase === 'string' ? 'the diff is unreadable' : mergeBase.problem}) — ${FULL_ROUND_EARNED}`,
     );
   }
   const fixPaths = new Set(delta.deltaPaths);
@@ -1820,11 +1949,17 @@ export function admitFixCheck(input: {
 }
 
 /** One reviewed head of a job (#703): the review jobs on it and the kind of
- * review it had — `round` when any of them was a first or full round. */
+ * review it had — `round` when any of them was a first or full round. A
+ * round in kind is a round head (a fix-check may start there) only when its
+ * first or full rounds that still count (`counted_rounds`) are at least
+ * `rounds_needed`, the count at the round head before it. */
 export interface ReviewRoundsHead {
   readonly sha: string;
   readonly kind: ReviewDeltaKind;
   readonly jobs: readonly string[];
+  readonly counted_rounds: number;
+  readonly rounds_needed: number;
+  readonly round_head: boolean;
 }
 
 /** A job's reviews, counted (#703): every review job it commissioned, the
@@ -1852,7 +1987,14 @@ export function reviewRoundsOf(ledger: LedgerApi, jobId: string): ReviewRounds {
     head.jobs.push(review.id);
     heads.set(sha, head);
   }
-  const list = [...heads].map(([sha, head]): ReviewRoundsHead => ({ sha, kind: head.kind, jobs: head.jobs }));
+  const standings = roundStandings(ledger, jobId);
+  const list = [...heads].map(([sha, head]): ReviewRoundsHead => {
+    const standing = standings.get(sha) ?? { counted: 0, needed: 1, roundHead: false };
+    return {
+      sha, kind: head.kind, jobs: head.jobs,
+      counted_rounds: standing.counted, rounds_needed: standing.needed, round_head: standing.roundHead,
+    };
+  });
   return {
     job_id: jobId,
     reviewer_jobs: reviews.length,
