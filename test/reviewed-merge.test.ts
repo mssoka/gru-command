@@ -753,6 +753,19 @@ describe('one at a time: the next merge waits for the checks on GC\'s last one',
     await consider(merger, second, openPull(second, { headSha: H2 }));
     expect(r.host.merges()).toEqual([]);
   });
+
+  it('a merge request from before the repository\'s setting never holds a merge after it', async () => {
+    const r = rig();
+    seedReady(r.ledger, { jobId: 'job-1', number: 7 });
+    const merger = r.merger();
+    merger.beginPass();
+    r.ledger.appendCustomEvent({ kind: AUTO_MERGE_REQUESTED_EVENT, jobId: 'job-1', payload: { head: H, pr: 7, repo: 'acme/app', mode: 'reviewed' } });
+    r.merger({ config: { auto: 'low-risk', autoExplicit: true, repos: { app: 'low-risk' } } }).beginPass();
+    merger.beginPass();
+    const second = seedReady(r.ledger, { jobId: 'job-2', number: 8, head: H2 });
+    await consider(merger, second, openPull(second, { headSha: H2 }));
+    expect(r.host.merges()).toEqual(['merge #8']);
+  });
 });
 
 describe('a stop holds until the owner starts GC again', () => {
