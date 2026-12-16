@@ -545,8 +545,9 @@ describe('board server-frame validator', () => {
       id: 'plan-0123456789ab', name: 'Pantry Pal', blueprintRevision: 3, shape: 'agreed', openQuestions: 0, oldestWaitingAt: null,
       updatedAt: '2026-12-16T10:00:00.000Z',
     };
-    const build = { total: 8, merged: 2, ready: 1, failed: 0, held: 1, started: true };
-    for (const accepted of [plan, { ...plan, build: null }, { ...plan, build }, { ...plan, build: { total: 8, merged: 0, ready: 0, failed: 0, held: 0, started: false } }, { ...plan, build: { ...build, merged: 8, ready: 0, held: 0 } }]) {
+    const build = { total: 8, merged: 2, ready: 1, failed: 0, held: 1, started: true, unreadable: false };
+    const unreadable = { total: 0, merged: 0, ready: 0, failed: 0, held: 0, started: false, unreadable: true };
+    for (const accepted of [plan, { ...plan, build: null }, { ...plan, build }, { ...plan, build: { total: 8, merged: 0, ready: 0, failed: 0, held: 0, started: false, unreadable: false } }, { ...plan, build: { ...build, merged: 8, ready: 0, held: 0 } }, { ...plan, build: unreadable }]) {
       expect(isValidSnapshot({ ...snapshot(), plans: [accepted] } as unknown), JSON.stringify(accepted)).toBe(true);
     }
     for (const broken of [
@@ -556,6 +557,10 @@ describe('board server-frame validator', () => {
       { ...build, failed: undefined },
       { ...build, held: null },
       { ...build, started: 'yes' },
+      // Every build says whether GC can read it; one it can't has no counts.
+      { ...build, unreadable: undefined },
+      { ...unreadable, total: 8 },
+      { ...unreadable, started: true },
       // More heists merged, ready, failed or held than the plan has.
       { ...build, merged: 7 },
       // Nothing handed over, yet a heist is merged.

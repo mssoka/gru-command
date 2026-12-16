@@ -1813,14 +1813,15 @@ export class BoardView {
         ? ' ✓'
         : step.id === 'decide' && step.state === 'now'
           ? ` · ${plan.openQuestions}`
-          : step.id === 'build' && plan.build?.started === true ? ` · ${step.word}` : null;
+          : step.id === 'build' && (plan.build?.started === true || plan.build?.unreadable === true) ? ` · ${step.word}` : null;
       if (mark !== null) {
         const seen = el('span', 'board-plan__mark', mark);
         seen.setAttribute('aria-hidden', 'true');
         chip.append(seen);
       }
-      // The count is already on the chip; a screen reader hears it once.
-      if (mark === null || !mark.includes(step.word)) chip.append(el('span', 'board-plan__sr', `, ${step.word}`));
+      // The mark is for the eye; a screen reader hears the step's words
+      // once, here: "Build plan, 2 of 8 merged".
+      chip.append(el('span', 'board-plan__sr', `, ${step.word}`));
       stages.append(chip);
     }
     row.append(name, stages);

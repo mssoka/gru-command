@@ -107,6 +107,8 @@ export function planStepTable(facts: PlanStepFacts): readonly PlanStepView[] {
  */
 function buildStep(facts: PlanStepFacts, agreed: boolean, current: boolean): StepLook {
   const build = facts.build ?? null;
+  // GC can't read this build (its log says why): say so, nothing more.
+  if (build?.unreadable === true) return { state: current ? 'now' : 'going', tone: 'dash', word: 'GC can\'t tell how it stands' };
   if (build !== null && build.started) {
     if (build.total > 0 && build.merged === build.total) return { state: 'done', tone: 'done', word: `all ${build.total} merged` };
     // While Margo drafts a change or a card waits, the build goes on beside

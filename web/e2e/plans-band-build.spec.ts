@@ -101,11 +101,14 @@ test('the band counts the build: ready for you, then "2 of 5 merged" with "1 rea
   await control(request, '/__plan-build-state?key=quick-add&state=ready-to-merge');
   await control(request, '/__plan-build-state?key=live-updates&state=working');
   await control(request, '/__pulse');
-  await expect(build).toHaveText('Build plan · 2 of 5 merged');
+  await expect(build.locator('.board-plan__mark')).toHaveText('· 2 of 5 merged');
   await expect(build).toHaveAttribute('data-tone', 'work');
-  // Seen once, heard once: the count is the step's words.
+  // Seen once, heard once: the browser's accessibility tree has the step
+  // and its words, "Build plan, 2 of 5 merged", and the count only there.
   await expect(build.locator('.board-plan__mark')).toHaveAttribute('aria-hidden', 'true');
-  await expect(build.locator('.board-plan__sr')).toHaveCount(0);
+  const heard = await build.ariaSnapshot();
+  expect(heard).toContain('Build plan, 2 of 5 merged');
+  expect(heard.split('2 of 5 merged')).toHaveLength(2);
   const ready = row.locator('.board-plan__ready');
   await expect(ready).toHaveText('1 ready for you to merge');
   // Green, the colour of a pull request ready to merge.
@@ -140,7 +143,7 @@ test('a phone-width band keeps the build count and the green line whole', async 
   await control(request, '/__plan-build-state?key=barcode-scanning&state=ready-to-merge');
   await control(request, '/__pulse');
   const row = page.locator('#board-plans .board-plan');
-  await expect(row.locator('[data-step="build"]')).toHaveText('Build plan · 1 of 5 merged');
+  await expect(row.locator('[data-step="build"] .board-plan__mark')).toHaveText('· 1 of 5 merged');
   const ready = row.locator('.board-plan__ready');
   await expect(ready).toHaveText('1 ready for you to merge');
   for (const element of [row, row.locator('[data-step="build"]'), ready]) {

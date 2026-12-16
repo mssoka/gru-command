@@ -235,9 +235,11 @@ and — as the last-attached handler — terminates unclaimed upgrade paths
   waiting cards; Build plan once agreed), Decide coral with the number
   waiting, the rest dashed; each chip's words follow for a screen reader,
   and no chip has hover text. Once heists are handed over, Build plan
-  counts them ("Build plan · 2 of 8 merged", ticked green once all are),
-  and a plan with a heist Perkins passed that waits for the owner's merge
-  says so in green under its steps ("1 ready for you to merge"). Then
+  counts them ("Build plan · 2 of 8 merged", ticked green once all are; a
+  screen reader hears "Build plan, 2 of 8 merged", once), and a plan with
+  a heist Perkins passed that waits for the owner's merge says so in green
+  under its steps ("1 ready for you to merge"). A build GC can't read says
+  "Build plan · GC can't tell how it stands" and nothing more. Then
   **All plans** (`/plan`) and `+N more` past five. In IN FLIGHT, a heist
   of a plan names it in its row ("📐 Pantry Pal"), a link to the plan. The stage is Decide while a card waits (parked ones too),
   Build plan once the Blueprint is agreed, and Shape otherwise; a phase-1

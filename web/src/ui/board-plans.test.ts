@@ -79,6 +79,13 @@ const band = (): HTMLElement => document.getElementById('board-plans')!;
 const rows = (): HTMLElement[] => [...band().querySelectorAll<HTMLElement>('.board-plan')];
 const stages = (row: HTMLElement): string[] =>
   [...row.querySelectorAll<HTMLElement>('.board-plan__stage')].map((chip) => `${chip.dataset.step}:${chip.dataset.state}:${chip.dataset.tone}:${chip.textContent}`);
+/** What a screen reader hears of an element: its text, without what is
+ * hidden from it. */
+const heard = (node: Node): string => {
+  if (node instanceof HTMLElement && node.getAttribute('aria-hidden') === 'true') return '';
+  if (node.nodeType === Node.TEXT_NODE) return node.textContent ?? '';
+  return [...node.childNodes].map(heard).join('');
+};
 const navIds = (): string[] => [...document.querySelectorAll<HTMLElement>('#board-nav .board-nav__link')].map((link) => link.dataset.nav ?? '');
 
 describe('the PLANS band', () => {
@@ -133,7 +140,7 @@ describe('the PLANS band', () => {
   it('says how far the build is: "Build plan · 2 of 8 merged", a green "1 ready for you to merge", a tick once all are merged (#693 phase 3)', () => {
     const view = new BoardView(() => {});
     const agreed = { shape: 'agreed', openQuestions: 0 } as const;
-    const build = (overrides: Partial<NonNullable<PlanBoardView['build']>>): NonNullable<PlanBoardView['build']> => ({ total: 8, merged: 2, ready: 0, failed: 0, held: 0, started: true, ...overrides });
+    const build = (overrides: Partial<NonNullable<PlanBoardView['build']>>): NonNullable<PlanBoardView['build']> => ({ total: 8, merged: 2, ready: 0, failed: 0, held: 0, started: true, unreadable: false, ...overrides });
     view.render(snapshot([
       plan('building', { name: 'Pantry Pal', ...agreed, build: build({ ready: 1 }), updatedAt: minutesAgo(1) }),
       plan('quiet', { name: 'Bakery', ...agreed, build: build({ merged: 3 }), updatedAt: minutesAgo(2) }),
@@ -143,16 +150,23 @@ describe('the PLANS band', () => {
     ]));
     const row = (id: string): HTMLElement => rows().find((candidate) => candidate.dataset.planId === id)!;
     const buildChip = (id: string): string => stages(row(id)).find((chip) => chip.startsWith('build:'))!;
-    expect(buildChip('building')).toBe('build:now:work:Build plan · 2 of 8 merged');
-    // The words are on the chip, so a screen reader hears them once.
-    expect(row('building').querySelector('[data-step="build"] .board-plan__sr')).toBeNull();
+    expect(buildChip('building')).toBe('build:now:work:Build plan · 2 of 8 merged, 2 of 8 merged');
+    // The mark is for the eye; a screen reader hears the words once.
+    expect(heard(row('building').querySelector<HTMLElement>('[data-step="build"]')!)).toBe('Build plan, 2 of 8 merged');
     expect(row('building').querySelector('[data-step="build"] .board-plan__mark')?.getAttribute('aria-hidden')).toBe('true');
+    expect(heard(row('building').querySelector<HTMLElement>('[data-step="decide"]')!)).toBe('Decide, none waiting');
     expect(row('building').querySelector('.board-plan__ready')?.textContent).toBe('1 ready for you to merge');
-    expect(buildChip('quiet')).toBe('build:now:work:Build plan · 3 of 8 merged');
+    expect(buildChip('quiet')).toBe('build:now:work:Build plan · 3 of 8 merged, 3 of 8 merged');
     expect(row('quiet').querySelector('.board-plan__ready')).toBeNull();
     expect(buildChip('done')).toBe('build:done:done:Build plan ✓, all 8 merged');
     expect(buildChip('approvable')).toBe('build:now:work:Build plan, ready for you');
     expect(buildChip('no-build')).toBe('build:now:work:Build plan, next up');
+    expect(band().querySelectorAll('[title]')).toHaveLength(0);
+    // A build GC can't read says so, seen and heard, and offers nothing.
+    view.render(snapshot([plan('unreadable', { name: 'Ledger', ...agreed, build: build({ total: 0, merged: 0, started: false, unreadable: true }), updatedAt: minutesAgo(1) })]));
+    expect(heard(row('unreadable').querySelector<HTMLElement>('[data-step="build"]')!)).toBe('Build plan, GC can\'t tell how it stands');
+    expect(row('unreadable').querySelector('[data-step="build"] .board-plan__mark')?.textContent).toBe(' · GC can\'t tell how it stands');
+    expect(row('unreadable').querySelector('.board-plan__ready')).toBeNull();
     expect(band().querySelectorAll('[title]')).toHaveLength(0);
   });
 

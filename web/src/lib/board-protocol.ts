@@ -1678,14 +1678,16 @@ export function isPlanBoardView(value: unknown): value is PlanBoardView {
 }
 
 /** A plan's build numbers: whole counts, none past the total, and a build
- * with a heist merged, ready, failed or held has started. */
+ * with a heist merged, ready, failed or held has started. One GC can't read
+ * (`unreadable`) has no counts and has not started. */
 export function isBuildSummary(value: unknown): value is BuildSummary {
   if (!isRecord(value)) return false;
-  const { total, merged, ready, failed, held, started } = value;
+  const { total, merged, ready, failed, held, started, unreadable } = value;
   const counts = [total, merged, ready, failed, held];
   if (!counts.every((count) => typeof count === 'number' && Number.isSafeInteger(count) && count >= 0)) return false;
-  if (typeof started !== 'boolean') return false;
+  if (typeof started !== 'boolean' || typeof unreadable !== 'boolean') return false;
   const [all, ...parts] = counts as number[];
+  if (unreadable) return !started && all === 0;
   if (parts.reduce((sum, count) => sum + count, 0) > all!) return false;
   return started || parts.every((count) => count === 0);
 }
