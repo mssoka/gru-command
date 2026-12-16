@@ -207,9 +207,9 @@ test('on a phone the Blueprint page, an open panel and What changed? scroll noth
   for (const selector of ['#plan-bp-revision', '.plan-bp__comparebtn']) {
     expect((await heights(selector)).every((height) => height >= 44), selector).toBe(true);
   }
-  // Version 2 has her build plan: its order and heists fit the phone too.
-  await expect(page.locator('#plan-sections .plan-build__heist')).toHaveCount(5);
-  await page.locator('#plan-sections [data-block="build"]').scrollIntoViewIfNeeded();
+  // Version 2 has her build plan: its waves fit the phone too.
+  await expect(page.locator('#plan-build .plan-waves__card')).toHaveCount(5);
+  await page.locator('#plan-build').scrollIntoViewIfNeeded();
   expect(await overflow()).toBe(false);
   await page.locator('.plan-bp__comparebtn').click();
   await expect(page.locator('.plan-bp__csum')).toHaveText('2 sections changed, 1 new.');
