@@ -245,6 +245,9 @@ describe('wording', () => {
     const { repo, base } = fixture();
     const head = commit(repo, { 'src/messages.ts': MESSAGES.replace('export const farewell', 'export const goodbye') });
     expect(refusal(judge(repo, base, head))).toEqual({ reason: 'wording_code_changed', path: 'src/messages.ts' });
+    // Code and text on the same line, both changed.
+    const both = commit(repo, { 'src/messages.ts': MESSAGES.replace("export const farewell = 'See you soon!'", "export let farewell = 'See you later!'") });
+    expect(refusal(judge(repo, base, both))).toEqual({ reason: 'wording_code_changed', path: 'src/messages.ts' });
   });
 
   it('near miss: a template string is code', () => {

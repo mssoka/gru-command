@@ -278,6 +278,9 @@ describe('each condition failing on its own leaves the pull request to the owner
       passPerkins(r.ledger, 'job-1', H, overrides);
       await consider(r.merger(), lane, openPull(lane));
     }
+    // A round frozen on another commit, whatever its review says.
+    passPerkins(r.ledger, 'job-1', H2, { targetSha: H });
+    await consider(r.merger(), lane, openPull(lane));
     expect(r.host.calls).toEqual([]);
     expect(leftReasons(r.ledger, 'job-1')).toEqual([]);
   });
@@ -325,6 +328,10 @@ describe('each condition failing on its own leaves the pull request to the owner
     const lane = seedReady(r.ledger, { jobId: 'job-1', number: 7 });
     await consider(r.merger(), lane, openPull(lane, { number: 70 }));
     expect(leftReasons(r.ledger, 'job-1')).toEqual(['pr_not_registered']);
+    // The same number in another repository.
+    const other = seedReady(r.ledger, { jobId: 'job-2', number: 8 });
+    await consider(r.merger(), { ...other, repo: OTHER_REPO }, openPull(other));
+    expect(leftReasons(r.ledger, 'job-2')).toEqual(['pr_not_registered']);
   });
 
   it('a draft, or a read that did not say whether it is one', async () => {
@@ -791,6 +798,8 @@ describe('the gh adapter for an automatic merge', () => {
       ok({ total_count: 1, statuses: [{ state: 'failure' }] }),
     ]);
     await expect(api.readHeadChecks({ repo: REPO, sha: H })).rejects.toThrow(/could not be read/u);
+    const untotalled = scripted([ok({ total_count: 0, check_runs: [] }), ok({ statuses: [] })]);
+    await expect(untotalled.api.readHeadChecks({ repo: REPO, sha: H })).rejects.toThrow(/no statuses array or total_count/u);
     const full = Array.from({ length: 100 }, (_, index) => ({ id: index, user: { login: 'r' }, state: 'COMMENTED' }));
     const paged = scripted(Array.from({ length: 10 }, () => ok(full)));
     await expect(paged.api.listPullReviews({ repo: REPO, number: 7 })).rejects.toThrow(/more than 1000 reviews/u);
