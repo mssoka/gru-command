@@ -582,6 +582,19 @@ describe('the end screen', () => {
     expect(show.hidden).toBe(true);
   });
 
+  it('remembers a flow drawn while a card waits: the end screen built after it leads to the diagram', async () => {
+    const onShowFlow = vi.fn();
+    const { deck } = mount([WEB], { onShowFlow });
+    expect(document.querySelector('.plan-deck__show-flow')).toBeNull();
+    deck.update([WEB], true);
+    buttonNamed('Lock it in').click();
+    await flyOff();
+    const show = q<HTMLButtonElement>('.plan-deck__show-flow');
+    expect(show.hidden).toBe(false);
+    show.click();
+    expect(onShowFlow).toHaveBeenCalledTimes(1);
+  });
+
   it('opened at a card already answered (a step\'s Change my answer), it opens to change it; Keep my answer goes on to the cards that wait', async () => {
     const answered = { ...DATA, status: 'answered' as const, answer: { kind: 'option' as const, optionId: 'local' }, answeredBy: 'owner' as const, note: 'no server' };
     const { onAnswer } = mount([answered, WEB], { startAt: 'data-storage' });

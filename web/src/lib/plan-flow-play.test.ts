@@ -79,4 +79,36 @@ describe('Play', () => {
     expect(atServer.at).toBe('server');
     expect(keepPlay(atServer, graph(false))).toEqual(PLAY_IDLE);
   });
+
+  it('across a redraw keeps only picks that are still ways on, and only steps still drawn as walked past', () => {
+    // At "tick" with "sync" walked past (behind the scenes on) and a way picked ahead at the decision.
+    let play = playPick(PLAY_IDLE, graph(true), 'signal', 'hold');
+    for (let press = 0; press < 7; press += 1) play = playNext(play, graph(true)).play;
+    expect(play.at).toBe('tick');
+    expect(play.passed).toContain('server');
+    // Margo redraws: "No signal" now goes straight on to the list, so "hold" is no way on any more.
+    const redrawn = layoutFlow({ ...pantry, steps: pantry.steps.map((step) => (step.id === 'signal' ? { ...step, branches: step.branches.map((way) => (way.to === 'hold' ? { ...way, to: 'home' } : way)) } : step)) }, false).graph;
+    const kept = keepPlay(play, redrawn);
+    expect(kept.picked).toEqual({});
+    expect(kept.passed).not.toContain('server');
+    expect(kept.passed).toEqual(['start', 'add', 'save', 'buzz', 'see']);
+    // A pick that is still a way on stays.
+    expect(keepPlay(play, graph(false)).picked).toEqual({ signal: 'hold' });
+  });
+
+  it('a walk that had ended goes on when its end is no longer an end', () => {
+    const ended = walk(playPick(PLAY_IDLE, graph(false), 'signal', 'update'), graph(false)).play;
+    expect([ended.at, ended.finished]).toEqual(['end', true]);
+    // Margo redraws: after "No doubles bought" comes one more step.
+    const longer = layoutFlow({
+      ...pantry,
+      steps: [
+        ...pantry.steps.map((step) => (step.id === 'end' ? { ...step, kind: 'step' as const, icon: 'done' as const, next: 'after' } : step)),
+        { ...pantry.steps.find((step) => step.id === 'end')!, id: 'after', title: 'Next week, the same' },
+      ],
+    }, false).graph;
+    const kept = keepPlay(ended, longer);
+    expect([kept.at, kept.finished]).toEqual(['end', false]);
+    expect(playNext(kept, longer).play.at).toBe('after');
+  });
 });

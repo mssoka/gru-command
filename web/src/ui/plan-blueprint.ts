@@ -77,6 +77,10 @@ export interface BlueprintPartHandle {
   /** The plan was read again: show it. Called after the part is made, and
    * after every read while the plan is shown. */
   update(view: BlueprintView): void;
+  /** Put the part in full view: the flow diagram's large view, with the
+   * focus in it (the deck's "See how … works"). A part with no full view
+   * leaves this out. */
+  show?(): void;
   /** The plan is left (another plan, or the page): let go of anything held
    * outside the mount. The host empties the mount after. */
   dispose(): void;
@@ -103,6 +107,9 @@ export interface PlanBlueprintHost {
   /** Whether `render` draws this revision's flow diagram: it has a flow,
    * and a part draws one. */
   drawsFlow(blueprint: PlanBlueprintJson | null): boolean;
+  /** Put the flow diagram in full view (its large view). False when no
+   * diagram is drawn, or its part has no full view. */
+  showFlow(): boolean;
 }
 
 export const BLUEPRINT_EMPTY_TEXT = `No Blueprint yet. ${PLANNER_NAME} writes it from your conversation: why and who, what done looks like, the requirements, and how it is built.`;
@@ -159,6 +166,11 @@ export function mountPlanBlueprint(root: HTMLElement, parts: PlanBlueprintParts 
     sectionsMount,
     showEmpty,
     drawsFlow,
+    showFlow(): boolean {
+      if (flowPart?.show === undefined) return false;
+      flowPart.show();
+      return true;
+    },
     render(input): void {
       const blueprint = input.blueprint;
       if (blueprint === null) {

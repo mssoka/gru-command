@@ -629,13 +629,16 @@ whose card types the client uses too.
   markdown module. A document revision with a flow opens with **How it
   works**, the flow diagram (`web/src/ui/plan-flow.ts`, laid out by
   `web/src/lib/plan-flow-layout.ts`, styled by
-  `web/src/styles/plan-flow.css`): a lane per person and one for the app,
-  the steps as buttons in reading order, a panel that says what decided a
-  step (with **Change my answer**, **Answer it** for a dashed step, and
-  **Change this step** / **Ask Margo about this step**), Play with a pick
-  at each decision, and **Show what happens behind the scenes**, off by
-  default. The deck's end screen leads to it with **See how <plan>
-  works**. See [PLAN-ROOM.md](./PLAN-ROOM.md#how-it-works).
+  `web/src/styles/plan-flow.css`): a lane per person and one for the app.
+  In the column it is a picture of the whole road with **⤢ See it large**;
+  a tap on it or the button moves the same diagram into a large view, a
+  modal layer over the window (Escape or **✕ Close** puts it back). There
+  the steps are buttons in reading order, a 340 px panel says what decided
+  a step (with **Change my answer**, **Answer it** for a dashed step, and
+  **Change this step** / **Ask Margo about this step**), Play has a pick
+  at each decision, and **Show what happens behind the scenes** is off by
+  default. The deck's end screen opens the large view with **See how
+  <plan> works**. See [PLAN-ROOM.md](./PLAN-ROOM.md#how-it-works).
 - **Waiting on you** — the open cards in deck order (unparked as asked,
   then parked), each with her pick or her assumption; **Answer the deck**
   opens the question deck. Below, what was decided, and who recorded it.

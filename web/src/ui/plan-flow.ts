@@ -3,10 +3,15 @@
  * 2, the 2026-12-16 ruling; docs/PLAN-ROOM.md "How it works"). Look A, the
  * journey path: a lane for each of the plan's people, the app's lane, and
  * behind the scenes (off by default); the steps along one road, with
- * icons. It is the one diagram: the deck's end screen ("See how … works")
- * closes the deck onto it.
+ * icons. It is the one diagram, in two places. In the Blueprint's column
+ * it is drawn whole, fitted to the column's width, as a picture with a
+ * "⤢ See it large" button (a tap anywhere on it opens it too). The large
+ * view is the same diagram moved into a layer over the whole window: a
+ * modal dialog with Play, the switch and the step's panel, 340 px beside
+ * the road (on a phone it fills the screen and swipes sideways). The
+ * deck's end screen ("See how … works") opens the large view straight away.
  *
- * - **Tap a step** (a real button, in reading order) to open its panel: what
+ * - **Tap a step** (one Tab stop for them all, the arrows between) to open its panel: what
  *   happens, and what decided it. An answer shows "Your answer to …" with
  *   **Change my answer**, which opens the deck at that card; an assumption
  *   says Margo assumed it and where it is in the Blueprint. A dashed step
@@ -15,10 +20,10 @@
  *   an answer starts no turn. **Change this step** and **Ask Margo about
  *   this step** write to her about the step (`about: {kind: 'step'}`),
  *   which does.
- * - **You changed this since.** A step whose `decidedBy` card was answered
- *   differently since the revision was drawn says so (GC decides it:
- *   `changedSinceBlueprint`), with "Margo redraws it when you next write"
- *   while the plan is open. A change that only behind-the-scenes steps rest
+ * - **You changed your answer since.** A step whose `decidedBy` card was
+ *   answered differently since the revision was drawn says so (GC decides
+ *   it: `changedSinceBlueprint`), with "she redraws it when you next write
+ *   to her" while the plan is open. A change that only behind-the-scenes steps rest
  *   on marks the switch while those steps are hidden.
  * - **Play** walks the usual way; at a decision it waits for the owner to
  *   pick the way on.
@@ -27,8 +32,10 @@
  *   them; nothing fades. Play's marker moves by transform. With reduced
  *   motion asked for, everything is simply there.
  *
- * The part keeps its elements from one read of the plan to the next: the
- * open panel, typed words, the Play position and the switch survive a read.
+ * The part keeps its elements from one read of the plan to the next, in
+ * either place: the open panel, typed words, the Play position and the
+ * switch survive a read. Words typed on a step Margo then takes out stay on
+ * show under the heading, with the step's name, until the owner puts them away.
  * The layout is ../lib/plan-flow-layout.ts; Play is ../lib/plan-flow-play.ts.
  */
 
@@ -37,26 +44,31 @@ import type { BlueprintDocument, FlowStep, FlowStepIcon } from '../../../src/pla
 import { PLANNER_NAME, PLAN_MESSAGE_MAX_CHARS, describeAnswer } from '../lib/plan-deck.js';
 import {
   BEHIND_STEP_SIZE,
+  DASHED_TAG,
+  DASHED_TAG_WIDTH,
   DIAMOND,
+  END_CAPTION_LINE,
+  END_CAPTION_Y,
   END_RADIUS,
+  LANE_NAME_X,
   PILL_HEIGHT,
-  PILL_SIZE,
+  START_CAPTION_Y,
   START_RADIUS,
   STEP_SIZE,
   edgeKey,
   layoutFlow,
   pathData,
   pathLength,
+  pillWidth,
   pointAlong,
-  roadPath,
+  routePath,
   stepBounds,
   stepText,
-  textWidth,
-  type FlowFrame,
+  type FlowGeometry,
   type FlowGraph,
   type FlowLayout,
   type FlowPath,
-  type FlowPlace,
+  type FlowRoad,
 } from '../lib/plan-flow-layout.js';
 import { PLAY_IDLE, keepPlay, playNext, playPick, type FlowPlay } from '../lib/plan-flow-play.js';
 import type { PlanViewQuestionJson } from '../lib/plan-client.js';
@@ -66,10 +78,18 @@ import { el } from './dom.js';
 /** A redraw's glide, and Play's pause on each step. */
 export const FLOW_GLIDE_MS = 560;
 export const FLOW_DWELL_MS = 1250;
-/** The smallest the diagram is drawn before it scrolls sideways instead. */
-const MIN_SCALE = 0.75;
-const PHONE_MIN_SCALE = 0.8;
+/** How big the diagram is drawn. In the Blueprint's column: fitted to its
+ * width, however small (the demo's desktop rule). In the large view: fitted
+ * to the window's width, down to a floor below which it scrolls sideways
+ * (a swipe on a phone: the demo's phone rule). Never above 1.1. */
+const MAX_SCALE = 1.1;
+const LARGE_FLOOR = 0.75;
+const PHONE_FLOOR = 0.8;
 const PHONE = '(max-width: 640px)';
+/** A branch's words take taps on more than the words: at the large view's
+ * smallest (LARGE_FLOOR) the target is still 24 px tall. */
+const PILL_HIT_HEIGHT = 34;
+const PILL_HIT_PAD = 6;
 
 const SVG = 'http://www.w3.org/2000/svg';
 
@@ -178,7 +198,8 @@ export function stepFacts(view: Pick<BlueprintView, 'plan' | 'questions'> & { re
     kind: step.kind,
     behind: step.behind,
     title: step.title,
-    sub: chosen === null ? step.sub : `You chose: ${chosen.answer}`,
+    // The answer alone: the green chip already says the owner chose it.
+    sub: chosen === null ? step.sub : chosen.answer,
     what: step.what,
     waiting,
     chosen,
@@ -205,24 +226,43 @@ export function changesBehind(doc: BlueprintDocument, questions: readonly PlanVi
 
 const plural = (count: number, one: string, many: string): string => `${count} ${count === 1 ? one : many}`;
 
+const NUMBER_WORDS = ['no', 'one', 'two', 'three', 'four', 'five', 'six'] as const;
+const countWord = (count: number): string => NUMBER_WORDS[count] ?? String(count);
+
+/** "A", "A and B", "A, B and C" (`last`: the word before the last). */
+function listed(items: readonly string[], last: 'and' | 'or'): string {
+  if (items.length < 2) return items[0] ?? '';
+  return `${items.slice(0, -1).join(', ')} ${last} ${items.at(-1)!}`;
+}
+
+/** "It goes one of two ways: Yes, or No signal." Counted from the flow. */
+export function waysSentence(labels: readonly string[]): string {
+  return `It goes one of ${countWord(labels.length)} ways: ${labels.slice(0, -1).join(', ')}, or ${labels.at(-1) ?? ''}.`;
+}
+
 /** The diagram in words, for a screen reader: the lanes, where it starts
- * and ends, its decisions, and what waits on the owner. */
-export function flowSummary(planName: string, doc: BlueprintDocument, graph: FlowGraph, waiting: number, behindShown: boolean): string {
+ * and ends, its decisions, and what waits on the owner. `large`: the steps
+ * follow as buttons (the large view); otherwise the button opens it. */
+export function flowSummary(planName: string, doc: BlueprintDocument, graph: FlowGraph, waiting: number, behindShown: boolean, large: boolean): string {
   const flow = doc.flow!;
   const steps = graph.order.map((id) => graph.steps.get(id)!);
   const ends = steps.filter((step) => step.kind === 'end').map((step) => `“${step.title}”`);
   const start = graph.steps.get(graph.start)!;
   const lanes = flow.lanes.map((lane) => lane.name);
+  const people = flow.lanes.filter((lane) => !lane.app).length;
+  const who = [people > 0 ? `one for each person` : '', flow.lanes.some((lane) => lane.app) ? 'one for the app' : ''].filter((part) => part !== '');
   const parts = [
-    `How ${planName} works, drawn as a road with a lane for each: ${lanes.length > 1 ? `${lanes.slice(0, -1).join(', ')} and ${lanes.at(-1)!}` : lanes[0]!}.`,
-    `It starts at “${start.title}” and ends at ${ends.length > 1 ? `${ends.slice(0, -1).join(', ')} or ${ends.at(-1)!}` : ends[0] ?? 'no end'}, in ${plural(steps.length, 'step', 'steps')}.`,
+    lanes.length === 1
+      ? `How ${planName} works, drawn as a road in one lane, ${lanes[0]!}.`
+      : `How ${planName} works, drawn as a road through ${countWord(lanes.length)} lanes, ${listed(who, 'and')}: ${listed(lanes, 'and')}.`,
+    `It starts at “${start.title}” and ends at ${ends.length > 0 ? listed(ends, 'or') : 'no end'}, in ${plural(steps.length, 'step', 'steps')}.`,
     ...steps.filter((step) => step.kind === 'decision').map((step) => {
       const ways = (graph.out.get(step.id) ?? []).map((way) => `“${way.label ?? ''}” goes to “${graph.steps.get(way.to)!.title}”`);
-      return `At “${step.title}” it goes two ways: ${ways.join('; ')}.`;
+      return `At “${step.title}” it goes one of ${countWord(ways.length)} ways: ${ways.join('; ')}.`;
     }),
     waiting > 0 ? `${plural(waiting, 'step waits', 'steps wait')} on your answer.` : '',
     flow.steps.some((step) => step.behind) ? (behindShown ? 'What happens behind the scenes is shown.' : 'What happens behind the scenes is hidden.') : '',
-    'Each step below is a button that opens what decided it.',
+    large ? 'Each step follows as a button that opens what decided it.' : 'See it large to play it through and open each step.',
   ];
   return parts.filter((part) => part !== '').join(' ');
 }
@@ -275,8 +315,6 @@ function badge(parent: Element, kind: 'check' | 'pen', x: number, y: number): vo
   sv('path', { d: kind === 'check' ? 'M-4.6 0.4l3 3L4.8 -3.8' : 'M-4 4l1-3.5 5.5-5.5 2.5 2.5-5.5 5.5zM1.5 -3.5l2.5 2.5' }, group);
 }
 
-const DASHED_TAG = `${PLANNER_NAME.toUpperCase()} ISN'T SURE YET`;
-
 interface NodeState {
   readonly dashed: boolean;
   readonly chosen: boolean;
@@ -291,7 +329,7 @@ function drawStep(parent: SVGGElement, step: FlowStep, state: NodeState): void {
     sv('circle', { class: 'plan-flow__body plan-flow__body--start', r: START_RADIUS }, parent);
     icon(parent, 'flag', 0, 0, 0.8);
     sv('circle', { class: 'plan-flow__ring', r: START_RADIUS + 7 }, parent);
-    sv('text', { class: 'plan-flow__cap', 'text-anchor': 'middle', y: 38 }, parent).textContent = text.lines[0]!;
+    sv('text', { class: 'plan-flow__cap', 'text-anchor': 'middle', y: START_CAPTION_Y }, parent).textContent = text.lines[0]!;
     badge(parent, 'check', 14, -15);
     return;
   }
@@ -302,7 +340,7 @@ function drawStep(parent: SVGGElement, step: FlowStep, state: NodeState): void {
     sv('circle', { class: 'plan-flow__ring', r: END_RADIUS + 7 }, parent);
     const caption = sv('text', { class: 'plan-flow__cap', 'text-anchor': 'middle' }, parent);
     text.lines.forEach((line, index) => {
-      sv('tspan', { x: 0, y: 44 + index * 14 }, caption).textContent = line;
+      sv('tspan', { x: 0, y: END_CAPTION_Y + index * END_CAPTION_LINE }, caption).textContent = line;
     });
     return;
   }
@@ -325,8 +363,7 @@ function drawStep(parent: SVGGElement, step: FlowStep, state: NodeState): void {
   if (state.dashed) {
     sv('path', { class: 'plan-flow__unsure-edge', d: `M${-w / 2 + 1.5} ${-h / 2 + 14} a14 14 0 0 1 14 -14 v${h} a14 14 0 0 1 -14 -14 z` }, parent);
     const tag = sv('g', { class: 'plan-flow__tag', transform: `translate(0 ${-h / 2 - 2})` }, parent);
-    const width = textWidth(DASHED_TAG, 10.5) + DASHED_TAG.length * 0.63 + 18;
-    sv('rect', { x: r1(-width / 2), y: -10, width: r1(width), height: 20, rx: 10 }, tag);
+    sv('rect', { x: r1(-DASHED_TAG_WIDTH / 2), y: -10, width: r1(DASHED_TAG_WIDTH), height: 20, rx: 10 }, tag);
     sv('text', { 'text-anchor': 'middle', y: 3.8 }, tag).textContent = DASHED_TAG;
     textBlock(parent, text.lines, null, { y: 4, x: 7 });
   } else {
@@ -366,9 +403,18 @@ function frameOf(layout: FlowLayout): Frame {
     height: layout.height,
     places: new Map([...layout.places].map(([id, place]) => [id, { ...place, s: 1 }] as const)),
     lanes: new Map(layout.lanes.map((lane) => [lane.id, { top: lane.top, height: lane.height }] as const)),
-    corridorTop: layout.frame.corridorTop,
-    corridorBottom: layout.frame.corridorBottom,
+    corridorTop: layout.geometry.corridorTop,
+    corridorBottom: layout.geometry.corridorBottom,
   };
+}
+
+/** A road's shape in a frame: its route between its steps where they are drawn now. */
+function roadAt(road: FlowRoad, frame: Frame): FlowPath | null {
+  const a = frame.places.get(road.edge.from);
+  const b = frame.places.get(road.edge.to);
+  if (a === undefined || b === undefined) return null;
+  const geometry: FlowGeometry = { lanes: frame.lanes, corridorTop: frame.corridorTop, corridorBottom: frame.corridorBottom };
+  return routePath(road.route, a, b, geometry);
 }
 
 const mix = (a: number, b: number, t: number): number => a + (b - a) * t;
@@ -418,12 +464,32 @@ interface Talk {
   readonly status: HTMLElement;
 }
 
+/** A line under the heading that stays until the owner puts it away: words
+ * typed on a step Margo then took out, or a write that could not be shown
+ * in its panel any more. `words`: what the owner typed, kept to copy. */
+interface Note {
+  readonly lead: string;
+  readonly words: string | null;
+}
+
+/** How a step's panel was opened: from the keyboard (the focus goes in), a
+ * pointer (on a phone the sheet covers the road, so the focus goes in too),
+ * or Play walking on (the focus stays where it is). */
+type OpenedBy = 'key' | 'pointer' | 'play';
+
+/** What takes the focus inside the large view, for holding it there. */
+const FOCUSABLE = 'button, textarea, input, select, a[href], [tabindex]';
+
 let uid = 0;
 
 class FlowDiagram implements BlueprintPartHandle {
   private readonly id = `plan-flow-${(uid += 1)}`;
   private readonly root = el('div', 'plan-flow');
+  private readonly heading = el('h3', 'plan-flow__heading', 'How it works');
   private readonly headNote = el('div', 'plan-flow__head-note');
+  private readonly closeLargeButton = el('button', 'plan-flow__btn plan-flow__btn--2 plan-flow__close-large');
+  private readonly notesBox = el('div', 'plan-flow__notes');
+  private readonly bar = el('div', 'plan-flow__bar');
   private readonly playButton = el('button', 'plan-flow__btn plan-flow__play');
   private readonly playLabel = el('span', '', 'Play');
   private readonly playIcon: SVGPathElement;
@@ -432,22 +498,31 @@ class FlowDiagram implements BlueprintPartHandle {
   private readonly switchWrap = el('label', 'plan-flow__switch');
   private readonly behindInput = el('input', 'plan-flow__switch-input');
   private readonly behindNote = el('span', 'pp-chip pp-chip--rev plan-flow__behind-note');
+  private readonly frameBox = el('div', 'plan-flow__frame');
   private readonly view = el('div', 'plan-flow__view');
   private readonly moreLeft = el('span', 'plan-flow__more plan-flow__more--left');
   private readonly moreRight = el('span', 'plan-flow__more plan-flow__more--right');
+  private readonly largeButton = el('button', 'plan-flow__btn plan-flow__large');
   private readonly alt = el('p', 'plan-flow__alt');
   private readonly canvas = el('div', 'plan-flow__canvas');
   private readonly svg: SVGSVGElement;
   private readonly layers: Readonly<Record<'bg' | 'casing' | 'base' | 'prog' | 'dots' | 'token' | 'labels' | 'nodes', SVGGElement>>;
   private readonly stepsGroup = el('div', 'plan-flow__steps');
+  private readonly foot = el('div', 'plan-flow__foot');
   private readonly caption = el('p', 'plan-flow__caption');
   private readonly branchBox = el('div', 'plan-flow__branch');
   private readonly key = el('div', 'plan-flow__key');
   private readonly panel = el('aside', 'plan-flow__panel');
   private readonly panelIn = el('div', 'plan-flow__panel-in');
   private readonly panelHead = el('div', 'plan-flow__p-head');
+  private readonly panelLane = el('span', 'lbl');
   private readonly panelFacts = el('div', 'plan-flow__p-facts');
+  private readonly panelBody = el('div', 'plan-flow__p-body');
   private readonly panelNav = el('div', 'plan-flow__p-nav');
+  private readonly backButton = el('button', 'plan-flow__btn plan-flow__btn--2 plan-flow__btn--sm', '← Step before');
+  private readonly onButton = el('button', 'plan-flow__btn plan-flow__btn--2 plan-flow__btn--sm', 'Step after →');
+  /** Holds the diagram's place in the Blueprint while it is in the large view. */
+  private readonly away = el('div', 'plan-flow__away');
   private readonly token: SVGGElement;
   private readonly lanes = new Map<string, { readonly g: SVGGElement; readonly rect: SVGRectElement; readonly label: SVGTextElement }>();
   private readonly nodes = new Map<string, NodeEls>();
@@ -465,6 +540,15 @@ class FlowDiagram implements BlueprintPartHandle {
   private selected: string | null = null;
   private factsSig = '';
   private talk: Talk | null = null;
+  private stepBefore: string | null = null;
+  private stepAfter: string | null = null;
+  /** The step button that takes the Tab stop. */
+  private roving: string | null = null;
+  private notes: Note[] = [];
+  private large = false;
+  private layer: HTMLElement | null = null;
+  private opener: HTMLElement | null = null;
+  private inertBehind: HTMLElement[] = [];
   private play: FlowPlay = PLAY_IDLE;
   private playing = false;
   private moving: { readonly raf: number; readonly finish: () => void } | null = null;
@@ -474,9 +558,13 @@ class FlowDiagram implements BlueprintPartHandle {
 
   constructor(private readonly mount: HTMLElement) {
     const head = el('div', 'plan-flow__head');
-    head.append(el('h3', 'plan-flow__heading', 'How it works'), this.headNote);
+    this.heading.id = `${this.id}-heading`;
+    this.closeLargeButton.type = 'button';
+    this.closeLargeButton.setAttribute('aria-label', 'Close the large view');
+    this.closeLargeButton.append(hidden('✕'), ' Close');
+    this.closeLargeButton.addEventListener('click', () => this.closeLarge(true));
+    head.append(this.heading, this.headNote, this.closeLargeButton);
 
-    const bar = el('div', 'plan-flow__bar');
     const playSvg = sv('svg', { viewBox: '0 0 14 14', 'aria-hidden': 'true' }, null);
     this.playIcon = sv('path', { d: 'M3 1.8v10.4L12 7z', fill: 'currentColor' }, playSvg);
     this.playButton.type = 'button';
@@ -487,6 +575,7 @@ class FlowDiagram implements BlueprintPartHandle {
     this.nextButton.addEventListener('click', () => this.stepOnce());
     this.resetButton.addEventListener('click', () => this.resetPlay(true));
     this.behindInput.type = 'checkbox';
+    this.behindInput.setAttribute('role', 'switch');
     this.behindInput.id = `${this.id}-behind`;
     const ui = el('span', 'plan-flow__switch-ui');
     ui.setAttribute('aria-hidden', 'true');
@@ -494,7 +583,11 @@ class FlowDiagram implements BlueprintPartHandle {
     this.switchWrap.append(this.behindInput, ui, el('span', '', 'Show what happens behind the scenes'));
     this.behindInput.addEventListener('change', () => this.setBehind(this.behindInput.checked));
     this.behindNote.hidden = true;
-    bar.append(this.playButton, this.nextButton, this.resetButton, el('span', 'plan-flow__spacer'), this.switchWrap, this.behindNote);
+    this.behindNote.id = `${this.id}-behind-note`;
+    this.bar.append(this.playButton, this.nextButton, this.resetButton, el('span', 'plan-flow__spacer'), this.switchWrap, this.behindNote);
+
+    this.notesBox.setAttribute('aria-live', 'polite');
+    this.notesBox.hidden = true;
 
     this.alt.id = `${this.id}-alt`;
     this.svg = sv('svg', { class: 'plan-flow__svg', 'aria-hidden': 'true', focusable: 'false' }, null);
@@ -513,38 +606,65 @@ class FlowDiagram implements BlueprintPartHandle {
     this.stepsGroup.addEventListener('keydown', (event) => this.onStepKey(event));
     this.canvas.append(this.svg, this.stepsGroup);
     this.view.append(this.alt, this.canvas);
-    // Edge hints: more of the diagram is a swipe or scroll away.
-    const frame = el('div', 'plan-flow__frame');
+    // Edge hints: more of the diagram is a swipe or scroll away. They sit
+    // under the drawing, never over a step's words.
     for (const more of [this.moreLeft, this.moreRight]) {
       more.setAttribute('aria-hidden', 'true');
       more.hidden = true;
     }
-    frame.append(this.view, this.moreLeft, this.moreRight);
+    this.largeButton.type = 'button';
+    this.largeButton.setAttribute('aria-haspopup', 'dialog');
+    this.largeButton.append(hidden('⤢'), ' See it large');
+    this.largeButton.addEventListener('click', (event) => {
+      event.stopPropagation();
+      this.openLarge(this.largeButton);
+    });
+    this.frameBox.append(this.view, this.moreLeft, this.moreRight, this.largeButton);
+    // In the Blueprint the whole picture opens the large view; the button is its keyboard way in.
+    this.frameBox.addEventListener('click', () => {
+      if (!this.large) this.openLarge(this.largeButton);
+    });
     this.view.addEventListener('scroll', () => this.paintMore(), { passive: true });
 
-    const foot = el('div', 'plan-flow__foot');
     this.caption.setAttribute('aria-live', 'polite');
     this.branchBox.hidden = true;
     this.key.setAttribute('aria-hidden', 'true');
-    foot.append(this.caption, this.branchBox, this.key);
+    this.foot.append(this.caption, this.branchBox, this.key);
 
     this.panel.id = `${this.id}-panel`;
     this.panel.setAttribute('aria-label', 'Step details');
     this.panel.hidden = true;
     this.panel.addEventListener('keydown', (event) => {
-      if (event.key === 'Escape') {
+      if (event.key === 'Escape' && !event.isComposing) {
         event.preventDefault();
         this.close(true);
       }
     });
+    const close = el('button', 'plan-flow__btn plan-flow__btn--2 plan-flow__close', '✕');
+    close.type = 'button';
+    close.setAttribute('aria-label', 'Close step details');
+    close.addEventListener('click', () => this.close(true));
+    this.panelHead.append(this.panelLane, close);
+    this.panelFacts.append(this.panelBody);
+    for (const button of [this.backButton, this.onButton]) button.type = 'button';
+    this.backButton.addEventListener('click', () => {
+      if (this.stepBefore !== null) this.select(this.stepBefore, 'key');
+    });
+    this.onButton.addEventListener('click', () => {
+      if (this.stepAfter !== null) this.select(this.stepAfter, 'key');
+    });
+    this.panelNav.append(this.backButton, this.onButton);
     this.panelIn.append(this.panelHead, this.panelFacts, this.panelNav);
     this.panel.append(this.panelIn);
+    this.away.setAttribute('aria-hidden', 'true');
 
-    this.root.append(head, bar, frame, foot, this.panel);
+    this.root.append(head, this.notesBox, this.bar, this.frameBox, this.foot, this.panel);
     this.mount.replaceChildren(this.root);
     this.resize = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(() => this.onResize());
     this.resize?.observe(this.view);
+    this.resize?.observe(this.root);
     this.resetPlay(false);
+    this.paintMode();
   }
 
   // ── Reads of the plan ──
@@ -556,8 +676,10 @@ class FlowDiagram implements BlueprintPartHandle {
     }
     this.current = view;
     const doc = view.blueprint.document;
+    const before = this.doc;
     this.doc = doc;
     const flow = doc.flow!;
+    this.keepWordsOfStepsTakenOut(before, doc);
     const hasBehind = flow.steps.some((step) => step.behind);
     if (!hasBehind) this.behind = false;
     this.switchWrap.hidden = !hasBehind;
@@ -570,10 +692,170 @@ class FlowDiagram implements BlueprintPartHandle {
     this.paintAll();
   }
 
+  /** The deck's "See how … works": the large view, with the focus in it. */
+  show(): void {
+    this.openLarge(null);
+  }
+
   dispose(): void {
+    if (this.disposed) return;
     this.disposed = true;
     this.stopMotion();
     this.resize?.disconnect();
+    // The large view is outside the mount: put it away, and the page back in reach.
+    this.releaseBehind();
+    this.layer?.remove();
+    this.layer = null;
+    this.large = false;
+  }
+
+  // ── The large view ──
+
+  private openLarge(opener: HTMLElement | null): void {
+    if (this.large || this.disposed || this.layout === null) return;
+    this.opener = opener;
+    const layer = el('div', 'plan-flow-layer');
+    layer.setAttribute('role', 'dialog');
+    layer.setAttribute('aria-modal', 'true');
+    layer.setAttribute('aria-labelledby', this.heading.id);
+    layer.addEventListener('keydown', (event) => this.onLayerKey(event));
+    const box = el('div', 'plan-flow-layer__box');
+    layer.append(box);
+    // The Blueprint keeps the diagram's height while it is away, so nothing below it jumps.
+    this.away.style.height = `${this.root.offsetHeight}px`;
+    this.mount.replaceChildren(this.away);
+    box.append(this.root);
+    document.body.append(layer);
+    this.layer = layer;
+    this.large = true;
+    // Everything else on the page is out of reach while the large view is up.
+    for (const node of document.body.children) {
+      if (node === layer || !(node instanceof HTMLElement) || node.hasAttribute('inert')) continue;
+      node.setAttribute('inert', '');
+      this.inertBehind.push(node);
+    }
+    document.body.classList.add('plan-flow-open');
+    this.paintMode();
+    this.paintAll();
+    this.refit();
+    if (this.selected !== null) this.ensureVisible(this.selected);
+    this.playButton.focus({ preventScroll: true });
+  }
+
+  /** Put the large view away; `returnFocus`: back to what opened it (the
+   * "See it large" button when that is gone, as after the deck). */
+  private closeLarge(returnFocus: boolean): void {
+    if (!this.large) return;
+    this.pause();
+    this.moving?.finish();
+    this.large = false;
+    this.releaseBehind();
+    this.mount.replaceChildren(this.root);
+    this.layer?.remove();
+    this.layer = null;
+    this.paintMode();
+    this.paintAll();
+    this.refit();
+    const opener = this.opener;
+    this.opener = null;
+    if (!returnFocus) return;
+    const back = opener !== null && opener.isConnected && opener.closest('[inert]') === null ? opener : this.largeButton;
+    back.focus({ preventScroll: true });
+  }
+
+  private releaseBehind(): void {
+    for (const node of this.inertBehind) node.removeAttribute('inert');
+    this.inertBehind = [];
+    document.body.classList.remove('plan-flow-open');
+  }
+
+  /** Escape puts the large view away (a step's panel takes it first); Tab
+   * goes round inside it. */
+  private onLayerKey(event: KeyboardEvent): void {
+    const layer = this.layer;
+    if (layer === null) return;
+    if (event.key === 'Escape') {
+      if (event.defaultPrevented || event.isComposing) return;
+      event.preventDefault();
+      this.closeLarge(true);
+      return;
+    }
+    if (event.key !== 'Tab') return;
+    const stops = [...layer.querySelectorAll<HTMLElement>(FOCUSABLE)]
+      .filter((node) => node.tabIndex >= 0 && !(node as HTMLButtonElement).disabled && node.closest('[hidden]') === null);
+    if (stops.length === 0) return;
+    const [first, last] = [stops[0]!, stops.at(-1)!];
+    const active = document.activeElement;
+    const inside = active instanceof Node && layer.contains(active);
+    if (event.shiftKey && (active === first || !inside)) {
+      event.preventDefault();
+      last.focus();
+    } else if (!event.shiftKey && (active === last || !inside)) {
+      event.preventDefault();
+      first.focus();
+    }
+  }
+
+  /** What shows where: the picture and its button in the Blueprint; Play,
+   * the switch, the steps and the panel in the large view. */
+  private paintMode(): void {
+    const large = this.large;
+    this.root.classList.toggle('is-large', large);
+    this.root.classList.toggle('is-open', large && this.selected !== null);
+    this.bar.hidden = !large;
+    this.foot.hidden = !large;
+    this.stepsGroup.hidden = !large;
+    this.closeLargeButton.hidden = !large;
+    this.largeButton.hidden = large;
+    this.panel.hidden = !(large && this.selected !== null);
+    if (this.panel.hidden) delete this.panel.dataset['open'];
+    this.heading.textContent = large && this.current !== null ? `How ${this.current.plan.name} works` : 'How it works';
+  }
+
+  // ── Words on steps Margo took out ──
+
+  /** A step Margo took out takes its typed words with it: they stay on
+   * show, with its name, so they can still be copied. */
+  private keepWordsOfStepsTakenOut(before: BlueprintDocument | null, doc: BlueprintDocument): void {
+    const steps = new Set(doc.flow!.steps.map((step) => step.id));
+    const hadFocus = this.talk !== null && this.talk.wrap.contains(document.activeElement);
+    let added = false;
+    for (const [id, words] of [...this.drafts]) {
+      if (steps.has(id)) continue;
+      this.drafts.delete(id);
+      if (this.talk?.stepId === id) this.talk = null;
+      if (words.trim() === '') continue;
+      const title = before?.flow?.steps.find((step) => step.id === id)?.title ?? id;
+      this.notes = [...this.notes, { lead: `${PLANNER_NAME} took the step “${title}” out. What you typed there:`, words }];
+      added = true;
+    }
+    if (!added) return;
+    this.paintNotes();
+    if (hadFocus) this.notesBox.querySelector<HTMLElement>('.plan-flow__note')?.focus({ preventScroll: true });
+  }
+
+  private addNote(note: Note): void {
+    this.notes = [...this.notes, note];
+    this.paintNotes();
+  }
+
+  private paintNotes(): void {
+    this.notesBox.replaceChildren(...this.notes.map((note) => {
+      const item = el('div', 'plan-flow__note');
+      item.tabIndex = -1;
+      item.append(el('p', 'plan-flow__note-lead', note.lead));
+      if (note.words !== null) item.append(el('blockquote', 'plan-flow__note-words', note.words));
+      const away = el('button', 'plan-flow__btn plan-flow__btn--2 plan-flow__btn--sm', 'Put away');
+      away.type = 'button';
+      away.addEventListener('click', () => {
+        this.notes = this.notes.filter((other) => other !== note);
+        this.paintNotes();
+        (this.large ? this.playButton : this.largeButton).focus({ preventScroll: true });
+      });
+      item.append(away);
+      return item;
+    }));
+    this.notesBox.hidden = this.notes.length === 0;
   }
 
   // ── Layout and drawing ──
@@ -598,12 +880,15 @@ class FlowDiagram implements BlueprintPartHandle {
     }
     for (const step of flow.steps) if (!this.nodes.has(step.id)) this.makeNode(step);
     // The buttons in reading order; a step not shown has none in the page.
-    this.stepsGroup.replaceChildren(...layout.graph.order.map((id) => this.nodes.get(id)!.button));
-    this.stepsGroup.setAttribute('aria-label', `The steps, in order (${layout.graph.order.length})`);
+    const order = layout.graph.order;
+    this.stepsGroup.replaceChildren(...order.map((id) => this.nodes.get(id)!.button));
+    this.stepsGroup.setAttribute('aria-label', `The steps, in order (${order.length})`);
+    if (this.roving === null || !order.includes(this.roving)) this.roving = order[0] ?? null;
+    this.paintRoving();
     this.makeLanes();
     this.makeRoads(layout);
     this.play = keepPlay(this.play, layout.graph);
-    if (this.selected !== null && !layout.graph.order.includes(this.selected)) this.close(false);
+    if (this.selected !== null && !order.includes(this.selected)) this.close(false);
     this.glide(from, frameOf(layout));
   }
 
@@ -612,15 +897,23 @@ class FlowDiagram implements BlueprintPartHandle {
     const inner = sv('g', { class: 'plan-flow__in' }, g);
     const button = el('button', 'plan-flow__step');
     button.type = 'button';
+    button.tabIndex = -1;
     button.dataset['step'] = step.id;
     button.setAttribute('aria-controls', this.panel.id);
-    button.addEventListener('click', (event) => this.select(step.id, event.detail === 0));
+    button.addEventListener('click', (event) => this.select(step.id, event.detail === 0 ? 'key' : 'pointer'));
     button.addEventListener('focus', () => {
       g.classList.add('is-focus');
+      this.roving = step.id;
+      this.paintRoving();
       this.ensureVisible(step.id);
     });
     button.addEventListener('blur', () => g.classList.remove('is-focus'));
     this.nodes.set(step.id, { g, inner, button, paint: '' });
+  }
+
+  /** One Tab stop for the steps: the one last focused, or the first. */
+  private paintRoving(): void {
+    for (const [id, node] of this.nodes) node.button.tabIndex = id === this.roving ? 0 : -1;
   }
 
   private makeLanes(): void {
@@ -636,7 +929,7 @@ class FlowDiagram implements BlueprintPartHandle {
       let lane = this.lanes.get(band.id);
       if (lane === undefined) {
         const g = sv('g', { class: `plan-flow__lane plan-flow__lane--${band.kind}` }, this.layers.bg);
-        lane = { g, rect: sv('rect', { class: 'plan-flow__lane-bg', x: 6, rx: 18 }, g), label: sv('text', { class: 'plan-flow__lane-name', x: 22 }, g) };
+        lane = { g, rect: sv('rect', { class: 'plan-flow__lane-bg', x: 6, rx: 18 }, g), label: sv('text', { class: 'plan-flow__lane-name', x: LANE_NAME_X }, g) };
         this.lanes.set(band.id, lane);
       }
       lane.label.textContent = band.name.toUpperCase();
@@ -671,9 +964,11 @@ class FlowDiagram implements BlueprintPartHandle {
       if (road.edge.label !== null) {
         const g = sv('g', { class: 'plan-flow__pill', 'data-edge': key, 'data-label': road.edge.label }, this.layers.labels);
         const inner = sv('g', { class: 'plan-flow__pill-in' }, g);
-        const width = textWidth(road.edge.label, PILL_SIZE) + 20;
-        sv('rect', { x: r1(-width / 2), y: -PILL_HEIGHT / 2, width: r1(width), height: PILL_HEIGHT, rx: 11 }, inner);
+        const width = pillWidth(road.edge.label);
+        sv('rect', { class: 'plan-flow__pill-face', x: r1(-width / 2), y: -PILL_HEIGHT / 2, width: r1(width), height: PILL_HEIGHT, rx: 11 }, inner);
         sv('text', { 'text-anchor': 'middle', y: 4 }, inner).textContent = road.edge.label;
+        // A tap target bigger than the words: 24 px at the smallest the large view draws.
+        sv('rect', { class: 'plan-flow__pill-hit', x: r1(-width / 2 - PILL_HIT_PAD), y: -PILL_HIT_HEIGHT / 2, width: r1(width + 2 * PILL_HIT_PAD), height: PILL_HIT_HEIGHT, rx: PILL_HIT_HEIGHT / 2 }, g);
         const { from, to } = road.edge;
         g.addEventListener('click', () => this.pick(from, to));
         pill = { g, inner };
@@ -718,12 +1013,26 @@ class FlowDiagram implements BlueprintPartHandle {
     }
   }
 
-  /** How big the diagram is drawn: full size when it fits, smaller down to
-   * a floor, then it scrolls sideways (a swipe on a phone). */
+  /** How big the diagram is drawn (see MAX_SCALE). The large view fits the
+   * window's width, not the column left beside an open panel: opening a
+   * step does not shrink the road, it scrolls to the step. */
   private size(width: number): void {
-    const phone = typeof matchMedia === 'function' && matchMedia(PHONE).matches;
-    const room = this.view.clientWidth - 8;
-    this.scale = Math.min(1, Math.max(phone ? PHONE_MIN_SCALE : MIN_SCALE, room > 0 ? room / width : MIN_SCALE));
+    const phone = isPhone();
+    if (!this.large) {
+      const room = this.view.clientWidth - 16;
+      this.scale = room > 0 ? Math.min(MAX_SCALE, room / width) : 1;
+      return;
+    }
+    const room = (phone ? this.view.clientWidth : this.root.clientWidth) - 16;
+    const fit = room > 0 ? room / width : 1;
+    this.scale = Math.min(MAX_SCALE, Math.max(phone ? PHONE_FLOOR : LARGE_FLOOR, fit));
+  }
+
+  /** Size and draw again where everything is now (a move between places, a resize). */
+  private refit(): void {
+    if (this.layout === null || this.frame === null) return;
+    this.size(this.layout.width);
+    this.draw(this.frame);
   }
 
   private onResize(): void {
@@ -731,6 +1040,7 @@ class FlowDiagram implements BlueprintPartHandle {
     const before = this.scale;
     this.size(this.layout.width);
     if (before !== this.scale) this.draw(this.frame);
+    else this.paintMore();
   }
 
   private draw(frame: Frame): void {
@@ -766,16 +1076,10 @@ class FlowDiagram implements BlueprintPartHandle {
         button.style.transform = `translate(${r1((place.x + bounds.left) * scale)}px, ${r1((place.y + bounds.top) * scale)}px)`;
       }
     }
-    const places = new Map<string, FlowPlace>();
-    for (const id of layout.graph.order) {
-      const place = frame.places.get(id);
-      if (place !== undefined) places.set(id, place);
-    }
-    const flowFrame: FlowFrame = { loops: layout.frame.loops, corridorTop: frame.corridorTop, corridorBottom: frame.corridorBottom };
     for (const road of layout.roads) {
       const els = this.roads.get(road.edge.key);
-      if (els === undefined) continue;
-      const path = roadPath(layout.graph, road.edge, places, flowFrame);
+      const path = roadAt(road, frame);
+      if (els === undefined || path === null) continue;
       const d = pathData(path);
       for (const element of els.paths) element.setAttribute('d', d);
       if (els.pill !== null && road.labelAt !== null) {
@@ -789,8 +1093,10 @@ class FlowDiagram implements BlueprintPartHandle {
 
   private paintMore(): void {
     const { scrollLeft, scrollWidth, clientWidth } = this.view;
-    this.moreLeft.hidden = scrollLeft <= 2;
-    this.moreRight.hidden = scrollLeft + clientWidth >= scrollWidth - 2;
+    const scrolls = this.large && scrollWidth > clientWidth + 2;
+    this.moreLeft.hidden = !scrolls || scrollLeft <= 2;
+    this.moreRight.hidden = !scrolls || scrollLeft + clientWidth >= scrollWidth - 2;
+    this.view.classList.toggle('is-wide', scrolls);
   }
 
   // ── States ──
@@ -803,17 +1109,19 @@ class FlowDiagram implements BlueprintPartHandle {
     return {
       dashed: step.unsure !== null && !chosen,
       chosen,
-      sub: chosen ? `You chose: ${describeAnswer(card.card, card.answer!)}` : step.sub,
+      // The answer alone: the green chip says the owner chose it.
+      sub: chosen ? describeAnswer(card.card, card.answer!) : step.sub,
       laneKind,
       changed: step.decidedBy.some((key) => view.questions.some((question) => question.key === key && question.changedSinceBlueprint)),
     };
   }
 
   private paintAll(): void {
-    const view = this.current!;
-    const doc = this.doc!;
+    const view = this.current;
+    const doc = this.doc;
+    const layout = this.layout;
+    if (view === null || doc === null || layout === null) return;
     const flow = doc.flow!;
-    const layout = this.layout!;
     let waiting = 0;
     let anyChanged = false;
     const position = new Map(layout.graph.order.map((id, index) => [id, index + 1] as const));
@@ -836,7 +1144,6 @@ class FlowDiagram implements BlueprintPartHandle {
       node.g.classList.toggle('is-sel', this.selected === step.id);
       node.button.classList.toggle('plan-flow__step--round', step.kind === 'start' || step.kind === 'end');
       node.button.setAttribute('aria-expanded', String(this.selected === step.id));
-      node.button.setAttribute('aria-label', this.stepName(step, state, position.get(step.id) ?? 0));
     }
     // Roads out of a dashed step are drawn soft too.
     for (const road of layout.roads) {
@@ -847,20 +1154,40 @@ class FlowDiagram implements BlueprintPartHandle {
     this.paintHead(flow, waiting);
     this.paintBehindNote(doc, view.questions);
     this.paintKey(waiting > 0, anyChanged, flow.steps.some((step) => step.behind));
-    this.alt.textContent = flowSummary(view.plan.name, doc, layout.graph, waiting, layout.behind);
+    this.alt.textContent = flowSummary(view.plan.name, doc, layout.graph, waiting, layout.behind, this.large);
+    this.heading.textContent = this.large ? `How ${view.plan.name} works` : 'How it works';
     this.paintPlay();
     if (this.selected !== null) this.fillPanel(this.selected, false);
   }
 
+  /** Each step button's name: where it is, what it says, and what Play and
+   * the owner did there. */
+  private paintNames(): void {
+    const layout = this.layout;
+    if (layout === null || this.doc === null || this.current === null) return;
+    layout.graph.order.forEach((id, index) => {
+      const step = layout.graph.steps.get(id)!;
+      this.nodes.get(id)?.button.setAttribute('aria-label', this.stepName(step, this.stateOf(step), index + 1));
+    });
+  }
+
   private stepName(step: FlowStep, state: ReturnType<FlowDiagram['stateOf']>, place: number): string {
-    const parts = [`${place}. ${laneName(this.doc!, step)}: ${step.title}${state.sub === null ? '' : `, ${state.sub}`}`];
-    if (state.dashed) parts.push(`${PLANNER_NAME} isn't sure yet`);
-    if (state.changed) parts.push('You changed this since');
+    const graph = this.layout!.graph;
+    const ends = graph.order.filter((id) => graph.steps.get(id)!.kind === 'end').length;
+    const what = step.kind === 'start' ? 'The start, ' : step.kind === 'end' ? (ends > 1 ? 'One of the ends, ' : 'The end, ') : '';
+    const sentences = [`${place}. ${what}${laneName(this.doc!, step)}: ${step.title}${state.sub === null || state.dashed ? '' : `, ${state.sub}`}`];
+    if (state.dashed) sentences.push(`${PLANNER_NAME} isn't sure yet`);
+    if (state.changed) sentences.push(`You changed your answer since ${PLANNER_NAME} drew this`);
+    const play = this.play;
+    if (play.at === step.id) sentences.push(play.asking === step.id ? 'Play waits here for your pick' : 'Play is here');
+    else if (play.passed.includes(step.id)) sentences.push('Play walked past it');
     if (step.kind === 'decision') {
-      const ways = (this.layout!.graph.out.get(step.id) ?? []).map((way) => way.label ?? '').filter((label) => label !== '');
-      parts.push(`It goes ${ways.join(' or ')}`);
+      const ways = graph.out.get(step.id) ?? [];
+      sentences.push(waysSentence(ways.map((way) => way.label ?? '')));
+      const picked = ways.find((way) => way.to === play.picked[step.id]);
+      if (picked !== undefined) sentences.push(`You picked: ${picked.label ?? ''}`);
     }
-    return `${parts.join('. ')}.`;
+    return sentences.map(sentence).join(' ');
   }
 
   private paintHead(flow: NonNullable<BlueprintDocument['flow']>, waiting: number): void {
@@ -875,10 +1202,9 @@ class FlowDiagram implements BlueprintPartHandle {
     const count = changesBehind(doc, questions);
     const show = count > 0 && !this.behind;
     this.behindNote.hidden = !show;
-    this.behindNote.textContent = show ? `${plural(count, 'change', 'changes')} behind the scenes` : '';
-    this.behindInput.setAttribute('aria-describedby', show ? `${this.id}-behind-note` : '');
-    this.behindNote.id = `${this.id}-behind-note`;
-    if (!show) this.behindInput.removeAttribute('aria-describedby');
+    this.behindNote.textContent = show ? `You changed ${plural(count, 'answer', 'answers')} behind the scenes` : '';
+    if (show) this.behindInput.setAttribute('aria-describedby', this.behindNote.id);
+    else this.behindInput.removeAttribute('aria-describedby');
   }
 
   private paintKey(waiting: boolean, changed: boolean, behind: boolean): void {
@@ -891,7 +1217,7 @@ class FlowDiagram implements BlueprintPartHandle {
       swatch('plan-flow__sw--here', 'Play is here'),
       swatch('plan-flow__sw--walked', 'walked'),
       ...(waiting ? [swatch('plan-flow__sw--ask', `${PLANNER_NAME} isn't sure yet`)] : []),
-      ...(changed ? [swatch('plan-flow__sw--changed', 'you changed it since')] : []),
+      ...(changed ? [swatch('plan-flow__sw--changed', `you changed your answer since ${PLANNER_NAME} drew it`)] : []),
       ...(behind ? [swatch('plan-flow__sw--behind', 'behind the scenes')] : []),
     );
   }
@@ -911,6 +1237,13 @@ class FlowDiagram implements BlueprintPartHandle {
   private onStepKey(event: KeyboardEvent): void {
     const target = event.target;
     if (!(target instanceof HTMLButtonElement) || this.layout === null) return;
+    // A panel opened with the mouse leaves the focus on its step: Escape still closes it.
+    if (event.key === 'Escape') {
+      if (this.selected === null || event.isComposing) return;
+      event.preventDefault();
+      this.close(true);
+      return;
+    }
     const order = this.layout.graph.order;
     const index = order.indexOf(target.dataset['step'] ?? '');
     if (index < 0) return;
@@ -934,8 +1267,9 @@ class FlowDiagram implements BlueprintPartHandle {
     if (typeof this.view.scrollTo === 'function') this.view.scrollTo({ left: Math.max(0, x - width / 2), behavior: reducedMotion() ? 'auto' : 'smooth' });
   }
 
-  /** Open a step's panel; `byKey`: from the keyboard, so the focus goes in. */
-  private select(id: string, byKey: boolean): void {
+  /** Open a step's panel. From the keyboard the focus goes into it; from a
+   * tap too on a phone, where the sheet covers the road. */
+  private select(id: string, by: OpenedBy): void {
     if (this.layout === null || !this.layout.graph.order.includes(id)) return;
     const was = this.selected;
     this.selected = id;
@@ -944,30 +1278,28 @@ class FlowDiagram implements BlueprintPartHandle {
       node.button.setAttribute('aria-expanded', String(stepId === id));
     }
     this.fillPanel(id, was !== id);
-    const opening = this.panel.hidden;
-    this.panel.hidden = false;
-    if (opening) {
+    this.paintMode();
+    if (was === null) {
       // On a phone the panel slides up from the bottom.
       requestAnimationFrame(() => {
-        if (!this.panel.hidden) this.panel.dataset['open'] = 'true';
+        if (this.selected !== null && !this.panel.hidden) this.panel.dataset['open'] = 'true';
       });
     }
-    if (byKey) this.panelFacts.querySelector<HTMLElement>('.plan-flow__p-title')?.focus();
-    else if (!(typeof matchMedia === 'function' && matchMedia(PHONE).matches)) this.panel.scrollIntoView?.({ block: 'nearest', behavior: reducedMotion() ? 'auto' : 'smooth' });
+    if (by === 'key' || (by === 'pointer' && isPhone())) this.panelBody.querySelector<HTMLElement>('.plan-flow__p-title')?.focus({ preventScroll: true });
     this.ensureVisible(id);
   }
 
   private close(returnFocus: boolean): void {
     const was = this.selected;
     this.selected = null;
-    this.panel.hidden = true;
-    delete this.panel.dataset['open'];
     this.factsSig = '';
+    this.talk?.wrap.remove();
     this.talk = null;
     for (const node of this.nodes.values()) {
       node.g.classList.remove('is-sel');
       node.button.setAttribute('aria-expanded', 'false');
     }
+    this.paintMode();
     if (returnFocus && was !== null) this.nodes.get(was)?.button.focus();
   }
 
@@ -987,17 +1319,12 @@ class FlowDiagram implements BlueprintPartHandle {
     const sig = JSON.stringify([facts, before, after]);
     if (sig === this.factsSig && !newStep) return;
     this.factsSig = sig;
-
-    const close = el('button', 'plan-flow__btn plan-flow__btn--2 plan-flow__close', '✕');
-    close.type = 'button';
-    close.setAttribute('aria-label', 'Close step details');
-    close.addEventListener('click', () => this.close(true));
-    this.panelHead.replaceChildren(el('span', 'lbl', facts.lane), close);
+    this.panelLane.textContent = facts.lane;
 
     const kids: HTMLElement[] = [];
     const chips = el('div', 'plan-flow__p-chips');
     if (facts.waiting !== null) chips.append(el('span', 'pp-chip pp-chip--alert', `${PLANNER_NAME} isn't sure yet`));
-    if (facts.changed) chips.append(el('span', 'pp-chip pp-chip--rev', 'You changed this since'));
+    if (facts.changed) chips.append(el('span', 'pp-chip pp-chip--rev', 'You changed your answer since'));
     if (facts.behind) chips.append(el('span', 'pp-chip pp-chip--park', 'Behind the scenes'));
     if (chips.childElementCount > 0) kids.push(chips);
     const title = el('h4', 'plan-flow__p-title', facts.title);
@@ -1007,8 +1334,8 @@ class FlowDiagram implements BlueprintPartHandle {
     if (facts.what !== null) kids.push(el('p', 'plan-flow__p-what', facts.what));
     if (facts.changed) {
       kids.push(el('p', 'plan-flow__p-note plan-flow__p-note--changed', facts.archived
-        ? 'You changed this since.'
-        : `You changed this since; ${PLANNER_NAME} redraws it when you next write.`));
+        ? `You changed your answer since ${PLANNER_NAME} drew this.`
+        : `You changed your answer since ${PLANNER_NAME} drew this; she redraws it when you next write to her.`));
     }
     if (facts.behind) kids.push(el('p', 'plan-flow__p-note', 'Behind the scenes: you only see this step when you ask to.'));
     if (facts.waiting !== null) kids.push(this.waitingCard(facts.waiting, facts.archived));
@@ -1041,27 +1368,26 @@ class FlowDiagram implements BlueprintPartHandle {
       }
       kids.push(list);
     }
-    this.panelFacts.replaceChildren(...kids);
-
-    // The box keeps its element (and the owner's words) while the step is shown.
+    if (facts.archived) kids.push(el('p', 'plan-flow__p-hint', 'This plan is archived: it takes no more changes.'));
+    // Only the facts are drawn again: the box below them, and the focus and
+    // words in it, stay where they are through a read.
+    const focused = document.activeElement;
+    const hadFocus = focused instanceof Node && this.panelBody.contains(focused);
+    this.panelBody.replaceChildren(...kids);
     if (facts.archived) {
       this.talk?.wrap.remove();
       this.talk = null;
-      this.panelFacts.append(el('p', 'plan-flow__p-hint', 'This plan is archived: it takes no more changes.'));
-    } else {
-      if (this.talk === null || this.talk.stepId !== id) this.talk = this.talkBox(facts);
+    } else if (this.talk === null || this.talk.stepId !== id) {
+      this.talk?.wrap.remove();
+      this.talk = this.talkBox(facts);
       this.panelFacts.append(this.talk.wrap);
     }
+    if (hadFocus) title.focus({ preventScroll: true });
 
-    const back = el('button', 'plan-flow__btn plan-flow__btn--2 plan-flow__btn--sm', '← Step before');
-    back.type = 'button';
-    back.disabled = before === null;
-    if (before !== null) back.addEventListener('click', () => this.select(before, true));
-    const on = el('button', 'plan-flow__btn plan-flow__btn--2 plan-flow__btn--sm', 'Step after →');
-    on.type = 'button';
-    on.disabled = after === null;
-    if (after !== null) on.addEventListener('click', () => this.select(after, true));
-    this.panelNav.replaceChildren(back, on);
+    this.stepBefore = before;
+    this.stepAfter = after;
+    this.backButton.disabled = before === null;
+    this.onButton.disabled = after === null;
   }
 
   private answerRow(key: string, question: string, answer: string, by: 'owner' | 'planner', archived: boolean): HTMLElement {
@@ -1073,7 +1399,7 @@ class FlowDiagram implements BlueprintPartHandle {
       const change = el('button', 'plan-flow__btn plan-flow__btn--2 plan-flow__btn--sm', 'Change my answer');
       change.type = 'button';
       change.setAttribute('aria-label', `Change my answer to: ${question}`);
-      change.addEventListener('click', () => this.current?.actions.openDeckAt(key));
+      change.addEventListener('click', () => this.toDeck(key));
       row.append(change);
     }
     return row;
@@ -1092,12 +1418,21 @@ class FlowDiagram implements BlueprintPartHandle {
       const answer = el('button', 'plan-flow__btn', 'Answer it');
       answer.type = 'button';
       answer.setAttribute('aria-label', `Answer it: ${waiting.question}`);
-      answer.addEventListener('click', () => this.current?.actions.openDeckAt(waiting.key));
+      answer.addEventListener('click', () => this.toDeck(waiting.key));
       const row = el('div', 'plan-flow__acts');
       row.append(answer);
       card.append(row, el('p', 'plan-flow__p-hint', 'It is the same card that waits in your deck. Once you answer, the step is drawn solid.'));
     }
     return card;
+  }
+
+  /** The deck at a card: the large view makes way for it first (the deck's
+   * end screen leads back). */
+  private toDeck(key: string): void {
+    const view = this.current;
+    if (view === null) return;
+    this.closeLarge(false);
+    view.actions.openDeckAt(key);
   }
 
   private talkBox(facts: StepFacts): Talk {
@@ -1121,13 +1456,14 @@ class FlowDiagram implements BlueprintPartHandle {
     acts.append(change, ask);
     wrap.append(label, box, acts, status);
     const talk: Talk = { stepId: facts.id, wrap, box, buttons: [change, ask], status };
-    change.addEventListener('click', () => void this.send(talk, 'change'));
-    ask.addEventListener('click', () => void this.send(talk, 'ask'));
+    change.addEventListener('click', () => void this.send(talk, 'change', facts.title));
+    ask.addEventListener('click', () => void this.send(talk, 'ask', facts.title));
     return talk;
   }
 
-  /** Write to Margo about the step: her turn follows. */
-  private async send(talk: Talk, intent: 'change' | 'ask'): Promise<void> {
+  /** Write to Margo about the step: her turn follows. The words are put
+   * away only when they are still what the box holds. */
+  private async send(talk: Talk, intent: 'change' | 'ask', title: string): Promise<void> {
     const view = this.current;
     const text = talk.box.value.trim();
     if (view === null) return;
@@ -1140,16 +1476,24 @@ class FlowDiagram implements BlueprintPartHandle {
     talk.status.textContent = 'Sending…';
     try {
       await view.actions.say(text, { kind: 'step', key: talk.stepId, intent, revision: view.blueprint.revision });
+      if ((this.drafts.get(talk.stepId) ?? '').trim() === text) this.drafts.delete(talk.stepId);
       if (talk.box.value.trim() === text) talk.box.value = '';
-      this.drafts.delete(talk.stepId);
-      talk.status.textContent = intent === 'change'
+      this.tell(talk, intent === 'change'
         ? `Sent. ${PLANNER_NAME} changes the step and redraws it; she answers in the conversation.`
-        : `Sent. ${PLANNER_NAME} answers in the conversation.`;
+        : `Sent. ${PLANNER_NAME} answers in the conversation.`, null);
     } catch (error) {
-      talk.status.textContent = `Not sent: ${error instanceof Error ? error.message : String(error)}`;
+      const why = error instanceof Error ? error.message : String(error);
+      this.tell(talk, `Not sent: ${why}`, { lead: `Your words about “${title}” were not sent: ${why}`, words: text });
     } finally {
       for (const button of talk.buttons) button.disabled = false;
     }
+  }
+
+  /** Say how a write went: in its panel while that is shown; a failure
+   * whose panel is gone says so under the heading, with the words. */
+  private tell(talk: Talk, words: string, elsewhere: Note | null): void {
+    talk.status.textContent = words;
+    if (elsewhere !== null && !(talk.wrap.isConnected && !this.panel.hidden)) this.addNote(elsewhere);
   }
 
   // ── Play ──
@@ -1192,29 +1536,30 @@ class FlowDiagram implements BlueprintPartHandle {
     this.timer = null;
   }
 
+  /** One step on. After an end Play starts again, and a way picked ahead of
+   * time stays picked (playNext). A way picked while the marker moves is
+   * still picked when it lands. */
   private advance(): void {
     const layout = this.layout;
     if (layout === null) return;
-    if (this.play.finished) this.play = PLAY_IDLE;
     const { play, move } = playNext(this.play, layout.graph);
     if (move.kind === 'move') {
-      const road = layout.roads.find((candidate) => candidate.edge.key === move.edge);
-      this.moveAlong(road === undefined ? null : this.currentPath(road.edge.key), () => this.arrived(play));
+      const before = this.play.picked;
+      this.moveAlong(this.currentPath(move.edge), () => {
+        let landed = play;
+        for (const [from, to] of Object.entries(this.play.picked)) {
+          if (from !== move.from && before[from] !== to) landed = playPick(landed, layout.graph, from, to);
+        }
+        this.arrived(landed);
+      });
       return;
     }
     this.arrived(play);
   }
 
   private currentPath(key: string): FlowPath | null {
-    const layout = this.layout!;
-    const road = layout.roads.find((candidate) => candidate.edge.key === key);
-    if (road === undefined || this.frame === null) return null;
-    const places = new Map<string, FlowPlace>();
-    for (const id of layout.graph.order) {
-      const place = this.frame.places.get(id);
-      if (place !== undefined) places.set(id, place);
-    }
-    return roadPath(layout.graph, road.edge, places, { loops: layout.frame.loops, corridorTop: this.frame.corridorTop, corridorBottom: this.frame.corridorBottom });
+    const road = this.layout!.roads.find((candidate) => candidate.edge.key === key);
+    return road === undefined || this.frame === null ? null : roadAt(road, this.frame);
   }
 
   private moveAlong(path: FlowPath | null, land: () => void): void {
@@ -1260,21 +1605,21 @@ class FlowDiagram implements BlueprintPartHandle {
     const step = at === null ? undefined : this.layout?.graph.steps.get(at);
     if (step === undefined) return;
     this.ensureVisible(step.id);
-    if (this.selected !== null && this.selected !== step.id) this.select(step.id, false);
+    if (this.selected !== null && this.selected !== step.id) this.select(step.id, 'play');
     if (play.finished) {
       this.playing = false;
       this.paintPlay();
-      this.captionWith('✓', `${step.title}. Press Play again, or choose the other way at a decision.`);
+      this.captionWith('✓', `${sentence(step.title)} Press Play again, or choose the other way at a decision.`);
       return;
     }
     if (play.asking !== null) {
-      this.captionWith(String(play.count), `${step.title} Pick a way to go on:`);
+      this.captionWith(String(play.count), `${sentence(step.title)} Pick a way to go on:`);
       return;
     }
     const state = this.stateOf(step);
     this.captionWith(String(play.count), state.dashed
       ? `${PLANNER_NAME} isn't sure what happens here yet. It waits on your answer: tap the step to answer it.`
-      : `${step.title}${state.sub === null ? '' : ` (${state.sub})`}.`);
+      : sentence(`${step.title}${state.sub === null ? '' : ` (${state.sub})`}`));
     if (this.playing) this.timer = setTimeout(() => {
       this.timer = null;
       if (this.playing) this.advance();
@@ -1284,7 +1629,7 @@ class FlowDiagram implements BlueprintPartHandle {
   /** The owner picks the way on at a decision. */
   private pick(from: string, to: string): void {
     const layout = this.layout;
-    if (layout === null) return;
+    if (layout === null || !this.large) return;
     const waited = this.play.asking === from;
     this.play = playPick(this.play, layout.graph, from, to);
     const label = (layout.graph.out.get(from) ?? []).find((way) => way.to === to)?.label ?? '';
@@ -1304,10 +1649,9 @@ class FlowDiagram implements BlueprintPartHandle {
   private paintPlay(): void {
     const layout = this.layout;
     const play = this.play;
-    const label = this.playing ? 'Pause' : play.finished ? 'Play again' : play.at !== null ? 'Play on' : 'Play';
-    this.playLabel.textContent = label;
+    // The label says what a press does; a toggle's pressed state would say it twice.
+    this.playLabel.textContent = this.playing ? 'Pause' : play.finished ? 'Play again' : play.at !== null ? 'Play on' : 'Play';
     this.playIcon.setAttribute('d', this.playing ? 'M3 2h3v10H3zM8 2h3v10H8z' : 'M3 1.8v10.4L12 7z');
-    this.playButton.setAttribute('aria-pressed', String(this.playing));
     for (const [id, node] of this.nodes) {
       node.g.classList.toggle('is-lit', play.at === id);
       node.g.classList.toggle('is-walked', play.passed.includes(id) && play.at !== id);
@@ -1333,6 +1677,7 @@ class FlowDiagram implements BlueprintPartHandle {
       this.branchBox.replaceChildren();
       this.branchBox.hidden = true;
     }
+    this.paintNames();
     if (this.moving === null) this.placeToken();
   }
 
@@ -1357,6 +1702,22 @@ class FlowDiagram implements BlueprintPartHandle {
     if (this.glideRaf !== null) cancelAnimationFrame(this.glideRaf);
     this.glideRaf = null;
   }
+}
+
+/** A sentence ends once: "Signal in the shop?" keeps its question mark. */
+function sentence(text: string): string {
+  return /[.?!…]$/.test(text) ? text : `${text}.`;
+}
+
+/** Words a screen reader skips: a picture made of a character. */
+function hidden(text: string): HTMLElement {
+  const span = el('span', 'plan-flow__glyph', text);
+  span.setAttribute('aria-hidden', 'true');
+  return span;
+}
+
+function isPhone(): boolean {
+  return typeof matchMedia === 'function' && matchMedia(PHONE).matches;
 }
 
 function reducedMotion(): boolean {

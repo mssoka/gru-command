@@ -5,15 +5,21 @@
  * are never faded: no keyframes and no transition touch anything but a
  * transform, the only thing drawn see-through is the switch's real checkbox
  * (hidden under its drawn track), and under reduced motion nothing in the
- * diagram moves. The script's own glide (web/src/ui/plan-flow.ts) moves
- * steps by their transform and is skipped under reduced motion too
- * (web/src/ui/plan-flow.test.ts runs with it).
+ * diagram or its large view moves. A keyframe the diagram uses is held to
+ * that wherever it is defined (any of the page's sheets), and rules inside
+ * @media, @supports and the like count as rules. The script's own glide
+ * (web/src/ui/plan-flow.ts) moves steps by their transform and is skipped
+ * under reduced motion too (web/src/ui/plan-flow.test.ts reads it mid-glide).
  */
 
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 
-const CSS = readFileSync(new URL('./plan-flow.css', import.meta.url), 'utf8').replace(/\/\*[\s\S]*?\*\//gu, '');
+const uncomment = (css: string): string => css.replace(/\/\*[\s\S]*?\*\//gu, '');
+const CSS = uncomment(readFileSync(new URL('./plan-flow.css', import.meta.url), 'utf8'));
+/** Every sheet the page loads: a keyframe may live in any of them. */
+const SHEETS = readdirSync(new URL('.', import.meta.url)).filter((name) => name.endsWith('.css'))
+  .map((name) => uncomment(readFileSync(new URL(`./${name}`, import.meta.url), 'utf8')));
 
 /** The body of every block whose prelude matches, with nested blocks kept. */
 function blocks(css: string, prelude: RegExp): readonly { readonly prelude: string; readonly body: string }[] {
@@ -29,8 +35,8 @@ function blocks(css: string, prelude: RegExp): readonly { readonly prelude: stri
     const head = css.slice(at, open).split(/[;}]/u).at(-1)!.trim();
     const body = css.slice(open + 1, end - 1);
     if (prelude.test(head)) found.push({ prelude: head, body });
-    // Walk into @media: its rules are rules too.
-    if (/^@media\b/u.test(head)) found.push(...blocks(body, prelude));
+    // Walk into @media, @supports and the other grouping rules: their rules are rules too.
+    if (/^@(media|supports|layer|container|document|scope)\b/u.test(head)) found.push(...blocks(body, prelude));
     at = end;
   }
   return found;
@@ -43,15 +49,34 @@ function declarations(body: string): readonly (readonly [string, string])[] {
     .map((part) => [part.slice(0, part.indexOf(':')).trim(), part.slice(part.indexOf(':') + 1).trim()] as const);
 }
 
+/** The keyframes named `name` in any sheet. */
+function keyframes(name: string): readonly { readonly prelude: string; readonly body: string }[] {
+  return SHEETS.flatMap((sheet) => blocks(sheet, new RegExp(`^@keyframes\\s+${name}$`, 'u')));
+}
+
+/** The keyframe names an animation declaration plays. */
+function played(property: string, value: string): readonly string[] {
+  if (property === 'animation-name') return value.split(',').map((part) => part.trim()).filter((name) => name !== 'none');
+  if (property !== 'animation') return [];
+  return value.split(',').map((part) => part.trim().split(/\s+/u).find((word) => /^[a-z][\w-]*$/iu.test(word) && !TIMING_WORDS.has(word)) ?? '')
+    .filter((name) => name !== '' && name !== 'none');
+}
+const TIMING_WORDS = new Set(['ease', 'ease-in', 'ease-out', 'ease-in-out', 'linear', 'step-start', 'step-end', 'infinite', 'normal', 'reverse',
+  'alternate', 'alternate-reverse', 'forwards', 'backwards', 'both', 'running', 'paused', 'none', 'var']);
+
 describe('the flow diagram moves by transform only', () => {
-  it('every keyframe sets a transform and nothing else', () => {
-    const frames = blocks(CSS, /^@keyframes\b/u);
-    expect(frames.map((frame) => frame.prelude)).toEqual(['@keyframes plan-flow-pop', '@keyframes plan-flow-nudge', '@keyframes plan-flow-ripple']);
-    for (const frame of frames) {
-      const steps = blocks(frame.body, /./u);
-      expect(steps.length, frame.prelude).toBeGreaterThan(0);
-      for (const step of steps) {
-        expect(declarations(step.body).map(([property]) => property), `${frame.prelude} ${step.prelude}`).toEqual(declarations(step.body).map(() => 'transform'));
+  it('every keyframe it plays, from whichever sheet, sets a transform and nothing else', () => {
+    const names = [...new Set(blocks(CSS, /^[^@]/u).flatMap((rule) => declarations(rule.body).flatMap(([property, value]) => played(property, value))))];
+    expect(names.sort()).toEqual(['plan-flow-nudge', 'plan-flow-pop', 'plan-flow-ripple', 'plan-flow-rise']);
+    for (const name of names) {
+      const frames = keyframes(name);
+      expect(frames.length, `@keyframes ${name} is defined`).toBeGreaterThan(0);
+      for (const frame of frames) {
+        const steps = blocks(frame.body, /./u);
+        expect(steps.length, frame.prelude).toBeGreaterThan(0);
+        for (const step of steps) {
+          expect(declarations(step.body).map(([property]) => property), `${frame.prelude} ${step.prelude}`).toEqual(declarations(step.body).map(() => 'transform'));
+        }
       }
     }
   });
@@ -72,16 +97,25 @@ describe('the flow diagram moves by transform only', () => {
 
   it('draws nothing see-through but the switch\'s real checkbox, and filters nothing', () => {
     const seeThrough = blocks(CSS, /^[^@]/u)
-      .filter((rule) => declarations(rule.body).some(([property, value]) => (property === 'opacity' && value !== '1') || property === 'filter' || property === 'mix-blend-mode'))
+      .filter((rule) => declarations(rule.body).some(([property, value]) => (/^(fill-|stroke-)?opacity$/u.test(property) && value !== '1') || property === 'filter' || property === 'mix-blend-mode'))
       .map((rule) => rule.prelude);
     expect(seeThrough).toEqual(['.plan-flow__switch-input']);
   });
 
-  it('under reduced motion nothing in the diagram animates or transitions', () => {
+  it('under reduced motion nothing in the diagram or its large view animates or transitions, the root and the layer included', () => {
     const reduced = blocks(CSS, /^@media \(prefers-reduced-motion: reduce\)$/u);
     expect(reduced).toHaveLength(1);
-    const rule = blocks(reduced[0]!.body, /^\.plan-flow \*/u)[0]!;
-    expect(rule.prelude.replace(/\s+/gu, ' ')).toBe('.plan-flow *, .plan-flow *::before, .plan-flow *::after');
+    const rule = blocks(reduced[0]!.body, /^\.plan-flow\b/u)[0]!;
+    const covered = rule.prelude.split(',').map((selector) => selector.trim());
+    expect(covered).toEqual(['.plan-flow', '.plan-flow *', '.plan-flow *::before', '.plan-flow *::after', '.plan-flow-layer', '.plan-flow-layer *']);
     expect(declarations(rule.body)).toEqual([['animation', 'none !important'], ['transition', 'none !important']]);
+    // Everything that moves is the root, the layer, or inside one of them.
+    const moving = blocks(CSS, /^[^@]/u).filter((one) => declarations(one.body).some(([property, value]) => /^(animation|transition)/u.test(property) && !value.startsWith('none')));
+    for (const one of moving) {
+      for (const selector of one.prelude.split(',').map((part) => part.trim())) {
+        const subject = selector.split(/\s+|>/u).filter((part) => part !== '').at(-1)!;
+        expect(subject, selector).toMatch(/^\.plan-flow(-layer)?(__[\w-]+|\b)/u);
+      }
+    }
   });
 });

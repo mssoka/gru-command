@@ -4,7 +4,12 @@
    yellow never reads as mustard on the dark theme (owner ruling: no muddy
    brown), and under reduced motion nothing moves at all. Green, coral and
    yellow keep their meanings: walked or decided, waiting on the owner, and
-   where Play is. */
+   where Play is.
+
+   Two places, one diagram: in the Blueprint's column the whole road as a
+   picture with "⤢ See it large"; the large view (.plan-flow-layer) holds
+   the same elements over the whole window, with Play, the switch and the
+   step's panel. */
 
 .plan-flow {
   --pf-shadow: rgba(34, 48, 74, 0.13);
@@ -23,12 +28,89 @@
 }
 
 .plan-flow > * { min-width: 0; }
+.plan-flow > [hidden] { display: none; }
+.plan-doc__flow { scroll-margin-top: calc(var(--chrome-h, 72px) + 12px); }
 .plan-doc__flow:focus { outline: none; }
 .plan-doc__flow:focus-visible { outline: 3px solid var(--work); outline-offset: 4px; border-radius: var(--radius-md); }
 
+/* ── The large view: over the whole window, a dialog. Solid, not a
+   see-through scrim: the page's yellows seen through a dark veil read as
+   mustard (owner ruling: no muddy brown). ── */
+.plan-flow-layer {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  padding: 16px;
+  background: var(--paper);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.plan-flow-layer__box {
+  min-height: 100%;
+  box-sizing: border-box;
+  padding: 18px 20px;
+  border: var(--outline);
+  border-radius: var(--radius-lg);
+  background: var(--card);
+  box-shadow: var(--shadow-card);
+  animation: plan-flow-rise 0.22s var(--ease-pop);
+}
+@keyframes plan-flow-rise { from { transform: translateY(14px); } to { transform: none; } }
+body.plan-flow-open { overflow: hidden; }
+.plan-flow-layer .plan-flow { margin: 0; padding: 0; border: 0; }
+.plan-flow.is-large { grid-template-columns: minmax(0, 1fr); grid-template-areas: 'head' 'notes' 'bar' 'frame' 'foot'; }
+/* The panel spans every row; the last row, flexible, takes whatever height
+ * it has over the rest, so the bar and the road stay where they were. */
+.plan-flow.is-large.is-open { grid-template-columns: minmax(0, 1fr) 340px; grid-template-rows: auto auto auto auto auto 1fr; grid-template-areas: 'head panel' 'notes panel' 'bar panel' 'frame panel' 'foot panel' '. panel'; column-gap: 18px; align-items: start; }
+.plan-flow.is-large > .plan-flow__head { grid-area: head; }
+.plan-flow.is-large > .plan-flow__notes { grid-area: notes; }
+.plan-flow.is-large > .plan-flow__bar { grid-area: bar; }
+.plan-flow.is-large > .plan-flow__frame { grid-area: frame; }
+.plan-flow.is-large > .plan-flow__foot { grid-area: foot; }
+.plan-flow.is-large > .plan-flow__panel {
+  grid-area: panel;
+  position: sticky;
+  top: 0;
+  max-height: calc(100vh - 72px);
+  overflow-y: auto;
+}
+.plan-flow__heading { font-size: 17px; }
+.plan-flow.is-large .plan-flow__heading { font-size: 20px; }
+.plan-flow__close-large { margin-left: auto; }
+.plan-flow__glyph { display: inline-block; }
+
+/* ── In the Blueprint: the whole road as a picture; a tap opens it large ── */
+.plan-flow:not(.is-large) .plan-flow__frame { cursor: zoom-in; }
+.plan-flow:not(.is-large) .plan-flow__canvas { pointer-events: none; }
+.plan-flow__large {
+  position: absolute;
+  right: 10px;
+  bottom: 10px;
+  font-size: 14px;
+  padding: 9px 16px;
+}
+.plan-flow__large[hidden] { display: none; }
+
+/* ── Notes: words on a step Margo took out, a write that went unseen ── */
+.plan-flow__notes { display: grid; gap: 8px; }
+.plan-flow__note {
+  display: grid;
+  gap: 6px;
+  justify-items: start;
+  padding: 10px 12px;
+  border: var(--outline-thin);
+  border-left: 8px solid var(--rev);
+  border-radius: var(--radius-md);
+  background: var(--soft);
+}
+.plan-flow__note:focus { outline: none; }
+.plan-flow__note:focus-visible { outline: 3px solid var(--work); outline-offset: 2px; }
+.plan-flow__note-lead { margin: 0; font-weight: 700; font-size: 13px; }
+.plan-flow__note-words { margin: 0; padding: 6px 10px; border-radius: 10px; background: var(--card); font-size: 13.5px; white-space: pre-wrap; user-select: text; }
+
 /* ── Head and bar ── */
 .plan-flow__head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
-.plan-flow__heading { margin: 0; font-size: 17px; font-weight: 800; }
+.plan-flow__heading { margin: 0; font-weight: 800; }
 .plan-flow__head-note { display: flex; flex-wrap: wrap; gap: 5px; }
 .plan-flow__head-note .pp-chip { font-size: 10.5px; padding: 2px 9px; }
 
@@ -111,21 +193,27 @@
 
 /* ── The diagram ── */
 .plan-flow__frame { position: relative; min-width: 0; }
+/* More of the road is a swipe away: a small chip in the strip under the
+   drawing, never over a step's words. */
 .plan-flow__more {
   position: absolute;
-  top: 3px;
-  bottom: 3px;
-  width: 34px;
+  bottom: 5px;
+  width: 30px;
+  height: 18px;
   pointer-events: none;
   display: grid;
   place-items: center;
+  border: var(--outline-thin);
+  border-radius: 999px;
+  background: var(--card);
   color: var(--ink);
   font-weight: 800;
-  font-size: 18px;
+  font-size: 14px;
+  line-height: 1;
 }
 .plan-flow__more[hidden] { display: none; }
-.plan-flow__more--left { left: 3px; border-radius: var(--radius-md) 0 0 var(--radius-md); background: linear-gradient(to right, var(--card) 35%, transparent); }
-.plan-flow__more--right { right: 3px; border-radius: 0 var(--radius-md) var(--radius-md) 0; background: linear-gradient(to left, var(--card) 35%, transparent); }
+.plan-flow__more--left { left: 10px; }
+.plan-flow__more--right { right: 10px; }
 .plan-flow__more--left::before { content: '‹'; }
 .plan-flow__more--right::before { content: '›'; }
 .plan-flow__view {
@@ -139,6 +227,7 @@
   border-radius: var(--radius-md);
   background: var(--card);
 }
+.plan-flow__view.is-wide { padding-bottom: 28px; }
 .plan-flow__canvas { position: relative; margin: 0 auto; }
 .plan-flow__svg { position: absolute; inset: 0; width: 100%; height: 100%; display: block; overflow: visible; }
 .plan-flow__svg text { font-family: var(--font-body); }
@@ -152,9 +241,12 @@
   white-space: nowrap;
 }
 
-/* The steps' buttons sit over their drawings: the drawing shows the focus. */
-.plan-flow__steps { position: absolute; inset: 0; }
+/* The steps' buttons sit over their drawings: the drawing shows the focus.
+   The layer itself lets taps through to the branches' words under it. */
+.plan-flow__steps { position: absolute; inset: 0; pointer-events: none; }
+.plan-flow__steps[hidden] { display: none; }
 .plan-flow__step {
+  pointer-events: auto;
   position: absolute;
   top: 0;
   left: 0;
@@ -173,6 +265,8 @@
 .plan-flow__lane--app .plan-flow__lane-bg { fill: var(--pf-lane-app); }
 .plan-flow__lane--behind .plan-flow__lane-bg { fill: none; stroke: var(--line); stroke-width: 2; stroke-dasharray: 6 6; }
 .plan-flow__lane-name { fill: var(--faint); font-size: 11px; font-weight: 800; letter-spacing: 0.18em; }
+/* On the dark app band --faint falls under 4.5:1; --muted keeps AA. */
+.dark .plan-flow__lane-name { fill: var(--muted); }
 
 /* Roads: a dark casing, a pale road, green where Play walked, dots down the middle. */
 .plan-flow__road { fill: none; stroke-linecap: round; stroke-linejoin: round; pointer-events: none; }
@@ -230,10 +324,11 @@
 
 /* Branch words */
 .plan-flow__pill { cursor: pointer; }
-.plan-flow__pill rect { fill: var(--card); stroke: var(--line); stroke-width: 2.5; }
+.plan-flow__pill-face { fill: var(--card); stroke: var(--line); stroke-width: 2.5; }
+.plan-flow__pill-hit { fill: transparent; stroke: none; }
 .plan-flow__pill text { fill: var(--ink); font-size: 11px; font-weight: 800; }
-.plan-flow__pill.is-ask rect,
-.plan-flow__pill.is-pick rect { fill: var(--work); }
+.plan-flow__pill.is-ask .plan-flow__pill-face,
+.plan-flow__pill.is-pick .plan-flow__pill-face { fill: var(--work); }
 .plan-flow__pill.is-ask text,
 .plan-flow__pill.is-pick text { fill: var(--on-state); }
 .plan-flow__pill-in { transform-box: fill-box; transform-origin: center; }
@@ -285,7 +380,9 @@
 .plan-flow__panel-in { padding: 14px 16px 16px; display: grid; gap: 10px; align-content: start; }
 .plan-flow__panel-in > *,
 .plan-flow__p-facts > * { min-width: 0; }
-.plan-flow__p-facts { display: grid; gap: 10px; }
+.plan-flow__p-facts,
+.plan-flow__p-body { display: grid; gap: 10px; }
+.plan-flow__p-body > * { min-width: 0; }
 .plan-flow__p-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .plan-flow__p-chips { display: flex; flex-wrap: wrap; gap: 6px; }
 .plan-flow__p-title { margin: 0; font-size: 19px; line-height: 1.2; font-weight: 800; }
@@ -343,8 +440,18 @@
 .plan-flow__talk-status:empty { display: none; }
 .plan-flow__p-nav { display: flex; justify-content: space-between; gap: 8px; border-top: 2.5px dashed var(--line); padding-top: 12px; }
 
-/* On a phone the panel is a sheet that slides up from the bottom. */
+/* On a phone the large view fills the screen and the road swipes sideways;
+   the panel is a sheet that slides up from the bottom. */
 @media (max-width: 640px) {
+  .plan-flow-layer { padding: 0; }
+  .plan-flow-layer__box { border: 0; border-radius: 0; box-shadow: none; padding: 12px 10px 24px; }
+  .plan-flow.is-large.is-open { grid-template-columns: minmax(0, 1fr); grid-template-rows: none; grid-template-areas: 'head' 'notes' 'bar' 'frame' 'foot'; }
+  .plan-flow.is-large > .plan-flow__panel { position: fixed; top: auto; max-height: 74vh; }
+  /* Close sits beside the heading; the chips take the line under them. */
+  .plan-flow.is-large .plan-flow__heading { flex: 1 1 0; min-width: 0; }
+  .plan-flow.is-large .plan-flow__close-large { order: 1; }
+  .plan-flow.is-large .plan-flow__head-note { order: 2; flex-basis: 100%; }
+  .plan-flow__large { right: 8px; bottom: 8px; font-size: 13px; padding: 7px 12px; }
   .plan-flow__bar .plan-flow__spacer { display: none; }
   .plan-flow__panel {
     position: fixed;
@@ -365,7 +472,10 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .plan-flow,
   .plan-flow *,
   .plan-flow *::before,
-  .plan-flow *::after { animation: none !important; transition: none !important; }
+  .plan-flow *::after,
+  .plan-flow-layer,
+  .plan-flow-layer * { animation: none !important; transition: none !important; }
 }

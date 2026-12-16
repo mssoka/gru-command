@@ -974,10 +974,12 @@ export class PlanRoomView {
     if (planId === this.planId) await this.refresh();
   }
 
-  /** The deck's way to the diagram: close it and put "How it works" in
-   * view, with the focus on it. */
+  /** The deck's way to the diagram: close it and open "How it works" in
+   * its large view, with the focus in it. A diagram drawn with no large
+   * view is put in view under the top bar instead. */
   private showFlow(): void {
     this.closeDeck();
+    if (this.blueprint.showFlow()) return;
     const flow = this.blueprint.flowMount;
     if (flow.hidden) return;
     flow.tabIndex = -1;

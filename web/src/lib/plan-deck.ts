@@ -243,11 +243,14 @@ export function createDeck(
   const first = deckOrder(caughtUp)[0]?.key ?? null;
   const answered = startAt === null ? undefined : questions.find((question) => question.key === startAt && question.status === 'answered');
   if (answered === undefined || answered.answer === null) return { ...caughtUp, current: startAt ?? first };
+  // Words from an earlier sitting on this card, as it reads now, stay; else the answer as it stands.
+  const earlier = drafts[answered.key];
+  const draft = earlier !== undefined && earlier.cardRevision === answered.cardRevision ? earlier : draftFromAnswer(answered, answered.answer, answered.note);
   return {
     ...caughtUp,
     current: first,
     editing: answered.key,
-    drafts: { ...caughtUp.drafts, [answered.key]: draftFromAnswer(answered, answered.answer, answered.note) },
+    drafts: { ...caughtUp.drafts, [answered.key]: draft },
     notices: without(caughtUp.notices, answered.key),
   };
 }
