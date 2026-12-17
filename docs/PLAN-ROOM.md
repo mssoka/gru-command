@@ -1950,6 +1950,9 @@ hold for any caller, not only for the routes):
 
 ## Decision boards (#745)
 
+See [GAME-DEV.md](./GAME-DEV.md) for the end-to-end game-development flow
+(designer heists, decision boards, profile routing and checklist).
+
 A decision board is a native plan card the owner compares and chooses from:
 two to four genuinely different options, the planner's pick first with a
 **Recommended** chip, each option's consequence and what it gives up

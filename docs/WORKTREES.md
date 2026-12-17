@@ -247,7 +247,8 @@ by default; most repositories leave the table out.
   an unknown key, so update every GC instance that works on a repository before
   committing its first `[review]` table.
 
-**`[[test_check]]`** (issue #746) declares a game repository's test checks.
+**`[[test_check]]`** (issue #746) declares a game repository's test checks;
+the full guide is [GAME-DEV.md](./GAME-DEV.md#game-test-checklist).
 Every key is validated fail-loud by `GameChecklistConfigError`: unknown keys,
 a bad slug/label/glob, a duplicate id, more than 64 items, an evidence value
 outside `verify:<scope>`, `ci`, `capture`, `link`, `note`, or an `owner_only`

@@ -691,6 +691,9 @@ latest revision → verify → fresh review. The service enforces it centrally.
 
 ### Game test checklist and game lens pack (#746)
 
+See [GAME-DEV.md](./GAME-DEV.md) for when to enable game mode and how the
+checklist and game lens pack work for the owner.
+
 In an explicit game-dev repository (`[game_dev] repos`), the job's checklist is
 seeded as `job.test-checklist` at handoff from the briefing and the repository
 `[[test_check]]` items plus GC's generic defaults, and frozen authoritative at
