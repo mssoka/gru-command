@@ -1389,6 +1389,24 @@ describe('the Blueprint page: notes', () => {
     expect(document.activeElement).toBe(r.$('[data-block="done"] .plan-note-add'));
   });
 
+  it('leaves the focus where the owner went while a note was being added', async () => {
+    const r = rig();
+    r.part.update(r.view());
+    let added = (): void => {};
+    r.actions.addNote.mockImplementationOnce(() => new Promise<undefined>((resolve) => { added = () => { resolve(undefined); }; }));
+    r.$<HTMLButtonElement>('[data-block="who"] .plan-note-add').click();
+    const input = r.$<HTMLTextAreaElement>('[data-block="who"] .plan-note-form textarea');
+    input.value = 'Add a third person: our lodger.';
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, bubbles: true }));
+    await settle();
+    // While it is written (and the plan read again), they go to another part.
+    r.$<HTMLButtonElement>('[data-block="done"] .plan-note-add').focus();
+    added();
+    await settle();
+    expect(r.$$('.plan-note-form')).toEqual([]);
+    expect(document.activeElement).toBe(r.$('[data-block="done"] .plan-note-add'));
+  });
+
   it('asks which requirement, assumption or idea a list\'s Add a note is on, one form at a time', async () => {
     const r = rig();
     r.part.update(r.view());

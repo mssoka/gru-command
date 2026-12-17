@@ -433,6 +433,16 @@ conflict between the architecture and its heist, the epic or the code, do not
 choose a side or edit the architecture. Post it to `needs-owner` as a
 `scope-design` decision quoting both sides, and hold only the step it gates.
 
+## Plans and their build (#693)
+
+A plan's build plan is the owner's to approve, on the Plan page. Never call
+`POST /api/plans/<id>/build/approve`, also not when the owner says
+"approve" in chat: tell them to press Approve on the Plan page. GC refuses an
+approval that does not say it comes from that page, and shows every
+approval on the FEED. Never approve a plan's proposal through intake
+either: GC refuses an intake id that is a plan's, or starts with a plan's
+id and a dot, as each approval's own intake id does.
+
 ## Nefario's briefing stress-test (docs/BRIEFING-REVIEW.md)
 
 Before a heist's first dispatch, stress-test the briefing with a zero-context

@@ -9,6 +9,7 @@ import { tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, posix, relative, resolve, sep } from 'node:path';
 import type { BranchIdleTag } from '../branch-idle.js';
 import { lineSafeLiteral } from '../line-safe.js';
+import { withoutOwnerNotes } from '../../plans/build-slice.js';
 import { repositoryGitEnv, reviewDiffArgv, reviewDiffEnv } from '../../git-env.js';
 import { parseKernWaketime, readKernWaketime, SUSPEND_EVIDENCE_TIMEOUT_MS } from '../../runtime/suspend-evidence.js';
 import type { CiEvidenceRecord } from '../../review-inputs/ci-evidence.js';
@@ -1549,7 +1550,11 @@ export function freezeReviewInputs(input: FreezeReviewInput): FrozenReview {
   const changedFiles = changedFilePaths(input.repoPath, diffBaseSha, targetSha);
   if (changedFiles.length === 0) throw new Error(`frozen review diff is empty for ${diffBaseSha}..${targetSha}`);
 
-  const specContext = input.noSpec === true ? 'EXPLICIT NO-SPEC REVIEW' : input.spec!;
+  const givenSpec = input.noSpec === true ? 'EXPLICIT NO-SPEC REVIEW' : input.spec!;
+  // A review quotes its spec on the pull request: an owner's note in a
+  // plan heist's briefing is the minion's only (#693). The acceptance below
+  // still binds the contract as it is.
+  const specContext = input.noSpec === true ? givenSpec : withoutOwnerNotes(givenSpec);
   const specBytes = `${specContext}\n`;
   const projectConventions = readConventions(input.repoPath, targetSha, changedFiles);
   assertFrozenPromptBounds({ diff, specContext, projectConventions });
@@ -1563,7 +1568,7 @@ export function freezeReviewInputs(input: FreezeReviewInput): FrozenReview {
   let acceptance: FrozenAcceptance | undefined;
   if (input.acceptance !== undefined) {
     const contractText = input.acceptance.contractText.trimEnd();
-    if (!specContext.startsWith(contractText)) {
+    if (!givenSpec.startsWith(contractText)) {
       throw new Error('frozen spec context does not start with the bound effective contract; refusing to freeze a mismatched acceptance');
     }
     acceptance = {

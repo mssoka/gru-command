@@ -117,6 +117,7 @@ export type PlanErrorCode =
   | 'blueprint_changed'
   | 'blueprint_agreed'
   | 'card_in_blueprint'
+  | 'build_approved_since'
   | 'note_not_found'
   | 'note_sent'
   | 'note_closed'
@@ -147,6 +148,7 @@ const PLAN_ERROR_STATUS: Readonly<Record<PlanErrorCode, number>> = {
   blueprint_changed: 409,
   blueprint_agreed: 409,
   card_in_blueprint: 409,
+  build_approved_since: 409,
   note_not_found: 404,
   note_sent: 409,
   note_closed: 409,
@@ -186,6 +188,106 @@ export interface PlanRecord {
   readonly blueprintRevision: number;
   readonly createdAt: string;
   readonly updatedAt: string;
+}
+
+/**
+ * The owner approved (some of) a plan's build plan (#693 phase 3): a
+ * `plan.build-approved` event, recorded once intake holds the approval.
+ * `approvalId` is the intake request the approval hands over; it is made
+ * from the version, the build plan's sha256, the heists ticked, the choice
+ * of the repository's copy and the approval before it, so the same approval
+ * sent again is the same approval.
+ */
+export interface PlanBuildApproval {
+  readonly approvalId: string;
+  readonly planId: string;
+  /** The Blueprint version the owner read. */
+  readonly revision: number;
+  /** sha256 of that version's build plan as GC stores it. */
+  readonly sha256: string;
+  /** The build heists ticked, by key, in the plan's order. */
+  readonly selected: readonly string[];
+  /** Heists GC added because they waited on one this approval hands over
+   * again: they move onto its new entry. */
+  readonly moved: readonly string[];
+  /** Heists whose entries, not started yet, this approval cancelled: replaced
+   * by this version, moved, or no longer in the plan. */
+  readonly cancelled: readonly string[];
+  /** True when GC's own heist that puts the Blueprint in the repository
+   * comes along: the owner left the copy in, and the one handed over before
+   * does not read as this version. */
+  readonly blueprintFile: boolean;
+  /** The managed repository the heists are built in. */
+  readonly repo: string;
+  /** The approval of this plan it follows, or null for the first. */
+  readonly after: string | null;
+  readonly approvedAt: string;
+}
+
+/** A heist's hand-over as the plan keeps it (#693): what the build view and
+ * the next approval read, never the briefing, which intake's record of the
+ * approval keeps under the intake id `<planId>.<approvalId>`. */
+export interface PlanHandOver {
+  readonly key: string;
+  readonly title: string;
+  readonly entryId: string;
+  /** `planEntryIdentity` of its briefing: the heist and its slice of the plan. */
+  readonly identity: string;
+  /** The entries it waits on. */
+  readonly prerequisites: readonly string[];
+  readonly approvalId: string;
+}
+
+/** A plan's build as its newest approval left it: by heist, oldest first,
+ * the newest hand-over and the newest that had started before it. */
+export interface PlanBuildState {
+  readonly approval: PlanBuildApproval;
+  readonly handOvers: readonly PlanHandOver[];
+}
+
+/** A stored approval event, read back: every field checked, since the build
+ * view and the hand-off's replay trust it. */
+export function planBuildApprovalOf(payload: unknown, ts: string): PlanBuildApproval {
+  const raw = (typeof payload === 'object' && payload !== null && !Array.isArray(payload) ? payload : {}) as Record<string, unknown>;
+  const text = (key: string): string => {
+    const value = raw[key];
+    if (typeof value !== 'string' || value === '') throw new Error(`a plan.build-approved event has no ${key}`);
+    return value;
+  };
+  const keys = (key: string): readonly string[] => {
+    const value = raw[key];
+    if (!Array.isArray(value) || value.some((item) => typeof item !== 'string')) throw new Error(`a plan.build-approved event has no ${key} list`);
+    return value as string[];
+  };
+  const revision = raw['revision'];
+  if (typeof revision !== 'number' || !Number.isSafeInteger(revision) || typeof raw['blueprintFile'] !== 'boolean') {
+    throw new Error('a plan.build-approved event is malformed');
+  }
+  const after = raw['after'];
+  if (after !== null && (typeof after !== 'string' || after === '')) throw new Error('a plan.build-approved event has no after');
+  return {
+    approvalId: text('approvalId'), planId: text('planId'), revision, sha256: text('sha256'),
+    selected: keys('selected'), moved: keys('moved'), cancelled: keys('cancelled'), blueprintFile: raw['blueprintFile'], repo: text('repo'), after, approvedAt: ts,
+  };
+}
+
+/** The hand-overs a plan.build-approved event keeps; a malformed one fails
+ * loud, never reads as nothing handed over. */
+export function planHandOversOf(payload: unknown): readonly PlanHandOver[] {
+  const raw = (typeof payload === 'object' && payload !== null && !Array.isArray(payload) ? payload : {}) as Record<string, unknown>;
+  const list = raw['handOvers'];
+  if (!Array.isArray(list)) throw new Error('a plan.build-approved event has no handOvers list');
+  return list.map((item: unknown): PlanHandOver => {
+    const entry = (typeof item === 'object' && item !== null && !Array.isArray(item) ? item : {}) as Record<string, unknown>;
+    const text = (key: string): string => {
+      const value = entry[key];
+      if (typeof value !== 'string' || value === '') throw new Error(`a plan.build-approved hand-over has no ${key}`);
+      return value;
+    };
+    const prerequisites = entry['prerequisites'];
+    if (!Array.isArray(prerequisites) || prerequisites.some((id) => typeof id !== 'string')) throw new Error('a plan.build-approved hand-over has no prerequisites list');
+    return { key: text('key'), title: text('title'), entryId: text('entryId'), identity: text('identity'), prerequisites: prerequisites as string[], approvalId: text('approvalId') };
+  });
 }
 
 export interface PlanSummary extends PlanRecord {

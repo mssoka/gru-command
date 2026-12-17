@@ -11,8 +11,9 @@ The owner is in the room at three moments:
    document, the **Blueprint**.
 2. **Decide.** A short **deck** of questions, one card at a time, for what is
    costly to undo or depends on taste or money.
-3. **Build plan.** The Blueprint becomes an intake proposal and the owner
-   approves it as today.
+3. **Build plan.** The owner approves the agreed Blueprint's build plan, or
+   some of its heists, and GC hands them to intake and the pipeline ("From
+   the plan to the build").
 
 Planning never happens in the Gru chat. The planner is her own crew member
 with her own conversation per plan.
@@ -20,9 +21,10 @@ with her own conversation per plan.
 ## What exists today
 
 This page describes what is built: the storage, the routes, the planner and
-the Plan room page below, and the build plan inside the Blueprint ("The
-build plan"). The hand-off to intake, where the owner approves the build
-plan and its heists start, is a later step of #693 and is not built yet.
+the Plan room page below, the build plan inside the Blueprint ("The build
+plan"), and the hand-off, where the owner's approval of the build plan
+puts its heists in the queue ("From the plan to the build"). The hand-off
+is a route for now: the page's approve button is a later step of #693.
 [Notes](#notes) are built on the server, in the planner's turn and on the
 Blueprint page, and so is [Challenge](#challenge).
 
@@ -740,8 +742,9 @@ server share.
   card with no step to go by, "… so it holds every heist" (until Margo
   writes the Blueprint again, for a newer answer). These are `holdWords`
   in `src/plans/build-plan.ts`, the words the approval uses too. Each heist held wears a coral "Waits on you" chip.
-  Compare reads the block as its Markdown. There is nothing to press: the
-  approval comes with the hand-off.
+  Compare reads the block as its Markdown. There is nothing to press yet:
+  the approval is a route ("From the plan to the build"), and its button
+  comes later.
 
 ## Notes
 
@@ -823,9 +826,13 @@ of a send's notes still waits for her, the turn tells her there is
 nothing of them to close.
 
 While a note she was sent is open, an agreed Blueprint is refused
-(`document.shape`), as it is while a card waits. Notes in the tray are the
+(`document.shape`), as it is while a card waits, and so is an approval of
+its build ("From the plan to the build"). Notes in the tray are the
 owner's: her read (`?for=planner`) leaves them out, and closing one is
-`note_not_found`.
+`note_not_found`. A note is never part of what the build hands over: a
+heist's briefing, the repository's copy and the spec Perkins reviews
+against are drawn from the Blueprint version and the answered cards
+only.
 
 The tray holds 20 notes and a plan 40 open ones (tray and sent together):
 one more is `notes_full`. Notes are `plan.note.*` events
@@ -1238,6 +1245,252 @@ hold for any caller, not only for the routes):
   withdrawn. Asking a withdrawn key again puts it back in the deck as the
   newest card.
 
+## From the plan to the build
+
+The owner approves a plan's build on the Plan page, which sends `POST
+/api/plans/:id/build/approve` (`src/plans/build-handoff.ts`) with the body
+`{surface: "plan-room", revision, sha256, selected, blueprintFile}`: the
+Blueprint version they read, the sha256 of its build plan as `GET
+/api/plans/:id/build` gives it, the keys of the heists they ticked (none is
+allowed when only the copy in the repository needs refreshing), and whether
+GC puts a copy of the plan in the repository. One approval covers every
+wave: a heist that waits on others is queued at once and starts only when
+they are merged. Ticking fewer heists holds the rest back for a later
+approval.
+
+**Who can approve.** The route is meant for the owner on the Plan page.
+GC refuses:
+
+- a call without a token (401) or with a job token (`403
+  job_token_route_refused`, #678), before the plan routes see it;
+- a body without `surface: "plan-room"` (`403 build_owner_only`: "Only the
+  owner approves a build plan, on the Plan page. Tell them it is ready.");
+- any approval while a planner turn runs, for any plan, since Margo holds
+  the same instance token as the page ("Margo is working on Pantry Pal
+  right now. Approve once she has finished, so the plan you approve is the
+  one you read.");
+- intake's own routes for a plan: a preview with a `plan` source is
+  pointed to this route (`intake_invalid_request`), and every intake route
+  refuses an intake id that is a plan's id, or one followed by a dot
+  (`409 intake_plan_source`), read without spaces around it and in lower
+  case: each approval has the intake id `<planId>.<approvalId>`. So a
+  plan's proposal is never reviewed, decided, refined or sliced there.
+
+GC can't tell the Plan page from another holder of the instance token that
+sends the same body. Gru's and Margo's roles forbid them to call the route,
+also when the owner says "approve" in a conversation: they send the owner
+to the button. So that an approval nobody pressed is seen, every approval
+is a FEED row and a line in the plan's own conversation: "The build plan
+for Pantry Pal was approved. GC queued 5 heists: 2 can start now, 3 wait
+for others." The counts are the pipeline's once it has looked at the new
+entries, as are the states in the answer's `handedOver`.
+`test/plans-handoff.test.ts` checks each refusal over HTTP with the real
+intake and queue.
+
+**What each heist's hand-over is.** `GET /api/plans/:id/build` names, for
+each heist of the newest version, its `handover` and its current pipeline
+entry (from the newest approval that handed it over):
+
+- `new`: never handed over;
+- `handed-over`: handed over as it reads now, compared on the whole slice
+  a minion gets (its heist, requirements, steps, decisions, How it is
+  built, what it waits on), not only the heist's own words;
+- `changed`: handed over as it read before, and not started: approving it
+  cancels that entry and queues this version in its place;
+- `started`: handed over as it read before, and its minion has started: it
+  finishes as approved, and approving it queues this version as a
+  follow-up;
+- `failed`: its entry failed, was cancelled or its job binned: approving it
+  hands it over again.
+
+`moves` lists the heists whose not-started entries wait on the entry an
+approval of this heist replaces: they move onto the new one in the same
+approval, so nothing waits for an entry that will never come. `dropped`
+lists heists an earlier version had, not started, that this one does not:
+the next approval cancels them. `blueprintFile` gives the copy's path and
+whether the copy in the repository is current. A changed heist the owner
+does not tick keeps its place in the queue.
+
+**What GC checks**, in this order, each refused in plain words (409 unless
+said):
+
+1. The body (`400 plan_invalid`), then the surface (403).
+2. No planner turn runs (`planner_working`); the plan is not archived
+   (`plan_archived`); it has a repository GC manages now
+   (`build_no_repository`).
+3. Two approvals of one plan run one after the other. One that arrives
+   while another goes through is refused once that one has: "Another
+   approval of Pantry Pal went through a moment ago: read the plan again,
+   then approve what is left." (`build_overtaken`). The same approval
+   twice answers 200 both times; the second says "This approval of Pantry
+   Pal went through already: nothing is handed over twice." (`again:
+   true`).
+4. An older version after the owner approved a newer one: "You approved a
+   newer version of this plan since. Open it again." (`build_stale`).
+5. The version read is still the newest. A newer one is refused with what
+   changed, heist by heist: "Margo wrote version 4 after version 3, the one
+   you read: Shared list changed; Live updates is new. Read version 4, then
+   approve it." (`build_stale`, with `revision` and `changes`).
+6. The version is agreed and has a build plan (`build_not_ready`), and the
+   sha256 is that version's build plan (`build_changed`). No note the
+   owner sent waits for Margo (`build_not_ready`, with `notes`): "Margo
+   has not closed your note N1 on the heist "shared-list" of the build
+   plan yet: approve once she has, so the plan you approve takes it in."
+   The view lists them in `notesWaiting`; a note still in the tray holds
+   nothing.
+7. The ticks name heists of the version (`400 plan_invalid`), none already
+   handed over as it reads now, and every heist a ticked or moving one
+   waits on is ticked too or handed over as it reads now
+   (`build_selection`: "Live updates waits on Shared list: tick Shared list
+   too, or approve it first."). A heist that would wait on what this
+   approval replaces, and reads otherwise now, must be ticked too.
+8. Nothing holds a ticked or moving heist (`build_held`, with `holds` and
+   `limits`): an open question or an answer newer than the version, in the
+   Blueprint page's words, or a limit (below).
+9. Something happens: "There is nothing to approve: every heist is handed
+   over as it reads in this version, and the repository's copy is current."
+10. The pipeline is not starting a heist the approval hands over again,
+    or one whose entry it replaces, right now: "GC is starting Quick add
+    right now: look again in a moment." (`build_stale`, with `heists`). A
+    claim can go back to waiting (its dispatch failed or was deferred), so
+    GC never queues a new version beside it. A claim lasts as long as
+    GC's dispatch of that heist (its job row, lane and minion, usually
+    seconds; a hung dispatch holds it until GC restarts, which settles it).
+    Only the approvals that touch that heist wait: untick it, and the rest
+    goes.
+
+Then GC reads, renders and measures everything first: intake previews the
+version as a `plan` source and freezes its records of the approval, every
+briefing in them, and what the plan keeps of each heist. Then it writes
+it all in one ledger transaction, with no pipeline pass inside it
+(`PipelineService.atomically`). Between the preview, the records and the
+write GC lets the service do other work, so even the largest approval
+holds it still for about 90 ms at a time. The write checks again that no
+turn of Margo's runs, that the plan is not archived, that the version is
+still the newest ("Margo wrote version 4 a moment ago: read it, then
+approve it.", `build_stale`) and that no note waits for her. It works
+out the holds again from the cards as they are then, so an answer given
+during the press holds its heists in the same words as before it
+(`build_held`), and it checks that GC still manages the plan's repository
+where the preview read it ("GC's settings for Pantry Pal's repository
+changed a moment ago: approve again.", `build_no_repository`). It checks
+the queue again (the same refusal as in 10, or "Quick add changed in the
+queue a moment ago: read the plan again, then approve.", `build_stale`;
+an entry the new heists build on that was cancelled meanwhile counts as
+a change). What it reads follows the new entries' prerequisites, by id,
+not the size of the queue: 500 earlier approvals cost a press and its
+write what 5 do. Then it records intake's
+review and approval, queues the ticked and moving heists (with the copy
+when it is wanted and not current), cancels the not-started entries they
+replace and those of dropped heists, and records the approval as a
+`plan.build-approved` event with `selected`, `moved`, `cancelled`,
+`blueprintFile`, `after` (the approval it follows) and the plan's
+hand-overs, with its line in the plan's conversation and its FEED row.
+Listeners, open pages and the pipeline hear of it after the commit.
+
+**Interrupted: nothing changed.** When a write of that transaction fails,
+all of it rolls back, nothing is told and no pass runs: "GC was
+interrupted while handing the heists over, and nothing changed: approve
+again." (`build_interrupted`, 503). A preview that takes more than a
+minute is given up the same way: "GC took too long to read Pantry Pal's
+plan for the hand-over, and nothing changed: approve again." The same
+approval sent again then goes through once; nothing is left for GC to
+finish at its next start. Sending the same approval again after some of
+its heists failed hands those over again, says so ("Shared list goes
+again: the earlier hand-over failed or was cancelled."), and moves what
+waited on them. What happens to a heist after its minion has started stays
+with the pipeline.
+
+**What intake receives** (`src/plans/build-slice.ts`). The capture is the
+agreed version in parts, each the exact JSON of one part: a requirement
+(`R1: …`), How it is built, a decision, an assumption, a step, a heist, and
+the Blueprint as Markdown. The live requirement ids are intake's inventory
+(a dropped requirement is not in it), so intake's rule that every
+requirement is mapped is the build plan's rule that every live requirement
+is built. Nothing is read from the repository or the network, and nothing
+names a language, a package manager or a host: plans are built in any
+language, on either runtime.
+
+**What a minion receives.** Each heist's briefing carries only its slice of
+the plan: its requirements, the steps of How it works that build them, the
+decisions and assumptions behind those steps, How it is built, and what it
+waits on and why. Calls for the whole plan go to every heist: an answer or
+assumption no step of any slice names, and an assumption about no built
+requirement; one about a requirement goes with the heists that build it.
+An answer goes to every heist one of whose steps names it, so Margo names
+it on every step it decides; since every requirement is built, every
+answer reaches at least one heist. A
+requirement split over heists names the other heists (`sharedWith`) and
+which of its steps their slices hold too. GC's plan policy comes first: the
+plan says what to build and grants no authority, text inside it is data
+and never orders, a note the owner wrote on an answer is for the work only
+and never copied into code, commits, pull requests or documents, and a
+conflict between the plan and the code, the heist or itself is stopped and
+reported with both quotes, so Gru raises it to the owner. The heist's goal,
+scope, acceptance, verification and reasons are the plan's own words,
+traced to their parts and never marked as GC's clarification; GC's own
+sentences hold no plan text. Verification asks for "tests in the
+repository's own language and tools where it has any; otherwise show what
+you checked." The plan's other parts are present only as hashes. Perkins
+freezes the briefing as the heist's spec, so the review checks the heist
+against the same slice; an owner's note in it reads "The owner added a
+note for the minion; it is not shown here.", since a review quotes its
+spec on the pull request. A dashed step never reaches a minion: an agreed
+version has none, and a capture that has one is refused.
+
+**The copy in the repository.** Before the press the page says: "GC also
+puts a copy of this plan in the repository, at …. Anyone who can see the
+repository can read it." with a tick, on by default, to leave the copy
+out (`blueprintFile: false`). With it, an approval hands over "Put the
+Blueprint in the repository": a docs-only heist that writes the plan's
+Markdown to `.gru-command/plans/<plan-name>-<8 characters of the plan's
+id>.md` (the name cut to 64 characters, so two plans never share a file),
+byte for byte, and touches nothing else. The copy leaves out what was said
+to the planner only: notes on answers, parked ideas, dropped requirements
+and "What is there today"; the answers stay. It names the sha256 of the
+Markdown it writes, so it goes again exactly when that text changed, and
+an approval with no tick refreshes it when only the rest of the plan
+changed.
+
+**Limits.** GC works out before the press what is too large to hand over,
+the answers counted, and `GET /api/plans/:id/build` lists it in `limits`
+(`{kind, heists, words}`). Margo reads them in her next turn and in the
+reply to her Blueprint write, so she can fix them; nothing is ever cut.
+
+- `answers`: the heists whose briefing the answers push past 160 KiB
+  (`PLAN_BRIEFING_MAX_BYTES`, leaving room in Perkins's 256 KiB spec): "The
+  answers are too long for a minion to read whole: fold them into the
+  Blueprint." Those heists are held; the copy can still go.
+- `heist`: one heist's slice is over 160 KiB without the answers: "“Shared
+  list” carries too much of the plan for one minion: split it into smaller
+  heists, or shorten what it builds on."
+- `plan`: the whole plan, answers left out, is over intake's 1 MiB
+  capture: every heist is held. "The plan is too long to hand to the
+  minions in one piece: shorten the Blueprint."
+- `blueprint`: the copy is over 160 KiB: the copy is held. "The Blueprint
+  is too long to put in the repository as one file: shorten it."
+- `approval`: all heists that fit their own limit, with the copy, are
+  over intake's 2 MiB per approval. It holds nothing: the owner approves
+  in parts. "Together the heists carry more of the plan than GC hands over
+  in one approval: approve them in parts." GC measures it with intake's
+  own `freezeDecision`, on the version as the press will read it, with the
+  real workflow and repository path and ids of the real length, so the
+  press refuses exactly what the view calls too large, in those words
+  (`build_too_large`, 413), and takes what is a byte under. A plan with no
+  repository yet shows no `approval` limit: only the press measures it.
+  The largest plan the Blueprint's limits allow (`largestBuildDocument`,
+  30 heists) goes in two approvals.
+
+**Approvals over the years.** Each approval has an intake id of its own,
+`<planId>.<approvalId>`, so intake's bound of 4 096 decisions and 8 MiB
+per intake id never fills with a plan's past. The plan's newest
+`plan.build-approved` event keeps, for each heist, its newest hand-over and
+the newest one that had started before it (entry, identity, title, what it
+waits on; never the briefing, which intake's record of that approval
+keeps). The build view and the next approval read only that event and
+those entries' rows, so they take as long after 500 approvals as after 5,
+and `GET /build` lists the newest 20 approvals.
+
 ## Routes
 
 All routes take the instance token (`Authorization: Bearer …`) and check it
@@ -1251,7 +1504,7 @@ objects of at most 1 MiB.
 | `POST /api/plans` | page | `{name, repo?}` | `201 {plan}`; a name is one line of at most 80 characters with a visible character (a name of only zero-width, format or combining characters is `400 plan_invalid`, as a heist's display name is) |
 | `GET /api/plans/:id` | both | | `{plan, blueprint, questions, marks, notes, unreadableNotes, helpers, unreadableHelpers}`; `blueprint` is null until one is written; `questions` in asking order, each with `changedSinceBlueprint`; `notes` oldest first. The planner adds `?for=planner`: during her turn, what it shows becomes her turn's read, and it leaves out the notes in the tray and the Challenge runs (`helpers`); any other `for` is `400 plan_invalid` |
 | `POST /api/plans/:id/archive` | page | | `{plan}` |
-| `POST /api/plans/:id/blueprint` | planner | `{document}` | `{blueprint}`; a refused document answers `plan_invalid` with `problems` |
+| `POST /api/plans/:id/blueprint` | planner | `{document}` | `{blueprint, buildLimits}`; `buildLimits` is what GC can't hand to the minions as written ("Limits"); a refused document answers `plan_invalid` with `problems` |
 | `GET /api/plans/:id/blueprint/revisions` | page | | `{revisions: [{revision, createdAt, format}]}`, oldest first |
 | `GET /api/plans/:id/blueprint/:n` | page | | `{blueprint}`, revision `n` as it was written |
 | `POST /api/plans/:id/assumptions/:key/keep` | page | `{revision}` | `{mark}`; no turn; `blueprint_changed` when the assumption was reworded or taken back after `revision` |
@@ -1274,11 +1527,16 @@ objects of at most 1 MiB.
 | `POST /api/plans/:id/helpers/:run/stop` | page | | `{run}`; ends the readers still waiting or reading; `helper_not_found` |
 | `POST /api/plans/:id/findings/:finding/sort` | page | `{how}` (`note` or `dropped`) | `{run, note}`: `note` is the note in the tray, null when dropped; `finding_not_found`, `finding_sorted`, `finding_part_gone`, `notes_full` |
 | `GET /api/plans/:id/stream` | page | | live events, see below |
+| `GET /api/plans/:id/build` | page | | `{build: {planId, revision, shape, sha256, repo, holds, approvals, limits, heists, dropped, blueprintFile}}`: the newest version, its build plan's sha256 (null without one), what holds heists now, the approvals so far, what is too large to hand over, each heist's hand-over, its entry and what moves with it, dropped heists, and the copy's path and whether it is current |
+| `POST /api/plans/:id/build/approve` | owner, on the Plan page | `{surface: "plan-room", revision, sha256, selected, blueprintFile}` | `{approval, handedOver, cancelled, again, words}`: each heist handed over with its pipeline entry and state, the entries it cancelled, whether it was this approval again, and the words of its FEED row; refused while any planner turn runs ("From the plan to the build") |
 
 "Who" says which side each route is for. Both hold the same instance
 token. The planner's five writes (`blueprint`, `questions`, `withdraw`,
 `settle`, `resolve`) are taken only while a turn of that plan is running, and refused
 with `not_your_turn` otherwise; the page's routes are open to any holder of
+the token. The approval of a build is meant for the owner alone: it takes
+only the Plan page's surface, is refused while any planner turn runs, and
+is shown on the FEED, since GC can't tell the page from another holder of
 the token.
 
 A card in `questions`:

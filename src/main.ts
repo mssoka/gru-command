@@ -81,7 +81,9 @@ import { createManagedRepoOverviewTracker } from './repos/runtime.js';
 import { createPlanHelpers } from './plans/helpers.js';
 import { createPlanner } from './plans/planner.js';
 import { createPlanServer } from './plans/server.js';
-import { createManagedRepoIntakeResolver } from './repos/managed-names.js';
+import { createBuildHandoff } from './plans/build-handoff.js';
+import { planBuildCapture } from './plans/build-slice.js';
+import { createManagedRepoIntakeResolver, managedRepoPathByName } from './repos/managed-names.js';
 import { routeFixDirectiveToMinion } from './dispatch/fix-directive.js';
 import { reconcilePendingLegacyDirectives, reconcilePendingRebriefs } from './dispatch/rebrief-recovery.js';
 import { adoptBlockedLanes, observeFollowUpDelivery, observePhaseCompletion, reconcilePhaseHandoffs, reconcileUnmarkedHandbacks } from './dispatch/obligations.js';
@@ -1926,6 +1928,22 @@ async function main(): Promise<number> {
     workspaceRoot: config.workspaceRoot,
     managedRepos: resolveIntakeRepos,
     uploadsDir,
+    // A plan's agreed version, captured for its build's hand-off (#693 phase 3).
+    plans: (planId, revision) => planBuildCapture(ledger.planBuildSource(planId, revision)),
+  });
+  const intakeApproval = new IntakeApprovalService({ intake, ledger, pipeline });
+  // The owner's approval of a plan's build hands its heists to intake and
+  // the pipeline (#693 phase 3), never while a planner turn runs, in one
+  // transaction: an interruption leaves nothing to finish.
+  let plannerBusy: () => string | null = () => null;
+  const buildHandoff = createBuildHandoff({
+    ledger,
+    intake,
+    approval: intakeApproval,
+    pipeline,
+    repoPath: (name) => managedRepoPathByName(config.workspaceRoot, config.managedRepos, name),
+    busy: () => plannerBusy(),
+    notify: (row) => { notifications.post({ id: row.id, kind: 'plan-build-approved', routing: 'fyi', severity: 'info', title: row.title }); },
   });
   // GC's cleanup gets the first go at a finished job's lane: every Silas
   // digest offers only what it left (see {@link silasReleaseBound}).
@@ -1989,7 +2007,7 @@ async function main(): Promise<number> {
     config,
     intake,
     briefingReview,
-    intakeApproval: new IntakeApprovalService({ intake, ledger, pipeline }),
+    intakeApproval,
     // Intake slicing (#429): a planning-only minion through the normal dispatch path.
     intakeSlicing: new IntakeSlicingService({
       intake,
@@ -2161,6 +2179,7 @@ async function main(): Promise<number> {
       if (state.handle === undefined) throw new Error('the service is not listening yet');
       return { baseUrl: `http://${dialHost(state.handle.host)}:${state.handle.port}`, configPath: configPathFor(config.instanceDir) };
     },
+    buildLimits: (planId) => buildHandoff.limits(planId),
     log: (level, msg, fields) => logger.log(level, msg, fields),
   });
   // Challenge (#693 phase 4): readers on Margo's runtime and model, each an
@@ -2186,11 +2205,13 @@ async function main(): Promise<number> {
     limitPatterns: compileRateLimitPatterns(config.pacing),
     log: (level, msg, fields) => logger.log(level, msg, fields),
   });
+  plannerBusy = () => planner.busy();
   const planServer = createPlanServer({
     config,
     ledger,
     planner,
     helpers: planHelpers,
+    build: buildHandoff,
     log: (level, msg, fields) => logger.log(level, msg, fields),
   });
   state.planRoom = {

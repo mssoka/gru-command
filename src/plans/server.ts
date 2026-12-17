@@ -4,6 +4,7 @@ import type { GruCommandConfig } from '../config.js';
 import type { LedgerApi } from '../ledger/api.js';
 import { PlanError } from '../ledger/plans.js';
 import type { LogLevel } from '../logger.js';
+import { BuildHandoffError, type BuildHandoff } from './build-handoff.js';
 import type { PlanHelpers } from './helpers.js';
 import type { Planner, PlanStreamEvent } from './planner.js';
 
@@ -43,6 +44,15 @@ type Log = (level: LogLevel, msg: string, fields?: Record<string, unknown>) => v
  *   POST /api/plans/:id/helpers/:run/stop        the owner stops a Challenge's readers still reading
  *   POST /api/plans/:id/findings/:finding/sort   the owner sorts a finding {how: note | dropped}
  *   GET  /api/plans/:id/stream                   live events while a page is open (text/event-stream)
+ *   GET  /api/plans/:id/build                    the build plan: version, sha256, holds, limits, each heist's hand-over, dropped heists, the copy's path, approvals
+ *   POST /api/plans/:id/build/approve            the owner approves heists of the build on the Plan page {surface, revision, sha256, selected, blueprintFile}
+ *
+ * The approval is meant for the owner alone (src/plans/build-handoff.ts):
+ * a job token is refused before any route here sees it (src/job-token.ts),
+ * a body without `surface: "plan-room"` is refused, and so is any approval
+ * while a planner turn runs, since Margo holds this token. GC can't tell
+ * the Plan page from another holder of the instance token; the roles
+ * forbid the others to call it, and each approval is shown on the FEED.
  */
 
 export type PlanServerLedger = Pick<
@@ -81,6 +91,8 @@ export interface PlanServerOptions {
   readonly log?: Log;
   /** How often an open stream is sent a keep-alive comment. */
   readonly streamPingMs?: number;
+  /** The build hand-off (#693 phase 3); its routes answer 503 without it. */
+  readonly build?: Pick<BuildHandoff, 'view' | 'approve' | 'limits'>;
 }
 
 export interface PlanServer {
@@ -222,6 +234,11 @@ export function createPlanServer(options: PlanServerOptions): PlanServer {
       'this route is the planner\'s, and it takes a write only during the turn of the plan it names; no turn of this plan is running');
   }
 
+  function hostedBuild(): Pick<BuildHandoff, 'view' | 'approve'> {
+    if (options.build === undefined) throw new BuildHandoffError('build_refused', 'this service does not hand plans to the minions', {}, 503);
+    return options.build;
+  }
+
   async function handle(req: IncomingMessage, res: ServerResponse, path: string): Promise<void> {
     const segments = path.slice(PREFIX.length).split('/').filter((segment) => segment !== '');
     const method = req.method ?? 'GET';
@@ -276,6 +293,10 @@ export function createPlanServer(options: PlanServerOptions): PlanServer {
       stream(res, planId);
       return;
     }
+    if (segments.length === 2 && segments[1] === 'build' && method === 'GET') {
+      json(res, 200, { build: hostedBuild().view(planId) });
+      return;
+    }
     if (segments.length === 3 && segments[1] === 'blueprint' && method === 'GET') {
       if (segments[2] === 'revisions') {
         json(res, 200, { revisions: ledger.listPlanBlueprints(planId) });
@@ -297,6 +318,12 @@ export function createPlanServer(options: PlanServerOptions): PlanServer {
     if (segments.length === 3 && segments[1] === 'messages' && segments[2] === 'retry') {
       planner.retry(planId);
       json(res, 202, { turn: planner.turnOf(planId) });
+      return;
+    }
+    if (segments.length === 3 && segments[1] === 'build' && segments[2] === 'approve') {
+      const approved = await hostedBuild().approve(planId, body);
+      log('info', 'plan build approved', { plan_id: planId, approval: approved.approval.approvalId, heists: approved.handedOver.length });
+      json(res, 200, approved);
       return;
     }
     if (segments.length === 2 && segments[1] === 'notes') {
@@ -352,7 +379,9 @@ export function createPlanServer(options: PlanServerOptions): PlanServer {
     }
     if (segments.length === 2 && segments[1] === 'blueprint') {
       duringItsTurn(planId);
-      json(res, 200, { blueprint: ledger.recordPlanBlueprint(planId, body) });
+      const blueprint = ledger.recordPlanBlueprint(planId, body);
+      // What GC can't hand to the minions as written, so she fixes it now.
+      json(res, 200, { blueprint, ...(options.build === undefined ? {} : { buildLimits: options.build.limits(planId) }) });
       return;
     }
     if (segments.length === 2 && segments[1] === 'questions') {
@@ -399,6 +428,11 @@ export function createPlanServer(options: PlanServerOptions): PlanServer {
       if (path !== PREFIX && !path.startsWith(`${PREFIX}/`)) return false;
       handle(req, res, path).catch((error: unknown) => {
         const message = String(error instanceof Error ? error.message : error);
+        if (error instanceof BuildHandoffError) {
+          log('info', 'plan api request refused', { method: req.method, path, status: error.status, error: error.code });
+          if (!res.headersSent) json(res, error.status, { error: error.code, detail: message, ...error.details });
+          return;
+        }
         if (error instanceof PlanError || error instanceof BodyError) {
           const code = error instanceof PlanError ? error.code : error.status === 413 ? 'body_too_large' : 'plan_invalid';
           // The refusal's words go to the caller only: one of them quotes the

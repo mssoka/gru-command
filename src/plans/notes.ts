@@ -283,11 +283,12 @@ export function quoteStarts(text: string, quote: string): readonly number[] {
   return starts;
 }
 
-/** A part as the owner and Margo read its name: `the section "What done
- * looks like"`, `requirement R3`, `the assumption "sync"`, `the idea for
- * later "dark-mode"`, `the build plan`, `the heist "quick-add" of the build
- * plan`. */
-export function notePartName(part: PlanNotePart, key: string): string {
+/** Where a note sits as the owner and Margo read its name: `the section
+ * "What done looks like"`, `requirement R3`, `the assumption "sync"`, `the
+ * idea for later "dark-mode"`, `the build plan`, `the heist "quick-add" of
+ * the build plan`, or, for a Research result on a waiting card, `the card
+ * "Where does the list live?"` with the card's question as it was asked. */
+export function notePartName(part: PlanNoteAnchor, key: string, quote: string | null = null): string {
   switch (part) {
     case 'section': return isSectionKey(key) ? `the section "${BLUEPRINT_SECTION_TITLES[key]}"` : `the section "${key}"`;
     case 'requirement': return `requirement ${key}`;
@@ -295,6 +296,7 @@ export function notePartName(part: PlanNotePart, key: string): string {
     case 'idea': return `the idea for later "${key}"`;
     case 'build': return 'the build plan';
     case 'heist': return `the heist "${key}" of the build plan`;
+    case 'card': return `the card "${quote ?? key}"`;
   }
 }
 
@@ -302,7 +304,7 @@ export function notePartName(part: PlanNotePart, key: string): string {
  * (`notePartName`), or `the card "Where does the list live?"` with the
  * card's question as it was asked. */
 export function noteOnName(on: Pick<PlanNoteOn, 'part' | 'key' | 'quote'>): string {
-  return on.part === 'card' ? `the card "${on.quote ?? on.key}"` : notePartName(on.part, on.key);
+  return notePartName(on.part, on.key, on.quote);
 }
 
 /** Whether a sent note's words are still where it was put, in `doc` (the

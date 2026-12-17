@@ -520,18 +520,22 @@ function conflictingScopeHolder(
  * when the graph is acyclic for this entry. Only live/waiting edges walk:
  * admitted/failed/cancelled dependencies cannot form a forward cycle that
  * blocks anyone new, and their own prerequisite history is not a gate. */
-function prerequisiteCyclePath(
+export function prerequisiteCyclePath(
   entry: PipelineEntryRecord,
-  byId: ReadonlyMap<string, PipelineEntryRecord>,
+  byId: Pick<ReadonlyMap<string, PipelineEntryRecord>, 'get'>,
 ): readonly string[] | null {
   const path: string[] = [entry.id];
   const onPath = new Set<string>([entry.id]);
+  // An entry walked to the end without reaching `entry` never reaches it by
+  // another path either: each is walked once, so a ladder of waits (each
+  // entry waiting on the several before it) costs its edges, not its paths.
+  const cleared = new Set<string>();
   const walk = (id: string): boolean => {
     if (id === entry.id) {
       path.push(id);
       return true;
     }
-    if (onPath.has(id)) return false; // an unrelated loop, not through entry
+    if (onPath.has(id) || cleared.has(id)) return false; // an unrelated loop, or walked already
     const current = byId.get(id);
     if (current === undefined) return false;
     if (current.state === 'admitted' || current.state === 'failed' || current.state === 'cancelled') return false;
@@ -542,6 +546,7 @@ function prerequisiteCyclePath(
     }
     path.pop();
     onPath.delete(id);
+    cleared.add(id);
     return false;
   };
   for (const prerequisite of entry.prerequisites) {
@@ -553,20 +558,21 @@ function prerequisiteCyclePath(
 /** Whether an accepted enqueue would create a dependency cycle: walk the
  * prerequisite graph of every planned prerequisite; reaching the entry id
  * from one of its own prerequisites is a cycle. Forward references to
- * not-yet-enqueued ids terminate (missing, not cyclic). */
+ * not-yet-enqueued ids terminate (missing, not cyclic). It reads each
+ * entry it reaches by id (`entryOf`) and nothing else, so its cost follows
+ * the prerequisites, not the size of the queue. */
 export function wouldCreatePipelineCycle(
   entryId: string,
   prerequisites: readonly PipelinePrerequisite[],
-  existing: readonly PipelineEntryRecord[],
+  entryOf: (id: string) => Pick<PipelineEntryRecord, 'prerequisites'> | null,
 ): boolean {
-  const byId = new Map(existing.map((candidate) => [candidate.id, candidate] as const));
   const visiting = new Set<string>();
   const walk = (id: string): boolean => {
     if (id === entryId) return true;
     if (visiting.has(id)) return false;
-    const current = byId.get(id);
-    if (current === undefined) return false;
     visiting.add(id);
+    const current = entryOf(id);
+    if (current === null) return false;
     for (const prerequisite of current.prerequisites) {
       if (walk(prerequisite.id)) return true;
     }

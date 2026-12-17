@@ -14,7 +14,7 @@ import {
   type PlanViewQuestion,
 } from '../ledger/plans.js';
 import type { LogLevel } from '../logger.js';
-import { notePartName, noteStillThere, type PlanNote } from './notes.js';
+import { noteOnName, noteStillThere, type PlanNote } from './notes.js';
 import { isRefusedReasonCharacter } from '../notifications/owner-language.js';
 import { promptWithTerminalVerdict } from '../runtime/prompt-verdict.js';
 import { CHALLENGE_READER_NAMES } from './challenge.js';
@@ -90,6 +90,8 @@ export interface PlannerOptions {
   /** Where the planner reaches GC, and the file its token is kept in. Read
    * at each turn: the address is known only once the service listens. */
   readonly ops: () => { readonly baseUrl: string; readonly configPath: string };
+  /** What GC can't hand to the minions in a plan's newest build plan. */
+  readonly buildLimits?: (planId: string) => readonly PlannerBuildLimit[];
   readonly log?: Log;
 }
 
@@ -101,6 +103,10 @@ export interface Planner {
   /** Run a turn for messages an earlier turn left owed. */
   retry(planId: string): void;
   turnOf(planId: string): PlanTurnView;
+  /** The plan whose turn is running now, or null: one turn runs at a time.
+   * The owner's routes that only the owner may call (a build approval)
+   * refuse while it is not null, since the planner holds the same token. */
+  busy(): string | null;
   subscribe(planId: string, listener: (event: PlanStreamEvent) => void): () => void;
   /** Resolves when no turn is running or queued, or at once after dispose. */
   idle(): Promise<void>;
@@ -172,6 +178,9 @@ export interface PlannerPromptInput {
    * cards its dashed steps still wait on: listed on every turn until she
    * writes the Blueprint again. */
   readonly stale?: readonly PlanStaleAnswer[];
+  /** What GC can't hand to the minions in the current revision's build
+   * plan, the answers counted: she fixes it in the Blueprint. */
+  readonly limits?: readonly PlannerBuildLimit[];
   /** The notes the owner sent that she has not closed (`openNotes`):
    * listed on every turn until she closes each one. */
   readonly notes?: readonly OpenPlanNote[];
@@ -200,7 +209,7 @@ function ordinal(n: number): string {
 
 /** A note's lines in her prompt. Its words and the owner's are quoted. */
 function noteLines({ note, still }: OpenPlanNote, latest: number): string[] {
-  const where = notePartName(note.on.part, note.on.key);
+  const where = noteOnName(note.on);
   const lines = note.on.quote === null
     ? [`- ${note.id}, on ${where} as a whole, as version ${note.on.revision} has it.`]
     : [`- ${note.id}, on ${where} as version ${note.on.revision} has it, where these words show the ${ordinal(note.on.occurrence ?? 1)} time:`, quoted(note.on.quote)];
@@ -216,6 +225,13 @@ function noteLines({ note, still }: OpenPlanNote, latest: number): string[] {
   const before = note.earlier.at(-1);
   if (before !== undefined) lines.push('  You closed it before, and the owner reopened it. What you said then:', quoted(before.reply));
   return lines;
+}
+
+/** A build limit as the hand-off says it (src/plans/build-handoff.ts). */
+export interface PlannerBuildLimit {
+  readonly kind: string;
+  readonly heists: readonly string[];
+  readonly words: string;
 }
 
 /** An answered card the current revision is not drawn from: its answer
@@ -349,6 +365,12 @@ export function buildPlannerPrompt(input: PlannerPromptInput): string {
       if (steps.length === 0 && waiting.length === 0) lines.push('  No step rests on it: fold it in where it belongs, or send the Blueprint again unchanged if it changes nothing.');
     }
     lines.push('Writing the Blueprint records the answers you read as the ones it is drawn from, changed or sent again as it is. A step is dashed only while its card waits: GC refuses a dashed step whose card is answered, so draw those as decided before you send it.');
+  }
+  // Only she can fix these; approving in parts is the owner's.
+  const limits = (input.limits ?? []).filter((limit) => limit.kind !== 'approval');
+  if (limits.length > 0) {
+    lines.push('', `GC can't hand the build plan of revision ${plan.blueprintRevision} to the minions as it is. Fix it when you next write the Blueprint; until then the owner can't approve what it holds:`);
+    for (const limit of limits) lines.push(`- ${limit.words}${limit.heists.length === 0 ? '' : ` (heists: ${limit.heists.join(', ')})`}`);
   }
   const marks = input.marks ?? [];
   if (marks.length > 0) {
@@ -508,6 +530,18 @@ export function createPlanner(options: PlannerOptions): Planner {
     }
   }
 
+  /** The build limits of a plan's newest version; a failure to work them
+   * out is logged and the turn goes on without them. */
+  function buildLimitsOf(planId: string): readonly PlannerBuildLimit[] {
+    if (options.buildLimits === undefined) return [];
+    try {
+      return options.buildLimits(planId);
+    } catch (error) {
+      log('error', 'plan build limits could not be worked out', { plan_id: planId, error: String(error) });
+      return [];
+    }
+  }
+
   /** The turn itself, once its read is recorded. Returns true when it ended
    * with her reply recorded. */
   async function serveTurn(
@@ -527,6 +561,7 @@ export function createPlanner(options: PlannerOptions): Planner {
       questions: read.view.questions,
       marks: since.marks,
       stale: staleAnswers(read.view),
+      limits: buildLimitsOf(planId),
       notes: openNotes(read.view),
     });
     // One card's question gets its answer on that card.
@@ -598,6 +633,7 @@ export function createPlanner(options: PlannerOptions): Planner {
       schedule(planId);
     },
     turnOf,
+    busy: () => running?.planId ?? null,
     subscribe(planId, listener): () => void {
       const set = listeners.get(planId) ?? new Set();
       listeners.set(planId, set);
