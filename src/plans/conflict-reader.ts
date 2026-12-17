@@ -144,6 +144,8 @@ export function createConflictReader(options: ConflictReaderOptions): ConflictRe
   let running = false;
   let disposed = false;
   const idleWaiters: (() => void)[] = [];
+  /** Reports given a turn: one that comes up again would loop. */
+  const handled = new Set<string>();
 
   function notice(planId: string, text: string): void {
     try {
@@ -185,6 +187,11 @@ export function createConflictReader(options: ConflictReaderOptions): ConflictRe
     const next = ledger.nextUnreadPlanConflictReport(planId);
     if (next === null) return false;
     const { report, question } = next;
+    if (handled.has(report.reportId)) {
+      log('error', 'plan report came up again after its turn; its plan\'s reports are not read until GC restarts', { plan_id: planId, report: report.reportId });
+      return false;
+    }
+    handled.add(report.reportId);
     const from = reportedBy(report);
     const capture = planBuildCapture(ledger.planBuildSource(planId, report.revision));
     const snapshot = capture.snapshots.find((part) => part.id === report.part);
