@@ -868,18 +868,31 @@ export class SelectionBar {
       .filter((box) => box.width > 0 && box.height > 0);
     const column = part.getBoundingClientRect();
     if (window.matchMedia?.('(pointer: coarse)').matches === true) {
-      const spot = touchBarSpot(rect, this.root.offsetHeight, window.innerHeight, column, controls);
+      const apply = (spot: Exclude<ReturnType<typeof touchBarSpot>, { edge: 'none' }>): void => {
+        this.root.classList.toggle('plan-note-bar--top', spot.edge === 'top');
+        if (spot.edge === 'top') {
+          this.root.style.setProperty('--bar-top', `${spot.top}px`);
+          this.root.style.setProperty('--bar-left', `${Math.max(0, column.left) + 12}px`);
+          this.root.style.setProperty('--bar-right', `${Math.max(0, document.documentElement.clientWidth - column.right) + 12}px`);
+        }
+      };
+      // The bar is narrower across the part's column at the top than across
+      // the screen at the bottom, and with two buttons its text wraps to a
+      // different height there. Choose with the taller of the two, so
+      // whichever edge is picked the words stay clear.
+      this.root.style.setProperty('--bar-left', `${Math.max(0, column.left) + 12}px`);
+      this.root.style.setProperty('--bar-right', `${Math.max(0, document.documentElement.clientWidth - column.right) + 12}px`);
+      this.root.classList.add('plan-note-bar--top');
+      const topHeight = this.root.offsetHeight;
+      this.root.classList.remove('plan-note-bar--top');
+      const bottomHeight = this.root.offsetHeight;
+      const spot = touchBarSpot(rect, Math.max(topHeight, bottomHeight), window.innerHeight, column, controls);
       // Never over the words: with no room, the block's own Add a note does it.
       if (spot.edge === 'none') {
         this.root.hidden = true;
         return;
       }
-      this.root.classList.toggle('plan-note-bar--top', spot.edge === 'top');
-      if (spot.edge === 'top') {
-        this.root.style.setProperty('--bar-top', `${spot.top}px`);
-        this.root.style.setProperty('--bar-left', `${Math.max(0, column.left) + 12}px`);
-        this.root.style.setProperty('--bar-right', `${Math.max(0, document.documentElement.clientWidth - column.right) + 12}px`);
-      }
+      apply(spot);
       return;
     }
     this.root.classList.remove('plan-note-bar--top');
