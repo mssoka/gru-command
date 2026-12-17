@@ -131,7 +131,7 @@ describe('challenge: who reads', () => {
       'finding 1: weight must be "sink" (could sink the plan) or "look" (worth a look)',
       'finding 1: says must be what you found, in plain words',
       'finding 2: says is 601 characters; keep it to 600',
-      'finding 2: part must be one of section, requirement, assumption, idea, build, heist',
+      'finding 2: part must be one of section, requirement, assumption, idea, build, heist, picture',
       'finding 3: this version has no requirement R9',
       'finding 4: the words "within an hour" are not in the section "What this is" as given: quote them exactly, or leave quote out for the part as a whole',
     ] });

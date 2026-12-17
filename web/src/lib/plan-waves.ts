@@ -518,6 +518,9 @@ export interface ApproveFacts {
   readonly turn: 'idle' | 'queued' | 'thinking';
   readonly agreed: boolean;
   readonly repo: string | null;
+  /** A plan GC creates a repository for: why its name can't be used yet,
+   * null when it can. Absent when GC does not create one. */
+  readonly newRepo?: string | null;
   /** The build view GC sent is of the version on screen. */
   readonly sameVersion: boolean;
   /** The notes the owner sent that Margo has not closed: GC refuses an
@@ -546,9 +549,10 @@ export function approveWait(facts: ApproveFacts): string | null {
   if (facts.unknown) return UNKNOWN_WORDS;
   if (facts.turn === 'thinking') return `${PLANNER_NAME} is working on the plan. Approve once she has finished, so what you approve is what you read.`;
   if (facts.turn === 'queued') return `${PLANNER_NAME} is about to work on the plan. Approve once she has finished, so what you approve is what you read.`;
-  if (facts.repo === null) return `${facts.planName} has no repository yet, so its build can't start.`;
+  if (facts.repo === null && facts.newRepo === undefined) return `${facts.planName} has no repository yet, so its build can't start.`;
   if (!facts.sameVersion) return 'Reading the newest version…';
   if (!facts.agreed) return `This is a draft: agree the Blueprint with ${PLANNER_NAME} first, then approve its build plan.`;
+  if (facts.repo === null && facts.newRepo !== undefined && facts.newRepo !== null) return facts.newRepo;
   if (facts.notesWaiting.length > 0) return BUILD_REFUSAL_WORDS.notesWaiting(facts.notesWaiting);
   if (facts.ticked === 0 && !facts.alsoDoes) return facts.tickable === 0 ? 'Nothing can be approved yet: what holds it back is said above.' : 'Tick at least one heist to approve it.';
   return facts.refusal;

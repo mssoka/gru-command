@@ -27,9 +27,9 @@ import type {
 } from '../../../src/plans/blueprint-doc.js';
 import type { BuildApprovalView, BuildApproved, BuildDropped, BuildHeistView, BuildLimit, BuildSummary, BuildView, HandedOver } from '../../../src/plans/build-status-types.js';
 import type { PlanFinding, PlanHelperRun } from '../../../src/plans/challenge.js';
-import type { PlanNote, PlanNotePart } from '../../../src/plans/notes.js';
+import type { PlanNote, PlanNotePart, PlanPictureReaction } from '../../../src/plans/notes.js';
 import type { PlanResearchRun, ResearchAbout, ResearchFound, ResearchResult } from '../../../src/plans/research.js';
-import { PICTURE_MEDIA_TYPES, type PlanPicture } from '../../../src/plans/pictures.js';
+import { PICTURE_MEDIA_TYPES, type PlanMessageMedia, type PlanPicture } from '../../../src/plans/pictures.js';
 import type { PlanAnswerJson, PlanQuestionJson } from './plan-deck.js';
 
 export type {
@@ -107,12 +107,32 @@ export type { ResearchAbout, ResearchFound, ResearchResult };
 export type ResearchAboutJson = ResearchAbout;
 /** Where a new note goes: a part of the latest version, the words in it
  * (and which time they show) or the part as a whole, and that version. */
+export interface PlanPictureNoteOnJson {
+  readonly version: number;
+  readonly reaction: PlanPictureReaction;
+  readonly spot: { readonly x: number; readonly y: number; readonly number: number } | null;
+}
+
+export interface PlanPictureNoteOnInputJson {
+  readonly version: number;
+  readonly reaction: PlanPictureReaction;
+  readonly spot: { readonly x: number; readonly y: number } | null;
+}
+
 export interface PlanNoteOnJson {
   readonly part: PlanNotePart;
   readonly key: string;
   readonly quote: string | null;
   readonly occurrence: number | null;
   readonly revision: number;
+  /** A picture note's version, reaction and numbered spot (a `change`). */
+  readonly picture?: PlanPictureNoteOnJson;
+}
+
+/** What the page sends when it adds a note: a picture's spot has no number
+ * yet; GC gives it the next one for that picture version. */
+export interface PlanNoteOnInputJson extends Omit<PlanNoteOnJson, 'picture'> {
+  readonly picture?: PlanPictureNoteOnInputJson;
 }
 
 /** The cards: the question deck's own types (web/src/lib/plan-deck.ts),
@@ -178,6 +198,8 @@ export interface PlanMessageJson {
   readonly body: string;
   /** The pictures Margo showed under this reply, pinned (`key@version`). */
   readonly pictures?: readonly string[];
+  /** A picture or clip the owner attached to this message (GC's copy). */
+  readonly media?: PlanMessageMedia;
 }
 
 export type PlanTurnStateJson = 'idle' | 'queued' | 'thinking';
@@ -219,7 +241,40 @@ export type PlanBuildDroppedJson = BuildDropped;
  * hand it over, typed by the one shape the server exports. `status` is what
  * each heist is now; a GC from before the status function sends none, and
  * the page then knows only what was approved. */
-export type PlanBuildJson = BuildView;
+export type PlanBuildJson = Omit<BuildView, 'newRepository'> & { readonly newRepository?: PlanNewRepositoryJson | null };
+
+/** The step GC is on while it creates a plan's repository. */
+export type PlanRepoStep = 'check' | 'folder' | 'commit' | 'remote' | 'private' | 'push' | 'config' | 'manage';
+
+export interface PlanNewRepositoryJson {
+  /** A name from the plan's, for the page's field. */
+  readonly suggested: string;
+  /** Under way now, in GC's memory. */
+  readonly creating: { readonly approvalId: string; readonly name: string; readonly host: string; readonly step: PlanRepoStep; readonly startedAt: string } | null;
+  /** The newest try that failed, while the plan has no repository. */
+  /** `stays`: GC made it on the host before the step failed; what stays
+   * there, and how to finish or delete it. */
+  readonly failure: { readonly approvalId: string; readonly name: string; readonly host: string; readonly step: string; readonly words: string; readonly stays?: string | null; readonly failedAt: string } | null;
+  readonly created: {
+    readonly approvalId: string; readonly name: string; readonly host: string; readonly account: string; readonly url: string; readonly createdAt: string;
+    /** The host said CI can't run there: why and what to do; null when it didn't. */
+    readonly ci: string | null;
+  } | null;
+}
+
+/** `GET /api/plans/:id/build/repository`: whether GC can create the plan's
+ * repository under a name, before the press. Only reads. */
+export interface PlanRepoCheckJson {
+  readonly name: string;
+  readonly host: string | null;
+  readonly kind: 'github' | 'gitlab' | null;
+  readonly account: string | null;
+  /** Every host GC could use; more than one when the owner picks. */
+  readonly hosts: readonly { readonly host: string; readonly kind: 'github' | 'gitlab'; readonly account: string | null; readonly problem: string | null }[];
+  readonly ready: boolean;
+  /** One line: what the press does, or why it can't. */
+  readonly words: string;
+}
 
 /** A heist an approval handed over, with its pipeline entry's state. */
 export type PlanHandedOverJson = HandedOver;
@@ -233,6 +288,8 @@ export interface PlanBuildApproveInput {
   readonly sha256: string;
   readonly selected: readonly string[];
   readonly blueprintFile: boolean;
+  /** The repository GC creates first, for a plan that has none. */
+  readonly repository?: { readonly name: string; readonly host: string };
 }
 
 /** A managed repository a new plan can be tied to. */
@@ -325,6 +382,16 @@ export class PlanClient {
     return this.request('POST', `/${encodeURIComponent(planId)}/messages`, body);
   }
 
+  /** Say something with a picture or clip attached: GC stores its own copy
+   * and sends the planner the picture as an image (a clip is named only). */
+  sayWithMedia(
+    planId: string,
+    input: { readonly text: string; readonly name?: string; readonly content_base64: string },
+  ): Promise<{ readonly message: PlanMessageJson; readonly turn: PlanTurnJson }> {
+    const media = input.name === undefined || input.name === '' ? { content_base64: input.content_base64 } : { content_base64: input.content_base64, name: input.name };
+    return this.request('POST', `/${encodeURIComponent(planId)}/messages`, { text: input.text, media });
+  }
+
   /** Say something about a step or an assumption of the Blueprint: `about`
    * names it, with what the owner wants (`change` or `ask`) and the
    * revision they were looking at. Her turn follows, as with `say`. */
@@ -357,7 +424,7 @@ export class PlanClient {
   /** Put a note in the tray, with no turn. Refused with `blueprint_changed`
    * when `on.revision` is no longer the latest, and with `notes_full` when
    * the tray (or the plan) holds as many as it may. */
-  async addNote(planId: string, text: string, on: PlanNoteOnJson): Promise<PlanNoteJson> {
+  async addNote(planId: string, text: string, on: PlanNoteOnJson | PlanNoteOnInputJson): Promise<PlanNoteJson> {
     return (await this.request<{ note: PlanNoteJson }>('POST', `/${encodeURIComponent(planId)}/notes`, { text, on })).note;
   }
 
@@ -446,7 +513,15 @@ export class PlanClient {
       sha256: input.sha256,
       selected: input.selected,
       blueprintFile: input.blueprintFile,
+      ...(input.repository === undefined ? {} : { repository: { name: input.repository.name, host: input.repository.host } }),
     });
+  }
+
+  /** Before the press, only reading: whether GC can create the plan's
+   * repository as `name`, on `host` or the one it would choose. */
+  async checkRepository(planId: string, name: string, host: string | null): Promise<PlanRepoCheckJson> {
+    const query = new URLSearchParams({ name, ...(host === null ? {} : { host }) });
+    return (await this.request<{ check: PlanRepoCheckJson }>('GET', `/${encodeURIComponent(planId)}/build/repository?${query.toString()}`)).check;
   }
 
   async repositories(): Promise<readonly PlanRepositoryJson[]> {
@@ -555,6 +630,32 @@ export class PlanClient {
       return new Blob([await response.arrayBuffer()], { type });
     } catch (error) {
       throw new PlanClientError('plan_unreachable', `The picture could not be read: ${String(error)}`, response.status);
+    }
+  }
+
+  /** One owner attachment from a message, as a Blob of its fixed type: the
+   * page shows it only as an `<img>` or `<video>` from an object URL. */
+  async mediaMessage(planId: string, messageId: number): Promise<Blob> {
+    const path = `/${encodeURIComponent(planId)}/messages/${messageId}/media`;
+    let response: Response;
+    try {
+      response = await this.fetchImpl(this.url(`${PREFIX}${path}`), {
+        method: 'GET',
+        headers: { authorization: `Bearer ${this.options.token}` },
+        signal: AbortSignal.timeout(this.options.timeoutMs ?? 30_000),
+      });
+    } catch (error) {
+      throw unreachable(error);
+    }
+    if (!response.ok) throw await refusal(response);
+    const type = (response.headers.get('content-type') ?? '').split(';')[0]?.trim().toLowerCase() ?? '';
+    if (!['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'video/webm', 'video/mp4'].includes(type)) {
+      throw new PlanClientError('media_unsupported', `GC sent the attachment as "${type}", which is not a picture the page shows.`, response.status);
+    }
+    try {
+      return new Blob([await response.arrayBuffer()], { type });
+    } catch (error) {
+      throw new PlanClientError('plan_unreachable', `The attachment could not be read: ${String(error)}`, response.status);
     }
   }
 

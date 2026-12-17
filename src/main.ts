@@ -70,7 +70,7 @@ import {
   type NativeContextPort,
 } from './provider-recovery/composition.js';
 import { claimProviderRecoveryContinuation } from './provider-recovery/resume.js';
-import { GhCliApi, GitHubSignalPoll, type LaneRemoteResolver } from './dispatch/github-poll.js';
+import { defaultGhRunner, GhCliApi, GitHubSignalPoll, type LaneRemoteResolver } from './dispatch/github-poll.js';
 import { AutoMerger, AutoMergeUndoRefusal, autoMergeHeadUntil, managedRepoNameResolver } from './dispatch/auto-merge.js';
 import { GhReviewedApi } from './dispatch/reviewed-merge.js';
 import { GitLabSignalPoll } from './dispatch/gitlab-poll.js';
@@ -86,8 +86,11 @@ import { createPlanner } from './plans/planner.js';
 import { createPlanServer } from './plans/server.js';
 import { createBuildHandoff } from './plans/build-handoff.js';
 import { createBuildStatusReader } from './plans/build-status-reader.js';
+import { createNewRepoService, defaultGitRunner } from './plans/new-repo.js';
+import { addManagedRepo, managedRepoAddProblem } from './config-managed-repos.js';
 import { planBuildCapture } from './plans/build-slice.js';
-import { createManagedRepoIntakeResolver, managedRepoPathByName, placeCachedRepoPath } from './repos/managed-names.js';
+import { managedRepoPathByName, placeCachedRepoPath } from './repos/managed-names.js';
+import { liveManagedRepos, ManagedRepoRegistry } from './repos/registry.js';
 import { routeFixDirectiveToMinion } from './dispatch/fix-directive.js';
 import { reconcilePendingLegacyDirectives, reconcilePendingRebriefs } from './dispatch/rebrief-recovery.js';
 import { adoptBlockedLanes, observeFollowUpDelivery, observePhaseCompletion, reconcilePhaseHandoffs, reconcileUnmarkedHandbacks } from './dispatch/obligations.js';
@@ -321,6 +324,11 @@ async function main(): Promise<number> {
     throw error;
   }
   const { config, decisionEnvironment } = boot;
+
+  // The managed repositories while GC runs (#693): config.toml's list, and
+  // one GC creates for a plan the owner approved, managed at once.
+  const managedRepos = new ManagedRepoRegistry(config.managedRepos);
+  const live = liveManagedRepos(config.workspaceRoot, managedRepos);
 
   // Port-squat prevention (owner incident 2026-09-23): a service spawned
   // from a git worktree must never bind the instance port — macOS lets a
@@ -633,6 +641,7 @@ async function main(): Promise<number> {
   // the notification center exists below — the tracker starts only after
   // that, so no first pass is lost.
   const repoOverview = createManagedRepoOverviewTracker(config, {
+    liveRepos: live.names,
     api: new GhRepoOverviewApi(),
     gitlabApi: new GitLabRepoOverviewApi(),
     log: (level, msg, fields) => logger.log(level, msg, fields),
@@ -705,7 +714,7 @@ async function main(): Promise<number> {
     bus,
     // Each repository looked up once, again only when its place changes:
     // a read of the plans runs no git.
-    repoPath: placeCachedRepoPath(config.workspaceRoot, (name) => managedRepoPathByName(config.workspaceRoot, config.managedRepos, name)),
+    repoPath: placeCachedRepoPath(config.workspaceRoot, (name) => managedRepoPathByName(config.workspaceRoot, live.names(), name)),
     recordsPath: placeCachedRepoPath(config.workspaceRoot, (name) => managedRepoPathByName(config.workspaceRoot, [name], name)),
     mergesItself: (jobId, sha, now) => autoMergeHeadUntil(ledger, jobId, sha, now),
     workflow: () => intake.workflow(),
@@ -895,6 +904,7 @@ async function main(): Promise<number> {
     onboarding: config.onboarding,
     workspaceRoot: config.workspaceRoot,
     managedRepos: config.managedRepos,
+    liveRepos: live.names,
     instanceDir: config.instanceDir,
     ledger,
     bus,
@@ -1425,6 +1435,7 @@ async function main(): Promise<number> {
     notifications,
     workspaceRoot: config.workspaceRoot,
     managedRepos: config.managedRepos,
+    liveRepos: live.names,
     log: (level, msg, fields) => logger.log(level, msg, fields),
   });
   try {
@@ -1950,7 +1961,7 @@ async function main(): Promise<number> {
         }, spawnOptions),
       })
     : null;
-  const resolveIntakeRepos = createManagedRepoIntakeResolver(config.workspaceRoot, config.managedRepos);
+  const resolveIntakeRepos = live.intake;
   const intake = new IntakeService({
     dataDir: config.dataDir,
     workspaceRoot: config.workspaceRoot,
@@ -1960,6 +1971,21 @@ async function main(): Promise<number> {
     plans: (planId, revision) => planBuildCapture(ledger.planBuildSource(planId, revision)),
   });
   const intakeApproval = new IntakeApprovalService({ intake, ledger, pipeline });
+  // A plan without a repository gets one in its approval (#693 phase 3):
+  // private, on the host GC's repositories use, added to managed_repos the
+  // way the boot's own defaults step writes config.toml.
+  const newRepo = createNewRepoService({
+    workspaceRoot: config.workspaceRoot,
+    managedRepos: live.names,
+    gh: defaultGhRunner(),
+    glab: defaultGhRunner('glab'),
+    git: defaultGitRunner(),
+    configProblem: (name) => managedRepoAddProblem(configPathFor(config.instanceDir), name),
+    addToConfig: (name) => addManagedRepo(configPathFor(config.instanceDir), name, {
+      guard: (next) => assertWorktreeListenPort({ checkoutRoot: defaultPackageRoot(), port: next.server.port, env: process.env }),
+    }),
+    manage: live.add,
+  });
   // The owner's approval of a plan's build hands its heists to intake and
   // the pipeline (#693 phase 3), never while a planner turn runs, in one
   // transaction: an interruption leaves nothing to finish.
@@ -1969,9 +1995,10 @@ async function main(): Promise<number> {
     intake,
     approval: intakeApproval,
     pipeline,
-    repoPath: (name) => managedRepoPathByName(config.workspaceRoot, config.managedRepos, name),
+    repoPath: live.repoPath,
     busy: () => plannerBusy(),
     notify: (row) => { notifications.post({ id: row.id, kind: 'plan-build-approved', routing: 'fyi', severity: 'info', title: row.title }); },
+    newRepo,
     // GC merges by itself only where the repository's own line says
     // "reviewed" and it has not stopped there (#712): as its board row says.
     mergedBy: (name) => {
@@ -2216,6 +2243,7 @@ async function main(): Promise<number> {
     },
     buildLimits: (planId) => buildHandoff.limits(planId),
     pendingConflictPlans: () => ledger.plansWithPendingConflictTurns(),
+    dataDir: config.dataDir,
     log: (level, msg, fields) => logger.log(level, msg, fields),
   });
   plannerBusy = () => planner.busy();
@@ -2284,6 +2312,7 @@ async function main(): Promise<number> {
   });
   const planServer = createPlanServer({
     config,
+    isManagedRepo: live.has,
     ledger,
     planner,
     helpers: planHelpers,
@@ -2686,8 +2715,8 @@ async function main(): Promise<number> {
           host: githubApi,
           reviewedHost: new GhReviewedApi(),
           config: () => config.merge,
-          managedRepos: () => config.managedRepos,
-          repoNameFor: managedRepoNameResolver(config.workspaceRoot, () => config.managedRepos),
+          managedRepos: live.names,
+          repoNameFor: managedRepoNameResolver(config.workspaceRoot, live.names),
           laneRemote: resolveLaneRemote,
           log: (level, msg, fields) => logger.log(level, msg, fields),
         })),

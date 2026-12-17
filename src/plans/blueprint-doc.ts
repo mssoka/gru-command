@@ -83,6 +83,9 @@ export const FLOW_MAX_REFS = 12;
  * are a short name, a paragraph of what it delivers, and how it is checked. */
 export const BUILD_MAX_HEISTS = 30;
 export const BUILD_HEIST_TITLE_MAX_CHARS = 60;
+/** GC's name for the heist that sets a new repository up, whatever the
+ * repository is called (docs/PLAN-ROOM.md, "A plan without a repository"). */
+export const SET_UP_TITLE = 'Set up the repository';
 export const BUILD_HEIST_GOAL_MAX_CHARS = 1_000;
 export const BUILD_HEIST_VERIFY_MAX_CHARS = 1_000;
 export const BUILD_HEIST_BECAUSE_MAX_CHARS = 200;
@@ -300,6 +303,12 @@ export interface BlueprintParseContext {
    * requirement id in it must still be there. */
   readonly previous: BlueprintDocument | null;
   readonly cards: readonly BlueprintCardRef[];
+  /** The plan's repository is one GC creates for it (it has none yet) or
+   * created: its first heist sets the repository up and may build no
+   * requirement (docs/PLAN-ROOM.md, "A plan without a repository").
+   * Absent: false, as for every reader that checks a document on its own
+   * (the page, the mock). */
+  readonly setUpFirst?: boolean;
   /** The notes the owner sent that the planner has not closed, by id
    * (src/plans/notes.ts): while one waits, the Blueprint is not agreed. */
   readonly openNotes?: readonly string[];
@@ -664,7 +673,6 @@ function parseHeist(p: Problems, value: unknown, path: string): BuildHeist | und
   const goal = text(p, raw['goal'], `${path}.goal`, { max: BUILD_HEIST_GOAL_MAX_CHARS, multiline: true, tidy: true });
   const verify = text(p, raw['verify'], `${path}.verify`, { max: BUILD_HEIST_VERIFY_MAX_CHARS, multiline: true });
   const covers = names(p, raw['covers'], `${path}.covers`, BUILD_MAX_COVERS);
-  if (covers !== undefined && covers.length === 0) p.add(`${path}.covers`, 'names no requirement: every heist builds at least one (R1, R2, …)');
   const after = names(p, raw['after'], `${path}.after`, BUILD_MAX_AFTER);
   const because = optionalText(p, raw['because'], `${path}.because`, { max: BUILD_HEIST_BECAUSE_MAX_CHARS, tidy: true });
   if (typeof because === 'string' && /^because\b/iu.test(because)) {
@@ -933,9 +941,12 @@ function checkFlow(p: Problems, doc: BlueprintDocument, flow: BlueprintFlow, con
 /** The build plan against the document: what it covers is there and still
  * applies, every requirement that still applies is built, the waits name
  * heists and say why, and no heists wait on each other in a circle. */
-function checkBuild(p: Problems, doc: BlueprintDocument, build: BuildPlan): void {
+function checkBuild(p: Problems, doc: BlueprintDocument, build: BuildPlan, context: BlueprintParseContext): void {
   const requirements = new Map(doc.requirements.map((requirement) => [requirement.id, requirement]));
   const keys = build.heists.map((heist) => heist.key);
+  // A new repository's set-up heist: the one heist that waits on nothing.
+  const firsts = build.heists.filter((heist) => heist.after.length === 0);
+  const setUp = context.setUpFirst === true && firsts.length === 1 ? firsts[0]!.key : null;
   const covered = new Set<string>();
   const firstKey = new Map<string, number>();
   const firstTitle = new Map<string, number>();
@@ -950,6 +961,14 @@ function checkBuild(p: Problems, doc: BlueprintDocument, build: BuildPlan): void
     const sameTitle = firstTitle.get(title);
     if (sameTitle !== undefined) p.add(`${path}.title`, `"${echo(heist.title)}" is the title of heists[${sameTitle}] too: every heist has its own name, so the order can say which waits for which`);
     else firstTitle.set(title, index);
+    if (heist.key === setUp && heist.covers.length === 0 && heist.title !== SET_UP_TITLE) {
+      p.add(`${path}.title`, `is the heist that sets up the new repository: its title is GC's, "${SET_UP_TITLE}", whatever the repository is called`);
+    }
+    if (heist.covers.length === 0 && heist.key !== setUp) {
+      p.add(`${path}.covers`, context.setUpFirst === true
+        ? 'names no requirement: every heist builds at least one (R1, R2, …), except the one heist that sets up the new repository, which every other heist waits on'
+        : 'names no requirement: every heist builds at least one (R1, R2, …)');
+    }
     heist.covers.forEach((id, at) => {
       const requirement = requirements.get(id);
       if (requirement === undefined) p.add(`${path}.covers[${at}]`, `${echo(id)} is not a requirement in this document`);
@@ -1232,7 +1251,7 @@ export function parseBlueprintDocument(value: unknown, context: BlueprintParseCo
   }
   checkReferences(p, doc, context);
   if (doc.flow !== null) checkFlow(p, doc, doc.flow, context);
-  if (doc.build !== null) checkBuild(p, doc, doc.build);
+  if (doc.build !== null) checkBuild(p, doc, doc.build, context);
   p.throwIfAny();
   return doc;
 }

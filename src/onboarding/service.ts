@@ -12,6 +12,7 @@ import { redactCredentials } from '../redaction.js';
 import { displayManagedRepoName, resolveManagedRepoPath, type ManagedRepoPath } from '../repos/managed-names.js';
 import { ONBOARDING_PROOF_SCOPE, type VerificationBudget } from '../verify/server.js';
 import { MANIFEST_PATH } from '../worktrees/manifest.js';
+import { isPlanCreatedRepo } from '../plans/new-repo.js';
 import type { OnboardingProofResult } from './proof-record.js';
 import { onboardingJobId, onboardingKeyOfJob, onboardingRepoKey, onboardingTitle, renderOnboardingBriefing } from './briefing.js';
 import { OnboardingConsentError, onboardingConsentPath, readOnboardingConsent, removeOnboardingConsent } from './consent.js';
@@ -138,7 +139,7 @@ const OWNER_PROVENANCE = { credential: 'internal', declaredActor: null } as cons
 
 /** A refusal Gru can relay, by name. */
 export class OnboardingRefusal extends Error {
-  constructor(readonly code: 'onboarding_off' | 'not_managed', message: string) {
+  constructor(readonly code: 'onboarding_off' | 'not_managed' | 'plan_setting_up', message: string) {
     super(message);
     this.name = 'OnboardingRefusal';
   }
@@ -199,6 +200,9 @@ export interface OnboardingServiceOptions {
   readonly onboarding: OnboardingConfig;
   readonly workspaceRoot: string;
   readonly managedRepos: readonly string[];
+  /** The names while GC runs, a repository it created for a plan included
+   * (#693); absent: `managedRepos`. */
+  readonly liveRepos?: () => readonly string[];
   /** Where the installer leaves its one-shot consent file. */
   readonly instanceDir: string;
   readonly ledger: LedgerApi;
@@ -401,13 +405,18 @@ export class OnboardingService {
     this.abort.abort();
   }
 
+  /** The managed names now: the live list when GC is given one. */
+  private managed(): readonly string[] {
+    return this.opts.liveRepos?.() ?? this.opts.managedRepos;
+  }
+
   /** Settles once every scan and follow-through started so far has finished. */
   async idle(): Promise<void> {
     while (this.inFlight.size > 0) await Promise.allSettled([...this.inFlight]);
   }
 
   /** Scan the given managed repositories (default: all). Never rejects. */
-  async scan(repos: readonly string[] = this.opts.managedRepos): Promise<readonly RepoScan[]> {
+  async scan(repos: readonly string[] = this.managed()): Promise<readonly RepoScan[]> {
     return Promise.all(repos.map((repo) => this.scanRepo(repo)));
   }
 
@@ -420,12 +429,18 @@ export class OnboardingService {
     if (this.mode === 'off') {
       throw new OnboardingRefusal('onboarding_off', 'onboarding is off: set [onboarding] mode = "proposed" (or "autonomous") in config.toml and restart the service');
     }
-    if (!this.opts.managedRepos.includes(repo)) {
-      throw new OnboardingRefusal('not_managed', `${shown(repo)} is not a managed repository (managed_repos: ${this.opts.managedRepos.map(shown).join(', ') || 'none'})`);
+    if (!this.managed().includes(repo)) {
+      throw new OnboardingRefusal('not_managed', `${shown(repo)} is not a managed repository (managed_repos: ${this.managed().map(shown).join(', ') || 'none'})`);
+    }
+    // A repository GC created for a plan is set up by that plan's first
+    // heist: while it is open, no second set-up starts beside it.
+    const settingUp = this.opts.ledger.planSettingUp(repo);
+    if (settingUp !== null) {
+      throw new OnboardingRefusal('plan_setting_up', `${shown(repo)} is the repository GC created for the plan ${settingUp.planName}, and its heist "Set up the repository" isn't merged yet: GC starts no second set-up beside it.`);
     }
     return this.track(this.withRepoLock(repo, async () => {
       if (this.store.repo(repo).declined !== null) this.store.record(ONBOARDING_EVENTS.reopened, { repo, requested_by: 'gru' });
-      return this.scanUnlocked(repo);
+      return this.scanUnlocked(repo, true);
     }));
   }
 
@@ -437,7 +452,7 @@ export class OnboardingService {
   reconcile(): void {
     this.reconciles += 1;
     if (this.mode !== 'off') {
-      for (const repo of this.opts.managedRepos) {
+      for (const repo of this.managed()) {
         const failedRow = this.store.repo(repo).failedRow;
         const failed = failedRow === null ? null : this.opts.ledger.getNotification(failedRow);
         const card = this.openCard(repo);
@@ -484,7 +499,7 @@ export class OnboardingService {
     }
     if (consent === null) return;
     for (const repo of consent.repos) {
-      if (!this.opts.managedRepos.includes(repo)) {
+      if (!this.managed().includes(repo)) {
         this.log('warn', 'onboarding consent names a repository that is not managed; skipped', { repo });
         continue;
       }
@@ -542,7 +557,7 @@ export class OnboardingService {
     for (const record of this.store.all()) {
       const why = this.mode === 'off'
         ? 'onboarding is off ([onboarding] mode = "off"); nothing is dispatched'
-        : this.opts.managedRepos.includes(record.repo) ? null : `${shown(record.repo)} is no longer in managed_repos; nothing is dispatched`;
+        : this.managed().includes(record.repo) ? null : `${shown(record.repo)} is no longer in managed_repos; nothing is dispatched`;
       if (why === null) continue;
       try {
         this.closeRepoRows(record.repo, why);
@@ -552,12 +567,13 @@ export class OnboardingService {
     }
   }
 
-  private async scanUnlocked(repo: string): Promise<RepoScan> {
-    if (!this.opts.managedRepos.includes(repo)) {
+  /** `requested`: the owner asked for it (propose), not a scan of GC's own. */
+  private async scanUnlocked(repo: string, requested = false): Promise<RepoScan> {
+    if (!this.managed().includes(repo)) {
       this.closeRepoRows(repo, `${shown(repo)} is not in managed_repos; nothing is dispatched`);
       return result(repo, 'none', { detail: 'not a managed repository' });
     }
-    const scan = await this.assess(repo);
+    const scan = await this.assess(repo, requested);
     // Only a failed dispatch, an unreadable origin or a stopping service
     // leaves the failure episode open for the next reconcile.
     if (scan.action !== 'dispatch-failed' && !(scan.action === 'none' && scan.origin !== 'present')) {
@@ -566,7 +582,7 @@ export class OnboardingService {
     return scan;
   }
 
-  private async assess(repo: string): Promise<RepoScan> {
+  private async assess(repo: string, requested: boolean): Promise<RepoScan> {
     const jobs = this.jobState(repo);
     const card = this.openCard(repo);
     if (jobs.open !== null) {
@@ -600,6 +616,11 @@ export class OnboardingService {
     if (again.open !== null) return result(repo, 'job-open', { origin: 'missing', jobId: again.open });
     const waiting = this.openCard(repo);
     if (waiting !== null) return result(repo, 'card-open', { origin: 'missing', notificationId: waiting.id });
+    // A repository GC created for a plan is set up by that plan's first
+    // heist (src/plans/new-repo.ts): GC's own scans propose no second one.
+    if (!requested && isPlanCreatedRepo(located.path)) {
+      return result(repo, 'none', { origin: 'missing', detail: 'GC created it for a plan, whose first heist sets it up' });
+    }
     // Consent and autonomous mode start only a repository's first heist: one
     // that ended without the manifest reaching origin is asked about instead.
     if (again.ended === 0 && now.consent !== null) return this.dispatch(repo, located.path, probe, 'installer-consent');
@@ -782,7 +803,7 @@ export class OnboardingService {
     const to = (payload as { readonly to: JobStatus }).to;
     const key = onboardingKeyOfJob(jobId);
     if (key === null) return;
-    const repo = this.opts.managedRepos.find((name) => onboardingRepoKey(name) === key && this.isOnboardingJob(name, jobId));
+    const repo = this.managed().find((name) => onboardingRepoKey(name) === key && this.isOnboardingJob(name, jobId));
     if (repo === undefined) return;
     if (to === 'binned' && this.store.repo(repo).declined === null) {
       this.store.record(ONBOARDING_EVENTS.declined, { repo, by: 'a binned onboarding job', detail: `job ${jobId} was binned`, job_id: jobId });

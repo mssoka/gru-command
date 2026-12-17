@@ -583,6 +583,22 @@ describe('FOR YOU plan rows (#693 phase 2)', () => {
     ]);
   });
 
+  it('raises one coral row when GC could not create an approved plan\'s repository, opening the plan, until a try succeeds', () => {
+    const summary = { total: 6, merged: 0, ready: 0, failed: 0, held: 0, started: false, unreadable: false, approvable: true };
+    const failure = { name: 'pantry-pal', words: 'GitHub refused to create pantry-pal: your account may not create repositories there.', failedAt: '2026-09-28T00:07:00.000Z' };
+    const failed = plan('plan-pantry', { name: 'Pantry Pal', shape: 'agreed', build: summary, repoFailure: failure });
+    // One row for the plan: the failure, not "ready".
+    expect(ownerPlanRows([failed])).toEqual([{
+      kind: 'plan', actionId: 'owner-plan-repository:plan-pantry', reason: 'repository', ts: failure.failedAt, plan: failed,
+      headline: 'GC couldn\'t create pantry-pal for Pantry Pal', href: '/plan/plan-pantry',
+      words: 'GitHub refused to create pantry-pal: your account may not create repositories there. Nothing was handed over.',
+    }]);
+    expect(ownerAttention(ownerRows(snapshot({ plans: [failed] })))).toBe('question');
+    // Cards waiting come first: their row stands for the plan.
+    expect(ownerPlanRows([{ ...failed, shape: 'drafting', openQuestions: 1, oldestWaitingAt: '2026-09-28T00:03:00.000Z' }])[0]?.reason).toBe('questions');
+    expect(ownerPlanRows([{ ...failed, repoFailure: null }])[0]?.reason).toBe('build');
+  });
+
   it('raises no plan row when the server sends no plans or could not read them', () => {
     expect(ownerRows(snapshot())).toEqual([]);
     expect(ownerRows(snapshot({ plans: null }))).toEqual([]);

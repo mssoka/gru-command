@@ -1762,19 +1762,20 @@ export class BoardView {
   private ownerPlanRow(row: OwnerPlanRow, surface: 'band' | 'bell' = 'band'): HTMLElement {
     const build = row.reason === 'build';
     const conflict = row.reason === 'conflict';
-    const node = el('article', `board-owner__row board-owner__row--plan${build ? ' board-owner__row--plan-build' : ''}${conflict ? ' board-owner__row--plan-conflict' : ''}`);
+    const repository = row.reason === 'repository';
+    const node = el('article', `board-owner__row board-owner__row--plan${build ? ' board-owner__row--plan-build' : ''}${conflict ? ' board-owner__row--plan-conflict' : ''}${repository ? ' board-owner__row--plan-repository' : ''}`);
     node.dataset.planId = row.plan.id;
     node.dataset.reason = row.reason;
     const strip = el('div', 'board-owner__plan-strip');
     strip.append(
       el('span', 'pp-chip board-owner__plan-kind', '🗺️ Plan'),
       el('h3', 'board-owner__plan-headline', row.headline),
-      this.ageNode('lbl board-owner__plan-when', row.ts, build ? 'ready ' : 'waiting ', ''),
+      this.ageNode('lbl board-owner__plan-when', row.ts, build ? 'ready ' : repository ? 'failed ' : 'waiting ', ''),
     );
     const body = el('div', 'board-owner__plan-body');
-    const open = el('a', 'pp-btn board-owner__plan-open', build ? 'Open the build plan' : conflict ? 'Open the card' : 'Open the deck');
+    const open = el('a', 'pp-btn board-owner__plan-open', build || repository ? 'Open the build plan' : conflict ? 'Open the card' : 'Open the deck');
     open.href = row.href;
-    open.title = build
+    open.title = build || repository
       ? `Opens ${planNameInText(row.plan.name)} in the Plan room at its build plan`
       : conflict
         ? `Opens ${planNameInText(row.plan.name)} in the Plan room at the conflict card`
@@ -1782,7 +1783,7 @@ export class BoardView {
     if (conflict) open.setAttribute('aria-label', `Open the card: ${row.conflictLabel ?? 'conflict'} on ${planDisplayName(row.plan.name)}`);
     if (surface === 'band') open.dataset.actionId = row.actionId;
     else open.dataset.focusKey = `bell:${row.actionId}`;
-    body.append(el('p', 'board-owner__plan-consequence', build ? PLAN_BUILD_ROW_CONSEQUENCE : conflict ? PLAN_CONFLICT_ROW_CONSEQUENCE : PLAN_ROW_CONSEQUENCE), open);
+    body.append(el('p', 'board-owner__plan-consequence', conflict ? PLAN_CONFLICT_ROW_CONSEQUENCE : row.words ?? (build ? PLAN_BUILD_ROW_CONSEQUENCE : PLAN_ROW_CONSEQUENCE)), open);
     node.append(strip, body);
     return node;
   }

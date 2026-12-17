@@ -333,6 +333,36 @@ describe('the mock planner (#693)', () => {
     expect(ready.conflictChange).toEqual({ revision: 4, key: 'conflict-r4', heistKey: 'offline-ticks', heistTitle: 'Offline ticks' });
   });
 
+  it('serves the host reason a set-up CI job never started, and hides it once the set-up is merged', async () => {
+    await call('POST', '/__plan-new-repo?slow=0');
+    const planId = await startPlan();
+    const turn = async (text: string): Promise<void> => {
+      await call('POST', `/api/plans/${planId}/messages`, { text });
+      await expect.poll(async () => (await call<Conversation>('GET', `/api/plans/${planId}/messages`)).turn.state, { timeout: 5_000 }).toBe('idle');
+    };
+    await turn('A household app.');
+    await turn('Go on.');
+    for (const key of ['data-storage', 'sign-in']) await call('POST', `/api/plans/${planId}/questions/${key}/answer`, { answer: { kind: 'your-call' }, cardRevision: 1 });
+    await turn('Yes, I agree.');
+    const before = await call<{ build: { revision: number; sha256: string } }>('GET', `/api/plans/${planId}/build`);
+    await call('POST', `/api/plans/${planId}/build/approve`, {
+      surface: 'plan-room', revision: before.build.revision, sha256: before.build.sha256,
+      selected: ['set-up', 'shared-list', 'barcode-scanning', 'quick-add', 'live-updates', 'offline-ticks'], blueprintFile: true,
+      repository: { name: 'pantry-pal', host: 'github.com' },
+    });
+    type Status = { heists: readonly { key: string; state: string; ciNote?: string | null }[] };
+    const note = async (): Promise<string | null | undefined> => {
+      const view = await call<{ build: { status?: Status } }>('GET', `/api/plans/${planId}/build`);
+      return view.build.status?.heists.find((heist) => heist.key === 'set-up')?.ciNote;
+    };
+    expect(await note()).toBeUndefined();
+    await call('POST', '/__plan-build-ci?reason=billing');
+    expect(await note()).toContain('GitHub didn\'t start the job for mona/pantry-pal');
+    await call('POST', '/__plan-build-state?key=set-up&state=merged');
+    expect(await note()).toBeUndefined();
+
+  });
+
   it('approves as GC\'s route does: only from the Plan page, the body exact, each heist once, the copy once, and says how each heist stands after', async () => {
     type Build = { revision: number; sha256: string; heists: readonly { key: string; handover: string }[]; blueprintFile: { path: string; current: boolean }; mergedBy: string; status?: { heists: readonly { words: string }[]; summary: { approvable: boolean } } };
     const read = async (): Promise<Build> => (await call<{ build: Build }>('GET', `/api/plans/${planId}/build`)).build;
@@ -728,6 +758,95 @@ describe('the mock planner (#693)', () => {
     }
     expect(refused).toEqual([]);
     expect(await refusal()).toEqual([409, `plan "${planId}" has 40 open notes, as many as a plan holds at once: there is room again once Margo closes some`]);
+  });
+
+  it('takes picture reactions into the tray with numbered pins, sends them, and closes them as GC does', async () => {
+    const planId = await startPlan();
+    await call('POST', `/api/plans/${planId}/messages`, { text: 'A household app that knows what is in the pantry.' });
+    await expect.poll(async () => (await call<Conversation>('GET', `/api/plans/${planId}/messages`)).turn.state, { timeout: 5_000 }).toBe('idle');
+    await call('POST', '/__plan-pictures');
+    interface View { readonly blueprint: { readonly revision: number }; readonly notes: readonly { readonly id: string; readonly text: string; readonly on: Record<string, unknown>; readonly status: string; readonly closing: { readonly how: string; readonly reply: string } | null }[] }
+    const view = (): Promise<View> => call<View>('GET', `/api/plans/${planId}`);
+    const revision = (await view()).blueprint.revision;
+    const added = await call<{ note: { id: string; on: Record<string, unknown> } }>('POST', `/api/plans/${planId}/notes`, {
+      text: 'Yes, like this.', on: { part: 'picture', key: 'pantry-home', quote: null, occurrence: null, revision, picture: { version: 1, reaction: 'like', spot: null } },
+    });
+    expect(added.note).toMatchObject({ id: 'N1', on: { part: 'picture', key: 'pantry-home', picture: { version: 1, reaction: 'like', spot: null } } });
+    const one = await call<{ note: { id: string; on: { picture: { spot: { number: number } } } } }>('POST', `/api/plans/${planId}/notes`, {
+      text: 'Make this bigger.', on: { part: 'picture', key: 'pantry-home', quote: null, occurrence: null, revision, picture: { version: 1, reaction: 'change', spot: { x: 0.25, y: 0.75 } } },
+    });
+    const two = await call<{ note: { id: string; on: { picture: { spot: { number: number } } } } }>('POST', `/api/plans/${planId}/notes`, {
+      text: 'Move this.', on: { part: 'picture', key: 'pantry-home', quote: null, occurrence: null, revision, picture: { version: 1, reaction: 'change', spot: { x: 0.5, y: 0.5 } } },
+    });
+    expect([one.note.id, one.note.on.picture.spot.number, two.note.id, two.note.on.picture.spot.number]).toEqual(['N2', 1, 'N3', 2]);
+    const bad = await fetch(`${base}/api/plans/${planId}/notes`, {
+      method: 'POST', headers: { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ text: 'No.', on: { part: 'picture', key: 'pantry-home', quote: null, occurrence: null, revision, picture: { version: 1, reaction: 'like', spot: null } } }),
+    });
+    expect([bad.status, (await bad.json() as { error: string }).error]).toEqual([400, 'plan_invalid']);
+    await call('POST', `/api/plans/${planId}/notes/send`, {});
+    await expect.poll(async () => (await call<Conversation>('GET', `/api/plans/${planId}/messages`)).turn.state, { timeout: 5_000 }).toBe('idle');
+    expect((await view()).notes.map((note) => [note.id, note.status, note.closing?.how])).toEqual([['N1', 'replied', 'reply'], ['N2', 'replied', 'reply'], ['N3', 'replied', 'reply']]);
+    expect((await view()).notes[0]?.closing?.reply).toBe('I read your reaction to the picture and answered in the conversation.');
+  });
+
+  it('takes an owner picture or clip on a message, stores it as GC\'s copy, serves it back, and refuses bad or archived files', async () => {
+    const planId = await startPlan();
+    const png = Buffer.from(MOCK_STILL_BASE64, 'base64');
+    const sent = await call<{ message: { id: number; body: string; media: Record<string, unknown> } }>('POST', `/api/plans/${planId}/messages`, {
+      text: 'Look at this shelf.', media: { content_base64: MOCK_STILL_BASE64, name: 'shelf.png' },
+    });
+    expect(sent.message).toMatchObject({
+      body: 'Look at this shelf.',
+      media: { kind: 'picture', mediaType: 'image/png', bytes: png.length, name: 'shelf.png', addedBy: 'owner', at: expect.any(String) },
+    });
+    const listed = await call<{ messages: readonly { id: number; media?: Record<string, unknown> }[] }>('GET', `/api/plans/${planId}/messages`);
+    expect(listed.messages[0]?.media).toEqual(sent.message.media);
+    const media = await fetch(`${base}/api/plans/${planId}/messages/${sent.message.id}/media`, { headers: { authorization: `Bearer ${TOKEN}` } });
+    expect([media.status, media.headers.get('content-type'), media.headers.get('content-security-policy')]).toEqual([200, 'image/png', "default-src 'none'; sandbox"]);
+    expect(Buffer.from(await media.arrayBuffer()).equals(png)).toBe(true);
+    const clip = await call<{ message: { media: Record<string, unknown> } }>('POST', `/api/plans/${planId}/messages`, {
+      media: { content_base64: MOCK_CLIP_BASE64, name: 'walk.webm' },
+    });
+    expect(clip.message.media).toMatchObject({ kind: 'clip', mediaType: 'video/webm', name: 'walk.webm', addedBy: 'owner' });
+    const missing = await fetch(`${base}/api/plans/${planId}/messages/999/media`, { headers: { authorization: `Bearer ${TOKEN}` } });
+    expect([missing.status, (await missing.json() as { error: string }).error]).toEqual([410, 'media_gone']);
+    const bad = await fetch(`${base}/api/plans/${planId}/messages`, {
+      method: 'POST', headers: { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ text: 'x', media: { content_base64: Buffer.from('<svg/>').toString('base64') } }),
+    });
+    expect([bad.status, (await bad.json() as { error: string }).error]).toEqual([415, 'media_unsupported']);
+    await call('POST', `/api/plans/${planId}/archive`);
+    const archived = await fetch(`${base}/api/plans/${planId}/messages`, {
+      method: 'POST', headers: { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ text: 'Late.', media: { content_base64: MOCK_STILL_BASE64 } }),
+    });
+    expect([archived.status, (await archived.json() as { error: string }).error]).toEqual([409, 'plan_archived']);
+  });
+
+  it('does not spend a spot number on a refused picture note (the tray is checked first)', async () => {
+    const planId = await startPlan();
+    await call('POST', `/api/plans/${planId}/messages`, { text: 'A household app that knows what is in the pantry.' });
+    await expect.poll(async () => (await call<Conversation>('GET', `/api/plans/${planId}/messages`)).turn.state, { timeout: 5_000 }).toBe('idle');
+    await call('POST', '/__plan-pictures');
+    interface View { readonly blueprint: { readonly revision: number } }
+    const revision = (await call<View>('GET', `/api/plans/${planId}`)).blueprint.revision;
+    const addSection = (): Promise<Response> => fetch(`${base}/api/plans/${planId}/notes`, {
+      method: 'POST', headers: { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ text: 'A note.', on: { part: 'section', key: 'who', quote: null, occurrence: null, revision } }),
+    });
+    for (let index = 0; index < 20; index += 1) expect((await addSection()).status).toBe(201);
+    const spot = (): Promise<Response> => fetch(`${base}/api/plans/${planId}/notes`, {
+      method: 'POST', headers: { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ text: 'Spot.', on: { part: 'picture', key: 'pantry-home', quote: null, occurrence: null, revision, picture: { version: 1, reaction: 'change', spot: { x: 0.5, y: 0.5 } } } }),
+    });
+    const refused = await spot();
+    expect([refused.status, ((await refused.json()) as { error: string }).error]).toEqual([409, 'notes_full']);
+    await call('POST', `/api/plans/${planId}/notes/N1/withdraw`, {});
+    const taken = await call<{ note: { on: { picture: { spot: { number: number } } } } }>('POST', `/api/plans/${planId}/notes`, {
+      text: 'Spot.', on: { part: 'picture', key: 'pantry-home', quote: null, occurrence: null, revision, picture: { version: 1, reaction: 'change', spot: { x: 0.5, y: 0.5 } } },
+    });
+    expect(taken.note.on.picture.spot.number).toBe(1);
   });
 
   it('carries Research as GC does: the exact question, pages read, facts and sources, queries after, sorting into the tray, and Pi without search', async () => {

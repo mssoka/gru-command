@@ -165,7 +165,7 @@ const CATEGORY_NAMES: Readonly<Record<DiskCategory, string>> = {
   probes: 'onboarding probes',
   ledger: 'the ledger database',
   logs: 'logs',
-  plans: 'plan pictures',
+  plans: 'plan pictures and uploads',
   other: 'other files under data_dir',
 };
 

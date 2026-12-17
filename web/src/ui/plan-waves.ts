@@ -76,6 +76,7 @@ import {
 import { formPlace } from '../lib/plan-notes.js';
 import type { BlueprintPart, BlueprintPartHandle, BlueprintView } from './plan-blueprint.js';
 import { el } from './dom.js';
+import { NewRepoBlock, withCommands } from './plan-new-repo.js';
 import { addNoteAt, buildNoteChoices, holdNoteForm, NoteForm, noteOnLatest, type NoteFormEnd, type NoteFormKept, type NoteTarget, type NoteWhere } from './plan-notes.js';
 
 const PHONE = '(max-width: 640px)';
@@ -237,6 +238,8 @@ class WavesView implements BlueprintPartHandle {
    * mouse left the view (a finger leaves after every tap, so a finger's
    * place stays). */
   private point: { readonly x: number; readonly y: number } | null = null;
+  /** The repository GC creates first, for a plan that has none. */
+  private newRepo: NewRepoBlock | null = null;
   private talk: Talk | null = null;
   /** A note being written here (#723): on the build plan or one of its
    * heists, under the title (`on` null) or in that heist's panel. */
@@ -298,6 +301,7 @@ class WavesView implements BlueprintPartHandle {
     if (this.talk !== null) this.kept().drafts.set(this.talk.key, this.talk.box.value);
     this.leaveNote();
     this.disposed = true;
+    this.newRepo?.dispose();
     this.resize?.disconnect();
     this.resize = null;
     this.media?.removeEventListener?.('change', this.onMedia);
@@ -598,7 +602,8 @@ class WavesView implements BlueprintPartHandle {
     const build = doc.build;
     const buildView = view.build!;
     const open = build.heists.filter((heist) => tickKind(f.rules, heist.key) !== null);
-    const wait = this.waitWords(doc, f);
+    const newRepo = this.newRepoBlock(buildView);
+    const wait = this.waitWords(doc, f, newRepo === null ? undefined : newRepo.wait());
     const box = el('div', 'plan-waves__approve');
     box.dataset['anchor'] = 'approve';
     box.setAttribute('role', 'group');
@@ -618,13 +623,15 @@ class WavesView implements BlueprintPartHandle {
     const holds = this.drawHolds(f.holds, f.limits, build);
     if (holds !== null) box.append(holds);
     if (!f.copyCurrent) box.append(this.drawCopy(buildView, f));
+    if (newRepo !== null) box.append(newRepo.element);
 
     const sentence = el('p', 'plan-waves__sentence');
     sentence.id = 'plan-waves-sentence';
     sentence.setAttribute('aria-live', 'polite');
-    if (buildView.repo !== null && doc.shape === 'agreed' && f.effect.refusal === null) {
+    const repo = buildView.repo ?? newRepo?.choice()?.name ?? null;
+    if (repo !== null && doc.shape === 'agreed' && f.effect.refusal === null) {
       const changes = [...f.effect.ticked].filter((key) => tickKind(f.rules, key) === 'change');
-      for (const part of approveSentenceParts({ build, effect: f.effect, repo: buildView.repo, mergedBy: buildView.mergedBy ?? 'owner', cancels: f.cancels, takeOuts: f.takeOuts, changes })) {
+      for (const part of approveSentenceParts({ build, effect: f.effect, repo, mergedBy: buildView.mergedBy ?? 'owner', cancels: f.cancels, takeOuts: f.takeOuts, changes })) {
         sentence.append(part.title ? el('b', 'plan-waves__name', part.text) : part.text);
       }
     }
@@ -653,7 +660,7 @@ class WavesView implements BlueprintPartHandle {
     const row = el('div', 'plan-waves__go-row');
     const takeOutOpen = (buildView.dropped ?? []).filter((heist) => tickKind(f.rules, takeOutHeistId(heist.key)) !== null).length;
     const openCount = open.length + takeOutOpen;
-    const label = this.approving ? 'Approving…' : f.ticked.size === 0 || f.ticked.size === openCount ? 'Approve' : `Approve ${f.ticked.size} of ${openCount}`;
+    const label = this.approving ? 'Approving…' : newRepo?.retrying() === true ? 'Try again' : f.ticked.size === 0 || f.ticked.size === openCount ? 'Approve' : `Approve ${f.ticked.size} of ${openCount}`;
     const go = button('plan-flow__btn plan-waves__go', label, 'approve');
     go.dataset['anchor'] = 'approve-go';
     const why = el('p', 'plan-waves__why-wait', wait ?? '');
@@ -674,12 +681,13 @@ class WavesView implements BlueprintPartHandle {
       row.append(to);
     }
     box.append(row);
-    if (this.refusal !== null) box.append(this.drawRefusal(this.refusal, wait !== null));
+    // The block says why GC could not create the repository, with what to do.
+    if (this.refusal !== null && !(newRepo !== null && this.refusal.code === 'build_repository')) box.append(this.drawRefusal(this.refusal, wait !== null));
     return box;
   }
 
   /** Why Approve waits now, or null. */
-  private waitWords(doc: BlueprintDocument & { readonly build: BuildPlan }, f: Facts): string | null {
+  private waitWords(doc: BlueprintDocument & { readonly build: BuildPlan }, f: Facts, newRepo: string | null | undefined = undefined): string | null {
     const view = this.view!;
     const buildView = view.build!;
     const tickable = doc.build.heists.filter((heist) => tickKind(f.rules, heist.key) !== null && !f.blocked.has(heist.key)).length
@@ -689,6 +697,7 @@ class WavesView implements BlueprintPartHandle {
       turn: view.turn ?? 'idle',
       agreed: doc.shape === 'agreed',
       repo: buildView.repo,
+      ...(newRepo === undefined ? {} : { newRepo }),
       sameVersion: buildView.revision === view.blueprint.revision,
       notesWaiting: buildView.notesWaiting ?? [],
       unknown: f.unknown.size > 0,
@@ -734,6 +743,23 @@ class WavesView implements BlueprintPartHandle {
     box.append(line, row);
     if (this.refusal !== null) box.append(this.drawRefusal(this.refusal, wait !== null));
     return box;
+  }
+
+  /** The repository GC creates when the owner approves, for a plan that has
+   * none: null for a plan that has one, and on a page or a GC that can't. */
+  private newRepoBlock(buildView: PlanBuildJson): NewRepoBlock | null {
+    const actions = this.view?.actions;
+    const repository = buildView.newRepository;
+    if (buildView.repo !== null || repository === undefined || repository === null || actions?.checkRepository === undefined) return null;
+    if (this.newRepo === null) {
+      const check = actions.checkRepository.bind(actions);
+      this.newRepo = new NewRepoBlock({
+        check: (name, host) => check(name, host),
+        changed: () => this.draw(),
+      });
+    }
+    this.newRepo.update(repository, this.approving);
+    return this.newRepo;
   }
 
   /** The Blueprint's copy in the repository: on by default, its place shown;
@@ -784,7 +810,7 @@ class WavesView implements BlueprintPartHandle {
       list.append(item);
     }
     for (const limit of limits) {
-      if (limit.kind !== 'heist' && limit.kind !== 'answers' && limit.kind !== 'plan') continue;
+      if (limit.kind !== 'heist' && limit.kind !== 'answers' && limit.kind !== 'plan' && limit.kind !== 'setup') continue;
       const item = el('li', 'plan-waves__hold');
       item.dataset['limit'] = limit.kind;
       item.append(el('p', 'plan-waves__hold-words', limit.words));
@@ -1021,6 +1047,20 @@ class WavesView implements BlueprintPartHandle {
       builds.append(line);
     }
     body.append(builds);
+    // A heist that builds no requirement (a new repository's set-up) says what it does, and so why it comes first.
+    if (card.builds.length === 0) {
+      const goal = this.doc()?.build.heists.find((heist) => heist.key === card.key)?.goal;
+      if (goal !== undefined) body.append(el('p', 'plan-waves__goal', goal));
+    }
+    // The host said CI can't run in the repository GC created, or why its CI
+    // job never started: said here until the set-up is merged.
+    const ci = status?.ciNote ?? (card.builds.length === 0 ? this.view?.build?.newRepository?.created?.ci ?? null : null);
+    if (live && ci !== null && status?.state !== 'merged') {
+      const note = el('p', 'plan-waves__ci');
+      note.setAttribute('role', 'note');
+      note.append(...withCommands(ci));
+      body.append(note);
+    }
     if (card.builds.length > CARD_REQUIREMENTS) {
       const rest = card.builds.length - CARD_REQUIREMENTS;
       const more = button('plan-waves__more-reqs', `and ${rest} more`, `more:${card.key}`);
@@ -1178,16 +1218,20 @@ class WavesView implements BlueprintPartHandle {
     const approve = view?.actions.approveBuild;
     if (view === null || doc === null || buildView === null || buildView === undefined || buildView.sha256 === null || approve === undefined || this.approving) return;
     const f = this.facts(doc);
-    if (this.waitWords(doc, f) !== null) return;
+    const newRepo = this.newRepoBlock(buildView);
+    if (this.waitWords(doc, f, newRepo === null ? undefined : newRepo.wait()) !== null) return;
     const before = stateMap(f.status);
     // What is on the screen is what is sent.
     const selected = [...f.effect.ticked, ...f.effect.takeOuts.map(takeOutHeistId)];
+    // A plan without a repository names the one GC creates first.
+    const repository = buildView.repo === null ? this.newRepo?.choice() ?? null : null;
+    if (buildView.repo === null && buildView.newRepository !== undefined && buildView.newRepository !== null && repository === null) return;
     this.approving = true;
     this.refusal = null;
     this.approved = null;
     this.draw();
     try {
-      const result = await approve.call(view.actions, { revision: buildView.revision, sha256: buildView.sha256, selected, blueprintFile: f.copyCurrent || f.copy });
+      const result = await approve.call(view.actions, { revision: buildView.revision, sha256: buildView.sha256, selected, blueprintFile: f.copyCurrent || f.copy, ...(repository === null ? {} : { repository }) });
       this.approved = { words: result.words, press: pressOf(result.handedOver.map((entry) => entry.key), before), read: this.view?.build };
       const kept = this.kept();
       kept.choice = null;

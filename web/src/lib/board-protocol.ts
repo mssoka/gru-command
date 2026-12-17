@@ -860,6 +860,11 @@ export interface PlanBoardView {
   /** The change a conflict answer just wrote into the newest version, when
    * it has something to approve (#693 phase 6): FOR YOU names it. */
   readonly conflictChange?: { readonly revision: number; readonly key: string; readonly heistKey: string; readonly heistTitle: string };
+  /** Why GC could not create the repository of a plan that has none (its
+   * newest try): one line, for a FOR YOU row that opens the plan. Absent
+   * from a server from before GC created repositories. */
+  readonly repoFailure?: { readonly name: string; readonly words: string; readonly failedAt: string } | null;
+
 }
 
 export interface BoardSnapshot {
@@ -1739,7 +1744,16 @@ export function isPlanBoardView(value: unknown): value is PlanBoardView {
       || typeof change.heistKey !== 'string' || change.heistKey === ''
       || typeof change.heistTitle !== 'string' || change.heistTitle === '') return false;
   }
+  if (value.repoFailure !== undefined && value.repoFailure !== null && !isRepoFailure(value.repoFailure)) return false;
+
   return !(shape === 'agreed' && openQuestions > 0);
+}
+
+/** Why GC could not create a plan's repository: its name and one line. */
+function isRepoFailure(value: unknown): boolean {
+  if (!isRecord(value)) return false;
+  const { name, words, failedAt } = value;
+  return typeof name === 'string' && name !== '' && typeof words === 'string' && words.trim() !== '' && isIsoStamp(failedAt);
 }
 
 /** A plan's build numbers: whole counts, the heists merged, failed or held

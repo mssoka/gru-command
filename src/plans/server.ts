@@ -9,7 +9,7 @@ import { BuildHandoffError, type BuildHandoff } from './build-handoff.js';
 import type { BuildStatusReader } from './build-status-reader.js';
 import { PlanConflictError, type PlanConflictOutcome, type PlanConflictReporter } from './plan-conflict.js';
 import type { PlanHelpers } from './helpers.js';
-import { readPictureBody, servePicture, storePicture } from './picture-store.js';
+import { readOwnerMediaFile, readPictureBody, removeOwnerMediaFile, serveOwnerMedia, servePicture, storePicture, writeOwnerMediaFile } from './picture-store.js';
 import { PICTURE_KEY_RESERVED_MESSAGE } from './pictures.js';
 import type { Planner, PlanStreamEvent } from './planner.js';
 
@@ -55,7 +55,8 @@ type Log = (level: LogLevel, msg: string, fields?: Record<string, unknown>) => v
  *   GET  /api/plans/:id/pictures/:key/:version   one version, GC's SVG for a drawing (?theme=light|dark)
  *   GET  /api/plans/:id/stream                   live events while a page is open (text/event-stream)
  *   GET  /api/plans/:id/build                    the build plan: version, sha256, holds, limits, each heist's hand-over, dropped heists, the copy's path, approvals, and each heist's status
- *   POST /api/plans/:id/build/approve            the owner approves heists of the build on the Plan page {surface, revision, sha256, selected, blueprintFile}
+ *   GET  /api/plans/:id/build/repository?name=&host=   only reads: whether GC can create a plan's repository under that name
+ *   POST /api/plans/:id/build/approve            the owner approves heists of the build on the Plan page {surface, revision, sha256, selected, blueprintFile, repository?}
  *   POST /api/jobs/:id/plan-conflict             a heist's plan can't be built as written {part, says, instead, proof, proposal?} (#693 phase 6)
  *
  * The approval is meant for the owner alone (src/plans/build-handoff.ts):
@@ -94,11 +95,16 @@ export type PlanServerLedger = Pick<
   | 'sortPlanResearch'
   | 'addPlanPicture'
   | 'getPlanPicture'
+  | 'getPlanMessageMedia'
   | 'showPlanPictures'
 >;
 
 export interface PlanServerOptions {
-  readonly config: Pick<GruCommandConfig, 'auth' | 'managedRepos' | 'dataDir'>;
+  readonly config: Pick<GruCommandConfig, 'auth' | 'dataDir'> & { readonly managedRepos?: readonly string[] };
+  /** Whether a name is a managed repository now (src/repos/registry.ts):
+   * asked per request, so one GC created for a plan counts at once. Falls
+   * back to the boot list when a caller has no live registry. */
+  readonly isManagedRepo?: (name: string) => boolean;
   readonly ledger: PlanServerLedger;
   /** The planner's conversation turns and their live events. */
   readonly planner: Pick<Planner, 'say' | 'sendNotes' | 'retry' | 'turnOf' | 'subscribe'>;
@@ -108,7 +114,7 @@ export interface PlanServerOptions {
   /** How often an open stream is sent a keep-alive comment. */
   readonly streamPingMs?: number;
   /** The build hand-off (#693 phase 3); its routes answer 503 without it. */
-  readonly build?: Pick<BuildHandoff, 'view' | 'approve' | 'limits'>;
+  readonly build?: Pick<BuildHandoff, 'view' | 'approve' | 'limits' | 'repository'>;
   /** How each plan's build stands (src/plans/build-status-reader.ts): the
    * plan list's `build`, the build view's `status`, and the stream's nudge
    * when a heist changes state. Without it both read null. */
@@ -130,6 +136,9 @@ export interface PlanServer {
  * and punctuation at its largest (40 steps, 200 requirements, 100
  * assumptions and ideas) stay well under the rest. */
 export const PLAN_MAX_BODY_BYTES = 1024 * 1024;
+/** A message with a picture or clip carries it as base64: 10 MB of bytes
+ * plus the JSON words, with headroom. Only `POST /messages` takes this. */
+export const PLAN_MESSAGE_BODY_MAX_BYTES = 14 * 1024 * 1024;
 
 /** How often an open stream is sent a comment line, so nothing between the
  * page and GC closes it for being idle. */
@@ -171,7 +180,7 @@ export function createPlanServer(options: PlanServerOptions): PlanServer {
   const streamPingMs = options.streamPingMs ?? PLAN_STREAM_PING_MS;
   const streams = new Set<() => void>();
   let closing = false;
-  const isManagedRepo = (name: string): boolean => options.config.managedRepos.includes(name);
+  const isManagedRepo = options.isManagedRepo ?? ((name: string): boolean => (options.config.managedRepos ?? []).includes(name));
 
   function json(res: ServerResponse, status: number, body: unknown): void {
     const text = JSON.stringify(body);
@@ -194,7 +203,7 @@ export function createPlanServer(options: PlanServerOptions): PlanServer {
     return true;
   }
 
-  function readBody(req: IncomingMessage): Promise<Record<string, unknown>> {
+  function readBody(req: IncomingMessage, maxBytes = PLAN_MAX_BODY_BYTES): Promise<Record<string, unknown>> {
     return new Promise((resolveBody, rejectBody) => {
       let seen = 0;
       const chunks: Buffer[] = [];
@@ -202,12 +211,12 @@ export function createPlanServer(options: PlanServerOptions): PlanServer {
       req.on('data', (chunk: Buffer) => {
         if (rejected) return;
         seen += chunk.length;
-        if (seen > PLAN_MAX_BODY_BYTES) {
+        if (seen > maxBytes) {
           rejected = true;
           chunks.length = 0;
           // Keep draining: destroying the request races the response write,
           // and the caller would see a reset instead of the 413.
-          rejectBody(new BodyError(413, `request body exceeds ${PLAN_MAX_BODY_BYTES} bytes`));
+          rejectBody(new BodyError(413, `request body exceeds ${maxBytes} bytes`));
           return;
         }
         chunks.push(chunk);
@@ -286,7 +295,7 @@ export function createPlanServer(options: PlanServerOptions): PlanServer {
       'this route is the planner\'s, and it takes a write only during the turn of the plan it names; no turn of this plan is running');
   }
 
-  function hostedBuild(): Pick<BuildHandoff, 'view' | 'approve'> {
+  function hostedBuild(): Pick<BuildHandoff, 'view' | 'approve' | 'repository'> {
     if (options.build === undefined) throw new BuildHandoffError('build_refused', 'this service does not hand plans to the minions', {}, 503);
     return options.build;
   }
@@ -364,7 +373,8 @@ export function createPlanServer(options: PlanServerOptions): PlanServer {
       duringItsTurn(segments[0] ?? '');
       throw new PlanError('picture_invalid', PICTURE_KEY_RESERVED_MESSAGE);
     }
-    const body = method === 'POST' ? await readBody(req) : {};
+    const messagePost = method === 'POST' && segments.length === 2 && segments[1] === 'messages';
+    const body = method === 'POST' ? await readBody(req, messagePost ? PLAN_MESSAGE_BODY_MAX_BYTES : PLAN_MAX_BODY_BYTES) : {};
 
     if (segments.length === 0) {
       if (method === 'GET') {
@@ -415,6 +425,13 @@ export function createPlanServer(options: PlanServerOptions): PlanServer {
       json(res, 200, { build: { ...build, status: options.status?.status(ledger.getPlanView(planId).plan) ?? null } });
       return;
     }
+    if (segments.length === 3 && segments[1] === 'build' && segments[2] === 'repository' && method === 'GET') {
+      const query = new URL(req.url ?? '/', 'http://localhost').searchParams;
+      const name = query.get('name');
+      if (name === null || name.length > 200) throw new PlanError('plan_invalid', 'name is the repository name to check');
+      json(res, 200, { check: await hostedBuild().repository(planId, name, query.get('host')) });
+      return;
+    }
     if (segments.length === 3 && segments[1] === 'blueprint' && method === 'GET') {
       if (segments[2] === 'revisions') {
         json(res, 200, { revisions: ledger.listPlanBlueprints(planId) });
@@ -423,6 +440,15 @@ export function createPlanServer(options: PlanServerOptions): PlanServer {
       const revision = segments[2] ?? '';
       if (!/^[1-9][0-9]{0,8}$/.test(revision)) throw new PlanError('plan_invalid', 'a Blueprint revision is a whole number from 1');
       json(res, 200, { blueprint: ledger.getPlanBlueprint(planId, Number(revision)) });
+      return;
+    }
+    if (segments.length === 4 && segments[1] === 'messages' && segments[3] === 'media' && method === 'GET') {
+      const messageText = segments[2] ?? '';
+      if (!/^[1-9][0-9]{0,15}$/.test(messageText)) throw new PlanError('plan_invalid', 'a message id is a whole number from 1');
+      const media = ledger.getPlanMessageMedia(planId, Number(messageText));
+      if (media === null) throw new PlanError('media_gone', 'This file is gone from the plan.');
+      const bytes = readOwnerMediaFile(options.config.dataDir, planId, media);
+      serveOwnerMedia(res, media, bytes);
       return;
     }
     if (segments.length === 4 && segments[1] === 'pictures' && method === 'GET') {
@@ -443,7 +469,11 @@ export function createPlanServer(options: PlanServerOptions): PlanServer {
       return;
     }
     if (segments.length === 2 && segments[1] === 'messages') {
-      json(res, 202, { message: planner.say(planId, body), turn: planner.turnOf(planId) });
+      const message = planner.say(planId, body, (extension, bytes) => {
+        const stored = writeOwnerMediaFile(options.config.dataDir, planId, extension, bytes);
+        return { ...stored, remove: () => removeOwnerMediaFile(options.config.dataDir, planId, stored.file) };
+      });
+      json(res, 202, { message, turn: planner.turnOf(planId) });
       return;
     }
     if (segments.length === 3 && segments[1] === 'messages' && segments[2] === 'retry') {

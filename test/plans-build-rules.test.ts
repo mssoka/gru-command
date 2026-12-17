@@ -300,14 +300,16 @@ describe('the route\'s words', () => {
   const body = { surface: 'plan-room', revision: 2, sha256: 'a'.repeat(64), selected: ['shared-list'], blueprintFile: true };
 
   it('reads an approval\'s body as the route does, refusing a bad one in its words', () => {
-    expect(readApproveBody(body)).toEqual({ revision: 2, sha256: 'a'.repeat(64), selected: ['shared-list'], blueprintFile: true });
+    expect(readApproveBody(body)).toEqual({ revision: 2, sha256: 'a'.repeat(64), selected: ['shared-list'], blueprintFile: true, repository: null });
+    expect(readApproveBody({ ...body, repository: { name: 'pantry-pal', host: 'GitHub.com' } })).toEqual({ revision: 2, sha256: 'a'.repeat(64), selected: ['shared-list'], blueprintFile: true, repository: { name: 'pantry-pal', host: 'github.com' } });
     const refused = (input: Record<string, unknown>): string => {
       const read = readApproveBody(input);
       if (!isBodyRefusal(read)) throw new Error('expected a refusal');
       return `${read.status} ${read.code}: ${read.words}`;
     };
     expect(refused({ ...body, surface: 'board' })).toBe('403 build_owner_only: Only the owner approves a build plan, on the Plan page. Tell them it is ready.');
-    expect(refused({ ...body, extra: 1 })).toBe('400 plan_invalid: the body has an unknown field "extra" (allowed: surface, revision, sha256, selected, blueprintFile)');
+    expect(refused({ ...body, extra: 1 })).toBe('400 plan_invalid: the body has an unknown field "extra" (allowed: surface, revision, sha256, selected, blueprintFile, repository)');
+    expect(refused({ ...body, repository: { name: 'pantry-pal' } })).toBe('400 plan_invalid: repository names the one GC creates for a plan without one: {"name": "pantry-pal", "host": "github.com"}');
     expect(refused({ ...body, revision: 0 })).toBe('400 plan_invalid: revision is the Blueprint version you read, a whole number from 1');
     expect(refused({ ...body, sha256: 'A'.repeat(64) })).toMatch(/^400 plan_invalid: sha256 is/u);
     expect(refused({ ...body, selected: ['shared-list', 'shared-list'] })).toBe('400 plan_invalid: selected lists the heists you ticked, by key, each once');

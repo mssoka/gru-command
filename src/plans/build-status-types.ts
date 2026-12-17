@@ -99,6 +99,10 @@ export interface HeistStatus {
    * it; version 2 changes it", "Merged as …", "Approved as …"; null
    * otherwise. So `planned` means only never handed over. */
   readonly changed: string | null;
+  /** The set-up heist's card note about CI, when there is one: the host's
+   * reason a job never started, what GC read of the repository's CI
+   * settings when it made it, or that CI has not run yet. Absent otherwise. */
+  readonly ciNote?: string | null;
 }
 
 /** A requirement (`R3`) or a step (its id): one state for its heists
@@ -202,7 +206,7 @@ export interface BuildDropped {
   readonly takeOut: boolean;
 }
 
-export type BuildLimitKind = 'answers' | 'heist' | 'blueprint' | 'plan' | 'approval';
+export type BuildLimitKind = 'answers' | 'heist' | 'blueprint' | 'plan' | 'approval' | 'setup';
 
 /** Something too large to hand over, in words the owner and Margo read.
  * The approval refuses a ticked heist a limit names; `approval` holds
@@ -226,6 +230,51 @@ export interface BuildApprovalView {
   readonly repo: string;
   readonly after: string | null;
   readonly approvedAt: string;
+}
+
+/** A repository GC is creating for a plan now: the step it is on. Held in
+ * memory: the ledger records how it ended. */
+export type RepoCreatingStep = 'check' | 'folder' | 'commit' | 'remote' | 'private' | 'push' | 'config' | 'manage';
+
+export interface RepoCreating {
+  readonly approvalId: string;
+  readonly name: string;
+  readonly host: string;
+  readonly step: RepoCreatingStep;
+  readonly startedAt: string;
+}
+
+/** Why GC could not create a plan's repository, as the view shows it. */
+export interface NewRepositoryFailure {
+  readonly approvalId: string;
+  readonly name: string;
+  readonly host: string;
+  readonly step: string;
+  readonly words: string;
+  readonly stays: string | null;
+  readonly failedAt: string;
+}
+
+/** The repository GC created for a plan, as the view shows it. */
+export interface NewRepositoryCreated {
+  readonly approvalId: string;
+  readonly name: string;
+  readonly host: string;
+  readonly account: string;
+  readonly url: string;
+  readonly createdAt: string;
+  readonly ci: string | null;
+}
+
+/** A plan that has no repository, or got one from GC: what the page shows
+ * about it. */
+export interface NewRepositoryView {
+  /** A name from the plan's, for the page's field. */
+  readonly suggested: string;
+  readonly creating: RepoCreating | null;
+  /** How the newest try ended, while the plan has no repository. */
+  readonly failure: NewRepositoryFailure | null;
+  readonly created: NewRepositoryCreated | null;
 }
 
 /** What the build view says of a plan (`GET /api/plans/:id/build`). */
@@ -255,6 +304,8 @@ export interface BuildView {
   /** What each heist is now and its numbers, when the server reads them
    * (src/plans/build-status.ts); absent from a GC that does not send it. */
   readonly status?: BuildStatus | null;
+  /** Null for a plan built in a repository GC did not create for it. */
+  readonly newRepository: NewRepositoryView | null;
 }
 
 /** A heist an approval handed over, with its pipeline entry. */

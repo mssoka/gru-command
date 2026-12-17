@@ -163,6 +163,13 @@ export default defineConfig({
       use: { baseURL: `http://localhost:${PREVIEW_PORT}` },
     },
     {
+      // A plan without a repository (#693 phase 3): Approve creates it,
+      // against the mock's new-repository mode.
+      name: 'plan-new-repo',
+      testMatch: 'plan-new-repo.spec.ts',
+      use: { baseURL: `http://localhost:${PREVIEW_PORT}` },
+    },
+    {
       name: 'intake',
       testMatch: 'intake.spec.ts',
       use: { baseURL: `http://localhost:${REAL_PORT}` },

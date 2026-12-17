@@ -616,7 +616,7 @@ describe('plans: the conversation and who recorded an answer', () => {
       ['plan_invalid', 'message text must be at most 20000 characters', { text: 'x'.repeat(20_001) }],
       ['plan_invalid', 'message text must not contain control or text-direction characters', { text: `a${String.fromCodePoint(0x202e)}b` }],
       ['plan_invalid', 'message questionKey must be the key of one of the plan\'s questions', { text: 'Hi.', questionKey: 'Not A Key' }],
-      ['plan_invalid', 'message has an unknown field "author" (allowed: text, questionKey, about)', { text: 'Hi.', author: 'planner' }],
+      ['plan_invalid', 'message has an unknown field "author" (allowed: text, questionKey, about, media)', { text: 'Hi.', author: 'planner' }],
       ['question_not_found', `plan "${a}" has no question "missing"`, { text: 'Hi.', questionKey: 'missing' }],
     ];
     for (const [code, message, value] of bad) {
@@ -1526,7 +1526,7 @@ describe('plans: the Blueprint document', () => {
     const role = readFileSync(join(import.meta.dirname, '..', 'roles', 'margo.md'), 'utf-8');
     const example = /```json\n([\s\S]*?)\n```/u.exec(role)?.[1];
     expect(example).toBeDefined();
-    const parsed = parseBlueprintDocument(JSON.parse(example!), { previous: null, cards: [{ key: 'data-storage', status: 'open' }, { key: 'sign-in', status: 'answered' }] });
+    const parsed = parseBlueprintDocument(JSON.parse(example!), { previous: null, cards: [{ key: 'data-storage', status: 'open' }, { key: 'sign-in', status: 'answered' }], setUpFirst: false });
     expect(parsed.flow?.steps.map((step) => step.kind)).toEqual(['start', 'step', 'step', 'decision', 'step', 'step', 'end']);
     expect(parsed.requirements.map((requirement) => requirement.id)).toEqual(['R1', 'R2', 'R3']);
   });

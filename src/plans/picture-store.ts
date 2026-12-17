@@ -6,7 +6,7 @@ import type { LedgerApi, PlanPictureInput } from '../ledger/api.js';
 import { parsePictureFileBody, PlanError } from '../ledger/plans.js';
 import { MediaError, mediaExtension, mediaKind, validateMediaBytes } from '../media/store.js';
 import { checkDrawing, DRAWING_THEMES, drawingSvg, DrawingError, readStoredDrawing, StoredDrawingError, type DrawingProblem, type DrawingTheme } from './drawing.js';
-import { PICTURE_FILE_MAX_BYTES, type PictureMediaType, type PlanPicture, type StoredPlanPicture } from './pictures.js';
+import { PICTURE_FILE_MAX_BYTES, type PictureMediaType, type PlanMessageMedia, type PlanPicture, type StoredPlanMessageMedia, type StoredPlanPicture } from './pictures.js';
 
 /**
  * Where a plan's pictures are kept, and Margo's two picture routes
@@ -38,6 +38,12 @@ export function planPicturesDir(dataDir: string, planId: string): string {
   return join(plansRoot(dataDir), planKey(planId), 'pictures');
 }
 
+/** Where the owner's own pictures and clips attached to messages are kept:
+ * a sibling folder of the drawings, never mixed with Margo's pictures. */
+export function planOwnerMediaDir(dataDir: string, planId: string): string {
+  return join(plansRoot(dataDir), planKey(planId), 'owner-media');
+}
+
 /** A private folder GC owns: made 0700, never a link. */
 function privateDir(path: string): void {
   try {
@@ -59,14 +65,22 @@ export function writePictureFile(dataDir: string, planId: string, extension: str
   return { file, sha256: createHash('sha256').update(bytes).digest('hex') };
 }
 
-/**
- * Remove every picture file no `plan.picture.added` event names: a crash
- * between a file's write and its event's commit leaves one behind, and
- * nothing else sweeps `plans/`. The plan folder is never followed as a
- * link; a link inside a picture folder is removed as itself. Returns the
- * paths removed.
- */
-export function sweepPlanPictureFiles(dataDir: string, ledger: Pick<LedgerApi, 'listPlanPictureFiles'>): readonly string[] {
+/** Write one owner attachment into the plan's own folder, under a name GC
+ * makes (`o-<uuid>.<ext>`): no owner file name ever becomes a path. */
+export function writeOwnerMediaFile(dataDir: string, planId: string, extension: string, bytes: Buffer): { readonly file: string; readonly sha256: string } {
+  privateDir(plansRoot(dataDir));
+  privateDir(join(plansRoot(dataDir), planKey(planId)));
+  privateDir(planOwnerMediaDir(dataDir, planId));
+  const file = `o-${randomUUID()}.${extension}`;
+  writeFileSync(join(planOwnerMediaDir(dataDir, planId), file), bytes, { flag: 'wx', mode: 0o600 });
+  return { file, sha256: createHash('sha256').update(bytes).digest('hex') };
+}
+
+/** Remove every picture or owner-media file no event names: a crash between
+ * a file's write and its event's commit leaves one behind, and nothing else
+ * sweeps `plans/`. The plan folder is never followed as a link; a link
+ * inside a file folder is removed as itself. Returns the paths removed. */
+export function sweepPlanPictureFiles(dataDir: string, ledger: Pick<LedgerApi, 'listPlanPictureFiles' | 'listPlanMessageMediaFiles'>): readonly string[] {
   const root = plansRoot(dataDir);
   let keys: string[];
   try {
@@ -77,29 +91,38 @@ export function sweepPlanPictureFiles(dataDir: string, ledger: Pick<LedgerApi, '
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
     throw error;
   }
-  const named = new Set(ledger.listPlanPictureFiles().map(({ planId, file }) => `${planKey(planId)}/${file}`));
+  const named = new Set([
+    ...ledger.listPlanPictureFiles().map(({ planId, file }) => `${planKey(planId)}/pictures/${file}`),
+    ...ledger.listPlanMessageMediaFiles().map(({ planId, file }) => `${planKey(planId)}/owner-media/${file}`),
+  ]);
   const removed: string[] = [];
   for (const key of keys) {
     const keyDir = join(root, key);
-    const pictures = join(keyDir, 'pictures');
     try {
       if (!lstatSync(keyDir).isDirectory() || lstatSync(keyDir).isSymbolicLink()) continue;
-      if (!lstatSync(pictures).isDirectory() || lstatSync(pictures).isSymbolicLink()) continue;
     } catch {
       continue;
     }
-    for (const name of readdirSync(pictures)) {
-      if (named.has(`${key}/${name}`)) continue;
-      const path = join(pictures, name);
-      let stat;
+    for (const folder of ['pictures', 'owner-media']) {
+      const dir = join(keyDir, folder);
       try {
-        stat = lstatSync(path);
+        if (!lstatSync(dir).isDirectory() || lstatSync(dir).isSymbolicLink()) continue;
       } catch {
         continue;
       }
-      if (stat.isDirectory()) continue;
-      rmSync(path, { force: true });
-      removed.push(path);
+      for (const name of readdirSync(dir)) {
+        if (named.has(`${key}/${folder}/${name}`)) continue;
+        const path = join(dir, name);
+        let stat;
+        try {
+          stat = lstatSync(path);
+        } catch {
+          continue;
+        }
+        if (stat.isDirectory()) continue;
+        rmSync(path, { force: true });
+        removed.push(path);
+      }
     }
   }
   return removed;
@@ -139,6 +162,63 @@ export function readPictureFile(dataDir: string, planId: string, picture: Pick<S
   } finally {
     closeSync(fd);
   }
+}
+
+/** Remove one owner attachment GC wrote but could not record (a refusal
+ * after the write). */
+export function removeOwnerMediaFile(dataDir: string, planId: string, file: string): void {
+  if (!/^o-[0-9a-f-]{36}\.(?:png|jpg|gif|webp|webm|mp4)$/.test(file)) return;
+  rmSync(join(planOwnerMediaDir(dataDir, planId), file), { force: true });
+}
+
+/** Read an owner attachment back: GC's copy, size and hash checked; a file
+ * missing, changed or linked is `media_gone`, never served. */
+export function readOwnerMediaFile(dataDir: string, planId: string, media: Pick<StoredPlanMessageMedia, 'file' | 'sha256' | 'bytes'>): Buffer {
+  const gone = (): PlanError => new PlanError('media_gone', 'This file is gone from the plan.');
+  const root = plansRoot(dataDir);
+  for (const path of [root, join(root, planKey(planId)), planOwnerMediaDir(dataDir, planId)]) {
+    try {
+      const stat = lstatSync(path);
+      if (!stat.isDirectory() || stat.isSymbolicLink()) throw new Error('not a plain folder');
+    } catch {
+      throw gone();
+    }
+  }
+  let fd: number;
+  try {
+    fd = openSync(join(planOwnerMediaDir(dataDir, planId), media.file), fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW);
+  } catch {
+    throw gone();
+  }
+  try {
+    const stat = fstatSync(fd);
+    if (!stat.isFile() || stat.size !== media.bytes) throw gone();
+    const bytes = Buffer.alloc(media.bytes);
+    let offset = 0;
+    while (offset < bytes.length) {
+      const read = readSync(fd, bytes, offset, bytes.length - offset, offset);
+      if (read === 0) break;
+      offset += read;
+    }
+    if (offset !== bytes.length || createHash('sha256').update(bytes).digest('hex') !== media.sha256) throw gone();
+    return bytes;
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/** Serve one owner attachment with its fixed type and the same locks as a
+ * picture route: nothing in it loads or runs, wherever it is opened. */
+export function serveOwnerMedia(res: ServerResponse, media: Pick<PlanMessageMedia, 'mediaType'>, bytes: Buffer): void {
+  res.writeHead(200, {
+    'content-type': media.mediaType,
+    'content-length': String(bytes.length),
+    'cache-control': 'private, no-store',
+    'x-content-type-options': 'nosniff',
+    'content-security-policy': "default-src 'none'; sandbox",
+    'cross-origin-resource-policy': 'same-origin',
+  });
+  res.end(bytes);
 }
 
 /** The picture route's body, raw: refused past its cap, drained so the

@@ -266,6 +266,24 @@ export const PANTRY_BUILD: Readonly<Record<string, unknown>> = {
   ],
 };
 
+/** Pantry Pal with no repository yet (#693, docs/PLAN-ROOM.md, "A plan
+ * without a repository"): GC creates pantry-pal when the owner approves, and
+ * the first heist sets it up; every other heist waits on it. */
+export const PANTRY_NEW_REPO_BUILD: Readonly<Record<string, unknown>> = {
+  heists: [
+    {
+      key: 'set-up',
+      title: 'Set up the repository',
+      goal: 'The new repository gets its test runner, a first test, and CI that runs the tests on every pull request, so each heist after it can be checked.',
+      verify: 'CI runs the first test on this pull request, and it passes.',
+      covers: [],
+    },
+    ...(PANTRY_BUILD['heists'] as readonly Record<string, unknown>[]).map((heist) => (heist['after'] === undefined
+      ? { ...heist, after: ['set-up'], because: 'it needs the repository set up, with its tests and CI' }
+      : heist)),
+  ],
+};
+
 /** Pantry Pal's build plan in one heist: the smallest the waves view draws. */
 export const PANTRY_ONE_HEIST_BUILD: Readonly<Record<string, unknown>> = {
   heists: [{
@@ -361,6 +379,12 @@ export function pantryPalAgreedDocument(): Record<string, unknown> {
     },
     build: PANTRY_BUILD,
   };
+}
+
+/** Pantry Pal agreed, with no repository yet: its build starts by setting
+ * one up. */
+export function pantryPalNewRepoDocument(): Record<string, unknown> {
+  return { ...pantryPalAgreedDocument(), build: PANTRY_NEW_REPO_BUILD };
 }
 
 export const PANTRY_AGREED: PlanExample = {

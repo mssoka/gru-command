@@ -320,17 +320,18 @@ describe('a board snapshot over the live shape is bounded', () => {
       const one = measure(spy, () => oneEach.engine.snapshot());
       const five = measure(spy, () => fiveEach.engine.snapshot());
 
-      // 38 statements: one batched read per relation (jobs, agents, children,
+      // 39 statements: one batched read per relation (jobs, agents, children,
       // rounds, lens states, worktrees, specialist starts), the bounded
       // notification/decision/event pages, the mailbox's cached reads, and
-      // the PLANS band's one read of the plans in planning (#693: one plan
-      // in the first fixture, five in the second, so a read per plan would
-      // move it). The
+      // the PLANS band's one read of the plans in planning plus its one
+      // batched read of their newest repository-creation failures
+      // (`latestPlanRepoFailuresOf`, #693: one plan in the first fixture,
+      // five in the second, so a read per plan would move it). The
       // number must NOT move when each of the 1 157 jobs gains four more rounds
       // and four more lanes — that is the per-job round/lane/specialist-start
       // fan-out (9 256 of the base commit's 9 289 statements over this fixture,
       // and more with every round) staying gone.
-      expect(one).toHaveLength(38);
+      expect(one).toHaveLength(39);
       expect(five).toHaveLength(one.length);
       expect(oneEach.engine.snapshot().plans).toHaveLength(1);
       expect(fiveEach.engine.snapshot().plans).toHaveLength(5);

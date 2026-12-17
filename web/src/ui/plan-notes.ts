@@ -36,9 +36,11 @@ import {
   trayStatus,
   unreadableWords,
   type NoteTone,
+  pictureNotePlace,
   type PlanNoteJson,
   type PlanNotePart,
 } from '../lib/plan-notes.js';
+import type { PlanPictureJson } from '../lib/plan-client.js';
 import { el, holdButton } from './dom.js';
 
 /** Where a new note goes, before the owner writes it. */
@@ -508,6 +510,7 @@ export class NotesTray {
   private readonly status: HTMLElement;
   private readonly unreadable: HTMLElement;
   private notes: readonly PlanNoteJson[] = [];
+  private pictures: readonly PlanPictureJson[] = [];
   private unreadableCount = 0;
   private writable = false;
   private editing: { readonly id: string; text: string } | null = null;
@@ -525,6 +528,7 @@ export class NotesTray {
     private readonly showWords: (id: string) => boolean,
     private readonly itemWords: (part: NoteItemPart, key: string) => string | undefined,
     private readonly closedBy: ClosedBy,
+    private readonly pictureFigure?: (place: string, refs: readonly string[], label?: string) => HTMLElement,
   ) {
     this.root = el('section', 'plan-notes');
     this.root.setAttribute('aria-labelledby', 'plan-notes-title');
@@ -543,10 +547,11 @@ export class NotesTray {
   /** The notes as the plan reads now; `writable` is false on an archived
    * plan, which keeps its notes to read; `unreadable` counts the notes an
    * event this version of GC cannot read left out. */
-  update(notes: readonly PlanNoteJson[], writable: boolean, unreadable = 0): void {
+  update(notes: readonly PlanNoteJson[], writable: boolean, unreadable = 0, pictures: readonly PlanPictureJson[] = []): void {
     this.notes = notes;
     this.writable = writable;
     this.unreadableCount = unreadable;
+    this.pictures = pictures;
     if (this.editing !== null && !notes.some((note) => note.id === this.editing?.id && note.status === 'draft')) this.editing = null;
     this.draw();
   }
@@ -614,33 +619,45 @@ export class NotesTray {
     item.tabIndex = -1;
     const chip = noteChip(note.status, this.writable);
     const head = el('div', 'plan-note__head');
-    const onCard = note.on.part === 'card';
-    head.append(el('span', CHIP_CLASS[chip.tone], chip.label), el('span', 'plan-note__place', notePlace(note.on.part, note.on.key)));
-    // One of several: its words, or a heist's title, say which.
-    const one = note.on.part !== 'card' && isNoteItemPart(note.on.part) ? this.itemWords(note.on.part, note.on.key) ?? null : undefined;
-    if (onCard) head.append(el('q', 'plan-note__item', note.on.quote ?? note.on.key));
-    else if (one !== undefined) head.append(one === null ? el('span', 'plan-note__whole', 'no longer in the latest version') : el('q', 'plan-note__item', one));
-    if (onCard) {
-      // The card's question is quoted in the head; there are no Blueprint words to show.
-    } else if (note.on.quote !== null && note.status !== 'draft' && note.status !== 'sent') {
-      // A closed note's words are not marked in the text: only quoted here.
-      head.append(el('mark', 'plan-note__mark plan-note__mark--still', note.on.quote));
-    } else if (note.on.quote !== null) {
-      const words = el('button', 'plan-note__words');
-      words.type = 'button';
-      words.dataset['focus'] = `words:${note.id}`;
-      words.setAttribute('aria-label', `Show “${note.on.quote}” in the Blueprint`);
-      words.append(el('mark', 'plan-note__mark plan-note__mark--still', note.on.quote));
-      words.addEventListener('click', () => {
-        if (this.showWords(note.id)) return;
-        this.errors.set(note.id, 'These words are not in the latest version any more.');
-        this.draw();
-      });
-      head.append(words);
-    } else if (one === undefined) {
-      head.append(el('span', 'plan-note__whole', 'the whole part'));
+    head.append(el('span', CHIP_CLASS[chip.tone], chip.label));
+    if (note.on.part === 'picture') {
+      const version = note.on.picture?.version;
+      const picture = this.pictures.find((candidate) => candidate.key === note.on.key && candidate.version === version);
+      head.append(el('span', 'plan-note__place', pictureNotePlace(note, picture?.title)));
+      if (this.pictureFigure !== undefined && version !== undefined) {
+        const figure = this.pictureFigure(`note:${note.id}`, [`${note.on.key}@${version}`], picture?.title ?? note.on.key);
+        figure.classList.add('plan-note__picture');
+        item.append(head, figure);
+      } else item.append(head);
+    } else {
+      const onCard = note.on.part === 'card';
+      head.append(el('span', 'plan-note__place', notePlace(note.on.part, note.on.key)));
+      // One of several: its words, or a heist's title, say which.
+      const one = note.on.part !== 'card' && isNoteItemPart(note.on.part) ? this.itemWords(note.on.part, note.on.key) ?? null : undefined;
+      if (onCard) head.append(el('q', 'plan-note__item', note.on.quote ?? note.on.key));
+      else if (one !== undefined) head.append(one === null ? el('span', 'plan-note__whole', 'no longer in the latest version') : el('q', 'plan-note__item', one));
+      if (onCard) {
+        // The card's question is quoted in the head; there are no Blueprint words to show.
+      } else if (note.on.quote !== null && note.status !== 'draft' && note.status !== 'sent') {
+        // A closed note's words are not marked in the text: only quoted here.
+        head.append(el('mark', 'plan-note__mark plan-note__mark--still', note.on.quote));
+      } else if (note.on.quote !== null) {
+        const words = el('button', 'plan-note__words');
+        words.type = 'button';
+        words.dataset['focus'] = `words:${note.id}`;
+        words.setAttribute('aria-label', `Show “${note.on.quote}” in the Blueprint`);
+        words.append(el('mark', 'plan-note__mark plan-note__mark--still', note.on.quote));
+        words.addEventListener('click', () => {
+          if (this.showWords(note.id)) return;
+          this.errors.set(note.id, 'These words are not in the latest version any more.');
+          this.draw();
+        });
+        head.append(words);
+      } else if (one === undefined) {
+        head.append(el('span', 'plan-note__whole', 'the whole part'));
+      }
+      item.append(head);
     }
-    item.append(head);
     if (this.editing?.id === note.id) {
       item.append(this.editor(note));
     } else {
@@ -717,8 +734,10 @@ export class NotesTray {
     const at = this.notes.findIndex((candidate) => candidate.id === note.id);
     const next = this.notes[at + 1]?.id ?? this.notes[at - 1]?.id ?? null;
     const takeBack = (): void => { void this.run(note.id, () => this.actions.withdraw(note.id), next); };
-    // A note from the Challenge or Research keeps the words it came with: no Change.
-    if (note.status === 'draft' && note.finding === null && note.research === null) {
+    // A note from the Challenge or Research keeps the words it came with: no
+    // Change; a fixed picture reaction (Yes, like this / Not this) is the owner's tap.
+    const fixedReaction = note.on.part === 'picture' && note.on.picture?.reaction !== 'change';
+    if (note.status === 'draft' && note.finding === null && note.research === null && !fixedReaction) {
       button('Change', 'change', () => {
         this.editing = { id: note.id, text: note.text };
         this.errors.delete(note.id);

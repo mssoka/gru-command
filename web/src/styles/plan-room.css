@@ -466,3 +466,84 @@ body.plan-deck-open { overflow: hidden; }
 }
 
 .plan-side__conflicts-waiting { margin: 8px 0 0; font-size: 13px; line-height: 1.4; color: var(--muted); }
+/* The owner's own picture or clip in the composer and in the conversation
+   (#693 phase 5 part 2). */
+.plan-talk__compose {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  border-radius: var(--radius-md);
+}
+
+.plan-talk__compose--drag { outline: 3px dashed var(--work); outline-offset: 3px; }
+
+.plan-talk__compose-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 8px;
+  align-items: end;
+}
+
+.plan-talk__attach { min-height: 44px; padding: 6px 12px; font-size: 13px; }
+.plan-talk__pending[hidden] { display: none; }
+.plan-talk__pending-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.plan-talk__pending-kind { font-size: 12px; }
+.plan-talk__chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  padding: 4px 6px 4px 4px;
+  border: var(--outline-thin);
+  border-radius: var(--radius-sm);
+  background: var(--card);
+  color: var(--ink);
+  font-size: 13px;
+}
+.plan-talk__chip-thumb {
+  width: 44px;
+  height: 44px;
+  object-fit: cover;
+  border-radius: 6px;
+  border: var(--outline-thin);
+  flex: none;
+}
+.plan-talk__chip-words { min-width: 0; overflow-wrap: anywhere; }
+.plan-talk__chip-remove { padding: 4px 10px; font-size: 12px; }
+
+.plan-msg__media { margin: 8px 0 0; display: grid; gap: 4px; max-width: 100%; }
+.plan-msg__media-box {
+  max-width: min(100%, 320px);
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+  background: var(--card);
+  border: var(--outline-thin);
+  color: var(--muted);
+  font-size: 12px;
+  padding: 8px;
+}
+.plan-msg__media-img,
+.plan-msg__media-video {
+  display: block;
+  max-width: 100%;
+  max-height: 320px;
+  width: auto;
+  height: auto;
+  border-radius: 4px;
+  background: var(--paper);
+}
+.plan-msg__media-cap { font-size: 11px; color: var(--muted); overflow-wrap: anywhere; }
+.plan-msg__media-gone { font-size: 12px; color: var(--muted); }
+
+@media (max-width: 640px), (pointer: coarse) {
+  .plan-talk__attach,
+  .plan-talk__send,
+  .plan-talk__chip-remove { min-height: 44px; }
+}
+

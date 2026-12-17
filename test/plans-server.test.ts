@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { lstatSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -12,7 +12,9 @@ import { LedgerDb } from '../src/ledger/db.js';
 import { PLAN_BLUEPRINT_MAX_CHARS, PlanError } from '../src/ledger/plans.js';
 import { BLUEPRINT_SECTION_MAX_CHARS } from '../src/plans/blueprint-doc.js';
 import { createPlanner } from '../src/plans/planner.js';
-import { createPlanServer, PLAN_MAX_BODY_BYTES, PLAN_STREAM_PING_MS, type PlanServerLedger } from '../src/plans/server.js';
+import { createPlanServer, PLAN_MAX_BODY_BYTES, PLAN_MESSAGE_BODY_MAX_BYTES, PLAN_STREAM_PING_MS, type PlanServerLedger } from '../src/plans/server.js';
+import { planKey, planOwnerMediaDir } from '../src/plans/picture-store.js';
+import { minimalPng, minimalWebm } from './helpers/images.js';
 import type { AgentHandle, PromptTurnVerdict, RuntimeEventListener } from '../src/runtime/types.js';
 
 /**
@@ -126,6 +128,7 @@ async function fixture(options: { token?: string; ledger?: (real: LedgerApi) => 
   const planner = createPlanner({
     ledger: real, bus, slot: { ensure: async () => session as unknown as AgentHandle },
     ops: () => ({ baseUrl: 'http://127.0.0.1:7665', configPath: '/srv/gru/config.toml' }),
+    dataDir: dir,
   });
   let pages = 0;
   const stopped: string[] = [];
@@ -133,7 +136,7 @@ async function fixture(options: { token?: string; ledger?: (real: LedgerApi) => 
     config: { auth: { token }, managedRepos: ['pantry'], dataDir: dir },
     ledger: options.ledger === undefined ? real : options.ledger(real),
     planner: {
-      say: (id, value) => planner.say(id, value),
+      say: (id, value, writeMedia) => planner.say(id, value, writeMedia),
       sendNotes: (id, value) => planner.sendNotes(id, value),
       retry: (id) => { planner.retry(id); },
       turnOf: (id) => (options.fenced === true ? planner.turnOf(id) : { state: 'thinking', partial: '' }),
@@ -241,7 +244,7 @@ async function fixture(options: { token?: string; ledger?: (real: LedgerApi) => 
     };
     return { response, events, until, raw: () => text, done, stop: () => { abort.abort(); return done; } };
   };
-  return { call, newPlan, listen, unclaimed, logs, contentTypes, ledger: real, planner, session, plans, pages: () => pages, stopped };
+  return { call, newPlan, listen, unclaimed, logs, contentTypes, ledger: real, planner, session, plans, pages: () => pages, stopped, dir, base };
 }
 
 const dataCard = {
@@ -517,6 +520,90 @@ describe('plan routes', () => {
     });
     expect(await call('POST', `/api/plans/${id}/blueprint`, { body: 'x'.repeat(PLAN_MAX_BODY_BYTES * 3) })).toMatchObject({ status: 413, body: { error: 'body_too_large' } });
     expect(((await call('GET', `/api/plans/${id}`)).body['plan'] as { blueprintRevision: number }).blueprintRevision).toBe(1);
+  });
+
+  it('stores an owner picture or clip safely on a message, serves it back with locks, and refuses bad, oversized, full or archived uploads', async () => {
+    const { call, newPlan, dir, base, ledger } = await fixture();
+    expect(PLAN_MESSAGE_BODY_MAX_BYTES).toBe(14 * 1024 * 1024);
+    const id = await newPlan();
+    const png = minimalPng();
+    const sent = await call('POST', `/api/plans/${id}/messages`, { text: '', media: { content_base64: png.toString('base64'), name: 'shelf.png' } });
+    expect(sent.status).toBe(202);
+    const message = sent.body['message'] as { id: number; body: string; media: Record<string, unknown> };
+    expect(message).toMatchObject({
+      body: '', media: { kind: 'picture', mediaType: 'image/png', bytes: png.length, name: 'shelf.png', addedBy: 'owner', at: expect.any(String) },
+    });
+    expect(Object.keys(message.media).sort()).toEqual(['addedBy', 'at', 'bytes', 'height', 'kind', 'mediaType', 'name', 'width']);
+    const listed = await call('GET', `/api/plans/${id}/messages`);
+    expect((listed.body['messages'] as { media?: unknown }[])[0]?.media).toEqual(message.media);
+    const served = await fetch(`${base}/api/plans/${id}/messages/${message.id}/media`, { headers: { authorization: `Bearer ${TOKEN}` } });
+    expect([served.status, served.headers.get('content-type'), served.headers.get('x-content-type-options'), served.headers.get('content-security-policy')]).toEqual([
+      200, 'image/png', 'nosniff', "default-src 'none'; sandbox",
+    ]);
+    expect(Buffer.from(await served.arrayBuffer()).equals(png)).toBe(true);
+    const folder = planOwnerMediaDir(dir, id);
+    expect(folder).toBe(join(dir, 'plans', planKey(id), 'owner-media'));
+    for (const path of [join(dir, 'plans'), join(dir, 'plans', planKey(id)), folder]) expect(lstatSync(path).mode & 0o777).toBe(0o700);
+    const files = readdirSync(folder);
+    expect(files).toHaveLength(1);
+    expect(files[0]).toMatch(/^o-[0-9a-f-]{36}\.png$/u);
+    expect(lstatSync(join(folder, files[0]!)).mode & 0o777).toBe(0o600);
+    // A clip is stored and served the same way; the planner is told of it later.
+    const webm = minimalWebm();
+    const clip = await call('POST', `/api/plans/${id}/messages`, { media: { content_base64: webm.toString('base64'), name: 'walk.webm' } });
+    expect(clip.status).toBe(202);
+    expect((clip.body['message'] as { media: Record<string, unknown> }).media).toMatchObject({ kind: 'clip', mediaType: 'video/webm', bytes: webm.length, name: 'walk.webm' });
+    const clipServed = await fetch(`${base}/api/plans/${id}/messages/${(clip.body['message'] as { id: number }).id}/media`, { headers: { authorization: `Bearer ${TOKEN}` } });
+    expect([clipServed.status, clipServed.headers.get('content-type')]).toEqual([200, 'video/webm']);
+    expect(Buffer.from(await clipServed.arrayBuffer()).equals(webm)).toBe(true);
+    // Altered same-size bytes are caught by the stored hash, and a link is
+    // refused without following it (O_NOFOLLOW).
+    const beforeTamper = readdirSync(folder);
+    const tamperId = (await call('POST', `/api/plans/${id}/messages`, { media: { content_base64: png.toString('base64'), name: 'tamper.png' } })).body['message'] as { id: number };
+    const tamperFile = readdirSync(folder).find((file) => !beforeTamper.includes(file))!;
+    const altered = Buffer.from(png);
+    altered[altered.length - 1] = altered[altered.length - 1]! ^ 0xff;
+    expect(altered.length).toBe(png.length);
+    writeFileSync(join(folder, tamperFile), altered);
+    expect((await fetch(`${base}/api/plans/${id}/messages/${tamperId.id}/media`, { headers: { authorization: `Bearer ${TOKEN}` } })).status).toBe(410);
+    unlinkSync(join(folder, tamperFile));
+    symlinkSync(join(folder, files[0]!), join(folder, tamperFile));
+    expect((await fetch(`${base}/api/plans/${id}/messages/${tamperId.id}/media`, { headers: { authorization: `Bearer ${TOKEN}` } })).status).toBe(410);
+    // A changed or missing file is never served.
+    unlinkSync(join(folder, files[0]!));
+    expect((await fetch(`${base}/api/plans/${id}/messages/${message.id}/media`, { headers: { authorization: `Bearer ${TOKEN}` } })).status).toBe(410);
+    const remaining = readdirSync(folder).sort();
+    // Refusals are plain and named, nothing written for them.
+    expect((await call('POST', `/api/plans/${id}/messages`, { text: 'x', media: { content_base64: Buffer.from('<svg/>').toString('base64') } })).body)
+      .toMatchObject({ error: 'media_unsupported', detail: 'that file is not a picture or clip GC can use: send a PNG, JPEG, GIF or WebP picture, or a WebM or MP4 clip' });
+    expect((await call('POST', `/api/plans/${id}/messages`, { text: 'x', media: { content_base64: 'not base64' } })).body)
+      .toMatchObject({ error: 'plan_invalid', detail: 'message media.content_base64 is not base64' });
+    expect((await call('POST', `/api/plans/${id}/messages`, { text: 'x', media: { content_base64: Buffer.alloc(10_000_001).toString('base64') } })).body)
+      .toMatchObject({ error: 'media_too_large' });
+    expect((await call('POST', `/api/plans/${id}/messages`, { text: 'x', extra: 1 })).body).toMatchObject({ error: 'plan_invalid' });
+    expect((await call('GET', `/api/plans/${id}/messages/0/media`)).body).toMatchObject({ error: 'plan_invalid' });
+    expect((await call('POST', `/api/plans/${id}/messages`, { text: [], media: { content_base64: png.toString('base64') } })).body)
+      .toMatchObject({ error: 'plan_invalid', detail: 'message text must be a string' });
+    expect(readdirSync(folder).sort()).toEqual(remaining);
+    // The plan holds 40 owner attachments; the 41st is refused by name.
+    const capPlan = await newPlan();
+    const write = (extension: string) => ({ file: `o-00000000-0000-4000-8000-${String(capPlan.length).padStart(12, '0')}.${extension}`, sha256: 'a'.repeat(64) });
+    for (let at = 0; at < 40; at += 1) {
+      ledger.addPlanOwnerMessage(capPlan, { text: `File ${at}.`, media: { content_base64: png.toString('base64') } }, undefined, write);
+    }
+    const full = (() => {
+      try {
+        ledger.addPlanOwnerMessage(capPlan, { text: 'One more.', media: { content_base64: png.toString('base64') } }, undefined, write);
+      } catch (error) {
+        return error as PlanError;
+      }
+      throw new Error('expected a refusal');
+    })();
+    expect([full.code, full.message]).toEqual(['media_full', `this plan holds 40 pictures and clips from you, as many as it holds: reuse one in a new plan, or ask Margo to draw it`]);
+    // An archived plan takes no uploads.
+    const archived = await newPlan();
+    await call('POST', `/api/plans/${archived}/archive`);
+    expect((await call('POST', `/api/plans/${archived}/messages`, { text: 'x', media: { content_base64: png.toString('base64') } })).body).toMatchObject({ error: 'plan_archived' });
   });
 
   it('claims only its own prefix', async () => {
@@ -953,9 +1040,10 @@ describe('plan routes', () => {
       '    intake,',
       '    approval: intakeApproval,',
       '    pipeline,',
-      '    repoPath: (name) => managedRepoPathByName(config.workspaceRoot, config.managedRepos, name),',
+      '    repoPath: live.repoPath,',
       '    busy: () => plannerBusy(),',
       "    notify: (row) => { notifications.post({ id: row.id, kind: 'plan-build-approved', routing: 'fyi', severity: 'info', title: row.title }); },",
+      '    newRepo,',
       // Two comment lines, taken out, leave their indentation.
       '    ',
       '    ',
@@ -968,6 +1056,23 @@ describe('plan routes', () => {
       '',
     ].join('\n'));
     expect(main).not.toContain('finishInterrupted');
+    // GC creates a plan's repository with the real CLIs and git, writes
+    // config.toml as the defaults step does, and manages it at once.
+    expect(main).toContain([
+      '',
+      '  const newRepo = createNewRepoService({',
+      '    workspaceRoot: config.workspaceRoot,',
+      '    managedRepos: live.names,',
+      '    gh: defaultGhRunner(),',
+      "    glab: defaultGhRunner('glab'),",
+      '    git: defaultGitRunner(),',
+      '    configProblem: (name) => managedRepoAddProblem(configPathFor(config.instanceDir), name),',
+      '    addToConfig: (name) => addManagedRepo(configPathFor(config.instanceDir), name, {',
+      '      guard: (next) => assertWorktreeListenPort({ checkoutRoot: defaultPackageRoot(), port: next.server.port, env: process.env }),',
+      '    }),',
+      '    manage: live.add,',
+      '  });',
+    ].join('\n'));
     // The whole statement at its own indentation: a commented-out or nested line does not match.
     expect(main).toContain([
       '',
@@ -981,6 +1086,7 @@ describe('plan routes', () => {
       '    },',
       '    buildLimits: (planId) => buildHandoff.limits(planId),',
       '    pendingConflictPlans: () => ledger.plansWithPendingConflictTurns(),',
+      '    dataDir: config.dataDir,',
       '    log: (level, msg, fields) => logger.log(level, msg, fields),',
       '  });',
       '  plannerBusy = () => planner.busy();',
@@ -991,6 +1097,7 @@ describe('plan routes', () => {
       '',
       '  const planServer = createPlanServer({',
       '    config,',
+      '    isManagedRepo: live.has,',
       '    ledger,',
       '    planner,',
       '    helpers: planHelpers,',
@@ -1105,6 +1212,7 @@ function plansOf(ledger: LedgerApi): PlanServerLedger {
     sortPlanResearch: (id, run, value) => ledger.sortPlanResearch(id, run, value),
     addPlanPicture: (id, key, input, write) => ledger.addPlanPicture(id, key, input, write),
     getPlanPicture: (id, key, version) => ledger.getPlanPicture(id, key, version),
+    getPlanMessageMedia: (id, messageId) => ledger.getPlanMessageMedia(id, messageId),
     showPlanPictures: (id, value) => ledger.showPlanPictures(id, value),
   };
 }

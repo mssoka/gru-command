@@ -79,3 +79,13 @@ export function reviewDiffEnv(base: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const { GIT_DIFF_OPTS: _ignored, ...env } = base;
   return env;
 }
+
+/** GC's own git identity: the author and committer of every commit GC makes
+ * itself (a lane's snapshot, a new repository's README). Never the owner's,
+ * never made up per use. */
+export const GC_GIT_IDENTITY = {
+  GIT_AUTHOR_NAME: 'Gru Command',
+  GIT_AUTHOR_EMAIL: 'gru-command@localhost',
+  GIT_COMMITTER_NAME: 'Gru Command',
+  GIT_COMMITTER_EMAIL: 'gru-command@localhost',
+} as const;

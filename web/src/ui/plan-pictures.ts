@@ -30,7 +30,9 @@
 
 import { DRAWING_LARGE_WIDTH, DRAWING_SHOWN_WIDTH } from '../../../src/plans/drawing.js';
 import { findPicture } from '../../../src/plans/pictures.js';
-import { PlanClientError, type PlanPictureJson, type PlanPictureTheme } from '../lib/plan-client.js';
+import { PLAN_PICTURE_REACTION_TEXT, type PlanNote } from '../../../src/plans/notes.js';
+import { PlanClientError, type PlanNoteJson, type PlanNoteOnInputJson, type PlanPictureJson, type PlanPictureTheme } from '../lib/plan-client.js';
+import { noteRefusal } from '../lib/plan-notes.js';
 import { el } from './dom.js';
 import { openModal, type ModalHandle } from './modal.js';
 import '../styles/plan-pictures.css';
@@ -49,6 +51,21 @@ export interface PictureShelfOptions {
   readonly load: (planId: string, key: string, version: number, theme: PlanPictureTheme) => Promise<Blob>;
   /** The document the figures go in; the page's own by default. */
   readonly doc?: Document;
+  /** The owner's notes on the plan, to show pins and reactions on a
+   * picture (the latest view's notes). Without it none are shown. */
+  readonly notes?: (planId: string) => readonly PlanNoteJson[];
+  /** Put a picture reaction in the owner's tray (no turn). */
+  readonly addPictureNote?: (planId: string, text: string, on: PlanNoteOnInputJson) => Promise<void>;
+  /** Whether reactions are offered on a picture at this place (not on a
+   * card, not on an archived plan or an earlier version). */
+  readonly canReact?: (planId: string, place: string) => boolean;
+  /** The latest Blueprint revision a picture note goes on. */
+  readonly revision?: (planId: string) => number;
+  /** Bring a note into view in the tray (a pin marker pressed). */
+  readonly showNote?: (planId: string, noteId: string) => void;
+  /** Why reactions are off for this picture, in the owner's words (an
+   * archived plan, say), when `canReact` says no. */
+  readonly reactOffWords?: (planId: string, place: string, picture: PlanPictureJson) => string;
 }
 
 /** Where a figure is shown: a card, an option, a section or a reply. Two
@@ -73,6 +90,23 @@ export interface PictureTile {
 }
 
 type Loaded = { readonly blob: Blob } | { readonly error: string; readonly code: string; readonly status: number | null };
+
+interface ReactionUi {
+  readonly area: HTMLElement;
+  readonly off: HTMLElement;
+  readonly group: HTMLElement;
+  readonly like: HTMLButtonElement;
+  readonly not: HTMLButtonElement;
+  readonly change: HTMLButtonElement;
+  readonly pinBox: HTMLElement;
+  readonly hint: HTMLElement;
+  readonly input: HTMLTextAreaElement;
+  readonly acts: HTMLElement;
+  readonly add: HTMLButtonElement;
+  readonly cancel: HTMLButtonElement;
+  readonly status: HTMLElement;
+  readonly error: HTMLElement;
+}
 
 /** What the owner reads when a picture cannot be shown: no keys, versions,
  * paths, HTTP status or browser text. */
@@ -131,7 +165,7 @@ export class PlanPictureShelf {
   private theme: PlanPictureTheme;
   private disposed = false;
 
-  constructor(private readonly options: PictureShelfOptions) {
+  constructor(readonly options: PictureShelfOptions) {
     this.doc = options.doc ?? document;
     this.view = this.doc.defaultView;
     this.theme = this.readTheme();
@@ -170,6 +204,12 @@ export class PlanPictureShelf {
     }
     figure.refresh();
     return figure;
+  }
+
+  /** Draw every figure again: a plan read brought new notes or pins. */
+  refreshAll(): void {
+    if (this.disposed) return;
+    for (const figure of this.figures.values()) figure.refresh();
   }
 
   /** Forget the figures of every plan but `planId` (the page moved on). */
@@ -277,6 +317,20 @@ class PictureFigure {
   /** Each stage's current object URL and how to release it. */
   private readonly media = new Map<HTMLElement, { readonly cleanup: () => void }>();
   private large: { readonly modal: ModalHandle; readonly paint: () => void } | null = null;
+  private largeStage: HTMLElement | null = null;
+  private reactionArea: HTMLElement | null = null;
+  private resizeObserver: ResizeObserver | null = null;
+  private reactionUi: ReactionUi | null = null;
+  /** A spot being placed in the large view, before it is added as a note. */
+  private pinPreview: { readonly x: number; readonly y: number } | null = null;
+  private pinCursor: { readonly x: number; readonly y: number } | null = null;
+  private reactionKey = '';
+  private pinMode = false;
+  private pendingSpot: { readonly x: number; readonly y: number } | null = null;
+  private reactionText = '';
+  private reactionStatus = '';
+  private reactionError = '';
+  private reactionBusy = false;
 
   constructor(private readonly shelf: PlanPictureShelf, private readonly options: PictureFigureOptions, private readonly id: string, private readonly tile = false) {
     const several = options.refs.length > 1;
@@ -293,6 +347,11 @@ class PictureFigure {
       this.root = el('figure', several ? 'plan-fig plan-fig--flip' : 'plan-fig');
       this.stage = el('div', 'plan-fig__stage');
     }
+    const ResizeObserverCtor = this.shelf.document.defaultView?.ResizeObserver;
+    this.resizeObserver = ResizeObserverCtor === undefined || ResizeObserverCtor === null
+      ? null
+      : new ResizeObserverCtor(() => this.refreshPinPositions());
+    this.resizeObserver?.observe(this.stage);
     this.root.dataset['place'] = options.place;
     this.root.dataset['refs'] = options.refs.join(',');
     this.title = el('span', 'plan-fig__title');
@@ -347,7 +406,20 @@ class PictureFigure {
     this.stopped = true;
     this.stopPlay();
     this.large?.modal.close();
+    this.resizeObserver?.disconnect();
+    this.resizeObserver = null;
     for (const stage of [...this.media.keys()]) this.release(stage);
+  }
+
+  /** Keep every figure's pins over its picture's drawn area after any size
+   * change: viewport resize, rotation, zoom or a theme/font change. */
+  private refreshPinPositions(): void {
+    if (this.stopped) return;
+    for (const stage of [this.stage, this.largeStage]) {
+      if (stage === null || !stage.isConnected) continue;
+      const media = stage.querySelector('img, video');
+      if (media !== null) this.placePins(stage, media);
+    }
   }
 
   /** Release a stage's object URL (and image listeners) before it changes. */
@@ -441,9 +513,13 @@ class PictureFigure {
     this.title.textContent = picture.title;
     // In a tile nothing else names the picture: its title leads.
     description.textContent = this.tile && !large ? `${picture.title}. ${pictureDescription(picture)}` : pictureDescription(picture);
-    // Already showing it, in this theme: a redraw of the page changes nothing.
+    // Already showing it, in this theme: a redraw of the page changes nothing
+    // about the picture, but its notes' pins may have changed.
     const shownAs = `${ref}|${picture.kind === 'drawing' ? this.shelf.themeNow : 'file'}`;
-    if (stage.dataset['shown'] === shownAs) return;
+    if (stage.dataset['shown'] === shownAs) {
+      this.decorateStage(stage, picture, large);
+      return;
+    }
     const flipped = stage.dataset['shown'] !== undefined && stage.dataset['shown'].split('|')[0] !== ref;
     stage.dataset['shown'] = shownAs;
     const token = (this.painted.get(stage) ?? 0) + 1;
@@ -502,9 +578,396 @@ class PictureFigure {
       shown.set(url);
       // The old picture stays until the new one is here: no blank between.
       stage.replaceChildren(shown.node);
+      this.decorateStage(stage, picture, large, shown.node);
+      shown.node.addEventListener('load', () => this.placePins(stage, shown.node));
+      shown.node.addEventListener('loadedmetadata', () => this.placePins(stage, shown.node));
       // Moving only when the owner flips, and never through transparency.
       if (flipped && !reducedMotion()) shown.node.classList.add('plan-fig__in');
     });
+  }
+
+  /** Pins of this picture version's spot notes, drawn over the picture;
+   * never inside a card tile or a card's picture. */
+  private decorateStage(stage: HTMLElement, picture: PlanPictureJson, large: boolean, mediaEl?: Element): void {
+    if (this.tile && !large) return;
+    const planId = this.options.planId;
+    const place = this.options.place;
+    if (place.startsWith('card:') || place.startsWith('option:')) return;
+    this.resizeObserver?.observe(stage);
+    const mediaForObserver = mediaEl ?? stage.querySelector('img, video') ?? undefined;
+    if (mediaForObserver !== undefined) this.resizeObserver?.observe(mediaForObserver);
+    const notes = (this.shelf.options.notes?.(planId) ?? []).filter((note) =>
+      note.on.part === 'picture' && note.on.key === picture.key && note.on.picture?.version === picture.version && note.on.picture.spot !== null);
+    const preview = this.pinPreview;
+    if (notes.length === 0 && preview === null) {
+      stage.querySelector('.plan-fig__pins')?.remove();
+      return;
+    }
+    let layer = stage.querySelector<HTMLElement>('.plan-fig__pins');
+    if (layer === null) {
+      layer = el('div', 'plan-fig__pins');
+      stage.append(layer);
+    }
+    layer.replaceChildren();
+    for (const note of notes) {
+      const spot = note.on.picture?.spot;
+      if (spot === null || spot === undefined) continue;
+      const button = el('button', `plan-fig__pin plan-fig__pin--${note.on.picture?.reaction ?? 'change'}`);
+      button.type = 'button';
+      button.dataset['spot'] = String(spot.number);
+      button.dataset['note'] = note.id;
+      button.style.left = `${spot.x * 100}%`;
+      button.style.top = `${spot.y * 100}%`;
+      button.textContent = String(spot.number);
+      const label = `Spot ${spot.number}: ${note.text}`;
+      button.setAttribute('aria-label', label);
+      button.title = label;
+      button.addEventListener('click', (event) => {
+        event.stopPropagation();
+        const show = (): void => { this.shelf.options.showNote?.(planId, note.id); };
+        if (this.large !== null) {
+          this.large.modal.close();
+          show();
+        } else show();
+      });
+      layer.append(button);
+    }
+    if (preview !== null) {
+      // Before it is added GC has not numbered it: a crosshair, never a
+      // guessed number that a withdraw or refusal would make wrong.
+      const node = el('span', 'plan-fig__pin plan-fig__pin--preview');
+      node.setAttribute('aria-hidden', 'true');
+      node.textContent = '+';
+      node.style.left = `${preview.x * 100}%`;
+      node.style.top = `${preview.y * 100}%`;
+      layer.append(node);
+    }
+    const media = mediaForObserver;
+    if (media !== undefined) this.placePins(stage, media);
+  }
+
+  /** The picture's own drawn area within its stage, never its letterbox:
+   * fractions are of the picture, as the owner sees it. */
+  private contentBox(stage: HTMLElement, mediaEl: Element): { readonly left: number; readonly top: number; readonly width: number; readonly height: number } | null {
+    const stageRect = stage.getBoundingClientRect();
+    const mediaRect = mediaEl.getBoundingClientRect();
+    if (stageRect.width === 0 || stageRect.height === 0 || mediaRect.width === 0 || mediaRect.height === 0) return null;
+    let naturalWidth = 0;
+    let naturalHeight = 0;
+    if (mediaEl instanceof HTMLImageElement) {
+      naturalWidth = mediaEl.naturalWidth;
+      naturalHeight = mediaEl.naturalHeight;
+    } else if (mediaEl instanceof HTMLVideoElement) {
+      naturalWidth = mediaEl.videoWidth;
+      naturalHeight = mediaEl.videoHeight;
+    }
+    let left = mediaRect.left - stageRect.left;
+    let top = mediaRect.top - stageRect.top;
+    let width = mediaRect.width;
+    let height = mediaRect.height;
+    const style = this.shelf.document.defaultView?.getComputedStyle(mediaEl);
+    if (naturalWidth > 0 && naturalHeight > 0 && style?.objectFit === 'contain') {
+      const scale = Math.min(width / naturalWidth, height / naturalHeight);
+      const drawnWidth = naturalWidth * scale;
+      const drawnHeight = naturalHeight * scale;
+      left += (width - drawnWidth) / 2;
+      top += (height - drawnHeight) / 2;
+      width = drawnWidth;
+      height = drawnHeight;
+    }
+    return { left, top, width, height };
+  }
+
+  /** Keep the pin layer over the picture's own drawn area. */
+  private placePins(stage: HTMLElement, mediaEl: Element): void {
+    const layer = stage.querySelector<HTMLElement>('.plan-fig__pins');
+    if (layer === null) return;
+    const box = this.contentBox(stage, mediaEl);
+    if (box === null) return;
+    layer.style.left = `${box.left}px`;
+    layer.style.top = `${box.top}px`;
+    layer.style.width = `${box.width}px`;
+    layer.style.height = `${box.height}px`;
+  }
+
+  /** The spot under a click on the picture, as fractions of its drawn
+   * content, or null when there is no picture showing yet. */
+  private spotAt(stage: HTMLElement, mediaEl: Element | null, clientX: number, clientY: number): { readonly x: number; readonly y: number } | null {
+    if (mediaEl === null) return null;
+    const box = this.contentBox(stage, mediaEl);
+    if (box === null) return null;
+    const stageRect = stage.getBoundingClientRect();
+    const left = stageRect.left + box.left;
+    const top = stageRect.top + box.top;
+    const x = Math.min(1, Math.max(0, (clientX - left) / box.width));
+    const y = Math.min(1, Math.max(0, (clientY - top) / box.height));
+    return { x: Number(x.toFixed(4)), y: Number(y.toFixed(4)) };
+  }
+
+  private pictureNotes(picture: PlanPictureJson): readonly PlanNote[] {
+    return (this.shelf.options.notes?.(this.options.planId) ?? []).filter((note) =>
+      note.on.part === 'picture' && note.on.key === picture.key && note.on.picture?.version === picture.version);
+  }
+
+  private currentPicture(): PlanPictureJson | undefined {
+    return this.shelf.pictureOf(this.options.planId, this.options.refs[this.index] ?? '');
+  }
+
+  private setPinStage(stage: HTMLElement | null, on: boolean): void {
+    if (stage === null) return;
+    if (on) {
+      stage.tabIndex = 0;
+      stage.setAttribute('role', 'group');
+      stage.setAttribute('aria-label', 'Place a spot on the picture: the arrow keys move it, Enter or Space places it');
+      stage.classList.add('plan-fig__stage--pinning');
+    } else {
+      stage.removeAttribute('tabindex');
+      stage.removeAttribute('role');
+      stage.removeAttribute('aria-label');
+      stage.classList.remove('plan-fig__stage--pinning');
+    }
+  }
+
+  /** The reaction controls are made once per open large view and updated in
+   * place: a read of the plan never rebuilds a focused button or the pin
+   * textarea, so typing and focus stay where they are. */
+  private ensureReactionUi(area: HTMLElement): ReactionUi {
+    if (this.reactionUi !== null && this.reactionUi.area === area) return this.reactionUi;
+    const off = el('p', 'plan-fig__react-off');
+    off.hidden = true;
+    const group = el('div', 'plan-fig__react');
+    group.setAttribute('role', 'group');
+    group.setAttribute('aria-label', 'What do you think of this picture?');
+    const makeButton = (label: string, className: string): HTMLButtonElement => {
+      const node = el('button', `plan-fig__react-btn ${className}`, label);
+      node.type = 'button';
+      return node;
+    };
+    const like = makeButton('Yes, like this', 'plan-fig__react-btn--like');
+    const not = makeButton('Not this', 'plan-fig__react-btn--not');
+    const change = makeButton('Change this part', 'plan-fig__react-btn--change');
+    group.append(like, not, change);
+    const pinBox = el('div', 'plan-fig__react-pin');
+    pinBox.hidden = true;
+    const hint = el('p', 'plan-fig__react-hint');
+    hint.id = `${this.id}-pin-hint`;
+    const input = el('textarea', 'plan-fig__react-pin-input');
+    input.rows = 2;
+    input.maxLength = 1_000;
+    input.setAttribute('aria-label', 'What should change here');
+    input.setAttribute('aria-describedby', hint.id);
+    input.placeholder = 'What should change at this spot?';
+    input.hidden = true;
+    input.addEventListener('input', () => {
+      this.reactionText = input.value;
+      this.syncReactionUi();
+    });
+    input.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
+        event.preventDefault();
+        this.submitPin();
+      }
+    });
+    const acts = el('div', 'plan-fig__react-acts');
+    acts.hidden = true;
+    const add = el('button', 'pp-btn plan-fig__react-btn--add', 'Add to your notes');
+    add.type = 'button';
+    const cancel = el('button', 'pp-btn pp-btn--secondary plan-fig__react-cancel', 'Cancel');
+    cancel.type = 'button';
+    acts.append(add, cancel);
+    pinBox.append(hint, input, acts);
+    const status = el('p', 'plan-fig__react-status');
+    status.setAttribute('role', 'status');
+    status.tabIndex = -1;
+    status.hidden = true;
+    const error = el('p', 'plan-fig__react-error');
+    error.setAttribute('role', 'alert');
+    error.hidden = true;
+    area.replaceChildren(off, group, pinBox, status, error);
+    const ui: ReactionUi = { area, off, group, like, not, change, pinBox, hint, input, acts, add, cancel, status, error };
+    this.reactionUi = ui;
+    like.addEventListener('click', () => { if (!this.reactionBusy && !this.pinMode) void this.runReaction('like', PLAN_PICTURE_REACTION_TEXT.like, null); });
+    not.addEventListener('click', () => { if (!this.reactionBusy && !this.pinMode) void this.runReaction('not', PLAN_PICTURE_REACTION_TEXT.not, null); });
+    change.addEventListener('click', () => {
+      if (this.reactionBusy) return;
+      this.pinMode = !this.pinMode;
+      this.pendingSpot = null;
+      this.pinPreview = this.pinMode ? { x: 0.5, y: 0.5 } : null;
+      this.pinCursor = this.pinMode ? { x: 0.5, y: 0.5 } : null;
+      this.reactionError = '';
+      this.reactionStatus = '';
+      const stage = this.largeStage;
+      this.setPinStage(stage, this.pinMode);
+      const picture = this.currentPicture();
+      if (stage !== null && picture !== undefined) {
+        const media = stage.querySelector('img, video') ?? undefined;
+        this.decorateStage(stage, picture, true, media);
+      }
+      this.syncReactionUi();
+      if (this.pinMode) stage?.focus({ preventScroll: true });
+    });
+    add.addEventListener('click', () => this.submitPin());
+    cancel.addEventListener('click', () => {
+      if (this.reactionBusy) return;
+      this.cancelPin();
+    });
+    return ui;
+  }
+
+  private cancelPin(): void {
+    this.pinMode = false;
+    this.pendingSpot = null;
+    this.pinCursor = null;
+    this.pinPreview = null;
+    this.reactionStatus = '';
+    this.reactionError = '';
+    const stage = this.largeStage;
+    this.setPinStage(stage, false);
+    const picture = this.currentPicture();
+    if (stage !== null && picture !== undefined) {
+      const media = stage.querySelector('img, video') ?? undefined;
+      this.decorateStage(stage, picture, true, media);
+    }
+    this.syncReactionUi();
+    this.reactionUi?.change.focus({ preventScroll: true });
+  }
+
+  private submitPin(): void {
+    if (this.reactionBusy || this.pendingSpot === null) return;
+    const text = this.reactionText.trim();
+    if (text === '') return;
+    void this.runReaction('change', text, this.pendingSpot);
+  }
+
+  private async runReaction(reaction: 'like' | 'not' | 'change', text: string, spot: { readonly x: number; readonly y: number } | null): Promise<void> {
+    if (this.reactionBusy) return;
+    const add = this.shelf.options.addPictureNote;
+    const picture = this.currentPicture();
+    if (add === undefined || picture === undefined) return;
+    const planId = this.options.planId;
+    this.reactionBusy = true;
+    this.reactionError = '';
+    this.reactionStatus = 'Adding to your notes…';
+    this.syncReactionUi();
+    try {
+      await add(planId, text, {
+        part: 'picture', key: picture.key, quote: null, occurrence: null,
+        revision: this.shelf.options.revision?.(planId) ?? 0,
+        picture: { version: picture.version, reaction, spot },
+      });
+      this.reactionBusy = false;
+      this.pinMode = false;
+      this.pendingSpot = null;
+      this.pinCursor = null;
+      this.pinPreview = null;
+      this.reactionText = '';
+      this.reactionError = '';
+      this.reactionStatus = 'Added to your notes under the Blueprint.';
+      const stage = this.largeStage;
+      if (stage !== null && stage.isConnected) {
+        this.setPinStage(stage, false);
+        this.decorateStage(stage, picture, true, stage.querySelector('img, video') ?? undefined);
+      }
+      const ui = this.reactionUi;
+      if (ui !== null && ui.input.value !== '') ui.input.value = '';
+      this.syncReactionUi();
+      this.reactionUi?.status.focus({ preventScroll: true });
+    } catch (error) {
+      this.reactionBusy = false;
+      this.reactionStatus = '';
+      this.reactionError = noteRefusal(error);
+      this.syncReactionUi();
+    }
+  }
+
+  /** Update the reaction area in place from the current state: never
+   * replace its controls, so focus, typing and screen-reader announcements
+   * survive a plan read or an action. */
+  private syncReactionUi(): void {
+    const area = this.reactionArea;
+    if (area === null) return;
+    const ui = this.reactionUi !== null && this.reactionUi.area === area ? this.reactionUi : this.ensureReactionUi(area);
+    const picture = this.currentPicture();
+    const add = this.shelf.options.addPictureNote;
+    if (picture === undefined || add === undefined) {
+      ui.area.hidden = true;
+      return;
+    }
+    ui.area.hidden = false;
+    const planId = this.options.planId;
+    const place = this.options.place;
+    const stateKey = `${picture.key}@${picture.version}`;
+    if (this.reactionKey !== stateKey) {
+      this.reactionKey = stateKey;
+      this.pinMode = false;
+      this.pendingSpot = null;
+      this.pinCursor = null;
+      this.pinPreview = null;
+      this.reactionText = '';
+      this.reactionStatus = '';
+      this.reactionError = '';
+      ui.input.value = '';
+      this.setPinStage(this.largeStage, false);
+      const stage = this.largeStage;
+      if (stage !== null && stage.isConnected) {
+        this.decorateStage(stage, picture, true, stage.querySelector('img, video') ?? undefined);
+      }
+    }
+    const latest = (this.shelf.options.pictures(planId) ?? [])
+      .filter((candidate) => candidate.key === picture.key)
+      .reduce((most, candidate) => Math.max(most, candidate.version), 0);
+    const cardPlace = place.startsWith('card:') || place.startsWith('option:');
+    const oldVersion = picture.version < latest;
+    const allowed = !cardPlace && !oldVersion && (this.shelf.options.canReact?.(planId, place) ?? true);
+    if (!allowed) {
+      const words = cardPlace
+        ? 'Picking a picture is your answer on a card. To say more about it, use the card\'s note box.'
+        : oldVersion
+          ? 'This is an older version of the picture. React on the latest version.'
+          : this.shelf.options.reactOffWords?.(planId, place, picture) ?? 'Reactions are for the latest version of a plan being planned.';
+      ui.off.textContent = words;
+      ui.off.hidden = false;
+      ui.group.hidden = true;
+      ui.pinBox.hidden = true;
+      ui.status.hidden = true;
+      ui.error.hidden = true;
+      if (this.pinMode || this.pinPreview !== null) {
+        this.pinMode = false;
+        this.pendingSpot = null;
+        this.pinCursor = null;
+        this.pinPreview = null;
+        this.setPinStage(this.largeStage, false);
+        const stage = this.largeStage;
+        if (stage !== null && stage.isConnected) {
+          this.decorateStage(stage, picture, true, stage.querySelector('img, video') ?? undefined);
+        }
+      }
+      return;
+    }
+    ui.off.hidden = true;
+    ui.group.hidden = false;
+    ui.like.removeAttribute('aria-pressed');
+    ui.not.removeAttribute('aria-pressed');
+    ui.like.setAttribute('aria-disabled', String(this.reactionBusy));
+    ui.not.setAttribute('aria-disabled', String(this.reactionBusy));
+    ui.change.setAttribute('aria-pressed', String(this.pinMode));
+    ui.change.setAttribute('aria-disabled', String(this.reactionBusy));
+    ui.pinBox.hidden = !this.pinMode;
+    if (this.pinMode) {
+      ui.hint.textContent = this.pendingSpot === null
+        ? 'Tap or click the picture where it should change, or use the arrow keys and Enter.'
+        : 'Now say what should change there.';
+      const hasSpot = this.pendingSpot !== null;
+      ui.input.hidden = !hasSpot;
+      ui.acts.hidden = !hasSpot;
+      if (ui.input.value !== this.reactionText) ui.input.value = this.reactionText;
+      ui.add.setAttribute('aria-disabled', String(this.reactionBusy || this.reactionText.trim() === ''));
+      ui.cancel.setAttribute('aria-disabled', String(this.reactionBusy));
+    }
+    ui.status.textContent = this.reactionStatus;
+    ui.status.hidden = this.reactionStatus === '';
+    ui.error.textContent = this.reactionError;
+    ui.error.hidden = this.reactionError === '';
   }
 
   private still(picture: PlanPictureJson, describedBy: string, large: boolean): { readonly node: HTMLElement; set(url: string): void } {
@@ -566,6 +1029,7 @@ class PictureFigure {
     const stage = el('div', 'plan-fig__stage plan-fig-large__stage');
     const words = el('p', 'plan-fig-large__words');
     words.id = `${this.id}-large-desc`;
+    const reactions = el('div', 'plan-fig-large__react');
     const bar = el('div', 'plan-fig__bar');
     const several = this.options.refs.length > 1;
     const count = el('span', 'lbl plan-fig__count');
@@ -576,13 +1040,75 @@ class PictureFigure {
       barNext = this.button('plan-fig__btn', 'Next ›', () => this.go(this.index + 1, true));
       bar.append(barBack, count, barNext);
     }
-    // The flip controls above the picture: a tall one scrolls.
-    content.append(bar, stage, words);
+    // The flip controls, then the reactions, above the picture: both stay
+    // in view when the picture is taller than the screen.
+    content.append(bar, reactions, stage, words);
     const first = this.shelf.pictureOf(this.options.planId, this.options.refs[this.index] ?? '');
     const openedAt = this.index;
+    this.largeStage = stage;
+    this.reactionArea = reactions;
+    this.reactionUi = null;
+    this.reactionKey = '';
+    this.resizeObserver?.observe(stage);
+    const onResize = (): void => {
+      const run = (): void => this.refreshPinPositions();
+      const view = this.shelf.document.defaultView;
+      if (view?.requestAnimationFrame !== undefined) view.requestAnimationFrame(run);
+      else run();
+    };
+    const placeSpot = (spot: { readonly x: number; readonly y: number }): void => {
+      this.pendingSpot = spot;
+      this.pinCursor = spot;
+      this.pinPreview = spot;
+      const picture = this.currentPicture();
+      if (picture !== undefined) this.decorateStage(stage, picture, true, stage.querySelector('img, video') ?? undefined);
+      this.syncReactionUi();
+      this.reactionUi?.input.focus({ preventScroll: true });
+    };
+    const onStageClick = (event: MouseEvent): void => {
+      if (!this.pinMode) return;
+      if (event.target instanceof Element && event.target.closest('.plan-fig__pin') !== null) return;
+      const media = stage.querySelector('img, video');
+      const spot = this.spotAt(stage, media, event.clientX, event.clientY);
+      if (spot !== null) placeSpot(spot);
+    };
+    const onStageKey = (event: KeyboardEvent): void => {
+      if (!this.pinMode) return;
+      const step = event.shiftKey ? 0.01 : 0.05;
+      const base = this.pendingSpot ?? this.pinCursor ?? { x: 0.5, y: 0.5 };
+      const move = (dx: number, dy: number): void => {
+        const next = { x: Number(Math.min(1, Math.max(0, base.x + dx)).toFixed(4)), y: Number(Math.min(1, Math.max(0, base.y + dy)).toFixed(4)) };
+        this.pinCursor = next;
+        if (this.pendingSpot !== null) this.pendingSpot = next;
+        this.pinPreview = next;
+        const picture = this.currentPicture();
+        if (picture !== undefined) this.decorateStage(stage, picture, true, stage.querySelector('img, video') ?? undefined);
+        this.syncReactionUi();
+      };
+      if (event.key === 'ArrowLeft') move(-step, 0);
+      else if (event.key === 'ArrowRight') move(step, 0);
+      else if (event.key === 'ArrowUp') move(0, -step);
+      else if (event.key === 'ArrowDown') move(0, step);
+      else if (event.key === 'Enter' || event.key === ' ' || event.key === 'Spacebar') {
+        event.preventDefault();
+        if (this.pendingSpot === null) {
+          const spot = this.pinCursor ?? { x: 0.5, y: 0.5 };
+          placeSpot(spot);
+        } else {
+          this.syncReactionUi();
+          this.reactionUi?.input.focus({ preventScroll: true });
+        }
+        return;
+      } else return;
+      event.preventDefault();
+    };
+    stage.addEventListener('click', onStageClick);
+    stage.addEventListener('keydown', onStageKey);
+    this.shelf.document.defaultView?.addEventListener('resize', onResize);
     const paint = (): void => {
       const active = this.shelf.document.activeElement;
       this.paint(stage, words, true);
+      this.syncReactionUi();
       count.textContent = `${this.index + 1} of ${this.options.refs.length}`;
       if (several && barBack !== null && barNext !== null) {
         barBack.disabled = this.index === 0;
@@ -602,6 +1128,21 @@ class PictureFigure {
       ...(initialFocus === undefined ? {} : { initialFocus }),
       onClose: () => {
         this.large = null;
+        this.largeStage = null;
+        this.reactionArea = null;
+        this.reactionUi = null;
+        this.resizeObserver?.unobserve(stage);
+        this.pinMode = false;
+        this.pendingSpot = null;
+        this.pinCursor = null;
+        this.pinPreview = null;
+        this.reactionKey = '';
+        this.reactionStatus = '';
+        this.reactionError = '';
+        this.reactionText = '';
+        stage.removeEventListener('click', onStageClick);
+        stage.removeEventListener('keydown', onStageKey);
+        this.shelf.document.defaultView?.removeEventListener('resize', onResize);
         this.release(stage);
         // A tile's large view flips its own copy: the tile stays on the
         // picture it showed before Larger was pressed.
@@ -609,7 +1150,7 @@ class PictureFigure {
         this.refresh();
       },
       onKeydown: (event) => {
-        if (!several || event.target instanceof HTMLVideoElement) return;
+        if (this.pinMode || !several || event.target instanceof HTMLVideoElement) return;
         if (event.key === 'ArrowLeft') this.go(this.index - 1, true);
         else if (event.key === 'ArrowRight') this.go(this.index + 1, true);
         else return;

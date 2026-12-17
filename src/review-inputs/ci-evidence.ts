@@ -524,6 +524,10 @@ export interface GitLabHeadPipeline {
   readonly status: string;
   readonly source: string | null;
   readonly webUrl: string | null;
+  /** The pipeline's own failure_reason, when recorded. */
+  readonly failureReason?: string | null;
+  /** The pipeline's jobs' failure_reasons, when recorded. */
+  readonly failureReasons?: readonly string[];
 }
 
 /** Exact, non-rendered facts used for GitLab conflict eligibility. The
@@ -628,9 +632,21 @@ export function readGitLabMrObservation(payload: unknown): GitLabMrObservation |
   const sha = clean(pipeline['sha']);
   const status = clean(pipeline['status']);
   if (id === null || sha === null || status === null) return null;
+  const failureReason = clean(pipeline['failure_reason']);
+  const rawReasons = pipeline['failure_reasons'];
+  const failureReasons = Array.isArray(rawReasons)
+    ? rawReasons.flatMap((entry): string[] => {
+        const reason = clean(entry);
+        return reason === null ? [] : [reason];
+      })
+    : [];
   return {
     host, project, iid, state, headSha, mergeable, mergeCommitSha, ...proof,
-    headPipeline: { id, sha, status, source: clean(pipeline['source']), webUrl: clean(pipeline['web_url']) },
+    headPipeline: {
+      id, sha, status, source: clean(pipeline['source']), webUrl: clean(pipeline['web_url']),
+      ...(failureReason === null ? {} : { failureReason }),
+      ...(failureReasons.length === 0 ? {} : { failureReasons }),
+    },
   };
 }
 

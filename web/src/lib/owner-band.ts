@@ -133,8 +133,9 @@ export interface OwnerPlanRow {
   /** `questions`: cards wait for answers. `conflict`: a heist's conflict
    * with the plan waits for the owner's decision (one row per card).
    * `build`: the Blueprint is agreed and something of its build plan waits
-   * to be approved. */
-  readonly reason: 'questions' | 'conflict' | 'build';
+   * to be approved. `repository`: GC could not create the plan's repository
+   * when the owner approved. */
+  readonly reason: 'questions' | 'conflict' | 'build' | 'repository';
   /** When the plan's oldest waiting card was asked, or when the plan last
    * changed for a ready build plan: the row's place in the band's
    * newest-first order. */
@@ -147,6 +148,8 @@ export interface OwnerPlanRow {
   readonly conflictLabel?: string;
   /** The plan's page, with its deck open for questions (`/plan/<id>?deck=1`). */
   readonly href: string;
+  /** What it means for the owner, when GC says it in the row's own words. */
+  readonly words?: string;
 }
 
 /** What waiting cards mean for the owner — static copy, as on the mock. */
@@ -177,7 +180,9 @@ export function buildPlanReady(plan: PlanBoardView): boolean {
 export function ownerPlanRows(plans: readonly PlanBoardView[] | null | undefined): readonly OwnerPlanRow[] {
   return (plans ?? []).flatMap((plan): OwnerPlanRow[] => {
     const rows: OwnerPlanRow[] = [];
+    let hasQuestions = false;
     if (plan.openQuestions > 0 && plan.oldestWaitingAt !== null) {
+      hasQuestions = true;
       rows.push({
         kind: 'plan',
         actionId: `owner-plan:${plan.id}`,
@@ -199,6 +204,24 @@ export function ownerPlanRows(plans: readonly PlanBoardView[] | null | undefined
         conflictLabel: conflict.label,
         href: planConflictHref(plan.id, conflict.key),
       });
+    }
+    // Cards waiting stand for the plan: the repository failure and the
+    // build row wait until they are answered.
+    if (hasQuestions) return rows;
+    // Approved, and GC could not create its repository: nothing was handed
+    // over, and the page offers Try again and another name.
+    if (plan.repoFailure !== undefined && plan.repoFailure !== null) {
+      return [{
+        kind: 'plan',
+        actionId: `owner-plan-repository:${plan.id}`,
+        reason: 'repository',
+        ts: plan.repoFailure.failedAt,
+        plan,
+        headline: `GC couldn't create ${plan.repoFailure.name} for ${planNameInText(plan.name)}`,
+        href: planRoomHref(plan.id),
+        // A command GC names is run from the Plan page, where it stands with Copy.
+        words: `${plan.repoFailure.words.replace(/`[^`]*`/gu, 'the line on the Plan page')} Nothing was handed over.`,
+      }];
     }
     if (buildPlanReady(plan)) {
       const change = plan.conflictChange?.revision === plan.blueprintRevision ? plan.conflictChange : null;

@@ -125,6 +125,9 @@ export interface BuildStatusInput {
   /** Heists whose held minion is amended in place when the change is
    * approved (#693 phase 6): the change goes to its running job now. */
   readonly amend?: ReadonlySet<string>;
+  /** For a plan GC created a repository for: the set-up heist's key and the
+   * note its card shows about CI; null without one. */
+  readonly setUp?: { readonly key: string; readonly ciNote: string | null } | null;
 }
 
 /** An entry's status before it is a heist's: the state and its facts. */
@@ -303,7 +306,11 @@ export function buildStatus(input: BuildStatusInput): BuildStatus | null {
         : `version ${input.revision} changes it: ticking it queues the change`;
       moved.push(moved.length > 0 ? changes : `${movedWords(shown.entry, shown.record.revision)}; ${changes}`);
     }
-    return { ...base, ...shown.entry, revision: shown.record.revision, changed: moved.length === 0 ? null : moved.join('; ') };
+    const ciNote = input.setUp !== undefined && input.setUp !== null && input.setUp.key === key && input.setUp.ciNote !== null
+      && shown.entry.state !== 'merged'
+      ? { ciNote: input.setUp.ciNote }
+      : {};
+    return { ...base, ...shown.entry, revision: shown.record.revision, changed: moved.length === 0 ? null : moved.join('; '), ...ciNote };
   };
   const ours = planned.map((heist) => statusOf(heist.key)!);
   const dropped = [...records.keys()].filter((key) => !inPlan.has(key)).flatMap((key) => statusOf(key) ?? []);
