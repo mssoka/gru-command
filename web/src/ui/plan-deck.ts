@@ -103,6 +103,10 @@ export interface PlanDeckOptions {
   /** Ask Research about this waiting card: the page puts the question
    * before the owner and sends only words they pressed for. */
   onResearch?(question: PlanQuestionJson): void;
+  /** Links a conflict card shows to the part it is about, in its place on
+   * the Plan page (#693 phase 6): a requirement on the Blueprint, a step in
+   * How it works. The page decides which parts of the plan have a place. */
+  partLinks?(part: string): readonly { readonly label: string; readonly open: () => void }[];
   onClose(): void;
 }
 
@@ -423,6 +427,57 @@ class PlanDeck implements PlanDeckHandle {
             ? { picture: tile(`option:${question.key}:${option.id}`, option.pictures, option.label) }
             : {}),
         })), pictured));
+      } else if (content.kind === 'conflict') {
+        const conflict = content.conflict;
+        if (conflict !== undefined) {
+          if (conflict.turnedOut !== null && conflict.turnedOut !== '') {
+            const says = el('div', 'plan-deck__says');
+            says.append(el('b', '', 'What is so: '), conflict.turnedOut);
+            card.append(says);
+          }
+          const plan = el('blockquote', 'plan-deck__plan-says');
+          plan.append(el('b', '', `The plan says: `), el('span', '', conflict.planSays));
+          card.append(plan);
+          const links = this.options.partLinks?.(conflict.part) ?? [];
+          if (links.length > 0) {
+            const row = el('div', 'plan-deck__part-links');
+            for (const link of links) {
+              const go = button('plan-deck__part-link', link.label);
+              go.addEventListener('click', () => link.open());
+              row.append(go);
+            }
+            card.append(row);
+          }
+          const ifNothing = el('p', 'plan-deck__if-nothing', `If nothing changes: ${conflict.ifNothing}`);
+          card.append(ifNothing);
+        }
+        if (content.recommendation !== null && content.recommendation !== '') card.append(this.recommends(content.recommendation));
+        const tile = this.options.tile;
+        const pictured = tile !== undefined && content.options.some((option) => option.pictures !== undefined && option.pictures.length > 0);
+        card.append(this.tileGroup(heading.id, tiles, [
+          ...content.options.map((option, index) => ({
+            choice: option.id,
+            label: option.label,
+            detail: option.consequence,
+            pick: option.id === content.recommendedOption,
+            number: index + 1,
+            ...(pictured && option.pictures !== undefined && option.pictures.length > 0
+              ? { picture: tile(`option:${question.key}:${option.id}`, option.pictures, option.label) }
+              : {}),
+          })),
+          { choice: 'change', label: 'Change the plan', detail: 'Say how the plan should change, in your own words.', pick: false, number: content.options.length + 1, glyph: '✍️' },
+        ], pictured));
+        wordsWrap = el('div', 'plan-deck__words');
+        const label = el('label', 'lbl', 'How should the plan change?');
+        const area = el('textarea', 'plan-deck__field');
+        area.id = `${id}-words`;
+        label.htmlFor = area.id;
+        area.rows = 2;
+        area.maxLength = PLAN_ANSWER_TEXT_MAX_CHARS;
+        area.placeholder = 'In your own words';
+        wordsWrap.append(label, area);
+        card.append(wordsWrap);
+        words = area;
       } else if (content.kind === 'keep') {
         const assumed = el('div', 'plan-deck__says');
         assumed.append(el('b', '', `${PLANNER_NAME} assumed: `), content.keep ?? '');
@@ -467,9 +522,12 @@ class PlanDeck implements PlanDeckHandle {
       }
       const lock = button('plan-deck__btn plan-deck__btn--lock', 'Lock it in');
       lock.addEventListener('click', () => void this.lock());
-      const call = button('plan-deck__btn plan-deck__btn--quiet', `Your call, ${PLANNER_NAME}`);
-      call.addEventListener('click', () => void this.yourCall());
-      actions.push(lock, call);
+      actions.push(lock);
+      if (content.kind !== 'conflict' || content.recommendedOption !== null) {
+        const call = button('plan-deck__btn plan-deck__btn--quiet', `Your call, ${PLANNER_NAME}`);
+        call.addEventListener('click', () => void this.yourCall());
+        actions.push(call);
+      }
       if (mode === 'change') {
         const keep = button('plan-deck__btn plan-deck__btn--quiet', 'Keep my answer');
         keep.addEventListener('click', () => this.keepAnswer());

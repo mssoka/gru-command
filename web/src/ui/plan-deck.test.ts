@@ -731,3 +731,42 @@ describe('mount and destroy', () => {
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 });
+
+
+const CONFLICT_CARD: PlanCardJson = {
+  kind: 'conflict',
+  question: 'The plan and the work disagree about R3',
+  context: "Quick add's minion found that the plan can't be built as it says here.",
+  tag: null,
+  options: [{ id: 'leave', label: 'Leave the plan as it is', consequence: "If it can't be built as written, Quick add stops and is not merged. Otherwise its minion builds the plan as it says." }],
+  recommendedOption: null,
+  recommendation: 'Scanning cannot be built with this library.',
+  keep: null,
+  conflict: {
+    part: 'requirement-R3', label: 'R3', revision: 1,
+    planSays: 'R3: Adding something takes one scan or a few typed letters.',
+    ifNothing: 'Quick add stays stopped at this point.',
+    turnedOut: 'The barcode library reads QR codes only.', buildable: true,
+  },
+};
+
+describe('a conflict card on screen', () => {
+  it('shows what is so and what the plan says, links the part in its place, and answers in the owner\'s words', async () => {
+    let clicked = 0;
+    const mounted = mount([question('conflict-requirement-r3-abc', 1, CONFLICT_CARD)], {
+      partLinks: () => [{ label: 'See R3 on the Blueprint', open: () => { clicked += 1; } }],
+    });
+    expect(q('.plan-deck__says').textContent).toContain('The barcode library reads QR codes only.');
+    expect(q('.plan-deck__plan-says').textContent).toContain('R3: Adding something takes one scan or a few typed letters.');
+    buttonNamed('See R3 on the Blueprint').click();
+    expect(clicked).toBe(1);
+    // No Margo pick yet: no "Your call, Margo".
+    expect([...document.querySelectorAll('.plan-deck button')].some((node) => node.textContent?.includes('Your call'))).toBe(false);
+    // The owner's own change: pick the change tile, type, lock it in.
+    [...document.querySelectorAll<HTMLButtonElement>('.plan-deck__tile')].find((node) => node.textContent?.includes('Change the plan'))!.click();
+    type(q<HTMLTextAreaElement>('.plan-deck__words .plan-deck__field'), 'Type it instead; scanning can wait.');
+    buttonNamed('Lock it in').click();
+    await expect.poll(() => mounted.onAnswer.mock.calls.length).toBe(1);
+    expect(mounted.onAnswer.mock.calls[0]![1]).toEqual({ kind: 'change', text: 'Type it instead; scanning can wait.' });
+  });
+});

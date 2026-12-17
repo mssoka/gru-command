@@ -259,6 +259,51 @@ describe('the mock planner (#693)', () => {
     expect(listPlanSummaries().find((plan) => plan.id === planId)?.build).toMatchObject({ started: true });
   });
 
+  it('shows an open conflict card, starts a Margo turn from its answer, writes version N+1 with decidedBy, and names the version ready for FOR YOU', async () => {
+    type View = { blueprint: { revision: number; document: BlueprintDocument } | null; questions: readonly { key: string; status: string; changedSinceBlueprint: boolean; card: { kind: string; conflict?: { part: string; label: string; planSays: string; turnedOut: string | null; buildable: boolean | null } } }[] };
+    const read = async (): Promise<View> => call<View>('GET', `/api/plans/${planId}`);
+    const settle = async (): Promise<void> => {
+      await expect.poll(async () => (await call<Conversation>('GET', `/api/plans/${planId}/messages`)).turn.state, { timeout: 5_000 }).toBe('idle');
+    };
+    const turn = async (text: string, revision: number): Promise<void> => {
+      await call('POST', `/api/plans/${planId}/messages`, { text });
+      await expect.poll(async () => (await read()).blueprint?.revision, { timeout: 5_000 }).toBe(revision);
+      await settle();
+    };
+    const planId = await startPlan();
+    await turn('A household app.', 1);
+    await turn('Go on.', 2);
+    for (const key of ['data-storage', 'sign-in']) await call('POST', `/api/plans/${planId}/questions/${key}/answer`, { answer: { kind: 'your-call' }, cardRevision: 1 });
+    await turn('Yes, I agree.', 3);
+    await call('POST', '/__plan-build-repo?name=pantry-pal');
+    await call('POST', `/__plan-conflict?plan=${planId}&key=conflict-r3&part=requirement-R3&label=R3&heistKey=quick-add&heistTitle=Quick%20add&turnedOut=The%20library%20reads%20QR%20codes%20only.&recommendation=Scanning%20cannot%20be%20built.`);
+    await call('POST', `/__plan-conflict?plan=${planId}&key=conflict-r4&part=requirement-R4&label=R4&heistKey=offline-ticks&heistTitle=Offline%20ticks`);
+    const view = await read();
+    const card = view.questions.find((question) => question.key === 'conflict-r3')!;
+    expect(card.card).toMatchObject({
+      kind: 'conflict', conflict: { part: 'requirement-R3', label: 'R3', turnedOut: 'The library reads QR codes only.', buildable: null },
+      question: 'The plan and the work disagree about R3',
+    });
+    const listed = (await call<{ plans: readonly { id: string; openQuestions: number; shape: string; conflicts?: readonly { key: string; label: string }[]; conflictChange?: unknown }[] }>('GET', '/api/plans')).plans.find((plan) => plan.id === planId)!;
+    expect([listed.openQuestions, listed.shape, listed.conflicts?.map((conflict) => [conflict.key, conflict.label])]).toEqual([0, 'agreed', [['conflict-r3', 'R3'], ['conflict-r4', 'R4']]]);
+    // Leave the plan as it is: no turn, no new version.
+    await call('POST', `/api/plans/${planId}/questions/conflict-r3/answer`, { answer: { kind: 'option', optionId: 'leave' }, note: 'Keep it as written.', cardRevision: 1 });
+    await expect.poll(async () => (await read()).questions.find((question) => question.key === 'conflict-r3')?.status).toBe('answered');
+    expect((await read()).blueprint?.revision).toBe(3);
+    expect((await read()).questions.find((question) => question.key === 'conflict-r3')?.changedSinceBlueprint).toBe(false);
+    await settle();
+    // Changing the plan starts a Margo turn: version 4 names the card's key
+    // in decidedBy, and FOR YOU names the version and the heist.
+    await call('POST', `/api/plans/${planId}/questions/conflict-r4/answer`, { answer: { kind: 'change', text: 'Ticking off stays on the shared list for now.' }, cardRevision: 1 });
+    await expect.poll(async () => (await read()).blueprint?.revision, { timeout: 5_000 }).toBe(4);
+    await settle();
+    const after = await read();
+    expect(after.questions.find((question) => question.key === 'conflict-r4')?.changedSinceBlueprint).toBe(false);
+    expect(after.blueprint?.document.flow?.steps.some((step) => step.decidedBy.includes('conflict-r4'))).toBe(true);
+    const ready = (await call<{ plans: readonly { id: string; conflictChange?: { revision: number; key: string; heistKey: string; heistTitle: string } }[] }>('GET', '/api/plans')).plans.find((plan) => plan.id === planId)!;
+    expect(ready.conflictChange).toEqual({ revision: 4, key: 'conflict-r4', heistKey: 'offline-ticks', heistTitle: 'Offline ticks' });
+  });
+
   it('approves as GC\'s route does: only from the Plan page, the body exact, each heist once, the copy once, and says how each heist stands after', async () => {
     type Build = { revision: number; sha256: string; heists: readonly { key: string; handover: string }[]; blueprintFile: { path: string; current: boolean }; mergedBy: string; status?: { heists: readonly { words: string }[]; summary: { approvable: boolean } } };
     const read = async (): Promise<Build> => (await call<{ build: Build }>('GET', `/api/plans/${planId}/build`)).build;

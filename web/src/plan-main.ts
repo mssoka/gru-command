@@ -11,7 +11,7 @@ import './styles/plan-room.css';
 import { safeStorage } from './lib/chat-storage.js';
 import { PAIRING_TOKEN_KEY } from './lib/pairing-token.js';
 import { PlanClient } from './lib/plan-client.js';
-import { deckAsked, PLAN_DECK_PARAM } from './lib/plan-stage.js';
+import { cardAsked, deckAsked, PLAN_CARD_PARAM, PLAN_DECK_PARAM } from './lib/plan-stage.js';
 import { applyTheme, getTheme, setTheme } from './theme.js';
 import { watchChromeHeight } from './ui/chrome-height.js';
 import { mustGet } from './ui/dom.js';
@@ -62,9 +62,11 @@ if (token === null || token === '') {
   // after the plan's first read, and the query leaves the address so a
   // reload or a link copied later does not open it again.
   const openDeck = deckAsked(location.search);
-  if (openDeck) {
+  const openCard = cardAsked(location.search);
+  if (openDeck || openCard !== null) {
     const address = new URL(location.href);
     address.searchParams.delete(PLAN_DECK_PARAM);
+    address.searchParams.delete(PLAN_CARD_PARAM);
     history.replaceState(history.state, '', `${address.pathname}${address.search}${address.hash}`);
   }
   const view = new PlanRoomView({
@@ -76,6 +78,7 @@ if (token === null || token === '') {
     mountDeck: mountPlanDeck,
     onUnauthorized: showPairing,
     deckAsked: openDeck,
+    ...(openCard === null ? {} : { cardAsked: openCard }),
   });
   void view.start();
   // A slept tab may hold a stream that died without a word: open it again.

@@ -2254,3 +2254,92 @@ describe('the build in the Plan room', () => {
     expect(drawn.at(-1)!.turn).toBe('thinking');
   });
 });
+
+describe('the Plan room page: a conflict answer is being written', () => {
+  it('says Margo is writing version N+1 from the owner\'s answer until the version lands', async () => {
+    const h = harness();
+    const view = h.views.get(PLAN)!;
+    const conflict: PlanViewQuestionJson = {
+      ...card('conflict-requirement-r3-abc', 6, {
+        status: 'answered', answeredBy: 'owner', answeredAt: 't',
+        answer: { kind: 'change', text: 'Type it instead; scanning can wait.' }, note: 'Keep it simple.',
+        changedSinceBlueprint: true,
+      }),
+      card: {
+        kind: 'conflict',
+        question: 'The plan and the work disagree about R3',
+        context: "Quick add's minion found that the plan can't be built as it says here.",
+        tag: null,
+        options: [{ id: 'leave', label: 'Leave the plan as it is', consequence: "If it can't be built as written, Quick add stops and is not merged." }],
+        recommendedOption: null,
+        recommendation: null,
+        keep: null,
+        conflict: { part: 'requirement-R3', label: 'R3', revision: 3, planSays: 'R3: Adding takes a scan.', ifNothing: 'Quick add stays stopped.', turnedOut: null, buildable: null },
+      },
+    };
+    h.views.set(PLAN, { ...view, questions: [...view.questions, conflict] });
+    await h.view.start();
+    expect(h.text('#plan-live')).toContain('Margo is writing version 4 from your answer.');
+    // Once the new version knows the answer, the line goes.
+    h.views.set(PLAN, { ...view, blueprint: { ...view.blueprint!, revision: 4 }, questions: [...view.questions, { ...conflict, changedSinceBlueprint: false }] });
+    h.stream().onEvent({ type: 'plan' });
+    await h.settle();
+    expect(h.$('#plan-live').hidden).toBe(true);
+  });
+});
+
+
+describe('the Plan page card: the part in its place', () => {
+  it('links a conflict card to its requirement on the Blueprint and to its step in How it works', async () => {
+    const shown: string[] = [];
+    const sections = (mount: HTMLElement) => ({
+      update: () => { mount.textContent = 'sections'; },
+      showRequirement: (id: string) => { shown.push(`requirement:${id}`); return true; },
+      dispose: () => undefined,
+    });
+    const flow = (mount: HTMLElement) => ({
+      update: () => { mount.textContent = 'flow'; },
+      showStep: (id: string) => { shown.push(`step:${id}`); return true; },
+      dispose: () => undefined,
+    });
+    const h = harness({ blueprintParts: { sections, flow } });
+    const doc = {
+      shape: 'drafting', sections: { what: 'What', who: 'Who', done: 'Done', scope: 'Scope' },
+      requirements: [{ id: 'R3', text: 'Adding takes a scan or a few typed letters.', dropped: false }],
+      assumptions: [], ideas: [],
+      flow: {
+        lanes: [{ id: 'you', name: 'You' }],
+        steps: [
+          { id: 'start', lane: 'you', kind: 'start', title: 'Start', what: null, icon: null, next: 'add', branches: [], behind: false, unsure: null, decidedBy: [], requirements: [] },
+          { id: 'add', lane: 'you', kind: 'step', title: 'You add oat milk', sub: null, what: 'You add it.', icon: 'barcode', next: 'end', branches: [], behind: false, unsure: null, decidedBy: [], requirements: ['R3'] },
+          { id: 'end', lane: 'you', kind: 'end', title: 'Done', what: null, icon: 'done', next: null, branches: [], behind: false, unsure: null, decidedBy: [], requirements: [] },
+        ],
+      },
+      build: null,
+    };
+    const conflictCard: PlanViewQuestionJson = {
+      ...card('conflict-step-add', 6, { changedSinceBlueprint: false }),
+      card: {
+        kind: 'conflict',
+        question: 'The plan and the work disagree about the step “You add oat milk”',
+        context: "Quick add's minion found that the plan can't be built as it says here.",
+        tag: null,
+        options: [{ id: 'leave', label: 'Leave the plan as it is', consequence: "If it can't be built as written, Quick add stops and is not merged." }],
+        recommendedOption: null, recommendation: null, keep: null,
+        conflict: { part: 'step-add', label: 'the step “You add oat milk”', revision: 3, planSays: 'You add it.', ifNothing: 'Quick add stays stopped.', turnedOut: null, buildable: null },
+      },
+    };
+    const view = h.views.get(PLAN)!;
+    h.views.set(PLAN, {
+      ...view,
+      blueprint: { planId: PLAN, revision: 3, createdAt: 't', format: 2, document: doc as never },
+      questions: [conflictCard],
+    });
+    await h.view.start();
+    const links = [...h.root.querySelectorAll<HTMLButtonElement>('.plan-q__part-link')];
+    expect(links.map((link) => link.textContent)).toEqual(['See R3 on the Blueprint', 'See the step “You add oat milk” in How it works']);
+    links[0]!.click();
+    links[1]!.click();
+    expect(shown).toEqual(['requirement:R3', 'step:add']);
+  });
+});

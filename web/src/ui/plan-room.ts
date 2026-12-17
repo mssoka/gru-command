@@ -118,6 +118,9 @@ export interface PlanRoomOptions {
    * deck"): it opens after the first read of the plan the address names,
    * when a card of it waits. */
   readonly deckAsked?: boolean;
+  /** The card the address asked to open at (`?card=<key>`, FOR YOU's
+   * conflict row): the deck opens at it after the first read. */
+  readonly cardAsked?: string | null;
 }
 
 const RECONNECT_DELAYS_MS: readonly number[] = [1_000, 2_000, 5_000, 10_000, 15_000];
@@ -207,6 +210,7 @@ export class PlanRoomView {
   private readonly stageStrip: PlanStageStrip;
   /** The plan whose deck the address asked for, until its first read. */
   private deckFor: string | null;
+  private readonly cardFor: string | null;
   private readonly waitList: HTMLElement;
   private readonly deckButton: HTMLButtonElement;
   /** "2 notes to send", under Waiting on you while notes wait in the tray:
@@ -292,7 +296,8 @@ export class PlanRoomView {
     this.mountDeck = options.mountDeck;
     this.onUnauthorized = options.onUnauthorized;
     this.reconnectDelays = options.reconnectDelaysMs ?? RECONNECT_DELAYS_MS;
-    this.deckFor = options.deckAsked === true ? this.router.current() : null;
+    this.cardFor = options.cardAsked ?? null;
+    this.deckFor = options.deckAsked === true || this.cardFor !== null ? this.router.current() : null;
 
     // ── Top bar: the picker and "New plan".
     this.pickerSelect = el('select', 'pp-input plan-picker__select');
@@ -665,7 +670,9 @@ export class PlanRoomView {
     if (this.streamAbort === null && this.reconnectTimer === null) this.openStream(generation);
     if (this.deckFor === planId) {
       this.deckFor = null;
-      if (this.view !== null && waitingQuestions(this.view.questions).length > 0) this.openDeck();
+      const at = this.cardFor;
+      if (this.view !== null && at !== null && this.view.questions.some((question) => question.key === at && question.status !== 'withdrawn')) this.openDeck(at);
+      else if (this.view !== null && waitingQuestions(this.view.questions).length > 0) this.openDeck();
     }
   }
 
@@ -1053,6 +1060,7 @@ export class PlanRoomView {
         this.owed = Math.max(this.owed, 1);
         this.applyTurn(sent.turn);
       },
+      partLinks: (part) => this.partLinks(view, part),
       onResearch: (question) => {
         this.closeDeck();
         if (planId !== this.planId) return;
@@ -1098,6 +1106,40 @@ export class PlanRoomView {
       throw error;
     }
     if (planId === this.planId) await this.refresh();
+  }
+
+  /** The place a conflict part has on the Plan page (#693 phase 6): the
+   * requirement in the Blueprint's sections, the step in How it works (and
+   * the requirements it names), an assumption under What Margo assumed, a
+   * heist in the build plan. */
+  private partLinks(view: PlanViewJson, part: string): readonly { readonly label: string; readonly open: () => void }[] {
+    const doc = view.blueprint?.format === 2 ? view.blueprint.document : null;
+    if (doc === null) return [];
+    const links: { readonly label: string; readonly open: () => void }[] = [];
+    const requirement = (id: string): void => {
+      if (!doc.requirements.some((candidate) => candidate.id === id)) return;
+      links.push({ label: `See ${id} on the Blueprint`, open: () => { this.closeDeck(); this.blueprint.showRequirement(id); } });
+    };
+    if (part.startsWith('requirement-')) requirement(part.slice('requirement-'.length));
+    else if (part.startsWith('step-')) {
+      const id = part.slice('step-'.length);
+      const step = doc.flow?.steps.find((candidate) => candidate.id === id);
+      if (step !== undefined) {
+        for (const requirementId of step.requirements) requirement(requirementId);
+        links.push({ label: `See the step “${step.title}” in How it works`, open: () => { this.closeDeck(); this.blueprint.showStep(id); } });
+      }
+    } else if (part.startsWith('assumption-')) {
+      const key = part.slice('assumption-'.length);
+      if (doc.assumptions.some((candidate) => candidate.key === key)) {
+        links.push({ label: 'See what Margo assumed on the Blueprint', open: () => { this.closeDeck(); this.blueprint.showAssumption(key); } });
+      }
+    } else if (part.startsWith('heist-')) {
+      const key = part.slice('heist-'.length);
+      if (doc.build?.heists.some((candidate) => candidate.key === key)) {
+        links.push({ label: 'See the heist in the build plan', open: () => { this.closeDeck(); this.blueprint.showHeist(key); } });
+      }
+    }
+    return links;
   }
 
   /** The deck's way to the diagram: close it and open "How it works" in
@@ -1248,18 +1290,23 @@ export class PlanRoomView {
     const archived = this.view?.plan.status === 'archived';
     this.turnChip.dataset['state'] = archived && state === 'idle' ? 'archived' : state;
     this.turnChip.textContent = state === 'thinking' ? 'thinking' : state === 'queued' ? 'waiting her turn' : archived ? 'archived' : 'ready';
-    const showLive = state !== 'idle' || live.settling;
+    const writingConflict = this.view !== null && this.view.plan.status === 'planning'
+      && this.view.questions.some((question) => question.card.kind === 'conflict' && question.status === 'answered' && question.answer !== null && question.changedSinceBlueprint);
+    const writingWords = writingConflict && this.view !== null
+      ? `Margo is writing version ${(this.view.blueprint?.revision ?? 0) + 1} from your answer.` : null;
+    const showLive = state !== 'idle' || live.settling || writingWords !== null;
     const stick = this.nearBottom();
     this.live.hidden = !showLive;
     if (showLive) {
       const parts: HTMLElement[] = [];
-      if (state === 'queued') {
+      if (writingWords !== null) parts.push(el('div', 'plan-msg__working plan-msg__writing', writingWords));
+      if (state === 'queued' && writingWords === null) {
         parts.push(el('div', 'plan-msg__working', `${PLANNER_NAME} answers as soon as she is free.`));
-      } else if (live.partial === '') {
+      } else if (live.partial === '' && !writingConflict) {
         const working = el('div', 'plan-msg__working', live.working === null ? `${PLANNER_NAME} is thinking…` : `${PLANNER_NAME} is working…`);
         if (live.working !== null && live.working !== '') working.append(' ', el('span', 'pp-chip plan-msg__tool', live.working));
         parts.push(working);
-      } else {
+      } else if (live.partial !== '') {
         parts.push(renderMarkdown(live.partial, el('div', 'plan-msg__body'), { streaming: !live.settling }));
         if (!live.settling) parts.push(el('div', 'plan-msg__working', live.working === null ? 'still thinking…' : 'working…'));
       }
@@ -1506,10 +1553,25 @@ export class PlanRoomView {
       line = `${PLANNER_NAME}'s pick: ${pick?.label ?? 'none yet'}`;
     } else if (card.kind === 'keep') {
       line = `${PLANNER_NAME} assumed: ${card.keep ?? ''}`;
+    } else if (card.kind === 'conflict') {
+      line = card.conflict === undefined ? 'The plan and the code disagree' : `The plan and the code disagree about ${card.conflict.label}`;
     } else {
       line = 'In your own words';
     }
     row.append(el('span', 'plan-q__line', line));
+    if (card.kind === 'conflict' && card.conflict !== undefined && this.view !== null) {
+      const links = this.partLinks(this.view, card.conflict.part);
+      if (links.length > 0) {
+        const where = el('div', 'plan-q__where');
+        for (const link of links) {
+          const go = el('button', 'plan-q__part-link', link.label);
+          go.type = 'button';
+          go.addEventListener('click', () => link.open());
+          where.append(go);
+        }
+        row.append(where);
+      }
+    }
     return row;
   }
 

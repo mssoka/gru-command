@@ -212,6 +212,9 @@ export interface BlueprintPartHandle {
    * assumed, with the focus in it; false when the version shown has no such
    * assumption, or What changed? is up. */
   showAssumption?(key: string): boolean;
+  /** The sections: show this requirement in view, with the focus on its
+   * row; false when the version shown has no such requirement. */
+  showRequirement?(id: string): boolean;
   /** The build part: Approve in view, with the focus on it; false when it
    * is not drawn (nothing to approve, or an earlier version shown). */
   showApprove?(): boolean;
@@ -270,6 +273,12 @@ export interface PlanBlueprintHost {
   /** "Waiting on you"'s way to a heist that stopped, at the latest version:
    * false when the build plan has no such heist. */
   showHeist(key: string): boolean;
+  /** A conflict card's link to its part on the Plan page (#693 phase 6): the
+   * requirement in the sections, a step in How it works, or an assumption;
+   * false when the shown version has no such place. */
+  showRequirement(id: string): boolean;
+  showStep(id: string): boolean;
+  showAssumption(key: string): boolean;
   /** The owner's notes to send in view, at the latest version, the focus on
    * the first (Waiting on you's "2 notes to send"). False when none waits,
    * or the sections' part keeps no notes. */
@@ -503,6 +512,18 @@ export function mountPlanBlueprint(root: HTMLElement, parts: PlanBlueprintParts 
     showHeist(key): boolean {
       if (reading.kind !== 'latest') sectionsPart?.showLatest?.();
       return buildPart?.showHeist?.(key) ?? false;
+    },
+    showRequirement(id): boolean {
+      if (reading.kind !== 'latest') sectionsPart?.showLatest?.();
+      return sectionsPart?.showRequirement?.(id) ?? false;
+    },
+    showStep(id): boolean {
+      if (reading.kind !== 'latest') sectionsPart?.showLatest?.();
+      return flowPart?.showStep?.(id) ?? false;
+    },
+    showAssumption(key): boolean {
+      if (reading.kind !== 'latest') sectionsPart?.showLatest?.();
+      return sectionsPart?.showAssumption?.(key) ?? false;
     },
     setTurn(turn): void {
       if (last === null || last.turn === turn) return;
@@ -969,6 +990,17 @@ class SectionsPart implements BlueprintPartHandle {
     } else {
       this.toggle(key, 'list');
     }
+    return true;
+  }
+
+  showRequirement(id: string): boolean {
+    if (this.disposed || this.comparing !== null) return false;
+    this.showLatest();
+    const item = this.mount.querySelector<HTMLElement>(`.plan-bp__req[data-id="${CSS.escape(id)}"]`);
+    if (item === null) return false;
+    item.tabIndex = -1;
+    item.scrollIntoView?.({ block: 'center' });
+    item.focus({ preventScroll: true });
     return true;
   }
 

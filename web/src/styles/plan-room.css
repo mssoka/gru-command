@@ -410,6 +410,7 @@
 .plan-q__line { color: var(--muted); }
 .plan-q__by,
 .plan-q__note { color: var(--muted); font-size: 12px; font-style: italic; }
+.plan-q__where { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 2px; }
 
 /* ── The deck's layer: over the whole page; a phone gets all of it. ── */
 .plan-deck-layer {

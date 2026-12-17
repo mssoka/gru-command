@@ -73,6 +73,7 @@ import type {
   PlanBuildLimitJson,
   PlanHandover,
   PlanAnswerJson,
+  PlanCardJson,
   PlanBlueprintJson,
   PlanMarkJson,
   PlanMessageAboutJson,
@@ -163,6 +164,18 @@ interface MockPlan {
   copyFor: string | null;
   /** What each approval handed over, by its id: the answer a repeat of it gets, as the route keeps its entries. */
   handedBy: Map<string, readonly PlanHandedOverJson[]>;
+  /** Conflict cards' heist, the mock's own note for FOR YOU and amendments. */
+  conflicts: Map<string, MockConflictMeta>;
+  /** Heists the test says are held for a plan conflict, by heist key: the reason. */
+  conflictHeld: Map<string, string>;
+}
+
+interface MockConflictMeta {
+  readonly key: string;
+  readonly part: string;
+  readonly label: string;
+  readonly heistKey: string;
+  readonly heistTitle: string;
 }
 
 interface MockHanded {
@@ -347,13 +360,24 @@ function answersOf(entry: MockPlan): Record<string, string> {
 
 /** The view's cards, each saying whether its answer changed since the
  * current revision was drawn, as GC decides it. */
+function conflictLeftAsIs(card: PlanCardJson, answer: PlanAnswerJson | null): boolean {
+  return card.kind === 'conflict' && answer !== null && answer.kind === 'option' && answer.optionId === 'leave';
+}
+
 function viewQuestions(entry: MockPlan): readonly PlanViewQuestionJson[] {
   const document = entry.blueprint?.format === 2;
   return entry.questions.map((question) => ({
     ...question,
-    changedSinceBlueprint: document && question.status === 'answered' &&
+    changedSinceBlueprint: document && question.status === 'answered' && !conflictLeftAsIs(question.card, question.answer) &&
       entry.knew[question.key] !== JSON.stringify({ answer: question.answer, note: question.note }),
   }));
+}
+
+/** Conflict cards the owner answered with a change whose answer the newest
+ * Blueprint is not drawn from yet. */
+function pendingConflicts(entry: MockPlan): readonly PlanQuestionJson[] {
+  return viewQuestions(entry).filter((question) => question.card.kind === 'conflict' && question.status === 'answered'
+    && question.answer !== null && !conflictLeftAsIs(question.card, question.answer) && question.changedSinceBlueprint);
 }
 
 function currentDocument(entry: MockPlan): BlueprintDocument | null {
@@ -485,6 +509,44 @@ async function runTurn(id: string, mine: number): Promise<boolean> {
   }
 }
 
+/** The Blueprint with the owner's conflict answers drawn in: the part's
+ * words changed and the card's key in the decidedBy of the steps it decides. */
+function applyConflictAnswers(entry: MockPlan, current: BlueprintDocument, conflicts: readonly PlanQuestionJson[]): BlueprintDocument {
+  type Draw = {
+    requirements: { id: string; text: string }[];
+    flow: { steps: { id: string; kind: string; requirements: string[]; decidedBy: string[]; what?: string; unsure: string | null }[] } | null;
+  };
+  const doc = JSON.parse(JSON.stringify(current)) as unknown as Draw;
+  for (const question of conflicts) {
+    const answer = question.answer;
+    if (answer === null) continue;
+    const said = answer.kind === 'change' ? answer.text : answer.kind === 'option' ? question.card.options.find((option) => option.id === answer.optionId)?.label ?? '' : '';
+    const part = question.card.conflict?.part ?? entry.conflicts.get(question.key)?.part ?? '';
+    const reqId = part.startsWith('requirement-') ? part.slice('requirement-'.length) : null;
+    const stepId = part.startsWith('step-') ? part.slice('step-'.length) : null;
+    if (reqId !== null && said !== '') {
+      const requirement = doc.requirements.find((candidate) => candidate.id === reqId);
+      if (requirement !== undefined) requirement.text = said;
+    }
+    if (doc.flow !== null) {
+      let named = false;
+      for (const step of doc.flow.steps) {
+        if (stepId !== null && step.id === stepId && said !== '') step.what = said;
+        const decides = (reqId !== null && step.requirements.includes(reqId)) || (stepId !== null && step.id === stepId);
+        if (decides) {
+          named = true;
+          if (!step.decidedBy.includes(question.key)) step.decidedBy = [...step.decidedBy, question.key];
+        }
+      }
+      if (!named) {
+        const step = doc.flow.steps.find((candidate) => candidate.kind === 'step') ?? doc.flow.steps[0];
+        if (step !== undefined && !step.decidedBy.includes(question.key)) step.decidedBy = [...step.decidedBy, question.key];
+      }
+    }
+  }
+  return doc as unknown as BlueprintDocument;
+}
+
 async function serveTurn(entry: MockPlan, mine: number): Promise<boolean> {
   entry.partial = '';
   emit(entry, { type: 'turn', state: 'thinking', partial: '' });
@@ -511,14 +573,17 @@ async function serveTurn(entry: MockPlan, mine: number): Promise<boolean> {
   const heard = owed(entry);
   const last = heard.at(-1);
   const first = entry.blueprint === null;
+  const conflicts = first ? [] : pendingConflicts(entry);
   // Agreed only when no card waits and the owner says they agree, as she
   // asks them to before she calls it settled.
   const agrees = !first && !entry.questions.some((question) => question.status === 'open') && heard.some((message) => /\bagree/iu.test(message.body));
   const reply = first
     ? 'Got it. Before I draft more: who uses it first, and what goes wrong for them today? I have started the Blueprint and put two questions in your deck.'
-    : agrees
-      ? `Agreed, then: the Blueprint is settled (version ${(entry.blueprint?.revision ?? 0) + 1}), with its build plan.`
-      : `Noted. I have added that to the Blueprint (version ${(entry.blueprint?.revision ?? 0) + 1}).`;
+    : conflicts.length > 0
+      ? `The owner's answer to the conflict is in the Blueprint (version ${(entry.blueprint?.revision ?? 0) + 1}).`
+      : agrees
+        ? `Agreed, then: the Blueprint is settled (version ${(entry.blueprint?.revision ?? 0) + 1}), with its build plan.`
+        : `Noted. I have added that to the Blueprint (version ${(entry.blueprint?.revision ?? 0) + 1}).`;
   // She writes through her routes while she is still thinking, as the real
   // planner does: the page hears `plan` mid-turn. The cards first: a dashed
   // step names the card it waits on.
@@ -538,17 +603,19 @@ async function serveTurn(entry: MockPlan, mine: number): Promise<boolean> {
     // given after her read is not one she drew from, so its step still
     // reads "You changed this since".
     const answered = answersOf(entry);
+    const drawn = conflicts.length > 0 ? applyConflictAnswers(entry, current, conflicts) : current;
+    const decided = {...answered};
     writeBlueprint(entry, {
-      ...current,
-      shape: agrees ? 'agreed' : current.shape,
+      ...drawn,
+      shape: agrees ? 'agreed' : drawn.shape,
       // Her build plan, drafted from her second turn on (roles/margo.md,
       // "The build plan").
-      build: current.build ?? (buildSize === 1 ? PANTRY_ONE_HEIST_BUILD : buildSize === 30 ? pantryWideBuild() : PANTRY_BUILD),
-      sections: { ...current.sections, what: `${current.sections.what}\n\n**Notes from you:** ${notes}` },
-      assumptions: current.assumptions.map((assumption) => ({ ...assumption, says: reworded.get(assumption.key) ?? assumption.says })),
-      flow: current.flow === null ? null : {
-        ...current.flow,
-        steps: current.flow.steps.map((step) => (step.unsure !== null && step.unsure in answered
+      build: drawn.build ?? (buildSize === 1 ? PANTRY_ONE_HEIST_BUILD : buildSize === 30 ? pantryWideBuild() : PANTRY_BUILD),
+      sections: conflicts.length > 0 && heard.length === 0 ? drawn.sections : { ...drawn.sections, what: `${drawn.sections.what}\n\n**Notes from you:** ${notes}` },
+      assumptions: drawn.assumptions.map((assumption) => ({ ...assumption, says: reworded.get(assumption.key) ?? assumption.says })),
+      flow: drawn.flow === null ? null : {
+        ...drawn.flow,
+        steps: drawn.flow.steps.map((step) => (step.unsure !== null && step.unsure in {...decided, ...answersOf(entry)}
           ? { ...step, unsure: null, decidedBy: [...step.decidedBy, step.unsure] }
           : step)),
       },
@@ -627,15 +694,16 @@ function answerOf(question: PlanQuestionJson, value: unknown): PlanAnswerJson {
   const { kind } = question.card;
   switch (raw['kind']) {
     case 'your-call':
+      if (question.card.kind === 'conflict' && question.card.recommendedOption === null) break;
       return { kind: 'your-call' };
     case 'option':
-      if (kind === 'options' && question.card.options.some((option) => option.id === raw['optionId'])) return { kind: 'option', optionId: String(raw['optionId']) };
+      if ((kind === 'options' || kind === 'conflict') && question.card.options.some((option) => option.id === raw['optionId'])) return { kind: 'option', optionId: String(raw['optionId']) };
       break;
     case 'keep':
       if (kind === 'keep') return { kind: 'keep' };
       break;
     case 'change':
-      if (kind === 'keep') return { kind: 'change', text: text(raw['text'], 'change text', 2_000) };
+      if (kind === 'keep' || kind === 'conflict') return { kind: 'change', text: text(raw['text'], 'change text', 2_000) };
       break;
     case 'text':
       if (kind === 'open') return { kind: 'text', text: text(raw['text'], 'answer text', 2_000) };
@@ -1308,7 +1376,7 @@ async function handle(req: IncomingMessage, res: ServerResponse, url: URL): Prom
     const at = now();
     const id = `plan-${planSeq.toString(16).padStart(12, '0')}`;
     const record: PlanRecordJson = { id, name, repo: typeof repo === 'string' ? repo : null, status: 'planning', blueprintRevision: 0, createdAt: at, updatedAt: at };
-    plans.set(id, { record, blueprint: null, revisions: [], marks: [], notes: [], notesAdded: 0, helpers: [], research: [], pictures: [], questions: [], messages: [], partial: '', turnRead: null, knew: {}, streams: new Set(), approvals: [], handed: new Map(), bases: new Map(), copyFor: null, handedBy: new Map() });
+    plans.set(id, { record, blueprint: null, revisions: [], marks: [], notes: [], notesAdded: 0, helpers: [], research: [], pictures: [], questions: [], messages: [], partial: '', turnRead: null, knew: {}, streams: new Set(), approvals: [], handed: new Map(), bases: new Map(), copyFor: null, handedBy: new Map(), conflicts: new Map(), conflictHeld: new Map() });
     json(res, 201, { plan: record });
     return;
   }
@@ -1419,7 +1487,7 @@ async function handle(req: IncomingMessage, res: ServerResponse, url: URL): Prom
   }
   if (part === 'messages' && key === 'retry') {
     planning(entry);
-    if (owed(entry).length === 0) throw new Refusal(409, 'nothing_owed', 'every message has its answer; say something new instead');
+    if (owed(entry).length === 0 && pendingConflicts(entry).length === 0) throw new Refusal(409, 'nothing_owed', 'every message has its answer; say something new instead');
     enqueue(entry);
     json(res, 202, { turn: turnOf(entry.record.id) });
     return;
@@ -1523,6 +1591,7 @@ async function handle(req: IncomingMessage, res: ServerResponse, url: URL): Prom
     entry.questions[index] = next;
     touch(entry);
     emit(entry, { type: 'plan' });
+    if (action === 'answer' && next.card.kind === 'conflict' && next.status === 'answered' && !conflictLeftAsIs(next.card, next.answer)) enqueue(entry);
     json(res, 200, { question: next });
     return;
   }
@@ -1770,7 +1839,8 @@ function buildStatus(entry: MockPlan, doc: Doc): BuildStatus {
     const shown = base !== undefined && !OVER.has(base.state)
       ? { state: base.state, revision: base.handed.revision }
       : { state: current, revision: approvedAs };
-    const state = shown.state;
+    const forcedHeld = entry.conflictHeld.get(heist.key);
+    const state = forcedHeld !== undefined && !OVER.has(shown.state) ? 'held' : shown.state;
     const prUrl = PR_STATES.has(state) ? `https://example.com/pantry-pal/pull/${index + 1}` : null;
     let changed: string | null;
     if (base !== undefined) {
@@ -1787,10 +1857,10 @@ function buildStatus(entry: MockPlan, doc: Doc): BuildStatus {
       state,
       requirements: heist.covers,
       steps: (doc.flow?.steps ?? []).filter((step) => step.requirements.some((id) => heist.covers.includes(id))).map((step) => step.id),
-      words: stateWords(state, state === 'waiting' ? waitingOn : []),
+      words: forcedHeld !== undefined && state === 'held' ? `Held by you: ${forcedHeld}` : stateWords(state, state === 'waiting' ? waitingOn : []),
       waitingOn: state === 'waiting' ? waitingOn : [],
-      reason: state === 'failed' ? FAILED_REASON : state === 'held' ? HELD_REASON : null,
-      heldBy: state === 'held' ? 'gru' : null,
+      reason: state === 'failed' ? FAILED_REASON : state === 'held' ? (forcedHeld ?? HELD_REASON) : null,
+      heldBy: state === 'held' ? (forcedHeld !== undefined ? 'owner' : 'gru') : null,
       jobId: state === 'planned' ? null : `job-${index + 1}`,
       prUrl,
       revision: state === 'planned' ? null : shown.revision,
@@ -1929,6 +1999,7 @@ function heistViews(entry: MockPlan, doc: Doc): PlanBuildJson['heists'] {
       base: baseView,
       changes: changesFor(entry, doc, heist, handover),
       moves: movesOf(entry, doc, heist.key),
+      ...((handover === 'started' || handover === 'changed') && [...entry.conflicts.values()].some((meta) => meta.heistKey === heist.key) ? { amend: true as const } : {}),
     };
   });
 }
@@ -2182,9 +2253,20 @@ function approveBuild(entry: MockPlan, body: Record<string, unknown>): PlanBuild
     ...replaced.map((key) => ({ key, title: titles.get(key)!, entryId: entry.handed.get(key)!.entryId })),
     ...dropped.map((heist) => ({ key: heist.key, title: heist.title, entryId: heist.entryId })),
   ];
+  const amended = new Set(effect.ticked.filter((key) => facts.standing.get(key)?.amend === true));
   for (const key of effect.going) {
     const was = entry.handed.get(key);
     const handover = facts.standing.get(key)?.handover;
+    if (amended.has(key)) {
+      // A held conflict job is amended in place: its entry stays, and its
+      // identity becomes this version's.
+      if (was !== undefined) entry.handed.set(key, { ...was, heist: JSON.stringify(byKey.get(key)), title: titles.get(key)!, revision: latest });
+      buildStates.set(key, 'working');
+      entry.conflictHeld.delete(key);
+      buildHandovers.delete(key);
+      buildChanges.delete(key);
+      continue;
+    }
     if (was !== undefined && handover === 'started') {
       // A change to started work: the started entry becomes the base of a follow-up.
       const baseState = buildStates.get(key) ?? 'working';
@@ -2218,7 +2300,10 @@ function approveBuild(entry: MockPlan, body: Record<string, unknown>): PlanBuild
   emit(entry, { type: 'plan' });
   // The pipeline's states once it has looked: free to start, or waiting.
   const handedOver = [
-    ...effect.going.map((key) => ({ key, title: titles.get(key)!, entryId: entry.handed.get(key)!.entryId || `entry-${key}`, state: (effect.waits.get(key) ?? []).length === 0 ? 'ready' : 'waiting' })),
+    ...effect.going.map((key) => ({
+      key, title: titles.get(key)!, entryId: entry.handed.get(key)!.entryId || `entry-${key}`,
+      state: amended.has(key) ? 'admitted' : (effect.waits.get(key) ?? []).length === 0 ? 'ready' : 'waiting',
+    })),
     ...effect.takeOuts.map((key) => {
       const baseState = droppedBaseState(entry, key, droppedNow.find((item) => item.key === key)?.started === true);
       return { key, title: droppedNow.find((item) => item.key === key)?.title ?? titles.get(key) ?? key, entryId: `entry-take-out-${key}`, state: baseState === 'merged' ? 'ready' : 'waiting' };
@@ -2267,16 +2352,40 @@ export function listPlanJobs(repo: string): readonly {
 
 /** Every plan as `GET /api/plans` lists it, newest change first: the
  * board's mock reads the plans' state from here too. */
+function conflictChangeOf(entry: MockPlan): { readonly revision: number; readonly key: string; readonly heistKey: string; readonly heistTitle: string } | null {
+  const doc = currentDocument(entry);
+  if (doc === null || entry.record.status === 'archived') return null;
+  const decided = new Set((doc.flow?.steps ?? []).flatMap((step) => step.decidedBy));
+  if (decided.size === 0) return null;
+  const answers = answersOf(entry);
+  for (const question of entry.questions) {
+    if (question.card.kind !== 'conflict' || question.status !== 'answered' || question.answer === null || conflictLeftAsIs(question.card, question.answer)) continue;
+    if (!decided.has(question.key) || entry.knew[question.key] !== answers[question.key]) continue;
+    const meta = entry.conflicts.get(question.key);
+    return { revision: entry.record.blueprintRevision, key: question.key, heistKey: meta?.heistKey ?? 'quick-add', heistTitle: meta?.heistTitle ?? 'Quick add' };
+  }
+  return null;
+}
+
 export function listPlanSummaries(): readonly PlanSummaryJson[] {
   return [...plans.values()]
     .map((entry): PlanSummaryJson => {
-      const waiting = entry.record.status === 'archived' ? [] : entry.questions.filter((question) => question.status === 'open');
+      const open = entry.record.status === 'archived' ? [] : entry.questions.filter((question) => question.status === 'open');
+      const waiting = open.filter((question) => question.card.kind !== 'conflict');
+      const conflicts = open.filter((question) => question.card.kind === 'conflict').map((question) => ({
+        key: question.key, part: question.card.conflict?.part ?? '',
+        label: question.card.conflict?.label ?? question.card.conflict?.part ?? '', askedAt: question.askedAt,
+      }));
+      const build = buildSummary(entry);
+      const conflictChange = entry.blueprint?.format === 2 && entry.blueprint.document.shape === 'agreed' && build?.approvable === true ? conflictChangeOf(entry) : null;
       return {
         ...entry.record,
         openQuestions: waiting.length,
         oldestWaitingAt: waiting.map((question) => question.askedAt).sort()[0] ?? null,
         shape: entry.blueprint?.format === 2 ? entry.blueprint.document.shape : null,
-        build: buildSummary(entry),
+        build,
+        ...(conflicts.length === 0 ? {} : { conflicts }),
+        ...(conflictChange === null ? {} : { conflictChange }),
       };
     })
     .sort((a, b) => (a.updatedAt < b.updatedAt ? 1 : a.updatedAt > b.updatedAt ? -1 : 0));
@@ -2330,6 +2439,62 @@ export function handlePlanRequest(req: IncomingMessage, res: ServerResponse, url
  * merges the pull requests); Challenge's controls hold and release its
  * readers or stop the next ones at a limit. */
 export function planControl(path: string, query: URLSearchParams = new URLSearchParams()): boolean {
+  if (path === '/__plan-conflict-held') {
+    const wanted = query.get('plan');
+    const entry = wanted === null ? [...plans.values()].at(-1) : plans.get(wanted);
+    if (entry === undefined) throw new Error('/__plan-conflict-held needs a plan: create one first or name ?plan=');
+    const key = query.get('key');
+    if (key === null || key === '') throw new Error('/__plan-conflict-held needs ?key=<heist key>');
+    const reason = query.get('reason');
+    if (reason === null || query.get('clear') === '1') entry.conflictHeld.delete(key);
+    else entry.conflictHeld.set(key, reason);
+    touch(entry);
+    emit(entry, { type: 'plan' });
+    return true;
+  }
+  if (path === '/__plan-conflict') {
+    const wanted = query.get('plan');
+    const entry = wanted === null ? [...plans.values()].at(-1) : plans.get(wanted);
+    if (entry === undefined) throw new Error('/__plan-conflict needs a plan: create one first or name ?plan=');
+    const doc = currentDocument(entry);
+    const part = query.get('part') ?? 'requirement-R3';
+    const label = query.get('label') ?? (part.startsWith('requirement-') ? part.slice('requirement-'.length) : part);
+    const heistKey = query.get('heistKey') ?? 'quick-add';
+    const heistTitle = query.get('heistTitle') ?? 'Quick add';
+    const requirement = part.startsWith('requirement-') && doc !== null ? doc.requirements.find((candidate) => candidate.id === label) : undefined;
+    const says = query.get('says') ?? requirement?.text ?? 'The plan says this.';
+    const key = query.get('key') ?? `conflict-${part.toLowerCase().replace(/[^a-z0-9]+/gu, '-')}-mock`;
+    if (entry.questions.some((question) => question.key === key)) throw new Error(`/__plan-conflict: this plan already has a card "${key}"`);
+    const turnedOut = query.get('turnedOut');
+    const recommendation = query.get('recommendation');
+    const buildable = query.get('buildable');
+    entry.conflicts.set(key, { key, part, label, heistKey, heistTitle });
+    entry.questions.push({
+      planId: entry.record.id, key, seq: entry.questions.length + 1, status: 'open', cardRevision: 1,
+      answer: null, note: null, answeredBy: null, answeredAt: null, parkedAt: null, askedAt: now(),
+      card: {
+        kind: 'conflict',
+        question: query.get('question') ?? `The plan and the work disagree about ${label}`,
+        context: query.get('context') ?? `${heistTitle}'s minion found that the plan can't be built as it says here.`,
+        tag: null,
+        options: [{
+          id: 'leave', label: 'Leave the plan as it is',
+          consequence: `If it can't be built as written, ${heistTitle} stops and is not merged. Otherwise its minion builds the plan as it says.`,
+        }],
+        recommendedOption: null,
+        recommendation,
+        keep: null,
+        conflict: {
+          part, label, revision: entry.blueprint?.revision ?? 1, planSays: query.get('planSays') ?? `${label}: ${says}`,
+          ifNothing: `${heistTitle} stays stopped at this point, and the heists that wait on it wait. The rest of the build goes on.`,
+          turnedOut, buildable: buildable === null ? null : buildable === 'true',
+        },
+      },
+    });
+    touch(entry);
+    emit(entry, { type: 'plan' });
+    return true;
+  }
   if (path === '/__plan-build-repo') {
     buildRepo = query.get('name');
     for (const entry of plans.values()) emit(entry, { type: 'plan' });

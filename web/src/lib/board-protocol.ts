@@ -823,6 +823,15 @@ export interface BriefingReviewView {
 export const PLAN_SHAPES = ['drafting', 'agreed'] as const;
 export type PlanShapeName = (typeof PLAN_SHAPES)[number];
 
+/** One open conflict card of a plan (#693 phase 6): FOR YOU links to it and
+ * the Plan page shows the card. */
+export interface PlanConflictBoardView {
+  readonly key: string;
+  readonly part: string;
+  readonly label: string;
+  readonly askedAt: string;
+}
+
 /** One plan on the PLANS band (#693 phase 2; server mirror of
  * `PlanBoardView` in src/board/engine.ts). Archived plans are never sent. */
 export interface PlanBoardView {
@@ -835,7 +844,8 @@ export interface PlanBoardView {
   readonly blueprintRevision: number;
   /** Null while there is no Blueprint, and for a phase-1 Markdown one. */
   readonly shape: PlanShapeName | null;
-  /** Cards waiting for the owner, parked ones included. */
+  /** Cards waiting for the owner, parked ones included, outside conflict
+   * cards (#693 phase 6: each conflict card has its own FOR YOU row). */
   readonly openQuestions: number;
   /** When the card that has waited longest was asked; null when none waits. */
   readonly oldestWaitingAt: string | null;
@@ -844,6 +854,12 @@ export interface PlanBoardView {
    * Blueprint has no build plan; absent from a server older than the
    * build status. */
   readonly build?: BuildSummary | null;
+  /** Open conflict cards, in asking order; absent when none (or from an
+   * older server that does not send them). */
+  readonly conflicts?: readonly PlanConflictBoardView[];
+  /** The change a conflict answer just wrote into the newest version, when
+   * it has something to approve (#693 phase 6): FOR YOU names it. */
+  readonly conflictChange?: { readonly revision: number; readonly key: string; readonly heistKey: string; readonly heistTitle: string };
 }
 
 export interface BoardSnapshot {
@@ -1709,6 +1725,20 @@ export function isPlanBoardView(value: unknown): value is PlanBoardView {
   if (!isIsoStamp(updatedAt)) return false;
   if ((openQuestions > 0) !== (oldestWaitingAt !== null)) return false;
   if (value.build !== undefined && value.build !== null && !isBuildSummary(value.build)) return false;
+  if (value.conflicts !== undefined) {
+    if (!Array.isArray(value.conflicts) || !value.conflicts.every((conflict) => isRecord(conflict)
+      && typeof conflict.key === 'string' && conflict.key !== ''
+      && typeof conflict.part === 'string' && conflict.part !== ''
+      && typeof conflict.label === 'string' && conflict.label !== ''
+      && isIsoStamp(conflict.askedAt))) return false;
+  }
+  if (value.conflictChange !== undefined) {
+    const change = value.conflictChange;
+    if (!isRecord(change) || typeof change.revision !== 'number' || !Number.isSafeInteger(change.revision) || change.revision < 1
+      || typeof change.key !== 'string' || change.key === ''
+      || typeof change.heistKey !== 'string' || change.heistKey === ''
+      || typeof change.heistTitle !== 'string' || change.heistTitle === '') return false;
+  }
   return !(shape === 'agreed' && openQuestions > 0);
 }
 

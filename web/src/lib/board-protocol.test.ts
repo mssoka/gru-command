@@ -540,6 +540,27 @@ describe('board server-frame validator', () => {
     expect(isValidSnapshot({ ...snapshot(), plans: 'none' } as unknown)).toBe(false);
   });
 
+  it('conflict cards and the version a conflict answer wrote (#693 phase 6): optional, whole, and refused malformed', () => {
+    const plan = {
+      id: 'plan-0123456789ab', name: 'Pantry Pal', blueprintRevision: 4, shape: 'agreed', openQuestions: 0, oldestWaitingAt: null,
+      updatedAt: '2026-12-16T10:00:00.000Z',
+      conflicts: [{ key: 'conflict-requirement-r3-abc', part: 'requirement-R3', label: 'R3', askedAt: '2026-12-16T09:00:00.000Z' }],
+      conflictChange: { revision: 4, key: 'conflict-requirement-r3-abc', heistKey: 'shared-list', heistTitle: 'Shared list' },
+    };
+    expect(isValidSnapshot({ ...snapshot(), plans: [plan] } as unknown)).toBe(true);
+    for (const broken of [
+      { ...plan, conflicts: [{ key: '', part: 'requirement-R3', label: 'R3', askedAt: '2026-12-16T09:00:00.000Z' }] },
+      { ...plan, conflicts: [{ key: 'k', part: 'requirement-R3', label: '', askedAt: '2026-12-16T09:00:00.000Z' }] },
+      { ...plan, conflicts: [{ key: 'k', part: 'requirement-R3', label: 'R3', askedAt: 'yesterday' }] },
+      { ...plan, conflicts: 'none' },
+      { ...plan, conflictChange: { revision: 0, key: 'k', heistKey: 'shared-list', heistTitle: 'Shared list' } },
+      { ...plan, conflictChange: { revision: 4, key: 'k', heistKey: '', heistTitle: 'Shared list' } },
+      { ...plan, conflictChange: { revision: 4, key: 'k', heistKey: 'shared-list' } },
+    ]) {
+      expect(isValidSnapshot({ ...snapshot(), plans: [broken] } as unknown), JSON.stringify(broken)).toBe(false);
+    }
+  });
+
   it('the build numbers of a plan (#693 phase 3): absent from an older server, null without a build plan, otherwise whole counts that fit the total', () => {
     const plan = {
       id: 'plan-0123456789ab', name: 'Pantry Pal', blueprintRevision: 3, shape: 'agreed', openQuestions: 0, oldestWaitingAt: null,

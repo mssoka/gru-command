@@ -59,6 +59,13 @@ export interface PlanRecordJson {
   readonly updatedAt: string;
 }
 
+export interface PlanConflictSummaryJson {
+  readonly key: string;
+  readonly part: string;
+  readonly label: string;
+  readonly askedAt: string;
+}
+
 export interface PlanSummaryJson extends PlanRecordJson {
   readonly openQuestions: number;
   /** When the card that has waited longest was asked; null when none waits. */
@@ -68,6 +75,10 @@ export interface PlanSummaryJson extends PlanRecordJson {
   /** How its build goes (#693 phase 3): null when the newest Blueprint has
    * no build plan; absent from a GC that predates it. */
   readonly build?: BuildSummary | null;
+  /** Open conflict cards (#693 phase 6); absent when none. */
+  readonly conflicts?: readonly PlanConflictSummaryJson[];
+  /** The change a conflict answer wrote, when a version waits to be approved. */
+  readonly conflictChange?: { readonly revision: number; readonly key: string; readonly heistKey: string; readonly heistTitle: string };
 }
 
 /** One revision: phase 1's Markdown (`format: 1`, `body`) or a document

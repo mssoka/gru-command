@@ -6,6 +6,7 @@ import {
   askSent,
   beginAction,
   cancelChange,
+  choicesOf,
   chooseNumber,
   choose,
   createDeck,
@@ -661,6 +662,37 @@ describe('the deck refuses a card list it cannot show', () => {
     expect(() => createDeck([DATA, { ...WEB, planId: 'plan-ffffffffffff' }])).toThrow('a deck shows one plan');
     expect(() => mergeQuestions(createDeck([DATA]), [WEB, WEB])).toThrow('card "web-app" twice');
     expect(() => beginAction(beginAction(createDeck([DATA]), 'data-storage', 'answer'), 'data-storage', 'park')).toThrow(PlanDeckError);
+  });
+});
+
+describe('a conflict card (#693 phase 6)', () => {
+  const CONFLICT: PlanCardJson = {
+    kind: 'conflict',
+    question: 'The plan and the work disagree about R3',
+    context: "Quick add's minion found that the plan can't be built as it says here.",
+    tag: null,
+    options: [{ id: 'leave', label: 'Leave the plan as it is', consequence: "If it can't be built as written, Quick add stops and is not merged. Otherwise its minion builds the plan as it says." }],
+    recommendedOption: null,
+    recommendation: 'Scanning cannot be built with this library.',
+    keep: null,
+    conflict: {
+      part: 'requirement-R3', label: 'R3', revision: 1,
+      planSays: 'R3: Adding something takes one scan or a few typed letters.',
+      ifNothing: 'Quick add stays stopped at this point.',
+      turnedOut: 'The barcode library reads QR codes only.', buildable: true,
+    },
+  };
+  const CARD = question('conflict-requirement-r3-abc', 3, CONFLICT);
+
+  it('offers its options and the owner\'s own change, and answers either', () => {
+    expect(choicesOf(CONFLICT)).toEqual(['leave', 'change']);
+    const deck = createDeck([CARD]);
+    expect(selectedChoice(CARD, draftFor(deck, CARD))).toBe('leave');
+    expect(pendingAnswer(deck)).toEqual({ ok: true, answer: { kind: 'option', optionId: 'leave' }, note: null });
+    const changed = choose(setWords(deck, 'Type it instead.'), 'change');
+    expect(pendingAnswer(changed)).toEqual({ ok: true, answer: { kind: 'change', text: 'Type it instead.' }, note: null });
+    expect(describeAnswer(CONFLICT, { kind: 'option', optionId: 'leave' })).toBe('Leave the plan as it is');
+    expect(stampFor(CONFLICT, { kind: 'option', optionId: 'leave' })).toEqual({ text: 'Locked in', tone: 'done', fly: 'right' });
   });
 });
 
