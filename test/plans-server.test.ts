@@ -911,6 +911,14 @@ describe('plan routes', () => {
       '    repoPath: (name) => managedRepoPathByName(config.workspaceRoot, config.managedRepos, name),',
       '    busy: () => plannerBusy(),',
       "    notify: (row) => { notifications.post({ id: row.id, kind: 'plan-build-approved', routing: 'fyi', severity: 'info', title: row.title }); },",
+      // Two comment lines, taken out, leave their indentation.
+      '    ',
+      '    ',
+      '    mergedBy: (name) => {',
+      "      if (autoMerger === undefined) return 'owner';",
+      '      const row = repoOverview.view()?.rows.find((candidate) => candidate.key === name) ?? { key: name, host: null, fullName: null };',
+      "      return autoMerger.repositoryLabel(row)?.state === 'reviewed' ? 'gc' : 'owner';",
+      '    },',
       '  });',
       '',
     ].join('\n'));

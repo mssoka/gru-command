@@ -125,6 +125,10 @@ export interface PlanDeckHandle {
 }
 
 /** How long a stamp shows before the card flies, and how long it flies. */
+/** Under the note box: who reads a note, and that it stays out of the
+ * repository (the minions get it for their work only; a review sees it
+ * withheld). */
+export const NOTE_READERS = `${PLANNER_NAME} and the minions read your note. It stays out of the repository.`;
 export const DECK_STAMP_MS = 560;
 export const DECK_FLY_MS = 430;
 const BURST_MS = 1_500;
@@ -582,6 +586,13 @@ class PlanDeck implements PlanDeckHandle {
     ask.addEventListener('click', () => void this.ask());
     row.append(hint, ask);
     wrap.append(label, box, row);
+    if (isNote) {
+      // Who reads the note, and where it never goes.
+      const who = el('p', 'plan-deck__note-who', NOTE_READERS);
+      who.id = `${id}-note-who`;
+      box.setAttribute('aria-describedby', who.id);
+      wrap.append(who);
+    }
     return { wrap, box, ask };
   }
 

@@ -1949,6 +1949,13 @@ async function main(): Promise<number> {
     repoPath: (name) => managedRepoPathByName(config.workspaceRoot, config.managedRepos, name),
     busy: () => plannerBusy(),
     notify: (row) => { notifications.post({ id: row.id, kind: 'plan-build-approved', routing: 'fyi', severity: 'info', title: row.title }); },
+    // GC merges by itself only where the repository's own line says
+    // "reviewed" and it has not stopped there (#712): as its board row says.
+    mergedBy: (name) => {
+      if (autoMerger === undefined) return 'owner';
+      const row = repoOverview.view()?.rows.find((candidate) => candidate.key === name) ?? { key: name, host: null, fullName: null };
+      return autoMerger.repositoryLabel(row)?.state === 'reviewed' ? 'gc' : 'owner';
+    },
   });
   // GC's cleanup gets the first go at a finished job's lane: every Silas
   // digest offers only what it left (see {@link silasReleaseBound}).

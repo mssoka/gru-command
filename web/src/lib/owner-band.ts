@@ -124,41 +124,73 @@ export interface OwnerProposalRow {
   readonly consequence: string;
 }
 
-/** A plan whose planner has cards waiting (#693 phase 2): ONE row per
- * plan, however many cards wait, opening the plan's question deck. */
+/** A plan that waits for the owner, ONE row per plan: its planner has
+ * cards waiting (#693 phase 2), opening the plan's question deck; or its
+ * build plan is ready to approve (phase 3), opening the plan. */
 export interface OwnerPlanRow {
   readonly kind: 'plan';
   readonly actionId: string;
-  /** When the plan's oldest waiting card was asked: the row's place in the
-   * band's newest-first order. */
+  /** `questions`: cards wait for answers. `build`: the Blueprint is agreed
+   * and nothing of its build plan is approved yet. */
+  readonly reason: 'questions' | 'build';
+  /** When the plan's oldest waiting card was asked, or when the plan last
+   * changed for a ready build plan: the row's place in the band's
+   * newest-first order. */
   readonly ts: string;
   readonly plan: PlanBoardView;
-  /** "Margo has 4 questions on Pantry Pal". */
+  /** "Margo has 4 questions on Pantry Pal"; "The build plan for Pantry Pal
+   * is ready". */
   readonly headline: string;
-  /** The plan's page with its deck open (`/plan/<id>?deck=1`). */
-  readonly deckHref: string;
+  /** The plan's page, with its deck open for questions (`/plan/<id>?deck=1`). */
+  readonly href: string;
 }
 
 /** What waiting cards mean for the owner — static copy, as on the mock. */
 export const PLAN_ROW_CONSEQUENCE = `Planning carries on with ${PLANNER_NAME}'s picks. The build plan waits for your answers.`;
 
+/** What a ready build plan means for the owner. */
+export const PLAN_BUILD_ROW_CONSEQUENCE = 'Nothing is built until you approve it. Read it, untick what should wait, then approve.';
+
 export type OwnerRow = OwnerDecisionRow | OwnerNoticeRow | OwnerPrRow | OwnerProposalRow | OwnerPlanRow;
 
-/** The plan rows of a snapshot: one per plan with a card waiting. A server
- * that sends no plans (or could not read them) gives none. */
+/** A plan's build plan has something for the owner to approve now: the
+ * Blueprint is agreed, no card waits, its build is readable, and the one
+ * shared rule says so (`BuildSummary.approvable`; absent means no). */
+export function buildPlanReady(plan: PlanBoardView): boolean {
+  // A build GC can't read says nothing true about being ready.
+  return plan.shape === 'agreed' && plan.openQuestions === 0 && plan.build !== undefined && plan.build !== null
+    && !plan.build.unreadable && plan.build.total > 0 && plan.build.approvable === true;
+}
+
+/** The plan rows of a snapshot: one per plan with a card waiting, or with
+ * a build plan ready to approve. A server that sends no plans (or could not
+ * read them) gives none. */
 export function ownerPlanRows(plans: readonly PlanBoardView[] | null | undefined): readonly OwnerPlanRow[] {
-  return (plans ?? []).flatMap((plan): OwnerPlanRow[] =>
-    plan.openQuestions > 0 && plan.oldestWaitingAt !== null
-      ? [{
-          kind: 'plan',
-          actionId: `owner-plan:${plan.id}`,
-          ts: plan.oldestWaitingAt,
-          plan,
-          headline: `${PLANNER_NAME} has ${questionCount(plan.openQuestions)} on ${planNameInText(plan.name)}`,
-          deckHref: planRoomHref(plan.id, true),
-        }]
-      : [],
-  );
+  return (plans ?? []).flatMap((plan): OwnerPlanRow[] => {
+    if (plan.openQuestions > 0 && plan.oldestWaitingAt !== null) {
+      return [{
+        kind: 'plan',
+        actionId: `owner-plan:${plan.id}`,
+        reason: 'questions',
+        ts: plan.oldestWaitingAt,
+        plan,
+        headline: `${PLANNER_NAME} has ${questionCount(plan.openQuestions)} on ${planNameInText(plan.name)}`,
+        href: planRoomHref(plan.id, true),
+      }];
+    }
+    if (buildPlanReady(plan)) {
+      return [{
+        kind: 'plan',
+        actionId: `owner-plan-build:${plan.id}`,
+        reason: 'build',
+        ts: plan.updatedAt,
+        plan,
+        headline: `The build plan for ${planNameInText(plan.name)} is ready`,
+        href: planRoomHref(plan.id),
+      }];
+    }
+    return [];
+  });
 }
 
 /** Pending owner obligations, newest first (id tiebreak). The snapshot's
@@ -274,16 +306,17 @@ export function ownerPendingCount(snapshot: BoardSnapshot): number {
  *   - `question`: something only the owner can answer or do — an open
  *     decision, an owner notice, a lesson proposal, or a plan's waiting
  *     cards;
- *   - `ready`: only good news is waiting — ready PRs/MRs (and, at most,
- *     answers Gru is already carrying out);
+ *   - `ready`: only good news is waiting — ready PRs/MRs and build plans
+ *     ready to approve (and, at most, answers Gru is already carrying out);
  *   - `answered`: only answers awaiting Gru's follow-through;
  *   - `clear`: nothing. */
 export type OwnerAttention = 'question' | 'ready' | 'answered' | 'clear';
 
 export function ownerAttention(rows: readonly OwnerRow[]): OwnerAttention {
   if (rows.length === 0) return 'clear';
-  if (rows.some((row) => row.kind !== 'pr' && !isAnsweredRow(row))) return 'question';
-  return rows.some((row) => row.kind === 'pr') ? 'ready' : 'answered';
+  const ready = (row: OwnerRow): boolean => row.kind === 'pr' || (row.kind === 'plan' && row.reason === 'build');
+  if (rows.some((row) => !ready(row) && !isAnsweredRow(row))) return 'question';
+  return rows.some(ready) ? 'ready' : 'answered';
 }
 
 /** How many rows render before the "+N older" expander. Nothing is ever

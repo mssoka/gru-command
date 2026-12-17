@@ -107,6 +107,7 @@ import {
   ownerWindow,
   recommendedOptionId,
   safePrUrl,
+  PLAN_BUILD_ROW_CONSEQUENCE,
   PLAN_ROW_CONSEQUENCE,
   type OwnerDecisionRow,
   type OwnerNoticeRow,
@@ -116,6 +117,7 @@ import {
 } from '../lib/owner-band.js';
 import {
   PLAN_ROOM_HREF,
+  jobAsked,
   planDisplayName,
   planNameInText,
   planRoomHref,
@@ -408,6 +410,12 @@ export class BoardView {
    * by the shortcut strip and the section bodies — computed from the SAME
    * stopped/live-worker inputs so they can never disagree). */
   private currentSections: ReturnType<typeof boardSections> | null = null;
+  /** The job the page's address asks to open (`/?job=<id>`), until the
+   * first snapshot has opened it. */
+  private jobToOpen: string | null = typeof location === 'undefined' ? null : jobAsked(location.search);
+  /** A job the address asked for that the board does not hold: said in
+   * words under the top of the jobs list. */
+  private missingJob: string | null = null;
   /** The per-render signal maps a nested megaminion row reads (the same
    * maps its parent's section passed to the parent row). */
   private jobSignals: {
@@ -688,6 +696,13 @@ export class BoardView {
     this.renderNotifications(effective);
     restoreOwnerFocusKey(ownerFocus, this.ownerMount);
     this.surfaceNewNotifications(previous, effective.notifications);
+    // A link to one job (`/?job=<id>`, the Plan page's link to a heist
+    // that stopped): the first snapshot opens it, if the board has it.
+    if (this.jobToOpen !== null) {
+      const jobId = this.jobToOpen;
+      this.jobToOpen = null;
+      this.revealJob(jobId);
+    }
   }
 
   /** Apply decision overrides until the next authoritative snapshot
@@ -1725,26 +1740,32 @@ export class BoardView {
     return node;
   }
 
-  /** A plan whose planner has cards waiting (#693 phase 2): one card per
-   * plan, never one per question, in look A — a coral strip (a question
-   * only the owner can answer) naming how many wait, what waiting means,
-   * and "Open the deck", which opens the plan's deck in the Plan room. */
+  /** A plan that waits for the owner: one card per plan, never one per
+   * question, in look A. Cards waiting (#693 phase 2): a coral strip (a
+   * question only the owner can answer) naming how many wait, what waiting
+   * means, and "Open the deck", which opens the plan's deck in the Plan
+   * room. A build plan ready to approve (phase 3): a yellow strip, what
+   * approving means, and "Open the build plan". */
   private ownerPlanRow(row: OwnerPlanRow, surface: 'band' | 'bell' = 'band'): HTMLElement {
-    const node = el('article', 'board-owner__row board-owner__row--plan');
+    const build = row.reason === 'build';
+    const node = el('article', `board-owner__row board-owner__row--plan${build ? ' board-owner__row--plan-build' : ''}`);
     node.dataset.planId = row.plan.id;
+    node.dataset.reason = row.reason;
     const strip = el('div', 'board-owner__plan-strip');
     strip.append(
       el('span', 'pp-chip board-owner__plan-kind', '🗺️ Plan'),
       el('h3', 'board-owner__plan-headline', row.headline),
-      this.ageNode('lbl board-owner__plan-when', row.ts, 'waiting ', ''),
+      this.ageNode('lbl board-owner__plan-when', row.ts, build ? 'ready ' : 'waiting ', ''),
     );
     const body = el('div', 'board-owner__plan-body');
-    const open = el('a', 'pp-btn board-owner__plan-open', 'Open the deck');
-    open.href = row.deckHref;
-    open.title = `Opens ${planNameInText(row.plan.name)} in the Plan room with ${questionCount(row.plan.openQuestions)} ready, one at a time`;
+    const open = el('a', 'pp-btn board-owner__plan-open', build ? 'Open the build plan' : 'Open the deck');
+    open.href = row.href;
+    open.title = build
+      ? `Opens ${planNameInText(row.plan.name)} in the Plan room at its build plan`
+      : `Opens ${planNameInText(row.plan.name)} in the Plan room with ${questionCount(row.plan.openQuestions)} ready, one at a time`;
     if (surface === 'band') open.dataset.actionId = row.actionId;
     else open.dataset.focusKey = `bell:${row.actionId}`;
-    body.append(el('p', 'board-owner__plan-consequence', PLAN_ROW_CONSEQUENCE), open);
+    body.append(el('p', 'board-owner__plan-consequence', build ? PLAN_BUILD_ROW_CONSEQUENCE : PLAN_ROW_CONSEQUENCE), open);
     node.append(strip, body);
     return node;
   }
@@ -2474,7 +2495,16 @@ export class BoardView {
   }
 
   private renderJobs(snapshot: BoardSnapshot): void {
+    const missingFocused = document.activeElement instanceof HTMLElement && document.activeElement.id === 'board-job-missing';
     this.mount.replaceChildren();
+    if (this.missingJob !== null) {
+      const missing = el('p', 'board-jobs__missing', 'That heist is no longer on the board.');
+      missing.id = 'board-job-missing';
+      missing.setAttribute('role', 'status');
+      missing.tabIndex = -1;
+      this.mount.append(missing);
+      if (missingFocused) missing.focus({ preventScroll: true });
+    }
     const unacked = unackedByJob(snapshot);
     // Section truth: the live needs-Gru view counts only LIVE rows. The
     // stopped-worker map carries the supervision stop (waiting-on-rearm)
@@ -3192,9 +3222,11 @@ export class BoardView {
   private revealJob(jobId: string): void {
     const sections = this.currentSections;
     if (sections === null) return;
+    let found = false;
     for (const [band, entries] of sections.bands) {
       const entry = entries.find((candidate) => candidate.job.id === jobId);
       if (entry === undefined) continue;
+      found = true;
       if (band === 'in-flight') this.inFlightExpanded = true;
       if (band === 'settled') this.settledExpanded = true;
       if (band === 'needs-you') this.forGruExpanded = true;
@@ -3204,6 +3236,13 @@ export class BoardView {
       }
       break;
     }
+    if (!found) {
+      this.missingJob = jobId;
+      this.rerender();
+      this.mount.querySelector<HTMLElement>('.board-jobs__missing')?.focus({ preventScroll: true });
+      return;
+    }
+    this.missingJob = null;
     this.rerender();
     const row = this.mount.querySelector<HTMLElement>(`.board-job[data-job-id="${CSS.escape(jobId)}"]`);
     row?.scrollIntoView?.({ block: 'nearest' });

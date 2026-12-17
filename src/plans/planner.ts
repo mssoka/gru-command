@@ -293,10 +293,10 @@ export function changedSinceRead(view: PlanView, dealt: PlannerRead | null): { r
   };
 }
 
-/** Who said it, and about what, for an owner message sent from a step or an
- * assumption of the Blueprint, or with notes: only the notes that still
- * wait for her (`open`) are named, never one the owner took back or she
- * closed. */
+/** Who said it, and about what, for an owner message sent from a step, an
+ * assumption or a heist of the Blueprint, or with notes: only the notes
+ * that still wait for her (`open`) are named, never one the owner took back
+ * or she closed. */
 function aboutLine(about: PlanMessageAbout, open: ReadonlySet<string>): string {
   if (about.kind === 'notes') {
     const waiting = about.notes.filter((note) => open.has(note));
@@ -309,7 +309,7 @@ function aboutLine(about: PlanMessageAbout, open: ReadonlySet<string>): string {
     const which = waiting.length === 1 ? `the note ${waiting[0]}` : `the notes ${waiting.join(', ')}`;
     return `The owner sent you ${which} on version ${about.revision} of the Blueprint (the notes you have not closed are listed above), and says:`;
   }
-  const what = about.kind === 'step' ? `the step "${about.key}"` : `your assumption "${about.key}"`;
+  const what = about.kind === 'step' ? `the step "${about.key}"` : about.kind === 'heist' ? `the heist "${about.key}" of the build plan` : `your assumption "${about.key}"`;
   return about.intent === 'change'
     ? `The owner wants ${what} changed, as revision ${about.revision} of the Blueprint has it, and says:`
     : `The owner asks about ${what}, as revision ${about.revision} of the Blueprint has it:`;

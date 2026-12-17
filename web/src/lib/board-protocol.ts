@@ -1,4 +1,5 @@
 import type { MailboxSnapshot, MailboxItem } from '../../../src/gru-mailbox/types.js';
+import type { BuildSummary } from '../../../src/plans/build-status-types.js';
 import { hasVisibleCharacters } from './visible-text.js';
 export type MailboxView = MailboxSnapshot;
 export type MailboxItemView = MailboxItem;
@@ -827,6 +828,10 @@ export interface PlanBoardView {
   /** When the card that has waited longest was asked; null when none waits. */
   readonly oldestWaitingAt: string | null;
   readonly updatedAt: string;
+  /** Its build in a few numbers (#693 phase 3): null while the newest
+   * Blueprint has no build plan; absent from a server older than the
+   * build status. */
+  readonly build?: BuildSummary | null;
 }
 
 export interface BoardSnapshot {
@@ -1682,7 +1687,23 @@ export function isPlanBoardView(value: unknown): value is PlanBoardView {
   if (oldestWaitingAt !== null && !isIsoStamp(oldestWaitingAt)) return false;
   if (!isIsoStamp(updatedAt)) return false;
   if ((openQuestions > 0) !== (oldestWaitingAt !== null)) return false;
+  if (value.build !== undefined && value.build !== null && !isBuildSummary(value.build)) return false;
   return !(shape === 'agreed' && openQuestions > 0);
+}
+
+/** A plan's build numbers: whole counts, none past the total, and a build
+ * with a heist merged, ready, failed or held has started. */
+export function isBuildSummary(value: unknown): value is BuildSummary {
+  if (!isRecord(value)) return false;
+  const { total, merged, ready, failed, held, started } = value;
+  const counts = [total, merged, ready, failed, held];
+  if (!counts.every((count) => typeof count === 'number' && Number.isSafeInteger(count) && count >= 0)) return false;
+  if (typeof started !== 'boolean') return false;
+  if (value.unreadable !== undefined && typeof value.unreadable !== 'boolean') return false;
+  if (value.approvable !== undefined && typeof value.approvable !== 'boolean') return false;
+  const [all, ...parts] = counts as number[];
+  if (parts.reduce((sum, count) => sum + count, 0) > all!) return false;
+  return started || parts.every((count) => count === 0);
 }
 
 /** The PLANS list: every plan valid and each named once. */
