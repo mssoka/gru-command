@@ -2165,6 +2165,15 @@ describe('the build in the Plan room', () => {
     expect([drawn.at(-1)!.build, drawn.at(-1)!.buildError]).toEqual([null, 'GC did not answer. Check the connection and try again.']);
   });
 
+  it('says a 500 fallback for GET /build in plain words, with no status code', async () => {
+    const { drawn, parts } = drawing();
+    const h = harness({ blueprintParts: parts });
+    withAgreed(h);
+    h.client.build.mockRejectedValueOnce(new PlanClientError('plan_failed', 'The request failed (500).', 500));
+    await h.view.start();
+    expect(drawn.at(-1)!.buildError).toBe('GC did not answer. Check the connection and try again.');
+  });
+
   it('shows the plan when only its build could not be read, says so, and reads it again on Try again', async () => {
     const { drawn, parts } = drawing();
     const h = harness({ blueprintParts: parts });

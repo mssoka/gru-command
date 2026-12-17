@@ -851,10 +851,11 @@ pipeline has it.
   its status, never in its place: "Build it" (never "now": the column and
   the reason say when), "Build the new version" (changed since it was
   approved, not started), "Try it again" (it stopped: a new minion starts
-  it from the beginning), "Make the change once it's merged" (started
-  work, not merged yet) or "Make the change" (started work already merged,
-  or a change to a waiting follow-up on a merged base). The first two and
-  the started change start ticked; "Try it again" is the owner's choice.
+  it from the beginning, or, when it changes work that started, changes
+  that work), "Make the change once it's merged" (started work, not merged
+  yet) or "Make the change" (started work already merged, or a change to a
+  waiting follow-up on a merged base). The first two and the started
+  change start ticked; "Try it again" is the owner's choice.
   The boxes are drawn in the page's ink and card colours, in both themes
   and in forced colours. Unticking one unticks what waits on it, and
   Approve says so before it is pressed. The button then says "Approve 3 of
@@ -863,10 +864,13 @@ pipeline has it.
   has its changes on the card, cut at a word ("Changed since you approved
   it: 2 things"), and whole in its panel, in the owner's words ("R3 now
   says Adding takes one scan. (before: Adding takes typing.)", "A new
-  step: …: …", "It no longer builds R3 (before: …)"). The route compares
-  the current entry's frozen briefing with the version's; the minion's
-  briefing compares its base with the newest, one list; neither ever
-  carries the owner's notes.
+  step: …: …", "It no longer builds R3 (before: …)"). GC's status clause
+  stands beside the note ("Being built as version 3 read it; version 4
+  changes it: ticking it queues the change"), on the card as in the panel;
+  a failed follow-up keeps its version pair beside the try-again words.
+  The route compares the current entry's frozen briefing with the version's;
+  the minion's briefing compares its base with the newest, one list;
+  neither ever carries the owner's notes.
 - **The owner's choices stay** while the page is open: what they unticked,
   the panel they opened and what they typed to Margo, across reads and
   another plan and back. Where one can't hold (Margo changed a heist they
@@ -885,18 +889,27 @@ pipeline has it.
   dropped, said under the waves; the next approval cancels it if it has not
   started. One that started gets **Take it out** — off by default, never
   ticked by "all" — with the heists that still wait on it or build the same
-  requirements named beside it. A running one says it finishes first and is
-  taken out after; to stop it now instead, ask Gru (there is no stop
-  control on this page). Unticked, it stays as built. Over Approve, the
-  take-out has a sentence of its own: "GC takes Sync out of pantry-pal."
-  Once a take-out is under way, no second one is offered. One with a pull
-  request ready says so, with the link: "merge it to keep the work, or
-  close it to let it go".
+  requirements named beside it. A running one (working, with Perkins or
+  merging) says it finishes first and is taken out after; to stop it now
+  instead, ask Gru (there is no stop control on this page). While the tick
+  is off it says "Unticked, it stays as built."; ticked, that line goes.
+  A take-out under way shows its progress from the status' `changed` line
+  ("…; version 2's take-out follows once this is merged", "Merged as
+  version 1 read it; version 2's take-out is queued"), and once merged the
+  dropped heist leaves the view and the page. Over Approve, the take-out
+  has a sentence of its own: "GC takes Sync out of pantry-pal." Once a
+  take-out is under way, no second one is offered, and a stale press of it
+  says it is already being taken out, with the way to read the plan again.
+  One with a pull request ready says so, with the link: "merge it to keep
+  the work, or close it to let it go".
 - **Why it waits.** While nothing can be approved, the button is off and
   says why under it: "Margo is working on the plan. Approve once she has
   finished, so what you approve is what you read.", "Pantry Pal has no
   repository yet, so its build can't start.", "Tick at least one heist to
-  approve it." While a note the owner sent waits for Margo (GC's build
+  approve it.", and when GC sends a status it can't read: "GC can't tell
+  how this build stands: ask Gru to look into it." That unreadable status
+  is shown as a coral alert (its `lines`), every card reads as unknown
+  rather than "Approved", and Approve waits. While a note the owner sent waits for Margo (GC's build
   view lists it in `notesWaiting`), it says GC's own refusal before the
   press, "Margo has not closed your note N1 on the heist "quick-add" of
   the build plan yet: approve once she has, so the plan you approve takes
@@ -914,7 +927,10 @@ pipeline has it.
   sends nothing, and the ticks are locked meanwhile.
 - **Words this page doesn't know.** A handover or state GC sends that the
   page doesn't know says "GC says something this page doesn't know: reload
-  it." on the card and over Approve: never green, never a throw.
+  it." on the card and over Approve: never green, never a throw. A read of
+  the build that fails with no owner-facing detail (a 500 fallback, or no
+  answer at all) says "GC did not answer. Check the connection and try
+  again." with Try again, never an HTTP code.
 
 After approving, Approve says what happened in the route's words: "The
 build plan for Pantry Pal was approved. GC queued 5 heists: 2 can start
@@ -946,10 +962,14 @@ Keyboard, screen reader, text at 200%, dark mode, forced colours and
 reduced motion are as in "How it works". The mock (`web/mock/plans.ts`)
 answers `GET /build` and approve as GC does, by the same rules and in the
 route's words (a bad body, a repeat, a stale press), with test controls under
-`/__plan-build-*` for repositories, statuses, handovers, dropped heists,
-limits and refusals. It refuses a status no build can be in (409, with
-why): only a heist whose prerequisites are all merged has started or
-stopped, and a merged heist stays merged.
+`/__plan-build-*` for repositories, statuses, handovers, changes, dropped
+heists, take-out progress, limits, unreadable status and refusals. It
+mirrors the route past one simple approval: a base entry and its
+follow-up, their paired status words and merge count, a take-out waiting
+on its base and leaving once merged, the follow-up and take-out limit
+words, and `: ticking it queues the change` on started work. It refuses a
+status no build can be in (409, with why): only a heist whose prerequisites
+are all merged has started or stopped, and a merged heist stays merged.
 
 ## Notes
 

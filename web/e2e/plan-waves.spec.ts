@@ -416,7 +416,8 @@ test('a change to work that started: changes are cut on the card and whole in th
   await control(page, `/__plan-build-change?key=shared-list&what=${encodeURIComponent('What it builds now says')}&now=${encodeURIComponent(long)}&before=${encodeURIComponent('One list on a small server.')}`);
   const shared = card(page, 'shared-list');
   await expect(approve.locator('.plan-waves__lead')).toHaveText('Approve what changed');
-  await expect(shared.locator('.plan-waves__handover')).toHaveText('Changed since you approved it: 1 thing');
+  await expect(shared.locator('.plan-waves__handover')).toContainText('Changed since you approved it: 1 thing');
+  await expect(shared.locator('.plan-waves__handover')).toContainText('changes it: ticking it queues the change');
   const cut = shared.locator('.plan-waves__changes li');
   await expect(cut).toHaveCount(1);
   await expect(cut).toContainText('…');
@@ -462,6 +463,29 @@ test('a dropped heist that started can be taken out: off by default, its waiters
   await expect(approve.locator('.plan-waves__go')).toHaveText('Approve 1 of 2');
   await approve.locator('.plan-waves__go').click();
   await expect(page.locator('#plan-build .plan-waves__approved')).toBeVisible();
-  // The take-out is under way: no second tick for the same heist.
+  // The take-out is under way: its progress is told, and no second tick is offered.
   await expect(dropped('sync').locator('.plan-waves__tick')).toHaveCount(0);
+  await expect(dropped('sync').locator('.plan-waves__handover')).toContainText('take-out follows once this is merged');
+  await control(page, '/__plan-build-state?key=sync&state=merged');
+  await expect(dropped('sync').locator('.plan-waves__handover')).toContainText('take-out is queued');
+  await expect(dropped('sync')).not.toContainText('It finishes first and is taken out after.');
+  await control(page, '/__plan-build-takeout?key=sync&state=merged');
+  await expect(dropped('sync')).toHaveCount(0);
+});
+
+test('an unreadable status shows its line as an alert, marks cards unknown, and blocks Approve', async ({ page }) => {
+  await control(page, '/__plan-build-repo?name=pantry-pal');
+  await agreedPlan(page);
+  const approve = page.locator('#plan-build .plan-waves__approve');
+  await control(page, '/__plan-build-unreadable?on=1');
+  const alert = page.locator('#plan-build .plan-waves__status-unreadable');
+  await expect(alert).toHaveAttribute('role', 'alert');
+  await expect(alert).toContainText("GC can't tell how this build stands: ask Gru to look into it.");
+  await expect(page.locator('#plan-build .plan-waves__row')).toHaveText(Array.from({ length: 5 }, () => "GC says something this page doesn't know: reload it."));
+  await expect(page.locator('#plan-build .plan-waves__tick-box')).toHaveCount(0);
+  await expect(approve.locator('.plan-waves__go')).toHaveAttribute('aria-disabled', 'true');
+  await expect(approve.locator('.plan-waves__why-wait')).toHaveText("GC can't tell how this build stands: ask Gru to look into it.");
+  await control(page, '/__plan-build-unreadable?on=0');
+  await expect(alert).toHaveCount(0);
+  await expect(approve.locator('.plan-waves__go')).not.toHaveAttribute('aria-disabled', 'true');
 });

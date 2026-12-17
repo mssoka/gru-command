@@ -578,3 +578,11 @@ describe('how long "Approved" stays', () => {
     expect(approvedStill(press, null, false)).toBeNull();
   });
 });
+
+
+describe('an unreadable status', () => {
+  it('blocks Approve with the status words', () => {
+    expect(approveWait({ planName: 'Pantry Pal', turn: 'idle', agreed: true, repo: 'pantry-pal', sameVersion: true, notesWaiting: [], unknown: false, unreadable: true, ticked: 5, tickable: 5, alsoDoes: true, refusal: null }))
+      .toBe('GC can\'t tell how this build stands: ask Gru to look into it.');
+  });
+});

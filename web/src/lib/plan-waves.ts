@@ -128,6 +128,9 @@ export { buildFactsOf, knownHandover, type BuildViewFacts } from '../../../src/p
 /** On a card, and over Approve, when GC says what this page doesn't know. */
 export const UNKNOWN_WORDS = 'GC says something this page doesn\'t know: reload it.';
 
+/** What the status says when GC can't read the build. */
+export const UNREADABLE_STATUS_WORDS = 'GC can\'t tell how this build stands: ask Gru to look into it.';
+
 /** Whether the owner has something to approve of this version now, by the
  * shared rules (`canApprove`): what the plans list's `approvable` says,
  * worked out the same way. The copy of the Blueprint alone waits on no
@@ -522,6 +525,8 @@ export interface ApproveFacts {
   readonly notesWaiting: readonly { readonly id: string; readonly on: string }[];
   /** GC said something this page doesn't know. */
   readonly unknown: boolean;
+  /** GC sent a status it can't read. */
+  readonly unreadable?: boolean;
   readonly ticked: number;
   /** Heists that can be ticked now. */
   readonly tickable: number;
@@ -537,6 +542,7 @@ export interface ApproveFacts {
  * The first that applies, in the order GC checks them.
  */
 export function approveWait(facts: ApproveFacts): string | null {
+  if (facts.unreadable === true) return UNREADABLE_STATUS_WORDS;
   if (facts.unknown) return UNKNOWN_WORDS;
   if (facts.turn === 'thinking') return `${PLANNER_NAME} is working on the plan. Approve once she has finished, so what you approve is what you read.`;
   if (facts.turn === 'queued') return `${PLANNER_NAME} is about to work on the plan. Approve once she has finished, so what you approve is what you read.`;

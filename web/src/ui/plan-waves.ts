@@ -42,6 +42,7 @@ import { PLANNER_NAME, PLAN_MESSAGE_MAX_CHARS } from '../lib/plan-deck.js';
 import {
   ACCOUNT_NOTE,
   UNKNOWN_WORDS,
+  UNREADABLE_STATUS_WORDS,
   changeLine,
   cutAtWord,
   WAVES_TOGETHER_NOTE,
@@ -178,6 +179,7 @@ function tickWords(facts: BuildFacts, key: string, title: string): { readonly la
   const kind = tickKind(facts, key);
   if (kind === null) throw new Error(`no tick for ${key}`);
   if (kind === 'change' && facts.standing.get(key)?.baseMerged === true) return { label: 'Make the change', aria: `Make the change to ${title}` };
+  if (kind === 'again' && facts.standing.get(key)?.hasBase === true) return { label: 'Try it again', aria: `Try ${title} again: a new minion changes that work` };
   const words = TICK_WORDS[kind];
   return { label: words.label, aria: words.aria(title) };
 }
@@ -346,8 +348,10 @@ class WavesView implements BlueprintPartHandle {
     const dropped = buildView?.dropped ?? [];
     const takeOuts = live ? effect.takeOuts.map((key) => dropped.find((heist) => heist.key === key)?.title ?? key) : [];
     const takeOutTickable = live && dropped.some((heist) => tickKind(rules, takeOutHeistId(heist.key)) !== null);
+    const unreadable = live && buildView?.status?.summary.unreadable === true;
+    const statusLines = live ? buildView?.status?.lines ?? [] : [];
     const ticking = this.approvable() && (doc.build.heists.some((heist) => tickKind(rules, heist.key) !== null) || (!copyCurrent && copyLimit === null) || cancels.length > 0 || takeOutTickable || effect.takeOuts.length > 0);
-    return { rules, unknown, status: statuses(buildView), hasStatus: buildView?.status !== undefined && buildView.status !== null, holds: this.holds(doc), limits, blocked, ticked, lines, readings, effect, copy, copyLimit, copyCurrent, cancels, takeOuts, takeOutTickable, ticking };
+    return { rules, unknown, unreadable, statusLines, status: statuses(buildView), hasStatus: buildView?.status !== undefined && buildView.status !== null, holds: this.holds(doc), limits, blocked, ticked, lines, readings, effect, copy, copyLimit, copyCurrent, cancels, takeOuts, takeOutTickable, ticking };
   }
 
   /** The owner's choices are made on what is drawn now. */
@@ -400,6 +404,7 @@ class WavesView implements BlueprintPartHandle {
     const nodes: HTMLElement[] = [this.drawHead(doc, view)];
     if (this.note?.on === null && this.live()) nodes.push(this.note.form.root);
     if (view.buildError !== undefined && view.buildError !== null && this.live()) nodes.push(this.drawReadFailed(view.buildError));
+    if (facts.unreadable) nodes.push(this.drawStatusUnreadable(facts.statusLines));
     if (facts.ticking && copyOnly(build, facts)) nodes.push(this.drawCopyOnly(view.build!, doc, facts));
     else if (facts.ticking) nodes.push(this.drawApprove(doc, facts));
     else if (this.approved !== null) nodes.push(this.drawApproved());
@@ -533,6 +538,18 @@ class WavesView implements BlueprintPartHandle {
     return box;
   }
 
+  /** GC sent a status it can't read: its lines as a coral alert; cards are
+   * marked unknown and Approve waits. */
+  private drawStatusUnreadable(lines: readonly string[]): HTMLElement {
+    const box = el('div', 'plan-waves__read-failed plan-waves__status-unreadable');
+    box.setAttribute('role', 'alert');
+    for (const line of lines.length > 0 ? lines : [UNREADABLE_STATUS_WORDS]) box.append(el('p', 'plan-waves__refusal-words', line));
+    const again = button('plan-flow__btn plan-flow__btn--2 plan-flow__btn--sm', 'Try again', 'read-again');
+    again.addEventListener('click', () => this.view?.actions.readBuildAgain?.());
+    box.append(again);
+    return box;
+  }
+
   private drawApprove(doc: BlueprintDocument & { readonly build: BuildPlan }, f: Facts): HTMLElement {
     const view = this.view!;
     const build = doc.build;
@@ -631,6 +648,7 @@ class WavesView implements BlueprintPartHandle {
       sameVersion: buildView.revision === view.blueprint.revision,
       notesWaiting: buildView.notesWaiting ?? [],
       unknown: f.unknown.size > 0,
+      unreadable: f.unreadable,
       ticked: f.ticked.size,
       tickable,
       alsoDoes: f.copy || f.cancels.length > 0 || f.effect.takeOuts.length > 0,
@@ -754,33 +772,37 @@ class WavesView implements BlueprintPartHandle {
       item.dataset['started'] = String(heist.started);
       item.dataset['takeOut'] = String(heist.takeOut);
       const known = now === undefined ? null : statusLook(now);
+      const takeOutKey = takeOutHeistId(heist.key);
+      const tickedTakeOut = heist.started && !heist.takeOut && f.ticked.has(takeOutKey);
       let words: string;
       if (!heist.started) words = 'Approved before, not started. The next approval cancels it.';
       else if (heist.takeOut) words = now === undefined ? 'GC is taking it out.' : known === null || !known.known ? UNKNOWN_WORDS : known.words;
-      else if (now === undefined || known === null || !known.known) words = known?.known === false ? UNKNOWN_WORDS : 'It started, so it finishes as you approved it.';
+      else if (now === undefined || known === null || !known.known) words = known?.known === false ? UNKNOWN_WORDS : `It started, so it finishes as you approved it.${tickedTakeOut ? '' : ' Unticked, it stays as built.'}`;
       // Its pull request waits for the owner: keep the work or let it go.
       else if (now.state === 'ready-to-merge') words = 'Its pull request is ready for you to merge: merge it to keep the work, or close it to let it go.';
-      else if (now.state === 'merged') words = `${known.words}. It was built as you approved it. Unticked, it stays as built.`;
-      else words = `${known.words}. Unticked, it stays as built.`;
+      else if (now.state === 'merged') words = `${known.words}. It was built as you approved it.${tickedTakeOut ? '' : ' Unticked, it stays as built.'}`;
+      else words = `${known.words}.${tickedTakeOut ? '' : ' Unticked, it stays as built.'}`;
       item.append(el('b', '', heist.title), ` — ${words}`);
       if (now !== undefined && (now.state === 'ready-to-merge' || now.state === 'failed' || now.state === 'held')) {
         const links = this.stoppedLinks(heist.title, now, now.state !== 'ready-to-merge');
         if (links !== null) item.append(' ', links);
       }
+      if (heist.takeOut && now?.changed) item.append(el('p', 'plan-waves__handover', sentenceOf(now.changed)!));
       if (heist.started && !heist.takeOut) {
-        const takeOutKey = takeOutHeistId(heist.key);
         if (!f.unknown.has(heist.key) && f.rules.dropped.some((dropped) => dropped.key === heist.key)) {
           const label = el('label', 'plan-waves__tick plan-waves__dropped-tick');
           const tick = el('input', 'plan-waves__tick-box');
           tick.type = 'checkbox';
-          tick.checked = f.ticked.has(takeOutKey);
+          tick.checked = tickedTakeOut;
           tick.dataset['focus'] = `tick:${takeOutKey}`;
           tick.setAttribute('aria-label', `Take ${heist.title} out`);
           tick.disabled = this.approving;
           tick.addEventListener('change', () => this.setTick(takeOutKey, tick.checked));
           label.append(tick, el('span', '', 'Take it out'));
           item.append(' ', label);
-          if (now?.state !== 'merged') item.append(el('p', 'plan-waves__dropped-note', 'It finishes first and is taken out after. To stop it now instead, ask Gru.'));
+          if (now !== undefined && ['working', 'with-perkins', 'merging'].includes(now.state)) {
+            item.append(el('p', 'plan-waves__dropped-note', 'It finishes first and is taken out after. To stop it now instead, ask Gru.'));
+          }
         }
         const waiters = heist.moves.map(titleOf).filter((name): name is string => name !== null);
         const same = (heist.sameWork ?? []).filter((key) => !heist.moves.includes(key)).map(titleOf).filter((name): name is string => name !== null);
@@ -911,7 +933,7 @@ class WavesView implements BlueprintPartHandle {
     item.dataset['anchor'] = `card:${card.key}`;
     const status = facts.status.get(card.key);
     const handover = handoverIn(facts.rules, card.key);
-    const unknown = facts.unknown.has(card.key);
+    const unknown = facts.unknown.has(card.key) || facts.unreadable;
     const live = this.view?.latest === undefined;
     const look = status === undefined || status.state === 'planned' ? null : statusLook(status);
     item.dataset['handover'] = unknown ? 'unknown' : handover;
@@ -949,7 +971,7 @@ class WavesView implements BlueprintPartHandle {
     // beside its work ("version 2's change follows once this is merged").
     // An unknown handover is said once, on its row below.
     const changes = live && !unknown ? facts.rules.standing.get(card.key)?.changes ?? [] : [];
-    const note = !live || unknown ? null : this.handoverNote(card.key, handover, status, facts, changes) ?? sentenceOf(status?.changed ?? null);
+    const note = !live || unknown ? null : this.handoverNote(card.key, handover, status, facts, changes);
     if (note !== null) body.append(el('p', 'plan-waves__handover', note));
     if (changes.length > 0) {
       const list = el('ul', 'plan-waves__changes plan-waves__changes--card');
@@ -965,21 +987,34 @@ class WavesView implements BlueprintPartHandle {
     return item;
   }
 
-  /** On a card approved before, how it stands against this version. */
-  private handoverNote(key: string, handover: string, status: HeistStatus | undefined, facts: Facts, changes: readonly BuildHeistChange[] = []): string | null {
+  /** On a card approved before, how it stands against this version; the
+   * status' own clause stands beside it when GC has one. */
+  private handoverNote(key: string, handover: string, status: HeistStatus | undefined, facts: Facts, changes: readonly BuildHeistChange[] = [], panel = false): string | null {
+    const clause = sentenceOf(status?.changed ?? null);
     switch (handover) {
       case 'changed':
-      case 'started':
-        if (changes.length > 0) return `Changed since you approved it: ${changes.length} ${changes.length === 1 ? 'thing' : 'things'}`;
-        return handover === 'started' ? startedWords(facts.rules, key) : 'Changed since you approved it.';
+      case 'started': {
+        if (panel && changes.length > 0) return clause;
+        const primary = changes.length > 0
+          ? `Changed since you approved it: ${changes.length} ${changes.length === 1 ? 'thing' : 'things'}`
+          : handover === 'started' ? startedWords(facts.rules, key) : 'Changed since you approved it.';
+        return [primary, clause !== null && clause !== primary ? clause : null].filter((part): part is string => part !== null).join(' ') || null;
+      }
       case 'failed': {
         // GC's words on the row say why it stopped; with no status, the
         // card says that it did.
         const why = status === undefined || status.state === 'planned' ? 'It stopped.' : null;
-        const again = facts.ticking ? 'Try it again hands it to a new minion, who starts from the beginning.' : null;
-        return [why, again].filter((part) => part !== null).join(' ') || null;
+        const standing = facts.rules.standing.get(key);
+        const retry = facts.ticking
+          ? standing?.hasBase === true
+            ? standing.baseMerged === true
+              ? 'Try it again hands the change to a new minion, who changes that work.'
+              : 'Try it again hands the change to a new minion, who changes that work once it is merged.'
+            : 'Try it again hands it to a new minion, who starts from the beginning.'
+          : null;
+        return [why, retry, clause].filter((part): part is string => part !== null).join(' ') || null;
       }
-      default: return null;
+      default: return clause;
     }
   }
 
@@ -1012,7 +1047,7 @@ class WavesView implements BlueprintPartHandle {
     const row = el('div', 'plan-waves__row');
     row.id = id;
     const handover = handoverIn(facts.rules, card.key);
-    const unknown = facts.unknown.has(card.key);
+    const unknown = facts.unknown.has(card.key) || facts.unreadable;
     const kind = unknown ? null : tickKind(facts.rules, card.key);
     const shown = status !== undefined && status.state !== 'planned';
     // What the heist is now, described at the card's title: the tick is not
@@ -1272,10 +1307,9 @@ class WavesView implements BlueprintPartHandle {
       if (now.reason !== null && !look.words.includes(now.reason)) inner.append(el('p', 'plan-flow__p-hint', now.reason));
     }
     const handover = handoverIn(facts.rules, key);
-    const changes = live && !facts.unknown.has(key) ? facts.rules.standing.get(key)?.changes ?? [] : [];
-    const note = !live ? null : facts.unknown.has(key) ? UNKNOWN_WORDS
-      : changes.length > 0 && (handover === 'changed' || handover === 'started') ? sentenceOf(now?.changed ?? null)
-        : this.handoverNote(key, handover, now, facts, changes) ?? sentenceOf(now?.changed ?? null);
+    const unknown = facts.unknown.has(key) || facts.unreadable;
+    const changes = live && !unknown ? facts.rules.standing.get(key)?.changes ?? [] : [];
+    const note = !live ? null : unknown ? UNKNOWN_WORDS : this.handoverNote(key, handover, now, facts, changes, true);
     if (note !== null && note !== now?.reason && note !== shownState) inner.append(el('p', 'plan-flow__p-hint plan-waves__handover', note));
     if (changes.length > 0) {
       const box = el('div', 'plan-waves__p-part plan-waves__changes-part');
@@ -1498,7 +1532,7 @@ class WavesView implements BlueprintPartHandle {
 /** Nothing is left to approve but the copy of the Blueprint: no heist
  * has a tick, nothing is cancelled, and GC said nothing new to the page. */
 function copyOnly(build: BuildPlan, f: Facts): boolean {
-  return !f.copyCurrent && f.copyLimit === null && f.cancels.length === 0 && f.lines.length === 0 && f.unknown.size === 0
+  return !f.unreadable && !f.copyCurrent && f.copyLimit === null && f.cancels.length === 0 && f.lines.length === 0 && f.unknown.size === 0
     && !f.takeOutTickable && f.effect.takeOuts.length === 0
     && build.heists.every((heist) => tickKind(f.rules, heist.key) === null);
 }
@@ -1512,6 +1546,9 @@ interface Facts {
   readonly status: ReadonlyMap<string, HeistStatus>;
   /** GC sent a status: without one, "Approved" goes at the next read. */
   readonly hasStatus: boolean;
+  /** GC sent a status it can't read: cards are unknown and Approve waits. */
+  readonly unreadable: boolean;
+  readonly statusLines: readonly string[];
   readonly holds: readonly BuildHold[];
   readonly limits: readonly PlanBuildLimitJson[];
   /** Heists that can't be ticked, each with why. */

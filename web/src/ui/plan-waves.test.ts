@@ -594,7 +594,7 @@ describe('a build plan approved before', () => {
     expect(r.text('.plan-waves__dropped-item')).toEqual([
       'Sync — Approved before, not started. The next approval cancels it.',
       'Export — A minion is building it. Unticked, it stays as built. Take it outIt finishes first and is taken out after. To stop it now instead, ask Gru.',
-      'Share — Its pull request is ready for you to merge: merge it to keep the work, or close it to let it go. Its pull request ↗ Take it outIt finishes first and is taken out after. To stop it now instead, ask Gru.',
+      'Share — Its pull request is ready for you to merge: merge it to keep the work, or close it to let it go. Its pull request ↗ Take it out',
     ]);
     expect(r.$<HTMLAnchorElement>('.plan-waves__dropped-item[data-key="share"] .plan-waves__link').href).toBe('https://example.com/pantry-pal/pull/9');
     // Take it out is off by default; the approval still cancels Sync, which never started.
@@ -1125,5 +1125,127 @@ describe('changes after building started', () => {
     r.$('.plan-waves__go').click();
     await r.settle();
     expect(r.actions.approveBuild).toHaveBeenCalledWith({ revision: 3, sha256: 'a'.repeat(64), selected: ['plan.take-out.export'], blueprintFile: true });
+  });
+});
+
+
+describe('status and dropped rows after review', () => {
+  it('shows an unreadable status as a coral alert, marks cards unknown, and blocks Approve', () => {
+    const r = rig();
+    const base = status({});
+    const unreadable = { ...base, heists: [], summary: { ...base.summary, unreadable: true }, lines: ["GC can't tell how this build stands: ask Gru to look into it."] };
+    r.draw({ build: buildView({ status: unreadable }) });
+    const alert = r.$('.plan-waves__status-unreadable');
+    expect([alert.getAttribute('role'), alert.classList.contains('plan-waves__read-failed'), alert.querySelector('p')?.textContent]).toEqual([
+      'alert', true, "GC can't tell how this build stands: ask Gru to look into it.",
+    ]);
+    expect(r.text('.plan-waves__row')).toEqual(KEYS.map(() => "GC says something this page doesn't know: reload it."));
+    expect(r.text('.plan-waves__row').some((words) => words === 'Approved')).toBe(false);
+    expect(r.$$('.plan-waves__tick-box')).toHaveLength(0);
+    expect([r.$('.plan-waves__go').getAttribute('aria-disabled'), r.$('.plan-waves__why-wait').textContent]).toEqual([
+      'true', "GC can't tell how this build stands: ask Gru to look into it.",
+    ]);
+  });
+
+  it('words a failed follow-up retry as changing that work and shows the version pair beside the handover note', () => {
+    const r = rig();
+    const base = status({ 'shared-list': 'failed' });
+    const built = buildView({
+      approvals: [approval(KEYS)],
+      blueprintFile: { path: COPY, current: true },
+      status: {
+        ...base,
+        heists: base.heists.map((heist) => (heist.key === 'shared-list'
+          ? { ...heist, state: 'failed', words: 'Failed: it was cancelled before a minion started it', changed: "Merged as version 1 read it; version 2's change failed: it was cancelled before a minion started it" }
+          : heist)),
+      },
+    }, { ...handedAll, 'shared-list': 'failed' });
+    const view = { ...built, heists: built.heists.map((heist) => (heist.key === 'shared-list' ? { ...heist, base: { id: 'b-shared-list', job: 'merged' } } : heist)) };
+    r.draw({ build: view });
+    const card = r.$('.plan-waves__card[data-key="shared-list"]');
+    expect(card.querySelector('.plan-waves__handover')?.textContent).toBe("Try it again hands the change to a new minion, who changes that work. Merged as version 1 read it; version 2's change failed: it was cancelled before a minion started it.");
+    expect(card.querySelector('.plan-waves__tick-box')?.getAttribute('aria-label')).toBe('Try Shared list again: a new minion changes that work');
+    r.$<HTMLButtonElement>('.plan-waves__card[data-key="shared-list"] .plan-waves__open').click();
+    expect(r.$('#plan-waves-panel .plan-waves__handover').textContent).toBe("Try it again hands the change to a new minion, who changes that work. Merged as version 1 read it; version 2's change failed: it was cancelled before a minion started it.");
+    // A live base not merged yet: the change waits for it.
+    r.draw({
+      build: {
+        ...view,
+        heists: view.heists.map((heist) => (heist.key === 'shared-list' ? { ...heist, base: { id: 'b-shared-list', job: null } } : heist)),
+      },
+    });
+    expect(r.$('.plan-waves__card[data-key="shared-list"] .plan-waves__handover')?.textContent)
+      .toContain('Try it again hands the change to a new minion, who changes that work once it is merged.');
+  });
+
+  it('gates dropped-row copy on the tick and state, and shows take-out progress from status.changed', async () => {
+    const r = rig();
+    const base = status({});
+    const droppedStatus = (key: string, state: HeistState, words: string, changed: string | null = null) => ({
+      ...base.heists[0]!, key, state, words, changed, requirements: [], steps: [], waitingOn: [], reason: state === 'failed' ? 'it ended without a pull request to merge' : state === 'held' ? 'Gru parked it: ask Gru why, or to start it again' : null,
+      heldBy: state === 'held' ? 'gru' as const : null, jobId: `job-${key}`, prUrl: state === 'ready-to-merge' ? `https://example.com/pantry-pal/pull/${key}` : null,
+    });
+    r.draw({
+      build: buildView({
+        approvals: [approval(KEYS)],
+        blueprintFile: { path: COPY, current: true },
+        dropped: [
+          { key: 'sync', title: 'Sync', entryId: 'es', started: true, moves: [], sameWork: [], takeOut: true },
+          { key: 'run', title: 'Run', entryId: 'er', started: true, moves: [], sameWork: [], takeOut: false },
+          { key: 'wait', title: 'Wait', entryId: 'ew', started: true, moves: [], sameWork: [], takeOut: false },
+          { key: 'ready', title: 'Ready', entryId: 'ey', started: true, moves: [], sameWork: [], takeOut: false },
+          { key: 'bad', title: 'Bad', entryId: 'eb', started: true, moves: [], sameWork: [], takeOut: false },
+          { key: 'held', title: 'Held', entryId: 'eh', started: true, moves: [], sameWork: [], takeOut: false },
+          { key: 'doing', title: 'Doing', entryId: 'ed', started: true, moves: [], sameWork: [], takeOut: false },
+        ],
+        status: {
+          ...base,
+          heists: [
+            ...base.heists,
+            droppedStatus('sync', 'queued', 'Queued to take it out for the next free minion', "Merged as version 1 read it; version 2's take-out is queued"),
+            droppedStatus('run', 'working', 'A minion is building it'),
+            droppedStatus('wait', 'queued', 'Queued for the next free minion'),
+            droppedStatus('ready', 'ready-to-merge', 'Ready for you to merge'),
+            droppedStatus('bad', 'failed', 'Failed: its job was binned'),
+            droppedStatus('held', 'held', 'Held: Gru parked it: ask Gru why, or to start it again'),
+            droppedStatus('doing', 'with-perkins', 'With Perkins'),
+          ],
+        },
+      }, handedAll),
+    });
+    const item = (key: string): HTMLElement => r.$(`.plan-waves__dropped-item[data-key="${key}"]`);
+    expect(item('sync').querySelector('.plan-waves__handover')?.textContent).toBe("Merged as version 1 read it; version 2's take-out is queued.");
+    expect(item('sync').querySelector('.plan-waves__tick')).toBeNull();
+    // Only working, with Perkins and merging say it finishes first.
+    for (const key of ['run', 'doing']) expect(item(key).textContent).toContain('It finishes first and is taken out after.');
+    for (const key of ['wait', 'ready', 'bad', 'held']) expect(item(key).textContent).not.toContain('It finishes first');
+    // Ticking Take it out drops "Unticked, it stays as built." from the row.
+    const tick = item('run').querySelector<HTMLInputElement>('.plan-waves__tick-box')!;
+    expect(item('run').textContent).toContain('Unticked, it stays as built.');
+    tick.checked = true;
+    tick.dispatchEvent(new Event('change'));
+    expect(item('run').textContent).not.toContain('Unticked, it stays as built.');
+    expect(r.text('.plan-waves__sentence')).toEqual(['GC takes Run out of pantry-pal.']);
+  });
+
+  it('adds status.changed beside a started heist\'s changes note on the card', () => {
+    const r = rig();
+    const base = status({ 'shared-list': 'working' });
+    const view = buildView({
+      approvals: [approval(KEYS)],
+      blueprintFile: { path: COPY, current: true },
+      status: {
+        ...base,
+        heists: base.heists.map((heist) => (heist.key === 'shared-list'
+          ? { ...heist, changed: 'Being built as version 3 read it; version 4 changes it: ticking it queues the change' }
+          : heist)),
+      },
+    }, { ...handedAll, 'shared-list': 'started' }, {}, {
+      'shared-list': [{ what: 'What it builds now says', now: 'A new goal.', before: 'An old goal.' }],
+    });
+    r.draw({ build: view });
+    expect(r.text('.plan-waves__card[data-key="shared-list"] .plan-waves__handover')).toEqual([
+      'Changed since you approved it: 1 thing Being built as version 3 read it; version 4 changes it: ticking it queues the change.',
+    ]);
   });
 });
