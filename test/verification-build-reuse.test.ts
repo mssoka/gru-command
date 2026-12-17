@@ -618,6 +618,58 @@ describe('verification build reuse (#318)', () => {
     await scheduler.dispose();
   }, 30_000);
 
+  it('never reuses a build from a run whose lane switched away and back while the build ran (#717)', async () => {
+    const lane = makeLane();
+    const scheduler = makeScheduler();
+    const h1 = lane.repo.head();
+    const h2 = lane.repo.commitFile('src/other.ts', 'export const other = 1;\n', 'h2');
+    lane.repo.git(['switch', '--quiet', '--detach', h1]);
+    lane.flag('hold-build');
+    const first = run(scheduler, lane, 'docs', DOCS);
+    const waitFor = async (what: string, check: () => boolean): Promise<void> => {
+      const deadline = Date.now() + 15_000;
+      while (!check()) {
+        if (Date.now() > deadline) throw new Error(`${what} never happened`);
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+    };
+    await waitFor('the held build', () => count(lane.steps(), 'build') === 1);
+    lane.repo.git(['switch', '--quiet', '--detach', h2]);
+    lane.repo.git(['switch', '--quiet', '--detach', h1]);
+    lane.unflag('hold-build');
+    const done = await first;
+    expect(done).toMatchObject({ ok: true, sha: h1, laneMoved: false });
+    const second = await run(scheduler, lane, 'static', STATIC);
+    expect(second.ok).toBe(true);
+    expect(count(lane.steps(), 'build')).toBe(2);
+    expect(second.checks?.[3]).toMatchObject({ status: 'passed', ran: true, reuseRefusal: 'no-prior-build' });
+  }, 30_000);
+
+  it('forgets a build from a run that ended with lane_moved: true after a later step switched the lane (#717)', async () => {
+    const lane = makeLane();
+    const scheduler = makeScheduler();
+    const h1 = lane.repo.head();
+    lane.flag('hold-config-docs');
+    const first = run(scheduler, lane, 'docs', DOCS);
+    const waitFor = async (what: string, check: () => boolean): Promise<void> => {
+      const deadline = Date.now() + 15_000;
+      while (!check()) {
+        if (Date.now() > deadline) throw new Error(`${what} never happened`);
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+    };
+    await waitFor('the held config-docs step', () => count(lane.steps(), 'config-docs') === 1);
+    lane.repo.commitFile('src/other.ts', 'export const other = 1;\n', 'h2 while config-docs ran');
+    lane.unflag('hold-config-docs');
+    const done = await first;
+    expect(done).toMatchObject({ ok: true, sha: h1, laneMoved: true });
+    lane.repo.git(['switch', '--quiet', '--detach', h1]);
+    const second = await run(scheduler, lane, 'static', STATIC);
+    expect(second.ok).toBe(true);
+    expect(count(lane.steps(), 'build')).toBe(2);
+    expect(second.checks?.[3]).toMatchObject({ status: 'passed', ran: true, reuseRefusal: 'no-prior-build' });
+  }, 30_000);
+
   it('never reuses a build that another run is still producing in the same lane', async () => {
     const lane = makeLane();
     const scheduler = makeScheduler({ maxConcurrent: 2 });

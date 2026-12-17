@@ -9,6 +9,7 @@ import { redactCredentials } from '../redaction.js';
 import {
   BuildRecords,
   DEFAULT_BUILD_OUTPUT_ROOTS,
+  headMoveWitness,
   inspectReuse,
   observeBuildInputs,
   planCommand,
@@ -3034,6 +3035,7 @@ export class VerificationScheduler {
 
         const isBuild = planned && index === plan.buildIndex;
         let reuseRefusal: string | null = null;
+        let buildHeadWitness: string | null = null;
         if (isBuild && this.buildReuseRoots !== null) {
           const records = this.buildRecords;
           const before = observeBuildInputs(lease.cwd, env, this.buildReuseRoots);
@@ -3051,6 +3053,7 @@ export class VerificationScheduler {
             continue;
           }
           records.beginBuild(lease.cwd);
+          buildHeadWitness = headMoveWitness(lease.cwd);
         }
 
         const stepStarted = this.now();
@@ -3074,11 +3077,13 @@ export class VerificationScheduler {
           );
         }
         if (isBuild && ok && this.buildReuseRoots !== null && !this.buildRecords.isBuilding(lease.cwd)) {
+          const headMovedDuringBuild = buildHeadWitness !== headMoveWitness(lease.cwd);
           this.buildRecords.remember(
             lease.cwd,
             lease.runId,
             observeBuildInputs(lease.cwd, env, this.buildReuseRoots),
             lease.head,
+            headMovedDuringBuild,
           );
         }
         if (!ok) halted = true;
@@ -3107,6 +3112,8 @@ export class VerificationScheduler {
     const after = readGitState(lease.cwd);
     const laneMoved = after.sha !== git.sha;
     const trackedChanged = after.trackedDirty !== git.trackedDirty;
+    // #717: a run whose lane moved to another commit never donates a build.
+    if (laneMoved) this.buildRecords.forgetRun(lease.cwd, lease.runId);
     const outcome: VerificationOutcome = {
       runId: lease.runId,
       jobId: lease.jobId,
