@@ -97,11 +97,12 @@ describe('the mock build view against the route (parity)', () => {
     const realApproved = await h.approve(realPlanId, ['shared-list']);
     expect(realApproved.status).toBe(200);
     const realAfter = await h.buildView(realPlanId) as unknown as Record<string, unknown>;
-    // Build view: every field the route sends, and only the optional status
-    // the mock supplies while this branch's server does not read it.
+    // Build view: every field the route sends; status is filled by the
+    // status reader on the service and is null from this hand-off route.
     expect(Object.keys(mockBefore.build)).toContain('status');
-    expect(pathsOf(withoutStatus(mockBefore.build))).toEqual(pathsOf(realBefore));
-    expect(pathsOf(withoutStatus(mockAfter.build))).toEqual(pathsOf(realAfter));
+    expect(realBefore).toHaveProperty('status');
+    expect(pathsOf(withoutStatus(mockBefore.build))).toEqual(pathsOf(withoutStatus(realBefore)));
+    expect(pathsOf(withoutStatus(mockAfter.build))).toEqual(pathsOf(withoutStatus(realAfter)));
     // Approval answer: the same keys, including the approval's `after`.
     expect(pathsOf(mockApproved)).toEqual(pathsOf(realApproved.body));
     expect(pathsOf(mockApproved['approval'])).toEqual(pathsOf(realApproved.body['approval']));

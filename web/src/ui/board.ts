@@ -123,6 +123,8 @@ import {
   planRoomHref,
   planStage,
   planStepTable,
+  buildReadyWords,
+  buildStoppedWords,
   plansBand,
   plansBandShown,
   questionCount,
@@ -1707,6 +1709,16 @@ export class BoardView {
       el('span', 'board-owner__tick', 'Can be merged'),
     );
     const facts = el('div', 'board-owner__facts');
+    // A heist of a plan names it, as its job row does (#693 phase 3): two
+    // heists of one name in two plans are told apart.
+    const plan = pr.plan ?? null;
+    if (plan !== null) {
+      const link = el('a', 'board-owner__plan', `📐 ${planDisplayName(plan.name)}`);
+      link.href = planRoomHref(plan.id);
+      link.title = `A heist of ${planNameInText(plan.name)}: open the plan`;
+      if (surface === 'band') link.dataset.ownerFocusKey = `${row.actionId}:plan`;
+      facts.append(link);
+    }
     facts.append(
       ticks,
       el(
@@ -1803,7 +1815,9 @@ export class BoardView {
     }
     mount.dataset.state = 'listed';
     const count = el('span', 'board-band__count lbl');
-    count.append(el('span', 'num board-band__count-num', String(plans.length)), document.createTextNode(' in planning'));
+    // "4 plans": a plan being built or built stays on the band, so the
+    // count names them as plans, not as plans in planning.
+    count.append(el('span', 'num board-band__count-num', String(plans.length)), document.createTextNode(plans.length === 1 ? ' plan' : ' plans'));
     head.append(count);
     const band = plansBand(plans);
     const rows = el('ul', 'board-plans__rows');
@@ -1837,16 +1851,33 @@ export class BoardView {
       chip.dataset.state = step.state;
       chip.dataset.tone = step.tone;
       if (step.state === 'now') chip.setAttribute('aria-current', 'step');
-      const mark = step.state === 'done' ? ' ✓' : step.id === 'decide' && step.state === 'now' ? ` · ${plan.openQuestions}` : null;
+      const mark = step.state === 'done'
+        ? ' ✓'
+        : step.id === 'decide' && step.state === 'now'
+          ? ` · ${plan.openQuestions}`
+          : step.id === 'build' && (plan.build?.started === true || plan.build?.unreadable === true) ? ` · ${step.word}` : null;
       if (mark !== null) {
         const seen = el('span', 'board-plan__mark', mark);
         seen.setAttribute('aria-hidden', 'true');
         chip.append(seen);
       }
+      // The mark is for the eye; a screen reader hears the step's words
+      // once, here: "Build plan, 2 of 8 merged".
       chip.append(el('span', 'board-plan__sr', `, ${step.word}`));
       stages.append(chip);
     }
     row.append(name, stages);
+    // A heist that waits for the owner's merge (#693 phase 3): said in
+    // green, the colour of a pull request ready to merge; beside it, in
+    // coral, the heists that stopped or are held.
+    const ready = buildReadyWords(plan.build);
+    const stopped = buildStoppedWords(plan.build);
+    if (ready !== null || stopped !== null) {
+      const notes = el('div', 'board-plan__notes');
+      if (ready !== null) notes.append(el('span', 'pp-chip board-plan__ready', ready));
+      if (stopped !== null) notes.append(el('span', 'pp-chip board-plan__stopped', stopped));
+      row.append(notes);
+    }
     return row;
   }
 
@@ -2881,8 +2912,11 @@ export class BoardView {
       el('span', 'board-pipeline__seq', `#${entry.enqueueSeq}`),
       this.ageNode('board-pipeline__age', entry.queuedAt, 'queued ', ''),
     );
-    if (entry.reason !== null && entry.reason !== '') {
-      meta.append(el('span', 'board-pipeline__reason', entry.reason));
+    // The owner's words: the heist it waits on by its title (an older
+    // server sends only the reason with ids).
+    const why = entry.words ?? entry.reason;
+    if (why !== null && why !== '') {
+      meta.append(el('span', 'board-pipeline__reason', why));
     }
     row.append(head, meta);
     return row;
@@ -2989,6 +3023,16 @@ export class BoardView {
 
     const meta = el('div', 'board-job__meta lbl');
     if (!child) meta.append(el('span', 'board-job__repo', `📦 ${job.repo}`));
+    // A heist of a plan names it (#693 phase 3), and opens it in the Plan room.
+    const plan = job.plan ?? null;
+    if (plan !== null) {
+      const link = el('a', 'board-job__plan', `📐 ${planDisplayName(plan.name)}`);
+      link.href = planRoomHref(plan.id);
+      link.title = `A heist of ${planNameInText(plan.name)}: open the plan`;
+      link.dataset.focusKey = `job-plan:${job.id}`;
+      link.addEventListener('click', (event) => event.stopPropagation());
+      meta.append(link);
+    }
     if (surfacedParent !== undefined) {
       // The ↳ link jumps to the heist this specialist belongs to (opening
       // the section that holds it), like the crew rail's parent link.

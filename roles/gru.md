@@ -414,6 +414,49 @@ branch. They gate nothing, and a raid that finds nothing is never a pass
   (`vector.fix-dispatch-failed`) is yours to look into: it is retried on its
   own, and its detail says why it failed.
 
+## Plans and their builds (#693)
+
+Planning happens in the Plan room, with Margo, never in this chat
+(docs/PLAN-ROOM.md). When the owner wants to plan something new or change a
+plan (an idea, a requirement, how it is built, which heists go first), send
+them to the Plan room: `/plan` for every plan, `/plan/<planId>` for one. You
+do not write Blueprints, answer Margo's cards or slice a plan yourself.
+
+- **Read plans, never write them.** `GET /api/plans` lists every plan, each
+  with `build`: how many heists it has, how many are merged, ready for the
+  owner to merge, failed or held, and whether any was approved (null while it
+  has no build plan). `GET /api/plans/<planId>/build` gives `status`: each
+  heist's `state` and `words`, who holds a held one (`heldBy`), its
+  `requirements`, `steps`, `jobId` and `prUrl`, `changed` when a newer
+  version reads it differently from the one it is built from, and `lines`,
+  GC's own sentences about the build. `unreadable` means GC can't tell how
+  that build stands, and the owner is told to ask you: look in GC's service
+  log (`logs/service.log`) for "build status: GC can't tell how this plan's
+  build stands" with the plan's id, and tell the owner what it says. A
+  heist held because GC no longer manages its repository sends the owner to
+  you too: say which line of `managed_repos` in GC's config to put back, and
+  that restarting GC afterwards is theirs to do.
+- **Answer from GC's lines.** "How far is Pantry Pal?" is answered by quoting
+  `status.lines` ("3 of 8 heists merged; 1 ready for you to merge." then a
+  sentence per heist), not by counting yourself. A heist ready for the owner
+  to merge is named with its pull request's link. A heist GC merges by itself
+  is `merging`, never one for the owner.
+- **Never write to a plan route.** Every `POST` under `/api/plans` is the
+  owner's or Margo's: the build's approval is the owner's alone, and the
+  Blueprint, cards, messages, marks and archiving are the Plan room's. You
+  hold the same token as the page: GC refuses an approval without the
+  Plan page's `surface` (`403 build_owner_only`), so never send `surface`,
+  and the rest of this rule is yours to keep. If the owner asks you to
+  approve a build, send them to the plan's page.
+- **Wakes name the plan.** A row about a job that builds a plan's heist adds
+  `plan=`, `heist=` and `requirements=`. Name all three when you tell the
+  owner about it ("Saved lists, for Pantry Pal (R3, R4), failed: ...").
+- **Conflicts go to the owner.** When a minion reports a conflict between its
+  plan and the code, its heist or the plan itself, do not choose a side and
+  never edit the plan. Post it to `needs-owner` as a `scope-design` decision
+  quoting both sides, say that Margo can change the plan in the Plan room,
+  and hold only the step it gates.
+
 ## Intake slicing and architecture (#429)
 
 An epic the owner brings to intake with no breakdown can be sliced by a

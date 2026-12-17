@@ -139,8 +139,10 @@ describe('prune-stale-dist', () => {
     // dist/plans/build-handoff.js, #693), and the shape of a heist's status
     // the build view gives (dist/plans/build-status-types.js, #693); the
     // rules the route and the Plan page share (dist/plans/build-rules.js,
-    // #693). Then the owner's notes on the Blueprint (dist/plans/notes.js,
-    // #693), and automatic merging of low-risk pull requests
+    // #693); and that status read from the records
+    // (dist/plans/build-status.js, dist/plans/build-status-reader.js, #693).
+    // Then the owner's notes on the Blueprint (dist/plans/notes.js, #693),
+    // and automatic merging of low-risk pull requests
     // (dist/dispatch/auto-merge.js and its classifier
     // dist/dispatch/low-risk.js, #702). Then merging code Perkins passed in
     // a "reviewed" repository: its classifier
@@ -149,9 +151,9 @@ describe('prune-stale-dist', () => {
     // and findings (dist/plans/challenge.js) and its readers
     // (dist/plans/helpers.js, #693).
     expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.has('dist/dispatch/gitlab-delivered-pr.js')).toBe(true);
-    expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.size).toBe(5349);
+    expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.size).toBe(5351);
     expect(createHash('sha256').update(`${[...PUBLIC_REVIEW_EXECUTABLE_PATHS].sort().join('\n')}\n`).digest('hex'))
-      .toBe('ba0753717c0256f50352751b81a079a429f5b288bd563f86463ffb1bc661b13c');
+      .toBe('b1a14041b2ccceb82c9037bb0637629faf50cdd2906ecc0856509f16a610cf85');
     const root = fixtureRoot();
     touch(root, 'src/worktrees/handoff.ts'); touch(root, 'dist/worktrees/handoff.js');
     touch(root, 'src/dispatch/gitlab-conflict.ts'); touch(root, 'dist/dispatch/gitlab-conflict.js');

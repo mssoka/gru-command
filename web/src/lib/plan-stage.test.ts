@@ -55,7 +55,11 @@ describe('plan stage', () => {
       'Shape:done:done:agreed', 'Decide:done:done:none waiting', 'Build plan:now:work:next up',
     ]);
     // Exactly one step is the stage, and it is the stage planStage reads.
+    const started = { total: 8, merged: 2, ready: 1, failed: 0, held: 0, started: true, unreadable: false };
     for (const facts of [
+      { shape: 'drafting', openQuestions: 2, blueprintRevision: 5, build: started },
+      { shape: 'agreed', openQuestions: 0, blueprintRevision: 5, build: started },
+      { shape: 'agreed', openQuestions: 3, blueprintRevision: 5 },
       { shape: null, openQuestions: 0, blueprintRevision: 0 },
       { shape: 'drafting', openQuestions: 5, blueprintRevision: 1 },
       { shape: 'agreed', openQuestions: 0, blueprintRevision: 1 },
