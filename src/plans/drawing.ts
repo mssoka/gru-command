@@ -844,6 +844,7 @@ interface Look {
   readonly opacity: number;
   readonly fillOpacity: number;
   readonly strokeOpacity: number;
+  readonly linecap: string;
   readonly size: number;
   readonly weight: DrawingFontWeight;
   readonly family: DrawingFontFamily;
@@ -862,6 +863,7 @@ function lookOf(attrs: Readonly<Record<string, string>>, parent: Look): Look {
     opacity: parent.opacity * (attrs['opacity'] === undefined ? 1 : Number(attrs['opacity'])),
     fillOpacity: attrs['fill-opacity'] === undefined ? parent.fillOpacity : Number(attrs['fill-opacity']),
     strokeOpacity: attrs['stroke-opacity'] === undefined ? parent.strokeOpacity : Number(attrs['stroke-opacity']),
+    linecap: attrs['stroke-linecap'] ?? parent.linecap,
     size: attrs['font-size'] === undefined ? parent.size : Number(attrs['font-size']),
     weight: weight === undefined ? parent.weight : weight === 'bold' || Number(weight) >= 600 ? 'bold' : 'regular',
     family: (attrs['font-family'] as DrawingFontFamily | undefined) ?? parent.family,
@@ -877,8 +879,9 @@ interface Painted {
   readonly element: DrawingElement;
   readonly box: Box;
   readonly look: Look;
-  /** A line's endpoints in the view, when it is one. */
-  readonly segment?: readonly [number, number, number, number];
+  /** The shape's stroked segments (line, path, points, outline), in view
+   * coordinates, when its stroke paints. */
+  readonly segments?: readonly (readonly [number, number, number, number])[];
 }
 
 /** One line of words: what it says, where it stands, and its runs. */
@@ -915,7 +918,7 @@ function percentOf(value: string | undefined, of: number): number {
 
 function rootLook(drawing: Drawing): Look {
   return lookOf(drawing.attrs, {
-    fill: 'ink', stroke: 'none', strokeWidth: 1, opacity: 1, fillOpacity: 1, strokeOpacity: 1, size: 16, weight: 'regular', family: 'body',
+    fill: 'ink', stroke: 'none', strokeWidth: 1, opacity: 1, fillOpacity: 1, strokeOpacity: 1, linecap: 'butt', size: 16, weight: 'regular', family: 'body',
     anchor: 'start', baseline: 'auto', spacing: 0, matrix: IDENTITY,
   });
 }
@@ -1048,6 +1051,81 @@ function layOut(drawing: Drawing): Layout {
     finish();
   };
 
+  /** A stroked shape's segments in the view, to judge a thick stroke over
+   * words: a line, a path's points, a polyline/polygon's edges, or a closed
+   * shape's outline. */
+  const segmentsFor = (element: DrawingElement, look: Look): readonly (readonly [number, number, number, number])[] | undefined => {
+    const a = element.attrs;
+    const n = (key: string, of: number): number => percentOf(a[key], of);
+    const points: [number, number][] = [];
+    let closed = false;
+    switch (element.name) {
+      case 'line':
+        points.push([n('x1', viewWidth), n('y1', viewHeight)], [n('x2', viewWidth), n('y2', viewHeight)]);
+        break;
+      case 'rect': {
+        const x = n('x', viewWidth);
+        const y = n('y', viewHeight);
+        const w = n('width', viewWidth);
+        const h = n('height', viewHeight);
+        points.push([x, y], [x + w, y], [x + w, y + h], [x, y + h]);
+        closed = true;
+        break;
+      }
+      case 'polyline':
+      case 'polygon': {
+        const values = (a['points'] ?? '').split(' ').map(Number);
+        for (let at = 0; at + 1 < values.length; at += 2) points.push([values[at]!, values[at + 1]!]);
+        closed = element.name === 'polygon';
+        break;
+      }
+      case 'path': {
+        for (const [x, y] of pathPoints(a['d'] ?? '')) points.push([x, y]);
+        if (/[Zz]/u.test(a['d'] ?? '') && points.length > 2) {
+          const [fx, fy] = points[0]!;
+          const [lx, ly] = points.at(-1)!;
+          if (fx !== lx || fy !== ly) points.push([fx, fy]);
+        }
+        break;
+      }
+      case 'circle': {
+        const cx = n('cx', viewWidth);
+        const cy = n('cy', viewHeight);
+        const r = n('r', viewWidth);
+        for (let step = 0; step < 32; step += 1) {
+          const angle = (step / 32) * Math.PI * 2;
+          points.push([cx + r * Math.cos(angle), cy + r * Math.sin(angle)]);
+        }
+        closed = true;
+        break;
+      }
+      case 'ellipse': {
+        const cx = n('cx', viewWidth);
+        const cy = n('cy', viewHeight);
+        const rx = n('rx', viewWidth);
+        const ry = n('ry', viewHeight);
+        for (let step = 0; step < 32; step += 1) {
+          const angle = (step / 32) * Math.PI * 2;
+          points.push([cx + rx * Math.cos(angle), cy + ry * Math.sin(angle)]);
+        }
+        closed = true;
+        break;
+      }
+      default:
+        return undefined;
+    }
+    if (points.length < 2) return undefined;
+    const [m0, m1, m2, m3, m4, m5] = look.matrix;
+    const mapped = points.map(([x, y]): [number, number] => [m0 * x + m2 * y + m4, m1 * x + m3 * y + m5]);
+    const segments: [number, number, number, number][] = [];
+    const add = (p: readonly [number, number], q: readonly [number, number]): void => {
+      segments.push([p[0], p[1], q[0], q[1]]);
+    };
+    for (let at = 0; at + 1 < mapped.length; at += 1) add(mapped[at]!, mapped[at + 1]!);
+    if (closed && mapped.length > 2) add(mapped.at(-1)!, mapped[0]!);
+    return segments;
+  };
+
   const visit = (nodes: readonly DrawingNode[], parent: Look): void => {
     for (const node of nodes) {
       if ('text' in node) continue;
@@ -1059,17 +1137,9 @@ function layOut(drawing: Drawing): Layout {
       } else {
         const box = shapeBox(node, look);
         if (box !== null) {
-          let segment: readonly [number, number, number, number] | undefined;
-          if (node.name === 'line') {
-            const a = node.attrs;
-            const n = (key: string, of: number): number => percentOf(a[key], of);
-            const [m0, m1, m2, m3, m4, m5] = look.matrix;
-            const point = (x: number, y: number): readonly [number, number] => [m0 * x + m2 * y + m4, m1 * x + m3 * y + m5];
-            const [px1, py1] = point(n('x1', viewWidth), n('y1', viewHeight));
-            const [px2, py2] = point(n('x2', viewWidth), n('y2', viewHeight));
-            segment = [px1, py1, px2, py2];
-          }
-          painted.push({ element: node, box, look, ...(segment === undefined ? {} : { segment }) });
+          const strokePaints = look.stroke !== 'none' && look.strokeWidth > 0 && look.opacity * look.strokeOpacity > 0;
+          const segments = strokePaints ? segmentsFor(node, look) : undefined;
+          painted.push({ element: node, box, look, ...(segments === undefined ? {} : { segments }) });
         }
       }
     }
@@ -1136,51 +1206,83 @@ function invisibleWhy(look: Look): string {
   return 'its fill does not show';
 }
 
-/** True when the segment (x1, y1)-(x2, y2), drawn `pad` wide, touches the box. */
-function segmentMeetsBox(x1: number, y1: number, x2: number, y2: number, box: Box, pad: number): boolean {
-  const left = box.left - pad;
-  const right = box.right + pad;
-  const top = box.top - pad;
-  const bottom = box.bottom + pad;
-  let t0 = 0;
-  let t1 = 1;
+/** True when two convex polygons overlap (separating axis test). */
+function convexPolygonsMeet(a: readonly (readonly [number, number])[], b: readonly (readonly [number, number])[]): boolean {
+  for (const polygon of [a, b]) {
+    for (let at = 0; at < polygon.length; at += 1) {
+      const p = polygon[at]!;
+      const q = polygon[(at + 1) % polygon.length]!;
+      const ax = -(q[1] - p[1]);
+      const ay = q[0] - p[0];
+      if (ax === 0 && ay === 0) continue;
+      let aMin = Infinity;
+      let aMax = -Infinity;
+      let bMin = Infinity;
+      let bMax = -Infinity;
+      for (const [x, y] of a) {
+        const value = x * ax + y * ay;
+        if (value < aMin) aMin = value;
+        if (value > aMax) aMax = value;
+      }
+      for (const [x, y] of b) {
+        const value = x * ax + y * ay;
+        if (value < bMin) bMin = value;
+        if (value > bMax) bMax = value;
+      }
+      if (aMax <= bMin || bMax <= aMin) return false;
+    }
+  }
+  return true;
+}
+
+/** True when a stroke of half-width `half` along (x1, y1)-(x2, y2), with
+ * the cap style named, meets the box. Butt caps end at the endpoints;
+ * square and round caps extend along the segment's direction. */
+function strokeMeetsBox(x1: number, y1: number, x2: number, y2: number, half: number, cap: string, box: Box): boolean {
   const dx = x2 - x1;
   const dy = y2 - y1;
-  const clip = (p: number, q: number): boolean => {
-    if (p === 0) return q >= 0;
-    const r = q / p;
-    if (p < 0) {
-      if (r > t1) return false;
-      if (r > t0) t0 = r;
-    } else {
-      if (r < t0) return false;
-      if (r < t1) t1 = r;
-    }
-    return true;
-  };
-  return clip(-dx, x1 - left) && clip(dx, right - x1) && clip(-dy, y1 - top) && clip(dy, bottom - y1);
+  const length = Math.hypot(dx, dy);
+  if (length === 0) return false;
+  const ux = dx / length;
+  const uy = dy / length;
+  const extend = cap === 'butt' ? 0 : half;
+  const sx1 = x1 - ux * extend;
+  const sy1 = y1 - uy * extend;
+  const sx2 = x2 + ux * extend;
+  const sy2 = y2 + uy * extend;
+  const nx = -uy * half;
+  const ny = ux * half;
+  const stroke: readonly (readonly [number, number])[] = [
+    [sx1 + nx, sy1 + ny], [sx2 + nx, sy2 + ny], [sx2 - nx, sy2 - ny], [sx1 - nx, sy1 - ny],
+  ];
+  const rect: readonly (readonly [number, number])[] = [
+    [box.left, box.top], [box.right, box.top], [box.right, box.bottom], [box.left, box.bottom],
+  ];
+  return convexPolygonsMeet(stroke, rect);
 }
 
 /** The opaque shape painted after a line that hides it, when there is one. */
 function coverOf(line: Line, painted: readonly Painted[]): Painted | undefined {
   const band = (line.look.size * line.scale) / 4;
   return painted.slice(line.under).find((shape) => {
-    if (shape.element.name === 'line') {
-      if (shape.segment === undefined || shape.look.stroke === 'none' || shape.look.strokeWidth <= 0 ||
-        shape.look.opacity * shape.look.strokeOpacity < 0.9) return false;
-      const [a, b, c, d] = shape.look.matrix;
-      const width = shape.look.strokeWidth * Math.sqrt(Math.abs(a * d - b * c));
-      // A thin connector crossing words does not hide them; a thick stroke
-      // that covers a real part of the type does.
-      if (width < line.look.size * line.scale * 0.5) return false;
-      const [x1, y1, x2, y2] = shape.segment;
-      return segmentMeetsBox(x1, y1, x2, y2, line.box, width / 2);
+    const isLine = shape.element.name === 'line';
+    const fillCovers = !isLine && shape.look.fill !== 'none' && shape.look.opacity * shape.look.fillOpacity >= 0.9;
+    if (fillCovers) {
+      return [line.middleY - band, line.middleY, line.middleY + band].some((y) => {
+        const span = fillSpan(shape, y);
+        return span !== null && Math.min(span[1], line.box.right) - Math.max(span[0], line.box.left) > 1;
+      });
     }
-    if (shape.look.fill === 'none' || shape.look.opacity * shape.look.fillOpacity < 0.9) return false;
-    return [line.middleY - band, line.middleY, line.middleY + band].some((y) => {
-      const span = fillSpan(shape, y);
-      return span !== null && Math.min(span[1], line.box.right) - Math.max(span[0], line.box.left) > 1;
-    });
+    // A shape without an opaque fill can still hide words under a thick
+    // visible stroke: a line, path, polyline, polygon or stroked outline.
+    if (shape.look.stroke === 'none' || shape.look.strokeWidth <= 0 || shape.look.opacity * shape.look.strokeOpacity < 0.9 ||
+      shape.segments === undefined) return false;
+    const [a, b, c, d] = shape.look.matrix;
+    const width = shape.look.strokeWidth * Math.sqrt(Math.abs(a * d - b * c));
+    // A thin connector crossing words does not hide them; a thick stroke
+    // that covers a real part of the type does.
+    if (width < line.look.size * line.scale * 0.5) return false;
+    return shape.segments.some(([x1, y1, x2, y2]) => strokeMeetsBox(x1, y1, x2, y2, width / 2, shape.look.linecap, line.box));
   });
 }
 

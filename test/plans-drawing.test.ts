@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
@@ -107,6 +108,8 @@ describe('reading a drawing', () => {
       ['<!-- a -- b -->', /a comment may not hold “--”/],
       // Not characters XML allows: what GC wrote would not be well-formed.
       ['<text x="1" y="20">a&#xFFFE;b</text>', /U\+FFFE, which is no character XML allows/],
+      ['<text x="1" y="20">a&#xFFFF;b</text>', /U\+FFFF, which is no character XML allows/],
+      ['<text x="1" y="20">a\ufffeb</text>', /U\+FFFE, which is no character XML allows/],
       ['<text x="1" y="20">a\uffffb</text>', /U\+FFFF, which is no character XML allows/],
     ];
     for (const [body, reason] of hostile) {
@@ -114,6 +117,7 @@ describe('reading a drawing', () => {
       expect(problems.some((problem) => reason.test(problem)), `${body}\n${problems.join('\n')}`).toBe(true);
     }
     expect(problemsOf('<svg viewBox="0 0 390 844"><title>Home\uffff</title><desc>d</desc></svg>').join()).toMatch(/U\+FFFF, which is no character XML allows/);
+    expect(problemsOf('<svg viewBox="0 0 390 844"><title>Home\ufffe</title><desc>d</desc></svg>').join()).toMatch(/U\+FFFE, which is no character XML allows/);
   });
 
   it('refuses a DOCTYPE and its entities before any can be read', () => {
@@ -253,6 +257,20 @@ describe('what GC can tell of how it looks', () => {
     // Covered by a shape drawn after it: refused, never read.
     const covered = problemsOf(svg('<text x="10" y="50" font-size="16">Covered</text><rect x="0" y="20" width="200" height="60" fill="ink"/>'));
     expect(covered.join()).toMatch(/is partly under line 1 <rect>, which is drawn after it and hides it/);
+    // A thick stroke hides words too, on any fill-none shape (review locks2b L2).
+    for (const [name, shape] of [
+      ['path', '<path d="M0 50 L200 50" fill="none" stroke="ink" stroke-width="30"/>'],
+      ['polyline', '<polyline points="0,50 200,50" fill="none" stroke="ink" stroke-width="30"/>'],
+      ['polygon', '<polygon points="0,35 200,35 200,65 0,65" fill="none" stroke="ink" stroke-width="30"/>'],
+      ['rect', '<rect x="0" y="35" width="200" height="30" fill="none" stroke="ink" stroke-width="30"/>'],
+    ] as const) {
+      expect(problemsOf(svg(`<text x="10" y="50" font-size="16">Covered</text>${shape}`)).join(), name)
+        .toMatch(new RegExp(`is partly under line 1 <${name}>, which is drawn after it and hides it`));
+    }
+    // A butt cap ends at the endpoint: a line 10 units short of the words is no cover.
+    expect(checkDrawing(svg('<text x="20" y="50" font-size="16">Sales</text><line x1="0" y1="50" x2="10" y2="50" stroke="ink" stroke-width="30"/>')).reads).toEqual(['Sales']);
+    expect(problemsOf(svg('<text x="20" y="50" font-size="16">Sales</text><line x1="0" y1="50" x2="10" y2="50" stroke="ink" stroke-width="30" stroke-linecap="square"/>')).join())
+      .toMatch(/is partly under line 1 <line>/);
     // A guessed width under a shape that may hide it: a hint, and still no read.
     const guessed = checkDrawing(svg('<text x="10" y="60" font-size="16">إضافة عنصر</text><rect x="0" y="30" width="200" height="60" fill="ink"/>'));
     expect(guessed.hints.map((hint) => hint.detail).join()).toMatch(/may be wrong here: is partly under line 1 <rect>/);
@@ -469,6 +487,113 @@ describe('writing a drawing', () => {
     tamper((copy) => { (copy['children'] as unknown[]).push({ text: 'loose words' }); });
     tamper((copy) => { copy['format'] = 2; });
     expect(() => drawingSvg({ ...drawing, children: [{ name: 'script' as 'g', attrs: {}, children: [] }] }, 'light')).toThrow(StoredDrawingError);
+  });
+});
+
+describe('every drawing GC accepts parses as real XML', () => {
+  it('parses every written drawing in both themes with expat across seeds 693, 7, 2026, 11, 12 (review locks2b M4)', () => {
+    const words = [
+      'Add item', 'a&amp;b', '&lt;script&gt;', '&#x3c;b&#x3e;', ']]&gt;', '"quoted"', "it's", 'Добавить', 'إضافة', '添加', '👍🏽',
+      '&#xFFFE;', '&#xFFFF;', '\uFFFF', '\uFFFE', '&#x85;', '\u2028', '&#x202E;evil', '\u00ad', 'x\u0301', '&#1114111;', '&#xD800;', '&#0;', '\t', '\r\n',
+      '  spaced  ', '&quot;&apos;', '&#X41;', '&amp;#x3c;', '-->', '<!--c-->', '?>', '\u0000', '\u001b[31m', 'A'.repeat(30),
+    ];
+    const nums = ['0', '10', '-5', '1e2', '1E-3', '+.5', '5.', '.5e+1', '1e6', '1000001', 'NaN', 'Infinity', '0x10', '1e400', '-0', '5px', ' 7 ', '50%', '-5%', '1,2', '٣', '１', '0000000001', '1e-400'];
+    const paints = ['ink', 'yellow', 'on-colour', '#fff', '#ABCDEF', 'none', 'url(#a)', 'red', 'currentColor', ' card ', '#12345', 'constructor', '__proto__', 'toString', 'INK', 'javascript:alert(1)'];
+    const attrs: Readonly<Record<string, readonly string[]>> = {
+      x: nums, y: nums, dx: nums, dy: nums, width: nums, height: nums, rx: nums, ry: nums, r: nums, cx: nums, cy: nums, x1: nums, y1: nums, x2: nums, y2: nums,
+      points: ['0 0 10 10', '0,0,10,10,20', '1e2 1e2 50 50', '0 0 nan 1'], d: ['M0 0 L10 10', 'M0 0 L1e400 1', 'M 0 0 A 5 5 0 0 1 10 10 Z', 'L0 0', 'M0 0 url(x)', 'M0 0 h10 v10 z m1 1'],
+      transform: ['translate(10)', 'rotate(45 10 10)', 'scale(2,3)', 'matrix(1 0 0 1 0 0)', 'skewX(10)', 'translate(1) expression(x)', 'rotate(1e6)', 'scale(0)'],
+      fill: paints, stroke: paints, 'stroke-width': nums, 'stroke-dasharray': ['none', '1 2', '-1', '0.0001'], opacity: ['0', '0.5', '1', '2'], 'font-size': nums,
+      'font-weight': ['bold', '700', '450', 'bolder'], 'font-family': ['body', 'mono', 'Comic Sans', 'body;x'], 'text-anchor': ['start', 'middle', 'end', 'MIDDLE'],
+      'letter-spacing': nums, 'text-decoration': ['underline', 'blink'], 'stroke-linecap': ['butt', 'round', 'square'],
+      onload: ['alert(1)'], href: ['javascript:alert(1)'], 'xlink:href': ['#a'], style: ['fill:red'], class: ['a'], id: ['a'], Fill: ['ink'], 'xml:space': ['preserve'],
+    };
+    const elements = ['g', 'rect', 'circle', 'ellipse', 'line', 'polyline', 'polygon', 'path', 'text', 'tspan', 'script', 'image', 'use', 'foreignObject', 'a', 'style', 'Rect', 'svg:rect', 'animate', 'title'] as const;
+    const forbidden = ['onload', 'href', 'xlink:href', 'style', 'class', 'id', 'Fill', 'xml:space'];
+    const validElements = ['g', 'rect', 'text', 'circle', 'path', 'line', 'polygon', 'tspan', 'ellipse', 'polyline'] as const;
+
+    let accepted = 0;
+    const outputs: string[] = [];
+    for (const seed of [693, 7, 2026, 11, 12]) {
+      let state = seed >>> 0;
+      const random = (): number => {
+        state = (state + 0x6d2b79f5) >>> 0;
+        let value = state;
+        value = Math.imul(value ^ (value >>> 15), value | 1);
+        value ^= value + Math.imul(value ^ (value >>> 7), value | 61);
+        return ((value ^ (value >>> 14)) >>> 0) / 4_294_967_296;
+      };
+      const pick = <T,>(items: readonly T[]): T => items[Math.floor(random() * items.length)]!;
+      const escapeValue = (value: string, quote: string): string => (random() < 0.85 ? value.replaceAll(quote, quote === '"' ? '&quot;' : '&apos;') : value);
+      const element = (depth: number): string => {
+        const name = depth > 0 && random() < 0.3 ? 'tspan' : random() < 0.9 ? pick(validElements) : pick(elements);
+        const names = random() < 0.9 ? Object.keys(attrs).filter((attribute) => !forbidden.includes(attribute)) : Object.keys(attrs);
+        let written = '';
+        const count = Math.floor(random() * 5);
+        for (let index = 0; index < count; index += 1) {
+          const attribute = pick(names);
+          const quote = random() < 0.8 ? '"' : "'";
+          written += ` ${attribute}=${quote}${escapeValue(pick(attrs[attribute]!), quote)}${quote}`;
+        }
+        if (name === 'text' || name === 'tspan') {
+          let inside = '';
+          const runs = 1 + Math.floor(random() * 3);
+          for (let index = 0; index < runs; index += 1) inside += random() < 0.3 && depth < 4 ? element(depth + 1) : pick(words);
+          return `<${name} x="${10 + Math.floor(random() * 200)}" y="${30 + Math.floor(random() * 700)}" font-size="${12 + Math.floor(random() * 20)}"${written}>${inside}</${name}>`;
+        }
+        if (name === 'g' && depth < 4) {
+          let inside = '';
+          const runs = Math.floor(random() * 3);
+          for (let index = 0; index < runs; index += 1) inside += element(depth + 1);
+          return `<g${written}>${inside}</g>`;
+        }
+        return `<${name}${written}/>`;
+      };
+      const mutate = (source: string): string => {
+        if (random() < 0.97) return source;
+        const chars = ['<', '>', '&', '"', "'", '\u0000', '\uFFFE', '<![CDATA[x]]>', '<!DOCTYPE x>', '<?pi?>', '&ent;', '</g>', ' ', '\u202e', 'é', '&#x41;'];
+        const at = Math.floor(random() * source.length);
+        return source.slice(0, at) + pick(chars) + source.slice(at);
+      };
+      for (let round = 0; round < 600; round += 1) {
+        let body = '<rect x="0" y="0" width="390" height="844" fill="paper"/>';
+        const count = 1 + Math.floor(random() * 6);
+        for (let at = 0; at < count; at += 1) body += element(0);
+        const source = mutate(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 390 844"><title>${pick(words)} t</title><desc>${pick(words)} d</desc>${body}</svg>`);
+        let checked;
+        try {
+          checked = checkDrawing(source);
+        } catch (error) {
+          expect(error, `seed ${seed} round ${round}`).toBeInstanceOf(DrawingError);
+          continue;
+        }
+        accepted += 1;
+        const stored = readStoredDrawing(JSON.parse(JSON.stringify(checked.drawing)) as unknown);
+        expect(JSON.stringify(stored)).toBe(JSON.stringify(checked.drawing));
+        for (const theme of ['light', 'dark'] as const) outputs.push(drawingSvg(stored, theme));
+      }
+    }
+    expect(accepted).toBeGreaterThan(20);
+    expect(outputs).toHaveLength(accepted * 2);
+    const script = [
+      'import sys, json, xml.parsers.expat',
+      'outputs = json.load(sys.stdin)',
+      'bad = []',
+      'for index, text in enumerate(outputs):',
+      '    parser = xml.parsers.expat.ParserCreate()',
+      '    try:',
+      '        parser.Parse(text.encode("utf-8"), True)',
+      '    except Exception as error:',
+      '        bad.append(f"{index}: {error}")',
+      'if bad:',
+      '    print("\\n".join(bad[:5]))',
+      '    sys.exit(1)',
+      'print(len(outputs))',
+    ].join('\n');
+    const parsed = spawnSync('python3', ['-c', script], { input: JSON.stringify(outputs), encoding: 'utf-8', maxBuffer: 8 * 1024 * 1024 });
+    expect(parsed.error, String(parsed.error)).toBeUndefined();
+    expect(parsed.status, `expat refused: ${parsed.stdout}\n${parsed.stderr}`).toBe(0);
+    expect(parsed.stdout.trim()).toBe(String(outputs.length));
   });
 });
 
