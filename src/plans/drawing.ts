@@ -1,5 +1,5 @@
 import { invisibleCharacterIn, isRefusedReasonCharacter } from '../notifications/owner-language.js';
-import { textWidth, type DrawingFontFamily, type DrawingFontWeight } from './drawing-type.js';
+import { measureText, type DrawingFontFamily, type DrawingFontWeight } from './drawing-type.js';
 
 /**
  * Margo's drawn screens (#693 phase 5, docs/PLAN-ROOM.md "Pictures"). A
@@ -885,6 +885,9 @@ interface Line {
   readonly under: number;
   /** The scale from its own units to the view's. */
   readonly scale: number;
+  /** Its width is GC's guess (letters it cannot measure): what depends on
+   * the width is a hint at most. */
+  readonly guessed: boolean;
 }
 
 interface Layout {
@@ -892,6 +895,8 @@ interface Layout {
   readonly lines: readonly Line[];
   /** Each run's width, as GC writes it into `textLength`. */
   readonly widths: ReadonlyMap<DrawingText, number>;
+  /** The runs whose width GC only guessed: written without `textLength`. */
+  readonly guessed: ReadonlySet<DrawingText>;
 }
 
 function percentOf(value: string | undefined, of: number): number {
@@ -911,6 +916,7 @@ function layOut(drawing: Drawing): Layout {
   const painted: Painted[] = [];
   const lines: Line[] = [];
   const widths = new Map<DrawingText, number>();
+  const guessed = new Set<DrawingText>();
 
   const shapeBox = (element: DrawingElement, look: Look): Box | null => {
     const a = element.attrs;
@@ -968,6 +974,7 @@ function layOut(drawing: Drawing): Layout {
       size: number;
       ascent: number;
       descent: number;
+      guessed: boolean;
     }
     let line: Open | null = null;
     const finish = (): void => {
@@ -985,7 +992,7 @@ function layOut(drawing: Drawing): Layout {
       const m = done.look.matrix;
       lines.push({
         element: done.element, text: words, box, anchorX: anchor.left, middleY: anchor.top, look: done.look, under: painted.length,
-        scale: Math.sqrt(Math.abs(m[0] * m[3] - m[1] * m[2])),
+        scale: Math.sqrt(Math.abs(m[0] * m[3] - m[1] * m[2])), guessed: done.guessed,
       });
     };
     const extents = (size: number, baseline: string): readonly [number, number] => {
@@ -1006,14 +1013,16 @@ function layOut(drawing: Drawing): Layout {
       if (a['dy'] !== undefined) penY += Number(a['dy']);
       for (const child of node.children) {
         if ('text' in child) {
-          const width = textWidth(child.text, nodeLook.size, nodeLook.weight, nodeLook.family, nodeLook.spacing);
+          const { width, known } = measureText(child.text, nodeLook.size, nodeLook.weight, nodeLook.family, nodeLook.spacing);
           widths.set(child, width);
+          if (!known) guessed.add(child);
           if (line === null) {
             const [ascent, descent] = extents(nodeLook.size, nodeLook.baseline);
-            line = { startX: penX, y: penY, look: nodeLook, element: node, runs: [], size: nodeLook.size, ascent, descent };
+            line = { startX: penX, y: penY, look: nodeLook, element: node, runs: [], size: nodeLook.size, ascent, descent, guessed: false };
           }
           const open = line as Open;
           open.runs.push(child.text);
+          if (!known) open.guessed = true;
           if (nodeLook.size > open.size) {
             const [ascent, descent] = extents(nodeLook.size, nodeLook.baseline);
             open.size = nodeLook.size;
@@ -1045,7 +1054,7 @@ function layOut(drawing: Drawing): Layout {
     }
   };
   visit(drawing.children, rootLook(drawing));
-  return { painted, lines, widths };
+  return { painted, lines, widths, guessed };
 }
 
 // ---------------------------------------------------------------------------
@@ -1137,12 +1146,18 @@ function look(drawing: Drawing, layout: Layout, lineOf: (element: DrawingElement
   const smallBeside: { readonly at: string; readonly size: number; readonly need: number }[] = [];
   for (const line of layout.lines) {
     const at = where(line.element, line.text);
+    // What rests on a width GC only guessed is never refused: said as a
+    // hint, with the guess, for her to check in the picture.
+    const fault = (detail: string): void => {
+      if (line.guessed) hints.add(at, `may be wrong here: ${detail} (GC cannot measure these letters, so this rests on its guess; look at the picture before you change it)`);
+      else problems.add(at, detail);
+    };
     if (!overlaps(line.box, view)) {
-      problems.add(at, `lies wholly outside the view (${drawing.viewBox.join(' ')}), so it would not show`);
+      fault(`lies wholly outside the view (${drawing.viewBox.join(' ')}), so it would not show`);
       continue;
     }
     if (line.box.left < view.left - 0.5 || line.box.right > view.right + 0.5) {
-      problems.add(at, `runs out of the view: it is ${round(line.box.right - line.box.left)} wide from ${round(line.box.left)}, and the view ends at ${round(view.left)} and ${round(view.right)}`);
+      fault(`runs out of the view: it is ${round(line.box.right - line.box.left)} wide from ${round(line.box.left)}, and the view ends at ${round(view.left)} and ${round(view.right)}`);
     }
     // Its box: the smallest shape painted before it that holds its anchor.
     let holder: Painted | null = null;
@@ -1155,8 +1170,8 @@ function look(drawing: Drawing, layout: Layout, lineOf: (element: DrawingElement
       const over = Math.max(holder.box.left - line.box.left, line.box.right - holder.box.right);
       const room = Math.min(line.box.left - holder.box.left, holder.box.right - line.box.right);
       if (over > 0.5) {
-        problems.add(at, `is ${round(line.box.right - line.box.left)} wide but its box (${where(holder.element)}) is ${round(holder.box.right - holder.box.left)}: shorten the words, make the type smaller or the box wider`);
-      } else if (room < 4) {
+        fault(`is ${round(line.box.right - line.box.left)} wide but its box (${where(holder.element)}) is ${round(holder.box.right - holder.box.left)}: shorten the words, make the type smaller or the box wider`);
+      } else if (room < 4 && !line.guessed) {
         hints.add(at, `has less than 4 units of room inside its box (${where(holder.element)}): it reads cramped`);
       }
     }
@@ -1168,7 +1183,7 @@ function look(drawing: Drawing, layout: Layout, lineOf: (element: DrawingElement
         return span !== null && Math.min(span[1], line.box.right) - Math.max(span[0], line.box.left) > 1;
       }));
     if (cover !== undefined) {
-      problems.add(at, `is partly under ${where(cover.element)}, which is drawn after it and hides it: move the words or the shape, or shorten the words`);
+      fault(`is partly under ${where(cover.element)}, which is drawn after it and hides it: move the words or the shape, or shorten the words`);
     }
     const size = line.look.size * line.scale;
     if (size * largeScale < DRAWING_SMALLEST_TYPE) {
@@ -1368,7 +1383,8 @@ function writtenValue(name: string, value: string, theme: DrawingTheme): string 
  * attributes the reader allows (checked again here), every value written
  * from what was understood, colour names as the theme's colours, and each
  * run of words its measured width (`textLength`), so it fills exactly the
- * room GC worked out on any computer.
+ * room GC worked out on any computer (a run in letters GC cannot measure
+ * has none: it is drawn as the browser draws it).
  */
 export function drawingSvg(drawing: Drawing, theme: DrawingTheme): string {
   const layout = layOut(drawing);
@@ -1379,6 +1395,8 @@ export function drawingSvg(drawing: Drawing, theme: DrawingTheme): string {
   }).join('');
   const write = (node: DrawingNode): string => {
     if ('text' in node) {
+      // A run GC only guessed is drawn as it is: never stretched to a guess.
+      if (layout.guessed.has(node)) return `<tspan>${escapeText(node.text)}</tspan>`;
       const measured = layout.widths.get(node) ?? 0;
       return `<tspan textLength="${writeNumber(measured)}" lengthAdjust="spacingAndGlyphs">${escapeText(node.text)}</tspan>`;
     }

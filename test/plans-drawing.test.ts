@@ -17,7 +17,7 @@ import {
   StoredDrawingError,
   type Drawing,
 } from '../src/plans/drawing.js';
-import { textWidth } from '../src/plans/drawing-type.js';
+import { measureText, textWidth } from '../src/plans/drawing-type.js';
 
 /**
  * Margo's drawn screens (#693 phase 5, docs/PLAN-ROOM.md "Pictures"), the
@@ -218,6 +218,46 @@ describe('what GC can tell of how it looks', () => {
     expect(checkDrawing(svg('<rect x="0" y="0" width="390" height="100" fill="yellow"/><text x="10" y="50" font-size="16" fill="on-colour">Oat milk</text>')).hints).toEqual([]);
     expect(contrastRatio('#ffffff', '#000000')).toBeCloseTo(21, 5);
     expect(Object.keys(DRAWING_PALETTE)).toContain('on-colour');
+  });
+
+  it('measures other alphabets close to what a browser draws, and never refuses or stretches letters it cannot measure (review M2)', () => {
+    // What Chromium drew at 16 px in the stack GC writes (Mac), in em, as
+    // [words, regular, bold]. Arial and Liberation Sans draw within 2 %.
+    const drawn: readonly (readonly [string, number, number])[] = [
+      ['Καλάθι αγορών', 6.902, 7.393], ['Ρυθμίσεις λογαριασμού', 10.6, 11.467],
+      ['Корзина покупок', 8.127, 8.714], ['Щёлкните здесь', 7.762, 8.307],
+      ['הגדרות חשבון', 5.498, 5.779], ['שלום עולם', 4.102, 4.257],
+      ['👍🏽', 1.25, 1.25], ['👨‍👩‍👧', 1.25, 1.25], ['🇫🇷', 1.25, 1.25], ['❤️', 1.25, 1.25], ['★', 0.996, 1.025],
+    ];
+    for (const [words, regular, bold] of drawn) {
+      for (const [weight, truth] of [['regular', regular], ['bold', bold]] as const) {
+        const { width, known } = measureText(words, 1, weight, 'body');
+        expect(known, words).toBe(true);
+        expect(Math.abs(width / truth - 1), `${words} ${weight}: ${width} for ${truth}`).toBeLessThan(0.05);
+      }
+    }
+    // Each emoji drawn counts once, however many code points it takes.
+    expect(measureText('👨‍👩‍👧 Family', 16, 'regular', 'body').width).toBeCloseTo(20 + textWidth(' Family', 16, 'regular', 'body'), 6);
+    expect(measureText('👍🏽👍🏽', 10, 'regular', 'body', 2).width).toBeCloseTo(29, 6);
+    // Arabic, Devanagari and Thai: a guess, near what is drawn.
+    const guessed: readonly (readonly [string, number])[] = [['إعدادات الحساب', 5.215], ['سلة التسوق', 3.577], ['नमस्ते दुनिया', 4.701], ['สวัสดีชาวโลก', 5.6]];
+    for (const [words, truth] of guessed) {
+      const { width, known } = measureText(words, 1, 'regular', 'body');
+      expect(known, words).toBe(false);
+      expect(Math.abs(width / truth - 1), `${words}: ${width} for ${truth}`).toBeLessThan(0.2);
+    }
+    // The review's button: 110 wide, its label at 30. Drawn, it ends at 99.
+    const button = (label: string, width = 110): string => svg(`<rect x="20" y="20" width="${width}" height="44" rx="10" fill="yellow"/><text x="30" y="48" font-size="16" fill="on-colour">${label}</text>`);
+    const arabic = checkDrawing(button('إضافة عنصر'));
+    expect(arabic.hints).toEqual([]);
+    // Written as it is: no textLength stretches a guess.
+    expect(drawingSvg(arabic.drawing, 'light')).toContain('<tspan>إضافة عنصر</tspan>');
+    // Too narrow by GC's guess: a hint that says it is a guess, never a refusal.
+    const narrow = checkDrawing(button('إضافة عنصر', 50));
+    expect(narrow.hints.map((hint) => hint.detail).join()).toMatch(/may be wrong here: is \d+ wide but its box .* is 50: .*GC cannot measure these letters/);
+    expect(problemsOf(button('Add an item to the list', 50)).join()).toMatch(/is \d+ wide but its box/);
+    // Measured letters keep their textLength, emoji with them.
+    expect(drawingSvg(checkDrawing(button('👍🏽 Нравится', 160)).drawing, 'light')).toMatch(/<tspan textLength="[\d.]+" lengthAdjust="spacingAndGlyphs">👍🏽 Нравится<\/tspan>/);
   });
 
   it('takes no line for a background, and a round shape for round (review M1)', () => {
