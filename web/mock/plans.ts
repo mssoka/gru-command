@@ -85,9 +85,10 @@ import type {
   PlanViewQuestionJson,
 } from '../src/lib/plan-client.js';
 import { approvableNow, buildFactsOf, type BuildViewFacts } from '../src/lib/plan-waves.js';
-import { notePartName, notePartText, PLAN_NOTE_PARTS, PLAN_NOTES_OPEN_MAX, PLAN_NOTES_TRAY_MAX, PLAN_PICTURE_REACTION_TEXT, quoteStarts, type PlanNote, type PlanNoteOn, type PlanNotePart, type PlanPictureReaction } from '../../src/plans/notes.js';
+import { notePartChanged, notePartName, notePartText, partWordsIn, PLAN_NOTE_CLOSINGS, PLAN_NOTE_PARTS, PLAN_NOTES_OPEN_MAX, PLAN_NOTES_TRAY_MAX, PLAN_PICTURE_REACTION_TEXT, quoteStarts, type PlanNote, type PlanNoteClosingKind, type PlanNoteOn, type PlanNotePart, type PlanPictureReaction } from '../../src/plans/notes.js';
 import { challengeReaders, HELPER_WAITS, PLAN_STAKES_KEY, type ChallengeReader, type FindingDraft, type HelperWait, type PlanHelperRun } from '../../src/plans/challenge.js';
 import { hasVisibleCharacters } from '../src/lib/visible-text.js';
+import { hasRefusedReasonChars } from '../../src/notifications/owner-language.js';
 import { PANTRY_BUILD, PANTRY_ONE_HEIST_BUILD, pantryPalDocument, pantryWideBuild } from './plan-examples.js';
 import { checkDrawing, drawingSvg, DrawingError, type Drawing, type DrawingTheme } from '../../src/plans/drawing.js';
 import {
@@ -141,6 +142,9 @@ interface MockPlan {
   ownerMedia: Map<number, { readonly media: StoredPlanMessageMedia; readonly bytes: Buffer }>;
   /** Next spot number for each `key@version` (never reused). */
   spotSeq: Map<string, number>;
+  /** The picture count when each notes tray was sent: a redraw after the
+   * send appends a picture at an index at or past it. */
+  sentPictureOrder: Map<number, number>;
   /** The owner's approvals of its build plan, oldest first. */
   approvals: PlanBuildApprovalJson[];
   /** Each heist handed over, by key: as it read then (JSON), with its entry. */
@@ -848,6 +852,30 @@ function challenge(entry: MockPlan, res: ServerResponse, part: string, key: stri
   throw new Refusal(404, 'not_found', `no Challenge route "${part}"`);
 }
 
+/** The resolve body, as GC checks it. */
+function parseMockResolve(body: Record<string, unknown>): { readonly how: PlanNoteClosingKind; readonly key: string | null; readonly reply: string } {
+  const unknown = Object.keys(body).find((field) => !['how', 'key', 'reply'].includes(field));
+  if (unknown !== undefined) throw new Refusal(400, 'plan_invalid', `resolve has an unknown field "${unknown}" (allowed: how, key, reply)`);
+  const how = body['how'];
+  if (typeof how !== 'string' || !(PLAN_NOTE_CLOSINGS as readonly string[]).includes(how)) {
+    throw new Refusal(400, 'plan_invalid', `resolve how must be one of ${PLAN_NOTE_CLOSINGS.join(', ')}`);
+  }
+  const rawReply = body['reply'];
+  if (typeof rawReply !== 'string' || rawReply.trim() === '') throw new Refusal(400, 'plan_invalid', 'resolve reply must be a non-blank string');
+  const reply = rawReply.trim();
+  if (reply.includes('\n') || reply.includes('\r')) throw new Refusal(400, 'plan_invalid', 'resolve reply must be a single line');
+  if ([...reply].length > 500) throw new Refusal(400, 'plan_invalid', 'resolve reply must be at most 500 characters');
+  if (hasRefusedReasonChars(reply)) throw new Refusal(400, 'plan_invalid', 'resolve reply must not contain control or text-direction characters');
+  const named = how === 'card' || how === 'assumption' || how === 'idea';
+  const key = body['key'];
+  if (!named) {
+    if (key !== undefined && key !== null) throw new Refusal(400, 'plan_invalid', `resolve key names a card, an assumption or an idea; "${how}" takes none`);
+    return { how: how as PlanNoteClosingKind, key: null, reply };
+  }
+  if (typeof key !== 'string' || !/^[a-z0-9][a-z0-9-]{0,63}$/u.test(key)) throw new Refusal(400, 'plan_invalid', `resolve key must be the key of the ${how} that closes the note`);
+  return { how: how as PlanNoteClosingKind, key, reply };
+}
+
 /** The owner's note routes, as GC's: the tray holds what is not sent yet. */
 function notes(entry: MockPlan, res: ServerResponse, key: string | undefined, action: string | undefined, body: Record<string, unknown>): void {
   planning(entry);
@@ -870,6 +898,8 @@ function notes(entry: MockPlan, res: ServerResponse, key: string | undefined, ac
       if (typeof version !== 'number' || !Number.isInteger(version) || version < 1) throw new Refusal(400, 'plan_invalid', 'note on.picture.version must be the picture version the owner saw');
       const stored = entry.pictures.find((candidate) => candidate.picture.key === partKey && candidate.picture.version === version);
       if (stored === undefined) throw new Refusal(400, 'plan_invalid', `version ${version} of the picture "${partKey}" is not in this plan: read the plan again`);
+      const latestVersion = entry.pictures.filter((candidate) => candidate.picture.key === partKey).reduce((latest, candidate) => Math.max(latest, candidate.picture.version), 0);
+      if (version !== latestVersion) throw new Refusal(400, 'plan_invalid', `version ${version} of the picture "${partKey}" is not the latest (version ${latestVersion} is): react on the latest version`);
       const reaction = p['reaction'];
       if (reaction !== 'like' && reaction !== 'not' && reaction !== 'change') throw new Refusal(400, 'plan_invalid', 'note on.picture.reaction must be like, not or change');
       const rawSpot = p['spot'];
@@ -889,6 +919,7 @@ function notes(entry: MockPlan, res: ServerResponse, key: string | undefined, ac
       if (reaction !== 'change' && noteText !== PLAN_PICTURE_REACTION_TEXT[reaction]) {
         throw new Refusal(400, 'plan_invalid', `a "${reaction}" reaction's text is "${PLAN_PICTURE_REACTION_TEXT[reaction]}"`);
       }
+      roomForANote(entry);
       const keyAt = `${partKey}@${String(version)}`;
       let number: number | null = null;
       if (spot !== null) {
@@ -897,7 +928,6 @@ function notes(entry: MockPlan, res: ServerResponse, key: string | undefined, ac
       }
       const pictureOn = { version, reaction: reaction as PlanPictureReaction, spot: spot === null ? null : { x: spot.x, y: spot.y, number: number! } };
       const onNote: PlanNoteOn = { part: 'picture', key: partKey, quote: null, occurrence: null, revision: Number(revision), picture: pictureOn };
-      roomForANote(entry);
       entry.notesAdded += 1;
       const note: PlanNote = {
         id: `N${entry.notesAdded}`, from: 'owner', finding: null, text: noteText, on: onNote,
@@ -940,6 +970,7 @@ function notes(entry: MockPlan, res: ServerResponse, key: string | undefined, ac
     const revision = latest?.revision ?? entry.record.blueprintRevision;
     const message = record(entry, 'owner', tray.length === 1 ? 'Here is a note on the Blueprint.' : `Here are ${tray.length} notes on the Blueprint.`, null,
       { kind: 'notes', notes: tray.map((note) => note.id), revision });
+    entry.sentPictureOrder.set(message.id, entry.pictures.length);
     const sending = { at: message.createdAt, messageId: message.id, revision };
     entry.notes = entry.notes.map((note) => (note.status === 'draft' ? { ...note, status: 'sent', sent: sending } : note));
     touch(entry);
@@ -950,6 +981,63 @@ function notes(entry: MockPlan, res: ServerResponse, key: string | undefined, ac
   }
   const note = entry.notes.find((candidate) => candidate.id === key);
   if (note === undefined) throw new Refusal(404, 'note_not_found', `this plan has no note ${key}`);
+  if (action === 'resolve') {
+    const { how, key: closeKey, reply } = parseMockResolve(body);
+    if (note.status === 'draft') throw new Refusal(404, 'note_not_found', `plan "${entry.record.id}" has no sent note "${note.id}"`);
+    if (note.status !== 'sent') throw new Refusal(409, 'note_closed', `note ${note.id} is closed already; only the owner can open it again, by reopening it`);
+    const latest = entry.blueprint?.revision ?? 0;
+    const sentAt = note.sent!.revision;
+    const docAt = (revision: number): BlueprintDocument | null => {
+      const found = entry.revisions.find((candidate) => candidate.revision === revision);
+      return found?.format === 2 ? found.document : null;
+    };
+    const before = docAt(sentAt);
+    const current = currentDocument(entry);
+    let revision: number;
+    if (how === 'reply') {
+      revision = latest;
+    } else if (how === 'version') {
+      const where = notePartName(note.on.part, note.on.key, note.on.picture?.version);
+      if (note.on.part === 'picture' && note.on.picture !== undefined) {
+        const pinned = note.on.picture.version;
+        const sentOrder = entry.sentPictureOrder.get(note.sent!.messageId) ?? entry.pictures.length;
+        const newer = entry.pictures
+          .map((stored, index) => ({ stored, index }))
+          .filter(({ stored, index }) => stored.picture.key === note.on.key && stored.picture.version > pinned && index >= sentOrder);
+        if (newer.length === 0) {
+          throw new Refusal(409, 'note_unchanged', `the picture "${note.on.key}" has no version after version ${pinned} since the owner sent note ${note.id}: draw a new version of the picture first, or close the note another way`);
+        }
+        revision = newer.reduce((best, candidate) => candidate.stored.picture.version > best.stored.picture.version ? candidate : best).stored.picture.version;
+      } else {
+        if (latest <= sentAt) throw new Refusal(409, 'note_unchanged', `the Blueprint is at version ${latest}, as it was when the owner sent note ${note.id}: write a version that changes ${where} first, or close the note another way`);
+        if (before === null || current === null || !notePartChanged(before, current, note.on.part, note.on.key)) {
+          throw new Refusal(409, 'note_unchanged', `version ${latest} has ${where} as version ${sentAt} had it when the owner sent note ${note.id}, as the owner reads it: change its words in a new version first, or close the note another way`);
+        }
+        revision = latest;
+      }
+    } else if (how === 'card') {
+      const card = entry.questions.find((candidate) => candidate.key === closeKey);
+      if (card === undefined || card.status === 'withdrawn') throw new Refusal(409, 'question_withdrawn', `the card "${closeKey}" was taken back: ask it again before you close note ${note.id} with it`);
+      if (card.askedAt < note.sent!.at) throw new Refusal(409, 'note_unchanged', `the card "${card.key}" was asked before the owner sent note ${note.id}, and not reworded since: ask a card about it, or close the note another way`);
+      revision = latest;
+    } else {
+      const kind = how === 'assumption' ? 'assumption' : 'idea for later';
+      const nowWords = current === null ? undefined : how === 'assumption'
+        ? current.assumptions.find((candidate) => candidate.key === closeKey)?.says
+        : current.ideas.find((candidate) => candidate.key === closeKey)?.text;
+      if (nowWords === undefined) throw new Refusal(400, 'plan_invalid', `version ${latest} of the Blueprint has no ${kind} "${closeKey}": write it into the Blueprint first, then close note ${note.id} with it`);
+      if (before !== null && partWordsIn(before, how, nowWords)) throw new Refusal(409, 'note_unchanged', `the words of the ${kind} "${closeKey}" were in version ${sentAt} already, which the owner sent note ${note.id} on: add or reword it in a new version first, or close the note another way`);
+      revision = latest;
+    }
+    const at = now();
+    const closing: PlanNote['closing'] = { how, key: closeKey, revision, reply, at };
+    const resolved: PlanNote = { ...note, status: how === 'reply' ? 'replied' : 'done', closing };
+    entry.notes = entry.notes.map((candidate) => (candidate === note ? resolved : candidate));
+    touch(entry);
+    emit(entry, { type: 'plan' });
+    json(res, 200, { note: resolved });
+    return;
+  }
   let next: PlanNote | null;
   if (action === 'withdraw' && note.status === 'sent') {
     // With her, it comes back while no turn of hers runs, as GC's.
@@ -1017,8 +1105,11 @@ function parseOwnerMedia(entry: MockPlan, value: unknown): { readonly media: Sto
   const bytes = Buffer.from(base64, 'base64');
   if (bytes.length > PICTURE_FILE_MAX_BYTES) throw new Refusal(413, 'media_too_large', `the file is ${bytes.length.toLocaleString('en')} bytes; a picture or clip is at most 10 MB: shorten the clip or lower its resolution`);
   if (bytes.length === 0) throw new Refusal(415, 'media_unsupported', 'the attachment is empty: choose a picture or a short clip');
-  const mediaType = sniffPictureType(bytes);
+  const mediaType = ownerMediaType(bytes);
   if (mediaType === null) throw new Refusal(415, 'media_unsupported', 'that file is not a picture or clip GC can use: send a PNG, JPEG, GIF or WebP picture, or a WebM or MP4 clip');
+  if (!mediaType.startsWith('video/') && !decodablePicture(mediaType, bytes)) {
+    throw new Refusal(415, 'media_unsupported', `that file is not a picture GC can show: the picture is not a structurally valid ${mediaType} image (truncated or missing image data)`);
+  }
   const kind: OwnerMediaKind = mediaType.startsWith('video/') ? 'clip' : 'picture';
   let name: string | null = null;
   if (raw['name'] !== undefined && raw['name'] !== null) {
@@ -1026,7 +1117,7 @@ function parseOwnerMedia(entry: MockPlan, value: unknown): { readonly media: Sto
     const trimmed = raw['name'].trim();
     if (trimmed !== '') {
       if (trimmed.length > OWNER_MEDIA_NAME_MAX_CHARS) throw new Refusal(400, 'plan_invalid', `message media.name must be at most ${OWNER_MEDIA_NAME_MAX_CHARS} characters`);
-      if (trimmed.includes('\n') || trimmed.includes('\r')) throw new Refusal(400, 'plan_invalid', 'message media.name must be one line with no control or text-direction characters');
+      if (trimmed.includes('\n') || trimmed.includes('\r') || hasRefusedReasonChars(trimmed)) throw new Refusal(400, 'plan_invalid', 'message media.name must be one line with no control or text-direction characters');
       name = trimmed;
     }
   }
@@ -1045,6 +1136,44 @@ function parseOwnerMedia(entry: MockPlan, value: unknown): { readonly media: Sto
     addedBy: 'owner', at, sha256: createHash('sha256').update(bytes).digest('hex'), file: `o-${randomUUID()}.${extension}`,
   };
   return { media, bytes };
+}
+
+/** The six types as real GC's validateMediaBytes takes them (magic number
+ * and MP4 video brands; an 8-byte PNG signature or an ftypheic box is not
+ * one). */
+function ownerMediaType(bytes: Buffer): OwnerMediaType | null {
+  const ascii = (from: number, to: number): string => bytes.subarray(from, to).toString('latin1');
+  if (bytes.length >= 8 && bytes.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return 'image/png';
+  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return 'image/jpeg';
+  if (bytes.length >= 6 && (ascii(0, 6) === 'GIF87a' || ascii(0, 6) === 'GIF89a')) return 'image/gif';
+  if (bytes.length >= 12 && ascii(0, 4) === 'RIFF' && ascii(8, 12) === 'WEBP') return 'image/webp';
+  if (bytes.length >= 4 && bytes[0] === 0x1a && bytes[1] === 0x45 && bytes[2] === 0xdf && bytes[3] === 0xa3 && ascii(4, Math.min(64, bytes.length)).includes('webm')) return 'video/webm';
+  const brands = new Set(['isom', 'iso2', 'iso3', 'iso4', 'iso5', 'iso6', 'mp41', 'mp42', 'avc1', 'M4V ', 'dash']);
+  if (bytes.length >= 12 && ascii(4, 8) === 'ftyp' && brands.has(ascii(8, 12))) return 'video/mp4';
+  return null;
+}
+
+/** The structural image checks real GC runs on a still (truncated or
+ * corrupt bytes are refused even when the magic bytes match). */
+function decodablePicture(mediaType: OwnerMediaType, bytes: Buffer): boolean {
+  if (mediaType === 'image/png') {
+    if (bytes.length < 45) return false;
+    if (bytes.subarray(12, 16).toString('latin1') !== 'IHDR') return false;
+    if (bytes.readUInt32BE(16) === 0 || bytes.readUInt32BE(20) === 0) return false;
+    return bytes.subarray(bytes.length - 8, bytes.length - 4).toString('latin1') === 'IEND';
+  }
+  if (mediaType === 'image/jpeg') {
+    return bytes.length >= 4 && bytes[bytes.length - 2] === 0xff && bytes[bytes.length - 1] === 0xd9;
+  }
+  if (mediaType === 'image/gif') {
+    return bytes.length >= 13 && bytes.readUInt16LE(6) !== 0 && bytes.readUInt16LE(8) !== 0;
+  }
+  if (mediaType === 'image/webp') {
+    if (bytes.length < 16) return false;
+    const chunk = bytes.subarray(12, 16).toString('latin1');
+    return chunk === 'VP8 ' || chunk === 'VP8L' || chunk === 'VP8X';
+  }
+  return true;
 }
 
 function pictureWords(value: unknown, what: string, max: number): string {
@@ -1157,7 +1286,7 @@ async function handle(req: IncomingMessage, res: ServerResponse, url: URL): Prom
     const at = now();
     const id = `plan-${planSeq.toString(16).padStart(12, '0')}`;
     const record: PlanRecordJson = { id, name, repo: typeof repo === 'string' ? repo : null, status: 'planning', blueprintRevision: 0, createdAt: at, updatedAt: at };
-    plans.set(id, { record, blueprint: null, revisions: [], marks: [], notes: [], notesAdded: 0, helpers: [], questions: [], messages: [], partial: '', turnRead: null, knew: {}, streams: new Set(), pictures: [], ownerMedia: new Map(), spotSeq: new Map(), approvals: [], handed: new Map(), copyFor: null, handedBy: new Map() });
+    plans.set(id, { record, blueprint: null, revisions: [], marks: [], notes: [], notesAdded: 0, helpers: [], questions: [], messages: [], partial: '', turnRead: null, knew: {}, streams: new Set(), pictures: [], ownerMedia: new Map(), spotSeq: new Map(), sentPictureOrder: new Map(), approvals: [], handed: new Map(), copyFor: null, handedBy: new Map() });
     json(res, 201, { plan: record });
     return;
   }
@@ -1996,6 +2125,30 @@ export function planControl(path: string, query: URLSearchParams = new URLSearch
   }
   if (path === '/__plan-turn-fail') {
     failNext = true;
+    return true;
+  }
+  if (path === '/__plan-pictures-redraw') {
+    const entry = [...plans.values()].at(-1);
+    if (entry === undefined) return false;
+    const key = query.get('key') ?? 'pantry-home';
+    const source = MOCK_DRAWINGS[key];
+    if (source === undefined) return false;
+    const ref = addDrawingPicture(entry, key, source);
+    const version = Number(ref.split('@')[1]);
+    const doc = currentDocument(entry);
+    if (doc !== null && doc.pictures !== undefined) {
+      const pictures: Record<string, readonly string[]> = {};
+      for (const [section, refs] of Object.entries(doc.pictures)) {
+        pictures[section] = refs.map((one) => one.split('@')[0] === key ? ref : one);
+      }
+      writeBlueprint(entry, { ...JSON.parse(JSON.stringify(doc)), pictures });
+    }
+    const at = now();
+    entry.notes = entry.notes.map((note): PlanNote => note.status === 'sent' && note.on.part === 'picture' && note.on.key === key
+      ? { ...note, status: 'done', closing: { how: 'version', key: null, revision: version, reply: 'I redrew the picture.', at } }
+      : note);
+    touch(entry);
+    emit(entry, { type: 'plan' });
     return true;
   }
   if (path === '/__plan-pictures' || path === '/__plan-pictures-hostile') {

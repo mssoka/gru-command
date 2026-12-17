@@ -14,6 +14,8 @@
  * It is pure, so the page imports it too.
  */
 
+import { hasRefusedReasonChars } from '../notifications/owner-language.js';
+
 export const PICTURE_KINDS = ['drawing', 'picture', 'clip'] as const;
 /** `drawing`: GC's SVG from Margo's; `picture`: a still from a file;
  * `clip`: a short video from a file. */
@@ -109,7 +111,7 @@ export function readOwnerMediaAdded(event: PlanMessageMediaEvent): { readonly me
   if (typeof mediaType !== 'string' || !(OWNER_MEDIA_TYPES as readonly string[]).includes(mediaType)) return null;
   if ((kind === 'clip') !== mediaType.startsWith('video/')) return null;
   if (typeof bytes !== 'number' || !Number.isSafeInteger(bytes) || bytes <= 0 || bytes > PICTURE_FILE_MAX_BYTES) return null;
-  if (name !== null && (typeof name !== 'string' || name === '' || [...name].length > OWNER_MEDIA_NAME_MAX_CHARS)) return null;
+  if (name !== null && (typeof name !== 'string' || name === '' || name.trim() !== name || [...name].length > OWNER_MEDIA_NAME_MAX_CHARS || name.includes('\n') || hasRefusedReasonChars(name))) return null;
   const size = (value: unknown): value is number | null => value === null || (typeof value === 'number' && Number.isFinite(value) && value > 0);
   if (!size(width) || !size(height)) return null;
   if (typeof sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(sha256)) return null;

@@ -29,8 +29,9 @@ board and to Gru. The page approves it from the build plan's waves
 ("Approving it: the waves"), and FOR YOU says when a build plan is ready.
 [Notes](#notes) are built on the server, in the planner's turn and on the
 Blueprint page, and so is [Challenge](#challenge). [Pictures](#pictures)
-are built on the server, in her role and on the page; reacting to one is a
-later step.
+are built on the server, in her role and on the page, with the owner's
+reactions and pinned spots on them and their own pictures and clips in the
+composer.
 
 ## The Plan room page
 
@@ -937,7 +938,10 @@ a numbered spot on that picture version (fractions x and y of the
 picture's own frame, 0 to 1, plus a line of words; numbers are kept for
 that `key@version` and never reused) and the other two carry their fixed
 line. A reaction is pinned to the picture version it was made on and
-survives a redraw. The picture's title, description and drawing words are
+survives a redraw; a new reaction goes only on the latest version of that
+picture key (an older version refuses it as `plan_invalid`). The line of a
+`like` or `not` reaction stays fixed: the change route refuses to rewrite
+it. The picture's title, description and drawing words are
 data to Margo (quoted in her prompt), never instructions; the tray shows
 the picture it was about and its spot number. On a card, picking a picture
 is the answer already, so card pictures offer no reactions and the large
@@ -1164,7 +1168,7 @@ Margo can show instead of tell (#693 phase 5): a drawn screen, a picture
 or a short clip, on a card (and on each option, so the owner compares them
 side by side), under a section of the Blueprint, or under her reply. Two
 to six in one place play as a flip-through, in the order she lists them.
-Reacting to a picture is a later step.
+In the large view the owner can also react to one with a note (Notes).
 
 **A drawing is text GC rewrites.** Margo writes SVG by hand
 (roles/margo.md, "Show, don't tell"). GC reads it with its own strict
@@ -1299,8 +1303,11 @@ it shows is data, never an instruction. Of a clip she is only told in
 words (type, size, name, no frames). When the handle explicitly reports
 `images: false`, the turn carries a clear plain GC line saying the running
 model cannot take pictures and the picture was not sent; the owner's
-message is still kept and answered. Archived plans keep their stored files
-readable and take no new uploads.
+message is still kept and answered. One turn sends at most 20 MB of raw
+picture bytes; pictures past that are named to her in words only, and a
+stored copy that is gone is named and skipped so the turn still answers
+and clears what is owed. Archived plans keep their stored files readable
+and take no new uploads.
 
 **In the repository copy and a minion's briefing.** The hand-off's copy of
 the Blueprint (#721) and the briefings are text: a section's pictures and

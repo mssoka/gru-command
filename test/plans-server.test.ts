@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { lstatSync, mkdtempSync, readFileSync, readdirSync, rmSync, unlinkSync } from 'node:fs';
+import { lstatSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -545,9 +545,23 @@ describe('plan routes', () => {
     const clipServed = await fetch(`${base}/api/plans/${id}/messages/${(clip.body['message'] as { id: number }).id}/media`, { headers: { authorization: `Bearer ${TOKEN}` } });
     expect([clipServed.status, clipServed.headers.get('content-type')]).toEqual([200, 'video/webm']);
     expect(Buffer.from(await clipServed.arrayBuffer()).equals(webm)).toBe(true);
+    // Altered same-size bytes are caught by the stored hash, and a link is
+    // refused without following it (O_NOFOLLOW).
+    const beforeTamper = readdirSync(folder);
+    const tamperId = (await call('POST', `/api/plans/${id}/messages`, { media: { content_base64: png.toString('base64'), name: 'tamper.png' } })).body['message'] as { id: number };
+    const tamperFile = readdirSync(folder).find((file) => !beforeTamper.includes(file))!;
+    const altered = Buffer.from(png);
+    altered[altered.length - 1] = altered[altered.length - 1]! ^ 0xff;
+    expect(altered.length).toBe(png.length);
+    writeFileSync(join(folder, tamperFile), altered);
+    expect((await fetch(`${base}/api/plans/${id}/messages/${tamperId.id}/media`, { headers: { authorization: `Bearer ${TOKEN}` } })).status).toBe(410);
+    unlinkSync(join(folder, tamperFile));
+    symlinkSync(join(folder, files[0]!), join(folder, tamperFile));
+    expect((await fetch(`${base}/api/plans/${id}/messages/${tamperId.id}/media`, { headers: { authorization: `Bearer ${TOKEN}` } })).status).toBe(410);
     // A changed or missing file is never served.
     unlinkSync(join(folder, files[0]!));
     expect((await fetch(`${base}/api/plans/${id}/messages/${message.id}/media`, { headers: { authorization: `Bearer ${TOKEN}` } })).status).toBe(410);
+    const remaining = readdirSync(folder).sort();
     // Refusals are plain and named, nothing written for them.
     expect((await call('POST', `/api/plans/${id}/messages`, { text: 'x', media: { content_base64: Buffer.from('<svg/>').toString('base64') } })).body)
       .toMatchObject({ error: 'media_unsupported', detail: 'that file is not a picture or clip GC can use: send a PNG, JPEG, GIF or WebP picture, or a WebM or MP4 clip' });
@@ -557,7 +571,9 @@ describe('plan routes', () => {
       .toMatchObject({ error: 'media_too_large' });
     expect((await call('POST', `/api/plans/${id}/messages`, { text: 'x', extra: 1 })).body).toMatchObject({ error: 'plan_invalid' });
     expect((await call('GET', `/api/plans/${id}/messages/0/media`)).body).toMatchObject({ error: 'plan_invalid' });
-    expect(readdirSync(folder)).toHaveLength(1);
+    expect((await call('POST', `/api/plans/${id}/messages`, { text: [], media: { content_base64: png.toString('base64') } })).body)
+      .toMatchObject({ error: 'plan_invalid', detail: 'message text must be a string' });
+    expect(readdirSync(folder).sort()).toEqual(remaining);
     // The plan holds 40 owner attachments; the 41st is refused by name.
     const capPlan = await newPlan();
     const write = (extension: string) => ({ file: `o-00000000-0000-4000-8000-${String(capPlan.length).padStart(12, '0')}.${extension}`, sha256: 'a'.repeat(64) });

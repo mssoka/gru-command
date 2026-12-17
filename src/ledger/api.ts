@@ -15479,6 +15479,10 @@ export class LedgerApi {
         if (picture === undefined) {
           throw new PlanError('plan_invalid', `version ${on.picture.version} of the picture "${on.key}" is not in this plan: read the plan again`);
         }
+        const latestPicture = pictures.filter((candidate) => candidate.key === on.key).reduce((latest, candidate) => Math.max(latest, candidate.version), 0);
+        if (on.picture.version !== latestPicture) {
+          throw new PlanError('plan_invalid', `version ${on.picture.version} of the picture "${on.key}" is not the latest (version ${latestPicture} is): react on the latest version`);
+        }
         const input = on.picture;
         const spot = input.spot === null ? null : {
           x: input.spot.x, y: input.spot.y,
@@ -15533,6 +15537,9 @@ export class LedgerApi {
       const note = inTray(this.requirePlanNote(id, noteId), 'changed');
       if (note.finding !== null) {
         throw new PlanError('note_from_challenge', `note ${note.id} is what a Challenge reader found, in their words: take it back, or add a note of your own`);
+      }
+      if (note.on.part === 'picture' && note.on.picture !== undefined && note.on.picture.reaction !== 'change' && text !== note.text) {
+        throw new PlanError('plan_invalid', `note ${note.id} is a "${note.on.picture.reaction}" reaction, whose line stays "${note.text}": take it back, or add a change note with your own words`);
       }
       if (note.text === text) return note;
       touchPlan(this.db, id, now);

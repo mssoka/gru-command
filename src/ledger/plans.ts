@@ -800,8 +800,12 @@ export function parsePlanMessage(value: unknown): PlanMessageInput & { readonly 
   const raw = record(value, 'message');
   onlyKeys(raw, ['text', 'questionKey', 'about', 'media'], 'message');
   const media = raw['media'] === undefined || raw['media'] === null ? null : parseMessageMedia(raw['media']);
-  // A picture or clip alone is a message: text may be left out with media.
-  const text = absent(raw['text']) && media !== null ? '' : plainText(raw['text'], 'message text', PLAN_MESSAGE_MAX_CHARS, true);
+  // A picture or clip alone is a message: text may be left out (or be an
+  // empty or blank string) with media; anything else that is not a string
+  // is refused, `[]` included.
+  const rawText = raw['text'];
+  const noText = rawText === undefined || rawText === null || (typeof rawText === 'string' && rawText.trim() === '');
+  const text = noText && media !== null ? '' : plainText(rawText, 'message text', PLAN_MESSAGE_MAX_CHARS, true);
   const questionKey = raw['questionKey'];
   const about = raw['about'] === undefined || raw['about'] === null ? null : parseAbout(raw['about']);
   if (questionKey === undefined || questionKey === null) return { text, questionKey: null, about, media };
