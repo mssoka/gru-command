@@ -96,9 +96,11 @@ async function fixture(options: { readonly previewTimeoutMs?: number } = {}) {
   const feed = (): readonly { id: string; title: string }[] =>
     ledger.listNotifications({}).filter((row) => row.kind === 'plan-build-approved').map((row) => ({ id: row.id, title: row.title }));
   const failures = { feed: false };
+  // GC's managed repositories, as a config reload may change them.
+  const repos = { pathOf: (name: string): string | null => managedRepoPathByName(workspace, [REPO], name) };
   const build = createBuildHandoff({
     ledger, intake, approval, pipeline,
-    repoPath: (name) => managedRepoPathByName(workspace, [REPO], name),
+    repoPath: (name) => repos.pathOf(name),
     busy: () => turn.busy,
     notify: (row) => {
       if (failures.feed) throw new Error('the FEED row could not be written');
@@ -161,7 +163,7 @@ async function fixture(options: { readonly previewTimeoutMs?: number } = {}) {
     const view = await buildView(planId);
     return call('POST', `/api/plans/${planId}/build/approve`, { surface: 'plan-room', revision: view.revision, sha256: view.sha256, selected, blueprintFile: true, ...overrides }, auth);
   };
-  return { root, repoPath, db, bus, ledger, pipeline, room, intake, approval, dispatch, turn, get feed() { return feed(); }, failures, build, call, agreedPlan, buildView, approve };
+  return { root, repoPath, db, bus, ledger, pipeline, room, intake, approval, dispatch, turn, repos, get feed() { return feed(); }, failures, build, call, agreedPlan, buildView, approve };
 }
 
 type Fixture = Awaited<ReturnType<typeof fixture>>;
@@ -490,6 +492,55 @@ describe('the owner approves the build, and intake and the pipeline take it', ()
     });
     expect({ ...(written(h, planId) as object), events: null }).toEqual({ ...(before as object), events: null });
     expect((await h.approve(planId, ['quick-add'])).status).toBe(200);
+  });
+
+  it('refuses at the write an answer given during the press, as a press after it would, and a repository no longer as the preview read it (#721)', async () => {
+    const h = await fixture();
+    const preview = h.intake.previewPlan.bind(h.intake);
+    const prepare = h.approval.preparePlan.bind(h.approval);
+    // Answered again while intake reads the plan, or between its records and the write.
+    for (const window of ['preview', 'records'] as const) {
+      const planId = h.agreedPlan();
+      const before = written(h, planId);
+      const answer = (): void => { h.ledger.answerPlanQuestion(planId, 'sign-in', { answer: { kind: 'text', text: 'A code by text message' }, cardRevision: 1 }); };
+      if (window === 'preview') {
+        vi.spyOn(h.intake, 'previewPlan').mockImplementationOnce(async (input) => {
+          const proposal = await preview(input);
+          answer();
+          return proposal;
+        });
+      } else {
+        vi.spyOn(h.approval, 'preparePlan').mockImplementationOnce((...args) => {
+          const records = prepare(...args);
+          answer();
+          return records;
+        });
+      }
+      const during = await h.approve(planId, ALL);
+      expect(during, window).toMatchObject({ status: 409, body: { error: 'build_held', holds: [expect.objectContaining({ key: 'sign-in', reason: 'newer' })] } });
+      expect(during, window).toEqual(await h.approve(planId, ALL));
+      expect({ ...(written(h, planId) as object), events: null }, window).toEqual({ ...(before as object), events: null });
+    }
+    // GC manages the repository no more, or finds it elsewhere, once intake read it.
+    const planId = h.agreedPlan();
+    const before = written(h, planId);
+    const managed = h.repos.pathOf;
+    vi.spyOn(h.intake, 'previewPlan').mockImplementationOnce(async (input) => {
+      const proposal = await preview(input);
+      h.repos.pathOf = () => null;
+      return proposal;
+    });
+    expect(await h.approve(planId, ALL)).toMatchObject({ status: 409, body: { error: 'build_no_repository', detail: 'Pantry Pal\'s repository, pantry, is not one GC manages now, so its build can\'t start.' } });
+    h.repos.pathOf = managed;
+    vi.spyOn(h.intake, 'previewPlan').mockImplementationOnce(async (input) => {
+      const proposal = await preview(input);
+      h.repos.pathOf = (name) => join(h.root, 'moved', name);
+      return proposal;
+    });
+    expect(await h.approve(planId, ALL)).toMatchObject({ status: 409, body: { error: 'build_no_repository', detail: 'GC\'s settings for Pantry Pal\'s repository changed a moment ago: approve again.' } });
+    h.repos.pathOf = managed;
+    expect(written(h, planId)).toEqual(before);
+    expect((await h.approve(planId, ALL)).status).toBe(200);
   });
 
   it('refuses an approval while a note the owner sent waits for Margo, before the preview and again at the write; no note reaches a briefing, the copy or Perkins\'s spec (#721)', async () => {

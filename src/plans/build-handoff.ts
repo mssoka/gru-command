@@ -6,7 +6,7 @@ import { canonical, digest, IntakeError, type FrozenIntakeEntry, type Proposal, 
 import type { PipelineService } from '../dispatch/pipeline.js';
 import type { LedgerApi } from '../ledger/api.js';
 import type { PipelineEntryRecord } from '../ledger/pipeline.js';
-import { PlanError, type PlanBuildApproval, type PlanHandOver, type PlanViewQuestion } from '../ledger/plans.js';
+import { PlanError, type PlanBuildApproval, type PlanHandOver, type PlanView, type PlanViewQuestion } from '../ledger/plans.js';
 import type { BlueprintDocument, BuildHeist } from './blueprint-doc.js';
 import { notePartName, type PlanNote } from './notes.js';
 import { buildHolds, holdWords, joinNames, type BuildHold } from './build-plan.js';
@@ -275,6 +275,27 @@ function changesBetween(before: BlueprintDocument, after: BlueprintDocument): { 
       : how ? 'How it is built changed' : 'its build plan reads the same, but other parts of the Blueprint changed',
     changes,
   };
+}
+
+/** A repository the plan names that GC manages no more. */
+function notManaged(planName: string, repoName: string): string {
+  return `${planName}'s repository, ${repoName}, is not one GC manages now, so its build can't start.`;
+}
+
+/** Refuses heists going now that a card holds (an open question, or an
+ * answer given after the version), or a limit; and the copy over its
+ * limit. Checked before the preview and again in the write, in the same
+ * words. */
+function refuseHeld(doc: BlueprintDocument, questions: readonly PlanViewQuestion[], limits: readonly BuildLimit[], going: ReadonlySet<string>, titles: ReadonlyMap<string, string>, copy: boolean): void {
+  const holds = buildHolds(doc, cardsOf(questions));
+  const blocked = heldWords(holds, limits.filter((limit) => limit.kind !== 'blueprint' && limit.kind !== 'approval'), going, questions, titles);
+  const copyLimit = copy ? limits.find((limit) => limit.kind === 'blueprint') : undefined;
+  if (blocked.held.length > 0 || copyLimit !== undefined) {
+    throw new BuildHandoffError('build_held', [blocked.sentence, copyLimit === undefined ? '' : `${copyLimit.words} Untick the copy to approve without it.`].filter(Boolean).join(' '), {
+      holds: holds.filter((hold) => hold.heists.some((key) => going.has(key))).map((hold) => ({ ...hold, heists: hold.heists.filter((key) => going.has(key)) })),
+      limits: limits.filter((limit) => limit.heists.some((key) => going.has(key)) || limit === copyLimit),
+    });
+  }
 }
 
 /** The holds and limits that touch the heists in the approval, in the
@@ -605,8 +626,9 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
 
   /** Refuses while the plan is not as the owner read it: Margo's turn
    * runs, a newer version was written, or a note the owner sent waits for
-   * her. Checked before the preview and again inside the transaction. */
-  function stillAsRead(planId: string, revision: number): void {
+   * her. Checked before the preview and again inside the transaction; the
+   * view it read is returned. */
+  function stillAsRead(planId: string, revision: number): PlanView {
     notBusy();
     const view = ledger.getPlanView(planId);
     if (view.plan.status === 'archived') throw new PlanError('plan_archived', `plan "${view.plan.name}" is archived and takes no more changes`);
@@ -620,6 +642,7 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
       const which = waiting.length === 1 ? `your note ${ids} on ${notePartName(waiting[0]!.on.part, waiting[0]!.on.key)}` : `your notes ${ids}`;
       throw new BuildHandoffError('build_not_ready', `Margo has not closed ${which} yet: approve once she has, so the plan you approve takes ${waiting.length === 1 ? 'it' : 'them'} in.`, { notes: waiting.map((note) => note.id) });
     }
+    return view;
   }
 
   function limits(planId: string): readonly BuildLimit[] {
@@ -693,7 +716,7 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
     if (plan.status === 'archived') throw new PlanError('plan_archived', `plan "${plan.name}" is archived and takes no more changes`);
     if (plan.repo === null) throw new BuildHandoffError('build_no_repository', `${plan.name} has no repository yet, so its build can't start.`);
     const repo = repoOf(planId);
-    if (repo === null) throw new BuildHandoffError('build_no_repository', `${plan.name}'s repository, ${plan.repo}, is not one GC manages now, so its build can't start.`);
+    if (repo === null) throw new BuildHandoffError('build_no_repository', notManaged(plan.name, plan.repo));
     const state = stateOf(planId);
     const newest = state.newest;
     // The same approval again: the newest one, with the same version,
@@ -754,16 +777,8 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
     // What holds a heist back: an open question, or an answer given after
     // this version, that a step of the heists it holds rests on; or more of
     // the plan than a minion can read whole.
-    const holds = buildHolds(doc, cardsOf(view.questions));
     const limits = limitsOf(source, { workflow: options.intake.workflow(), repoPath: repo.path });
-    const blocked = heldWords(holds, limits.filter((limit) => limit.kind !== 'blueprint' && limit.kind !== 'approval'), going, view.questions, titles);
-    const copyLimit = planned.copy ? limits.find((limit) => limit.kind === 'blueprint') : undefined;
-    if (blocked.held.length > 0 || copyLimit !== undefined) {
-      throw new BuildHandoffError('build_held', [blocked.sentence, copyLimit === undefined ? '' : `${copyLimit.words} Untick the copy to approve without it.`].filter(Boolean).join(' '), {
-        holds: holds.filter((hold) => hold.heists.some((key) => going.has(key))).map((hold) => ({ ...hold, heists: hold.heists.filter((key) => going.has(key)) })),
-        limits: limits.filter((limit) => limit.heists.some((key) => going.has(key)) || limit === copyLimit),
-      });
-    }
+    refuseHeld(doc, view.questions, limits, going, titles, planned.copy);
     if (planned.selection.length === 0 && planned.replace.length === 0) {
       throw new BuildHandoffError('build_selection', 'There is nothing to approve: every heist is handed over as it reads in this version, and the repository\'s copy is current.');
     }
@@ -820,7 +835,15 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
     // included, rolls all of it back unheard.
     try {
       return options.pipeline.atomically((): BuildApproved => {
-        stillAsRead(planId, latest);
+        const fresh = stillAsRead(planId, latest);
+        // The repository as the preview read it, and the cards as they are
+        // now: an answer given meanwhile holds its heists as it would have.
+        const repoNow = repoOf(planId);
+        if (repoNow === null) throw new BuildHandoffError('build_no_repository', notManaged(plan.name, repo.name));
+        if (repoNow.name !== repo.name || repoNow.path !== repo.path) {
+          throw new BuildHandoffError('build_no_repository', `GC's settings for ${plan.name}'s repository changed a moment ago: approve again.`);
+        }
+        refuseHeld(doc, fresh.questions, limits, going, titles, planned.copy);
         const now = stateOf(planId);
         if ((now.newest?.approvalId ?? null) !== (newest?.approvalId ?? null)) throw overtaken(plan.name);
         startingNow(now, [...handsOver, ...planned.replace.map((item) => item.key)], titles, latest);
