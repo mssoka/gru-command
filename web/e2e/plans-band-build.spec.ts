@@ -115,6 +115,9 @@ test('the band counts the build: ready for you, then "2 of 5 merged" with "1 rea
   const room = await context.newPage();
   await room.setViewportSize({ width: 1440, height: 900 });
   const planId = await agreedPlan(room, request);
+  // GC approves a build only in a managed repository; the mock's Plan room
+  // starts a plan without one, and this control is its repository.
+  await control(request, '/__plan-build-repo?name=pantry-pal');
 
   await control(request, '/__pulse');
   const row = page.locator('#board-plans .board-plan');
