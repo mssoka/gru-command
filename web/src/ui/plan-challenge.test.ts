@@ -477,11 +477,11 @@ describe('plan challenge: nothing moves under the owner\'s hand (the second look
     await settle();
     expect([
       slot()?.firstElementChild?.classList.contains('plan-challenge__reading'), [...document.querySelectorAll('.plan-challenge__reading li')].map((item) => item.textContent),
-      focus(), slot()?.contains(document.activeElement), panel.head.querySelector('.plan-challenge__stop'), text('#plan-challenge-working'), slot()?.dataset['anchor'],
+      focus(), slot()?.contains(document.activeElement), panel.head.querySelector('.plan-challenge__stop'), text('#plan-challenge-working'), voice(), slot()?.dataset['anchor'],
     ]).toEqual([
       true,
       ['The skeptic looks for what could go wrong in version 2. Starting', 'Someone new looks for what only the people who planned it would know. Waits for a free place'],
-      'stop', true, null, 'The skeptic is starting, someone new waits for a free place', 'challenge-pile',
+      'stop', true, null, 'The skeptic is starting, someone new waits for a free place', 'Challenge started. The skeptic is starting, someone new waits for a free place.', 'challenge-pile',
     ]);
     // Read again as readers move on: the card is drawn again, not brought in again.
     panel.update(viewOf(act, [two(reader('reading'), { ...reader('waiting', 'newcomer'), waits: 'reviews' })]));
@@ -518,7 +518,7 @@ describe('plan challenge: nothing moves under the owner\'s hand (the second look
     expect(held('Send to Margo')).toBeNull();
   });
 
-  it('gives the pile\'s place to a run that found nothing and to the end, and puts trouble under the card or line that holds it', () => {
+  it('gives the pile\'s place to a run that found nothing and to the end, and puts trouble under the card or line that holds it', async () => {
     const act = actions();
     const panel = mount(viewOf(act, [run([reader('reading')])]));
     panel.update(viewOf(act, [run([reader('done')])]));
@@ -526,6 +526,15 @@ describe('plan challenge: nothing moves under the owner\'s hand (the second look
     // With a card in the pile, a reader's trouble sits under it, outside it.
     panel.update(viewOf(act, [run([reader('done'), reader('failed', 'newcomer', 'x')], [found('F1')])]));
     expect([slot()?.querySelector('.plan-challenge__said'), slot()?.nextElementSibling?.classList.contains('plan-challenge__said--trouble')]).toEqual([null, true]);
+    // The end takes the pile's place too.
+    const ending = actions();
+    document.body.replaceChildren();
+    const ended = mount(viewOf(ending, [run([reader('done')], [found('F1')])]));
+    pressed('Not a problem').click();
+    ended.update(viewOf(ending, [run([reader('done')], [sortedAs(found('F1'), 'dropped')])]));
+    ending.finish();
+    await settle();
+    expect([slot()?.firstElementChild?.classList.contains('plan-challenge__end'), slot()?.dataset['anchor']]).toEqual([true, 'challenge-pile']);
   });
 });
 
