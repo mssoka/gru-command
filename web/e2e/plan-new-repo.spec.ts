@@ -122,6 +122,8 @@ test('Approve names the repository GC creates; a failure is one line here and on
   await expect(approve.locator('.plan-waves__refusal')).toHaveCount(0);
   // One button for each thing: Approve is the one Try again.
   await expect(failure.getByRole('button')).toHaveText(['Copy', 'Use another name']);
+  // Refused at the remote step: nothing was made on GitHub, so nothing stays.
+  await expect(failure.locator('.plan-new-repo__stays')).toHaveCount(0);
   await expect(approve.locator('.plan-waves__go')).toHaveText('Try again');
   await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
   await failure.getByRole('button', { name: 'Copy the line gh auth login --hostname github.com' }).click();
@@ -170,6 +172,15 @@ test('on a phone the repository\'s name, its words, the line to run and Try agai
   await expect(approve.locator('.plan-new-repo__failure-words')).toBeVisible();
   await expect(approve.locator('.plan-new-repo__terminal-line')).toHaveText('gh auth setup-git --hostname github.com');
   await expect(approve.locator('.plan-waves__go')).toHaveText('Try again');
+  // Past the remote step the repository is on GitHub: the box says it stays
+  // there with another name, before the button that chooses one.
+  const stays = approve.locator('.plan-new-repo__stays');
+  await expect(stays).toHaveText('pantry-pal is on GitHub now, private and empty: Try again finishes it. With another name it stays there as it is, since GC never deletes a repository; you can delete it on GitHub, in its Settings, under Danger Zone.');
+  const [staysBottom, buttonTop] = await Promise.all([
+    stays.evaluate((node) => node.getBoundingClientRect().bottom),
+    approve.getByRole('button', { name: 'Use another name' }).evaluate((node) => node.getBoundingClientRect().top),
+  ]);
+  expect(staysBottom).toBeLessThanOrEqual(buttonTop);
   // The line breaks between words, never inside one.
   const words = await approve.locator('.plan-new-repo__terminal-word').evaluateAll((nodes) => nodes.map((node) => [node.textContent, node.getClientRects().length]));
   expect(words).toEqual([['gh', 1], ['auth', 1], ['setup-git', 1], ['--hostname', 1], ['github.com', 1]]);
