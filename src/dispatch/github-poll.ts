@@ -147,6 +147,14 @@ export interface GhCheckRun {
   readonly status: string;
   readonly conclusion: string | null;
   readonly url: string | null;
+  /** The check run's id, when the host sent it (needed to read annotations). */
+  readonly id?: number | null;
+  /** How many annotations the check run carries, when the host sent it. */
+  readonly annotationCount?: number;
+  /** The check run's own output title, summary and text, when it sent any. */
+  readonly output?: string | null;
+  /** The check run's annotation messages, when read. */
+  readonly annotations?: readonly string[];
 }
 
 /** One pull-request conversation comment (the issues comments endpoint). */
@@ -222,6 +230,9 @@ export interface GhApiPort {
   listPullsForHead(input: { readonly repo: RepoRef; readonly head: string }): Promise<readonly GhPull[]>;
   getPull(input: { readonly repo: RepoRef; readonly number: number }): Promise<GhPull>;
   listCheckRuns(input: { readonly repo: RepoRef; readonly sha: string }): Promise<readonly GhCheckRun[]>;
+  /** One check run's annotation messages, for a job that never started; the
+   * annotations endpoint. Optional: a stand-in without it reads none. */
+  listCheckRunAnnotations?(input: { readonly repo: RepoRef; readonly checkRunId: number }): Promise<readonly string[]>;
   /** Post one conversation comment on a pull request; the created comment. */
   commentOnPull(input: { readonly repo: RepoRef; readonly number: number; readonly body: string }): Promise<GhIssueComment>;
   /** Every conversation comment on a pull request, oldest first. Fails loud
@@ -242,6 +253,9 @@ export interface CiFailure {
   readonly name: string;
   readonly conclusion: string;
   readonly url: string | null;
+  /** The host's own words for a job that never started (GitHub's
+   * annotation), when it sent any. */
+  readonly annotation?: string | null;
 }
 
 /** One completed check run's identity (name + optional run/details URL). */
@@ -299,7 +313,13 @@ export function summarizeCheckRuns(sha: string, runs: readonly GhCheckRun[]): Ci
   if (runs.length === 0) return null;
   const failures: CiFailure[] = runs
     .filter((run) => run.conclusion !== null && FAILURE_CONCLUSIONS.has(run.conclusion))
-    .map((run) => ({ name: run.name, conclusion: run.conclusion as string, url: run.url }));
+    .map((run) => {
+      const annotation = [run.output ?? '', ...(run.annotations ?? [])]
+        .map((part) => part.trim())
+        .filter((part) => part !== '')
+        .join('\n');
+      return { name: run.name, conclusion: run.conclusion as string, url: run.url, ...(annotation === '' ? {} : { annotation }) };
+    });
   const pending = runs.some((run) => run.status !== 'completed');
   const completed = runs
     .filter((run) => run.status === 'completed')
@@ -411,7 +431,8 @@ function sameCiState(left: CiState | null, right: CiState | null): boolean {
 function sameRunLinks(left: CiState, right: CiState): boolean {
   if (left.status === 'pending' || left.runs === undefined || right.runs === undefined) return true;
   const key = (runs: readonly CiCheckRun[]): string => runs.map((run) => `${run.name}\u0000${run.url ?? ''}`).sort().join('\n');
-  if (left.status === 'failed') return key(left.failures) === key(right.failures);
+  const failureKey = (runs: readonly CiFailure[]): string => runs.map((run) => `${run.name}\u0000${run.url ?? ''}\u0000${run.annotation ?? ''}`).sort().join('\n');
+  if (left.status === 'failed') return failureKey(left.failures) === failureKey(right.failures);
   return key(left.runs) === key(right.runs);
 }
 
@@ -840,11 +861,20 @@ function mapCheckRun(value: unknown): GhCheckRun | null {
   if (raw === null) return null;
   const name = strOrNull(raw['name']);
   if (name === null) return null;
+  const id = numOrNull(raw['id']);
+  const output = record(raw['output']);
+  const annotationCount = output !== null ? numOrNull(output['annotations_count']) : null;
+  const outputText = output === null
+    ? null
+    : [strOrNull(output['title']), strOrNull(output['summary']), strOrNull(output['text'])].filter((part): part is string => part !== null && part.trim() !== '').join('\n');
   return {
     name,
     status: strOrNull(raw['status']) ?? 'unknown',
     conclusion: strOrNull(raw['conclusion']),
     url: strOrNull(raw['details_url']) ?? strOrNull(raw['html_url']),
+    ...(id === null ? {} : { id }),
+    ...(annotationCount === null ? {} : { annotationCount }),
+    ...(outputText === null || outputText === '' ? {} : { output: outputText }),
   };
 }
 
@@ -906,6 +936,18 @@ export class GhCliApi implements GhApiPort, GhMergePort {
       throw new GhApiError(`check runs ${repoFullName(input.repo)}: response carries no check_runs array`);
     }
     return runs.map(mapCheckRun).filter((run): run is GhCheckRun => run !== null);
+  }
+
+  async listCheckRunAnnotations(input: { readonly repo: RepoRef; readonly checkRunId: number }): Promise<readonly string[]> {
+    const label = `check run annotations ${repoFullName(input.repo)}#${String(input.checkRunId)}`;
+    const parsed = await this.apiJson(label, input.repo,
+      `repos/${input.repo.owner}/${input.repo.repo}/check-runs/${String(input.checkRunId)}/annotations?per_page=100`);
+    if (!Array.isArray(parsed)) throw new GhApiError(`${label}: expected a JSON array`);
+    return parsed.flatMap((value): string[] => {
+      const raw = record(value);
+      const message = raw !== null ? strOrNull(raw['message'])?.trim() ?? null : null;
+      return message === null || message === '' ? [] : [message];
+    });
   }
 
   async readHeadChecks(input: { readonly repo: RepoRef; readonly sha: string }): Promise<GhHeadChecks> {
@@ -1219,6 +1261,7 @@ export function readBranchState(ledger: Pick<GitHubPollLedger, 'latestJobEvent'>
                     name,
                     conclusion: strOrNull(failure['conclusion']) ?? 'failure',
                     url: strOrNull(failure['url']),
+                    ...(strOrNull(failure['annotation']) === null ? {} : { annotation: strOrNull(failure['annotation']) as string }),
                   },
                 ];
               })
@@ -1431,11 +1474,26 @@ export class GitHubSignalPoll {
       if (checkRunCache.has(cacheKey)) {
         ci = checkRunCache.get(cacheKey) ?? null;
       } else {
-        const runs = await this.call(budget, `check runs ${repoFullName(lane.repo)}@${sha.slice(0, 12)}`, () =>
+        let runs = await this.call(budget, `check runs ${repoFullName(lane.repo)}@${sha.slice(0, 12)}`, () =>
           this.api.listCheckRuns({ repo: lane.repo, sha }),
         );
         const afterChecks = terminalObservation();
         if (afterChecks !== undefined) return afterChecks;
+        const readAnnotations = this.api.listCheckRunAnnotations?.bind(this.api);
+        if (readAnnotations !== undefined) {
+          runs = await Promise.all(runs.map(async (run) => {
+            const id = run.id ?? null;
+            if (run.annotations !== undefined || id === null || (run.annotationCount !== undefined && run.annotationCount <= 0)
+              || run.conclusion === null || !FAILURE_CONCLUSIONS.has(run.conclusion)) return run;
+            try {
+              const annotations = await this.call(budget, `check annotations ${repoFullName(lane.repo)}#${String(id)}`, () => readAnnotations({ repo: lane.repo, checkRunId: id }));
+              return { ...run, annotations };
+            } catch (error) {
+              if (error instanceof GhBudgetExceededError || error instanceof GhRateLimitedError) throw error;
+              return run;
+            }
+          }));
+        }
         ci = summarizeCheckRuns(sha, runs);
         checkRunCache.set(cacheKey, ci);
       }

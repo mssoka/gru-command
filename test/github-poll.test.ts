@@ -276,6 +276,9 @@ describe('branch state-change mapping', () => {
       { name: 'test', status: 'completed', conclusion: 'skipped', url: 'u2' },
     ];
     expect(summarizeCheckRuns('s1', allGreen)).toMatchObject({ status: 'green', checks: ['build', 'test'] });
+    // A failed run's own output and annotations travel with the failure.
+    expect(summarizeCheckRuns('s1', [{ name: 'test', status: 'completed', conclusion: 'failure', url: 'u3', output: 'The job was not started.', annotations: ['recent account payments have failed'] }]))
+      .toMatchObject({ failures: [{ name: 'test', annotation: 'The job was not started.\nrecent account payments have failed' }] });
   });
 
   it('classifyCheck and ciFailureTier split mechanical from judgment, failing toward attention', () => {
@@ -509,6 +512,19 @@ describe('gh CLI adapter', () => {
     ]);
   });
 
+  it('listCheckRunAnnotations reads a check run\'s annotations and refuses a malformed response', async () => {
+    const asked: string[][] = [];
+    const runner: GhCommandRunner = async (args) => {
+      asked.push([...args]);
+      return { status: 0, stdout: JSON.stringify([{ message: 'The job was not started because recent account payments have failed.' }, { message: '  ' }, null]), stderr: '' };
+    };
+    const api = new GhCliApi(runner);
+    expect(await api.listCheckRunAnnotations({ repo: REPO, checkRunId: 9001 })).toEqual(['The job was not started because recent account payments have failed.']);
+    expect(asked).toEqual([['api', '--hostname', 'github.com', 'repos/acme/app/check-runs/9001/annotations?per_page=100']]);
+    const wrong = new GhCliApi(async () => ({ status: 0, stdout: JSON.stringify({ message: 'nope' }), stderr: '' }));
+    await expect(wrong.listCheckRunAnnotations({ repo: REPO, checkRunId: 9001 })).rejects.toThrow(/expected a JSON array/u);
+  });
+
   it('listPullsForHead asks the owner-qualified head filter and returns only that head (issue #243 R2-M5)', async () => {
     const asked: string[] = [];
     const runner: GhCommandRunner = async (args) => {
@@ -631,7 +647,7 @@ describe('gh CLI adapter', () => {
 // ------------------------------------------------------------------
 
 interface FakeCall {
-  readonly kind: 'listPulls' | 'listPullsForHead' | 'getPull' | 'listCheckRuns' | 'commentOnPull' | 'listIssueComments';
+  readonly kind: 'listPulls' | 'listPullsForHead' | 'getPull' | 'listCheckRuns' | 'listCheckRunAnnotations' | 'commentOnPull' | 'listIssueComments';
   readonly repo: string;
   readonly arg: number | string | null;
 }
@@ -641,6 +657,7 @@ class FakeGhApi implements GhApiPort {
   readonly pulls = new Map<string, GhPull[]>();
   readonly details = new Map<string, GhPull>();
   readonly checks = new Map<string, GhCheckRun[]>();
+  readonly annotations = new Map<number, readonly string[]>();
   readonly failList = new Map<string, Error>();
   readonly failDetail = new Map<string, Error>();
 
@@ -677,6 +694,11 @@ class FakeGhApi implements GhApiPort {
     const repo = repoFullName(input.repo);
     this.calls.push({ kind: 'listCheckRuns', repo, arg: input.sha });
     return this.checks.get(`${repo}@${input.sha}`) ?? [];
+  }
+
+  async listCheckRunAnnotations(input: { repo: RepoRef; checkRunId: number }): Promise<readonly string[]> {
+    this.calls.push({ kind: 'listCheckRunAnnotations', repo: repoFullName(input.repo), arg: input.checkRunId });
+    return this.annotations.get(input.checkRunId) ?? [];
   }
 
   async commentOnPull(input: { repo: RepoRef; number: number; body: string }): Promise<GhIssueComment> {
@@ -865,6 +887,26 @@ describe('github signal poll tick', () => {
       expect(logs.filter((line) => line.includes('could not close the lane'))).toEqual([]);
       await poll.pollOnce();
       expect(eventCount(h.ledger, 'job-binned', 'github.pr-merged')).toBe(1);
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it('reads the annotation of a failed check run into the branch-state failure', async () => {
+    const h = makeLedger();
+    try {
+      addTrackedJob(h.ledger, 'job-annotation', 'https://github.com/acme/app/pull/21');
+      const api = new FakeGhApi();
+      api.pulls.set('acme/app', [pull({ number: 21, headRef: 'gru/job-annotation', headSha: 'sha-21' })]);
+      api.details.set('acme/app#21', pull({ number: 21, headRef: 'gru/job-annotation', headSha: 'sha-21', mergeableState: 'clean' }));
+      api.checks.set('acme/app@sha-21', [{ name: 'test', status: 'completed', conclusion: 'failure', url: 'https://runs/21', id: 9001, annotationCount: 1 }]);
+      const annotation = 'The job was not started because recent account payments have failed or your spending limit needs to be increased.';
+      api.annotations.set(9001, [annotation]);
+      const result = await makePoll({ ledger: h.ledger, api }).pollOnce();
+      expect(result.signals.map((signal) => signal.kind)).toContain('ci-failed');
+      expect(api.calls.some((call) => call.kind === 'listCheckRunAnnotations' && call.arg === 9001)).toBe(true);
+      const state = h.ledger.latestJobEvent('job-annotation', BRANCH_STATE_EVENT);
+      expect((state?.payload as { ci?: { failures?: readonly { annotation?: string }[] } } | null)?.ci?.failures?.[0]?.annotation).toBe(annotation);
     } finally {
       h.cleanup();
     }
