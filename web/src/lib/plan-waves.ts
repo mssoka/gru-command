@@ -323,12 +323,6 @@ export function inSentence(title: string): string {
   return /^(The|A|An) /u.test(title) ? `${title[0]!.toLowerCase()}${title.slice(1)}` : title;
 }
 
-/** Two names joined, or the first and how many more: "Quick add and 2 more". */
-function fewNames(titles: readonly string[]): string {
-  if (titles.length <= 2) return joinNames(titles.map(inSentence));
-  return `${inSentence(titles[0]!)} and ${titles.length - 1} more`;
-}
-
 /** What one approval does, for the sentence over Approve. */
 export interface ApproveWhat {
   readonly build: BuildPlan;
@@ -341,34 +335,59 @@ export interface ApproveWhat {
   readonly cancels: readonly string[];
 }
 
-/**
- * What GC does when the owner approves, in the order it happens: what goes
- * to the minions now, that each comes back as a pull request and who merges
- * it, and what goes once what it waits for is merged. "GC hands Shared list
- * and Barcode scanning to the minions now. Each comes back as a pull
- * request for you to merge. Quick add and 2 more go to the minions once
- * what they wait for is merged." Then the copy and what it cancels. Empty
- * when it does nothing. Nothing is said to start: a heist the minions can
- * take may still wait for a free one.
- */
-export function approveSentence(what: ApproveWhat): string {
+/** A piece of the sentence over Approve; a title is set apart, bold. */
+export interface SentencePart {
+  readonly text: string;
+  readonly title: boolean;
+}
+
+const plainPart = (text: string): SentencePart => ({ text, title: false });
+const namePart = (text: string): SentencePart => ({ text, title: true });
+
+/** Names joined, each title marked; or the first and how many more. */
+function fewNameParts(titles: readonly string[]): readonly SentencePart[] {
+  const names = titles.map(inSentence);
+  if (names.length > 2) return [namePart(names[0]!), plainPart(` and ${names.length - 1} more`)];
+  return names.flatMap((name, index) => [...(index === 0 ? [] : [plainPart(' and ')]), namePart(name)]);
+}
+
+/** Names joined with commas, each title marked, as `joinNames` joins them. */
+function titleListParts(titles: readonly string[]): readonly SentencePart[] {
+  return titles.flatMap((title, index) => [
+    ...(index === 0 ? [] : [plainPart(index === titles.length - 1 ? ' and ' : ', ')]),
+    namePart(inSentence(title)),
+  ]);
+}
+
+/** What one approval does, as pieces with each heist's title set apart. */
+export function approveSentenceParts(what: ApproveWhat): readonly SentencePart[] {
   const titles = new Map(what.build.heists.map((heist) => [heist.key, heist.title]));
   const now = what.effect.ticked.filter((key) => (what.effect.waits.get(key) ?? []).length === 0).map((key) => titles.get(key)!);
   const later = what.effect.ticked.filter((key) => (what.effect.waits.get(key) ?? []).length > 0).map((key) => titles.get(key)!);
   const all = now.length + later.length;
-  const parts: string[] = [];
+  const sentences: SentencePart[][] = [];
   const back = all === 0 ? null : `${all === 1 ? 'It' : 'Each'} comes back as a pull request${what.mergedBy === 'gc' ? ', and GC merges it once Perkins has passed it' : ' for you to merge'}.`;
   const once = (titles: readonly string[]): string => `${titles.length === 1 ? 'goes' : 'go'} to the minions once what ${titles.length === 1 ? 'it waits' : 'they wait'} for is merged`;
   if (now.length > 0) {
-    parts.push(`GC hands ${fewNames(now)} to the minions now.`, back!);
-    if (later.length > 0) parts.push(`${fewNames(later).replace(/^./u, (first) => first.toUpperCase())} ${once(later)}.`);
+    sentences.push([plainPart('GC hands '), ...fewNameParts(now), plainPart(' to the minions now.')]);
+    sentences.push([plainPart(back!)]);
+    if (later.length > 0) {
+      const laterParts = fewNameParts(later).map((part, index) => (index === 0 ? { ...part, text: part.text.replace(/^./u, (first) => first.toUpperCase()) } : part));
+      sentences.push([...laterParts, plainPart(` ${once(later)}.`)]);
+    }
   } else if (later.length > 0) {
-    parts.push(`GC hands ${fewNames(later)} over: ${later.length === 1 ? 'it' : 'they'} ${once(later)}.`, back!);
+    sentences.push([plainPart('GC hands '), ...fewNameParts(later), plainPart(` over: ${later.length === 1 ? 'it' : 'they'} ${once(later)}.`)]);
+    sentences.push([plainPart(back!)]);
   }
-  const also = parts.length > 0 ? 'also ' : '';
-  if (what.effect.copy) parts.push(`GC ${also}puts this version of the Blueprint in ${what.repo}.`);
-  if (what.cancels.length > 0) parts.push(`GC ${parts.length > 0 ? 'also ' : ''}cancels ${joinNames(what.cancels.map(inSentence))}, which this version no longer has.`);
-  return parts.join(' ');
+  const also = sentences.length > 0 ? 'also ' : '';
+  if (what.effect.copy) sentences.push([plainPart(`GC ${also}puts this version of the Blueprint in ${what.repo}.`)]);
+  if (what.cancels.length > 0) sentences.push([plainPart(`GC ${sentences.length > 0 ? 'also ' : ''}cancels `), ...titleListParts(what.cancels), plainPart(', which this version no longer has.')]);
+  return sentences.flatMap((sentence, index) => [...(index === 0 ? [] : [plainPart(' ')]), ...sentence]);
+}
+
+/** The sentence as one string, as the plain words are said. */
+export function approveSentence(what: ApproveWhat): string {
+  return approveSentenceParts(what).map((part) => part.text).join('');
 }
 
 /** GC's clause as a sentence of its own: "Merged as version 1 read it;

@@ -177,8 +177,10 @@ describe('the waves', () => {
     // then what it builds and why it waits.
     const open = quick.querySelector<HTMLElement>('.plan-waves__open')!;
     const described = open.getAttribute('aria-describedby')!.split(' ').map((id) => document.getElementById(id)?.textContent ?? '');
-    expect(described[0]).toBe('Build it');
-    expect(described[1]).toContain('After Shared list and Barcode scanning');
+    // The title's description says what it builds and why it waits; the
+    // tick is a checkbox of its own, heard with its state.
+    expect(described.join(' ')).toContain('After Shared list and Barcode scanning');
+    expect(described.join(' ')).not.toContain('Build it');
     expect(r.$('.plan-waves__frame').getAttribute('role')).toBe('region');
   });
 
@@ -201,6 +203,8 @@ describe('Approve', () => {
     // With GC merging for this repository (#712), the sentence says GC merges.
     r.draw({ build: { ...buildView(), mergedBy: 'gc' } });
     expect(r.text('.plan-waves__sentence')[0]).toContain('Each comes back as a pull request, and GC merges it once Perkins has passed it.');
+    // Each heist's title is set apart in the sentence.
+    expect(r.text('.plan-waves__sentence b').slice(0, 3)).toEqual(['Shared list', 'Barcode scanning', 'Quick add']);
     r.draw({ build: buildView() });
     expect(r.$$('.plan-waves__tick-box').map((box) => (box as HTMLInputElement).checked)).toEqual([true, true, true, true, true]);
     // The Blueprint's copy goes in too, on by default, its place shown.

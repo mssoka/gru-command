@@ -21,6 +21,7 @@ import {
   WavesError,
   approvableNow,
   approveSentence,
+  approveSentenceParts,
   approvedBeforeWords,
   approvedStill,
   approveWait,
@@ -342,6 +343,22 @@ describe('the sentence over Approve', () => {
     expect(what(merged, ['live-updates'])).toBe('GC hands Live updates to the minions now. It comes back as a pull request for you to merge.');
     expect(what(unmerged, ['live-updates', 'offline-ticks'])).toBe('GC hands Live updates and Offline ticks over: they go to the minions once what they wait for is merged. Each comes back as a pull request for you to merge.');
     expect(what(none, [])).toBe('');
+  });
+
+  it('sets each heist\'s title apart in the sentence, so a long one reads as one name', () => {
+    const long = 'Accounts with an emailed sign-in link and everything that goes with it';
+    const plan: BuildPlan = { heists: [
+      { key: 'a', title: long, goal: 'g', verify: 'v', covers: ['R1'], after: [], because: null },
+      { key: 'b', title: 'B', goal: 'g', verify: 'v', covers: ['R1'], after: [], because: null },
+      { key: 'c', title: 'C', goal: 'g', verify: 'v', covers: ['R1'], after: ['a'], because: null },
+      { key: 'd', title: 'D', goal: 'g', verify: 'v', covers: ['R1'], after: ['b'], because: null },
+    ] };
+    const facts: BuildFacts = { build: plan, standing: new Map(), dropped: [], held: new Map() };
+    const effect = approvalEffect(facts, new Set(['a', 'b', 'c', 'd']), false);
+    const parts = approveSentenceParts({ build: plan, effect, repo: 'pantry-pal', mergedBy: 'owner', cancels: ['the old one'] });
+    expect(parts.filter((part) => part.title).map((part) => part.text)).toEqual([long, 'B', 'C', 'D', 'the old one']);
+    expect(parts.map((part) => part.text).join('')).toBe(approveSentence({ build: plan, effect, repo: 'pantry-pal', mergedBy: 'owner', cancels: ['the old one'] }));
+    expect(parts.map((part) => part.text).join('')).toContain(`GC hands ${long} and B to the minions now.`);
   });
 
   it('says GC merges each once Perkins has passed it, where the repository merges by itself', () => {
