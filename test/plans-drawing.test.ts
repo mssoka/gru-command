@@ -159,13 +159,24 @@ describe('what GC can tell of how it looks', () => {
     expect(tight.hints.map((hint) => hint.detail).join()).toMatch(/less than 4 units of room/);
   });
 
+  it('refuses words a filled shape drawn after them hides, and not words on a shape drawn first', () => {
+    // A day's date running under the next column's tile.
+    const hidden = problemsOf(svg('<text x="20" y="60" font-size="14">17 Dec · today</text><rect x="90" y="40" width="200" height="40" rx="8" fill="soft" stroke="line"/>'));
+    expect(hidden).toEqual(['line 1 <text> “17 Dec · today”: is partly under line 1 <rect>, which is drawn after it and hides it: move the words or the shape, or shorten the words']);
+    expect(checkDrawing(svg('<rect x="90" y="40" width="200" height="40" rx="8" fill="soft" stroke="line"/><text x="100" y="66" font-size="14">17 Dec · today</text>')).hints).toEqual([]);
+    // An outline, or a shape well above or below the words, hides nothing.
+    expect(checkDrawing(svg('<text x="20" y="60" font-size="14">17 Dec · today</text><rect x="90" y="40" width="200" height="40" fill="none" stroke="line"/><rect x="20" y="70" width="200" height="20" fill="soft"/>')).hints).toEqual([]);
+  });
+
   it('refuses what lies wholly outside the view, and says what is cut off at its edge', () => {
     expect(problemsOf(svg('<rect x="500" y="10" width="20" height="20" fill="blue"/>')).join()).toMatch(/<rect>: lies wholly outside the view/);
     expect(problemsOf(svg('<text x="300" y="40" font-size="20">A long line of words</text>')).join()).toMatch(/runs out of the view/);
     const cut = checkDrawing(svg('<circle cx="390" cy="40" r="30" fill="blue"/>'));
     expect(cut.hints.map((hint) => hint.detail)).toEqual(['runs past the edge of the view and is cut off there']);
-    // A background larger than the view is no news.
+    // A background larger than the view is no news, nor a border whose
+    // outer half lies past the edge: a divider drawn edge to edge.
     expect(checkDrawing(svg('<rect x="-10" y="-10" width="420" height="900" fill="paper"/>')).hints).toEqual([]);
+    expect(checkDrawing(svg('<line x1="0" y1="768" x2="390" y2="768" stroke="line" stroke-width="2.5"/><rect x="0" y="0" width="390" height="844" fill="none" stroke="line" stroke-width="4"/>')).hints).toEqual([]);
   });
 
   it('refuses type too small even in the large view, and hints at type that reads only there', () => {
@@ -174,13 +185,13 @@ describe('what GC can tell of how it looks', () => {
     const desk = '<svg viewBox="0 0 1200 800"><title>Bookings</title><desc>The clinic\'s week.</desc>';
     const hinted = checkDrawing(svg('<text x="10" y="40" font-size="14">Monday</text>', desk));
     expect(hinted.hints.map((hint) => hint.detail)).toEqual([
-      'here is a line that shows under 11 px beside the plan (down to 7 px): the drawing is 1200 wide and shown 560, so it reads only in the large view. If it should read in place, draw the part that matters at most 712 wide',
+      'here is a line under 11 px where the plan shows it (6.5 px): the drawing is 1200 wide and shown 560, so every size shrinks to 46 %. Make it at least 24, or draw the part that matters at most 712 wide. Leave it only if it need not read until the owner opens the picture larger',
     ]);
     // One cause, one hint, however many lines it touches.
     const many = checkDrawing(svg('<text x="10" y="40" font-size="14">Monday</text><text x="10" y="80" font-size="16">Tuesday</text><text x="10" y="120" font-size="28">Week 3</text>', desk));
     expect(many.hints).toEqual([{
       path: 'line 1 <text> “Monday”',
-      detail: 'here are 2 lines that show under 11 px beside the plan (down to 7 px): the drawing is 1200 wide and shown 560, so they read only in the large view. If they should read in place, draw the part that matters at most 712 wide',
+      detail: 'here are 2 lines under 11 px where the plan shows them (down to 6.5 px): the drawing is 1200 wide and shown 560, so every size shrinks to 46 %. Make them at least 24, or draw the part that matters at most 712 wide. Leave them only if they need not read until the owner opens the picture larger',
     }]);
   });
 

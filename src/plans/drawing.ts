@@ -1082,9 +1082,13 @@ function look(drawing: Drawing, layout: Layout, lineOf: (element: DrawingElement
   const largeScale = Math.min(1, DRAWING_LARGE_WIDTH / vw);
 
   for (const shape of layout.painted) {
+    // A border's outer half may lie past the edge: a divider drawn edge to
+    // edge, a frame around the whole view. Only the shape itself counts.
+    const [a, b, c, d] = shape.look.matrix;
+    const slack = 1 + (shape.look.stroke === 'none' ? 0 : (shape.look.strokeWidth / 2) * Math.sqrt(Math.abs(a * d - b * c)));
     if (!overlaps(shape.box, view)) {
       problems.add(where(shape.element), `lies wholly outside the view (${drawing.viewBox.join(' ')}), so it would not show`);
-    } else if ((shape.box.left < view.left - 1 || shape.box.top < view.top - 1 || shape.box.right > view.right + 1 || shape.box.bottom > view.bottom + 1) &&
+    } else if ((shape.box.left < view.left - slack || shape.box.top < view.top - slack || shape.box.right > view.right + slack || shape.box.bottom > view.bottom + slack) &&
       !(shape.box.left <= view.left && shape.box.top <= view.top && shape.box.right >= view.right && shape.box.bottom >= view.bottom)) {
       hints.add(where(shape.element), 'runs past the edge of the view and is cut off there');
     }
@@ -1092,7 +1096,7 @@ function look(drawing: Drawing, layout: Layout, lineOf: (element: DrawingElement
 
   // Type that reads only in the large view is one hint for the drawing:
   // it has one cause, the drawing's width.
-  const smallBeside: { readonly at: string; readonly size: number }[] = [];
+  const smallBeside: { readonly at: string; readonly size: number; readonly need: number }[] = [];
   for (const line of layout.lines) {
     const at = where(line.element, line.text);
     if (!overlaps(line.box, view)) {
@@ -1118,11 +1122,19 @@ function look(drawing: Drawing, layout: Layout, lineOf: (element: DrawingElement
         hints.add(at, `has less than 4 units of room inside its box (${where(holder.element)}): it reads cramped`);
       }
     }
+    // Words a filled shape drawn after them covers: the shape hides them.
+    const band = (line.look.size * line.scale) / 4;
+    const cover = layout.painted.slice(line.under).find((shape) => shape.look.fill !== 'none' && shape.look.opacity * shape.look.fillOpacity >= 0.9 &&
+      Math.min(shape.box.right, line.box.right) - Math.max(shape.box.left, line.box.left) > 1 &&
+      shape.box.top < line.middleY + band && shape.box.bottom > line.middleY - band);
+    if (cover !== undefined) {
+      problems.add(at, `is partly under ${where(cover.element)}, which is drawn after it and hides it: move the words or the shape, or shorten the words`);
+    }
     const size = line.look.size * line.scale;
     if (size * largeScale < DRAWING_SMALLEST_TYPE) {
       problems.add(at, `is ${round(size * largeScale)} px even at full size: make it at least ${Math.ceil(DRAWING_SMALLEST_TYPE / largeScale / line.scale)}`);
     } else if (size * columnScale < DRAWING_SMALLEST_TYPE) {
-      smallBeside.push({ at, size });
+      smallBeside.push({ at, size, need: Math.ceil(DRAWING_SMALLEST_TYPE / columnScale / line.scale) });
     }
     for (const theme of DRAWING_THEMES) {
       const ink = colourOf(line.look.fill, theme);
@@ -1141,11 +1153,15 @@ function look(drawing: Drawing, layout: Layout, lineOf: (element: DrawingElement
     }
   }
   if (smallBeside.length > 0) {
+    // Said as something to do: the size that reads, or the width at which
+    // what she wrote reads. Small models act on a number, not on a reason.
     const smallest = Math.min(...smallBeside.map((line) => line.size));
-    const lines = smallBeside.length === 1 ? 'is a line' : `are ${smallBeside.length} lines`;
-    hints.add(smallBeside[0]!.at, `here ${lines} that show${smallBeside.length === 1 ? 's' : ''} under ${DRAWING_SMALLEST_TYPE} px beside the plan (down to ${round(smallest * columnScale)} px): ` +
-      `the drawing is ${round(vw)} wide and shown ${DRAWING_SHOWN_WIDTH}, so ${smallBeside.length === 1 ? 'it reads' : 'they read'} only in the large view. ` +
-      `If ${smallBeside.length === 1 ? 'it' : 'they'} should read in place, draw the part that matters at most ${Math.floor(DRAWING_SHOWN_WIDTH * smallest / DRAWING_SMALLEST_TYPE)} wide`);
+    const one = smallBeside.length === 1;
+    const [lines, them] = one ? ['is a line', 'it'] : [`are ${smallBeside.length} lines`, 'them'];
+    hints.add(smallBeside[0]!.at, `here ${lines} under ${DRAWING_SMALLEST_TYPE} px where the plan shows ${them} (${one ? '' : 'down to '}${Math.floor(smallest * columnScale * 10) / 10} px): ` +
+      `the drawing is ${round(vw)} wide and shown ${DRAWING_SHOWN_WIDTH}, so every size shrinks to ${Math.floor(columnScale * 100)} %. ` +
+      `Make ${them} at least ${Math.max(...smallBeside.map((line) => line.need))}, or draw the part that matters at most ${Math.floor(DRAWING_SHOWN_WIDTH * smallest / DRAWING_SMALLEST_TYPE)} wide. ` +
+      `Leave ${them} only if ${one ? 'it' : 'they'} need not read until the owner opens the picture larger`);
   }
 }
 

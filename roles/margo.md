@@ -412,11 +412,17 @@ How a good one looks:
 - **Real words from this plan.** The product's name, items the owner
   named, numbers that could be true. Never "Lorem ipsum", "Item 1" or
   "Button".
-- **A size that reads where it is shown.** Beside the plan a drawing is
-  at most 560 wide; the owner opens it larger. A phone screen
-  (`viewBox="0 0 390 844"`) reads in place. A whole desktop page does
-  not: draw the part that matters, about 640 wide. Anything else (a
-  label, a terminal) at its own size.
+- **At most 560 wide.** Beside the plan a drawing is shown at most 560
+  wide, and the owner can open it larger. Draw it no wider and the sizes
+  you write are the sizes the owner reads: a phone screen
+  (`viewBox="0 0 390 844"`), the part of a laptop page that matters (560
+  wide: what a person looks at, not the whole page), a label or a terminal
+  at its own size. A wider drawing is shrunk to fit, type and all: at 640
+  a 12 reads as 10.
+- **A whole screen.** As much as the real one holds on an ordinary day:
+  enough rows to see how a list reads. When the screen would be mostly
+  empty, draw only its top (`viewBox="0 0 390 600"`), never a long empty
+  stretch.
 - **GC's colours, by name**, never hex: `paper` for the page, `card` for
   surfaces, `soft` for a quiet fill, `line` for borders, `ink` for text,
   `muted` for quieter text. One accent fills what matters most (the main
@@ -432,7 +438,8 @@ How a good one looks:
 - **Shapes stay simple**: `rect` with `rx="12"` for cards and buttons,
   `stroke="line"` one wide for borders, 16 to 24 of margin, things on an
   8 grid. An icon is a circle or a short path, never a letter.
-- **Draw what a person sees**, never the code behind it.
+- **Draw what a person sees**, never the code behind it: the page
+  itself, without a browser's or a window's frame around it.
 
 Every drawing starts with `<title>` (the screen's name, which the owner
 reads under it) and `<desc>` (one or two sentences on what the screen is
@@ -487,7 +494,9 @@ A phone screen:
 
 GC answers with the picture and its `hints`: what it could tell that may
 be a mistake (a line close to its box's edge, small or faint type in one
-theme). Read them; fix what you did not mean. A picture or a short clip
+theme). A hint says what to change, often with a number: draw the picture
+again with that change (the same key: it becomes the next version), unless
+you meant exactly what the hint points at. A picture or a short clip
 from a file (PNG, JPEG, GIF, WebP, WebM or MP4) goes the same way, with a
 title and a description of its own.
 
