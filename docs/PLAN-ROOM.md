@@ -292,7 +292,8 @@ open, and to change a step.
 BUILD shows the plans in two places ([BOARD.md](./BOARD.md)):
 
 - **FOR YOU** carries one row per plan whose cards wait, never one per
-  card: `Margo has 4 questions on Pantry Pal`, and **Open the deck**,
+  card: `Margo has 4 questions on Pantry Pal` (with a board already shown,
+  only the other cards: `Margo has 1 more question on Pantry Pal`), and **Open the deck**,
   which goes to `/plan/<planId>?deck=1`. It is a projection of the plan
   list, not a notification: it rings nothing and goes when the last card
   is answered.
@@ -1978,8 +1979,8 @@ its own job and plan:
 | Route | What it does |
 | --- | --- |
 | `POST /api/jobs/<job>/plan-pictures/<key>` | The same Pictures body as Margo's route (SVG drawing with `image/svg+xml`, or `application/json` `{title, description, content_base64}`): magic/SVG checks, 10 MB per file, safe GC-named files under the plan's folder, served by `GET /api/plans/<id>/pictures/<key>/<n>`. A job adds at most 12 versions and 80 MB; the plan keeps its 60 versions / 200 MB cap (`pictures_full`). The same job, key and content again returns the same version (`200`, `again: true`) without writing; new versions answer `201`. |
-| `POST /api/jobs/<job>/plan-board` | `{key, question, context, tag?, recommendation, recommendedOption, options, releases?}`: builds and pins the board card, validates `releases` against the current build plan, and asks or rewords it in the plan's deck. Omitting `releases` names the heists whose `after` includes the publishing heist; otherwise the list must be heists of the current build plan (`plan_board_releases`). Identical content again is `200 {question, again: true}`; a reword while open counts `cardRevision` on (`201`); an answered key is refused `question_answered`. |
-| `GET /api/plans/<id>/boards/<key>/history` | Read only when the owner opens history: the newest 20 entries from `plan.board.published`, `plan.question.answered` and `plan.build-approved.boardDecision` (`published`, `answered`, `approved`), text and picture refs only. |
+| `POST /api/jobs/<job>/plan-board` | `{key, question, context, tag?, recommendation, recommendedOption, options, releases?}`: builds and pins the board card, validates `releases` against the current build plan, and asks or rewords it in the plan's deck. Omitting `releases` names the heists whose `after` includes the publishing heist (an identical retry stays the same board even if the Blueprint later adds another dependent); otherwise the list must be heists of the current build plan (`plan_board_releases`). A job may publish a new key or reword only a board its own job published: a non-board card (Margo's question, a conflict card, a keep/open card), another publisher's board, or an assumption's key is refused by name (`plan_board_owned` / `plan_board_invalid`). Identical content again is `200 {question, again: true}`; a reword while open counts `cardRevision` on (`201`); an answered key is refused `question_answered`. The published event's `by` is `{kind: "heist", jobId, heist}` for a job route (instance token included); Margo's ask writes `{kind: "planner"}`. |
+| `GET /api/plans/<id>/boards/<key>/history` | Read only when the owner opens history: the newest 20 entries from `plan.board.published`, `plan.question.answered` and `plan.build-approved.boardDecision` (`published`, `answered`, `approved`), text and picture refs only. The query filters by plan and card key in SQL with `LIMIT 20` (never a plan-wide scan), and the page validates the answer shape. |
 
 Both job routes refuse a missing job (`plan_board_job`, 404), a terminal
 job (`plan_board_ended`, 409), a job that is not a plan heist
@@ -1997,19 +1998,34 @@ Choose an option on the board to release <heists>.") and an **Open board**
 button that opens the board in the deck; gated heists have no tick. Once the
 board is answered (on the board or separately) it no longer holds heists via
 `changedSinceBlueprint`: its choice is recorded in the plan's decisions, not
-drawn into a flow step. Unknown release keys are not a silent hold: they are
-refused at approval.
+drawn into a flow step. Unknown release keys are not a silent hold: every
+approval (with or without `decision`) refuses an open or parked board whose
+`releases` name a heist the build plan no longer has (`plan_board_releases`),
+naming the board and the missing keys.
 
 **One approval records the choice and releases the heists.** The Plan room's
 board and the inline board in FOR YOU share `web/src/ui/plan-board.ts`:
 
 - Desktop compares the 2 to 4 options side by side in a radio group with a
-  roving tab stop, arrow/Home/End/Space/Enter keys and a visible focus; the
-  recommendation callout and the recommended option come first. A phone
-  stacks the options and adds previous/next flip controls plus a status line
-  ("Option 2 of 3: A grid"), never sideways scroll. Text scales to 200%, the
-  theme tokens carry dark and forced-colors, and reduced motion turns
-  transitions off.
+  roving tab stop that follows the shown option, arrow/Home/End/Space/Enter
+  keys and a visible focus; the recommendation callout and the recommended
+  option come first. A phone stacks the options and adds previous/next flip
+  controls plus a status line ("Option 2 of 3: A grid"), never sideways
+  scroll; only the shown option is the group's tab stop. Text scales to
+  200%, the theme tokens carry dark and forced-colors, and reduced motion
+  turns the board's transitions off. The deck's own shortcuts are off on a
+  board card (even when focus starts on the card), so Enter or a number key
+  never answers a board outside the one approval; the keys hint says so.
+- Below the options the board names what the approval will release
+  (`Releases for the build: Shared list and Barcode scanning. Build in
+  pantry-pal.`), or says it records the choice only when `releases` is empty
+  or already handed over (the Approve button then reads **Approve choice**).
+  A plan with no repository cannot name one on the board: the board says to
+  name it on the build plan's waves view first. An answered board, an older
+  Blueprint revision or an archived plan shows the board read-only (chosen
+  option, note and history); the deck's **Open board** button on a decided
+  row and on an archived plan's row reaches it. The shared component uses
+  one mount id, so two boards with the same card key never share element ids.
 - Each option's pictures open the existing full-size viewer (`Larger`);
   board pictures use place `board:<card key>:<option id>`, so reactions and
   pinned notes work there (card/option places keep their existing no-reaction

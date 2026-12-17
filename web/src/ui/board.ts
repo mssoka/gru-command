@@ -315,14 +315,26 @@ export const CAPTURE_VIEWER_STALE_NOTICE = '📸 this card changed while you wer
 
 /** One FOR YOU board row's inline state (#745). */
 interface BoardRowState {
+  readonly surface: 'band' | 'bell';
+  readonly planId: string;
+  readonly key: string;
+  readonly focusPrefix: string;
   open: boolean;
   loading: boolean;
+  refreshing: boolean;
   error: string | null;
+  refusal: string | null;
   view: PlanViewJson | null;
   build: PlanBuildJson | null;
+  turn: 'idle' | 'queued' | 'thinking';
   element: HTMLElement | null;
   handle: PlanBoardHandle | null;
-  signature: string | null;
+  questionSig: string | null;
+  pageSig: string | null;
+  summaryKey: string | null;
+  draft: { optionId: string | null; note: string } | null;
+  timer: ReturnType<typeof setTimeout> | null;
+  attempts: number;
 }
 
 export class BoardView {
@@ -582,7 +594,10 @@ export class BoardView {
 
   /** Drop every inline board's loaded view and mounted element (re-pair). */
   private resetBoardRows(): void {
-    for (const state of this.boardStates.values()) state.handle?.destroy();
+    for (const state of this.boardStates.values()) {
+      if (state.timer !== null) clearTimeout(state.timer);
+      state.handle?.destroy();
+    }
     this.boardStates.clear();
     this.boardViews.clear();
     this.boardShelfInstance?.dispose();
@@ -629,10 +644,15 @@ export class BoardView {
     if (client === null) return;
     const generation = this.clientGeneration;
     try {
-      const view = await client.view(planId);
+      const [view, build] = await Promise.all([client.view(planId), client.build(planId)]);
       if (generation !== this.clientGeneration) return;
       this.boardViews.set(planId, view);
-      for (const state of this.boardStates.values()) if (state.view?.plan.id === planId) state.view = view;
+      for (const state of this.boardStates.values()) {
+        if (state.view?.plan.id !== planId) continue;
+        state.view = view;
+        state.build = build;
+        state.turn = view.turn?.state ?? state.turn;
+      }
       this.boardShelfInstance?.refreshAll();
       this.rerenderOwner();
     } catch {
@@ -644,24 +664,67 @@ export class BoardView {
     const slot = `${surface}:${row.actionId}`;
     let state = this.boardStates.get(slot);
     if (state === undefined) {
-      state = { open: false, loading: false, error: null, view: null, build: null, element: null, handle: null, signature: null };
+      const key = row.board?.key ?? '';
+      state = {
+        surface, planId: row.plan.id, key,
+        focusPrefix: `board:${surface}:${row.plan.id}:${key}`,
+        open: false, loading: false, refreshing: false, error: null, refusal: null,
+        view: null, build: null, turn: 'idle', element: null, handle: null,
+        questionSig: null, pageSig: null, summaryKey: null, draft: null, timer: null, attempts: 0,
+      };
       this.boardStates.set(slot, state);
     }
     return state;
   }
 
-  /** Expand or fold a FOR YOU board row; the first open reads the plan
-   * view and its build view on demand (never in the snapshot). */
-  private async toggleBoard(row: OwnerPlanRow, state: BoardRowState): Promise<void> {
-    state.open = !state.open;
-    if (!state.open) {
-      this.rerenderOwner();
-      return;
+  /** Drop every inline board whose plan or board row left the snapshot, so a
+   * row that goes (answered, archived, taken back) leaves no stale state. */
+  private pruneBoardRows(snapshot: BoardSnapshot): void {
+    const keep = new Set<string>();
+    for (const plan of snapshot.plans ?? []) {
+      for (const board of plan.boards ?? []) {
+        keep.add(`band:owner-plan-board:${plan.id}:${board.key}`);
+        keep.add(`bell:owner-plan-board:${plan.id}:${board.key}`);
+      }
     }
-    if (state.view !== null && state.build !== null) {
-      this.rerenderOwner();
-      return;
+    for (const [slot, state] of [...this.boardStates]) {
+      if (keep.has(slot)) continue;
+      if (state.timer !== null) clearTimeout(state.timer);
+      state.handle?.destroy();
+      this.boardStates.delete(slot);
     }
+  }
+
+  private summaryKeyOf(row: OwnerPlanRow): string {
+    return JSON.stringify([
+      row.plan.blueprintRevision, row.plan.updatedAt, row.plan.shape, row.plan.build ?? null, row.plan.openQuestions,
+      row.board?.key ?? '', row.board?.question ?? '', row.board?.optionCount ?? 0,
+      row.board?.recommendedLabel ?? '', row.board?.askedAt ?? '',
+    ]);
+  }
+
+  private clearBoardTimer(state: BoardRowState): void {
+    if (state.timer !== null) clearTimeout(state.timer);
+    state.timer = null;
+  }
+
+  /** While Margo's turn runs, read the plan and build view again until it
+   * ends (never a timer while idle). */
+  private scheduleBoardTurn(row: OwnerPlanRow, state: BoardRowState): void {
+    this.clearBoardTimer(state);
+    if (!state.open || state.turn === 'idle' || state.attempts >= 120) return;
+    state.timer = setTimeout(() => {
+      state.timer = null;
+      if (!state.open || this.boardStates.get(`${state.surface}:${row.actionId}`) !== state) return;
+      state.attempts += 1;
+      void this.loadBoard(row, state);
+    }, 500);
+  }
+
+  /** Read one board's plan view and build view on demand. Always refetches
+   * on expand/reopen, and keeps an already mounted board in place while the
+   * fresh state arrives so typing and focus survive. */
+  private async loadBoard(row: OwnerPlanRow, state: BoardRowState): Promise<void> {
     const client = this.planClient;
     if (client === null) {
       state.error = 'This page cannot read the board: pair it again.';
@@ -669,67 +732,126 @@ export class BoardView {
       return;
     }
     const generation = this.clientGeneration;
-    state.loading = true;
+    const first = state.view === null || state.build === null;
+    state.refreshing = true;
     state.error = null;
-    this.rerenderOwner();
+    if (first && state.open) {
+      state.loading = true;
+      this.rerenderOwner();
+    }
     try {
       const [view, build] = await Promise.all([client.view(row.plan.id), client.build(row.plan.id)]);
       if (generation !== this.clientGeneration) return;
       state.loading = false;
+      state.refreshing = false;
       state.view = view;
       state.build = build;
+      state.turn = view.turn?.state ?? 'idle';
+      state.summaryKey = this.summaryKeyOf(row);
       this.boardViews.set(row.plan.id, view);
+      if (state.turn === 'idle') state.attempts = 0;
       this.rerenderOwner();
+      this.scheduleBoardTurn(row, state);
     } catch (error) {
       if (generation !== this.clientGeneration) return;
       state.loading = false;
+      state.refreshing = false;
       state.error = error instanceof Error ? error.message : String(error);
       this.rerenderOwner();
     }
   }
 
-  /** The mounted inline board for one row, kept across re-renders while its
-   * question, answer and build read the same so typing and focus stay. */
-  private boardElement(row: OwnerPlanRow, state: BoardRowState, question: NonNullable<PlanViewJson['questions'][number]>): HTMLElement {
+  /** Expand or fold a FOR YOU board row; opening always reads the plan view
+   * and build view again, never trusting a cache from an earlier turn. */
+  private async toggleBoard(row: OwnerPlanRow, state: BoardRowState): Promise<void> {
+    state.open = !state.open;
+    if (!state.open) {
+      this.clearBoardTimer(state);
+      this.rerenderOwner();
+      return;
+    }
+    state.summaryKey = this.summaryKeyOf(row);
+    state.attempts = 0;
+    state.error = null;
+    this.rerenderOwner();
+    await this.loadBoard(row, state);
+  }
+
+  private boardOptionsFor(row: OwnerPlanRow, state: BoardRowState, question: NonNullable<PlanViewJson['questions'][number]>): Parameters<typeof mountPlanBoard>[1] {
     const view = state.view!;
     const build = state.build!;
-    const signature = JSON.stringify([
-      question.cardRevision, question.status, question.answer, question.note,
-      build.revision, build.sha256, build.shape, build.repo, build.blueprintFile.current,
-      view.plan.status, view.blueprint?.revision ?? null,
-    ]);
-    if (state.element !== null && state.handle !== null && state.signature === signature) return state.element;
-    state.handle?.destroy();
-    const host = el('div', 'board-owner__board-mount');
-    const handle = mountPlanBoard(host, {
+    return {
       planId: row.plan.id,
       planName: row.plan.name,
       question,
       document: view.blueprint?.format === 2 ? view.blueprint.document : null,
       build,
       revision: view.blueprint?.revision ?? null,
-      turn: 'idle',
+      turn: state.turn,
       archived: view.plan.status === 'archived',
+      focusPrefix: state.focusPrefix,
+      ...(question.status === 'open' && state.draft !== null ? { draft: state.draft } : {}),
+      onDraft: (draft) => { state.draft = { optionId: draft.optionId, note: draft.note }; },
+      initialError: state.refusal,
+      onErrorChange: (message) => { state.refusal = message; },
       pictures: this.boardShelf(),
       onApprove: async (input) => {
         if (this.planClient === null) throw new Error('This page cannot approve a plan.');
-        const result = await this.planClient.approveBuild(row.plan.id, input);
-        this.boardClient?.wake();
-        return result;
+        try {
+          const result = await this.planClient.approveBuild(row.plan.id, input);
+          state.refusal = null;
+          state.draft = null;
+          this.boardClient?.wake();
+          return result;
+        } catch (error) {
+          state.refusal = error instanceof Error ? error.message : String(error);
+          // Read the newest card and build view again so the refusal lands
+          // on the current wording, with the owner's note and choice kept.
+          await this.loadBoard(row, state);
+          throw error;
+        }
       },
       onAsk: async (text) => {
         if (this.planClient === null) throw new Error('This page cannot message the planner.');
-        await this.planClient.say(row.plan.id, text, question.key);
+        const sent = await this.planClient.say(row.plan.id, text, question.key);
+        state.turn = sent.turn.state;
+        state.attempts = 0;
         this.boardClient?.wake();
+        this.rerenderOwner();
+        this.scheduleBoardTurn(row, state);
       },
       onHistory: () => {
         if (this.planClient === null) return Promise.reject(new Error('This page cannot read board history.'));
         return this.planClient.boardHistory(row.plan.id, question.key);
       },
-    });
+    };
+  }
+
+  /** The mounted inline board for one row, updated in place while its card
+   * wording stays the same (keeping typing and focus), and remounted with
+   * the kept draft when the card is reworded. */
+  private boardElement(row: OwnerPlanRow, state: BoardRowState, question: NonNullable<PlanViewJson['questions'][number]>): HTMLElement {
+    const view = state.view!;
+    const build = state.build!;
+    const questionSig = JSON.stringify([question.cardRevision, question.status, question.answer, question.note, question.card]);
+    const pageSig = JSON.stringify([
+      build.revision, build.sha256, build.shape, build.repo, build.blueprintFile.current,
+      build.holds, build.limits, build.heists, build.dropped, build.approvals, build.status?.summary ?? null,
+      view.plan.status, view.blueprint?.revision ?? null, state.turn,
+    ]);
+    const optionsNow = this.boardOptionsFor(row, state, question);
+    if (state.element !== null && state.handle !== null && state.questionSig === questionSig) {
+      if (state.pageSig !== pageSig) state.handle.update(optionsNow);
+      state.pageSig = pageSig;
+      return state.element;
+    }
+    state.handle?.destroy();
+    const host = el('div', 'board-owner__board-mount');
+    const handle = mountPlanBoard(host, optionsNow);
     state.element = host;
     state.handle = handle;
-    state.signature = signature;
+    state.questionSig = questionSig;
+    state.pageSig = pageSig;
     return host;
   }
 
@@ -871,6 +993,7 @@ export class BoardView {
     const focusKey = this.captureFocusKey();
     const ownerFocus = captureOwnerFocusKey(this.ownerMount);
     this.currentSections = null; // one fresh derivation per render
+    this.pruneBoardRows(effective);
     this.renderOwnerActions(effective);
     this.renderPlans(effective);
     this.syncLessonSheet();
@@ -1972,6 +2095,7 @@ export class BoardView {
       expand.title = `Shows the board and its pictures without leaving this page`;
       if (surface === 'band') expand.dataset.actionId = row.actionId;
       else expand.dataset.focusKey = `bell:${row.actionId}`;
+      expand.dataset.ownerFocusKey = `${surface}:${row.actionId}:toggle`;
       expand.addEventListener('click', () => { void this.toggleBoard(row, state); });
       const link = el('a', 'board-owner__board-link', 'Open in the Plan room');
       link.href = row.href;
@@ -1981,8 +2105,13 @@ export class BoardView {
       panel.id = `${row.actionId}-board`;
       panel.hidden = !state.open;
       if (state.open) {
-        if (state.loading) panel.append(el('p', 'board-owner__board-loading', 'Reading the board…'));
-        else if (state.error !== null) panel.append(el('p', 'board-owner__board-error', state.error));
+        const summaryKey = this.summaryKeyOf(row);
+        if (state.summaryKey !== summaryKey && !state.refreshing) {
+          state.summaryKey = summaryKey;
+          void this.loadBoard(row, state);
+        }
+        if (state.loading && state.view === null) panel.append(el('p', 'board-owner__board-loading', 'Reading the board…'));
+        else if (state.error !== null && state.view === null) panel.append(el('p', 'board-owner__board-error', state.error));
         else if (state.view !== null && state.build !== null) {
           const question = state.view.questions.find((candidate) => candidate.key === summary.key);
           if (question === undefined) panel.append(el('p', 'board-owner__board-error', 'This board is not on the plan any more.'));

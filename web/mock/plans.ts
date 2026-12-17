@@ -1930,7 +1930,7 @@ async function handle(req: IncomingMessage, res: ServerResponse, url: URL): Prom
       ...(waitingConflicts.length === 0 ? {} : { waitingConflicts }),
       notes: reader === 'planner' ? entry.notes.filter((note) => note.status !== 'draft') : entry.notes,
       unreadableNotes: entry.unreadableNotes ?? 0, unreadableHelpers: entry.unreadableHelpers ?? 0,
-      unreadableResearch: entry.unreadableResearch ?? 0, researchSearch,
+      unreadableResearch: entry.unreadableResearch ?? 0, researchSearch, turn: { state: turnOf(entry.record.id).state, partial: '' },
       pictures: entry.pictures.map((stored) => stored.picture),
     };
     json(res, 200, reader === 'planner' ? base : { ...base, helpers: entry.helpers, research: entry.research, ...(entry.films.length === 0 ? {} : { films: entry.films }) });
@@ -2987,6 +2987,16 @@ function approveBuild(entry: MockPlan, body: Record<string, unknown>): PlanBuild
   if (waiting.length > 0) throw new BuildRefusal(409, 'build_not_ready', BUILD_REFUSAL_WORDS.notesWaiting(waiting), { notes: waiting.map((note) => note.id) });
   const sha = sha256(full.build);
   if (read.sha256 !== sha) throw new BuildRefusal(409, 'build_changed', BUILD_REFUSAL_WORDS.changed(latest));
+  // An open or parked board whose released heists left the build plan is a
+  // loud refusal (#745), never a silent hold loss.
+  for (const question of entry.questions) {
+    if (question.status !== 'open' || question.card.kind !== 'options' || question.card.board === undefined) continue;
+    const unknown = question.card.board.releases.filter((key) => !full.build.heists.some((heist) => heist.key === key));
+    if (unknown.length > 0) {
+      throw new BuildRefusal(409, 'plan_board_releases',
+        `the board "${question.card.question}" releases ${unknown.map((key) => `"${key}"`).join(', ')}, which this build plan has no heist for: ask Margo to reword the board, or answer it again`);
+    }
+  }
   const boardDecisionInput = read.decision;
   const decisionCheck = boardDecisionInput === undefined ? null : verifyMockBoardDecision(entry, boardDecisionInput, full.build);
   const previewQuestions = boardDecisionInput === undefined || decisionCheck === null

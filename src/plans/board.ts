@@ -27,7 +27,6 @@ export const JOB_PICTURE_BYTES_MAX = 80_000_000;
 export const BOARD_HISTORY_MAX = 20;
 
 export const PLAN_BOARD_PUBLISHED = 'plan.board.published';
-export const PLAN_BOARD_EVENT = PLAN_BOARD_PUBLISHED;
 
 import { hasRefusedReasonChars } from '../notifications/owner-language.js';
 
@@ -146,7 +145,7 @@ export type PlanBoardErrorCode =
   | 'plan_board_not_plan'
   | 'plan_board_invalid'
   | 'plan_board_releases'
-  | 'plan_board_answered';
+  | 'plan_board_owned';
 
 const PLAN_BOARD_ERROR_STATUS: Readonly<Record<PlanBoardErrorCode, number>> = {
   plan_board_job: 404,
@@ -154,7 +153,7 @@ const PLAN_BOARD_ERROR_STATUS: Readonly<Record<PlanBoardErrorCode, number>> = {
   plan_board_not_plan: 409,
   plan_board_invalid: 400,
   plan_board_releases: 409,
-  plan_board_answered: 409,
+  plan_board_owned: 409,
 };
 
 export class PlanBoardError extends Error {
@@ -210,31 +209,6 @@ export function readBoardReleases(value: unknown): { readonly ok: readonly strin
 export function unknownBoardReleases(releases: readonly string[], heists: readonly string[]): readonly string[] {
   const known = new Set(heists);
   return releases.filter((key) => !known.has(key));
-}
-
-/** The owner's answer on a board: one of its options, in its bounds. */
-export function readBoardAnswer(
-  options: readonly { readonly id: string }[],
-  value: unknown,
-): { readonly ok: { readonly optionId: string; readonly note: string | null } } | { readonly no: string } {
-  if (!isRecord(value)) return { no: 'answer must be an object' };
-  const unknown = Object.keys(value).find((key) => !['optionId', 'note'].includes(key));
-  if (unknown !== undefined) return { no: `answer has an unknown field "${unknown}" (allowed: optionId, note)` };
-  const optionId = value['optionId'];
-  if (typeof optionId !== 'string' || !options.some((option) => option.id === optionId)) {
-    return { no: `optionId must be one of: ${options.map((option) => option.id).join(', ')}` };
-  }
-  const rawNote = value['note'];
-  if (rawNote !== undefined && rawNote !== null && typeof rawNote !== 'string') return { no: 'note must be a string' };
-  let note: string | null = null;
-  if (typeof rawNote === 'string') {
-    const trimmed = rawNote.trim();
-    if (trimmed !== '') {
-      if (trimmed.length > PLAN_BOARD_DECISION_NOTE_MAX_CHARS) return { no: `note must be at most ${PLAN_BOARD_DECISION_NOTE_MAX_CHARS} characters` };
-      note = rawNote.replaceAll('\r\n', '\n').trim();
-    }
-  }
-  return { ok: { optionId, note } };
 }
 
 /** The strict shape of an approval body's `decision`, before the route reads
@@ -296,6 +270,36 @@ export function boardCardSnapshot(card: {
   };
 }
 
+/** A stored board card snapshot read back strictly, or null (never shown). */
+export function readBoardCardSnapshot(value: unknown): PlanBoardCardSnapshot | null {
+  if (!isRecord(value)) return null;
+  const { question, context, tag, options, recommendedOption, recommendation, pictures } = value;
+  if (typeof question !== 'string' || question === '' || question.length > 300 || typeof context !== 'string' || context === '' || context.length > 600) return null;
+  if (tag !== null && (typeof tag !== 'string' || tag === '' || tag.length > 40)) return null;
+  if (!Array.isArray(options) || options.length < PLAN_BOARD_OPTIONS_MIN || options.length > PLAN_BOARD_OPTIONS_MAX) return null;
+  const seen = new Set<string>();
+  const opts: PlanBoardOptionSnapshot[] = [];
+  for (const option of options) {
+    if (!isRecord(option)) return null;
+    const { id, label, consequence, tradeoffs, pictures: optionPictures } = option;
+    if (!isSlug(id) || seen.has(id) || typeof label !== 'string' || label === '' || label.length > 120 || typeof consequence !== 'string' || consequence === '' || consequence.length > 400) return null;
+    if (tradeoffs !== undefined && (typeof tradeoffs !== 'string' || tradeoffs === '' || tradeoffs.length > PLAN_BOARD_TRADEOFFS_MAX_CHARS)) return null;
+    if (optionPictures !== undefined && (!Array.isArray(optionPictures) || optionPictures.length === 0 || optionPictures.some((ref) => typeof ref !== 'string' || ref === ''))) return null;
+    seen.add(id);
+    opts.push({
+      id, label, consequence,
+      ...(tradeoffs === undefined ? {} : { tradeoffs }),
+      ...(optionPictures === undefined ? {} : { pictures: optionPictures as readonly string[] }),
+    });
+  }
+  if (typeof recommendedOption !== 'string' || !seen.has(recommendedOption) || typeof recommendation !== 'string' || recommendation === '' || recommendation.length > 300) return null;
+  if (pictures !== undefined && (!Array.isArray(pictures) || pictures.length === 0 || pictures.some((ref) => typeof ref !== 'string' || ref === ''))) return null;
+  return {
+    question, context, tag: tag ?? null, options: opts, recommendedOption, recommendation,
+    ...(pictures === undefined ? {} : { pictures: pictures as readonly string[] }),
+  };
+}
+
 /** One stored `plan.board.published` event read back; null when the payload
  * does not read as GC writes them (never shown as history). */
 export function readBoardPublished(payload: unknown, ts: string): PlanBoardPublished | null {
@@ -311,35 +315,9 @@ export function readBoardPublished(payload: unknown, ts: string): PlanBoardPubli
   } else return null;
   const parsedReleases = readBoardReleases(releases);
   if ('no' in parsedReleases) return null;
-  if (!isRecord(card)) return null;
-  const { question, context, tag, options, recommendedOption, recommendation, pictures } = card;
-  if (typeof question !== 'string' || typeof context !== 'string' || (tag !== null && typeof tag !== 'string')) return null;
-  if (!Array.isArray(options) || options.length < PLAN_BOARD_OPTIONS_MIN || options.length > PLAN_BOARD_OPTIONS_MAX) return null;
-  const seen = new Set<string>();
-  const opts: PlanBoardOptionSnapshot[] = [];
-  for (const option of options) {
-    if (!isRecord(option)) return null;
-    const { id, label, consequence, tradeoffs, pictures: optionPictures } = option;
-    if (!isSlug(id) || seen.has(id) || typeof label !== 'string' || label === '' || typeof consequence !== 'string' || consequence === '') return null;
-    if (tradeoffs !== undefined && (typeof tradeoffs !== 'string' || tradeoffs === '')) return null;
-    if (optionPictures !== undefined && (!Array.isArray(optionPictures) || optionPictures.some((ref) => typeof ref !== 'string' || ref === ''))) return null;
-    seen.add(id);
-    opts.push({
-      id, label, consequence,
-      ...(tradeoffs === undefined ? {} : { tradeoffs }),
-      ...(optionPictures === undefined ? {} : { pictures: optionPictures as readonly string[] }),
-    });
-  }
-  if (typeof recommendedOption !== 'string' || !seen.has(recommendedOption) || typeof recommendation !== 'string' || recommendation === '') return null;
-  if (pictures !== undefined && (!Array.isArray(pictures) || pictures.some((ref) => typeof ref !== 'string' || ref === ''))) return null;
-  return {
-    planId, key, cardRevision, by: publisher, releases: parsedReleases.ok,
-    card: {
-      question, context, tag: tag ?? null, options: opts, recommendedOption, recommendation,
-      ...(pictures === undefined ? {} : { pictures: pictures as readonly string[] }),
-    },
-    at: ts,
-  };
+  const parsedCard = readBoardCardSnapshot(card);
+  if (parsedCard === null) return null;
+  return { planId, key, cardRevision, by: publisher, releases: parsedReleases.ok, card: parsedCard, at: ts };
 }
 
 /** The answer a `plan.question.answered` event records for a board. */
@@ -443,6 +421,46 @@ export function readBoardApprovalDecision(value: unknown): PlanBoardApprovalDeci
   if (unknown !== undefined) throw new Error('a plan.build-approved event has malformed boardDecision');
   const { key, optionId, note, says } = value;
   if (!isSlug(key) || !isSlug(optionId) || typeof says !== 'string' || says === '') throw new Error('a plan.build-approved event has malformed boardDecision');
-  if (note !== null && (typeof note !== 'string' || note === '')) throw new Error('a plan.build-approved event has malformed boardDecision');
-  return { key, optionId, note: note === undefined ? null : note, says };
+  if (note !== undefined && note !== null && (typeof note !== 'string' || note === '')) throw new Error('a plan.build-approved event has malformed boardDecision');
+  return { key, optionId, note: note === undefined || note === null ? null : note, says };
+}
+
+/** One board history entry read back strictly (#745), or false when it is not
+ * a shape GC writes (a malformed route answer is never shown). */
+export function isPlanBoardHistoryEntry(value: unknown): value is PlanBoardHistoryEntry {
+  if (!isRecord(value)) return false;
+  const at = value['at'];
+  if (typeof at !== 'string' || at === '') return false;
+  const keysAre = (kind: string, allowed: readonly string[]): boolean => value['kind'] === kind && Object.keys(value).every((field) => allowed.includes(field));
+  if (keysAre('published', ['kind', 'at', 'cardRevision', 'by', 'releases', 'card'])) {
+    const { cardRevision, by, releases, card } = value;
+    if (typeof cardRevision !== 'number' || !Number.isSafeInteger(cardRevision) || cardRevision < 1) return false;
+    let publisher: PlanBoardPublisher;
+    if (isRecord(by) && by['kind'] === 'planner' && Object.keys(by).length === 1) publisher = { kind: 'planner' };
+    else if (isRecord(by) && by['kind'] === 'heist' && typeof by['jobId'] === 'string' && by['jobId'] !== '' && typeof by['heist'] === 'string' && by['heist'] !== '') publisher = { kind: 'heist', jobId: by['jobId'], heist: by['heist'] };
+    else return false;
+    const readReleases = readBoardReleases(releases);
+    return 'no' in readReleases ? false : readBoardCardSnapshot(card) !== null && publisher !== null;
+  }
+  if (keysAre('answered', ['kind', 'at', 'cardRevision', 'by', 'optionId', 'note', 'says', 'changed'])) {
+    const { cardRevision, by, optionId, note, says, changed } = value;
+    if (typeof cardRevision !== 'number' || !Number.isSafeInteger(cardRevision) || cardRevision < 1) return false;
+    if (by !== 'owner' && by !== 'planner') return false;
+    if (optionId !== null && !isSlug(optionId)) return false;
+    if (note !== null && (typeof note !== 'string' || note.length > PLAN_BOARD_DECISION_NOTE_MAX_CHARS)) return false;
+    return typeof says === 'string' && says !== '' && typeof changed === 'boolean';
+  }
+  if (keysAre('approved', ['kind', 'at', 'approvalId', 'optionId', 'note', 'says'])) {
+    const { approvalId, optionId, note, says } = value;
+    if (typeof approvalId !== 'string' || approvalId === '') return false;
+    if (!isSlug(optionId) || typeof says !== 'string' || says === '') return false;
+    return note === null || (typeof note === 'string' && note.length <= PLAN_BOARD_DECISION_NOTE_MAX_CHARS);
+  }
+  return false;
+}
+
+/** A `GET /api/plans/:id/boards/:key/history` answer: a bounded list of whole
+ * entries. */
+export function isPlanBoardHistoryResponse(value: unknown): value is { readonly entries: readonly PlanBoardHistoryEntry[] } {
+  return isRecord(value) && Array.isArray(value['entries']) && value['entries'].length <= BOARD_HISTORY_MAX && value['entries'].every(isPlanBoardHistoryEntry);
 }

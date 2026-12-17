@@ -5,6 +5,7 @@ import { foldBoardHistory } from '../src/plans/board.js';
 import { jobTokenRoute } from '../src/job-token.js';
 import { entriesByHeist, handoffFixture, REPO, type HandoffFixture } from './helpers/plans-handoff-fixture.js';
 import { minimalPng } from './helpers/images.js';
+import { spyOnSql } from './helpers/sql-spy.js';
 import { PLAN_PICTURE_ADDED as PICTURE_ADDED_EVENT } from '../src/plans/pictures.js';
 import { createBuildStatusReader } from '../src/plans/build-status-reader.js';
 
@@ -376,6 +377,14 @@ describe('board holds and one approval codes (#745)', () => {
     h.ledger.askPlanQuestions(other, [boardCard('board-gone', { board: { releases: ['shared-list'] } })]);
     h.ledger.recordPlanBlueprint(other, { document: pantryAgreed('renamed-list') });
     const otherView = await h.buildView(other);
+    // An ordinary approval (no decision) refuses an open board whose release
+    // left the build plan too: never a silent hold loss.
+    const ordinary = await h.call('POST', `/api/plans/${other}/build/approve`, {
+      surface: 'plan-room', revision: otherView.revision, sha256: otherView.sha256, selected: ['renamed-list'], blueprintFile: false,
+    });
+    expect(ordinary).toMatchObject({ status: 409, body: { error: 'plan_board_releases', detail: expect.stringContaining('"shared-list"') } });
+    expect(h.ledger.getPlanView(other).questions[0]!.status).toBe('open');
+    expect(planEvents(h, 'plan.build-approved').filter((event) => event['planId'] === other)).toHaveLength(0);
     const unknown = await h.call('POST', `/api/plans/${other}/build/approve`, {
       surface: 'plan-room', revision: otherView.revision, sha256: otherView.sha256, selected: ['renamed-list'], blueprintFile: false,
       decision: { key: 'board-gone', optionId: 'list', note: null, cardRevision: 1 },
@@ -469,6 +478,117 @@ describe('build-status cache with decision boards (#745)', () => {
     } finally {
       reader.dispose();
     }
+  });
+});
+
+describe('decision board ownership, retries and bounded history (#745)', () => {
+  it('lets a job publish a new board or reword its own, never Margo\'s card, a conflict card, another heist\'s board or an assumption key', async () => {
+    const h = await handoffFixture();
+    const planId = h.agreedPlan();
+    seedPictures(h, planId);
+    // Drafting plan for Margo's open/keep cards and an assumption key.
+    const drafting = h.ledger.createPlan({ name: 'Drafting', repo: REPO }, (name) => name === REPO).id;
+    h.ledger.recordPlanBlueprint(drafting, { document: { sections: { what: 'A list.', who: 'Two people.', done: 'It works.', scope: 'The list.' }, assumptions: [{ key: 'speed', says: 'A minute is fast enough.' }] } });
+    h.ledger.askPlanQuestions(drafting, [
+      { key: 'margo-open', kind: 'open', question: 'Anything else?', context: 'One line.' },
+      { key: 'margo-board', kind: 'options', question: 'Margo board?', context: 'Look.', options: [option('a'), option('b')], recommendedOption: 'a', recommendation: 'A.', board: { releases: [] } },
+    ]);
+    const { token, jobId } = boardJob(h, drafting, 'job-designer');
+    const bodyFor = (key: string) => ({ key, question: 'Designer board?', context: 'Look.', recommendation: 'A.', recommendedOption: 'a', options: [option('a'), option('b')], releases: [] });
+    const nonBoard = await h.call('POST', `/api/jobs/${jobId}/plan-board`, bodyFor('margo-open'), token);
+    expect(nonBoard).toMatchObject({ status: 409, body: { error: 'plan_board_owned' } });
+    expect(String(nonBoard.body['detail'])).toContain('open card');
+    const margoBoard = await h.call('POST', `/api/jobs/${jobId}/plan-board`, bodyFor('margo-board'), token);
+    expect(margoBoard).toMatchObject({ status: 409, body: { error: 'plan_board_owned' } });
+    expect(String(margoBoard.body['detail'])).toContain('published by Margo');
+    const assumption = await h.call('POST', `/api/jobs/${jobId}/plan-board`, bodyFor('speed'), token);
+    expect(assumption).toMatchObject({ status: 400, body: { error: 'plan_board_invalid' } });
+    expect(String(assumption.body['detail'])).toContain('assumption');
+    // Its own board publishes and rewords; another heist's job cannot.
+    const own = await h.call('POST', `/api/jobs/${jobId}/plan-board`, bodyFor('designer-board'), token);
+    expect(own.status).toBe(201);
+    const ownReword = await h.call('POST', `/api/jobs/${jobId}/plan-board`, { ...bodyFor('designer-board'), recommendation: 'B now.' }, token);
+    expect(ownReword.status).toBe(201);
+    expect(ownReword.body).toMatchObject({ question: { key: 'designer-board', cardRevision: 2 } });
+    const otherJob = boardJob(h, drafting, 'job-other', 'barcode-scanning', 'Barcode scanning');
+    const stolen = await h.call('POST', `/api/jobs/${otherJob.jobId}/plan-board`, { ...bodyFor('designer-board'), recommendation: 'Hijacked.' }, otherJob.token);
+    expect(stolen).toMatchObject({ status: 409, body: { error: 'plan_board_owned' } });
+    expect(String(stolen.body['detail'])).toContain('another heist');
+    expect(h.ledger.getPlanView(drafting).questions.find((question) => question.key === 'designer-board')?.cardRevision).toBe(2);
+    // A conflict card cannot be rewritten by a heist either.
+    const c = await handoffFixture();
+    const conflictPlan = c.agreedPlan();
+    expect((await c.approve(conflictPlan, ['shared-list'], { blueprintFile: false })).status).toBe(200);
+    const briefing = entriesByHeist(c).get('shared-list')!.briefing;
+    c.ledger.addJob({ id: 'job-conflict', repo: REPO, title: 'Shared list', briefing });
+    const text = 'Both people see the same list on their own phone.';
+    const outcome = c.ledger.reportPlanConflict({ jobId: 'job-conflict', by: 'minion', body: { part: 'requirement-R1', says: text, instead: 'Something else.', proof: 'src/list.ts:1' } });
+    expect(outcome.state).toBe('carded');
+    const conflictToken = c.jobTokens.mint('job-conflict').reveal();
+    const conflictBody = { key: outcome.key, question: 'Designer board?', context: 'Look.', recommendation: 'A.', recommendedOption: 'a', options: [option('a'), option('b')], releases: [] };
+    const overwrite = await c.call('POST', '/api/jobs/job-conflict/plan-board', conflictBody, conflictToken);
+    expect(overwrite).toMatchObject({ status: 409, body: { error: 'plan_board_owned' } });
+    expect(String(overwrite.body['detail'])).toContain('conflict card');
+    expect(c.ledger.getPlanView(conflictPlan).questions.find((question) => question.key === outcome.key)?.card.kind).toBe('conflict');
+  });
+
+  it('keeps an identical retry with default releases as the same board, even after the Blueprint adds another direct dependent', async () => {
+    const h = await handoffFixture();
+    const planId = h.agreedPlan();
+    seedPictures(h, planId);
+    const { token, jobId } = boardJob(h, planId, 'job-design', 'shared-list', 'Shared list');
+    const body = { key: 'board-layout', question: 'How should the pantry look?', context: 'Look.', recommendation: 'A list.', recommendedOption: 'list', options: [option('list'), option('grid')] };
+    const first = await h.call('POST', `/api/jobs/${jobId}/plan-board`, body, token);
+    expect(first.status).toBe(201);
+    expect((first.body['question'] as { card: { board: { releases: string[] } } }).card.board.releases).toEqual(['quick-add', 'live-updates']);
+    const document = JSON.parse(JSON.stringify(h.ledger.getPlanBlueprint(planId, 1).format === 2 ? (h.ledger.getPlanBlueprint(planId, 1) as Extract<ReturnType<typeof h.ledger.getPlanBlueprint>, { format: 2 }>).document : {})) as {
+      build: { heists: { key: string; title: string; goal: string; verify: string; covers: string[]; after: string[]; because: string }[] };
+    };
+    document.build.heists.push({ key: 'art-pass', title: 'Art pass', goal: 'A pass on the art.', verify: 'The art is checked.', covers: ['R1'], after: ['shared-list'], because: 'it follows the shared list' });
+    h.ledger.recordPlanBlueprint(planId, { document });
+    const retry = await h.call('POST', `/api/jobs/${jobId}/plan-board`, body, token);
+    expect(retry.status).toBe(200);
+    expect(retry.body).toMatchObject({ again: true, question: { key: 'board-layout', cardRevision: 1 } });
+    expect((retry.body['question'] as { card: { board: { releases: string[] } } }).card.board.releases).toEqual(['quick-add', 'live-updates']);
+    expect(planEvents(h, 'plan.board.published')).toHaveLength(1);
+  });
+
+  it('bounds history to the newest 20 by plan and key in SQL, and refuses job routes on archived plans', async () => {
+    const h = await handoffFixture();
+    const planId = h.agreedPlan();
+    seedPictures(h, planId);
+    const { token, jobId } = boardJob(h, planId, 'job-design', 'shared-list', 'Shared list');
+    const base = { key: 'board-layout', question: 'How should the pantry look?', context: 'Look.', recommendation: 'A list.', recommendedOption: 'list', options: [option('list'), option('grid')], releases: ['shared-list'] };
+    expect((await h.call('POST', `/api/jobs/${jobId}/plan-board`, base, token)).status).toBe(201);
+    for (let index = 1; index <= 21; index += 1) {
+      const reworded = await h.call('POST', `/api/jobs/${jobId}/plan-board`, { ...base, recommendation: `A list, take ${index}.` }, token);
+      expect(reworded.status, `take ${index}`).toBe(201);
+    }
+    const spy = spyOnSql();
+    let history: readonly Record<string, unknown>[];
+    try {
+      history = h.ledger.listPlanBoardHistory(planId, 'board-layout') as unknown as readonly Record<string, unknown>[];
+      const reads = spy.statements.filter((statement) => /FROM events/u.test(statement.sql));
+      expect(reads).toHaveLength(1);
+      expect(reads[0]!.sql).toContain('$.key');
+      expect(reads[0]!.sql).toContain('$.boardDecision.key');
+      expect(reads[0]!.sql).toContain('LIMIT');
+    } finally {
+      spy.restore();
+    }
+    expect(history).toHaveLength(20);
+    expect(history[0]).toMatchObject({ kind: 'published', cardRevision: 3 });
+    expect(history.at(-1)).toMatchObject({ kind: 'published', cardRevision: 22 });
+    const route = await h.call('GET', `/api/plans/${planId}/boards/board-layout/history`);
+    expect(route.status).toBe(200);
+    expect((route.body['entries'] as unknown[]).length).toBe(20);
+    // An archived plan refuses both job routes by name.
+    h.ledger.archivePlan(planId);
+    const archivedBoard = await h.call('POST', `/api/jobs/${jobId}/plan-board`, { ...base, key: 'board-later' }, token);
+    expect(archivedBoard).toMatchObject({ status: 409, body: { error: 'plan_archived' } });
+    const archivedPicture = await h.raw('POST', `/api/jobs/${jobId}/plan-pictures/later`, DRAWING(), 'image/svg+xml', token);
+    expect(archivedPicture.status).toBe(409);
+    expect(archivedPicture.body).toMatchObject({ error: 'plan_archived' });
   });
 });
 

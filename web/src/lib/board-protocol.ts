@@ -1803,6 +1803,8 @@ export function isPlanBoardView(value: unknown): value is PlanBoardView {
   if (value.gameDev !== undefined && value.gameDev !== true) return false;
   if (value.boards !== undefined) {
     if (!Array.isArray(value.boards) || value.boards.length === 0 || value.boards.length > 1 || !value.boards.every(isPlanBoardSummary)) return false;
+    // A board summary describes a waiting card: never with zero waiting.
+    if (openQuestions === 0) return false;
   }
   // An agreed Blueprint takes no ordinary card, but a waiting decision board
   // is a build-stage choice beside it (#745): a waiting count on an agreed
@@ -1811,13 +1813,16 @@ export function isPlanBoardView(value: unknown): value is PlanBoardView {
   return true;
 }
 
-/** One waiting decision board's metadata (#745). */
+/** One waiting decision board's metadata (#745): a card key slug, bounded
+ * question and label, and its waiting time. */
 function isPlanBoardSummary(value: unknown): value is PlanBoardSummary {
   if (!isRecord(value)) return false;
   const { key, question, optionCount, recommendedLabel, askedAt } = value;
-  return typeof key === 'string' && key !== '' && typeof question === 'string' && question !== ''
+  return typeof key === 'string' && /^[a-z0-9][a-z0-9-]{0,63}$/u.test(key)
+    && typeof question === 'string' && question.trim() !== '' && question.length <= 300
     && typeof optionCount === 'number' && Number.isSafeInteger(optionCount) && optionCount >= 2 && optionCount <= 4
-    && typeof recommendedLabel === 'string' && isIsoStamp(askedAt);
+    && typeof recommendedLabel === 'string' && recommendedLabel.trim() !== '' && recommendedLabel.length <= 120
+    && isIsoStamp(askedAt);
 }
 
 /** Why GC could not create a plan's repository: its name and one line. */

@@ -486,13 +486,19 @@ export function createPlanServer(options: PlanServerOptions): PlanServer {
           ...view,
           plan: { ...view.plan, ...(gameOf(view.plan.repo) ? { gameDev: true } : {}) },
           researchSearch: options.helpers.searchAvailable,
+          turn: planner.turnOf(planId),
         });
         return;
       }
       // The tray, Research and films are the owner's until they send a note
       // about them: her read leaves them out.
       const { helpers: _helpers, research: _research, films: _films, unreadableFilms: _unreadableFilms, ...view } = planner.turnOf(planId).state === 'thinking' ? ledger.plannerReadsPlan(planId) : ledger.getPlanView(planId);
-      json(res, 200, { ...view, researchSearch: options.helpers.searchAvailable, notes: view.notes.filter((note) => note.status !== 'draft') });
+      json(res, 200, {
+        ...view,
+        researchSearch: options.helpers.searchAvailable,
+        notes: view.notes.filter((note) => note.status !== 'draft'),
+        turn: planner.turnOf(planId),
+      });
       return;
     }
     if (segments.length === 2 && segments[1] === 'messages' && method === 'GET') {

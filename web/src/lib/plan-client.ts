@@ -32,7 +32,7 @@ import type { PlanResearchRun, ResearchAbout, ResearchFound, ResearchResult } fr
 import type { FilmKind, FilmShotList, FilmStep, PlanFilmRun } from '../../../src/plans/film.js';
 import { PICTURE_MEDIA_TYPES, type PlanMessageMedia, type PlanPicture } from '../../../src/plans/pictures.js';
 import type { PlanAnswerJson, PlanQuestionJson } from './plan-deck.js';
-import type { PlanBoardDecisionChoice, PlanBoardHistoryEntry, PlanBoardSummary } from '../../../src/plans/board.js';
+import { isPlanBoardHistoryResponse, type PlanBoardDecisionChoice, type PlanBoardHistoryEntry, type PlanBoardSummary } from '../../../src/plans/board.js';
 
 export type {
   BlueprintAssumption,
@@ -190,6 +190,9 @@ export interface PlanViewJson {
   /** Whether this GC's runtime can search the web for Research (Claude Code)
    * or only read pages the owner or it can name (Pi). */
   readonly researchSearch: boolean;
+  /** Margo's live turn for this plan, when the route sends it (FOR YOU's
+   * inline board reads it; absent on older servers). */
+  readonly turn?: PlanTurnJson;
   /** Margo's pictures, every version, oldest first. A card, a Blueprint
    * section and a reply name them pinned (`key@version`). Absent from a
    * GC older than pictures. */
@@ -552,7 +555,9 @@ export class PlanClient {
   /** One board's published snapshots, answers and approvals, newest 20
    * (#745). Read only when the owner opens history. */
   async boardHistory(planId: string, key: string): Promise<readonly PlanBoardHistoryEntryJson[]> {
-    return (await this.request<{ entries: readonly PlanBoardHistoryEntryJson[] }>('GET', `/${encodeURIComponent(planId)}/boards/${encodeURIComponent(key)}/history`)).entries;
+    const response = await this.request<unknown>('GET', `/${encodeURIComponent(planId)}/boards/${encodeURIComponent(key)}/history`);
+    if (!isPlanBoardHistoryResponse(response)) throw new PlanClientError('plan_failed', 'GC sent a malformed board history.', 502);
+    return response.entries;
   }
 
   /** Before the press, only reading: whether GC can create the plan's

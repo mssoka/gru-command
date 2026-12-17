@@ -759,6 +759,9 @@ export function deckKeyCommand(state: PlanDeckState, key: string): DeckCommand |
   if (state.busy !== null) return null;
   const screen = deckScreen(state);
   if (screen.kind !== 'card') return null;
+  // A decision board owns its own controls: the deck's shortcuts never
+  // answer or choose for it (#745).
+  if (screen.question.card.kind === 'options' && screen.question.card.board !== undefined) return null;
   const lower = key.toLowerCase();
   if (screen.gone !== null) {
     if (key === 'Enter') return { kind: 'next' };

@@ -242,6 +242,21 @@ function withPendingBoardDecision(questions: readonly PlanViewQuestion[], decisi
     : question);
 }
 
+/** Refuses an open or parked board whose released heists are no longer all
+ * in this build plan (#745): a stale release is a loud refusal at approval,
+ * never a silent hold loss. */
+function refuseStaleBoardReleases(questions: readonly PlanViewQuestion[], build: BuildPlan): void {
+  const heistKeys = build.heists.map((heist) => heist.key);
+  for (const question of questions) {
+    if (question.status !== 'open' || !isBoardCard(question.card)) continue;
+    const unknown = unknownBoardReleases(boardReleasesOf(question.card), heistKeys);
+    if (unknown.length > 0) {
+      throw new PlanError('plan_board_releases',
+        `the board "${question.card.question}" releases ${unknown.map((key) => `"${key}"`).join(', ')}, which this build plan has no heist for: ask Margo to reword the board, or answer it again`);
+    }
+  }
+}
+
 /** Checks a board decision against the plan's cards and build plan (#745):
  * the card is a board, its revision is the one shown, the option is one of
  * its own, and every released heist is in the build plan. Returns the pending
@@ -1007,6 +1022,7 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
     stillAsRead(planId, latest);
     if (buildPlanSha256(doc.build) !== input.sha256) throw new BuildHandoffError('build_changed', BUILD_REFUSAL_WORDS.changed(latest));
     const build = doc.build;
+    refuseStaleBoardReleases(view.questions, build);
     const boardDecisionInput = input.decision;
     const pendingDecision = boardDecisionInput === undefined ? undefined : verifyBoardDecision(view.questions, boardDecisionInput, build);
     const keys = build.heists.map((heist) => heist.key);
@@ -1237,6 +1253,7 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
         if (repoNow.name !== repo.name || repoNow.path !== repo.path) {
           throw new BuildHandoffError('build_no_repository', BUILD_REFUSAL_WORDS.repositoryChanged(plan.name));
         }
+        refuseStaleBoardReleases(fresh.questions, build);
         // A board choice lands in the same transaction as the hand-over: the
         // answer is recorded first (re-checking its wording on a fresh read)
         // and everything after reads the answered plan; a refusal rolls all
@@ -1251,6 +1268,7 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
         }
         const afterAnswer = boardDecisionInput === undefined ? fresh : stillAsRead(planId, latest);
         const currentQuestions = afterAnswer.questions;
+        refuseStaleBoardReleases(currentQuestions, build);
         refuseHeld(doc, currentQuestions, limits, going, titles, planned.copy);
         const now = stateOf(planId);
         if ((now.newest?.approvalId ?? null) !== (newest?.approvalId ?? null)) throw overtaken(plan.name);

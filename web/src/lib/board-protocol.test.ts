@@ -516,9 +516,17 @@ describe('board server-frame validator', () => {
       { ...agreedBoard, boards: [{ ...boardSummary, optionCount: 1 }] },
       { ...agreedBoard, boards: [{ ...boardSummary, optionCount: 5 }] },
       { ...agreedBoard, boards: [{ ...boardSummary, key: '' }] },
+      { ...agreedBoard, boards: [{ ...boardSummary, key: 'Board Layout' }] },
+      { ...agreedBoard, boards: [{ ...boardSummary, key: 'b'.repeat(65) }] },
       { ...agreedBoard, boards: [{ ...boardSummary, question: '' }] },
+      { ...agreedBoard, boards: [{ ...boardSummary, question: 'q'.repeat(301) }] },
+      { ...agreedBoard, boards: [{ ...boardSummary, recommendedLabel: '' }] },
+      { ...agreedBoard, boards: [{ ...boardSummary, recommendedLabel: 'r'.repeat(121) }] },
       { ...agreedBoard, boards: [{ ...boardSummary, askedAt: 'yesterday' }] },
       { ...agreedBoard, boards: 'one' },
+      // A board summary describes a waiting card: never with zero waiting.
+      { ...agreed, boards: [boardSummary] },
+      { ...waiting, boards: [boardSummary], openQuestions: 0, oldestWaitingAt: null },
     ]) {
       expect(isValidSnapshot({ ...snapshot(), plans: [broken] } as unknown), JSON.stringify(broken)).toBe(false);
     }

@@ -60,6 +60,7 @@
   font: inherit;
   line-height: 1.4;
   cursor: pointer;
+  transition: border-color 120ms ease, background-color 120ms ease;
 }
 .plan-board__pick:hover { border-color: var(--ink); }
 .plan-board__pick:focus-visible { outline: 3px solid var(--focus, var(--ink)); outline-offset: 2px; }
@@ -194,6 +195,7 @@
   .plan-board__approve-row { grid-template-columns: minmax(0, 1fr); }
   .plan-board__approve { justify-self: stretch; }
   .plan-board__ask { width: 100%; }
+  .board-owner__board-link { display: inline-flex; align-items: center; min-height: 44px; }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -220,6 +222,7 @@
   gap: 10px;
 }
 .board-owner__board-link { font-weight: 700; }
+.board-owner__board-link:focus-visible { outline: 3px solid var(--work, var(--ink)); outline-offset: 2px; }
 .board-owner__board { min-width: 0; }
 .board-owner__board[hidden] { display: none; }
 .board-owner__board-loading,

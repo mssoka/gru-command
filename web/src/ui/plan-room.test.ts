@@ -28,7 +28,7 @@ import { ownerPlanRows } from '../lib/owner-band.js';
 import { approvableNow } from '../lib/plan-waves.js';
 import { PANTRY_AGREED, exampleDocument } from '../../mock/plan-examples.js';
 import { PLANNER_NAME } from '../lib/plan-deck.js';
-import { BLUEPRINT_EMPTY_TEXT, type BlueprintView, type PlanBlueprintParts } from './plan-blueprint.js';
+import { BLUEPRINT_EMPTY_TEXT, BLUEPRINT_SHOWN_EVENT, type BlueprintView, type PlanBlueprintParts } from './plan-blueprint.js';
 import { mountPlanDeck, type PlanDeckOptions } from './plan-deck.js';
 import {
   LAST_PLAN_KEY,
@@ -2396,6 +2396,133 @@ describe('the Plan page card: the part in its place', () => {
     links[0]!.click();
     links[1]!.click();
     expect(shown).toEqual(['requirement:R3', 'step:add']);
+  });
+});
+
+describe('decision board mounts in the Plan room (#745)', () => {
+  it('updates a mounted board in place from fresh Blueprint/build reads, keeps its note and draft state, and turns read-only on an older revision', async () => {
+    const deck = deckDouble();
+    const part = () => ({ update: () => undefined, dispose: () => undefined });
+    const h = harness({ mountDeck: deck.mount, blueprintParts: { sections: part, flow: part, build: part } });
+    const baseCard: PlanViewQuestionJson = {
+      ...card('board-layout', 1),
+      card: {
+        kind: 'options', question: 'How should the pantry look?', context: 'Look.', tag: null,
+        options: [
+          { id: 'list', label: 'A list', consequence: 'One row each.' },
+          { id: 'grid', label: 'A grid', consequence: 'Cards.' },
+        ],
+        recommendedOption: 'list', recommendation: 'A list.', keep: null, board: { releases: ['shared-list'] },
+      },
+    };
+    const documentOf = (title: string): Record<string, unknown> => {
+      const raw = JSON.parse(JSON.stringify(PANTRY_AGREED.sent).replace(/"title"\s*:\s*"Shared list"/u, `"title":${JSON.stringify(title)}`)) as { build?: { heists?: { after?: string[]; because?: string | null }[] } };
+      if (raw.build?.heists !== undefined) {
+        raw.build.heists = raw.build.heists.map((heist) => ({ ...heist, after: heist.after ?? [], because: heist.because ?? null }));
+      }
+      return raw as Record<string, unknown>;
+    };
+    const buildOf = (revision: number, title: string): PlanBuildJson => ({
+      planId: PLAN, revision, shape: 'agreed', sha256: 'a'.repeat(64), repo: 'pantry-pal',
+      holds: [{ key: 'board-layout', reason: 'waiting', steps: [], wholePlan: false, heists: ['shared-list'], board: true }], limits: [],
+      heists: [{ key: 'shared-list', title, handover: 'new', entry: null, base: null, changes: [], moves: [] }],
+      dropped: [], blueprintFile: { path: '.gru-command/plans/pantry-pal.md', current: true }, approvals: [], mergedBy: 'owner', notesWaiting: [],
+    });
+    const view = h.views.get(PLAN)!;
+    h.views.set(PLAN, {
+      ...view,
+      plan: { ...view.plan, blueprintRevision: 2, repo: 'pantry-pal' },
+      blueprint: { planId: PLAN, revision: 2, createdAt: 't', format: 2, document: documentOf('Shared list') as never },
+      questions: [baseCard],
+    });
+    h.client.build.mockResolvedValue(buildOf(2, 'Shared list'));
+    await h.view.start();
+    // The waiting row names the board and offers Open board.
+    expect(h.text('.plan-q__line')).toBe('Decision board · 2 options');
+    h.$<HTMLButtonElement>('.plan-q__part-link').click();
+    expect(deck.mounts).toHaveLength(1);
+    expect(deck.mounts[0]!.options.startAt).toBe('board-layout');
+    expect(deck.mounts[0]!.options.readOnly?.()).toBe(false);
+    const host = document.createElement('div');
+    deck.mounts[0]!.root.append(host);
+    deck.mounts[0]!.options.board!(host, baseCard);
+    // Embedded in the deck: the board draws no duplicate question head.
+    expect(host.querySelector('.plan-board__question')).toBeNull();
+    expect(host.querySelector('.plan-board__releases')?.textContent).toBe('Releases for the build: Shared list. Build in pantry-pal.');
+    const note = host.querySelector<HTMLTextAreaElement>('.plan-board__note')!;
+    note.value = 'Keep this note.';
+    note.dispatchEvent(new Event('input', { bubbles: true }));
+    // A new Blueprint revision renames the released heist; the mounted board
+    // updates in place from the fresh document and build view.
+    const current = h.views.get(PLAN)!;
+    h.views.set(PLAN, {
+      ...current,
+      plan: { ...current.plan, blueprintRevision: 3 },
+      blueprint: { planId: PLAN, revision: 3, createdAt: 't', format: 2, document: documentOf('Shared list, renamed') as never },
+    });
+    h.client.build.mockResolvedValue(buildOf(3, 'Shared list, renamed'));
+    h.stream().onEvent({ type: 'plan' });
+    await h.settle();
+    expect(host.querySelector('.plan-board__releases')?.textContent).toBe('Releases for the build: Shared list, renamed. Build in pantry-pal.');
+    expect(host.querySelector<HTMLTextAreaElement>('.plan-board__note')?.value).toBe('Keep this note.');
+    // A refused approval (the build changed under it) reads the newest
+    // Blueprint and build again, keeps the note and choice, and shows the
+    // route's words on the current card.
+    host.querySelectorAll<HTMLButtonElement>('.plan-board__pick')[1]!.click();
+    h.client.approveBuild.mockRejectedValueOnce(new PlanClientError('build_changed', 'the build plan changed since you read it: read it again', 409));
+    h.client.build.mockResolvedValue(buildOf(4, 'Shared list, newest'));
+    const beforeRefusal = h.views.get(PLAN)!;
+    h.views.set(PLAN, {
+      ...beforeRefusal,
+      plan: { ...beforeRefusal.plan, blueprintRevision: 4 },
+      blueprint: { planId: PLAN, revision: 4, createdAt: 't', format: 2, document: documentOf('Shared list, newest') as never },
+    });
+    host.querySelector<HTMLButtonElement>('.plan-board__approve')!.click();
+    await h.settle();
+    expect(host.querySelector('.plan-board__error')?.textContent).toContain('the build plan changed since you read it');
+    expect(host.querySelector('.plan-board__releases')?.textContent).toBe('Releases for the build: Shared list, newest. Build in pantry-pal.');
+    expect(host.querySelector<HTMLTextAreaElement>('.plan-board__note')?.value).toBe('Keep this note.');
+    expect(host.querySelectorAll<HTMLButtonElement>('.plan-board__pick')[1]!.getAttribute('aria-checked')).toBe('true');
+    expect(host.querySelector<HTMLButtonElement>('.plan-board__approve')?.getAttribute('aria-disabled')).toBeNull();
+    // Viewing an older Blueprint revision makes the mounted board read-only.
+    h.$('#plan-doc-body').dispatchEvent(new CustomEvent(BLUEPRINT_SHOWN_EVENT, { detail: 1 }));
+    expect(host.querySelector('.plan-board__wait')?.textContent).toContain('older Blueprint version');
+    expect(host.querySelector<HTMLButtonElement>('.plan-board__approve')?.getAttribute('aria-disabled')).toBe('true');
+    expect(host.querySelector<HTMLTextAreaElement>('.plan-board__note')?.value).toBe('Keep this note.');
+  });
+
+  it('opens an archived plan\'s board read-only from its waiting row, with no deck actions', async () => {
+    const deck = deckDouble();
+    const part = () => ({ update: () => undefined, dispose: () => undefined });
+    const h = harness({ mountDeck: deck.mount, blueprintParts: { sections: part, flow: part, build: part } });
+    const boardCard: PlanViewQuestionJson = {
+      ...card('board-layout', 1),
+      card: {
+        kind: 'options', question: 'How should the pantry look?', context: 'Look.', tag: null,
+        options: [{ id: 'list', label: 'A list', consequence: 'One row each.' }, { id: 'grid', label: 'A grid', consequence: 'Cards.' }],
+        recommendedOption: 'list', recommendation: 'A list.', keep: null, board: { releases: [] },
+      },
+    };
+    const view = h.views.get(PLAN)!;
+    h.views.set(PLAN, {
+      ...view,
+      plan: { ...view.plan, status: 'archived' },
+      blueprint: { planId: PLAN, revision: 1, createdAt: 't', format: 1, body: '# Pantry Pal' },
+      questions: [boardCard],
+    });
+    await h.view.start();
+    const openBoard = h.root.querySelector<HTMLButtonElement>('.plan-q__part-link');
+    expect(openBoard?.textContent).toBe('Open board');
+    openBoard!.click();
+    expect(deck.mounts).toHaveLength(1);
+    expect(deck.mounts[0]!.options.startAt).toBe('board-layout');
+    expect(deck.mounts[0]!.options.readOnly?.()).toBe(true);
+    expect(deck.mounts[0]!.options.questions.map((question) => question.key)).toEqual(['board-layout']);
+    const host = document.createElement('div');
+    deck.mounts[0]!.root.append(host);
+    deck.mounts[0]!.options.board!(host, boardCard);
+    expect(host.querySelector('.plan-board__wait')?.textContent).toContain('archived');
+    expect(host.querySelector<HTMLButtonElement>('.plan-board__approve')?.getAttribute('aria-disabled')).toBe('true');
   });
 });
 

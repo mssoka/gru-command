@@ -204,7 +204,8 @@ export function ownerPlanRows(plans: readonly PlanBoardView[] | null | undefined
         href: planBoardHref(plan.id, board.key),
       });
     }
-    if (plan.openQuestions > 0 && plan.oldestWaitingAt !== null && (board === null || plan.openQuestions > 1)) {
+    const otherQuestions = plan.openQuestions - (board !== null ? 1 : 0);
+    if (otherQuestions > 0 && plan.oldestWaitingAt !== null) {
       hasQuestions = true;
       rows.push({
         kind: 'plan',
@@ -212,7 +213,9 @@ export function ownerPlanRows(plans: readonly PlanBoardView[] | null | undefined
         reason: 'questions',
         ts: plan.oldestWaitingAt,
         plan,
-        headline: `${PLANNER_NAME} has ${questionCount(plan.openQuestions)} on ${planNameInText(plan.name)}`,
+        headline: board === null
+          ? `${PLANNER_NAME} has ${questionCount(plan.openQuestions)} on ${planNameInText(plan.name)}`
+          : `${PLANNER_NAME} has ${otherQuestions} more ${otherQuestions === 1 ? 'question' : 'questions'} on ${planNameInText(plan.name)}`,
         href: planRoomHref(plan.id, true),
       });
     }

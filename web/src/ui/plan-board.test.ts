@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { BlueprintDocument, BuildPlan } from '../../../src/plans/blueprint-doc.js';
 import type { PlanBuildApproveInput, PlanBuildApprovedJson, PlanBuildJson } from '../lib/plan-client.js';
 import type { PlanCardJson, PlanQuestionJson } from '../lib/plan-deck.js';
-import { mountPlanBoard, type PlanBoardOptions, type PlanBoardPictures } from './plan-board.js';
+import { mountPlanBoard, type PlanBoardHandle, type PlanBoardOptions, type PlanBoardPictures } from './plan-board.js';
 import { mountPlanDeck } from './plan-deck.js';
 
 /** A native decision board (#745): recommendation first, compare grid,
@@ -71,6 +71,7 @@ const APPROVED: PlanBuildApprovedJson = {
 
 interface Mounted {
   readonly root: HTMLElement;
+  readonly handle: PlanBoardHandle;
   readonly options: PlanBoardOptions;
   readonly onApprove: ReturnType<typeof vi.fn<(input: PlanBuildApproveInput) => Promise<PlanBuildApprovedJson>>>;
   readonly onAsk: ReturnType<typeof vi.fn<(text: string) => Promise<void>>>;
@@ -104,8 +105,8 @@ function mount(extra: Partial<PlanBoardOptions> = {}): Mounted {
     planId: PLAN, planName: 'Pantry Pal', question: question(), document: DOCUMENT, build: build(), revision: 1, turn: 'idle', archived: false,
     pictures: { figure, tile }, onApprove, onAsk, ...extra,
   };
-  mountPlanBoard(root, options);
-  return { root, options, onApprove, onAsk, tile, figure };
+  const handle = mountPlanBoard(root, options);
+  return { root, handle, options, onApprove, onAsk, tile, figure };
 }
 
 const q = <T extends HTMLElement = HTMLElement>(selector: string): T => {
@@ -191,25 +192,193 @@ describe('native decision board (#745)', () => {
     await Promise.resolve();
     await Promise.resolve();
     expect(q('.plan-board__status').textContent).toContain('Choice approved: A grid.');
+    // Once approved the board stays completed: pressing again sends nothing.
+    expect(approveBtn().textContent).toBe('Choice approved');
+    expect(approveBtn().getAttribute('aria-disabled')).toBe('true');
     approveBtn().click();
-    expect(onApprove).toHaveBeenCalledTimes(2);
+    expect(onApprove).toHaveBeenCalledTimes(1);
   });
 
-  it('includes the Blueprint copy when it is not current, and sends the answered choice and note when the board was answered separately', async () => {
+  it('includes the Blueprint copy when it is not current, and shows an answered board read-only with its chosen option, note and history', async () => {
+    const onHistory = vi.fn(async () => [{
+      kind: 'answered' as const, at: 't', cardRevision: 1, by: 'owner' as const, optionId: 'scan', note: 'Camera first.', says: 'Scan first', changed: false,
+    }]);
     const { onApprove } = mount({
       question: question({ status: 'answered', answer: { kind: 'option', optionId: 'scan' }, note: 'Camera first.' }),
       build: build({ blueprintFile: { path: '.gru-command/plans/pantry-pal.md', current: false } }),
+      onHistory,
     });
     expect(radios().find((node) => node.dataset['option'] === 'scan')?.getAttribute('aria-checked')).toBe('true');
     expect(q<HTMLTextAreaElement>('.plan-board__note').value).toBe('Camera first.');
+    expect(q<HTMLTextAreaElement>('.plan-board__note').readOnly).toBe(true);
     expect(q('.plan-board__status').textContent).toBe('Chosen: Scan first.');
+    expect(approveBtn().getAttribute('aria-disabled')).toBe('true');
+    expect(q('.plan-board__wait').textContent).toBe('This board was answered: Scan first.');
+    approveBtn().click();
+    expect(onApprove).not.toHaveBeenCalled();
+    // History stays readable on a read-only board.
+    q<HTMLButtonElement>('.plan-board__history-btn').click();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(q('.plan-board__history-item').textContent).toContain('You answered: Scan first (note: Camera first.).');
+    // An open board with the copy not current still sends blueprintFile true.
+    const open = mount({ build: build({ blueprintFile: { path: '.gru-command/plans/pantry-pal.md', current: false } }) });
+    open.handle.root.querySelector<HTMLButtonElement>('.plan-board__approve')!.click();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(open.onApprove).toHaveBeenCalledWith(expect.objectContaining({
+      selected: ['shared-list', 'barcode-scanning'], blueprintFile: true,
+      decision: { key: 'board-layout', optionId: 'list', note: null, cardRevision: 1 },
+    }));
+  });
+
+  it('names the released heists and destination, and adjusts the label when nothing is released or already handed over', async () => {
+    const standard = mount();
+    expect(q('.plan-board__releases').textContent).toBe('Releases for the build: Shared list and Barcode scanning. Build in pantry.');
+    expect(approveBtn().textContent).toBe('Approve choice and build');
+    standard.handle.destroy();
+
+    const none = mount({ question: question({ card: { ...CARD, board: { releases: [] } } }) });
+    expect(q('.plan-board__releases').textContent).toBe('This board records your choice; it releases no heists. Build in pantry.');
+    expect(approveBtn().textContent).toBe('Approve choice');
+    expect(approveBtn().getAttribute('aria-disabled')).toBeNull();
     approveBtn().click();
     await Promise.resolve();
     await Promise.resolve();
-    expect(onApprove).toHaveBeenCalledWith(expect.objectContaining({
-      selected: ['shared-list', 'barcode-scanning'], blueprintFile: true,
-      decision: { key: 'board-layout', optionId: 'scan', note: 'Camera first.', cardRevision: 1 },
-    }));
+    expect(none.onApprove).toHaveBeenCalledWith(expect.objectContaining({ selected: [], decision: expect.objectContaining({ optionId: 'list' }) }));
+    none.handle.destroy();
+
+    const handed = mount({
+      build: build({
+        heists: [
+          { key: 'shared-list', title: 'Shared list', handover: 'handed-over', entry: { id: 'e1', state: 'admitted', job: 'working' }, base: null, changes: [], moves: [] },
+          { key: 'barcode-scanning', title: 'Barcode scanning', handover: 'handed-over', entry: { id: 'e2', state: 'admitted', job: 'working' }, base: null, changes: [], moves: [] },
+        ],
+        holds: [],
+      }),
+    });
+    expect(q('.plan-board__releases').textContent).toBe('Already handed over: Shared list and Barcode scanning. Build in pantry.');
+    expect(approveBtn().textContent).toBe('Approve choice');
+    handed.handle.destroy();
+
+    mount({ build: build({ repo: null }) });
+    expect(q('.plan-board__wait').textContent).toBe('Pantry Pal has no repository yet: name it on the build plan\'s waves view, then approve the board.');
+    expect(approveBtn().getAttribute('aria-disabled')).toBe('true');
+  });
+
+  it('updates in place from a fresh Blueprint and build view, revalidating releases and keeping the owner\'s note and choice', () => {
+    const { handle, root } = mount();
+    const note = q<HTMLTextAreaElement>('.plan-board__note');
+    note.value = 'Keep this note.';
+    note.dispatchEvent(new Event('input', { bubbles: true }));
+    radios()[1]!.click();
+    expect(radios()[1]!.getAttribute('aria-checked')).toBe('true');
+    const renamed = {
+      ...DOCUMENT,
+      build: {
+        heists: [
+          { key: 'shared-list', title: 'Shared list, renamed', goal: 'One list for both.', verify: 'Both see it.', covers: ['R1'], after: [], because: null },
+          { key: 'barcode-scanning', title: 'Barcode scanning', goal: 'Scan adds it.', verify: 'A scan adds it.', covers: ['R1'], after: [], because: null },
+        ],
+      },
+    } as unknown as BlueprintDocument;
+    handle.update({
+      planId: PLAN, planName: 'Pantry Pal', question: question(), document: renamed, build: build(), revision: 1, turn: 'idle', archived: false,
+      pictures: { figure: vi.fn(() => document.createElement('div')), tile: vi.fn() }, onApprove: async () => APPROVED, onAsk: async () => undefined,
+    } satisfies PlanBoardOptions);
+    expect(q('.plan-board__releases').textContent).toBe('Releases for the build: Shared list, renamed and Barcode scanning. Build in pantry.');
+    expect(note.value).toBe('Keep this note.');
+    expect(radios()[1]!.getAttribute('aria-checked')).toBe('true');
+    // The same key with a build plan that lost a released heist refuses loud.
+    const dropped = {
+      ...DOCUMENT,
+      build: { heists: [{ key: 'shared-list', title: 'Shared list', goal: 'One list for both.', verify: 'Both see it.', covers: ['R1'], after: [], because: null }] },
+    } as unknown as BlueprintDocument;
+    handle.update({
+      planId: PLAN, planName: 'Pantry Pal', question: question(), document: dropped, build: build(), revision: 1, turn: 'idle', archived: false,
+      pictures: { figure: vi.fn(() => document.createElement('div')), tile: vi.fn() }, onApprove: async () => APPROVED, onAsk: async () => undefined,
+    });
+    expect(q('.plan-board__wait').textContent).toContain('"barcode-scanning"');
+    expect(approveBtn().getAttribute('aria-disabled')).toBe('true');
+    expect(note.value).toBe('Keep this note.');
+    expect(radios()[1]!.getAttribute('aria-checked')).toBe('true');
+    // A turn starting elsewhere updates the wait state in place too.
+    handle.update({
+      planId: PLAN, planName: 'Pantry Pal', question: question(), document: DOCUMENT, build: build(), revision: 1, turn: 'thinking', archived: false,
+      pictures: { figure: vi.fn(() => document.createElement('div')), tile: vi.fn() }, onApprove: async () => APPROVED, onAsk: async () => undefined,
+    });
+    expect(q('.plan-board__wait').textContent).toContain('Margo is working on the plan.');
+    expect(note.value).toBe('Keep this note.');
+    // A parent may update while its re-render has the host detached (FOR YOU
+    // rebuilding its row list): the frame must already show the new state
+    // when the host is put back.
+    root.remove();
+    handle.update({
+      planId: PLAN, planName: 'Pantry Pal', question: question(), document: DOCUMENT, build: build(), revision: 1, turn: 'idle', archived: false,
+      pictures: { figure: vi.fn(() => document.createElement('div')), tile: vi.fn() }, onApprove: async () => APPROVED, onAsk: async () => undefined,
+    });
+    expect(root.querySelector<HTMLElement>('.plan-board__wait')!.hidden).toBe(true);
+    expect(root.querySelector<HTMLButtonElement>('.plan-board__approve')!.getAttribute('aria-disabled')).toBeNull();
+    document.body.append(root);
+    expect(note.value).toBe('Keep this note.');
+  });
+
+  it('supports read-only mounts for an older Blueprint revision or archived plan, and shows an approved board read-only', () => {
+    const older = mount({ readOnlyReason: 'You are reading an older Blueprint version: return to the latest version to approve this board.' });
+    expect(q('.plan-board__wait').textContent).toContain('older Blueprint version');
+    expect(approveBtn().getAttribute('aria-disabled')).toBe('true');
+    expect(q<HTMLTextAreaElement>('.plan-board__note').readOnly).toBe(true);
+    radios()[1]!.click();
+    expect(radios()[0]!.getAttribute('aria-checked')).toBe('true');
+    older.handle.destroy();
+
+    mount({ archived: true });
+    expect(q('.plan-board__wait').textContent).toContain('archived');
+    expect(approveBtn().getAttribute('aria-disabled')).toBe('true');
+
+    const approvedBuild = build({
+      approvals: [{
+        approvalId: 'v1-abc', planId: PLAN, revision: 1, sha256: 'a'.repeat(64), selected: ['shared-list'], moved: [], cancelled: [], blueprintFile: false, repo: 'pantry', after: null, approvedAt: 't',
+        boardDecision: { key: 'board-layout', optionId: 'grid', note: 'Grid please.', says: 'A grid' },
+      }],
+    });
+    const approved = mount({ build: approvedBuild });
+    expect(q('.plan-board__status').textContent).toBe('Approved: A grid (note: Grid please.).');
+    expect(q('.plan-board__wait').textContent).toBe('This choice was approved: A grid.');
+    expect(approveBtn().getAttribute('aria-disabled')).toBe('true');
+    approved.handle.destroy();
+  });
+
+  it('keeps element ids and focus keys unique across two mounts of the same card and controls focus keys for FOR YOU', () => {
+    const first = mount({ focusPrefix: 'board:band:plan-pantry:board-layout', draft: { optionId: 'grid', note: 'Grid note.' } });
+    const secondRoot = document.createElement('div');
+    document.body.append(secondRoot);
+    const second = mountPlanBoard(secondRoot, {
+      planId: PLAN, planName: 'Pantry Pal', question: question(), document: DOCUMENT, build: build(), revision: 1, turn: 'idle', archived: false,
+      focusPrefix: 'board:bell:plan-pantry:board-layout',
+      pictures: {
+        figure: vi.fn(() => document.createElement('div')),
+        tile: vi.fn((opts: Parameters<PlanBoardPictures['tile']>[0]) => {
+          const picture = document.createElement('span'); picture.className = 'stub-picture'; picture.dataset['place'] = opts.place;
+          const larger = document.createElement('button'); larger.type = 'button'; larger.textContent = 'Larger';
+          return { picture, larger, describedBy: `desc-${opts.place}` };
+        }),
+      },
+      onApprove: async () => APPROVED, onAsk: async () => undefined,
+    });
+    const ids = [...document.querySelectorAll<HTMLElement>('.plan-board [id]')].map((node) => node.id);
+    expect(new Set(ids).size).toBe(ids.length);
+    for (const label of [...document.querySelectorAll<HTMLLabelElement>('.plan-board__note-label, .plan-board__ask-label')]) {
+      expect(document.getElementById(label.htmlFor)).not.toBeNull();
+    }
+    expect(secondRoot.querySelector('.plan-board__pick')?.getAttribute('data-owner-focus-key')).toBe('board:bell:plan-pantry:board-layout:option:list');
+    expect(first.root.querySelector('.plan-board__note')?.getAttribute('data-owner-focus-key')).toBe('board:band:plan-pantry:board-layout:note');
+    // A draft carries the owner's chosen option and note onto a reworded mount.
+    const draftNote = first.root.querySelector<HTMLTextAreaElement>('.plan-board__note')!;
+    expect(draftNote.value).toBe('Grid note.');
+    expect(first.root.querySelectorAll('.plan-board__pick')[1]!.getAttribute('aria-checked')).toBe('true');
+    first.handle.destroy();
+    second.destroy();
   });
 
   it('keeps the note and choice when the route refuses, showing its words', async () => {
@@ -309,6 +478,8 @@ describe('native decision board (#745)', () => {
     next.click();
     expect(opts().find((node) => node.dataset['active'] === 'true')?.dataset['option']).toBe('grid');
     expect(radios().find((node) => node.getAttribute('aria-checked') === 'true')?.dataset['option']).toBe('list');
+    // The shown option is the radiogroup's one tab stop on a phone.
+    expect(radios().map((node) => node.tabIndex)).toEqual([-1, 0, -1]);
     expect(q('.plan-board__flip-status').textContent).toBe('Option 2 of 3: A grid');
     prev.click();
     expect(opts().find((node) => node.dataset['active'] === 'true')?.dataset['option']).toBe('list');
@@ -327,7 +498,7 @@ describe('native decision board (#745)', () => {
       board: (host, q) => {
         mountPlanBoard(host, {
           planId: PLAN, planName: 'Pantry Pal', question: q, document: DOCUMENT, build: build(), revision: 1,
-          turn: 'idle', archived: false,
+          turn: 'idle', archived: false, embedded: true,
           pictures: {
             figure: (opts) => { const node = document.createElement('div'); node.dataset['place'] = opts.place; return node; },
             tile: (opts) => {
@@ -344,8 +515,22 @@ describe('native decision board (#745)', () => {
     expect(root.querySelector('.plan-deck__board .plan-board')).not.toBeNull();
     const radiosInDeck = [...root.querySelectorAll<HTMLButtonElement>('.plan-board__pick')];
     expect(radiosInDeck.map((node) => node.dataset['option'])).toEqual(['list', 'grid', 'scan']);
-    // Deck keyboard commands do not answer the card or lock a hidden draft:
-    // the board owns its radio keys.
+    // The deck draws the question once; the embedded board omits its own head.
+    expect(root.querySelectorAll('.plan-deck__question')).toHaveLength(1);
+    expect(root.querySelector('.plan-board__question')).toBeNull();
+    expect(root.querySelector('.plan-board__context')).toBeNull();
+    // The deck's keys hint no longer promises shortcuts on a board card.
+    expect(root.querySelector('.plan-deck__keys')?.textContent).toBe('Keys: the board has its own controls · Escape closes the deck');
+    // From the initially focused card itself, Enter, number keys, C and M do
+    // nothing: a board is never answered through /answer.
+    const deckCard = root.querySelector<HTMLElement>('.plan-deck__card')!;
+    deckCard.focus();
+    for (const key of ['Enter', '1', '2', 'm', 'M', 'c', 'C']) {
+      deckCard.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
+    }
+    expect(onAnswer).not.toHaveBeenCalled();
+    expect(radiosInDeck[0]!.getAttribute('aria-checked')).toBe('true');
+    // The board owns its radio keys.
     radiosInDeck[0]!.focus();
     radiosInDeck[0]!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true }));
     expect(radiosInDeck[1]!.getAttribute('aria-checked')).toBe('true');

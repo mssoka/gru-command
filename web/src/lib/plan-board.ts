@@ -43,7 +43,7 @@ export function boardWait(facts: BoardWaitFacts): string | null {
   if (facts.unreadable) return 'GC can\'t tell how this build stands: ask Gru to look into it.';
   if (facts.turn === 'thinking') return 'Margo is working on the plan. Approve once she has finished, so what you approve is what you read.';
   if (facts.turn === 'queued') return 'Margo is about to work on the plan. Approve once she has finished, so what you approve is what you read.';
-  if (facts.repo === null) return BUILD_REFUSAL_WORDS.noRepository(facts.planName);
+  if (facts.repo === null) return `${facts.planName} has no repository yet: name it on the build plan's waves view first.`;
   if (!facts.sameVersion) return 'Reading the newest version…';
   if (!facts.agreed) return 'This is a draft: agree the Blueprint with Margo first, then approve its build plan.';
   if (facts.notesWaiting.length > 0) return BUILD_REFUSAL_WORDS.notesWaiting(facts.notesWaiting);

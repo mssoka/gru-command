@@ -349,7 +349,7 @@ const PINS: Record<string, number> = {
   'pipeline-service.test.ts': 46,
   'pi-adapter.test.ts': 312,
   'pi-gemini-thinking-level.test.ts': 1,
-  'plans-boards.test.ts': 12,
+  'plans-boards.test.ts': 15,
   'plans-build-status.test.ts': 39,
   'plans-build.test.ts': 21,
   'plans-build-property.test.ts': 8,

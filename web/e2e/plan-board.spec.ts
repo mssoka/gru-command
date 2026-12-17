@@ -40,8 +40,11 @@ async function say(room: Page, request: APIRequestContext, planId: string, words
 
 async function agreedPlan(room: Page, request: APIRequestContext): Promise<string> {
   await room.goto('/plan');
+  if (!(await room.locator('#plan-new-name').isVisible())) await room.locator('#plan-new').click();
+  const before = new URL(room.url()).pathname;
   await room.locator('#plan-new-name').fill('Pantry Pal');
   await room.locator('#plan-new-start').click();
+  await expect.poll(() => new URL(room.url()).pathname).not.toBe(before);
   await expect(room).toHaveURL(/\/plan\/plan-[0-9a-f]{12}$/u);
   const planId = new URL(room.url()).pathname.split('/').at(-1)!;
   await say(room, request, planId, 'A household app that knows what is in the pantry.', 1);
@@ -80,6 +83,7 @@ test('desktop Plan room: recommendation first side by side, Ask for another take
   await expect(options.nth(0).locator('button.plan-board__pick')).toHaveAttribute('aria-checked', 'true');
   await expect(options.nth(0).locator('.plan-board__chip')).toHaveText('Recommended');
   await expect(options.nth(1).locator('.plan-board__tradeoffs')).toContainText('Fewer items fit on one screen.');
+  expect(await options.nth(0).locator('.plan-board__pick').evaluate((node) => getComputedStyle(node).transitionDuration)).not.toBe('0s');
   // Desktop compares all three options in one row.
   const layout = await board.locator('.plan-board__options').evaluate((grid) => [...grid.children].map((child) => {
     const node = child as HTMLElement;
@@ -200,6 +204,156 @@ test('FOR YOU: one board row from the metadata summary, lazy board on expand, ap
   await expect(page.locator('#board-owner .board-owner__row--plan-board')).toHaveCount(0);
 });
 
+test('deck keys from the initially focused card never answer a board; the keys hint says so and Escape closes the deck', async ({ page, request }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await pair(page);
+  const planId = await withBoard(page, request);
+  await control(request, '/__plan-build-repo?name=pantry-pal');
+  await page.goto(`/plan/${planId}?card=board-layout&board=1`);
+  const board = page.locator('#plan-deck-layer .plan-board');
+  await expect(board).toBeVisible();
+  const card = page.locator('#plan-deck-layer .plan-deck__card');
+  await expect(card).toBeFocused();
+  await expect(page.locator('#plan-deck-layer .plan-deck__keys')).toHaveText('Keys: the board has its own controls · Escape closes the deck');
+  for (const key of ['Enter', '1', '2', 'm', 'M', 'c', 'C']) await page.keyboard.press(key);
+  await page.waitForTimeout(250);
+  const afterKeys = (await (await request.get(`${MOCK_BASE}/api/plans/${planId}`, { headers: AUTH })).json()) as {
+    questions: { key: string; status: string; answer: unknown }[];
+  };
+  expect(afterKeys.questions.find((question) => question.key === 'board-layout')).toMatchObject({ status: 'open', answer: null });
+  const conversation = (await (await request.get(`${MOCK_BASE}/api/plans/${planId}/messages`, { headers: AUTH })).json()) as {
+    messages: { author: string; questionKey: string | null }[];
+  };
+  expect(conversation.messages.filter((message) => message.author === 'owner' && message.questionKey === 'board-layout')).toEqual([]);
+  await expect(board.locator('.plan-board__option[data-option="list"] button.plan-board__pick')).toHaveAttribute('aria-checked', 'true');
+  await page.keyboard.press('Escape');
+  await expect(page.locator('#plan-deck-layer')).toBeHidden();
+});
+
+test('FOR YOU inline board keeps focus and draft on pushes, refetches a reword after Ask, and refreshes the newest card after a stale-card refusal', async ({ page, request }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await pair(page);
+  const planId = await withBoard(page, request);
+  await control(request, '/__plan-build-repo?name=pantry-pal');
+  await page.goto('/');
+  await expect(page.locator('#board-view')).toBeVisible();
+  await control(request, '/__pulse');
+  const row = page.locator('#board-owner .board-owner__row--plan-board');
+  await expect(row).toHaveCount(1);
+  await row.getByRole('button', { name: 'Review the board' }).click();
+  let board = page.locator('#board-owner .board-owner__row--plan-board .plan-board');
+  await expect(board).toBeVisible();
+  // Focus and draft survive a live snapshot push while typing.
+  const note = board.locator('.plan-board__note');
+  await note.fill('Keep this note.');
+  await note.focus();
+  await expect(note).toBeFocused();
+  await control(request, '/__pulse');
+  await expect(note).toBeFocused();
+  await expect(note).toHaveValue('Keep this note.');
+  await board.locator('.plan-board__option[data-option="grid"] button.plan-board__pick').click();
+  // Ask sends the message; then Margo's card is reworded and the row refetches it.
+  await board.locator('.plan-board__ask-box').fill('Show a darker version');
+  await board.locator('.plan-board__ask').click();
+  await expect.poll(async () => {
+    const conversation = (await (await request.get(`${MOCK_BASE}/api/plans/${planId}/messages`, { headers: AUTH })).json()) as {
+      messages: { author: string; questionKey: string | null; body: string }[];
+    };
+    return conversation.messages.some((message) => message.author === 'owner' && message.questionKey === 'board-layout' && message.body.includes('darker'));
+  }).toBe(true);
+  await control(request, `/__plan-board?plan=${planId}&key=board-layout&releases=shared-list,barcode-scanning&question=${encodeURIComponent('How should the pantry look? (take 2)')}`);
+  await control(request, '/__pulse');
+  board = page.locator('#board-owner .board-owner__row--plan-board .plan-board');
+  await expect(board.locator('.plan-board__question')).toHaveText('How should the pantry look? (take 2)');
+  await expect(board.locator('.plan-board__note')).toHaveValue('Keep this note.');
+  await expect(board.locator('.plan-board__option[data-option="grid"] button.plan-board__pick')).toHaveAttribute('aria-checked', 'true');
+  // Wait for Margo's turn to end (the inline board disables Approve while she works).
+  await expect.poll(async () => {
+    const view = (await (await request.get(`${MOCK_BASE}/api/plans/${planId}`, { headers: AUTH })).json()) as { turn: { state: string } };
+    return view.turn.state;
+  }, { timeout: 5000 }).toBe('idle');
+  await expect(board.locator('.plan-board__approve')).not.toHaveAttribute('aria-disabled', 'true');
+  // Reword again without a snapshot: the old card's Approve is refused with
+  // question_changed, the row refreshes to the newest card, keeps the note
+  // and shows the route's words; the retry then succeeds.
+  const loads: string[] = [];
+  page.on('request', (request) => { if (request.url().endsWith(`/api/plans/${planId}`)) loads.push(request.url()); });
+  await control(request, `/__plan-board?plan=${planId}&key=board-layout&releases=shared-list,barcode-scanning&question=${encodeURIComponent('How should the pantry look? (take 3)')}`);
+  await board.locator('.plan-board__option[data-option="grid"] button.plan-board__pick').click();
+  await board.locator('.plan-board__approve').click();
+  board = page.locator('#board-owner .board-owner__row--plan-board .plan-board');
+  await expect(board.locator('.plan-board__question')).toHaveText('How should the pantry look? (take 3)');
+  await expect(board.locator('.plan-board__error')).toContainText('is not the card that was shown');
+  await expect(board.locator('.plan-board__note')).toHaveValue('Keep this note.');
+  await expect(board.locator('.plan-board__option[data-option="grid"] button.plan-board__pick')).toHaveAttribute('aria-checked', 'true');
+  expect(loads.length).toBeGreaterThan(0);
+  await board.locator('.plan-board__approve').click();
+  await expect.poll(async () => {
+    const view = (await (await request.get(`${MOCK_BASE}/api/plans/${planId}`, { headers: AUTH })).json()) as {
+      questions: { key: string; status: string; answer: { kind: string; optionId?: string } | null; note: string | null }[];
+    };
+    const build = (await (await request.get(`${MOCK_BASE}/api/plans/${planId}/build`, { headers: AUTH })).json()) as {
+      build: { approvals: { boardDecision?: { optionId: string; note: string | null } }[] };
+    };
+    const question = view.questions.find((candidate) => candidate.key === 'board-layout');
+    return {
+      status: question?.status,
+      option: question?.answer?.kind === 'option' ? question.answer.optionId : null,
+      note: question?.note,
+      approved: build.build.approvals.at(-1)?.boardDecision?.optionId,
+    };
+  }).toEqual({ status: 'answered', option: 'grid', note: 'Keep this note.', approved: 'grid' });
+});
+
+test('read-only boards: an answered board, an archived plan and an older Blueprint revision show what was chosen with no Approve', async ({ page, request }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await pair(page);
+  const planId = await withBoard(page, request);
+  await control(request, '/__plan-build-repo?name=pantry-pal');
+  // Answer the board separately through the route: the board shows the choice read-only.
+  const answered = await request.post(`${MOCK_BASE}/api/plans/${planId}/questions/board-layout/answer`, {
+    headers: AUTH, data: { answer: { kind: 'option', optionId: 'grid' }, note: 'Separate answer.', cardRevision: 1 },
+  });
+  expect(answered.status()).toBe(200);
+  await page.goto(`/plan/${planId}?card=board-layout&board=1`);
+  let board = page.locator('#plan-deck-layer .plan-board');
+  await expect(board).toBeVisible();
+  await expect(board.locator('.plan-board__wait')).toHaveText('This board was answered: A grid.');
+  await expect(board.locator('.plan-board__status')).toHaveText('Chosen: A grid.');
+  await expect(board.locator('.plan-board__note')).toHaveValue('Separate answer.');
+  expect(await board.locator('.plan-board__note').evaluate((node: HTMLTextAreaElement) => node.readOnly)).toBe(true);
+  await expect(board.locator('.plan-board__approve')).toHaveAttribute('aria-disabled', 'true');
+  await expect(board.locator('.plan-board__option[data-option="grid"] button.plan-board__pick')).toHaveAttribute('aria-checked', 'true');
+  await board.locator('.plan-board__history-btn').click();
+  await expect(board.locator('.plan-board__history-item').first()).toContainText('Margo published');
+  await page.keyboard.press('Escape');
+  await expect(page.locator('#plan-deck-layer')).toBeHidden();
+  // Archiving the plan keeps its decided board reachable read-only from the Plan room.
+  const archive = await request.post(`${MOCK_BASE}/api/plans/${planId}/archive`, { headers: AUTH });
+  expect(archive.status()).toBe(200);
+  await page.goto(`/plan/${planId}`);
+  await expect(page.locator('.plan-q--decided .plan-q__part-link')).toHaveText('Open board');
+  await page.locator('.plan-q--decided .plan-q__part-link').click();
+  board = page.locator('#plan-deck-layer .plan-board');
+  await expect(board).toBeVisible();
+  await expect(board.locator('.plan-board__wait')).toContainText('This plan is archived');
+  await expect(board.locator('.plan-board__approve')).toHaveAttribute('aria-disabled', 'true');
+  await expect(board.locator('.plan-board__status')).toHaveText('Chosen: A grid.');
+  await page.keyboard.press('Escape');
+  // An older Blueprint revision makes an open board read-only, with the route's words.
+  const otherPlan = await withBoard(page, request);
+  await control(request, '/__plan-build-repo?name=pantry-pal');
+  await page.goto(`/plan/${otherPlan}?card=board-layout&board=1`);
+  board = page.locator('#plan-deck-layer .plan-board');
+  await expect(board).toBeVisible();
+  await expect(board.locator('.plan-board__approve')).not.toHaveAttribute('aria-disabled', 'true');
+  await page.locator('#plan-doc-body').evaluate((node) => node.dispatchEvent(new CustomEvent('plan-blueprint-shown', { bubbles: true, detail: 1 })));
+  await expect(board.locator('.plan-board__wait')).toContainText('older Blueprint version');
+  await expect(board.locator('.plan-board__approve')).toHaveAttribute('aria-disabled', 'true');
+  await page.locator('#plan-doc-body').evaluate((node) => node.dispatchEvent(new CustomEvent('plan-blueprint-shown', { bubbles: true, detail: null })));
+  await expect(board.locator('.plan-board__approve')).not.toHaveAttribute('aria-disabled', 'true');
+});
+
 test.describe('on a phone', () => {
   test.use({ viewport: { width: 390, height: 844 } });
 
@@ -255,6 +409,15 @@ test.describe('on a phone', () => {
     // Reduced motion: transitions are off.
     const transition = await board.locator('.plan-board__pick').first().evaluate((node) => getComputedStyle(node).transitionDuration);
     expect(transition).toBe('0s');
+    // Forced colors: the board's controls stay bordered and visible on system colors.
+    await page.emulateMedia({ forcedColors: 'active', reducedMotion: 'reduce', colorScheme: 'dark' });
+    const forced = await board.locator('.plan-board__approve').evaluate((node) => {
+      const style = getComputedStyle(node);
+      return { border: style.borderTopStyle, display: style.display };
+    });
+    expect(forced.border).not.toBe('none');
+    expect(forced.display).not.toBe('none');
+    await expect(board).toBeVisible();
     // 200% text: the board scales and never overflows sideways.
     await page.evaluate(() => { document.documentElement.style.fontSize = '200%'; });
     await expect(board).toBeVisible();
@@ -262,5 +425,30 @@ test.describe('on a phone', () => {
     expect(overflow.scroll).toBeLessThanOrEqual(overflow.width + 1);
     const cardOverflow = await board.evaluate((node) => ({ scroll: node.scrollWidth, width: node.clientWidth }));
     expect(cardOverflow.scroll).toBeLessThanOrEqual(cardOverflow.width + 1);
+  });
+
+  test('FOR YOU inline board on a phone has a 44px link target, stacks its options and flips without sideways overflow', async ({ page, request }) => {
+    await pair(page);
+    await withBoard(page, request);
+    await control(request, '/__plan-build-repo?name=pantry-pal');
+    await page.goto('/');
+    await expect(page.locator('#board-view')).toBeVisible();
+    await control(request, '/__pulse');
+    const row = page.locator('#board-owner .board-owner__row--plan-board');
+    await expect(row).toHaveCount(1);
+    const link = row.locator('.board-owner__board-link');
+    await expect(link).toHaveText('Open in the Plan room');
+    expect((await link.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+    await row.getByRole('button', { name: 'Review the board' }).click();
+    const board = row.locator('.plan-board');
+    await expect(board).toBeVisible();
+    await expect(board.locator('.plan-board__flip')).toBeVisible();
+    await expect(board.locator('.plan-board__option[data-option="list"]')).toBeVisible();
+    await expect(board.locator('.plan-board__option[data-option="grid"]')).toBeHidden();
+    await board.locator('.plan-board__flip-btn', { hasText: 'Next' }).click();
+    await expect(board.locator('.plan-board__option[data-option="grid"]')).toBeVisible();
+    await expect(board.locator('.plan-board__option[data-option="grid"] button.plan-board__pick')).toHaveAttribute('tabindex', '0');
+    const overflow = await page.evaluate(() => ({ scroll: document.documentElement.scrollWidth, width: window.innerWidth }));
+    expect(overflow.scroll).toBeLessThanOrEqual(overflow.width + 1);
   });
 });

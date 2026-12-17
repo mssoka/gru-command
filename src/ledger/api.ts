@@ -356,6 +356,7 @@ import {
 import { planBuildCapture, planHeistPartHashes, planIntakeId, planVersionIdentities, setUpHeistKey, type PlanBuildSource, type PlanSetUp, type PlanSetUpBefore } from '../plans/build-slice.js';
 import { conflictPartHeists } from '../plans/build-plan.js';
 import {
+  BOARD_HISTORY_MAX,
   boardCardSnapshot,
   boardReleasesOf,
   foldBoardHistory,
@@ -364,10 +365,12 @@ import {
   JOB_PICTURES_MAX,
   PLAN_BOARD_PUBLISHED,
   PlanBoardError,
+  readBoardPublished,
   readBoardReleases,
   unknownBoardReleases,
   type PendingBoardChoice,
   type PlanBoardHistoryEntry,
+  type PlanBoardPublished,
   type PlanBoardPublisher,
 } from '../plans/board.js';
 import {
@@ -17078,46 +17081,76 @@ export class LedgerApi {
         throw new PlanBoardError('plan_board_invalid', `the board has an unknown field "${unknownField}" (allowed: ${allowed.join(', ')})`);
       }
       const rawKey = typeof raw['key'] === 'string' ? raw['key'] : '';
+      const keyValid = /^[a-z0-9][a-z0-9-]{0,63}$/u.test(rawKey);
       const document = this.currentPlanDocument(plan);
+      if (keyValid && document?.assumptions.some((assumption) => assumption.key === rawKey)) {
+        throw new PlanBoardError('plan_board_invalid',
+          `card key "${rawKey}" is the key of an assumption in the Blueprint: give the board a key of its own, so a step's "decidedBy" names one thing`);
+      }
       const build = document?.build ?? null;
       const heistKeys = (build?.heists ?? []).map((heist) => heist.key);
-      let releases: readonly string[];
-      if (raw['releases'] === undefined) {
-        releases = build === null ? [] : build.heists.filter((heist) => heist.after.includes(slice.heist)).map((heist) => heist.key);
-      } else {
+      const existing = keyValid ? selectQuestion(this.db, slice.planId, rawKey) : null;
+      if (existing?.status === 'answered') {
+        const said = existing.answer === null ? '' : describePlanAnswer(existing.card, existing.answer);
+        throw new PlanError('question_answered',
+          `question "${rawKey}" is already answered: ${said}${existing.note === null ? '' : ` (note: ${existing.note})`}. ` +
+            'Work from that answer; a different decision needs a new key');
+      }
+      // A heist's job token may publish a new board or reword its own board,
+      // never replace an ordinary/conflict card or another publisher's board.
+      if (existing !== null) {
+        if (!isBoardCard(existing.card)) {
+          throw new PlanBoardError('plan_board_owned',
+            `question "${rawKey}" is a ${existing.card.kind} card, not this heist's board: choose another key for this board`);
+        }
+        const owner = this.planBoardPublisherOf(slice.planId, rawKey);
+        if (owner === null || owner.kind !== 'heist' || owner.jobId !== job.id) {
+          throw new PlanBoardError('plan_board_owned', owner?.kind === 'planner'
+            ? `the board "${rawKey}" was published by Margo, not this heist: choose another key, or ask Margo to change her board`
+            : `the board "${rawKey}" belongs to another heist: a heist only rewords its own board, so choose another key for this one`);
+        }
+      }
+      const currentDefaultReleases = build === null ? [] : build.heists.filter((heist) => heist.after.includes(slice.heist)).map((heist) => heist.key);
+      let explicitReleases: readonly string[] | undefined;
+      if (raw['releases'] !== undefined) {
         const read = readBoardReleases(raw['releases']);
         if ('no' in read) throw new PlanBoardError('plan_board_invalid', `the board releases ${read.no}`);
-        releases = read.ok;
-        const unknown = build === null ? [] : unknownBoardReleases(releases, heistKeys);
+        explicitReleases = read.ok;
+        const unknown = build === null ? [] : unknownBoardReleases(explicitReleases, heistKeys);
         if (unknown.length > 0) {
           throw new PlanBoardError('plan_board_releases', `the board "${rawKey}" releases ${unknown.map((key) => `"${key}"`).join(', ')}, which the build plan has no heist for`);
         }
       }
-      let parsed: PlanQuestionInput;
-      try {
-        parsed = parsePlanQuestion({
-          key: raw['key'],
-          kind: 'options',
-          question: raw['question'],
-          context: raw['context'],
-          ...(raw['tag'] === undefined ? {} : { tag: raw['tag'] }),
-          options: raw['options'],
-          recommendedOption: raw['recommendedOption'],
-          recommendation: raw['recommendation'],
-          board: { releases },
-        });
-      } catch (error) {
-        if (error instanceof PlanError) throw new PlanBoardError('plan_board_invalid', error.message);
-        throw error;
+      const candidateOf = (releases: readonly string[]): PlanQuestionInput => {
+        let parsed: PlanQuestionInput;
+        try {
+          parsed = parsePlanQuestion({
+            key: raw['key'],
+            kind: 'options',
+            question: raw['question'],
+            context: raw['context'],
+            ...(raw['tag'] === undefined ? {} : { tag: raw['tag'] }),
+            options: raw['options'],
+            recommendedOption: raw['recommendedOption'],
+            recommendation: raw['recommendation'],
+            board: { releases },
+          });
+        } catch (error) {
+          if (error instanceof PlanError) throw new PlanBoardError('plan_board_invalid', error.message);
+          throw error;
+        }
+        return this.pinCardPictures(slice.planId, [parsed])[0]!;
+      };
+      // A retry of a board published with default releases stays the same
+      // board even when the Blueprint later adds another direct dependent:
+      // compare against the stored releases before taking fresh defaults.
+      if (existing !== null && existing.status !== 'withdrawn' && explicitReleases === undefined) {
+        const asStored = candidateOf(boardReleasesOf(existing.card));
+        if (JSON.stringify(existing.card) === JSON.stringify(asStored.card)) {
+          return { planId: slice.planId, key: asStored.key, question: existing, again: true };
+        }
       }
-      const inputPinned = this.pinCardPictures(slice.planId, [parsed])[0]!;
-      const existing = selectQuestion(this.db, slice.planId, inputPinned.key);
-      if (existing?.status === 'answered') {
-        const said = existing.answer === null ? '' : describePlanAnswer(existing.card, existing.answer);
-        throw new PlanError('question_answered',
-          `question "${inputPinned.key}" is already answered: ${said}${existing.note === null ? '' : ` (note: ${existing.note})`}. ` +
-            'Work from that answer; a different decision needs a new key');
-      }
+      const inputPinned = candidateOf(explicitReleases ?? currentDefaultReleases);
       if (existing !== null && existing.status !== 'withdrawn' && JSON.stringify(existing.card) === JSON.stringify(inputPinned.card)) {
         return { planId: slice.planId, key: inputPinned.key, question: existing, again: true };
       }
@@ -17138,7 +17171,7 @@ export class LedgerApi {
             'Ask only what is costly to undo or depends on taste or money, decide the rest yourself and mark it in the Blueprint as assumed');
       }
       const question = this.requirePlanQuestion(slice.planId, inputPinned.key);
-      const publisher: PlanBoardPublisher = input.by === 'minion' ? { kind: 'heist', jobId: job.id, heist: slice.heist } : { kind: 'planner' };
+      const publisher: PlanBoardPublisher = { kind: 'heist', jobId: job.id, heist: slice.heist };
       this.appendEvent({
         kind: PLAN_BOARD_PUBLISHED,
         payload: {
@@ -17155,17 +17188,40 @@ export class LedgerApi {
     });
   }
 
+  /** The latest publisher of a plan's board card, from its published events;
+   * null when no board event names it (a hand-edited or legacy card). */
+  private planBoardPublisherOf(planId: string, key: string): PlanBoardPublished['by'] | null {
+    const row = this.db.prepare(
+      "SELECT payload, ts FROM events WHERE kind = ? AND json_valid(payload) AND json_extract(payload, '$.planId') = ? AND json_extract(payload, '$.key') = ? ORDER BY seq DESC LIMIT 1",
+    ).get(PLAN_BOARD_PUBLISHED, planId, key) as Row | undefined;
+    if (row === undefined) return null;
+    try {
+      return readBoardPublished(JSON.parse(str(row['payload'])) as unknown, str(row['ts']))?.by ?? null;
+    } catch {
+      return null;
+    }
+  }
+
   /**
    * One board's history (#745): its published snapshots, the owner's answers
-   * and the approvals that carried a choice, newest 20. Read only when the
-   * owner opens history, never in a plan view or board snapshot.
+   * and the approvals that carried a choice, newest 20, filtered by plan and
+   * key in SQL with LIMIT. Read only when the owner opens history, never in a
+   * plan view or board snapshot.
    */
   listPlanBoardHistory(id: string, key: string): readonly PlanBoardHistoryEntry[] {
     this.requirePlan(id);
     this.requirePlanQuestion(id, key);
     const rows = this.db.prepare(
-      "SELECT kind, payload, ts FROM events WHERE kind IN (?, ?, ?) AND json_valid(payload) AND json_extract(payload, '$.planId') = ? ORDER BY seq",
-    ).all(PLAN_BOARD_PUBLISHED, 'plan.question.answered', 'plan.build-approved', id) as Row[];
+      `SELECT kind, payload, ts FROM (
+        SELECT seq, kind, payload, ts FROM events
+        WHERE kind IN (?, ?, ?) AND json_valid(payload) AND json_extract(payload, '$.planId') = ?
+          AND ((kind IN (?, ?) AND json_extract(payload, '$.key') = ?) OR (kind = ? AND json_extract(payload, '$.boardDecision.key') = ?))
+        ORDER BY seq DESC LIMIT ?
+      ) ORDER BY seq`,
+    ).all(
+      PLAN_BOARD_PUBLISHED, 'plan.question.answered', 'plan.build-approved', id,
+      PLAN_BOARD_PUBLISHED, 'plan.question.answered', key, 'plan.build-approved', key, BOARD_HISTORY_MAX,
+    ) as Row[];
     return foldBoardHistory(rows.map((row) => ({ kind: str(row['kind']), payload: JSON.parse(str(row['payload'])) as unknown, ts: str(row['ts']) })), key);
   }
 

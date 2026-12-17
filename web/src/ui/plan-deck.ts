@@ -97,6 +97,9 @@ export interface PlanDeckOptions {
   /** Mount a native decision board (#745) in place of the generic options
    * tile group, for an `options` card carrying `card.board`. */
   readonly board?: (root: HTMLElement, question: PlanQuestionJson) => void;
+  /** Whether the deck's own actions (parking) are off, on an archived plan or
+   * an older Blueprint revision shown read-only. */
+  readonly readOnly?: () => boolean;
   /** Record the answer: the page POSTs `/answer` with the card's
    * `cardRevision`. Reject with an Error carrying `code` to refuse. */
   onAnswer(question: PlanQuestionJson, answer: PlanAnswerJson, note: string | null): Promise<void>;
@@ -317,6 +320,10 @@ class PlanDeck implements PlanDeckHandle {
    * fallback conflict card. */
   private paintKeys(): void {
     const screen = deckScreen(this.state);
+    if (screen.kind === 'card' && screen.question.card.kind === 'options' && screen.question.card.board !== undefined) {
+      this.keys.textContent = 'Keys: the board has its own controls · Escape closes the deck';
+      return;
+    }
     const noCall = screen.kind === 'card' && screen.question.card.kind === 'conflict' && screen.question.card.recommendedOption === null;
     this.keys.textContent = noCall
       ? 'Keys: number keys choose · Enter locks it in · C adds context or asks'
@@ -438,21 +445,37 @@ class PlanDeck implements PlanDeckHandle {
     notice.id = `${id}-notice`;
     // A decision board replaces the generic options tiles and note box with
     // the native board (#745); its own Ask and Approve controls sit inside.
-    if (gone === null && content.kind === 'options' && content.board !== undefined && this.options.board !== undefined) {
-      const host = el('div', 'plan-deck__board');
-      this.options.board(host, question);
-      card.append(host, notice);
+    // The deck's head, question and context stay above it once (the board is
+    // mounted embedded, without its own duplicate head).
+    if (content.kind === 'options' && content.board !== undefined && this.options.board !== undefined) {
       const boardActions: HTMLButtonElement[] = [];
-      if (mode !== 'change') {
+      if (gone !== null) {
+        const says = gone.kind === 'withdrawn'
+          ? `${PLANNER_NAME} took this card back, so there is nothing to answer here.`
+          : gone.by === 'planner'
+            ? `${PLANNER_NAME} recorded your answer from the conversation: ${gone.says}.`
+            : `This card was answered somewhere else: ${gone.says}.`;
+        const line = el('p', 'plan-deck__gone', says);
+        line.id = `${id}-gone`;
+        described.push(line.id);
+        card.append(line);
+        const nextCard = button('plan-deck__btn', 'Next card');
+        nextCard.addEventListener('click', () => this.next());
+        boardActions.push(nextCard);
+      } else if (mode !== 'change' && !(this.options.readOnly?.() ?? false)) {
         const park = button('plan-deck__btn plan-deck__btn--quiet', 'Park it');
         park.addEventListener('click', () => void this.park());
         boardActions.push(park);
       }
+      const host = el('div', 'plan-deck__board');
+      this.options.board(host, question);
+      card.append(host, notice);
       if (boardActions.length > 0) {
         const row = el('div', 'plan-deck__acts');
         row.append(...boardActions);
         card.append(row);
       }
+      card.setAttribute('aria-describedby', described.join(' '));
       return {
         card, tiles: new Map(), words: null, wordsWrap: null, notice, describedBy: described.join(' '),
         talk: null, box: null, toggle: null, isNote: false, actions: boardActions,
@@ -894,6 +917,11 @@ class PlanDeck implements PlanDeckHandle {
     if (target === null) return;
     // A mounted decision board owns its keys (radios, note, Ask, Approve).
     if (target.closest('.plan-deck__board') !== null) return;
+    const screen = deckScreen(this.state);
+    // On a board card the deck's shortcuts are off even when the focus starts
+    // on the card itself: Enter or a number key must never answer a board
+    // without the one-approval hand-over (#745).
+    if (screen.kind === 'card' && screen.question.card.kind === 'options' && screen.question.card.board !== undefined) return;
     if (target instanceof HTMLTextAreaElement || target instanceof HTMLInputElement) {
       if (event.key !== 'Enter' || event.shiftKey || event.altKey) return;
       const withMod = event.metaKey || event.ctrlKey;

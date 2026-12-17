@@ -632,7 +632,9 @@ describe('FOR YOU plan rows (#693 phase 2)', () => {
     const both = plan('plan-pantry', {
       name: 'Pantry Pal', shape: 'agreed', blueprintRevision: 3, openQuestions: 2, oldestWaitingAt: '2026-09-28T00:03:00.000Z', boards: [board],
     });
-    expect(ownerPlanRows([both]).map((row) => row.reason).sort()).toEqual(['board', 'questions']);
+    const rows = ownerPlanRows([both]);
+    expect(rows.map((row) => row.reason).sort()).toEqual(['board', 'questions']);
+    expect(rows.find((row) => row.reason === 'questions')?.headline).toBe('Margo has 1 more question on Pantry Pal');
     // One FOR YOU button per plan; a conflict card still has its own row.
     const withConflict = plan('plan-pantry', {
       name: 'Pantry Pal', shape: 'agreed', blueprintRevision: 3, openQuestions: 1, oldestWaitingAt: board.askedAt, boards: [board],
