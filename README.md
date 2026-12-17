@@ -31,8 +31,9 @@ SQLite ledger of record. Work moves through a small, explicit loop:
    ([WORKTREES.md](docs/WORKTREES.md)).
 4. **Review and hand off.** **Perkins** reviews the complete frozen change
    with optional specialist lenses, checks verification evidence and reports
-   a SHA-bound verdict; the job ends in an ordinary pull request for the owner
-   to merge. Low-risk/reviewed auto-merge can be opted into in config
+   a SHA-bound verdict; the job ends in an ordinary pull request. You merge
+   it, except that low-risk auto-merge is on by default (opt out with
+   `[merge] auto = "off"`, or set a repository's mode under `[merge.repos]`)
    ([FLOW.md](docs/FLOW.md), [CONFIG.md](docs/CONFIG.md)).
 5. **Keep watch.** **Silas** closes the delivered → PR → review loop and
    handles recurring blockers; **Gru** is the single chat/operations brain;
@@ -141,8 +142,8 @@ What it adds for that repository:
   `engineer` or `quick`); the owner sees it on the waves and can override it
   before approving. The resolved runtime/model/thinking is fixed for that
   job and reused on resume/retry; an unresolved profile fails loud.
-- **Native decision boards** — a designer heist builds 2–4 genuinely
-  different options and publishes them as a native board on the plan (stills
+- **Native decision boards** — a designer heist can build 2–4 genuinely
+  different options and publish them as a native board on the plan (stills
   or clips through the Pictures store; recommendation first; compare, flip,
   viewer, notes and pins). You can ask for another take, then **Approve
   choice and build** once: the choice is recorded and the released coding
@@ -151,8 +152,9 @@ What it adds for that repository:
   the repository's `.gru-command/worktree.toml` `[[test_check]]` rules plus
   GC's generic game defaults; review freezes the authoritative checklist from
   the changed files. Agent checks need bound evidence from existing
-  verify/CI/capture runs; owner-only checks (look at real frames, playtest
-  feel, listen) are never ticked by agents and can be waived with a reason.
+  records (verify runs, CI observations, captures, links or notes);
+  owner-only checks (look at real frames, playtest feel, listen) are never
+  ticked by agents and can be waived with a reason.
   Required agent checks block a READY review when missing or failed; the
   checklist appears on the job, FOR YOU and the pull request body.
 - **Perkins game lenses** — a pinned, additive game lens pack (blind,
@@ -162,7 +164,8 @@ What it adds for that repository:
   `[game_dev] lens_profiles`. Software reviews keep the existing lens
   catalog and prompts.
 
-These checks are **project commands**, not built-ins: the GC host needs the
+The underlying verification and capture checks are **project commands**, not
+built-ins: the GC host needs the
 project's engine and art/capture tools installed (for example the engine CLI,
 Python and a display for frame captures), and the game repo provides `[setup]`,
 `[verify]`, optional `[capture]` and `[[test_check]]` rules in

@@ -82,7 +82,9 @@ game checklist, game lenses or extra reads.
    waived with a reason. The checklist appears on the job, FOR YOU and the PR
    body.
 7. **Merge and promote.** As on software repos, the PR and merge/promotion
-   follow the repository's branch and CI rules. In a game repo, the project's
+   follow the repository's branch, CI and merge rules (low-risk auto-merge is
+   on by default; `[merge] auto = "off"` turns it off, and `[merge.repos]` can
+   set a repository's mode). In a game repo, the project's
    own `[verify]`/CI/capture commands remain the checks GC runs; GC does not
    bundle an engine or art toolchain.
 
@@ -148,8 +150,8 @@ evidence = "verify:full"
 
 | Manifest key | When needed | What it does |
 | --- | --- | --- |
-| `[[setup]]` | When a fresh lane needs a generated/import cache or bootstrap command | Runs once when GC creates a job lane. |
-| `[verify]` | Always for code changes | Named verification commands (for example `full`, `typecheck`). `verify:<scope>` checklist items refer to a scope declared here (or registered for that job). |
+| `[[setup]]` | When a fresh lane needs a generated/import cache or bootstrap command | Runs at lane creation and on restore after a lane is slimmed. |
+| `[verify]` | When a checklist item uses `verify:<scope>`, when the project wants GC-runnable scopes, or with `[gate] full = "local"`; optional when CI is the full check | Named verification commands (for example `full`, `typecheck`). `verify:<scope>` checklist items refer to a scope declared here (or registered for that job). |
 | `[capture]` | When PR media or `capture` evidence is used | Declares which paths owe media and how GC starts the app for capture; also supports the `capture` checklist evidence kind. |
 | `[[test_check]]` | When the project has specific game checks to require on matching changes | Adds repository checklist items to GC's generic game defaults. Optional — without it GC still adds the generic game checklist defaults. |
 
@@ -166,6 +168,15 @@ model = "my-provider/my-model"  # runtime reference; "default" inherits
 thinking_level = "high"         # optional; must be valid for that runtime
 
 # Optional: give specific game review lenses a different profile.
+# (Each name must be a built-in profile or declared under [profiles.*].)
+[profiles.art-reviewer]
+runtime = "claude-code"
+model = "opus"
+
+[profiles.audio-reviewer]
+runtime = "pi"
+model = "my-provider/my-model"
+
 [game_dev.lens_profiles]
 frames = "art-reviewer"
 sound = "audio-reviewer"
@@ -176,7 +187,7 @@ sound = "audio-reviewer"
 | `profiles.<name>.runtime` | Inside any `[profiles.<name>]` | `"claude-code"` or `"pi"`. The runtime adapter used for that profile. |
 | `profiles.<name>.model` | Inside any `[profiles.<name>]` | Runtime model reference. `"default"` inherits the runtime/role default. For `claude-code`, a CLI model name (for example `"opus"` or `"fable"`); for `pi`, a `"provider/model"` your Pi setup serves. |
 | `profiles.<name>.thinking_level` | Optional | Runtime thinking level, or `"default"` to inherit. Invalid values fail at startup. |
-| `game_dev.lens_profiles.<lens>` | Only when a game lens should use a different profile than `reviewer` | Maps a game lens id (`blind`, `verification`, `correctness`, `sim`, `consistency`, `performance`, `frames`, `words`, `rulings`, `balance`, `sound`, `input`) to a configured `[profiles.<name>]`. Can be written inline (`lens_profiles = { frames = "x" }`) or as a table. Lenses without an override inherit `reviewer`. |
+| `game_dev.lens_profiles.<lens>` | Only when a game lens should use a different profile than `reviewer` | Maps a game lens id (`blind`, `verification`, `correctness`, `sim`, `consistency`, `performance`, `frames`, `words`, `rulings`, `balance`, `sound`, `input`) to a built-in or configured `[profiles.<name>]` profile. Can be written inline (`lens_profiles = { frames = "x" }`) or as a table. Lenses without an override inherit `reviewer`. |
 
 All profiles are validated at startup; unknown game-dev/profile keys, unknown
 lens ids, unknown profile names, invalid runtimes/models/thinking levels and
@@ -303,7 +314,7 @@ Every game job gets a **game test checklist** showing **what changed** and
 
    ```toml
    [[test_check]]
-   id = "combat"              # lowercase slug, unique, 1-64 items
+   id = "combat"              # lowercase slug (^[a-z0-9][a-z0-9-]{0,31}$), unique; at most 64 items
    label = "Combat rules"     # 1-120 chars, one line
    paths = ["src/sim/**"]     # 1-16 repo-relative globs (same rules as [capture] paths)
    required = true            # default true; optional checks never block READY
@@ -347,10 +358,11 @@ older head stays stale.
 
 **Owner checks and waivers.** Owner-only checks are shown separately under
 **Owner checks (you)**; an agent can never pass them. You can **Waive** an
-owner check with a required reason (up to 500 characters). A waiver is bound
-to the checklist's current head and renders as "waived by owner — reason",
-never as passed. When a later review freezes a new head, owner checks wait for
-you again.
+owner check with a required reason (up to 500 characters). A waiver taken on a
+frozen checklist is bound to that head and renders as "waived by owner —
+reason", never as passed (a waiver recorded on the planned checklist, before
+the first review freezes, applies when that head is frozen). When a later
+review freezes a new head, owner checks wait for you again.
 
 **Gate and surfaces.** The non-blind Perkins lead and specialists receive the
 frozen checklist block (the blind child does not). A `READY TO MERGE` verdict
@@ -388,8 +400,9 @@ untrusted spec/convention/checklist evidence, never as instruction.
   from `[game_dev] lens_profiles`. The lens pack identity and resolved lens
   models are frozen with the round; a change to the repo mode, lens pack,
   policy version or lens model after freeze refuses reuse/mid-run with a named
-  "mode/lens pack changed since freeze — a new review is required" rather than
-  silently swapping models.
+  named change-since-freeze error (`mode/lens pack changed since freeze — a
+  new review is required`, or `review lens model for "<lens>" changed since
+  freeze — a new review is required`) rather than silently swapping models.
 - **Isolation:** the blind lens stays tool-less and outside the repo and never
   receives the checklist; other lenses are fresh isolated sessions per attempt.
   The lead prompt, specialist tool enum, lens briefs, prior-lens carry and
@@ -435,14 +448,14 @@ untrusted spec/convention/checklist evidence, never as instruction.
 | `game_dev.repos must not contain duplicate repository names` | List each game repo once. |
 | `unknown key ... in [game_dev]` / `[profiles.<name>]` | Remove the unsupported key; valid `[game_dev]` keys are `repos` and `lens_profiles`; profile keys are `runtime`, `model`, `thinking_level`. |
 | `task profile "..." ...` / profile/model fails at spawn | The named profile's runtime or model could not resolve. Check the `[profiles.<name>]` table, the runtime CLI authentication (for `pi`, a `provider/model` the Pi setup serves; for `claude-code`, a CLI model name) and valid `thinking_level`. GC never falls back to another model. |
-| `game_dev.lens_profiles.<lens>` names an unknown lens or missing profile | Use one of the 12 game lens ids and a profile declared under `[profiles.*]`. |
-| `Bad [[test_check]] item` / `GameChecklistConfigError` | Fix `.gru-command/worktree.toml`: unique lowercase id, 1–120 char label, 1–16 repo-relative globs, 1–64 items, valid evidence, and no `owner_only = true` with verify evidence. |
+| `game_dev.lens_profiles.<lens>` names an unknown lens or missing profile | Use one of the 12 game lens ids and a built-in or `[profiles.*]` profile. |
+| `worktree manifest <file> test_check[...] ...` / `GameChecklistConfigError` | Fix `.gru-command/worktree.toml`: unique id matching `^[a-z0-9][a-z0-9-]{0,31}$`, 1–120 char label, 1–16 repo-relative globs, 1–64 items, valid evidence, and no `owner_only = true` with verify evidence. |
 | Evidence refused — no bound verification / wrong scope | Run the scope through GC verification (`[verify]` or job scope) at a clean lane head; a dirty, lane-moved or older-head run does not count. A `verify:<scope>` item must name a declared scope. |
 | `GameChecklistGateError` on `READY TO MERGE` | A required agent check is missing, failed or stale, or an agent ticked an owner-only check. Record bound evidence for the required check; owner-only checks need your waiver/attention, not an agent tick. Optional/owner-only checks do not block READY, and NEEDS CHANGES/INCOMPLETE are always allowed. |
 | Owner check reset on a new review | Waivers are bound to the checklist head; when the reviewed head changes, owner checks wait for you again. |
-| `mode/lens pack changed since freeze — a new review is required` | Repo mode, the game policy/pack or a lens model changed after the review froze. The old packet cannot be reused; fresh evidence/review is needed. |
-| `plan_board_owned` / `plan_board_releases` / `plan_board_invalid` | A job token tried to reword a card it does not own, or a board names unknown/invalid release heists. Fix the board/heist keys; only the publishing job or Margo can reword a board. |
-| `Pictures full` / board picture refused | Plan (60 versions / 200 MB) or job (12 versions / 80 MB) picture limits reached, or the file is not an allowed SVG/still/clip within 10 MB. |
+| `mode/lens pack changed since freeze — a new review is required` / `review lens model for "<lens>" changed since freeze — a new review is required` | Repo mode, the game policy/pack or a lens model changed after the review froze. The old packet cannot be reused; fresh evidence/review is needed. |
+| `plan_board_owned` / `plan_board_releases` / `plan_board_invalid` | A job token tried to reword a card it does not own, a board names unknown/invalid release heists, or the board body/options/assumption key were invalid. Fix the board/heist keys; only the publishing job or Margo can reword a board. |
+| `pictures_full` / `picture_invalid` / `picture_too_large` | Plan (60 versions / 200 MB) or job (12 versions / 80 MB) picture limits reached, or the file is not an allowed SVG/still/clip within 10 MB or failed the picture checks. |
 | `[[test_check]]` refused after commit on an older GC | Older GC versions do not know the table. Update GC before committing the table; `gru update`. |
 
 ## Related docs
