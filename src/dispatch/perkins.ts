@@ -1916,8 +1916,11 @@ export interface WaveRunnerOptions {
   readonly spawner: AgentSpawner;
   /** Service-wide paired resident admission; omitted by standalone workflow tests. */
   readonly reserveReviewRound?: (signal: AbortSignal) => Promise<ResidentReviewRound>;
-  /** Stable runtime implementation identity, not a credential or model alias. */
-  readonly reviewRuntimeIdentity?: () => { readonly id: string; readonly version: string };
+  /** Stable runtime implementation identity, not a credential or model alias.
+   * The service's async scan resolves this without blocking the event loop;
+   * shutdown/supersession aborts the passed signal to stop its child scan. */
+  readonly reviewRuntimeIdentity?: (signal: AbortSignal) =>
+    { readonly id: string; readonly version: string } | Promise<{ readonly id: string; readonly version: string }>;
   readonly reviewThinkingLevel?: () => string;
   /** Runtime-owned proof that an interrupted owner has actually ceased. */
   readonly reconcileReviewAgent?: (agentId: string, marker: ReviewOwnerMarker | null) => Promise<boolean>;
@@ -5946,6 +5949,16 @@ export class WaveRunner {
           );
         }
       }
+      // The runtime identity scan may take seconds. Resolve it BEFORE the
+      // late-bound inputs below, so every amendment/CI/verification read
+      // still happens after every await in setup; shutdown/supersession
+      // aborts the in-flight scan through setupSignal.
+      const runtime = await this.opts.reviewRuntimeIdentity?.(setupSignal);
+      if (this.shuttingDown || setupSignal.aborted) {
+        throw setupSignal.reason instanceof ReviewSupersededError
+          ? setupSignal.reason
+          : new Error('Perkins review service shut down during review setup');
+      }
       // Late binding: amendments/CI/verification are read NOW, after every
       // await in setup, so the frozen round carries the newest records. A
       // GitLab merge request is the one input read over the network: once
@@ -5966,7 +5979,6 @@ export class WaveRunner {
           : new Error('Perkins review service shut down during review setup');
       }
       assembleReviewInputs(gitlabMr);
-      const runtime = this.opts.reviewRuntimeIdentity?.();
       const model = input.reviewModel;
       if (input.reviewThinkingLevel !== undefined &&
         input.reviewThinkingLevel !== this.opts.reviewThinkingLevel?.()) {
@@ -7495,6 +7507,7 @@ export class WaveRunner {
           targetSha: review.targetSha,
           baseRefSha: frozenReview.manifest.baseRefSha,
           diffBaseSha: review.diffBaseSha,
+          ...(review.humanText !== undefined ? { humanText: review.humanText } : {}),
           artifactDirectory: review.artifactDirectory,
           reportFile,
           headMoved,
@@ -8177,6 +8190,9 @@ export class WaveRunner {
    * action-required alert; unrelated sweep failures still alert. */
   private async sweepReviewWorktree(worktreeId: string, context: { readonly alreadyNotified?: boolean } = {}): Promise<void> {
     try {
+      // Deliberate classification: this releases a review lane (kind review,
+      // id = round id), never the job's primary lane; the independent
+      // sweep-ack preservation promise guards primary job lanes only.
       const result = await this.opts.worktrees.release({ worktreeId });
       if (result.status === 'paused' && context.alreadyNotified === true) {
         this.log('warn', 'review worktree release paused on live processes; the refusal already escalated', {

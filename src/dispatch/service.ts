@@ -1870,7 +1870,11 @@ export class DispatchService {
   }
 
   /** Release the job's lane (the port's sweep; the manager lane owns the
-   * preserve-first/pause-and-ask mechanics). */
+   * preserve-first/pause-and-ask mechanics). Deliberate classification:
+   * this is an explicit operator release path, so it keeps operator
+   * authority and does not opt into the unattended durable-hold guard (the
+   * same as the plain worktree release route). Only failed-dispatch rollback
+   * below carries the unattended terminal-aware intent. */
   async release(
     jobId: string,
     opts: { confirmKill?: boolean; baseBranch?: string } = {},
@@ -1938,7 +1942,12 @@ export class DispatchService {
 
   private async sweepQuietly(worktreeId: string): Promise<void> {
     try {
-      await this.opts.worktrees.release({ worktreeId });
+      // Failed-dispatch rollback is unattended, but the job may legally
+      // become terminal while dispatch waits (a worker turn, the floor or
+      // the spawner). Carry the terminal-aware intent to the manager's
+      // removal boundary: a terminal held lane is preserved, a nonterminal
+      // rollback is unchanged, and an explicit operator release never opts in.
+      await this.opts.worktrees.release({ worktreeId, respectDurableSweepAckHold: 'terminal-only' });
     } catch (error) {
       this.log('error', 'worktree sweep after failed dispatch also failed', {
         worktreeId,

@@ -107,9 +107,10 @@ getting the right work dispatched to the right hands.
    fallback PASS, an old-head verdict and a clean textual merge are none
    of them that clearance, and no agent merges a PR.
    The owner holds every final PR merge, everywhere, except a pull request
-   that only changes documentation or tests, and, in a repository the
-   owner set to "reviewed", one Perkins passed: GC's service merges those
-   by itself, in code, and the feed says so. A revert GC opens on Undo is
+   that only changes documentation, tests or wording (text people read,
+   confirmed by Perkins), and, in a repository the owner set to "reviewed",
+   one Perkins passed: GC's service merges those by itself, in code, and the
+   feed says so. A revert GC opens on Undo is
    the owner's to merge.
 5. Durable state over clever state. If it is not written down, it did
    not happen.

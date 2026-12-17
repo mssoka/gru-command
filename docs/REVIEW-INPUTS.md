@@ -566,7 +566,9 @@ latest revision → verify → fresh review. The service enforces it centrally.
   boundaries.
 - **Corrective deliveries are verified before review (owner decision 2026-10-09, option A).**
   The first delivery that carries a new work revision owes a passing scheduler verification
-  (`verification.completed` with `ok: true`) on its exact delivered head. A dispatch that
+  (`verification.completed` with `ok: true`) on its exact delivered head. A run whose record
+  carries `lane_moved: true` proves no commit and does not pay the debt; the run before it
+  decides, and a record without the field reads as before. A dispatch that
   carried a correction is such a delivery; a passing run its own turn made on that head already
   counts, because it follows the correction. Any scope the lane
   declares counts. Until that pass exists, the lane stays busy: the blocker carries
@@ -742,8 +744,10 @@ spec with no room for that disclosure refuses the freeze. Explicit no-spec
 rounds keep their mode and are exempt from the section check. The host
 searches the job's COMPLETE `verification.completed` history newest-first in
 bounded pages (no finite per-job lifetime window): the newest run binding
-the frozen target governs, and the explicit absence section is rendered only
-after that search exhausts the history. A read that fails mid-history aborts
+the frozen target governs (a run whose record carries `lane_moved: true` does
+not bind; the run before it decides, and a record without the field reads as
+before), and the explicit absence section is rendered only after that search
+exhausts the history. A read that fails mid-history aborts
 the freeze loudly (no spawn) instead of rendering UNAVAILABLE — unreadable
 evidence is never fabricated absence.
 
@@ -1676,8 +1680,16 @@ completed run records `lane_moved`: the scheduler reads the lane's HEAD again
 when the run ends, the same way as at its start, and the field is `true` when
 it differs. A run that rewrote a tracked file (a formatter, a generated file,
 a lock file) records `tracked_changed: true` and is still evidence: its
-failure counts on the head and on the base. The minion's capture receipt shows
-`lane_moved` too; no other reader of a run changes. The answer names the head and, per scope, `scope`,
+failure counts on the head and on the base. Every reader of a completed run
+treats `lane_moved: true` as no evidence for its commit: the ready gate and the
+pass that clears a failing standing scope skip it, the recorded evidence given
+to Perkins does not bind it, the capture receipt does not promote it to success
+(its refusal names `lane_moved: true`), build reuse remembers no build from a
+run whose lane moved — nor a build whose lane switched away and back while the
+build ran — Silas's follow-through skips it so the run before it decides, and a
+moved run neither pays a corrective verification debt nor settles a protected
+duty; the job's own registered-scope block counts no moved run either. A record
+from before the field existed (no `lane_moved`) reads as before. The answer names the head and, per scope, `scope`,
 `run_id`, `exit_code` and `timed_out`; `retry_authorized` is `false`. A later
 passing run of the same scope on that head clears it. A dirty-tree run is no
 evidence either way. A job's own registered scopes (§2, #665) never block a

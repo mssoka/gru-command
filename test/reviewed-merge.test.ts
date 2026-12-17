@@ -455,7 +455,7 @@ describe('a pull request Perkins passed in a "reviewed" repository', () => {
     const merger = new AutoMerger({
       ledger: r.ledger, notifications: r.center, host: r.host, reviewedHost: r.host, config: () => config, managedRepos: () => ['app'],
       repoNameFor: () => 'app', laneRemote: ORIGINS, judgeReviewed: (input) => ({ ...CODE, head: input.head }),
-      classify: (input) => ({ lowRisk: true, base: input.base, head: input.head, files: [{ path: 'docs/Legal/terms.md', class: 'documentation' }], manifestBlob: null }),
+      classify: (input) => ({ lowRisk: true, base: input.base, head: input.head, files: [{ path: 'docs/Legal/terms.md', class: 'documentation' }], wording: [], manifestBlob: null }),
     });
     await consider(merger, lane, openPull(lane));
     expect(r.host.merges()).toEqual([]);
@@ -541,7 +541,7 @@ describe('a red main branch pauses every automatic merge, and green lifts the pa
       const merger = new AutoMerger({
         ledger: r.ledger, notifications: r.center, host: r.host, reviewedHost: r.host, config: () => config, managedRepos: () => ['app'],
         repoNameFor: () => 'app', laneRemote: ORIGINS, judgeReviewed: (input) => ({ ...CODE, head: input.head }),
-        classify: (input) => ({ lowRisk: true, base: input.base, head: input.head, files: [{ path: 'docs/a.md', class: 'documentation' }], manifestBlob: null }),
+        classify: (input) => ({ lowRisk: true, base: input.base, head: input.head, files: [{ path: 'docs/a.md', class: 'documentation' }], wording: [], manifestBlob: null }),
       });
       await consider(merger, lane, openPull(lane));
       expect(r.host.calls).toEqual([]);
@@ -792,7 +792,7 @@ describe('one at a time: the next merge waits for the checks on GC\'s last one',
     // lifts the stop at once and GC still merges documentation and tests.
     expect(card?.decision?.question).toBe('Should GC start merging by itself in app again?');
     expect(card?.decision?.context).toContain('GC merges nothing there by itself, low-risk pull requests included');
-    expect(card?.detail).toContain('"low-risk" means it merges only documentation and tests there by itself');
+    expect(card?.detail).toContain('"low-risk" means it merges only documentation, tests or text people read (with Perkins\'s confirmation) there by itself');
     expect(card?.detail).not.toContain('for good');
   });
 
@@ -826,7 +826,7 @@ describe('one at a time: the next merge waits for the checks on GC\'s last one',
     await consider(new AutoMerger({
       ledger: r.ledger, notifications: r.center, host: r.host, reviewedHost: r.host, config: () => lowRisk, managedRepos: () => ['app'],
       repoNameFor: () => 'app', laneRemote: ORIGINS,
-      classify: (input) => ({ lowRisk: true, base: input.base, head: input.head, files: [{ path: 'docs/a.md', class: 'documentation' }], manifestBlob: null }),
+      classify: (input) => ({ lowRisk: true, base: input.base, head: input.head, files: [{ path: 'docs/a.md', class: 'documentation' }], wording: [], manifestBlob: null }),
     }), first, openPull(first));
     expect(r.host.merges()).toEqual(['merge #7']);
     const second = seedReady(r.ledger, { jobId: 'job-2', number: 8, head: H2 });
@@ -929,7 +929,7 @@ describe('a stop holds until the owner starts GC again', () => {
     const merger = new AutoMerger({
       ledger: r.ledger, notifications: r.center, host: r.host, reviewedHost: r.host, config: () => config, managedRepos: () => ['app'],
       repoNameFor: () => 'app', laneRemote: ORIGINS, judgeReviewed: (input) => ({ ...CODE, head: input.head }),
-      classify: (input) => ({ lowRisk: true, base: input.base, head: input.head, files: [{ path: 'docs/guide.md', class: 'documentation' }], manifestBlob: null }),
+      classify: (input) => ({ lowRisk: true, base: input.base, head: input.head, files: [{ path: 'docs/guide.md', class: 'documentation' }], wording: [], manifestBlob: null }),
     });
     merger.beginPass();
     const stop = recordStop(r.ledger, r.center, { repo: REPO, repoName: 'app', reason: 'undo', detail: { pull_request: prUrl(1) } });

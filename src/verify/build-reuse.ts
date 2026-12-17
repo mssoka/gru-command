@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { readdirSync, readFileSync, type Dirent } from 'node:fs';
+import { readdirSync, readFileSync, statSync, type Dirent } from 'node:fs';
 import { join } from 'node:path';
 
 /**
@@ -24,7 +24,9 @@ import { join } from 'node:path';
  * {@link inspectReuse}). The proof boundary is the recursive digest of the
  * whole build output tree: every file under `dist/`, by sorted relative
  * path and content digest. Reuse only ever replaces the build step; every
- * gate-specific check still executes and is reported separately.
+ * gate-specific check still executes and is reported separately. A build
+ * from a run whose lane changed commit while it ran — including a lane
+ * switched away and back during the build (#717) — is never remembered.
  *
  * A donor needs only its BUILD step to have passed: the record is taken the
  * moment `npm run build` exits 0, so a run whose later step failed still
@@ -143,6 +145,28 @@ function git(cwd: string, args: readonly string[]): string | null {
   } catch {
     return null;
   }
+}
+
+function pathWitness(path: string): string {
+  try {
+    const stat = statSync(path);
+    return `${String(stat.size)}:${String(stat.mtimeMs)}:${String(stat.ino)}`;
+  } catch {
+    return 'absent';
+  }
+}
+
+/**
+ * A witness of the checkout's HEAD history at one moment (#717): the HEAD
+ * file and the HEAD reflog inside the git dir. Comparing it before and after
+ * a build step catches a lane switched to another commit and back while the
+ * build ran — endpoints alone read the same commit. Null when git cannot
+ * name the git dir, so the caller relies on its endpoint checks.
+ */
+export function headMoveWitness(cwd: string): string | null {
+  const gitDir = git(cwd, ['rev-parse', '--absolute-git-dir']);
+  if (gitDir === null || gitDir === '') return null;
+  return `${pathWitness(join(gitDir, 'HEAD'))}|${pathWitness(join(gitDir, 'logs', 'HEAD'))}`;
 }
 
 function sha(parts: readonly string[]): string {
@@ -313,10 +337,13 @@ export class BuildRecords {
     else this.building.delete(cwd);
   }
 
-  /** Remember a successful build; refuses unprovable states (returns false). */
-  remember(cwd: string, runId: string, after: BuildInputs, leaseHead: string | null): boolean {
+  /** Remember a successful build; refuses unprovable states (returns false).
+   * `moved` is true when the lane's HEAD changed while the build ran (a
+   * switched-away-and-back lane passes the head equality check) or the run
+   * ended with lane_moved: true. */
+  remember(cwd: string, runId: string, after: BuildInputs, leaseHead: string | null, moved = false): boolean {
     this.records.delete(cwd);
-    if (leaseHead === null || after.head !== leaseHead || !after.clean || after.outputs === null) {
+    if (moved || leaseHead === null || after.head !== leaseHead || !after.clean || after.outputs === null) {
       return false;
     }
     this.records.set(cwd, { ...after, runId, cwd });
@@ -329,5 +356,10 @@ export class BuildRecords {
 
   forget(cwd: string): void {
     this.records.delete(cwd);
+  }
+
+  /** Forget only when the stored record belongs to this run (#717). */
+  forgetRun(cwd: string, runId: string): void {
+    if (this.records.get(cwd)?.runId === runId) this.records.delete(cwd);
   }
 }

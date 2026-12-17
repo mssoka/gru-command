@@ -183,6 +183,18 @@ describe('recorded verification evidence', () => {
     expect(renderRecordedVerification(event(passingPayload({ tracked_dirty: true })), TARGET)).toBeNull();
   });
 
+  it('does not bind a run whose lane moved mid-run (#717), and the run before it decides', () => {
+    const moved = seqEvent(8, passingPayload({ run_id: 'moved', lane_moved: true }));
+    expect(renderRecordedVerification(moved, TARGET)).toBeNull();
+    const older = seqEvent(6, passingPayload({ run_id: 'stayed', lane_moved: false }));
+    const unmarked = seqEvent(4, passingPayload({ run_id: 'old-record' }));
+    expect(selectNewestBoundVerification([moved, older, unmarked], TARGET)).toBe(older);
+    expect(renderRecordedVerification(older, TARGET)).toContain('run_id: stayed');
+    // An old record without the field reads as before.
+    expect(renderRecordedVerification(unmarked, TARGET)).toContain('run_id: old-record');
+    expect(selectNewestBoundVerification([moved], TARGET)).toBeNull();
+  });
+
   it('renders failures and timeouts as recorded FAIL evidence', () => {
     const failed = renderRecordedVerification(
       event(passingPayload({ ok: false, exit_code: 3, timed_out: false })),

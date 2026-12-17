@@ -4,7 +4,7 @@ import { lstatSync, readFileSync, readdirSync, realpathSync, statSync } from 'no
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import process from 'node:process';
 
-const PERKINS_POLICY_SHA256 = '6cb9705b6839692681d9cf4c4fa8e7fc54171d2ef7678e74b94629e132d71d38';
+const PERKINS_POLICY_SHA256 = '8c68193fbe9d1a3740056344751b0387c008695e32f65f82f39246e67ef4569d';
 const PERKINS_CANONICAL_SOURCE_SHA256 = 'f38c28ffb10b4e44fa1f87f260a08507bb0a5c8872de2cf47e05a985c5eb92e7';
 const PERKINS_MCP_SERVER_SHA256 = '8c87201f76d5b7d6950c3d0bbeb4ea006af97e84d0852618dfbdd41ee33cb5c3';
 const MAX_VERIFIED_FILE_BYTES = 4 * 1024 * 1024;

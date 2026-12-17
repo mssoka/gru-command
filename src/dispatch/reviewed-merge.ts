@@ -513,7 +513,7 @@ export function postStopCard(
       `Why: ${why}.`,
       ...Object.entries(payload).filter(([key]) => !STOP_PAYLOAD_FIELDS.has(key)).map(([key, value]) => `${key.replaceAll('_', ' ')}: ${String(value)}`),
       'A new line for the repository under [merge.repos] in config.toml (then gru restart) also ends this stop: ' +
-        '"off" means GC merges nothing there by itself; "low-risk" means it merges only documentation and tests there by itself.',
+        '"off" means GC merges nothing there by itself; "low-risk" means it merges only documentation, tests or text people read (with Perkins\'s confirmation) there by itself.',
     ].join('\n'),
     decision: chosen.decision,
   });

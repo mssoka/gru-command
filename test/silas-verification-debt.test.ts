@@ -358,6 +358,52 @@ describe('Silas corrective verification after exact failure dismissals (GH-302)'
     }
   });
 
+  it('a moved run proves no commit: Silas skips it for repair and the run before it decides (#717)', async () => {
+    const ledger = fixture();
+    ledger.addJob({ id: 'job-moved', repo: 'fixture-app', title: 'moved', briefing: 'b' });
+    ledger.setJobStatus('job-moved', 'working');
+    const older = completed(ledger, 'job-moved', 'full', 'real-failure');
+    ledger.appendCustomEvent({ kind: 'verification.completed', jobId: 'job-moved',
+      payload: { ok: true, exit_code: 0, scope: 'full', run_id: 'moved-pass', sha: HEAD, tracked_dirty: false, lane_moved: true } });
+    ledger.appendCustomEvent({ kind: 'verification.completed', jobId: 'job-moved',
+      payload: { ok: false, exit_code: 1, scope: 'full', run_id: 'moved-failure', sha: HEAD, tracked_dirty: false, lane_moved: true } });
+    const result = await digest(ledger);
+    expect(result.verificationFailures.map((row) => row.runId)).toEqual(['real-failure']);
+    expect(result.verificationFailures[0]?.detail).toBe('exit 1');
+    expect(older.payload).toMatchObject({ run_id: 'real-failure', ok: false });
+
+    // With no earlier run, a moved failure starts no repair at all.
+    ledger.addJob({ id: 'job-moved-only', repo: 'fixture-app', title: 'moved only', briefing: 'b' });
+    ledger.setJobStatus('job-moved-only', 'working');
+    ledger.appendCustomEvent({ kind: 'verification.completed', jobId: 'job-moved-only',
+      payload: { ok: false, exit_code: 1, scope: 'full', run_id: 'moved-only', sha: HEAD, tracked_dirty: false, lane_moved: true } });
+    const only = await digest(ledger);
+    expect(only.verificationFailures.filter((row) => row.jobId === 'job-moved-only')).toEqual([]);
+
+    // A moved completion does not answer a timed-out wait on the same head.
+    ledger.addJob({ id: 'job-moved-wait', repo: 'fixture-app', title: 'moved wait', briefing: 'b' });
+    ledger.setJobStatus('job-moved-wait', 'working');
+    ledger.appendCustomEvent({ kind: 'verification.lock-timeout', jobId: 'job-moved-wait',
+      payload: { scope: 'full', request_id: 'req-wait', head: HEAD, wait_ms: 1_000 } });
+    ledger.appendCustomEvent({ kind: 'verification.completed', jobId: 'job-moved-wait',
+      payload: { ok: true, exit_code: 0, scope: 'full', run_id: 'moved-answer', sha: HEAD, tracked_dirty: false, lane_moved: true } });
+    const waiting = await digest(ledger);
+    expect(waiting.verificationWaits.filter((row) => row.jobId === 'job-moved-wait').map((row) => row.requestId)).toEqual(['req-wait']);
+  });
+
+  it('a passing run whose lane moved does not pay a corrective delivery debt (#717)', async () => {
+    const ledger = fixture();
+    correctiveDelivery(ledger);
+    completed(ledger, 'corrective-job', 'full', 'real-failure');
+    expect(ledger.correctiveVerificationDebt('corrective-job')).toEqual({ revision: 3, head: HEAD });
+    ledger.appendCustomEvent({ kind: 'verification.completed', jobId: 'corrective-job',
+      payload: { ok: true, exit_code: 0, scope: 'full', run_id: 'moved-pass', sha: HEAD, tracked_dirty: false, lane_moved: true } });
+    expect(ledger.correctiveVerificationDebt('corrective-job')).toEqual({ revision: 3, head: HEAD });
+    const result = await digest(ledger);
+    expect(result.verificationFailures.map((row) => row.runId)).toEqual(['real-failure']);
+    expect(result.prWithoutReview).toEqual([]);
+  });
+
   it('a dismissal deadline reopens repair through the normal sweep with no new ledger traffic', async () => {
     const ledger = fixture();
     correctiveDelivery(ledger);

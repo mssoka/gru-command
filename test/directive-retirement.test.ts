@@ -3467,6 +3467,11 @@ describe('legacy proven completion without fabricated historical delivery', () =
         expect(() => h.ledger.settleObligation({ obligationId: duty.id, settlement: { kind: 'accepted-evidence', gate: 'adversarial incomplete current review', evidenceEventSeq: evidence.seq, evidenceEventKind: evidence.kind } })).toThrow(/current gate duty/);
       }
       h.db.handle.prepare('UPDATE events SET payload = ? WHERE seq = ?').run(JSON.stringify(originalPayload), evidence.seq);
+      const fullRun = h.ledger.latestJobEvent(f.jobId, 'verification.completed')!;
+      const fullPayload = fullRun.payload as Record<string, unknown>;
+      h.db.handle.prepare('UPDATE events SET payload = ? WHERE seq = ?').run(JSON.stringify({ ...fullPayload, lane_moved: true }), fullRun.seq);
+      expect(() => h.ledger.settleObligation({ obligationId: duty.id, settlement: { kind: 'accepted-evidence', gate: 'moved verification', evidenceEventSeq: evidence.seq, evidenceEventKind: evidence.kind } })).toThrow(/lane_moved/);
+      h.db.handle.prepare('UPDATE events SET payload = ? WHERE seq = ?').run(JSON.stringify(fullPayload), fullRun.seq);
       const readme = join(f.lane.path, 'README.md'); const savedReadme = readFileSync(readme);
       writeFileSync(readme, 'different tracked current bytes');
       expect(() => h.ledger.settleObligation({ obligationId: duty.id, settlement: { kind: 'accepted-evidence', gate: 'dirty candidate', evidenceEventSeq: evidence.seq, evidenceEventKind: evidence.kind } })).toThrow(/dirty/);

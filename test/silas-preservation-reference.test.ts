@@ -431,7 +431,7 @@ describe('the production release ingress consumes the preservation reference (is
       },
       registry: {} as never,
       worktrees: {
-        listWorktrees: () => [{ id: 'job-h1', kind: 'job', status: 'active', branch: 'gru/h1', path: '/tmp/h1' }],
+        listWorktrees: () => [{ id: 'job-h1', jobId: 'job-h1', kind: 'job', status: 'active', branch: 'gru/h1', path: '/tmp/h1' }],
         release,
       } as never,
       dispatch: { recordPr: () => ({ prUrl: null }) },

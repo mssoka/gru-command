@@ -695,7 +695,8 @@ wait on the main thread is still a freeze, and the `git` in `expiredRefs`
 (`src/maintenance/expiry.ts`) had no timeout at all. #705 made the Perkins
 head probe asynchronous; #707 moved the lane cleanup sites and
 `expiredRefs` off the main thread (see *#707: lane cleanup off the event
-loop* below). `reviewDirectoryTree` is still on it.
+loop* below). #713 moved `reviewDirectoryTree` off it (see *#713: review
+build identity off the event loop* below).
 
 ### What #705 changed
 
@@ -781,9 +782,29 @@ What still runs on the main thread during a release, so #707 is not read as
   folder in the repository's git folder) and the part-way path that removes
   a tree git left half removed (`removeLaneRemains`).
 * Outside a release: **lane creation** resolves its base with a bounded
-  fetch on the main thread; the **accept path** of an expired snapshot
-  (`rev-parse`, `update-ref -d`) and **`reviewDirectoryTree`** are on it
-  too.
+  fetch on the main thread, and the **accept path** of an expired snapshot
+  (`rev-parse`, `update-ref -d`) is on it too.
+
+### #713: review build identity off the event loop
+
+The review runtime identity is the same bounded proof over held no-follow
+descriptors: the Python enumerator walks the inherited descriptors, every
+directory and file receipt is checked before and after its read, and every
+selected path and the installed root are re-opened and re-checked before the
+digest is returned. The service now uses `reviewRuntimeVersionAsync`
+(`reviewServiceRuntimeIdentity` awaits it in Perkins round setup). Each
+`reviewDirectoryTree` child is spawned asynchronously with a 20 s timeout and
+32 MB output bound; timeout, output overflow or an abort immediately SIGKILLs
+the child and rejects, and the proof generator unwinds every held descriptor.
+Perkins passes its setup abort signal through the identity callback, so a
+shutdown or supersession stops an in-flight scan instead of waiting out its
+budget. (`reviewDirectoryTreeSync` keeps the blocking `spawnSync` driver for
+the deterministic race-seam tests; its timeout keeps Node's default SIGTERM.)
+After the child returns, parsing its bounded listing and (on macOS) the
+selected-file reads and hashing still run synchronously; the 12.6 s walk was
+the child scan. The identity is not cached: a cheap unchanged-build key could
+miss changed bytes. On Linux the proof pass has no child scan and its
+synchronous file reads are unchanged.
 
 ### At the next freeze
 

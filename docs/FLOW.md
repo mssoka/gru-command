@@ -421,9 +421,9 @@ modify implementation code; every gate decision is the host's. The fallback
 never records a Perkins verdict and never moves merge authority: only
 required final CI plus an exact-head Perkins READY can authorize a final
 PR merge, and the owner performs every final PR merge, everywhere — this
-repository included — except a low-risk pull request (documentation or
-tests only), and in a repository the owner set to `"reviewed"` one Perkins
-passed, that GC's service merges by itself, in code
+repository included — except a low-risk pull request (documentation, tests
+or text people read that Perkins confirmed), and in a repository the owner
+set to `"reviewed"` one Perkins passed, that GC's service merges by itself, in code
 ([CONFIG.md](./CONFIG.md), "Automatic merging" and "Merging code Perkins
 passed"); no agent merges. A failed pre-flight is never a silent downgrade — the failed
 legs, their remediations, and both recovery options (restore the exact retained
@@ -626,7 +626,9 @@ verification budget.
   frames (text, in order) are exactly the run's recorded
   `output_bytes`/`output_sha256`; the receipt states both as
   `captured_output_bytes`/`captured_output_sha256`, so a gap can never be
-  promoted.
+  promoted. A completed run whose `lane_moved` is true proves no commit and is
+  refused (exit 1) with that reason; an old receipt without the field reads as
+  before.
   Connecting and receiving the response headers are bounded (60 s,
   #389). A headers timeout does NOT abandon an accepted request: `run`
   re-submits the same `request_id` and body, the scheduler attaches it to
@@ -664,7 +666,9 @@ verification budget.
   during that build whose own build step comes after it finished may
   inherit it — its inputs are proven identical at that moment (#360 R5-B9).
   A dist tree holding a link or any non-regular entry is no output proof
-  (`outputs-missing`).
+  (`outputs-missing`). A build from a run whose lane moved while it ran — including
+  a lane switched away and back during the build, read from the lane's HEAD
+  history around the build — is never kept for reuse (#717).
 - **Project harness budgets compose with the run budget.** A repo may
   classify process-heavy integration files with their own finite ceilings
   and a smaller worker cap (gru-command: 120s and two workers, see
@@ -683,7 +687,11 @@ verification budget.
   scheduler's shutdown ended says so (`ended_by_shutdown: true`), and
   every run says whether the lane's HEAD moved to another commit while it
   ran (`lane_moved`, read again when it ends) and whether its tracked tree
-  changed (`tracked_changed`, on record only). Review
+  changed (`tracked_changed`, on record only). A run with `lane_moved: true`
+  proves no commit: the review ready gate, Perkins's recorded evidence, the
+  capture receipt's success predicate, build reuse, Silas's follow-through,
+  corrective verification debt and the job-scope block all ignore it, so the
+  run before it decides; an old record without the field reads as before. Review
   consumes the RECORDED run: when a completed run binds to the exact
   frozen review target SHA (clean tracked tree), the host freezes a
   clearly-delimited evidence block into the review spec context, so the
@@ -1138,10 +1146,11 @@ the judgment; the dispatch surface is the mechanical hand.
   opens no second turn for it; a hold recorded through
   `POST /api/decisions` (issue #218) with a matching basis defers the
   wake to the hold's recheck instead.
-  **Automatic merging (#702).** After a lane's signals, the same pass
+  **Automatic merging (#702, wording #711).** After a lane's signals, the same pass
   considers its open pull request once Perkins is READY on the exact head:
-  a pull request that only changes documentation or tests, on
-  every condition [CONFIG.md](./CONFIG.md) ("Automatic merging") names, is
+  a pull request that only changes documentation, tests or wording (text
+  people read, confirmed by Perkins in its verdict), on every condition
+  [CONFIG.md](./CONFIG.md) ("Automatic merging") names, is
   merged by the service with a merge commit naming that head
   (`PUT …/pulls/{n}/merge`, `sha` = the head), at most one per repository
   per pass, inside the same call budget. Each head is decided once and

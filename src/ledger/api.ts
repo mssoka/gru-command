@@ -2198,7 +2198,9 @@ export class LedgerApi {
    * counted per scope and recorded revision (clean passes, failures, runs on
    * a dirty tree) with the newest run of each group: one grouped query over
    * every such run, never a window of rows, and SQLite picks the fields out of
-   * each event, so no payload is copied into the process. */
+   * each event, so no payload is copied into the process. A run whose lane
+   * moved while it ran (#717) proves no commit and is skipped; the run before
+   * it decides, and an old record without the field still counts. */
   jobScopeRunSummaries(jobId: string, sha: string, scopes: readonly string[]): readonly JobScopeRunSummary[] {
     const names = [...new Set(scopes)];
     if (names.length === 0) return [];
@@ -2213,6 +2215,7 @@ export class LedgerApi {
                   MAX(seq) AS last_seq
                 FROM events WHERE job_id = ? AND kind = ? AND ${field('sha')} = ?
                   AND ${field('scope')} IN (${names.map(() => '?').join(', ')})
+                  AND ${field('lane_moved')} IS NOT 1
                 GROUP BY ${field('scope')}, ${field('job_scope_revision')}`)
       .all(jobId, VERIFICATION_KIND, sha, ...names) as Row[];
     const last = this.db.prepare(`SELECT ts, ${field('run_id')} AS run_id, ${field('ok')} AS ok, ${field('exit_code')} AS exit_code,
@@ -3025,7 +3028,10 @@ export class LedgerApi {
 
   /** The newest event per (kind, scope) for a job. The verification
    * follow-through reduction rides this so an unresolved scope can never
-   * age out behind newer traffic from other scopes (no newest-N window). */
+   * age out behind newer traffic from other scopes (no newest-N window).
+   * #717: a `verification.completed` record carrying `lane_moved: true`
+   * proves no commit and is skipped, so the run before it is the newest
+   * evidence; an old record without the field reads as before. */
   latestJobEventsByPayloadScope(
     jobId: string,
     kinds: readonly string[],
@@ -3042,6 +3048,7 @@ export class LedgerApi {
           WHERE e.seq IN (
             SELECT MAX(s.seq) FROM events s
              WHERE s.job_id = ? AND s.kind IN (${placeholders})
+               AND json_extract(s.payload, '$.lane_moved') IS NOT 1
              GROUP BY s.kind, json_extract(s.payload, '$.scope')
           )
           ORDER BY e.seq DESC`,
@@ -3053,12 +3060,16 @@ export class LedgerApi {
   /** Does a job event of one of these kinds exist after `sinceSeq` with
    * EXACT payload key/value matches for every pair? The identity check for
    * retirement fences: a matching fingerprint/head/scope/request is found
-   * no matter how much newer same-kind traffic carries other identities. */
+   * no matter how much newer same-kind traffic carries other identities.
+   * With `ignoreLaneMoved`, a `verification.completed` record carrying
+   * `lane_moved: true` proves no commit and does not match (#717); an old
+   * record without the field still matches. */
   hasJobEventWithPayloadValues(
     jobId: string,
     kinds: readonly string[],
     values: readonly { readonly key: string; readonly value: string }[],
     sinceSeq: number,
+    ignoreLaneMoved = false,
   ): boolean {
     if (kinds.length === 0) throw new Error('hasJobEventWithPayloadValues requires at least one kind');
     if (values.length === 0) throw new Error('hasJobEventWithPayloadValues requires at least one payload match');
@@ -3066,10 +3077,13 @@ export class LedgerApi {
     const matches = values.map(() => `json_extract(payload, '$.' || ?) = ?`).join(' AND ');
     const params: unknown[] = [jobId, ...(kinds as string[]), sinceSeq];
     for (const { key, value } of values) params.push(key, value);
+    const laneMovedClause = ignoreLaneMoved
+      ? " AND NOT (kind = 'verification.completed' AND json_extract(payload, '$.lane_moved') IS 1)"
+      : '';
     const row = this.db
       .prepare(
         `SELECT 1 AS found FROM events
-          WHERE job_id = ? AND kind IN (${placeholders}) AND seq > ? AND ${matches}
+          WHERE job_id = ? AND kind IN (${placeholders}) AND seq > ? AND ${matches}${laneMovedClause}
           LIMIT 1`,
       )
       .get(...(params as never[])) as Row | undefined;
@@ -4343,16 +4357,20 @@ export class LedgerApi {
          AND json_extract(payload, '$.version') = ?`,
     ).get(jobId, revision) as { seq: number | null } | undefined)?.seq ?? 0;
     // The LATEST clean run decides: a later failure on the same head
-    // re-fences review even after an earlier pass.
+    // re-fences review even after an earlier pass. A run whose lane moved
+    // while it ran (#717) proves no commit and is skipped; an old record
+    // without the field still decides as before.
     const latest = (head !== null
       ? this.db.prepare(
         `SELECT json_extract(payload, '$.ok') AS ok FROM events WHERE job_id = ? AND kind = 'verification.completed'
            AND json_extract(payload, '$.sha') = ? AND seq > ?
-           AND COALESCE(json_extract(payload, '$.tracked_dirty'), 0) != 1 ORDER BY seq DESC LIMIT 1`,
+           AND COALESCE(json_extract(payload, '$.tracked_dirty'), 0) != 1
+           AND json_extract(payload, '$.lane_moved') IS NOT 1 ORDER BY seq DESC LIMIT 1`,
       ).get(jobId, head, amendmentSeq)
       : this.db.prepare(
         `SELECT json_extract(payload, '$.ok') AS ok FROM events WHERE job_id = ? AND kind = 'verification.completed'
-           AND seq > ? AND COALESCE(json_extract(payload, '$.tracked_dirty'), 0) != 1 ORDER BY seq DESC LIMIT 1`,
+           AND seq > ? AND COALESCE(json_extract(payload, '$.tracked_dirty'), 0) != 1
+           AND json_extract(payload, '$.lane_moved') IS NOT 1 ORDER BY seq DESC LIMIT 1`,
       ).get(jobId, newest.seq)) as { ok: number | null } | undefined;
     return latest?.ok === 1 ? null : { revision, head };
   }
@@ -8668,6 +8686,7 @@ export class LedgerApi {
     const terminals = events.filter((event) => ['verification.completed', 'verification.reconciled', 'verification.no-start', 'verification.stale-released', 'verification.lock-timeout', 'verification.cancelled'].includes(event.kind) && !completedReadback(event));
     const terminal = terminals[0]; const start = starts[0]; const run = terminal?.payload as Record<string, unknown> | undefined;
     const started = start?.payload as Record<string, unknown> | undefined;
+    if (run?.['lane_moved'] === true) refuse('newest full scheduler verification run moved to another commit while it ran (lane_moved: true) — run it again on the current head');
     if (starts.length !== 1 || terminals.length !== 1 || terminal?.kind !== 'verification.completed' || start!.seq <= requested.seq || terminal.seq <= start!.seq || terminal.seq >= evidenceSeq || !Number.isSafeInteger(started?.['pid']) || Number(started?.['pid']) <= 0 || started === undefined || !recordsCommand(started['command'], command) || started['cwd'] !== lane.path || started['sha'] !== facts!.sha || run === undefined || !recordsCommand(run['command'], command) || run['scope'] !== 'full' || run['cwd'] !== lane.path || run['sha'] !== facts!.sha || run['tracked_dirty'] !== false || run['ok'] !== true || run['exit_code'] !== 0 || run['signal'] !== null || run['error'] !== null || run['timed_out'] !== false || !Number.isSafeInteger(run['output_bytes']) || Number(run['output_bytes']) < 0 || typeof run['output_sha256'] !== 'string' || !/^[0-9a-f]{64}$/.test(run['output_sha256'])) refuse('newest full scheduler start/terminal/output capture is incomplete, failed or UNKNOWN');
     const round = this.listRounds(row.jobId).at(-1);
     const review = citedReview;
@@ -14616,6 +14635,20 @@ export class LedgerApi {
     return (this.db.prepare(sql).all(...(params as never[]), limit, offset) as Row[]).map((row) =>
       this.decisionFromRow(row),
     );
+  }
+
+  /** Find any indefinite sweep-ack hold on one exact job/status basis.
+   * This is independent of newest-decision coverage. The existing
+   * (subject, cleared_at) index restricts one pass to this subject; no
+   * ordering or repeated OFFSET sort is needed because any qualifying hold
+   * is sufficient. SQLite matches the signal as an array element. */
+  findDurableSweepAckDecision(opts: { subject: string; basis: string }): DecisionRecord | null {
+    const row = this.db.prepare(`SELECT d.* FROM decisions AS d
+      WHERE d.subject = ? AND d.cleared_at IS NULL AND d.decision = 'hold'
+        AND d.recheck_at IS NULL AND (d.basis_fingerprint IS NULL OR d.basis_fingerprint = ?)
+        AND EXISTS (SELECT 1 FROM json_each(d.covers) AS signal WHERE signal.value = 'sweep-ack')
+      LIMIT 1`).get(opts.subject, opts.basis) as Row | undefined;
+    return row === undefined ? null : this.decisionFromRow(row);
   }
 
   /** Count decisions (`activeOnly` = not cleared) — the board pairs its

@@ -7,9 +7,11 @@ import { hasLineUnsafe, lineSafeLiteral, shownText } from '../dispatch/line-safe
  * 2026-09-22). The tests lens must weigh a HOST-RECORDED run — the
  * project's own verify command executed by the scheduler inside the lane
  * worktree, under the global budget — instead of a report pasted into a
- * finding. Only a completed run whose SHA matches the frozen review target
- * AND whose tree was clean at run start binds; anything else is not
- * evidence for this review and renders as absent.
+ * finding. Only a completed run whose SHA matches the frozen review target,
+ * whose tree was clean at run start, and whose lane did not move to another
+ * commit while it ran (`lane_moved` not true) binds; anything else is not
+ * evidence for this review and renders as absent. A record from before
+ * `lane_moved` existed reads as before.
  */
 
 export const VERIFICATION_COMPLETED_EVENT = 'verification.completed';
@@ -77,8 +79,11 @@ export function renderRecordedVerification(
   const command = str(payload['command']);
   if (sha === null || sha !== targetSha || scope === null || command === null) return null;
   // A dirty tracked tree is not the frozen commit — a passing run over it
-  // proves nothing about the reviewed bytes.
+  // proves nothing about the reviewed bytes. A lane that moved to another
+  // commit while the run went on (#717) proves no one commit either, so the
+  // run before it decides; an old record without the field is unaffected.
   if (payload['tracked_dirty'] === true) return null;
+  if (payload['lane_moved'] === true) return null;
 
   const timedOut = payload['timed_out'] === true;
   const ok = payload['ok'] === true;

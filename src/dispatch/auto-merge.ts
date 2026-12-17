@@ -28,7 +28,7 @@ import {
   type RepoRef,
   type TrackedLane,
 } from './github-poll.js';
-import { classCounts, classifyLowRiskChange, LOW_RISK_REFUSAL_TEXT, type LowRiskFile, type LowRiskInput, type LowRiskJudgement } from './low-risk.js';
+import { classCounts, classifyLowRiskChange, LOW_RISK_REFUSAL_TEXT, type LowRiskFile, type LowRiskInput, type LowRiskJudgement, type WordingChange } from './low-risk.js';
 import { judgeReviewedChange, REVIEWED_REFUSAL_TEXT, reviewedRefusalWhy, type ReviewedFile, type ReviewedInput, type ReviewedJudgement } from './reviewed-change.js';
 import {
   AUTO_MERGE_HELD_EVENT,
@@ -79,8 +79,11 @@ type Log = (level: LogLevel, msg: string, fields?: Record<string, unknown>) => v
 /**
  * Automatic merging of low-risk pull requests (issue #702; owner ruling
  * 2026-12-16): on by default, per repository in GC's config, for changes
- * that only touch documentation or tests. The SERVICE merges, in
- * code; no model decides that a change is low-risk.
+ * that only touch documentation, tests, or wording (changed sentences in
+ * quoted strings). The mechanical classifier is a first filter; a wording
+ * change ALSO needs Perkins's verdict to confirm the exact changed strings
+ * are only shown to people (#711). The SERVICE merges, in code; no model
+ * decides that a change is low-risk.
  *
  * It rides the GitHub signal poll: once Perkins is READY on a lane's exact
  * pull-request head H, this step decides that head once. It either merges
@@ -162,6 +165,7 @@ export type AutoMergeLeftReason =
   | 'ci_failed'
   | 'changes_requested'
   | 'not_low_risk'
+  | 'wording_unconfirmed'
   | 'behind_base'
   | 'kept_for_owner'
   | 'still_waiting'
@@ -188,7 +192,8 @@ export const AUTO_MERGE_REASON_TEXT: Readonly<Record<AutoMergeLeftReason, string
   no_ci: 'no check ran and passed on this commit',
   ci_failed: 'a check failed on this commit',
   changes_requested: 'a reviewer asked for changes',
-  not_low_risk: 'it changes more than documentation or tests',
+  not_low_risk: 'it changes more than documentation, tests or wording',
+  wording_unconfirmed: 'it changes text in a string that Perkins did not confirm is only shown to people',
   behind_base:
     'the main branch moved on since Perkins passed it, so it waits until its branch is updated and Perkins and CI pass it again',
   kept_for_owner: 'it changes something that always waits for you',
@@ -438,6 +443,80 @@ function payloadOf(event: EventRecord | null): Readonly<Record<string, unknown>>
 }
 
 const FULL_SHA = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/u;
+const SHA256_HEX = /^[0-9a-f]{64}$/u;
+
+/** Canonical key of one changed string: exact path, line and contents. */
+function wordingChangeKey(change: WordingChange): string {
+  return `${change.path}\0${change.line}\0${change.before}\0${change.after}`;
+}
+
+/** Compare the mechanical first filter's changed strings with Perkins's
+ * confirmed list as multisets: order-independent, duplicates counted. */
+function compareWordingLists(expected: readonly WordingChange[], confirmed: readonly WordingChange[]): 'ok' | 'incomplete' | 'disagree' {
+  const remaining = new Map<string, number>();
+  for (const change of confirmed) {
+    const key = wordingChangeKey(change);
+    remaining.set(key, (remaining.get(key) ?? 0) + 1);
+  }
+  let missing = false;
+  for (const change of expected) {
+    const key = wordingChangeKey(change);
+    const count = remaining.get(key) ?? 0;
+    if (count === 0) missing = true;
+    else remaining.set(key, count - 1);
+  }
+  const extra = [...remaining.values()].some((count) => count > 0);
+  if (missing && !extra) return 'incomplete';
+  if (missing || extra) return 'disagree';
+  return 'ok';
+}
+
+/** Why Perkins's wording confirmation cannot authorize a low-risk merge, or
+ * null when none is needed or the mechanical list and verdict agree exactly
+ * (#711). The confirmation must be bound to the exact head, the merge base
+ * the change was judged against, and the frozen diff/spec hashes. The head
+ * and base are re-checked here; the diff/spec hashes are shape-checked only
+ * because the ledger writer copies them from the frozen manifest (`whole.ts`
+ * -> `perkins.ts`). Whether a listed string is truly only shown to people is
+ * Perkins's judgment: GC checks list completeness and binding, not semantics
+ * (the pinned policy forbids queries, compared text, keys and model
+ * instructions). */
+function wordingConfirmationProblem(
+  ledger: Pick<LedgerApi, 'listRounds' | 'latestRoundEvent'>,
+  jobId: string,
+  head: string,
+  mergeBase: string,
+  expected: readonly WordingChange[],
+): string | null {
+  const round = ledger.listRounds(jobId).at(-1);
+  const review = round === undefined ? null : ledger.latestRoundEvent(round.id, 'round.perkins-review');
+  const payload = payloadOf(review);
+  const raw = payload?.['humanText'];
+  if (raw === undefined) return expected.length > 0 ? 'missing' : null;
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return 'malformed';
+  const block = raw as Readonly<Record<string, unknown>>;
+  const target = block['targetSha'];
+  if (typeof target !== 'string' || target.trim().toLowerCase() !== head.toLowerCase()) return 'other_commit';
+  const diffBase = block['diffBaseSha'];
+  if (typeof diffBase !== 'string' || diffBase.trim().toLowerCase() !== mergeBase.toLowerCase()) return 'other_diff_base';
+  const diffSha = block['diffSha256'];
+  const specSha = block['specSha256'];
+  if (typeof diffSha !== 'string' || !SHA256_HEX.test(diffSha) || typeof specSha !== 'string' || !SHA256_HEX.test(specSha)) return 'missing_frozen_binding';
+  const strings = block['strings'];
+  if (!Array.isArray(strings)) return 'malformed';
+  const confirmed: WordingChange[] = [];
+  for (const entry of strings) {
+    if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) return 'malformed';
+    const value = entry as Readonly<Record<string, unknown>>;
+    if (Object.keys(value).sort().join('\0') !== ['after', 'before', 'line', 'path'].sort().join('\0')) return 'malformed';
+    const { path, line, before, after } = value;
+    if (typeof path !== 'string' || !Number.isSafeInteger(line) || typeof before !== 'string' || typeof after !== 'string') return 'malformed';
+    confirmed.push({ path, line: Number(line), before, after });
+  }
+  if (expected.length === 0) return confirmed.length === 0 ? null : 'disagree';
+  const comparison = compareWordingLists(expected, confirmed);
+  return comparison === 'ok' ? null : comparison;
+}
 
 /** Whether the newest review round of `jobId` is a complete whole-change
  * Perkins READY on exactly `head`: approved and posted, READY TO MERGE with
@@ -515,8 +594,12 @@ function reviewedFilesRecord(files: readonly ReviewedFile[]): Readonly<Record<st
 }
 
 function describeClasses(files: readonly MergedFile[]): string {
-  const counts = { documentation: files.filter((file) => file.label === 'documentation').length, test: files.filter((file) => file.label === 'test').length };
-  const parts = (['documentation', 'test'] as const)
+  const counts = {
+    documentation: files.filter((file) => file.label === 'documentation').length,
+    test: files.filter((file) => file.label === 'test').length,
+    wording: files.filter((file) => file.label === 'wording').length,
+  };
+  const parts = (['documentation', 'test', 'wording'] as const)
     .filter((name) => counts[name] > 0)
     .map((name) => (name === 'test' ? 'tests' : name));
   const listed = parts.length <= 1 ? parts.join('') : `${parts.slice(0, -1).join(', ')} and ${parts.at(-1)!}`;
@@ -556,9 +639,10 @@ export function managedRepoNameResolver(workspaceRoot: string, names: () => read
 /** The card's typed decision: leave automatic merging on, or turn it off. */
 export function autoMergeOnDecision(): NotificationDecision {
   return {
-    question: 'Should GC merge pull requests that only change documentation or tests by itself?',
+    question: 'Should GC merge pull requests that only change documentation, tests or text people read by itself?',
     context:
       'GC can now merge such a pull request by itself once Perkins approved it and its checks passed. ' +
+      'Text inside code merges only when Perkins confirms every changed string is only shown to people. ' +
       'Everything else still waits for you, and GC starts 24 hours after the board first shows you this card unless you answer first.',
     recommendation: 'Leave it on: these changes carry little risk, and every automatic merge shows in the feed with a link.',
     recommendedOption: AUTO_MERGE_KEEP_ON,
@@ -847,8 +931,31 @@ export class AutoMerger implements AutoMergeStep {
       if (held !== undefined) {
         return leave('kept_for_owner', { why: REVIEWED_REFUSAL_TEXT.owner_wait_path, refusal: 'owner_wait_path', path: held.path, merge_base: mergeBase });
       }
+      // Wording is never accepted on the mechanical first filter alone
+      // (#711): Perkins's verdict must list the exact same changed strings,
+      // bound to this head and frozen review, or the head waits for the owner.
+      const wording = judgement.wording;
+      if (!Array.isArray(wording)) throw new Error('automatic merge: the low-risk classifier returned no wording list');
+      const wordingFileCount = judgement.files.filter((file) => file.class === 'wording').length;
+      if (wordingFileCount > 0 && wording.length === 0) {
+        throw new Error('automatic merge: the low-risk classifier marked a file as wording but returned no changed strings');
+      }
+      if (wordingFileCount === 0 && wording.length > 0) {
+        throw new Error('automatic merge: the low-risk classifier returned changed strings but no wording file');
+      }
+      const wordingProblem = wordingConfirmationProblem(this.ledger, lane.jobId, head, mergeBase, wording);
+      if (wordingProblem !== null) {
+        return leave('wording_unconfirmed', { wording_problem: wordingProblem, wording_strings: wording.length, merge_base: mergeBase });
+      }
+      const wordingDigest = wording.length === 0 ? null : createHash('sha256')
+        .update(wording.map((change) => `${wordingChangeKey(change)}\0`).join(''))
+        .digest('hex');
       files = judgement.files.map(lowRiskFileView);
-      record = { ...filesRecord(judgement.files), manifest_blob: judgement.manifestBlob };
+      record = {
+        ...filesRecord(judgement.files),
+        ...(wording.length > 0 ? { wording_count: wording.length, wording_sha256: wordingDigest, human_text_confirmed: true } : {}),
+        manifest_blob: judgement.manifestBlob,
+      };
     }
     // The merge call is the one request that must not be cut off by the
     // budget after its record is written: without room for it, wait.
@@ -959,7 +1066,7 @@ export class AutoMerger implements AutoMergeStep {
       jobId: lane.jobId,
       payload: { head, pr: pr.number, url: pr.url, repo: repoFullName(lane.repo), reason, why: AUTO_MERGE_REASON_TEXT[reason], ...extra },
     });
-    if (files !== null || reason === 'outcome_unknown' || reason === 'behind_base' || reason === 'kept_for_owner') {
+    if (files !== null || reason === 'outcome_unknown' || reason === 'behind_base' || reason === 'kept_for_owner' || reason === 'wording_unconfirmed') {
       const behind = reason === 'behind_base';
       this.notifications.post({
         id: `${AUTO_MERGE_LEFT_NOTICE}:${lane.jobId}:${head}`,

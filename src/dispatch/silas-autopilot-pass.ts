@@ -13,7 +13,7 @@
  */
 import type { SilasAutopilotConfig } from '../config.js';
 import type { LogLevel } from '../logger.js';
-import { DeliveredPrRotation, RefusedCalls, runSilasAutopilot, type AutopilotLedger, type SilasAutopilotOps } from './silas-autopilot.js';
+import { DeliveredPrRotation, RefusedCalls, SweepAckRotation, runSilasAutopilot, type AutopilotLedger, type SilasAutopilotOps } from './silas-autopilot.js';
 import type { DeterministicPassHook, DeterministicPassResult, SilasOpsDigest } from './silas-driver.js';
 
 type Log = (level: LogLevel, msg: string, fields?: Record<string, unknown>) => void;
@@ -60,6 +60,7 @@ export function createSilasAutopilotHook(deps: SilasAutopilotPassDeps): Determin
   // Kept for the service's life, so an unfinished call waits across passes.
   const refusedCalls = new RefusedCalls(deps.now);
   const deliveredPrRotation = new DeliveredPrRotation();
+  const sweepAckRotation = new SweepAckRotation();
   return async (context) => {
     if (!deps.config.enabled) return { ok: true, autopilot: { enabled: false } };
     try {
@@ -71,6 +72,7 @@ export function createSilasAutopilotHook(deps: SilasAutopilotPassDeps): Determin
         ops: deps.ops,
         refusedCalls,
         deliveredPrRotation,
+        sweepAckRotation,
         ...(deps.log === undefined ? {} : { log: deps.log }),
       });
       return {
