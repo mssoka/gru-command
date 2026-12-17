@@ -266,8 +266,11 @@ lens model). A software repository gets none of those instructions, checklist
 items, lenses or extra reads, and the mode lookup is cached from the loaded
 config, so software paths do no extra queries or disk reads.
 
-Task profiles are config-driven bindings under `[profiles.<name>]`, each a
-complete runtime/model/thinking binding. Built-in defaults for game work are:
+Task profiles are config-driven bindings under `[game_dev.profiles.<name>]`,
+each a complete runtime/model/thinking binding. They are game-dev only: the
+decision provider profiles under `[decisions.providers.<name>]` (and the
+surfaces that route to them under `[decisions.surfaces]`) are unrelated and
+keep their names. Built-in defaults for game work are:
 
 | Profile | Runtime | Model | Used for |
 |---|---|---|---|
@@ -282,14 +285,19 @@ claude-code CLI model name, or for `pi` a `"provider/model"` that your Pi
 setup serves, for example `"my-provider/my-model"`). `thinking_level` is
 optional and must be valid for the chosen runtime or `"default"`. Invalid
 profiles fail at startup. An owner can override a built-in profile (for
-example `designer` on `pi` with an explicit provider/model) or add a new one:
+example `designer` on `pi` with an explicit provider/model) or add a new one;
+a config regeneration preserves active `[game_dev.profiles.<name>]` overrides
+and custom profiles:
 
 ```toml
-[profiles.designer]
+[game_dev.profiles.designer]
 runtime = "pi"
 model = "my-provider/my-model"
 thinking_level = "high"
 ```
+
+A top-level `[profiles.<name>]` table is refused at startup with a message
+pointing at `[game_dev.profiles.<name>]`.
 
 The resolved runtime, model and thinking level are chosen once when a heist's
 job is dispatched and recorded with it; resume, retry and supervisor restarts
@@ -303,8 +311,9 @@ Game review lenses use the `reviewer` profile by default. A per-lens override
 may name any configured profile, and is validated at config load against the
 game lens ids (`blind`, `verification`, `correctness`, `sim`, `consistency`,
 `performance`, `frames`, `words`, `rulings`, `balance`, `sound`, `input`) and
-`[profiles.*]`. Write it either inline or as a `[game_dev.lens_profiles]`
-table; a config regeneration preserves an active one:
+`[game_dev.profiles.<name>]`. Write it either inline or as a
+`[game_dev.lens_profiles]` table; a config regeneration preserves an active
+one:
 
 ```toml
 [game_dev]
@@ -316,11 +325,11 @@ lens_profiles = { frames = "art-reviewer", sound = "audio-reviewer" }
 # frames = "art-reviewer"
 # sound = "audio-reviewer"
 
-[profiles.art-reviewer]
+[game_dev.profiles.art-reviewer]
 runtime = "claude-code"
 model = "opus"
 
-[profiles.audio-reviewer]
+[game_dev.profiles.audio-reviewer]
 runtime = "pi"
 model = "my-provider/my-model"
 ```
@@ -459,7 +468,9 @@ that neither v1.0.0's file, nor an upgrade's list, nor the short list of
 settings never added (`never-added.txt`, each with its reason) holds, and
 when an upgrade's list no longer matches the digest the test pins for it. Refresh that digest only for an upgrade
 that is in no release yet. Upgrade 2 covers what the generator wrote by
-then that a file it generated since v1.0.0 can lack.
+then that a file it generated since v1.0.0 can lack. Upgrade 3 covers
+game-dev mode and its nested task profiles (`[game_dev]` and
+`[game_dev.profiles.*]`).
 
 ## Schema
 
@@ -614,15 +625,16 @@ default = "default"
 # For example, with a managed repository named my-game:
 # repos = ["my-game"]
 
-# Task profiles for game-dev work: runtime "claude-code" or "pi"; model is a runtime reference
+# Task profiles for game-dev work only: runtime "claude-code" or "pi"; model is a runtime reference
 # ("default" inherits the runtime/role default). For pi, model must name a provider/model your Pi setup
 # serves (for example "my-provider/my-model"); claude-code takes a CLI model name. thinking_level is
-# optional. A [profiles.<name>] table replaces the built-in profile of that name or adds a new one.
+# optional. A [game_dev.profiles.<name>] table replaces the built-in profile of that name or adds a new one.
 # Built-ins: designer (claude-code/fable), engineer (claude-code/opus), reviewer
 # (claude-code/opus, the default game review lens model), quick (claude-code/sonnet).
+# Decision provider profiles are unrelated: decisions.providers.<name> and decisions.surfaces (see below).
 # For example, these are the built-in designer values (an explicit thinking_level of "default"
 # is the same as leaving it out); uncomment to pin them or edit them:
-# [profiles.designer]
+# [game_dev.profiles.designer]
 # runtime = "claude-code"
 # model = "fable"
 # thinking_level = "default"
@@ -1237,9 +1249,10 @@ example.
 | Duplicate managed name | `managed_repos must not contain duplicate repository names` |
 | Unknown game repository | `game_dev.repos names "x", which is not in managed_repos` |
 | Duplicate game repository | `game_dev.repos must not contain duplicate repository names` |
-| Invalid task profile | `profiles.designer.runtime` / `model` / `thinking_level` names the missing or invalid field and its valid values |
-| Unknown game-dev/profile key | `unknown key` names the unsupported field in `[game_dev]` or `[profiles.<name>]` |
-| Unknown game review lens/profile | `game_dev.lens_profiles.<lens>` names the unknown lens or the missing `[profiles.<name>]` |
+| Invalid task profile | `game_dev.profiles.designer.runtime` / `model` / `thinking_level` names the missing or invalid field and its valid values |
+| Top-level `[profiles.<name>]` | `top-level [profiles] is not a valid config section` shows the matching `[game_dev.profiles.<name>]` table |
+| Unknown game-dev/profile key | `unknown key` names the unsupported field in `[game_dev]` or `[game_dev.profiles.<name>]` |
+| Unknown game review lens/profile | `game_dev.lens_profiles.<lens>` names the unknown lens or the missing `[game_dev.profiles.<name>]` |
 | Invalid profile name | `profile name` names the allowed lowercase/underscore/dash form |
 | Empty required string | `auth.token must not be empty` |
 | Unknown runtime id | `unknown runtime \`x\` (valid runtimes: pi, claude-code)` |

@@ -725,7 +725,9 @@ an owner-only check; optional and owner-only checks never block, and NEEDS
 CHANGES or INCOMPLETE remain available. Game reviews select the pinned
 `gamePack` lens catalog from the host-resolved repository mode, frozen as
 `manifest.lensPack` with host-owned non-secret `manifest.lensModels` (resolved
-from the `reviewer` profile and optional `[game_dev] lens_profiles`) and the
+from the `reviewer` profile (built-in or a `[game_dev.profiles.reviewer]`
+override) and optional `[game_dev] lens_profiles`, whose names must be built-in
+or configured `[game_dev.profiles.<name>]` profiles) and the
 structured `manifest.reviewEvidence.gameChecklist` (head-bound). Admission
 refuses a frozen pack that disagrees with the host mode/policy (`lens-pack`)
 or a game packet missing the frozen checklist, and recovery skips an
@@ -733,7 +735,9 @@ incompatible mode/lens pack or lens model lineage so a fresh review can run
 while refusing a mode/lens pack or lens model change since freeze with
 "mode/lens pack changed since freeze — a new review is required". Lenses
 without a `[game_dev] lens_profiles` override inherit the `reviewer` default
-binding at freeze. Software repositories freeze no game fields and run the
+binding at freeze; task profiles live under `[game_dev.profiles.<name>]` and
+are unrelated to the decision provider profiles under
+`[decisions.providers.<name>]`. Software repositories freeze no game fields and run the
 unchanged software catalog, prompts and snapshot bytes. The host-owned PR
 description section (`<!-- gc-test-checklist:begin/end -->`) is spliced and
 repaired idempotently while `[pr_media]` allows autonomous writes, and

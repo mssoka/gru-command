@@ -52,7 +52,7 @@ function profileOf(config: Pick<GruCommandConfig, 'profiles'>, profileName: stri
   if (!Object.hasOwn(config.profiles, profileName)) {
     const known = Object.keys(config.profiles).sort().join(', ');
     throw new TaskProfileError(
-      `unknown task profile "${profileName}" (configured profiles: ${known}); add [profiles.${profileName}] with runtime and model to config.toml`,
+      `unknown task profile "${profileName}" (configured profiles: ${known}); add [game_dev.profiles.${profileName}] with runtime and model to config.toml`,
       profileName,
     );
   }
@@ -64,7 +64,7 @@ function profileOf(config: Pick<GruCommandConfig, 'profiles'>, profileName: stri
       (profile as Partial<TaskProfile>).model!.trim() === '' ||
       ((profile as Partial<TaskProfile>).thinkingLevel !== undefined && typeof (profile as Partial<TaskProfile>).thinkingLevel !== 'string')) {
     throw new TaskProfileError(
-      `task profile "${profileName}" is malformed; set [profiles.${profileName}] with runtime ${RUNTIME_IDS.map((id) => `"${id}"`).join(' or ')} and a non-empty model`,
+      `task profile "${profileName}" is malformed; set [game_dev.profiles.${profileName}] with runtime ${RUNTIME_IDS.map((id) => `"${id}"`).join(' or ')} and a non-empty model`,
       profileName,
     );
   }

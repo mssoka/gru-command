@@ -221,6 +221,9 @@ describe('config-generate CLI', () => {
     expect(text).toContain('Example: minion = { model = "default", thinking_level = "low" }');
     expect(text).toContain('# [runtimes.pi]');
     expect(text).toContain('# [runtimes.claude-code]');
+    // Task profiles are game-dev only, nested under [game_dev.profiles.<name>].
+    expect(text).toContain('# [game_dev.profiles.designer]');
+    expect(text).not.toMatch(/^#?\s*\[profiles\./mu);
   });
 
   it('carries the [verify] scheduler teaching comments next to each key', () => {
@@ -502,7 +505,7 @@ describe('config-generate CLI', () => {
     expect(loaded.onboarding.mode).toBe('off');
   });
 
-  it('round trip preserves active [game_dev] lens_profiles and custom profiles', () => {
+  it('round trip preserves active [game_dev] lens_profiles, nested profile overrides and custom profiles', () => {
     const root = tempDir('gru-command-config-game-dev-');
     const instance = join(root, 'instance');
     mkdirSync(instance, { recursive: true });
@@ -517,7 +520,11 @@ describe('config-generate CLI', () => {
       'repos = ["game-fixture"]',
       '[game_dev.lens_profiles]',
       'frames = "art-reviewer"',
-      '[profiles.art-reviewer]',
+      '[game_dev.profiles.designer]',
+      'runtime = "pi"',
+      'model = "my-provider/my-model"',
+      'thinking_level = "high"',
+      '[game_dev.profiles.art-reviewer]',
       'runtime = "claude-code"',
       'model = "opus"',
       'thinking_level = "high"',
@@ -527,13 +534,19 @@ describe('config-generate CLI', () => {
     expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(0);
     const text = readFileSync(join(instance, 'config.toml'), 'utf-8');
     const raw = parse(text) as Record<string, unknown>;
-    expect(raw.game_dev).toEqual({ repos: ['game-fixture'], lens_profiles: { frames: 'art-reviewer' } });
-    expect((raw.profiles as Record<string, unknown>)['art-reviewer']).toMatchObject({
-      runtime: 'claude-code', model: 'opus', thinking_level: 'high',
+    expect(raw.game_dev).toEqual({
+      repos: ['game-fixture'],
+      lens_profiles: { frames: 'art-reviewer' },
+      profiles: {
+        designer: { runtime: 'pi', model: 'my-provider/my-model', thinking_level: 'high' },
+        'art-reviewer': { runtime: 'claude-code', model: 'opus', thinking_level: 'high' },
+      },
     });
+    expect(text).not.toMatch(/^#?\s*\[profiles\./mu);
     const loaded = loadConfig({ GRU_COMMAND_HOME: instance }, root);
     expect(loaded.gameDev.repos).toEqual(['game-fixture']);
     expect(loaded.gameDev.lensProfiles).toEqual({ frames: 'art-reviewer' });
+    expect(loaded.profiles.designer).toEqual({ runtime: 'pi', model: 'my-provider/my-model', thinkingLevel: 'high' });
     expect(loaded.profiles['art-reviewer']).toMatchObject({ runtime: 'claude-code', model: 'opus', thinkingLevel: 'high' });
   });
 

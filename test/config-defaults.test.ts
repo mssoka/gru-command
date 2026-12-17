@@ -1277,7 +1277,7 @@ describe('the second default upgrade: new settings, added as comments', () => {
    * that is in no release yet. */
   const FROZEN_LISTS: ReadonlyMap<number, string> = new Map([
     [2, '776f2121407536f87b591138d27f8667dc544d2828ab08e82ce5d62311327112'],
-    [3, '650cdedb607e041bed4b53dd09f6cc21afaa93a9f939fcc5e508dc9690c9adae'],
+    [3, '81c7665cb626cbb17141ede8dbbc0c20fb3df114ee042826c8a8cf4cb6092be3'],
   ]);
   const digest = (list: readonly string[]): string => createHash('sha256').update(list.join('\n')).digest('hex');
 
@@ -1374,8 +1374,8 @@ describe('the second default upgrade: new settings, added as comments', () => {
     // A whole section goes to the end of the file.
     expect(after).toContain(`\n\n${generatedLines('# [merge]', '# my-app = ["payments"')}\n`);
     expect(after).toContain(`\n\n${generatedLines('# ── Jev decisions', '[decisions.jev]')}\n`);
-    expect(after).toContain(`\n\n${generatedLines('# [game_dev]', '# repos = ["my-game"]')}\n`);
-    expect(after).toContain(`\n\n${generatedLines('# Task profiles for game-dev work', '# thinking_level = "default"')}\n`);
+    expect(after).toContain(`\n\n${generatedLines('# [game_dev]', '# thinking_level = "default"')}\n`);
+    expect(after).not.toMatch(/^#?\s*\[profiles\./mu);
     expect(after.endsWith('\n# require_confirm_on_act = true # Must stay true; config validation rejects false.\n')).toBe(true);
     const bySecond = report.added.filter((setting) => setting.version === SECOND.version);
     expect(bySecond.map((setting) => setting.key)).toEqual(SECOND.add?.map((setting) => setting.key).filter((key) =>
@@ -1388,6 +1388,18 @@ describe('the second default upgrade: new settings, added as comments', () => {
     expect(runConfigDefaultsStep({ env: at.env, home: '/home/tester', now: NOW })).toEqual({ status: 'nothing-to-do' });
     const again = planDefaultUpgrades(after.replace(`defaults_version = ${String(latest)}`, 'defaults_version = 1'), { env: at.env, home: '/home/tester', now: NOW });
     expect(again).toMatchObject({ status: 'rewrite', report: { added: [] } });
+  });
+
+  it('adds the nested task-profile comments to a file that already has [game_dev]', () => {
+    const before = 'workspace_root = "/srv/fixture/code"\nmanaged_repos = ["my-game"]\n[game_dev]\nrepos = ["my-game"]\n';
+    const at = instance(before);
+    const report = applied(runConfigDefaultsStep({ env: at.env, home: '/home/tester', now: NOW }));
+    expect(report.added.filter((setting) => setting.version === 3).map((setting) => setting.key)).toEqual(['game_dev.profiles']);
+    const after = readFileSync(at.file, 'utf-8');
+    expect(after).toContain('workspace_root = "/srv/fixture/code"\nmanaged_repos = ["my-game"]\n');
+    expect(after).toContain('[game_dev]\nrepos = ["my-game"]\n');
+    expect(after).toContain('# [game_dev.profiles.designer]');
+    expect(after).not.toMatch(/^#?\s*\[profiles\./mu);
   });
 
   it('never adds a deleted block or line again', () => {

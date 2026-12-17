@@ -162,14 +162,18 @@ describe('Perkins game lens pack and policy pins (#746)', () => {
   it('resolves game review lens profiles from config defaults and refuses unknown lenses or profiles loud', () => {
     const dir = temp('game-perkins-config-');
     writeFileSync(join(dir, 'config.toml'), [
-      '[profiles.art]',
-      'runtime = "pi"',
-      'model = "provider/art-model"',
       '[game_dev]',
       'lens_profiles = { frames = "art", sound = "reviewer" }',
+      '[game_dev.profiles.designer]',
+      'runtime = "claude-code"',
+      'model = "sonnet"',
+      '[game_dev.profiles.art]',
+      'runtime = "pi"',
+      'model = "provider/art-model"',
     ].join('\n'), 'utf-8');
     const config = loadConfig({ GRU_COMMAND_HOME: dir }, '/home/tester');
     expect(config.profiles['reviewer']).toEqual({ runtime: 'claude-code', model: 'opus' });
+    expect(config.profiles['designer']).toEqual({ runtime: 'claude-code', model: 'sonnet' });
     expect(config.profiles['art']).toEqual({ runtime: 'pi', model: 'provider/art-model' });
     expect(config.gameDev.lensProfiles).toEqual({ frames: 'art', sound: 'reviewer' });
     const invalid = (text: string, pattern: RegExp): void => {
@@ -178,7 +182,7 @@ describe('Perkins game lens pack and policy pins (#746)', () => {
       expect(() => loadConfig({ GRU_COMMAND_HOME: bad }, '/home/tester')).toThrow(pattern);
     };
     invalid('[game_dev]\nlens_profiles = { nope = "reviewer" }\n', /unknown game review lens "nope"/u);
-    invalid('[game_dev]\nlens_profiles = { frames = "missing" }\n', /names profile "missing", which is not configured/u);
+    invalid('[game_dev]\nlens_profiles = { frames = "missing" }\n', /names profile "missing".*\[game_dev\.profiles\.missing\]/u);
     invalid('[game_dev]\nlens_profiles = "frames"\n', /must be a table of game lens id/u);
   });
 });

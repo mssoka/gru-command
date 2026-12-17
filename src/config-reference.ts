@@ -21,7 +21,6 @@ import {
   type Role,
   type SilasAutopilotRuleMode,
   type RuntimeId,
-  type TaskProfile,
 } from './config.js';
 
 /**
@@ -85,7 +84,7 @@ export const CONFIG_SECTION_HEADERS: readonly string[] = [
   '[runtimes.claude-code]',
   '[runtimes.claude-code.roles]',
   '[game_dev]',
-  '[profiles.designer]',
+  '[game_dev.profiles.designer]',
   '[supervision]',
   '[pacing]',
   '[logging]',
@@ -407,7 +406,7 @@ export function renderReferenceConfig(
     lines.push('', ...runtimePolicyLines(runtime, policy, policy !== undefined));
   }
 
-  lines.push('', ...gameDevSection(preserved), '', ...profilesSection(preserved));
+  lines.push('', ...gameDevSection(preserved));
 
   const supervision = preserved?.supervision ?? {
     enabled: true,
@@ -995,13 +994,17 @@ function briefingReviewSection(preserved: GruCommandConfig | null | undefined): 
   ];
 }
 
-/** `[game_dev]`: explicit game repositories; commented out unless the
- * owner's config lists some. */
+/** `[game_dev]` and its nested `[game_dev.profiles.<name>]` tables: explicit
+ * game repositories plus task-profile bindings, commented out unless the
+ * owner's config lists any of them. Active lens_profiles and overridden or
+ * added profiles are re-emitted ACTIVE so a regeneration never loses them. */
 function gameDevSection(preserved: GruCommandConfig | null | undefined): string[] {
   const repos = preserved?.gameDev.repos ?? [];
   const lensProfiles = Object.entries(preserved?.gameDev.lensProfiles ?? {})
     .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0));
-  const active = repos.length > 0 || lensProfiles.length > 0;
+  const overrides = Object.entries(preserved?.profiles ?? {}).filter(([name, profile]) =>
+    !(name in BUILTIN_TASK_PROFILES) || JSON.stringify(profile) !== JSON.stringify(BUILTIN_TASK_PROFILES[name]));
+  const active = repos.length > 0 || lensProfiles.length > 0 || overrides.length > 0;
   const lines = [
     active ? '[game_dev]' : '# [game_dev]',
     '# Game-development repositories, by managed_repos name. Empty (the default) means every repository is software.',
@@ -1015,48 +1018,36 @@ function gameDevSection(preserved: GruCommandConfig | null | undefined): string[
   if (lensProfiles.length > 0) {
     lines.push('', '[game_dev.lens_profiles]', ...lensProfiles.map(([lens, profile]) => `${lens} = ${tomlString(profile)}`));
   }
-  return lines;
-}
-
-/** `[profiles.<name>]`: complete task-profile bindings that replace a
- * built-in profile of the same name or add a new one. Generated commented
- * out unless the owner's config overrides or adds one. */
-function profilesSection(preserved: GruCommandConfig | null | undefined): string[] {
-  const overrides = Object.entries(preserved?.profiles ?? {}).filter(([name, profile]) =>
-    !(name in BUILTIN_TASK_PROFILES) || JSON.stringify(profile) !== JSON.stringify(BUILTIN_TASK_PROFILES[name]));
-  const describe = (profile: TaskProfile): string[] => [
-    `runtime = ${tomlString(profile.runtime)}`,
-    `model = ${tomlString(profile.model)}`,
-    ...(profile.thinkingLevel === undefined ? [] : [`thinking_level = ${tomlString(profile.thinkingLevel)}`]),
-  ];
-  if (overrides.length > 0) {
-    return overrides.flatMap(([name, profile], index) => [
-      ...(index === 0 ? [
-        '# Task profiles for game-dev work: runtime "claude-code" or "pi"; model is a runtime reference',
-        '# ("default" inherits the runtime/role default). For pi, model must name a provider/model your Pi setup',
-        '# serves (for example "my-provider/my-model"); claude-code takes a CLI model name. thinking_level is',
-        '# optional. A [profiles.<name>] table replaces the built-in profile of that name or adds a new one.',
-        '# Built-ins: designer (claude-code/fable), engineer (claude-code/opus), reviewer',
-        '# (claude-code/opus, the default game review lens model), quick (claude-code/sonnet).',
-      ] : []),
-      `[profiles.${name}]`,
-      ...describe(profile),
-    ]);
-  }
-  return [
-    '# Task profiles for game-dev work: runtime "claude-code" or "pi"; model is a runtime reference',
+  lines.push(
+    '',
+    '# Task profiles for game-dev work only: runtime "claude-code" or "pi"; model is a runtime reference',
     '# ("default" inherits the runtime/role default). For pi, model must name a provider/model your Pi setup',
     '# serves (for example "my-provider/my-model"); claude-code takes a CLI model name. thinking_level is',
-    '# optional. A [profiles.<name>] table replaces the built-in profile of that name or adds a new one.',
+    '# optional. A [game_dev.profiles.<name>] table replaces the built-in profile of that name or adds a new one.',
     '# Built-ins: designer (claude-code/fable), engineer (claude-code/opus), reviewer',
     '# (claude-code/opus, the default game review lens model), quick (claude-code/sonnet).',
-    '# For example, these are the built-in designer values (an explicit thinking_level of "default"',
-    '# is the same as leaving it out); uncomment to pin them or edit them:',
-    '# [profiles.designer]',
-    '# runtime = "claude-code"',
-    '# model = "fable"',
-    '# thinking_level = "default"',
-  ];
+    '# Decision provider profiles are unrelated: decisions.providers.<name> and decisions.surfaces (see below).',
+  );
+  if (overrides.length > 0) {
+    for (const [name, profile] of overrides) {
+      lines.push(
+        `[game_dev.profiles.${name}]`,
+        `runtime = ${tomlString(profile.runtime)}`,
+        `model = ${tomlString(profile.model)}`,
+        ...(profile.thinkingLevel === undefined ? [] : [`thinking_level = ${tomlString(profile.thinkingLevel)}`]),
+      );
+    }
+  } else {
+    lines.push(
+      '# For example, these are the built-in designer values (an explicit thinking_level of "default"',
+      '# is the same as leaving it out); uncomment to pin them or edit them:',
+      '# [game_dev.profiles.designer]',
+      '# runtime = "claude-code"',
+      '# model = "fable"',
+      '# thinking_level = "default"',
+    );
+  }
+  return lines;
 }
 
 /** Values used for the generated docs/CONFIG.md reference block. */
