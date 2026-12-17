@@ -33,7 +33,7 @@ import { flowPart } from './plan-flow.js';
 import { wavesPart } from './plan-waves.js';
 import { jobHref } from '../lib/plan-waves.js';
 import type { BlueprintDocument, BuildPlan } from '../../../src/plans/blueprint-doc.js';
-import { OWNER_MEDIA_TYPES, PICTURE_FILE_MAX_BYTES, type OwnerMediaKind } from '../../../src/plans/pictures.js';
+import { PICTURE_FILE_MAX_BYTES, type OwnerMediaKind, type OwnerMediaType } from '../../../src/plans/pictures.js';
 import type { BuildSummary } from '../../../src/plans/build-status-types.js';
 import { isComposing, type PlanDeckHandle, type PlanDeckOptions } from './plan-deck.js';
 import { PlanPictureShelf } from './plan-pictures.js';
@@ -133,6 +133,7 @@ interface LiveTurn {
 function failureWords(error: unknown): string {
   if (error instanceof PlanClientError) {
     if (error.code === 'plan_unreachable') return 'GC did not answer. Check the connection and try again.';
+    if (error.code === 'plan_failed' || (error.status !== null && error.status >= 500)) return 'GC had a problem. Try again.';
     return error.message;
   }
   return error instanceof Error ? error.message : String(error);
@@ -143,6 +144,21 @@ function mediaSize(bytes: number): string {
   if (bytes >= 1_000_000) return `${(bytes / 1_000_000).toFixed(1).replace(/\.0$/u, '')} MB`;
   if (bytes >= 1_000) return `${Math.round(bytes / 1_000)} KB`;
   return `${bytes} ${bytes === 1 ? 'byte' : 'bytes'}`;
+}
+
+/** The owner-media type from a file's first bytes, as GC sniffs it: the
+ * browser's declared MIME can be empty or wrong. */
+function sniffOwnerMediaType(bytes: Uint8Array): OwnerMediaType | null {
+  const ascii = (from: number, to: number): string => String.fromCharCode(...bytes.slice(from, Math.min(to, bytes.length)));
+  if (bytes.length >= 8 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47 &&
+    bytes[4] === 0x0d && bytes[5] === 0x0a && bytes[6] === 0x1a && bytes[7] === 0x0a) return 'image/png';
+  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return 'image/jpeg';
+  if (bytes.length >= 6 && (ascii(0, 6) === 'GIF87a' || ascii(0, 6) === 'GIF89a')) return 'image/gif';
+  if (bytes.length >= 12 && ascii(0, 4) === 'RIFF' && ascii(8, 12) === 'WEBP') return 'image/webp';
+  if (bytes.length >= 4 && bytes[0] === 0x1a && bytes[1] === 0x45 && bytes[2] === 0xdf && bytes[3] === 0xa3 && ascii(4, 64).includes('webm')) return 'video/webm';
+  const brands = new Set(['isom', 'iso2', 'iso3', 'iso4', 'iso5', 'iso6', 'mp41', 'mp42', 'avc1', 'M4V ', 'dash']);
+  if (bytes.length >= 12 && ascii(4, 8) === 'ftyp' && brands.has(ascii(8, 12))) return 'video/mp4';
+  return null;
 }
 
 /** A File as base64, in chunks so a 10 MB clip does not overflow one call. */
@@ -271,6 +287,14 @@ export class PlanRoomView {
       !place.startsWith('card:') && !place.startsWith('option:'),
     revision: (planId) => (this.view?.plan.id === planId ? this.view.blueprint?.revision ?? 0 : 0),
     showNote: (planId, noteId) => { if (planId === this.planId) this.blueprint.showNote(noteId); },
+    reactOffWords: (planId, _place, picture) => {
+      if (this.view?.plan.id !== planId) return 'Reactions are off on this picture now.';
+      if (this.view.plan.status === 'archived') return 'This plan is archived: reactions are read only.';
+      if (this.shownRevision !== null) return 'Reactions are for the latest version of a plan being planned.';
+      const latest = (this.view.pictures ?? []).filter((candidate) => candidate.key === picture.key).reduce((most, candidate) => Math.max(most, candidate.version), 0);
+      if (picture.version < latest) return 'This is an older version of the picture. React on the latest version.';
+      return 'Reactions are off on this picture now.';
+    },
   });
   private view: PlanViewJson | null = null;
   /** The shown plan's build view (`GET /api/plans/:id/build`): kept when a
@@ -448,13 +472,15 @@ export class PlanRoomView {
       if (file !== undefined) this.takeMedia(file);
       this.composeFile.value = '';
     });
-    this.composeSend = el('button', 'pp-btn', 'Send');
+    this.composeSend = el('button', 'pp-btn plan-talk__send', 'Send');
     this.composeSend.type = 'submit';
     this.composeSend.id = 'plan-send';
     const composeRow = el('div', 'plan-talk__compose-row');
     composeRow.append(this.composeAttach, this.composeInput, this.composeSend);
     this.composePending = el('div', 'plan-talk__pending');
     this.composePending.id = 'plan-pending';
+    this.composePending.setAttribute('role', 'status');
+    this.composePending.setAttribute('aria-live', 'polite');
     this.composePending.hidden = true;
     this.composeForm.append(composeRow, this.composePending, this.composeFile);
     this.composeForm.addEventListener('submit', (event) => {
@@ -482,7 +508,7 @@ export class PlanRoomView {
     });
     this.composeInput.addEventListener('paste', (event) => {
       if (this.view?.plan.status !== 'planning') return;
-      const file = [...(event.clipboardData?.files ?? [])].find((candidate) => candidate.type.startsWith('image/') || candidate.type.startsWith('video/'));
+      const file = [...(event.clipboardData?.files ?? [])][0];
       if (file === undefined) return;
       event.preventDefault();
       this.takeMedia(file);
@@ -977,32 +1003,54 @@ export class PlanRoomView {
   // Actions
   // ------------------------------------------------------------------
 
-  /** Choose or drop a picture or clip for the next message: checked
-   * against the same six types and 10 MB cap GC holds it to, with plain
-   * words when it cannot go. */
+  /** Choose or drop a picture or clip for the next message: sniffed from
+   * its first bytes (the browser's MIME can be empty), checked against the
+   * same 10 MB cap GC holds it to, with plain words when it cannot go. */
   private takeMedia(file: File): void {
     if (this.view?.plan.status !== 'planning') return;
     this.composeStatus.textContent = '';
-    const type = file.type.toLowerCase();
-    if (type !== '' && !(OWNER_MEDIA_TYPES as readonly string[]).includes(type)) {
-      this.composeStatus.textContent = 'That file is not a picture or clip GC can use: send a PNG, JPEG, GIF or WebP picture, or a WebM or MP4 clip.';
-      return;
-    }
     if (file.size > PICTURE_FILE_MAX_BYTES) {
-      this.composeStatus.textContent = `That file is ${mediaSize(file.size)}; a picture or clip is at most 10 MB. Shorten the clip or lower its resolution.`;
+      this.composeStatus.textContent = 'That file is over 10 MB; a picture or clip is at most 10 MB. Shorten the clip or lower its resolution.';
       return;
     }
     if (file.size === 0) {
       this.composeStatus.textContent = 'That file is empty: choose a picture or a short clip.';
       return;
     }
+    const planId = this.planId;
+    void this.sniffAndTakeMedia(file, planId);
+  }
+
+  private async sniffAndTakeMedia(file: File, planId: string | null): Promise<void> {
+    let mediaType: OwnerMediaType | null = null;
+    try {
+      const head = new Uint8Array(await file.slice(0, 64).arrayBuffer());
+      mediaType = sniffOwnerMediaType(head);
+    } catch {
+      mediaType = null;
+    }
+    if (planId !== this.planId || this.view?.plan.status !== 'planning') return;
+    if (mediaType === null) {
+      this.composeStatus.textContent = 'That file is not a picture or clip GC can use: send a PNG, JPEG, GIF or WebP picture, or a WebM or MP4 clip.';
+      return;
+    }
     this.clearPendingMedia();
-    const kind: OwnerMediaKind = type.startsWith('video/') ? 'clip' : 'picture';
+    const kind: OwnerMediaKind = mediaType.startsWith('video/') ? 'clip' : 'picture';
     const name = file.name === '' ? (kind === 'picture' ? 'picture' : 'clip') : file.name;
     const preview = kind === 'picture' && typeof URL.createObjectURL === 'function' ? URL.createObjectURL(file) : null;
     this.pendingMedia = { file, kind, name, preview };
     this.renderPendingMedia();
+    this.revealPending();
     this.composeInput.focus();
+  }
+
+  /** Bring the pending attachment into view on a phone, where the composer
+   * sits near the bottom of the screen. */
+  private revealPending(): void {
+    const scroll = (): void => { this.composePending.scrollIntoView?.({ block: 'nearest' }); };
+    scroll();
+    const view = this.composePending.ownerDocument.defaultView;
+    view?.requestAnimationFrame?.(() => scroll());
   }
 
   /** Take the pending picture or clip back out of the composer. */
@@ -1452,6 +1500,9 @@ export class PlanRoomView {
         const image = el('img', 'plan-msg__media-img');
         image.alt = media.name === null ? 'The picture you sent' : `The picture you sent: ${media.name}`;
         image.decoding = 'async';
+        image.addEventListener('error', () => {
+          box.replaceChildren(el('span', 'plan-msg__media-gone', 'This picture could not be shown.'));
+        });
         image.src = url;
         box.replaceChildren(image);
       } else {
@@ -1462,6 +1513,9 @@ export class PlanRoomView {
         video.playsInline = true;
         video.preload = 'metadata';
         video.setAttribute('aria-label', media.name === null ? 'The clip you sent' : `The clip you sent: ${media.name}`);
+        video.addEventListener('error', () => {
+          box.replaceChildren(el('span', 'plan-msg__media-gone', 'This clip could not be shown.'));
+        });
         video.src = url;
         box.replaceChildren(video);
       }

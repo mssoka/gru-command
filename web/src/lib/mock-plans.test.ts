@@ -615,6 +615,31 @@ describe('the mock planner (#693)', () => {
     expect([archived.status, (await archived.json() as { error: string }).error]).toEqual([409, 'plan_archived']);
   });
 
+  it('does not spend a spot number on a refused picture note (the tray is checked first)', async () => {
+    const planId = await startPlan();
+    await call('POST', `/api/plans/${planId}/messages`, { text: 'A household app that knows what is in the pantry.' });
+    await expect.poll(async () => (await call<Conversation>('GET', `/api/plans/${planId}/messages`)).turn.state, { timeout: 5_000 }).toBe('idle');
+    await call('POST', '/__plan-pictures');
+    interface View { readonly blueprint: { readonly revision: number } }
+    const revision = (await call<View>('GET', `/api/plans/${planId}`)).blueprint.revision;
+    const addSection = (): Promise<Response> => fetch(`${base}/api/plans/${planId}/notes`, {
+      method: 'POST', headers: { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ text: 'A note.', on: { part: 'section', key: 'who', quote: null, occurrence: null, revision } }),
+    });
+    for (let index = 0; index < 20; index += 1) expect((await addSection()).status).toBe(201);
+    const spot = (): Promise<Response> => fetch(`${base}/api/plans/${planId}/notes`, {
+      method: 'POST', headers: { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ text: 'Spot.', on: { part: 'picture', key: 'pantry-home', quote: null, occurrence: null, revision, picture: { version: 1, reaction: 'change', spot: { x: 0.5, y: 0.5 } } } }),
+    });
+    const refused = await spot();
+    expect([refused.status, ((await refused.json()) as { error: string }).error]).toEqual([409, 'notes_full']);
+    await call('POST', `/api/plans/${planId}/notes/N1/withdraw`, {});
+    const taken = await call<{ note: { on: { picture: { spot: { number: number } } } } }>('POST', `/api/plans/${planId}/notes`, {
+      text: 'Spot.', on: { part: 'picture', key: 'pantry-home', quote: null, occurrence: null, revision, picture: { version: 1, reaction: 'change', spot: { x: 0.5, y: 0.5 } } },
+    });
+    expect(taken.note.on.picture.spot.number).toBe(1);
+  });
+
   it('refuses a plan name with nothing visible, as GC does', async () => {
     for (const name of ['\u200b', '\u2060', '\u0301', '\u200d\u200b', '\u3164', '\u115f\u1160', '\uffa0 \u2800', '\u034f']) {
       const response = await fetch(`${base}/api/plans`, {

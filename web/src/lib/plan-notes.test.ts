@@ -226,11 +226,15 @@ describe('plan notes: in words', () => {
       noteRefusal(new PlanClientError('plan_unreachable', 'GC did not answer: Failed to fetch')),
       noteRefusal(new PlanClientError('notes_full', 'plan "plan-0123456789ab" has 40 open notes, as many as a plan holds at once: there is room again once Margo closes some', 409)),
       noteRefusal(new PlanClientError('note_not_found', 'plan "plan-0123456789ab" has no note "N9"', 404)),
+      noteRefusal(new PlanClientError('plan_failed', 'The request failed (500).', 500)),
+      noteRefusal(new PlanClientError('plan_failed', 'The request failed (502).', 502)),
       noteRefusal(new Error('')),
     ]).toEqual([
       'GC did not answer. Check the connection and try again.',
       'This plan has 40 open notes, as many as a plan holds at once: there is room again once Margo closes some',
       'This note is not there any more: the tray shows your notes as they are now.',
+      'GC had a problem. Try again.',
+      'GC had a problem. Try again.',
       'That did not go through. Try again.',
     ]);
   });

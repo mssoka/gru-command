@@ -25,6 +25,7 @@ afterEach(() => {
   document.documentElement.classList.remove('dark');
   vi.useRealTimers();
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 
 let urls = 0;
@@ -361,8 +362,195 @@ describe('reactions and pinned spots', () => {
     await settle();
     const dialog = document.querySelector<HTMLElement>('.gru-modal__card')!;
     expect(dialog.querySelector('.plan-fig__react-off')!.textContent).toBe('Picking a picture is your answer on a card. To say more about it, use the card\'s note box.');
-    expect([...dialog.querySelectorAll('button')].some((button) => button.textContent === 'Yes, like this')).toBe(false);
+    expect(dialog.querySelector<HTMLElement>('.plan-fig__react')!.hidden).toBe(true);
+    expect(dialog.querySelector<HTMLElement>('.plan-fig__react-off')!.hidden).toBe(false);
     expect(dialog.querySelector('.plan-fig__pin')).toBeNull();
+  });
+});
+
+describe('reactions and pins: focus, keyboard, resize and refusal', () => {
+  const note = (id: string, picture: string, version: number, text: string, reaction: 'like' | 'not' | 'change', spot: { x: number; y: number; number: number } | null = null): PlanNoteJson => ({
+    id, from: 'owner', finding: null, text,
+    on: { part: 'picture', key: picture, quote: null, occurrence: null, revision: 4, picture: { version, reaction, spot } },
+    status: 'draft', addedAt: 't', sent: null, closing: null, earlier: [],
+  });
+
+  it('keeps focus, announcements and typing through an action and a plan read, places a spot by keyboard, and puts the bar above the picture', async () => {
+    const added: { planId: string; text: string; on: unknown }[] = [];
+    const { shelf } = shelfOf([picture('a')], undefined, undefined, {
+      notes: () => [],
+      addPictureNote: async (planId, text, on) => { added.push({ planId, text, on }); },
+      canReact: () => true,
+      revision: () => 4,
+    });
+    const figure = shelf.figure({ planId: PLAN, place: 'section:what', refs: ['a@1'] });
+    document.body.append(figure);
+    await settle();
+    [...figure.querySelectorAll('button')].find((button) => button.textContent === 'Larger')!.click();
+    await settle();
+    const dialog = document.querySelector<HTMLElement>('.gru-modal__card')!;
+    const reactions = dialog.querySelector<HTMLElement>('.plan-fig-large__react')!;
+    const stageEl = dialog.querySelector<HTMLElement>('.plan-fig-large__stage')!;
+    // The reaction bar/quiet line is above the picture, so it is in view on open.
+    expect(reactions.compareDocumentPosition(stageEl) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const named = (label: string): HTMLButtonElement => [...dialog.querySelectorAll('button')].find((one) => one.textContent === label) as HTMLButtonElement;
+    const status = dialog.querySelector<HTMLElement>('.plan-fig__react-status')!;
+    expect([status.getAttribute('role'), status.tabIndex]).toEqual(['status', -1]);
+    named('Yes, like this').focus();
+    named('Yes, like this').click();
+    await settle();
+    expect(added).toHaveLength(1);
+    expect(document.activeElement).toBe(status);
+    expect(status.textContent).toBe('Added to your notes under the Blueprint.');
+    expect([named('Yes, like this').getAttribute('aria-pressed'), named('Not this').getAttribute('aria-pressed')]).toEqual([null, null]);
+    // Change this part: the stage is focusable, arrow keys move a crosshair,
+    // Enter places it and focuses the line box; a plan read keeps the box and focus.
+    named('Change this part').click();
+    await settle();
+    expect([stageEl.tabIndex, stageEl.getAttribute('role'), stageEl.classList.contains('plan-fig__stage--pinning')]).toEqual([0, 'group', true]);
+    expect(document.activeElement).toBe(stageEl);
+    const hint = dialog.querySelector<HTMLElement>('.plan-fig__react-hint')!;
+    expect(hint.textContent).toContain('arrow keys and Enter');
+    // The hint is shown once; the status line does not repeat it.
+    expect(status.hidden).toBe(true);
+    expect(reactions.textContent!.split('arrow keys and Enter').length - 1).toBe(1);
+    const preview = dialog.querySelector<HTMLElement>('.plan-fig__pin--preview')!;
+    expect([preview.textContent, preview.dataset['spot']]).toEqual(['+', undefined]);
+    stageEl.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true }));
+    stageEl.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }));
+    stageEl.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    const input = dialog.querySelector<HTMLTextAreaElement>('.plan-fig__react-pin-input')!;
+    expect(input.hidden).toBe(false);
+    expect(document.activeElement).toBe(input);
+    input.value = 'Bigger button here.';
+    input.dispatchEvent(new Event('input'));
+    // A read of the plan while typing leaves the box and its focus in place.
+    shelf.refreshAll();
+    await settle();
+    expect(dialog.querySelector<HTMLTextAreaElement>('.plan-fig__react-pin-input')).toBe(input);
+    expect([input.value, document.activeElement]).toEqual(['Bigger button here.', input]);
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, bubbles: true, cancelable: true }));
+    await settle();
+    expect(added[1]).toEqual({ planId: PLAN, text: 'Bigger button here.', on: { part: 'picture', key: 'a', quote: null, occurrence: null, revision: 4, picture: { version: 1, reaction: 'change', spot: { x: 0.55, y: 0.55 } } } });
+    expect(document.activeElement).toBe(status);
+    // Reading the plan again keeps the status message and its focus.
+    shelf.refreshAll();
+    await settle();
+    expect(document.activeElement).toBe(status);
+  });
+
+  it('places pins after a resize through ResizeObserver, not only the open modal, and never guesses a preview number', async () => {
+    const callbacks: (() => void)[] = [];
+    class FakeResizeObserver {
+      constructor(callback: ResizeObserverCallback) { callbacks.push(() => callback([], this as unknown as ResizeObserver)); }
+      observe(): void {}
+      unobserve(): void {}
+      disconnect(): void {}
+    }
+    vi.stubGlobal('ResizeObserver', FakeResizeObserver);
+    const { shelf } = shelfOf([picture('a')], undefined, undefined, {
+      notes: () => [note('N1', 'a', 1, 'Make this bigger.', 'change', { x: 0.25, y: 0.75, number: 3 })],
+      addPictureNote: async () => undefined,
+      canReact: () => true,
+      revision: () => 4,
+    });
+    const figure = shelf.figure({ planId: PLAN, place: 'section:what', refs: ['a@1'] });
+    document.body.append(figure);
+    await settle();
+    const stageEl = figure.querySelector<HTMLElement>('.plan-fig__stage')!;
+    const image = figure.querySelector<HTMLImageElement>('img')!;
+    const rect = (width: number, height: number): DOMRect => ({ left: 0, top: 0, width, height, right: width, bottom: height, x: 0, y: 0, toJSON: () => ({}) }) as DOMRect;
+    stageEl.getBoundingClientRect = () => rect(100, 200);
+    image.getBoundingClientRect = () => rect(100, 200);
+    for (const run of callbacks) run();
+    let layer = figure.querySelector<HTMLElement>('.plan-fig__pins')!;
+    expect([layer.style.width, layer.style.height]).toEqual(['100px', '200px']);
+    stageEl.getBoundingClientRect = () => rect(300, 400);
+    image.getBoundingClientRect = () => rect(300, 400);
+    for (const run of callbacks) run();
+    layer = figure.querySelector<HTMLElement>('.plan-fig__pins')!;
+    expect([layer.style.width, layer.style.height]).toEqual(['300px', '400px']);
+    expect(callbacks.length).toBeGreaterThan(0);
+    // A preview crosshair carries no number, even when spots 1..3 exist.
+    expect(figure.querySelector('.plan-fig__pin[data-spot="3"]')!.textContent).toBe('3');
+    [...figure.querySelectorAll('button')].find((button) => button.textContent === 'Larger')!.click();
+    await settle();
+    const dialog = document.querySelector<HTMLElement>('.gru-modal__card')!;
+    const largeStage = dialog.querySelector<HTMLElement>('.plan-fig-large__stage')!;
+    const largeImage = dialog.querySelector<HTMLImageElement>('img')!;
+    largeStage.getBoundingClientRect = () => rect(250, 500);
+    largeImage.getBoundingClientRect = () => rect(250, 500);
+    for (const run of callbacks) run();
+    expect([dialog.querySelector<HTMLElement>('.plan-fig__pins')!.style.width, dialog.querySelector<HTMLElement>('.plan-fig__pins')!.style.height]).toEqual(['250px', '500px']);
+    [...dialog.querySelectorAll('button')].find((button) => button.textContent === 'Change this part')!.click();
+    const preview = dialog.querySelector<HTMLElement>('.plan-fig__pin--preview')!;
+    expect([preview.textContent, preview.dataset['spot']]).toEqual(['+', undefined]);
+  });
+
+  it('closes the large view before a pin marker leads to its note, and keeps focus in the tray', async () => {
+    const shown: string[] = [];
+    const { shelf } = shelfOf([picture('a')], undefined, undefined, {
+      notes: () => [note('N1', 'a', 1, 'Make this bigger.', 'change', { x: 0.5, y: 0.5, number: 1 })],
+      addPictureNote: async () => undefined,
+      canReact: () => true,
+      revision: () => 4,
+      showNote: (_planId, id) => { shown.push(id); },
+    });
+    const figure = shelf.figure({ planId: PLAN, place: 'section:what', refs: ['a@1'] });
+    document.body.append(figure);
+    await settle();
+    [...figure.querySelectorAll('button')].find((button) => button.textContent === 'Larger')!.click();
+    await settle();
+    const dialog = document.querySelector<HTMLElement>('.gru-modal__card')!;
+    dialog.querySelector<HTMLButtonElement>('.plan-fig__pin')!.click();
+    expect(shown).toEqual(['N1']);
+    expect(document.querySelector('.gru-modal')).toBeNull();
+  });
+
+  it('says GC had a problem on a plain 500, refuses reactions on an older picture version, and says archived plainly', async () => {
+    const withError = shelfOf([picture('a')], undefined, undefined, {
+      notes: () => [],
+      addPictureNote: async () => { throw new PlanClientError('plan_failed', 'The request failed (500).', 500); },
+      canReact: () => true,
+      revision: () => 4,
+    });
+    const figure = withError.shelf.figure({ planId: PLAN, place: 'section:what', refs: ['a@1'] });
+    document.body.append(figure);
+    await settle();
+    [...figure.querySelectorAll('button')].find((button) => button.textContent === 'Larger')!.click();
+    await settle();
+    const dialog = document.querySelector<HTMLElement>('.gru-modal__card')!;
+    [...dialog.querySelectorAll('button')].find((button) => button.textContent === 'Yes, like this')!.click();
+    await settle();
+    expect(dialog.querySelector('.plan-fig__react-error')!.textContent).toBe('GC had a problem. Try again.');
+    expect(dialog.textContent).not.toContain('500');
+    document.querySelector<HTMLButtonElement>('.gru-modal__close')!.click();
+    await settle();
+
+    const old = shelfOf([picture('a'), picture('a', { version: 2 })], undefined, undefined, {
+      notes: () => [], addPictureNote: async () => undefined, canReact: () => true, revision: () => 4,
+    });
+    const oldFigure = old.shelf.figure({ planId: PLAN, place: 'section:what', refs: ['a@1'] });
+    document.body.append(oldFigure);
+    await settle();
+    [...oldFigure.querySelectorAll('button')].find((button) => button.textContent === 'Larger')!.click();
+    await settle();
+    const oldDialog = document.querySelector<HTMLElement>('.gru-modal__card')!;
+    expect(oldDialog.querySelector('.plan-fig__react-off')!.textContent).toBe('This is an older version of the picture. React on the latest version.');
+    expect(oldDialog.querySelector<HTMLElement>('.plan-fig__react')!.hidden).toBe(true);
+    document.querySelector<HTMLButtonElement>('.gru-modal__close')!.click();
+    await settle();
+
+    const archived = shelfOf([picture('a')], undefined, undefined, {
+      notes: () => [], addPictureNote: async () => undefined, canReact: () => false,
+      reactOffWords: () => 'This plan is archived: reactions are read only.', revision: () => 4,
+    });
+    const archivedFigure = archived.shelf.figure({ planId: PLAN, place: 'section:what', refs: ['a@1'] });
+    document.body.append(archivedFigure);
+    await settle();
+    [...archivedFigure.querySelectorAll('button')].find((button) => button.textContent === 'Larger')!.click();
+    await settle();
+    expect(document.querySelector('.plan-fig__react-off')!.textContent).toBe('This plan is archived: reactions are read only.');
   });
 });
 

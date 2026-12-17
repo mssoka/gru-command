@@ -236,11 +236,14 @@
 }
 
 .plan-fig__pin:focus-visible { outline: 3px solid var(--ink); outline-offset: 2px; }
-.plan-fig__pin--preview { background: var(--work); border-style: dashed; cursor: default; }
+.plan-fig__pin--preview { background: var(--work); border-style: dashed; cursor: default; pointer-events: none; }
 .plan-fig__pin--like { background: var(--done); }
 .plan-fig__pin--not { background: var(--alert); }
 
 .plan-fig-large__react { display: grid; gap: 8px; justify-items: center; width: 100%; max-width: 70ch; }
+.plan-fig-large__react [hidden] { display: none !important; }
+.plan-fig__stage--pinning { cursor: crosshair; }
+.plan-fig__stage--pinning:focus-visible { outline: 3px solid var(--ink); outline-offset: 2px; }
 .plan-fig__react {
   display: flex;
   flex-wrap: wrap;
@@ -259,7 +262,9 @@
   cursor: pointer;
 }
 .plan-fig__react-btn[aria-pressed='true'] { background: var(--work); color: var(--on-state); }
-.plan-fig__react-btn:disabled { cursor: progress; opacity: 0.6; }
+.plan-fig__react-btn[aria-disabled='true'],
+.plan-fig__react-btn--add[aria-disabled='true'],
+.plan-fig__react-cancel[aria-disabled='true'] { cursor: progress; opacity: 0.6; }
 .plan-fig__react-btn:focus-visible,
 .plan-fig__react-pin-input:focus-visible,
 .plan-fig__react-btn--add:focus-visible,
@@ -284,13 +289,14 @@
 .plan-fig__react-btn--add,
 .plan-fig__react-cancel { padding: 7px 14px; font-size: 0.875rem; }
 .plan-fig__react-status { margin: 0; font-size: 0.875rem; color: var(--muted); text-align: center; }
+.plan-fig__react-status:focus { outline: 3px solid var(--ink); outline-offset: 2px; border-radius: 4px; }
 .plan-fig__react-error { margin: 0; font-size: 0.875rem; font-weight: 700; color: var(--alert); text-align: center; }
 
 @media (max-width: 640px), (pointer: coarse) {
   .plan-fig__react-btn,
   .plan-fig__react-btn--add,
   .plan-fig__react-cancel { min-height: 44px; }
-  .plan-fig__pin { min-width: 34px; height: 34px; font-size: 14px; }
+  .plan-fig__pin { min-width: 44px; height: 44px; font-size: 14px; }
   .plan-fig-large__react { justify-items: stretch; }
   .plan-fig__react { justify-content: stretch; }
   .plan-fig__react-btn { flex: 1 1 auto; }

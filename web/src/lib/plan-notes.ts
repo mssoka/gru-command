@@ -60,6 +60,7 @@ export function noteTextOver(text: string): string | null {
 export function noteRefusal(error: unknown): string {
   if (error instanceof PlanClientError) {
     if (error.code === 'plan_unreachable') return 'GC did not answer. Check the connection and try again.';
+    if (error.code === 'plan_failed' || (error.status !== null && error.status >= 500)) return 'GC had a problem. Try again.';
     if (error.code === 'note_not_found') return 'This note is not there any more: the tray shows your notes as they are now.';
   }
   const text = (error instanceof Error ? error.message : String(error)).trim();
