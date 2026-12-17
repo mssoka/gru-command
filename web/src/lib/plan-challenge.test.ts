@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { parseBlueprintDocument, type BlueprintDocument } from '../../../src/plans/blueprint-doc.js';
-import type { PlanFinding, PlanHelperRun } from '../../../src/plans/challenge.js';
+import type { PlanFinding, PlanHelperReader, PlanHelperRun } from '../../../src/plans/challenge.js';
 import { PlanClientError } from './plan-client.js';
 import {
   challengeAsk,
@@ -13,6 +13,7 @@ import {
   leftWords,
   noRoomWords,
   nothingFoundWords,
+  readerStateWords,
   sortedSoFarWords,
   readerList,
   readerName,
@@ -106,6 +107,15 @@ describe('plan challenge: a run', () => {
       'The skeptic and someone new wait for their turn behind Perkins\'s reviews',
       'The skeptic waits for their turn',
       'The skeptic and the person it is for wait for a free place, someone new is starting',
+    ]);
+    // On the reading card, each reader on their own line.
+    const ended = (state: PlanHelperReader['state']) => ({ ...waiting, state, endedAt: 't' });
+    expect([
+      readerStateWords(waiting), readerStateWords({ ...waiting, waits: 'place' }), readerStateWords({ ...waiting, waits: 'reviews' }), readerStateWords({ ...waiting, waits: 'turn' }),
+      readerStateWords(reading), readerStateWords(ended('done')), readerStateWords(ended('stopped')), readerStateWords(ended('limit')), readerStateWords(ended('timeout')), readerStateWords(ended('failed')),
+    ]).toEqual([
+      'Starting', 'Waits for a free place', 'Waits for their turn behind Perkins\'s reviews', 'Waits for their turn',
+      'Reading', 'Found nothing that could sink it', 'Stopped', 'Stopped at a usage limit', 'Ran out of time', 'Could not finish',
     ]);
   });
 

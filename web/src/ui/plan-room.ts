@@ -383,7 +383,11 @@ export class PlanRoomView {
     docHead.append(this.docTitle, this.challenge.head);
     this.docBody = el('div', 'plan-doc__body');
     this.docBody.id = 'plan-doc-body';
+    // What the pointer or finger is on in the Blueprint stays where it is
+    // when Challenge's stage above it changes (keep-in-place.ts).
+    this.docBody.dataset['anchor'] = 'blueprint';
     doc.append(docHead, this.challenge.stage, this.docBody);
+    this.challenge.keepInPlace(doc);
     this.blueprint = mountPlanBlueprint(this.docBody, options.blueprintParts ?? BLUEPRINT_PARTS);
     // The pane's heading names an earlier revision while the page shows one.
     this.docBody.addEventListener(BLUEPRINT_SHOWN_EVENT, (event) => {

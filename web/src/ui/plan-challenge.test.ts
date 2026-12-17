@@ -462,6 +462,71 @@ describe('plan challenge: one finding at a time', () => {
   });
 });
 
+describe('plan challenge: nothing moves under the owner\'s hand (the second look\'s H1)', () => {
+  const slot = (): HTMLElement | null => document.querySelector<HTMLElement>('#plan-challenge > .plan-challenge__pile');
+  const held = (label: string): string | null => pressed(label).getAttribute('aria-disabled');
+
+  it('turns the ask into the reading card in the pile\'s place on Start: who reads, what each looks for and where each is, with Stop on it, the head saying who is at work', async () => {
+    const act = actions();
+    const panel = mount(viewOf(act));
+    pressed('Challenge it').click();
+    pressed('Start').click();
+    const two = (skeptic: PlanHelperReader, newcomer: PlanHelperReader): PlanHelperRun => run([skeptic, newcomer]);
+    panel.update(viewOf(act, [two(reader('waiting'), { ...reader('waiting', 'newcomer'), waits: 'place' })]));
+    act.finish();
+    await settle();
+    expect([
+      slot()?.firstElementChild?.classList.contains('plan-challenge__reading'), [...document.querySelectorAll('.plan-challenge__reading li')].map((item) => item.textContent),
+      focus(), slot()?.contains(document.activeElement), panel.head.querySelector('.plan-challenge__stop'), text('#plan-challenge-working'), slot()?.dataset['anchor'],
+    ]).toEqual([
+      true,
+      ['The skeptic looks for what could go wrong in version 2. Starting', 'Someone new looks for what only the people who planned it would know. Waits for a free place'],
+      'stop', true, null, 'The skeptic is starting, someone new waits for a free place', 'challenge-pile',
+    ]);
+    // Read again as readers move on: the card is drawn again, not brought in again.
+    panel.update(viewOf(act, [two(reader('reading'), { ...reader('waiting', 'newcomer'), waits: 'reviews' })]));
+    expect([[...document.querySelectorAll('.plan-challenge__state')].map((state) => state.textContent), document.querySelector('.plan-challenge__reading.plan-challenge--again') !== null, focus()]).toEqual([
+      ['Reading', 'Waits for their turn behind Perkins\'s reviews'], true, 'stop',
+    ]);
+    // The first finding takes the pile's place; Stop goes to the head, with the focus.
+    panel.update(viewOf(act, [run([reader('done'), reader('reading', 'newcomer')], [found('F1')])]));
+    expect([slot()?.querySelector('.plan-challenge__card') !== null, document.querySelector('.plan-challenge__reading'), focus(), panel.head.contains(document.activeElement)]).toEqual([true, null, 'stop', true]);
+  });
+
+  it('holds the buttons of any card that comes without the owner\'s own press here, the first one too, and of none the owner\'s own sort brought, nor of the one the page opened with', async () => {
+    const act = actions();
+    const reading = run([reader('reading'), reader('reading', 'newcomer')]);
+    const panel = mount(viewOf(act, [reading]));
+    // The first finding: held for a moment, then pressable.
+    panel.update(viewOf(act, [run([reader('done'), reader('reading', 'newcomer')], [found('F1'), found('F2')])]));
+    expect([held('Send to Margo'), held('Not a problem')]).toEqual(['true', 'true']);
+    pressed('Send to Margo').click();
+    expect(act.calls).toEqual([]);
+    await vi.advanceTimersByTimeAsync(CHALLENGE_SEEN_MS);
+    expect([held('Send to Margo'), held('Not a problem')]).toEqual([null, null]);
+    // The owner's own sort brings F2: pressable at once.
+    pressed('Not a problem').click();
+    panel.update(viewOf(act, [run([reader('done'), reader('reading', 'newcomer')], [sortedAs(found('F1'), 'dropped'), found('F2')])]));
+    act.finish();
+    await settle();
+    expect([document.querySelector<HTMLElement>('.plan-challenge__card')?.dataset['finding'], held('Not a problem')]).toEqual(['F2', null]);
+    // A page opened on a card: it came with the page, and is not held.
+    document.body.replaceChildren();
+    mount(viewOf(actions(), [run([reader('done')], [found('F7')])]));
+    expect(held('Send to Margo')).toBeNull();
+  });
+
+  it('gives the pile\'s place to a run that found nothing and to the end, and puts trouble under the card or line that holds it', () => {
+    const act = actions();
+    const panel = mount(viewOf(act, [run([reader('reading')])]));
+    panel.update(viewOf(act, [run([reader('done')])]));
+    expect([slot()?.firstElementChild?.className, text('.plan-challenge__pile p')]).toEqual(['plan-challenge__said', 'The skeptic found nothing that could sink it.']);
+    // With a card in the pile, a reader's trouble sits under it, outside it.
+    panel.update(viewOf(act, [run([reader('done'), reader('failed', 'newcomer', 'x')], [found('F1')])]));
+    expect([slot()?.querySelector('.plan-challenge__said'), slot()?.nextElementSibling?.classList.contains('plan-challenge__said--trouble')]).toEqual([null, true]);
+  });
+});
+
 describe('plan challenge: what a run left', () => {
   it('says what readers that did not finish ran into, or that nothing was found, and Put away puts the focus on Challenge it', () => {
     const act = actions();

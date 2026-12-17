@@ -270,6 +270,11 @@
 .plan-talk__scope { margin: 0; color: var(--muted); font-size: 12px; }
 
 /* ── The Blueprint ── */
+/* Its parts keep what the pointer or finger is on in place themselves
+   (keep-in-place.ts): the browser's own scroll anchoring would move it a
+   second time. */
+.plan-doc { overflow-anchor: none; }
+
 .plan-doc__body {
   background: var(--card);
   border: var(--outline-thin);

@@ -37,7 +37,24 @@
   min-width: 0;
 }
 
+/* The pile's place: about as high as a finding, from Start on. The
+   reading card holds it until the first finding comes; that finding,
+   "Sorted so far", the end and a run that found nothing take it in turn,
+   filling it, so nearly nothing under it moves. */
+.plan-challenge__pile {
+  display: grid;
+  min-width: 0;
+  min-height: var(--plan-challenge-pile, 236px);
+}
+
+.plan-challenge__pile > .plan-challenge__stack { align-content: stretch; }
+.plan-challenge__pile .plan-challenge__card { align-self: stretch; align-content: start; }
+.plan-challenge__pile > .plan-challenge__said,
+.plan-challenge__pile > .plan-challenge__sofar,
+.plan-challenge__pile > .plan-challenge__end { align-content: start; }
+
 .plan-challenge__ask,
+.plan-challenge__reading,
 .plan-challenge__said,
 .plan-challenge__sofar,
 .plan-challenge__end {
@@ -53,6 +70,15 @@
 }
 
 .plan-challenge__ask { background: var(--card); }
+/* Readers at work: yellow, as the chip in the head. Stop sits at its foot. */
+.plan-challenge__reading {
+  grid-template-rows: auto auto 1fr;
+  background: var(--card);
+  border-left: 8px solid var(--work);
+}
+.plan-challenge__reading .plan-challenge__acts { align-self: end; }
+.plan-challenge__reading-head { margin: 0; font-size: 12px; font-weight: 800; letter-spacing: 0.06em; text-transform: uppercase; }
+.plan-challenge__state { display: block; font-size: 13px; font-weight: 600; color: var(--muted); }
 .plan-challenge__said { border-left: 8px solid var(--done); }
 .plan-challenge__said--trouble { border-left-color: var(--band-needs-you); }
 .plan-challenge__said--stopped { border-left-color: var(--muted); }
@@ -151,6 +177,7 @@
 
 /* ── Phone width: every control 44px, the keys left out ── */
 @media (max-width: 560px) {
+  .plan-challenge__pile { --plan-challenge-pile: 300px; }
   .plan-challenge__go,
   .plan-challenge__stop,
   .plan-challenge__acts .pp-btn,
@@ -165,6 +192,7 @@
 /* ── Motion off when the system asks ── */
 @media (prefers-reduced-motion: reduce) {
   .plan-challenge__ask,
+  .plan-challenge__reading,
   .plan-challenge__said,
   .plan-challenge__sofar,
   .plan-challenge__end,

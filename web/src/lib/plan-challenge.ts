@@ -105,6 +105,24 @@ function waitingWords(run: PlanHelperRun, still: boolean): string {
   }).join(', ');
 }
 
+/** Where one reader is, on the reading card that holds the pile's place
+ * until the first finding comes: "Reading", "Waits for a free place",
+ * "Found nothing that could sink it" (nothing is found yet while it is up). */
+export function readerStateWords(reader: PlanHelperRun['readers'][number]): string {
+  switch (reader.state) {
+    case 'reading': return 'Reading';
+    case 'waiting': {
+      const waits = reader.waits ?? 'start';
+      return waits === 'start' ? 'Starting' : `W${WAITING_WORDS[waits][0].slice(1)}`;
+    }
+    case 'done': return 'Found nothing that could sink it';
+    case 'stopped': return 'Stopped';
+    case 'limit': return 'Stopped at a usage limit';
+    case 'timeout': return 'Ran out of time';
+    case 'failed': return 'Could not finish';
+  }
+}
+
 /** Who is reading ("The skeptic is reading", "The skeptic and someone
  * new are reading"), or, before any reads, what each waits for. */
 export function workingWords(run: PlanHelperRun): string {
