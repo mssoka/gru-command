@@ -47,6 +47,12 @@ const MAX_LEAD_TURNS = 80;
 const MAX_TOOL_RUNS = 4;
 const MAX_SPECIALISTS_PER_ROUND = 16;
 const MAX_TOTAL_FINDINGS = 500;
+/** Bounds on Perkins's changed-string confirmation (#711), matching the
+ * mechanical first filter's bounds in dispatch/low-risk.ts. */
+const MAX_HUMAN_TEXT_STRINGS = 100;
+const MAX_HUMAN_TEXT_STRING_BYTES = 4_000;
+const MAX_HUMAN_TEXT_PATH_BYTES = 500;
+const FULL_GIT_SHA = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/u;
 const MAX_TERMINAL_ATTEMPTS = 2;
 const MAX_LEAD_ARTIFACTS = 20;
 const MAX_LEAD_ARTIFACT_BYTES = 100 * 1024;
@@ -327,6 +333,26 @@ export interface ReviewConvergence {
   readonly finalPassRequired?: true;
 }
 
+/** One changed quoted string the lead confirmed is only shown to people
+ * (#711). GC compares the exact entries against the mechanical first
+ * filter's list before a wording-only merge. */
+export interface HumanTextString {
+  readonly path: string;
+  readonly line: number;
+  readonly before: string;
+  readonly after: string;
+}
+
+/** Perkins's verdict confirmation for wording-only automatic merges (#711),
+ * bound to the exact frozen head, diff base, diff bytes and spec bytes. */
+export interface HumanTextConfirmation {
+  readonly targetSha: string;
+  readonly diffBaseSha: string;
+  readonly diffSha256: string;
+  readonly specSha256: string;
+  readonly strings: readonly HumanTextString[];
+}
+
 export interface PerkinsWholeResult {
   readonly canonicalVerdict: CanonicalReviewVerdict;
   readonly findings: readonly VerifiedFinding[];
@@ -340,6 +366,8 @@ export interface PerkinsWholeResult {
   readonly sourceMovement?: SourceMovement;
   readonly lensEnvelopes: readonly LensEnvelope[];
   readonly budgetRefusals?: readonly RoundBudgetRefusal[];
+  /** Present when the lead submitted a wording-only confirmation (#711). */
+  readonly humanText?: HumanTextConfirmation;
   /** Present whenever the round ran with a prior (delta or final whole
    * pass): the durable Stage-5 convergence record. */
   readonly convergence?: ReviewConvergence;
@@ -456,11 +484,18 @@ export interface SpecialistAttemptFailure {
   readonly error: string;
 }
 
+interface HumanTextSubmission {
+  readonly target_sha: string;
+  readonly diff_base_sha: string;
+  readonly strings: readonly HumanTextString[];
+}
+
 interface LeadSubmission {
   readonly verdict: CanonicalReviewVerdict;
   readonly findings: readonly ReviewFinding[];
   readonly prior_dispositions: readonly PriorDisposition[];
   readonly report_markdown: string;
+  readonly human_text?: HumanTextSubmission;
 }
 
 /** One exhaustive submission-validation violation, addressable by the lead. */
@@ -2458,6 +2493,27 @@ export class PerkinsWholeReview {
         findings: { type: 'array', maxItems: MAX_TOTAL_FINDINGS, items: { type: 'object' } },
         prior_dispositions: { type: 'array', maxItems: 10_000, items: { type: 'object' } },
         report_markdown: { type: 'string', minLength: 1, maxLength: PERKINS_REPORT_MAX_BYTES },
+        human_text: {
+          type: 'object', additionalProperties: false,
+          required: ['target_sha', 'diff_base_sha', 'strings'],
+          properties: {
+            target_sha: { type: 'string', pattern: '^[0-9a-f]{40}(?:[0-9a-f]{24})?$' },
+            diff_base_sha: { type: 'string', pattern: '^[0-9a-f]{40}(?:[0-9a-f]{24})?$' },
+            strings: {
+              type: 'array', maxItems: MAX_HUMAN_TEXT_STRINGS,
+              items: {
+                type: 'object', additionalProperties: false,
+                required: ['path', 'line', 'before', 'after'],
+                properties: {
+                  path: { type: 'string', minLength: 1, maxLength: MAX_HUMAN_TEXT_PATH_BYTES },
+                  line: { type: 'integer', minimum: 1 },
+                  before: { type: 'string', minLength: 1, maxLength: MAX_HUMAN_TEXT_STRING_BYTES },
+                  after: { type: 'string', minLength: 1, maxLength: MAX_HUMAN_TEXT_STRING_BYTES },
+                },
+              },
+            },
+          },
+        },
       },
     };
 
@@ -2793,6 +2849,13 @@ export class PerkinsWholeReview {
             ...(result.evidenceRecordingError !== undefined ? { evidenceRecordingError: result.evidenceRecordingError } : {}),
             ...(result.progressError !== undefined ? { progressError: result.progressError } : {}),
           }));
+          const humanText: HumanTextConfirmation | undefined = submission.human_text === undefined ? undefined : {
+            targetSha: review.manifest.targetSha,
+            diffBaseSha: review.manifest.diffBaseSha,
+            diffSha256: review.manifest.diffSha256,
+            specSha256: review.manifest.specSha256,
+            strings: submission.human_text.strings,
+          };
           writeReviewArtifact(review, 'consolidated.json', {
             schemaVersion: 3,
             architecture: 'perkins-whole-pr',
@@ -2802,6 +2865,7 @@ export class PerkinsWholeReview {
             headMoved,
             findings,
             priorDispositions: [...hostCarriedDispositions, ...submission.prior_dispositions],
+            ...(humanText !== undefined ? { humanText } : {}),
             convergence,
             frozen: review.manifest,
             specialistRuns,
@@ -2812,6 +2876,7 @@ export class PerkinsWholeReview {
             targetSha: review.manifest.targetSha, diffBaseSha: review.manifest.diffBaseSha,
             headMoved, ...(headMovedAtSubmit !== null ? { sourceMovement: headMovedAtSubmit } : {}), lensEnvelopes: [...envelopes],
             ...(budgetRefusals.length > 0 ? { budgetRefusals: [...budgetRefusals] } : {}),
+            ...(humanText !== undefined ? { humanText } : {}),
             convergence,
           };
           return {
@@ -3024,7 +3089,12 @@ export class PerkinsWholeReview {
       return { ok: false, issues };
     }
     const value = raw as Record<string, unknown>;
-    if (Object.keys(value).sort().join('\0') !== ['findings', 'prior_dispositions', 'report_markdown', 'verdict'].sort().join('\0')) {
+    const baseSubmissionKeys = ['findings', 'prior_dispositions', 'report_markdown', 'verdict'];
+    const submissionKeyList = Object.keys(value).sort().join('\0');
+    if (
+      submissionKeyList !== baseSubmissionKeys.join('\0') &&
+      submissionKeyList !== [...baseSubmissionKeys, 'human_text'].sort().join('\0')
+    ) {
       push('submission', 'submission-shape', 'terminal submission keys do not match the required schema');
     }
     let verdict: CanonicalReviewVerdict | null = null;
@@ -3190,6 +3260,70 @@ export class PerkinsWholeReview {
         else if (list.length > 1) push(`prior disposition ${priorIndex}`, 'prior-coverage', `prior finding ${priorIndex} is dispositioned more than once`);
       }
     }
+    let humanText: HumanTextSubmission | undefined;
+    if (Object.hasOwn(value, 'human_text')) {
+      const issueMark = issues.length;
+      const subject = 'human_text';
+      const rawHuman = value.human_text;
+      if (typeof rawHuman !== 'object' || rawHuman === null || Array.isArray(rawHuman)) {
+        push(subject, 'human-text-shape', 'human_text must be an object');
+      } else {
+        const human = rawHuman as Record<string, unknown>;
+        if (Object.keys(human).sort().join('\0') !== ['diff_base_sha', 'strings', 'target_sha'].sort().join('\0')) {
+          push(subject, 'human-text-schema', 'human_text keys do not match the required schema');
+        }
+        const target = human.target_sha;
+        if (typeof target !== 'string' || !FULL_GIT_SHA.test(target) || target.toLowerCase() !== context.review.manifest.targetSha.toLowerCase()) {
+          push(subject, 'human-text-identity', `human_text target_sha must be the frozen target SHA ${context.review.manifest.targetSha}`);
+        }
+        const base = human.diff_base_sha;
+        if (typeof base !== 'string' || !FULL_GIT_SHA.test(base) || base.toLowerCase() !== context.review.manifest.diffBaseSha.toLowerCase()) {
+          push(subject, 'human-text-identity', `human_text diff_base_sha must be the frozen diff base SHA ${context.review.manifest.diffBaseSha}`);
+        }
+        const collected: HumanTextString[] = [];
+        if (!Array.isArray(human.strings)) {
+          push(subject, 'human-text-strings', 'human_text strings must be an array');
+        } else if (human.strings.length > MAX_HUMAN_TEXT_STRINGS) {
+          push(subject, 'human-text-strings', `human_text strings exceeds ${MAX_HUMAN_TEXT_STRINGS} entries`);
+        } else {
+          human.strings.forEach((entry, index) => {
+            const itemSubject = `human_text.strings[${index}]`;
+            if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) {
+              push(itemSubject, 'human-text-entry', `${itemSubject} must be an object`);
+              return;
+            }
+            const candidate = entry as Record<string, unknown>;
+            if (Object.keys(candidate).sort().join('\0') !== ['after', 'before', 'line', 'path'].sort().join('\0')) {
+              push(itemSubject, 'human-text-schema', `${itemSubject} keys do not match the required schema`);
+            }
+            const path = typeof candidate.path === 'string' ? candidate.path : null;
+            const pathOk = path !== null && safeFixPath(path) && Buffer.byteLength(path, 'utf8') <= MAX_HUMAN_TEXT_PATH_BYTES;
+            if (!pathOk) {
+              push(itemSubject, 'human-text-path', `${itemSubject} path must be a bounded safe relative path`);
+            } else if (!context.review.changedFiles.includes(path!)) {
+              push(itemSubject, 'human-text-path', `${itemSubject} path is not in the frozen change`);
+            }
+            const line = candidate.line;
+            const lineOk = Number.isSafeInteger(line) && Number(line) >= 1;
+            if (!lineOk) push(itemSubject, 'human-text-line', `${itemSubject} line must be a positive integer`);
+            const before = collectBoundedString(candidate.before, `${itemSubject} before`, MAX_HUMAN_TEXT_STRING_BYTES, itemSubject, 'human-text-string', issues);
+            const after = collectBoundedString(candidate.after, `${itemSubject} after`, MAX_HUMAN_TEXT_STRING_BYTES, itemSubject, 'human-text-string', issues);
+            if (before !== null && after !== null && before === after) {
+              push(itemSubject, 'human-text-entry', `${itemSubject} before and after must differ`);
+            }
+            if (!pathOk || !context.review.changedFiles.includes(path!) || !lineOk || before === null || after === null || before === after) return;
+            collected.push({ path: path!, line: Number(line), before, after });
+          });
+        }
+        if (issues.length === issueMark) {
+          humanText = {
+            target_sha: context.review.manifest.targetSha,
+            diff_base_sha: context.review.manifest.diffBaseSha,
+            strings: collected,
+          };
+        }
+      }
+    }
     const report = collectBoundedString(value.report_markdown, 'report_markdown', PERKINS_REPORT_MAX_BYTES, 'report', 'report-shape', issues);
     if (report !== null && verdict !== null) {
       if (!report.includes(`**Verdict: ${verdict}**`)) {
@@ -3270,7 +3404,13 @@ export class PerkinsWholeReview {
     if (verdict === null || findings === null || dispositions === null) {
       throw new Error('internal: schema-clean submission did not parse');
     }
-    return { ok: true, submission: { verdict, findings, prior_dispositions: dispositions, report_markdown: report! } };
+    return {
+      ok: true,
+      submission: {
+        verdict, findings, prior_dispositions: dispositions, report_markdown: report!,
+        ...(humanText !== undefined ? { human_text: humanText } : {}),
+      },
+    };
   }
 
   private leadPrompt(
@@ -3398,7 +3538,7 @@ export class PerkinsWholeReview {
       '',
       ...(convergenceRule === '' ? [] : [convergenceRule, '']),
       'Investigate the frozen tree with your confined read tools (the review worktree you are rooted in IS the frozen snapshot). Decide yourself whether perkins_run_specialists helps; each specialist sees the whole change.',
-      'For the terminal submission call perkins_submit_review with: your verdict, your final verified findings (source may be "lead" or a lens that actually ran), one prior_dispositions entry per listed prior_index above (fixed or still-present, each with a short grounded note; for a still-present finding whose code moved, optionally refresh {location, evidence, severity} to the truthful current citation), and the coherent report containing `**Verdict: ...**` and both frozen SHAs.',
+      'For the terminal submission call perkins_submit_review with: your verdict, your final verified findings (source may be "lead" or a lens that actually ran), one prior_dispositions entry per listed prior_index above (fixed or still-present, each with a short grounded note; for a still-present finding whose code moved, optionally refresh {location, evidence, severity} to the truthful current citation), the coherent report containing `**Verdict: ...**` and both frozen SHAs, and — when the change includes changed quoted strings in code — the `human_text` confirmation described in the policy (`target_sha`, `diff_base_sha`, and each `{ path, line, before, after }` you confirmed is only shown to people).',
       'Prefer fewer grounded findings; [] findings is honest. Never claim completion from work you could not do — submit INCOMPLETE instead, and remember INCOMPLETE never approves.',
     ].join('\n');
   }

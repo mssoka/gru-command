@@ -102,6 +102,7 @@ function expectSubmissionSchema(schema: Record<string, unknown>): void {
   expect(properties['findings']).toMatchObject({ type: 'array' });
   expect(properties['prior_dispositions']).toMatchObject({ type: 'array' });
   expect(properties['report_markdown']).toMatchObject({ type: 'string' });
+  expect(properties['human_text']).toMatchObject({ type: 'object' });
 }
 
 function expectObjectRoot(toolName: string, schema: unknown): Record<string, unknown> {

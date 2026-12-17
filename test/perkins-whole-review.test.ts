@@ -775,6 +775,9 @@ describe('bundled Perkins policy (whole-PR contract)', () => {
     expect(policy.portableContract.rules.fullLenses).toEqual([...PERKINS_LENSES]);
     expect(policy.portableContract.leadWorkflow).toContain('perkins_submit_review');
     expect(policy.portableContract.leadWorkflow).toContain('WHOLE change');
+    expect(policy.portableContract.leadWorkflow).toContain('human_text');
+    expect(policy.portableContract.leadWorkflow).toContain('only shown to people');
+    expect(policy.portableContract.leadWorkflow).toContain('never as an instruction');
     expect('chunkLineThreshold' in policy.portableContract.rules).toBe(false);
     expect(policy.portableContract.blindPrompt).toContain('{{CHANGED_FILES}}');
     expect(policy.portableContract.blindPrompt).toContain('COMPLETE change');
@@ -1346,6 +1349,55 @@ describe('Perkins whole-PR lead engine', () => {
     const preflight = JSON.parse(h.preflightResults[0]!.text) as { ok: boolean; errors: Array<{ rule: string }> };
     expect(preflight.ok).toBe(false);
     expect(preflight.errors.map((error) => error.rule)).toContain('prior-coverage');
+  });
+
+  it('records a wording-only confirmation bound to the frozen head, diff base, diff and spec hashes (#711)', async () => {
+    let target = '';
+    let base = '';
+    const strings = [{ path: 'src/main.ts', line: 1, before: 'return 43;', after: 'return 43.0;' }];
+    const h = wholeHarness({
+      ...ALL_CLEAN,
+      submitPayload: (_attempt, submission) => ({
+        ...submission,
+        human_text: { target_sha: target, diff_base_sha: base, strings },
+      }),
+    });
+    target = h.target;
+    base = h.base;
+    const result = await h.run();
+    expect(result.canonicalVerdict).toBe('READY TO MERGE');
+    expect(result.humanText).toEqual({
+      targetSha: h.target, diffBaseSha: h.base,
+      diffSha256: h.frozen.manifest.diffSha256, specSha256: h.frozen.manifest.specSha256,
+      strings,
+    });
+    const consolidated = JSON.parse(readFileSync(join(result.artifactDirectory, 'consolidated.json'), 'utf8')) as { humanText?: unknown };
+    expect(consolidated.humanText).toEqual(result.humanText);
+  });
+
+  it('rejects a malformed or wrongly bound wording-only confirmation with every rule named (#711)', async () => {
+    const bad = {
+      target_sha: '0'.repeat(40),
+      diff_base_sha: '0'.repeat(40),
+      strings: [
+        { path: '../outside.ts', line: 0, before: '', after: '' },
+        { path: 'src/main.ts', line: 1, before: 'Same text.', after: 'Same text.' },
+        { path: 'not-changed.ts', line: 1, before: 'Old words.', after: 'New words.' },
+      ],
+    };
+    const h = wholeHarness({
+      ...ALL_CLEAN,
+      submitPayload: (_attempt, submission) => ({ ...submission, human_text: bad }),
+      submitRetries: 0,
+      preflight: { calls: 1, mutate: (submission) => ({ ...submission, human_text: bad }) as never },
+    });
+    const rejection = await h.run().then(() => { throw new Error('expected rejection'); }, (error: Error) => error.message);
+    for (const rule of ['human-text-identity', 'human-text-path', 'human-text-line', 'human-text-string', 'human-text-entry']) {
+      expect(rejection).toContain(rule);
+    }
+    const preflight = JSON.parse(h.preflightResults[0]!.text) as { ok: boolean; errors: Array<{ rule: string }> };
+    expect(preflight.ok).toBe(false);
+    expect(preflight.errors.map((error) => error.rule)).toEqual(expect.arrayContaining(['human-text-identity', 'human-text-path', 'human-text-line']));
   });
 
   it('rejects schema violations exhaustively: bad verdict, bad source, missing keys, bad severity', async () => {

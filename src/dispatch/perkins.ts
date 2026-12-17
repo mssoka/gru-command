@@ -7495,6 +7495,7 @@ export class WaveRunner {
           targetSha: review.targetSha,
           baseRefSha: frozenReview.manifest.baseRefSha,
           diffBaseSha: review.diffBaseSha,
+          ...(review.humanText !== undefined ? { humanText: review.humanText } : {}),
           artifactDirectory: review.artifactDirectory,
           reportFile,
           headMoved,
