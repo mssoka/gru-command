@@ -241,6 +241,11 @@ The section is optional. Without it, nothing changes.
 
 ## Game development mode and task profiles
 
+For the owner guide — when to turn game mode on, a walkthrough of a game
+plan, decision boards, the game test checklist, repo `[[test_check]]` rules
+and game review lenses — see [GAME-DEV.md](./GAME-DEV.md). This section is
+the `config.toml` reference for the same feature.
+
 Game mode is explicit per managed repository. Nothing is inferred from
 engine files, assets or model names. It is off by default: every repository
 is a software repository with today's prompts and workflow. To opt a managed

@@ -12,6 +12,40 @@ live board dashboard with per-agent transcripts, in-process supervision
 dispatch flow (briefing → worktree lanes → minions → Perkins review
 waves), and OS service install — see [docs/EPICS.md](docs/EPICS.md).
 
+## How GC works
+
+Gru Command runs on your machine as one service with one web UI and one
+SQLite ledger of record. Work moves through a small, explicit loop:
+
+1. **Plan in the Plan room (`/plan`).** You talk with Margo, GC's planner;
+   she writes the living **Blueprint** and asks only the decisions that
+   matter in a question deck (and, for visual or design choices, native
+   **decision boards** with options, stills or clips). See
+   [PLAN-ROOM.md](docs/PLAN-ROOM.md).
+2. **Approve a build plan.** The Blueprint's build plan splits the work into
+   **heists** — one pull request's worth each. You approve the plan or pick
+   its heists; GC queues them as pipeline jobs.
+3. **Build in isolated lanes.** Each job gets its own git worktree lane and a
+   **minion** session with a frozen briefing. The repository's
+   `.gru-command/worktree.toml` supplies setup and verification commands
+   ([WORKTREES.md](docs/WORKTREES.md)).
+4. **Review and hand off.** **Perkins** reviews the complete frozen change
+   with optional specialist lenses, checks verification evidence and reports
+   a SHA-bound verdict; the job ends in an ordinary pull request. You merge
+   it, except that low-risk auto-merge is on by default (opt out with
+   `[merge] auto = "off"`, or set a repository's mode under `[merge.repos]`)
+   ([FLOW.md](docs/FLOW.md), [CONFIG.md](docs/CONFIG.md)).
+5. **Keep watch.** **Silas** closes the delivered → PR → review loop and
+   handles recurring blockers; **Gru** is the single chat/operations brain;
+   the **board** (`/`) shows jobs, review rounds, notifications and FOR YOU
+   decisions; **Bob** distils durable lessons. See [ROLES.md](docs/ROLES.md)
+   and [BOARD.md](docs/BOARD.md).
+
+Configuration lives in `~/.gru-command/config.toml` (by default), with
+`workspace_root`, the explicit `managed_repos` list, runtime adapters and
+optional per-role models. A runtime CLI (`claude` or `pi`) must be installed
+and authenticated; repositories need `git` and their own toolchain.
+
 ## What's inside
 
 - **Chat with one brain** — a single Gru session behind an authenticated
@@ -26,13 +60,24 @@ waves), and OS service install — see [docs/EPICS.md](docs/EPICS.md).
   select dependency-complete work, explicitly approve into the existing pipeline,
   and recover accepted identities after reconnects ([INTAKE.md](docs/INTAKE.md)).
   No BMAD installation is required; imported statuses are data, not authority.
+- **Plan room and decision boards** — Margo turns an idea into a living
+  Blueprint and a question deck; native decision boards compare rich options
+  with stills or clips, and one owner approval records the choice and
+  releases the coding heists ([PLAN-ROOM.md](docs/PLAN-ROOM.md)).
 - **The live board** — repo-grouped job cards, per-agent state chips,
   review rounds with per-lens live chips, notification center
   ([BOARD.md](docs/BOARD.md)).
+- **Game development mode** — an explicit per-repository mode for game and
+  creative projects: a game playbook and planning template, configurable
+  task profiles (for example a design/model model and a coding model, each
+  on Claude Code or pi), profile-routed heists, designer decision boards, a
+  game test checklist with owner-only checks, and a pinned game lens pack
+  for Perkins ([GAME-DEV.md](docs/GAME-DEV.md)).
 - **Dispatch flow** — briefing → per-job git worktrees → minions →
   adversarial hybrid review waves → SHA-bound PR verdicts. One Perkins lead
   reviews the complete frozen change and selects optional specialist lenses
-  from the nine-lens whole-change catalog (eight for explicit no-spec).
+  from the nine-lens whole-change catalog (eight for explicit no-spec) — or
+  the game lens pack in a game-dev repository.
   Specialists run in lead-submitted batches inside ONE round, bounded to 16
   real runs, two attempts per lens, and two terminal submissions, with
   failed and unused lenses reported as real coverage facts rather than a
@@ -57,6 +102,77 @@ waves), and OS service install — see [docs/EPICS.md](docs/EPICS.md).
 - **Robustness** — durable sessions with resume, restart ladders,
   crash-loop breakers, login-started OS service
   ([SUPERVISION.md](docs/SUPERVISION.md)).
+
+## Game development mode
+
+Game development mode is an explicit, opt-in mode **per managed repository**.
+It is never inferred from engine files or model names; software repositories
+keep the default workflow, prompts, checklist-free path and software review
+lenses unchanged.
+
+Turn it on in `config.toml` and restart (`gru restart`):
+
+```toml
+[game_dev]
+repos = ["my-game"]
+```
+
+What it adds for that repository:
+
+- **Game playbook and planning template** — minions read the project's
+  `AGENTS.md`, project context, GDD and decision log, check real frames and
+  target platforms (desktop/handheld), follow the project's determinism and
+  replay rules, and report what still needs owner testing. Margo's game
+  template shapes design pillars, player experience, content, art/audio,
+  technical limits and a test plan.
+- **Task profiles** — configurable runtime/model/thinking bindings for the
+  work. Built-in defaults: `designer` (`claude-code` / `fable`), `engineer`
+  (`claude-code` / `opus`), `reviewer` (`claude-code` / `opus`) and `quick`
+  (`claude-code` / `sonnet`). Any profile can be overridden or added — for
+  example a designer model served by `pi`:
+
+  ```toml
+  [profiles.designer]
+  runtime = "pi"
+  model = "my-provider/my-model"
+  thinking_level = "high"
+  ```
+
+  In a game plan every build heist carries a profile (`designer`,
+  `engineer` or `quick`); the owner sees it on the waves and can override it
+  before approving. The resolved runtime/model/thinking is fixed for that
+  job and reused on resume/retry; an unresolved profile fails loud.
+- **Native decision boards** — a designer heist can build 2–4 genuinely
+  different options and publish them as a native board on the plan (stills
+  or clips through the Pictures store; recommendation first; compare, flip,
+  viewer, notes and pins). You can ask for another take, then **Approve
+  choice and build** once: the choice is recorded and the released coding
+  heists are handed over atomically.
+- **Game test checklist** — every game job seeds a planned checklist from
+  the repository's `.gru-command/worktree.toml` `[[test_check]]` rules plus
+  GC's generic game defaults; review freezes the authoritative checklist from
+  the changed files. Agent checks need bound evidence from existing
+  records (verify runs, CI observations, captures, links or notes);
+  owner-only checks (look at real frames, playtest feel, listen) are never
+  ticked by agents and can be waived with a reason.
+  Required agent checks block a READY review when missing or failed; the
+  checklist appears on the job, FOR YOU and the pull request body.
+- **Perkins game lenses** — a pinned, additive game lens pack (blind,
+  verification, correctness, sim, consistency, performance, frames, words,
+  rulings, balance, sound, input) selected by repo mode; reviews default to
+  the `reviewer` profile, with optional per-lens overrides under
+  `[game_dev] lens_profiles`. Software reviews keep the existing lens
+  catalog and prompts.
+
+The underlying verification and capture checks are **project commands**, not
+built-ins: the GC host needs the
+project's engine and art/capture tools installed (for example the engine CLI,
+Python and a display for frame captures), and the game repo provides `[setup]`,
+`[verify]`, optional `[capture]` and `[[test_check]]` rules in
+`.gru-command/worktree.toml`. Full setup, config key-by-key guidance and when
+each option is needed: [docs/GAME-DEV.md](docs/GAME-DEV.md); exact schema and
+validation: [docs/CONFIG.md](docs/CONFIG.md) and
+[docs/WORKTREES.md](docs/WORKTREES.md).
 
 ## Screenshots
 
@@ -474,7 +590,8 @@ Full reference (provider profiles including TypeSafe direct and a local `/v1/sys
 | [CHAT.md](docs/CHAT.md) | the single-Gru chat socket protocol + reconnect contract |
 | [BOARD.md](docs/BOARD.md) | the live board dashboard + transcripts |
 | [FOR-YOU.md](docs/FOR-YOU.md) | the FOR YOU card standard: plain words for a non-technical owner |
-| [PLAN-ROOM.md](docs/PLAN-ROOM.md) | planning a project inside GC: plans, the Blueprint, the question deck |
+| [PLAN-ROOM.md](docs/PLAN-ROOM.md) | planning a project inside GC: plans, the Blueprint, the question deck, decision boards |
+| [GAME-DEV.md](docs/GAME-DEV.md) | game development mode: when to turn it on, task profiles, decision boards, checklist and game review lenses |
 | [LEDGER.md](docs/LEDGER.md) | the SQLite ledger of record |
 | [FLOW.md](docs/FLOW.md) | the dispatch flow: briefing → lanes → review waves |
 | [WORKTREES.md](docs/WORKTREES.md) | the worktree manager (preserve-first sweeps) |
