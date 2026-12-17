@@ -1246,6 +1246,10 @@ export interface BlueprintMarkdownOptions {
   readonly flow?: boolean;
   /** The owner's marks: kept assumptions and starred ideas say so. */
   readonly marks?: readonly Pick<PlanMark, 'kind' | 'key' | 'text'>[];
+  /** The copy GC puts in the plan's repository, which anyone who can see
+   * the repository reads: no notes on answers, no parked ideas, no dropped
+   * requirements and no "today". The answers stay. */
+  readonly repositoryCopy?: boolean;
 }
 
 /** Ends a phrase with a full stop unless it already ends a sentence. */
@@ -1304,12 +1308,14 @@ export function blueprintMarkdown(doc: BlueprintDocument, cards: readonly Bluepr
     const people = doc.flow.lanes.map((lane) => (lane.app ? `${lane.name} (the app)` : lane.name)).join(', ');
     section('How it works', [`Who takes part: ${people}.`, '', ...doc.flow.steps.map((step, index) => `${index + 1}. ${stepLine(step, doc.flow!, cards)}`)].join('\n'));
   }
+  const copy = options.repositoryCopy === true;
   for (const key of ['what', 'who', 'done', 'scope', 'today'] as const) {
     const body = doc.sections[key];
-    if (body !== null) section(BLUEPRINT_SECTION_TITLES[key], body);
+    if (body !== null && !(copy && key === 'today')) section(BLUEPRINT_SECTION_TITLES[key], body);
   }
-  if (doc.requirements.length > 0) {
-    section('Requirements', doc.requirements.map((requirement) => (requirement.dropped
+  const requirements = copy ? doc.requirements.filter((requirement) => !requirement.dropped) : doc.requirements;
+  if (requirements.length > 0) {
+    section('Requirements', requirements.map((requirement) => (requirement.dropped
       ? `- ~~**${requirement.id}** ${requirement.text}~~ (dropped)`
       : `- **${requirement.id}** ${requirement.text}`)).join('\n'));
   }
@@ -1317,7 +1323,7 @@ export function blueprintMarkdown(doc: BlueprintDocument, cards: readonly Bluepr
   const decided = cards.filter((card) => card.status === 'answered' && card.answer !== null);
   if (decided.length > 0) {
     section('Decisions', decided.map((card) => {
-      const note = card.note === null ? '' : ` Note: ${card.note.replaceAll('\n', ' ')}`;
+      const note = card.note === null || copy ? '' : ` Note: ${card.note.replaceAll('\n', ' ')}`;
       return `- **${card.card.question}** ${sentence(describeCardAnswer(card.card, card.answer!))}${note}`;
     }).join('\n'));
   }
@@ -1326,7 +1332,7 @@ export function blueprintMarkdown(doc: BlueprintDocument, cards: readonly Bluepr
   if (doc.assumptions.length > 0) {
     section('Assumed', doc.assumptions.map((assumption) => `- ${assumption.says}${marked('kept', assumption.key, assumption.says) ? ' (kept by you)' : ''}`).join('\n'));
   }
-  if (doc.ideas.length > 0) {
+  if (doc.ideas.length > 0 && !copy) {
     section('Parked', doc.ideas.map((idea) => `- ${idea.text}${marked('starred', idea.key, idea.text) ? ' ★ (starred: it stays)' : ''}`).join('\n'));
   }
   if (doc.build !== null) section(BUILD_PLAN_TITLE, buildPlanMarkdown(doc.build));

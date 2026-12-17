@@ -70,7 +70,7 @@ class StubSession {
   }
 }
 
-function fixture(wrap: (ledger: LedgerApi) => PlannerLedger = (ledger) => ledger) {
+function fixture(wrap: (ledger: LedgerApi) => PlannerLedger = (ledger) => ledger, buildLimits?: (planId: string) => readonly { kind: string; heists: readonly string[]; words: string }[]) {
   const dir = mkdtempSync(join(tmpdir(), 'gru-plans-planner-'));
   const db = new LedgerDb(dir);
   const bus = new EventBus();
@@ -89,6 +89,7 @@ function fixture(wrap: (ledger: LedgerApi) => PlannerLedger = (ledger) => ledger
       },
     },
     ops: () => OPS,
+    ...(buildLimits === undefined ? {} : { buildLimits }),
     log: (level, msg) => { logs.push(`${level}: ${msg}`); },
   });
   closes.push(() => { planner.dispose(); db.close(); rmSync(dir, { recursive: true, force: true }); });
@@ -564,7 +565,7 @@ describe('the planner\'s turns', () => {
     expect(f.talk(id).filter(([author]) => author === 'notice')).toHaveLength(1);
   });
 
-  it('runs one turn at a time across plans, in the order they were asked', async () => {
+  it('runs one turn at a time across plans, in the order they were asked, and says whose turn runs (what a build approval waits for)', async () => {
     const f = fixture();
     const a = f.start('Plan A');
     const b = f.start('Plan B');
@@ -580,17 +581,18 @@ describe('the planner\'s turns', () => {
       live -= 1;
       return OK;
     };
+    expect(f.planner.busy()).toBeNull();
     f.planner.say(a, { text: 'For A.' });
     f.planner.say(b, { text: 'For B.' });
     f.planner.say(b, { text: 'More for B.' });
     await tick();
-    expect([f.planner.turnOf(a).state, f.planner.turnOf(b).state]).toEqual(['thinking', 'queued']);
+    expect([f.planner.turnOf(a).state, f.planner.turnOf(b).state, f.planner.busy()]).toEqual(['thinking', 'queued', a]);
     expect(onB.filter((event) => event.type === 'turn')).toEqual([{ type: 'turn', state: 'queued', partial: '' }]);
     gate.resolve(OK);
     await f.planner.idle();
     expect(most).toBe(1);
     expect(f.session().prompts.map(planOf)).toEqual(['Plan A', 'Plan B']);
-    expect([f.planner.turnOf(a).state, f.planner.turnOf(b).state]).toEqual(['idle', 'idle']);
+    expect([f.planner.turnOf(a).state, f.planner.turnOf(b).state, f.planner.busy()]).toEqual(['idle', 'idle', null]);
   });
 
   it('keeps a message owed when she cannot start, says so once, and waits for the owner to retry', async () => {
@@ -1174,6 +1176,40 @@ describe('the planner\'s turn message', () => {
     expect(lines).toHaveLength(1);
     // The line as she runs it, in a shell of its own; the token is the only output.
     expect(execFileSync('/bin/sh', ['-c', `${lines[0]!.trim()}\nprintf '%s' "$TOKEN"`], { encoding: 'utf8' })).toBe(token);
+  });
+
+  it('reads the build limits of the plan at each turn; one it can\'t work out is logged and the turn goes on', async () => {
+    let fail = false;
+    const f = fixture(undefined, () => {
+      if (fail) throw new Error('the plan could not be read');
+      return [{ kind: 'heist', heists: ['quick-add'], words: '“Quick add” carries too much of the plan for one minion: split it into smaller heists, or shorten what it builds on.' }];
+    });
+    const id = f.start('Pantry Pal', 'pantry');
+    f.session().script = (session) => { session.say('Noted.'); return OK; };
+    f.planner.say(id, { text: 'Hello.' });
+    await f.planner.idle();
+    expect(f.session().prompts[0]).toContain('- “Quick add” carries too much of the plan for one minion: split it into smaller heists, or shorten what it builds on. (heists: quick-add)');
+    fail = true;
+    f.planner.say(id, { text: 'Again.' });
+    await f.planner.idle();
+    expect(f.session().prompts[1]).not.toContain('GC can\'t hand');
+    expect(f.logs).toContain('error: plan build limits could not be worked out');
+  });
+
+  it('tells her what GC can\'t hand to the minions as written, so she folds it into the Blueprint; approving in parts stays the owner\'s', () => {
+    const plan = { id: 'plan-0123456789ab', name: 'Pantry Pal', repo: 'pantry', status: 'planning' as const, blueprintRevision: 3, createdAt: 't', updatedAt: 't' };
+    const limits = [
+      { kind: 'answers', heists: ['shared-list', 'quick-add'], words: 'The answers are too long for a minion to read whole: fold them into the Blueprint.' },
+      { kind: 'approval', heists: [], words: 'Together the heists carry more of the plan than GC hands over in one approval: approve them in parts.' },
+    ];
+    const prompt = buildPlannerPrompt({ plan, ops: OPS, owed: [], recap: [], answered: [], questions: [], limits });
+    expect(prompt).toContain([
+      '',
+      'GC can\'t hand the build plan of revision 3 to the minions as it is. Fix it when you next write the Blueprint; until then the owner can\'t approve what it holds:',
+      '- The answers are too long for a minion to read whole: fold them into the Blueprint. (heists: shared-list, quick-add)',
+    ].join('\n'));
+    expect(prompt).not.toContain('approve them in parts');
+    expect(buildPlannerPrompt({ plan, ops: OPS, owed: [], recap: [], answered: [], questions: [], limits: [limits[1]!] })).not.toContain('GC can\'t hand');
   });
 
   it('quotes the plan\'s name and repository line by line, never inside GC\'s own sentence', () => {
