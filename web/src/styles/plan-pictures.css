@@ -108,16 +108,9 @@
   white-space: nowrap;
 }
 
-/* Under an option of a card: the options' pictures side by side. */
-.plan-fig-row {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
-  gap: 12px;
-  margin-top: 12px;
-}
-
-.plan-fig-row .plan-fig { margin: 0; }
-.plan-fig__option { font-size: 0.8125rem; font-weight: 700; }
+/* In an option's tile on a card (web/src/styles/plan-deck.css): the
+   picture only, inside the option's button. */
+.plan-fig--tile { display: block; margin: 8px 0 0; }
 
 /* The large view: a drawing half as large again as it is drawn (a phone
    screen's 16 px words read at 24), up to a desktop page; taller than the

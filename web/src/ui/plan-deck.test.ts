@@ -373,6 +373,62 @@ describe('card kinds', () => {
     await settle();
     expect(q('.plan-deck__stamp').textContent).toBe('Noted');
   });
+
+  it('with pictures the picture is the choice: one tile an option, its picture inside, Larger beside', async () => {
+    const card: PlanCardJson = {
+      ...OPTIONS_CARD,
+      options: [
+        { id: 'shared', label: 'A shared account', consequence: 'Both phones always agree.', pictures: ['one-list@1'] },
+        { id: 'local', label: 'On each phone', consequence: 'No server.', pictures: ['two-lists@2'] },
+        { id: 'paper', label: 'On the fridge', consequence: 'No phone at all.' },
+      ],
+    };
+    const larger: string[] = [];
+    const tile: NonNullable<PlanDeckOptions['tile']> = (place, refs, label) => {
+      const picture = document.createElement('span');
+      picture.className = 'plan-fig plan-fig--tile';
+      picture.dataset['place'] = place;
+      picture.append(Object.assign(document.createElement('img'), { alt: refs.join(',') }));
+      const words = Object.assign(document.createElement('span'), { id: `${place}-desc`, hidden: true, textContent: `${refs[0]}: what it shows.` });
+      picture.append(words);
+      const button = Object.assign(document.createElement('button'), { type: 'button', textContent: 'Larger' });
+      button.setAttribute('aria-label', `Larger: ${label}`);
+      button.addEventListener('click', () => larger.push(label));
+      return { picture, larger: button, describedBy: words.id };
+    };
+    const { onAnswer } = mount([question('where', 1, card)], { tile });
+    const group = q('.plan-deck__tiles');
+    expect([group.className, group.dataset['count'], group.getAttribute('role')]).toEqual(['plan-deck__tiles plan-deck__tiles--pictures', '3', 'radiogroup']);
+    const holders = [...document.querySelectorAll<HTMLElement>('.plan-deck__ptile')];
+    expect(holders.map((holder) => holder.dataset['choice'])).toEqual(['shared', 'local', 'paper']);
+    // The picture inside the option's own button, described by its words;
+    // Larger beside it, never inside a button.
+    const local = q<HTMLButtonElement>('.plan-deck__tile[data-choice="local"]');
+    expect(local.querySelector('.plan-fig--tile')?.getAttribute('data-place')).toBe('option:where:local');
+    expect(document.getElementById(local.getAttribute('aria-describedby')!)?.textContent).toBe('two-lists@2: what it shows.');
+    expect([...document.querySelectorAll('button button')]).toEqual([]);
+    expect(holders.map((holder) => holder.querySelector(':scope > button[aria-label^="Larger"]')?.getAttribute('aria-label') ?? null))
+      .toEqual(['Larger: A shared account', 'Larger: On each phone', null]);
+    // An option without a picture is the same tile without one.
+    expect(q('.plan-deck__tile[data-choice="paper"]').querySelector('.plan-fig')).toBeNull();
+    // Margo's pick is picked; a tap on another's picture picks it; Larger picks nothing.
+    expect(selectedTile()).toBe('shared');
+    local.querySelector('img')!.click();
+    expect(selectedTile()).toBe('local');
+    holders[0]!.querySelector<HTMLButtonElement>(':scope > button[aria-label^="Larger"]')!.click();
+    expect([selectedTile(), larger]).toEqual(['local', ['A shared account']]);
+    press('3');
+    expect(selectedTile()).toBe('paper');
+    buttonNamed('Lock it in').click();
+    expect(onAnswer).toHaveBeenCalledWith(expect.objectContaining({ key: 'where' }), { kind: 'option', optionId: 'paper' }, null);
+  });
+
+  it('shows no option\'s picture without a way to show one', () => {
+    const card: PlanCardJson = { ...OPTIONS_CARD, options: OPTIONS_CARD.options.map((option) => ({ ...option, pictures: ['one-list@1'] })) };
+    mount([question('where', 1, card)]);
+    expect(q('.plan-deck__tiles').className).toBe('plan-deck__tiles');
+    expect(document.querySelectorAll('.plan-deck__ptile, .plan-fig').length).toBe(0);
+  });
 });
 
 describe('one box: a note with the answer, or a question first', () => {

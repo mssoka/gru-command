@@ -57,6 +57,16 @@ export interface PictureFigureOptions {
   readonly label?: string;
 }
 
+/** An option's picture on a card (web/src/ui/plan-deck.ts): the picture,
+ * which goes inside the option's own button so the whole tile picks it,
+ * the Larger button, which goes beside it (a button never holds another),
+ * and the words that describe it, for the option's `aria-describedby`. */
+export interface PictureTile {
+  readonly picture: HTMLElement;
+  readonly larger: HTMLButtonElement;
+  readonly describedBy: string;
+}
+
 type Loaded = { readonly url: string } | { readonly error: string };
 
 function reducedMotion(): boolean {
@@ -92,15 +102,26 @@ export class PlanPictureShelf {
   /** The figure for `refs` at `place`: the same element as last time for
    * the same refs, so a redraw of the page keeps it as it was. */
   figure(options: PictureFigureOptions): HTMLElement {
+    return this.held(options, false).root;
+  }
+
+  /** An option's picture as one part of its tile: the first picture, with
+   * a Larger button that flips through all of them. */
+  tile(options: PictureFigureOptions): PictureTile {
+    const figure = this.held(options, true);
+    return { picture: figure.root, larger: figure.larger, describedBy: figure.describedBy };
+  }
+
+  private held(options: PictureFigureOptions, tile: boolean): PictureFigure {
     if (this.disposed) throw new Error('PlanPictureShelf.figure: the shelf was disposed');
-    const id = `${options.planId}\n${options.place}\n${options.refs.join(',')}`;
+    const id = `${options.planId}\n${options.place}\n${options.refs.join(',')}${tile ? '\ntile' : ''}`;
     let figure = this.figures.get(id);
     if (figure === undefined) {
-      figure = new PictureFigure(this, options, `plan-fig-${this.uid}-${this.figures.size + 1}`);
+      figure = new PictureFigure(this, options, `plan-fig-${this.uid}-${this.figures.size + 1}`, tile);
       this.figures.set(id, figure);
     }
     figure.refresh();
-    return figure.root;
+    return figure;
   }
 
   /** Forget the figures of every plan but `planId` (the page moved on). */
@@ -170,9 +191,12 @@ export class PlanPictureShelf {
   }
 }
 
-/** One figure: a picture, or a flip-through, with its large view. */
+/** One figure: a picture, or a flip-through, with its large view. In a
+ * tile only the picture and the Larger button: the option's own button
+ * names it and picks it, and the large view flips through. */
 class PictureFigure {
   readonly root: HTMLElement;
+  readonly larger: HTMLButtonElement;
   private readonly stage: HTMLElement;
   private readonly caption: HTMLElement;
   private readonly title: HTMLElement;
@@ -189,15 +213,23 @@ class PictureFigure {
   private readonly painted = new Map<HTMLElement, number>();
   private large: { readonly modal: ModalHandle; readonly paint: () => void } | null = null;
 
-  constructor(private readonly shelf: PlanPictureShelf, private readonly options: PictureFigureOptions, private readonly id: string) {
+  constructor(private readonly shelf: PlanPictureShelf, private readonly options: PictureFigureOptions, private readonly id: string, private readonly tile = false) {
     const several = options.refs.length > 1;
-    this.root = el('figure', several ? 'plan-fig plan-fig--flip' : 'plan-fig');
-    this.root.dataset['place'] = options.place;
-    this.root.dataset['refs'] = options.refs.join(',');
-    this.stage = el('div', 'plan-fig__stage');
     this.description = el('span', 'plan-fig__desc');
     this.description.id = `${id}-desc`;
     this.description.hidden = true;
+    if (tile) {
+      // Inside a button: phrasing content only, and nothing read twice (the
+      // button's description is the picture's words).
+      this.root = el('span', 'plan-fig plan-fig--tile');
+      this.stage = el('span', 'plan-fig__stage');
+      this.stage.setAttribute('aria-hidden', 'true');
+    } else {
+      this.root = el('figure', several ? 'plan-fig plan-fig--flip' : 'plan-fig');
+      this.stage = el('div', 'plan-fig__stage');
+    }
+    this.root.dataset['place'] = options.place;
+    this.root.dataset['refs'] = options.refs.join(',');
     this.title = el('span', 'plan-fig__title');
     // The image carries the title as its name: read once, not twice.
     this.title.setAttribute('aria-hidden', 'true');
@@ -207,6 +239,12 @@ class PictureFigure {
     this.caption.append(this.title, this.count);
     this.status = el('span', 'plan-fig__status');
     this.status.setAttribute('role', 'status');
+    this.larger = this.button('plan-fig__btn plan-fig__btn--large', tile && several ? `Larger · ${options.refs.length}` : 'Larger', () => this.openLarge());
+    if (tile) {
+      this.larger.setAttribute('aria-label', `Larger: ${options.label ?? 'the picture'}${several ? `, ${options.refs.length} pictures` : ''}`);
+      this.root.append(this.stage, this.description);
+      return;
+    }
     const bar = el('div', 'plan-fig__bar');
     if (several) {
       const group = el('div', 'plan-fig__flip');
@@ -225,8 +263,12 @@ class PictureFigure {
         event.preventDefault();
       });
     }
-    bar.append(this.button('plan-fig__btn plan-fig__btn--large', 'Larger', () => this.openLarge()));
+    bar.append(this.larger);
     this.root.append(this.stage, this.caption, bar, this.status, this.description);
+  }
+
+  get describedBy(): string {
+    return this.description.id;
   }
 
   /** Paint what is current: after a redraw of the page or a theme change. */
@@ -302,7 +344,8 @@ class PictureFigure {
       return;
     }
     this.title.textContent = picture.title;
-    description.textContent = pictureDescription(picture);
+    // In a tile nothing else names the picture: its title leads.
+    description.textContent = this.tile && !large ? `${picture.title}. ${pictureDescription(picture)}` : pictureDescription(picture);
     // Already showing it, in this theme: a redraw of the page changes nothing.
     const shownAs = `${ref}|${picture.kind === 'drawing' ? this.shelf.themeNow : 'file'}`;
     if (stage.dataset['shown'] === shownAs) return;
@@ -343,7 +386,8 @@ class PictureFigure {
     image.alt = picture.title;
     image.decoding = 'async';
     image.setAttribute('aria-describedby', describedBy);
-    if (!large) image.addEventListener('click', () => this.openLarge());
+    // Beside the plan a picture opens large; in a tile the tile picks.
+    if (!large && !this.tile) image.addEventListener('click', () => this.openLarge());
     return { node: image, set: (url) => { image.src = url; } };
   }
 

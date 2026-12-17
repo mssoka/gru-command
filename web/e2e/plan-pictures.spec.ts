@@ -126,15 +126,38 @@ test('a section shows its screens, a card its options side by side, and Larger o
   const layer = page.locator('#plan-deck-layer');
   const card = layer.locator('.plan-deck__card[data-key="list-layout"]');
   // Her first two cards come first: parked, they come round again later.
-  for (let step = 0; step < 4 && !(await card.isVisible()); step += 1) await layer.getByRole('button', { name: 'Park it' }).click();
+  // Each Park waits until its card has flown and the next is alone on the
+  // table, so the one wanted is never parked too.
+  const alone = layer.locator('.plan-deck__card');
+  await expect(alone).toHaveCount(1);
+  for (let step = 0; step < 4 && !(await card.isVisible()); step += 1) {
+    const parking = await alone.locator('.plan-deck__question').textContent();
+    await layer.getByRole('button', { name: 'Park it' }).click();
+    await expect(layer.getByRole('status').filter({ hasText: `Parked: ${parking}` })).toHaveCount(1);
+    await expect(alone).toHaveCount(1);
+  }
   await expect(card).toBeVisible();
-  const options = card.locator('.plan-fig-row .plan-fig');
+  // The picture is the choice: one tile an option, its picture inside.
+  const options = card.locator('.plan-deck__tiles--pictures .plan-deck__ptile');
   await expect(options).toHaveCount(2);
-  await expect(options.nth(0).locator('.plan-fig__option')).toHaveText('A list');
-  await expect(options.nth(1).locator('img')).toHaveAttribute('alt', 'The pantry as tiles');
+  const tiles = card.getByRole('radio');
+  await expect(tiles).toHaveCount(2);
+  await expect(tiles.nth(1)).toHaveAccessibleName(/^Tiles/u);
+  await expect(tiles.nth(1)).toHaveAccessibleDescription(/^The pantry as tiles\. .*The screen says: Our pantry/u);
+  await expect(options.nth(1).locator('.plan-deck__tile img')).toBeVisible();
   const [left, right] = await Promise.all([options.nth(0).boundingBox(), options.nth(1).boundingBox()]);
   expect(Math.abs(left!.y - right!.y)).toBeLessThan(2);
   expect(right!.x).toBeGreaterThan(left!.x + left!.width - 1);
+  // A tap on the picture picks it; the picked tile is yellow around it.
+  await options.nth(1).locator('img').click();
+  await expect(tiles.nth(1)).toHaveAttribute('aria-checked', 'true');
+  await expect(tiles.nth(0)).toHaveAttribute('aria-checked', 'false');
+  // Larger opens it, and picks nothing.
+  await options.nth(0).getByRole('button', { name: 'Larger: A list' }).click();
+  const option = page.getByRole('dialog', { name: 'A list' });
+  await expect(option.locator('img.plan-fig__img')).toHaveAttribute('alt', 'The pantry as a list');
+  await page.keyboard.press('Escape');
+  await expect(tiles.nth(1)).toHaveAttribute('aria-checked', 'true');
 });
 
 test('a drawing is fetched again in the dark theme', async ({ page }) => {

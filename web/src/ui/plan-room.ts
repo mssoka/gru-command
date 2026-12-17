@@ -964,6 +964,7 @@ export class PlanRoomView {
       ...(startAt === null ? {} : { startAt }),
       hasFlow: this.blueprint.drawsFlow(view.blueprint),
       figure: this.figureFor(planId),
+      tile: (place, refs, label) => this.pictures.tile({ planId, place, refs, label }),
       onShowFlow: () => this.showFlow(),
       onAnswer: async (question, answer, note) => {
         await this.cardWrite(planId, () => this.client.answer(planId, question.key, { answer, note, cardRevision: question.cardRevision }));

@@ -145,6 +145,31 @@ describe('a figure', () => {
   });
 });
 
+describe('an option\'s tile', () => {
+  it('gives the picture alone for the option\'s button, its words leading with the title, and a Larger that opens all', async () => {
+    const { shelf } = shelfOf([picture('list'), picture('list-empty')]);
+    const tile = shelf.tile({ planId: PLAN, place: 'option:look:list', refs: ['list@1', 'list-empty@1'], label: 'A list' });
+    const button = document.createElement('button');
+    button.append(tile.picture);
+    document.body.append(button, tile.larger);
+    await settle();
+    // Nothing in it a screen reader reads twice, nothing to press inside a button.
+    expect([tile.picture.tagName, tile.picture.querySelector('.plan-fig__stage')!.getAttribute('aria-hidden')]).toEqual(['SPAN', 'true']);
+    expect(tile.picture.querySelectorAll('button, figcaption, [role="status"]').length).toBe(0);
+    expect(document.getElementById(tile.describedBy)!.textContent).toBe('Screen list. What list is for. The screen says: list heading. Add an item.');
+    expect([tile.larger.textContent, tile.larger.getAttribute('aria-label')]).toEqual(['Larger · 2', 'Larger: A list, 2 pictures']);
+    // A tap on the picture is the tile's: it opens nothing.
+    tile.picture.querySelector('img')!.click();
+    expect(document.querySelector('.plan-fig-large')).toBeNull();
+    tile.larger.click();
+    await settle();
+    expect(document.querySelector('.plan-fig-large img')!.getAttribute('alt')).toBe('Screen list');
+    // The same parts when the deck draws again; the figure elsewhere is another.
+    expect(shelf.tile({ planId: PLAN, place: 'option:look:list', refs: ['list@1', 'list-empty@1'], label: 'A list' }).picture).toBe(tile.picture);
+    expect(shelf.figure({ planId: PLAN, place: 'option:look:list', refs: ['list@1', 'list-empty@1'] })).not.toBe(tile.picture);
+  });
+});
+
 describe('the client', () => {
   it('fetches a version in a theme, and takes only what a picture may be', async () => {
     const seen: string[] = [];
