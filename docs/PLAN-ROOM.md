@@ -1074,9 +1074,13 @@ it is drawn and 560 wide, held to the screen's height; Margo's title under
 it; Back, Next and "2 of 4" for a flip-through (the arrow keys too); Play
 only when pressed, stopping at the last; Larger opens the large view, which
 shows a drawing half as large again (up to 1 280 wide) with her
-description, and scrolls when it is taller than the screen. A drawing is
-fetched again when the theme changes. Nothing fades: a flip slides in by
-transform, and not at all under reduced motion.
+description, and scrolls when it is taller than the screen. An option's
+tile preview follows the picture's own shape (a 4:3 box for a still or
+clip), clamped to [0.4, 2] and cropped from the top-left only when clamped;
+a reply's figure takes its full place width so media arriving does not
+shift the words below. A drawing is fetched again when the theme changes.
+Nothing fades: a flip slides in by transform, and not at all under reduced
+motion.
 
 **In the repository copy and a minion's briefing.** The hand-off's copy of
 the Blueprint (#721) and the briefings are text: a section's pictures and
