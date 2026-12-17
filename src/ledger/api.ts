@@ -2160,7 +2160,9 @@ export class LedgerApi {
    * counted per scope and recorded revision (clean passes, failures, runs on
    * a dirty tree) with the newest run of each group: one grouped query over
    * every such run, never a window of rows, and SQLite picks the fields out of
-   * each event, so no payload is copied into the process. */
+   * each event, so no payload is copied into the process. A run whose lane
+   * moved while it ran (#717) proves no commit and is skipped; the run before
+   * it decides, and an old record without the field still counts. */
   jobScopeRunSummaries(jobId: string, sha: string, scopes: readonly string[]): readonly JobScopeRunSummary[] {
     const names = [...new Set(scopes)];
     if (names.length === 0) return [];
@@ -2175,6 +2177,7 @@ export class LedgerApi {
                   MAX(seq) AS last_seq
                 FROM events WHERE job_id = ? AND kind = ? AND ${field('sha')} = ?
                   AND ${field('scope')} IN (${names.map(() => '?').join(', ')})
+                  AND ${field('lane_moved')} IS NOT 1
                 GROUP BY ${field('scope')}, ${field('job_scope_revision')}`)
       .all(jobId, VERIFICATION_KIND, sha, ...names) as Row[];
     const last = this.db.prepare(`SELECT ts, ${field('run_id')} AS run_id, ${field('ok')} AS ok, ${field('exit_code')} AS exit_code,
@@ -8638,6 +8641,7 @@ export class LedgerApi {
     const terminals = events.filter((event) => ['verification.completed', 'verification.reconciled', 'verification.no-start', 'verification.stale-released', 'verification.lock-timeout', 'verification.cancelled'].includes(event.kind) && !completedReadback(event));
     const terminal = terminals[0]; const start = starts[0]; const run = terminal?.payload as Record<string, unknown> | undefined;
     const started = start?.payload as Record<string, unknown> | undefined;
+    if (run?.['lane_moved'] === true) refuse('newest full scheduler verification run moved to another commit while it ran (lane_moved: true) — run it again on the current head');
     if (starts.length !== 1 || terminals.length !== 1 || terminal?.kind !== 'verification.completed' || start!.seq <= requested.seq || terminal.seq <= start!.seq || terminal.seq >= evidenceSeq || !Number.isSafeInteger(started?.['pid']) || Number(started?.['pid']) <= 0 || started === undefined || !recordsCommand(started['command'], command) || started['cwd'] !== lane.path || started['sha'] !== facts!.sha || run === undefined || !recordsCommand(run['command'], command) || run['scope'] !== 'full' || run['cwd'] !== lane.path || run['sha'] !== facts!.sha || run['tracked_dirty'] !== false || run['ok'] !== true || run['exit_code'] !== 0 || run['signal'] !== null || run['error'] !== null || run['timed_out'] !== false || !Number.isSafeInteger(run['output_bytes']) || Number(run['output_bytes']) < 0 || typeof run['output_sha256'] !== 'string' || !/^[0-9a-f]{64}$/.test(run['output_sha256'])) refuse('newest full scheduler start/terminal/output capture is incomplete, failed or UNKNOWN');
     const round = this.listRounds(row.jobId).at(-1);
     const review = citedReview;

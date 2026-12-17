@@ -286,7 +286,7 @@ const PINS: Record<string, number> = {
   'intake.test.ts': 73,
   'interrupted-dispatch.test.ts': 28,
   'job-amendments.test.ts': 13,
-  'job-verify-scopes.test.ts': 46,
+  'job-verify-scopes.test.ts': 47,
   'job-stop.test.ts': 36,
   'job-token.test.ts': 10,
   'lan-phone-raw-client.test.ts': 6,
