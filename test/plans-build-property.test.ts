@@ -222,8 +222,8 @@ async function runSeed(seed: number, extras: boolean): Promise<Run> {
   const copyLimit = view.limits.some((limit) => limit.kind === 'blueprint');
   const copy = !copyCurrent && !copyLimit && r() < 0.7;
   const effect = approvalEffect(facts, ticks, copy);
-  const cancels = facts.dropped.filter((heist) => !heist.started).map((heist) => heist.key);
-  if (effect.ticked.length === 0 && !copy && cancels.length === 0) return { last: 'nothing', droppedMoves, ticked: [], refusal: null };
+  // What the page says the approval cancels: the rules' word for it.
+  if (effect.ticked.length === 0 && !copy && effect.cancels.length === 0) return { last: 'nothing', droppedMoves, ticked: [], refusal: null };
   const also = approvedBeforeWords(facts, effect);
   const before = new Map(h.ledger.listPipelineEntries().map((entry) => [entry.id, entry.state]));
   const reply = await h.call('POST', `/api/plans/${planId}/build/approve`, { surface: 'plan-room', revision: view.revision, sha256: view.sha256, selected: effect.ticked, blueprintFile: copyCurrent || copy });
@@ -257,7 +257,7 @@ async function runSeed(seed: number, extras: boolean): Promise<Run> {
   const going = new Set(effect.going);
   const cancelledNow = after.filter((entry) => entry.state === 'cancelled' && before.get(entry.id) !== undefined && before.get(entry.id) !== 'cancelled')
     .map(heistOf).filter((key) => !going.has(key) && key !== BLUEPRINT_FILE_HEIST);
-  expect(sorted(cancelledNow), at(`what is cancelled: ${said}`)).toEqual(sorted(cancels));
+  expect(sorted(cancelledNow), at(`what is cancelled: ${said}`)).toEqual(sorted(effect.cancels));
   // What the route says of each entry is the pipeline's state.
   const stateNow = new Map(after.map((entry) => [entry.id, entry.state]));
   for (const item of reply.body['handedOver'] as { key: string; entryId: string; state: string | null }[]) {

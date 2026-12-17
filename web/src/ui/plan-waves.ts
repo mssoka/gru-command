@@ -322,9 +322,10 @@ class WavesView implements BlueprintPartHandle {
     const copyLimit = limits.find((limit) => limit.kind === 'blueprint')?.words ?? null;
     const copyCurrent = buildView?.blueprintFile.current ?? true;
     const copy = !copyCurrent && copyLimit === null && (kept.copy ?? true);
-    const cancels = live ? rules.dropped.filter((heist) => !heist.started).map((heist) => heist.title) : [];
-    const ticking = this.approvable() && (doc.build.heists.some((heist) => tickKind(rules, heist.key) !== null) || (!copyCurrent && copyLimit === null) || cancels.length > 0);
     const effect = approvalEffect(rules, ticked, copy);
+    // What the approval cancels, as the rules say (the route cancels the same).
+    const cancels = live ? effect.cancels.map((key) => rules.dropped.find((heist) => heist.key === key)!.title) : [];
+    const ticking = this.approvable() && (doc.build.heists.some((heist) => tickKind(rules, heist.key) !== null) || (!copyCurrent && copyLimit === null) || cancels.length > 0);
     return { rules, unknown, status: statuses(buildView), hasStatus: buildView?.status !== undefined && buildView.status !== null, holds: this.holds(doc), limits, blocked, ticked, lines, readings, effect, copy, copyLimit, copyCurrent, cancels, ticking };
   }
 
