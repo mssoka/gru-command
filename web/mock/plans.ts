@@ -12,25 +12,61 @@
  * then her reply word by word, recorded at the end of the turn. Every
  * document she writes goes through the real parser
  * (src/plans/blueprint-doc.ts), as GC's would. The owner's keep and star
- * routes, the revision list and one revision answer as GC's do.
+ * routes, the revision list and one revision answer as GC's do; so do the
+ * owner's notes (the tray, send, change, take back, reopen), checked
+ * against the latest version with src/plans/notes.ts. Her later turns close
+ * each note sent to her: as changed in her new version when it is on What
+ * this is (the section those turns rewrite), else as a reply that changed
+ * nothing. Challenge answers as GC's (as many readers as the stakes card
+ * says, one Challenge at a time, Stop, sorting a finding into the tray or
+ * away): its readers start reading after a moment and end with the same
+ * findings on Pantry Pal every run (`MOCK_FINDINGS`), those whose words the
+ * version no longer has on their part as a whole.
  *
  * Test controls (token-authed, on the mock's own server): POST
  * /__plan-turn-hold parks the next turn after its last words until POST
  * /__plan-turn-release (a release that arrives before the turn reaches its
  * last words is kept: the turn goes straight on); POST /__plan-turn-fail
  * makes the next turn fail the way a real one does (a notice, the message
- * left owed) before she writes anything. /__reset clears it all through
- * `resetPlans`. GRU_MOCK_PLAN_DELTA_MS sets the wait between her words.
+ * left owed) before she writes anything. POST /__plan-challenge-hold keeps
+ * Challenge's readers reading until POST /__plan-challenge-release; POST
+ * /__plan-challenge-limit has the next Challenge's readers stop at a usage limit,
+ * and POST /__plan-challenge-nothing has them find nothing. As GC's, the
+ * readers end one after the other, and Stop answers before they have ended.
+ * While held, POST /__plan-challenge-step ends the next reader only. POST
+ * /__plan-challenge-fail has the next Challenge's last reader fail, POST
+ * /__plan-challenge-many has its readers find four things each, on every
+ * kind of part, POST /__plan-challenge-restart ends every reader still at
+ * work as a restart of GC does, POST /__plan-challenge-three gives the
+ * next new plan a stakes card answered for everyone (three readers), and
+ * POST /__plan-challenge-wait?for=place (or reviews, or turn) has the next
+ * Challenge's readers wait for that first, as GC's say when they have to.
+ * /__reset clears it all through `resetPlans`. GRU_MOCK_PLAN_DELTA_MS sets
+ * the wait between her words, GRU_MOCK_CHALLENGE_MS how long the first
+ * reader reads, GRU_MOCK_CHALLENGE_GAP_MS how long each next one reads on,
+ * and GRU_MOCK_CHALLENGE_STOP_MS how long readers take to end after Stop.
  * ───────────────────────────────────────────────────────────────────────────
  */
 
 import { createHash } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { BlueprintDocumentError, parseBlueprintDocument, type BlueprintDocument, type BuildPlan } from '../../src/plans/blueprint-doc.js';
-import { buildHolds, holdWords, joinNames } from '../../src/plans/build-plan.js';
-import { HEIST_STATES, attentionState, type BuildStatus, type BuildSummary, type HeistState, type HeistStatus } from '../../src/plans/build-status-types.js';
+import { buildHolds, joinNames, type BuildHold } from '../../src/plans/build-plan.js';
+import {
+  BUILD_REFUSAL_WORDS,
+  alreadyWords,
+  approvalEffect,
+  approvalWords,
+  heldRefusal,
+  isBodyRefusal,
+  readApproveBody,
+  versionChanges,
+  type ApproveBody,
+} from '../../src/plans/build-rules.js';
+import { BLUEPRINT_FILE_TITLE, HEIST_STATES, attentionState, type BuildStatus, type BuildSummary, type HeistState, type HeistStatus } from '../../src/plans/build-status-types.js';
 import type {
   PlanBuildApprovalJson,
+  PlanHandedOverJson,
   PlanBuildApprovedJson,
   PlanBuildDroppedJson,
   PlanBuildJson,
@@ -48,11 +84,19 @@ import type {
   PlanTurnJson,
   PlanViewQuestionJson,
 } from '../src/lib/plan-client.js';
+import { approvableNow, buildFactsOf, type BuildViewFacts } from '../src/lib/plan-waves.js';
+import { notePartName, notePartText, PLAN_NOTE_PARTS, PLAN_NOTES_OPEN_MAX, PLAN_NOTES_TRAY_MAX, quoteStarts, type PlanNote, type PlanNotePart } from '../../src/plans/notes.js';
+import { challengeReaders, HELPER_WAITS, PLAN_STAKES_KEY, type ChallengeReader, type FindingDraft, type HelperWait, type PlanHelperRun } from '../../src/plans/challenge.js';
 import { hasVisibleCharacters } from '../src/lib/visible-text.js';
 import { PANTRY_BUILD, PANTRY_ONE_HEIST_BUILD, pantryPalDocument, pantryWideBuild } from './plan-examples.js';
 
 const PREFIX = '/api/plans';
 const DELTA_MS = Number(process.env.GRU_MOCK_PLAN_DELTA_MS ?? 40);
+const CHALLENGE_MS = Number(process.env.GRU_MOCK_CHALLENGE_MS ?? 900);
+/** Between one reader's end and the next one's, as GC's end one after the other. */
+const CHALLENGE_GAP_MS = Number(process.env.GRU_MOCK_CHALLENGE_GAP_MS ?? 700);
+/** From Stop's answer to its readers' end: GC closes their sessions first. */
+const CHALLENGE_STOP_MS = Number(process.env.GRU_MOCK_CHALLENGE_STOP_MS ?? 600);
 const PING_MS = Number(process.env.GRU_MOCK_PLAN_PING_MS ?? 25_000);
 /** The mock manages no repository: a plan starts without one. */
 const MANAGED_REPOS: readonly string[] = [];
@@ -63,6 +107,16 @@ interface MockPlan {
   /** Every revision, oldest first. */
   revisions: PlanBlueprintJson[];
   marks: PlanMarkJson[];
+  /** The owner's notes, oldest first (none withdrawn), and how many were
+   * ever added: the next id. */
+  notes: PlanNote[];
+  /** Notes an event GC cannot read left out: only an example sets it. */
+  unreadableNotes?: number;
+  notesAdded: number;
+  /** Challenge runs, oldest first. */
+  helpers: PlanHelperRun[];
+  /** Helper runs an event GC cannot read left out: only an example sets it. */
+  unreadableHelpers?: number;
   questions: PlanQuestionJson[];
   messages: PlanMessageJson[];
   partial: string;
@@ -79,6 +133,8 @@ interface MockPlan {
   handed: Map<string, MockHanded>;
   /** The build plan (its sha256) the repository's copy of the Blueprint reads as. */
   copyFor: string | null;
+  /** What each approval handed over, by its id: the answer a repeat of it gets, as the route keeps its entries. */
+  handedBy: Map<string, readonly PlanHandedOverJson[]>;
 }
 
 interface MockHanded {
@@ -105,12 +161,28 @@ let buildRepo: string | null = null;
 let buildSize: 1 | 5 | 30 = 5;
 const buildStates = new Map<string, HeistState>();
 let refuseNext: string | null = null;
+/** Who merges the pull requests in the build's repository, as the test sets it. */
+let buildMergedBy: 'owner' | 'gc' = 'owner';
 /** The test's word for how a heist stands, over what the approvals say. */
 const buildHandovers = new Map<string, PlanHandover>();
 /** Heists the test says a newer version dropped, on every plan. */
-const buildDropped: PlanBuildDroppedJson[] = [];
+const buildDropped: { readonly key: string; readonly title: string; readonly entryId: string; readonly started: boolean }[] = [];
 /** What the test says is too large, on every plan. */
 const buildLimits: { readonly kind: PlanBuildLimitJson['kind']; readonly heists: readonly string[] }[] = [];
+/** While set, Challenge's readers keep reading until it is released. */
+let challengeHold: { readonly promise: Promise<void>; readonly release: () => void } | null = null;
+/** How the next Challenge's readers end: with their findings, at a usage
+ * limit, or with nothing found. */
+let nextEnd: 'found' | 'limit' | 'nothing' | 'fail' = 'found';
+/** The next Challenge's readers find four things each, on every kind of part. */
+let manyNext = false;
+/** What the next Challenge's readers wait for before they read, if anything. */
+let waitsNext: HelperWait | null = null;
+/** The next new plan gets a stakes card answered for everyone. */
+let stakesNext = false;
+/** Steps asked for while no held reader waited, and the one that waits. */
+let stepsOwed = 0;
+let stepWaiter: (() => void) | null = null;
 /** In-process tests only: the next turn waits here, at its read or at its
  * write, until released. */
 let pause: { readonly at: 'read' | 'write'; readonly reached: () => void; readonly promise: Promise<void> } | null = null;
@@ -285,6 +357,22 @@ function firstQuestions(entry: MockPlan): void {
       },
     },
   );
+  if (stakesNext) {
+    stakesNext = false;
+    entry.questions.push({
+      ...base, key: PLAN_STAKES_KEY, seq: entry.questions.length + 1, askedAt: askedAt(2),
+      status: 'answered', answer: { kind: 'option', optionId: 'launch' }, answeredBy: 'owner', answeredAt: askedAt(3),
+      card: {
+        kind: 'options', question: 'Who is it for, in the end?', context: 'It sets how hard the plan is pushed on the details.', tag: null,
+        options: [
+          { id: 'hobby', label: 'Just us', consequence: 'A short plan.' },
+          { id: 'internal', label: 'Our team', consequence: 'Enough to maintain.' },
+          { id: 'launch', label: 'Everyone', consequence: 'Full requirements.' },
+        ],
+        recommendedOption: 'hobby', recommendation: 'Just us: it is a household app.', keep: null,
+      },
+    });
+  }
   touch(entry);
 }
 
@@ -371,9 +459,9 @@ async function serveTurn(entry: MockPlan, mine: number): Promise<boolean> {
     const notes = heard.map((message) => message.body.replaceAll('\n', ' ')).join(' / ');
     // An assumption the owner asked to change takes their words, as she
     // would reword it: a keep on its old words lapses.
-    const reworded = new Map(heard
-      .filter((message) => message.about?.kind === 'assumption' && message.about.intent === 'change')
-      .map((message) => [message.about!.key, message.body.split('\n')[0]!.slice(0, 300)]));
+    const reworded = new Map(heard.flatMap((message) => (message.about?.kind === 'assumption' && message.about.intent === 'change'
+      ? [[message.about.key, message.body.split('\n')[0]!.slice(0, 300)] as const]
+      : [])));
     // A dashed step names only a card that waits, as GC holds her to: one
     // whose card is answered by now is drawn as decided by it. An answer
     // given after her read is not one she drew from, so its step still
@@ -395,6 +483,7 @@ async function serveTurn(entry: MockPlan, mine: number): Promise<boolean> {
       },
     });
   }
+  if (!first) closeNotes(entry);
   emit(entry, { type: 'plan' });
   await say(entry, mine, reply);
   const held = hold;
@@ -484,6 +573,310 @@ function answerOf(question: PlanQuestionJson, value: unknown): PlanAnswerJson {
   throw new Refusal(400, 'plan_invalid', `that answer does not fit a ${kind} card`);
 }
 
+/** She closes every note sent to her, in the version she just wrote: one
+ * on What this is (which her later turns rewrite) as changed there, any
+ * other as a reply that changed nothing, which the page never shows as done. */
+function closeNotes(entry: MockPlan): void {
+  const revision = entry.blueprint?.revision ?? 0;
+  const at = now();
+  entry.notes = entry.notes.map((note): PlanNote => {
+    if (note.status !== 'sent') return note;
+    return note.on.part === 'section' && note.on.key === 'what'
+      ? { ...note, status: 'done', closing: { how: 'version', key: null, revision, reply: 'I put your note into What this is.', at } }
+      : { ...note, status: 'replied', closing: { how: 'reply', key: null, revision, reply: 'I read it and kept this as it is for now: my reply says why.', at } };
+  });
+}
+
+/** What each reader finds in Pantry Pal's Blueprint, the same every run:
+ * what a good reader could find in it, never what the plan already answers
+ * (the newest change wins a clash, and a few typed letters add what has no
+ * barcode). */
+const MOCK_FINDINGS: Readonly<Record<ChallengeReader, readonly FindingDraft[]>> = {
+  skeptic: [
+    { weight: 'sink', says: 'When two changes clash the newest wins, but newest by when it was made or when it arrives? A phone with no signal all afternoon can catch up and tick off the oat milk your partner added again since.', on: { part: 'requirement', key: 'R4', quote: 'catches up later', occurrence: 1 } },
+    { weight: 'look', says: 'Nobody counts what they did not buy, so a month with no doubles is hard to tell.', on: { part: 'section', key: 'done', quote: 'Nobody buys a double for a month.', occurrence: 1 } },
+    { weight: 'look', says: 'It names a small server but not who looks after it or keeps a copy of the list: lose the server and the household loses its list.', on: { part: 'section', key: 'how', quote: null, occurrence: null } },
+  ],
+  newcomer: [
+    { weight: 'look', says: 'Nothing says how a new version of the app reaches both phones, or what happens to a list an older version saved.', on: { part: 'section', key: 'how', quote: 'A web app you add to the home screen', occurrence: 1 } },
+  ],
+  audience: [
+    { weight: 'look', says: "Adding ten things after a look in the cupboard buzzes your partner's phone ten times.", on: { part: 'assumption', key: 'quiet-buzz', quote: 'buzzes quietly when you add something', occurrence: 1 } },
+  ],
+};
+
+/** What each reader finds when asked for many: four each, on every kind of
+ * part, one of them as long as a finding may be. Parts the version does not
+ * have (the build plan before it is written) are left out. */
+const MANY_FINDINGS: Readonly<Record<ChallengeReader, readonly FindingDraft[]>> = {
+  skeptic: [
+    { weight: 'sink', says: 'A minute is long in a shop: both of you can buy the same thing inside it.', on: { part: 'requirement', key: 'R2', quote: 'within a minute', occurrence: 1 } },
+    { weight: 'look', says: 'Trying every few seconds with no signal drains the battery over a long shop.', on: { part: 'assumption', key: 'retry-often', quote: 'every few seconds', occurrence: 1 } },
+    { weight: 'look', says: 'Recipes are out of scope, yet an idea for later is recipes: say which it is.', on: { part: 'idea', key: 'recipes', quote: null, occurrence: null } },
+    { weight: 'sink', says: 'When the signal comes back after a long time in a shop with no signal, the phone sends every tick it kept, and the other phone may have changed the same things meanwhile: one of you added oat milk again at home while the other ticked it off in the shop. The plan says the newest change wins, but the newest by whose clock? Two phones keep their own time, and a phone that was offline for an hour may hold a tick older than the add, so the add wins and the oat milk stays on the list though it was bought.', on: { part: 'assumption', key: 'newest-wins', quote: 'the newest one wins', occurrence: 1 } },
+  ],
+  newcomer: [
+    { weight: 'look', says: 'The order of the heists never says what can ship on its own if time runs out.', on: { part: 'build', key: 'build', quote: null, occurrence: null } },
+    { weight: 'look', says: 'Out of scope names prices, but nothing says whether a price on a scanned packet is shown or hidden.', on: { part: 'section', key: 'scope', quote: 'prices, recipes and meal plans', occurrence: 1 } },
+    { weight: 'look', says: 'Who keeps the small server going, and who pays for it after the first year?', on: { part: 'section', key: 'how', quote: 'a small server', occurrence: 1 } },
+    { weight: 'look', says: 'A household of two is assumed, but a flatshare of four is the same kitchen.', on: { part: 'assumption', key: 'household', quote: null, occurrence: null } },
+  ],
+  audience: [
+    { weight: 'sink', says: 'If my partner has an old phone, does it still open the list?', on: { part: 'requirement', key: 'R1', quote: null, occurrence: null } },
+    { weight: 'look', says: 'I would want to see who added what, so I can ask them.', on: { part: 'section', key: 'what', quote: 'so nobody buys a double', occurrence: 1 } },
+    { weight: 'sink', says: 'Most fresh food has no barcode: scanning helps only with packets.', on: { part: 'heist', key: 'barcode-scanning', quote: null, occurrence: null } },
+    { weight: 'look', says: 'A reminder that buzzes at night would annoy me.', on: { part: 'idea', key: 'expiry-reminders', quote: 'goes off', occurrence: 1 } },
+  ],
+};
+
+/** A reader of a run moves on: from waiting to reading, or to its end. */
+function setReader(entry: MockPlan, runId: string, reader: ChallengeReader, from: readonly string[], next: Omit<PlanHelperRun['readers'][number], 'reader'>, found: readonly FindingDraft[] = []): void {
+  entry.helpers = entry.helpers.map((run) => {
+    const was = run.readers.find((candidate) => candidate.reader === reader);
+    if (run.id !== runId || was === undefined || !from.includes(was.state)) return run;
+    const readers = run.readers.map((candidate) => (candidate.reader === reader ? { reader, ...next } : candidate));
+    let given = entry.helpers.reduce((total, candidate) => total + candidate.findings.length, 0);
+    const findings = found.map((finding) => ({ id: `F${(given += 1)}`, reader, ...finding, sorted: null }));
+    return { ...run, readers, findings: [...run.findings, ...findings], running: readers.some((candidate) => candidate.endedAt === null) };
+  });
+}
+
+/** A reader's findings on the version it read: words that version no
+ * longer has there go on their part as a whole. */
+function foundIn(entry: MockPlan, reader: ChallengeReader, many: boolean): readonly FindingDraft[] {
+  const doc = currentDocument(entry);
+  return (many ? MANY_FINDINGS : MOCK_FINDINGS)[reader].flatMap((finding) => {
+    const shown = doc === null ? undefined : notePartText(doc, finding.on.part, finding.on.key);
+    if (shown === undefined || shown === null) return [];
+    const quote = finding.on.quote;
+    return [quote === null || quoteStarts(shown, quote).length > 0 ? finding : { ...finding, on: { ...finding.on, quote: null, occurrence: null } }];
+  });
+}
+
+/** One reader's time to read: `ms`, or, while the readers are held,
+ * until a step ends this one or the hold is released. */
+async function readerTurn(ms: number): Promise<void> {
+  const held = challengeHold;
+  if (held === null) {
+    await wait(ms);
+    return;
+  }
+  if (stepsOwed > 0) {
+    stepsOwed -= 1;
+    return;
+  }
+  await new Promise<void>((resolve) => {
+    stepWaiter = resolve;
+    void held.promise.then(resolve);
+  });
+  stepWaiter = null;
+}
+
+function stillReading(entry: MockPlan, runId: string): boolean {
+  return entry.helpers.some((run) => run.id === runId && run.running);
+}
+
+/** The readers of a run read, then end one after the other, as GC's do:
+ * with their findings, at a usage limit, or the last one failing. */
+async function readRun(entry: MockPlan, runId: string, readers: readonly ChallengeReader[], end: typeof nextEnd, many: boolean, waits: HelperWait | null): Promise<void> {
+  const mine = generation;
+  if (waits !== null) {
+    await wait(DELTA_MS);
+    if (mine !== generation) return;
+    for (const reader of readers) setReader(entry, runId, reader, ['waiting'], { state: 'waiting', waits, detail: null, endedAt: null });
+    emit(entry, { type: 'plan' });
+    // Held: they wait until the hold is released.
+    await readerTurn(DELTA_MS * 6);
+    if (mine !== generation) return;
+  }
+  await wait(DELTA_MS * 3);
+  if (mine !== generation) return;
+  for (const reader of readers) setReader(entry, runId, reader, ['waiting'], { state: 'reading', waits: null, detail: null, endedAt: null });
+  emit(entry, { type: 'plan' });
+  for (const [index, reader] of readers.entries()) {
+    await readerTurn(index === 0 ? CHALLENGE_MS : CHALLENGE_GAP_MS);
+    if (mine !== generation || !stillReading(entry, runId)) return;
+    const from = ['waiting', 'reading'];
+    if (end === 'limit') setReader(entry, runId, reader, from, { state: 'limit', waits: null, detail: 'the limit resets in about two hours', endedAt: now() });
+    // GC records a failed session's own first words; the page says what to do.
+    else if (end === 'fail' && index === readers.length - 1) setReader(entry, runId, reader, from, { state: 'failed', waits: null, detail: 'Error: socket hang up', endedAt: now() });
+    else setReader(entry, runId, reader, from, { state: 'done', waits: null, detail: null, endedAt: now() }, end === 'nothing' ? [] : foundIn(entry, reader, many));
+    touch(entry);
+    emit(entry, { type: 'plan' });
+  }
+}
+
+/** GC's Stop: it answers at once, and each reader ends once its session
+ * has closed. */
+async function stopRun(entry: MockPlan, runId: string): Promise<void> {
+  const mine = generation;
+  await wait(CHALLENGE_STOP_MS);
+  const run = entry.helpers.find((candidate) => candidate.id === runId);
+  for (const reader of run?.readers ?? []) {
+    if (mine !== generation) return;
+    setReader(entry, runId, reader.reader, ['waiting', 'reading'], { state: 'stopped', waits: null, detail: null, endedAt: now() });
+    touch(entry);
+    emit(entry, { type: 'plan' });
+    await wait(DELTA_MS * 2);
+  }
+}
+
+/** GC's room for one more note (src/ledger/api.ts, `roomForANote`): the
+ * plan's open notes first, then the tray, in GC's words. */
+function roomForANote(entry: MockPlan): void {
+  const open = entry.notes.filter((note) => note.status === 'draft' || note.status === 'sent').length;
+  if (open >= PLAN_NOTES_OPEN_MAX) {
+    throw new Refusal(409, 'notes_full', `plan "${entry.record.id}" has ${open} open notes, as many as a plan holds at once: there is room again once Margo closes some`);
+  }
+  const tray = entry.notes.filter((note) => note.status === 'draft').length;
+  if (tray >= PLAN_NOTES_TRAY_MAX) throw new Refusal(409, 'notes_full', `${tray} notes wait in the tray, as many as it holds: send them to Margo first`);
+}
+
+
+
+/** Challenge's routes, as GC's: start, stop, and sort a finding. */
+function challenge(entry: MockPlan, res: ServerResponse, part: string, key: string | undefined, action: string | undefined, body: Record<string, unknown>): void {
+  planning(entry);
+  if (part === 'challenge' && key === undefined) {
+    const latest = entry.blueprint;
+    if (latest === null || latest.format !== 2) throw new Refusal(400, 'plan_invalid', 'this plan has no Blueprint yet: Challenge reads one');
+    const busy = entry.helpers.find((run) => run.running);
+    if (busy !== undefined) throw new Refusal(409, 'helper_busy', `Challenge ${busy.id} is still reading version ${busy.revision}: stop it, or wait for its findings`);
+    const stakes = entry.questions.find((question) => question.key === PLAN_STAKES_KEY);
+    const readers = challengeReaders(stakes?.status === 'answered' && stakes.answer?.kind === 'option' ? stakes.answer.optionId : null);
+    const run: PlanHelperRun = {
+      id: `H${entry.helpers.length + 1}`, kind: 'challenge', revision: latest.revision, startedAt: now(),
+      readers: readers.map((reader) => ({ reader, state: 'waiting', waits: null, detail: null, endedAt: null })), findings: [], running: true,
+    };
+    entry.helpers = [...entry.helpers, run];
+    touch(entry);
+    emit(entry, { type: 'plan' });
+    json(res, 202, { run });
+    void readRun(entry, run.id, readers, nextEnd, manyNext, waitsNext);
+    nextEnd = 'found';
+    manyNext = false;
+    waitsNext = null;
+    return;
+  }
+  if (part === 'helpers' && key !== undefined && action === 'stop') {
+    const run = entry.helpers.find((candidate) => candidate.id === key);
+    if (run === undefined) throw new Refusal(404, 'helper_not_found', `this plan has no helper run "${key}"`);
+    if (!run.running) throw new Refusal(409, 'helper_ended', `Challenge ${run.id} has ended: what its readers found is kept`);
+    json(res, 200, { run });
+    void stopRun(entry, run.id);
+    return;
+  }
+  if (part === 'findings' && key !== undefined && action === 'sort') {
+    const how = body['how'];
+    if (how !== 'note' && how !== 'dropped') throw new Refusal(400, 'plan_invalid', 'how must be "note" or "dropped"');
+    const run = entry.helpers.find((candidate) => candidate.findings.some((finding) => finding.id === key));
+    const finding = run?.findings.find((candidate) => candidate.id === key);
+    if (run === undefined || finding === undefined) throw new Refusal(404, 'finding_not_found', `this plan has no finding "${key}"`);
+    if (finding.sorted !== null) throw new Refusal(409, 'finding_sorted', `finding ${finding.id} is sorted already`);
+    let note: PlanNote | null = null;
+    if (how === 'note') {
+      const latest = entry.blueprint;
+      const where = notePartName(finding.on.part, finding.on.key);
+      const shown = latest?.format === 2 ? notePartText(latest.document, finding.on.part, finding.on.key) : undefined;
+      if (latest === null || shown === undefined || shown === null) {
+        throw new Refusal(409, 'finding_part_gone', `version ${latest?.revision ?? 0} of the Blueprint no longer has ${where}: say it in the conversation, or call it not a problem`);
+      }
+      roomForANote(entry);
+      const times = finding.on.quote === null ? 0 : quoteStarts(shown, finding.on.quote).length;
+      entry.notesAdded += 1;
+      note = {
+        id: `N${entry.notesAdded}`, from: 'challenge', finding: { run: run.id, id: finding.id, reader: finding.reader }, text: finding.says,
+        on: times === 0
+          ? { part: finding.on.part, key: finding.on.key, quote: null, occurrence: null, revision: latest.revision }
+          : { ...finding.on, occurrence: Math.min(finding.on.occurrence ?? 1, times), revision: latest.revision },
+        status: 'draft', addedAt: now(), sent: null, closing: null, earlier: [],
+      };
+      entry.notes = [...entry.notes, note];
+    }
+    const sorted = { how, note: note?.id ?? null, at: now() } as const;
+    entry.helpers = entry.helpers.map((candidate) => (candidate === run
+      ? { ...candidate, findings: candidate.findings.map((one) => (one.id === finding.id ? { ...one, sorted } : one)) }
+      : candidate));
+    touch(entry);
+    emit(entry, { type: 'plan' });
+    json(res, 200, { run: entry.helpers.find((candidate) => candidate.id === run.id), note });
+    return;
+  }
+  throw new Refusal(404, 'not_found', `no Challenge route "${part}"`);
+}
+
+/** The owner's note routes, as GC's: the tray holds what is not sent yet. */
+function notes(entry: MockPlan, res: ServerResponse, key: string | undefined, action: string | undefined, body: Record<string, unknown>): void {
+  planning(entry);
+  const latest = entry.blueprint;
+  if (key === undefined) {
+    const noteText = text(body['text'], 'note text', 1000);
+    const on = typeof body['on'] === 'object' && body['on'] !== null ? body['on'] as Record<string, unknown> : {};
+    const part = on['part'] as PlanNotePart;
+    const partKey = String(on['key'] ?? '');
+    if (!PLAN_NOTE_PARTS.includes(part)) throw new Refusal(400, 'plan_invalid', `note on.part must be one of ${PLAN_NOTE_PARTS.join(', ')}`);
+    if (latest === null || latest.format !== 2 || on['revision'] !== latest.revision) {
+      throw new Refusal(409, 'blueprint_changed', 'that is not the latest version of the Blueprint any more; read it again');
+    }
+    const shown = notePartText(latest.document, part, partKey);
+    if (shown === undefined) throw new Refusal(400, 'plan_invalid', `version ${latest.revision} of the Blueprint does not have ${notePartName(part, partKey)}`);
+    if (shown === null) throw new Refusal(400, 'plan_invalid', `${notePartName(part, partKey)} is empty in version ${latest.revision} of the Blueprint`);
+    const quote = typeof on['quote'] === 'string' ? on['quote'] : null;
+    const occurrence = quote === null ? null : Number(on['occurrence']);
+    if (quote !== null && quoteStarts(shown, quote).length < (occurrence ?? 1)) {
+      throw new Refusal(400, 'plan_invalid', `the words do not show that often in ${notePartName(part, partKey)}`);
+    }
+    roomForANote(entry);
+    entry.notesAdded += 1;
+    const note: PlanNote = {
+      id: `N${entry.notesAdded}`, from: 'owner', finding: null, text: noteText,
+      on: { part, key: partKey, quote, occurrence, revision: latest.revision },
+      status: 'draft', addedAt: now(), sent: null, closing: null, earlier: [],
+    };
+    entry.notes = [...entry.notes, note];
+    touch(entry);
+    emit(entry, { type: 'plan' });
+    json(res, 201, { note });
+    return;
+  }
+  if (key === 'send' && action === undefined) {
+    const tray = entry.notes.filter((note) => note.status === 'draft');
+    if (tray.length === 0 || latest === null) throw new Refusal(409, 'no_notes', 'the tray is empty: add a note first');
+    const message = record(entry, 'owner', tray.length === 1 ? 'Here is a note on the Blueprint.' : `Here are ${tray.length} notes on the Blueprint.`, null,
+      { kind: 'notes', notes: tray.map((note) => note.id), revision: latest.revision });
+    const sending = { at: message.createdAt, messageId: message.id, revision: latest.revision };
+    entry.notes = entry.notes.map((note) => (note.status === 'draft' ? { ...note, status: 'sent', sent: sending } : note));
+    touch(entry);
+    emit(entry, { type: 'plan' });
+    enqueue(entry);
+    json(res, 202, { message, notes: entry.notes.filter((note) => note.sent?.messageId === message.id), turn: turnOf(entry.record.id) });
+    return;
+  }
+  const note = entry.notes.find((candidate) => candidate.id === key);
+  if (note === undefined) throw new Refusal(404, 'note_not_found', `this plan has no note ${key}`);
+  let next: PlanNote | null;
+  if (action === 'withdraw' && note.status === 'sent') {
+    // With her, it comes back while no turn of hers runs, as GC's.
+    if (turnOf(entry.record.id).state === 'thinking') throw new Refusal(409, 'note_sent', `Margo is working with note ${key} now: take it back once her turn ends`);
+    next = null;
+  } else if (action === 'change' || action === 'withdraw') {
+    if (note.status !== 'draft') throw new Refusal(409, 'note_sent', `note ${key} went to the planner already`);
+    if (action === 'change' && note.finding !== null) {
+      throw new Refusal(409, 'note_from_challenge', `note ${key} is what a Challenge reader found, in their words: take it back, or add a note of your own`);
+    }
+    next = action === 'change' ? { ...note, text: text(body['text'], 'note text', 1000) } : null;
+  } else if (action === 'reopen') {
+    if (note.closing === null) throw new Refusal(409, 'note_not_closed', `note ${key} is not closed`);
+    next = { ...note, status: 'draft', sent: null, closing: null, earlier: [...note.earlier, note.closing] };
+  } else {
+    throw new Refusal(404, 'not_found', `no note route "${action ?? ''}"`);
+  }
+  entry.notes = next === null ? entry.notes.filter((candidate) => candidate !== note) : entry.notes.map((candidate) => (candidate === note ? next! : candidate));
+  touch(entry);
+  emit(entry, { type: 'plan' });
+  json(res, 200, next === null ? { withdrawn: key } : { note: next });
+}
+
 async function handle(req: IncomingMessage, res: ServerResponse, url: URL): Promise<void> {
   const method = req.method ?? 'GET';
   const segments = url.pathname.slice(PREFIX.length).split('/').filter((segment) => segment !== '').map((segment) => decodeURIComponent(segment));
@@ -507,14 +900,15 @@ async function handle(req: IncomingMessage, res: ServerResponse, url: URL): Prom
     const at = now();
     const id = `plan-${planSeq.toString(16).padStart(12, '0')}`;
     const record: PlanRecordJson = { id, name, repo: typeof repo === 'string' ? repo : null, status: 'planning', blueprintRevision: 0, createdAt: at, updatedAt: at };
-    plans.set(id, { record, blueprint: null, revisions: [], marks: [], questions: [], messages: [], partial: '', turnRead: null, knew: {}, streams: new Set(), approvals: [], handed: new Map(), copyFor: null });
+    plans.set(id, { record, blueprint: null, revisions: [], marks: [], notes: [], notesAdded: 0, helpers: [], questions: [], messages: [], partial: '', turnRead: null, knew: {}, streams: new Set(), approvals: [], handed: new Map(), copyFor: null, handedBy: new Map() });
     json(res, 201, { plan: record });
     return;
   }
   const entry = plan(segments[0] ?? '');
   const [, part, key, action] = segments;
   if (method === 'GET' && part === undefined) {
-    json(res, 200, { plan: entry.record, blueprint: entry.blueprint, questions: viewQuestions(entry), marks: entry.marks });
+    json(res, 200, { plan: entry.record, blueprint: entry.blueprint, questions: viewQuestions(entry), marks: entry.marks, notes: entry.notes, unreadableNotes: entry.unreadableNotes ?? 0,
+      helpers: entry.helpers, unreadableHelpers: entry.unreadableHelpers ?? 0 });
     return;
   }
   if (method === 'GET' && part === 'blueprint' && key !== undefined && action === undefined) {
@@ -581,6 +975,14 @@ async function handle(req: IncomingMessage, res: ServerResponse, url: URL): Prom
     touch(entry);
     emit(entry, { type: 'plan' });
     json(res, 200, { mark });
+    return;
+  }
+  if (part === 'notes') {
+    notes(entry, res, key, action, body);
+    return;
+  }
+  if (part === 'challenge' || part === 'helpers' || part === 'findings') {
+    challenge(entry, res, part, key, action, body);
     return;
   }
   if (part === 'ideas' && key !== undefined && action === 'star') {
@@ -680,7 +1082,8 @@ function droppedOf(entry: MockPlan, doc: Doc): readonly PlanBuildDroppedJson[] {
   const gone = [...entry.handed]
     .filter(([key]) => !keys.has(key))
     .map(([key, was]) => ({ key, title: was.title, entryId: was.entryId, started: STARTED.has(buildStates.get(key) ?? 'queued') }));
-  return [...gone, ...buildDropped.filter((heist) => !keys.has(heist.key) && !gone.some((other) => other.key === heist.key))];
+  return [...gone, ...buildDropped.filter((heist) => !keys.has(heist.key) && !gone.some((other) => other.key === heist.key))]
+    .map((heist) => ({ ...heist, moves: droppedMoves(entry, doc, heist.key) }));
 }
 
 /** A state the test asked for that no build can be in. */
@@ -724,15 +1127,28 @@ function stateWords(state: HeistState, waitsOn: readonly { readonly title: strin
         : `Waiting on ${joinNames(rest)}`;
       return failed.length === 0 ? base : `${base}: ${joinNames(failed)} ${failed.length === 1 ? 'has' : 'have'} failed`;
     }
-    case 'queued': return 'Waiting for a free minion';
+    // As GC's status function says them (src/plans/build-status.ts).
+    case 'queued': return 'Queued for the next free minion';
     case 'working': return 'A minion is building it';
-    case 'with-perkins': return 'Perkins is checking it';
+    case 'with-perkins': return 'With Perkins';
     case 'ready-to-merge': return 'Ready for you to merge';
-    case 'merging': return 'Merging';
+    case 'merging': return 'Passed: GC is merging it';
     case 'merged': return 'Merged';
-    case 'failed': return 'It stopped: GC could not finish it';
-    case 'held': return 'Held by you';
+    case 'failed': return `Failed: ${FAILED_REASON}`;
+    case 'held': return `Held: ${HELD_REASON}`;
   }
+}
+
+/** Why a heist failed or is held, in the words GC's status function uses
+ * for a job that ended without a pull request, and one Gru parked. */
+const FAILED_REASON = 'it ended without a pull request to merge';
+const HELD_REASON = 'Gru parked it: ask Gru why, or to start it again';
+
+/** How a heist handed over stands against the version it was approved on,
+ * as GC's status function says it. */
+function movedWords(state: HeistState, revision: number): string {
+  const how = state === 'merged' ? 'Merged' : STARTED.has(state) ? 'Being built' : 'Approved';
+  return `${how} as version ${revision} read it`;
 }
 
 function buildStatus(entry: MockPlan, doc: Doc): BuildStatus {
@@ -740,6 +1156,7 @@ function buildStatus(entry: MockPlan, doc: Doc): BuildStatus {
   const states = heistStates(entry, doc);
   const heists: HeistStatus[] = doc.build.heists.map((heist, index) => {
     const state = states.get(heist.key)!;
+    const approvedAs = entry.handed.get(heist.key)?.revision ?? latestOf(entry);
     const waitingOn = heist.after.map((key) => ({ key, title: titles.get(key)!, state: states.get(key)! }));
     return {
       key: heist.key,
@@ -748,20 +1165,23 @@ function buildStatus(entry: MockPlan, doc: Doc): BuildStatus {
       steps: (doc.flow?.steps ?? []).filter((step) => step.requirements.some((id) => heist.covers.includes(id))).map((step) => step.id),
       words: stateWords(state, waitingOn),
       waitingOn,
-      reason: state === 'failed' ? 'The checks failed three times; GC stopped it so you can look.' : null,
-      heldBy: state === 'held' ? 'owner' : null,
+      reason: state === 'failed' ? FAILED_REASON : state === 'held' ? HELD_REASON : null,
+      heldBy: state === 'held' ? 'gru' : null,
       jobId: state === 'planned' ? null : `job-${index + 1}`,
-      prUrl: state === 'ready-to-merge' || state === 'merging' || state === 'merged' ? `https://example.com/pantry-pal/pull/${index + 1}` : null,
-      revision: state === 'planned' ? null : entry.handed.get(heist.key)?.revision ?? entry.blueprint?.revision ?? null,
-      changed: null,
+      prUrl: PR_STATES.has(state) ? `https://example.com/pantry-pal/pull/${index + 1}` : null,
+      revision: state === 'planned' ? null : approvedAs,
+      changed: changedWords(entry, heist, state, approvedAs),
     };
   });
   // Dropped heists come after the plan's, as GC's status function puts them.
   const dropped = droppedOf(entry, doc).map((heist): HeistStatus => {
     const state = buildStates.get(heist.key) ?? (heist.started ? 'working' : 'queued');
+    const approvedAs = entry.handed.get(heist.key)?.revision ?? null;
     return {
-      key: heist.key, state, requirements: [], steps: [], words: stateWords(state, []), waitingOn: [], reason: null, heldBy: null,
-      jobId: `job-${heist.key}`, prUrl: null, revision: entry.handed.get(heist.key)?.revision ?? null, changed: null,
+      key: heist.key, state, requirements: [], steps: [], words: stateWords(state, []), waitingOn: [],
+      reason: state === 'failed' ? FAILED_REASON : state === 'held' ? HELD_REASON : null, heldBy: state === 'held' ? 'gru' : null,
+      jobId: `job-${heist.key}`, prUrl: PR_STATES.has(state) ? `https://example.com/pantry-pal/pull/${heist.key}` : null, revision: approvedAs,
+      changed: `${movedWords(state, approvedAs ?? latestOf(entry))}; version ${latestOf(entry)} drops it`,
     };
   });
   const part = (id: string, keys: readonly string[]): { id: string; state: HeistState; heists: readonly string[] } =>
@@ -771,9 +1191,63 @@ function buildStatus(entry: MockPlan, doc: Doc): BuildStatus {
     heists: [...heists, ...dropped],
     requirements: doc.requirements.map((requirement) => part(requirement.id, doc.build.heists.filter((heist) => heist.covers.includes(requirement.id)).map((heist) => heist.key))),
     steps: (doc.flow?.steps ?? []).map((step) => part(step.id, doc.build.heists.filter((heist) => heist.covers.some((id) => step.requirements.includes(id))).map((heist) => heist.key))),
-    summary: { total: heists.length, merged: of('merged'), ready: of('ready-to-merge'), failed: of('failed'), held: of('held'), started: heists.some((heist) => heist.state !== 'planned'), unreadable: false },
+    // Ready counts every pull request of the plan waiting for the owner, a
+    // dropped heist's too, as FOR YOU offers them.
+    summary: {
+      total: heists.length, merged: of('merged'), ready: [...heists, ...dropped].filter((heist) => heist.state === 'ready-to-merge').length,
+      failed: of('failed'), held: of('held'), started: heists.some((heist) => heist.state !== 'planned'), unreadable: false,
+      approvable: approvableNow(doc, { ...viewFacts(entry, doc), repo: repoOf(entry) }),
+    },
     lines: [],
   };
+}
+
+/** The states a heist has a pull request in. */
+const PR_STATES: ReadonlySet<HeistState> = new Set<HeistState>(['ready-to-merge', 'merging', 'merged']);
+
+function latestOf(entry: MockPlan): number {
+  return entry.blueprint?.revision ?? 0;
+}
+
+/** A heist approved before that this version reads differently, as GC's
+ * status function says it: ticking it queues the change, unless its work
+ * has started (until step 6 it is built as approved). */
+function changedWords(entry: MockPlan, heist: Heist, state: HeistState, approvedAs: number): string | null {
+  const handover = handoverOf(entry, heist);
+  if (handover !== 'changed' && handover !== 'started') return null;
+  const changes = handover === 'started' ? `version ${latestOf(entry)} changes it` : `version ${latestOf(entry)} changes it: ticking it queues the change`;
+  return `${movedWords(state, approvedAs)}; ${changes}`;
+}
+
+/** What the shared rules read from the build view (`buildFactsOf`). */
+function viewFacts(entry: MockPlan, doc: Doc): BuildViewFacts {
+  return {
+    heists: heistViews(entry, doc),
+    dropped: droppedOf(entry, doc),
+    holds: buildHolds(doc, viewQuestions(entry)),
+    limits: limitsOf(doc),
+    approvals: entry.approvals,
+  };
+}
+
+/** Each heist as GC's build view lists it. */
+function heistViews(entry: MockPlan, doc: Doc): PlanBuildJson['heists'] {
+  const states = heistStates(entry, doc);
+  return doc.build.heists.map((heist) => {
+    const handover = handoverOf(entry, heist);
+    const was = entry.handed.get(heist.key);
+    return {
+      key: heist.key,
+      title: heist.title,
+      handover,
+      entry: handover === 'new' ? null : {
+        id: was?.entryId ?? `entry-${heist.key}`,
+        state: entryState(states.get(heist.key)),
+        job: states.get(heist.key) === 'merged' ? 'merged' : null,
+      },
+      moves: movesOf(entry, doc, heist.key),
+    };
+  });
 }
 
 /** The heists whose entries, not started, wait on `key`'s, near or far. */
@@ -790,6 +1264,24 @@ function movesOf(entry: MockPlan, doc: Doc, key: string): readonly string[] {
       if (handover !== 'handed-over' && handover !== 'changed') continue;
       if (STARTED.has(states.get(heist.key)!)) continue;
       if (heist.after.some((other) => other === key || found.has(other))) {
+        found.add(heist.key);
+        grew = true;
+      }
+    }
+  }
+  return doc.build.heists.map((heist) => heist.key).filter((other) => found.has(other));
+}
+
+/** The heists whose entries, not started, wait on a dropped heist's. */
+function droppedMoves(entry: MockPlan, doc: Doc, key: string): readonly string[] {
+  const states = heistStates(entry, doc);
+  const found = new Set<string>();
+  for (let grew = true; grew;) {
+    grew = false;
+    for (const heist of doc.build.heists) {
+      if (found.has(heist.key) || !entry.handed.has(heist.key) || STARTED.has(states.get(heist.key)!)) continue;
+      const was = JSON.parse(entry.handed.get(heist.key)!.heist) as Heist;
+      if (was.after.some((other) => other === key || found.has(other))) {
         found.add(heist.key);
         grew = true;
       }
@@ -826,11 +1318,16 @@ function buildSummary(entry: MockPlan): BuildSummary | null {
   return buildStatus(entry, doc as Doc).summary;
 }
 
+/** The notes the owner sent that Margo has not closed, as the route names
+ * them: while one waits, nothing of the plan is approved. */
+function notesWaiting(entry: MockPlan): readonly { readonly id: string; readonly on: string }[] {
+  return entry.notes.filter((note) => note.status === 'sent').map((note) => ({ id: note.id, on: notePartName(note.on.part, note.on.key) }));
+}
+
 function buildView(entry: MockPlan): PlanBuildJson {
   const doc = currentDocument(entry);
   const build = doc?.build ?? null;
   const full = doc === null || build === null ? null : (doc as Doc);
-  const states = full === null ? new Map<string, HeistState>() : heistStates(entry, full);
   return {
     planId: entry.record.id,
     revision: entry.blueprint?.revision ?? 0,
@@ -839,17 +1336,10 @@ function buildView(entry: MockPlan): PlanBuildJson {
     repo: repoOf(entry),
     holds: doc === null ? [] : buildHolds(doc, viewQuestions(entry)),
     limits: full === null ? [] : limitsOf(full),
-    heists: full === null ? [] : full.build.heists.map((heist) => {
-      const handover = handoverOf(entry, heist);
-      return {
-        key: heist.key,
-        title: heist.title,
-        handover,
-        entry: handover === 'new' ? null : { id: entry.handed.get(heist.key)?.entryId ?? `entry-${heist.key}`, state: states.get(heist.key) === 'failed' ? 'failed' : 'queued', job: null },
-        moves: movesOf(entry, full, heist.key),
-      };
-    }),
+    heists: full === null ? [] : heistViews(entry, full),
     dropped: full === null ? [] : droppedOf(entry, full),
+    mergedBy: buildMergedBy,
+    notesWaiting: notesWaiting(entry),
     blueprintFile: { path: copyPath(entry), current: build !== null && entry.copyFor === sha256(build) },
     approvals: entry.approvals,
     ...(full === null ? {} : { status: buildStatus(entry, full) }),
@@ -860,110 +1350,130 @@ function buildView(entry: MockPlan): PlanBuildJson {
 function askedRefusal(entry: MockPlan, code: string): BuildRefusal {
   const name = entry.record.name;
   const latest = entry.blueprint?.revision ?? 0;
+  const firstHeist = currentDocument(entry)?.build?.heists[0]?.title ?? 'Quick add';
   switch (code) {
-    case 'build_owner_only': return new BuildRefusal(403, code, 'Only the owner approves a build plan, on the Plan page. Tell them it is ready.');
-    case 'planner_working': return new BuildRefusal(409, code, `Margo is working on ${name} right now. Approve once she has finished, so the plan you approve is the one you read.`);
-    case 'build_no_repository': return new BuildRefusal(409, code, `${name} has no repository yet, so its build can't start.`);
-    case 'build_not_ready': return new BuildRefusal(409, code, `Version ${latest} of ${name} is still a draft: agree the Blueprint with Margo first, then approve its build plan.`);
-    case 'build_stale': return new BuildRefusal(409, code, `Margo wrote version ${latest + 1} after version ${latest}, the one you read: she changed Live updates. Read version ${latest + 1}, then approve it.`, { revision: latest + 1, changes: [] });
-    case 'build_changed': return new BuildRefusal(409, code, `This is not the build plan of version ${latest} as GC keeps it: read it again, then approve what you see.`);
-    case 'build_selection': return new BuildRefusal(409, code, 'Quick add waits on Barcode scanning: tick Barcode scanning too, or approve it first.');
-    case 'build_held': return new BuildRefusal(409, code, '“How do you two sign in?” waits for your answer, and it holds Barcode scanning.', {
-      holds: [{ key: 'sign-in', reason: 'waiting', steps: [], wholePlan: false, heists: ['barcode-scanning'] }], limits: [],
-    });
-    case 'build_started': return new BuildRefusal(409, code, 'Quick add is already being built: read the plan again, then approve.', { heists: ['quick-add'] });
-    case 'build_overtaken': return new BuildRefusal(409, code, `Another approval of ${name} went through a moment ago: read the plan again, then approve what is left.`);
-    case 'build_too_large': return new BuildRefusal(413, code, 'These heists carry more of the plan than GC hands over in one approval: tick fewer heists, approve them, then approve the rest.');
-    case 'build_history_full': return new BuildRefusal(409, code, `GC can't record more approvals of ${name}: its record of them is full. Ask Margo to start a new plan from this Blueprint.`);
-    case 'build_interrupted': return new BuildRefusal(503, code, 'GC was interrupted while handing the heists over. It finishes them at its next start, or now if you approve again with the same ticks. Nothing is handed over twice.');
+    case 'planner_working': return new BuildRefusal(409, code, BUILD_REFUSAL_WORDS.plannerWorking(name));
+    case 'build_no_repository': return new BuildRefusal(409, code, BUILD_REFUSAL_WORDS.noRepository(name));
+    case 'build_not_ready': return new BuildRefusal(409, code, BUILD_REFUSAL_WORDS.draft(name, latest));
+    // The queue moved under the press: the route names the heists.
+    case 'build_stale': return new BuildRefusal(409, code, BUILD_REFUSAL_WORDS.queueMoved([firstHeist]), { heists: [currentDocument(entry)?.build?.heists[0]?.key ?? 'quick-add'], revision: latest, changes: [] });
+    // A newer version (its own control, so both are drawn).
+    case 'build_newer': return new BuildRefusal(409, 'build_stale', BUILD_REFUSAL_WORDS.stale(latest, latest + 1, 'she changed Live updates'), { revision: latest + 1, changes: [] });
+    case 'build_changed': return new BuildRefusal(409, code, BUILD_REFUSAL_WORDS.changed(latest));
+    case 'build_overtaken': return new BuildRefusal(409, code, BUILD_REFUSAL_WORDS.overtaken(name));
+    case 'build_owner_only': {
+      // What the route says to a body that is not from the Plan page.
+      const body = readApproveBody({});
+      return isBodyRefusal(body) ? new BuildRefusal(body.status, body.code, body.words) : new BuildRefusal(403, code, '');
+    }
+    case 'build_selection': return new BuildRefusal(409, code, 'Quick add waits on Shared list and Barcode scanning: tick Shared list and Barcode scanning too, or approve them first.');
+    case 'build_held': {
+      const sign = entry.questions.find((question) => question.key === 'sign-in');
+      const hold: BuildHold = { key: 'sign-in', reason: 'waiting', steps: [{ id: 'sign-in', title: 'Sign in' }], wholePlan: false, heists: ['barcode-scanning'] };
+      const held = heldRefusal([hold], [], new Set(['barcode-scanning']), () => sign?.card.question ?? 'How do you two sign in?', new Map([['barcode-scanning', 'Barcode scanning']]));
+      return new BuildRefusal(409, code, held!.words, { holds: [hold] });
+    }
+    case 'build_too_large': return new BuildRefusal(413, code, BUILD_REFUSAL_WORDS.approvalTooLarge());
+    case 'build_interrupted': return new BuildRefusal(503, code, BUILD_REFUSAL_WORDS.interrupted());
     default: return new BuildRefusal(409, code, `GC refused the approval (${code}).`);
   }
 }
 
-const APPROVE_FIELDS = ['blueprintFile', 'revision', 'selected', 'sha256', 'surface'];
+/** The approval id of a body, as the route makes it: the version, and a
+ * digest of what was ticked and the approval it follows. */
+function approvalIdOf(input: ApproveBody, after: string | null): string {
+  const what = JSON.stringify({ after, blueprintFile: input.blueprintFile, selected: [...input.selected].sort(), sha256: input.sha256 });
+  return `v${input.revision}-${createHash('sha256').update(what).digest('hex').slice(0, 16)}`;
+}
 
-/** The approval, as GC's route takes it: the owner's ticks bound to the
- * version read, refused in GC's words, handing over what was ticked and
- * what moves with it, cancelling what was replaced or dropped. */
-function approveBuild(entry: MockPlan, body: Record<string, unknown>): PlanBuildApprovedJson {
-  if (body['surface'] !== 'plan-room') throw askedRefusal(entry, 'build_owner_only');
-  const selected = body['selected'];
-  if (Object.keys(body).sort().join(',') !== APPROVE_FIELDS.join(',') || typeof body['blueprintFile'] !== 'boolean' || !Array.isArray(selected) || !selected.every((key) => typeof key === 'string')) {
-    throw new Refusal(400, 'plan_invalid', `an approval is { ${APPROVE_FIELDS.join(', ')} } and nothing else`);
+/** The pipeline's state of a heist's entry, as GC's build view gives it. */
+function entryState(state: HeistState | undefined): NonNullable<PlanBuildJson['heists'][number]['entry']>['state'] {
+  switch (state) {
+    case undefined:
+    case 'planned':
+    case 'waiting':
+    case 'held':
+      return 'waiting';
+    case 'queued': return 'ready';
+    case 'failed': return 'failed';
+    default: return 'admitted';
   }
+}
+
+/** The approval, as GC's route takes it: its body read and refused as the
+ * route reads and refuses it, its ticks judged by the shared rules
+ * (src/plans/build-rules.ts), and handing over what was ticked and what
+ * moves with it, cancelling what was replaced or dropped. */
+function approveBuild(entry: MockPlan, body: Record<string, unknown>): PlanBuildApprovedJson {
+  const read = readApproveBody(body);
+  if (isBodyRefusal(read)) throw new BuildRefusal(read.status, read.code, read.words);
   if (refuseNext !== null) {
     const code = refuseNext;
     refuseNext = null;
     throw askedRefusal(entry, code);
   }
-  if (running !== null) throw askedRefusal(entry, 'planner_working');
+  const name = entry.record.name;
+  if (running !== null) throw new BuildRefusal(409, 'planner_working', BUILD_REFUSAL_WORDS.plannerWorking(name));
   planning(entry);
-  if (repoOf(entry) === null) throw askedRefusal(entry, 'build_no_repository');
+  if (repoOf(entry) === null) throw new BuildRefusal(409, 'build_no_repository', BUILD_REFUSAL_WORDS.noRepository(name));
+  const view = buildView(entry);
   const doc = currentDocument(entry);
   const latest = entry.blueprint?.revision ?? 0;
-  const revision = body['revision'];
-  if (typeof revision !== 'number' || revision > latest) throw new Refusal(400, 'plan_invalid', `${entry.record.name} has no version ${String(revision)}`);
-  if (revision < latest) throw askedRefusal(entry, 'build_stale');
-  if (doc?.shape !== 'agreed' || doc.build === null) throw askedRefusal(entry, 'build_not_ready');
+  const last = entry.approvals.at(-1);
+  // The same approval sent again: it went through already, unless a heist
+  // of it failed since; then what failed goes again.
+  const same = last !== undefined && last.approvalId === approvalIdOf(read, entry.approvals.at(-2)?.approvalId ?? null);
   const full = doc as Doc;
+  const failedSince = same && full.build !== null && last.selected.some((key) => view.heists.find((heist) => heist.key === key)?.handover === 'failed');
+  if (same && !failedSince) {
+    // Its own entries, as the pipeline sees them now.
+    const handed = (entry.handedBy.get(last.approvalId) ?? []).map((item) => ({ ...item, state: view.heists.find((heist) => heist.key === item.key)?.entry?.state ?? item.state }));
+    return { approval: last, handedOver: handed, cancelled: [], again: true, words: alreadyWords(name) };
+  }
+  if (read.revision > latest) throw new BuildRefusal(400, 'plan_invalid', BUILD_REFUSAL_WORDS.noVersion(name, read.revision, latest));
+  if (read.revision < latest) {
+    const before = entry.revisions.find((revision) => revision.revision === read.revision);
+    const changed = before?.format === 2 && doc !== null ? versionChanges(before.document, doc) : { words: 'the Blueprint changed', changes: [] };
+    throw new BuildRefusal(409, 'build_stale', BUILD_REFUSAL_WORDS.stale(read.revision, latest, changed.words), { revision: latest, changes: changed.changes });
+  }
+  if (doc?.shape !== 'agreed' || doc.build === null) throw new BuildRefusal(409, 'build_not_ready', BUILD_REFUSAL_WORDS.draft(name, latest));
+  const waiting = notesWaiting(entry);
+  if (waiting.length > 0) throw new BuildRefusal(409, 'build_not_ready', BUILD_REFUSAL_WORDS.notesWaiting(waiting), { notes: waiting.map((note) => note.id) });
   const sha = sha256(full.build);
-  if (body['sha256'] !== sha) throw askedRefusal(entry, 'build_changed');
+  if (read.sha256 !== sha) throw new BuildRefusal(409, 'build_changed', BUILD_REFUSAL_WORDS.changed(latest));
   const byKey = new Map(full.build.heists.map((heist) => [heist.key, heist]));
   const titles = new Map(full.build.heists.map((heist) => [heist.key, heist.title]));
-  const ticked = new Set(selected as string[]);
-  const unknown = [...ticked].find((key) => !byKey.has(key));
-  if (unknown !== undefined) throw new Refusal(400, 'plan_invalid', `${JSON.stringify(unknown)} is not a heist of version ${latest}`);
-  const handover = (key: string): PlanHandover => handoverOf(entry, byKey.get(key)!);
-  const stands = (key: string): boolean => handover(key) === 'handed-over';
-  for (const hold of buildHolds(full, viewQuestions(entry))) {
-    if (!hold.heists.some((key) => ticked.has(key))) continue;
-    const card = entry.questions.find((question) => question.key === hold.key);
-    const words = holdWords(hold, card?.card.question ?? hold.key, titles);
-    throw new BuildRefusal(409, 'build_held', `${words.lead} ${words.why}`, { holds: [hold], limits: [] });
+  const unknown = read.selected.filter((key) => !byKey.has(key));
+  if (unknown.length > 0) throw new BuildRefusal(400, 'plan_invalid', BUILD_REFUSAL_WORDS.unknownHeists(latest, unknown));
+  const facts = buildFactsOf(full.build, { ...view, holds: [], limits: [] }, true);
+  const ticked = new Set(same ? read.selected.filter((key) => facts.standing.get(key)?.handover !== 'handed-over') : read.selected);
+  const copyWanted = read.blueprintFile && !view.blueprintFile.current;
+  const effect = approvalEffect(facts, ticked, copyWanted);
+  if (effect.refusal !== null) throw new BuildRefusal(409, effect.refusal.code, effect.refusal.words, effect.refusal.heists.length === 0 ? {} : { heists: effect.refusal.heists });
+  const going = new Set(effect.going);
+  const holds = buildHolds(full, viewQuestions(entry));
+  const limits = limitsOf(full);
+  const held = heldRefusal(holds, limits.filter((limit) => limit.kind !== 'blueprint' && limit.kind !== 'approval'), going, (key) => entry.questions.find((question) => question.key === key)?.card.question ?? key, titles);
+  const copyLimit = copyWanted ? limits.find((limit) => limit.kind === 'blueprint') : undefined;
+  if (held !== null || copyLimit !== undefined) {
+    throw new BuildRefusal(409, 'build_held', [held?.words ?? '', copyLimit === undefined ? '' : BUILD_REFUSAL_WORDS.copyHeld(copyLimit.words)].filter(Boolean).join(' '), {
+      holds: holds.filter((hold) => hold.heists.some((key) => going.has(key))).map((hold) => ({ ...hold, heists: hold.heists.filter((key) => going.has(key)) })),
+      limits: limits.filter((limit) => limit.heists.some((key) => going.has(key)) || limit === copyLimit),
+    });
   }
-  for (const limit of limitsOf(full)) {
-    if (limit.heists.some((key) => ticked.has(key)) || (limit.kind === 'blueprint' && body['blueprintFile'] === true)) {
-      throw new BuildRefusal(409, 'build_held', limit.words, { holds: [], limits: [limit] });
-    }
-  }
-  const order = full.build.heists.map((heist) => heist.key);
-  // The same approval sent again finishes what was cut off: nothing twice.
-  const chosen = order.filter((key) => ticked.has(key));
-  const last = entry.approvals.at(-1);
-  // Unless a heist of it failed since: then the same ticks hand that over again.
-  const failedSince = last?.selected.some((key) => byKey.has(key) && handover(key) === 'failed') ?? false;
-  if (last !== undefined && !failedSince && last.revision === latest && last.sha256 === sha && last.blueprintFile === body['blueprintFile'] && last.selected.join(',') === chosen.join(',')) {
-    return { approval: last, handedOver: [], cancelled: [], again: true, words: `The build plan for ${entry.record.name} was approved again on the Plan page: nothing was handed over twice.` };
-  }
-  const twice = order.filter((key) => ticked.has(key) && handover(key) === 'handed-over');
-  if (twice.length > 0) {
-    const one = twice.length === 1;
-    throw new BuildRefusal(409, 'build_selection', `${joinNames(twice.map((key) => titles.get(key)!))} ${one ? 'is' : 'are'} already handed over as ${one ? 'it reads' : 'they read'} in this version: untick ${one ? 'it' : 'them'}.`);
-  }
-  for (const key of order.filter((other) => ticked.has(other))) {
-    const missing = byKey.get(key)!.after.filter((before) => !ticked.has(before) && !stands(before));
-    if (missing.length === 0) continue;
-    const names = joinNames(missing.map((before) => titles.get(before)!));
-    throw new BuildRefusal(409, 'build_selection', `${titles.get(key)} waits on ${names}: tick ${names} too, or approve ${missing.length === 1 ? 'it' : 'them'} first.`);
-  }
-  const moved = order.filter((key) => !ticked.has(key) && order.some((other) => ticked.has(other) && ['changed', 'failed'].includes(handover(other)) && movesOf(entry, full, other).includes(key)));
-  const copy = body['blueprintFile'] === true && entry.copyFor !== sha;
   const dropped = droppedOf(entry, full).filter((heist) => !heist.started);
-  if (ticked.size === 0 && !copy && dropped.length === 0) {
-    throw new BuildRefusal(409, 'build_selection', 'There is nothing to approve: every heist is handed over as it reads in this version, and the repository\'s copy is current.');
-  }
-  const going = order.filter((key) => ticked.has(key) || moved.includes(key));
-  const replaced = going.filter((key) => entry.handed.has(key) && ['changed', 'handed-over'].includes(handover(key)));
+  const replaced = effect.going.filter((key) => entry.handed.has(key) && ['changed', 'handed-over'].includes(facts.standing.get(key)?.handover ?? 'new'));
+  const failedAgain = effect.ticked.filter((key) => facts.standing.get(key)?.handover === 'failed').map((key) => titles.get(key)!);
   const approval: PlanBuildApprovalJson = {
-    approvalId: `v${latest}-${entry.approvals.length + 1}`, planId: entry.record.id, revision: latest, sha256: sha,
-    selected: chosen, moved, cancelled: [...replaced, ...dropped.map((heist) => heist.key)],
-    blueprintFile: body['blueprintFile'] === true, repo: repoOf(entry)!, approvedAt: now(),
+    approvalId: approvalIdOf(read, last?.approvalId ?? null), planId: entry.record.id, revision: latest, sha256: sha,
+    selected: effect.ticked, moved: effect.moved, cancelled: [...replaced, ...dropped.map((heist) => heist.key)],
+    blueprintFile: effect.copy, repo: repoOf(entry)!, after: last?.approvalId ?? null, approvedAt: now(),
   };
   const cancelled = [
     ...replaced.map((key) => ({ key, title: titles.get(key)!, entryId: entry.handed.get(key)!.entryId })),
     ...dropped.map((heist) => ({ key: heist.key, title: heist.title, entryId: heist.entryId })),
   ];
-  for (const key of going) {
+  for (const key of effect.going) {
     entry.handed.set(key, { heist: JSON.stringify(byKey.get(key)), title: titles.get(key)!, entryId: `entry-${key}-${entry.approvals.length + 1}`, revision: latest });
     buildHandovers.delete(key);
     if (buildStates.get(key) === 'failed') buildStates.delete(key);
@@ -973,18 +1483,51 @@ function approveBuild(entry: MockPlan, body: Record<string, unknown>): PlanBuild
     const at = buildDropped.findIndex((other) => other.key === heist.key);
     if (at >= 0) buildDropped.splice(at, 1);
   }
-  if (copy) entry.copyFor = sha;
+  if (effect.copy) entry.copyFor = sha;
   entry.approvals.push(approval);
   touch(entry);
   emit(entry, { type: 'plan' });
-  const startsNow = going.filter((key) => byKey.get(key)!.after.every((before) => buildStates.get(before) === 'merged')).length;
+  // The pipeline's states once it has looked: free to start, or waiting.
+  const handedOver = effect.going.map((key) => ({ key, title: titles.get(key)!, entryId: entry.handed.get(key)!.entryId, state: (effect.waits.get(key) ?? []).length === 0 ? 'ready' : 'waiting' }));
+  const own = [...handedOver, ...(effect.copy ? [{ key: 'plan.blueprint', title: BLUEPRINT_FILE_TITLE, entryId: `entry-blueprint-${entry.approvals.length}`, state: 'ready' }] : [])]
+    .sort((left, right) => (left.key < right.key ? -1 : left.key > right.key ? 1 : 0));
+  entry.handedBy.set(approval.approvalId, own);
   return {
     approval,
-    handedOver: going.map((key) => ({ key, title: titles.get(key)!, entryId: entry.handed.get(key)!.entryId, state: 'queued' })),
+    handedOver: own,
     cancelled,
     again: false,
-    words: `The build plan for ${entry.record.name} was approved on the Plan page: GC started ${startsNow} ${startsNow === 1 ? 'heist' : 'heists'}, ${going.length - startsNow} wait.`,
+    words: approvalWords(name, handedOver, effect.copy, cancelled, failedAgain),
   };
+}
+
+/** The jobs the mock board holds for the plans' heists, so a heist's link
+ * to its job on BUILD opens a row there. */
+export function listPlanJobs(repo: string): readonly {
+  readonly id: string; readonly repo: string; readonly title: string; readonly status: string; readonly updatedAt: string;
+  readonly prUrl: string | null; readonly prState: string | null; readonly baseBranch: string | null; readonly note: string | null;
+  readonly rounds: readonly never[]; readonly lane: null; readonly lastAgentActivity: null;
+}[] {
+  const jobs = new Map<string, ReturnType<typeof listPlanJobs>[number]>();
+  for (const entry of plans.values()) {
+    if (entry.record.status === 'archived') continue;
+    const doc = currentDocument(entry);
+    if (doc === null || doc.build === null) continue;
+    const full = doc as Doc;
+    const status = buildStatus(entry, full);
+    for (const heist of status.heists) {
+      if (heist.jobId === null || jobs.has(heist.jobId)) continue;
+      const title = full.build.heists.find((item) => item.key === heist.key)?.title ?? entry.handed.get(heist.key)?.title ?? buildDropped.find((item) => item.key === heist.key)?.title ?? heist.key;
+      const jobStatus = heist.state === 'merged' ? 'merged' : heist.state === 'failed' ? 'done'
+        : heist.state === 'with-perkins' || heist.state === 'ready-to-merge' || heist.state === 'merging' ? 'in-review' : 'working';
+      jobs.set(heist.jobId, {
+        id: heist.jobId, repo, title, status: jobStatus, updatedAt: entry.record.updatedAt,
+        prUrl: heist.prUrl, prState: heist.prUrl === null ? null : heist.state === 'merged' ? 'merged' : 'open',
+        baseBranch: 'main', note: heist.words, rounds: [], lane: null, lastAgentActivity: null,
+      });
+    }
+  }
+  return [...jobs.values()];
 }
 
 /** Every plan as `GET /api/plans` lists it, newest change first: the
@@ -1047,8 +1590,10 @@ export function handlePlanRequest(req: IncomingMessage, res: ServerResponse, url
  * why), `/__plan-build-refuse?code=` (the next
  * approval is refused so), `/__plan-build-handover?key=&handover=` (how a
  * heist stands against what was handed over), `/__plan-build-drop?key=&title=&started=1`
- * (a heist a newer version dropped) and `/__plan-build-limit?kind=&heists=a,b`
- * (what is too large). */
+ * (a heist a newer version dropped), `/__plan-build-limit?kind=&heists=a,b`
+ * (what is too large) and `/__plan-build-merged-by?who=owner|gc` (who
+ * merges the pull requests); Challenge's controls hold and release its
+ * readers or stop the next ones at a limit. */
 export function planControl(path: string, query: URLSearchParams = new URLSearchParams()): boolean {
   if (path === '/__plan-build-repo') {
     buildRepo = query.get('name');
@@ -1090,6 +1635,13 @@ export function planControl(path: string, query: URLSearchParams = new URLSearch
     for (const entry of plans.values()) emit(entry, { type: 'plan' });
     return true;
   }
+  if (path === '/__plan-build-merged-by') {
+    const who = query.get('who');
+    if (who !== 'owner' && who !== 'gc') return false;
+    buildMergedBy = who;
+    for (const entry of plans.values()) emit(entry, { type: 'plan' });
+    return true;
+  }
   if (path === '/__plan-build-limit') {
     const kind = query.get('kind');
     if (kind !== 'answers' && kind !== 'plan' && kind !== 'heist' && kind !== 'blueprint' && kind !== 'approval') return false;
@@ -1114,6 +1666,64 @@ export function planControl(path: string, query: URLSearchParams = new URLSearch
     failNext = true;
     return true;
   }
+  if (path === '/__plan-challenge-hold') {
+    let release: () => void = () => undefined;
+    const promise = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    challengeHold = { promise, release };
+    return true;
+  }
+  if (path === '/__plan-challenge-release') {
+    challengeHold?.release();
+    challengeHold = null;
+    return true;
+  }
+  if (path === '/__plan-challenge-limit') {
+    nextEnd = 'limit';
+    return true;
+  }
+  if (path === '/__plan-challenge-nothing') {
+    nextEnd = 'nothing';
+    return true;
+  }
+  if (path === '/__plan-challenge-fail') {
+    nextEnd = 'fail';
+    return true;
+  }
+  if (path === '/__plan-challenge-many') {
+    manyNext = true;
+    return true;
+  }
+  if (path === '/__plan-challenge-three') {
+    stakesNext = true;
+    return true;
+  }
+  if (path === '/__plan-challenge-wait') {
+    const waits = query.get('for');
+    if (!(HELPER_WAITS as readonly (string | null)[]).includes(waits)) throw new Error('/__plan-challenge-wait needs ?for=place, reviews or turn');
+    waitsNext = waits as HelperWait;
+    return true;
+  }
+  if (path === '/__plan-challenge-step') {
+    if (stepWaiter === null) stepsOwed += 1;
+    else stepWaiter();
+    return true;
+  }
+  if (path === '/__plan-challenge-restart') {
+    // As GC's start after a restart: every reader still at work ends, saying why.
+    for (const entry of plans.values()) {
+      for (const run of entry.helpers.filter((candidate) => candidate.running)) {
+        for (const reader of run.readers) {
+          const detail = reader.state === 'reading' ? 'GC restarted while they were reading' : 'GC restarted before they could start';
+          setReader(entry, run.id, reader.reader, ['waiting', 'reading'], { state: 'stopped', waits: null, detail, endedAt: now() });
+        }
+      }
+      touch(entry);
+      emit(entry, { type: 'plan' });
+    }
+    return true;
+  }
   return false;
 }
 
@@ -1133,6 +1743,15 @@ export function resetPlans(): void {
   buildHandovers.clear();
   buildDropped.length = 0;
   buildLimits.length = 0;
+  buildMergedBy = 'owner';
+  challengeHold?.release();
+  challengeHold = null;
+  nextEnd = 'found';
+  manyNext = false;
+  waitsNext = null;
+  stakesNext = false;
+  stepsOwed = 0;
+  stepWaiter = null;
   hold?.release();
   hold = null;
   pause = null;

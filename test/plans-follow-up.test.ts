@@ -19,6 +19,7 @@ import {
   planChanges,
   planEntryIdentity,
   planHeistBriefing,
+  planIntakeId,
   planTakeOutHeist,
   planVersionIdentities,
   TAKE_OUT_POLICY,
@@ -80,21 +81,36 @@ function fixture() {
   };
   /** The next version, changed by `edit` from the newest. */
   const write = (planId: string, edit: (doc: Doc) => void): number => {
-    const doc = JSON.parse(JSON.stringify(ledger.getPlanBlueprint(planId, ledger.getPlanView(planId).plan.blueprintRevision).document)) as Doc;
+    const blueprint = ledger.getPlanBlueprint(planId, ledger.getPlanView(planId).plan.blueprintRevision);
+    if (blueprint.format !== 2) throw new Error('expected a document revision');
+    const doc = JSON.parse(JSON.stringify(blueprint.document)) as Doc;
     edit(doc);
     return ledger.recordPlanBlueprint(planId, { document: doc }).revision;
   };
   let requests = 0;
+  let lastApproval: string | null = null;
+  const handOvers: { key: string; title: string; entryId: string; identity: string; prerequisites: readonly string[]; approvalId: string }[] = [];
   /** An approval of `revision` through intake, as the Plan room makes it. */
   const approve = async (planId: string, revision: number, selected: readonly string[], builtOn: ReadonlyMap<string, string> = new Map(), extra: readonly Heist[] = []) => {
     requests += 1;
-    const requestId = `v${revision}-${String(requests).padStart(16, '0')}`;
+    const approvalId = `v${revision}-${String(requests).padStart(16, '0')}`;
+    const requestId = approvalId;
+    const intakeId = planIntakeId(planId, approvalId);
     const source = ledger.planBuildSource(planId, revision);
     const plan = planBuildIntakePlan(source, planBuildCapture(source));
-    const proposal = await intake.previewPlan({ repoPath, intakeId: planId, requestId, source: { kind: 'plan', planId, revision }, plan: { ...plan, heists: [...plan.heists, ...extra] } });
-    const decision = { repoPath, intakeId: planId, requestId, revisionId: proposal.revisionId };
-    const reviewed = approval.review({ ...decision, expectedToken: ledger.getIntakeReview(repoPath, planId)?.token ?? null }, 'plan');
-    return approval.approve({ ...decision, expectedToken: reviewed.review!.token, selected }, 'plan', new Set(), builtOn);
+    const proposal = await intake.previewPlan({ repoPath, intakeId, requestId, source: { kind: 'plan', planId, revision }, plan: { ...plan, heists: [...plan.heists, ...extra] } });
+    const records = approval.preparePlan({ repoPath, intakeId, requestId, revisionId: proposal.revisionId, expectedToken: null, selected }, new Map(), builtOn);
+    approval.commitPlan(records);
+    const { approved } = records;
+    for (const [index, entry] of approved.entries.entries()) {
+      handOvers.push({ key: approved.selected[index]!, title: entry.title, entryId: entry.id, identity: planEntryIdentity(entry.briefing), prerequisites: entry.prerequisites.map((prerequisite) => prerequisite.id), approvalId });
+    }
+    ledger.recordPlanBuildApproval({
+      approvalId, planId, revision, sha256: '0'.repeat(64), selected: approved.selected, moved: [], cancelled: [],
+      blueprintFile: false, repo: REPO, after: lastApproval, handOvers: [...handOvers],
+    });
+    lastApproval = approvalId;
+    return records;
   };
   /** The pipeline entries of a heist, oldest first. */
   const entries = (key: string) => ledger.listPipelineEntries().filter((entry) => (JSON.parse(entry.briefing) as { heist: Heist }).heist.id === key);
@@ -200,10 +216,9 @@ describe('a change to a heist that has started', () => {
     await expect(h.approve(planId, v2, ['shared-list'], new Map([['shared-list', shared!.id]]))).rejects.toMatchObject({
       code: 'intake_follow_up_base', message: `Heist shared-list would change the work of entry ${shared!.id}, which failed, was cancelled or never reached the pipeline: hand the heist over as it reads now instead`,
     });
-    // Unselected, or from intake's own routes.
-    const decision = { repoPath: h.repoPath, intakeId: planId, requestId: 'v2-0000000000000009', revisionId: 'a'.repeat(64), expectedToken: null, selected: ['shared-list'] };
-    expect(thrown(() => h.approval.approve(decision, 'intake', new Set(), new Map([['shared-list', shared!.id]])))).toMatchObject({ code: 'intake_invalid_request', message: 'only a plan\'s build approval changes work built before' });
-    expect(thrown(() => h.approval.approve(decision, 'plan', new Set(), new Map([['quick-add', shared!.id]])))).toMatchObject({ code: 'intake_invalid_request', message: 'heist quick-add changes work built before only when it is selected, and the entry it changes is not replaced' });
+    // Only a selected heist may name work it changes.
+    const decision = { repoPath: h.repoPath, intakeId: planIntakeId(planId, 'v2-0000000000000009'), requestId: 'v2-0000000000000009', revisionId: 'a'.repeat(64), expectedToken: null, selected: ['shared-list'] };
+    expect(thrown(() => h.approval.preparePlan(decision, new Map(), new Map([['quick-add', shared!.id]])))).toMatchObject({ code: 'intake_invalid_request', message: 'heist quick-add changes work built before only when it is selected' });
     expect(h.entries('shared-list')).toHaveLength(1);
   });
 });
@@ -287,7 +302,6 @@ describe('what changed, heist by heist', () => {
       { what: 'A new step: “It goes on the shared list”', now: 'Pantry Pal: It goes on the shared list (one list for both). Pantry Pal puts oat milk on the one list you both share.', before: null },
       { what: 'The step “You add oat milk” is no longer part of it', now: null, before: 'You: You add oat milk (scan it or type it). You open Pantry Pal from your home screen and add oat milk. You signed in once with an emailed link, so there is no password.' },
       { what: 'A new answer it builds on: “Where should the list live?”', now: 'On a small server we rent', before: null },
-      { what: 'It no longer builds on the answer to “How should you sign in?”', now: null, before: 'An emailed link, no password' },
       { what: 'It now waits on “Live updates”', now: null, before: null },
       { what: 'It no longer waits on “Barcode scanning”', now: null, before: null },
       { what: 'Why it waits now says', now: 'it adds to the shared list', before: 'it puts what you scan on the shared list' },

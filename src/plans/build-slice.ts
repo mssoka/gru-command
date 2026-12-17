@@ -1,5 +1,7 @@
 import { canonical, digest, IntakeError, type Capture, type Heist, type Plan, type Proposal, type Snapshot, type Statement, type Trace } from '../intake/types.js';
 import { blueprintMarkdown, describeCardAnswer, type BlueprintCard, type BlueprintDocument, type BuildHeist } from './blueprint-doc.js';
+import { BLUEPRINT_FILE_HEIST, BLUEPRINT_FILE_TITLE } from './build-status-types.js';
+export { BLUEPRINT_FILE_HEIST, BLUEPRINT_FILE_TITLE } from './build-status-types.js';
 
 /**
  * A plan's build handed to intake (#693 phase 3, docs/PLAN-ROOM.md, "From
@@ -26,10 +28,18 @@ import { blueprintMarkdown, describeCardAnswer, type BlueprintCard, type Bluepri
  * (test/plans-handoff.test.ts). */
 export const PLAN_BRIEFING_MAX_BYTES = 160 * 1024;
 
-/** GC's own heist in every approval: the Blueprint, as Markdown, in the
- * repository. A dot keeps it apart from every build heist's key (a slug). */
-export const BLUEPRINT_FILE_HEIST = 'plan.blueprint';
-export const BLUEPRINT_FILE_TITLE = 'Put the Blueprint in the repository';
+/** The intake id of one approval of a plan's build (#693): each approval
+ * has its own, so no history of approvals fills intake's bound on one id. */
+export function planIntakeId(planId: string, approvalId: string): string {
+  return `${planId}.${approvalId}`;
+}
+
+/** The plan id an intake id would be under, read so that no spelling gets
+ * round it: trimmed, in lower case, the part before the first dot. Intake's
+ * routes refuse an id whose plan id names a plan. */
+export function planIdOfIntakeId(intakeId: string): string {
+  return intakeId.trim().toLowerCase().split('.')[0]!;
+}
 
 /** GC's own heist that takes out what a heist the plan no longer has built
  * (the owner's "Take it out"): `plan.take-out.<that heist's key>`. A dot
@@ -574,6 +584,39 @@ export function renderPlanHeistBriefing(input: PlanHeistBriefingInput): string {
       snapshots: used.map(({ id, kind, locator, revision, sha256 }) => ({ id, kind, locator, revision, sha256 })),
     },
   });
+}
+
+/** What a review reads in place of a note the owner wrote on an answer. */
+export const OWNER_NOTE_WITHHELD = 'The owner added a note for the minion; it is not shown here.';
+
+/**
+ * A heist's spec as a review reads it: the plan briefing it starts with,
+ * each owner's note replaced by OWNER_NOTE_WITHHELD, and every other byte
+ * as it was. The minion gets the note whole; a review quotes its spec on a
+ * pull request, which may be public. A plan briefing is canonical JSON, so
+ * it is the spec's first line and re-canonicalizing it changes only the
+ * notes. Any other spec comes back unchanged.
+ */
+export function withoutOwnerNotes(spec: string): string {
+  const end = spec.indexOf('\n');
+  const head = end < 0 ? spec : spec.slice(0, end);
+  let briefing: unknown;
+  try { briefing = JSON.parse(head); } catch { return spec; }
+  if (typeof briefing !== 'object' || briefing === null || canonical(briefing) !== head) return spec;
+  const plan = (briefing as { readonly plan?: unknown }).plan;
+  if (typeof plan !== 'object' || plan === null || (plan as { readonly policy?: unknown }).policy !== PLAN_POLICY) return spec;
+  const decisions = (plan as { readonly decisions?: unknown }).decisions;
+  if (!Array.isArray(decisions) || !decisions.some((decision) => typeof (decision as { readonly note?: unknown } | null)?.note === 'string')) return spec;
+  const shown = {
+    ...(briefing as Record<string, unknown>),
+    plan: {
+      ...(plan as Record<string, unknown>),
+      decisions: decisions.map((decision: unknown) => (typeof (decision as { readonly note?: unknown } | null)?.note === 'string'
+        ? { ...(decision as Record<string, unknown>), note: OWNER_NOTE_WITHHELD }
+        : decision)),
+    },
+  };
+  return `${canonical(shown)}${end < 0 ? '' : spec.slice(end)}`;
 }
 
 /** The briefing of one heist of a plan's build: the heist, its slice of the

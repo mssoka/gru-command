@@ -24,10 +24,16 @@ import {
 import { renderMarkdown } from '../lib/markdown.js';
 // The planner's working name lives in one place, the deck's state module.
 import { PLANNER_NAME, describeAnswer } from '../lib/plan-deck.js';
+import { traySummary } from '../lib/plan-notes.js';
+import { findingsToSort, toSortWords } from '../lib/plan-challenge.js';
 import { el } from './dom.js';
 import { BLUEPRINT_SHOWN_EVENT, blueprintPaneTitle, blueprintSections, mountPlanBlueprint, type BlueprintActions, type PlanBlueprintHost, type PlanBlueprintParts } from './plan-blueprint.js';
+import { ChallengePanel, type ChallengeActions } from './plan-challenge.js';
 import { flowPart } from './plan-flow.js';
 import { wavesPart } from './plan-waves.js';
+import { jobHref } from '../lib/plan-waves.js';
+import type { BlueprintDocument, BuildPlan } from '../../../src/plans/blueprint-doc.js';
+import type { BuildSummary } from '../../../src/plans/build-status-types.js';
 import { isComposing, type PlanDeckHandle, type PlanDeckOptions } from './plan-deck.js';
 import { mountPlanStageStrip, type PlanStageStrip } from './plan-stage-strip.js';
 
@@ -39,6 +45,8 @@ export type PlanDeckMount = (root: HTMLElement, options: PlanDeckOptions) => Pla
 export type PlanRoomClient = Pick<
   PlanClient,
   | 'list' | 'create' | 'view' | 'answer' | 'park' | 'messages' | 'say' | 'sayAbout' | 'keep' | 'star' | 'revisions' | 'blueprint'
+  | 'addNote' | 'changeNote' | 'withdrawNote' | 'sendNotes' | 'reopenNote'
+  | 'challenge' | 'stopChallenge' | 'sortFinding'
   | 'retry' | 'repositories' | 'stream' | 'build' | 'approveBuild'
 >;
 
@@ -128,6 +136,13 @@ function failureWords(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+/** Why a read of the build view failed, in the owner's words; null for a
+ * GC that has no build view (it hands nothing over, and says nothing). */
+function buildReadFailure(error: unknown): string | null {
+  if (error instanceof PlanClientError && error.code === 'not_found') return null;
+  return failureWords(error);
+}
+
 /** The cards still waiting, in deck order: the unparked ones as asked, then
  * the parked ones, the longest parked first. */
 export function waitingQuestions(questions: readonly PlanQuestionJson[]): readonly PlanQuestionJson[] {
@@ -189,6 +204,13 @@ export class PlanRoomView {
   private deckFor: string | null;
   private readonly waitList: HTMLElement;
   private readonly deckButton: HTMLButtonElement;
+  /** "2 notes to send", under Waiting on you while notes wait in the tray:
+   * it leads to them. */
+  private readonly notesRow: HTMLButtonElement;
+  /** "Challenge · 3 to sort", while a Challenge's findings wait: it leads to the card. */
+  private readonly challengeRow: HTMLButtonElement;
+  /** Challenge it, its readers at work, and its findings one at a time (look B). */
+  private readonly challenge: ChallengePanel;
   private readonly deckStatus: HTMLElement;
   private readonly decidedHead: HTMLElement;
   private readonly decidedList: HTMLElement;
@@ -200,6 +222,9 @@ export class PlanRoomView {
   /** The shown plan's build view (`GET /api/plans/:id/build`): kept when a
    * read of it fails, so Approve and the cards do not blink away. */
   private build: PlanBuildJson | null = null;
+  /** Why the last read of the build view failed, in the owner's words; null
+   * once one is read. The page says it, with Try again. */
+  private buildError: string | null = null;
   private messages: PlanMessageJson[] = [];
   /** The newest message id a read brought: the next read asks for what came
    * after it. A message added from a write's answer never moves it, so one
@@ -375,10 +400,15 @@ export class PlanRoomView {
     const docHead = el('div', 'plan-pane__head');
     this.docTitle = el('span', 'lbl', 'Blueprint');
     this.docTitle.id = 'plan-doc-title';
-    docHead.append(this.docTitle);
+    this.challenge = new ChallengePanel();
+    docHead.append(this.docTitle, this.challenge.head);
     this.docBody = el('div', 'plan-doc__body');
     this.docBody.id = 'plan-doc-body';
-    doc.append(docHead, this.docBody);
+    // What the pointer or finger is on in the Blueprint stays where it is
+    // when Challenge's stage above it changes (keep-in-place.ts).
+    this.docBody.dataset['anchor'] = 'blueprint';
+    doc.append(docHead, this.challenge.stage, this.docBody);
+    this.challenge.keepInPlace(doc);
     this.blueprint = mountPlanBlueprint(this.docBody, options.blueprintParts ?? BLUEPRINT_PARTS);
     // The pane's heading names an earlier revision while the page shows one.
     this.docBody.addEventListener(BLUEPRINT_SHOWN_EVENT, (event) => {
@@ -404,6 +434,16 @@ export class PlanRoomView {
     this.deckButton.id = 'plan-deck-open';
     this.deckButton.hidden = true;
     this.deckButton.addEventListener('click', () => this.openDeck());
+    this.notesRow = el('button', 'plan-side__notes');
+    this.notesRow.type = 'button';
+    this.notesRow.id = 'plan-notes-waiting';
+    this.notesRow.hidden = true;
+    this.notesRow.addEventListener('click', () => { this.blueprint.showNotes(); });
+    this.challengeRow = el('button', 'plan-side__notes plan-side__challenge');
+    this.challengeRow.type = 'button';
+    this.challengeRow.id = 'plan-challenge-waiting';
+    this.challengeRow.hidden = true;
+    this.challengeRow.addEventListener('click', () => { this.challenge.focusCard(); });
     this.deckStatus = el('div', 'plan-side__status');
     this.deckStatus.setAttribute('role', 'status');
     this.decidedHead = el('span', 'lbl plan-side__decided-head', 'Decided');
@@ -411,7 +451,7 @@ export class PlanRoomView {
     this.decidedList = el('div', 'plan-side__list plan-side__decided');
     this.decidedList.id = 'plan-decided';
     this.stageStrip = mountPlanStageStrip();
-    side.append(this.stageStrip.root, sideHead, this.waitList, this.deckButton, this.deckStatus, this.decidedHead, this.decidedList);
+    side.append(this.stageStrip.root, sideHead, this.waitList, this.deckButton, this.notesRow, this.challengeRow, this.deckStatus, this.decidedHead, this.decidedList);
 
     this.panes = el('div', 'plan-room__panes');
     this.panes.hidden = true;
@@ -482,6 +522,7 @@ export class PlanRoomView {
     this.stopReread();
     this.closeDeck();
     this.blueprint.showEmpty();
+    this.challenge.update(null);
   }
 
   /** The tab woke or came back online: a stream a sleep cut off may end
@@ -528,6 +569,7 @@ export class PlanRoomView {
     this.planId = planId;
     this.view = null;
     this.build = null;
+    this.buildError = null;
     this.paintedRead = 0;
     this.messages = [];
     this.readCursor = 0;
@@ -553,11 +595,15 @@ export class PlanRoomView {
     let view: PlanViewJson;
     let conversation: PlanConversationJson;
     let build: PlanBuildJson | null;
+    let buildFailed: string | null = null;
     try {
       [view, conversation, build] = await Promise.all([
         this.client.view(planId),
         this.client.messages(planId),
-        this.client.build(planId).catch((): PlanBuildJson | null => null),
+        this.client.build(planId).catch((error: unknown): PlanBuildJson | null => {
+          buildFailed = buildReadFailure(error);
+          return null;
+        }),
       ]);
     } catch (error) {
       if (generation !== this.generation || this.refused(error)) return;
@@ -584,6 +630,7 @@ export class PlanRoomView {
       this.paintedRead = read;
       this.view = view;
       if (build !== null) this.build = build;
+      this.buildError = buildFailed;
       this.mergeConversation(conversation);
     }
     this.opened(planId, generation);
@@ -635,14 +682,18 @@ export class PlanRoomView {
     const read = ++this.readsStarted;
     const after = this.readCursor;
     const settled = this.liveTurn.settling;
+    let buildFailed: string | null = null;
     try {
       const [view, conversation, plans, build] = await Promise.all([
         this.client.view(planId),
         this.client.messages(planId, after),
         this.client.list(),
-        // A GC that hands nothing over, or a read that fails, leaves the
-        // build view as it was: the plan itself still reads.
-        this.client.build(planId).catch((): PlanBuildJson | null => null),
+        // A read of the build view that fails leaves it as it was and says
+        // why: the plan itself still reads.
+        this.client.build(planId).catch((error: unknown): PlanBuildJson | null => {
+          buildFailed = buildReadFailure(error);
+          return null;
+        }),
       ]);
       if (generation !== this.generation) return;
       // A read of this plan that began after this one painted it already (a
@@ -654,6 +705,7 @@ export class PlanRoomView {
       this.view = view;
       this.plans = plans;
       if (build !== null) this.build = build;
+      this.buildError = buildFailed;
       this.readFailures = 0;
       if (this.readFailedNotice !== null && this.notice.textContent === this.readFailedNotice) this.clearNotice();
       this.readFailedNotice = null;
@@ -1140,6 +1192,10 @@ export class PlanRoomView {
     node.dataset['messageId'] = String(message.id);
     node.title = new Date(message.createdAt).toLocaleString();
     if (question !== undefined) node.append(el('div', 'plan-msg__about', `About: ${question.card.question}`));
+    else if (message.about?.kind === 'notes') {
+      const count = message.about.notes.length;
+      node.append(el('div', 'plan-msg__about', `With ${count === 1 ? 'your note' : `your ${count} notes`} on version ${message.about.revision} of the Blueprint`));
+    }
     if (message.author === 'planner') {
       node.append(renderMarkdown(message.body, el('div', 'plan-msg__body')));
     } else {
@@ -1188,18 +1244,35 @@ export class PlanRoomView {
     const view = this.view;
     const blueprint = view?.blueprint ?? null;
     this.docTitle.textContent = blueprintPaneTitle(blueprint?.revision ?? null, this.shownRevision);
-    if (view === null) this.blueprint.showEmpty();
-    else {
+    if (view === null) {
+      this.blueprint.showEmpty();
+      this.challenge.update(null);
+    } else {
       this.blueprint.render({
-        plan: view.plan, blueprint, questions: view.questions, marks: view.marks, actions: this.blueprintActions(view.plan.id),
-        build: this.build?.planId === view.plan.id ? this.build : null, turn: this.turn.state,
+        plan: view.plan, blueprint, questions: view.questions, marks: view.marks, notes: view.notes, unreadableNotes: view.unreadableNotes, actions: this.blueprintActions(view.plan.id),
+        build: this.build?.planId === view.plan.id ? this.build : null, buildError: this.buildError, turn: this.turn.state,
+      });
+      this.challenge.update({
+        plan: view.plan, blueprint, questions: view.questions, helpers: view.helpers, unreadableHelpers: view.unreadableHelpers, notes: view.notes, actions: this.challengeActions(view.plan.id),
       });
     }
   }
 
-  /** What the Blueprint's parts can do, for the plan shown. Keeping and
-   * starring start no turn; writing about a step or an assumption does.
-   * Each write reads the plan again after it, refused or not. */
+  /** What Challenge can do, for the plan shown: none starts a turn of
+   * Margo's. Each reads the plan again after it, refused or not. */
+  private challengeActions(planId: string): ChallengeActions {
+    return {
+      start: () => this.cardWrite(planId, () => this.client.challenge(planId)),
+      stop: (run) => this.cardWrite(planId, () => this.client.stopChallenge(planId, run)),
+      sort: (finding, how) => this.cardWrite(planId, () => this.client.sortFinding(planId, finding, how)),
+      showNotes: () => { if (planId === this.planId) this.blueprint.showNotes(); },
+    };
+  }
+
+  /** What the Blueprint's parts can do, for the plan shown. Keeping,
+   * starring and the notes in the tray start no turn; writing about a step
+   * or an assumption, and sending the notes, do. Each write reads the plan
+   * again after it, refused or not. */
   private blueprintActions(planId: string): BlueprintActions {
     return {
       keep: (key, revision) => this.cardWrite(planId, () => this.client.keep(planId, key, revision)),
@@ -1216,6 +1289,20 @@ export class PlanRoomView {
         await this.cardWrite(planId, async () => { approved = await this.client.approveBuild(planId, input); });
         return approved!;
       },
+      readBuildAgain: () => {
+        if (planId === this.planId) void this.refresh();
+      },
+      addNote: (text, on) => this.cardWrite(planId, () => this.client.addNote(planId, text, on)),
+      changeNote: (note, text) => this.cardWrite(planId, () => this.client.changeNote(planId, note, text)),
+      withdrawNote: (note) => this.cardWrite(planId, () => this.client.withdrawNote(planId, note)),
+      reopenNote: (note) => this.cardWrite(planId, () => this.client.reopenNote(planId, note)),
+      sendNotes: () => this.cardWrite(planId, async () => {
+        const sent = await this.client.sendNotes(planId);
+        if (planId !== this.planId) return;
+        this.addMessages([sent.message]);
+        this.owed = Math.max(this.owed, 1);
+        this.applyTurn(sent.turn);
+      }),
       revisions: () => this.client.revisions(planId),
       revision: (revision) => this.client.blueprint(planId, revision),
       openDeckAt: (cardKey) => {
@@ -1233,22 +1320,94 @@ export class PlanRoomView {
     if (view === null) return;
     const waiting = waitingQuestions(view.questions);
     const planning = view.plan.status === 'planning';
-    // Coral says "a question for you": an archived plan takes no answer, so
-    // its open cards are only listed, in no alarm colour.
-    this.waitCount.textContent = waiting.length === 0 ? 'nothing' : planning ? `${waiting.length} for you` : `${waiting.length} left open`;
-    this.waitCount.dataset['count'] = String(waiting.length);
-    this.waitCount.dataset['tone'] = planning && waiting.length > 0 ? 'alert' : 'quiet';
-    this.stageStrip.update(view);
+    // The build's part, as the cards below say it: Approve, a pull request
+    // to merge, a heist that stopped.
+    const build = this.buildStanding(view);
+    const buildRows = planning && build !== null ? this.buildRows(view, build) : [];
+    // Notes in the tray wait on the owner too: a row leads to them.
+    const toSend = planning ? view.notes.filter((note) => note.status === 'draft').length : 0;
+    // So do a Challenge's findings, until each is sorted.
+    const toSort = planning ? findingsToSort(view.helpers).length : 0;
+    // The count is of what stands under it: each card, and the row for
+    // the notes and for the Challenge. Coral says "a question for you": an
+    // archived plan takes no answer, so its open cards are only listed, in
+    // no alarm colour.
+    const rows = waiting.length + buildRows.length + (toSend > 0 ? 1 : 0) + (toSort > 0 ? 1 : 0);
+    this.waitCount.textContent = rows === 0 ? 'nothing' : planning ? `${rows} for you` : `${rows} left open`;
+    this.waitCount.dataset['count'] = String(rows);
+    this.waitCount.dataset['tone'] = planning && rows > 0 ? 'alert' : 'quiet';
+    this.stageStrip.update(view, build?.summary ?? null);
+    this.notesRow.hidden = toSend === 0;
+    this.notesRow.replaceChildren(el('b', 'plan-side__notes-count', traySummary(toSend)), el('span', 'plan-side__notes-where', 'In Your notes, under the Blueprint'));
+    this.challengeRow.hidden = toSort === 0;
+    this.challengeRow.replaceChildren(el('b', 'plan-side__notes-count', toSortWords(toSort)), el('span', 'plan-side__notes-where', 'One at a time, over the Blueprint'));
     this.waitList.replaceChildren(
-      ...(waiting.length === 0
-        ? [el('p', 'plan-side__empty', 'Nothing is waiting on you.')]
-        : waiting.map((question) => this.waitingRow(question, planning))),
+      ...(waiting.length + buildRows.length === 0
+        ? (toSend === 0 && toSort === 0 ? [el('p', 'plan-side__empty', 'Nothing is waiting on you.')] : [])
+        : [...buildRows, ...waiting.map((question) => this.waitingRow(question, planning))]),
     );
     this.deckButton.hidden = waiting.length === 0 || !planning;
     this.deck?.update(view.questions, this.blueprint.drawsFlow(view.blueprint));
     const decided = view.questions.filter((question) => question.status === 'answered').sort((a, b) => a.seq - b.seq);
     this.decidedHead.hidden = decided.length === 0;
     this.decidedList.replaceChildren(...decided.map((question) => this.decidedRow(question)));
+  }
+
+  /** The shown plan's build as the cards read it: its view, and its
+   * numbers with `approvable` by the same rules; null with no build plan,
+   * or before GC's build view of this plan is read. */
+  private buildStanding(view: PlanViewJson): { readonly build: PlanBuildJson; readonly doc: BlueprintDocument & { readonly build: BuildPlan }; readonly summary: BuildSummary | null } | null {
+    const build = this.build?.planId === view.plan.id ? this.build : null;
+    const doc = view.blueprint?.format === 2 ? view.blueprint.document : null;
+    if (build === null || doc === null || doc.build === null || build.revision !== view.blueprint?.revision) return null;
+    const summary = build.status === undefined || build.status === null ? null : build.status.summary;
+    return { build, doc: doc as BlueprintDocument & { readonly build: BuildPlan }, summary };
+  }
+
+  /** "Waiting on you" for the build: Approve when there is something to
+   * approve, each pull request ready for the owner's merge, each heist
+   * that stopped or is held; each row leads to it. */
+  private buildRows(view: PlanViewJson, standing: NonNullable<ReturnType<PlanRoomView['buildStanding']>>): readonly HTMLElement[] {
+    const { build, doc } = standing;
+    const title = (key: string): string => doc.build.heists.find((heist) => heist.key === key)?.title ?? build.dropped.find((heist) => heist.key === key)?.title ?? key;
+    const inPlan = (key: string): boolean => doc.build.heists.some((heist) => heist.key === key);
+    const rows: HTMLElement[] = [];
+    const row = (key: string, words: string, way: HTMLElement, tone: 'ready' | 'stopped'): HTMLElement => {
+      const item = el('div', `plan-q plan-q--${tone} plan-q--build`);
+      item.dataset['build'] = key;
+      item.append(el('b', 'plan-q__question', words), way);
+      return item;
+    };
+    if (standing.summary?.approvable === true) {
+      const go = el('button', 'plan-flow__btn plan-flow__btn--2 plan-flow__btn--sm plan-q__go', 'Go to Approve');
+      go.type = 'button';
+      go.addEventListener('click', () => this.blueprint.showApprove());
+      rows.push(row('approve', `The build plan of version ${build.revision} is ready for you to approve.`, go, 'ready'));
+    }
+    for (const heist of build.status?.heists ?? []) {
+      if (heist.state === 'ready-to-merge' && heist.prUrl !== null) {
+        const pr = el('a', 'plan-q__go', 'Its pull request ↗');
+        pr.href = heist.prUrl;
+        pr.target = '_blank';
+        pr.rel = 'noopener noreferrer';
+        pr.setAttribute('aria-label', `The pull request for ${title(heist.key)}`);
+        rows.push(row(heist.key, `Merge ${title(heist.key)}.`, pr, 'ready'));
+      } else if (heist.state === 'failed' || heist.state === 'held') {
+        const words = heist.state === 'failed' ? `${title(heist.key)} stopped.` : `${title(heist.key)} is held.`;
+        if (inPlan(heist.key)) {
+          const look = el('button', 'plan-flow__btn plan-flow__btn--2 plan-flow__btn--sm plan-q__go', 'Look at it');
+          look.type = 'button';
+          look.setAttribute('aria-label', `Look at ${title(heist.key)}`);
+          look.addEventListener('click', () => this.blueprint.showHeist(heist.key));
+          rows.push(row(heist.key, words, look, 'stopped'));
+        } else if (heist.jobId !== null) {
+          const job = el('a', 'plan-q__go', 'See it on BUILD');
+          job.href = jobHref(heist.jobId);
+          rows.push(row(heist.key, words, job, 'stopped'));
+        }
+      }
+    }
+    return rows;
   }
 
   private waitingRow(question: PlanQuestionJson, answerable: boolean): HTMLElement {

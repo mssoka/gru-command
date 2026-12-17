@@ -106,6 +106,19 @@ export class IntakeService {
     return this.options.managedRepos(repoPath);
   }
 
+  private bundled: BundledWorkflowRuntime | null = null;
+
+  /** The bundled workflow every proposal names. It changes only with GC
+   * itself, so it is read once. */
+  workflow(): { readonly id: string; readonly sha256: string } {
+    if (this.bundled === null) {
+      try { this.bundled = (this.options.workflow ?? loadBundledWorkflowRuntime)(); } catch (error) {
+        throw new IntakeError('intake_workflow_unavailable', error instanceof Error ? error.message : String(error), 503);
+      }
+    }
+    return { id: this.bundled.id, sha256: this.bundled.contentSha256 };
+  }
+
   private context(
     repoPath: string,
     intakeId: string,

@@ -536,6 +536,21 @@ export class RuntimeRegistry {
     return release;
   }
 
+  /** `reserveResident`, only when a permit is free now and nobody waits
+   * for one: null instead of waiting. A caller that must not hold anything
+   * while it waits (a Plan room reader, #693) asks this first. */
+  tryReserveResident(): (() => void) | null {
+    const raw = this.residents.tryAcquire();
+    if (raw === null) return null;
+    const claim: ResidentClaim = { release: raw, state: 'idle' };
+    const release = (): void => {
+      if (claim.state !== 'idle') return;
+      claim.state = 'released'; raw();
+    };
+    this.residentClaims.set(release, claim);
+    return release;
+  }
+
   /** Spawn a session on an already-held resident permit (never charges a
    * second one). Pre-resident failure releases it; owned failures retain proof-aware custody. */
   async spawnWithResident(

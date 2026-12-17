@@ -13,7 +13,14 @@
 .plan-waves__title:focus { outline: none; }
 .plan-waves__title:focus-visible { outline: 3px solid var(--ink); outline-offset: 3px; border-radius: 6px; }
 .plan-waves__state { font-size: 12.5px; font-weight: 700; color: var(--muted); }
-.plan-waves__sum { background: var(--done); color: var(--on-state); }
+/* The count is plain until every heist is merged, then green, as the band
+   says it. */
+.plan-waves__sum { background: var(--card); color: var(--ink); }
+.plan-waves__sum.is-done { background: var(--done); color: var(--on-state); }
+/* Only the copy is left to approve: one quiet line. */
+.plan-waves__copy-only { display: grid; gap: 8px; }
+.plan-waves__copy-line { margin: 0; font-size: 13px; color: var(--muted); overflow-wrap: anywhere; }
+.plan-waves__copy-line code { font-size: 12px; }
 .plan-waves__spacer { flex: 1 1 0; }
 .plan-waves__large { font-size: 13px; padding: 7px 14px; }
 
@@ -58,7 +65,7 @@ body.plan-waves-open { overflow: hidden; }
 .plan-waves.is-large.is-open > .plan-waves__head { grid-area: head; }
 .plan-waves.is-large.is-open > .plan-waves__approve,
 .plan-waves.is-large.is-open > .plan-waves__approved { grid-area: approve; }
-.plan-waves.is-large.is-open > .plan-waves__frame { grid-area: frame; }
+.plan-waves.is-large.is-open > .plan-waves__frame-wrap { grid-area: frame; min-width: 0; }
 .plan-waves.is-large.is-open > .plan-waves__note { grid-area: note; }
 .plan-waves.is-large.is-open > .plan-waves__panel { grid-area: panel; position: sticky; top: 0; max-height: calc(100vh - 80px); overflow-y: auto; }
 
@@ -88,7 +95,9 @@ body.plan-waves-open { overflow: hidden; }
   border-color: var(--line);
 }
 .plan-waves__lead { margin: 0; font-size: 15.5px; font-weight: 800; }
-.plan-waves__sentence { margin: 0; font-size: 14.5px; font-weight: 700; }
+.plan-waves__sentence { margin: 0; font-size: 14.5px; font-weight: 700; overflow-wrap: anywhere; }
+/* A heist's title inside the sentence is set apart, as a card's title is. */
+.plan-waves__sentence .plan-waves__name { font-weight: 900; }
 .plan-waves__sentence:empty { display: none; }
 .plan-waves__left { margin: 0; padding-left: 18px; display: grid; gap: 3px; font-size: 13px; color: var(--muted); }
 .plan-waves__left:empty { display: none; }
@@ -143,12 +152,24 @@ body.plan-waves-open { overflow: hidden; }
   font-size: 14px;
   font-weight: 700;
 }
+/* The room a box that came and went leaves, so the cards under it never
+   move while the owner points at them. */
+.plan-waves__approved-gap { flex: none; }
+/* A choice that could not hold, said beside Approve. */
+.plan-waves__regained { margin: 0; padding: 8px 12px; list-style: none; display: grid; gap: 4px; border-radius: var(--radius-md); background: var(--alert); color: var(--on-state); font-size: 13.5px; font-weight: 700; }
+.plan-waves__account { margin: 0; font-size: 12.5px; color: var(--muted); }
+/* A read of the build that failed: said, with Try again. */
+.plan-waves__read-failed { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 10px 14px; border: var(--outline-thin); border-radius: var(--radius-md); background: var(--alert); color: var(--on-state); font-size: 13.5px; font-weight: 700; }
+.plan-waves__read-failed > p { margin: 0; flex: 1 1 24ch; }
 .plan-waves__approved:focus { outline: none; }
 .plan-waves__approved:focus-visible { outline: 3px solid var(--ink); outline-offset: 3px; }
 
 /* ── The waves ── */
 
+.plan-waves__frame-wrap { display: grid; gap: 6px; min-width: 0; }
 .plan-waves__frame { overflow-x: auto; overflow-y: hidden; padding: 4px 8px 12px 4px; margin: -4px -8px -12px -4px; }
+.plan-waves__more { margin: 0; font-size: 12.5px; font-weight: 700; color: var(--ink); }
+.plan-waves__more::before { content: '→ '; }
 .plan-waves__frame:focus { outline: none; }
 .plan-waves__frame:focus-visible { outline: 3px solid var(--ink); outline-offset: -1px; border-radius: var(--radius-md); }
 .plan-waves__grid {
@@ -168,6 +189,11 @@ body.plan-waves-open { overflow: hidden; }
 .plan-waves__col-lead { font-size: 11px; letter-spacing: 0.18em; text-transform: uppercase; font-weight: 800; color: var(--faint); }
 .plan-waves__col-together { font-size: 12px; font-weight: 700; color: var(--muted); }
 .plan-waves__cards { margin: 0; padding: 0; list-style: none; display: grid; gap: 14px; }
+/* One wave: its heists stand side by side, as they run. */
+.plan-waves__grid.is-one,
+.plan-waves.is-large .plan-waves__grid.is-one { grid-template-columns: minmax(0, 1fr); }
+.plan-waves__grid.is-one .plan-waves__cards { grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); align-items: start; }
+.plan-waves.is-large .plan-waves__grid.is-one .plan-waves__cards { grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); }
 
 .plan-waves__card {
   position: relative;
@@ -240,26 +266,29 @@ body.plan-waves-open { overflow: hidden; }
 .plan-waves__handover { margin: 0; font-size: 12px; line-height: 1.35; font-weight: 800; color: var(--ink); }
 
 
-/* The status row is three lines tall, whatever it says: a status that
-   changes never moves a card, and "waiting for" two heists fits a narrow
-   column whole. Longer words are cut at three lines here and said whole in
-   the card's panel. */
+/* The status row is three lines tall at least, so "waiting for" two
+   heists fits a narrow column without the card growing; longer words are
+   said whole, never cut: they may say what the owner has to do. What the
+   owner's hand is on keeps its place when a row grows (the anchor). */
 .plan-waves__row {
   position: relative;
   z-index: 2;
   display: flex;
   align-items: center;
-  height: calc(3 * 1.3em + 12px);
+  min-height: calc(3 * 1.3em + 12px);
   box-sizing: border-box;
   margin-top: 2px;
   padding-top: 6px;
   border-top: 2px dashed var(--line);
   font-size: 12px;
   line-height: 1.3;
-  overflow: hidden;
 }
 .plan-waves__row > * { min-width: 0; max-width: 100%; }
-.plan-waves__row-words { color: var(--muted); font-weight: 700; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
+.plan-waves__row-say { min-width: 0; max-width: 100%; overflow-wrap: break-word; }
+/* The tick stands beside the status, never in its place: under it, so a
+   narrow card never squeezes either into broken words. */
+.plan-waves__row.is-both { flex-direction: column; align-items: flex-start; justify-content: center; gap: 6px; }
+.plan-waves__row-words { color: var(--muted); font-weight: 700; overflow-wrap: break-word; }
 .plan-waves__tick { display: inline-flex; align-items: center; gap: 7px; font-weight: 800; cursor: pointer; }
 /* The ticks are drawn from the house tokens, never the browser's own grey
    box: an ink outline on the card, filled with ink and a tick in the card's
@@ -293,10 +322,7 @@ body.plan-waves-open { overflow: hidden; }
 /* What the heist is now: plain words, the card's stripe giving the colour;
    what needs the owner on coral, so it is never missed. */
 .plan-waves__chip {
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 3;
-  overflow: hidden;
+  overflow-wrap: break-word;
   font-size: 12px;
   font-weight: 800;
   line-height: 1.3;
@@ -313,6 +339,13 @@ p.plan-waves__chip--done { padding: 1px 8px; border-radius: 8px; background: var
 .plan-waves__pr > :first-child { text-decoration: underline; text-underline-offset: 2px; }
 .plan-waves__pr:focus-visible { outline: 3px solid var(--ink); outline-offset: 2px; }
 .plan-waves__note { margin: 0; font-size: 12.5px; color: var(--muted); }
+/* A card shows four requirements at most; the rest open the panel. */
+.plan-waves__more-reqs { position: relative; z-index: 2; justify-self: start; padding: 0; border: 0; background: none; font: inherit; font-size: 12.5px; font-weight: 700; color: var(--ink); text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
+.plan-waves__more-reqs:focus-visible { outline: 3px solid var(--ink); outline-offset: 2px; }
+/* A heist that stopped: its job on BUILD, and its pull request. */
+.plan-waves__stopped-links { margin: 0; display: inline-flex; flex-wrap: wrap; gap: 4px 12px; font-size: 12.5px; font-weight: 700; }
+.plan-waves__link { position: relative; z-index: 2; color: var(--ink); text-underline-offset: 2px; }
+.plan-waves__link:focus-visible { outline: 3px solid var(--ink); outline-offset: 2px; }
 /* Heists handed over before that this version no longer has. */
 .plan-waves__dropped { display: grid; gap: 6px; padding: 10px 14px; border: var(--outline-thin); border-style: dashed; border-radius: var(--radius-md); }
 .plan-waves__dropped-list { margin: 0; padding: 0; list-style: none; display: grid; gap: 4px; font-size: 13px; color: var(--muted); }
@@ -333,6 +366,10 @@ p.plan-waves__chip--done { padding: 1px 8px; border-radius: 8px; background: var
 
 /* On a phone the columns stand one under the other, read top to bottom:
    the "After … is merged" words carry what the lines say. */
+/* A note on the build plan or one heist (#723): Notes' own quiet button,
+   at its own width in the panel. */
+.plan-waves__note-add--heist { justify-self: start; }
+
 @media (max-width: 640px) {
   .plan-waves__large { display: none; }
   .plan-waves__frame { overflow: visible; padding: 0; margin: 0; }
@@ -342,8 +379,10 @@ p.plan-waves__chip--done { padding: 1px 8px; border-radius: 8px; background: var
      are more). */
   .plan-waves__tick, .plan-waves__copy-tick { min-height: 44px; }
   .plan-waves__pr { display: inline-flex; align-items: center; min-height: 44px; }
+  .plan-waves__link, .plan-waves__more-reqs { display: inline-flex; align-items: center; min-height: 44px; }
   .plan-waves .plan-flow__btn, .plan-waves__panel .plan-flow__btn { min-height: 44px; }
   .plan-waves__p-links button { min-height: 44px; }
+  .pp-btn.plan-waves__note-add { min-height: 44px; }
   .plan-waves__path, .plan-waves__copy > .plan-waves__limit { margin-left: 0; }
   /* Below the button here: with nothing to say it takes no room, and the
      button stays where it is when it has. */

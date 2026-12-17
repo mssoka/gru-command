@@ -5,6 +5,8 @@ import type { LedgerApi } from '../ledger/api.js';
 import { PlanError } from '../ledger/plans.js';
 import type { LogLevel } from '../logger.js';
 import { BuildHandoffError, type BuildHandoff } from './build-handoff.js';
+import type { BuildStatusReader } from './build-status-reader.js';
+import type { PlanHelpers } from './helpers.js';
 import type { Planner, PlanStreamEvent } from './planner.js';
 
 type Log = (level: LogLevel, msg: string, fields?: Record<string, unknown>) => void;
@@ -33,8 +35,17 @@ type Log = (level: LogLevel, msg: string, fields?: Record<string, unknown>) => v
  *   GET  /api/plans/:id/messages?after=<id>      the conversation, and the turn's state
  *   POST /api/plans/:id/messages                 the owner says something {text, questionKey?, about?}
  *   POST /api/plans/:id/messages/retry           run a turn for messages a failed turn left owed
+ *   POST /api/plans/:id/notes                    the owner adds a note to the tray {text, on}
+ *   POST /api/plans/:id/notes/send               the owner sends the tray to the planner {text?}
+ *   POST /api/plans/:id/notes/:note/change       the owner rewrites a note in the tray {text}
+ *   POST /api/plans/:id/notes/:note/withdraw     the owner takes a note back out of the tray
+ *   POST /api/plans/:id/notes/:note/reopen       the owner reopens a note the planner closed
+ *   POST /api/plans/:id/notes/:note/resolve      the planner closes a sent note {how, key?, reply}
+ *   POST /api/plans/:id/challenge                the owner asks readers to challenge the latest version
+ *   POST /api/plans/:id/helpers/:run/stop        the owner stops a Challenge's readers still reading
+ *   POST /api/plans/:id/findings/:finding/sort   the owner sorts a finding {how: note | dropped}
  *   GET  /api/plans/:id/stream                   live events while a page is open (text/event-stream)
- *   GET  /api/plans/:id/build                    the build plan: version, sha256, holds, limits, each heist's hand-over, dropped heists, the copy's path, approvals
+ *   GET  /api/plans/:id/build                    the build plan: version, sha256, holds, limits, each heist's hand-over, dropped heists, the copy's path, approvals, and each heist's status
  *   POST /api/plans/:id/build/approve            the owner approves heists of the build on the Plan page {surface, revision, sha256, selected, blueprintFile}
  *
  * The approval is meant for the owner alone (src/plans/build-handoff.ts):
@@ -63,18 +74,30 @@ export type PlanServerLedger = Pick<
   | 'withdrawPlanQuestion'
   | 'listPlanMessages'
   | 'pendingPlanMessages'
+  | 'addPlanNote'
+  | 'changePlanNote'
+  | 'withdrawPlanNote'
+  | 'resolvePlanNote'
+  | 'reopenPlanNote'
+  | 'sortPlanFinding'
 >;
 
 export interface PlanServerOptions {
   readonly config: Pick<GruCommandConfig, 'auth' | 'managedRepos'>;
   readonly ledger: PlanServerLedger;
   /** The planner's conversation turns and their live events. */
-  readonly planner: Pick<Planner, 'say' | 'retry' | 'turnOf' | 'subscribe'>;
+  readonly planner: Pick<Planner, 'say' | 'sendNotes' | 'retry' | 'turnOf' | 'subscribe'>;
+  /** The readers of a Challenge (src/plans/helpers.ts). */
+  readonly helpers: Pick<PlanHelpers, 'challenge' | 'stop' | 'archived'>;
   readonly log?: Log;
   /** How often an open stream is sent a keep-alive comment. */
   readonly streamPingMs?: number;
   /** The build hand-off (#693 phase 3); its routes answer 503 without it. */
   readonly build?: Pick<BuildHandoff, 'view' | 'approve' | 'limits'>;
+  /** How each plan's build stands (src/plans/build-status-reader.ts): the
+   * plan list's `build`, the build view's `status`, and the stream's nudge
+   * when a heist changes state. Without it both read null. */
+  readonly status?: Pick<BuildStatusReader, 'status' | 'summaries' | 'watch'>;
 }
 
 export interface PlanServer {
@@ -173,7 +196,7 @@ export function createPlanServer(options: PlanServerOptions): PlanServer {
    * every event as it happens, until the page goes away. The page reads the
    * plan and the conversation again after `plan`, so nothing is replayed. */
   function stream(res: ServerResponse, planId: string): void {
-    ledger.getPlanView(planId);
+    const view = ledger.getPlanView(planId);
     if (closing) {
       json(res, 503, { error: 'shutting_down', detail: 'the service is stopping; open the stream again once it is back' });
       return;
@@ -188,11 +211,15 @@ export function createPlanServer(options: PlanServerOptions): PlanServer {
     };
     send({ type: 'turn', ...planner.turnOf(planId) });
     const unsubscribe = planner.subscribe(planId, send);
+    // A heist of the plan changed state: the page reads the plan again,
+    // its build included.
+    const unwatch = options.status?.watch(view.plan, () => send({ type: 'plan' })) ?? (() => {});
     const ping = setInterval(() => { res.write(': keep-alive\n\n'); }, streamPingMs);
     const end = (): void => {
       if (!streams.delete(end)) return;
       clearInterval(ping);
       unsubscribe();
+      unwatch();
       res.end();
     };
     streams.add(end);
@@ -235,7 +262,9 @@ export function createPlanServer(options: PlanServerOptions): PlanServer {
 
     if (segments.length === 0) {
       if (method === 'GET') {
-        json(res, 200, { plans: ledger.listPlans() });
+        const plans = ledger.listPlans();
+        const builds = options.status?.summaries(plans);
+        json(res, 200, { plans: plans.map((plan) => ({ ...plan, build: builds?.get(plan.id) ?? null })) });
         return;
       }
       const plan = ledger.createPlan(body, isManagedRepo);
@@ -251,7 +280,14 @@ export function createPlanServer(options: PlanServerOptions): PlanServer {
       // turn, what it shows is what she draws from.
       const reader = new URL(req.url ?? '/', 'http://localhost').searchParams.get('for');
       if (reader !== null && reader !== 'planner') throw new PlanError('plan_invalid', '"for" names who reads the plan, and only "planner" is one: the planner\'s turn sends it');
-      json(res, 200, reader === 'planner' && planner.turnOf(planId).state === 'thinking' ? ledger.plannerReadsPlan(planId) : ledger.getPlanView(planId));
+      if (reader === null) {
+        json(res, 200, ledger.getPlanView(planId));
+        return;
+      }
+      // The tray is the owner's until they send it, and a Challenge's
+      // findings reach her only as notes they sent: her read leaves both out.
+      const { helpers: _helpers, ...view } = planner.turnOf(planId).state === 'thinking' ? ledger.plannerReadsPlan(planId) : ledger.getPlanView(planId);
+      json(res, 200, { ...view, notes: view.notes.filter((note) => note.status !== 'draft') });
       return;
     }
     if (segments.length === 2 && segments[1] === 'messages' && method === 'GET') {
@@ -269,7 +305,8 @@ export function createPlanServer(options: PlanServerOptions): PlanServer {
       return;
     }
     if (segments.length === 2 && segments[1] === 'build' && method === 'GET') {
-      json(res, 200, { build: hostedBuild().view(planId) });
+      const build = hostedBuild().view(planId);
+      json(res, 200, { build: { ...build, status: options.status?.status(ledger.getPlanView(planId).plan) ?? null } });
       return;
     }
     if (segments.length === 3 && segments[1] === 'blueprint' && method === 'GET') {
@@ -301,8 +338,55 @@ export function createPlanServer(options: PlanServerOptions): PlanServer {
       json(res, 200, approved);
       return;
     }
+    if (segments.length === 2 && segments[1] === 'notes') {
+      json(res, 201, { note: ledger.addPlanNote(planId, body) });
+      return;
+    }
+    if (segments.length === 3 && segments[1] === 'notes' && segments[2] === 'send') {
+      json(res, 202, { ...planner.sendNotes(planId, body), turn: planner.turnOf(planId) });
+      return;
+    }
+    if (segments.length === 4 && segments[1] === 'notes') {
+      const note = segments[2] ?? '';
+      if (segments[3] === 'change') {
+        json(res, 200, { note: ledger.changePlanNote(planId, note, body) });
+        return;
+      }
+      if (segments[3] === 'withdraw') {
+        // One she has not closed comes back too, but not while her turn runs.
+        ledger.withdrawPlanNote(planId, note, body, undefined, planner.turnOf(planId).state === 'thinking' ? 'running' : 'not running');
+        json(res, 200, { withdrawn: note });
+        return;
+      }
+      if (segments[3] === 'reopen') {
+        json(res, 200, { note: ledger.reopenPlanNote(planId, note, body) });
+        return;
+      }
+      if (segments[3] === 'resolve') {
+        duringItsTurn(planId);
+        json(res, 200, { note: ledger.resolvePlanNote(planId, note, body) });
+        return;
+      }
+    }
+    if (segments.length === 2 && segments[1] === 'challenge') {
+      noFields(body, 'Challenge');
+      json(res, 202, { run: options.helpers.challenge(planId) });
+      return;
+    }
+    if (segments.length === 4 && segments[1] === 'helpers' && segments[3] === 'stop') {
+      noFields(body, 'Stop');
+      json(res, 200, { run: options.helpers.stop(planId, segments[2] ?? '') });
+      return;
+    }
+    if (segments.length === 4 && segments[1] === 'findings' && segments[3] === 'sort') {
+      json(res, 200, ledger.sortPlanFinding(planId, segments[2] ?? '', body));
+      return;
+    }
     if (segments.length === 2 && segments[1] === 'archive') {
-      json(res, 200, { plan: ledger.archivePlan(planId) });
+      const archived = ledger.archivePlan(planId);
+      // A Challenge still reading ends as Stop ends it.
+      options.helpers.archived(planId);
+      json(res, 200, { plan: archived });
       return;
     }
     if (segments.length === 2 && segments[1] === 'blueprint') {
@@ -381,6 +465,12 @@ export function createPlanServer(options: PlanServerOptions): PlanServer {
       for (const end of [...streams]) end();
     },
   };
+}
+
+/** A route that takes no fields refuses any. */
+function noFields(body: Record<string, unknown>, what: string): void {
+  const unknown = Object.keys(body)[0];
+  if (unknown !== undefined) throw new PlanError('plan_invalid', `${what} takes no fields, and the body has "${unknown}"`);
 }
 
 class BodyError extends Error {
