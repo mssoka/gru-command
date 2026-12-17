@@ -443,7 +443,7 @@ const PINS: Record<string, number> = {
   'session-store.test.ts': 116,
   'shutdown.test.ts': 9,
   'silas-driver.test.ts': 188,
-  'silas-verification-debt.test.ts': 27,
+  'silas-verification-debt.test.ts': 29,
   'silas-followthrough.test.ts': 2,
   'silas-h4-checkpoint.test.ts': 3,
   'silas-model-action.test.ts': 10,

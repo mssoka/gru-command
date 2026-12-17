@@ -1965,6 +1965,10 @@ export async function computeSilasDigest(input: ComputeDigestInput): Promise<Sil
       for (const event of scopedEvents) {
         const scope = scopeOf(event);
         if (event.kind === 'verification.completed') {
+          // #717: a run whose lane moved while it ran proves no commit — it
+          // starts no repair and clears no earlier failure; the run before it
+          // decides. Old records without the field read as before.
+          if (payloadFlag(event, 'lane_moved', true)) continue;
           if (!latestCompleted.has(scope)) latestCompleted.set(scope, event);
         } else if (!latestTimeout.has(scope)) {
           latestTimeout.set(scope, event);

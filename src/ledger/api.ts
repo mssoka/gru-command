@@ -2987,7 +2987,10 @@ export class LedgerApi {
 
   /** The newest event per (kind, scope) for a job. The verification
    * follow-through reduction rides this so an unresolved scope can never
-   * age out behind newer traffic from other scopes (no newest-N window). */
+   * age out behind newer traffic from other scopes (no newest-N window).
+   * #717: a `verification.completed` record carrying `lane_moved: true`
+   * proves no commit and is skipped, so the run before it is the newest
+   * evidence; an old record without the field reads as before. */
   latestJobEventsByPayloadScope(
     jobId: string,
     kinds: readonly string[],
@@ -3004,6 +3007,7 @@ export class LedgerApi {
           WHERE e.seq IN (
             SELECT MAX(s.seq) FROM events s
              WHERE s.job_id = ? AND s.kind IN (${placeholders})
+               AND json_extract(s.payload, '$.lane_moved') IS NOT 1
              GROUP BY s.kind, json_extract(s.payload, '$.scope')
           )
           ORDER BY e.seq DESC`,
@@ -4305,16 +4309,20 @@ export class LedgerApi {
          AND json_extract(payload, '$.version') = ?`,
     ).get(jobId, revision) as { seq: number | null } | undefined)?.seq ?? 0;
     // The LATEST clean run decides: a later failure on the same head
-    // re-fences review even after an earlier pass.
+    // re-fences review even after an earlier pass. A run whose lane moved
+    // while it ran (#717) proves no commit and is skipped; an old record
+    // without the field still decides as before.
     const latest = (head !== null
       ? this.db.prepare(
         `SELECT json_extract(payload, '$.ok') AS ok FROM events WHERE job_id = ? AND kind = 'verification.completed'
            AND json_extract(payload, '$.sha') = ? AND seq > ?
-           AND COALESCE(json_extract(payload, '$.tracked_dirty'), 0) != 1 ORDER BY seq DESC LIMIT 1`,
+           AND COALESCE(json_extract(payload, '$.tracked_dirty'), 0) != 1
+           AND json_extract(payload, '$.lane_moved') IS NOT 1 ORDER BY seq DESC LIMIT 1`,
       ).get(jobId, head, amendmentSeq)
       : this.db.prepare(
         `SELECT json_extract(payload, '$.ok') AS ok FROM events WHERE job_id = ? AND kind = 'verification.completed'
-           AND seq > ? AND COALESCE(json_extract(payload, '$.tracked_dirty'), 0) != 1 ORDER BY seq DESC LIMIT 1`,
+           AND seq > ? AND COALESCE(json_extract(payload, '$.tracked_dirty'), 0) != 1
+           AND json_extract(payload, '$.lane_moved') IS NOT 1 ORDER BY seq DESC LIMIT 1`,
       ).get(jobId, newest.seq)) as { ok: number | null } | undefined;
     return latest?.ok === 1 ? null : { revision, head };
   }
