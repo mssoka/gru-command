@@ -7,6 +7,7 @@ import { LedgerApi } from '../src/ledger/api.js';
 import { LedgerDb } from '../src/ledger/db.js';
 import type { PrMediaConfig } from '../src/config.js';
 import {
+  CHECKLIST_PUBLISHED_EVENT,
   escapeMarkdown,
   findMediaSection,
   GITHUB_BODY_MAX_CHARS,
@@ -27,6 +28,8 @@ import {
 } from '../src/media/publisher.js';
 import { mediaJobKey, mediaRoot, readMediaBytes, storeMedia, type MediaItem } from '../src/media/store.js';
 import { minimalPng } from './helpers/images.js';
+import { JOB_TEST_CHECKLIST_EVENT } from '../src/game/checklist.js';
+import { CHECKLIST_SECTION_BEGIN } from '../src/game/pr-section.js';
 
 /**
  * PR media publication (owner rulings 2026-11-15: PR body section replaced
@@ -567,5 +570,101 @@ describe('PR media publisher', () => {
     expect(w.ledger.latestJobEvent('j-ui', 'media.swept')?.payload).toEqual({ files: 1, bytes: item.bytes });
     expect(() => readMediaBytes(w.dataDir, item)).toThrow(/no longer in the media store/u);
     expect(await publisher(w, gh).pollOnce()).toMatchObject({ swept: 0 });
+  });
+});
+
+
+describe('game test checklist PR section (issue #746)', () => {
+  const checklistPayload = {
+    version: 1,
+    source: 'review',
+    headSha: HEAD,
+    plannedChanged: { title: 'Combat', goal: 'Hit harder', planName: null, verify: ['npm test'], requirementIds: [] },
+    areas: [],
+    items: [{ id: 'look', label: 'Look at frames', required: true, ownerOnly: true, evidence: 'note' }],
+  };
+
+  function seedChecklist(w: World): void {
+    w.ledger.appendCustomEvent({ kind: JOB_TEST_CHECKLIST_EVENT, jobId: 'j-ui', payload: checklistPayload });
+  }
+
+  function gamePublisher(w: World, gh: GhRunner, config: PrMediaConfig = AUTONOMOUS, gitlab?: { fetch: typeof fetch; env: NodeJS.ProcessEnv }, isGameRepo = (): boolean => true): PrMediaPublisher {
+    return new PrMediaPublisher({
+      ledger: w.ledger, dataDir: w.dataDir, config: () => config, gh, now: () => w.now,
+      isGameRepo,
+      ...(gitlab !== undefined ? { gitlab } : {}),
+    });
+  }
+
+  function checklistEvents(w: World): number {
+    return w.ledger.listJobEvents('j-ui', { kinds: [CHECKLIST_PUBLISHED_EVENT] }).length;
+  }
+
+  it('publishes once, skips a moved head, repairs a deleted section even when the digest matches, and respects the publish policy', async () => {
+    const w = world();
+    seedChecklist(w);
+    const pr = { body: HUMAN, head: HEAD, prState: 'OPEN' };
+    const { gh, calls } = fakeGh(pr);
+    await gamePublisher(w, gh).pollOnce();
+    expect(pr.body).toContain('Game test checklist');
+    expect(checklistEvents(w)).toBe(1);
+    expect(edits(calls)).toBe(1);
+    // Idempotent: same description -> read only, no edit, no new event.
+    await gamePublisher(w, gh).pollOnce();
+    expect(edits(calls)).toBe(1);
+    expect(checklistEvents(w)).toBe(1);
+    // A person deletes the section: the next tick repairs it even though the
+    // last published digest/head still match the computed section.
+    pr.body = HUMAN;
+    await gamePublisher(w, gh).pollOnce();
+    expect(pr.body).toContain(CHECKLIST_SECTION_BEGIN);
+    expect(edits(calls)).toBe(2);
+    expect(checklistEvents(w)).toBe(2);
+
+    // Moved head: skipped, no edit, no published event.
+    const moved = world();
+    seedChecklist(moved);
+    const movedPr = { body: HUMAN, head: NEXT, prState: 'OPEN' };
+    const movedGh = fakeGh(movedPr);
+    await gamePublisher(moved, movedGh.gh).pollOnce();
+    expect(movedPr.body).toBe(HUMAN);
+    expect(edits(movedGh.calls)).toBe(0);
+    expect(checklistEvents(moved)).toBe(0);
+
+    // [pr_media] off/never or a software repository: no gh call at all.
+    const off = world();
+    seedChecklist(off);
+    const offGh = fakeGh({ body: HUMAN, head: HEAD, prState: 'OPEN' });
+    await gamePublisher(off, offGh.gh, { enabled: false, publish: 'never' }).pollOnce();
+    expect(offGh.calls).toEqual([]);
+    const software = world();
+    seedChecklist(software);
+    const softGh = fakeGh({ body: HUMAN, head: HEAD, prState: 'OPEN' });
+    await gamePublisher(software, softGh.gh, AUTONOMOUS, undefined, () => false).pollOnce();
+    expect(softGh.calls).toEqual([]);
+    expect(checklistEvents(software)).toBe(0);
+  });
+
+  it('publishes idempotently to a GitLab merge request and only records a real write', async () => {
+    const w = world(MR);
+    seedChecklist(w);
+    let description = 'MR text';
+    let puts = 0;
+    const fetchImpl = (async (_url: string | URL, init?: RequestInit) => {
+      if (init?.method === 'PUT') {
+        puts += 1;
+        description = (JSON.parse(String(init.body)) as { description: string }).description;
+        return new Response('{}', { status: 200 });
+      }
+      return new Response(JSON.stringify({ description, sha: HEAD, state: 'opened' }), { status: 200 });
+    }) as typeof fetch;
+    const gh = fakeGh({ body: '', head: HEAD, prState: 'OPEN' }).gh;
+    await gamePublisher(w, gh, AUTONOMOUS, { fetch: fetchImpl, env: { GITLAB_TOKEN: 'glpat-secret' } }).pollOnce();
+    expect(puts).toBe(1);
+    expect(description).toContain('Game test checklist');
+    expect(checklistEvents(w)).toBe(1);
+    await gamePublisher(w, gh, AUTONOMOUS, { fetch: fetchImpl, env: { GITLAB_TOKEN: 'glpat-secret' } }).pollOnce();
+    expect(puts).toBe(1);
+    expect(checklistEvents(w)).toBe(1);
   });
 });

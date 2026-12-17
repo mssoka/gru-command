@@ -1613,6 +1613,18 @@ export function freezeReviewInputs(input: FreezeReviewInput): FrozenReview {
     }
     if (!seen.has('')) throw new Error('frozen lens models must include the default (lead) binding');
   }
+  if (input.lensPack !== undefined) {
+    if (input.lensModels === undefined) throw new Error('frozen game review requires lens model bindings');
+    const packLenses = new Set(input.lensPack.fullLenses);
+    for (const model of input.lensModels) {
+      if (model.lens !== null && !packLenses.has(model.lens)) {
+        throw new Error(`frozen lens model binding names unknown game lens "${model.lens}"`);
+      }
+    }
+    if (input.lensModels.every((model) => model.lens !== null)) {
+      throw new Error('frozen lens models must include the default (lead) binding');
+    }
+  }
 
   const targetSha = resolveGitCommit(input.repoPath, input.targetRef);
   const baseRefSha = resolveGitCommit(input.repoPath, input.baseRef);

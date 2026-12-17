@@ -30,8 +30,7 @@ import type { EventBus } from '../events/bus.js';
 import { GAME_TEST_CHECKLIST_RULE, READ_ONLY_REVIEW_ORDERS, WORKER_RULE_BLOCKS } from './worker-rules.js';
 import { loadWorktreeManifest } from '../worktrees/manifest.js';
 import {
-  JOB_TEST_CHECKLIST_EVENT, evaluateChecklist, plannedChecklist, plannedChecklistSeed,
-  type TestChecklistPayload,
+  JOB_TEST_CHECKLIST_EVENT, assertChecklistEventSize, checklistEventSetFromLedger, evaluateChecklist, plannedChecklist, plannedChecklistSeed,
 } from '../game/checklist.js';
 import { renderChecklistSummary } from '../game/checklist-render.js';
 import { readReviewRequest, type ReviewRequestReadback, type ReviewRequestStage, type ReviewRequestStageName, type WorkerPoolOccupancy } from './review-request.js';
@@ -1102,14 +1101,14 @@ export class DispatchService {
         seed: plannedChecklistSeed({ title: input.title, briefing: input.briefing }),
       });
       if (planned !== null) {
+        assertChecklistEventSize(planned, `job "${job.id}" planned test checklist`);
         this.opts.ledger.appendCustomEvent({ kind: JOB_TEST_CHECKLIST_EVENT, jobId: job.id, payload: planned });
         plannedChecklistView = renderChecklistSummary(evaluateChecklist({ checklist: planned, evidence: [], waivers: [] }));
       }
     } else if (gameMode && input.creationContinuation !== undefined) {
-      const recorded = this.opts.ledger.latestJobEvent(job.id, JOB_TEST_CHECKLIST_EVENT);
+      const recorded = checklistEventSetFromLedger(this.opts.ledger, job.id);
       if (recorded !== null) {
-        const payload = recorded.payload as TestChecklistPayload;
-        plannedChecklistView = renderChecklistSummary(evaluateChecklist({ checklist: payload, evidence: [], waivers: [] }));
+        plannedChecklistView = renderChecklistSummary(evaluateChecklist(recorded));
       }
     }
     if (input.briefingReview !== undefined) {

@@ -98,13 +98,13 @@ import { evidenceRequestFingerprint, type ReviewEvidenceRequest } from '../revie
 import { parseGitHubPrUrl } from './github-poll.js';
 import {
   JOB_TEST_CHECKLIST_EVENT,
-  JOB_TEST_CHECKLIST_EVIDENCE_EVENT,
-  JOB_TEST_CHECKLIST_WAIVER_EVENT,
-  checklistEventSetFromRecords,
+  assertChecklistEventSize,
+  checklistEventSetFromLedger,
   deriveFrozenChecklist,
   evaluateChecklist,
   parseChecklistEvent,
   plannedChecklistSeed,
+  reevaluateChecklistView,
   type TestChecklistPayload,
 } from '../game/checklist.js';
 import { appendOnboardingProof, renderOnboardingProofEvidence } from '../onboarding/proof.js';
@@ -148,9 +148,16 @@ function lensModelSettingsHash(model: ReviewLensModelProof['model'], thinkingLev
   })).digest('hex');
 }
 
+const byCodeUnit = (left: string, right: string): number => (left < right ? -1 : left > right ? 1 : 0);
+
 function frozenLensModelsFrom(proofs: readonly ReviewLensModelProof[]): readonly FrozenLensModel[] {
   return [...proofs]
-    .sort((left, right) => (left.lens === right.lens ? 0 : left.lens === null ? -1 : right.lens === null ? 1 : left.lens.localeCompare(right.lens)))
+    .sort((left, right) => {
+      if (left.lens === right.lens) return 0;
+      if (left.lens === null) return -1;
+      if (right.lens === null) return 1;
+      return byCodeUnit(left.lens, right.lens);
+    })
     .map((proof) => ({
       lens: proof.lens,
       profile: proof.profile,
@@ -160,6 +167,30 @@ function frozenLensModelsFrom(proofs: readonly ReviewLensModelProof[]): readonly
       settingsSha256: lensModelSettingsHash(proof.model, proof.thinkingLevel),
       routingSha256: proof.model.routingSha256 ?? null,
     }));
+}
+
+/** Validate the effective lens bindings at freeze: the default (reviewer)
+ * profile proof must exist, every override must name a lens in the game
+ * pack, and every pack lens resolves to an override or the default. */
+function assertEffectiveLensModels(proofs: readonly ReviewLensModelProof[], policy: PerkinsPolicy): void {
+  const packLenses = new Set<string>(policy.gamePack.fullLenses);
+  if (!proofs.some((proof) => proof.lens === null)) {
+    throw new Error('game review preflight must include the default reviewer lens binding');
+  }
+  for (const proof of proofs) {
+    if (proof.lens !== null && !packLenses.has(proof.lens)) {
+      throw new Error(`game review lens profile names unknown lens "${proof.lens}"; the game pack lenses are ${[...packLenses].join(', ')}`);
+    }
+  }
+}
+
+function frozenModePackStable(review: FrozenReview, predecessorDirectory: string): boolean {
+  try {
+    assertFrozenModePackStable(review, predecessorDirectory);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 function frozenLensModelsHash(models: readonly FrozenLensModel[]): string {
@@ -4160,7 +4191,7 @@ export class WaveRunner {
       this.reconcileQueuedHandoff(input.jobId);
       return { route: 'queued', jobId: input.jobId, requestSeq: pendingHandoff.seq, run: pendingHandoff.run };
     }
-    const repoPath = this.resolveReviewRequestRepo(input);
+    const { repoPath, repo: preflightRepo } = this.resolveReviewRequestRepo(input);
     // Force authorizes only blockers present NOW, before the awaited
     // preflight. A marker admitted during that wait was never audited.
     const lanesAtArm = this.opts.worktrees.listWorktrees();
@@ -4189,7 +4220,6 @@ export class WaveRunner {
       settlementSeq: this.opts.ledger.latestJobEvent(input.jobId, 'silas.rebrief-settled')?.seq ?? 0,
     };
     const preflight = this.opts.reviewPreflight;
-    const preflightRepo = repoPath === null ? null : this.opts.ledger.getJob(input.jobId)?.repo ?? null;
     const result: ReviewPreflightResult = preflight !== undefined && repoPath !== null
       ? await preflight({ repoPath, ...(preflightRepo === null ? {} : { repo: preflightRepo }) })
       : { ok: true, failures: [] };
@@ -4475,10 +4505,9 @@ export class WaveRunner {
     let reviewLensModels: readonly ReviewLensModelProof[] | undefined;
     let result: ReviewPreflightResult | null = null;
     if (this.opts.reviewPreflight !== undefined) {
-      const repoPath = this.resolveReviewRequestRepo(input);
+      const { repoPath, repo: repoName } = this.resolveReviewRequestRepo(input);
       if (repoPath !== null) {
-        const repoName = this.opts.ledger.getJob(input.jobId)?.repo;
-        result = await this.opts.reviewPreflight({ repoPath, ...(repoName === undefined ? {} : { repo: repoName }) });
+        result = await this.opts.reviewPreflight({ repoPath, ...(repoName === null ? {} : { repo: repoName }) });
         if (!result.ok) throw new FallbackGateRequiredError(result.failures);
         reviewModel = result.reviewModel;
         reviewThinkingLevel = result.reviewThinkingLevel;
@@ -4503,13 +4532,13 @@ export class WaveRunner {
     this.log('warn', 'review pre-flight advisory (non-blocking)', { job: jobId, ...fields });
   }
 
-  private resolveReviewRequestRepo(input: { jobId: string }): string | null {
+  private resolveReviewRequestRepo(input: { jobId: string }): { readonly repoPath: string | null; readonly repo: string | null } {
     const job = this.opts.ledger.getJob(input.jobId);
-    if (job === null) return null;
+    if (job === null) return { repoPath: null, repo: null };
     const lane = this.opts.worktrees
       .listWorktrees({ jobId: input.jobId })
       .find((candidate) => candidate.kind === 'job') ?? null;
-    return lane?.path ?? null;
+    return { repoPath: lane?.path ?? null, repo: job.repo ?? null };
   }
 
   /** Preserve named local targets before preflight can admit a shadowing tag.
@@ -6081,6 +6110,7 @@ export class WaveRunner {
           noSpecLenses: [...policy.gamePack.noSpecLenses],
           lenses: { ...policy.gamePack.lenses },
         };
+        assertEffectiveLensModels(input.reviewLensModels, policy);
         lensModelsInput = frozenLensModelsFrom(input.reviewLensModels);
       }
       // Provider-routing environment is not persistable without risking
@@ -6124,13 +6154,18 @@ export class WaveRunner {
               mode: repoMode, manifest: gameManifest, changedFiles, seed, headSha: targetSha,
             });
             if (derived === null) return null;
-            const records = this.opts.ledger.listJobEventsByKinds(job.id, [
-              JOB_TEST_CHECKLIST_EVENT, JOB_TEST_CHECKLIST_EVIDENCE_EVENT, JOB_TEST_CHECKLIST_WAIVER_EVENT,
-            ], { limit: 256 });
-            const eventSet = checklistEventSetFromRecords(job.id, records, { requireChecklist: false });
+            const eventSet = checklistEventSetFromLedger(this.opts.ledger, job.id);
             frozenChecklistPayload = derived;
             return evaluateChecklist(
-              { checklist: derived, evidence: eventSet?.evidence ?? [], waivers: eventSet?.waivers ?? [] },
+              {
+                checklist: derived,
+                evidence: eventSet?.evidence ?? [],
+                waivers: eventSet?.waivers ?? [],
+                ...(eventSet === null ? {} : {
+                  evidenceWithSeq: eventSet.evidenceWithSeq,
+                  waiversWithSeq: eventSet.waiversWithSeq,
+                }),
+              },
               { headSha: targetSha },
             );
           },
@@ -6170,6 +6205,7 @@ export class WaveRunner {
       // Issue #746: refresh the job's authoritative checklist now that the
       // frozen diff selected its items, after the freeze bytes exist.
       if (frozenChecklistPayload !== null) {
+        assertChecklistEventSize(frozenChecklistPayload, `job "${job.id}" frozen test checklist`);
         this.opts.ledger.appendCustomEvent({
           kind: JOB_TEST_CHECKLIST_EVENT,
           jobId: job.id,
@@ -6839,8 +6875,12 @@ export class WaveRunner {
       } | null = null;
       if (gameMode && (options?.isolatedReview !== undefined || options?.reviewLead !== undefined)) {
         const lens = options?.reviewLens ?? null;
-        const frozen = (frozenReview.manifest.lensModels ?? []).find((entry) => entry.lens === lens);
-        const proof = (reviewLensModels ?? []).find((entry) => entry.lens === lens);
+        const frozenEntries = frozenReview.manifest.lensModels ?? [];
+        const defaultFrozen = frozenEntries.find((entry) => entry.lens === null);
+        const frozen = frozenEntries.find((entry) => entry.lens === lens) ?? defaultFrozen;
+        const proofEntries = reviewLensModels ?? [];
+        const proof = proofEntries.find((entry) => entry.lens === lens) ??
+          (lens === null ? undefined : proofEntries.find((entry) => entry.lens === null));
         const checked = assertFrozenLensModelProof({ lens, frozen, proof });
         lensSelection = {
           runtimeId: frozen!.runtimeId as RuntimeId,
@@ -6969,7 +7009,7 @@ export class WaveRunner {
         const pinned = freeze?.payload as { sha256?: unknown } | null;
         if (freeze?.jobId !== job.id || freeze.roundId !== candidate.id ||
           typeof pinned?.sha256 !== 'string' || !/^[0-9a-f]{64}$/u.test(pinned.sha256)) break;
-        assertFrozenModePackStable(frozenReview, directory);
+        if (!frozenModePackStable(frozenReview, directory)) break;
         if (!compatibleReviewIdentity(frozenReview, directory, pinned.sha256)) break;
         const manifestBytes = readReviewCheckpointBytes(directory, 'manifest.json', FROZEN_MANIFEST_MAX_BYTES);
         if (createHash('sha256').update(manifestBytes).digest('hex') !== pinned.sha256) break;
@@ -6995,8 +7035,12 @@ export class WaveRunner {
       // Starts are independent ledger charges, even if the output manifest
       // is gone, forged, or belongs to a different model. Only output reuse
       // depends on compatible frozen evidence.
-      const chargedRounds = interrupted.filter((candidate) =>
-        candidate.status === 'aborted' && candidate.targetRef === frozenReview.manifest.targetSha);
+      const chargedRounds = interrupted.filter((candidate) => {
+        if (candidate.status !== 'aborted' || candidate.targetRef !== frozenReview.manifest.targetSha) return false;
+        const directory = candidates.find((entry) => entry.round.id === candidate.id)?.directory ??
+          reviewArtifactDirectory(this.artifactRoot(), candidate.id);
+        return frozenModePackStable(frozenReview, directory);
+      });
       if (chargedRounds.length > 0) {
         const startsByRound = chargedRounds.map((round) => {
           const matching = candidates.find((entry) => entry.round.id === round.id);
@@ -7092,8 +7136,18 @@ export class WaveRunner {
           integrationCoverage: policy.portableContract.rules.convergence.integrationCoverage,
         },
       });
+      const frozenChecklist = frozenReview.manifest.reviewEvidence?.gameChecklist;
+      const liveChecklist = gameMode && frozenChecklist !== undefined
+        ? () => {
+            const events = checklistEventSetFromLedger(this.opts.ledger, job.id);
+            return events === null
+              ? frozenChecklist
+              : reevaluateChecklistView(frozenChecklist, events, { headSha: frozenReview.manifest.targetSha });
+          }
+        : undefined;
       review = await workflow.run({
         roundId: round.id,
+        ...(liveChecklist !== undefined ? { liveChecklist } : {}),
         ...(recoveryDirectory !== undefined ? { recoveryDirectory, recoveryStarts, recoverySources } : {}),
         roundNumber: round.seq,
         movementRef,

@@ -77,9 +77,7 @@ type Log = (level: LogLevel, msg: string, fields?: Record<string, unknown>) => v
 
 import {
   JOB_TEST_CHECKLIST_EVENT,
-  JOB_TEST_CHECKLIST_EVIDENCE_EVENT,
-  JOB_TEST_CHECKLIST_WAIVER_EVENT,
-  checklistEventSetFromRecords,
+  checklistEventSetFromLedger,
   evaluateChecklist,
 } from '../game/checklist.js';
 import { renderChecklistPrSection, spliceChecklistSection } from '../game/pr-section.js';
@@ -405,7 +403,7 @@ export const runGh: GhRunner = (args, opts) =>
  * failure (the head moved, the change closed), or failed with a reason.
  * `final` failures cannot change by retrying and are not retried. */
 export type PublishOutcome =
-  | { readonly kind: 'published'; readonly files: number }
+  | { readonly kind: 'published'; readonly files: number; readonly changed?: boolean }
   | { readonly kind: 'skipped'; readonly reason: string }
   | { readonly kind: 'failed'; readonly detail: string; readonly final?: boolean; readonly needsFix?: boolean };
 
@@ -486,12 +484,12 @@ class GitHubWriter {
     if (current.state !== 'OPEN') return { kind: 'skipped', reason: `the pull request is ${current.state.toLowerCase()}` };
     if (current.head !== headSha) return { kind: 'skipped', reason: 'the pull request head moved since the checklist froze' };
     const body = spliceChecklistSection(current.body, section);
-    if (body === current.body) return { kind: 'published', files: 0 };
+    if (body === current.body) return { kind: 'published', files: 0, changed: false };
     const dir = mkdtempSync(join(tmpdir(), 'gc-checklist-'));
     try {
       const write = await this.writeBody(url, dir, 'body.md', body, [], GH_VIEW_TIMEOUT_MS);
       if (write.code !== 0) return { kind: 'failed', detail: `gh pr edit failed (exit ${write.code}): ${write.stderr}` };
-      return { kind: 'published', files: 0 };
+      return { kind: 'published', files: 0, changed: true };
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -684,7 +682,7 @@ async function publishGitLabChecklist(url: string, section: string, headSha: str
     if (mr.state !== 'opened') return { kind: 'skipped', reason: `the merge request is ${String(mr.state)}` };
     if (mr.sha !== headSha) return { kind: 'skipped', reason: 'the merge request head moved since the checklist froze' };
     const next = spliceChecklistSection(description, section);
-    if (next === description) return { kind: 'published', files: 0 };
+    if (next === description) return { kind: 'published', files: 0, changed: false };
     const update = await call(`/merge_requests/${link.iid}`, {
       method: 'PUT',
       headers: { 'content-type': 'application/json' },
@@ -932,25 +930,39 @@ export class PrMediaPublisher {
     if (prUrl === null) return;
     const latest = ledger.latestJobEvent(job.id, JOB_TEST_CHECKLIST_EVENT);
     if (latest === null) return;
-    const records = ledger.listJobEvents(job.id, {
-      kinds: [JOB_TEST_CHECKLIST_EVENT, JOB_TEST_CHECKLIST_EVIDENCE_EVENT, JOB_TEST_CHECKLIST_WAIVER_EVENT],
-      order: 'desc', limit: 256,
-    });
-    const events = checklistEventSetFromRecords(job.id, records as Parameters<typeof checklistEventSetFromRecords>[1]);
+    // Cheap pre-filter: planned checklists have no PR section yet; only a
+    // frozen review checklist is published.
+    if (payloadOf(latest)['source'] !== 'review') return;
+    const paged = (ledger as {
+      listJobEventsByKinds?: (jobId: string, kinds: readonly string[], opts?: { limit?: number; beforeSeq?: number }) => readonly EventRecord[];
+    }).listJobEventsByKinds;
+    const ledgerView = {
+      latestJobEvent: (jobId: string, kind: string): EventRecord | null =>
+        ledger.listJobEvents(jobId, { kinds: [kind], order: 'desc', limit: 1 })[0] ?? null,
+      listJobEventsByKinds: paged !== undefined
+        ? paged.bind(ledger)
+        : (jobId: string, kinds: readonly string[], opts?: { limit?: number; beforeSeq?: number }): readonly EventRecord[] => {
+            const events = ledger.listJobEvents(jobId, { kinds, order: 'desc', ...(opts?.limit === undefined ? {} : { limit: opts.limit }) });
+            return opts?.beforeSeq === undefined ? events : events.filter((event) => event.seq < opts.beforeSeq!);
+          },
+    };
+    const events = checklistEventSetFromLedger(ledgerView, job.id, { latest });
     if (events === null || events.checklist.source !== 'review' || events.checklist.headSha === null) return;
     const headSha = events.checklist.headSha;
     const view = evaluateChecklist(events);
     const section = renderChecklistPrSection(view);
     const digest = createHash('sha256').update(section, 'utf8').digest('hex');
-    const published = ledger.listJobEvents(job.id, { kinds: [CHECKLIST_PUBLISHED_EVENT], order: 'desc', limit: 1 })[0];
-    if (published !== undefined && payloadOf(published)['digest'] === digest && payloadOf(published)['head_sha'] === headSha) return;
     const provider = checklistProviderKind(prUrl);
     const outcome = provider === 'gitlab'
       ? await publishGitLabChecklist(prUrl, section, headSha, this.options.gitlab ?? {})
       : provider === 'github'
         ? await this.github.ensureChecklistSection(prUrl, section, headSha)
         : { kind: 'failed' as const, detail: 'the job link is not a supported pull request or merge request URL', final: true };
+    // Re-check every tick (not only on digest change) so a deleted or
+    // damaged section is repaired; the host write is idempotent and reports
+    // `changed: false` when the description already holds the exact section.
     if (outcome.kind === 'published') {
+      if (outcome.changed === false) return;
       ledger.appendCustomEvent({
         kind: CHECKLIST_PUBLISHED_EVENT,
         jobId: job.id,
@@ -967,8 +979,10 @@ export class PrMediaPublisher {
     const ledger = this.options.ledger;
     const jobs = ledger.listJobs();
     const result = { considered: 0, published: 0, failed: 0, skipped: 0, swept: this.sweepClosed(jobs) };
+    if (!config.enabled || config.publish !== 'autonomous') return result;
     // Issue #746: game jobs with a frozen checklist get the host-owned PR
-    // section repaired/updated; software jobs do no checklist read.
+    // section repaired/updated while [pr_media] allows autonomous writes;
+    // software jobs do no checklist read.
     if (this.options.isGameRepo !== undefined) {
       for (const job of jobs) {
         if (job.prUrl === null || isTerminalJobStatus(job.status)) continue;
@@ -981,7 +995,6 @@ export class PrMediaPublisher {
         }
       }
     }
-    if (!config.enabled || config.publish !== 'autonomous') return result;
     const now = this.now();
     for (const job of jobs) {
       if (result.considered >= MEDIA_PUBLISH_MAX_JOBS_PER_TICK) break;

@@ -144,7 +144,9 @@ this is routing compatibility, not an external BMAD dependency.
   only when a claims lens checked the fix commit, and names the lenses that did
   not see it (contract in
   [REVIEW-INPUTS.md](REVIEW-INPUTS.md#13-one-full-review-then-a-check-of-only-the-fixes-issue-703)).
-- Since `gru-command-workflows@14`, the package ships two game-dev
+- Since `gru-command-workflows@14`, the game-dev playbook and planning template
+  describe the game test checklist GC plans at dispatch and freezes for review;
+  the package ships two game-dev
   resources loaded only for repositories in explicit game-dev mode: the build
   playbook (`skills/gc-build/game-dev.md`, appended to the session system
   prompt of game build minions) and Margo's planning template

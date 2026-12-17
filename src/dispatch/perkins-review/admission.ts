@@ -234,7 +234,22 @@ function gameChecklistShapeProblem(value: unknown, targetSha: string): string | 
   });
   if (!items(view['agentItems']) || !items(view['ownerItems'])) return 'the frozen game checklist items are malformed';
   if (typeof view['changed'] !== 'object' || view['changed'] === null || Array.isArray(view['changed'])) return 'the frozen game checklist changed block is malformed';
-  if (typeof view['counts'] !== 'object' || view['counts'] === null || Array.isArray(view['counts'])) return 'the frozen game checklist counts are malformed';
+  const counts = view['counts'];
+  if (typeof counts !== 'object' || counts === null || Array.isArray(counts) ||
+    ['agentRequired', 'agentPassed', 'agentFailed', 'agentMissing', 'ownerTotal', 'ownerWaived', 'ownerPending']
+      .some((key) => typeof (counts as Record<string, unknown>)[key] !== 'number' ||
+        !Number.isSafeInteger((counts as Record<string, unknown>)[key]) || Number((counts as Record<string, unknown>)[key]) < 0)) {
+    return 'the frozen game checklist counts are malformed';
+  }
+  const states = new Set(['planned', 'pending', 'missing', 'passed', 'failed', 'stale', 'waived']);
+  const stateOk = (input: unknown): boolean => Array.isArray(input) && input.every((entry) =>
+    typeof entry === 'object' && entry !== null && !Array.isArray(entry) &&
+    states.has(String((entry as Record<string, unknown>)['state'])));
+  if (!stateOk(view['agentItems']) || !stateOk(view['ownerItems'])) return 'the frozen game checklist item states are malformed';
+  const changed = view['changed'] as Record<string, unknown>;
+  if (typeof changed['title'] !== 'string' && changed['title'] !== null) return 'the frozen game checklist changed title is malformed';
+  if (!Array.isArray(changed['areas']) && changed['areas'] !== undefined) return 'the frozen game checklist changed areas are malformed';
+  if (typeof view['blocked'] !== 'boolean') return 'the frozen game checklist blocked flag is malformed';
   return null;
 }
 
@@ -447,7 +462,9 @@ export function admissionPreflight(review: FrozenReview, movementRef: string, op
   // Issue #746: a frozen game checklist must name the exact frozen head and
   // keep a valid bounded shape; a round without one (every software round)
   // skips this check with no extra work.
-  if (review.manifest.reviewEvidence?.gameChecklist !== undefined) {
+  if (review.manifest.lensPack?.mode === 'game' && review.manifest.reviewEvidence?.gameChecklist === undefined) {
+    fail('frozen-packet:game-checklist', 'a frozen game review packet must carry the frozen game test checklist');
+  } else if (review.manifest.reviewEvidence?.gameChecklist !== undefined) {
     const problem = gameChecklistShapeProblem(review.manifest.reviewEvidence.gameChecklist, review.manifest.targetSha);
     if (problem !== null) fail('frozen-packet:game-checklist', problem);
     else pass('frozen-packet:game-checklist');

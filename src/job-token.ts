@@ -29,7 +29,10 @@ import type { LaneProvenance } from './worktrees/lane-provenance.js';
  *   `GET /api/dispatch/jobs/<its job>/review-rounds` for the token's own job;
  * - `POST /api/jobs/<its job>/plan-conflict` (#693 phase 6): its own
  *   heist's report that its plan can't be built as written (checked by the
- *   plan routes, src/plans/server.ts).
+ *   plan routes, src/plans/server.ts);
+ * - `POST /api/test-checklist/evidence` (#746): its own job's game test
+ *   checklist evidence (job_id must name the token's job; checked by the
+ *   verification route, src/verify/server.ts).
  *
  * Anywhere else it is refused with a named 403 and never falls through to
  * instance authority. It stops working once its job is terminal (merged,
@@ -155,6 +158,7 @@ export type JobTokenRouteKind =
   | 'review-wait' | 'review-rounds' | 'plan-conflict';
 export type JobTokenRoute =
   | { readonly kind: 'review-dispatch' }
+  | { readonly kind: 'checklist-evidence' }
   | { readonly kind: JobTokenRouteKind; readonly jobId: string };
 
 const JOB_ROUTES: readonly { readonly method: string; readonly pattern: RegExp; readonly kind: JobTokenRouteKind }[] = [
@@ -171,6 +175,7 @@ const JOB_ROUTES: readonly { readonly method: string; readonly pattern: RegExp; 
 
 export function jobTokenRoute(method: string | undefined, path: string): JobTokenRoute | null {
   if (method === 'POST' && path === '/api/dispatch') return { kind: 'review-dispatch' };
+  if (method === 'POST' && path === '/api/test-checklist/evidence') return { kind: 'checklist-evidence' };
   for (const route of JOB_ROUTES) {
     const match = method === route.method ? route.pattern.exec(path) : null;
     if (match === null) continue;
@@ -189,8 +194,8 @@ export const JOB_TOKEN_ROUTE_REFUSED = {
   detail: 'A job token authorizes only its own job\'s reviews and its plan report: POST /api/dispatch (deliverable "review", parent_job_id its job); ' +
     'GET /api/dispatch/jobs/<review job>/review-request and /blind-coverage; POST /api/jobs/<review job>/disposition and ' +
     '/api/dispatch/jobs/<review job>/blind-coverage/release; GET /api/dispatch/jobs/<its job>/contract, POST ' +
-    '/api/dispatch/jobs/<its job>/coverage-carry and /wait, GET /api/dispatch/jobs/<its job>/review-rounds, and POST /api/jobs/<its job>/plan-conflict. ' +
-    'Every other route takes the instance [auth] token.',
+    '/api/dispatch/jobs/<its job>/coverage-carry and /wait, GET /api/dispatch/jobs/<its job>/review-rounds, POST /api/jobs/<its job>/plan-conflict, and POST ' +
+    '/api/test-checklist/evidence for its own job. Every other route takes the instance [auth] token.',
 } as const;
 
 /** The bearer a request presents, or null. */

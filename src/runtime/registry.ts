@@ -465,7 +465,6 @@ export class RuntimeRegistry {
     const id = this.runtimeIdFor(role);
     this.runtimeFor(id);
     const native = this.nativeAdapters.get(id)!;
-    if (native instanceof ClaudeCodeRuntime) return native.prepareReviewModel(role);
     return native.prepareReviewModel(role);
   }
 
@@ -494,9 +493,7 @@ export class RuntimeRegistry {
         profileName,
       );
     }
-    const model = await (native instanceof ClaudeCodeRuntime
-      ? native.prepareReviewModel(role, { model: resolved.model })
-      : native.prepareReviewModel(role, { model: resolved.model }));
+    const model = await native.prepareReviewModel(role, { model: resolved.model });
     const thinkingLevel = applyThinkingFallback(adapter, resolved.thinkingLevel, this.log);
     return { profile: resolved.profile, runtimeId: resolved.runtime, model, thinkingLevel };
   }

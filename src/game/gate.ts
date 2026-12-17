@@ -18,15 +18,27 @@ export class GameChecklistGateError extends Error {
   }
 }
 
-export function gameChecklistGateViolations(checklist: TestChecklistView | undefined): readonly ChecklistGateViolation[] {
-  if (checklist === undefined) return [];
+export function gameChecklistGateViolations(
+  checklist: TestChecklistView | undefined,
+  options: { readonly required?: boolean } = {},
+): readonly ChecklistGateViolation[] {
+  if (checklist === undefined) {
+    return options.required === true
+      ? [{ itemId: 'game-test-checklist', label: 'Game test checklist', reason: 'missing' }]
+      : [];
+  }
   return checklistGateViolations(checklist);
 }
 
 /** Host terminal gate for a conclusive READY submission. Software rounds
- * have no frozen game checklist and skip this with no read. */
-export function assertGameChecklistGate(checklist: TestChecklistView | undefined, verdict: string): void {
-  if (verdict !== 'READY TO MERGE' || checklist === undefined) return;
-  const violations = checklistGateViolations(checklist);
+ * have no frozen game checklist and skip this with no read; a game round
+ * without one fails closed when `required` is set. */
+export function assertGameChecklistGate(
+  checklist: TestChecklistView | undefined,
+  verdict: string,
+  options: { readonly required?: boolean } = {},
+): void {
+  if (verdict !== 'READY TO MERGE') return;
+  const violations = gameChecklistGateViolations(checklist, options);
   if (violations.length > 0) throw new GameChecklistGateError(violations);
 }

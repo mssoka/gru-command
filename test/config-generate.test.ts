@@ -502,6 +502,41 @@ describe('config-generate CLI', () => {
     expect(loaded.onboarding.mode).toBe('off');
   });
 
+  it('round trip preserves active [game_dev] lens_profiles and custom profiles', () => {
+    const root = tempDir('gru-command-config-game-dev-');
+    const instance = join(root, 'instance');
+    mkdirSync(instance, { recursive: true });
+    const workspace = join(root, 'workspace');
+    mkdirSync(join(workspace, 'game-fixture', '.git'), { recursive: true });
+    const prior = [
+      `workspace_root = ${JSON.stringify(workspace)}`,
+      'managed_repos = ["game-fixture"]',
+      '[auth]',
+      'token = "prior-token"',
+      '[game_dev]',
+      'repos = ["game-fixture"]',
+      '[game_dev.lens_profiles]',
+      'frames = "art-reviewer"',
+      '[profiles.art-reviewer]',
+      'runtime = "claude-code"',
+      'model = "opus"',
+      'thinking_level = "high"',
+    ].join('\n');
+    writeFileSync(join(instance, 'config.toml'), `${prior}\n`);
+    const result = run(instance, ['--force']);
+    expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(0);
+    const text = readFileSync(join(instance, 'config.toml'), 'utf-8');
+    const raw = parse(text) as Record<string, unknown>;
+    expect(raw.game_dev).toEqual({ repos: ['game-fixture'], lens_profiles: { frames: 'art-reviewer' } });
+    expect((raw.profiles as Record<string, unknown>)['art-reviewer']).toMatchObject({
+      runtime: 'claude-code', model: 'opus', thinking_level: 'high',
+    });
+    const loaded = loadConfig({ GRU_COMMAND_HOME: instance }, root);
+    expect(loaded.gameDev.repos).toEqual(['game-fixture']);
+    expect(loaded.gameDev.lensProfiles).toEqual({ frames: 'art-reviewer' });
+    expect(loaded.profiles['art-reviewer']).toMatchObject({ runtime: 'claude-code', model: 'opus', thinkingLevel: 'high' });
+  });
+
   it('round trip preserves an active [pacing] section (caps + backoff, never silently dropped)', () => {
     const root = tempDir('gru-command-config-pacing-');
     const instance = join(root, 'instance');

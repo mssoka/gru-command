@@ -360,6 +360,11 @@ export class BoardView {
    * the mock feed carries ack-ready rows without a client; rebound on
    * re-pair). */
   private boardClient: BoardClient | null;
+  /** Game test checklist waiver forms (issue #746): open/typed reason
+   * survive live snapshot pushes; busy prevents double submission. */
+  private readonly checklistWaiverStates = new Map<string, {
+    open: boolean; reason: string; message: string; busy: boolean;
+  }>();
   /** PR media previews (docs/PR-MEDIA.md): one object URL per capture,
    * fetched once per pairing with the token, and one preview node per
    * surface so a re-render never restarts a playing clip. */
@@ -1766,14 +1771,19 @@ export class BoardView {
   ): HTMLElement {
     const node = el('section', 'board-checklist');
     node.dataset.checklistSource = view.source;
+    this.nextRegionId += 1;
+    const titleId = `board-checklist-title-${this.nextRegionId}`;
+    node.setAttribute('aria-labelledby', titleId);
     const head = el('div', 'board-checklist__head');
-    head.append(el('span', 'board-checklist__title', view.source === 'review' && view.headSha !== null
-      ? `Game test checklist · frozen at ${view.headSha.slice(0, 12)}`
-      : 'Game test checklist · planned'));
+    const title = el('h3', 'board-checklist__title', view.source === 'review' && view.headSha !== null
+      ? `Game test checklist · commit ${view.headSha.slice(0, 12)}`
+      : 'Game test checklist · planned');
+    title.id = titleId;
+    head.append(title);
     node.append(head);
 
     const changed = el('div', 'board-checklist__changed');
-    changed.append(el('div', 'board-checklist__heading', 'What changed'));
+    changed.append(el('h4', 'board-checklist__heading', 'What changed'));
     if (view.changed.title !== null) changed.append(el('div', '', view.changed.title));
     if (view.changed.planName !== null) changed.append(el('div', 'lbl', `Plan: ${view.changed.planName}`));
     if (view.changed.goal !== null) changed.append(el('div', '', view.changed.goal));
@@ -1784,18 +1794,26 @@ export class BoardView {
       changed.append(el('div', 'lbl', `${area.label} (${area.count})${paths}`));
     }
     if (view.changed.areas.length === 0) {
-      changed.append(el('div', 'lbl', 'Areas are decided at review from the frozen diff.'));
+      changed.append(el('div', 'lbl', 'Areas are decided when the review starts, from the commits in this change.'));
     }
     node.append(changed);
 
     const agent = el('div', 'board-checklist__agent');
-    agent.append(el('div', 'board-checklist__heading', 'Agent checks'));
+    agent.append(el('h4', 'board-checklist__heading', 'Agent checks'));
+    const agentStateWord = (state: string): string => state === 'passed'
+      ? 'passed'
+      : state === 'failed'
+        ? 'failed'
+        : state === 'stale'
+          ? 'needs new evidence'
+          : state === 'planned'
+            ? 'planned'
+            : 'missing';
     for (const item of view.agentItems) {
       const row = el('div', `board-checklist__item board-checklist__item--${item.state}`);
       row.dataset.checklistItem = item.id;
-      const state = item.state === 'passed' ? 'passed' : item.state === 'failed' ? 'failed' : item.state === 'stale' ? 'stale' : item.state === 'planned' ? 'planned' : 'missing';
       row.append(
-        el('span', `board-checklist__state board-checklist__state--${state}`, state),
+        el('span', `board-checklist__state board-checklist__state--${item.state}`, agentStateWord(item.state)),
         el('span', 'board-checklist__label', `${item.label}${item.required ? '' : ' (optional)'}`),
       );
       if (item.detail !== undefined) row.append(el('span', 'lbl board-checklist__detail', item.detail));
@@ -1805,51 +1823,112 @@ export class BoardView {
     node.append(agent);
 
     const owner = el('div', 'board-checklist__owner');
-    owner.append(el('div', 'board-checklist__heading', 'Owner checks (you)'));
+    owner.append(el('h4', 'board-checklist__heading', 'Owner checks (you)'));
     for (const item of view.ownerItems) {
       const row = el('div', `board-checklist__item board-checklist__item--${item.state}`);
       row.dataset.checklistItem = item.id;
-      const state = item.state === 'waived' ? 'waived' : item.state === 'failed' ? 'not allowed' : item.state === 'planned' ? 'planned' : 'waits for you';
+      const ownerStateWord = item.state === 'waived'
+        ? 'waived by you'
+        : item.state === 'failed'
+          ? 'an agent tried to tick this'
+          : item.state === 'planned'
+            ? 'planned'
+            : 'waits for you';
       row.append(
-        el('span', `board-checklist__state board-checklist__state--${item.state}`, state),
+        el('span', `board-checklist__state board-checklist__state--${item.state}`, ownerStateWord),
         el('span', 'board-checklist__label', `${item.label}${item.required ? '' : ' (optional)'}`),
       );
       if (item.detail !== undefined) row.append(el('span', 'lbl board-checklist__detail', item.detail));
       if (options.waive && item.state === 'pending' && this.boardClient !== null) {
         const client = this.boardClient;
+        const key = `${options.jobId}\n${item.id}`;
+        let state = this.checklistWaiverStates.get(key);
+        if (state === undefined) {
+          state = { open: false, reason: '', message: '', busy: false };
+          this.checklistWaiverStates.set(key, state);
+        }
+        const current = state;
         const button = el('button', 'board-checklist__waive', 'Waive');
         button.type = 'button';
         button.dataset.focusKey = `checklist-waive:${options.jobId}:${item.id}`;
+        button.dataset.ownerFocusKey = `checklist-waive:${options.jobId}:${item.id}`;
         button.setAttribute('aria-label', `Waive owner check: ${item.label}`);
+        button.setAttribute('aria-expanded', String(current.open));
+        button.hidden = current.open;
         const form = el('div', 'board-checklist__waive-form');
-        form.hidden = true;
-        const input = el('input', 'board-checklist__waive-reason');
+        form.hidden = !current.open;
+        const input = el('input', 'board-checklist__waive-reason') as HTMLInputElement;
         input.type = 'text';
         input.placeholder = 'Why are you waiving this check?';
         input.maxLength = 500;
+        input.value = current.reason;
         input.setAttribute('aria-label', `Reason for waiving ${item.label}`);
-        const confirm = el('button', 'board-checklist__waive-confirm', 'Record waiver');
+        input.dataset.focusKey = `checklist-reason:${options.jobId}:${item.id}`;
+        input.dataset.ownerFocusKey = `checklist-reason:${options.jobId}:${item.id}`;
+        const confirm = el('button', 'board-checklist__waive-confirm', current.busy ? 'Recording…' : 'Record waiver') as HTMLButtonElement;
         confirm.type = 'button';
-        const message = el('span', 'lbl board-checklist__waive-message');
+        confirm.disabled = current.busy;
+        confirm.setAttribute('aria-disabled', String(current.busy));
+        confirm.dataset.focusKey = `checklist-confirm:${options.jobId}:${item.id}`;
+        confirm.dataset.ownerFocusKey = `checklist-confirm:${options.jobId}:${item.id}`;
+        const message = el('span', 'lbl board-checklist__waive-message', current.message);
+        message.setAttribute('role', 'status');
+        message.setAttribute('aria-live', 'polite');
         button.addEventListener('click', () => {
-          form.hidden = false;
+          current.open = true;
           button.hidden = true;
+          button.setAttribute('aria-expanded', 'true');
+          form.hidden = false;
           input.focus();
         });
+        input.addEventListener('input', () => { current.reason = input.value; });
         confirm.addEventListener('click', () => {
-          const reason = input.value.trim();
+          if (current.busy) return;
+          const reason = current.reason.trim();
           if (reason === '') {
-            message.textContent = 'A waiver needs a reason.';
+            current.message = 'A waiver needs a reason.';
+            message.textContent = current.message;
             input.focus();
             return;
           }
+          current.busy = true;
+          current.message = 'Recording…';
+          confirm.disabled = true;
           confirm.setAttribute('aria-disabled', 'true');
-          message.textContent = 'Recording…';
+          confirm.textContent = 'Recording…';
+          message.textContent = current.message;
           void client.waiveTestChecklist(options.jobId, item.id, reason).then(
-            () => { void client.refetchSnapshot(); },
+            () => {
+              current.open = false;
+              current.reason = '';
+              current.busy = false;
+              current.message = '';
+              void client.refetchSnapshot().then(
+                () => {
+                  if (this.checklistWaiverStates.get(key) === current) this.checklistWaiverStates.delete(key);
+                },
+                () => {
+                  // The waiver was recorded; a failed refresh is named in the
+                  // form so the owner knows to reload rather than retry.
+                  current.open = true;
+                  current.busy = false;
+                  current.message = 'Saved; the board could not refresh — reload to see it.';
+                  this.checklistWaiverStates.set(key, current);
+                  if (this.snapshot !== null) this.renderSnapshot(this.snapshot);
+                },
+              );
+            },
             (error: unknown) => {
-              confirm.removeAttribute('aria-disabled');
-              message.textContent = error instanceof Error ? error.message : 'The waiver was not recorded.';
+              current.busy = false;
+              current.message = error instanceof BoardApiError
+                ? `Not recorded — ${error.detail ?? 'the server refused the waiver'}.`
+                : 'Not recorded — the waiver could not be saved; try again.';
+              if (this.checklistWaiverStates.get(key) === current) {
+                confirm.disabled = false;
+                confirm.setAttribute('aria-disabled', 'false');
+                confirm.textContent = 'Record waiver';
+                message.textContent = current.message;
+              }
             },
           );
         });

@@ -296,12 +296,20 @@ approving the build. Software plans reject a heist `profile`.
 
 Game review lenses use the `reviewer` profile by default. A per-lens override
 may name any configured profile, and is validated at config load against the
-game lens ids and `[profiles.*]`:
+game lens ids (`blind`, `verification`, `correctness`, `sim`, `consistency`,
+`performance`, `frames`, `words`, `rulings`, `balance`, `sound`, `input`) and
+`[profiles.*]`. Write it either inline or as a `[game_dev.lens_profiles]`
+table; a config regeneration preserves an active one:
 
 ```toml
 [game_dev]
 repos = ["my-game"]
 lens_profiles = { frames = "art-reviewer", sound = "audio-reviewer" }
+
+# Or the table form:
+# [game_dev.lens_profiles]
+# frames = "art-reviewer"
+# sound = "audio-reviewer"
 
 [profiles.art-reviewer]
 runtime = "claude-code"
@@ -312,6 +320,7 @@ runtime = "pi"
 model = "my-provider/my-model"
 ```
 
+Lenses without an override inherit the `reviewer` profile's runtime/model.
 The lens models are resolved once at review preflight/freeze and frozen with
 the round; a profile, model or lens pack change after freeze refuses reuse
 with a named error that a new review is required. Unknown lenses, unknown
@@ -596,7 +605,9 @@ default = "default"
 # Game-development repositories, by managed_repos name. Empty (the default) means every repository is software.
 # Game mode adds the game build playbook, game planning template, task profiles, the game test checklist
 # and the game review lenses. It is never inferred from files or models. Optional per-lens review models
-# are named in a lens_profiles table mapping a game lens id (frames, sound, ...) to a task profile name.
+# are named in a lens_profiles table mapping a game lens id (frames, sound, ...) to a task profile name:
+#   [game_dev.lens_profiles]
+#   frames = "art-reviewer"
 # For example, with a managed repository named my-game:
 # repos = ["my-game"]
 
@@ -1226,7 +1237,6 @@ example.
 | Invalid task profile | `profiles.designer.runtime` / `model` / `thinking_level` names the missing or invalid field and its valid values |
 | Unknown game-dev/profile key | `unknown key` names the unsupported field in `[game_dev]` or `[profiles.<name>]` |
 | Unknown game review lens/profile | `game_dev.lens_profiles.<lens>` names the unknown lens or the missing `[profiles.<name>]` |
-| Bad `[[test_check]]` item | `GameChecklistConfigError` names the item key and why it is refused |
 | Invalid profile name | `profile name` names the allowed lowercase/underscore/dash form |
 | Empty required string | `auth.token must not be empty` |
 | Unknown runtime id | `unknown runtime \`x\` (valid runtimes: pi, claude-code)` |

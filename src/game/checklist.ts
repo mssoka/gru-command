@@ -36,7 +36,7 @@ export const JOB_TEST_CHECKLIST_WAIVER_EVENT = 'job.test-checklist.waiver';
 /** The one versioned generic game-mechanics resource (issue #746). Its bytes
  * are integrity-pinned like the Perkins policy; a missing or edited resource
  * refuses loudly instead of silently changing what the checklist asks. */
-export const GAME_CHECKLIST_RESOURCE_SHA256 = 'b4bb5c7a8aa60af090632b16c97d55365d4e67bd75f5b314e7a0ba09f29be4ac';
+export const GAME_CHECKLIST_RESOURCE_SHA256 = '2c6c3999a7dc0fb5dd372ea5ad6e6d25548232f194a6f4e3821e9caa23cf7564';
 export const GAME_CHECKLIST_PRODUCT_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 export const GAME_CHECKLIST_RESOURCE_FILE = join(GAME_CHECKLIST_PRODUCT_ROOT, 'resources', 'game-dev', 'checklist.json');
 
@@ -86,6 +86,13 @@ const RESOURCE_ID = /^[a-z0-9][a-z0-9-]{0,31}$/u;
 function sha256(bytes: string): string {
   return createHash('sha256').update(bytes).digest('hex');
 }
+
+const byCodeUnit = (left: string, right: string): number => (left < right ? -1 : left > right ? 1 : 0);
+const clip = (value: string, max: number): string => {
+  const points = [...value];
+  if (points.length <= max) return value;
+  return max <= 1 ? points.slice(0, Math.max(1, max)).join('') : `${points.slice(0, max - 1).join('')}…`;
+};
 
 function resourceObject(value: unknown, what: string): Record<string, unknown> {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) {
@@ -299,6 +306,9 @@ export interface TestChecklistEvidencePayload {
 export interface TestChecklistWaiverPayload {
   readonly itemId: string;
   readonly reason: string;
+  /** The checklist head the waiver was given for; null for a planned
+   * checklist before any review head. A waiver never carries to a new head. */
+  readonly headSha?: string | null;
   readonly actor: 'owner';
 }
 
@@ -364,7 +374,7 @@ export function plannedChecklistSeed(input: {
     goal,
     planName,
     verify,
-    requirementIds: [...requirementIds].sort(),
+    requirementIds: [...requirementIds].sort(byCodeUnit),
   };
 }
 
@@ -390,13 +400,81 @@ function genericItemToChecklist(item: GameChecklistResourceItem): TestChecklistI
   };
 }
 
+/** Cap the combined repo + generic list at CHECKLIST_MAX_ITEMS without
+ * ever dropping a required generic default (`gc-full-check`), deterministically. */
+function capChecklistItems(
+  repo: readonly TestChecklistItem[],
+  generic: readonly TestChecklistItem[],
+): readonly TestChecklistItem[] {
+  const combined = [...repo, ...generic];
+  if (combined.length <= CHECKLIST_MAX_ITEMS) return combined;
+  const keep = new Set<string>(generic.map((item) => item.id));
+  if (repo.some((item) => item.id === 'gc-full-check')) keep.add('gc-full-check');
+  for (const item of repo) {
+    if (keep.size >= CHECKLIST_MAX_ITEMS) break;
+    keep.add(item.id);
+  }
+  return combined.filter((item) => keep.has(item.id)).slice(0, CHECKLIST_MAX_ITEMS);
+}
+
+function allRepoItemIds(manifest: WorktreeManifest): ReadonlySet<string> {
+  return new Set((manifest.testChecks ?? []).map((item) => item.id));
+}
+
 function orderedItems(manifest: WorktreeManifest, resource: GameChecklistResource): readonly TestChecklistItem[] {
-  const repoItems = [...(manifest.testChecks ?? [])].sort((left, right) => left.id.localeCompare(right.id));
-  const repoIds = new Set(repoItems.map((item) => item.id));
+  const repoItems = [...(manifest.testChecks ?? [])].sort((left, right) => byCodeUnit(left.id, right.id));
+  const repoIds = allRepoItemIds(manifest);
   const generic = [...resource.items]
     .filter((item) => !repoIds.has(item.id))
-    .sort((left, right) => left.id.localeCompare(right.id));
-  return [...repoItems.map(manifestItemToChecklist), ...generic.map(genericItemToChecklist)];
+    .sort((left, right) => byCodeUnit(left.id, right.id));
+  return capChecklistItems(repoItems.map(manifestItemToChecklist), generic.map(genericItemToChecklist));
+}
+
+function fitChecklistPayload(payload: TestChecklistPayload, context: string): TestChecklistPayload {
+  const size = (value: TestChecklistPayload): number => Buffer.byteLength(JSON.stringify(value), 'utf8');
+  if (size(payload) <= CHECKLIST_EVENT_MAX_BYTES) return payload;
+  const steps: readonly {
+    readonly label: number; readonly areaPaths: number; readonly path: number;
+    readonly title: number; readonly goal: number | null; readonly planName: number;
+    readonly verifyMax: number; readonly verifyLength: number; readonly requirements: number;
+  }[] = [
+    { label: 100, areaPaths: 8, path: 160, title: 160, goal: 240, planName: 160, verifyMax: 4, verifyLength: 160, requirements: 64 },
+    { label: 80, areaPaths: 4, path: 120, title: 120, goal: 160, planName: 120, verifyMax: 2, verifyLength: 120, requirements: 32 },
+    { label: 60, areaPaths: 2, path: 80, title: 100, goal: 100, planName: 100, verifyMax: 1, verifyLength: 80, requirements: 16 },
+    { label: 40, areaPaths: 0, path: 40, title: 80, goal: null, planName: 80, verifyMax: 0, verifyLength: 40, requirements: 8 },
+  ];
+  for (const step of steps) {
+    const candidate: TestChecklistPayload = {
+      ...payload,
+      plannedChanged: {
+        ...payload.plannedChanged,
+        title: payload.plannedChanged.title === null ? null : clip(payload.plannedChanged.title, step.title),
+        goal: payload.plannedChanged.goal === null || step.goal === null ? null : clip(payload.plannedChanged.goal, step.goal),
+        planName: payload.plannedChanged.planName === null ? null : clip(payload.plannedChanged.planName, step.planName),
+        verify: payload.plannedChanged.verify.slice(0, step.verifyMax).map((entry) => clip(entry, step.verifyLength)),
+        requirementIds: payload.plannedChanged.requirementIds.slice(0, step.requirements),
+      },
+      areas: payload.areas.map((area) => ({
+        ...area,
+        paths: area.paths.slice(0, step.areaPaths).map((path) => clip(path, step.path)),
+      })),
+      items: payload.items.map((item) => ({ ...item, label: clip(item.label, step.label) })),
+    };
+    if (size(candidate) <= CHECKLIST_EVENT_MAX_BYTES) return candidate;
+  }
+  throw new GameChecklistError(
+    'checklist_event_too_large',
+    `${context} exceeds ${CHECKLIST_EVENT_MAX_BYTES} bytes even after bounding labels/areas; shorten the repository test_check labels`,
+    413,
+  );
+}
+
+/** Enforce the 16 KiB checklist event bound before every append. */
+export function assertChecklistEventSize(payload: unknown, context = 'test checklist record'): void {
+  const bytes = Buffer.byteLength(JSON.stringify(payload), 'utf8');
+  if (bytes > CHECKLIST_EVENT_MAX_BYTES) {
+    throw new GameChecklistError('checklist_event_too_large', `${context} is ${bytes} bytes, past the ${CHECKLIST_EVENT_MAX_BYTES}-byte limit`, 413);
+  }
 }
 
 /** The planned checklist seeded at game job creation/handoff. Software mode
@@ -410,14 +488,14 @@ export function plannedChecklist(input: {
   if (input.mode !== 'game') return null;
   const resource = input.resource ?? gameChecklistResource();
   const manifest = input.manifest ?? { links: [], copies: [], setup: [], verify: {}, gate: { full: 'ci' }, review: { carry: true, docs: [] } };
-  return {
+  return fitChecklistPayload({
     version: 1,
     source: 'plan',
     headSha: null,
     plannedChanged: input.seed,
     areas: [],
     items: orderedItems(manifest, resource),
-  };
+  }, 'planned test checklist');
 }
 
 function areaForPath(path: string, resource: GameChecklistResource): { id: string; label: string } {
@@ -449,7 +527,7 @@ export function deriveFrozenChecklist(input: {
     throw new GameChecklistError('checklist_head_invalid', `checklist freeze needs a full commit sha, got ${JSON.stringify(input.headSha)}`, 500);
   }
   const resource = input.resource ?? gameChecklistResource();
-  const changed = [...new Set(input.changedFiles.filter((path) => typeof path === 'string' && path !== ''))].sort();
+  const changed = [...new Set(input.changedFiles.filter((path) => typeof path === 'string' && path !== ''))].sort(byCodeUnit);
   const byArea = new Map<string, { label: string; paths: string[]; count: number }>();
   for (const path of changed) {
     const area = areaForPath(path, resource);
@@ -465,22 +543,24 @@ export function deriveFrozenChecklist(input: {
   const touchedAreas = new Set(areas.map((area) => area.id));
   const repoItems = [...(input.manifest.testChecks ?? [])]
     .filter((item) => itemMatches(item, changed))
-    .sort((left, right) => left.id.localeCompare(right.id));
-  const repoIds = new Set(repoItems.map((item) => item.id));
+    .sort((left, right) => byCodeUnit(left.id, right.id));
+  // Repo override semantics are the same planned and frozen: a repo item id
+  // always owns that id, even when its paths did not match this diff.
+  const repoIds = allRepoItemIds(input.manifest);
   const generic = [...resource.items]
     .filter((item) => !repoIds.has(item.id))
     .filter((item) => item.areas.includes('*') || item.areas.some((area) => touchedAreas.has(area)))
-    .sort((left, right) => left.id.localeCompare(right.id))
+    .sort((left, right) => byCodeUnit(left.id, right.id))
     .map(genericItemToChecklist);
-  const items = [...repoItems.map(manifestItemToChecklist), ...generic].slice(0, CHECKLIST_MAX_ITEMS);
-  return {
+  const items = capChecklistItems(repoItems.map(manifestItemToChecklist), generic);
+  return fitChecklistPayload({
     version: 1,
     source: 'review',
     headSha: input.headSha,
     plannedChanged: input.seed,
     areas,
     items,
-  };
+  }, 'frozen test checklist');
 }
 
 function recordOf(value: unknown): Record<string, unknown> | null {
@@ -621,13 +701,32 @@ export function parseEvidenceEvent(payload: unknown, jobId: string): TestCheckli
     return raw;
   };
   const verifyScope = optionalText('verifyScope', 32);
-  if (verifyScope !== undefined && !/^[a-z0-9][a-z0-9_-]{0,31}$/u.test(verifyScope)) {
+  if (verifyScope !== undefined && verifyScope !== '' && !/^[a-z0-9][a-z0-9_-]{0,31}$/u.test(verifyScope)) {
     throw new GameChecklistError('checklist_record_invalid', `job "${jobId}" has a malformed checklist evidence verify scope`, 500);
   }
   const runId = optionalText('runId', 120);
   const mediaId = optionalText('mediaId', 120);
   const url = optionalText('url', 2_000);
   const note = optionalText('note', CHECKLIST_EVIDENCE_NOTE_MAX);
+  const requireText = (value: string | undefined, field: string): string => {
+    if (value === undefined || value.trim() === '') {
+      throw new GameChecklistError('checklist_record_invalid', `job "${jobId}" has a malformed checklist evidence record: ${field} is required for kind ${kind}`, 500);
+    }
+    return value;
+  };
+  if (kind === 'verify') {
+    requireText(verifyScope, 'verifyScope');
+    requireText(runId, 'runId');
+  } else if (kind === 'capture') {
+    requireText(mediaId, 'mediaId');
+  } else if (kind === 'link') {
+    const target = requireText(url, 'url');
+    if (!/^https?:\/\//u.test(target)) {
+      throw new GameChecklistError('checklist_record_invalid', `job "${jobId}" has a malformed checklist evidence url`, 500);
+    }
+  } else if (kind === 'note') {
+    requireText(note, 'note');
+  }
   const parsed: TestChecklistEvidencePayload = {
     itemId,
     kind,
@@ -656,7 +755,14 @@ export function parseWaiverEvent(payload: unknown, jobId: string): TestChecklist
     throw new GameChecklistError('checklist_record_invalid', `job "${jobId}" has a malformed checklist waiver reason`, 500);
   }
   if (record['actor'] !== 'owner') throw new GameChecklistError('checklist_record_invalid', `job "${jobId}" has a checklist waiver not written by the owner`, 500);
-  return { itemId, reason, actor: 'owner' };
+  const headRaw = record['headSha'];
+  if (headRaw !== undefined && headRaw !== null && (typeof headRaw !== 'string' || !FULL_SHA.test(headRaw))) {
+    throw new GameChecklistError('checklist_record_invalid', `job "${jobId}" has a malformed checklist waiver head`, 500);
+  }
+  return {
+    itemId, reason, actor: 'owner',
+    ...(headRaw === undefined ? {} : { headSha: headRaw as string | null }),
+  };
 }
 
 export interface ChecklistEventSet {
@@ -679,7 +785,7 @@ export function evidenceDetail(payload: TestChecklistEvidencePayload): string {
           ? 'CI'
           : payload.note ?? 'note';
   const suffix = payload.note !== undefined && payload.note !== '' && payload.kind !== 'note' ? ` — ${payload.note}` : '';
-  return `${payload.outcome === 'passed' ? 'passed' : 'failed'}: ${shownText(pointer, 180)}${payload.kind === 'note' && payload.note !== undefined ? ` — ${shownText(payload.note, 180)}` : shownText(suffix, 180)}`;
+  return `${payload.outcome === 'passed' ? 'passed' : 'failed'}: ${shownText(pointer, 180)}${suffix === '' ? '' : shownText(suffix, 180)}`;
 }
 
 /** Turn a stored checklist plus its evidence/waiver events into the bounded
@@ -704,7 +810,6 @@ export function evaluateChecklist(
   }
   const agentItems: TestChecklistItemView[] = [];
   const ownerItems: TestChecklistItemView[] = [];
-  const items = new Map(payload.items.map((item) => [item.id, item]));
   for (const item of payload.items) {
     const evidence = newestEvidence.get(item.id)?.payload ?? null;
     const waiver = newestWaiver.get(item.id)?.payload ?? null;
@@ -714,7 +819,7 @@ export function evaluateChecklist(
           id: item.id, label: item.label, required: item.required, ownerOnly: true, evidence: item.evidence,
           state: 'failed', detail: 'agent cannot tick an owner check — the owner decides or waives it',
         });
-      } else if (waiver !== null) {
+      } else if (waiver !== null && (head === null || waiver.headSha === undefined || waiver.headSha === null || waiver.headSha === head)) {
         ownerItems.push({
           id: item.id, label: item.label, required: item.required, ownerOnly: true, evidence: item.evidence,
           state: 'waived', detail: `waived by owner — ${shownText(waiver.reason, 180)}`,
@@ -723,7 +828,9 @@ export function evaluateChecklist(
         ownerItems.push({
           id: item.id, label: item.label, required: item.required, ownerOnly: true, evidence: item.evidence,
           state: payload.source === 'plan' ? 'planned' : 'pending',
-          detail: payload.source === 'plan' ? 'planned — you check this before merge' : 'waits for you',
+          detail: waiver !== null
+            ? 'the earlier waiver was for another commit — ask the owner to waive this one again'
+            : payload.source === 'plan' ? 'planned — you check this before merge' : 'waits for you',
         });
       }
       continue;
@@ -742,7 +849,7 @@ export function evaluateChecklist(
     if (head !== null && evidence.headSha !== head) {
       agentItems.push({
         id: item.id, label: item.label, required: item.required, ownerOnly: false, evidence: item.evidence,
-        state: 'stale', detail: `stale evidence: recorded at ${evidence.headSha.slice(0, 12)}, not ${head.slice(0, 12)}`,
+        state: 'stale', detail: `evidence was recorded at ${evidence.headSha.slice(0, 12)}; this review is at ${head.slice(0, 12)} — record fresh evidence for this commit`,
       });
       continue;
     }
@@ -762,9 +869,9 @@ export function evaluateChecklist(
   }
   const counts: TestChecklistCountsView = {
     agentRequired: agentItems.filter((item) => item.required).length,
-    agentPassed: agentItems.filter((item) => item.state === 'passed').length,
-    agentFailed: agentItems.filter((item) => item.state === 'failed').length,
-    agentMissing: agentItems.filter((item) => item.state === 'missing' || item.state === 'stale').length,
+    agentPassed: agentItems.filter((item) => item.required && item.state === 'passed').length,
+    agentFailed: agentItems.filter((item) => item.required && item.state === 'failed').length,
+    agentMissing: agentItems.filter((item) => item.required && (item.state === 'missing' || item.state === 'stale')).length,
     ownerTotal: ownerItems.length,
     ownerWaived: ownerItems.filter((item) => item.state === 'waived').length,
     ownerPending: ownerItems.filter((item) => item.state === 'pending' || item.state === 'planned').length,
@@ -777,7 +884,6 @@ export function evaluateChecklist(
     requirementIds: payload.plannedChanged.requirementIds,
     areas: payload.areas.map((area) => ({ area: area.id, label: area.label, count: area.count, paths: area.paths })),
   };
-  void items;
   const blocked = agentItems.some((item) => item.required && item.state !== 'passed' && item.state !== 'planned') ||
     ownerItems.some((item) => item.state === 'failed');
   return {
@@ -790,6 +896,49 @@ export function evaluateChecklist(
     counts,
     blocked,
   };
+}
+
+function payloadFromChecklistView(view: TestChecklistView): TestChecklistPayload {
+  const item = (entry: TestChecklistItemView): TestChecklistItem => ({
+    id: entry.id, label: entry.label, required: entry.required, ownerOnly: entry.ownerOnly,
+    evidence: entry.evidence,
+    ...(entry.evidence.startsWith('verify:')
+      ? { verifyScope: entry.evidence.slice('verify:'.length) }
+      : {}),
+  });
+  return {
+    version: 1,
+    source: view.source,
+    headSha: view.headSha,
+    plannedChanged: {
+      title: view.changed.title,
+      goal: view.changed.goal,
+      planName: view.changed.planName,
+      verify: view.changed.verify,
+      requirementIds: view.changed.requirementIds,
+    },
+    areas: view.changed.areas.map((area) => ({ id: area.area, label: area.label, count: area.count, paths: area.paths })),
+    items: [...view.agentItems, ...view.ownerItems].map(item),
+  };
+}
+
+/** Re-evaluate a frozen checklist's item definitions and identity against
+ * live evidence/waivers at the head being reviewed (issue #746): later
+ * evidence at this head counts, evidence recorded for another head does not,
+ * and the frozen item list itself stays what was frozen. */
+export function reevaluateChecklistView(
+  frozen: TestChecklistView,
+  events: ChecklistEventSet,
+  options: { readonly headSha?: string | null } = {},
+): TestChecklistView {
+  const headSha = options.headSha !== undefined ? options.headSha : frozen.headSha;
+  return evaluateChecklist({
+    checklist: payloadFromChecklistView(frozen),
+    evidence: events.evidence,
+    waivers: events.waivers,
+    evidenceWithSeq: events.evidenceWithSeq,
+    waiversWithSeq: events.waiversWithSeq,
+  }, { headSha });
 }
 
 export interface ChecklistGateViolation {
@@ -848,20 +997,56 @@ export function checklistEventSetFromRecords(
   };
 }
 
+const CHECKLIST_HISTORY_PAGE = 256;
+const CHECKLIST_HISTORY_MAX_PAGES = 16;
+
+/** Read the newest checklist event separately from the bounded evidence /
+ * waiver history (newest per item, paged so a long evidence history cannot
+ * drop the checklist or an item's newest record). */
 export function checklistEventSetFromLedger(
   ledger: { listJobEventsByKinds(jobId: string, kinds: readonly string[], opts?: { limit?: number; beforeSeq?: number }): readonly EventRecord[]; latestJobEvent(jobId: string, kind: string): EventRecord | null },
   jobId: string,
-  options: { readonly requireChecklist?: boolean } = {},
+  options: { readonly requireChecklist?: boolean; readonly latest?: EventRecord | null } = {},
 ): ChecklistEventSet | null {
-  const latest = ledger.latestJobEvent(jobId, JOB_TEST_CHECKLIST_EVENT);
+  const latest = options.latest !== undefined ? options.latest : ledger.latestJobEvent(jobId, JOB_TEST_CHECKLIST_EVENT);
   if (latest === null) {
     if (options.requireChecklist === true) {
       throw new GameChecklistError('checklist_missing', `job "${jobId}" has no test checklist record yet`, 409);
     }
     return null;
   }
-  const records = ledger.listJobEventsByKinds(jobId, [
-    JOB_TEST_CHECKLIST_EVENT, JOB_TEST_CHECKLIST_EVIDENCE_EVENT, JOB_TEST_CHECKLIST_WAIVER_EVENT,
-  ], { limit: 256 });
-  return checklistEventSetFromRecords(jobId, records, options);
+  const checklist = parseChecklistEvent(latest.payload, jobId);
+  const neededEvidence = new Set(checklist.items.map((item) => item.id));
+  const neededWaiver = new Set(checklist.items.filter((item) => item.ownerOnly).map((item) => item.id));
+  const newestEvidence = new Map<string, { seq: number; payload: TestChecklistEvidencePayload }>();
+  const newestWaiver = new Map<string, { seq: number; payload: TestChecklistWaiverPayload }>();
+  let beforeSeq: number | undefined;
+  for (let page = 0; page < CHECKLIST_HISTORY_MAX_PAGES; page += 1) {
+    const records = ledger.listJobEventsByKinds(jobId, [
+      JOB_TEST_CHECKLIST_EVIDENCE_EVENT, JOB_TEST_CHECKLIST_WAIVER_EVENT,
+    ], { limit: CHECKLIST_HISTORY_PAGE, ...(beforeSeq === undefined ? {} : { beforeSeq }) });
+    if (records.length === 0) break;
+    for (const event of records) {
+      if (event.kind === JOB_TEST_CHECKLIST_EVIDENCE_EVENT) {
+        const payload = parseEvidenceEvent(event.payload, jobId);
+        if (!newestEvidence.has(payload.itemId)) newestEvidence.set(payload.itemId, { seq: event.seq, payload });
+      } else if (event.kind === JOB_TEST_CHECKLIST_WAIVER_EVENT) {
+        const payload = parseWaiverEvent(event.payload, jobId);
+        if (!newestWaiver.has(payload.itemId)) newestWaiver.set(payload.itemId, { seq: event.seq, payload });
+      }
+    }
+    const complete = [...neededEvidence].every((id) => newestEvidence.has(id)) &&
+      [...neededWaiver].every((id) => newestWaiver.has(id));
+    if (complete || records.length < CHECKLIST_HISTORY_PAGE) break;
+    beforeSeq = records.at(-1)!.seq;
+  }
+  const evidenceWithSeq = [...newestEvidence.values()].sort((left, right) => left.seq - right.seq);
+  const waiversWithSeq = [...newestWaiver.values()].sort((left, right) => left.seq - right.seq);
+  return {
+    checklist,
+    evidence: evidenceWithSeq.map((entry) => entry.payload),
+    waivers: waiversWithSeq.map((entry) => entry.payload),
+    evidenceWithSeq,
+    waiversWithSeq,
+  };
 }

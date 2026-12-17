@@ -23,7 +23,7 @@ import {
   type PerkinsPolicy,
 } from '../src/dispatch/perkins-review/policy.js';
 import { PerkinsWholeReview } from '../src/dispatch/perkins-review/whole.js';
-import { evaluateChecklist, type TestChecklistPayload, type TestChecklistView } from '../src/game/checklist.js';
+import { JOB_TEST_CHECKLIST_EVENT, JOB_TEST_CHECKLIST_EVIDENCE_EVENT, evaluateChecklist, type TestChecklistPayload, type TestChecklistView } from '../src/game/checklist.js';
 import { assertGameChecklistGate, GameChecklistGateError } from '../src/game/gate.js';
 import { makeFixtureRepo, type FixtureRepo } from './helpers/fixture-repo.js';
 import { fakeWholeSpawner } from './helpers/perkins-whole-double.js';
@@ -329,6 +329,10 @@ describe('Perkins game review freeze, selection, gate and recovery (#746)', () =
     expect(() => assertGameChecklistGate(checklistView('pass'), 'READY TO MERGE')).not.toThrow();
     expect(() => assertGameChecklistGate(checklistView('failed'), 'READY TO MERGE')).toThrow(/combat \(Combat rules\): failed/u);
     expect(() => assertGameChecklistGate(checklistView('ticked'), 'READY TO MERGE')).toThrow(/look \(Look at frames\): owner-ticked/u);
+    // A game round whose frozen packet is missing the checklist fails closed.
+    expect(() => assertGameChecklistGate(undefined, 'READY TO MERGE', { required: true }))
+      .toThrow(/game-test-checklist \(Game test checklist\): missing/u);
+    expect(() => assertGameChecklistGate(undefined, 'READY TO MERGE')).not.toThrow();
   });
 
   it('refuses running a game round whose frozen lens pack no longer matches the loaded policy', async () => {
@@ -341,6 +345,27 @@ describe('Perkins game review freeze, selection, gate and recovery (#746)', () =
       roundId: 'game-round', roundNumber: 1, frozenReview: frozen, movementRef: 'feature/review', noSpec: false,
     })).rejects.toThrow(/mode\/lens pack changed since freeze — a new review is required/u);
     expect(fake.calls).toHaveLength(0);
+  });
+
+  it('skips an incompatible predecessor pack and lets a fresh review run', async () => {
+    const policy = loadPerkinsPolicy();
+    const fixture = gameRepoFixture('game-fixture-recovery');
+    const current = gameFreeze({
+      ...fixture, pack: packFor(policy), checklist: checklistView('pass', fixture.target), roundId: 'current-round',
+    });
+    const prior = gameFreeze({
+      ...fixture, pack: { ...packFor(policy), id: 'older-game-pack' }, checklist: checklistView('pass', fixture.target), roundId: 'prior-round',
+    });
+    expect(() => assertFrozenModePackStable(current, prior.directory)).toThrow(/mode\/lens pack changed since freeze/u);
+    const fake = fakeWholeSpawner(temp('game-perkins-recovery-'), { childAnswer: () => '[]', specialists: [] });
+    const result = await new PerkinsWholeReview({ spawner: fake.spawner, policy }).run({
+      roundId: 'current-round', roundNumber: 2, frozenReview: current, movementRef: 'feature/review', noSpec: false,
+      recoveryDirectory: prior.directory,
+      recoveryStarts: [{ lens: 'blind', attempt: 1, originRoundId: 'prior-round' }],
+      recoverySources: [{ lens: 'blind', attempt: 1, directory: prior.directory, manifestSha256: '0'.repeat(64) }],
+    });
+    expect(result.canonicalVerdict).toBe('READY TO MERGE');
+    expect(fake.childCalls).toHaveLength(0);
   });
 
   it('freezes lens models at preflight and spawns each game lens with its frozen profile model', async () => {
@@ -362,7 +387,7 @@ describe('Perkins game review freeze, selection, gate and recovery (#746)', () =
         { lens: 'frames', profile: 'art', runtimeId: 'claude-code', model: frameModel, thinkingLevel: 'high' },
       ];
       const fake = fakeWholeSpawner(temp('game-perkins-wave-sessions-'), {
-        childAnswer: () => '[]', specialists: ['frames'], verdictOverride: 'NEEDS CHANGES', submitRetries: 0,
+        childAnswer: () => '[]', specialists: ['blind', 'verification', 'frames'], verdictOverride: 'NEEDS CHANGES', submitRetries: 0,
       });
       const wave = new WaveRunner({
         ledger,
@@ -388,6 +413,14 @@ describe('Perkins game review freeze, selection, gate and recovery (#746)', () =
       expect(child.options).toMatchObject({
         runtimeId: 'claude-code', model: 'sonnet', thinkingLevel: 'high', reviewModel: frameModel,
       });
+      // Lenses without a [game_dev] lens_profiles override inherit the
+      // reviewer/default frozen binding through the real spawn path.
+      for (const lens of ['blind', 'verification'] as const) {
+        const inherited = fake.childCalls.find((call) => call.options.reviewLens === lens)!;
+        expect(inherited.options).toMatchObject({
+          runtimeId: 'claude-code', model: 'opus', thinkingLevel: 'default', reviewModel: defaultModel,
+        });
+      }
       const manifest = JSON.parse(readFileSync(join(outcome.artifactDirectory!, 'manifest.json'), 'utf8')) as {
         lensPack?: { id: string; mode: string }; lensModels?: Array<{ lens: string | null; modelRef: string; thinkingLevel: string }>;
         reviewEvidence?: { gameChecklist?: { source: string; headSha: string; agentItems: Array<{ id: string }> } };
@@ -421,6 +454,70 @@ describe('Perkins game review freeze, selection, gate and recovery (#746)', () =
       .toThrow(/game review lens "frames" has no frozen model binding/u);
   });
 
+  it('freezes the newest evidence by ledger sequence: a newer failure beats an older pass', async () => {
+    const fixture = gameRepoFixture('game-fixture-newest');
+    const root = temp('game-perkins-newest-root-');
+    const artifacts = temp('game-perkins-newest-artifacts-');
+    const db = new LedgerDb(temp('game-perkins-newest-db-'));
+    const ledger = new LedgerApi(db.handle, { bus: new EventBus() });
+    try {
+      const port = new GitReviewPort(root, 'feature/review', fixture.target, ledger);
+      await port.createJobWorktree({ repoPath: fixture.repo.path, jobId: 'job-newest' });
+      ledger.addJob({ id: 'job-newest', repo: 'game-fixture', title: 'Newest evidence', baseBranch: 'main', briefing: 'change tick' });
+      ledger.setJobStatus('job-newest', 'working');
+      ledger.appendCustomEvent({ kind: 'job.delivered', jobId: 'job-newest', payload: { sha: 'fixture-settled' } });
+      ledger.appendCustomEvent({
+        kind: JOB_TEST_CHECKLIST_EVENT, jobId: 'job-newest',
+        payload: {
+          version: 1, source: 'plan', headSha: null,
+          plannedChanged: { title: 'Newest', goal: null, planName: null, verify: [], requirementIds: [] },
+          areas: [],
+          items: [{ id: 'gc-full-check', label: 'Full check', required: true, ownerOnly: false, evidence: 'ci' }],
+        },
+      });
+      ledger.appendCustomEvent({
+        kind: JOB_TEST_CHECKLIST_EVIDENCE_EVENT, jobId: 'job-newest',
+        payload: { itemId: 'gc-full-check', kind: 'ci', outcome: 'passed', headSha: fixture.target, actor: 'worker' },
+      });
+      ledger.appendCustomEvent({
+        kind: JOB_TEST_CHECKLIST_EVIDENCE_EVENT, jobId: 'job-newest',
+        payload: { itemId: 'gc-full-check', kind: 'ci', outcome: 'failed', headSha: fixture.target, actor: 'worker', note: 'CI failed at this head' },
+      });
+      const defaultModel = { role: 'perkins' as const, modelRef: 'opus', settings: {}, authEnv: {} };
+      const lensModels: readonly ReviewLensModelProof[] = [
+        { lens: null, profile: 'reviewer', runtimeId: 'claude-code', model: defaultModel, thinkingLevel: 'default' },
+      ];
+      const fake = fakeWholeSpawner(temp('game-perkins-newest-sessions-'), {
+        childAnswer: () => '[]', specialists: [], verdictOverride: 'READY TO MERGE', submitRetries: 0,
+      });
+      const wave = new WaveRunner({
+        ledger,
+        worktrees: port,
+        spawner: fake.spawner,
+        reviewArtifactRoot: artifacts,
+        repoModeFor: () => 'game',
+        reviewPreflight: async () => ({
+          ok: true, failures: [], reviewModel: defaultModel, reviewThinkingLevel: 'default', lensModels,
+        }),
+        reconcileReviewAgent: async () => true,
+        poster: { post: vi.fn() } as never,
+        escalate: () => {},
+        log: () => {},
+      });
+      const begun = await wave.beginRound({ jobId: 'job-newest', targetRef: fixture.target });
+      const outcome = await begun.run;
+      expect(outcome.canonicalVerdict).toBe('INCOMPLETE');
+      const manifest = JSON.parse(readFileSync(join(outcome.artifactDirectory, 'manifest.json'), 'utf8')) as {
+        reviewEvidence?: { gameChecklist?: { agentItems: Array<{ id: string; state: string }> } };
+      };
+      expect(manifest.reviewEvidence?.gameChecklist?.agentItems.find((item) => item.id === 'gc-full-check'))
+        .toMatchObject({ state: 'failed' });
+      expect(readFileSync(outcome.reportFile, 'utf8')).toContain('gc-full-check');
+    } finally {
+      db.close();
+    }
+  });
+
   it('filters cross-pack prior lens carry to the selected game catalog', async () => {
     const policy = loadPerkinsPolicy();
     const repo = makeFixtureRepo('game-fixture-prior');
@@ -450,6 +547,7 @@ describe('Perkins game review freeze, selection, gate and recovery (#746)', () =
       roundId: 'game-prior-round', repoPath: repo.path, artifactRoot: root,
       baseRef: base, targetRef: target, movementRef: 'feature/review', spec: 'change tick',
       lensPack: packFor(policy), lensModels: LENS_MODELS,
+      gameChecklist: { derive: () => checklistView('pass', target) },
     });
     const fake = fakeWholeSpawner(temp('game-perkins-prior-sessions-'), { childAnswer: () => '[]', specialists: ['blind'], verdictOverride: 'READY TO MERGE' });
     await new PerkinsWholeReview({ spawner: fake.spawner, policy }).run({

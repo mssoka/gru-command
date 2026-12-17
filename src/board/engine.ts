@@ -20,7 +20,7 @@ import type { PipelineBoardView } from '../ledger/pipeline.js';
 import type { PlanConflictSummary } from '../ledger/plans.js';
 import { ownerReadyRow, type OwnerPrView } from './owner-actions.js';
 import type { TestChecklistView } from '../game/checklist-types.js';
-import { JOB_TEST_CHECKLIST_EVENT, JOB_TEST_CHECKLIST_EVIDENCE_EVENT, JOB_TEST_CHECKLIST_WAIVER_EVENT, checklistEventSetFromRecords, evaluateChecklist } from '../game/checklist.js';
+import { checklistEventSetFromLedger, evaluateChecklist } from '../game/checklist.js';
 import { ownerPrMediaView } from '../media/publisher.js';
 import type { PrMediaConfig } from '../config.js';
 import {
@@ -1319,10 +1319,7 @@ export class BoardEngine {
       // software jobs do no extra query at all.
       let testChecklist: TestChecklistView | undefined;
       if (gameDev) {
-        const records = this.ledger.listJobEventsByKinds(job.id, [
-          JOB_TEST_CHECKLIST_EVENT, JOB_TEST_CHECKLIST_EVIDENCE_EVENT, JOB_TEST_CHECKLIST_WAIVER_EVENT,
-        ], { limit: 256 });
-        const events = checklistEventSetFromRecords(job.id, records);
+        const events = checklistEventSetFromLedger(this.ledger, job.id);
         if (events !== null) testChecklist = evaluateChecklist(events);
       }
       const view = {

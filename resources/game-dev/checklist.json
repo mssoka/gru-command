@@ -1,51 +1,148 @@
 {
   "version": 1,
-  "fallbackArea": { "id": "other", "label": "Other changes" },
+  "fallbackArea": {
+    "id": "other",
+    "label": "Other changes"
+  },
   "areas": [
     {
       "id": "sim-logic",
       "label": "Simulation and logic",
-      "paths": ["src/sim/**", "src/game/**", "src/logic/**", "src/core/**", "game/**", "sim/**"]
+      "paths": [
+        "src/sim/**",
+        "src/game/**",
+        "src/logic/**",
+        "src/core/**",
+        "game/**",
+        "sim/**",
+        "src/player/**",
+        "src/physics/**",
+        "src/world/**",
+        "src/entities/**",
+        "src/ecs/**",
+        "src/combat/**",
+        "src/ai/**",
+        "src/systems/**",
+        "src/gameplay/**",
+        "src/mechanics/**",
+        "src/scenes/**"
+      ]
     },
     {
       "id": "input",
       "label": "Input",
-      "paths": ["src/input/**", "src/controls/**", "input/**", "controls/**"]
+      "paths": [
+        "src/input/**",
+        "src/controls/**",
+        "input/**",
+        "controls/**",
+        "src/player/input/**",
+        "src/controls/**",
+        "src/input/**"
+      ]
     },
     {
       "id": "saves-state",
       "label": "Saves and state",
-      "paths": ["src/save/**", "src/saves/**", "src/state/**", "save/**", "saves/**", "**/*save*", "**/*state*"]
+      "paths": [
+        "src/save/**",
+        "src/saves/**",
+        "src/state/**",
+        "save/**",
+        "saves/**",
+        "**/*save*",
+        "**/*state*",
+        "src/persistence/**",
+        "src/progress/**",
+        "src/serialization/**"
+      ]
     },
     {
       "id": "ui-frames",
       "label": "UI and frames",
-      "paths": ["web/src/**", "ui/**", "src/ui/**", "assets/**", "art/**", "sprites/**", "textures/**", "shaders/**", "**/*.glsl", "**/*.wgsl"]
+      "paths": [
+        "web/src/**",
+        "ui/**",
+        "src/ui/**",
+        "assets/**",
+        "art/**",
+        "sprites/**",
+        "textures/**",
+        "shaders/**",
+        "**/*.glsl",
+        "**/*.wgsl",
+        "src/render/**",
+        "src/renderer/**",
+        "src/graphics/**",
+        "src/hud/**",
+        "src/menus/**",
+        "src/screens/**",
+        "src/camera/**",
+        "src/shaders/**"
+      ]
     },
     {
       "id": "audio",
       "label": "Audio",
-      "paths": ["audio/**", "sound/**", "music/**", "src/audio/**", "src/sound/**", "**/*.ogg", "**/*.wav", "**/*.mp3"]
+      "paths": [
+        "audio/**",
+        "sound/**",
+        "music/**",
+        "src/audio/**",
+        "src/sound/**",
+        "**/*.ogg",
+        "**/*.wav",
+        "**/*.mp3",
+        "assets/audio/**",
+        "assets/sound/**",
+        "assets/music/**",
+        "src/audio/**",
+        "src/music/**"
+      ]
     },
     {
       "id": "balance-config",
       "label": "Balance and config",
-      "paths": ["config/**", "data/**", "balance/**", "content/**", "**/*.json", "**/*.toml"]
+      "paths": [
+        "config/**",
+        "data/**",
+        "balance/**",
+        "content/**",
+        "**/*.json",
+        "**/*.toml",
+        "src/config/**",
+        "assets/data/**",
+        "balance/**",
+        "tuning/**"
+      ]
     },
     {
       "id": "text",
       "label": "Text",
-      "paths": ["locales/**", "i18n/**", "**/*.po", "**/*.csv", "docs/**", "**/*.md"]
+      "paths": [
+        "locales/**",
+        "i18n/**",
+        "**/*.po",
+        "**/*.csv",
+        "docs/**",
+        "**/*.md",
+        "src/text/**",
+        "src/localization/**",
+        "src/i18n/**",
+        "strings/**"
+      ]
     }
   ],
   "items": [
     {
       "id": "gc-full-check",
-      "label": "The repository's full check (verify or CI) binds this head",
+      "label": "The repository's full check (verify or CI) passed for this commit",
       "required": true,
       "ownerOnly": false,
       "evidence": "ci",
-      "areas": ["*"]
+      "areas": [
+        "*"
+      ]
     },
     {
       "id": "gc-look-frames",
@@ -53,7 +150,11 @@
       "required": true,
       "ownerOnly": true,
       "evidence": "note",
-      "areas": ["sim-logic", "input", "saves-state", "ui-frames", "balance-config", "text"]
+      "areas": [
+        "sim-logic",
+        "input",
+        "ui-frames"
+      ]
     },
     {
       "id": "gc-playtest-feel",
@@ -61,7 +162,12 @@
       "required": true,
       "ownerOnly": true,
       "evidence": "note",
-      "areas": ["sim-logic", "input", "saves-state", "balance-config"]
+      "areas": [
+        "sim-logic",
+        "input",
+        "saves-state",
+        "balance-config"
+      ]
     },
     {
       "id": "gc-listen",
@@ -69,7 +175,9 @@
       "required": true,
       "ownerOnly": true,
       "evidence": "note",
-      "areas": ["audio"]
+      "areas": [
+        "audio"
+      ]
     }
   ]
 }

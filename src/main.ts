@@ -2189,6 +2189,7 @@ async function main(): Promise<number> {
     config,
     ledger,
     worktrees: worktreeManager,
+    jobTokens,
     // A slim lane gets its setup back before its verification runs (#427);
     // the run's cancellation ends its setup.
     ensureReady: laneHooks.beforeVerification,

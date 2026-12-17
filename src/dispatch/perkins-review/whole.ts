@@ -16,6 +16,7 @@ import { readFrozenEvidenceBytes, renderEvidencePromptSection } from '../../revi
 import { finalAssistantText } from './session-output.js';
 import { REVIEW_TOOL_ERROR_MAX_BYTES, REVIEW_TOOL_TEXT_MAX_BYTES } from '../../runtime/review-mcp-bridge.js';
 import { renderChecklistSummary } from '../../game/checklist-render.js';
+import type { TestChecklistView } from '../../game/checklist-types.js';
 import { GameChecklistGateError, gameChecklistGateViolations } from '../../game/gate.js';
 import { PERKINS_FINDING_SOURCES, lensBrief, lensesForMode, type PerkinsFindingSource, type PerkinsLens, type PerkinsPolicy, type ReviewLensMode } from './policy.js';
 import { WORDING_MAX_CHANGES, WORDING_MAX_PATH_BYTES, WORDING_MAX_STRING_BYTES } from '../low-risk.js';
@@ -204,6 +205,9 @@ export interface PerkinsWholeReviewOptions {
 
 export interface RunWholeReviewInput {
   readonly roundId: string;
+  /** Live checklist evaluator for game rounds (frozen definitions, current
+   * evidence/waivers); absent for software and fixtures. */
+  readonly liveChecklist?: () => TestChecklistView | undefined;
   readonly roundNumber: number;
   readonly frozenReview: FrozenReview;
   readonly movementRef: string;
@@ -525,6 +529,9 @@ interface SubmissionValidationContext {
   readonly deliveredLensFindings: ReadonlyMap<PerkinsLens, ReadonlyMap<string, ReadonlySet<string>>>;
   /** The selected pack's lens catalog for clean-claim scope wording. */
   readonly lensCatalog: readonly PerkinsLens[];
+  /** Issue #746: live checklist view (frozen items, live evidence/waivers
+   * at the reviewed head). Software rounds return undefined with no read. */
+  readonly liveChecklist?: () => TestChecklistView | undefined;
 }
 
 interface SubmissionValidationSuccess {
@@ -1474,18 +1481,50 @@ export class PerkinsWholeReview {
     const sessionFiles = new Set<string>();
     const failureLog = new Map<string, SpecialistAttemptFailure[]>();
     let specialistsStarted = 0;
-    if (input.recoveryStarts !== undefined ||
-      (input.recoveryDirectory !== undefined && compatibleReviewIdentity(review, input.recoveryDirectory))) {
+    // A predecessor frozen under another mode/lens pack or model binding is
+    // not reusable lineage: drop the recovery offer and let a fresh review
+    // run instead of aborting every later round.
+    let recoveryDirectory = input.recoveryDirectory;
+    let recoveryStarts = input.recoveryStarts;
+    let recoverySources = input.recoverySources;
+    if (recoveryDirectory !== undefined && recoveryDirectory !== review.directory) {
+      try {
+        assertFrozenModePackStable(review, recoveryDirectory);
+      } catch {
+        recoveryDirectory = undefined;
+        recoveryStarts = undefined;
+        recoverySources = undefined;
+      }
+    }
+    if (recoverySources !== undefined) {
+      let stable = true;
+      for (const entry of recoverySources) {
+        if (entry.directory === review.directory) continue;
+        try {
+          assertFrozenModePackStable(review, entry.directory);
+        } catch {
+          stable = false;
+          break;
+        }
+      }
+      if (!stable) {
+        recoveryDirectory = undefined;
+        recoveryStarts = undefined;
+        recoverySources = undefined;
+      }
+    }
+    if (recoveryStarts !== undefined ||
+      (recoveryDirectory !== undefined && compatibleReviewIdentity(review, recoveryDirectory))) {
       let restored: ReturnType<typeof readSpecialistCheckpoints>;
-      const settlementDigests = input.recoverySources !== undefined
-        ? new Map(input.recoverySources.filter((entry) => entry.sha256 !== undefined)
+      const settlementDigests = recoverySources !== undefined
+        ? new Map(recoverySources.filter((entry) => entry.sha256 !== undefined)
           .map((entry) => [`${entry.lens}-${entry.attempt}`, entry.sha256!]))
         : input.recoverySettlements === undefined ? undefined
           : new Map(input.recoverySettlements.map((entry) => [`${entry.lens}-${entry.attempt}`, entry.sha256]));
-      const directories = input.recoverySources === undefined ? undefined
-        : new Map(input.recoverySources.map((entry) => [`${entry.lens}-${entry.attempt}`, entry.directory]));
-      if (input.recoverySources !== undefined) {
-        for (const entry of input.recoverySources) {
+      const directories = recoverySources === undefined ? undefined
+        : new Map(recoverySources.map((entry) => [`${entry.lens}-${entry.attempt}`, entry.directory]));
+      if (recoverySources !== undefined) {
+        for (const entry of recoverySources) {
           if (entry.directory === review.directory) continue;
           assertFrozenModePackStable(review, entry.directory);
           if (!compatibleReviewIdentity(review, entry.directory, entry.manifestSha256)) {
@@ -1493,24 +1532,24 @@ export class PerkinsWholeReview {
           }
         }
       }
-      if (directories !== undefined && (directories.size !== input.recoverySources!.length ||
-        input.recoveryStarts === undefined || directories.size !== input.recoveryStarts.length ||
-        input.recoveryStarts.some((entry) => !directories.has(`${entry.lens}-${entry.attempt}`)))) {
+      if (directories !== undefined && (directories.size !== recoverySources!.length ||
+        recoveryStarts === undefined || directories.size !== recoveryStarts.length ||
+        recoveryStarts.some((entry) => !directories.has(`${entry.lens}-${entry.attempt}`)))) {
         throw new Error('recovered specialist source mapping does not match charged starts');
       }
       try {
-        restored = input.recoveryDirectory !== undefined && compatibleReviewIdentity(review, input.recoveryDirectory)
-          ? readSpecialistCheckpoints(input.recoveryDirectory, catalog, settlementDigests, directories,
-            input.recoveryStarts?.map((entry) => `${entry.lens}-${entry.attempt}`))
+        restored = recoveryDirectory !== undefined && compatibleReviewIdentity(review, recoveryDirectory)
+          ? readSpecialistCheckpoints(recoveryDirectory, catalog, settlementDigests, directories,
+            recoveryStarts?.map((entry) => `${entry.lens}-${entry.attempt}`))
           : { started: 0, attempts: new Map(), results: [], envelopes: new Map() };
       } catch {
         restored = { started: 0, attempts: new Map(), results: [], envelopes: new Map() };
       }
-      if (input.recoveryStarts !== undefined) {
+      if (recoveryStarts !== undefined) {
         const fromLedger = new Map<string, number>();
-        for (const entry of input.recoveryStarts) {
+        for (const entry of recoveryStarts) {
           if (!catalog.includes(entry.lens) || entry.attempt !== (fromLedger.get(entry.lens) ?? 0) + 1 ||
-            input.recoveryStarts.length > MAX_SPECIALISTS_PER_ROUND) {
+            recoveryStarts.length > MAX_SPECIALISTS_PER_ROUND) {
             throw new Error('ledger recovery attempt budget is invalid');
           }
           fromLedger.set(entry.lens, entry.attempt);
@@ -1518,7 +1557,7 @@ export class PerkinsWholeReview {
         if (JSON.stringify([...fromLedger].sort()) !== JSON.stringify([...restored.attempts].sort())) {
           // Missing/tampered checkpoint: no output is credited, but every
           // independently logged start remains charged across future rounds.
-          restored = { started: input.recoveryStarts.length, attempts: fromLedger, results: [], envelopes: new Map() };
+          restored = { started: recoveryStarts.length, attempts: fromLedger, results: [], envelopes: new Map() };
         }
       }
       specialistsStarted = restored.started;
@@ -1528,11 +1567,11 @@ export class PerkinsWholeReview {
       for (const [lens, count] of restored.attempts) {
         for (let attempt = 1; attempt <= count; attempt += 1) {
           const stem = `${lens}-${attempt}`;
-          const originRoundId = input.recoveryStarts?.find((entry) =>
+          const originRoundId = recoveryStarts?.find((entry) =>
             entry.lens === lens && entry.attempt === attempt)?.originRoundId;
           this.recordSpecialistStart(lens as PerkinsLens, attempt as 1 | 2, originRoundId);
           let startBytes: string;
-          const sourceDirectory = directories?.get(stem) ?? input.recoveryDirectory ?? review.directory;
+          const sourceDirectory = directories?.get(stem) ?? recoveryDirectory ?? review.directory;
           try {
             const sourceBytes = readReviewCheckpoint(sourceDirectory, `attempts/${stem}.start.json`);
             const marker = JSON.parse(sourceBytes) as { schemaVersion?: number; lens?: string; attempt?: number };
@@ -2574,6 +2613,7 @@ export class PerkinsWholeReview {
       priorTargetSha: priorReview.targetSha,
       carriedPriors: carriedIndexes,
       lensCatalog: catalog,
+      liveChecklist: () => input.liveChecklist?.() ?? review.manifest.reviewEvidence?.gameChecklist,
       get validLenses() {
         const valid = new Set<PerkinsLens>();
         for (const result of results.values()) {
@@ -2697,7 +2737,9 @@ export class PerkinsWholeReview {
             });
             if (validation.issues.some((issue) => issue.rule === 'game-checklist-gate')) {
               throw new GameChecklistGateError(
-                gameChecklistGateViolations(validationContext.review.manifest.reviewEvidence?.gameChecklist),
+                gameChecklistGateViolations(validationContext.liveChecklist?.(), {
+                  required: validationContext.review.manifest.lensPack?.mode === 'game',
+                }),
                 rejectionMessage(validation.issues),
               );
             }
@@ -3458,9 +3500,10 @@ export class PerkinsWholeReview {
     // must have bound passing evidence and no agent may tick an owner check;
     // optional and owner-only checks never block. Software rounds carry no
     // frozen checklist and pay nothing.
-    const checklist = context.review.manifest.reviewEvidence?.gameChecklist;
-    if (verdict === 'READY TO MERGE' && checklist !== undefined) {
-      const violations = gameChecklistGateViolations(checklist);
+    const gamePack = context.review.manifest.lensPack?.mode === 'game';
+    const checklist = context.liveChecklist?.() ?? context.review.manifest.reviewEvidence?.gameChecklist;
+    if (verdict === 'READY TO MERGE' && (checklist !== undefined || gamePack)) {
+      const violations = gameChecklistGateViolations(checklist, { required: gamePack });
       if (violations.length > 0) {
         push('submission', 'game-checklist-gate', new GameChecklistGateError(violations).message);
       }

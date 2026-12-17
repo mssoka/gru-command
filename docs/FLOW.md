@@ -49,7 +49,8 @@ steps 2–4 continue in the background; the request is read back at
 `GET /api/dispatch/jobs/<job>/review-request`
 ([REVIEW-INPUTS.md §10](./REVIEW-INPUTS.md#10-asynchronous-review-requests-issue-678)).
 A lane makes these calls with its own job token (`GRU_JOB_TOKEN`), which works
-only for its own job's reviews, never with the instance `[auth]` token
+only for its own job's reviews and its game test checklist evidence, never
+with the instance `[auth]` token
 ([REVIEW-INPUTS.md §11](./REVIEW-INPUTS.md#11-job-tokens-issue-678)). It waits
 for its reviews and its head's CI with one call,
 `POST /api/dispatch/jobs/<job>/wait`, that answers as soon as they settle

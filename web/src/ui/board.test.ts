@@ -6856,3 +6856,112 @@ describe('GAME DEV marker and task profile on the board', () => {
     expect(document.querySelector('.board-job[data-job-id="job-software"] .board-job__profile')).toBeNull();
   });
 });
+
+describe('game test checklist board renderer (#746)', () => {
+  beforeEach(mountBoardDom);
+
+  const HEAD = 'a'.repeat(40);
+
+  function checklist(overrides: Record<string, unknown> = {}) {
+    return {
+      version: 1 as const,
+      source: 'review' as const,
+      headSha: HEAD,
+      changed: {
+        title: 'Combat tune', goal: 'Hit harder', planName: 'Sample', verify: ['npm test'], requirementIds: ['R1'],
+        areas: [{ area: 'sim-logic', label: 'Simulation and logic', count: 1, paths: ['src/sim/tick.ts'] }],
+      },
+      agentItems: [
+        { id: 'combat', label: 'Combat rules', required: true, ownerOnly: false, evidence: 'verify:full', state: 'passed' as const, detail: 'passed: verify:full run r1' },
+        { id: 'look', label: 'Look at frames', required: true, ownerOnly: false, evidence: 'note', state: 'stale' as const, detail: 'evidence was recorded at bbbbbbbbbbbb; this review is at aaaaaaaaaaaa — record fresh evidence for this commit' },
+      ],
+      ownerItems: [
+        { id: 'play', label: 'Play the build', required: true, ownerOnly: true, evidence: 'note', state: 'pending' as const, detail: 'waits for you' },
+      ],
+      counts: { agentRequired: 2, agentPassed: 1, agentFailed: 0, agentMissing: 1, ownerTotal: 1, ownerWaived: 0, ownerPending: 1 },
+      blocked: true,
+      ...overrides,
+    };
+  }
+
+  function ownerPr(view = checklist()) {
+    return {
+      id: 'owner-pr:job-1', jobId: 'job-1', jobTitle: 'Combat tune', repo: 'demo',
+      prUrl: 'https://github.com/example/demo/pull/7', sha: HEAD, checkedAt: '2026-01-01T00:00:00.000Z',
+      testChecklist: view,
+    };
+  }
+
+  it('renders an accessible checklist with plain words, read-only job detail, and a waiver form only in FOR YOU', () => {
+    const client = { waiveTestChecklist: vi.fn(), refetchSnapshot: vi.fn().mockResolvedValue(undefined) } as unknown as import('../lib/board-client.js').BoardClient;
+    const view = new BoardView(() => {});
+    view.bindClient(client);
+    view.render(snapshot({ jobs: [baseJob({ id: 'job-1', title: 'Combat tune', testChecklist: checklist() as never })], ownerPrs: [ownerPr()] }));
+    // Job detail is read-only: expand the row and find its checklist.
+    const row = document.querySelector<HTMLElement>('.board-job[data-job-id="job-1"]')!;
+    row.querySelector<HTMLButtonElement>('.board-job__toggle')!.click();
+    const detail = row.querySelector<HTMLElement>('.board-checklist');
+    expect(detail?.querySelector('.board-checklist__waive')).toBeNull();
+    expect(detail?.querySelector('h3')?.textContent).toContain('Game test checklist');
+
+    const band = document.querySelector<HTMLElement>('#board-owner .board-checklist')!;
+    expect(band).not.toBeNull();
+    expect(band.getAttribute('aria-labelledby')).toBe(band.querySelector('.board-checklist__title')?.id);
+    expect(band.querySelectorAll('h3, h4').length).toBeGreaterThanOrEqual(4);
+    expect(band.textContent).toContain('needs new evidence');
+    expect(band.textContent).not.toContain('[stale]');
+    expect(band.textContent).not.toContain('frozen at');
+    expect(band.textContent).toContain('waits for you');
+    expect(row.querySelector('.board-job__checklist-chip')?.textContent).toContain('Checklist 1/2 agent');
+  });
+
+  it('waives with a busy guard, keeps the open form and typed reason across push re-renders, restores focus, and shows plain refusals', async () => {
+    let resolveWaive: (() => void) | null = null;
+    const waiveTestChecklist = vi.fn(() => new Promise<void>((resolve) => { resolveWaive = resolve; }));
+    const refetchSnapshot = vi.fn().mockResolvedValue(undefined);
+    const client = { waiveTestChecklist, refetchSnapshot } as unknown as import('../lib/board-client.js').BoardClient;
+    const view = new BoardView(() => {});
+    view.bindClient(client);
+    view.render(snapshot({ ownerPrs: [ownerPr()] }));
+    const band = (): HTMLElement => document.querySelector<HTMLElement>('#board-owner .board-checklist')!;
+    band().querySelector<HTMLButtonElement>('.board-checklist__waive')!.click();
+    const input = band().querySelector<HTMLInputElement>('.board-checklist__waive-reason')!;
+    input.focus();
+    input.value = 'Played on device';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    // A live snapshot push keeps the form open, the typed reason, and focus.
+    view.render(snapshot({ ownerPrs: [ownerPr()] }));
+    const afterPush = band().querySelector<HTMLInputElement>('.board-checklist__waive-reason')!;
+    expect(afterPush.value).toBe('Played on device');
+    expect(afterPush.closest<HTMLElement>('.board-checklist__waive-form')!.hidden).toBe(false);
+    expect(document.activeElement).toBe(afterPush);
+
+    const confirm = band().querySelector<HTMLButtonElement>('.board-checklist__waive-confirm')!;
+    confirm.click();
+    confirm.click();
+    expect(waiveTestChecklist).toHaveBeenCalledTimes(1);
+    expect(waiveTestChecklist).toHaveBeenCalledWith('job-1', 'play', 'Played on device');
+    const busy = band().querySelector<HTMLButtonElement>('.board-checklist__waive-confirm')!;
+    expect(busy.disabled).toBe(true);
+    expect(busy.textContent).toContain('Recording');
+    expect(band().querySelector('[role="status"]')?.textContent).toContain('Recording');
+    resolveWaive!();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(refetchSnapshot).toHaveBeenCalledTimes(1);
+
+    // A refusal shows the server's plain detail and re-enables the button.
+    waiveTestChecklist.mockRejectedValueOnce(new BoardApiError('/api/test-checklist/waiver', 409, 'waiver_not_owner_item', 'only owner checks can be waived'));
+    view.render(snapshot({ ownerPrs: [ownerPr()] }));
+    band().querySelector<HTMLButtonElement>('.board-checklist__waive')!.click();
+    const reason = band().querySelector<HTMLInputElement>('.board-checklist__waive-reason')!;
+    reason.value = 'try';
+    reason.dispatchEvent(new Event('input', { bubbles: true }));
+    band().querySelector<HTMLButtonElement>('.board-checklist__waive-confirm')!.click();
+    await Promise.resolve();
+    await Promise.resolve();
+    const refused = band();
+    expect(refused.querySelector('[role="status"]')?.textContent).toBe('Not recorded — only owner checks can be waived.');
+    expect(refused.querySelector<HTMLButtonElement>('.board-checklist__waive-confirm')!.disabled).toBe(false);
+  });
+});

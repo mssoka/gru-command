@@ -20,9 +20,9 @@ normal Blueprint shape and add the game lens below.
   save/load or decision-log rules when the project states them.
 - **Test plan**: what players and the team will test, what evidence proves it
   (automated tests, determinism or replay checks, real frames and renders), and
-  which checks only the owner can judge by playing, looking or listening. GC's
-  game test checklist arrives in a later slice; shape each heist so its tests
-  and evidence will be easy to list.
+  which checks only the owner can judge by playing, looking or listening. Shape
+  each heist so its tests map to the game test checklist GC plans at dispatch
+  and freezes for review; name the checks the owner must judge themselves.
 - Use the question deck and drawings/pictures when the owner's taste is the
   deciding factor: offer 2 to 4 genuinely different options with a clear
   recommendation.

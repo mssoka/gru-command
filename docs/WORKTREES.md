@@ -253,11 +253,12 @@ a bad slug/label/glob, a duplicate id, more than 64 items, an evidence value
 outside `verify:<scope>`, `ci`, `capture`, `link`, `note`, or an `owner_only`
 item requiring verify evidence refuse the manifest. The planned checklist at
 job handoff uses these items plus GC's generic game defaults (from the pinned
-`resources/game-dev/checklist.json`); at review freeze only items matching the
-frozen diff's changed paths (and applicable generic areas) remain, and unmatched
-items drop. Verify scopes must be declared in `[verify]` or registered for the
-job. A service older than the release that brought `[[test_check]]` refuses
-the table as an unknown key.
+`resources/game-dev/checklist.json`); at review start the checklist keeps the
+repository items matching the changed paths plus applicable generic areas, and
+drops unmatched items. A repository item id always overrides the generic
+default of the same id, planned and at review. Verify scopes must be declared
+in `[verify]` or registered for the job. A service older than the release that
+brought `[[test_check]]` refuses the table as an unknown key.
 
 **`[capture]`** ([PR-MEDIA.md](./PR-MEDIA.md#the-capture-table)) is validated
 fail-loud like `[verify]`, each refusal naming its key:

@@ -13,7 +13,7 @@ import {
 import { renderRecordedVerification } from '../verify/evidence.js';
 import { findMedia } from '../media/store.js';
 import {
-  CHECKLIST_EVENT_MAX_BYTES,
+  assertChecklistEventSize,
   CHECKLIST_EVIDENCE_NOTE_MAX,
   CHECKLIST_WAIVER_REASON_MAX,
   GameChecklistError,
@@ -128,9 +128,7 @@ function emit(
   jobId: string,
   payload: unknown,
 ): unknown {
-  if (Buffer.byteLength(JSON.stringify(payload), 'utf8') > CHECKLIST_EVENT_MAX_BYTES) {
-    throw new GameChecklistError('checklist_event_too_large', `the checklist record would exceed ${CHECKLIST_EVENT_MAX_BYTES} bytes`, 413);
-  }
+  assertChecklistEventSize(payload, 'test checklist record');
   return ledger.appendCustomEvent({ kind, jobId, payload });
 }
 
@@ -147,13 +145,9 @@ export function recordChecklistEvidence(input: RecordEvidenceInput): RecordEvide
   }
   const events = checklistEventSetFromLedger(ledger, job.id, { requireChecklist: true })!;
   const checklist = events.checklist;
-  if (checklist.headSha !== null && checklist.headSha !== headSha) {
-    throw new GameChecklistError(
-      'checklist_stale_head',
-      `job "${job.id}" has a frozen test checklist for head ${checklist.headSha}, not ${headSha}; evidence binds only to the reviewed head — a new review freezes the current head`,
-      409,
-    );
-  }
+  // Evidence may be recorded at any lane head: the gate re-evaluates the
+  // frozen item definitions against live evidence and requires each record's
+  // head to match the head being reviewed. A newer head is never refused.
   const item = checklist.items.find((candidate) => candidate.id === input.itemId);
   if (item === undefined) {
     throw new GameChecklistError(
@@ -165,7 +159,7 @@ export function recordChecklistEvidence(input: RecordEvidenceInput): RecordEvide
   if (item.ownerOnly) {
     throw new GameChecklistError(
       'owner_only_item',
-      `test check "${item.id}" (${item.label}) is an owner check: an agent cannot tick it; the owner marks or waives it`,
+      `test check "${item.id}" (${item.label}) is an owner check: an agent cannot tick it; the owner waives it on the board`,
       403,
     );
   }
@@ -320,7 +314,9 @@ export function recordChecklistWaiver(input: {
   if (typeof input.reason !== 'string' || input.reason.trim() === '' || [...input.reason.trim()].length > CHECKLIST_WAIVER_REASON_MAX || /\p{Cc}/u.test(input.reason)) {
     throw new GameChecklistError('bad_request', `a waiver needs a non-empty single-line reason of at most ${CHECKLIST_WAIVER_REASON_MAX} characters`, 400);
   }
-  const payload: TestChecklistWaiverPayload = { itemId: item.id, reason: input.reason.trim(), actor: 'owner' };
+  const payload: TestChecklistWaiverPayload = {
+    itemId: item.id, reason: input.reason.trim(), headSha: events.checklist.headSha, actor: 'owner',
+  };
   const event = emit(input.ledger, JOB_TEST_CHECKLIST_WAIVER_EVENT, input.jobId, payload);
   return { event, payload };
 }
