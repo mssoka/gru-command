@@ -350,6 +350,13 @@ p.plan-waves__chip--done { padding: 1px 8px; border-radius: 8px; background: var
 .plan-waves__dropped { display: grid; gap: 6px; padding: 10px 14px; border: var(--outline-thin); border-style: dashed; border-radius: var(--radius-md); }
 .plan-waves__dropped-list { margin: 0; padding: 0; list-style: none; display: grid; gap: 4px; font-size: 13px; color: var(--muted); }
 .plan-waves__dropped-list b { color: var(--ink); }
+.plan-waves__dropped-tick { margin-left: 8px; color: var(--ink); }
+.plan-waves__dropped-note { margin: 4px 0 0; font-size: 12px; line-height: 1.35; font-weight: 700; color: var(--ink); overflow-wrap: break-word; }
+/* The changes since the owner approved it: small lines on the card, cut at
+   a word; the panel lists them whole. */
+.plan-waves__changes { margin: 4px 0 0; padding: 0 0 0 16px; display: grid; gap: 2px; font-size: 12px; line-height: 1.35; font-weight: 600; color: var(--ink); overflow-wrap: break-word; }
+.plan-waves__changes--card { list-style: disc; }
+.plan-waves__changes--panel { font-size: 13px; gap: 6px; }
 
 /* ── The panel ── */
 

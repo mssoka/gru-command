@@ -6,6 +6,7 @@ import {
   BUILD_REFUSAL_WORDS,
   approvalEffect,
   firstTicks,
+  takeOutHeistId,
   tickKind,
   untickHeist,
   type BuildFacts,
@@ -26,6 +27,8 @@ import {
   approvedStill,
   approveWait,
   buildFactsOf,
+  changeLine,
+  cutAtWord,
   choiceOf,
   handoverIn,
   heistSteps,
@@ -110,7 +113,7 @@ type Stand = Partial<HeistStanding> & { readonly handover: BuildHandover };
 function factsOf(standing: Readonly<Record<string, Stand>> = {}, held: ReadonlyMap<string, HeldBy> = new Map(), dropped: readonly DroppedStanding[] = [], plan: BuildPlan = build(pantry())): BuildFacts {
   return {
     build: plan,
-    standing: new Map(Object.entries(standing).map(([key, value]) => [key, { merged: false, moves: [], builtAs: null, ...value }])),
+    standing: new Map(Object.entries(standing).map(([key, value]) => [key, { merged: false, moves: [], builtAs: null, hasBase: false, baseMerged: false, changes: [], unknown: false, ...value }])),
     dropped,
     held,
   };
@@ -143,9 +146,9 @@ describe('GC\'s facts for the shared rules', () => {
       { 'shared-list': { handover: 'handed-over', job: 'merged' }, 'live-updates': { handover: 'started' } },
       { approvals: [{ revision: 1, selected: ['live-updates'], moved: [] }, { revision: 2, selected: ['shared-list'], moved: [] }] },
     ), true);
-    expect(facts.standing.get('shared-list')).toEqual({ handover: 'handed-over', merged: true, moves: [], builtAs: 2 });
+    expect(facts.standing.get('shared-list')).toEqual({ handover: 'handed-over', merged: true, moves: [], builtAs: 2, hasBase: false, baseMerged: false, changes: [], unknown: false });
     // The newest approval that handed it over says the version it is built as.
-    expect(facts.standing.get('live-updates')).toEqual({ handover: 'started', merged: false, moves: [], builtAs: 1 });
+    expect(facts.standing.get('live-updates')).toEqual({ handover: 'started', merged: false, moves: [], builtAs: 1, hasBase: false, baseMerged: false, changes: [], unknown: false });
     expect(buildFactsOf(plan, null, true).standing.size).toBe(0);
   });
 
@@ -212,6 +215,17 @@ describe('the owner\'s choice', () => {
     expect(kept.lines).toEqual(['Margo changed Live updates: it is ticked again, look before you approve.']);
     // A heist that reads the same keeps the owner's choice: Offline ticks stays unticked.
     expect(kept.ticks.has('offline-ticks')).toBe(false);
+  });
+
+  it('keeps a take-out the owner ticked across a read, and never ticks one by default', () => {
+    const dropped = factsOf(Object.fromEntries(ALL.map((key) => [key, { handover: 'handed-over' as const }])), new Map(), [{ key: 'sync', title: 'Sync', started: true, moves: [] }]);
+    const takeOutKey = takeOutHeistId('sync');
+    expect(firstTicks(dropped).has(takeOutKey)).toBe(false);
+    const choice = choiceOf(dropped, new Set([takeOutKey]), readingsOf({ ...doc, build: plan }, dropped));
+    expect(keptChoice(dropped, choice, readingsOf({ ...doc, build: plan }, dropped)).ticks.has(takeOutKey)).toBe(true);
+    // Once it is being taken out, the old tick goes without a word.
+    const taken = factsOf(Object.fromEntries(ALL.map((key) => [key, { handover: 'handed-over' as const }])), new Map(), [{ key: 'sync', title: 'Sync', started: true, moves: [], takeOut: true }]);
+    expect(keptChoice(taken, choice, readingsOf({ ...doc, build: plan }, taken)).ticks.has(takeOutKey)).toBe(false);
   });
 
   it('says a heist Margo added is ticked; one that now reads as handed over loses its tick without a word', () => {
@@ -359,6 +373,41 @@ describe('the sentence over Approve', () => {
     expect(parts.filter((part) => part.title).map((part) => part.text)).toEqual([long, 'B', 'C', 'D', 'the old one']);
     expect(parts.map((part) => part.text).join('')).toBe(approveSentence({ build: plan, effect, repo: 'pantry-pal', mergedBy: 'owner', cancels: ['the old one'] }));
     expect(parts.map((part) => part.text).join('')).toContain(`GC hands ${long} and B to the minions now.`);
+  });
+
+  it('says GC changes started work once its first version is merged, or at once when it is merged already', () => {
+    const running = factsOf({ ...Object.fromEntries(ALL.map((key) => [key, { handover: 'handed-over' as const }])), 'shared-list': { handover: 'started', hasBase: true } });
+    expect(what(running, ['shared-list'], { changes: ['shared-list'] })).toBe('GC changes Shared list once its first version is merged. It comes back as a pull request for you to merge.');
+    const mergedBase = factsOf({ ...Object.fromEntries(ALL.map((key) => [key, { handover: 'handed-over' as const }])), 'shared-list': { handover: 'started', hasBase: true, baseMerged: true } });
+    expect(what(mergedBase, ['shared-list'], { changes: ['shared-list'] })).toBe('GC changes Shared list now. It comes back as a pull request for you to merge.');
+  });
+
+  it('says in its own sentence that GC takes a dropped heist out of the repository, with the title set apart', () => {
+    const dropped = factsOf(Object.fromEntries(ALL.map((key) => [key, { handover: 'handed-over' as const }])), new Map(), [{ key: 'sync', title: 'Sync', started: true, moves: [] }]);
+    const effect = approvalEffect(dropped, new Set([takeOutHeistId('sync')]), false);
+    const parts = approveSentenceParts({ build: plan, effect, repo: 'pantry-pal', mergedBy: 'owner', cancels: [], takeOuts: ['Sync'] });
+    expect(parts.map((part) => part.text).join('')).toBe('GC takes Sync out of pantry-pal.');
+    expect(parts.filter((part) => part.title).map((part) => part.text)).toEqual(['Sync']);
+    expect(approveSentence({ build: plan, effect, repo: 'pantry-pal', mergedBy: 'owner', cancels: [], takeOuts: ['Sync'], changes: [] })).toBe('GC takes Sync out of pantry-pal.');
+    // With handovers, the take-out keeps a sentence of its own.
+    expect(approveSentence({ build: plan, effect: approvalEffect(factsOf(), new Set(['shared-list']), false), repo: 'pantry-pal', mergedBy: 'owner', cancels: [], takeOuts: ['Sync'] }))
+      .toBe('GC hands Shared list to the minions now. It comes back as a pull request for you to merge. GC takes Sync out of pantry-pal.');
+  });
+
+  it('reads a change as now says (before: …), and cuts a long line at a word for a card', () => {
+    expect(changeLine({ what: 'R3 now says', now: 'Adding takes one scan.', before: 'Adding takes typing.' }))
+      .toBe('R3 now says Adding takes one scan. (before: Adding takes typing.)');
+    expect(changeLine({ what: 'A new step: “Scan it”', now: 'You scan it.', before: null })).toBe('A new step: “Scan it”: You scan it.');
+    expect(changeLine({ what: 'It no longer builds R3', now: null, before: 'Adding takes typing.' })).toBe('It no longer builds R3 (before: Adding takes typing.)');
+    expect(changeLine({ what: 'The owner\'s note changed: read it in this plan', now: null, before: null })).toBe('The owner\'s note changed: read it in this plan');
+    const long = 'One list on a small server that both phones open, each of you signs in once with an emailed link, and there is no password to remember anywhere.';
+    const cut = cutAtWord(long, 60);
+    expect(cut.endsWith('…')).toBe(true);
+    expect(cut.length).toBeLessThanOrEqual(61);
+    const word = cut.slice(0, -1);
+    expect(long.startsWith(word)).toBe(true);
+    expect(long[word.length]).toBe(' ');
+    expect(cutAtWord('Short.', 60)).toBe('Short.');
   });
 
   it('says GC merges each once Perkins has passed it, where the repository merges by itself', () => {
@@ -527,5 +576,13 @@ describe('how long "Approved" stays', () => {
   it('with no status to read, holds only until GC\'s build view is read again: never an "Approved" that stays for ever', () => {
     expect(approvedStill(press, null, true)).toBe(press);
     expect(approvedStill(press, null, false)).toBeNull();
+  });
+});
+
+
+describe('an unreadable status', () => {
+  it('blocks Approve with the status words', () => {
+    expect(approveWait({ planName: 'Pantry Pal', turn: 'idle', agreed: true, repo: 'pantry-pal', sameVersion: true, notesWaiting: [], unknown: false, unreadable: true, ticked: 5, tickable: 5, alsoDoes: true, refusal: null }))
+      .toBe('GC can\'t tell how this build stands: ask Gru to look into it.');
   });
 });

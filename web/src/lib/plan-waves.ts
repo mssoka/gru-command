@@ -28,12 +28,14 @@ import {
   knownHandover,
   settleTicks,
   tickKind,
+  takeOutHeistId,
+  takenOutKey,
   type ApprovalEffect,
   type BuildFacts,
   type BuildHandover,
   type BuildViewFacts,
 } from '../../../src/plans/build-rules.js';
-import type { HeistState } from '../../../src/plans/build-status-types.js';
+import type { BuildHeistChange, HeistState } from '../../../src/plans/build-status-types.js';
 import { PLANNER_NAME } from './plan-deck.js';
 import { BOARD_JOB_PARAM } from './plan-stage.js';
 
@@ -126,6 +128,9 @@ export { buildFactsOf, knownHandover, type BuildViewFacts } from '../../../src/p
 /** On a card, and over Approve, when GC says what this page doesn't know. */
 export const UNKNOWN_WORDS = 'GC says something this page doesn\'t know: reload it.';
 
+/** What the status says when GC can't read the build. */
+export const UNREADABLE_STATUS_WORDS = 'GC can\'t tell how this build stands: ask Gru to look into it.';
+
 /** Whether the owner has something to approve of this version now, by the
  * shared rules (`canApprove`): what the plans list's `approvable` says,
  * worked out the same way. The copy of the Blueprint alone waits on no
@@ -195,11 +200,12 @@ export function readingsOf(doc: Pick<BlueprintDocument, 'requirements' | 'flow'>
 /** The owner's choice as made on what is drawn now. */
 export function choiceOf(facts: BuildFacts, ticks: ReadonlySet<string>, readings: ReadonlyMap<string, string>): OwnerChoice {
   const blocked = blockedTicks(facts);
-  return {
-    ticks,
-    tickable: new Set(facts.build.heists.map((heist) => heist.key).filter((key) => tickKind(facts, key) !== null && !blocked.has(key))),
-    readings,
-  };
+  const tickable = facts.build.heists.map((heist) => heist.key).filter((key) => tickKind(facts, key) !== null && !blocked.has(key));
+  for (const heist of facts.dropped) {
+    const key = takeOutHeistId(heist.key);
+    if (tickKind(facts, key) !== null) tickable.push(key);
+  }
+  return { ticks, tickable: new Set(tickable), readings };
 }
 
 /**
@@ -217,6 +223,9 @@ export function keptChoice(facts: BuildFacts, choice: OwnerChoice | null, readin
     const holds = choice.readings.get(heist.key) === readings.get(heist.key);
     if (holds ? choice.ticks.has(heist.key) : first.has(heist.key)) wanted.add(heist.key);
   }
+  // A take-out is never ticked by "all": the owner's tick on it stays until
+  // they untick it or the dropped heist can no longer be taken out.
+  for (const key of choice.ticks) if (takenOutKey(key) !== null && tickKind(facts, key) !== null) wanted.add(key);
   const ticks = settleTicks(facts, wanted);
   const lines = facts.build.heists
     .filter((heist) => ticks.has(heist.key) && !choice.ticks.has(heist.key))
@@ -246,7 +255,7 @@ export function leftOutWords(facts: BuildFacts, ticked: ReadonlySet<string>, ski
   // Approved before, not ticked, and tickable: what the owner can tick.
   const behind = (key: string): boolean => {
     const kind = tickKind(facts, key);
-    return skip.has(key) && !ticked.has(key) && !blocked.has(key) && (kind === 'new-version' || kind === 'again');
+    return skip.has(key) && !ticked.has(key) && !blocked.has(key) && (kind === 'new-version' || kind === 'again' || kind === 'change');
   };
   const whyBehind = (key: string): string => (tickKind(facts, key) === 'again' ? 'which stopped' : 'which changed since you approved it');
   // A heist left out because something it waits for is left out is said
@@ -293,7 +302,7 @@ export function approvedBeforeWords(facts: BuildFacts, effect: ApprovalEffect): 
   const lines: string[] = [];
   const said = new Set<string>();
   for (const heist of build.heists) {
-    if (handoverIn(facts, heist.key) === 'changed' && !ticked.has(heist.key) && !moved.has(heist.key) && !blocked.has(heist.key)) {
+    if ((handoverIn(facts, heist.key) === 'changed' || handoverIn(facts, heist.key) === 'started') && !ticked.has(heist.key) && !moved.has(heist.key) && !blocked.has(heist.key)) {
       lines.push(`${heist.title} changed since you approved it: left unticked, it is built as you approved it.`);
     }
     if (!ticked.has(heist.key) || tickKind(facts, heist.key) === 'build') continue;
@@ -303,12 +312,15 @@ export function approvedBeforeWords(facts: BuildFacts, effect: ApprovalEffect): 
     const names = joinNames(build.heists.filter((other) => along.includes(other.key)).map((other) => other.title));
     lines.push(`GC hands ${names} over again too: ${along.length === 1 ? 'it waits' : 'they wait'} on ${heist.title}.`);
   }
-  for (const dropped of facts.dropped.filter((heist) => !heist.started)) {
+  for (const dropped of facts.dropped) {
+    if (dropped.started && !effect.takeOuts.includes(dropped.key)) continue;
     const along = dropped.moves.filter((key) => moved.has(key) && !said.has(key) && titles.has(key));
     if (along.length === 0) continue;
     along.forEach((key) => said.add(key));
     const names = joinNames(build.heists.filter((other) => along.includes(other.key)).map((other) => other.title));
-    lines.push(`GC hands ${names} over again too: ${along.length === 1 ? 'it waited' : 'they waited'} on ${dropped.title}, which this version no longer has.`);
+    lines.push(dropped.started
+      ? `GC hands ${names} over again too: ${along.length === 1 ? 'it waits' : 'they wait'} on ${dropped.title}, which this version is taking out.`
+      : `GC hands ${names} over again too: ${along.length === 1 ? 'it waited' : 'they waited'} on ${dropped.title}, which this version no longer has.`);
   }
   return lines;
 }
@@ -333,6 +345,10 @@ export interface ApproveWhat {
   readonly mergedBy: 'owner' | 'gc';
   /** Titles of the heists this version dropped that the approval cancels. */
   readonly cancels: readonly string[];
+  /** Titles of the dropped started heists whose work it takes out. */
+  readonly takeOuts?: readonly string[];
+  /** Keys of the ticked heists whose started work it changes (follow-ups). */
+  readonly changes?: readonly string[];
 }
 
 /** A piece of the sentence over Approve; a title is set apart, bold. */
@@ -362,9 +378,13 @@ function titleListParts(titles: readonly string[]): readonly SentencePart[] {
 /** What one approval does, as pieces with each heist's title set apart. */
 export function approveSentenceParts(what: ApproveWhat): readonly SentencePart[] {
   const titles = new Map(what.build.heists.map((heist) => [heist.key, heist.title]));
-  const now = what.effect.ticked.filter((key) => (what.effect.waits.get(key) ?? []).length === 0).map((key) => titles.get(key)!);
-  const later = what.effect.ticked.filter((key) => (what.effect.waits.get(key) ?? []).length > 0).map((key) => titles.get(key)!);
-  const all = now.length + later.length;
+  const changeKeys = new Set(what.changes ?? []);
+  const waits = (key: string): readonly string[] => what.effect.waits.get(key) ?? [];
+  const changedKeys = what.effect.ticked.filter((key) => changeKeys.has(key));
+  const others = what.effect.ticked.filter((key) => !changeKeys.has(key));
+  const now = others.filter((key) => waits(key).length === 0).map((key) => titles.get(key)!);
+  const later = others.filter((key) => waits(key).length > 0).map((key) => titles.get(key)!);
+  const all = now.length + later.length + changedKeys.length;
   const sentences: SentencePart[][] = [];
   const back = all === 0 ? null : `${all === 1 ? 'It' : 'Each'} comes back as a pull request${what.mergedBy === 'gc' ? ', and GC merges it once Perkins has passed it' : ' for you to merge'}.`;
   const once = (titles: readonly string[]): string => `${titles.length === 1 ? 'goes' : 'go'} to the minions once what ${titles.length === 1 ? 'it waits' : 'they wait'} for is merged`;
@@ -379,8 +399,34 @@ export function approveSentenceParts(what: ApproveWhat): readonly SentencePart[]
     sentences.push([plainPart('GC hands '), ...fewNameParts(later), plainPart(` over: ${later.length === 1 ? 'it' : 'they'} ${once(later)}.`)]);
     sentences.push([plainPart(back!)]);
   }
+  if (changedKeys.length > 0) {
+    const groups = new Map<string, string[]>();
+    for (const key of changedKeys) {
+      const own = waits(key);
+      const self = own.includes(key);
+      const after = own.filter((other) => other !== key);
+      const phrase = self && after.length === 0 ? 'once its first version is merged'
+        : self ? 'once its first version is merged and what it waits for is merged'
+          : after.length === 0 ? 'now'
+            : 'once what it waits for is merged';
+      groups.set(phrase, [...(groups.get(phrase) ?? []), titles.get(key)!]);
+    }
+    for (const [phrase, names] of groups) {
+      if (phrase === 'now') {
+        sentences.push([plainPart('GC changes '), ...fewNameParts(names), plainPart(' now.')]);
+      } else if (phrase === 'once its first version is merged') {
+        sentences.push([plainPart('GC changes '), ...fewNameParts(names), plainPart(names.length === 1 ? ' once its first version is merged.' : ' once their first versions are merged.')]);
+      } else {
+        sentences.push([plainPart('GC changes '), ...fewNameParts(names), plainPart(` ${phrase}.`)]);
+      }
+    }
+    if (now.length + later.length === 0 && back !== null) sentences.push([plainPart(back)]);
+  }
   const also = sentences.length > 0 ? 'also ' : '';
   if (what.effect.copy) sentences.push([plainPart(`GC ${also}puts this version of the Blueprint in ${what.repo}.`)]);
+  if ((what.takeOuts ?? []).length > 0) {
+    sentences.push([plainPart('GC takes '), ...titleListParts(what.takeOuts!), plainPart(` out of ${what.repo}.`)]);
+  }
   if (what.cancels.length > 0) sentences.push([plainPart(`GC ${sentences.length > 0 ? 'also ' : ''}cancels `), ...titleListParts(what.cancels), plainPart(', which this version no longer has.')]);
   return sentences.flatMap((sentence, index) => [...(index === 0 ? [] : [plainPart(' ')]), ...sentence]);
 }
@@ -396,6 +442,25 @@ export function sentenceOf(clause: string | null): string | null {
   const text = clause?.trim() ?? '';
   if (text === '') return null;
   return `${text.charAt(0).toUpperCase()}${text.slice(1)}${/[.!?]$/u.test(text) ? '' : '.'}`;
+}
+
+/** One changed line in the owner's words: "What it builds now says X
+ * (before: Y)", "A new step: …: …", "It no longer builds R3 (before: …)". */
+export function changeLine(change: BuildHeistChange): string {
+  if (change.now !== null && change.before !== null) return `${change.what} ${change.now} (before: ${change.before})`;
+  if (change.now !== null) return `${change.what}: ${change.now}`;
+  if (change.before !== null) return `${change.what} (before: ${change.before})`;
+  return change.what;
+}
+
+/** Cut a line at a word for a card: at most `limit` characters, the last
+ * word whole, with an ellipsis; the panel and the minion read it whole. */
+export function cutAtWord(text: string, limit = 96): string {
+  if (text.length <= limit) return text;
+  const room = text.slice(0, limit);
+  const space = room.lastIndexOf(' ');
+  const cut = space > 0 ? room.slice(0, space) : room;
+  return `${cut.replace(/[\s,;:.!?]+$/u, '')}…`;
 }
 
 /** The quiet line under the sentence. */
@@ -460,6 +525,8 @@ export interface ApproveFacts {
   readonly notesWaiting: readonly { readonly id: string; readonly on: string }[];
   /** GC said something this page doesn't know. */
   readonly unknown: boolean;
+  /** GC sent a status it can't read. */
+  readonly unreadable?: boolean;
   readonly ticked: number;
   /** Heists that can be ticked now. */
   readonly tickable: number;
@@ -475,6 +542,7 @@ export interface ApproveFacts {
  * The first that applies, in the order GC checks them.
  */
 export function approveWait(facts: ApproveFacts): string | null {
+  if (facts.unreadable === true) return UNREADABLE_STATUS_WORDS;
   if (facts.unknown) return UNKNOWN_WORDS;
   if (facts.turn === 'thinking') return `${PLANNER_NAME} is working on the plan. Approve once she has finished, so what you approve is what you read.`;
   if (facts.turn === 'queued') return `${PLANNER_NAME} is about to work on the plan. Approve once she has finished, so what you approve is what you read.`;
