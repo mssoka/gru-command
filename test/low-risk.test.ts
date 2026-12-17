@@ -575,7 +575,7 @@ describe('wording (mechanical first filter, #711)', () => {
     const template = fixture();
     const templateFrom = commit(template.repo, { 'src/template.ts': 'export const shout = (name: string) => `Hey ${name}`;\n' });
     const templateTo = commit(template.repo, { 'src/template.ts': 'export const shout = (name: string) => `Hello ${name}`;\n' });
-    expect(refusal(judge(template.repo, templateFrom, templateTo))).toEqual({ reason: 'wording_code_changed', path: 'src/template.ts' });
+    expect(refusal(judge(template.repo, templateFrom, templateTo))).toEqual({ reason: 'wording_code_context', path: 'src/template.ts' });
 
     const format = fixture();
     const formatFrom = commit(format.repo, { 'src/app.py': 'print(f"Hello there, reader.")\nprint("Welcome back to the app.")\n' });
@@ -642,6 +642,36 @@ describe('wording (mechanical first filter, #711)', () => {
     }
   });
 
+  it('near miss: quoted sentences inside templates, comments, docstrings and regex patterns wait', () => {
+    const cases = [
+      { file: 'src/template.ts', name: 'a template string with embedded quotes',
+        from: 'export const x = `He said "Hello world."`;\n', to: 'export const x = `He said "Hello there."`;\n' },
+      { file: 'src/template-name.ts', name: 'a template string with an expression and embedded quotes',
+        from: 'export const x = (name: string) => `${name} said "Hello world."`;\n',
+        to: 'export const x = (name: string) => `${name} said "Hello there."`;\n' },
+      { file: 'src/multi-template.ts', name: 'a line inside a multi-line template string',
+        from: 'export const x = `first line\nHe said "Hello world."\nlast line`;\n',
+        to: 'export const x = `first line\nHe said "Hello there."\nlast line`;\n' },
+      { file: 'src/comment.ts', name: 'a line comment',
+        from: '// "Hello world."\n', to: '// "Hello there."\n' },
+      { file: 'src/block-comment.ts', name: 'a block comment',
+        from: '/* "Hello world." */\n', to: '/* "Hello there." */\n' },
+      { file: 'src/doc.py', name: 'a Python docstring',
+        from: "'Hello world.'\n", to: "'Hello there.'\n" },
+      { file: 'src/multi-doc.py', name: 'a line inside a triple-quoted docstring',
+        from: 'def f():\n    """\n    He said "Hello world."\n    """\n',
+        to: 'def f():\n    """\n    He said "Hello there."\n    """\n' },
+      { file: 'src/regex.ts', name: 'a regex character class',
+        from: 'export const re = /["Hello world."]/;\n', to: 'export const re = /["Hello there."]/;\n' },
+    ];
+    for (const entry of cases) {
+      const { repo } = fixture();
+      const from = commit(repo, { [entry.file]: entry.from }, `base ${entry.name}`);
+      const head = commit(repo, { [entry.file]: entry.to }, `change ${entry.name}`);
+      expect(refusal(judge(repo, from, head)), entry.name).toEqual({ reason: 'wording_code_context', path: entry.file });
+    }
+  });
+
   it('near miss: too many changed strings or one too long for the confirmation waits', () => {
     const many = fixture();
     const oldLines = Array.from({ length: 101 }, (_unused, index) => `export const m${index} = "Message number ${index} is ready.";`);
@@ -650,11 +680,26 @@ describe('wording (mechanical first filter, #711)', () => {
     const manyTo = commit(many.repo, { 'src/many.ts': `${newLines.join('\n')}\n` });
     expect(refusal(judge(many.repo, manyFrom, manyTo))).toEqual({ reason: 'wording_too_many', path: 'src/many.ts' });
 
+    const two = fixture();
+    const firstOld = Array.from({ length: 50 }, (_unused, index) => `export const a${index} = "Message number ${index} is ready.";`);
+    const firstNew = Array.from({ length: 50 }, (_unused, index) => `export const a${index} = "Message number ${index} is here.";`);
+    const secondOld = Array.from({ length: 51 }, (_unused, index) => `export const b${index} = "Notice number ${index} is ready.";`);
+    const secondNew = Array.from({ length: 51 }, (_unused, index) => `export const b${index} = "Notice number ${index} is here.";`);
+    const twoFrom = commit(two.repo, { 'src/a.ts': `${firstOld.join('\n')}\n`, 'src/b.ts': `${secondOld.join('\n')}\n` });
+    const twoTo = commit(two.repo, { 'src/a.ts': `${firstNew.join('\n')}\n`, 'src/b.ts': `${secondNew.join('\n')}\n` });
+    expect(refusal(judge(two.repo, twoFrom, twoTo))).toEqual({ reason: 'wording_too_many', path: 'src/b.ts' });
+
     const long = fixture();
     const longText = `${'Word '.repeat(801).trim()}.`;
     const longFrom = commit(long.repo, { 'src/long.ts': `export const text = "Short message here.";\n` });
     const longTo = commit(long.repo, { 'src/long.ts': `export const text = "${longText}";\n` });
     expect(refusal(judge(long.repo, longFrom, longTo))).toEqual({ reason: 'wording_too_large', path: 'src/long.ts' });
+
+    const longPath = fixture();
+    const path = `src/${'a'.repeat(200)}/${'b'.repeat(200)}/${'c'.repeat(100)}.ts`;
+    const longPathFrom = commit(longPath.repo, { [path]: 'export const text = "Short message here.";\n' });
+    const longPathTo = commit(longPath.repo, { [path]: 'export const text = "Short message there.";\n' });
+    expect(refusal(judge(longPath.repo, longPathFrom, longPathTo))).toEqual({ reason: 'wording_path', path });
   });
 
   it('the lexer and the sentence test', () => {

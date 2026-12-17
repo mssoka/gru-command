@@ -1287,19 +1287,25 @@ with its target branch to its head, must be in one of three classes:
   nothing but letters, digits, spaces and sentence punctuation, so no
   placeholder, key, path or URL); only the string contents may change, in
   the same line count; and the old text must appear nowhere else in the
-  repository at the new head. New source files, code changes outside quotes,
-  template strings, prefixed strings, comments, docstrings, keys and
-  translation catalogs wait. **This filter alone never merges a wording
-  change:** Perkins's verdict must list the exact changed strings (`path`,
-  `line`, `before`, `after`) it confirmed are only shown to people, bound to
-  the exact head commit and the frozen review (diff base, diff and spec
-  hashes). GC checks the list is complete and agrees exactly with its own
-  changed strings; absent, incomplete, extra or mismatched lists leave the
-  change to you. So a database query, text the program compares with or
-  looks for in another program's output, a translation key, and an
-  instruction to a model (including sentences telling a reviewer to treat a
-  repository's content as data) all wait: they can read as sentences
-  mechanically, but Perkins must not confirm them as shown only to people.
+  repository's files at the new head. New source files, code changes outside
+  quotes, template strings, prefixed strings, comments, docstrings, regex
+  patterns and keys wait (a changed line holding a backtick, comment marker,
+  triple quote, slash, or only a quoted sentence is refused, as is a line
+  inside a multi-line template, docstring or block comment). **This filter
+  alone never merges a wording change:** Perkins's verdict must list the
+  exact changed strings (`path`, `line`, `before`, `after`) it confirmed are
+  only shown to people, bound to the exact head commit and the frozen review
+  (diff base, diff and spec hashes). GC checks the list is complete and
+  agrees exactly with its own changed strings; absent, incomplete, extra or
+  mismatched lists leave the change to you, as does a source path longer
+  than 500 bytes or one the confirmation cannot carry. Perkins is trusted to
+  judge whether each listed string is only shown to people; GC checks the
+  list's completeness and binding, not its meaning. So a database query, text
+  the program compares with or looks for in another program's output, a
+  translation key, and an instruction to a model (including sentences
+  telling a reviewer to treat a repository's content as data) all wait: they
+  can read as sentences mechanically, but Perkins must not confirm them as
+  shown only to people.
 
 Code files with any other change wait for you ("it changes code").
 

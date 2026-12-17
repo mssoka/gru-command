@@ -474,7 +474,13 @@ function compareWordingLists(expected: readonly WordingChange[], confirmed: read
 /** Why Perkins's wording confirmation cannot authorize a low-risk merge, or
  * null when none is needed or the mechanical list and verdict agree exactly
  * (#711). The confirmation must be bound to the exact head, the merge base
- * the change was judged against, and the frozen diff/spec hashes. */
+ * the change was judged against, and the frozen diff/spec hashes. The head
+ * and base are re-checked here; the diff/spec hashes are shape-checked only
+ * because the ledger writer copies them from the frozen manifest (`whole.ts`
+ * -> `perkins.ts`). Whether a listed string is truly only shown to people is
+ * Perkins's judgment: GC checks list completeness and binding, not semantics
+ * (the pinned policy forbids queries, compared text, keys and model
+ * instructions). */
 function wordingConfirmationProblem(
   ledger: Pick<LedgerApi, 'listRounds' | 'latestRoundEvent'>,
   jobId: string,
@@ -928,7 +934,15 @@ export class AutoMerger implements AutoMergeStep {
       // Wording is never accepted on the mechanical first filter alone
       // (#711): Perkins's verdict must list the exact same changed strings,
       // bound to this head and frozen review, or the head waits for the owner.
-      const wording = judgement.wording ?? [];
+      const wording = judgement.wording;
+      if (!Array.isArray(wording)) throw new Error('automatic merge: the low-risk classifier returned no wording list');
+      const wordingFileCount = judgement.files.filter((file) => file.class === 'wording').length;
+      if (wordingFileCount > 0 && wording.length === 0) {
+        throw new Error('automatic merge: the low-risk classifier marked a file as wording but returned no changed strings');
+      }
+      if (wordingFileCount === 0 && wording.length > 0) {
+        throw new Error('automatic merge: the low-risk classifier returned changed strings but no wording file');
+      }
       const wordingProblem = wordingConfirmationProblem(this.ledger, lane.jobId, head, mergeBase, wording);
       if (wordingProblem !== null) {
         return leave('wording_unconfirmed', { wording_problem: wordingProblem, wording_strings: wording.length, merge_base: mergeBase });
@@ -1052,7 +1066,7 @@ export class AutoMerger implements AutoMergeStep {
       jobId: lane.jobId,
       payload: { head, pr: pr.number, url: pr.url, repo: repoFullName(lane.repo), reason, why: AUTO_MERGE_REASON_TEXT[reason], ...extra },
     });
-    if (files !== null || reason === 'outcome_unknown' || reason === 'behind_base' || reason === 'kept_for_owner') {
+    if (files !== null || reason === 'outcome_unknown' || reason === 'behind_base' || reason === 'kept_for_owner' || reason === 'wording_unconfirmed') {
       const behind = reason === 'behind_base';
       this.notifications.post({
         id: `${AUTO_MERGE_LEFT_NOTICE}:${lane.jobId}:${head}`,

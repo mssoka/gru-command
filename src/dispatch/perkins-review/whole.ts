@@ -16,6 +16,7 @@ import { readFrozenEvidenceBytes, renderEvidencePromptSection } from '../../revi
 import { finalAssistantText } from './session-output.js';
 import { REVIEW_TOOL_ERROR_MAX_BYTES, REVIEW_TOOL_TEXT_MAX_BYTES } from '../../runtime/review-mcp-bridge.js';
 import { PERKINS_FINDING_SOURCES, PERKINS_LENSES, type PerkinsFindingSource, type PerkinsLens, type PerkinsPolicy } from './policy.js';
+import { WORDING_MAX_CHANGES, WORDING_MAX_PATH_BYTES, WORDING_MAX_STRING_BYTES } from '../low-risk.js';
 import {
   dedupeVerifiedFindings,
   parseFindingsSubmission,
@@ -47,11 +48,8 @@ const MAX_LEAD_TURNS = 80;
 const MAX_TOOL_RUNS = 4;
 const MAX_SPECIALISTS_PER_ROUND = 16;
 const MAX_TOTAL_FINDINGS = 500;
-/** Bounds on Perkins's changed-string confirmation (#711), matching the
- * mechanical first filter's bounds in dispatch/low-risk.ts. */
-const MAX_HUMAN_TEXT_STRINGS = 100;
-const MAX_HUMAN_TEXT_STRING_BYTES = 4_000;
-const MAX_HUMAN_TEXT_PATH_BYTES = 500;
+/** Bounds on Perkins's changed-string confirmation (#711) come from the
+ * mechanical first filter (dispatch/low-risk.ts) so the two can never drift. */
 const FULL_GIT_SHA = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/u;
 const MAX_TERMINAL_ATTEMPTS = 2;
 const MAX_LEAD_ARTIFACTS = 20;
@@ -2500,15 +2498,15 @@ export class PerkinsWholeReview {
             target_sha: { type: 'string', pattern: '^[0-9a-f]{40}(?:[0-9a-f]{24})?$' },
             diff_base_sha: { type: 'string', pattern: '^[0-9a-f]{40}(?:[0-9a-f]{24})?$' },
             strings: {
-              type: 'array', maxItems: MAX_HUMAN_TEXT_STRINGS,
+              type: 'array', maxItems: WORDING_MAX_CHANGES,
               items: {
                 type: 'object', additionalProperties: false,
                 required: ['path', 'line', 'before', 'after'],
                 properties: {
-                  path: { type: 'string', minLength: 1, maxLength: MAX_HUMAN_TEXT_PATH_BYTES },
+                  path: { type: 'string', minLength: 1, maxLength: WORDING_MAX_PATH_BYTES },
                   line: { type: 'integer', minimum: 1 },
-                  before: { type: 'string', minLength: 1, maxLength: MAX_HUMAN_TEXT_STRING_BYTES },
-                  after: { type: 'string', minLength: 1, maxLength: MAX_HUMAN_TEXT_STRING_BYTES },
+                  before: { type: 'string', minLength: 1, maxLength: WORDING_MAX_STRING_BYTES },
+                  after: { type: 'string', minLength: 1, maxLength: WORDING_MAX_STRING_BYTES },
                 },
               },
             },
@@ -3283,8 +3281,8 @@ export class PerkinsWholeReview {
         const collected: HumanTextString[] = [];
         if (!Array.isArray(human.strings)) {
           push(subject, 'human-text-strings', 'human_text strings must be an array');
-        } else if (human.strings.length > MAX_HUMAN_TEXT_STRINGS) {
-          push(subject, 'human-text-strings', `human_text strings exceeds ${MAX_HUMAN_TEXT_STRINGS} entries`);
+        } else if (human.strings.length > WORDING_MAX_CHANGES) {
+          push(subject, 'human-text-strings', `human_text strings exceeds ${WORDING_MAX_CHANGES} entries`);
         } else {
           human.strings.forEach((entry, index) => {
             const itemSubject = `human_text.strings[${index}]`;
@@ -3297,7 +3295,7 @@ export class PerkinsWholeReview {
               push(itemSubject, 'human-text-schema', `${itemSubject} keys do not match the required schema`);
             }
             const path = typeof candidate.path === 'string' ? candidate.path : null;
-            const pathOk = path !== null && safeFixPath(path) && Buffer.byteLength(path, 'utf8') <= MAX_HUMAN_TEXT_PATH_BYTES;
+            const pathOk = path !== null && safeFixPath(path) && Buffer.byteLength(path, 'utf8') <= WORDING_MAX_PATH_BYTES;
             if (!pathOk) {
               push(itemSubject, 'human-text-path', `${itemSubject} path must be a bounded safe relative path`);
             } else if (!context.review.changedFiles.includes(path!)) {
@@ -3306,8 +3304,8 @@ export class PerkinsWholeReview {
             const line = candidate.line;
             const lineOk = Number.isSafeInteger(line) && Number(line) >= 1;
             if (!lineOk) push(itemSubject, 'human-text-line', `${itemSubject} line must be a positive integer`);
-            const before = collectBoundedString(candidate.before, `${itemSubject} before`, MAX_HUMAN_TEXT_STRING_BYTES, itemSubject, 'human-text-string', issues);
-            const after = collectBoundedString(candidate.after, `${itemSubject} after`, MAX_HUMAN_TEXT_STRING_BYTES, itemSubject, 'human-text-string', issues);
+            const before = collectBoundedString(candidate.before, `${itemSubject} before`, WORDING_MAX_STRING_BYTES, itemSubject, 'human-text-string', issues);
+            const after = collectBoundedString(candidate.after, `${itemSubject} after`, WORDING_MAX_STRING_BYTES, itemSubject, 'human-text-string', issues);
             if (before !== null && after !== null && before === after) {
               push(itemSubject, 'human-text-entry', `${itemSubject} before and after must differ`);
             }

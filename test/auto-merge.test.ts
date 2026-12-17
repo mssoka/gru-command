@@ -13,6 +13,7 @@ import {
   AUTO_MERGE_FIRST_DAY_MS,
   AUTO_MERGE_KEEP_ON,
   AUTO_MERGE_LEFT_EVENT,
+  AUTO_MERGE_LEFT_NOTICE,
   AUTO_MERGE_MERGED_EVENT,
   AUTO_MERGE_ON_CARD,
   AUTO_MERGE_REQUESTED_EVENT,
@@ -75,12 +76,13 @@ const TARGET_TIP = 'f'.repeat(40);
 const REPO_PATH = '/repos/app';
 const OTHER_PATH = '/repos/site';
 const LOW_RISK: LowRiskJudgement = {
-  lowRisk: true, base: MERGE_BASE, head: H, files: [{ path: 'docs/guide.md', class: 'documentation' }], manifestBlob: null,
+  lowRisk: true, base: MERGE_BASE, head: H, files: [{ path: 'docs/guide.md', class: 'documentation' }], wording: [], manifestBlob: null,
 };
 const WORDING: WordingChange = { path: 'src/messages.ts', line: 2, before: 'See you soon!', after: 'See you later!' };
 const WORDING_2: WordingChange = { path: 'src/messages.ts', line: 1, before: 'Hello there, friend.', after: 'Hello there, my friend.' };
 function wordingJudgement(changes: readonly WordingChange[]): LowRiskJudgement {
-  return { lowRisk: true, base: MERGE_BASE, head: H, files: changes.map((change) => ({ path: change.path, class: 'wording' as const })), wording: changes, manifestBlob: null };
+  const paths = [...new Set(changes.map((change) => change.path))];
+  return { lowRisk: true, base: MERGE_BASE, head: H, files: paths.map((path) => ({ path, class: 'wording' as const })), wording: changes, manifestBlob: null };
 }
 function humanText(strings: readonly WordingChange[], overrides: Readonly<Record<string, unknown>> = {}): Readonly<Record<string, unknown>> {
   return {
@@ -302,6 +304,16 @@ describe('a low-risk pull request with every condition met', () => {
     const twoLane = seedReady(two.ledger, { jobId: 'job-2', number: 8, verdict: { humanText: humanText([WORDING_2, WORDING]) } });
     await consider(two.merger({ judgement: wordingJudgement([WORDING, WORDING_2]) }), twoLane, openPull(twoLane));
     expect(two.host.merges()).toEqual(['merge app#8@aaaa']);
+    // Duplicate changed strings are compared by multiplicity.
+    const duplicate = rig();
+    const duplicateLane = seedReady(duplicate.ledger, { jobId: 'job-4', number: 10, verdict: { humanText: humanText([WORDING, WORDING]) } });
+    await consider(duplicate.merger({ judgement: wordingJudgement([WORDING, WORDING]) }), duplicateLane, openPull(duplicateLane));
+    expect(duplicate.host.merges()).toEqual(['merge app#10@aaaa']);
+    // A docs-only change merges with no confirmation, or with a valid empty list.
+    const docs = rig();
+    const docsLane = seedReady(docs.ledger, { jobId: 'job-5', number: 11, verdict: { humanText: humanText([]) } });
+    await consider(docs.merger(), docsLane, openPull(docsLane));
+    expect(docs.host.merges()).toEqual(['merge app#11@aaaa']);
   });
 });
 
@@ -560,18 +572,24 @@ describe('each condition failing on its own leaves the pull request to the owner
     expect(r.host.merges()).toEqual([]);
   });
 
-  it('wording waits when the confirmation is absent, for another commit or base, unbound, malformed, incomplete or disagrees', async () => {
-    const scenarios: readonly (readonly [string, Readonly<Record<string, unknown>> | undefined, string])[] = [
+  it('wording waits with an owner notification when the confirmation is absent, for another commit or base, unbound, malformed, incomplete or disagrees', async () => {
+    const scenarios: readonly (readonly [string, unknown, string])[] = [
       ['missing', undefined, 'missing'],
       ['another commit', humanText([WORDING], { targetSha: H2 }), 'other_commit'],
       ['another frozen base', humanText([WORDING], { diffBaseSha: TARGET_TIP }), 'other_diff_base'],
       ['missing frozen binding', { targetSha: H, diffBaseSha: MERGE_BASE, strings: [WORDING] }, 'missing_frozen_binding'],
-      ['malformed', humanText([WORDING], { strings: 'not-a-list' }), 'malformed'],
+      ['malformed diff hash', humanText([WORDING], { diffSha256: 'not-a-hash' }), 'missing_frozen_binding'],
+      ['malformed spec hash', humanText([WORDING], { specSha256: 'a'.repeat(63) }), 'missing_frozen_binding'],
+      ['non-object block', 'not-an-object', 'malformed'],
+      ['null block', null, 'malformed'],
+      ['malformed strings', humanText([WORDING], { strings: 'not-a-list' }), 'malformed'],
+      ['non-object entry', humanText([null as unknown as WordingChange]), 'malformed'],
+      ['non-integer line', humanText([{ ...WORDING, line: 1.5 }]), 'malformed'],
       ['incomplete', humanText([]), 'incomplete'],
       ['extra string', humanText([WORDING, WORDING_2]), 'disagree'],
       ['wrong before text', humanText([{ ...WORDING, before: 'Other words.' }]), 'disagree'],
       ['wrong line', humanText([{ ...WORDING, line: 3 }]), 'disagree'],
-      ['duplicate entry', humanText([WORDING, WORDING]), 'disagree'],
+      ['duplicate confirmation', humanText([WORDING, WORDING]), 'disagree'],
     ];
     for (const [name, block, problem] of scenarios) {
       const r = rig();
@@ -584,13 +602,46 @@ describe('each condition failing on its own leaves the pull request to the owner
       expect(events(r.ledger, 'job-1', AUTO_MERGE_LEFT_EVENT), name).toEqual([
         expect.objectContaining({ reason: 'wording_unconfirmed', wording_problem: problem, why: 'it changes text in a string that Perkins did not confirm is only shown to people' }),
       ]);
+      const notice = r.ledger.listNotifications({ limit: 10 }).find((row) => row.kind === AUTO_MERGE_LEFT_NOTICE);
+      expect(notice, name).toMatchObject({ routing: 'fyi', title: expect.stringContaining('waits for you to merge it') });
+      expect(notice?.detail, name).toContain('Perkins did not confirm');
     }
+    // Duplicate expected entries need the same multiplicity from the verdict.
+    const duplicate = rig();
+    const duplicateLane = seedReady(duplicate.ledger, { jobId: 'job-1', number: 7, verdict: { humanText: humanText([WORDING]) } });
+    await consider(duplicate.merger({ judgement: wordingJudgement([WORDING, WORDING]) }), duplicateLane, openPull(duplicateLane));
+    expect(duplicate.host.merges()).toEqual([]);
+    expect(events(duplicate.ledger, 'job-1', AUTO_MERGE_LEFT_EVENT)).toEqual([expect.objectContaining({ reason: 'wording_unconfirmed', wording_problem: 'incomplete' })]);
     // Mechanical says documentation only, while the verdict lists a string: disagreement waits too.
     const docs = rig();
     const docsLane = seedReady(docs.ledger, { jobId: 'job-1', number: 7, verdict: { humanText: humanText([WORDING]) } });
     await consider(docs.merger(), docsLane, openPull(docsLane));
     expect(docs.host.merges()).toEqual([]);
     expect(events(docs.ledger, 'job-1', AUTO_MERGE_LEFT_EVENT)).toEqual([expect.objectContaining({ reason: 'wording_unconfirmed', wording_problem: 'disagree' })]);
+    const docsNotice = docs.ledger.listNotifications({ limit: 10 }).find((row) => row.kind === AUTO_MERGE_LEFT_NOTICE);
+    expect(docsNotice).toMatchObject({ routing: 'fyi', title: expect.stringContaining('waits for you to merge it') });
+  });
+
+  it('fails loud when an injected classifier marks wording without a changed-string list', async () => {
+    const empty = rig();
+    const emptyLane = seedReady(empty.ledger, { jobId: 'job-1', number: 7 });
+    await expect(consider(empty.merger({
+      judgement: { lowRisk: true, base: MERGE_BASE, head: H, files: [{ path: 'src/messages.ts', class: 'wording' }], wording: [], manifestBlob: null },
+    }), emptyLane, openPull(emptyLane))).rejects.toThrow(/marked a file as wording but returned no changed strings/u);
+    expect(empty.host.merges()).toEqual([]);
+    expect(leftReasons(empty.ledger, 'job-1')).toEqual([]);
+
+    const missing = rig();
+    const missingLane = seedReady(missing.ledger, { jobId: 'job-1', number: 7 });
+    await expect(consider(missing.merger({
+      judgement: { lowRisk: true, base: MERGE_BASE, head: H, files: [{ path: 'src/messages.ts', class: 'wording' }], manifestBlob: null } as unknown as LowRiskJudgement,
+    }), missingLane, openPull(missingLane))).rejects.toThrow(/returned no wording list/u);
+
+    const noFile = rig();
+    const noFileLane = seedReady(noFile.ledger, { jobId: 'job-1', number: 7 });
+    await expect(consider(noFile.merger({
+      judgement: { lowRisk: true, base: MERGE_BASE, head: H, files: [{ path: 'docs/guide.md', class: 'documentation' }], wording: [WORDING], manifestBlob: null },
+    }), noFileLane, openPull(noFileLane))).rejects.toThrow(/returned changed strings but no wording file/u);
   });
 
   it("the issue's examples all wait unless Perkins confirms the changed string is only shown to people", async () => {

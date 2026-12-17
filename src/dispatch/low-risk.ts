@@ -1,4 +1,5 @@
 import { compileCaptureGlob } from '../media/capture-paths.js';
+import { safeFixPath } from './perkins-review/types.js';
 import {
   carryAncestor,
   carryCommit,
@@ -85,10 +86,12 @@ export type LowRiskRefusal =
   | 'wording_unreadable'
   | 'wording_lines_added_or_removed'
   | 'wording_code_changed'
+  | 'wording_code_context'
   | 'wording_not_text'
   | 'wording_text_elsewhere'
   | 'wording_too_many'
   | 'wording_too_large'
+  | 'wording_path'
   | 'documentation_format'
   | 'documentation_unreadable'
   | 'documentation_html'
@@ -127,10 +130,12 @@ export const LOW_RISK_REFUSAL_TEXT: Readonly<Record<LowRiskRefusal, string>> = {
   wording_unreadable: 'GC could not read a changed source file for wording',
   wording_lines_added_or_removed: 'it adds or removes lines in a source file',
   wording_code_changed: 'it changes code outside the quoted text',
+  wording_code_context: 'a changed sentence sits inside a comment, template string, docstring or pattern, not a plain string',
   wording_not_text: 'a changed string is not a plain sentence people read',
   wording_text_elsewhere: 'the old text still appears elsewhere in the repository',
   wording_too_many: 'it rewords too many strings for one confirmation',
   wording_too_large: 'a changed string is too long for the confirmation',
+  wording_path: 'a changed source file path cannot be listed in Perkins\'s wording confirmation',
   documentation_format: 'it changes a document in a format GC does not check (only Markdown, plain text and pictures count)',
   documentation_unreadable: 'GC could not read a changed document',
   documentation_html: 'it changes a page with HTML in it',
@@ -160,9 +165,10 @@ export type LowRiskJudgement =
     readonly base: string;
     readonly head: string;
     readonly files: readonly LowRiskFile[];
-    /** Changed quoted strings the first filter found; empty for a change
-     * with no wording files. */
-    readonly wording?: readonly WordingChange[];
+    /** Changed quoted strings the first filter found; always present (empty
+     * for a change with no wording files), required so callers never default
+     * an unconfirmed wording list silently. */
+    readonly wording: readonly WordingChange[];
     /** The manifest blob whose `[review] docs` was read; null when none. */
     readonly manifestBlob: string | null;
   }
@@ -188,13 +194,13 @@ export interface LowRiskInput {
 /** A changed text document larger than this is never read, and waits. */
 export const DOCUMENT_READ_MAX_BYTES = 256 * 1024;
 
-/** A source file larger than this is never read for wording, and waits. */
-export const WORDING_FILE_MAX_BYTES = DOCUMENT_READ_MAX_BYTES;
-/** How many changed strings one wording change may carry, so the verdict
- * list and its git search stay bounded. */
+/** How many changed strings one wording change may carry across ALL files,
+ * so the verdict list and its git search stay bounded. */
 export const WORDING_MAX_CHANGES = 100;
 /** Longest changed string accepted for wording confirmation. */
 export const WORDING_MAX_STRING_BYTES = 4_000;
+/** Longest source path the wording confirmation schema can carry. */
+export const WORDING_MAX_PATH_BYTES = 500;
 
 // ------------------------------------------------------------------
 // File-name rules, across languages
@@ -818,6 +824,77 @@ function movedText(oldLine: string, newLine: string): readonly { readonly before
   return moved.length === 0 ? 'code' : moved;
 }
 
+/**
+ * Lines whose context makes a quoted sentence unsafe to accept mechanically:
+ * lines inside a multi-line template literal, triple-quoted docstring or
+ * block comment, and a changed line that itself holds a backtick, triple
+ * quote, comment marker, regex/division slash or only a quoted sentence.
+ * Conservative: a line that is not plainly code with an ordinary quoted
+ * string waits for the owner.
+ */
+function multilineContextFlags(text: string): readonly boolean[] {
+  const lines = text.split('\n');
+  const flags = lines.map(() => false);
+  let blockComment = false;
+  let triple: string | null = null;
+  let template = false;
+  for (const [index, line] of lines.entries()) {
+    if (blockComment || triple !== null || template) flags[index] = true;
+    let at = 0;
+    while (at < line.length) {
+      if (blockComment) {
+        const end = line.indexOf('*/', at);
+        if (end < 0) break;
+        blockComment = false;
+        at = end + 2;
+        continue;
+      }
+      if (triple !== null) {
+        const end = line.indexOf(triple, at);
+        if (end < 0) break;
+        triple = null;
+        at = end + 3;
+        continue;
+      }
+      if (template) {
+        if (line[at] === '\\') { at += 2; continue; }
+        if (line[at] === '`') template = false;
+        at += 1;
+        continue;
+      }
+      const ch = line[at]!;
+      if (ch === '/' && line[at + 1] === '/') break;
+      if (ch === '/' && line[at + 1] === '*') { blockComment = true; at += 2; continue; }
+      if (ch === '`') { template = true; at += 1; continue; }
+      if ((ch === '"' || ch === "'") && line.startsWith(ch.repeat(3), at)) {
+        triple = ch.repeat(3);
+        at += 3;
+        continue;
+      }
+      if (ch === '"' || ch === "'") {
+        const quote = ch;
+        at += 1;
+        while (at < line.length && line[at] !== quote) at += line[at] === '\\' ? 2 : 1;
+        at += 1;
+        continue;
+      }
+      at += 1;
+    }
+  }
+  return flags;
+}
+
+function unsupportedWordingLine(line: string, context: boolean): boolean {
+  if (context || line.includes('`') || line.includes('"""') || line.includes("'''")) return true;
+  const lexed = lexLine(line);
+  if (lexed === null) return true;
+  const outside = lexed.outside.join('');
+  if (lexed.outside.every((segment) => segment.trim() === '')) return true;
+  if (outside.includes('/') || outside.includes('#') || outside.includes('--')) return true;
+  if (lexed.outside.some((segment) => segment.trimStart().startsWith('*'))) return true;
+  return false;
+}
+
 /** The changed strings a modified source file's wording change replaced, or
  * why it is not a wording change. */
 function wordingChange(read: CarryRead, base: string, head: string, path: string, check: () => void): readonly WordingChange[] | LowRiskRefusal {
@@ -827,11 +904,14 @@ function wordingChange(read: CarryRead, base: string, head: string, path: string
   const oldLines = before.split('\n');
   const newLines = after.split('\n');
   if (oldLines.length !== newLines.length) return 'wording_lines_added_or_removed';
+  const beforeContext = multilineContextFlags(before);
+  const afterContext = multilineContextFlags(after);
   const changes: WordingChange[] = [];
   for (const [index, oldLine] of oldLines.entries()) {
     check();
     const newLine = newLines[index]!;
     if (oldLine === newLine) continue;
+    if (unsupportedWordingLine(oldLine, beforeContext[index] === true) || unsupportedWordingLine(newLine, afterContext[index] === true)) return 'wording_code_context';
     const moved = movedText(oldLine, newLine);
     if (moved === 'code') return 'wording_code_changed';
     if (moved === 'not_text') return 'wording_not_text';
@@ -841,16 +921,15 @@ function wordingChange(read: CarryRead, base: string, head: string, path: string
     }
   }
   if (changes.length === 0) return 'wording_code_changed';
-  if (changes.length > WORDING_MAX_CHANGES) return 'wording_too_many';
   return changes;
 }
 
-/** Whether any of `texts` still occurs anywhere in `head`'s tree: a text
- * also matched or used as a key elsewhere waits for the owner. Null when
- * git cannot say. */
+/** Whether any of `texts` still occurs anywhere in `head`'s tree (binary
+ * files included): a text also matched or used as a key elsewhere waits for
+ * the owner. Null when git cannot say. */
 function occursAt(read: CarryRead, head: string, texts: readonly string[]): { readonly found: boolean; readonly path: string | null } | null {
   const unique = [...new Set(texts)];
-  const result = read(['grep', '-F', '-I', '-l', '-z', '--no-color', '--no-textconv', ...unique.flatMap((text) => ['-e', text]), head, '--']);
+  const result = read(['grep', '-F', '--text', '-l', '-z', '--no-color', '--no-textconv', ...unique.flatMap((text) => ['-e', text]), head, '--']);
   if (result.status === 1 && !result.overflow) return { found: false, path: null };
   if (result.status !== 0) return null;
   const [first] = result.stdout.toString('utf-8').split('\0');
@@ -925,8 +1004,10 @@ function judge(read: CarryRead, input: LowRiskInput, deadline: CarryDeadline): L
     deadline.check();
     const judged = fileClass(record, isDocs);
     if (judged === 'wording-candidate') {
+      if (!safeFixPath(record.path) || Buffer.byteLength(record.path, 'utf8') > WORDING_MAX_PATH_BYTES) return refuse('wording_path', record.path);
       const changed = wordingChange(read, base, head, record.path, deadline.check);
       if (typeof changed === 'string') return refuse(changed, record.path);
+      if (wording.length + changed.length > WORDING_MAX_CHANGES) return refuse('wording_too_many', record.path);
       wording.push(...changed);
       files.push({ path: record.path, class: 'wording' });
       continue;

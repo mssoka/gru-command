@@ -5051,6 +5051,42 @@ describe('WaveRunner delivery receipts, reconciliation, prior selection, and dis
     expect(existsSync(join(outcome.artifactDirectory, 'perkins-report.reconciled-unrecorded.json'))).toBe(false);
   }
 
+  it('records humanText in the round.perkins-review event bound to the frozen review (#711)', async () => {
+    const fixture = await baseAdvanceFixture('perkins-human-text', 'feature/human-text', 41);
+    const strings = [{ path: 'src/main.ts', line: 1, before: 'return 43;', after: 'return 43.0;' }];
+    const fake = fakeWholeSpawner(fixture.sessions, {
+      childAnswer: () => '[]',
+      specialists: [],
+      submitPayload: (_attempt, submission) => ({
+        ...submission,
+        human_text: { target_sha: fixture.target, diff_base_sha: fixture.base, strings },
+      }),
+    });
+    const post = vi.fn(async (call: { readonly body: string; readonly targetSha: string; readonly reviewEvent?: string }) => ({
+      reviewId: '9400', actor: 'gru-bot', event: enactedFor(call.reviewEvent), commitId: call.targetSha,
+      headSha: call.targetSha, baseSha: fixture.base,
+      bodySha256: createHash('sha256').update(call.body, 'utf8').digest('hex'),
+    }));
+    const wave = new WaveRunner({
+      ledger: fixture.ledger, worktrees: fixture.port, spawner: fake.spawner,
+      poster: { post }, reviewArtifactRoot: fixture.artifacts,
+      prHeadProbe: localHeadProbe('feature/human-text'),
+    });
+    const outcome = asWave(await wave.runRound({ jobId: fixture.job.id }));
+    expect(outcome.posted).toBe(true);
+    const manifest = JSON.parse(readFileSync(join(outcome.artifactDirectory, 'manifest.json'), 'utf8')) as {
+      diffSha256: string; specSha256: string;
+    };
+    const recorded = fixture.ledger.latestRoundEvent(outcome.round.id, 'round.perkins-review')?.payload as Record<string, unknown> | undefined;
+    expect(recorded?.humanText).toEqual({
+      targetSha: fixture.target, diffBaseSha: fixture.base,
+      diffSha256: manifest.diffSha256, specSha256: manifest.specSha256,
+      strings,
+    });
+    expect(recorded?.humanText).toMatchObject({ targetSha: fixture.target, diffBaseSha: fixture.base });
+    expect(recorded?.humanText).not.toHaveProperty('human_text');
+  });
+
   it('reports base-rewritten when main is replaced by an orphan during lead work', async () => {
     const fixture = await baseAdvanceFixture('perkins-base-rewrite-lead', 'feature/base-rewrite-lead', 40);
     const post = vi.fn(async () => { throw new Error('a rewritten base must not post'); });
