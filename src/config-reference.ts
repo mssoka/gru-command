@@ -1026,7 +1026,7 @@ function gameDevSection(preserved: GruCommandConfig | null | undefined): string[
     '# optional. A [game_dev.profiles.<name>] table replaces the built-in profile of that name or adds a new one.',
     '# Built-ins: designer (claude-code/fable), engineer (claude-code/opus), reviewer',
     '# (claude-code/opus, the default game review lens model), quick (claude-code/sonnet).',
-    '# Decision provider profiles are unrelated: [decisions.providers.<name>] and [decisions.surfaces].',
+    '# Decision provider profiles are unrelated: decisions.providers.<name> and decisions.surfaces (see below).',
   );
   if (overrides.length > 0) {
     for (const [name, profile] of overrides) {
