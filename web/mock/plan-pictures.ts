@@ -4,8 +4,8 @@
  * "Pictures"): Pantry Pal's screens, drawn the way roles/margo.md asks.
  * They go through GC's own reader and writer (src/plans/drawing.ts), as a
  * real drawing does. `hostileDrawing` is not one GC would take: the mock
- * serves it as it is, so the page's second lock (an `<img>` from a `data:`
- * URL) is tested on its own.
+ * serves it as it is, so the page's second lock (an `<img>` from a `blob:`
+ * URL revoked on load) is tested on its own.
  * ───────────────────────────────────────────────────────────────────────────
  */
 
@@ -136,3 +136,53 @@ export function hostileDrawing(base: string): string {
 </svg>
 `;
 }
+
+/** A 64 x 48 PNG and a 320 x 240 one-second WebM, generated fixtures for
+ * the page's still and video paths (dev tooling only). */
+export const MOCK_STILL_BASE64 = 'iVBORw0KGgoAAAANSUhEUgAAAEAAAAAwCAIAAAAuKetIAAAACXBIWXMAAAABAAAAAQBPJcTWAAAAVUlEQVR4nO3PQQ3AIADAQEjw/0YZRjAwETwuS3oK2rnPHX+2dMCrBrQGtAa0BrQGtAa0BrQGtAa0BrQGtAa0BrQGtAa0BrQGtAa0BrQGtAa0BrQGtA+o4AMf80P3PgAAAABJRU5ErkJggg==';
+export const MOCK_CLIP_BASE64 = 'GkXfo59ChoEBQveBAULygQRC84EIQoKEd2VibUKHgQJChYECGFOAZwEAAAAAAAVlEU2bdLpNu4tTq4QVSalmU6yBoU27i1OrhBZUrmtTrIHWTbuMU6uEElTDZ1OsggEkTbuMU6uEHFO7a1OsggVP7AEAAAAAAABZAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAVSalmsCrXsYMPQkBNgIxMYXZmNjIuMy4xMDBXQYxMYXZmNjIuMy4xMDBEiYhAjgAAAAAAABZUrmvJrgEAAAAAAABA14EBc8WIrGd7gQcxl5ScgQAitZyDdW5kiIEAhoVWX1ZQOIOBASPjg4QCYloA4JGwggFAuoHwmoECVbCEVbmBARJUw2f7c3OfY8CAZ8iZRaOHRU5DT0RFUkSHjExhdmY2Mi4zLjEwMHNz1mPAi2PFiKxne4EHMZeUZ8ihRaOHRU5DT0RFUkSHlExhdmM2Mi4xMS4xMDAgbGlidnB4Z8ihRaOIRFVSQVRJT05Eh5MwMDowMDowMC45NjAwMDAwMDAAH0O2dUOl54EAo0C/gQAAgNASAJ0BKkAB8AAARwiFhYiFhIgCAgJ1qgP4AgaGhPcGgWSfa9ubJzh7Jzh7Jzh7Jzh7Jzh7Jzh7Jzh7Jzh7Jzh7Jzh7Jzh7Jzh7Jzh7Jzh7Jzh7Jzh7Jzh7Jzh7Jzh7Jzh7Jzh7Jzh7Jzh7Jzh7Jzh7Jzh7Jzh7Jzh7Jzh7Jzh7Jzh7Jzh69AD+/sf6//wP3+B+/wP3/4H7/9wcewcewcfumACjnoEAKADRAgAGENwAGAAYWC/0AAiABDNfrXJPnHMAAKOegQBQANECAAYQEAAYABhYL/QACIAEM1+tck+ccwAAo56BAHgA0QIABhAQABgAGFgv9AAIgAQzX61yT5xzAACjnoEAoADRAgAGEBAAGAAYWC/0AAiABDNfrXJPnHMAAKOegQDIANECAAYQEAAYABhYL/QACIAEM1+tck+ccwAAo56BAPAA0QIABhAQABgAGFgv9AAIgAQzX61yT5xzAACjnoEBGADRAgAGEBAUYABhYL/QACIAEM1+tck+ccwAAKOegQFAANECAAYQEAAYABhYL/QACIAEM1+tck+ccwAAo56BAWgA0QIABhAQABgAGFgv9AAIgAQzX61yT5xzAACjnoEBkADRAgAGEBAAGAAYWC/0AAiABDNfrXJPnHMAAKOegQG4ANECAAYQEAAYABhYL/QACIAEM1+tck+ccwAAo56BAeAA0QIABhAQABgAGFgv9AAIgAQzX61yT5xzAACjnoECCADRAgAGEBAAGAAYWC/0AAiABDNfrXJPnHMAAKOegQIwANECAAYQEAAYABhYL/QACIAEM1+tck+ccwAAo56BAlgA0QIABhAQABgAGFgv9AAIgAQzX61yT5xzAACjnoECgADRAgAGEBAAGAAYWC/0AAiABDNfrXJPnHMAAKOegQKoANECAAYQEAAYABhYL/QACIAEM1+tck+ccwAAo56BAtAA0QIABhAQFGAAYWC/0AAiABDNfrXJPnHMAACjnoEC+ADRAgAGEBAAGAAYWC/0AAiABDNfrXJPnHMAAKOegQMgANECAAYQEAAYABhYL/QACIAEM1+tck+ccwAAo56BA0gA0QIABhAQABgAGFgv9AAIgAQzX61yT5xzAACjnoEDcADRAgAGEBAAGAAYWC/0AAiABDNfrXJPnHMAAKOegQOYANECAAYQEAAYABhYL/QACIAEM1+tck+ccwAAHFO7a5G7j7OBALeK94EB8YIBpPCBAw==';
+
+/** Two extremes for the tile preview: a very wide board and a very tall
+ * list (dev tooling only; both pass GC's reader). */
+export const EXTREME_DRAWINGS: Readonly<Record<string, string>> = {
+  'wide-board': `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 2400 300">
+  <title>Wide pantry board</title>
+  <desc>A wide board of the pantry, all in one row.</desc>
+  <rect x="0" y="0" width="2400" height="300" fill="paper"/>
+  <text x="48" y="80" font-size="48" font-weight="bold">Our pantry, all in one row</text>
+  <rect x="48" y="116" width="420" height="144" rx="16" fill="yellow" stroke="line" stroke-width="4"/>
+  <text x="84" y="196" font-size="48" font-weight="bold" fill="on-colour">Oat milk</text>
+  <rect x="1920" y="116" width="420" height="144" rx="16" fill="card" stroke="line" stroke-width="4"/>
+  <text x="1956" y="196" font-size="48" font-weight="bold" fill="ink">Rice</text>
+</svg>`,
+  'tall-list': `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 390 2400">
+  <title>Pantry Pal: a long list</title>
+  <desc>A tall screen with the pantry list running down several screens.</desc>
+  <rect x="0" y="0" width="390" height="2400" fill="paper"/>
+  <text x="24" y="88" font-size="28" font-weight="bold">Our pantry</text>
+  <rect x="16" y="120" width="358" height="140" rx="16" fill="card" stroke="line" stroke-width="3"/>
+  <text x="36" y="200" font-size="24" fill="ink">Oat milk</text>
+  <rect x="16" y="300" width="358" height="140" rx="16" fill="card" stroke="line" stroke-width="3"/>
+  <text x="36" y="380" font-size="24" fill="ink">Coffee beans</text>
+  <rect x="16" y="480" width="358" height="140" rx="16" fill="card" stroke="line" stroke-width="3"/>
+  <text x="36" y="560" font-size="24" fill="ink">Pasta</text>
+  <rect x="16" y="660" width="358" height="140" rx="16" fill="card" stroke="line" stroke-width="3"/>
+  <text x="36" y="740" font-size="24" fill="ink">Tinned tomatoes</text>
+  <rect x="16" y="840" width="358" height="140" rx="16" fill="card" stroke="line" stroke-width="3"/>
+  <text x="36" y="920" font-size="24" fill="ink">Rice</text>
+  <rect x="16" y="1020" width="358" height="140" rx="16" fill="card" stroke="line" stroke-width="3"/>
+  <text x="36" y="1100" font-size="24" fill="ink">Olive oil</text>
+  <rect x="16" y="1200" width="358" height="140" rx="16" fill="card" stroke="line" stroke-width="3"/>
+  <text x="36" y="1280" font-size="24" fill="ink">Tea</text>
+  <rect x="16" y="1380" width="358" height="140" rx="16" fill="card" stroke="line" stroke-width="3"/>
+  <text x="36" y="1460" font-size="24" fill="ink">Flour</text>
+  <rect x="16" y="1560" width="358" height="140" rx="16" fill="card" stroke="line" stroke-width="3"/>
+  <text x="36" y="1640" font-size="24" fill="ink">Sugar</text>
+  <rect x="16" y="1740" width="358" height="140" rx="16" fill="card" stroke="line" stroke-width="3"/>
+  <text x="36" y="1820" font-size="24" fill="ink">Salt</text>
+  <rect x="16" y="1920" width="358" height="140" rx="16" fill="card" stroke="line" stroke-width="3"/>
+  <text x="36" y="2000" font-size="24" fill="ink">Bread</text>
+  <rect x="16" y="2100" width="358" height="140" rx="16" fill="card" stroke="line" stroke-width="3"/>
+  <text x="36" y="2180" font-size="24" fill="ink">Milk</text>
+</svg>`,
+};
