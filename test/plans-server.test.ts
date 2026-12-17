@@ -9,7 +9,7 @@ import { EventBus } from '../src/events/bus.js';
 import { createJobTokenAuthority, jobTokenRouteGate } from '../src/job-token.js';
 import { LedgerApi } from '../src/ledger/api.js';
 import { LedgerDb } from '../src/ledger/db.js';
-import { PLAN_BLUEPRINT_MAX_CHARS } from '../src/ledger/plans.js';
+import { PLAN_BLUEPRINT_MAX_CHARS, PlanError } from '../src/ledger/plans.js';
 import { BLUEPRINT_SECTION_MAX_CHARS } from '../src/plans/blueprint-doc.js';
 import { createPlanner } from '../src/plans/planner.js';
 import { createPlanServer, PLAN_MAX_BODY_BYTES, PLAN_STREAM_PING_MS, type PlanServerLedger } from '../src/plans/server.js';
@@ -128,6 +128,7 @@ async function fixture(options: { token?: string; ledger?: (real: LedgerApi) => 
     ops: () => ({ baseUrl: 'http://127.0.0.1:7665', configPath: '/srv/gru/config.toml' }),
   });
   let pages = 0;
+  const stopped: string[] = [];
   const plans = createPlanServer({
     config: { auth: { token }, managedRepos: ['pantry'] },
     ledger: options.ledger === undefined ? real : options.ledger(real),
@@ -140,6 +141,28 @@ async function fixture(options: { token?: string; ledger?: (real: LedgerApi) => 
         pages += 1;
         const stop = planner.subscribe(id, listener);
         return () => { pages -= 1; stop(); };
+      },
+    },
+    // The readers themselves are src/plans/helpers.ts's (test/plans-helpers.test.ts):
+    // here a run starts in the ledger, and Stop ends its readers there.
+    helpers: {
+      challenge: (id) => real.startPlanChallenge(id),
+      stop: (id, runId) => {
+        stopped.push(runId);
+        const run = real.getPlanView(id).helpers.find((candidate) => candidate.id === runId);
+        if (run === undefined) throw new PlanError('helper_not_found', `this plan has no Challenge ${runId}`);
+        for (const reader of run.readers.filter((candidate) => candidate.endedAt === null)) {
+          real.endPlanHelperReader(id, runId, reader.reader, { outcome: 'stopped', detail: null, findings: [] });
+        }
+        return run;
+      },
+      archived: (id) => {
+        stopped.push(`archived ${id}`);
+        for (const run of real.getPlanView(id).helpers.filter((candidate) => candidate.running)) {
+          for (const reader of run.readers.filter((candidate) => candidate.endedAt === null)) {
+            real.endPlanHelperReader(id, run.id, reader.reader, { outcome: 'stopped', detail: 'the plan was archived', findings: [] });
+          }
+        }
       },
     },
     streamPingMs: 20,
@@ -207,7 +230,7 @@ async function fixture(options: { token?: string; ledger?: (real: LedgerApi) => 
     };
     return { response, events, until, raw: () => text, done, stop: () => { abort.abort(); return done; } };
   };
-  return { call, newPlan, listen, unclaimed, logs, contentTypes, ledger: real, planner, session, plans, pages: () => pages };
+  return { call, newPlan, listen, unclaimed, logs, contentTypes, ledger: real, planner, session, plans, pages: () => pages, stopped };
 }
 
 const dataCard = {
@@ -627,8 +650,9 @@ describe('plan routes', () => {
       { id: 'keep', lane: 'you', kind: 'step', title: 'Keep it', next: 'end', decidedBy: ['data'] },
       { id: 'end', lane: 'you', kind: 'end', title: 'Done' },
     ] } });
-    // Outside her turn it only reads; another reader is refused.
-    expect((await call('GET', `/api/plans/${a}?for=planner`)).body).toEqual((await call('GET', `/api/plans/${a}`)).body);
+    // Outside her turn it only reads, without the Challenge runs; another reader is refused.
+    const { helpers, ...page } = (await call('GET', `/api/plans/${a}`)).body;
+    expect([helpers, (await call('GET', `/api/plans/${a}?for=planner`)).body]).toEqual([[], page]);
     const other = await call('GET', `/api/plans/${a}?for=page`);
     expect([other.status, other.body['error'], other.body['detail']]).toEqual([400, 'plan_invalid', '"for" names who reads the plan, and only "planner" is one: the planner\'s turn sends it']);
     expect(reads).toEqual([]);
@@ -684,6 +708,47 @@ describe('plan routes', () => {
     expect(((await call('GET', `/api/plans/${id}`)).body['notes'] as { id: string; status: string }[]).map((note) => [note.id, note.status])).toEqual([['N1', 'draft'], ['N3', 'draft']]);
     const empty = await call('POST', `/api/plans/${id}/notes/send`, { words: 'x' });
     expect([empty.status, empty.body['error']]).toEqual([400, 'plan_invalid']);
+  });
+
+  it('carries a Challenge: the owner starts one and stops it, sorts each finding into the tray or away, and her read leaves the runs out', async () => {
+    const { call, newPlan, ledger, stopped } = await fixture({ fenced: true });
+    const id = await newPlan();
+    const none = await call('POST', `/api/plans/${id}/challenge`);
+    expect([none.status, none.body['error'], none.body['detail']]).toEqual([400, 'plan_invalid', 'this plan has no Blueprint yet: Challenge reads one']);
+    ledger.recordPlanBlueprint(id, { document: doc('A list that syncs within a minute.') });
+    const started = await call('POST', `/api/plans/${id}/challenge`);
+    expect([started.status, started.body['run']]).toMatchObject([202, { id: 'H1', revision: 1, running: true, readers: [{ reader: 'skeptic', state: 'waiting' }] }]);
+    const busy = await call('POST', `/api/plans/${id}/challenge`);
+    expect([busy.status, busy.body['error']]).toEqual([409, 'helper_busy']);
+    const fields = await call('POST', `/api/plans/${id}/helpers/H1/stop`, { now: true });
+    expect([fields.status, fields.body['detail']]).toEqual([400, 'Stop takes no fields, and the body has "now"']);
+    expect((await call('POST', `/api/plans/${id}/helpers/H1/stop`)).status).toBe(200);
+    expect(stopped).toEqual(['H1']);
+    expect(((await call('GET', `/api/plans/${id}`)).body['helpers'] as { running: boolean }[])[0]?.running).toBe(false);
+
+    expect((await call('POST', `/api/plans/${id}/challenge`)).status).toBe(202);
+    ledger.endPlanHelperReader(id, 'H2', 'skeptic', { outcome: 'done', detail: null, findings: [
+      { weight: 'sink', says: 'Within a minute needs signal.', on: { part: 'section', key: 'what', quote: 'within a minute', occurrence: 1 } },
+      { weight: 'look', says: 'Two people, or more?', on: { part: 'section', key: 'who', quote: null, occurrence: null } },
+    ] });
+    const kept = await call('POST', `/api/plans/${id}/findings/F1/sort`, { how: 'note' });
+    expect([kept.status, kept.body['note'], (kept.body['run'] as { findings: unknown[] }).findings[0]]).toMatchObject([
+      200, { id: 'N1', from: 'challenge', finding: { run: 'H2', id: 'F1', reader: 'skeptic' }, status: 'draft', text: 'Within a minute needs signal.' }, { sorted: { how: 'note', note: 'N1' } },
+    ]);
+    expect((await call('POST', `/api/plans/${id}/findings/F2/sort`, { how: 'dropped' })).body['note']).toBeNull();
+    const twice = await call('POST', `/api/plans/${id}/findings/F2/sort`, { how: 'note' });
+    expect([twice.status, twice.body['error']]).toEqual([409, 'finding_sorted']);
+    const unknown = await call('POST', `/api/plans/${id}/findings/F9/sort`, { how: 'note' });
+    expect([unknown.status, unknown.body['error']]).toEqual([404, 'finding_not_found']);
+    const extra = await call('POST', `/api/plans/${id}/findings/F2/sort`, { how: 'note', note: 'N9' });
+    expect([extra.status, extra.body['error']]).toEqual([400, 'plan_invalid']);
+    const planner = (await call('GET', `/api/plans/${id}?for=planner`)).body;
+    expect(['helpers' in planner, ((await call('GET', `/api/plans/${id}`)).body['helpers'] as unknown[]).length]).toEqual([false, 2]);
+    // Archiving ends a Challenge still reading as Stop does, and says why.
+    expect((await call('POST', `/api/plans/${id}/challenge`)).status).toBe(202);
+    expect((await call('POST', `/api/plans/${id}/archive`)).status).toBe(200);
+    const runs = (await call('GET', `/api/plans/${id}`)).body['helpers'] as { running: boolean; readers: { state: string; detail: string | null }[] }[];
+    expect([stopped.at(-1), runs[2]?.running, runs[2]?.readers[0]]).toEqual([`archived ${id}`, false, expect.objectContaining({ state: 'stopped', detail: 'the plan was archived' })]);
   });
 
   it('refuses her writes to a plan whose turn is only queued behind the running one', async () => {
@@ -882,13 +947,48 @@ describe('plan routes', () => {
       '    config,',
       '    ledger,',
       '    planner,',
+      '    helpers: planHelpers,',
       '    build: buildHandoff,',
       '    log: (level, msg, fields) => logger.log(level, msg, fields),',
       '  });',
       '',
     ].join('\n'));
     expect(main.match(/plannerBusy = /gu)).toHaveLength(1);
-    expect(main).toContain('\n  state.planRoom = { dispose: () => { planServer.dispose(); planner.dispose(); } };\n');
+    // Challenge's readers: isolated sessions on Margo's runtime and model,
+    // each on a place under the cap on sessions (waited for, or taken only
+    // when free), review turns from the pacing gate, readers a restart left
+    // open closed before the routes serve.
+    expect(main).toContain([
+      '',
+      '  const closedReaders = ledger.closeUnfinishedPlanHelpers();',
+      "  if (closedReaders > 0) logger.log('info', 'challenge readers closed after a restart', { readers: closedReaders });",
+      '  const planHelpers = createPlanHelpers({',
+      '    ledger,',
+      '    workspaceRoot: config.workspaceRoot,',
+      "    emptyDir: join(config.dataDir, 'plans', 'challenge-empty'),",
+      '    reservePlace: (signal) => registry.reserveResident(signal),',
+      '    tryPlace: () => registry.tryReserveResident(),',
+      '    spawnReader: async ({ policy, cwd, signal, place }) => {',
+      "      const handle = await registry.spawnWithResident('margo', { cwd, signal, isolatedReview: policy }, place);",
+      "      ledger.registerAgent({ id: handle.id, role: 'margo', label: 'challenge', sessionFile: handle.sessionFile, parentage: 'top-level' });",
+      '      return handle;',
+      '    },',
+      '    disposeReader: (handle) => registry.disposeHandle(handle),',
+      '    acquireTurn: (input) => pacing.gate.acquireReviewTurn(input),',
+      '    limitPatterns: compileRateLimitPatterns(config.pacing),',
+      '    log: (level, msg, fields) => logger.log(level, msg, fields),',
+      '  });',
+      '',
+    ].join('\n'));
+    expect(main).toContain([
+      '  state.planRoom = {',
+      '    dispose: () => {',
+      '      planServer.dispose();',
+      '      planner.dispose();',
+      "      void planHelpers.dispose().catch((error: unknown) => logger.log('error', 'challenge readers shutdown failed', { error: String(error) }));",
+      '    },',
+      '  };',
+    ].join('\n'));
     expect(main.match(/state\.planRoom/gu)).toHaveLength(1);
     // Each line of the chain is one hook call and nothing else, so a
     // commented-out or reordered line does not match.
@@ -930,5 +1030,6 @@ function plansOf(ledger: LedgerApi): PlanServerLedger {
     withdrawPlanNote: (id, note, value) => { ledger.withdrawPlanNote(id, note, value); },
     resolvePlanNote: (id, note, value) => ledger.resolvePlanNote(id, note, value),
     reopenPlanNote: (id, note, value) => ledger.reopenPlanNote(id, note, value),
+    sortPlanFinding: (id, finding, value) => ledger.sortPlanFinding(id, finding, value),
   };
 }

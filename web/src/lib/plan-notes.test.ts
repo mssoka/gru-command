@@ -57,7 +57,7 @@ function rangeOver(root: HTMLElement, words: string, nth = 1): Range {
 }
 
 const note = (more: Partial<PlanNote>): PlanNote => ({
-  id: 'N1', from: 'owner', text: 'Seconds.', status: 'draft', addedAt: 't', sent: null, closing: null, earlier: [],
+  id: 'N1', from: 'owner', finding: null, text: 'Seconds.', status: 'draft', addedAt: 't', sent: null, closing: null, earlier: [],
   on: { part: 'section', key: 'what', quote: 'a few minutes', occurrence: 1, revision: 1 }, ...more,
 });
 

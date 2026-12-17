@@ -32,7 +32,7 @@ export type PlanNotePart = (typeof PLAN_NOTE_PARTS)[number];
 /** The key of the one `build` part: the build plan. */
 export const PLAN_NOTE_BUILD_KEY = 'build';
 
-export const PLAN_NOTE_FROM = ['owner'] as const;
+export const PLAN_NOTE_FROM = ['owner', 'challenge'] as const;
 /** Who wrote a note. Only the owner, so far. */
 export type PlanNoteFrom = (typeof PLAN_NOTE_FROM)[number];
 
@@ -98,9 +98,22 @@ export interface PlanNoteSending {
   readonly revision: number;
 }
 
+/** The finding a note came from: a reader's, which the owner sent on
+ * (src/plans/challenge.ts). */
+export interface PlanNoteFinding {
+  readonly run: string;
+  readonly id: string;
+  /** Who found it: `skeptic`, `newcomer` or `audience`. */
+  readonly reader: string;
+}
+
 export interface PlanNote {
   readonly id: string;
+  /** `owner`: their own words. `challenge`: a reader's finding the owner
+   * sent on, its words the reader's. */
   readonly from: PlanNoteFrom;
+  /** The finding of a `challenge` note; null for the owner's own. */
+  readonly finding: PlanNoteFinding | null;
   readonly text: string;
   readonly on: PlanNoteOn;
   readonly status: PlanNoteStatus;
@@ -328,6 +341,16 @@ function nullable(event: PlanNoteEvent, raw: Raw, name: string): string | null {
   return raw[name] === null ? null : field(event, raw, name);
 }
 
+function findingOf(event: PlanNoteEvent, from: PlanNoteFrom, value: unknown): PlanNoteFinding | null {
+  if (from === 'owner') {
+    if (value !== undefined && value !== null) throw new PlanNoteEventError(event.seq, 'is the owner\'s own note with a finding');
+    return null;
+  }
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) throw new PlanNoteEventError(event.seq, 'has no "finding"');
+  const raw = value as Raw;
+  return { run: field(event, raw, 'run'), id: field(event, raw, 'id'), reader: field(event, raw, 'reader') };
+}
+
 function onOf(event: PlanNoteEvent, value: unknown): PlanNoteOn {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) throw new PlanNoteEventError(event.seq, 'has no "on"');
   const raw = value as Raw;
@@ -417,8 +440,9 @@ function applyNoteEvent(notes: Map<string, PlanNote>, event: PlanNoteEvent): voi
     case 'plan.note.added': {
       const id = field(event, raw, 'note');
       if (notes.has(id)) throw new PlanNoteEventError(event.seq, `adds note ${id} again`);
+      const from = oneOf(event, raw, 'from', PLAN_NOTE_FROM);
       notes.set(id, {
-        id, from: oneOf(event, raw, 'from', PLAN_NOTE_FROM), text: field(event, raw, 'text'), on: onOf(event, raw['on']),
+        id, from, finding: findingOf(event, from, raw['finding']), text: field(event, raw, 'text'), on: onOf(event, raw['on']),
         status: 'draft', addedAt: at, sent: null, closing: null, earlier: [],
       });
       break;

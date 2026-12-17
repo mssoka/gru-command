@@ -5,6 +5,7 @@ import type { LedgerApi } from '../ledger/api.js';
 import { PlanError } from '../ledger/plans.js';
 import type { LogLevel } from '../logger.js';
 import { BuildHandoffError, type BuildHandoff } from './build-handoff.js';
+import type { PlanHelpers } from './helpers.js';
 import type { Planner, PlanStreamEvent } from './planner.js';
 
 type Log = (level: LogLevel, msg: string, fields?: Record<string, unknown>) => void;
@@ -39,6 +40,9 @@ type Log = (level: LogLevel, msg: string, fields?: Record<string, unknown>) => v
  *   POST /api/plans/:id/notes/:note/withdraw     the owner takes a note back out of the tray
  *   POST /api/plans/:id/notes/:note/reopen       the owner reopens a note the planner closed
  *   POST /api/plans/:id/notes/:note/resolve      the planner closes a sent note {how, key?, reply}
+ *   POST /api/plans/:id/challenge                the owner asks readers to challenge the latest version
+ *   POST /api/plans/:id/helpers/:run/stop        the owner stops a Challenge's readers still reading
+ *   POST /api/plans/:id/findings/:finding/sort   the owner sorts a finding {how: note | dropped}
  *   GET  /api/plans/:id/stream                   live events while a page is open (text/event-stream)
  *   GET  /api/plans/:id/build                    the build plan: version, sha256, holds, limits, each heist's hand-over, dropped heists, the copy's path, approvals
  *   POST /api/plans/:id/build/approve            the owner approves heists of the build on the Plan page {surface, revision, sha256, selected, blueprintFile}
@@ -74,6 +78,7 @@ export type PlanServerLedger = Pick<
   | 'withdrawPlanNote'
   | 'resolvePlanNote'
   | 'reopenPlanNote'
+  | 'sortPlanFinding'
 >;
 
 export interface PlanServerOptions {
@@ -81,6 +86,8 @@ export interface PlanServerOptions {
   readonly ledger: PlanServerLedger;
   /** The planner's conversation turns and their live events. */
   readonly planner: Pick<Planner, 'say' | 'sendNotes' | 'retry' | 'turnOf' | 'subscribe'>;
+  /** The readers of a Challenge (src/plans/helpers.ts). */
+  readonly helpers: Pick<PlanHelpers, 'challenge' | 'stop' | 'archived'>;
   readonly log?: Log;
   /** How often an open stream is sent a keep-alive comment. */
   readonly streamPingMs?: number;
@@ -266,8 +273,9 @@ export function createPlanServer(options: PlanServerOptions): PlanServer {
         json(res, 200, ledger.getPlanView(planId));
         return;
       }
-      // The tray is the owner's until they send it: her read leaves it out.
-      const view = planner.turnOf(planId).state === 'thinking' ? ledger.plannerReadsPlan(planId) : ledger.getPlanView(planId);
+      // The tray is the owner's until they send it, and a Challenge's
+      // findings reach her only as notes they sent: her read leaves both out.
+      const { helpers: _helpers, ...view } = planner.turnOf(planId).state === 'thinking' ? ledger.plannerReadsPlan(planId) : ledger.getPlanView(planId);
       json(res, 200, { ...view, notes: view.notes.filter((note) => note.status !== 'draft') });
       return;
     }
@@ -348,8 +356,25 @@ export function createPlanServer(options: PlanServerOptions): PlanServer {
         return;
       }
     }
+    if (segments.length === 2 && segments[1] === 'challenge') {
+      noFields(body, 'Challenge');
+      json(res, 202, { run: options.helpers.challenge(planId) });
+      return;
+    }
+    if (segments.length === 4 && segments[1] === 'helpers' && segments[3] === 'stop') {
+      noFields(body, 'Stop');
+      json(res, 200, { run: options.helpers.stop(planId, segments[2] ?? '') });
+      return;
+    }
+    if (segments.length === 4 && segments[1] === 'findings' && segments[3] === 'sort') {
+      json(res, 200, ledger.sortPlanFinding(planId, segments[2] ?? '', body));
+      return;
+    }
     if (segments.length === 2 && segments[1] === 'archive') {
-      json(res, 200, { plan: ledger.archivePlan(planId) });
+      const archived = ledger.archivePlan(planId);
+      // A Challenge still reading ends as Stop ends it.
+      options.helpers.archived(planId);
+      json(res, 200, { plan: archived });
       return;
     }
     if (segments.length === 2 && segments[1] === 'blueprint') {
@@ -428,6 +453,12 @@ export function createPlanServer(options: PlanServerOptions): PlanServer {
       for (const end of [...streams]) end();
     },
   };
+}
+
+/** A route that takes no fields refuses any. */
+function noFields(body: Record<string, unknown>, what: string): void {
+  const unknown = Object.keys(body)[0];
+  if (unknown !== undefined) throw new PlanError('plan_invalid', `${what} takes no fields, and the body has "${unknown}"`);
 }
 
 class BodyError extends Error {
