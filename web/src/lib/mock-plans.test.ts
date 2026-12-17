@@ -2,6 +2,7 @@ import { createServer, type Server } from 'node:http';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { parseBlueprintDocument, type BlueprintCardRef, type BlueprintDocument } from '../../../src/plans/blueprint-doc.js';
 import { BUILD_REFUSAL_WORDS } from '../../../src/plans/build-rules.js';
+import { MOCK_CLIP_BASE64, MOCK_STILL_BASE64 } from '../../mock/plan-pictures.js';
 import { PlanStreamParser, type PlanHelperRunJson, type PlanNoteJson, type PlanResearchRunJson, type PlanStreamEventJson } from './plan-client.js';
 
 /**
@@ -382,6 +383,67 @@ describe('the mock planner (#693)', () => {
       const conversation = await call<Conversation>('GET', `/api/plans/${planId}/messages`);
       return [conversation.turn.state, conversation.messages.map((message) => message.author)];
     }, { timeout: 5_000 }).toEqual(['idle', ['owner', 'planner']]);
+  });
+
+  it('takes the picture routes with the server\'s fields and refusals, validates theme and version, and seeds a still and a clip (review L5)', async () => {
+    const planId = await startPlan();
+    const auth = { authorization: `Bearer ${TOKEN}` };
+    const raw = async (method: string, path: string, contentType: string, body: string) => {
+      const response = await fetch(`${base}${path}`, { method, headers: { ...auth, ...(contentType === '' ? {} : { 'content-type': contentType }) }, ...(body === '' ? {} : { body }) });
+      const text = await response.text();
+      return { status: response.status, type: response.headers.get('content-type') ?? '', body: text, json: (): Record<string, unknown> => JSON.parse(text) as Record<string, unknown> };
+    };
+    const drawing = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 390 844"><title>Front</title><desc>The front screen.</desc><text x="20" y="60" font-size="20">Our pantry</text></svg>';
+    const postPicture = (key: string, contentType: string, body: string) => raw('POST', `/api/plans/${planId}/pictures/${key}`, contentType, body);
+    // Version and theme checks match servePicture.
+    expect((await raw('GET', `/api/plans/${planId}/pictures/front/0`, '', '')).json()).toMatchObject({ error: 'plan_invalid', detail: "a picture's version is a whole number from 1" });
+    expect((await raw('GET', `/api/plans/${planId}/pictures/front/1?theme=blue`, '', '')).json()).toMatchObject({ error: 'plan_invalid', detail: 'theme is light or dark' });
+    // A drawing: uploaded as SVG, 201 with hints, served written out per theme.
+    const svg = await postPicture('front', 'image/svg+xml', drawing);
+    expect(svg.status).toBe(201);
+    expect(svg.json()).toMatchObject({ picture: { key: 'front', version: 1, kind: 'drawing', mediaType: 'image/svg+xml', title: 'Front', reads: ['Our pantry'] }, hints: [] });
+    const served = await raw('GET', `/api/plans/${planId}/pictures/front/1?theme=dark`, '', '');
+    expect([served.status, served.type]).toEqual([200, 'image/svg+xml; charset=utf-8']);
+    expect(served.body).toContain('fill="#e8ecf4"');
+    const bad = await postPicture('bad', 'image/svg+xml', '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><title>t</title><desc>d</desc><script>x()</script></svg>');
+    expect(bad.status).toBe(400);
+    expect(bad.json()).toMatchObject({ error: 'picture_invalid', problems: [expect.objectContaining({ detail: expect.stringContaining('<script> is not allowed') })] });
+    // Files: JSON with the real fields; a still and a clip by magic number.
+    const still = await postPicture('shelf', 'application/json', JSON.stringify({ title: 'The shelf', description: 'A photo.', content_base64: MOCK_STILL_BASE64 }));
+    expect([still.status, still.json()['picture']]).toMatchObject([201, { key: 'shelf', version: 1, kind: 'picture', mediaType: 'image/png', reads: [], width: null, height: null }]);
+    const clip = await postPicture('walk', 'application/json', JSON.stringify({ title: 'A walk', description: 'A clip.', content_base64: MOCK_CLIP_BASE64 }));
+    expect([clip.status, (clip.json()['picture'] as { kind: string }).kind]).toEqual([201, 'clip']);
+    const png = await raw('GET', `/api/plans/${planId}/pictures/shelf/1`, '', '');
+    expect([png.status, png.type]).toEqual([200, 'image/png']);
+    expect((await postPicture('form', 'application/x-www-form-urlencoded', 'title=x')).json()).toMatchObject({ error: 'picture_unsupported' });
+    expect((await postPicture('words', 'application/json', JSON.stringify({ title: 'A', description: 'B', content_base64: Buffer.from('<svg/>').toString('base64') }))).json()).toMatchObject({ error: 'picture_unsupported' });
+    expect((await postPicture('zip', 'application/json', JSON.stringify({ title: 'A', description: 'B', content_base64: Buffer.from('PK\u0003\u0004no').toString('base64') }))).json()).toMatchObject({ error: 'picture_unsupported' });
+    expect((await postPicture('fields', 'application/json', JSON.stringify({ title: 'A', description: 'B', content_base64: MOCK_STILL_BASE64, extra: 1 }))).json()).toMatchObject({ error: 'plan_invalid' });
+    expect((await postPicture('notjson', 'application/json', '{')).json()).toMatchObject({ error: 'picture_invalid', detail: 'the body is not valid JSON' });
+    // Show route: pins refs, refuses unknown/oversized figures and reserved uploads.
+    expect((await raw('POST', `/api/plans/${planId}/pictures/show`, 'application/json', JSON.stringify({ pictures: ['front', 'shelf'] }))).json()).toEqual({ pictures: ['front@1', 'shelf@1'] });
+    expect((await raw('POST', `/api/plans/${planId}/pictures/show`, 'application/json', JSON.stringify({ pictures: ['walk', 'front'] }))).json()).toMatchObject({ error: 'picture_invalid' });
+    expect((await raw('POST', `/api/plans/${planId}/pictures/show`, 'image/svg+xml', drawing)).json()).toMatchObject({ error: 'picture_invalid' });
+    // Archived plans refuse pictures; the plan limits answer pictures_full.
+    await call('POST', `/api/plans/${planId}/archive`);
+    expect((await postPicture('after', 'image/svg+xml', drawing)).json()).toMatchObject({ error: 'plan_archived' });
+    const fullId = await startPlan();
+    for (let at = 0; at < 60; at += 1) {
+      const response = await raw('POST', `/api/plans/${fullId}/pictures/${at === 0 ? 'many' : 'many'}`, 'image/svg+xml', drawing);
+      expect(response.status, `version ${at + 1}`).toBe(201);
+    }
+    expect((await raw('POST', `/api/plans/${fullId}/pictures/one-more`, 'image/svg+xml', drawing)).json()).toMatchObject({ error: 'pictures_full' });
+    // The media control seeds a still and a clip for the browser paths; the
+    // extreme control seeds the two extreme drawings.
+    const mediaId = await startPlan();
+    await call('POST', '/__plan-pictures-media');
+    const withMedia = await call<{ pictures: readonly { key: string; kind: string }[]; questions: readonly { key: string }[] }>('GET', `/api/plans/${mediaId}`);
+    expect(withMedia.pictures.map((picture) => [picture.key, picture.kind])).toEqual([['shelf', 'picture'], ['walk', 'clip']]);
+    expect(withMedia.questions.map((question) => question.key)).toEqual(['media-choice']);
+    expect((await raw('GET', `/api/plans/${mediaId}/pictures/walk/1`, '', '')).type).toBe('video/webm');
+    await call('POST', '/__plan-pictures-extreme');
+    const extreme = await call<{ pictures: readonly { key: string; width: number; height: number }[] }>('GET', `/api/plans/${mediaId}`);
+    expect(extreme.pictures.slice(-2).map((picture) => [picture.key, picture.width, picture.height])).toEqual([['wide-board', 2400, 300], ['tall-list', 390, 2400]]);
   });
 
   it('runs Challenge as GC does: its readers read, end with findings on the version, and the owner sorts each into the tray or away', async () => {

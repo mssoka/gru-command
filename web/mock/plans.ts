@@ -98,6 +98,12 @@ import {
 } from '../../src/plans/research.js';
 import { hasVisibleCharacters } from '../src/lib/visible-text.js';
 import { PANTRY_BUILD, PANTRY_ONE_HEIST_BUILD, pantryPalDocument, pantryWideBuild } from './plan-examples.js';
+import { checkDrawing, drawingSvg, DrawingError, type Drawing, type DrawingTheme } from '../../src/plans/drawing.js';
+import {
+  PICTURE_FILE_MAX_BYTES, PICTURE_KEY_RESERVED_MESSAGE, PLAN_PICTURE_BYTES_MAX, PLAN_PICTURES_MAX,
+  pictureKeyProblem, pinFigure, type PictureMediaType, type PlanPicture,
+} from '../../src/plans/pictures.js';
+import { EXTREME_DRAWINGS, hostileDrawing, MOCK_CLIP_BASE64, MOCK_DRAWINGS, MOCK_STILL_BASE64 } from './plan-pictures.js';
 
 const PREFIX = '/api/plans';
 const DELTA_MS = Number(process.env.GRU_MOCK_PLAN_DELTA_MS ?? 40);
@@ -144,6 +150,9 @@ interface MockPlan {
   /** The same, as the current revision's writer knew them (GC's `knew`). */
   knew: Record<string, string>;
   readonly streams: Set<(event: PlanStreamEventJson) => void>;
+  /** Margo's pictures, every version: a drawing's tree as GC keeps it, raw
+   * text served as it is (the lock test's), or a file's bytes. */
+  pictures: { readonly picture: PlanPicture; readonly drawing: Drawing | null; readonly raw: string | null; readonly bytes: Buffer | null }[];
   /** The owner's approvals of its build plan, oldest first. */
   approvals: PlanBuildApprovalJson[];
   /** Each heist handed over, by key: as it read then (JSON), with its entry. */
@@ -218,7 +227,7 @@ let generation = 0;
 const openStreams = new Set<() => void>();
 
 class Refusal extends Error {
-  constructor(readonly status: number, readonly code: string, detail: string) {
+  constructor(readonly status: number, readonly code: string, detail: string, readonly problems?: readonly unknown[]) {
     super(detail);
   }
 }
@@ -252,6 +261,28 @@ function readBody(req: IncomingMessage): Promise<Record<string, unknown>> {
       }
     });
     req.on('error', () => reject(new Refusal(400, 'plan_invalid', 'request body could not be read')));
+  });
+}
+
+/** The picture route's raw body, up to 14 MiB (like PLAN_PICTURE_BODY_MAX_BYTES). */
+function readRawBody(req: IncomingMessage): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    let seen = 0;
+    let refused = false;
+    req.on('data', (chunk: Buffer) => {
+      if (refused) return;
+      seen += chunk.length;
+      if (seen > 14 * 1024 * 1024) {
+        refused = true;
+        chunks.length = 0;
+        reject(new Refusal(413, 'picture_too_large', 'the request is over 14680064 bytes: a picture or clip is at most 10000000 bytes'));
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', () => { if (!refused) resolve(Buffer.concat(chunks)); });
+    req.on('error', () => { if (!refused) reject(new Refusal(400, 'picture_invalid', 'the body could not be read')); });
   });
 }
 
@@ -322,7 +353,10 @@ function currentDocument(entry: MockPlan): BlueprintDocument | null {
 function writeBlueprint(entry: MockPlan, sent: unknown): void {
   let document: BlueprintDocument;
   try {
-    document = parseBlueprintDocument(sent, { previous: currentDocument(entry), cards: entry.questions });
+    document = parseBlueprintDocument(sent, {
+      previous: currentDocument(entry), cards: entry.questions,
+      pinPictures: (listed) => pinFigure(listed, entry.pictures.map((stored) => stored.picture)),
+    });
   } catch (error) {
     if (error instanceof BlueprintDocumentError) throw new Error(`the mock planner wrote a document GC would refuse: ${error.message}`);
     throw error;
@@ -1124,12 +1158,127 @@ function notes(entry: MockPlan, res: ServerResponse, key: string | undefined, ac
   json(res, 200, next === null ? { withdrawn: key } : { note: next });
 }
 
+function nextPictureVersion(entry: MockPlan, key: string): number {
+  return entry.pictures.filter((stored) => stored.picture.key === key).reduce((latest, stored) => Math.max(latest, stored.picture.version), 0) + 1;
+}
+
+/** The picture limits before a file is stored (versions and bytes). */
+function checkPictureRoom(entry: MockPlan, bytes: number): void {
+  if (entry.pictures.length >= PLAN_PICTURES_MAX) {
+    throw new Refusal(409, 'pictures_full', `this plan holds ${entry.pictures.length} pictures, every version counted, as many as a plan holds: show the ones you have`);
+  }
+  const total = entry.pictures.reduce((sum, stored) => sum + stored.picture.bytes, 0);
+  if (total + bytes > PLAN_PICTURE_BYTES_MAX) {
+    throw new Refusal(409, 'pictures_full', `this plan's pictures hold ${total} bytes, and this one would take them past ${PLAN_PICTURE_BYTES_MAX}: show the ones you have, or a smaller file`);
+  }
+}
+
+/** The six picture-from-file types by their magic number (dev tooling: a
+ * small local sniff rather than the service's media store). */
+function sniffPictureType(bytes: Buffer): Exclude<PictureMediaType, 'image/svg+xml'> | null {
+  const ascii = (from: number, to: number): string => bytes.subarray(from, to).toString('latin1');
+  if (bytes.length >= 8 && bytes.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return 'image/png';
+  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return 'image/jpeg';
+  if (bytes.length >= 6 && (ascii(0, 6) === 'GIF87a' || ascii(0, 6) === 'GIF89a')) return 'image/gif';
+  if (bytes.length >= 12 && ascii(0, 4) === 'RIFF' && ascii(8, 12) === 'WEBP') return 'image/webp';
+  if (bytes.length >= 4 && bytes[0] === 0x1a && bytes[1] === 0x45 && bytes[2] === 0xdf && bytes[3] === 0xa3 && ascii(4, Math.min(64, bytes.length)).includes('webm')) return 'video/webm';
+  if (bytes.length >= 12 && ascii(4, 8) === 'ftyp') return 'video/mp4';
+  return null;
+}
+
+function pictureWords(value: unknown, what: string, max: number): string {
+  if (typeof value !== 'string' || value.trim() === '') throw new Refusal(400, 'plan_invalid', `${what} must be a non-blank string`);
+  if (value.includes('\n') || value.includes('\r')) throw new Refusal(400, 'plan_invalid', `${what} must be a single line`);
+  if (value.trim().length > max) throw new Refusal(400, 'plan_invalid', `${what} must be at most ${max} characters`);
+  return value.trim();
+}
+
+/** Store one posted picture (SVG or JSON file) as the real route does. */
+function addPicture(entry: MockPlan, res: ServerResponse, key: string, raw: Buffer, contentType: string): void {
+  planning(entry);
+  const keyProblem = pictureKeyProblem(key);
+  if (keyProblem !== null) throw new Refusal(400, 'picture_invalid', keyProblem);
+  if (contentType === 'image/svg+xml') {
+    let source: string;
+    try {
+      source = new TextDecoder('utf-8', { fatal: true }).decode(raw);
+    } catch {
+      throw new Refusal(400, 'picture_invalid', 'the drawing is not UTF-8 text');
+    }
+    let checked: ReturnType<typeof checkDrawing>;
+    try {
+      checked = checkDrawing(source);
+    } catch (error) {
+      if (error instanceof DrawingError) throw new Refusal(400, 'picture_invalid', error.message, error.problems);
+      throw error;
+    }
+    const bytes = Buffer.byteLength(JSON.stringify(checked.drawing));
+    checkPictureRoom(entry, bytes);
+    const [, , width, height] = checked.drawing.viewBox;
+    const picture: PlanPicture = {
+      key, version: nextPictureVersion(entry, key), kind: 'drawing', mediaType: 'image/svg+xml',
+      title: checked.drawing.title, description: checked.drawing.description, reads: checked.reads,
+      width, height, bytes, addedAt: now(),
+    };
+    entry.pictures.push({ picture, drawing: checked.drawing, raw: null, bytes: null });
+    touch(entry);
+    emit(entry, { type: 'plan' });
+    json(res, 201, { picture, hints: checked.hints });
+    return;
+  }
+  if (contentType === 'application/json') {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(raw.toString('utf-8')) as unknown;
+    } catch {
+      throw new Refusal(400, 'picture_invalid', 'the body is not valid JSON');
+    }
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) throw new Refusal(400, 'plan_invalid', 'the body must be an object');
+    const record = parsed as Record<string, unknown>;
+    const unknown = Object.keys(record).find((field) => !['title', 'description', 'content_base64'].includes(field));
+    if (unknown !== undefined) throw new Refusal(400, 'plan_invalid', `the body has an unknown field "${unknown}" (allowed: title, description, content_base64)`);
+    if (typeof record['content_base64'] !== 'string' || record['content_base64'].trim() === '') throw new Refusal(400, 'plan_invalid', 'content_base64 must be the file, base64');
+    const title = pictureWords(record['title'], 'title', 120);
+    const description = pictureWords(record['description'], 'description', 1_000);
+    const base64 = record['content_base64'].replace(/\s+/gu, '');
+    if (!/^[A-Za-z0-9+/]*={0,2}$/u.test(base64) || base64.length % 4 !== 0) throw new Refusal(400, 'picture_invalid', 'content_base64 is not base64');
+    const bytes = Buffer.from(base64, 'base64');
+    if (bytes.length > PICTURE_FILE_MAX_BYTES) {
+      throw new Refusal(413, 'picture_too_large', `the file is ${bytes.length} bytes; a picture or clip is at most ${PICTURE_FILE_MAX_BYTES}: shorten the clip or lower its resolution`);
+    }
+    if (bytes.subarray(0, 512).toString('utf-8').trimStart().startsWith('<')) {
+      throw new Refusal(415, 'picture_unsupported', 'that is text, not a picture: send a drawing as the SVG itself, with Content-Type: image/svg+xml');
+    }
+    const mediaType = sniffPictureType(bytes);
+    if (mediaType === null) {
+      throw new Refusal(415, 'picture_unsupported', 'unsupported picture: send PNG, JPEG, GIF or WebP stills, or WebM/MP4 clips');
+    }
+    checkPictureRoom(entry, bytes.length);
+    const picture: PlanPicture = {
+      key, version: nextPictureVersion(entry, key), kind: mediaType.startsWith('video/') ? 'clip' : 'picture',
+      mediaType, title, description, reads: [], width: null, height: null, bytes: bytes.length, addedAt: now(),
+    };
+    entry.pictures.push({ picture, drawing: null, raw: null, bytes });
+    touch(entry);
+    emit(entry, { type: 'plan' });
+    json(res, 201, { picture, hints: [] });
+    return;
+  }
+  throw new Refusal(415, 'picture_unsupported', 'send a drawing as the SVG itself with Content-Type: image/svg+xml, or a picture or clip as JSON {title, description, content_base64} with Content-Type: application/json');
+}
+
 async function handle(req: IncomingMessage, res: ServerResponse, url: URL): Promise<void> {
   const method = req.method ?? 'GET';
   const segments = url.pathname.slice(PREFIX.length).split('/').filter((segment) => segment !== '').map((segment) => decodeURIComponent(segment));
+  const contentType = (req.headers['content-type'] ?? '').split(';')[0]?.trim().toLowerCase() ?? '';
+  const picturePost = method === 'POST' && segments.length === 3 && segments[1] === 'pictures' && segments[2] !== 'show';
+  const showPost = method === 'POST' && segments.length === 3 && segments[1] === 'pictures' && segments[2] === 'show';
+  let rawPicture: Buffer | null = null;
   let body: Record<string, unknown> = {};
-  if (method === 'POST') body = await readBody(req);
-  else req.resume();
+  if (method === 'POST') {
+    if (picturePost || (showPost && contentType === 'image/svg+xml')) rawPicture = await readRawBody(req);
+    else body = await readBody(req);
+  } else req.resume();
   if (segments.length === 0) {
     if (method === 'GET') {
       json(res, 200, { plans: listPlanSummaries() });
@@ -1147,7 +1296,7 @@ async function handle(req: IncomingMessage, res: ServerResponse, url: URL): Prom
     const at = now();
     const id = `plan-${planSeq.toString(16).padStart(12, '0')}`;
     const record: PlanRecordJson = { id, name, repo: typeof repo === 'string' ? repo : null, status: 'planning', blueprintRevision: 0, createdAt: at, updatedAt: at };
-    plans.set(id, { record, blueprint: null, revisions: [], marks: [], notes: [], notesAdded: 0, helpers: [], research: [], questions: [], messages: [], partial: '', turnRead: null, knew: {}, streams: new Set(), approvals: [], handed: new Map(), copyFor: null, handedBy: new Map() });
+    plans.set(id, { record, blueprint: null, revisions: [], marks: [], notes: [], notesAdded: 0, helpers: [], research: [], pictures: [], questions: [], messages: [], partial: '', turnRead: null, knew: {}, streams: new Set(), approvals: [], handed: new Map(), copyFor: null, handedBy: new Map() });
     json(res, 201, { plan: record });
     return;
   }
@@ -1161,8 +1310,44 @@ async function handle(req: IncomingMessage, res: ServerResponse, url: URL): Prom
       notes: reader === 'planner' ? entry.notes.filter((note) => note.status !== 'draft') : entry.notes,
       unreadableNotes: entry.unreadableNotes ?? 0, unreadableHelpers: entry.unreadableHelpers ?? 0,
       unreadableResearch: entry.unreadableResearch ?? 0, researchSearch,
+      pictures: entry.pictures.map((stored) => stored.picture),
     };
     json(res, 200, reader === 'planner' ? base : { ...base, helpers: entry.helpers, research: entry.research });
+    return;
+  }
+  if (method === 'GET' && part === 'pictures' && key !== undefined && action !== undefined) {
+    if (!/^[1-9][0-9]{0,4}$/u.test(action)) throw new Refusal(400, 'plan_invalid', "a picture's version is a whole number from 1");
+    const themeText = url.searchParams.get('theme');
+    if (themeText !== null && themeText !== 'light' && themeText !== 'dark') throw new Refusal(400, 'plan_invalid', 'theme is light or dark');
+    const version = Number(action);
+    const stored = entry.pictures.find((each) => each.picture.key === key && each.picture.version === version);
+    if (stored === undefined) throw new Refusal(404, 'picture_not_found', `plan "${entry.record.id}" has no picture "${key}" at version ${version}`);
+    const theme: DrawingTheme = themeText === 'dark' ? 'dark' : 'light';
+    let responseType: string;
+    let responseBody: string | Buffer;
+    if (stored.raw !== null) {
+      responseType = 'image/svg+xml; charset=utf-8';
+      responseBody = stored.raw;
+    } else if (stored.drawing !== null) {
+      responseType = 'image/svg+xml; charset=utf-8';
+      responseBody = drawingSvg(stored.drawing, theme);
+    } else if (stored.bytes !== null) {
+      responseType = stored.picture.mediaType;
+      responseBody = stored.bytes;
+    } else {
+      throw new Refusal(404, 'picture_not_found', `plan "${entry.record.id}" has no picture "${key}" at version ${version}`);
+    }
+    res.writeHead(200, {
+      'content-type': responseType,
+      'content-length': String(Buffer.byteLength(responseBody)),
+      'cache-control': 'private, no-store',
+      'x-content-type-options': 'nosniff',
+      // The lock test's drawing is served without GC's sandbox: the page's
+      // own lock is what is tested.
+      ...(stored.raw === null ? { 'content-security-policy': "default-src 'none'; sandbox" } : {}),
+      'cross-origin-resource-policy': 'same-origin',
+    });
+    res.end(responseBody);
     return;
   }
   if (method === 'GET' && part === 'blueprint' && key !== undefined && action === undefined) {
@@ -1193,6 +1378,22 @@ async function handle(req: IncomingMessage, res: ServerResponse, url: URL): Prom
     return;
   }
   if (method !== 'POST') throw new Refusal(404, 'not_found', url.pathname);
+  if (part === 'pictures' && key !== undefined && action === undefined) {
+    if (key === 'show') {
+      planning(entry);
+      if (rawPicture !== null || Object.hasOwn(body, 'content_base64') || Object.hasOwn(body, 'title') || Object.hasOwn(body, 'description')) {
+        throw new Refusal(400, 'picture_invalid', PICTURE_KEY_RESERVED_MESSAGE);
+      }
+      const unknown = Object.keys(body).find((field) => field !== 'pictures');
+      if (unknown !== undefined) throw new Refusal(400, 'plan_invalid', `the body has an unknown field "${unknown}" (allowed: pictures)`);
+      const pinned = pinFigure(body['pictures'], entry.pictures.map((stored) => stored.picture));
+      if ('no' in pinned) throw new Refusal(400, 'picture_invalid', `pictures ${pinned.no}`);
+      json(res, 200, { pictures: pinned.ok });
+      return;
+    }
+    addPicture(entry, res, key, rawPicture ?? Buffer.alloc(0), contentType);
+    return;
+  }
   if (part === 'messages' && key === undefined) {
     planning(entry);
     const questionKey = typeof body['questionKey'] === 'string' ? body['questionKey'] : null;
@@ -1863,7 +2064,7 @@ export function handlePlanRequest(req: IncomingMessage, res: ServerResponse, url
   handle(req, res, url).catch((error: unknown) => {
     if (res.headersSent) return;
     if (error instanceof BuildRefusal) json(res, error.status, { error: error.code, detail: error.message, ...error.details });
-    else if (error instanceof Refusal) json(res, error.status, { error: error.code, detail: error.message });
+    else if (error instanceof Refusal) json(res, error.status, { error: error.code, detail: error.message, ...(error.problems === undefined ? {} : { problems: error.problems }) });
     else json(res, 500, { error: 'plan_failed', detail: String(error) });
   });
   return true;
@@ -1951,6 +2152,22 @@ export function planControl(path: string, query: URLSearchParams = new URLSearch
   }
   if (path === '/__plan-turn-fail') {
     failNext = true;
+    return true;
+  }
+  if (path === '/__plan-pictures' || path === '/__plan-pictures-hostile') {
+    showPictures(path === '/__plan-pictures-hostile');
+    return true;
+  }
+  if (path === '/__plan-pictures-media') {
+    seedMediaPictures();
+    return true;
+  }
+  if (path === '/__plan-pictures-extreme') {
+    seedExtremePictures();
+    return true;
+  }
+  if (path === '/__plan-pictures-tile-shapes') {
+    seedTileShapePictures();
     return true;
   }
   if (path === '/__plan-challenge-hold') {
@@ -2065,6 +2282,169 @@ export function planControl(path: string, query: URLSearchParams = new URLSearch
     return true;
   }
   return false;
+}
+
+function withPictures(entry: MockPlan, message: PlanMessageJson, pictures: readonly string[]): void {
+  entry.messages[entry.messages.indexOf(message)] = { ...message, pictures };
+}
+
+/** Margo shows pictures on the newest plan: a card whose options each
+ * have one, Pantry Pal's three screens under "What this is" and under a
+ * reply of hers. With `hostile`, a reply shows the drawing GC would refuse,
+ * served as it is. */
+function showPictures(hostile: boolean): void {
+  const entry = [...plans.values()].at(-1);
+  if (entry === undefined) throw new Error('the mock has no plan to show pictures in: start one first');
+  const at = now();
+  const add = (key: string, source: string | null, raw: string | null): string => {
+    const version = entry.pictures.filter((stored) => stored.picture.key === key).length + 1;
+    if (raw !== null) {
+      entry.pictures.push({
+        picture: { key, version, kind: 'drawing', mediaType: 'image/svg+xml', title: 'A drawing that tries everything', description: 'For the page\'s own lock.', reads: [], width: 390, height: 200, bytes: raw.length, addedAt: at },
+        drawing: null,
+        raw,
+        bytes: null,
+      });
+      return `${key}@${version}`;
+    }
+    const checked = checkDrawing(source!);
+    const [, , width, height] = checked.drawing.viewBox;
+    entry.pictures.push({
+      picture: { key, version, kind: 'drawing', mediaType: 'image/svg+xml', title: checked.drawing.title, description: checked.drawing.description, reads: checked.reads, width, height, bytes: JSON.stringify(checked.drawing).length, addedAt: at },
+      drawing: checked.drawing,
+      raw: null,
+      bytes: null,
+    });
+    return `${key}@${version}`;
+  };
+  if (hostile) {
+    const ref = add('hostile', null, hostileDrawing(`http://localhost:${process.env.GRU_MOCK_PORT ?? 8788}`));
+    withPictures(entry, record(entry, 'planner', 'This one tries to run and to load things: it is shown as a picture, so nothing in it does.', null), [ref]);
+  } else {
+    for (const [key, source] of Object.entries(MOCK_DRAWINGS)) add(key, source, null);
+    const pictures = entry.pictures.map((stored) => stored.picture);
+    const pin = (listed: readonly string[]): readonly string[] => {
+      const pinned = pinFigure(listed, pictures);
+      if ('no' in pinned) throw new Error(`the mock's pictures do not pin: ${pinned.no}`);
+      return pinned.ok;
+    };
+    const screens = pin(['pantry-home', 'pantry-empty', 'pantry-scan']);
+    const document = currentDocument(entry);
+    if (document !== null) writeBlueprint(entry, { ...JSON.parse(JSON.stringify(document)), pictures: { what: screens } });
+    entry.questions.push({
+      key: 'list-layout', seq: entry.questions.length + 1, planId: entry.record.id, status: 'open', cardRevision: 1, answer: null, note: null, answeredBy: null, answeredAt: null, parkedAt: null,
+      askedAt: now(),
+      card: {
+        kind: 'options', question: 'How should the pantry look?', context: 'Both of you open it in the shop, often with one hand.', tag: 'your taste',
+        options: [
+          { id: 'list', label: 'A list', consequence: 'Quickest to read down in the shop.', pictures: pin(['layout-list']) },
+          { id: 'tiles', label: 'Tiles', consequence: 'Bigger to tap, fewer on a screen.', pictures: pin(['layout-grid']) },
+        ],
+        recommendedOption: 'list', recommendation: 'A list: in the shop you read more than you tap.', keep: null,
+      },
+    });
+    withPictures(entry, record(entry, 'planner', 'Here are the three screens you will see most, in the order you meet them.', null), screens);
+  }
+  touch(entry);
+  emit(entry, { type: 'plan' });
+}
+
+function newestPlan(): MockPlan {
+  const entry = [...plans.values()].at(-1);
+  if (entry === undefined) throw new Error('the mock has no plan to show pictures in: start one first');
+  return entry;
+}
+
+function addDrawingPicture(entry: MockPlan, key: string, source: string): string {
+  const checked = checkDrawing(source);
+  const [, , width, height] = checked.drawing.viewBox;
+  const version = nextPictureVersion(entry, key);
+  const picture: PlanPicture = {
+    key, version, kind: 'drawing', mediaType: 'image/svg+xml', title: checked.drawing.title, description: checked.drawing.description,
+    reads: checked.reads, width, height, bytes: Buffer.byteLength(JSON.stringify(checked.drawing)), addedAt: now(),
+  };
+  entry.pictures.push({ picture, drawing: checked.drawing, raw: null, bytes: null });
+  return `${key}@${version}`;
+}
+
+function addFilePicture(entry: MockPlan, key: string, kind: 'picture' | 'clip', mediaType: PictureMediaType, bytes: Buffer, title: string, description: string): string {
+  const version = nextPictureVersion(entry, key);
+  const picture: PlanPicture = { key, version, kind, mediaType, title, description, reads: [], width: null, height: null, bytes: bytes.length, addedAt: now() };
+  entry.pictures.push({ picture, drawing: null, raw: null, bytes });
+  return `${key}@${version}`;
+}
+
+/** Seed a still and a clip on the newest plan: a reply with each, and a
+ * card whose options show them. */
+function seedMediaPictures(): void {
+  const entry = newestPlan();
+  addFilePicture(entry, 'shelf', 'picture', 'image/png', Buffer.from(MOCK_STILL_BASE64, 'base64'), 'The pantry shelf', 'A photo of the pantry shelf.');
+  addFilePicture(entry, 'walk', 'clip', 'video/webm', Buffer.from(MOCK_CLIP_BASE64, 'base64'), 'A walk to the shop', 'A short clip of the walk to the shop.');
+  const pictures = entry.pictures.map((stored) => stored.picture);
+  const pin = (listed: readonly string[]): readonly string[] => {
+    const pinned = pinFigure(listed, pictures);
+    if ('no' in pinned) throw new Error(`the mock's pictures do not pin: ${pinned.no}`);
+    return pinned.ok;
+  };
+  withPictures(entry, record(entry, 'planner', 'Here is the shelf photo.', null), pin(['shelf']));
+  withPictures(entry, record(entry, 'planner', 'Here is the walk clip.', null), pin(['walk']));
+  record(entry, 'planner', 'Both are in the plan now.', null);
+  entry.questions.push({
+    key: 'media-choice', seq: entry.questions.length + 1, planId: entry.record.id, status: 'open', cardRevision: 1, answer: null, note: null, answeredBy: null, answeredAt: null, parkedAt: null,
+    askedAt: now(),
+    card: {
+      kind: 'options', question: 'Photo or clip?', context: 'Two ways to see the shelf and the walk.', tag: 'your taste',
+      options: [
+        { id: 'still', label: 'The photo', consequence: 'One clear picture.', pictures: pin(['shelf']) },
+        { id: 'clip', label: 'The clip', consequence: 'A few seconds of walking.', pictures: pin(['walk']) },
+      ], recommendedOption: 'still', recommendation: 'The photo is quickest to see.', keep: null,
+    },
+  });
+  touch(entry);
+  emit(entry, { type: 'plan' });
+}
+
+/** Seed two extreme drawings (a very wide board and a very tall list) on a
+ * card whose options show them. */
+function seedExtremePictures(): void {
+  const entry = newestPlan();
+  const wide = addDrawingPicture(entry, 'wide-board', EXTREME_DRAWINGS['wide-board']!);
+  const tall = addDrawingPicture(entry, 'tall-list', EXTREME_DRAWINGS['tall-list']!);
+  entry.questions.push({
+    key: 'extreme-choice', seq: entry.questions.length + 1, planId: entry.record.id, status: 'open', cardRevision: 1, answer: null, note: null, answeredBy: null, answeredAt: null, parkedAt: null,
+    askedAt: now(),
+    card: {
+      kind: 'options', question: 'Which shape?', context: 'A very wide board or a very tall list.', tag: 'your taste',
+      options: [
+        { id: 'wide', label: 'The wide board', consequence: 'Everything in one row.', pictures: [wide] },
+        { id: 'tall', label: 'The tall list', consequence: 'Everything down one screen.', pictures: [tall] },
+      ], recommendedOption: 'wide', recommendation: 'The board fits one glance.', keep: null,
+    },
+  });
+  touch(entry);
+  emit(entry, { type: 'plan' });
+}
+
+/** Seed a normal screen, a phone screen and a 4:3 still on one card. */
+function seedTileShapePictures(): void {
+  const entry = newestPlan();
+  const normal = addDrawingPicture(entry, 'tile-normal', MOCK_DRAWINGS['layout-list']!);
+  const phone = addDrawingPicture(entry, 'tile-phone', MOCK_DRAWINGS['pantry-scan']!);
+  const still = addFilePicture(entry, 'tile-still', 'picture', 'image/png', Buffer.from(MOCK_STILL_BASE64, 'base64'), 'The pantry shelf', 'A photo of the pantry shelf.');
+  entry.questions.push({
+    key: 'tile-shapes', seq: entry.questions.length + 1, planId: entry.record.id, status: 'open', cardRevision: 1, answer: null, note: null, answeredBy: null, answeredAt: null, parkedAt: null,
+    askedAt: now(),
+    card: {
+      kind: 'options', question: 'Which picture shape?', context: 'A normal screen, a phone screen or a photo.', tag: 'your taste',
+      options: [
+        { id: 'normal', label: 'The normal screen', consequence: 'A 390 by 600 screen.', pictures: [normal] },
+        { id: 'phone', label: 'The phone screen', consequence: 'A 390 by 844 screen.', pictures: [phone] },
+        { id: 'still', label: 'The photo', consequence: 'A 4:3 photo.', pictures: [still] },
+      ], recommendedOption: 'normal', recommendation: 'The normal screen is easiest to read.', keep: null,
+    },
+  });
+  touch(entry);
+  emit(entry, { type: 'plan' });
 }
 
 export function resetPlans(): void {

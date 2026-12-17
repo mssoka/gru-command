@@ -32,6 +32,7 @@ import {
   type BlueprintSectionKey,
   type PlanMark,
 } from '../../../src/plans/blueprint-doc.js';
+import { findPicture, readPictureRef, type PlanPicture } from '../../../src/plans/pictures.js';
 import { changeSize, wordDiff, wordDiffAligns, type ChangeSize, type DiffSegment, type WordDiff } from './lesson-review.js';
 import { PLANNER_NAME } from './plan-deck.js';
 
@@ -290,6 +291,11 @@ export interface BlueprintComparison {
    * Between two documents the requirements are compared by id above, not
    * here. */
   readonly sections: readonly ComparedSection[];
+  /** A section's pictures, between two documents (none for Markdown): the
+   * words of a section stay the same when only its picture was redrawn.
+   * Until the Blueprint's text carries its pictures (the hand-off's copy,
+   * #721), this is how Compare says so. */
+  readonly pictures: readonly PictureChange[];
   /** Nothing differs. */
   readonly same: boolean;
 }
@@ -554,8 +560,10 @@ export function compareBlueprints(before: BlueprintRevision, after: BlueprintRev
   }
   let requirements: readonly RequirementChange[] | null = null;
   let sections: readonly ComparedSection[];
+  let pictures: readonly PictureChange[] = [];
   if (before.format === BLUEPRINT_FORMAT_DOCUMENT && after.format === BLUEPRINT_FORMAT_DOCUMENT) {
     requirements = compareRequirements(before.document, after.document, before.revision, after.revision);
+    pictures = comparePictures(before.document, after.document);
     sections = compareBlocks(documentBlocks(before.document, cards), documentBlocks(after.document, cards));
   } else {
     const read = (revision: BlueprintRevision) => markdownBlocks(revisionMarkdown(revision, cards, { flow: true }));
@@ -566,7 +574,8 @@ export function compareBlueprints(before: BlueprintRevision, after: BlueprintRev
     after: after.revision,
     requirements,
     sections,
-    same: (requirements ?? []).length === 0 && sections.every((section) => section.change === 'same'),
+    pictures,
+    same: (requirements ?? []).length === 0 && pictures.length === 0 && sections.every((section) => section.change === 'same'),
   };
 }
 
@@ -577,9 +586,52 @@ const REQUIREMENT_WORDS: readonly (readonly [RequirementChangeKind, string])[] =
   ['dropped', 'dropped'],
 ];
 
+/** A picture of a section between two versions: drawn again (a new
+ * version of the same key), put there, or taken out. */
+export interface PictureChange {
+  readonly section: BlueprintSectionKey;
+  readonly key: string;
+  readonly change: 'changed' | 'added' | 'removed';
+  /** The version the older Blueprint showed; null when it showed none. */
+  readonly from: number | null;
+  /** The version the newer one shows; null when it shows none. */
+  readonly to: number | null;
+}
+
+/** The pictures each section names, by key, pinned (`key@version`), in the
+ * Blueprint's section order. */
+function comparePictures(before: BlueprintDocument, after: BlueprintDocument): readonly PictureChange[] {
+  const read = (doc: BlueprintDocument, section: BlueprintSectionKey): ReadonlyMap<string, number | null> =>
+    new Map((doc.pictures?.[section] ?? []).map((ref) => {
+      const pinned = readPictureRef(ref);
+      if (pinned === null) throw new BlueprintCompareError(`the picture "${ref}" of the section "${section}" is not a picture's key`);
+      return [pinned.key, pinned.version];
+    }));
+  const changes: PictureChange[] = [];
+  for (const section of Object.keys(BLUEPRINT_SECTION_TITLES) as BlueprintSectionKey[]) {
+    const older = read(before, section);
+    const newer = read(after, section);
+    for (const [key, to] of newer) {
+      if (!older.has(key)) changes.push({ section, key, change: 'added', from: null, to });
+      else if (older.get(key) !== to) changes.push({ section, key, change: 'changed', from: older.get(key)!, to });
+    }
+    for (const [key, from] of older) if (!newer.has(key)) changes.push({ section, key, change: 'removed', from, to: null });
+  }
+  return changes;
+}
+
+/** A picture as the owner knows it: Margo's title, or its key in quotes
+ * when this page does not hold that version. */
+function pictureName(pictures: readonly Pick<PlanPicture, 'key' | 'version' | 'title'>[], key: string, version: number | null): string {
+  const found = findPicture(pictures, version === null ? key : `${key}@${version}`);
+  return found === undefined ? `"${key}"` : found.title;
+}
+
 /** "2 sections changed, 1 new. Requirements: 1 new (R5), 3 changed (R1,
- * R2, R4), 1 dropped (R3).", or that nothing changed. */
-export function comparisonSummary(comparison: BlueprintComparison): string {
+ * R2, R4), 1 dropped (R3). A picture changed: Pantry Pal: the shared list,
+ * version 1 to 2.", or that nothing changed. `pictures` are the plan's, for
+ * their titles. */
+export function comparisonSummary(comparison: BlueprintComparison, pictures: readonly Pick<PlanPicture, 'key' | 'version' | 'title'>[] = []): string {
   if (comparison.same) return 'Nothing changed between them.';
   const sentences: string[] = [];
   const count = (change: SectionChange): number => comparison.sections.filter((section) => section.change === change).length;
@@ -598,5 +650,12 @@ export function comparisonSummary(comparison: BlueprintComparison): string {
     return ids.length === 0 ? [] : [`${ids.length} ${word} (${ids.join(', ')})`];
   });
   if (groups.length > 0) sentences.push(`Requirements: ${groups.join(', ')}.`);
+  for (const change of comparison.pictures) {
+    const name = pictureName(pictures, change.key, change.to ?? change.from);
+    const where = BLUEPRINT_SECTION_TITLES[change.section];
+    if (change.change === 'changed') sentences.push(`A picture changed: ${name}, version ${change.from ?? 'latest'} to ${change.to ?? 'latest'}.`);
+    else if (change.change === 'added') sentences.push(`A picture was added to ${where}: ${name}.`);
+    else sentences.push(`A picture was taken out of ${where}: ${name}.`);
+  }
   return sentences.join(' ');
 }

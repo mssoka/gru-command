@@ -33,6 +33,8 @@ export interface PlanCardOptionJson {
   readonly label: string;
   /** What choosing it means for the owner. */
   readonly consequence: string;
+  /** Margo's pictures of this option, pinned (`key@version`). */
+  readonly pictures?: readonly string[];
 }
 
 export interface PlanCardJson {
@@ -48,6 +50,8 @@ export interface PlanCardJson {
   readonly recommendation: string | null;
   /** `keep` cards only: the thing the planner assumed. */
   readonly keep: string | null;
+  /** Margo's pictures for the whole card, pinned (`key@version`). */
+  readonly pictures?: readonly string[];
 }
 
 export type PlanAnswerJson =

@@ -91,7 +91,7 @@ export async function handoffFixture(options: { readonly previewTimeoutMs?: numb
     previewTimeoutMs: options.previewTimeoutMs ?? 30_000,
   });
   const plans = createPlanServer({
-    config: { auth: { token: TOKEN }, managedRepos: [REPO] },
+    config: { auth: { token: TOKEN }, managedRepos: [REPO], dataDir },
     ledger,
     planner: {
       say: () => { throw new Error('no planner in this test'); },

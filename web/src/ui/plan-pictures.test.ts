@@ -1,0 +1,377 @@
+// @vitest-environment happy-dom
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { PlanClient, PlanClientError, type PlanPictureJson, type PlanPictureTheme } from '../lib/plan-client.js';
+import { pictureDescription, PlanPictureShelf, PICTURE_PLAY_MS } from './plan-pictures.js';
+
+/**
+ * Margo's pictures drawn (#693 phase 5): a figure's words for a screen
+ * reader, the flip-through, a figure kept through a redraw of the page, a
+ * drawing fetched again in the other theme, a clip that never starts by
+ * itself, a picture gone, and what the client takes as a picture.
+ */
+
+const PLAN = 'plan-0123456789ab';
+
+const picture = (key: string, more: Partial<PlanPictureJson> = {}): PlanPictureJson => ({
+  key, version: 1, kind: 'drawing', mediaType: 'image/svg+xml', title: `Screen ${key}`, description: `What ${key} is for.`,
+  reads: [`${key} heading`, 'Add an item'], width: 390, height: 844, bytes: 100, addedAt: 't', ...more,
+});
+
+const shelves: PlanPictureShelf[] = [];
+afterEach(() => {
+  for (const shelf of shelves.splice(0)) shelf.dispose();
+  document.body.replaceChildren();
+  document.documentElement.classList.remove('dark');
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
+
+let urls = 0;
+/** What GC sends for each picture: its own type, unless a test says. */
+function shelfOf(
+  pictures: readonly PlanPictureJson[],
+  sent: (picture: PlanPictureJson) => string = (picture) => picture.mediaType,
+  load?: (picture: PlanPictureJson, key: string, version: number, theme: PlanPictureTheme) => Promise<Blob>,
+) {
+  const made: Blob[] = [];
+  const revoked: string[] = [];
+  vi.spyOn(URL, 'createObjectURL').mockImplementation((blob) => {
+    made.push(blob as Blob);
+    return `blob:test/${(urls += 1)}`;
+  });
+  vi.spyOn(URL, 'revokeObjectURL').mockImplementation((url) => { revoked.push(url); });
+  const loads: string[] = [];
+  const shelf = new PlanPictureShelf({
+    pictures: (planId) => (planId === PLAN ? pictures : []),
+    load: async (planId, key, version, theme: PlanPictureTheme) => {
+      loads.push(`${planId} ${key}@${version} ${theme}`);
+      if (key === 'broken') throw new PlanClientError('picture_gone', 'picture "broken" version 1 changed after it was stored', 410);
+      const picture = pictures.find((one) => one.key === key && one.version === version)!;
+      if (load !== undefined) return load(picture, key, version, theme);
+      return new Blob([picture.kind === 'drawing' ? `<svg id="${key}"/>` : 'bytes'], { type: sent(picture) });
+    },
+  });
+  shelves.push(shelf);
+  return { shelf, loads, made, revoked };
+}
+
+const settle = async (): Promise<void> => {
+  for (let at = 0; at < 5; at += 1) await Promise.resolve();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+};
+
+describe('a figure', () => {
+  it('names a picture by its title and describes it with her words, then the drawing\'s own', async () => {
+    const { shelf, revoked } = shelfOf([picture('home')]);
+    const figure = shelf.figure({ planId: PLAN, place: 'reply:7', refs: ['home@1'] });
+    document.body.append(figure);
+    await settle();
+    const image = figure.querySelector('img')!;
+    expect(image.alt).toBe('Screen home');
+    // A drawing's own blob URL is revoked as soon as the image loads: the
+    // image stays painted, and an opened address is already dead.
+    const src = image.getAttribute('src')!;
+    expect(src).toMatch(/^blob:test\//u);
+    expect(revoked).toEqual([]);
+    image.dispatchEvent(new Event('load'));
+    expect(revoked).toEqual([src]);
+    expect(document.getElementById(image.getAttribute('aria-describedby')!)!.textContent).toBe('What home is for. The screen says: home heading. Add an item.');
+    // The visible title is the image's name already: read once.
+    expect(figure.querySelector('.plan-fig__title')!.getAttribute('aria-hidden')).toBe('true');
+    expect(pictureDescription({ description: 'A photo of the shelf.', reads: [] })).toBe('A photo of the shelf.');
+    // Never wider beside the plan than it is drawn, nor than the screen's height lets it be.
+    expect(figure.querySelector<HTMLElement>('.plan-fig__stage')!.style.maxWidth).toContain('390px');
+    expect(figure.querySelector('.plan-fig__bar')!.textContent).toBe('Larger');
+  });
+
+  it('flips through two to six, from its buttons or the arrow keys, and plays only when asked', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    const { shelf } = shelfOf([picture('a'), picture('b'), picture('c')]);
+    const figure = shelf.figure({ planId: PLAN, place: 'section:what', refs: ['a@1', 'b@1', 'c@1'], label: 'What this is' });
+    document.body.append(figure);
+    await settle();
+    const count = (): string => figure.querySelector('.plan-fig__count')!.textContent ?? '';
+    const named = (text: string): HTMLButtonElement => [...figure.querySelectorAll('button')].find((button) => button.textContent === text)!;
+    expect(figure.querySelector('[role="group"]')!.getAttribute('aria-label')).toBe('What this is: 3 pictures');
+    expect([count(), named('‹ Back').disabled, named('Next ›').disabled]).toEqual(['1 of 3', true, false]);
+    // Nothing moves by itself.
+    vi.advanceTimersByTime(PICTURE_PLAY_MS * 3);
+    expect(count()).toBe('1 of 3');
+    named('Next ›').click();
+    await settle();
+    expect(count()).toBe('2 of 3');
+    expect(figure.querySelector('img')!.alt).toBe('Screen b');
+    expect(figure.querySelector('.plan-fig__status')!.textContent).toBe('Picture 2 of 3: Screen b');
+    figure.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }));
+    expect(count()).toBe('1 of 3');
+    named('Play').click();
+    expect(named('Pause').getAttribute('aria-pressed')).toBe('true');
+    vi.advanceTimersByTime(PICTURE_PLAY_MS);
+    expect(count()).toBe('2 of 3');
+    vi.advanceTimersByTime(PICTURE_PLAY_MS * 3);
+    // It stops at the last.
+    expect(count()).toBe('3 of 3');
+    expect(named('Play').getAttribute('aria-pressed')).toBe('false');
+  });
+
+  it('is the same element when the page draws again, where the owner left it, with nothing fetched twice', async () => {
+    const { shelf, loads } = shelfOf([picture('a'), picture('b')]);
+    const first = shelf.figure({ planId: PLAN, place: 'reply:7', refs: ['a@1', 'b@1'] });
+    document.body.append(first);
+    await settle();
+    [...first.querySelectorAll('button')].find((button) => button.textContent === 'Next ›')!.click();
+    await settle();
+    const again = shelf.figure({ planId: PLAN, place: 'reply:7', refs: ['a@1', 'b@1'] });
+    expect(again).toBe(first);
+    expect(again.querySelector('.plan-fig__count')!.textContent).toBe('2 of 2');
+    expect(loads).toEqual([`${PLAN} a@1 light`, `${PLAN} b@1 light`]);
+    // Another place is another figure.
+    expect(shelf.figure({ planId: PLAN, place: 'section:what', refs: ['a@1', 'b@1'] })).not.toBe(first);
+  });
+
+  it('fetches a drawing again in the dark theme, but not a picture from a file', async () => {
+    const { shelf, loads } = shelfOf([picture('home'), picture('shelf', { kind: 'picture', mediaType: 'image/png', reads: [], width: null, height: null })]);
+    document.body.append(
+      shelf.figure({ planId: PLAN, place: 'reply:1', refs: ['home@1'] }),
+      shelf.figure({ planId: PLAN, place: 'reply:2', refs: ['shelf@1'] }),
+    );
+    await settle();
+    document.documentElement.classList.add('dark');
+    await settle();
+    expect(loads).toEqual([`${PLAN} home@1 light`, `${PLAN} shelf@1 light`, `${PLAN} home@1 dark`]);
+  });
+
+  it('shows a clip with its controls, muted, never starting by itself', async () => {
+    const { shelf } = shelfOf([picture('walk', { kind: 'clip', mediaType: 'video/webm', reads: [], width: null, height: null })]);
+    const figure = shelf.figure({ planId: PLAN, place: 'reply:3', refs: ['walk@1'] });
+    document.body.append(figure);
+    await settle();
+    const video = figure.querySelector('video')!;
+    expect([video.controls, video.muted, video.autoplay, video.preload, video.getAttribute('aria-label')]).toEqual([true, true, false, 'metadata', 'Screen walk']);
+    expect(figure.querySelector('img')).toBeNull();
+  });
+
+  it('shows a still or a clip from an object URL of its own type, and refuses one GC sent as another', async () => {
+    const still = picture('shelf', { kind: 'picture', mediaType: 'image/png', reads: [], width: null, height: null });
+    const walk = picture('walk', { kind: 'clip', mediaType: 'video/webm', reads: [], width: null, height: null });
+    const { shelf, made, revoked } = shelfOf([still, walk, picture('home')], (one) => (one.key === 'walk' ? 'text/html' : one.mediaType === 'image/svg+xml' ? 'image/svg+xml; charset=utf-8' : one.mediaType));
+    const shown = shelf.figure({ planId: PLAN, place: 'reply:1', refs: ['shelf@1'] });
+    const refused = shelf.figure({ planId: PLAN, place: 'reply:2', refs: ['walk@1'] });
+    const drawn = shelf.figure({ planId: PLAN, place: 'reply:3', refs: ['home@1'] });
+    document.body.append(shown, refused, drawn);
+    await settle();
+    expect(shown.querySelector('img')!.getAttribute('src')).toMatch(/^blob:test\//u);
+    expect(drawn.querySelector('img')!.getAttribute('src')).toMatch(/^blob:test\//u);
+    // Each got its own object URL with its own fixed type, never what came over the wire.
+    expect(made.map((blob) => blob.type).sort()).toEqual(['image/png', 'image/svg+xml']);
+    expect(refused.querySelector('.plan-fig__gone')!.textContent).toBe('This picture could not be shown.');
+    // Leaving revokes the object URLs it made, and nothing else.
+    shelf.dispose();
+    await settle();
+    expect(revoked.sort()).toEqual([shown.querySelector('img')!.getAttribute('src'), drawn.querySelector('img')!.getAttribute('src')].sort());
+  });
+
+  it('says so when a picture is not in the plan, or cannot be shown', async () => {
+    const { shelf } = shelfOf([picture('broken')]);
+    const missing = shelf.figure({ planId: PLAN, place: 'card:k', refs: ['ghost@2'] });
+    const broken = shelf.figure({ planId: PLAN, place: 'card:j', refs: ['broken@1'] });
+    document.body.append(missing, broken);
+    await settle();
+    expect(missing.querySelector('.plan-fig__gone')!.textContent).toBe('This picture is not in the plan any more.');
+    expect(broken.querySelector('.plan-fig__gone')!.textContent).toBe('This picture is gone from the plan.');
+    expect(broken.querySelector('img')).toBeNull();
+  });
+
+  it('says a failure in plain owner words and never shows keys, HTTP or browser text (review M1)', async () => {
+    const { shelf } = shelfOf([picture('gone'), picture('server'), picture('offline')], undefined, async (one) => {
+      if (one.key === 'gone') throw new PlanClientError('picture_gone', 'picture "gone" version 1 changed after it was stored', 410);
+      if (one.key === 'server') throw new PlanClientError('plan_failed', 'The request failed (500).', 500);
+      throw new PlanClientError('plan_unreachable', 'GC did not answer: Failed to fetch');
+    });
+    const gone = shelf.figure({ planId: PLAN, place: 'card:g', refs: ['gone@1'] });
+    const server = shelf.figure({ planId: PLAN, place: 'card:s', refs: ['server@1'] });
+    const offline = shelf.figure({ planId: PLAN, place: 'card:o', refs: ['offline@1'] });
+    document.body.append(gone, server, offline);
+    await settle();
+    expect(gone.querySelector('.plan-fig__gone')!.textContent).toBe('This picture is gone from the plan.');
+    expect(server.querySelector('.plan-fig__gone')!.textContent).toBe('This picture could not be shown.');
+    expect(offline.querySelector('.plan-fig__gone')!.textContent).toBe('GC did not answer. Check the connection and try again.');
+    for (const node of [gone, server, offline]) expect(node.textContent).not.toMatch(/picture "|version|500|Failed|fetch|picture_/u);
+  });
+
+  it('tries again with Try again and when the connection comes back (review M2)', async () => {
+    let serverFails = true;
+    let onlineFails = true;
+    let serverLoads = 0;
+    let onlineLoads = 0;
+    const { shelf } = shelfOf([picture('server'), picture('online')], undefined, async (one) => {
+      if (one.key === 'server') {
+        serverLoads += 1;
+        if (serverFails) throw new PlanClientError('plan_failed', 'The request failed (500).', 500);
+      } else {
+        onlineLoads += 1;
+        if (onlineFails) throw new PlanClientError('plan_unreachable', 'GC did not answer: Failed to fetch');
+      }
+      return new Blob([`<svg id="${one.key}"/>`], { type: one.mediaType });
+    });
+    const server = shelf.figure({ planId: PLAN, place: 'card:s', refs: ['server@1'] });
+    const online = shelf.figure({ planId: PLAN, place: 'card:o', refs: ['online@1'] });
+    document.body.append(server, online);
+    await settle();
+    expect(server.querySelector('img')).toBeNull();
+    expect(online.querySelector('img')).toBeNull();
+    const retry = [...server.querySelectorAll('button')].find((button) => button.textContent === 'Try again')!;
+    expect(retry).toBeDefined();
+    serverFails = false;
+    retry.click();
+    await settle();
+    expect(server.querySelector('img')).not.toBeNull();
+    expect(serverLoads).toBe(2);
+    // Back online repaints the failed figure without a press.
+    onlineFails = false;
+    window.dispatchEvent(new Event('online'));
+    await settle();
+    expect(online.querySelector('img')).not.toBeNull();
+    expect(onlineLoads).toBe(2);
+  });
+
+  it('keeps focus on a real control when Back/Next disables, and stops Play at the last picture (review H2, L3)', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    const { shelf } = shelfOf([picture('a'), picture('b'), picture('c')]);
+    const figure = shelf.figure({ planId: PLAN, place: 'reply:5', refs: ['a@1', 'b@1', 'c@1'], label: 'Pictures' });
+    document.body.append(figure);
+    await settle();
+    const named = (text: string): HTMLButtonElement => [...figure.querySelectorAll('button')].find((button) => button.textContent === text) as HTMLButtonElement;
+    const next = named('Next ›');
+    next.focus();
+    next.click();
+    await settle();
+    named('Next ›').focus();
+    named('Next ›').click();
+    await settle();
+    expect(named('Next ›').disabled).toBe(true);
+    expect(document.activeElement).not.toBe(document.body);
+    expect(document.activeElement).toBe(named('‹ Back'));
+    // The focused control still hands ArrowLeft to the figure.
+    document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }));
+    await settle();
+    expect(figure.querySelector('.plan-fig__count')!.textContent).toBe('2 of 3');
+    // Play from 2 of 3 reaches the last and stops at once, not on the next tick.
+    named('Play').click();
+    expect(named('Pause').getAttribute('aria-pressed')).toBe('true');
+    vi.advanceTimersByTime(PICTURE_PLAY_MS);
+    expect(figure.querySelector('.plan-fig__count')!.textContent).toBe('3 of 3');
+    expect(named('Play').getAttribute('aria-pressed')).toBe('false');
+  });
+
+  it('opens the large view focused, keeps focus when its Next disables, and ArrowLeft still flips (review H2)', async () => {
+    const { shelf } = shelfOf([picture('a'), picture('b'), picture('c')]);
+    const figure = shelf.figure({ planId: PLAN, place: 'section:what', refs: ['a@1', 'b@1', 'c@1'], label: 'What this is' });
+    document.body.append(figure);
+    await settle();
+    [...figure.querySelectorAll('button')].find((button) => button.textContent === 'Larger')!.click();
+    await settle();
+    const dialog = document.querySelector<HTMLElement>('.gru-modal__card')!;
+    expect(dialog.contains(document.activeElement)).toBe(true);
+    expect(document.activeElement).not.toBe(document.body);
+    const inDialog = (text: string): HTMLButtonElement => [...dialog.querySelectorAll('button')].find((button) => button.textContent === text) as HTMLButtonElement;
+    expect(inDialog('‹ Back').disabled).toBe(true);
+    expect(document.activeElement).toBe(inDialog('Next ›'));
+    inDialog('Next ›').focus();
+    inDialog('Next ›').click();
+    await settle();
+    inDialog('Next ›').click();
+    await settle();
+    expect(inDialog('Next ›').disabled).toBe(true);
+    expect(document.activeElement).toBe(inDialog('‹ Back'));
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }));
+    await settle();
+    expect(dialog.querySelector('img')!.getAttribute('alt')).toBe('Screen b');
+  });
+});
+
+describe('an option\'s tile', () => {
+  it('gives the picture alone for the option\'s button, its words leading with the title, and a Larger that opens all', async () => {
+    const { shelf } = shelfOf([picture('list'), picture('list-empty')]);
+    const tile = shelf.tile({ planId: PLAN, place: 'option:look:list', refs: ['list@1', 'list-empty@1'], label: 'A list' });
+    const button = document.createElement('button');
+    button.append(tile.picture);
+    document.body.append(button, tile.larger);
+    await settle();
+    // Nothing in it a screen reader reads twice, nothing to press inside a button.
+    expect([tile.picture.tagName, tile.picture.querySelector('.plan-fig__stage')!.getAttribute('aria-hidden')]).toEqual(['SPAN', 'true']);
+    expect(tile.picture.querySelectorAll('button, figcaption, [role="status"]').length).toBe(0);
+    expect(document.getElementById(tile.describedBy)!.textContent).toBe('Screen list. What list is for. The screen says: list heading. Add an item.');
+    expect([tile.larger.textContent, tile.larger.getAttribute('aria-label')]).toEqual(['Larger · 2', 'Larger: A list, 2 pictures']);
+    // A tap on the picture is the tile's: it opens nothing.
+    tile.picture.querySelector('img')!.click();
+    expect(document.querySelector('.plan-fig-large')).toBeNull();
+    tile.larger.click();
+    await settle();
+    expect(document.querySelector('.plan-fig-large img')!.getAttribute('alt')).toBe('Screen list');
+    // The same parts when the deck draws again; the figure elsewhere is another.
+    expect(shelf.tile({ planId: PLAN, place: 'option:look:list', refs: ['list@1', 'list-empty@1'], label: 'A list' }).picture).toBe(tile.picture);
+    expect(shelf.figure({ planId: PLAN, place: 'option:look:list', refs: ['list@1', 'list-empty@1'] })).not.toBe(tile.picture);
+  });
+
+  it('keeps the tile on its own picture when its larger view flips (review L2)', async () => {
+    const { shelf } = shelfOf([picture('a'), picture('b')]);
+    const tile = shelf.tile({ planId: PLAN, place: 'option:look:x', refs: ['a@1', 'b@1'], label: 'A' });
+    const button = document.createElement('button');
+    button.append(tile.picture);
+    document.body.append(button, tile.larger);
+    await settle();
+    const tileAlt = (): string | null => tile.picture.querySelector('img')!.getAttribute('alt');
+    const tileWords = (): string => document.getElementById(tile.describedBy)!.textContent ?? '';
+    expect(tileAlt()).toBe('Screen a');
+    const wordsBefore = tileWords();
+    tile.larger.click();
+    await settle();
+    const dialog = document.querySelector<HTMLElement>('.gru-modal')!;
+    [...dialog.querySelectorAll('button')].find((node) => node.textContent === 'Next ›')!.click();
+    await settle();
+    expect(dialog.querySelector('img')!.getAttribute('alt')).toBe('Screen b');
+    dialog.querySelector<HTMLButtonElement>('.gru-modal__close')!.click();
+    await settle();
+    expect(tileAlt()).toBe('Screen a');
+    expect(tileWords()).toBe(wordsBefore);
+  });
+
+  it('shows a clip on a card as a silent preview inside the option button, and plays it in Larger (review M3)', async () => {
+    const { shelf } = shelfOf([picture('walk', { kind: 'clip', mediaType: 'video/webm', reads: [], width: null, height: null })]);
+    const tile = shelf.tile({ planId: PLAN, place: 'option:k:clip', refs: ['walk@1'], label: 'The clip' });
+    const button = document.createElement('button');
+    button.append(tile.picture);
+    document.body.append(button, tile.larger);
+    await settle();
+    const preview = tile.picture.querySelector('video')!;
+    expect([preview.controls, preview.hasAttribute('controls'), preview.tabIndex]).toEqual([false, false, -1]);
+    expect(preview.getAttribute('aria-hidden')).toBe('true');
+    expect(tile.picture.querySelectorAll('[controls], [tabindex="0"], button').length).toBe(0);
+    tile.larger.click();
+    await settle();
+    const large = document.querySelector<HTMLVideoElement>('.plan-fig-large video')!;
+    expect(large.controls).toBe(true);
+    expect(large.hasAttribute('controls')).toBe(true);
+  });
+});
+
+describe('the client', () => {
+  it('fetches a version in a theme, and takes only what a picture may be', async () => {
+    const seen: string[] = [];
+    const answer = (type: string, status = 200) => new PlanClient({
+      token: 't', host: 'gc.test',
+      fetch: async (input) => {
+        seen.push(String(input));
+        return status === 200
+          ? new Response('<svg/>', { status, headers: { 'content-type': type } })
+          : new Response(JSON.stringify({ error: 'picture_gone', detail: 'gone' }), { status, headers: { 'content-type': 'application/json' } });
+      },
+    });
+    const blob = await answer('image/svg+xml; charset=utf-8').picture(PLAN, 'front', 2, 'dark');
+    expect(blob.type).toBe('image/svg+xml');
+    expect(seen).toEqual([`https://gc.test/api/plans/${PLAN}/pictures/front/2?theme=dark`]);
+    await expect(answer('text/html').picture(PLAN, 'home', 1, 'light')).rejects.toMatchObject({ code: 'picture_unsupported' });
+    await expect(answer('application/json', 410).picture(PLAN, 'home', 1, 'light')).rejects.toMatchObject({ code: 'picture_gone', status: 410 });
+  });
+});

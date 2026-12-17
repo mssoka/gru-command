@@ -265,6 +265,7 @@ import {
   parseNoteEmpty,
   parseNoteResolve,
   parseNoteSend,
+  parseShowBody,
   parsePlanAnswer,
   parsePlanCreate,
   parsePlanMessage,
@@ -291,6 +292,8 @@ import {
   countResearchRunsStarted,
   selectPlansWithResearchRuns,
   selectNoteEvents,
+  selectPictureAddedFiles,
+  selectPictureEvents,
   selectPlan,
   selectPlansWithHelperRuns,
   selectPlannerReads,
@@ -315,6 +318,7 @@ import {
   type PlanBlueprint,
   type PlanBuildApproval,
   type PlanBuildState,
+  type PlanCard,
   type PlanHandOver,
   type PlanHelperRun,
   type PlanResearchRun,
@@ -359,6 +363,39 @@ import {
   type ResearchResult,
   type ResearchSource,
 } from '../plans/research.js';
+
+import {
+  foldPlanPictures,
+  foldShownPictures,
+  pendingShow,
+  pictureKeyProblem,
+  pictureView,
+  pictureWords,
+  pinFigure,
+  PICTURES_PER_FIGURE_MAX,
+  PICTURES_PER_TURN_MAX,
+  PLAN_PICTURE_ADDED,
+  PLAN_PICTURE_BYTES_MAX,
+  PLAN_PICTURE_SHOW,
+  PLAN_PICTURE_SHOWN,
+  PLAN_PICTURES_MAX,
+  type PictureKind,
+  type PictureMediaType,
+  type PlanPicture,
+  type StoredPlanPicture,
+} from '../plans/pictures.js';
+
+/** A picture as Margo's route read it, before GC stores it. */
+export interface PlanPictureInput {
+  readonly kind: PictureKind;
+  readonly mediaType: PictureMediaType;
+  readonly title: string;
+  readonly description: string;
+  readonly reads: readonly string[];
+  readonly width: number | null;
+  readonly height: number | null;
+  readonly bytes: number;
+}
 
 const VERIFICATION_KIND = 'verification.completed';
 
@@ -14831,6 +14868,7 @@ export class LedgerApi {
       unreadableHelpers: helpers.unreadable,
       research: research.runs,
       unreadableResearch: research.unreadable,
+      pictures: this.planPictures(id).map(pictureView),
     };
   }
 
@@ -14917,6 +14955,7 @@ export class LedgerApi {
           previous: current?.format === 2 ? current.document : null,
           cards: selectQuestions(this.db, id),
           openNotes: this.planNotes(id).filter((note) => note.status === 'sent').map((note) => note.id),
+          pinPictures: (listed) => pinFigure(listed, this.planPictures(id)),
         });
       } catch (error) {
         if (error instanceof BlueprintDocumentError) throw new PlanError('plan_invalid', error.message, error.problems);
@@ -14960,7 +14999,7 @@ export class LedgerApi {
       const known = knew.answers[question.key];
       return known === undefined ? [] : [{ key: question.key, status: 'answered' as const, card: question.card, answer: known.answer, note: known.note }];
     });
-    return { planId: id, planName: plan.name, revision, document: blueprint.document, decisions };
+    return { planId: id, planName: plan.name, revision, document: blueprint.document, decisions, pictures: this.planPictures(id).map(pictureWords) };
   }
 
   /** Record an approval of a plan's build with the hand-overs it leaves
@@ -15210,7 +15249,7 @@ export class LedgerApi {
   askPlanQuestions(id: string, value: unknown, now = nowIso()): readonly PlanQuestion[] {
     return this.transaction(() => {
       const plan = this.requireOpenPlan(id);
-      const inputs = parsePlanQuestions(value);
+      const inputs = this.pinCardPictures(id, parsePlanQuestions(value));
       const document = this.currentPlanDocument(plan);
       for (const input of inputs) {
         if (document?.assumptions.some((assumption) => assumption.key === input.key)) {
@@ -15606,7 +15645,13 @@ export class LedgerApi {
   /** A plan's conversation in order; `afterId` reads only the newer messages. */
   listPlanMessages(id: string, afterId = 0): readonly PlanMessage[] {
     this.requirePlan(id);
-    return selectMessages(this.db, id, afterId);
+    const messages = selectMessages(this.db, id, afterId);
+    if (messages.length === 0) return messages;
+    const shown = foldShownPictures(selectPictureEvents(this.db, id));
+    return messages.map((message) => {
+      const pictures = shown.get(message.id);
+      return pictures === undefined ? message : { ...message, pictures };
+    });
   }
 
   /** The owner messages no planner turn has replied to yet, oldest first. */
@@ -15628,6 +15673,8 @@ export class LedgerApi {
     return this.transaction(() => {
       this.requirePlan(id);
       markMessagesDelivered(this.db, id, input.throughMessageId, now);
+      const { read } = selectPlannerReads(this.db, id);
+      const showing = read?.running === true ? pendingShow(selectPictureEvents(this.db, id), read.turn) : [];
       // The turn ended well, even with nothing to say: what it read is what
       // she has dealt with, and it runs no more.
       updatePlannerDealt(this.db, id);
@@ -15638,8 +15685,10 @@ export class LedgerApi {
       const questionKey = input.questionKey ?? null;
       const message = insertMessage(this.db, id, 'planner', { text, questionKey }, now);
       touchPlan(this.db, id, now);
+      // The pictures she asked to show go under her reply, as they were then.
+      if (showing.length > 0) this.appendEvent({ kind: PLAN_PICTURE_SHOWN, payload: { planId: id, messageId: message.id, pictures: showing } });
       this.appendEvent({ kind: 'plan.message', payload: { planId: id, messageId: message.id, author: 'planner', questionKey } });
-      return message;
+      return showing.length > 0 ? { ...message, pictures: showing } : message;
     });
   }
 
@@ -15652,6 +15701,116 @@ export class LedgerApi {
       this.appendEvent({ kind: 'plan.message', payload: { planId: id, messageId: message.id, author: 'notice', questionKey: null } });
       return message;
     });
+  }
+
+  /**
+   * Margo adds a picture during her turn (#693 phase 5, docs/PLAN-ROOM.md
+   * "Pictures"): a drawing GC read (src/plans/drawing.ts), or a picture or
+   * clip from a file. Drawing or posting a key again makes its next
+   * version; nothing is replaced. A plan holds `PLAN_PICTURES_MAX` versions
+   * and `PLAN_PICTURE_BYTES_MAX` bytes, and a turn adds at most
+   * `PICTURES_PER_TURN_MAX` (`pictures_full`). `write` stores the bytes and
+   * names the file; it runs only once every limit holds, inside the
+   * transaction, so a refusal writes nothing.
+   */
+  addPlanPicture(id: string, key: string, input: PlanPictureInput, write: () => { readonly file: string; readonly sha256: string }, now = nowIso()): PlanPicture {
+    return this.transaction(() => {
+      this.requireOpenPlan(id);
+      const keyProblem = pictureKeyProblem(key);
+      if (keyProblem !== null) throw new PlanError('picture_invalid', keyProblem);
+      const { read } = selectPlannerReads(this.db, id);
+      if (read?.running !== true) {
+        throw new PlanError('not_your_turn', 'pictures are added only during a turn of this plan: draw them once the owner\'s message has started one');
+      }
+      const stored = this.planPictures(id);
+      if (stored.length >= PLAN_PICTURES_MAX) {
+        throw new PlanError('pictures_full', `this plan holds ${stored.length} pictures, every version counted, as many as a plan holds: show the ones you have`);
+      }
+      const total = stored.reduce((sum, picture) => sum + picture.bytes, 0);
+      if (total + input.bytes > PLAN_PICTURE_BYTES_MAX) {
+        throw new PlanError('pictures_full', `this plan's pictures hold ${total} bytes, and this one would take them past ${PLAN_PICTURE_BYTES_MAX}: show the ones you have, or a smaller file`);
+      }
+      const turn = read.turn;
+      if (stored.filter((picture) => picture.turn === turn).length >= PICTURES_PER_TURN_MAX) {
+        throw new PlanError('pictures_full', `this turn has added ${PICTURES_PER_TURN_MAX} pictures, as many as one turn adds: show those, and draw more in a later turn`);
+      }
+      const version = stored.filter((picture) => picture.key === key).reduce((latest, picture) => Math.max(latest, picture.version), 0) + 1;
+      const { file, sha256 } = write();
+      const picture: StoredPlanPicture = { key, version, ...input, sha256, file, turn, addedAt: now };
+      this.appendEvent({
+        kind: PLAN_PICTURE_ADDED,
+        payload: {
+          planId: id, key, version, kind: input.kind, mediaType: input.mediaType, title: input.title, description: input.description, reads: input.reads,
+          width: input.width, height: input.height, bytes: input.bytes, sha256, file, turn, at: now,
+        },
+      });
+      touchPlan(this.db, id, now);
+      return pictureView(picture);
+    });
+  }
+
+  /**
+   * Margo names pictures to show under her reply (`{pictures: [...]}`),
+   * during her turn: each pinned to its version now. Several calls add up,
+   * to at most `PICTURES_PER_FIGURE_MAX`, a clip only alone. Returns what
+   * the reply will show so far.
+   */
+  showPlanPictures(id: string, value: unknown): readonly string[] {
+    return this.transaction(() => {
+      this.requireOpenPlan(id);
+      const listed = parseShowBody(value);
+      const { read } = selectPlannerReads(this.db, id);
+      if (read?.running !== true) throw new PlanError('not_your_turn', 'pictures go with a reply, so they are shown only during a turn of this plan');
+      const pictures = this.planPictures(id);
+      const pinned = pinFigure(listed, pictures);
+      if ('no' in pinned) throw new PlanError('picture_invalid', `pictures ${pinned.no}`);
+      const before = pendingShow(selectPictureEvents(this.db, id), read.turn);
+      const after = [...before, ...pinned.ok.filter((ref) => !before.includes(ref))];
+      const whole = pinFigure(after, pictures);
+      if (after.length > PICTURES_PER_FIGURE_MAX) throw new PlanError('picture_invalid', `a reply shows at most ${PICTURES_PER_FIGURE_MAX} pictures, and this turn has named ${after.length}`);
+      if ('no' in whole) throw new PlanError('picture_invalid', `with what this turn showed already, the reply ${whole.no}`);
+      this.appendEvent({ kind: PLAN_PICTURE_SHOW, payload: { planId: id, turn: read.turn, pictures: pinned.ok } });
+      return whole.ok;
+    });
+  }
+
+  /** One version of one picture, with where its file is. */
+  getPlanPicture(id: string, key: string, version: number): StoredPlanPicture {
+    this.requirePlan(id);
+    const picture = this.planPictures(id).find((candidate) => candidate.key === key && candidate.version === version);
+    if (picture === undefined) throw new PlanError('picture_not_found', `plan "${id}" has no picture "${echo(key)}" at version ${version}`);
+    return picture;
+  }
+
+  /** Every picture file an event names, by plan id: the picture store
+   * sweeps files no event names at GC's start (sweepPlanPictureFiles). */
+  listPlanPictureFiles(): readonly { readonly planId: string; readonly file: string }[] {
+    return selectPictureAddedFiles(this.db);
+  }
+
+  /** A plan's pictures, every version, folded from their events. */
+  private planPictures(id: string): readonly StoredPlanPicture[] {
+    return foldPlanPictures(selectPictureEvents(this.db, id));
+  }
+
+  /** Each card's and option's pictures pinned to their versions now: a
+   * card re-asked after a redraw reads as new wording. */
+  private pinCardPictures(id: string, inputs: readonly { readonly key: string; readonly card: PlanCard }[]): readonly { readonly key: string; readonly card: PlanCard }[] {
+    if (!inputs.some((input) => input.card.pictures !== undefined || input.card.options.some((option) => option.pictures !== undefined))) return inputs;
+    const pictures = this.planPictures(id);
+    const pin = (listed: readonly string[], what: string): readonly string[] => {
+      const pinned = pinFigure(listed, pictures);
+      if ('no' in pinned) throw new PlanError('plan_invalid', `${what} ${pinned.no}`);
+      return pinned.ok;
+    };
+    return inputs.map(({ key, card }) => ({
+      key,
+      card: {
+        ...card,
+        ...(card.pictures === undefined ? {} : { pictures: pin(card.pictures, `question "${key}" pictures`) }),
+        options: card.options.map((option) => (option.pictures === undefined ? option : { ...option, pictures: pin(option.pictures, `question "${key}" option "${option.id}" pictures`) })),
+      },
+    }));
   }
 
   private requirePlan(id: string): PlanRecord {
