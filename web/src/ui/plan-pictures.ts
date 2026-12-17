@@ -314,7 +314,10 @@ class PictureFigure {
     else stage.style.removeProperty('aspect-ratio');
     // Beside the plan a drawing is never drawn wider than it is (GC's
     // checks count on it); the large view gives it up to the screen.
-    if (picture.width !== null && !large) stage.style.maxWidth = `min(100%, ${picture.width}px, ${DRAWING_SHOWN_WIDTH}px)`;
+    // A tall one is held to the screen's height, and narrows with it.
+    if (picture.width !== null && picture.height !== null && !large) {
+      stage.style.maxWidth = `min(100%, ${picture.width}px, ${DRAWING_SHOWN_WIDTH}px, calc(85vh * ${(picture.width / picture.height).toFixed(4)}))`;
+    } else if (picture.width !== null && !large) stage.style.maxWidth = `min(100%, ${picture.width}px, ${DRAWING_SHOWN_WIDTH}px)`;
     else if (picture.width !== null) stage.style.maxWidth = `min(100%, ${Math.round(picture.width * LARGE_SCALE)}px, ${DRAWING_LARGE_WIDTH}px)`;
     else stage.style.removeProperty('max-width');
     stage.dataset['kind'] = picture.kind;
@@ -371,7 +374,8 @@ class PictureFigure {
       const next = this.button('plan-fig__btn', 'Next ›', () => this.go(this.index + 1, true));
       bar.append(back, count, next);
     }
-    content.append(stage, bar, words);
+    // The flip controls above the picture: a tall one scrolls.
+    content.append(bar, stage, words);
     const first = this.shelf.pictureOf(this.options.planId, this.options.refs[this.index] ?? '');
     const paint = (): void => {
       this.paint(stage, words, true);

@@ -58,10 +58,13 @@
   gap: 10px;
   align-items: baseline;
   font-size: 0.875rem;
-  color: var(--ink);
+  /* The words of what holds it: her reply's bubble stays butter yellow
+     with dark words in the dark theme too. */
+  color: inherit;
 }
 
 .plan-fig__title { font-weight: 700; }
+.plan-fig__count { color: inherit; }
 .plan-fig__count:empty { display: none; }
 
 .plan-fig__bar {
