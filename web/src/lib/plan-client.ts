@@ -25,8 +25,8 @@ import type {
   PlanMessageAbout,
   PlanPartAbout,
 } from '../../../src/plans/blueprint-doc.js';
-import type { BuildHold } from '../../../src/plans/build-plan.js';
-import type { BuildStatus, BuildSummary } from '../../../src/plans/build-status-types.js';
+import type { BuildApproved, BuildDropped, BuildHeistView, BuildLimit, BuildView, HandedOver } from '../../../src/plans/build-handoff.js';
+import type { BuildSummary } from '../../../src/plans/build-status-types.js';
 import type { PlanNote, PlanNotePart } from '../../../src/plans/notes.js';
 import type { PlanAnswerJson, PlanQuestionJson } from './plan-deck.js';
 
@@ -154,124 +154,30 @@ export type PlanStreamEventJson =
   | { readonly type: 'plan' };
 
 /** An approval of a plan's build, as GC recorded it (`plan.build-approved`). */
-export interface PlanBuildApprovalJson {
-  readonly approvalId: string;
-  readonly planId: string;
-  readonly revision: number;
-  readonly sha256: string;
-  /** The heists ticked, by key, in the plan's order. */
-  readonly selected: readonly string[];
-  /** Heists GC added: their not-started entries waited on a ticked heist's
-   * old entry, so they moved onto its new one. */
-  readonly moved: readonly string[];
-  /** Heists whose not-started entries this approval cancelled: replaced,
-   * moved or dropped. */
-  readonly cancelled: readonly string[];
-  readonly blueprintFile: boolean;
-  readonly repo: string;
-  readonly approvedAt: string;
-}
+export type PlanBuildApprovalJson = BuildView['approvals'][number];
 
-/** How a heist of the newest version stands against what was handed over:
- *  - `new`: never handed over; ticking hands it over.
- *  - `handed-over`: handed over as it reads now; it can't be ticked.
- *  - `changed`: handed over as it read before, not started; ticking
- *    replaces that entry, unticked it keeps its place as approved.
- *  - `started`: handed over as it read before, and started (or merged);
- *    ticking queues this version as a follow-up.
- *  - `failed`: its entry failed or was cancelled; ticking hands it over
- *    again. */
-export type PlanHandover = 'new' | 'handed-over' | 'changed' | 'started' | 'failed';
+/** How a heist of the newest version stands against what was handed over. */
+export type PlanHandover = BuildHeistView['handover'];
 
 /** A heist of the newest version, as GC would hand it over. */
-export interface PlanBuildHeistJson {
-  readonly key: string;
-  readonly title: string;
-  readonly handover: PlanHandover;
-  /** Its current pipeline entry, or null; `version`, the Blueprint
-   * version it was handed over on, where GC says it. */
-  readonly entry: { readonly id: string; readonly state: string; readonly job: string | null; readonly version?: number } | null;
-  /** Heists whose not-started entries wait on this one's entry, near or
-   * far: ticking a `changed` or `failed` heist moves them onto its new one. */
-  readonly moves: readonly string[];
-}
+export type PlanBuildHeistJson = BuildHeistView;
 
-/** What is too large to hand over. `answers`: the heists the answers push
- * over, often all; `plan`: every heist (the whole plan is too long); `heist`:
- * the heist it names; `blueprint`: only the repository's copy; `approval`:
- * nothing (tick fewer heists). */
-export interface PlanBuildLimitJson {
-  readonly kind: 'answers' | 'plan' | 'heist' | 'blueprint' | 'approval';
-  readonly heists: readonly string[];
-  readonly words: string;
-}
+/** What is too large to hand over. */
+export type PlanBuildLimitJson = BuildLimit;
 
-/** A heist handed over before that the newest version no longer has. Not
- * started: the next approval cancels it. Started: it finishes as approved. */
-export interface PlanBuildDroppedJson {
-  readonly key: string;
-  readonly title: string;
-  readonly entryId: string;
-  readonly started: boolean;
-  /** Heists whose not-started entries wait on its entry, near or far: any
-   * approval that cancels it moves them; absent from a GC that does not
-   * say. */
-  readonly moves?: readonly string[];
-}
+/** A heist handed over before that the newest version no longer has. */
+export type PlanBuildDroppedJson = BuildDropped;
 
 /** `GET /api/plans/:id/build`: the newest version's build plan as GC would
- * hand it over. `status` is what each heist is now; a GC from before the
- * status function sends none, and the page then knows only what was
- * approved. */
-export interface PlanBuildJson {
-  readonly planId: string;
-  /** The newest Blueprint version; 0 with none. */
-  readonly revision: number;
-  readonly shape: BlueprintShape | null;
-  /** What an approval of this version sends; null with no build plan. */
-  readonly sha256: string | null;
-  readonly repo: string | null;
-  /** What holds heists back now (`buildHolds`). */
-  readonly holds: readonly BuildHold[];
-  readonly limits: readonly PlanBuildLimitJson[];
-  /** One per heist of the newest version, in the plan's order. */
-  readonly heists: readonly PlanBuildHeistJson[];
-  readonly dropped: readonly PlanBuildDroppedJson[];
-  /** Where the Blueprint's copy goes in the repository; `current` when the
-   * copy handed over already reads as this version. */
-  readonly blueprintFile: { readonly path: string; readonly current: boolean };
-  /** Oldest first. */
-  readonly approvals: readonly PlanBuildApprovalJson[];
-  /** Who merges each heist's pull request: the owner, or GC once Perkins
-   * passed it (the repository is set to merge by itself and GC has not
-   * stopped doing so there). Absent from a GC that does not say: the owner. */
-  readonly mergedBy?: 'owner' | 'gc';
-  /** The notes the owner sent that Margo has not closed, with what each is
-   * on: while one waits, GC refuses an approval (`build_not_ready`, with
-   * `notes`). Absent from a GC that does not say: none known. */
-  readonly notesWaiting?: readonly { readonly id: string; readonly on: string }[];
-  readonly status?: BuildStatus;
-}
+ * hand it over, typed by the one shape the server exports. `status` is what
+ * each heist is now; a GC from before the status function sends none, and
+ * the page then knows only what was approved. */
+export type PlanBuildJson = BuildView;
 
-/** A heist an approval handed over, with its pipeline entry's state (null
- * while intake holds it and the queue does not yet). */
-export interface PlanHandedOverJson {
-  readonly key: string;
-  readonly title: string;
-  readonly entryId: string;
-  readonly state: string | null;
-}
+/** A heist an approval handed over, with its pipeline entry's state. */
+export type PlanHandedOverJson = HandedOver;
 
-export interface PlanBuildApprovedJson {
-  readonly approval: PlanBuildApprovalJson;
-  readonly handedOver: readonly PlanHandedOverJson[];
-  readonly cancelled: readonly { readonly key: string; readonly title: string; readonly entryId: string }[];
-  /** The same approval sent again: it finished what an interruption left,
-   * and handed nothing over twice. */
-  readonly again: boolean;
-  /** What GC says of it on the FEED and in the conversation. */
-  readonly words: string;
-}
+export type PlanBuildApprovedJson = BuildApproved;
 
 /** What the owner approves: the version read, its sha256, the heists
  * ticked, and whether the Blueprint's copy goes into the repository. */

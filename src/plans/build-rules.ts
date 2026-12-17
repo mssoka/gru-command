@@ -109,7 +109,7 @@ export interface BuildViewFacts {
   readonly heists: readonly {
     readonly key: string;
     readonly handover: string;
-    readonly entry: { readonly job: string | null; readonly version?: number } | null;
+    readonly entry: { readonly job: string | null } | null;
     readonly moves: readonly string[];
   }[];
   readonly dropped: readonly { readonly key: string; readonly title: string; readonly started: boolean; readonly moves?: readonly string[] }[];
@@ -130,13 +130,13 @@ export function knownHandover(value: string): value is BuildHandover {
  */
 export function buildFactsOf(build: BuildPlan, view: BuildViewFacts | null, live: boolean): BuildFacts {
   if (view === null) return { build, standing: new Map(), dropped: [], held: new Map() };
-  const builtAs = (key: string, version: number | undefined): number | null =>
-    version ?? [...view.approvals].reverse().find((approval) => approval.selected.includes(key) || approval.moved.includes(key))?.revision ?? null;
+  const builtAs = (key: string): number | null =>
+    [...view.approvals].reverse().find((approval) => approval.selected.includes(key) || approval.moved.includes(key))?.revision ?? null;
   const standing = new Map<string, HeistStanding>(view.heists.map((heist) => [heist.key, {
     handover: knownHandover(heist.handover) ? heist.handover : 'started',
     merged: heist.entry?.job === 'merged',
     moves: heist.moves,
-    builtAs: builtAs(heist.key, heist.entry?.version),
+    builtAs: builtAs(heist.key),
   }]));
   return {
     build,

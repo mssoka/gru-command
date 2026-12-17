@@ -1320,7 +1320,7 @@ export class PlanRoomView {
     const build = this.build?.planId === view.plan.id ? this.build : null;
     const doc = view.blueprint?.format === 2 ? view.blueprint.document : null;
     if (build === null || doc === null || doc.build === null || build.revision !== view.blueprint?.revision) return null;
-    const summary = build.status === undefined ? null : build.status.summary;
+    const summary = build.status === undefined || build.status === null ? null : build.status.summary;
     return { build, doc: doc as BlueprintDocument & { readonly build: BuildPlan }, summary };
   }
 

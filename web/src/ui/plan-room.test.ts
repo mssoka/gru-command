@@ -193,7 +193,7 @@ function harness(options: { path?: string | null; mountDeck?: PlanDeckMount; sto
     // The build view as a GC with no build plan to hand over sends it.
     build: vi.fn(async (planId: string): Promise<PlanBuildJson> => ({
       planId, revision: views.get(planId)?.blueprint?.revision ?? 0, shape: null, sha256: null, repo: null, holds: [], limits: [], heists: [], dropped: [],
-      blueprintFile: { path: '.gru-command/plans/plan.md', current: false }, approvals: [],
+      blueprintFile: { path: '.gru-command/plans/plan.md', current: false }, approvals: [], mergedBy: 'owner', notesWaiting: [],
     })),
     approveBuild: vi.fn(async (): Promise<PlanBuildApprovedJson> => { throw new PlanClientError('build_not_ready', 'nothing to approve', 409); }),
     // Both record on the plan as the routes do, so a read after them sees it.
@@ -1294,14 +1294,14 @@ describe('the deck on the Plan room page', () => {
     const h = harness({ blueprintParts: { sections } });
     const read: PlanBuildJson = {
       planId: PLAN, revision: 3, shape: 'agreed', sha256: 'b'.repeat(64), repo: 'pantry-pal', holds: [], limits: [], heists: [], dropped: [],
-      blueprintFile: { path: '.gru-command/plans/pantry-pal-00000000.md', current: false }, approvals: [],
+      blueprintFile: { path: '.gru-command/plans/pantry-pal-00000000.md', current: false }, approvals: [], mergedBy: 'owner', notesWaiting: [],
     };
     h.client.build.mockResolvedValue(read);
     await h.view.start();
     expect(h.client.build).toHaveBeenCalledWith(PLAN);
     expect([drawn.at(-1)!.build, drawn.at(-1)!.turn]).toEqual([read, 'idle']);
     const approved: PlanBuildApprovedJson = {
-      approval: { approvalId: 'v3-1', planId: PLAN, revision: 3, sha256: 'b'.repeat(64), selected: ['shared-list'], moved: [], cancelled: [], blueprintFile: true, repo: 'pantry-pal', approvedAt: 't' },
+      approval: { approvalId: 'v3-1', planId: PLAN, revision: 3, sha256: 'b'.repeat(64), selected: ['shared-list'], moved: [], cancelled: [], blueprintFile: true, repo: 'pantry-pal', after: null, approvedAt: 't' },
       handedOver: [{ key: 'shared-list', title: 'Shared list', entryId: 'e1', state: 'queued' }],
       cancelled: [], again: false, words: 'The build plan for Pantry Pal was approved on the Plan page: GC started 1 heist, 0 wait.',
     };
@@ -1973,8 +1973,9 @@ describe('the build in the Plan room', () => {
       planId, revision: 3, shape: 'agreed', sha256: 'b'.repeat(64), repo: 'pantry-pal', holds: [], limits: [],
       heists: KEYS.map((key) => ({ key, title: agreed.build!.heists.find((heist) => heist.key === key)!.title, handover: states[key] === 'failed' ? 'failed' as const : 'handed-over' as const, entry: { id: `e-${key}`, state: 'admitted', job: states[key] === 'merged' ? 'merged' : null }, moves: [] })),
       dropped: [], blueprintFile: { path: '.gru-command/plans/pantry-pal-00000000.md', current: true },
-      approvals: [{ approvalId: 'v3-1', planId, revision: 3, sha256: 'b'.repeat(64), selected: KEYS, moved: [], cancelled: [], blueprintFile: true, repo: 'pantry-pal', approvedAt: 't' }],
+      approvals: [{ approvalId: 'v3-1', planId, revision: 3, sha256: 'b'.repeat(64), selected: KEYS, moved: [], cancelled: [], blueprintFile: true, repo: 'pantry-pal', after: null, approvedAt: 't' }],
       status: { heists, requirements: [], steps: [], summary: { total: 5, merged: count('merged'), ready: count('ready-to-merge'), failed: count('failed'), held: count('held'), started: true, unreadable: false, ...(approvable === undefined ? {} : { approvable }) }, lines: [] },
+      mergedBy: 'owner', notesWaiting: [],
     };
   };
   const withAgreed = (h: ReturnType<typeof harness>): void => {
@@ -2037,12 +2038,13 @@ describe('the build in the Plan room', () => {
     const base = h.views.get(PLAN)!;
     h.views.set(PLAN, { ...base, questions: [] });
     const view = h.views.get(PLAN)!;
-    const doc = view.blueprint!.document as typeof agreed;
+    if (view.blueprint?.format !== 2) throw new Error('expected an agreed document');
+    const doc = view.blueprint.document as typeof agreed;
     await h.view.start();
     const handoverWords = ['new', 'handed-over', 'changed', 'started', 'failed'] as const;
     const attempt = async (handovers: Readonly<Record<string, typeof handoverWords[number]>>, options: {
-      readonly repo?: string | null; readonly holds?: readonly { readonly reason: 'waiting' | 'newer'; readonly heists: readonly string[] }[];
-      readonly limits?: readonly { readonly kind: string; readonly heists: readonly string[]; readonly words: string }[];
+      readonly repo?: string | null; readonly holds?: readonly { readonly key: string; readonly reason: 'waiting' | 'newer'; readonly steps: readonly { readonly id: string; readonly title: string }[]; readonly wholePlan: boolean; readonly heists: readonly string[] }[];
+      readonly limits?: readonly { readonly kind: 'answers' | 'plan' | 'heist' | 'blueprint' | 'approval'; readonly heists: readonly string[]; readonly words: string }[];
       readonly dropped?: readonly { readonly key: string; readonly title: string; readonly entryId: string; readonly started: boolean; readonly moves: readonly string[] }[];
     } = {}): Promise<void> => {
       const repo = options.repo === undefined ? 'pantry-pal' : options.repo;
@@ -2051,9 +2053,9 @@ describe('the build in the Plan room', () => {
       const dropped = options.dropped ?? [];
       const heists = doc.build!.heists.map((heist) => {
         const handover = handovers[heist.key] ?? 'handed-over';
-        return { key: heist.key, title: heist.title, handover, entry: handover === 'new' ? null : { id: `e-${heist.key}`, state: 'admitted', job: null }, moves: [] };
+        return { key: heist.key, title: heist.title, handover, entry: handover === 'new' ? null : { id: `e-${heist.key}`, state: 'admitted' as const, job: null }, moves: [] };
       });
-      const approvals = [{ approvalId: 'v3-1', planId: PLAN, revision: 3, sha256: 'b'.repeat(64), selected: KEYS, moved: [], cancelled: [], blueprintFile: true, repo: 'pantry-pal', approvedAt: 't' }];
+      const approvals = [{ approvalId: 'v3-1', planId: PLAN, revision: 3, sha256: 'b'.repeat(64), selected: KEYS, moved: [], cancelled: [], blueprintFile: true, repo: 'pantry-pal', after: null, approvedAt: 't' }];
       const viewFacts = { heists, dropped, holds, limits, approvals };
       const expected = approvableNow(doc, { ...viewFacts, repo });
       const read = buildRead({}, PLAN, expected);
@@ -2085,8 +2087,9 @@ describe('the build in the Plan room', () => {
     await attempt(allDone); // nothing left to approve
     await attempt({ ...allDone, 'shared-list': 'failed' }); // one heist stopped
     await attempt({ ...allDone, 'shared-list': 'failed' }, { repo: null }); // no repository
-    await attempt(allDone, { holds: [{ reason: 'waiting', heists: KEYS }] }); // the whole plan held
-    await attempt({}, { holds: [{ reason: 'waiting', heists: KEYS }] });
+    const held = { key: 'data-storage', reason: 'waiting' as const, steps: [], wholePlan: true, heists: KEYS };
+    await attempt(allDone, { holds: [held] }); // the whole plan held
+    await attempt({}, { holds: [held] });
     await attempt({}, { limits: [{ kind: 'plan', heists: KEYS, words: 'The plan is too long.' }] });
     await attempt(allDone, { dropped: [{ key: 'sync', title: 'Sync', entryId: 'e9', started: false, moves: [] }] });
     await attempt(allDone, { dropped: [{ key: 'sync', title: 'Sync', entryId: 'e9', started: true, moves: [] }] });

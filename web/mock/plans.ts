@@ -44,6 +44,7 @@ import {
   versionChanges,
   type ApproveBody,
 } from '../../src/plans/build-rules.js';
+import { BLUEPRINT_FILE_TITLE } from '../../src/plans/build-slice.js';
 import { HEIST_STATES, attentionState, type BuildStatus, type BuildSummary, type HeistState, type HeistStatus } from '../../src/plans/build-status-types.js';
 import type {
   PlanBuildApprovalJson,
@@ -137,7 +138,7 @@ let buildMergedBy: 'owner' | 'gc' = 'owner';
 /** The test's word for how a heist stands, over what the approvals say. */
 const buildHandovers = new Map<string, PlanHandover>();
 /** Heists the test says a newer version dropped, on every plan. */
-const buildDropped: PlanBuildDroppedJson[] = [];
+const buildDropped: { readonly key: string; readonly title: string; readonly entryId: string; readonly started: boolean }[] = [];
 /** What the test says is too large, on every plan. */
 const buildLimits: { readonly kind: PlanBuildLimitJson['kind']; readonly heists: readonly string[] }[] = [];
 /** In-process tests only: the next turn waits here, at its read or at its
@@ -799,7 +800,8 @@ function droppedOf(entry: MockPlan, doc: Doc): readonly PlanBuildDroppedJson[] {
   const gone = [...entry.handed]
     .filter(([key]) => !keys.has(key))
     .map(([key, was]) => ({ key, title: was.title, entryId: was.entryId, started: STARTED.has(buildStates.get(key) ?? 'queued') }));
-  return [...gone, ...buildDropped.filter((heist) => !keys.has(heist.key) && !gone.some((other) => other.key === heist.key))];
+  return [...gone, ...buildDropped.filter((heist) => !keys.has(heist.key) && !gone.some((other) => other.key === heist.key))]
+    .map((heist) => ({ ...heist, moves: droppedMoves(entry, doc, heist.key) }));
 }
 
 /** A state the test asked for that no build can be in. */
@@ -912,7 +914,7 @@ function buildStatus(entry: MockPlan, doc: Doc): BuildStatus {
     summary: {
       total: heists.length, merged: of('merged'), ready: [...heists, ...dropped].filter((heist) => heist.state === 'ready-to-merge').length,
       failed: of('failed'), held: of('held'), started: heists.some((heist) => heist.state !== 'planned'), unreadable: false,
-      approvable: approvableNow(doc, { ...viewFacts(entry, doc), repo: repoOf(entry), blueprintFile: { current: entry.copyFor === sha256(doc.build) } }),
+      approvable: approvableNow(doc, { ...viewFacts(entry, doc), repo: repoOf(entry) }),
     },
     lines: [],
   };
@@ -939,7 +941,7 @@ function changedWords(entry: MockPlan, heist: Heist, state: HeistState, approved
 function viewFacts(entry: MockPlan, doc: Doc): BuildViewFacts {
   return {
     heists: heistViews(entry, doc),
-    dropped: droppedOf(entry, doc).map((heist) => ({ ...heist, moves: droppedMoves(entry, doc, heist.key) })),
+    dropped: droppedOf(entry, doc),
     holds: buildHolds(doc, viewQuestions(entry)),
     limits: limitsOf(doc),
     approvals: entry.approvals,
@@ -960,7 +962,6 @@ function heistViews(entry: MockPlan, doc: Doc): PlanBuildJson['heists'] {
         id: was?.entryId ?? `entry-${heist.key}`,
         state: entryState(states.get(heist.key)),
         job: states.get(heist.key) === 'merged' ? 'merged' : null,
-        ...(was === undefined ? {} : { version: was.revision }),
       },
       moves: movesOf(entry, doc, heist.key),
     };
@@ -1054,7 +1055,7 @@ function buildView(entry: MockPlan): PlanBuildJson {
     holds: doc === null ? [] : buildHolds(doc, viewQuestions(entry)),
     limits: full === null ? [] : limitsOf(full),
     heists: full === null ? [] : heistViews(entry, full),
-    dropped: full === null ? [] : droppedOf(entry, full).map((heist) => ({ ...heist, moves: droppedMoves(entry, full, heist.key) })),
+    dropped: full === null ? [] : droppedOf(entry, full),
     mergedBy: buildMergedBy,
     notesWaiting: notesWaiting(entry),
     blueprintFile: { path: copyPath(entry), current: build !== null && entry.copyFor === sha256(build) },
@@ -1104,7 +1105,7 @@ function approvalIdOf(input: ApproveBody, after: string | null): string {
 }
 
 /** The pipeline's state of a heist's entry, as GC's build view gives it. */
-function entryState(state: HeistState | undefined): string {
+function entryState(state: HeistState | undefined): NonNullable<PlanBuildJson['heists'][number]['entry']>['state'] {
   switch (state) {
     case undefined:
     case 'planned':
@@ -1184,7 +1185,7 @@ function approveBuild(entry: MockPlan, body: Record<string, unknown>): PlanBuild
   const approval: PlanBuildApprovalJson = {
     approvalId: approvalIdOf(read, last?.approvalId ?? null), planId: entry.record.id, revision: latest, sha256: sha,
     selected: effect.ticked, moved: effect.moved, cancelled: [...replaced, ...dropped.map((heist) => heist.key)],
-    blueprintFile: effect.copy, repo: repoOf(entry)!, approvedAt: now(),
+    blueprintFile: effect.copy, repo: repoOf(entry)!, after: last?.approvalId ?? null, approvedAt: now(),
   };
   const cancelled = [
     ...replaced.map((key) => ({ key, title: titles.get(key)!, entryId: entry.handed.get(key)!.entryId })),
@@ -1206,7 +1207,8 @@ function approveBuild(entry: MockPlan, body: Record<string, unknown>): PlanBuild
   emit(entry, { type: 'plan' });
   // The pipeline's states once it has looked: free to start, or waiting.
   const handedOver = effect.going.map((key) => ({ key, title: titles.get(key)!, entryId: entry.handed.get(key)!.entryId, state: (effect.waits.get(key) ?? []).length === 0 ? 'ready' : 'waiting' }));
-  const own = [...handedOver, ...(effect.copy ? [{ key: 'plan.blueprint', title: 'The Blueprint in the repository', entryId: `entry-blueprint-${entry.approvals.length}`, state: 'ready' }] : [])];
+  const own = [...handedOver, ...(effect.copy ? [{ key: 'plan.blueprint', title: BLUEPRINT_FILE_TITLE, entryId: `entry-blueprint-${entry.approvals.length}`, state: 'ready' }] : [])]
+    .sort((left, right) => (left.key < right.key ? -1 : left.key > right.key ? 1 : 0));
   entry.handedBy.set(approval.approvalId, own);
   return {
     approval,

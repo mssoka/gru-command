@@ -3,6 +3,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { parseBlueprintDocument, type BlueprintCardRef, type BlueprintDocument } from '../../../src/plans/blueprint-doc.js';
 import { BUILD_REFUSAL_WORDS } from '../../../src/plans/build-rules.js';
 import { PlanStreamParser, type PlanStreamEventJson } from './plan-client.js';
+import { handoffFixture } from '../../../test/helpers/plans-handoff-fixture.js';
 
 /**
  * The mock's scripted planner (web/mock/plans.ts, dev tooling) behaves like
@@ -280,8 +281,8 @@ describe('the mock planner (#693)', () => {
     expect(await approve(body)).toMatchObject({ status: 200, body: {
       again: false,
       handedOver: [
+        { key: 'plan.blueprint', title: 'Put the Blueprint in the repository', entryId: 'entry-blueprint-1', state: 'ready' },
         { key: 'shared-list', title: 'Shared list', entryId: 'entry-shared-list-1', state: 'ready' },
-        { key: 'plan.blueprint', title: 'The Blueprint in the repository', entryId: 'entry-blueprint-1', state: 'ready' },
       ],
       approval: { moved: [], cancelled: [] },
       words: 'The build plan for Pantry Pal was approved. GC queued 1 heist: it can start now. A copy of the plan goes into the repository.',
@@ -289,7 +290,7 @@ describe('the mock planner (#693)', () => {
     // Sent again: the same entries, nothing handed over twice.
     expect(await approve(body)).toMatchObject({ status: 200, body: {
       again: true,
-      handedOver: [{ key: 'shared-list', entryId: 'entry-shared-list-1' }, { key: 'plan.blueprint', entryId: 'entry-blueprint-1' }],
+      handedOver: [{ key: 'plan.blueprint', entryId: 'entry-blueprint-1' }, { key: 'shared-list', entryId: 'entry-shared-list-1' }],
       words: 'This approval of Pantry Pal went through already: nothing is handed over twice.',
     } });
     const after = await read();
@@ -305,10 +306,10 @@ describe('the mock planner (#693)', () => {
     await call('POST', `/api/plans/${planId}/build/approve`, { ...body, selected: ['barcode-scanning', 'quick-add'], blueprintFile: false });
     await call('POST', '/__plan-build-state?key=shared-list&state=failed');
     expect((await read()).heists.find((heist) => heist.key === 'shared-list')).toMatchObject({ handover: 'failed', moves: ['quick-add'] });
-    expect(await approve({ ...body, selected: ['shared-list'], blueprintFile: false })).toMatchObject({ status: 200, body: { handedOver: [{ key: 'shared-list' }, { key: 'quick-add' }], approval: { moved: ['quick-add'], cancelled: ['quick-add'] } } });
+    expect(await approve({ ...body, selected: ['shared-list'], blueprintFile: false })).toMatchObject({ status: 200, body: { handedOver: [{ key: 'quick-add' }, { key: 'shared-list' }], approval: { moved: ['quick-add'], cancelled: ['quick-add'] } } });
     // The same ticks again after one of them stopped: a new approval, handing it over again.
     await call('POST', '/__plan-build-state?key=shared-list&state=failed');
-    expect(await approve({ ...body, selected: ['shared-list'], blueprintFile: false })).toMatchObject({ status: 200, body: { again: false, handedOver: [{ key: 'shared-list' }, { key: 'quick-add' }] } });
+    expect(await approve({ ...body, selected: ['shared-list'], blueprintFile: false })).toMatchObject({ status: 200, body: { again: false, handedOver: [{ key: 'quick-add' }, { key: 'shared-list' }] } });
     // A note sent while Margo's turn stopped waits for her: the view names
     // it, and the approval is refused in the route's words.
     const latest = (await call<{ blueprint: { revision: number } }>('GET', `/api/plans/${planId}`)).blueprint.revision;
@@ -322,6 +323,65 @@ describe('the mock planner (#693)', () => {
     expect(await approve({ ...body, revision: stopped.revision, sha256: stopped.sha256, selected: ['live-updates'], blueprintFile: false })).toEqual({ status: 409, body: {
       error: 'build_not_ready', detail: BUILD_REFUSAL_WORDS.notesWaiting(waiting), notes: ['N1'],
     } });
+  });
+
+  it('sends the route\'s shape: the same keys, no field more, typed by the one shape the server exports', async () => {
+    const keyPaths = (value: unknown, prefix = ''): string[] => {
+      if (Array.isArray(value)) return value.flatMap((item) => keyPaths(item, `${prefix}[]`));
+      if (value === null || typeof value !== 'object') return [];
+      return Object.keys(value).flatMap((key) => {
+        const path = prefix === '' ? key : `${prefix}.${key}`;
+        return [path, ...keyPaths((value as Record<string, unknown>)[key], path)];
+      });
+    };
+    const pathsOf = (value: unknown): readonly string[] => [...new Set(keyPaths(value))].sort();
+    const withoutStatus = (value: unknown): unknown => {
+      const { status: _status, ...rest } = value as Record<string, unknown>;
+      return rest;
+    };
+    // The mock: a plan agreed with its build plan, then one approval.
+    const planId = await startPlan();
+    const turn = async (text: string): Promise<void> => {
+      await call('POST', `/api/plans/${planId}/messages`, { text });
+      await expect.poll(async () => (await call<Conversation>('GET', `/api/plans/${planId}/messages`)).turn.state, { timeout: 5_000 }).toBe('idle');
+    };
+    await turn('A household app.');
+    await turn('Go on.');
+    for (const key of ['data-storage', 'sign-in']) await call('POST', `/api/plans/${planId}/questions/${key}/answer`, { answer: { kind: 'your-call' }, cardRevision: 1 });
+    await turn('Yes, I agree.');
+    await call('POST', '/__plan-build-repo?name=pantry-pal');
+    const mockBefore = await call<{ build: Record<string, unknown> }>('GET', `/api/plans/${planId}/build`);
+    const mockBody = { surface: 'plan-room', revision: mockBefore.build['revision'], sha256: mockBefore.build['sha256'], selected: ['shared-list'], blueprintFile: true };
+    const mockApproved = await call<Record<string, unknown>>('POST', `/api/plans/${planId}/build/approve`, mockBody);
+    const mockAfter = await call<{ build: Record<string, unknown> }>('GET', `/api/plans/${planId}/build`);
+    // The route: the same plan and the same approval, over HTTP.
+    const h = await handoffFixture();
+    const realPlanId = h.agreedPlan();
+    const realBefore = await h.buildView(realPlanId) as unknown as Record<string, unknown>;
+    const realApproved = await h.approve(realPlanId, ['shared-list']);
+    expect(realApproved.status).toBe(200);
+    const realAfter = await h.buildView(realPlanId) as unknown as Record<string, unknown>;
+    // Build view: every field the route sends, and only the optional status
+    // the mock supplies while this branch's server does not read it.
+    expect(Object.keys(mockBefore.build)).toContain('status');
+    expect(pathsOf(withoutStatus(mockBefore.build))).toEqual(pathsOf(realBefore));
+    expect(pathsOf(withoutStatus(mockAfter.build))).toEqual(pathsOf(realAfter));
+    // Approval answer: the same keys, including the approval's `after`.
+    expect(pathsOf(mockApproved)).toEqual(pathsOf(realApproved.body));
+    expect(pathsOf(mockApproved['approval'])).toEqual(pathsOf(realApproved.body['approval']));
+    expect(pathsOf(mockApproved['handedOver'])).toEqual(pathsOf(realApproved.body['handedOver']));
+    // Nothing left to approve: no `heists` field in either refusal.
+    const realRefusal = await h.call('POST', `/api/plans/${realPlanId}/build/approve`, {
+      surface: 'plan-room', revision: realAfter['revision'], sha256: realAfter['sha256'], selected: [], blueprintFile: false,
+    });
+    expect(realRefusal).toMatchObject({ status: 409, body: { error: 'build_selection' } });
+    expect(Object.keys(realRefusal.body).sort()).toEqual(['detail', 'error']);
+    const mockResponse = await fetch(`${base}/api/plans/${planId}/build/approve`, {
+      method: 'POST', headers: { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' }, body: JSON.stringify({ ...mockBody, selected: [], blueprintFile: false }),
+    });
+    const mockRefusal = { status: mockResponse.status, body: (await mockResponse.json()) as Record<string, unknown> };
+    expect(mockRefusal).toMatchObject({ status: 409, body: { error: 'build_selection', detail: expect.stringContaining('There is nothing to approve') } });
+    expect(Object.keys(mockRefusal.body).sort()).toEqual(Object.keys(realRefusal.body).sort());
   });
 
   it('refuses a state no build can be in, saying why, so its pictures are ones a build can be in', async () => {

@@ -8,6 +8,7 @@ import type { LedgerApi } from '../ledger/api.js';
 import type { PipelineEntryRecord } from '../ledger/pipeline.js';
 import { PlanError, type PlanBuildApproval, type PlanHandOver, type PlanView, type PlanViewQuestion } from '../ledger/plans.js';
 import type { BlueprintDocument, BuildPlan } from './blueprint-doc.js';
+import type { BuildStatus } from './build-status-types.js';
 import { notePartName, type PlanNote } from './notes.js';
 import { buildHolds, type BuildHold } from './build-plan.js';
 import {
@@ -189,6 +190,9 @@ export interface BuildView {
   /** The notes the owner sent that Margo has not closed, with what each is
    * on: while one waits, nothing of the plan is approved. */
   readonly notesWaiting: readonly { readonly id: string; readonly on: string }[];
+  /** What each heist is now and its numbers, when the server reads them
+   * (src/plans/build-status.ts); absent from a GC that does not send it. */
+  readonly status?: BuildStatus | null;
 }
 
 /** A heist the approval handed over, with its pipeline entry. */
@@ -197,8 +201,7 @@ export interface HandedOver {
   readonly title: string;
   readonly entryId: string;
   /** The pipeline entry's state once the pipeline has looked at it
-   * (`ready`: it can start now; `waiting`: on others); null while intake
-   * holds it but the pipeline does not yet (an interrupted approval). */
+   * (`ready`: it can start now; `waiting`: on others). */
   readonly state: string | null;
 }
 

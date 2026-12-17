@@ -118,12 +118,12 @@ function factsOf(standing: Readonly<Record<string, Stand>> = {}, held: ReadonlyM
 const ALL = ['shared-list', 'barcode-scanning', 'quick-add', 'live-updates', 'offline-ticks'];
 
 /** A build view as GC sends it, of the heists given; the rest new. */
-function viewOf(heists: Readonly<Record<string, { readonly handover: string; readonly job?: string | null; readonly version?: number; readonly moves?: readonly string[] }>>, extra: Partial<BuildViewFacts> = {}): BuildViewFacts {
+function viewOf(heists: Readonly<Record<string, { readonly handover: string; readonly job?: string | null; readonly moves?: readonly string[] }>>, extra: Partial<BuildViewFacts> = {}): BuildViewFacts {
   return {
     heists: Object.entries(heists).map(([key, value]) => ({
       key,
       handover: value.handover,
-      entry: value.handover === 'new' ? null : { job: value.job ?? null, ...(value.version === undefined ? {} : { version: value.version }) },
+      entry: value.handover === 'new' ? null : { job: value.job ?? null },
       moves: value.moves ?? [],
     })),
     dropped: [],
@@ -139,11 +139,11 @@ describe('GC\'s facts for the shared rules', () => {
 
   it('reads how each heist stands, whether its work is merged and which version it is built as', () => {
     const facts = buildFactsOf(plan, viewOf(
-      { 'shared-list': { handover: 'handed-over', job: 'merged', version: 1 }, 'live-updates': { handover: 'started' } },
+      { 'shared-list': { handover: 'handed-over', job: 'merged' }, 'live-updates': { handover: 'started' } },
       { approvals: [{ revision: 1, selected: ['live-updates'], moved: [] }, { revision: 2, selected: ['shared-list'], moved: [] }] },
     ), true);
-    expect(facts.standing.get('shared-list')).toEqual({ handover: 'handed-over', merged: true, moves: [], builtAs: 1 });
-    // No version on the entry: the newest approval that handed it over says it.
+    expect(facts.standing.get('shared-list')).toEqual({ handover: 'handed-over', merged: true, moves: [], builtAs: 2 });
+    // The newest approval that handed it over says the version it is built as.
     expect(facts.standing.get('live-updates')).toEqual({ handover: 'started', merged: false, moves: [], builtAs: 1 });
     expect(buildFactsOf(plan, null, true).standing.size).toBe(0);
   });
@@ -172,7 +172,7 @@ describe('GC\'s facts for the shared rules', () => {
     const done = viewOf(Object.fromEntries(ALL.map((key) => [key, { handover: 'handed-over' }])));
     expect(approvableNow(doc, { ...done, ...open })).toBe(false);
     // The copy alone is offered quietly: it calls no one.
-    expect(approvableNow(doc, { ...done, ...open, blueprintFile: { current: false } })).toBe(false);
+    expect(approvableNow(doc, { ...done, ...open })).toBe(false);
     // A stopped heist has its own row and asks for no approval.
     expect(approvableNow(doc, { ...viewOf(Object.fromEntries(ALL.map((key) => [key, { handover: key === 'barcode-scanning' ? 'failed' : 'handed-over' }]))), ...open })).toBe(false);
     // The whole plan held: nothing opens ticked.

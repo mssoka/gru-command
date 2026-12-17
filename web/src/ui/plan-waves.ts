@@ -862,7 +862,8 @@ class WavesView implements BlueprintPartHandle {
     if (card.why !== null) body.append(el('p', 'plan-waves__after', card.why));
     // The page's own note; else what GC says of another approval of it
     // beside its work ("version 2's change follows once this is merged").
-    const note = !live ? null : unknown ? UNKNOWN_WORDS : this.handoverNote(card.key, handover, status, facts) ?? sentenceOf(status?.changed ?? null);
+    // An unknown handover is said once, on its row below.
+    const note = !live || unknown ? null : this.handoverNote(card.key, handover, status, facts) ?? sentenceOf(status?.changed ?? null);
     if (note !== null) body.append(el('p', 'plan-waves__handover', note));
     if (live && (handover === 'failed' || status?.state === 'failed')) {
       const links = this.stoppedLinks(card.title, status);
@@ -1152,15 +1153,17 @@ class WavesView implements BlueprintPartHandle {
     inner.append(head);
     const now = facts.status.get(key);
     const live = view.latest === undefined;
+    let shownState: string | null = null;
     if (now !== undefined && now.state !== 'planned' && live) {
       const look = statusLook(now);
+      shownState = look.words;
       inner.append(el('p', `plan-waves__chip plan-waves__chip--${look.tone} plan-waves__p-state`, look.words));
       // GC's words carry the reason ("Failed: …"): it is said once.
       if (now.reason !== null && !look.words.includes(now.reason)) inner.append(el('p', 'plan-flow__p-hint', now.reason));
     }
     const handover = handoverIn(facts.rules, key);
     const note = !live ? null : facts.unknown.has(key) ? UNKNOWN_WORDS : this.handoverNote(key, handover, now, facts) ?? sentenceOf(now?.changed ?? null);
-    if (note !== null && note !== now?.reason) inner.append(el('p', 'plan-flow__p-hint plan-waves__handover', note));
+    if (note !== null && note !== now?.reason && note !== shownState) inner.append(el('p', 'plan-flow__p-hint plan-waves__handover', note));
     if (live && (handover === 'failed' || now?.state === 'failed')) {
       const links = this.stoppedLinks(heist.title, now);
       if (links !== null) inner.append(links);

@@ -81,12 +81,12 @@ function buildView(input: Partial<PlanBuildJson> = {}, handovers: Readonly<Recor
       const merged = input.status?.heists.find((item) => item.key === heist.key)?.state === 'merged';
       return { key: heist.key, title: heist.title, handover, entry: handover === 'new' ? null : { id: `e-${heist.key}`, state: 'admitted', job: merged ? 'merged' : null }, moves: moves[heist.key] ?? [] };
     }),
-    dropped: [], blueprintFile: { path: COPY, current: false }, approvals: [], status: status({}), ...input,
+    dropped: [], blueprintFile: { path: COPY, current: false }, approvals: [], mergedBy: 'owner', notesWaiting: [], status: status({}), ...input,
   };
 }
 
 function approval(selected: readonly string[]): PlanBuildApprovalJson {
-  return { approvalId: 'v3-1', planId: plan.id, revision: 3, sha256: 'a'.repeat(64), selected, moved: [], cancelled: [], blueprintFile: true, repo: 'pantry-pal', approvedAt: 't' };
+  return { approvalId: 'v3-1', planId: plan.id, revision: 3, sha256: 'a'.repeat(64), selected, moved: [], cancelled: [], blueprintFile: true, repo: 'pantry-pal', after: null, approvedAt: 't' };
 }
 
 const handedAll = Object.fromEntries(KEYS.map((key) => [key, 'handed-over' as const]));
@@ -553,9 +553,9 @@ describe('a build plan approved before', () => {
         approvals: [approval(KEYS)],
         blueprintFile: { path: COPY, current: true },
         dropped: [
-          { key: 'sync', title: 'Sync', entryId: 'e9', started: false },
-          { key: 'export', title: 'Export', entryId: 'e8', started: true },
-          { key: 'share', title: 'Share', entryId: 'e7', started: true },
+          { key: 'sync', title: 'Sync', entryId: 'e9', started: false, moves: [] },
+          { key: 'export', title: 'Export', entryId: 'e8', started: true, moves: [] },
+          { key: 'share', title: 'Share', entryId: 'e7', started: true, moves: [] },
         ],
         status: {
           ...base,
@@ -792,9 +792,23 @@ describe('what this page can\'t say', () => {
       }, { 'shared-list': 'paused' as PlanHandover, 'barcode-scanning': 'handed-over' }),
     });
     const unknown = 'GC says something this page doesn\'t know: reload it.';
-    expect(r.text('.plan-waves__card[data-key="shared-list"] .plan-waves__handover')).toEqual([unknown]);
-    expect(r.text('.plan-waves__card[data-key="barcode-scanning"] .plan-waves__row')).toEqual([unknown]);
-    expect(['shared-list', 'barcode-scanning'].map((key) => r.$(`.plan-waves__card[data-key="${key}"]`).dataset['tone'])).toEqual(['quiet', 'quiet']);
+    for (const key of ['shared-list', 'barcode-scanning']) {
+      const card = r.$(`.plan-waves__card[data-key="${key}"]`);
+      // Once on the card, never twice: the same unknown state or handover.
+      expect(card.textContent!.split(unknown).length - 1, key).toBe(1);
+      expect(card.querySelector('.plan-waves__handover'), key).toBeNull();
+      expect(card.dataset['tone']).toBe('quiet');
+    }
+    expect(r.text('.plan-waves__card[data-key="shared-list"] .plan-waves__row')).toEqual([unknown]);
+    // Once in its panel too, even when the handover and the state are both unknown.
+    r.draw({
+      build: buildView({
+        approvals: [approval(['shared-list'])],
+        status: { ...said, heists: said.heists.map((heist) => (heist.key === 'shared-list' ? { ...heist, state: 'resting' as HeistState } : heist)) },
+      }, { 'shared-list': 'paused' as PlanHandover }),
+    });
+    r.$('.plan-waves__card[data-key="shared-list"] .plan-waves__open').click();
+    expect(r.$('#plan-waves-panel').textContent!.split(unknown).length - 1).toBe(1);
     expect([r.$('.plan-waves__go').getAttribute('aria-disabled'), r.$('.plan-waves__why-wait').textContent]).toEqual(['true', unknown]);
   });
 
