@@ -387,7 +387,8 @@ describe('plan conflicts: Margo reads the report', () => {
     // Addition 5: her own words say it can't be built as written.
     expect(read(card({ recommendedOption: CONFLICT_LEAVE_OPTION }))).toBe('plan_invalid');
     // GC's option is GC's, in GC's words.
-    expect(read(card({ options: [...WORDED.card.options, { id: CONFLICT_LEAVE_OPTION, label: 'Keep it', consequence: 'Fine.' }] }))).toBe('plan_invalid');
+    expect(() => ledger.readPlanConflictReport(planId, outcome.reportId, card({ options: [...WORDED.card.options, { id: CONFLICT_LEAVE_OPTION, label: 'Keep it', consequence: 'Fine.' }] })))
+      .toThrow('card.options must not hold "leave": GC adds "Leave the plan as it is" in its own words');
     expect(read(card({ options: [] }))).toBe('plan_invalid');
     expect(read(card({ options: [1, 2, 3, 4].map((n) => ({ id: `way-${n}`, label: `Way ${n}`, consequence: 'Some work.' })) }))).toBe('plan_invalid');
     expect(read(card({ buildable: 'no' }))).toBe('plan_invalid');
