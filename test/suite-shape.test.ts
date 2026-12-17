@@ -469,7 +469,7 @@ const PINS: Record<string, number> = {
   'vector-raids.test.ts': 38,
   'verdict-publication-identity.test.ts': 18,
   'verification-build-reuse.test.ts': 32,
-  'verification-evidence.test.ts': 14,
+  'verification-evidence.test.ts': 15,
   'verification-scheduler.test.ts': 103,
   'verification-server.test.ts': 67,
   'verification-retention-store.test.ts': 7,
