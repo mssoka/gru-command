@@ -134,7 +134,7 @@ import {
 } from '../lib/plan-stage.js';
 // The planner's working name lives in one place, the deck's state module.
 import { PLANNER_NAME } from '../lib/plan-deck.js';
-import type { NotificationDecisionView, OwnerPrMediaCoverageView, OwnerPrMediaItemView, OwnerPrMediaView, PlanBoardView } from '../lib/board-protocol.js';
+import type { NotificationDecisionView, OwnerPrMediaCoverageView, OwnerPrMediaItemView, OwnerPrMediaView, PlanBoardView, TestChecklistView } from '../lib/board-protocol.js';
 import type { PlanClient, PlanBuildJson, PlanViewJson } from '../lib/plan-client.js';
 import { mountPlanBoard, type PlanBoardHandle } from './plan-board.js';
 import { PlanPictureShelf } from './plan-pictures.js';
@@ -388,6 +388,11 @@ export class BoardView {
    * the mock feed carries ack-ready rows without a client; rebound on
    * re-pair). */
   private boardClient: BoardClient | null;
+  /** Game test checklist waiver forms (issue #746): open/typed reason
+   * survive live snapshot pushes; busy prevents double submission. */
+  private readonly checklistWaiverStates = new Map<string, {
+    open: boolean; reason: string; message: string; busy: boolean;
+  }>();
   /** PR media previews (docs/PR-MEDIA.md): one object URL per capture,
    * fetched once per pairing with the token, and one preview node per
    * surface so a re-render never restarts a playing clip. */
@@ -2057,7 +2062,190 @@ export class BoardView {
       // already refuses to project these; this is the browser guard).
       node.append(el('span', 'lbl board-owner__nolink', 'PR link unavailable'));
     }
+    if (pr.testChecklist !== undefined && pr.testChecklist !== null) {
+      node.append(this.testChecklistNode(pr.testChecklist, { jobId: pr.jobId, waive: true }));
+    }
     if (pr.media !== undefined && pr.media !== null) node.append(this.ownerPrMedia(pr.media, pr.provider, surface));
+    return node;
+  }
+
+  /** Issue #746: the one checklist renderer on the board surfaces (job
+   * detail and FOR YOU). Plain text only; owner checks never read as passed
+   * and FOR YOU offers the recorded-reason waiver action. */
+  private testChecklistNode(
+    view: TestChecklistView,
+    options: { readonly jobId: string; readonly waive: boolean },
+  ): HTMLElement {
+    const node = el('section', 'board-checklist');
+    node.dataset.checklistSource = view.source;
+    this.nextRegionId += 1;
+    const titleId = `board-checklist-title-${this.nextRegionId}`;
+    node.setAttribute('aria-labelledby', titleId);
+    const head = el('div', 'board-checklist__head');
+    const title = el('h3', 'board-checklist__title', view.source === 'review' && view.headSha !== null
+      ? `Game test checklist · commit ${view.headSha.slice(0, 12)}`
+      : 'Game test checklist · planned');
+    title.id = titleId;
+    head.append(title);
+    node.append(head);
+
+    const changed = el('div', 'board-checklist__changed');
+    changed.append(el('h4', 'board-checklist__heading', 'What changed'));
+    if (view.changed.title !== null) changed.append(el('div', '', view.changed.title));
+    if (view.changed.planName !== null) changed.append(el('div', 'lbl', `Plan: ${view.changed.planName}`));
+    if (view.changed.goal !== null) changed.append(el('div', '', view.changed.goal));
+    if (view.changed.requirementIds.length > 0) changed.append(el('div', 'lbl', `Requirements: ${view.changed.requirementIds.join(', ')}`));
+    if (view.changed.verify.length > 0) changed.append(el('div', 'lbl', `Verify: ${view.changed.verify.join(' | ')}`));
+    for (const area of view.changed.areas) {
+      const paths = area.paths.length === 0 ? '' : `: ${area.paths.join(', ')}`;
+      changed.append(el('div', 'lbl', `${area.label} (${area.count})${paths}`));
+    }
+    if (view.changed.areas.length === 0) {
+      changed.append(el('div', 'lbl', 'Areas are decided when the review starts, from the commits in this change.'));
+    }
+    node.append(changed);
+
+    const agent = el('div', 'board-checklist__agent');
+    agent.append(el('h4', 'board-checklist__heading', 'Agent checks'));
+    const agentStateWord = (state: string): string => state === 'passed'
+      ? 'passed'
+      : state === 'failed'
+        ? 'failed'
+        : state === 'stale'
+          ? 'needs new evidence'
+          : state === 'planned'
+            ? 'planned'
+            : 'missing';
+    for (const item of view.agentItems) {
+      const row = el('div', `board-checklist__item board-checklist__item--${item.state}`);
+      row.dataset.checklistItem = item.id;
+      row.append(
+        el('span', `board-checklist__state board-checklist__state--${item.state}`, agentStateWord(item.state)),
+        el('span', 'board-checklist__label', `${item.label}${item.required ? '' : ' (optional)'}`),
+      );
+      if (item.detail !== undefined) row.append(el('span', 'lbl board-checklist__detail', item.detail));
+      agent.append(row);
+    }
+    if (view.agentItems.length === 0) agent.append(el('div', 'lbl', 'No agent checks.'));
+    node.append(agent);
+
+    const owner = el('div', 'board-checklist__owner');
+    owner.append(el('h4', 'board-checklist__heading', 'Owner checks (you)'));
+    for (const item of view.ownerItems) {
+      const row = el('div', `board-checklist__item board-checklist__item--${item.state}`);
+      row.dataset.checklistItem = item.id;
+      const ownerStateWord = item.state === 'waived'
+        ? 'waived by you'
+        : item.state === 'failed'
+          ? 'an agent tried to tick this'
+          : item.state === 'planned'
+            ? 'planned'
+            : 'waits for you';
+      row.append(
+        el('span', `board-checklist__state board-checklist__state--${item.state}`, ownerStateWord),
+        el('span', 'board-checklist__label', `${item.label}${item.required ? '' : ' (optional)'}`),
+      );
+      if (item.detail !== undefined) row.append(el('span', 'lbl board-checklist__detail', item.detail));
+      if (options.waive && item.state === 'pending' && this.boardClient !== null) {
+        const client = this.boardClient;
+        const key = `${options.jobId}\n${item.id}`;
+        let state = this.checklistWaiverStates.get(key);
+        if (state === undefined) {
+          state = { open: false, reason: '', message: '', busy: false };
+          this.checklistWaiverStates.set(key, state);
+        }
+        const current = state;
+        const button = el('button', 'board-checklist__waive', 'Waive');
+        button.type = 'button';
+        button.dataset.focusKey = `checklist-waive:${options.jobId}:${item.id}`;
+        button.dataset.ownerFocusKey = `checklist-waive:${options.jobId}:${item.id}`;
+        button.setAttribute('aria-label', `Waive owner check: ${item.label}`);
+        button.setAttribute('aria-expanded', String(current.open));
+        button.hidden = current.open;
+        const form = el('div', 'board-checklist__waive-form');
+        form.hidden = !current.open;
+        const input = el('input', 'board-checklist__waive-reason') as HTMLInputElement;
+        input.type = 'text';
+        input.placeholder = 'Why are you waiving this check?';
+        input.maxLength = 500;
+        input.value = current.reason;
+        input.setAttribute('aria-label', `Reason for waiving ${item.label}`);
+        input.dataset.focusKey = `checklist-reason:${options.jobId}:${item.id}`;
+        input.dataset.ownerFocusKey = `checklist-reason:${options.jobId}:${item.id}`;
+        const confirm = el('button', 'board-checklist__waive-confirm', current.busy ? 'Recording…' : 'Record waiver') as HTMLButtonElement;
+        confirm.type = 'button';
+        confirm.disabled = current.busy;
+        confirm.setAttribute('aria-disabled', String(current.busy));
+        confirm.dataset.focusKey = `checklist-confirm:${options.jobId}:${item.id}`;
+        confirm.dataset.ownerFocusKey = `checklist-confirm:${options.jobId}:${item.id}`;
+        const message = el('span', 'lbl board-checklist__waive-message', current.message);
+        message.setAttribute('role', 'status');
+        message.setAttribute('aria-live', 'polite');
+        button.addEventListener('click', () => {
+          current.open = true;
+          button.hidden = true;
+          button.setAttribute('aria-expanded', 'true');
+          form.hidden = false;
+          input.focus();
+        });
+        input.addEventListener('input', () => { current.reason = input.value; });
+        confirm.addEventListener('click', () => {
+          if (current.busy) return;
+          const reason = current.reason.trim();
+          if (reason === '') {
+            current.message = 'A waiver needs a reason.';
+            message.textContent = current.message;
+            input.focus();
+            return;
+          }
+          current.busy = true;
+          current.message = 'Recording…';
+          confirm.disabled = true;
+          confirm.setAttribute('aria-disabled', 'true');
+          confirm.textContent = 'Recording…';
+          message.textContent = current.message;
+          void client.waiveTestChecklist(options.jobId, item.id, reason).then(
+            () => {
+              current.open = false;
+              current.reason = '';
+              current.busy = false;
+              current.message = '';
+              void client.refetchSnapshot().then(
+                () => {
+                  if (this.checklistWaiverStates.get(key) === current) this.checklistWaiverStates.delete(key);
+                },
+                () => {
+                  // The waiver was recorded; a failed refresh is named in the
+                  // form so the owner knows to reload rather than retry.
+                  current.open = true;
+                  current.busy = false;
+                  current.message = 'Saved; the board could not refresh — reload to see it.';
+                  this.checklistWaiverStates.set(key, current);
+                  if (this.snapshot !== null) this.renderSnapshot(this.snapshot);
+                },
+              );
+            },
+            (error: unknown) => {
+              current.busy = false;
+              current.message = error instanceof BoardApiError
+                ? `Not recorded — ${error.detail ?? 'the server refused the waiver'}.`
+                : 'Not recorded — the waiver could not be saved; try again.';
+              if (this.checklistWaiverStates.get(key) === current) {
+                confirm.disabled = false;
+                confirm.setAttribute('aria-disabled', 'false');
+                confirm.textContent = 'Record waiver';
+                message.textContent = current.message;
+              }
+            },
+          );
+        });
+        form.append(input, confirm, message);
+        row.append(button, form);
+      }
+      owner.append(row);
+    }
+    if (view.ownerItems.length === 0) owner.append(el('div', 'lbl', 'No owner checks.'));
+    node.append(owner);
     return node;
   }
 
@@ -3390,6 +3578,15 @@ export class BoardView {
       ? `${job.taskProfile.profile} · ${job.taskProfile.runtime}/${job.taskProfile.model}`
       : job.profile ?? null;
     if (profileWords !== null) meta.append(el('span', 'board-job__profile', `Profile: ${profileWords}`));
+    if (job.testChecklist !== undefined && job.testChecklist !== null) {
+      const c = job.testChecklist.counts;
+      const chip = el('span', 'board-job__checklist-chip', `Checklist ${c.agentPassed}/${c.agentRequired} agent · ${c.ownerWaived}/${c.ownerTotal} owner`);
+      chip.title = job.testChecklist.blocked
+        ? 'Game test checklist: a required agent check is not passed'
+        : 'Game test checklist';
+      if (job.testChecklist.blocked) chip.classList.add('board-job__checklist-chip--blocked');
+      meta.append(chip);
+    }
     // A heist of a plan names it (#693 phase 3), and opens it in the Plan room.
     const plan = job.plan ?? null;
     if (plan !== null) {
@@ -3502,6 +3699,9 @@ export class BoardView {
       body.append(lane);
     }
     if (job.note !== null && job.note !== '') body.append(el('div', 'board-job__note', job.note));
+    if (job.testChecklist !== undefined && job.testChecklist !== null) {
+      body.append(this.testChecklistNode(job.testChecklist, { jobId: job.id, waive: false }));
+    }
     // merged/done are quiescent: only their newest round is glanceable
     // (older review noise). A binned lane is DISCARDED history the
     // operator may still need to inspect in full — it keeps every round.

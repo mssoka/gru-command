@@ -40,6 +40,14 @@ carry = false            #   review every head move again ([] docs = nothing)
 paths = ["web/src/**"]   #   GC's camera starts the app to film the shot list
 serve = "npm run dev -- --port {port}"
 ready = "http://127.0.0.1:{port}/"
+
+[[test_check]]           # game test checklist item (game-dev repos, issue #746)
+id = "combat"            #   lowercase slug, unique; at most 64 items
+label = "Combat rules"   #   1-120 chars on one line
+paths = ["src/sim/**"]   #   1-16 repo-relative globs, same rules as [capture] paths
+required = true          #   default true; optional items never block review
+owner_only = false       #   default false; owner items never gate and are waived, never ticked
+evidence = "verify:full" #   verify:<scope>, ci, capture, link or note
 ```
 
 Scope names are lowercase identifiers. `onboarding-proof` is reserved for
@@ -238,6 +246,19 @@ by default; most repositories leave the table out.
 - A service older than the release that brought `[review]` refuses the table as
   an unknown key, so update every GC instance that works on a repository before
   committing its first `[review]` table.
+
+**`[[test_check]]`** (issue #746) declares a game repository's test checks.
+Every key is validated fail-loud by `GameChecklistConfigError`: unknown keys,
+a bad slug/label/glob, a duplicate id, more than 64 items, an evidence value
+outside `verify:<scope>`, `ci`, `capture`, `link`, `note`, or an `owner_only`
+item requiring verify evidence refuse the manifest. The planned checklist at
+job handoff uses these items plus GC's generic game defaults (from the pinned
+`resources/game-dev/checklist.json`); at review start the checklist keeps the
+repository items matching the changed paths plus applicable generic areas, and
+drops unmatched items. A repository item id always overrides the generic
+default of the same id, planned and at review. Verify scopes must be declared
+in `[verify]` or registered for the job. A service older than the release that
+brought `[[test_check]]` refuses the table as an unknown key.
 
 **`[capture]`** ([PR-MEDIA.md](./PR-MEDIA.md#the-capture-table)) is validated
 fail-loud like `[verify]`, each refusal naming its key:

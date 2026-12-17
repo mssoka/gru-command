@@ -24,6 +24,10 @@ import {
   lintJobVerifyScope,
 } from './job-scopes.js';
 import { isLaneToken, LANE_TOKEN_ENV } from '../worktrees/lane-provenance.js';
+import { bearerOf, isJobTokenShaped, type JobTokenAuthority } from '../job-token.js';
+import { repoModeResolver } from '../game/mode.js';
+import { recordChecklistEvidence } from '../game/checklist-actions.js';
+import { GameChecklistError } from '../game/checklist.js';
 import {
   VerificationCancelledError,
   VerificationDuplicateError,
@@ -99,6 +103,10 @@ export interface VerificationServerOptions {
    * {@link VerificationServer.cancelJob} — ends the restore's setup. It
    * must not reject; when it does, the run still goes ahead. */
   readonly ensureReady?: (jobId: string, signal: AbortSignal) => Promise<void>;
+  /** Job tokens minted by this service boot (#746): lets a game lane record
+   * its own job's checklist evidence with GRU_JOB_TOKEN instead of the
+   * instance token. Without it, only the instance bearer is accepted. */
+  readonly jobTokens?: Pick<JobTokenAuthority, 'jobOf'>;
   readonly log?: Log;
 }
 
@@ -766,6 +774,161 @@ export function createVerificationServer(options: VerificationServerOptions): Ve
   }
 
   /**
+   * `POST /api/test-checklist/evidence` (issue #746): a game lane records one
+   * bounded evidence pointer/note for an agent checklist item. Same bearer +
+   * lane-token authorization as the job-scope route; GC derives the outcome
+   * from the real verification / CI / media record, never from the caller.
+   */
+  async function handleChecklistEvidence(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    if (!configured) {
+      json(res, 503, { error: 'not_configured', detail: 'no pairing token configured' });
+      return;
+    }
+    const bearer = bearerOf(req);
+    let jobTokenJobId: string | null = null;
+    if (bearer !== null && isJobTokenShaped(bearer) && !tokenMatches(bearer, tokenHash)) {
+      jobTokenJobId = options.jobTokens?.jobOf(bearer) ?? null;
+      if (jobTokenJobId === null) {
+        json(res, 401, { error: 'unauthorized' });
+        return;
+      }
+    } else if (bearer === null || !tokenMatches(bearer, tokenHash)) {
+      json(res, 401, { error: 'unauthorized' });
+      return;
+    }
+    let body: Record<string, unknown>;
+    try {
+      body = await readBody(req);
+    } catch (error) {
+      json(res, 400, { error: 'bad_request', detail: String(error instanceof Error ? error.message : error) });
+      return;
+    }
+    let jobId: string;
+    try {
+      jobId = strField(body, 'job_id').trim();
+    } catch (error) {
+      json(res, 400, { error: 'bad_request', detail: String(error instanceof Error ? error.message : error) });
+      return;
+    }
+    if (jobTokenJobId !== null && jobTokenJobId !== jobId) {
+      json(res, 403, {
+        error: 'job_token_job_mismatch',
+        detail: `A job token authorizes only its own job: this token is for job "${jobTokenJobId}", not job "${jobId}".`,
+      });
+      return;
+    }
+    let owner: { readonly id: string };
+    try {
+      owner = checkCallerLane(req, jobId);
+    } catch (error) {
+      if (error instanceof JobVerifyScopeRefusal) {
+        json(res, error.status, { error: error.code, detail: error.message });
+        return;
+      }
+      throw error;
+    }
+    try {
+      const allowed = ['job_id', 'item_id', 'head_sha', 'kind', 'verify_scope', 'run_id', 'media_id', 'url', 'note'];
+      const unknown = Object.keys(body).filter((key) => !allowed.includes(key));
+      if (unknown.length > 0) {
+        throw new GameChecklistError('bad_request', `unknown field(s) ${unknown.map((key) => JSON.stringify(key)).join(', ')}: allowed fields are ${allowed.join(', ')}`, 400);
+      }
+      const job = ledger.getJob(jobId);
+      if (job === null) {
+        json(res, 404, { error: 'job_not_found', detail: `job "${jobId}" not found` });
+        return;
+      }
+      if (jobTokenJobId !== null && isJobTerminal(job.status)) {
+        json(res, 403, {
+          error: 'job_token_terminal',
+          detail: `job "${jobId}" is finished, so its job token no longer authorizes checklist evidence.`,
+        });
+        return;
+      }
+      if (repoModeResolver(options.config).modeOfName(job.repo) !== 'game') {
+        throw new GameChecklistError(
+          'not_game_repo',
+          `job "${jobId}" is in repository "${job.repo}", which is not in game_dev.repos; the game test checklist is for game repositories only`,
+          409,
+        );
+      }
+      const lane = activeLane(jobId);
+      if (lane === null || lane.id !== owner.id) {
+        throw new GameChecklistError('no_active_lane', `job "${jobId}" has no active job worktree lane in the registry that the lane token names`, 409);
+      }
+      const requiredField = (field: 'item_id' | 'head_sha'): string => {
+        const value = body[field];
+        if (typeof value !== 'string' || value.trim() === '') {
+          throw new GameChecklistError('bad_request', `${field} must be a non-empty string`, 400);
+        }
+        return value.trim();
+      };
+      const itemId = requiredField('item_id');
+      const headSha = requiredField('head_sha');
+      const optionalFields = ['kind', 'verify_scope', 'run_id', 'media_id', 'url', 'note'] as const;
+      const optionalArgs: { [key: string]: string } = {};
+      for (const field of optionalFields) {
+        if (!(field in body) || body[field] === undefined) continue;
+        const value = body[field];
+        if (typeof value !== 'string' || value.trim() === '') {
+          throw new GameChecklistError('bad_request', `${field} must be a non-empty string when present`, 400);
+        }
+        optionalArgs[field] = value.trim();
+      }
+      const state = readGitState(lane.path);
+      if (state.sha === null) throw new GameChecklistError('lane_unreadable', `could not read HEAD of job "${jobId}" lane`, 409);
+      if (state.sha !== headSha) {
+        throw new GameChecklistError('head_mismatch', `the lane is at ${state.sha}, not ${headSha}: record evidence for the lane current committed head`, 409);
+      }
+      if (state.trackedDirty) throw new GameChecklistError('dirty_tree', 'the lane has uncommitted tracked changes: commit first, then record evidence for that head', 409);
+      let manifest: ReturnType<typeof loadWorktreeManifest>;
+      try {
+        manifest = loadWorktreeManifest(lane.path, log);
+      } catch (error) {
+        throw new GameChecklistError('bad_manifest', `the lane ${MANIFEST_PATH} cannot be read: ${String(error instanceof Error ? error.message : error)}`, 409);
+      }
+      const result = recordChecklistEvidence({
+        ledger,
+        job: { id: job.id, repo: job.repo, prUrl: job.prUrl },
+        manifest: manifest ?? { links: [], copies: [], setup: [], verify: {}, gate: { full: 'ci' }, review: { carry: true, docs: [] } },
+        jobScopes: ledger.listJobVerifyScopes(jobId).map((scope) => scope.scope),
+        headSha,
+        itemId,
+        ...(optionalArgs['run_id'] === undefined ? {} : { runId: optionalArgs['run_id'] }),
+        ...(optionalArgs['media_id'] === undefined ? {} : { mediaId: optionalArgs['media_id'] }),
+        ...(optionalArgs['url'] === undefined ? {} : { url: optionalArgs['url'] }),
+        ...(optionalArgs['note'] === undefined ? {} : { note: optionalArgs['note'] }),
+        ...(optionalArgs['kind'] === undefined ? {} : { declaredKind: optionalArgs['kind'] }),
+        ...(optionalArgs['verify_scope'] === undefined ? {} : { declaredVerifyScope: optionalArgs['verify_scope'] }),
+      });
+      json(res, 201, {
+        recorded: true,
+        job_id: jobId,
+        item_id: result.payload.itemId,
+        kind: result.payload.kind,
+        outcome: result.payload.outcome,
+        head_sha: result.payload.headSha,
+        ...(result.payload.runId === undefined ? {} : { run_id: result.payload.runId }),
+        ...(result.payload.mediaId === undefined ? {} : { media_id: result.payload.mediaId }),
+      });
+    } catch (error) {
+      if (error instanceof GameChecklistError) {
+        json(res, error.status, { error: error.code, detail: error.message });
+        return;
+      }
+      if (error instanceof JobVerifyScopeRefusal) {
+        json(res, error.status, { error: error.code, detail: error.message });
+        return;
+      }
+      if (error instanceof RecordNotFound) {
+        json(res, 404, { error: 'job_not_found', detail: error.message });
+        return;
+      }
+      throw error;
+    }
+  }
+
+  /**
    * `PUT /api/verify/jobs/<job>/scopes/<name> {"command": "…"}` (#665): the
    * job declares one of its own verify scopes, from inside its own lane. The
    * request carries that lane's token ({@link LANE_TOKEN_HEADER}, from the
@@ -880,14 +1043,14 @@ export function createVerificationServer(options: VerificationServerOptions): Ve
     const token = typeof header === 'string' ? header.trim() : '';
     if (token === '') {
       throw new JobVerifyScopeRefusal(403, 'lane_token_required',
-        `a job scope is declared from inside the job's own lane: send that lane's token (the ${LANE_TOKEN_ENV} variable every session GC ` +
-        `spawns in a lane carries) in the ${LANE_TOKEN_HEADER} header. The capture helper's register-scope sends it from its environment`);
+        `this job route is called from inside the job's own lane: send that lane's token (the ${LANE_TOKEN_ENV} variable every session GC ` +
+        `spawns in a lane carries) in the ${LANE_TOKEN_HEADER} header`);
     }
     const owner = isLaneToken(token) ? ledger.findWorktreeByLaneToken(token) : null;
     if (owner === null || owner.status === 'swept' || owner.kind !== 'job' || owner.jobId !== jobId) {
       throw new JobVerifyScopeRefusal(403, 'lane_token_mismatch',
         `the ${LANE_TOKEN_HEADER} sent is not the token of job "${jobId}"'s active lane, so the request does not come from that job's ` +
-        'own sessions: a lane declares verify scopes only for its own job');
+        'own sessions: a lane acts only for its own job');
     }
     return { id: owner.id };
   }
@@ -1032,6 +1195,25 @@ export function createVerificationServer(options: VerificationServerOptions): Ve
     },
 
     requestHook(req, res, path): boolean {
+      if (path === '/api/test-checklist/evidence') {
+        if (req.method !== 'POST') {
+          req.resume();
+          json(res, 405, { error: 'method_not_allowed', allowed: ['POST'] });
+          return true;
+        }
+        const startedAt = Date.now();
+        handleChecklistEvidence(req, res)
+          .catch((error: unknown) => {
+            const message = String(error instanceof Error ? error.message : error);
+            log('error', 'test checklist evidence handler failed', { path, error: message });
+            if (!res.headersSent) json(res, 500, { error: 'checklist_evidence_failed', detail: message });
+            else if (!res.writableEnded) res.end();
+          })
+          .finally(() => {
+            log('info', 'test checklist evidence request', { path, status: res.statusCode, duration_ms: Date.now() - startedAt });
+          });
+        return true;
+      }
       const scopeRoute = /^\/api\/verify\/jobs\/([^/]+)\/scopes(?:\/([^/]+))?$/u.exec(path);
       if (scopeRoute !== null) {
         const named = scopeRoute[2] !== undefined;

@@ -1334,4 +1334,27 @@ describe('game-dev fields on snapshots', () => {
       { id: 'plan-1', name: 'A game', blueprintRevision: 0, shape: null, openQuestions: 0, oldestWaitingAt: null, updatedAt: '2026-01-01T00:00:00.000Z', gameDev: false },
     ] } as unknown)).toBe(false);
   });
+
+  it('accepts the bounded game test checklist on job rows and FOR YOU owner rows, and refuses malformed views', () => {
+    const checklist = {
+      version: 1, source: 'review', headSha: 'a'.repeat(40), blocked: true,
+      changed: { title: 'Combat', goal: 'Fair', planName: 'Sample', verify: ['npm test'], requirementIds: ['R1'], areas: [{ area: 'sim-logic', label: 'Simulation and logic', count: 1, paths: ['src/sim/tick.ts'] }] },
+      agentItems: [{ id: 'combat', label: 'Combat rules', required: true, ownerOnly: false, evidence: 'verify:full', state: 'missing' }],
+      ownerItems: [{ id: 'look', label: 'Look at frames', required: true, ownerOnly: true, evidence: 'note', state: 'pending' }],
+      counts: { agentRequired: 1, agentPassed: 0, agentFailed: 0, agentMissing: 1, ownerTotal: 1, ownerWaived: 0, ownerPending: 1 },
+    };
+    const board = snapshot();
+    const job = board.repos[0]!.jobs[0]! as unknown as Record<string, unknown>;
+    job.testChecklist = checklist;
+    expect(isValidSnapshot(board)).toBe(true);
+    const ready = { id: 'owner-pr:job-1', jobId: 'job-1', jobTitle: 'Ready', repo: 'demo-repo', prUrl: 'https://github.com/example/demo/pull/7', sha: 'a'.repeat(40), checkedAt: '2026-01-01T00:00:00.000Z', testChecklist: checklist };
+    expect(isValidSnapshot({ ...board, ownerPrs: [ready] } as unknown)).toBe(true);
+    for (const bad of [
+      { ...checklist, version: 2 },
+      { ...checklist, agentItems: [{ ...checklist.agentItems[0], state: 'unknown' }] },
+      { ...checklist, counts: { ...checklist.counts, ownerTotal: -1 } },
+    ]) {
+      expect(isValidSnapshot({ ...board, repos: [{ name: 'demo-repo', jobs: [{ ...job, testChecklist: bad }] }] } as unknown), JSON.stringify(bad)).toBe(false);
+    }
+  });
 });

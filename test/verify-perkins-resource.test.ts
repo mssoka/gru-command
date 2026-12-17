@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { appendFileSync, cpSync, existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { appendFileSync, cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
@@ -58,5 +58,13 @@ describe('perkins residue verifier — sibling artifacts are scanned', () => {
     const run = runVerifier(root);
     expect(run.status).not.toBe(0);
     expect(run.output).toContain('excluded product residue');
+  });
+  it('fails closed when the compiled policy module drops the game lens pack contract', () => {
+    const root = sandboxRoot();
+    const modulePath = join(root, 'dist', 'dispatch', 'perkins-review', 'policy.js');
+    writeFileSync(modulePath, readFileSync(modulePath, 'utf8').replaceAll('PERKINS_GAME_LENSES', 'DROPPED_GAME_LENSES'));
+    const run = runVerifier(root);
+    expect(run.status).not.toBe(0);
+    expect(run.output).toContain('game lens pack contract');
   });
 });

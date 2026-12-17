@@ -88,5 +88,50 @@
     "Integration review (owner-directed 2026-10-09): a prior native-reviewed feature head integrated with an advanced base retains its coverage. The next native round reviews the new integration/conflict-resolution work instead of a whole-PR restart; unchanged feature work keeps its coverage and unchanged incoming base code is not presented as new PR work. An integration READY binds the current head directly (no whole replay) when the retained coverage is whole-complete and no resolution discarded previously reviewed feature work; otherwise the final whole-change pass is still owed. Scope planning is host-owned and falls back to a real whole review, with the reason disclosed, whenever lineage, coverage or the integration unit cannot be proven.",
     "GH350 property contracts: reviewers may submit structured property-contract proposals through a host-validated native tool; proposals are untrusted input recorded separately from host execution receipts and never authorize execution or merging; only exact-candidate host-issued qualification/replay evidence can participate in enforced whole-pass findings, and all existing readiness and owner-merge gates remain required.",
     "Wording-only automatic merge confirmation (issue #711): the terminal submission may carry a host-validated `human_text` block listing the changed strings the lead confirmed are only shown to people; the host binds it to the frozen target, diff base, diff and spec hashes and records it in the round verdict, and GC requires an exact match with its mechanical first filter before a wording-only merge."
-  ]
+  ],
+  "gamePack": {
+    "identity": "perkins-game-review",
+    "version": 1,
+    "fullLenses": [
+      "blind",
+      "verification",
+      "correctness",
+      "sim",
+      "consistency",
+      "performance",
+      "frames",
+      "words",
+      "rulings",
+      "balance",
+      "sound",
+      "input"
+    ],
+    "noSpecLenses": [
+      "blind",
+      "verification",
+      "correctness",
+      "sim",
+      "consistency",
+      "performance",
+      "frames",
+      "words",
+      "balance",
+      "sound",
+      "input"
+    ],
+    "lenses": {
+      "blind": "Review the whole diff alone as a careful stranger. Find visible bugs, omissions, inconsistent hunks, broken invariants, suspicious control flow, and contradictions without project or spec context.",
+      "verification": "Audit the frozen game test checklist against the change: for every required agent check, confirm the bound evidence really proves the check at this exact head (a clean verification run, CI result, or capture), flag missing, stale, failed, or mismatched evidence, and confirm no owner-only check was ticked by an agent. Missing evidence is never a pass; the host also gates READY on this checklist.",
+      "correctness": "Review the whole change as game code: rules and state transitions, invariants, boundary conditions, error paths, resource ownership, and the tests that cover them. Cite concrete code and tests; do not restate style preferences.",
+      "sim": "Review deterministic simulation, replay, save/load, and state-transition behavior: fixed-step or tick ordering, seeded randomness, input-to-state mapping, serialization compatibility, and divergence between replay and live runs. Require concrete evidence from the diff and frozen tree.",
+      "consistency": "Review consistency across levels, modes, saves, input paths, UI wiring, content data, and configuration: shared rules applied uniformly, save/load and migration paths staying compatible, and no mode or entry point bypassing the same logic. Cite the diverging sites.",
+      "performance": "Review concrete resource and frame-budget risks in the game change: per-frame allocation or work on hot paths, unbounded collections, leaked listeners/assets/timers, blocking I/O, and layout or draw-call amplification. Anchor findings to a stated mechanism or budget; do not raise speculative benchmark claims.",
+      "frames": "Review art, UI, and rendering as a player sees it on real frames: check the frozen captures or assets where present, desktop and Steam Deck framing/readability, layout, text fit, visual state coverage, and mismatches between the change and what the frames actually show. Cite the frame or asset you relied on.",
+      "words": "Review all player-facing words and text changes: tone and voice, clarity, grammar, placeholders and formatting, locale keys and fallbacks, overflow risk, and text that contradicts the actual behavior. Keep it grounded in the changed strings and their uses.",
+      "rulings": "Review the change against the project's frozen spec, rulings, and decision log as supplied in the review context: identify contradictions, ignored prior decisions, and undocumented behavior changes. Only raise a finding when a supplied ruling or spec requirement is named and violated.",
+      "balance": "Review balance and configuration data for sanity: curves, costs, drop rates, timers, and caps stay within the ranges the code and content expect, no impossible or degenerate values, and defaults remain playable. Cite the data and the consumer that reads it.",
+      "sound": "Review audio wiring and playback: event triggers, voice/loop lifecycle, cleanup on mode or scene changes, volume/mix defaults, missing assets or format assumptions, and headless or muted fallbacks. Cite the trigger and playback code.",
+      "input": "Review input handling across devices and paths: keyboard, mouse, touch, gamepad and remapping, dead zones and repeat, pause/focus loss, rebinding persistence, and conflicts between UI and gameplay input. Cite concrete handlers and state transitions."
+    }
+  }
 }

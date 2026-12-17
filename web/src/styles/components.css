@@ -6978,3 +6978,71 @@ html.gru-modal-open {
     height: 42px;
   }
 }
+
+/* Game test checklist (issue #746): job detail + FOR YOU rows. Theme
+   tokens only, wrapping text, and thumb-sized controls on phones. */
+.board-checklist {
+  margin-top: 10px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--card);
+  color: var(--ink);
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.board-checklist__head { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.board-checklist__title { margin: 0; font-weight: 800; font-size: 14px; line-height: 1.3; min-width: 0; overflow-wrap: anywhere; }
+.board-checklist__heading { margin: 0 0 4px; font-size: 11px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); }
+.board-checklist__changed, .board-checklist__agent, .board-checklist__owner { display: grid; gap: 4px; min-width: 0; }
+.board-checklist__item { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 4px 0; min-width: 0; }
+.board-checklist__label { flex: 1 1 180px; min-width: 0; overflow-wrap: anywhere; }
+.board-checklist__state { flex: 0 0 auto; font-size: 12px; font-weight: 700; padding: 1px 8px; border-radius: 999px; border: 1px solid var(--line); background: var(--soft); color: var(--ink); }
+.board-checklist__state--passed { background: var(--done); color: var(--on-state); }
+.board-checklist__state--failed, .board-checklist__state--stale { background: var(--alert); color: var(--on-state); }
+.board-checklist__state--waived { background: var(--work); color: var(--on-state); }
+.board-checklist__detail { flex: 1 1 100%; font-size: 12px; color: var(--muted); min-width: 0; overflow-wrap: anywhere; }
+.board-checklist__waive, .board-checklist__waive-confirm {
+  min-height: 44px;
+  padding: 4px 12px;
+  border-radius: var(--radius-sm);
+  border: var(--outline-thin);
+  background: var(--card);
+  color: var(--ink);
+  font: inherit;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+.board-checklist__waive-confirm { background: var(--work); color: var(--on-state); font-weight: 700; }
+.board-checklist__waive[hidden], .board-checklist__waive-form[hidden] { display: none; }
+.board-checklist__waive-form { flex: 1 1 100%; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; min-width: 0; }
+.board-checklist__waive-reason {
+  flex: 1 1 220px;
+  min-width: 0;
+  min-height: 44px;
+  padding: 4px 10px;
+  border-radius: var(--radius-sm);
+  border: var(--outline-thin);
+  background: var(--card);
+  color: var(--ink);
+  font: inherit;
+}
+.board-checklist__waive-message { flex: 1 1 100%; min-width: 0; font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
+.board-checklist__waive:focus-visible, .board-checklist__waive-confirm:focus-visible, .board-checklist__waive-reason:focus-visible { outline: 3px solid var(--work); outline-offset: 2px; }
+.board-job__checklist-chip--blocked { color: var(--danger); }
+/* FOR YOU cards: the checklist spans the card width and keeps padding. */
+.board-owner__row--pr .board-checklist {
+  flex: 1 1 calc(100% - 28px);
+  width: calc(100% - 28px);
+  margin: 0 14px;
+  box-sizing: border-box;
+  min-width: 0;
+}
+@media (max-width: 640px) {
+  .board-owner__row--pr .board-checklist { flex-basis: calc(100% - 20px); width: calc(100% - 20px); margin: 0 10px; padding: 10px; }
+  .board-checklist__label { flex-basis: 100%; }
+  .board-checklist__waive, .board-checklist__waive-confirm { min-height: 48px; }
+  .board-checklist__waive-reason { flex-basis: 100%; min-height: 48px; }
+}

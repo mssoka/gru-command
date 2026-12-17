@@ -75,8 +75,16 @@ type Log = (level: LogLevel, msg: string, fields?: Record<string, unknown>) => v
  * the PR keeps its published copies and the board shows only live jobs.
  */
 
+import {
+  JOB_TEST_CHECKLIST_EVENT,
+  checklistEventSetFromLedger,
+  evaluateChecklist,
+} from '../game/checklist.js';
+import { renderChecklistPrSection, spliceChecklistSection } from '../game/pr-section.js';
+
 export const MEDIA_PUBLISH_ATTEMPT_EVENT = 'media.publish-attempt';
 export const MEDIA_PUBLISHED_EVENT = 'media.published';
+export const CHECKLIST_PUBLISHED_EVENT = 'job.test-checklist.published';
 export const MEDIA_PUBLISH_FAILED_EVENT = 'media.publish-failed';
 export const MEDIA_PUBLISH_MAX_ATTEMPTS = 3;
 export const MEDIA_PUBLISH_RETRY_MS = 10 * 60_000;
@@ -395,7 +403,7 @@ export const runGh: GhRunner = (args, opts) =>
  * failure (the head moved, the change closed), or failed with a reason.
  * `final` failures cannot change by retrying and are not retried. */
 export type PublishOutcome =
-  | { readonly kind: 'published'; readonly files: number }
+  | { readonly kind: 'published'; readonly files: number; readonly changed?: boolean }
   | { readonly kind: 'skipped'; readonly reason: string }
   | { readonly kind: 'failed'; readonly detail: string; readonly final?: boolean; readonly needsFix?: boolean };
 
@@ -464,6 +472,27 @@ class GitHubWriter {
   private async writeBody(url: string, dir: string, name: string, body: string, attach: readonly string[], timeoutMs: number): Promise<CommandResult> {
     writeFileSync(join(dir, name), body, { mode: 0o600 });
     return this.gh(['pr', 'edit', url, '--body-file', join(dir, name), ...attach], { cwd: dir, timeoutMs });
+  }
+
+  /** Issue #746: idempotently splice the host-owned game test checklist
+   * section into the description, only while the PR sits at the frozen head. */
+  async ensureChecklistSection(url: string, section: string, headSha: string): Promise<PublishOutcome> {
+    const link = parseGitHubPrUrl(url);
+    if (link === null) return { kind: 'failed', detail: 'the job link is not a GitHub pull request URL', final: true };
+    const current = await this.view(url);
+    if (typeof current === 'string') return { kind: 'failed', detail: current };
+    if (current.state !== 'OPEN') return { kind: 'skipped', reason: `the pull request is ${current.state.toLowerCase()}` };
+    if (current.head !== headSha) return { kind: 'skipped', reason: 'the pull request head moved since the checklist froze' };
+    const body = spliceChecklistSection(current.body, section);
+    if (body === current.body) return { kind: 'published', files: 0, changed: false };
+    const dir = mkdtempSync(join(tmpdir(), 'gc-checklist-'));
+    try {
+      const write = await this.writeBody(url, dir, 'body.md', body, [], GH_VIEW_TIMEOUT_MS);
+      if (write.code !== 0) return { kind: 'failed', detail: `gh pr edit failed (exit ${write.code}): ${write.stderr}` };
+      return { kind: 'published', files: 0, changed: true };
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   }
 
   async publish(request: PublishRequest): Promise<PublishOutcome> {
@@ -621,6 +650,51 @@ async function publishGitLab(request: PublishRequest, deps: GitLabPublishDeps): 
   }
 }
 
+/** Issue #746: idempotently splice the checklist section into a GitLab MR
+ * description, only while the MR head is the frozen head. */
+async function publishGitLabChecklist(url: string, section: string, headSha: string, deps: GitLabPublishDeps): Promise<PublishOutcome> {
+  const link = parseGitLabMrLink(url);
+  if (link === null || link.kind !== 'supported' || !isGitLabMrHost(link.host)) {
+    return { kind: 'failed', detail: 'the merge request is on a GitLab host this service does not send credentials to', final: true };
+  }
+  const env = deps.env ?? process.env;
+  const fetchImpl = deps.fetch ?? fetch;
+  const token = env['GITLAB_TOKEN'] ?? env['GL_TOKEN'];
+  if (token === undefined || token.trim() === '') {
+    return { kind: 'failed', detail: 'GITLAB_TOKEN or GL_TOKEN is required to write the merge request description' };
+  }
+  const scrub = (text: string): string => bounded(text.split(token).join('[token]'));
+  const base = `https://${link.host}/api/v4/projects/${encodeURIComponent(link.project)}`;
+  const call = async (path: string, init: RequestInit): Promise<{ ok: boolean; status: number; body: string }> => {
+    const response = await fetchImpl(`${base}${path}`, {
+      ...init,
+      headers: { ...(init.headers as Record<string, string> | undefined), 'PRIVATE-TOKEN': token },
+      redirect: 'manual',
+      signal: AbortSignal.timeout(GITLAB_TIMEOUT_MS),
+    });
+    return { ok: response.ok, status: response.status, body: await response.text() };
+  };
+  try {
+    const read = await call(`/merge_requests/${link.iid}`, { method: 'GET' });
+    if (!read.ok) return { kind: 'failed', detail: scrub(`reading the merge request answered HTTP ${read.status}: ${read.body.slice(0, 300)}`) };
+    const mr = JSON.parse(read.body) as { description?: unknown; sha?: unknown; state?: unknown };
+    const description = typeof mr.description === 'string' ? mr.description : '';
+    if (mr.state !== 'opened') return { kind: 'skipped', reason: `the merge request is ${String(mr.state)}` };
+    if (mr.sha !== headSha) return { kind: 'skipped', reason: 'the merge request head moved since the checklist froze' };
+    const next = spliceChecklistSection(description, section);
+    if (next === description) return { kind: 'published', files: 0, changed: false };
+    const update = await call(`/merge_requests/${link.iid}`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ description: next }),
+    });
+    if (!update.ok) return { kind: 'failed', detail: scrub(`updating the description answered HTTP ${update.status}: ${update.body.slice(0, 300)}`) };
+    return { kind: 'published', files: 0 };
+  } catch (error) {
+    return { kind: 'failed', detail: scrub(String(error instanceof Error ? error.message : error)) };
+  }
+}
+
 // ------------------------------------------------------------------
 // Ledger reads and the FOR YOU projection
 // ------------------------------------------------------------------
@@ -768,6 +842,9 @@ export interface MediaPublisherOptions {
   readonly gitlab?: GitLabPublishDeps;
   readonly now?: () => number;
   readonly log?: Log;
+  /** Issue #746: game mode lookup (cached config); software jobs do no
+   * checklist work and no extra reads. */
+  readonly isGameRepo?: (repo: string) => boolean;
 }
 
 export interface MediaPublishTickResult {
@@ -776,6 +853,12 @@ export interface MediaPublishTickResult {
   readonly failed: number;
   readonly skipped: number;
   readonly swept: number;
+}
+
+function checklistProviderKind(prUrl: string): 'github' | 'gitlab' | null {
+  if (parseGitHubPrUrl(prUrl) !== null) return 'github';
+  const gl = parseGitLabMrLink(prUrl);
+  return gl !== null && gl.kind === 'supported' ? 'gitlab' : null;
 }
 
 /** True when the observation's change URL names the job's own PR/MR. */
@@ -839,12 +922,79 @@ export class PrMediaPublisher {
     return swept;
   }
 
+  /** Issue #746: publish/repair the host-owned game test checklist section
+   * on a game job's PR/MR. Software jobs never call this. */
+  private async publishChecklist(job: { readonly id: string; readonly prUrl: string | null }): Promise<void> {
+    const ledger = this.options.ledger;
+    const prUrl = job.prUrl;
+    if (prUrl === null) return;
+    const latest = ledger.latestJobEvent(job.id, JOB_TEST_CHECKLIST_EVENT);
+    if (latest === null) return;
+    // Cheap pre-filter: planned checklists have no PR section yet; only a
+    // frozen review checklist is published.
+    if (payloadOf(latest)['source'] !== 'review') return;
+    const paged = (ledger as {
+      listJobEventsByKinds?: (jobId: string, kinds: readonly string[], opts?: { limit?: number; beforeSeq?: number }) => readonly EventRecord[];
+    }).listJobEventsByKinds;
+    const ledgerView = {
+      latestJobEvent: (jobId: string, kind: string): EventRecord | null =>
+        ledger.listJobEvents(jobId, { kinds: [kind], order: 'desc', limit: 1 })[0] ?? null,
+      listJobEventsByKinds: paged !== undefined
+        ? paged.bind(ledger)
+        : (jobId: string, kinds: readonly string[], opts?: { limit?: number; beforeSeq?: number }): readonly EventRecord[] => {
+            const events = ledger.listJobEvents(jobId, { kinds, order: 'desc', ...(opts?.limit === undefined ? {} : { limit: opts.limit }) });
+            return opts?.beforeSeq === undefined ? events : events.filter((event) => event.seq < opts.beforeSeq!);
+          },
+    };
+    const events = checklistEventSetFromLedger(ledgerView, job.id, { latest });
+    if (events === null || events.checklist.source !== 'review' || events.checklist.headSha === null) return;
+    const headSha = events.checklist.headSha;
+    const view = evaluateChecklist(events);
+    const section = renderChecklistPrSection(view);
+    const digest = createHash('sha256').update(section, 'utf8').digest('hex');
+    const provider = checklistProviderKind(prUrl);
+    const outcome = provider === 'gitlab'
+      ? await publishGitLabChecklist(prUrl, section, headSha, this.options.gitlab ?? {})
+      : provider === 'github'
+        ? await this.github.ensureChecklistSection(prUrl, section, headSha)
+        : { kind: 'failed' as const, detail: 'the job link is not a supported pull request or merge request URL', final: true };
+    // Re-check every tick (not only on digest change) so a deleted or
+    // damaged section is repaired; the host write is idempotent and reports
+    // `changed: false` when the description already holds the exact section.
+    if (outcome.kind === 'published') {
+      if (outcome.changed === false) return;
+      ledger.appendCustomEvent({
+        kind: CHECKLIST_PUBLISHED_EVENT,
+        jobId: job.id,
+        payload: { head_sha: headSha, digest, url: prUrl },
+      });
+      this.log('info', 'game test checklist published to PR', { job: job.id, head: headSha });
+    } else if (outcome.kind === 'failed') {
+      this.log('warn', 'game test checklist PR section failed', { job: job.id, detail: bounded(outcome.detail) });
+    }
+  }
+
   async pollOnce(): Promise<MediaPublishTickResult> {
     const config = this.options.config();
     const ledger = this.options.ledger;
     const jobs = ledger.listJobs();
     const result = { considered: 0, published: 0, failed: 0, skipped: 0, swept: this.sweepClosed(jobs) };
     if (!config.enabled || config.publish !== 'autonomous') return result;
+    // Issue #746: game jobs with a frozen checklist get the host-owned PR
+    // section repaired/updated while [pr_media] allows autonomous writes;
+    // software jobs do no checklist read.
+    if (this.options.isGameRepo !== undefined) {
+      for (const job of jobs) {
+        if (job.prUrl === null || isTerminalJobStatus(job.status)) continue;
+        const repo = (job as { readonly repo?: unknown }).repo;
+        if (typeof repo !== 'string' || !this.options.isGameRepo(repo)) continue;
+        try {
+          await this.publishChecklist(job);
+        } catch (error) {
+          this.log('warn', 'game test checklist PR section failed', { job: job.id, detail: bounded(String(error)) });
+        }
+      }
+    }
     const now = this.now();
     for (const job of jobs) {
       if (result.considered >= MEDIA_PUBLISH_MAX_JOBS_PER_TICK) break;

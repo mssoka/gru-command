@@ -18,6 +18,7 @@ import {
   FROZEN_SPEC_MAX_BYTES,
   readReviewCheckpointBytes,
   type FrozenReview,
+  type FrozenLensPack,
 } from './artifacts.js';
 import { CI_EVIDENCE_STATES, type CiEvidenceRecord } from '../../review-inputs/ci-evidence.js';
 import { REVIEW_EVIDENCE_MAX_FILE_BYTES } from '../../review-inputs/evidence.js';
@@ -57,6 +58,14 @@ export interface AdmissionPreflightOptions {
    * only when the body's count claim exceeds the recorded check runs.
    * Absent or null: unknown, and such a claim is noted, never refused. */
   readonly prStatusCount?: number | null;
+  /** Issue #746: the host-resolved lens pack for this round (game) or null
+   * (software). A manifest pack disagreeing with the host mode is refused
+   * before any spawn; omitted = no mode agreement check (legacy callers). */
+  readonly expectedLensPack?: FrozenLensPack | null;
+  /** Issue #746: the loaded policy hash this round resolved against; a
+   * frozen recovery identity naming a different policy refuses admission
+   * with the named mode/lens pack boundary. */
+  readonly expectedPolicySha256?: string;
 }
 
 /**
@@ -207,6 +216,40 @@ function ciRecordShapeProblem(value: unknown): string | null {
       return `failures[${index}].conclusion is required (a non-empty string)`;
     }
   }
+  return null;
+}
+
+function gameChecklistShapeProblem(value: unknown, targetSha: string): string | null {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return 'the frozen game checklist is not an object';
+  const view = value as Record<string, unknown>;
+  if (view['version'] !== 1) return 'the frozen game checklist version is not 1';
+  if (view['headSha'] !== targetSha) return `the frozen game checklist names head ${String(view['headSha'])}, not the frozen target ${targetSha}`;
+  if (view['source'] !== 'plan' && view['source'] !== 'review') return 'the frozen game checklist source is invalid';
+  const items = (input: unknown): boolean => Array.isArray(input) && input.length <= 64 && input.every((entry) => {
+    if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) return false;
+    const item = entry as Record<string, unknown>;
+    return typeof item['id'] === 'string' && item['id'] !== '' && typeof item['label'] === 'string' &&
+      typeof item['required'] === 'boolean' && typeof item['ownerOnly'] === 'boolean' &&
+      typeof item['evidence'] === 'string' && typeof item['state'] === 'string';
+  });
+  if (!items(view['agentItems']) || !items(view['ownerItems'])) return 'the frozen game checklist items are malformed';
+  if (typeof view['changed'] !== 'object' || view['changed'] === null || Array.isArray(view['changed'])) return 'the frozen game checklist changed block is malformed';
+  const counts = view['counts'];
+  if (typeof counts !== 'object' || counts === null || Array.isArray(counts) ||
+    ['agentRequired', 'agentPassed', 'agentFailed', 'agentMissing', 'ownerTotal', 'ownerWaived', 'ownerPending']
+      .some((key) => typeof (counts as Record<string, unknown>)[key] !== 'number' ||
+        !Number.isSafeInteger((counts as Record<string, unknown>)[key]) || Number((counts as Record<string, unknown>)[key]) < 0)) {
+    return 'the frozen game checklist counts are malformed';
+  }
+  const states = new Set(['planned', 'pending', 'missing', 'passed', 'failed', 'stale', 'waived']);
+  const stateOk = (input: unknown): boolean => Array.isArray(input) && input.every((entry) =>
+    typeof entry === 'object' && entry !== null && !Array.isArray(entry) &&
+    states.has(String((entry as Record<string, unknown>)['state'])));
+  if (!stateOk(view['agentItems']) || !stateOk(view['ownerItems'])) return 'the frozen game checklist item states are malformed';
+  const changed = view['changed'] as Record<string, unknown>;
+  if (typeof changed['title'] !== 'string' && changed['title'] !== null) return 'the frozen game checklist changed title is malformed';
+  if (!Array.isArray(changed['areas']) && changed['areas'] !== undefined) return 'the frozen game checklist changed areas are malformed';
+  if (typeof view['blocked'] !== 'boolean') return 'the frozen game checklist blocked flag is malformed';
   return null;
 }
 
@@ -378,6 +421,53 @@ export function admissionPreflight(review: FrozenReview, movementRef: string, op
         fail(name, `the frozen hidden-text list is not valid UTF-8 JSON: ${sanitizeDetail(error)}`);
       }
     }
+  }
+
+  // Issue #746: a frozen lens pack (game) must have the valid shape and
+  // agree with the host-resolved mode/pack; a repo or edited manifest can
+  // never self-declare game mode, and a mode/policy change after freeze is
+  // refused before any spawn. Software manifests carry no pack.
+  const manifestPack = review.manifest.lensPack;
+  if (manifestPack !== undefined || options?.expectedLensPack !== undefined) {
+    const expected = options?.expectedLensPack ?? null;
+    const packProblem = (value: unknown): string | null => {
+      if (typeof value !== 'object' || value === null || Array.isArray(value)) return 'the frozen lens pack is not an object';
+      const pack = value as Record<string, unknown>;
+      if (Object.keys(pack).sort().join('\0') !== ['fullLenses', 'id', 'lenses', 'mode', 'noSpecLenses', 'version'].sort().join('\0')) {
+        return 'the frozen lens pack keys do not match the required schema';
+      }
+      if (pack['mode'] !== 'game' || typeof pack['id'] !== 'string' || pack['id'] === '' ||
+        !Number.isSafeInteger(pack['version']) || Number(pack['version']) < 1 ||
+        !Array.isArray(pack['fullLenses']) || pack['fullLenses'].length > 16 ||
+        pack['fullLenses'].some((lens) => typeof lens !== 'string' || lens === '') ||
+        !Array.isArray(pack['noSpecLenses']) || pack['noSpecLenses'].some((lens) => typeof lens !== 'string' || lens === '') ||
+        typeof pack['lenses'] !== 'object' || pack['lenses'] === null || Array.isArray(pack['lenses']) ||
+        Object.values(pack['lenses'] as Record<string, unknown>).some((brief) => typeof brief !== 'string' || brief.trim() === '')) {
+        return 'the frozen lens pack is malformed';
+      }
+      return null;
+    };
+    const manifestProblem = manifestPack === undefined ? null : packProblem(manifestPack);
+    const expectedProblem = expected === null ? null : packProblem(expected);
+    if (manifestProblem !== null) fail('lens-pack', manifestProblem);
+    else if (expectedProblem !== null) fail('lens-pack', expectedProblem);
+    else if (JSON.stringify(manifestPack ?? null) !== JSON.stringify(expected)) {
+      fail('lens-pack', 'mode/lens pack changed since freeze — a new review is required (the frozen manifest lens pack disagrees with the host-resolved repository mode and policy)');
+    } else if (options?.expectedPolicySha256 !== undefined && review.manifest.recoveryIdentity !== null &&
+      review.manifest.recoveryIdentity.policySha256 !== options.expectedPolicySha256) {
+      fail('lens-pack', 'mode/lens pack changed since freeze — a new review is required (the frozen policy hash differs from the loaded policy)');
+    } else pass('lens-pack');
+  }
+
+  // Issue #746: a frozen game checklist must name the exact frozen head and
+  // keep a valid bounded shape; a round without one (every software round)
+  // skips this check with no extra work.
+  if (review.manifest.lensPack?.mode === 'game' && review.manifest.reviewEvidence?.gameChecklist === undefined) {
+    fail('frozen-packet:game-checklist', 'a frozen game review packet must carry the frozen game test checklist');
+  } else if (review.manifest.reviewEvidence?.gameChecklist !== undefined) {
+    const problem = gameChecklistShapeProblem(review.manifest.reviewEvidence.gameChecklist, review.manifest.targetSha);
+    if (problem !== null) fail('frozen-packet:game-checklist', problem);
+    else pass('frozen-packet:game-checklist');
   }
 
   const specBytes = fileBytes.get('spec-context.md') ?? null;

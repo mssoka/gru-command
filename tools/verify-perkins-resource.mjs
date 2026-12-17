@@ -4,7 +4,7 @@ import { lstatSync, readFileSync, readdirSync, realpathSync, statSync } from 'no
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import process from 'node:process';
 
-const PERKINS_POLICY_SHA256 = '8c68193fbe9d1a3740056344751b0387c008695e32f65f82f39246e67ef4569d';
+const PERKINS_POLICY_SHA256 = '2856c31b6f121012b5c2b3b1a88e0e9160c2a02fb0d684083d072fff1cbdbebd';
 const PERKINS_CANONICAL_SOURCE_SHA256 = 'f38c28ffb10b4e44fa1f87f260a08507bb0a5c8872de2cf47e05a985c5eb92e7';
 const PERKINS_MCP_SERVER_SHA256 = '8c87201f76d5b7d6950c3d0bbeb4ea006af97e84d0852618dfbdd41ee33cb5c3';
 const MAX_VERIFIED_FILE_BYTES = 4 * 1024 * 1024;
@@ -178,6 +178,9 @@ if (requestedRoot === undefined || requestedRoot.trim() === '') {
       throw new Error(`compiled Perkins module does not carry the pinned ${name}`);
     }
   }
+  if (!policyModuleSource.includes('PERKINS_GAME_LENSES') || !policyModuleSource.includes('perkins-game-review')) {
+    throw new Error('compiled Perkins policy module does not carry the game lens pack contract');
+  }
 
   let policy;
   try {
@@ -191,6 +194,22 @@ if (requestedRoot === undefined || requestedRoot.trim() === '') {
     policy?.portableContract?.rules?.incompleteNeverApproves !== true
   ) {
     throw new Error('Perkins policy identity/provenance/rules contract is invalid');
+  }
+  const gamePack = policy?.gamePack;
+  if (
+    typeof gamePack !== 'object' || gamePack === null || Array.isArray(gamePack) ||
+    Object.keys(gamePack).sort().join(',') !== 'fullLenses,identity,lenses,noSpecLenses,version' ||
+    gamePack.identity !== 'perkins-game-review' || gamePack.version !== 1 ||
+    !Array.isArray(gamePack.fullLenses) || gamePack.fullLenses.length < 1 || gamePack.fullLenses.length > 16 ||
+    !Array.isArray(gamePack.noSpecLenses) || gamePack.noSpecLenses.length < 1 ||
+    new Set(gamePack.fullLenses).size !== gamePack.fullLenses.length ||
+    new Set(gamePack.noSpecLenses).size !== gamePack.noSpecLenses.length ||
+    !gamePack.noSpecLenses.every((lens) => gamePack.fullLenses.includes(lens)) ||
+    typeof gamePack.lenses !== 'object' || gamePack.lenses === null || Array.isArray(gamePack.lenses) ||
+    Object.keys(gamePack.lenses).sort().join(',') !== [...gamePack.fullLenses].sort().join(',') ||
+    Object.values(gamePack.lenses).some((brief) => typeof brief !== 'string' || brief.trim() === '')
+  ) {
+    throw new Error('Perkins gamePack contract is invalid');
   }
 
   const residueScan = scanExcludedResidue(root);

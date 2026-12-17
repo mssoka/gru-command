@@ -21,6 +21,8 @@ import { AutoMergeUndoFailed, AutoMergeUndoRefusal, type AutoMergeUndoResult } f
 import { GhApiError } from '../dispatch/github-poll.js';
 import type { DecisionRuntimeStatus } from '../decisions/runtime.js';
 import type { NotificationDispositionAction } from '../supervision/supervisor.js';
+import { recordChecklistWaiver } from '../game/checklist-actions.js';
+import { GameChecklistError } from '../game/checklist.js';
 
 type Log = (level: LogLevel, msg: string, fields?: Record<string, unknown>) => void;
 
@@ -375,6 +377,50 @@ export function createBoardServer(options: BoardServerOptions): BoardServer {
         }
 
         // --- writes (the thin record API; authorship UI is E8) ----------
+        // Issue #746: an owner waiver for one owner-only game test check.
+        // The bearer gate is the owner surface; the record never reads as a
+        // pass and refuses every non-owner item by name.
+        if (req.method === 'POST' && path === '/api/test-checklist/waiver') {
+          if (!authed(req, res)) return;
+          const parsedBody = await readBody(req);
+          if (typeof parsedBody !== 'object' || parsedBody === null || Array.isArray(parsedBody)) {
+            json(res, 400, { error: 'bad_request', detail: 'the waiver body must be a JSON object with job_id, item_id and reason' });
+            return;
+          }
+          const body = parsedBody as Record<string, unknown>;
+          const allowed = ['job_id', 'item_id', 'reason'];
+          const unknown = Object.keys(body).filter((key) => !allowed.includes(key));
+          if (unknown.length > 0) {
+            json(res, 400, {
+              error: 'bad_request',
+              detail: `unknown field(s) ${unknown.map((key) => JSON.stringify(key)).join(', ')}: the body is {"job_id": "…", "item_id": "…", "reason": "…"}`,
+            });
+            return;
+          }
+          const required = (field: string): string => {
+            const value = body[field];
+            if (typeof value !== 'string' || value.trim() === '') {
+              throw new GameChecklistError('bad_request', `${field} must be a non-empty string`, 400);
+            }
+            return value.trim();
+          };
+          try {
+            const result = recordChecklistWaiver({
+              ledger,
+              jobId: required('job_id'),
+              itemId: required('item_id'),
+              reason: required('reason'),
+            });
+            json(res, 201, { recorded: true, ...result.payload });
+          } catch (error) {
+            if (error instanceof GameChecklistError) {
+              json(res, error.status, { error: error.code, detail: error.message });
+              return;
+            }
+            throw error;
+          }
+          return;
+        }
         if (req.method === 'GET' && path === '/api/mailbox') {
           if (!authed(req, res)) return;
           const query = new URL(req.url ?? path, 'http://localhost').searchParams;

@@ -253,6 +253,9 @@ export interface SpawnOptions {
   /** Request-owned resolved review model proof; Pi carries only the
    * non-secret provider/model, Claude additionally carries private auth. */
   readonly reviewModel?: ClaudeReviewSnapshot;
+  /** Issue #746: the game review lens this isolated child reviews as (absent
+   * for the lead). The host picks the frozen per-lens model from it. */
+  readonly reviewLens?: string;
   /** Runtime-registry ownership generation for this isolated review round.
    * Used only to bind adapter cessation to the durable round marker. */
   readonly reviewOwnerGeneration?: string;

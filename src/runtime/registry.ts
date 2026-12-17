@@ -1,6 +1,6 @@
 import { captureCwdHandoff } from '../worktrees/handoff.js';
 import { RUNTIME_IDS, resolveSpawnPolicy, type Role, type RuntimeId } from '../config.js';
-import { TaskProfileError, type ResolvedTaskProfile } from '../game-dev.js';
+import { TaskProfileError, resolveTaskProfile, type ResolvedTaskProfile } from '../game-dev.js';
 import type { LogLevel } from '../logger.js';
 import type { GrowthReport, SessionStore } from '../sessions/store.js';
 import type { LedgerApi } from '../ledger/api.js';
@@ -465,12 +465,37 @@ export class RuntimeRegistry {
     const id = this.runtimeIdFor(role);
     this.runtimeFor(id);
     const native = this.nativeAdapters.get(id)!;
-    if (native instanceof ClaudeCodeRuntime) return native.prepareReviewModel(role);
     return native.prepareReviewModel(role);
   }
 
   async checkReviewModel(role: Role): Promise<void> {
     await this.prepareReviewModel(role);
+  }
+
+  /** Issue #746: resolve one configured task profile's review model proof
+   * once at preflight/freeze (game review lens models). The snapshot keeps
+   * the runtime role identity so the adapters' review checks still apply. */
+  async prepareReviewModelForProfile(
+    profileName: string,
+    role: Role = 'perkins',
+  ): Promise<{
+    readonly profile: string;
+    readonly runtimeId: RuntimeId;
+    readonly model: ClaudeReviewSnapshot;
+    readonly thinkingLevel: string;
+  }> {
+    const resolved = resolveTaskProfile(this.opts.config, profileName, role);
+    const adapter = this.runtimeFor(resolved.runtime);
+    const native = this.nativeAdapters.get(resolved.runtime);
+    if (native === undefined) {
+      throw new TaskProfileError(
+        `task profile "${profileName}" runtime "${resolved.runtime}" is unavailable for review model preflight`,
+        profileName,
+      );
+    }
+    const model = await native.prepareReviewModel(role, { model: resolved.model });
+    const thinkingLevel = applyThinkingFallback(adapter, resolved.thinkingLevel, this.log);
+    return { profile: resolved.profile, runtimeId: resolved.runtime, model, thinkingLevel };
   }
 
   reviewThinkingLevel(role: Role): string {

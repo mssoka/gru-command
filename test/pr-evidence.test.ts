@@ -360,6 +360,26 @@ describe('PR-body evidence (#635)', () => {
     expect(await withPath(broken, () => readGitHubCommitStatusCount(url, 'd'.repeat(40)))).toBeNull();
   });
 
+  it('ignores claims and citations inside GC host-owned PR sections (#746)', () => {
+    const host = [
+      '<!-- gc-test-checklist:begin (written by Gru Command; edits inside are replaced) -->',
+      'Game test checklist — frozen at aaaaaaaaaaaa',
+      '',
+      'CI: all 99 checks passed.',
+      '',
+      '- `test/no-such.test.ts` › **a name nobody declared anywhere**',
+      '<!-- gc-test-checklist:end -->',
+    ].join('\n');
+    expect(found(`${host}\n\nCI: all 15 checks passed.`)).toEqual([]);
+    // The line count is preserved: a real claim after the section is judged on its real line.
+    const body = `${host}\n\nCI: all 99 checks passed.`;
+    const result = run(body);
+    expect(result.findings.map((finding) => [finding.check, finding.line])).toEqual([['pr-body-ci-count', 9]]);
+    // Damaged/stray markers still blank only host lines, never real prose.
+    const media = '<!-- gc-media:begin (written by Gru Command; edits inside are replaced) -->\nCI: all 99 checks passed.\n<!-- gc-media:end -->';
+    expect(found(`${media}\n\nNo findings.`)).toEqual([]);
+  });
+
   it('the CLI checks a body file against a checkout and a rollup, exiting 1 on findings, 0 when clean and 2 on usage', () => {
     const dir = temp('gru-pr-evidence-');
     const good = join(dir, 'good.md');

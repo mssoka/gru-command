@@ -254,10 +254,12 @@ repos = ["my-game"]
 An unknown name (not in `managed_repos`) or a duplicate fails at startup with
 the field named. Game mode adds a `GAME DEV` marker in the Plan room and on
 the board, the game-dev build playbook for its build minions, Margo's game
-planning template and game build-plan heist profiles. Later slices will add
-decision boards, the test checklist and review lenses. A software repository
-gets none of those instructions, and the mode lookup is cached from the
-loaded config, so software paths do no extra queries or disk reads.
+planning template and game build-plan heist profiles, the game test checklist
+(planned at job handoff, frozen with the review, shown on the job/FOR YOU/PR
+body) and the game review lenses in Perkins (with `reviewer` as the default
+lens model). A software repository gets none of those instructions, checklist
+items, lenses or extra reads, and the mode lookup is cached from the loaded
+config, so software paths do no extra queries or disk reads.
 
 Task profiles are config-driven bindings under `[profiles.<name>]`, each a
 complete runtime/model/thinking binding. Built-in defaults for game work are:
@@ -266,7 +268,7 @@ complete runtime/model/thinking binding. Built-in defaults for game work are:
 |---|---|---|---|
 | `designer` | `claude-code` | `fable` | design, model/art exploration, visual and audio direction |
 | `engineer` | `claude-code` | `opus` | code, systems, tools, tests |
-| `reviewer` | `claude-code` | `opus` | review lenses (a later slice) |
+| `reviewer` | `claude-code` | `opus` | game review lenses (the default lens model) |
 | `quick` | `claude-code` | `sonnet` | small mechanical changes and fixes |
 
 `runtime` must be `"claude-code"` or `"pi"`. `model` uses the runtime
@@ -291,6 +293,38 @@ job fails loud naming the profile instead of falling back to another model.
 In a game plan every build heist carries a `profile` (`designer`, `engineer`
 or `quick`); the owner sees it on the waves and can override it before
 approving the build. Software plans reject a heist `profile`.
+
+Game review lenses use the `reviewer` profile by default. A per-lens override
+may name any configured profile, and is validated at config load against the
+game lens ids (`blind`, `verification`, `correctness`, `sim`, `consistency`,
+`performance`, `frames`, `words`, `rulings`, `balance`, `sound`, `input`) and
+`[profiles.*]`. Write it either inline or as a `[game_dev.lens_profiles]`
+table; a config regeneration preserves an active one:
+
+```toml
+[game_dev]
+repos = ["my-game"]
+lens_profiles = { frames = "art-reviewer", sound = "audio-reviewer" }
+
+# Or the table form:
+# [game_dev.lens_profiles]
+# frames = "art-reviewer"
+# sound = "audio-reviewer"
+
+[profiles.art-reviewer]
+runtime = "claude-code"
+model = "opus"
+
+[profiles.audio-reviewer]
+runtime = "pi"
+model = "my-provider/my-model"
+```
+
+Lenses without an override inherit the `reviewer` profile's runtime/model.
+The lens models are resolved once at review preflight/freeze and frozen with
+the round; a profile, model or lens pack change after freeze refuses reuse
+with a named error that a new review is required. Unknown lenses, unknown
+profiles or a malformed `lens_profiles` table fail at startup.
 
 ## New defaults for existing installs
 
@@ -569,8 +603,9 @@ default = "default"
 
 # [game_dev]
 # Game-development repositories, by managed_repos name. Empty (the default) means every repository is software.
-# Game mode adds the game build playbook, game planning template and task profiles; later slices will add
-# decision boards, the test checklist and review lenses. It is never inferred from files or models.
+# Game mode adds the game build playbook, game planning template, task profiles, the game test checklist
+# and the game review lenses. It is never inferred from files or models. Optional per-lens review models
+# are named in a lens_profiles table mapping a game lens id (frames, sound, ...) to a task profile name.
 # For example, with a managed repository named my-game:
 # repos = ["my-game"]
 
@@ -579,7 +614,7 @@ default = "default"
 # serves (for example "my-provider/my-model"); claude-code takes a CLI model name. thinking_level is
 # optional. A [profiles.<name>] table replaces the built-in profile of that name or adds a new one.
 # Built-ins: designer (claude-code/fable), engineer (claude-code/opus), reviewer
-# (claude-code/opus), quick (claude-code/sonnet).
+# (claude-code/opus, the default game review lens model), quick (claude-code/sonnet).
 # For example, these are the built-in designer values (an explicit thinking_level of "default"
 # is the same as leaving it out); uncomment to pin them or edit them:
 # [profiles.designer]
@@ -1199,6 +1234,7 @@ example.
 | Duplicate game repository | `game_dev.repos must not contain duplicate repository names` |
 | Invalid task profile | `profiles.designer.runtime` / `model` / `thinking_level` names the missing or invalid field and its valid values |
 | Unknown game-dev/profile key | `unknown key` names the unsupported field in `[game_dev]` or `[profiles.<name>]` |
+| Unknown game review lens/profile | `game_dev.lens_profiles.<lens>` names the unknown lens or the missing `[profiles.<name>]` |
 | Invalid profile name | `profile name` names the allowed lowercase/underscore/dash form |
 | Empty required string | `auth.token must not be empty` |
 | Unknown runtime id | `unknown runtime \`x\` (valid runtimes: pi, claude-code)` |

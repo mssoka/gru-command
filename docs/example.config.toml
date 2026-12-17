@@ -78,16 +78,18 @@ default = "default"                # runtime's configured thinking level
 
 # [game_dev]
 # Game-development repositories, by managed_repos name (default none: every repository is software).
-# Game mode adds the game build playbook, game planning template and task profiles; later slices will add
-# decision boards, the test checklist and review lenses. It is never inferred from files or models.
+# Game mode adds the game build playbook, game planning template, task profiles, the game test checklist
+# and the game review lenses. It is never inferred from files or models. Optional per-lens review models
+# are named in a lens_profiles table mapping a game lens id (frames, sound, ...) to a task profile name.
 # repos = ["my-game"]
+# lens_profiles = { frames = "art-reviewer" }
 
 # Task profiles for game-dev work: runtime "claude-code" or "pi"; model is a runtime reference
 # ("default" inherits the runtime/role default). For pi, model must name a provider/model your Pi setup
 # serves (for example "my-provider/my-model"); claude-code takes a CLI model name. thinking_level is
 # optional. A [profiles.<name>] table replaces the built-in profile of that name or adds a new one.
 # Built-ins: designer (claude-code/fable), engineer (claude-code/opus), reviewer
-# (claude-code/opus), quick (claude-code/sonnet).
+# (claude-code/opus, the default game review lens model), quick (claude-code/sonnet).
 # [profiles.designer]
 # runtime = "claude-code"
 # model = "fable"

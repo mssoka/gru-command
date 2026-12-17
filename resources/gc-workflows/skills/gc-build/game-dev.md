@@ -14,8 +14,9 @@ own instructions, the approved plan, or GC's safety rules.
   workflow.
 - Find the project's evidence for a change: its tests, build and verification
   commands, replay or determinism checks, and its checklist of what a player
-  or the team must test. GC's game test checklist is a later addition; until
-  then, report clearly what changed and what needs testing.
+  or the team must test. GC carries a game test checklist on every game job:
+  record bound evidence for each agent check, and report clearly what changed
+  and what still needs the owner to play, look or listen.
 - When your job briefing carries a task profile (for example `designer`,
   `engineer` or `quick`), work within the resolved runtime, model and thinking
   level you were given. Never switch profiles, runtimes or models on your own,

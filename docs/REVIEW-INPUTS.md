@@ -689,6 +689,53 @@ latest revision → verify → fresh review. The service enforces it centrally.
 - **Restarts.** Boot recovery terminalizes live rounds. The writer's durable intent (the
   directive row or re-brief marker) keeps fencing review until it settles.
 
+### Game test checklist and game lens pack (#746)
+
+In an explicit game-dev repository (`[game_dev] repos`), the job's checklist is
+seeded as `job.test-checklist` at handoff from the briefing and the repository
+`[[test_check]]` items plus GC's generic defaults, and frozen authoritative at
+review start from the changed paths. The worker records evidence through
+`POST /api/test-checklist/evidence` with the job token in `$GRU_JOB_TOKEN` as
+the bearer and its lane token (`x-gru-lane-token`, from `$GRU_LANE_TOKEN`),
+naming `job_id`, `item_id`, `head_sha` and the pointer (the job token binds
+only its own job; the lane token binds only that job's active lane): a
+`verify:<scope>` item binds only a clean, head-bound `verification.completed`
+run; `ci` binds the recorded CI observation (or a clean full verify run);
+`capture` binds a media record at that head; `link` is a bounded http(s) URL;
+`note` is bounded text. Unknown items, unbound records and every attempt to
+tick an owner-only item refuse by name. Evidence may be recorded at the lane's
+current head after the review freezes (never for another head than the one
+the gate evaluates): the terminal gate re-evaluates the frozen item
+definitions against live evidence at the reviewed head, so a required agent
+check can still gain passing evidence after freeze, while evidence recorded
+at an older head stays stale and does not count. Owner waivers are recorded with the owner bearer token through
+`POST /api/test-checklist/waiver` with a required reason and the checklist's
+current `headSha`, and render as "waived by owner — reason", never as passed.
+A waiver applies only to the head it was recorded for; when a later review
+freezes a new head the owner checks wait for the owner again.
+
+The non-blind lead and specialists receive the frozen checklist block; the
+blind child receives neither it nor the checklist. At terminal submission a
+`READY TO MERGE` verdict is refused with the named `GameChecklistGateError`
+when any required agent check lacks bound passing evidence or an agent ticked
+an owner-only check; optional and owner-only checks never block, and NEEDS
+CHANGES or INCOMPLETE remain available. Game reviews select the pinned
+`gamePack` lens catalog from the host-resolved repository mode, frozen as
+`manifest.lensPack` with host-owned non-secret `manifest.lensModels` (resolved
+from the `reviewer` profile and optional `[game_dev] lens_profiles`) and the
+structured `manifest.reviewEvidence.gameChecklist` (head-bound). Admission
+refuses a frozen pack that disagrees with the host mode/policy (`lens-pack`)
+or a game packet missing the frozen checklist, and recovery skips an
+incompatible mode/lens pack or lens model lineage so a fresh review can run
+while refusing a mode/lens pack or lens model change since freeze with
+"mode/lens pack changed since freeze — a new review is required". Lenses
+without a `[game_dev] lens_profiles` override inherit the `reviewer` default
+binding at freeze. Software repositories freeze no game fields and run the
+unchanged software catalog, prompts and snapshot bytes. The host-owned PR
+description section (`<!-- gc-test-checklist:begin/end -->`) is spliced and
+repaired idempotently while `[pr_media]` allows autonomous writes, and
+PR-body evidence checks strip GC host sections before counting claims.
+
 ## 5. What freeze binds (audit trail)
 
 Every frozen round records:
@@ -697,7 +744,11 @@ Every frozen round records:
   ids — present only when the round froze a spec (`no_spec` rounds have none).
 - `manifest.reviewEvidence`: frozen attachment metadata (possibly empty) and
   the CI record; always present because the CI record is explicit, including
-  `UNAVAILABLE`/`NOT-MATCHED` when nothing binds.
+  `UNAVAILABLE`/`NOT-MATCHED` when nothing binds. Game rounds also carry the
+  structured, head-bound `gameChecklist`.
+- `manifest.lensPack` and `manifest.lensModels` (game rounds only): the frozen
+  game lens pack identity/version/catalog/briefs and the non-secret per-lens
+  model bindings; absent on software rounds.
 - A `round.review-inputs-frozen` ledger event with the same hashes/provenance
   (no pixels, no upload paths).
 - A `round.admission-preflight` ledger event (gh-169): the read-only gate

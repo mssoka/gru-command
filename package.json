@@ -7,6 +7,7 @@
   "private": true,
   "files": [
     "dist/",
+    "resources/game-dev/",
     "resources/perkins-code-review/policy.json",
     "resources/silas-skills/",
     "resources/bmad-runtime/",

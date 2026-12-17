@@ -395,6 +395,18 @@ brand; QuickTime `.mov`, HEIC/AVIF stills, M4A audio and 3GP are refused.
   accepted capture can be published on every plan.
 - **Count:** at most 8 captures per head.
 
+### Game test checklist section
+
+Issue #746 adds a second host-owned section to the same PR/MR description on
+game jobs: `<!-- gc-test-checklist:begin … -->` … `<!-- gc-test-checklist:end -->`.
+It is published and repaired on the same publisher poll, under the same
+`[pr_media]` policy (`enabled = true` and `publish = "autonomous"`), only
+while the change still sits at the frozen checklist head. It is spliced
+idempotently, escapes markdown/HTML/mentions, and is left alone by software
+jobs. A deleted or damaged section is repaired on the next tick even when the
+last published digest still matches, and `job.test-checklist.published` is
+recorded only when a write actually changed the description.
+
 ## The description section
 
 The section is headed **What it looks like**. It names the commit its

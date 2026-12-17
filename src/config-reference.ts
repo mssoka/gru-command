@@ -999,16 +999,23 @@ function briefingReviewSection(preserved: GruCommandConfig | null | undefined): 
  * owner's config lists some. */
 function gameDevSection(preserved: GruCommandConfig | null | undefined): string[] {
   const repos = preserved?.gameDev.repos ?? [];
-  const active = repos.length > 0;
-  return [
+  const lensProfiles = Object.entries(preserved?.gameDev.lensProfiles ?? {})
+    .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0));
+  const active = repos.length > 0 || lensProfiles.length > 0;
+  const lines = [
     active ? '[game_dev]' : '# [game_dev]',
     '# Game-development repositories, by managed_repos name. Empty (the default) means every repository is software.',
-    '# Game mode adds the game build playbook, game planning template and task profiles; later slices will add',
-    '# decision boards, the test checklist and review lenses. It is never inferred from files or models.',
+    '# Game mode adds the game build playbook, game planning template, task profiles, the game test checklist',
+    '# and the game review lenses. It is never inferred from files or models. Optional per-lens review models',
+    '# are named in a lens_profiles table mapping a game lens id (frames, sound, ...) to a task profile name.',
     ...(active
       ? [`repos = [${repos.map(tomlString).join(', ')}]`]
       : ['# For example, with a managed repository named my-game:', '# repos = ["my-game"]']),
   ];
+  if (lensProfiles.length > 0) {
+    lines.push('', '[game_dev.lens_profiles]', ...lensProfiles.map(([lens, profile]) => `${lens} = ${tomlString(profile)}`));
+  }
+  return lines;
 }
 
 /** `[profiles.<name>]`: complete task-profile bindings that replace a
@@ -1030,7 +1037,7 @@ function profilesSection(preserved: GruCommandConfig | null | undefined): string
         '# serves (for example "my-provider/my-model"); claude-code takes a CLI model name. thinking_level is',
         '# optional. A [profiles.<name>] table replaces the built-in profile of that name or adds a new one.',
         '# Built-ins: designer (claude-code/fable), engineer (claude-code/opus), reviewer',
-        '# (claude-code/opus), quick (claude-code/sonnet).',
+        '# (claude-code/opus, the default game review lens model), quick (claude-code/sonnet).',
       ] : []),
       `[profiles.${name}]`,
       ...describe(profile),
@@ -1042,7 +1049,7 @@ function profilesSection(preserved: GruCommandConfig | null | undefined): string
     '# serves (for example "my-provider/my-model"); claude-code takes a CLI model name. thinking_level is',
     '# optional. A [profiles.<name>] table replaces the built-in profile of that name or adds a new one.',
     '# Built-ins: designer (claude-code/fable), engineer (claude-code/opus), reviewer',
-    '# (claude-code/opus), quick (claude-code/sonnet).',
+    '# (claude-code/opus, the default game review lens model), quick (claude-code/sonnet).',
     '# For example, these are the built-in designer values (an explicit thinking_level of "default"',
     '# is the same as leaving it out); uncomment to pin them or edit them:',
     '# [profiles.designer]',

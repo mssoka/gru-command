@@ -20,6 +20,8 @@ import type { PipelineBoardView } from '../ledger/pipeline.js';
 import type { PlanConflictSummary } from '../ledger/plans.js';
 import type { PlanBoardSummary } from '../plans/board.js';
 import { ownerReadyRow, type OwnerPrView } from './owner-actions.js';
+import type { TestChecklistView } from '../game/checklist-types.js';
+import { checklistEventSetFromLedger, evaluateChecklist } from '../game/checklist.js';
 import { ownerPrMediaView } from '../media/publisher.js';
 import type { PrMediaConfig } from '../config.js';
 import {
@@ -140,6 +142,8 @@ export interface JobView {
   readonly profile?: string;
   /** The job's recorded resolved profile/runtime/model, once dispatched. */
   readonly taskProfile?: ResolvedTaskProfile;
+  /** Issue #746: the game test checklist (planned or frozen), for game jobs. */
+  readonly testChecklist?: TestChecklistView;
 }
 
 /** Issue #171 runtime ownership: the agent ids the LIVE process owns
@@ -1161,7 +1165,10 @@ export class BoardEngine {
         if (row !== null && autoMergeHasHead(this.ledger, job.id, row.sha, this.now())) return null;
         if (row === null) return null;
         // A heist of a plan names it, as its job row does (#693 phase 3).
-        const planned = job.plan === null ? row : { ...row, plan: job.plan };
+        const planned = {
+          ...(job.plan === null ? row : { ...row, plan: job.plan }),
+          ...(job.testChecklist === undefined ? {} : { testChecklist: job.testChecklist }),
+        };
         // #712: where GC merges code by itself, the row says why it did not
         // merge this one, such as a branch that waits to be updated.
         const note = autoMergeNote(this.ledger, job.id, row.sha);
@@ -1313,12 +1320,20 @@ export class BoardEngine {
     for (const job of jobs) {
       const plan = jobPlans.get(job.id);
       const gameDev = plan?.gameDev === true || this.repoIsGame?.(job.repo) === true;
+      // Issue #746: at most one bounded checklist event read per GAME job;
+      // software jobs do no extra query at all.
+      let testChecklist: TestChecklistView | undefined;
+      if (gameDev) {
+        const events = checklistEventSetFromLedger(this.ledger, job.id);
+        if (events !== null) testChecklist = evaluateChecklist(events);
+      }
       const view = {
         ...this.jobView(job, activityByJob.get(job.id) ?? null, attemptsByRound, roundsByJob, lanesByJob),
         plan: plan === undefined ? null : { id: plan.planId, name: plan.planName },
         ...(gameDev ? { gameDev: true as const } : {}),
         ...(plan?.profile === undefined ? {} : { profile: plan.profile }),
         ...(plan?.taskProfile === undefined ? {} : { taskProfile: plan.taskProfile }),
+        ...(testChecklist === undefined ? {} : { testChecklist }),
       };
       const group = byRepo.get(job.repo) ?? [];
       group.push(view);

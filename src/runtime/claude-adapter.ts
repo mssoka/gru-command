@@ -421,9 +421,9 @@ export class ClaudeCodeRuntime implements AgentRuntime {
 
   /** Probe under the request-owned settings given to this review's lead
    * and lenses. Never store the proof on the shared adapter. */
-  async prepareReviewModel(role: Role): Promise<ClaudeReviewSnapshot> {
+  async prepareReviewModel(role: Role, override?: { readonly model?: string }): Promise<ClaudeReviewSnapshot> {
     const configuration = materializeClaudeReviewCredentials(resolveClaudeReviewConfiguration(
-      resolveSpawnPolicy(this.config, 'claude-code', role).model, this.reviewSettingsFile,
+      override?.model ?? resolveSpawnPolicy(this.config, 'claude-code', role).model, this.reviewSettingsFile,
     ), this.reviewSettingsFile);
     claudeCliModel(configuration.modelRef);
     const settings = privateClaudeReviewSettings(configuration.settings);

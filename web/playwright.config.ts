@@ -178,6 +178,11 @@ export default defineConfig({
       use: { baseURL: `http://localhost:${PREVIEW_PORT}` },
     },
     {
+      name: 'game-checklist',
+      testMatch: 'game-checklist.spec.ts',
+      use: { baseURL: `http://localhost:${PREVIEW_PORT}` },
+    },
+    {
       name: 'intake',
       testMatch: 'intake.spec.ts',
       use: { baseURL: `http://localhost:${REAL_PORT}` },

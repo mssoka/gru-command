@@ -52,6 +52,18 @@ export const PR_MEDIA_RULE = [
 ].join('\n');
 
 /**
+ * Game test checklist (issue #746): game-repo workers record evidence for
+ * the GC checklist against the existing verification / CI / capture records;
+ * owner checks stay the owner's. This block is appended ONLY for game-mode
+ * briefings (never to software instructions).
+ */
+export const GAME_TEST_CHECKLIST_RULE = [
+  'GAME TEST CHECKLIST RULE:',
+  '- The job carries a game test checklist (What changed / Agent checks / Owner checks). Run the repository\'s existing checks and captures for this change — its verify scopes, CI, or media captures — and record each required agent check\'s evidence with POST /api/test-checklist/evidence. Authenticate with the job token your session already carries in $GRU_JOB_TOKEN as the bearer and your lane token in the x-gru-lane-token header (from $GRU_LANE_TOKEN; do not read the instance config token), with JSON {"job_id": "<your job id>", "item_id": "<check id>", "head_sha": "<your lane\'s full HEAD sha>"} plus run_id for verify, media_id for capture, url for link, or note for note. GC binds the outcome from the recorded run; never build a second test runner or paste an unbound result.',
+  '- Owner-only checks are for the owner: never tick them, never record evidence for them. Never edit the checklist or its PR section — GC writes both; the owner waives an owner check with a recorded reason.',
+].join('\n');
+
+/**
  * The complete set of current rule blocks an assembled worker instruction
  * carries. Rendering and appending live here (one ordered list, one append
  * helper DERIVED from it) so briefings, re-briefs and follow-up directives

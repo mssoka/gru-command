@@ -167,6 +167,7 @@ import {
   probeReviewPolicy,
   repoRemote,
   runRuntimeReviewPreflight,
+  type ReviewLensModelProof,
 } from './dispatch/review-path.js';
 import { loadPerkinsPolicy } from './dispatch/perkins-review/policy.js';
 import type { NativeAgentTool, SpawnOptions } from './runtime/types.js';
@@ -225,12 +226,34 @@ async function reviewPreflightCheck(
   config: ReturnType<typeof loadConfig>,
   registry: RuntimeRegistry,
   repoPath: string,
+  repo: string = basename(repoPath),
 ): Promise<Awaited<ReturnType<typeof runRuntimeReviewPreflight>>> {
   let thinking: string | undefined;
+  let lensModels: readonly ReviewLensModelProof[] | undefined;
+  const gameReview = isGameRepo(config, repo);
   const preflight = await runRuntimeReviewPreflight(async () => {
-    const model = await registry.prepareReviewModel('perkins');
-    thinking = registry.reviewThinkingLevel('perkins');
-    return model;
+    if (!gameReview) {
+      // Software repositories keep today's perkins role resolution exactly.
+      const model = await registry.prepareReviewModel('perkins');
+      thinking = registry.reviewThinkingLevel('perkins');
+      return model;
+    }
+    // Game reviews resolve the reviewer profile by default (Slice 1 default
+    // claude-code/opus) plus any configured per-lens profile override. The
+    // lens pack comes from the pinned policy, never from repository files.
+    const policy = loadPerkinsPolicy();
+    const defaultProof = await registry.prepareReviewModelForProfile('reviewer', 'perkins');
+    const proofs: ReviewLensModelProof[] = [{ lens: null, ...defaultProof }];
+    for (const [lens, profile] of Object.entries(config.gameDev.lensProfiles ?? {}).sort(([left], [right]) => left.localeCompare(right))) {
+      if (!(policy.gamePack.fullLenses as readonly string[]).includes(lens)) {
+        throw new Error(`[game_dev] lens_profiles names lens "${lens}", which is not in this build's game review lens pack (${policy.gamePack.fullLenses.join(', ')})`);
+      }
+      const proof = await registry.prepareReviewModelForProfile(profile, 'perkins');
+      proofs.push({ lens, ...proof });
+    }
+    lensModels = proofs;
+    thinking = defaultProof.thinkingLevel;
+    return defaultProof.model;
   }, {
     'resource-integrity': () => {
       loadPerkinsPolicy();
@@ -248,7 +271,9 @@ async function reviewPreflightCheck(
     },
     'review-policy': () => probeReviewPolicy({ reviewEnabled: () => config.review.enabled }),
   });
-  const result = preflight.ok && thinking !== undefined ? { ...preflight, reviewThinkingLevel: thinking } : preflight;
+  const result = preflight.ok && thinking !== undefined
+    ? { ...preflight, reviewThinkingLevel: thinking, ...(lensModels === undefined ? {} : { lensModels }) }
+    : preflight;
   // Named, non-blocking advisory (issue #444): `[review] enabled = true`
   // with no Perkins App bundle means this round would run and then fail to
   // publish on a self-author 422. The route is deliberately unchanged (the
@@ -1686,7 +1711,8 @@ async function main(): Promise<number> {
     bus,
     reviewArtifactRoot: join(config.dataDir, 'reviews'),
     evidenceUploadsDir: join(config.dataDir, 'uploads'),
-    reviewPreflight: (input) => reviewPreflightCheck(config, registry, input.repoPath),
+    reviewPreflight: (input) => reviewPreflightCheck(config, registry, input.repoPath, input.repo),
+    repoModeFor: (repo) => (isGameRepo(config, repo) ? 'game' : 'software'),
     fallbackGate: {
       resolveReviewResources: workflowAuthority.resolveReviewResources,
       fixDirectiveSink: (directiveInput) => routeFixDirectiveToMinion({
@@ -2163,6 +2189,7 @@ async function main(): Promise<number> {
     config,
     ledger,
     worktrees: worktreeManager,
+    jobTokens,
     // A slim lane gets its setup back before its verification runs (#427);
     // the run's cancellation ends its setup.
     ensureReady: laneHooks.beforeVerification,
@@ -2784,6 +2811,7 @@ async function main(): Promise<number> {
         ledger,
         dataDir: config.dataDir,
         config: () => config.prMedia,
+        isGameRepo: (repo) => isGameRepo(config, repo),
         log: (level, msg, fields) => logger.log(level, msg, fields),
       }),
       log: (level, msg, fields) => logger.log(level, msg, fields),
