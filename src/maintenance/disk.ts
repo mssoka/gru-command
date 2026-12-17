@@ -17,7 +17,7 @@ import type { JobWorkerTurns } from '../runtime/pacing.js';
 import { normalizedManifestPath, processTableAsync, type ProcessTable, type WorktreeManager } from '../worktrees/manager.js';
 import { MANIFEST_PATH, parseWorktreeManifest } from '../worktrees/manifest.js';
 import { reclaimState, treeUsage } from '../worktrees/reclaim.js';
-import { durableSweepAckHoldWhileTreeStands } from '../worktrees/release-protection.js';
+import { durableSweepAckHoldWhileTreeStands, laneTreeStands } from '../worktrees/release-protection.js';
 import { ANSWER_KINDS, LAST_ACTIVITY_KINDS, SLIM_MIN_IDLE_MS } from '../worktrees/slimming.js';
 import type { ExpirableReviews, ExpiryService } from './expiry.js';
 
@@ -1820,11 +1820,16 @@ export class DiskService {
     if (this.opts.ledger.hasUnsettledVerificationRun(jobId)) return 'a verification run of the job has not settled';
     // This extra preservation promise belongs only to unattended cleanup of
     // the primary lane. Proposed/accepted steps and associated lanes retain
-    // their existing generic decision coverage below.
-    if (this.opts.mode === 'automatic' && lane.kind === 'job') {
+    // their existing generic decision coverage below. In automatic mode both
+    // sweep-ack guards are tree-aware: a missing tree is only reconciled and
+    // launches no removal, while every standing or partial tree stays held.
+    const automatic = this.opts.mode === 'automatic';
+    const treeStands = laneTreeStands(lane.path);
+    if (automatic && lane.kind === 'job') {
       const durable = durableSweepAckHoldWhileTreeStands(this.opts.ledger, job.id, lane.path);
       if (durable !== null) return `an active decision (${durable.id}) holds the job's lane release`;
     }
+    if (automatic && !treeStands) return null;
     const covering = this.opts.ledger.coveringDecision({ subject: `job:${jobId}`, signal: 'sweep-ack', basis: `status:${job.status}` });
     if (covering !== null) return `an active decision (${covering.id}) holds the job's lane release`;
     return null;

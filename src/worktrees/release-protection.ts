@@ -44,6 +44,14 @@ export function durableSweepAckHoldWhileTreeStands(
   jobId: string,
   treePath: string,
 ): DecisionRecord | null {
-  if (!existsSync(treePath)) return null;
+  if (!laneTreeStands(treePath)) return null;
   return durableSweepAckHold(ledger, jobId);
+}
+
+/** Whether the lane's checkout tree still stands. Unattended sweep-ack
+ * guards (the durable predicate and the generic newest-decision coverage
+ * query) are authoritative only while it does; a missing tree can only be
+ * reconciled, never removed. */
+export function laneTreeStands(treePath: string): boolean {
+  return existsSync(treePath);
 }

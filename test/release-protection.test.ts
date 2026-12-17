@@ -491,6 +491,67 @@ describe('durable sweep-ack release protection (synthetic effects)', () => {
     expect(held.every((jobId) => h.ledger.getWorktree(`lane-${jobId}`)?.status === 'active')).toBe(true);
   });
 
+  it('reconciles an already-missing tree under a newest bare hold with no expired monitor', async () => {
+    for (const surface of genericSurfaces) {
+      const h = fixture();
+      const hold = decision(h);
+      expect(covered(h)?.id).toBe(hold.id);
+      const standing = await attempt(h, 'planner');
+      expect(standing.allowed).toBe(false);
+      expect(standing.reason).toContain(hold.id);
+      const lanePath = join(h.dir, 'lane');
+      rmSync(lanePath, { recursive: true, force: true });
+      h.ledger.appendCustomEvent({
+        kind: 'worktree.removal-started', jobId: h.jobId,
+        payload: { id: h.laneId, path: lanePath, preserved: null, snapshot: null, discarded: null },
+      });
+      const result = await attempt(h, surface);
+      expect(result.allowed, surface).toBe(true);
+      if (surface === 'planner') {
+        expect(h.effects).toEqual([]);
+        continue;
+      }
+      expect(h.effects).toEqual([expect.objectContaining({ worktreeId: h.laneId, requireReleaseProofs: true })]);
+      expect(h.ledger.getWorktree(h.laneId)?.status).toBe('swept');
+      if (surface === 'housekeeping' || surface === 'reclaim') {
+        expect(diskSteps(h)).toMatchObject([{ step: 'release', outcome: 'done' }]);
+      }
+      expect(hold.id).not.toBe('');
+    }
+    const h = fixture();
+    const hold = decision(h);
+    expect(covered(h)?.id).toBe(hold.id);
+    const lanePath = join(h.dir, 'lane');
+    rmSync(lanePath, { recursive: true, force: true });
+    h.ledger.appendCustomEvent({
+      kind: 'worktree.removal-started', jobId: h.jobId,
+      payload: { id: h.laneId, path: lanePath, preserved: null, snapshot: null, discarded: null },
+    });
+    const response = await direct(h, { job_id: h.jobId, by: 'silas', rule_id: 'sweep-ack' });
+    expect(response.status).toBe(200);
+    expect(h.effects).toEqual([expect.objectContaining({ worktreeId: h.laneId })]);
+    expect(h.ledger.getWorktree(h.laneId)?.status).toBe('swept');
+    expect(receipts(h)).toHaveLength(1);
+  });
+
+  it('a newer superseded marker does not end a durable sweep-ack hold; only clearDecision does', async () => {
+    const h = fixture();
+    const hold = decision(h);
+    const marker = h.ledger.recordDecision({
+      subject: `job:${h.jobId}`, decision: 'superseded', covers: ['sweep-ack'],
+      basisFingerprint: 'status:merged', reason: 'synthetic replacement marker', by: 'owner',
+    });
+    expect(marker.decision).toBe('superseded');
+    expect(marker.clearedAt).toBeNull();
+    expect(durableSweepAckHold(h.ledger, h.jobId)?.id).toBe(hold.id);
+    const planned = await plan(h);
+    expect(planned.calls).toEqual([]);
+    expect(planned.reasons.join(' ')).toContain(hold.id);
+    expect((await attempt(h, 'ops')).allowed).toBe(false);
+    h.ledger.clearDecision({ id: hold.id, by: 'owner', reason: 'synthetic explicit clearance' });
+    expect(durableSweepAckHold(h.ledger, h.jobId)).toBeNull();
+  });
+
   it('reconciles an already-missing tree despite a later durable hold at every unattended surface', async () => {
     for (const surface of genericSurfaces) {
       const h = fixture();

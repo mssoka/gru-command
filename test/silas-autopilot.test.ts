@@ -3224,7 +3224,7 @@ describe('R2-H1 decision holds cover sweep-ack and delivered-pr-register', () =>
       wave: waveStub(),
       registry: {} as never,
       worktrees: {
-        listWorktrees: () => [{ id: job.id, jobId: job.id, kind: 'job', status: 'active', branch: 'gru/x', path: '/tmp/x' }],
+        listWorktrees: () => [{ id: job.id, jobId: job.id, kind: 'job', status: 'active', branch: 'gru/x', path: process.cwd() }],
         release: async () => {
           released = true;
           return { status: 'swept', preserved: null, branch: 'none', freshHead: 'a'.repeat(40) };

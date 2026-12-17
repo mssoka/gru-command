@@ -1879,8 +1879,10 @@ again, so a lane made right after a reclaim does not start another.
      child's lane);
    - the lane's release is not paused;
    - no active `sweep-ack` decision holds it, including an uncleared
-     no-recheck `hold` whose newer monitoring decision has expired (a lane
-     whose tree is already gone is reconciled without removing anything);
+     no-recheck `hold` whose newer monitoring decision has expired (only
+     `clearDecision` on that hold ends it — a `superseded` marker does not;
+     a lane whose tree is already gone is reconciled without removing
+     anything);
    - no process is rooted in it (one listing per pass). A listing that could not
      read the processes' working directories releases nothing: the lane waits
      for a later pass, with nothing copied and no refusal held against it.

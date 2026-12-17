@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { GruCommandConfig } from '../src/config.js';
 import { EventBus } from '../src/events/bus.js';
+import { createSilasAutopilotOps } from '../src/dispatch/silas-autopilot-ops.js';
 import { DispatchService } from '../src/dispatch/service.js';
 import type { WorktreePort } from '../src/dispatch/worktree-port.js';
 import { LedgerApi, type WorktreeRecord } from '../src/ledger/api.js';
@@ -13,6 +14,7 @@ import { LedgerDb } from '../src/ledger/db.js';
 import { PacingGate } from '../src/runtime/pacing.js';
 import { WorktreeManager } from '../src/worktrees/manager.js';
 import { createWorktreeServer } from '../src/worktrees/server.js';
+import { nativeSeams } from './helpers/silas-native-seams.js';
 
 // The release path and both manager locks are real. Custody and the actual
 // destructive effect are replaced only in this file: there is no Git repo,
@@ -121,6 +123,13 @@ function addMaskedHold(h: Fixture, basis = 'status:merged') {
   const hold = h.ledger.recordDecision({ ...common, reason: 'Synthetic durable hold' });
   h.ledger.recordDecision({ ...common, reason: 'Synthetic expired monitor', recheckAt: PAST });
   expect(h.ledger.coveringDecision({ subject: common.subject, signal: 'sweep-ack', basis })).toBeNull();
+  return hold;
+}
+
+function addBareHold(h: Fixture, basis = 'status:merged') {
+  const common = { subject: `job:${h.jobId}`, decision: 'hold' as const, covers: ['sweep-ack'], basisFingerprint: basis, by: 'owner' as const };
+  const hold = h.ledger.recordDecision({ ...common, reason: 'Synthetic bare durable hold' });
+  expect(h.ledger.coveringDecision({ subject: common.subject, signal: 'sweep-ack', basis })?.id).toBe(hold.id);
   return hold;
 }
 
@@ -336,12 +345,26 @@ describe('durable sweep-ack at the manager removal boundary', () => {
     expect(flipFailed).toBe(true);
     expect(h.ledger.getWorktree(h.laneId)?.status).toBe('active');
     expect(h.ledger.latestEventByPayloadField('worktree.removal-started', 'id', h.laneId)).not.toBeNull();
-    const hold = addMaskedHold(h);
-    // Retry through a named unattended surface (direct Silas release): its
-    // precheck must permit the missing-tree reconciliation instead of
-    // refusing the later hold, and the manager launches no second removal.
-    const retry = await direct(h, { job_id: h.jobId, by: 'silas', rule_id: 'sweep-ack' });
-    expect(retry.status).toBe(200);
+    const hold = addBareHold(h);
+    // Retry through a named unattended surface (Silas ops release with its
+    // real final decision-hold boundary and the real manager): a newest bare
+    // hold must permit missing-tree reconciliation instead of refusing, and
+    // the manager launches no second removal.
+    const ops = createSilasAutopilotOps({
+      ...nativeSeams,
+      ledger: h.ledger,
+      wave: {
+        assertWriterAdmissible: () => {},
+        clearLaneForWriter: async () => undefined,
+        requestReview: async () => { throw new Error('unexpected review'); },
+      },
+      registry: {} as never,
+      worktrees: h.manager as unknown as WorktreePort,
+      dispatch: { recordPr: () => ({ prUrl: null }) },
+      gh: { listPullsForHead: async () => [] },
+      resolveRemote: () => null,
+    });
+    await ops.releaseLane({ jobId: h.jobId, ruleId: 'sweep-ack' });
     expect(h.effects).toEqual(['async']);
     expect(h.ledger.getWorktree(h.laneId)?.status).toBe('swept');
     expect(h.ledger.latestEventByPayloadField('worktree.reconciled', 'id', h.laneId)).not.toBeNull();

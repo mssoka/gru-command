@@ -56,7 +56,7 @@ import type { LogLevel } from '../logger.js';
 import { MAX_RELEASES_PER_PASS, RELEASE_RETRY_MS } from '../maintenance/disk.js';
 import { ANSWER_KINDS } from '../worktrees/slimming.js';
 import { sweepPausedKind } from '../worktrees/sweep-card.js';
-import { durableSweepAckHold, durableSweepAckHoldWhileTreeStands } from '../worktrees/release-protection.js';
+import { durableSweepAckHold, durableSweepAckHoldWhileTreeStands, laneTreeStands } from '../worktrees/release-protection.js';
 import { AUTOPILOT_DECISION_EVENT, AUTOPILOT_SOURCE, SILAS_AUTOPILOT_RULE_IDS, type SilasAutopilotRuleId } from './silas-rules.js';
 import type { PreservationReference } from './silas-preservation-reference.js';
 import {
@@ -943,6 +943,7 @@ function planSweepAck(row: ReleaseEligibleRow, ledger: AutopilotLedger): Verdict
   // monitoring decision has re-opened the ordinary coverage query. A lane
   // whose tree is already gone is only reconciled, never removed.
   const lane = ledger.listWorktrees({ jobId: job.id }).find((candidate) => candidate.kind === 'job' && candidate.status !== 'swept');
+  const treeGone = lane !== undefined && !laneTreeStands(lane.path);
   const durable = lane === undefined
     ? durableSweepAckHold(ledger, job.id)
     : durableSweepAckHoldWhileTreeStands(ledger, job.id, lane.path);
@@ -950,8 +951,10 @@ function planSweepAck(row: ReleaseEligibleRow, ledger: AutopilotLedger): Verdict
   // Issue #243 R2-H1: a valid decision-memory hold covers the terminal lane
   // exactly like every other family's row. The terminality check above is
   // why this family cannot use the shared `fencesHold` (which refuses every
-  // terminal status); it queries coverage directly.
-  const covered = decisionHold(ledger, row.jobId, sweepAckHold(job));
+  // terminal status); it queries coverage directly. A missing tree is only
+  // reconciled without removal, so neither the durable nor the generic
+  // sweep-ack guard blocks it.
+  const covered = treeGone ? null : decisionHold(ledger, row.jobId, sweepAckHold(job));
   if (covered !== null) return refuse(covered);
   // Releasing a paused lane again would copy its untracked files again and
   // replace the card that asks about it.

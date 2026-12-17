@@ -985,9 +985,12 @@ equals the current basis, and its `recheck_at` is null or in the future.
 A changed basis OR a passed recheck re-opens the subject — suppression
 never outlives its evidence. Only the NEWEST active decision listing the
 signal is the candidate: when it fails, the subject re-opens even if an
-older, broader hold on the same subject still matches — a replacement
-hold should mark its predecessor `superseded` or clear it. The scan is
-exhaustive for the subject (pages past any listing window).
+older, broader hold on the same subject still matches. A replacement hold
+should clear its predecessor with `clearDecision`: rows are immutable, so
+recording a newer decision row (including a `superseded` marker) does not
+stamp the predecessor's `cleared_at` and does not end an older no-recheck
+sweep-ack `hold`. The scan is exhaustive for the subject (pages past any
+listing window).
 
 **Primary-lane preservation:** unattended release independently checks for
 any uncleared, no-recheck `hold` covering `sweep-ack` for the actual terminal
@@ -997,13 +1000,16 @@ preparation, the manager rechecks immediately before starting removal. A hold
 recorded during preparation therefore wins; a hold recorded after removal starts
 does not undo the completed removal. When the lane's tree is already gone, the
 unattended checks let the release reach the manager's missing-tree
-reconciliation instead of refusing: that path records the completed removal
-and launches no removal, while the hold stays authoritative whenever a tree
-still exists. Failed-dispatch rollback carries a terminal-aware unattended
-intent: a job that becomes terminal while dispatch waits and matches such a
-hold is preserved, while nonterminal rollback is unchanged. Temporary
-decisions, explicit operator releases, and owner-controlled reclaim retain
-their prior controls.
+reconciliation instead of refusing: both the durable hold check and the
+generic newest-decision `sweep-ack` coverage query are tree-aware there, that
+path records the completed removal and launches no removal, and the hold
+stays authoritative whenever a tree still exists. Only `clearDecision` on the
+predecessor row ends a durable no-recheck hold; a newer decision row, including
+`decision: 'superseded'`, does not. Failed-dispatch rollback carries a
+terminal-aware unattended intent: a job that becomes terminal while dispatch
+waits and matches such a hold is preserved, while nonterminal rollback is
+unchanged. Temporary decisions, explicit operator releases, and
+owner-controlled reclaim retain their prior controls.
 
 **Writes** go through `LedgerApi` (`recordDecision`, `clearDecision`,
 each appending a `decision.recorded` / `decision.cleared` event in the
