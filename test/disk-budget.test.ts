@@ -1180,7 +1180,7 @@ describe('disk budget, automatic (#427 PR 3)', () => {
     expect(steps(h).map((step) => [step.step, step.lane, step.outcome])).toEqual([['release', 'job-old', 'done']]);
     const [row] = open(h, DISK_FULL_KIND);
     expect(row?.detail).toContain(`GC uses 38.0 GB under ${h.dataDir}, over its 30.0 GB budget`);
-    expect(row?.detail).toContain('GC\'s usage by category: lanes 3.0 GB, review artifacts 0 B, preserve copies 0 B, onboarding probes 0 B, the ledger database 35.0 GB, logs 0 B, plan pictures 0 B, other files under data_dir 0 B.');
+    expect(row?.detail).toContain('GC\'s usage by category: lanes 3.0 GB, review artifacts 0 B, preserve copies 0 B, onboarding probes 0 B, the ledger database 35.0 GB, logs 0 B, plan pictures and uploads 0 B, other files under data_dir 0 B.');
     expect(row?.detail).toContain('Largest live lanes: job-busy (job, job job-busy, disk-app) 3.0 GB.');
     expect(row?.detail).not.toContain('job-old');
   });
@@ -2337,7 +2337,7 @@ describe('nothing to free, and the budget off (#427 PR 3)', () => {
       expect(producerResolvedBy(DISK_FULL_KIND)).not.toBeNull();
       expect(ownerAttentionFor(DISK_FULL_KIND)).toBe('owner-forbidden');
       expect(row.detail).toContain(`GC uses 36.0 GB under ${h.dataDir}, over its 30.0 GB budget ([worktrees] disk_budget_gb).`);
-      expect(row.detail).toContain('GC\'s usage by category: lanes 7.0 GB, review artifacts 0 B, preserve copies 0 B, onboarding probes 0 B, the ledger database 29.0 GB, logs 0 B, plan pictures 0 B, other files under data_dir 0 B.');
+      expect(row.detail).toContain('GC\'s usage by category: lanes 7.0 GB, review artifacts 0 B, preserve copies 0 B, onboarding probes 0 B, the ledger database 29.0 GB, logs 0 B, plan pictures and uploads 0 B, other files under data_dir 0 B.');
       expect(row.detail).toContain('Largest live lanes: job-busy-b (job, job job-busy-b, disk-app) 4.0 GB; job-busy-a (job, job job-busy-a, disk-app) 3.0 GB.');
       expect(row.detail).toContain('On the disk, things that are not GC\'s use 364.0 GB (500.0 GB in all, 100.0 GB free).');
       expect(row.detail).toContain('Nothing GC can free losslessly remains');

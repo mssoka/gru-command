@@ -9,6 +9,7 @@ import {
   type BuildPlan,
 } from './blueprint-doc.js';
 import { buildOrderLines, markdownWithoutHeadings } from './build-plan.js';
+import type { PlanPicture } from './pictures.js';
 
 /**
  * Notes on the Blueprint (#693 phase 4, docs/PLAN-ROOM.md "Notes"). The owner
@@ -23,14 +24,50 @@ import { buildOrderLines, markdownWithoutHeadings } from './build-plan.js';
  * what the plan's view shows. It is pure, so the page imports it too.
  */
 
-export const PLAN_NOTE_PARTS = ['section', 'requirement', 'assumption', 'idea', 'build', 'heist'] as const;
+export const PLAN_NOTE_PARTS = ['section', 'requirement', 'assumption', 'idea', 'build', 'heist', 'picture'] as const;
 /** What a note is on: one of the six sections, a requirement by id, one of
  * Margo's assumptions or an idea for later, by key, the build plan as a
- * whole or its order (`build`, key `build`), or one heist of it, by key. */
+ * whole or its order (`build`, key `build`), one heist of it, by key, or a
+ * picture of Margo's at one version (`picture`, keyed by its slug). */
 export type PlanNotePart = (typeof PLAN_NOTE_PARTS)[number];
 
 /** The key of the one `build` part: the build plan. */
 export const PLAN_NOTE_BUILD_KEY = 'build';
+
+
+/** The three reactions to a picture, offered under it in the large view. */
+export const PLAN_PICTURE_REACTIONS = ['like', 'not', 'change'] as const;
+/** `like`: "Yes, like this"; `not`: "Not this"; `change`: the owner pins a
+ * numbered spot and writes what should change there. */
+export type PlanPictureReaction = (typeof PLAN_PICTURE_REACTIONS)[number];
+
+/** Where on a picture a change was pinned: fractions of its width and
+ * height from the top-left (0 to 1), and the number the spot keeps for that
+ * picture version. */
+export interface PlanPictureSpot {
+  readonly x: number;
+  readonly y: number;
+  readonly number: number;
+}
+
+/** What a picture note is on: the version of the picture the owner saw, the
+ * reaction, and the numbered spot for `change`. */
+export interface PlanPictureNoteOn {
+  readonly version: number;
+  readonly reaction: PlanPictureReaction;
+  readonly spot: PlanPictureSpot | null;
+}
+
+/** The words a `like` or `not` reaction stands for; a `change` note carries
+ * the owner's own line. */
+export const PLAN_PICTURE_REACTION_TEXT: Readonly<Record<'like' | 'not', string>> = {
+  like: 'Yes, like this.',
+  not: 'Not this.',
+};
+
+export function isPictureNoteOn(on: { readonly part: string; readonly picture?: PlanPictureNoteOn | null }): on is { readonly part: 'picture'; readonly picture: PlanPictureNoteOn } {
+  return on.part === 'picture' && on.picture !== undefined && on.picture !== null;
+}
 
 /** Where a note can sit: a part of the Blueprint, or a card waiting for the
  * owner (`card`, keyed by the card's key). Only a Research result sits on a
@@ -81,6 +118,8 @@ export interface PlanNoteOn {
   readonly occurrence: number | null;
   /** The version the owner was reading: the latest when the note was added. */
   readonly revision: number;
+  /** Present exactly for a note on a picture (`part: 'picture'`). */
+  readonly picture?: PlanPictureNoteOn;
 }
 
 /** How Margo closed a note. */
@@ -166,6 +205,7 @@ export function notePartText(doc: BlueprintDocument, part: PlanNotePart, key: st
       const heist = doc.build?.heists.find((candidate) => candidate.key === key);
       return heist === undefined ? undefined : heistShown(heist);
     }
+    case 'picture': return undefined;
   }
 }
 
@@ -243,6 +283,7 @@ function wordsStillThere(doc: BlueprintDocument, part: PlanNotePart, words: stri
       case 'idea': return doc.ideas.map((idea) => idea.key);
       case 'build': return doc.build === null ? [] : [PLAN_NOTE_BUILD_KEY];
       case 'heist': return doc.build?.heists.map((heist) => heist.key) ?? [];
+      case 'picture': return [];
     }
   })();
   return keys.some((key) => {
@@ -286,9 +327,10 @@ export function quoteStarts(text: string, quote: string): readonly number[] {
 /** Where a note sits as the owner and Margo read its name: `the section
  * "What done looks like"`, `requirement R3`, `the assumption "sync"`, `the
  * idea for later "dark-mode"`, `the build plan`, `the heist "quick-add" of
- * the build plan`, or, for a Research result on a waiting card, `the card
- * "Where does the list live?"` with the card's question as it was asked. */
-export function notePartName(part: PlanNoteAnchor, key: string, quote: string | null = null): string {
+ * the build plan`, `the picture "home", version 2`, or, for a Research
+ * result on a waiting card, `the card "Where does the list live?"` with the
+ * card's question as it was asked. */
+export function notePartName(part: PlanNoteAnchor, key: string, detail: string | number | null | undefined = null): string {
   switch (part) {
     case 'section': return isSectionKey(key) ? `the section "${BLUEPRINT_SECTION_TITLES[key]}"` : `the section "${key}"`;
     case 'requirement': return `requirement ${key}`;
@@ -296,7 +338,8 @@ export function notePartName(part: PlanNoteAnchor, key: string, quote: string | 
     case 'idea': return `the idea for later "${key}"`;
     case 'build': return 'the build plan';
     case 'heist': return `the heist "${key}" of the build plan`;
-    case 'card': return `the card "${quote ?? key}"`;
+    case 'picture': return `the picture "${key}"${typeof detail === 'number' ? `, version ${detail}` : ''}`;
+    case 'card': return `the card "${typeof detail === 'string' ? detail : key}"`;
   }
 }
 
@@ -312,12 +355,24 @@ export function noteOnName(on: Pick<PlanNoteOn, 'part' | 'key' | 'quote'>): stri
  * `part-gone`. A note on a part as a whole is `here` while the part is. A
  * note on a card is `here`: what became of the card is told from the
  * card itself. */
-export function noteStillThere(doc: BlueprintDocument | null, on: PlanNoteOn): 'here' | 'words-gone' | 'part-gone' {
+export function noteStillThere(doc: BlueprintDocument | null, on: PlanNoteOn, pictures?: readonly Pick<PlanPicture, 'key' | 'version'>[]): 'here' | 'words-gone' | 'part-gone' {
   if (on.part === 'card') return 'here';
+  if (on.part === 'picture') {
+    if (pictures === undefined) return 'here';
+    const version = on.picture?.version;
+    return pictures.some((picture) => picture.key === on.key && picture.version === version) ? 'here' : 'part-gone';
+  }
   const text = doc === null ? undefined : notePartText(doc, on.part, on.key);
   if (text === undefined) return 'part-gone';
   if (on.quote === null) return 'here';
   return text !== null && text.includes(on.quote) ? 'here' : 'words-gone';
+}
+
+/** The words of a picture as GC read them out: its title, description and
+ * the drawing's own words in reading order, one string (data, quoted in
+ * Margo's prompt and named in the tray). */
+export function pictureNoteWords(picture: Pick<PlanPicture, 'title' | 'description' | 'reads'>): string {
+  return [picture.title, picture.description, ...picture.reads].join('\n');
 }
 
 export const PLAN_NOTE_EVENT_KINDS = [
@@ -388,6 +443,33 @@ function researchOf(event: PlanNoteEvent, from: PlanNoteFrom, value: unknown): P
   return { run: field(event, value as Raw, 'run') };
 }
 
+function whole(event: PlanNoteEvent, raw: Raw, name: string, min: number): number {
+  const value = raw[name];
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < min) throw new PlanNoteEventError(event.seq, `has no whole "${name}"`);
+  return value;
+}
+
+function pictureOnOf(event: PlanNoteEvent, value: unknown): PlanPictureNoteOn {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) throw new PlanNoteEventError(event.seq, 'has no "picture" on');
+  const raw = value as Raw;
+  const version = count(event, raw, 'version');
+  const reaction = oneOf(event, raw, 'reaction', PLAN_PICTURE_REACTIONS);
+  const spotValue = raw['spot'];
+  let spot: PlanPictureSpot | null;
+  if (spotValue === null) spot = null;
+  else if (typeof spotValue === 'object' && !Array.isArray(spotValue)) {
+    const spotRaw = spotValue as Raw;
+    const x = spotRaw['x'];
+    const y = spotRaw['y'];
+    if (typeof x !== 'number' || !Number.isFinite(x) || x < 0 || x > 1 || typeof y !== 'number' || !Number.isFinite(y) || y < 0 || y > 1) {
+      throw new PlanNoteEventError(event.seq, 'has an invalid picture spot');
+    }
+    spot = { x, y, number: count(event, spotRaw, 'number') };
+  } else throw new PlanNoteEventError(event.seq, 'has an invalid picture spot');
+  if ((reaction === 'change') !== (spot !== null)) throw new PlanNoteEventError(event.seq, 'has a picture spot that does not fit its reaction');
+  return { version, reaction, spot };
+}
+
 function onOf(event: PlanNoteEvent, value: unknown, from: PlanNoteFrom): PlanNoteOn {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) throw new PlanNoteEventError(event.seq, 'has no "on"');
   const raw = value as Raw;
@@ -397,6 +479,17 @@ function onOf(event: PlanNoteEvent, value: unknown, from: PlanNoteFrom): PlanNot
     if (from !== 'research') throw new PlanNoteEventError(event.seq, `puts a note from ${from} on a card`);
     return { part, key: field(event, raw, 'key'), quote: field(event, raw, 'quote'), occurrence: null, revision: count(event, raw, 'revision') };
   }
+  if (part === 'picture') {
+    const quote = nullable(event, raw, 'quote');
+    if (quote !== null) throw new PlanNoteEventError(event.seq, 'has a picture note with words quoted');
+    if (raw['occurrence'] !== null && raw['occurrence'] !== undefined) throw new PlanNoteEventError(event.seq, 'has a picture note with an occurrence');
+    return {
+      part, key: field(event, raw, 'key'), quote: null, occurrence: null,
+      revision: whole(event, raw, 'revision', 0),
+      picture: pictureOnOf(event, raw['picture']),
+    };
+  }
+  if (raw['picture'] !== undefined && raw['picture'] !== null) throw new PlanNoteEventError(event.seq, 'has a picture on a note that is not on a picture');
   const quote = nullable(event, raw, 'quote');
   return {
     part,

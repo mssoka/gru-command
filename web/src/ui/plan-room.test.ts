@@ -193,6 +193,7 @@ function harness(options: { path?: string | null; mountDeck?: PlanDeckMount; sto
       return { message, turn: { state: 'thinking' as const, partial: '' } };
     }),
     retry: vi.fn(async () => ({ state: 'queued' as const, partial: '' })),
+    mediaMessage: vi.fn(async (): Promise<Blob> => new Blob([new Uint8Array([1])], { type: 'image/png' })),
     // The build view as a GC with no build plan to hand over sends it.
     build: vi.fn(async (planId: string): Promise<PlanBuildJson> => ({
       planId, revision: views.get(planId)?.blueprint?.revision ?? 0, shape: null, sha256: null, repo: null, holds: [], limits: [], heists: [], dropped: [],
@@ -550,6 +551,30 @@ describe('the Plan room page', () => {
     await h.settle();
     expect(input.value).toBe('One more thing');
     expect(h.text('.plan-talk__status')).toBe('Not sent: this plan is archived');
+    // A non-JSON 502 is said in plain words, never its HTTP status.
+    h.client.say.mockRejectedValueOnce(new PlanClientError('plan_failed', 'The request failed (502).', 502));
+    h.$<HTMLFormElement>('#plan-compose').requestSubmit();
+    await h.settle();
+    expect(input.value).toBe('One more thing');
+    expect(h.text('.plan-talk__status')).toBe('Not sent: GC had a problem. Try again.');
+  });
+
+  it('shows the owner\'s picture bubble from GC\'s copy and says plainly when it cannot be shown', async () => {
+    vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:test/media');
+    vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined);
+    const h = harness();
+    h.conversations.get(PLAN)!.push({
+      ...msg(4, 'owner', 'Here it is.'),
+      media: { kind: 'picture', mediaType: 'image/png', bytes: 1, name: 'shelf.png', width: null, height: null, addedBy: 'owner', at: 't' },
+    });
+    await h.view.start();
+    await h.settle();
+    const bubble = [...h.root.querySelectorAll<HTMLElement>('#plan-log .plan-msg--owner')].at(-1)!;
+    const image = bubble.querySelector<HTMLImageElement>('.plan-msg__media img')!;
+    expect([image.alt, image.getAttribute('src')]).toEqual(['The picture you sent: shelf.png', 'blob:test/media']);
+    expect(h.client.mediaMessage).toHaveBeenCalledWith(PLAN, 4);
+    image.dispatchEvent(new Event('error'));
+    expect(bubble.querySelector('.plan-msg__media-gone')!.textContent).toBe('This picture could not be shown.');
   });
 
   it('leaves the Enter that confirms an input method\'s word to the input method', async () => {
@@ -2237,7 +2262,7 @@ describe('the build in the Plan room', () => {
     withAgreed(h);
     h.client.build.mockRejectedValueOnce(new PlanClientError('plan_failed', 'GC could not read the build ledger.', 500));
     await h.view.start();
-    expect([h.text('#plan-turn'), drawn.at(-1)!.blueprint?.revision, drawn.at(-1)!.buildError]).toEqual(['ready', 3, 'GC could not read the build ledger.']);
+    expect([h.text('#plan-turn'), drawn.at(-1)!.blueprint?.revision, drawn.at(-1)!.buildError]).toEqual(['ready', 3, 'GC had a problem. Try again.']);
     h.client.build.mockResolvedValueOnce(buildRead());
     const reads = h.client.build.mock.calls.length;
     drawn.at(-1)!.actions.readBuildAgain!();

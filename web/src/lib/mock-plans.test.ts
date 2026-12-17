@@ -583,6 +583,95 @@ describe('the mock planner (#693)', () => {
     expect(await refusal()).toEqual([409, `plan "${planId}" has 40 open notes, as many as a plan holds at once: there is room again once Margo closes some`]);
   });
 
+  it('takes picture reactions into the tray with numbered pins, sends them, and closes them as GC does', async () => {
+    const planId = await startPlan();
+    await call('POST', `/api/plans/${planId}/messages`, { text: 'A household app that knows what is in the pantry.' });
+    await expect.poll(async () => (await call<Conversation>('GET', `/api/plans/${planId}/messages`)).turn.state, { timeout: 5_000 }).toBe('idle');
+    await call('POST', '/__plan-pictures');
+    interface View { readonly blueprint: { readonly revision: number }; readonly notes: readonly { readonly id: string; readonly text: string; readonly on: Record<string, unknown>; readonly status: string; readonly closing: { readonly how: string; readonly reply: string } | null }[] }
+    const view = (): Promise<View> => call<View>('GET', `/api/plans/${planId}`);
+    const revision = (await view()).blueprint.revision;
+    const added = await call<{ note: { id: string; on: Record<string, unknown> } }>('POST', `/api/plans/${planId}/notes`, {
+      text: 'Yes, like this.', on: { part: 'picture', key: 'pantry-home', quote: null, occurrence: null, revision, picture: { version: 1, reaction: 'like', spot: null } },
+    });
+    expect(added.note).toMatchObject({ id: 'N1', on: { part: 'picture', key: 'pantry-home', picture: { version: 1, reaction: 'like', spot: null } } });
+    const one = await call<{ note: { id: string; on: { picture: { spot: { number: number } } } } }>('POST', `/api/plans/${planId}/notes`, {
+      text: 'Make this bigger.', on: { part: 'picture', key: 'pantry-home', quote: null, occurrence: null, revision, picture: { version: 1, reaction: 'change', spot: { x: 0.25, y: 0.75 } } },
+    });
+    const two = await call<{ note: { id: string; on: { picture: { spot: { number: number } } } } }>('POST', `/api/plans/${planId}/notes`, {
+      text: 'Move this.', on: { part: 'picture', key: 'pantry-home', quote: null, occurrence: null, revision, picture: { version: 1, reaction: 'change', spot: { x: 0.5, y: 0.5 } } },
+    });
+    expect([one.note.id, one.note.on.picture.spot.number, two.note.id, two.note.on.picture.spot.number]).toEqual(['N2', 1, 'N3', 2]);
+    const bad = await fetch(`${base}/api/plans/${planId}/notes`, {
+      method: 'POST', headers: { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ text: 'No.', on: { part: 'picture', key: 'pantry-home', quote: null, occurrence: null, revision, picture: { version: 1, reaction: 'like', spot: null } } }),
+    });
+    expect([bad.status, (await bad.json() as { error: string }).error]).toEqual([400, 'plan_invalid']);
+    await call('POST', `/api/plans/${planId}/notes/send`, {});
+    await expect.poll(async () => (await call<Conversation>('GET', `/api/plans/${planId}/messages`)).turn.state, { timeout: 5_000 }).toBe('idle');
+    expect((await view()).notes.map((note) => [note.id, note.status, note.closing?.how])).toEqual([['N1', 'replied', 'reply'], ['N2', 'replied', 'reply'], ['N3', 'replied', 'reply']]);
+    expect((await view()).notes[0]?.closing?.reply).toBe('I read your reaction to the picture and answered in the conversation.');
+  });
+
+  it('takes an owner picture or clip on a message, stores it as GC\'s copy, serves it back, and refuses bad or archived files', async () => {
+    const planId = await startPlan();
+    const png = Buffer.from(MOCK_STILL_BASE64, 'base64');
+    const sent = await call<{ message: { id: number; body: string; media: Record<string, unknown> } }>('POST', `/api/plans/${planId}/messages`, {
+      text: 'Look at this shelf.', media: { content_base64: MOCK_STILL_BASE64, name: 'shelf.png' },
+    });
+    expect(sent.message).toMatchObject({
+      body: 'Look at this shelf.',
+      media: { kind: 'picture', mediaType: 'image/png', bytes: png.length, name: 'shelf.png', addedBy: 'owner', at: expect.any(String) },
+    });
+    const listed = await call<{ messages: readonly { id: number; media?: Record<string, unknown> }[] }>('GET', `/api/plans/${planId}/messages`);
+    expect(listed.messages[0]?.media).toEqual(sent.message.media);
+    const media = await fetch(`${base}/api/plans/${planId}/messages/${sent.message.id}/media`, { headers: { authorization: `Bearer ${TOKEN}` } });
+    expect([media.status, media.headers.get('content-type'), media.headers.get('content-security-policy')]).toEqual([200, 'image/png', "default-src 'none'; sandbox"]);
+    expect(Buffer.from(await media.arrayBuffer()).equals(png)).toBe(true);
+    const clip = await call<{ message: { media: Record<string, unknown> } }>('POST', `/api/plans/${planId}/messages`, {
+      media: { content_base64: MOCK_CLIP_BASE64, name: 'walk.webm' },
+    });
+    expect(clip.message.media).toMatchObject({ kind: 'clip', mediaType: 'video/webm', name: 'walk.webm', addedBy: 'owner' });
+    const missing = await fetch(`${base}/api/plans/${planId}/messages/999/media`, { headers: { authorization: `Bearer ${TOKEN}` } });
+    expect([missing.status, (await missing.json() as { error: string }).error]).toEqual([410, 'media_gone']);
+    const bad = await fetch(`${base}/api/plans/${planId}/messages`, {
+      method: 'POST', headers: { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ text: 'x', media: { content_base64: Buffer.from('<svg/>').toString('base64') } }),
+    });
+    expect([bad.status, (await bad.json() as { error: string }).error]).toEqual([415, 'media_unsupported']);
+    await call('POST', `/api/plans/${planId}/archive`);
+    const archived = await fetch(`${base}/api/plans/${planId}/messages`, {
+      method: 'POST', headers: { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ text: 'Late.', media: { content_base64: MOCK_STILL_BASE64 } }),
+    });
+    expect([archived.status, (await archived.json() as { error: string }).error]).toEqual([409, 'plan_archived']);
+  });
+
+  it('does not spend a spot number on a refused picture note (the tray is checked first)', async () => {
+    const planId = await startPlan();
+    await call('POST', `/api/plans/${planId}/messages`, { text: 'A household app that knows what is in the pantry.' });
+    await expect.poll(async () => (await call<Conversation>('GET', `/api/plans/${planId}/messages`)).turn.state, { timeout: 5_000 }).toBe('idle');
+    await call('POST', '/__plan-pictures');
+    interface View { readonly blueprint: { readonly revision: number } }
+    const revision = (await call<View>('GET', `/api/plans/${planId}`)).blueprint.revision;
+    const addSection = (): Promise<Response> => fetch(`${base}/api/plans/${planId}/notes`, {
+      method: 'POST', headers: { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ text: 'A note.', on: { part: 'section', key: 'who', quote: null, occurrence: null, revision } }),
+    });
+    for (let index = 0; index < 20; index += 1) expect((await addSection()).status).toBe(201);
+    const spot = (): Promise<Response> => fetch(`${base}/api/plans/${planId}/notes`, {
+      method: 'POST', headers: { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ text: 'Spot.', on: { part: 'picture', key: 'pantry-home', quote: null, occurrence: null, revision, picture: { version: 1, reaction: 'change', spot: { x: 0.5, y: 0.5 } } } }),
+    });
+    const refused = await spot();
+    expect([refused.status, ((await refused.json()) as { error: string }).error]).toEqual([409, 'notes_full']);
+    await call('POST', `/api/plans/${planId}/notes/N1/withdraw`, {});
+    const taken = await call<{ note: { on: { picture: { spot: { number: number } } } } }>('POST', `/api/plans/${planId}/notes`, {
+      text: 'Spot.', on: { part: 'picture', key: 'pantry-home', quote: null, occurrence: null, revision, picture: { version: 1, reaction: 'change', spot: { x: 0.5, y: 0.5 } } },
+    });
+    expect(taken.note.on.picture.spot.number).toBe(1);
+  });
+
   it('carries Research as GC does: the exact question, pages read, facts and sources, queries after, sorting into the tray, and Pi without search', async () => {
     const planId = await startPlan();
     await call('POST', `/api/plans/${planId}/messages`, { text: 'A household app that knows what is in the pantry.' });

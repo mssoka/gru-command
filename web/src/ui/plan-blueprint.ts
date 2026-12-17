@@ -279,6 +279,10 @@ export interface PlanBlueprintHost {
    * the first (Waiting on you's "2 notes to send"). False when none waits,
    * or the sections' part keeps no notes. */
   showNotes(): boolean;
+  /** The sections: back to the latest version, this note in view in the
+   * owner's notes, with the focus on it (a pin marker leads here). False
+   * when the notes hold no such note. */
+  showNote(id: string): boolean;
 }
 
 /** What the sections show, as they tell the host (`BLUEPRINT_READING_EVENT`),
@@ -466,6 +470,9 @@ export function mountPlanBlueprint(root: HTMLElement, parts: PlanBlueprintParts 
     showNotes(): boolean {
       return sectionsPart?.showNotes?.() ?? false;
     },
+    showNote(id: string): boolean {
+      return sectionsPart?.showNote?.(id) ?? false;
+    },
     showFlow(): boolean {
       // The deck's way here: the plan as it stands now.
       if (reading.kind !== 'latest') sectionsPart?.showLatest?.();
@@ -640,6 +647,7 @@ function blockOfNote(target: Pick<NoteTarget, 'part' | 'key'>): BlueprintBlockKe
     case 'idea': return 'parked';
     case 'build':
     case 'heist': return 'build';
+    case 'picture': return 'decisions';
   }
 }
 
@@ -889,6 +897,10 @@ class SectionsPart implements BlueprintPartHandle {
     }, {
       cardQuestion: (key) => this.view?.questions.find((question) => question.key === key && question.status !== 'withdrawn')?.card.question,
       show: (how, key) => this.showClosedBy(how, key),
+    }, (place, refs, label) => {
+      const figure = this.view?.figure;
+      if (figure === undefined) throw new Error('a picture note is drawn with the page that has pictures');
+      return figure(place, refs, label);
     });
     this.bar = new SelectionBar(
       (node) => this.notablePart(node),
@@ -923,7 +935,7 @@ class SectionsPart implements BlueprintPartHandle {
     this.view = view;
     const latest = view.blueprint.revision;
     if (this.shown !== null && this.shown >= latest) this.shown = null;
-    this.tray.update(view.notes, view.plan.status === 'planning', view.unreadableNotes ?? 0);
+    this.tray.update(view.notes, view.plan.status === 'planning', view.unreadableNotes ?? 0, view.pictures ?? []);
     // A note being written follows Margo to her new version.
     if (this.noteForm !== null) this.follow(this.noteForm);
     const from = this.drawingOf(view);
