@@ -437,7 +437,8 @@ describe('GitLab merge request CI evidence through the round freeze', () => {
     world.answer = () => json(mrBody(world, {}, { status: 'failed' }));
     const second = await roundFor(world, 'job-two-rounds');
     expect(second.outcome.round.id).not.toBe(first.roundId);
-    expect(world.calls).toHaveLength(2);
+    // The failed pipeline's jobs are read once for their failure_reason.
+    expect(world.calls).toHaveLength(3);
     expect(second.gitlabEvents).toHaveLength(2);
     const [firstEvent, secondEvent] = second.gitlabEvents;
     expect(firstEvent!.roundId).toBe(first.roundId);

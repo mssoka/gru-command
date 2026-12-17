@@ -228,7 +228,40 @@ export type PlanBuildDroppedJson = BuildDropped;
  * hand it over, typed by the one shape the server exports. `status` is what
  * each heist is now; a GC from before the status function sends none, and
  * the page then knows only what was approved. */
-export type PlanBuildJson = BuildView;
+export type PlanBuildJson = Omit<BuildView, 'newRepository'> & { readonly newRepository?: PlanNewRepositoryJson | null };
+
+/** The step GC is on while it creates a plan's repository. */
+export type PlanRepoStep = 'check' | 'folder' | 'commit' | 'remote' | 'private' | 'push' | 'config' | 'manage';
+
+export interface PlanNewRepositoryJson {
+  /** A name from the plan's, for the page's field. */
+  readonly suggested: string;
+  /** Under way now, in GC's memory. */
+  readonly creating: { readonly approvalId: string; readonly name: string; readonly host: string; readonly step: PlanRepoStep; readonly startedAt: string } | null;
+  /** The newest try that failed, while the plan has no repository. */
+  /** `stays`: GC made it on the host before the step failed; what stays
+   * there, and how to finish or delete it. */
+  readonly failure: { readonly approvalId: string; readonly name: string; readonly host: string; readonly step: string; readonly words: string; readonly stays?: string | null; readonly failedAt: string } | null;
+  readonly created: {
+    readonly approvalId: string; readonly name: string; readonly host: string; readonly account: string; readonly url: string; readonly createdAt: string;
+    /** The host said CI can't run there: why and what to do; null when it didn't. */
+    readonly ci: string | null;
+  } | null;
+}
+
+/** `GET /api/plans/:id/build/repository`: whether GC can create the plan's
+ * repository under a name, before the press. Only reads. */
+export interface PlanRepoCheckJson {
+  readonly name: string;
+  readonly host: string | null;
+  readonly kind: 'github' | 'gitlab' | null;
+  readonly account: string | null;
+  /** Every host GC could use; more than one when the owner picks. */
+  readonly hosts: readonly { readonly host: string; readonly kind: 'github' | 'gitlab'; readonly account: string | null; readonly problem: string | null }[];
+  readonly ready: boolean;
+  /** One line: what the press does, or why it can't. */
+  readonly words: string;
+}
 
 /** A heist an approval handed over, with its pipeline entry's state. */
 export type PlanHandedOverJson = HandedOver;
@@ -242,6 +275,8 @@ export interface PlanBuildApproveInput {
   readonly sha256: string;
   readonly selected: readonly string[];
   readonly blueprintFile: boolean;
+  /** The repository GC creates first, for a plan that has none. */
+  readonly repository?: { readonly name: string; readonly host: string };
 }
 
 /** A managed repository a new plan can be tied to. */
@@ -465,7 +500,15 @@ export class PlanClient {
       sha256: input.sha256,
       selected: input.selected,
       blueprintFile: input.blueprintFile,
+      ...(input.repository === undefined ? {} : { repository: { name: input.repository.name, host: input.repository.host } }),
     });
+  }
+
+  /** Before the press, only reading: whether GC can create the plan's
+   * repository as `name`, on `host` or the one it would choose. */
+  async checkRepository(planId: string, name: string, host: string | null): Promise<PlanRepoCheckJson> {
+    const query = new URLSearchParams({ name, ...(host === null ? {} : { host }) });
+    return (await this.request<{ check: PlanRepoCheckJson }>('GET', `/${encodeURIComponent(planId)}/build/repository?${query.toString()}`)).check;
   }
 
   async repositories(): Promise<readonly PlanRepositoryJson[]> {

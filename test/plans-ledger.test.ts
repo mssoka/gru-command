@@ -1526,7 +1526,7 @@ describe('plans: the Blueprint document', () => {
     const role = readFileSync(join(import.meta.dirname, '..', 'roles', 'margo.md'), 'utf-8');
     const example = /```json\n([\s\S]*?)\n```/u.exec(role)?.[1];
     expect(example).toBeDefined();
-    const parsed = parseBlueprintDocument(JSON.parse(example!), { previous: null, cards: [{ key: 'data-storage', status: 'open' }, { key: 'sign-in', status: 'answered' }] });
+    const parsed = parseBlueprintDocument(JSON.parse(example!), { previous: null, cards: [{ key: 'data-storage', status: 'open' }, { key: 'sign-in', status: 'answered' }], setUpFirst: false });
     expect(parsed.flow?.steps.map((step) => step.kind)).toEqual(['start', 'step', 'step', 'decision', 'step', 'step', 'end']);
     expect(parsed.requirements.map((requirement) => requirement.id)).toEqual(['R1', 'R2', 'R3']);
   });

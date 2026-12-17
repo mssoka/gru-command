@@ -326,6 +326,8 @@ import {
   type PlanHelperRun,
   type PlanResearchRun,
   type PlanMark,
+  type PlanRepoCreated,
+  type PlanRepoFailed,
   type PlanMessage,
   type PlanNote,
   type PlannerRead,
@@ -335,8 +337,10 @@ import {
   type PlanView,
   planBuildApprovalOf,
   planHandOversOf,
+  planRepoCreatedOf,
+  planRepoFailedOf,
 } from './plans.js';
-import type { PlanBuildSource } from '../plans/build-slice.js';
+import { setUpHeistKey, type PlanBuildSource, type PlanSetUp, type PlanSetUpBefore } from '../plans/build-slice.js';
 import { BlueprintDocumentError, echo, parseBlueprintDocument, type BlueprintDocument } from '../plans/blueprint-doc.js';
 import {
   challengeReaders,
@@ -14965,6 +14969,7 @@ export class LedgerApi {
           previous: current?.format === 2 ? current.document : null,
           cards: selectQuestions(this.db, id),
           openNotes: this.planNotes(id).filter((note) => note.status === 'sent').map((note) => note.id),
+          setUpFirst: this.planSetUp(id).needed,
           pinPictures: (listed) => pinFigure(listed, this.planPictures(id)),
         });
       } catch (error) {
@@ -15009,7 +15014,153 @@ export class LedgerApi {
       const known = knew.answers[question.key];
       return known === undefined ? [] : [{ key: question.key, status: 'answered' as const, card: question.card, answer: known.answer, note: known.note }];
     });
-    return { planId: id, planName: plan.name, revision, document: blueprint.document, decisions, pictures: this.planPictures(id).map(pictureWords) };
+    const setUp = this.planSetUp(id);
+    return { planId: id, planName: plan.name, revision, document: blueprint.document, decisions, pictures: this.planPictures(id).map(pictureWords), setUp: setUp.needed, ...(setUp.before === null ? {} : { setUpBefore: setUp.before }) };
+  }
+
+  /**
+   * Whether the plan's next version starts by setting its repository up
+   * (#693 phase 3, docs/PLAN-ROOM.md, "A plan without a repository"): while
+   * it has none, and while the one GC made for it has no merged set-up
+   * heist. Each approved hand-over's set-up heist is the one first heist of
+   * the version it handed over; once one is merged the plan is an ordinary
+   * plan. Otherwise `before` says what became of the last one handed over,
+   * when it can't set the repository up any more. Only a job marked
+   * `merged` ends it; a job marked `done` (closed without a merge) counts
+   * with dropped.
+   */
+  planSetUp(id: string): PlanSetUp {
+    const plan = this.requirePlan(id);
+    if (plan.repo === null) return { needed: true, before: null };
+    if (this.planRepoCreation(id) === null) return { needed: false, before: null };
+    let before: PlanSetUpBefore | null = null;
+    // Oldest first: the last set-up handed over says why it still stands.
+    const rows = this.db.prepare(
+      "SELECT ts, payload FROM events WHERE kind = 'plan.build-approved' AND json_extract(payload, '$.planId') = ? ORDER BY seq",
+    ).all(id) as Row[];
+    for (const row of rows) {
+      const payload = JSON.parse(str(row.payload)) as unknown;
+      const approval = planBuildApprovalOf(payload, str(row.ts));
+      const blueprint = this.getPlanBlueprint(id, approval.revision);
+      if (blueprint.format !== 2) continue;
+      const key = setUpHeistKey({ setUp: true, document: blueprint.document });
+      if (key === null) continue;
+      const entry = planHandOversOf(payload).find((item) => item.key === key && item.approvalId === approval.approvalId);
+      if (entry === undefined) continue;
+      const entryRow = this.getPipelineEntry(entry.entryId);
+      if (entryRow === null) continue;
+      const job = entryRow.jobId === null ? null : this.getJob(entryRow.jobId);
+      // Only an observed merge ends it: `done` is a decision (closed without
+      // a merge), so the rule stands and says the set-up did not happen.
+      if (job?.status === 'merged') return { needed: false, before: null };
+      before = entryRow.state === 'failed' ? 'failed' : entryRow.state === 'cancelled' || job?.status === 'binned' || job?.status === 'done' ? 'dropped' : null;
+    }
+    return { needed: true, before };
+  }
+
+  /**
+   * GC created the plan's repository, inside the owner's approval
+   * `approvalId` (#693 phase 3): `plans.repo` and the `plan.repo-created`
+   * event together. The same name again is the record already made; a plan
+   * tied to another repository is refused.
+   */
+  recordPlanRepoCreated(input: Omit<PlanRepoCreated, 'createdAt'>, now = nowIso()): PlanRepoCreated {
+    return this.transaction(() => {
+      const plan = this.requireOpenPlan(input.planId);
+      const before = this.planRepoCreation(input.planId);
+      if (plan.repo !== null) {
+        if (plan.repo === input.name && before !== null && before.name === input.name) return before;
+        throw new PlanError('plan_invalid', `plan "${plan.name}" is built in ${plan.repo} already`);
+      }
+      this.db.prepare('UPDATE plans SET repo = ?, updated_at = ? WHERE id = ?').run(input.name, now, input.planId);
+      const payload = {
+        planId: input.planId, approvalId: input.approvalId, name: input.name, host: input.host, account: input.account,
+        url: input.url, commit: input.commit, backup: input.backup, ci: input.ci,
+      };
+      const event = this.appendEvent({ kind: 'plan.repo-created', payload });
+      return planRepoCreatedOf(payload, event.ts);
+    });
+  }
+
+  /** The plan GC created repository `name` for, while that plan's set-up
+   * heist is not merged (#693): onboarding starts no second set-up beside
+   * it. Null for any other repository. */
+  planSettingUp(name: string): { readonly planId: string; readonly planName: string } | null {
+    const row = this.db.prepare(
+      "SELECT payload FROM events WHERE kind = 'plan.repo-created' AND json_extract(payload, '$.name') = ? ORDER BY seq DESC LIMIT 1",
+    ).get(name) as Row | undefined;
+    if (row === undefined) return null;
+    const planId = (JSON.parse(str(row.payload)) as { readonly planId?: unknown }).planId;
+    if (typeof planId !== 'string') return null;
+    const plan = selectPlan(this.db, planId);
+    if (plan === null || plan.repo !== name || !this.planSetUp(planId).needed) return null;
+    return { planId, planName: plan.name };
+  }
+
+  /** The repository GC created for a plan, or null. */
+  planRepoCreation(id: string): PlanRepoCreated | null {
+    const row = this.db.prepare(
+      "SELECT ts, payload FROM events WHERE kind = 'plan.repo-created' AND json_extract(payload, '$.planId') = ? ORDER BY seq DESC LIMIT 1",
+    ).get(id) as Row | undefined;
+    return row === undefined ? null : planRepoCreatedOf(JSON.parse(str(row.payload)) as unknown, str(row.ts));
+  }
+
+  /** Each named plan's created repository, in one read: absent for a plan GC
+   * created none for. */
+  planRepoCreationsOf(ids: readonly string[]): ReadonlyMap<string, PlanRepoCreated> {
+    const wanted = new Set(ids);
+    const out = new Map<string, PlanRepoCreated>();
+    if (wanted.size === 0) return out;
+    const rows = this.db.prepare(
+      `SELECT e.ts, e.payload FROM events e JOIN (SELECT MAX(seq) AS seq FROM events WHERE kind = 'plan.repo-created'
+        GROUP BY json_extract(payload, '$.planId')) newest ON newest.seq = e.seq`,
+    ).all() as Row[];
+    for (const row of rows) {
+      const payload = JSON.parse(str(row.payload)) as unknown;
+      const created = planRepoCreatedOf(payload, str(row.ts));
+      if (wanted.has(created.planId)) out.set(created.planId, created);
+    }
+    return out;
+  }
+
+  /** GC could not create a plan's repository: nothing was handed over. */
+  recordPlanRepoFailed(input: Omit<PlanRepoFailed, 'failedAt' | 'stays'> & { readonly stays?: string | null }): PlanRepoFailed {
+    return this.transaction(() => {
+      this.requirePlan(input.planId);
+      const payload = { planId: input.planId, approvalId: input.approvalId, name: input.name, host: input.host, step: input.step, words: input.words, stays: input.stays ?? null };
+      const event = this.appendEvent({ kind: 'plan.repo-failed', payload });
+      return planRepoFailedOf(payload, event.ts);
+    });
+  }
+
+  /** The newest failure to create a plan's repository, while the plan has
+   * none; null once one is created. */
+  latestPlanRepoFailure(id: string): PlanRepoFailed | null {
+    const plan = this.requirePlan(id);
+    if (plan.repo !== null) return null;
+    const row = this.db.prepare(
+      "SELECT ts, payload FROM events WHERE kind = 'plan.repo-failed' AND json_extract(payload, '$.planId') = ? ORDER BY seq DESC LIMIT 1",
+    ).get(id) as Row | undefined;
+    return row === undefined ? null : planRepoFailedOf(JSON.parse(str(row.payload)) as unknown, str(row.ts));
+  }
+
+  /** Each named plan's newest repository-creation failure, in one read:
+   * absent for a plan that has a repository or no failure. */
+  latestPlanRepoFailuresOf(ids: readonly string[]): ReadonlyMap<string, PlanRepoFailed> {
+    const wanted = new Set(ids);
+    const out = new Map<string, PlanRepoFailed>();
+    if (wanted.size === 0) return out;
+    const rows = this.db.prepare(
+      `SELECT e.ts, e.payload FROM events e
+       JOIN (SELECT MAX(seq) AS seq FROM events WHERE kind = 'plan.repo-failed'
+         GROUP BY json_extract(payload, '$.planId')) newest ON newest.seq = e.seq
+       JOIN plans p ON p.id = json_extract(e.payload, '$.planId') AND p.repo IS NULL`,
+    ).all() as Row[];
+    for (const row of rows) {
+      const failure = planRepoFailedOf(JSON.parse(str(row.payload)) as unknown, str(row.ts));
+      if (wanted.has(failure.planId)) out.set(failure.planId, failure);
+    }
+    return out;
   }
 
   /** Record an approval of a plan's build with the hand-overs it leaves
@@ -15027,7 +15178,7 @@ export class LedgerApi {
       const payload = {
         approvalId: input.approvalId, planId: input.planId, revision: input.revision, sha256: input.sha256,
         selected: [...input.selected], moved: [...input.moved], cancelled: [...input.cancelled], blueprintFile: input.blueprintFile, repo: input.repo, after: input.after,
-        handOvers: input.handOvers.map((item) => ({ key: item.key, title: item.title, entryId: item.entryId, identity: item.identity, prerequisites: [...item.prerequisites], approvalId: item.approvalId })),
+        handOvers: input.handOvers.map((item) => ({ key: item.key, title: item.title, entryId: item.entryId, identity: item.identity, prerequisites: [...item.prerequisites], ...(item.takeOut === true ? { takeOut: true } : {}), approvalId: item.approvalId })),
       };
       planHandOversOf(payload);
       const event = this.appendEvent({ kind: 'plan.build-approved', payload });

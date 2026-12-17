@@ -820,35 +820,58 @@ body with `readApproveBody`, reads its own build view into the rules' facts
 with `buildFactsOf` (the page reads the view it receives with the same
 function), and takes what the approval hands over, moves, cancels and
 refuses from `approvalEffect`; `build-handoff.ts` only joins that to the
-entries GC holds. A heist that started has no tick, and the route refuses
-one by name ("Shared list has started, so it is built as the version you
-approved: untick it."); one the pipeline is starting right now is "GC is
-starting Shared list right now: look again in a moment.", and one that
-started while intake read the plan is "Shared list changed in the queue a
-moment ago: read the plan again, then approve." The page, the mock and
-"Where this stands" all read the rules, so they never disagree. What waits
-on a heist this version dropped moves with its cancel; when that heist
+entries GC holds. A started heist gets a follow-up that waits for it: the
+route takes its tick, the new entry waits on the started entry's merge
+(`builtOn` names the newest live started entry of that heist), and a
+second change to a waiting follow-up replaces the follow-up, its changes
+still listed from the base. A follow-up whose base died reads `failed`;
+ticking it again cancels the waiting follow-up and hands over against the
+next live started base, or fresh when there is none. One the pipeline is
+starting right now is "GC is starting Shared list right now: look again in
+a moment.", and one that started while intake read the plan is "Shared
+list changed in the queue a moment ago: read the plan again, then
+approve." The page, the mock and "Where this stands" all read the rules,
+so they never disagree. What waits on a heist this version dropped moves
+with its cancel, or onto the take-out when one is ticked; when a heist
 can't be ticked now, Approve waits and says why, never asking for a tick
 the page can't give: "Charlie part waits on Bravo part, which this
 approval cancels, so Charlie part has to go again too, and it can't yet.
 Charlie part: Waits for Alpha part, which is built as version 1 reads
-it." `test/plans-build-property.test.ts` holds the page's use of the rules
-to the real route over random plans with holds and limits, seeded and
-named in each failure: what the page lets be pressed the route takes, it
-hands over, moves, starts and cancels what the page said, never a started
-heist twice, and says each entry's state as the pipeline has it.
+it." A dropped heist that started has a tick of its own, **Take it out**:
+off by default, never ticked by "all", and the route hands over a
+GC-written take-out heist (`plan.take-out.<key>`) waiting on that base to
+merge. `test/plans-build-property.test.ts` holds the page's use of the
+rules to the real route over random plans with holds and limits, seeded
+and named in each failure (seed 104 is a started heist's follow-up):
+what the page lets be pressed the route takes, it hands over, moves,
+starts and cancels what the page said, never more than one started entry
+and one waiting follow-up of a heist, and says each entry's state as the
+pipeline has it.
 
 - **Ticks.** Each heist not yet handed over as it reads now has one, beside
   its status, never in its place: "Build it" (never "now": the column and
   the reason say when), "Build the new version" (changed since it was
-  approved, not started) and "Try it again" (it stopped: a new minion
-  starts it from the beginning). The first two start ticked; "Try it
-  again" is the owner's choice. A heist that started has no tick: it is
-  built as the version it was approved in reads, and its card says so ("It
-  is built as version 3 reads it."). The boxes are drawn in the page's ink
-  and card colours, in both themes and in forced colours. Unticking one
-  unticks what waits on it, and Approve says so before it is pressed. The
-  button then says "Approve 3 of 5".
+  approved, not started), "Try it again" (it stopped: a new minion starts
+  it from the beginning, or, when it changes work that started, changes
+  that work), "Make the change once it's merged" (started work, not merged
+  yet) or "Make the change" (started work already merged, or a change to a
+  waiting follow-up on a merged base). The first two and the started
+  change start ticked; "Try it again" is the owner's choice.
+  The boxes are drawn in the page's ink and card colours, in both themes
+  and in forced colours. Unticking one unticks what waits on it, and
+  Approve says so before it is pressed. The button then says "Approve 3 of
+  5".
+- **Changes since the owner approved it.** A heist with a newer version
+  has its changes on the card, cut at a word ("Changed since you approved
+  it: 2 things"), and whole in its panel, in the owner's words ("R3 now
+  says Adding takes one scan. (before: Adding takes typing.)", "A new
+  step: …: …", "It no longer builds R3 (before: …)"). GC's status clause
+  stands beside the note ("Being built as version 3 read it; version 4
+  changes it: ticking it queues the change"), on the card as in the panel;
+  a failed follow-up keeps its version pair beside the try-again words.
+  The route compares the current entry's frozen briefing with the version's;
+  the minion's briefing compares its base with the newest, one list;
+  neither ever carries the owner's notes.
 - **The owner's choices stay** while the page is open: what they unticked,
   the panel they opened and what they typed to Margo, across reads and
   another plan and back. Where one can't hold (Margo changed a heist they
@@ -865,18 +888,39 @@ heist twice, and says each entry's state as the pipeline has it.
   heist has no tick but says why: "Waits on your answer."
 - **No longer in the plan**: a heist approved before that this version
   dropped, said under the waves; the next approval cancels it if it has not
-  started. One with a pull request ready says so, with the link: "merge it
-  to keep the work, or close it to let it go".
+  started. One that started gets **Take it out** — off by default, never
+  ticked by "all" — with the heists that still wait on it or build the same
+  requirements named beside it. A running one (working, with Perkins or
+  merging) says it finishes first and is taken out after; to stop it now
+  instead, ask Gru (there is no stop control on this page). While the tick
+  is off it says "Unticked, it stays as built."; ticked, that line goes.
+  A take-out under way shows its progress from the status' `changed` line
+  ("…; version 2's take-out follows once this is merged", "Merged as
+  version 1 read it; version 2's take-out is queued"), and once merged the
+  dropped heist leaves the view and the page. Over Approve, the take-out
+  has a sentence of its own: "GC takes Sync out of pantry-pal." Once a
+  take-out is under way, no second one is offered, and a stale press of it
+  says it is already being taken out, with the way to read the plan again.
+  One with a pull request ready says so, with the link: "merge it to keep
+  the work, or close it to let it go".
 - **Why it waits.** While nothing can be approved, the button is off and
   says why under it: "Margo is working on the plan. Approve once she has
   finished, so what you approve is what you read.", "Pantry Pal has no
-  repository yet, so its build can't start.", "Tick at least one heist to
-  approve it." While a note the owner sent waits for Margo (GC's build
+  repository yet, so its build can't start." (a GC that does not create
+  one), "Tick at least one heist to approve it.", and when GC sends a
+  status it can't read: "GC can't tell how this build stands: ask Gru to
+  look into it." That unreadable status is shown as a coral alert (its
+  `lines`), every card reads as unknown rather than "Approved", and
+  Approve waits. While a note the owner sent waits for Margo (GC's build
   view lists it in `notesWaiting`), it says GC's own refusal before the
   press, "Margo has not closed your note N1 on the heist "quick-add" of
   the build plan yet: approve once she has, so the plan you approve takes
   it in.", with **Go to your note** (or **Go to your notes**), which puts
   the first one in view in the owner's notes with the focus on it.
+- **Its new repository**, for a plan without one: the name, GC's sentence,
+  the host when there are several, the steps while GC works, and a failure
+  with **Use another name**, while Approve says **Try again** ("A plan
+  without a repository").
 - **Refusals.** Every refusal of the route is shown beside the button in
   its own words, with the next step where there is one: "The build plan
   below is the newest version now: read it, then approve it." for a newer
@@ -889,7 +933,10 @@ heist twice, and says each entry's state as the pipeline has it.
   sends nothing, and the ticks are locked meanwhile.
 - **Words this page doesn't know.** A handover or state GC sends that the
   page doesn't know says "GC says something this page doesn't know: reload
-  it." on the card and over Approve: never green, never a throw.
+  it." on the card and over Approve: never green, never a throw. A read of
+  the build that fails with no owner-facing detail (a 500 fallback, or no
+  answer at all) says "GC did not answer. Check the connection and try
+  again." with Try again, never an HTTP code.
 
 After approving, Approve says what happened in the route's words: "The
 build plan for Pantry Pal was approved. GC queued 5 heists: 2 can start
@@ -921,10 +968,17 @@ Keyboard, screen reader, text at 200%, dark mode, forced colours and
 reduced motion are as in "How it works". The mock (`web/mock/plans.ts`)
 answers `GET /build` and approve as GC does, by the same rules and in the
 route's words (a bad body, a repeat, a stale press), with test controls under
-`/__plan-build-*` for repositories, statuses, handovers, dropped heists,
-limits and refusals. It refuses a status no build can be in (409, with
-why): only a heist whose prerequisites are all merged has started or
-stopped, and a merged heist stays merged.
+`/__plan-build-*` for repositories, statuses, handovers, changes, dropped
+heists, take-out progress, limits, unreadable status, refusals and the
+set-up card's CI reason (`/__plan-build-ci?reason=`), and
+`/__plan-new-repo` (`slow`, `ci=off`), `/__plan-new-repo-fail` and
+`/__plan-new-repo-taken` for a plan without a repository. It
+mirrors the route past one simple approval: a base entry and its
+follow-up, their paired status words and merge count, a take-out waiting
+on its base and leaving once merged, the follow-up and take-out limit
+words, and `: ticking it queues the change` on started work. It refuses a
+status no build can be in (409, with why): only a heist whose prerequisites
+are all merged has started or stopped, and a merged heist stays merged.
 
 ## Notes
 
@@ -1774,11 +1828,13 @@ hold for any caller, not only for the routes):
 
 The owner approves a plan's build on the Plan page, which sends `POST
 /api/plans/:id/build/approve` (`src/plans/build-handoff.ts`) with the body
-`{surface: "plan-room", revision, sha256, selected, blueprintFile}`: the
-Blueprint version they read, the sha256 of its build plan as `GET
+`{surface: "plan-room", revision, sha256, selected, blueprintFile,
+repository?}`: the Blueprint version they read, the sha256 of its build plan as `GET
 /api/plans/:id/build` gives it, the keys of the heists they ticked (none is
-allowed when only the copy in the repository needs refreshing), and whether
-GC puts a copy of the plan in the repository. One approval covers every
+allowed when only the copy in the repository needs refreshing), whether
+GC puts a copy of the plan in the repository, and for a plan without one
+the repository GC creates (`{name, host}`, "A plan without a
+repository"). One approval covers every
 wave: a heist that waits on others is queued at once and starts only when
 they are merged. Ticking fewer heists holds the rest back for a later
 approval.
@@ -1821,20 +1877,30 @@ entry (from the newest approval that handed it over):
   a minion gets (its heist, requirements, steps, decisions, How it is
   built, what it waits on), not only the heist's own words;
 - `changed`: handed over as it read before, and not started: approving it
-  cancels that entry and queues this version in its place;
+  cancels that entry and queues this version in its place (or, when a
+  started entry is its base, replaces the waiting follow-up with a new one
+  built on that base);
 - `started`: handed over as it read before, and its minion has started: it
   finishes as approved, and approving it queues this version as a
-  follow-up;
-- `failed`: its entry failed, was cancelled or its job binned: approving it
-  hands it over again.
+  follow-up waiting for the started base to merge (at once when it is
+  merged already);
+- `failed`: its entry failed, was cancelled or its job binned, or it is a
+  follow-up whose base died: approving it cancels the waiting follow-up
+  and hands over against the next live started entry, or fresh when there
+  is none.
 
-`moves` lists the heists whose not-started entries wait on the entry an
-approval of this heist replaces: they move onto the new one in the same
-approval, so nothing waits for an entry that will never come. `dropped`
-lists heists an earlier version had, not started, that this one does not:
-the next approval cancels them. `blueprintFile` gives the copy's path and
-whether the copy in the repository is current. A changed heist the owner
-does not tick keeps its place in the queue.
+Each heist also gives its newest live started entry as `base` (job and
+id), its `changes` from the current entry's frozen briefing to this
+version (the owner's lines; empty when none), and `moves`: the heists whose
+not-started entries wait on any of its entries, so a change of started
+work moves them onto the follow-up too, as a changed or failed one moves
+them onto its new entry. `dropped` lists heists an earlier version had:
+not started, the next approval cancels them; started, they get a take-out
+tick (`takeOut` true once one is under way), their `moves` and the
+`sameWork` heists of this version that build a requirement they built.
+`blueprintFile` gives the copy's path and whether the copy in the
+repository is current. A changed heist the owner does not tick keeps its
+place in the queue.
 
 **What GC checks**, in this order, each refused in plain words (409 unless
 said):
@@ -1842,7 +1908,9 @@ said):
 1. The body (`400 plan_invalid`), then the surface (403).
 2. No planner turn runs (`planner_working`); the plan is not archived
    (`plan_archived`); it has a repository GC manages now
-   (`build_no_repository`).
+   (`build_no_repository`), or names the one GC creates for it ("Pantry
+   Pal has no repository yet: name it on the Plan page, and GC creates it
+   when you approve."; "A plan without a repository").
 3. Two approvals of one plan run one after the other. One that arrives
    while another goes through is refused once that one has: "Another
    approval of Pantry Pal went through a moment ago: read the plan again,
@@ -1863,12 +1931,13 @@ said):
    plan yet: approve once she has, so the plan you approve takes it in."
    The view lists them in `notesWaiting`; a note still in the tray holds
    nothing.
-7. The ticks name heists of the version (`400 plan_invalid`), none already
-   handed over as it reads now, and every heist a ticked or moving one
-   waits on is ticked too or handed over as it reads now
-   (`build_selection`: "Live updates waits on Shared list: tick Shared list
-   too, or approve it first."). A heist that would wait on what this
-   approval replaces, and reads otherwise now, must be ticked too.
+7. The ticks name heists of the version, or a take-out of a dropped heist
+   that started and has none yet (`400 plan_invalid`), none already handed
+   over as it reads now, and every heist a ticked or moving one waits on is
+   ticked too or handed over as it reads now (`build_selection`: "Live
+   updates waits on Shared list: tick Shared list too, or approve it
+   first."). A heist that would wait on what this approval replaces, and
+   reads otherwise now, must be ticked too.
 8. Nothing holds a ticked or moving heist (`build_held`, with `holds` and
    `limits`): an open question or an answer newer than the version, in the
    Blueprint page's words, or a limit (below).
@@ -1886,7 +1955,13 @@ said):
 
 Then GC reads, renders and measures everything first: intake previews the
 version as a `plan` source and freezes its records of the approval, every
-briefing in them, and what the plan keeps of each heist. Then it writes
+briefing in them, and what the plan keeps of each heist. A follow-up's
+briefing carries its changes from the base and its prerequisite on the
+base; a take-out's carries the work it removes, its built slice and what
+to keep; `approvalLimits` measures both with their `builtOn` base, so a
+change that pushes a briefing past the heist limit is held back with what
+the owner can do ("Leave its change unticked, so it stays as it was
+built, …"). Then it writes
 it all in one ledger transaction, with no pipeline pass inside it
 (`PipelineService.atomically`). Between the preview, the records and the
 write GC lets the service do other work, so even the largest approval
@@ -1923,8 +1998,10 @@ approval sent again then goes through once; nothing is left for GC to do
 later. Sending the same approval again after some of
 its heists failed hands those over again, says so ("Shared list goes
 again: the earlier hand-over failed or was cancelled."), and moves what
-waited on them. What happens to a heist after its minion has started stays
-with the pipeline.
+waited on them. A follow-up whose base died is not a replay: ticking it
+again cancels the waiting follow-up and hands it over against the next
+base or fresh. What happens to a heist after its minion has started stays
+with the pipeline; a change after that is a follow-up.
 
 **What intake receives** (`src/plans/build-slice.ts`). The capture is the
 agreed version in parts, each the exact JSON of one part: a requirement
@@ -1941,7 +2018,12 @@ language, on either runtime.
 **What a minion receives.** Each heist's briefing carries only its slice of
 the plan: its requirements, the steps of How it works that build them, the
 decisions and assumptions behind those steps, How it is built, and what it
-waits on and why. Calls for the whole plan go to every heist: an answer or
+waits on and why. A follow-up adds `followUp`: its built version, the
+changes from the base (never the owner's notes), and the policy to check
+first that the earlier work is there, change it rather than build it
+again, and say so if it is gone. A take-out carries `takeOut`: the built
+slice it removes, what to keep, and the same check-first policy. Calls for
+the whole plan go to every heist: an answer or
 assumption no step of any slice names, and an assumption about no built
 requirement; one about a requirement goes with the heists that build it.
 An answer goes to every heist one of whose steps names it, so Margo names
@@ -2022,6 +2104,217 @@ keeps). The build view and the next approval read only that event and
 those entries' rows, so they take as long after 500 approvals as after 5,
 and `GET /build` lists the newest 20 approvals.
 
+### A plan without a repository
+
+A plan may start with no repository (`repo` is null): Margo plans the
+project, and GC creates the repository when the owner approves its build
+(`src/plans/new-repo.ts`). Only that approval creates one, through the
+same route and `surface` as any approval; Margo, Gru and the minions can't.
+
+**The build plan starts with its set-up.** A plan without a repository
+(or whose repository GC created, until a set-up heist is merged) must start
+with exactly one heist that waits on nothing and builds no requirement:
+it sets the new repository up. Every other heist waits on it, directly or
+through another. GC checks this shape when Margo writes the Blueprint and
+before the press; a plan that doesn't hold to it has every heist held by
+the `setup` limit: "Pantry Pal's repository is new, so one heist sets it
+up first (how it is tested, a first test and CI) and every other heist
+waits on it: now Shared list and Barcode scanning wait on nothing." Margo
+reads it and redraws the build plan. When a set-up heist was handed over
+and failed, or was dropped (cancelled, its job discarded, or closed
+without a merge), before it was merged, the rule stands and says so:
+"Pantry Pal's repository isn't set up yet: the heist that set it up failed
+before it was merged, so one heist sets it up first …". Once one is
+merged the plan is an ordinary plan: no `setup` hold, every heist builds a
+requirement, and no heist gets the set-up briefing. Its title is GC's,
+"Set up the repository", whatever the owner names the repository; Margo's
+write is refused with any other. The owner sees an ordinary first card,
+which says what it does. Its briefing is GC's (`SET_UP_SCOPE` in
+`src/plans/build-slice.ts`): write `.gru-command/worktree.toml`
+(`[[setup]]` and `[verify] full`), a first test that command runs, and the
+CI file for the host (`.github/workflows/` or `.gitlab-ci.yml`), in the
+language and tools "How it is built" chooses. Its acceptance is GC's
+too, so intake takes it although it maps no requirement, and its
+verification asks for CI green on its own pull request. The copy of the
+Blueprint waits on it like every other heist.
+Onboarding's automatic scan leaves a repository GC created for a plan
+alone: its first heist sets it up. Onboarding the owner asks for is
+refused while that heist is not merged ("pantry-pal is the repository GC
+created for the plan Pantry Pal, and its heist "Set up the repository"
+isn't merged yet: GC starts no second set-up beside it."), and runs after.
+Onboarding, like every part of the running service, reads the names GC
+manages now, one it created while it runs included.
+
+**Before the press.** Approve shows the name GC suggests from the plan's
+(lowercase letters, digits and dashes, at most 64), which the owner can
+change, and GC's sentence under it, read from `GET
+/api/plans/:id/build/repository?name=&host=` a moment after the owner
+stops typing: "GC will create a private repository, pantry-pal, on GitHub
+as mona, when you approve." The check only reads. It picks the host the
+managed repositories use (their origins); with none, the hosts whose CLI
+is signed in, github.com and gitlab.com. When GC could use several, the
+owner picks one; each is named with its account. Approve waits, and says
+where to look ("Waiting for a name GC can use: see under the name."),
+while the name can't be used, with GC's reason under the name:
+
+- not a valid name, or one the host keeps for itself: GitLab's reserved
+  project names (`new`, `edit`, `tree`, `raw`, `files`, …, per its
+  reserved-names page; GitHub documents none) are refused before the
+  press, and never suggested (a plan called "New" gets `new-project`);
+- taken in the workspace, a folder of that name (in any letter case)
+  under `workspace_root`: "pantry-pal is taken in your workspace: a folder
+  by that name is there already. Choose another name.";
+- one of GC's repositories already;
+- taken on the host under the account ("taken on GitHub
+  (mona/pantry-pal)"), unless it is the repository GC itself created for
+  this plan; GC's own, shown as public, says what the press would ("GC
+  made pantry-pal on GitHub, but GitHub shows it as public, … then check
+  again.");
+- asked of another host or under another account, for this plan (below,
+  "One host and one account");
+- GC can't add the name to `managed_repos`: the list can't be edited
+  safely, or GC may not write config.toml or its folder (the words say
+  how the owner adds it themselves; CONFIG.md, "Settings GC writes");
+- the host can't be used: its CLI is not installed, the host can't be
+  reached, the CLI is signed out ("gh is signed out of github.com: run `gh
+  auth login --hostname github.com`, then try again."), or its sign-in
+  may not do what is needed. On GitHub a classic token needs `repo`, and
+  `workflow` unless the repositories there are reached over ssh, since the
+  set-up heist pushes a CI file: "run `gh auth refresh -h github.com -s
+  workflow`, then check again." On GitLab glab's token needs `api`: "run
+  `glab auth login --hostname gitlab.com` with the api scope". A
+  fine-grained token says nothing about its rights; the step it can't do
+  says so.
+
+**A command GC names** is never left in the sentence: the sentence says
+"the line below", and a box under it says "On the computer GC runs on,
+open the Terminal app, paste this line and press Enter:", with the line
+alone (broken only between words on a narrow screen) and **Copy**, which
+puts it on the clipboard or, where the browser won't, selects it. Under a
+check that names one, **Check again** asks GC once more.
+
+**The press.** GC checks everything an approval checks first (a held
+heist, a newer version, …): a refused approval creates nothing. Then,
+before intake reads the plan, it creates the repository, step by step,
+each shown on the page while it runs (the page reads GC's build view every
+second; a page opened meanwhile shows the step too, and Approve waits):
+
+1. *Checking the name is still free*: the check again, after the press.
+2. *Making its folder*: `.gc-new-<name>-<the plan id's last 12 characters>`
+   under `workspace_root`, `git init -b main` with no template (the
+   owner's could name an origin or bring hooks), and a marker in its
+   `.git` naming the plan, the name, the host and the account
+   (`gru-command-new-repo.json`).
+3. *Writing its first page*: one commit, `README.md` = "# Pantry Pal" and
+   "Planned in Gru Command.", added with `-f` (an ignore rule of the
+   owner's never hides it), as GC (`Gru Command
+   <gru-command@localhost>`), no hooks, no signing. Then the folder is
+   renamed to the name, and an `origin` it has already must be this
+   repository on this host: read before the host is asked.
+4. *Putting it on GitHub* (or GitLab, or the self-hosted host's name): read first; when absent, the marker
+   records that the host was asked, then it is created through
+   `gh api` (`user/repos`, `private=true`) or `glab api` (`projects`,
+   `visibility=private`), its description "Pantry Pal (Gru Command plan
+   <id>)", nothing else of the plan.
+5. *Checking GitHub keeps it private*: read back. Public: GC pushes
+   nothing and says so: "GC created pantry-pal on GitHub, but GitHub shows
+   it as public, so GC put nothing in it. Make it private in its Settings,
+   under Danger Zone, then try again."
+6. *Sending its first page to GitHub*: `origin` over the protocol the
+   repositories on that host use, or the CLI's `git_protocol`; pushed
+   only when `main` there is not already GC's commit.
+7. *Adding it to GC's settings*: `managed_repos` through GC's editor, the
+   previous file kept beside it (CONFIG.md, "Settings GC writes").
+8. *Handing the heists over*: the running registry takes the name (no
+   restart), `plans.repo` is set and `plan.repo-created` recorded with the
+   approval's id, then intake reads the plan and the pipeline queues the
+   heists in the new repository as with any approval.
+
+Each step can run again: a crash between any two, or a closed page, is
+finished by the next press, once, from where it stopped (a closed page
+does not stop the press). GC never uses a folder or a repository it can't
+prove its own and never deletes one. The marker alone proves nothing: GC
+goes on only where every file and commit is its own, and never writes
+over a file it did not write. A folder without GC's marker for this plan,
+one named in another letter case or that is a link, a half-made folder
+with files GC did not write or whose `.git` is a link, a commit other
+than GC's one (a second file, a second commit, other words in
+`README.md`), a repository on the host whose description is not this
+plan's, one with branches other than GC's `main`, or an `origin`
+pointing elsewhere is refused with "choose another name".
+
+**One host and one account.** Once GC asked a host for the repository,
+it is that host's, under that account: the check offers only that host,
+and another host or account is refused by name before anything is made
+there: "GC already asked GitHub for pantry-pal as mona: check it on
+GitHub, or use another name.", or, signed in as someone else, "GC
+already asked GitHub for pantry-pal as mona: sign gh in as mona again
+(`gh auth switch --hostname github.com --user mona`), then try again, or
+use another name." The pinned host is offered even when the managed
+repositories are on another host or its CLI is signed out, so the way
+back is always in the picker. Before the host was
+asked, or when it said no (no right to create, signed out, a name it
+won't take), another host or account is free.
+
+After the last step GC reads, without stopping for it, whether the host
+lets CI run there: GitHub's Actions switch and allowed actions, GitLab's
+CI/CD switch and runners. When the host says it can't, the words are kept
+with `plan.repo-created` and the set-up card says them, in coral, until
+the set-up is merged: "GitHub Actions is off for mona/pantry-pal, so its
+CI can't run and the set-up heist can't pass: turn Actions on in
+mona/pantry-pal's Settings, under Actions → General." A reply GC can't
+read claims nothing; the set-up's own review is what proves CI runs.
+
+When the set-up heist's pull request has CI that never started, the card
+says why in plain words and what to do, from the host's own evidence: a
+GitHub check run's annotation (the account's payments failed or its
+spending limit needs raising) and GitLab's job `failure_reason`
+(`ci_quota_exceeded`, `user_not_verified` or
+`identity_verification_required`, `no_matching_runner` or
+`runner_unsupported`). The GitHub poll reads the annotation of a failed
+check run that carries annotations (bounded and control-free, and read
+again only when its count changes); the GitLab poll reads the failed
+pipeline's jobs once and keeps their reasons while the pipeline id and
+status stay the same. The note stops once the set-up is merged, and a
+later GitLab read failure leaves the last observation's reason standing.
+After ten minutes with no CI observation at all, the card says "CI hasn't
+run on mona/pantry-pal's pull request yet: check the repository's CI
+settings in GitHub, then run the workflow again." The host's reason wins
+over the setting read when GC made the repository, and that setting wins
+over the ten-minute note.
+
+**A failure** is one plain line that says what the owner can do, or whom
+to ask: a command to run, a setting on the host, another name, or, when GC
+can't name a way, "Try again; if it fails the same way, ask Gru about it
+in the chat." No line carries git's command line or a path on the
+computer GC runs on. A git step that ran past its time says so ("git took
+too long to push to the new repository on GitHub: the connection may be
+slow, or the computer GC runs on was asleep. Try again."); a lock a
+stopped git left in GC's folder asks for Gru; git signed in as another
+account than the CLI says how to make it the same (`gh auth setup-git`,
+or the ssh key on that account); a name the host won't take says to
+choose another. A plan can't switch to a repository GC already manages, so
+no failure offers that. It is recorded as `plan.repo-failed` with the
+step, and nothing is handed over or queued (`409 build_repository`, with
+`step`, `name` and `host`). The page shows it in coral under the name,
+with its command box and **Use another name** (to the field), while the
+name in the field is the one that failed; Approve then says **Try again**,
+the one button that presses again. Another name hides the failure and
+Approve is Approve again. FOR YOU shows it too, "GC couldn't create
+pantry-pal for Pantry Pal", with the same line, a command said as "the
+line on the Plan page", and "Nothing was handed over.", and opens the
+build plan.
+The row goes once a later press creates it. When the failure came after
+the host had the repository, the box says so before **Use another name**:
+"pantry-pal is on GitHub now, private and empty: Try again finishes it.
+With another name it stays there as it is, since GC never deletes a
+repository; you can delete it on GitHub, in its Settings, under Danger
+Zone." When the host showed it as public, that line says "… public and
+empty: make it private there, then Try again finishes it. With another
+name …". (`stays` in `plan.repo-failed`.) After **Use another name**, what
+the first name left (a folder, a repository on the host) stays as it is:
+GC deletes nothing, and the next press under that name finishes it.
+
 ### How the build stands
 
 Once heists are handed over, GC says how each stands, from the records
@@ -2056,32 +2349,36 @@ approved. When the newest version reads it differently (its identity,
 `planVersionIdentities` of the version: the hand-off's own rule),
 `changed` says so beside it: "Approved as version 1 read it; version 2
 changes it: ticking it queues the change" for work no minion started (or
-that stopped), which the Plan page ticks; "Being built as version 1 read
-it; version 2 changes it" or "Merged as …" for work a minion started,
-which the page has no tick for: it is built as it was approved
-(`src/plans/build-rules.ts`). "Being built" goes also for a held heist a
-minion had started.
+that stopped), and "Being built as version 1 read it; version 2 changes
+it: ticking it queues the change" or "Merged as …" for work a minion
+started, which the Plan page ticks for a follow-up. "Being built" goes
+also for a held heist a minion had started.
 
-**A change approved beside the work.** Ticking a changed heist hands its
-change over as a new entry, while the work as approved may still run. A
-heist then shows the oldest of its entries that is not settled (merged,
-failed or cancelled), or the newest once all are, and the next one stands
-beside it in `changed`: "Being built as version 1 read it; version 2's
-change follows once this is merged" (or "is also being built", "is also
-ready for you to merge" while both run at once, until the change waits for
-the work it changes). Once the work as approved is merged, the change is
-shown, with its own state: "Merged as version 1 read it; version 2's
-change is being built". Whatever the pair, the line says how the other
-approval stands, the older first (`pairWords`): the change's pull request
-with its link when it is ready ("…; version 2's change is also ready for
-you to merge: <link>"), "Merged as version 1 read it; version 2's change
-failed: its job was binned", "…; version 2's change is already merged",
-"Version 1's work failed: …; version 2's change is being built". A second
-approval that reads the heist as the first did is a new try after it
-stopped ("An earlier try failed: …; the new try is being built"). A heist
-counts as merged only when nothing of it is under way or waiting. Each job finds its plan through its own entry,
-whichever approval made it, so both jobs' rows on the board and Gru's
-wakes name the plan.
+**A change approved beside the work.** Ticking a changed or started heist
+hands its change over as a new entry (a follow-up), while the work as
+approved may still run. A heist then shows the oldest of its entries that
+is not settled (merged, failed or cancelled), or the newest once all are,
+and the next one stands beside it in `changed`: "Being built as version 1
+read it; version 2's change follows once this is merged" (or "is also
+being built", "is also ready for you to merge" while both run at once,
+until the change waits for the work it changes). Once the work as approved
+is merged, the change is shown, with its own state: "Merged as version 1
+read it; version 2's change is being built". Whatever the pair, the line
+says how the other approval stands, the older first (`pairWords`): the
+change's pull request with its link when it is ready ("…; version 2's
+change is also ready for you to merge: <link>"), "Merged as version 1 read
+it; version 2's change failed: its job was binned", "…; version 2's change
+is already merged", "Version 1's work failed: …; version 2's change is
+being built". A second approval that reads the heist as the first did is a
+new try after it stopped ("An earlier try failed: …; the new try is being
+built"). A follow-up whose base died reads failed: "…; version 2's change
+failed too: the work it changes failed". A take-out is the dropped heist's
+own change, named as such ("Merged as version 1 read it; version 2's
+take-out is queued", "… is being built"), with its words saying it waits
+for the earlier version to merge before taking it out or is queued to take
+it out. A heist counts as merged only when nothing of it is under way or
+waiting. Each job finds its plan through its own entry, whichever approval
+made it, so both jobs' rows on the board and Gru's wakes name the plan.
 
 **A dropped heist.** A heist the newest version dropped stays, after the
 plan's heists and out of the counts, while its work goes on, told in a
@@ -2089,11 +2386,14 @@ line of its own ("Offline ticks is no longer in the plan: your next
 approval cancels it, and it waits on Live updates."); a dropped heist
 ready for the owner says what to do: "Shared list is no longer in the
 plan, but its pull request is ready for you to merge: merge it to keep the
-work, or close it to let it go: <link>." Once it is merged or stopped it
-leaves the status. The counts and the requirements' and steps' states are
-the newest version's heists only, but for `ready`: it counts every pull
-request of the plan ready for the owner, a dropped heist's and a change's
-too, so the band, the headline and FOR YOU say the same number.
+work, or close it to let it go: <link>." One that started stays while a
+take-out may be approved; once a take-out is handed over its entries are
+shown as that change, and a merged take-out lets the dropped heist leave.
+Once it is merged or stopped it leaves the status. The counts and the
+requirements' and steps' states are the newest version's heists only, but
+for `ready`: it counts every pull request of the plan ready for the owner,
+a dropped heist's and a change's too, so the band, the headline and FOR
+YOU say the same number.
 
 **A repository GC no longer manages.** Its records stay where intake put
 them (`recordsPath`: the repository's place in the workspace), so what is
@@ -2135,11 +2435,12 @@ build plan and nothing handed over).
 
 **Something to approve.** The summary's `approvable` is the owner's one
 answer to whether something of the newest version waits to be approved
-now: a heist the page opens ticked (never handed over, changed since, or
-moved by a dropped heist), or a dropped heist to cancel, with an agreed
-Blueprint and a managed repository (`canApprove`, `src/plans/build-rules.ts`).
-A stopped heist asks for no approval and the Blueprint's copy alone calls
-no one. FOR YOU, "Where this stands", "Waiting on you" and the page read
+now: a heist the page opens ticked (never handed over, changed since —
+started work too, for its follow-up — or moved by a dropped heist), or a
+dropped heist to cancel, with an agreed Blueprint and a managed repository
+(`canApprove`, `src/plans/build-rules.ts`). A stopped heist asks for no
+approval, a take-out is off by default and never ticked by "all", and the
+Blueprint's copy alone calls no one. FOR YOU, "Where this stands", "Waiting on you" and the page read
 this one answer; absent means no.
 
 **A plan GC can't read.** One plan whose records GC can't read shows
@@ -2158,7 +2459,8 @@ again only when its place changes (the workspace, its directory or its
 approval is read from intake once and kept (an approval never changes), so
 a new approval reads only itself; a version's heists are read once per
 version, the cards' answer state once per read, and that version's holds
-and limits are kept per version and answers; the owner-ready gate is read
+and limits are kept per version, answers and the started bases a change
+builds on; the owner-ready gate is read
 once per job event (a GitLab read also when it grows old). Twenty plans,
 one of 30 heists, read in about a millisecond once these are known.
 
@@ -2228,8 +2530,9 @@ attachment (14 MiB).
 | `POST /api/plans/:id/findings/:finding/sort` | page | `{how}` (`note` or `dropped`) | `{run, note}`: `note` is the note in the tray, null when dropped; `finding_not_found`, `finding_sorted`, `finding_part_gone`, `notes_full` |
 | `POST /api/plans/:id/research/:run/sort` | page | `{how}` (`note` or `dropped`) | `{run, note}`: `note` is the note in the tray (`from: "research"`), null when dropped; `research_not_found`, `research_sorted`, `research_part_gone`, `notes_full` |
 | `GET /api/plans/:id/stream` | page | | live events, see below |
-| `GET /api/plans/:id/build` | page | | `{build: {planId, revision, shape, sha256, repo, holds, approvals, limits, heists, dropped, blueprintFile, status}}`: the newest version, its build plan's sha256 (null without one), what holds heists now, the approvals so far, what is too large to hand over, each heist's hand-over, its entry and what moves with it, dropped heists, the copy's path and whether it is current, and how each heist stands (`status`: `heists`, `requirements`, `steps`, `summary`, `lines`; null without a build plan) |
-| `POST /api/plans/:id/build/approve` | owner, on the Plan page | `{surface: "plan-room", revision, sha256, selected, blueprintFile}` | `{approval, handedOver, cancelled, again, words}`: each heist handed over with its pipeline entry and state, the entries it cancelled, whether it was this approval again, and the words of its FEED row; refused while any planner turn runs ("From the plan to the build") |
+| `GET /api/plans/:id/build` | page | | `{build: {planId, revision, shape, sha256, repo, holds, approvals, limits, heists, dropped, blueprintFile, status, newRepository}}`: the newest version, its build plan's sha256 (null without one), what holds heists now, the approvals so far, what is too large to hand over (follow-ups and take-outs measured with their bases, and a new repository's set-up rule), each heist's hand-over, its current entry, base, changes and what moves with it, dropped heists (their moves, same-work heists and whether a take-out is under way), the copy's path and whether it is current, how each heist stands (`status`: `heists`, `requirements`, `steps`, `summary`, `lines`; null without a build plan), and for a plan without a repository or one GC created `{suggested, creating, failure, created}` ("A plan without a repository") |
+| `GET /api/plans/:id/build/repository?name=&host=` | page | | `{check: {name, host, kind, account, hosts, ready, words}}`: whether GC can create the repository by that name, on that host or the one it picks, in GC's words; only reads |
+| `POST /api/plans/:id/build/approve` | owner, on the Plan page | `{surface: "plan-room", revision, sha256, selected, blueprintFile, repository?}` (`selected` names ticked heists and any ticked take-outs, `plan.take-out.<key>`) | `{approval, handedOver, cancelled, again, words}`: each heist handed over with its pipeline entry and state, the entries it cancelled, whether it was this approval again, and the words of its FEED row; refused while any planner turn runs ("From the plan to the build") |
 
 "Who" says which side each route is for. Both hold the same instance
 token. The planner's writes (`blueprint`, `questions`, `withdraw`,

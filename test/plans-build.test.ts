@@ -74,7 +74,7 @@ const withBuild = (heists: readonly Record<string, unknown>[]): Record<string, u
 /** Every problem the parser names, as `path: detail`, or [] when it takes it. */
 function problems(raw: unknown, cards: readonly BlueprintCardRef[] = []): readonly string[] {
   try {
-    parseBlueprintDocument(raw, { previous: null, cards });
+    parseBlueprintDocument(raw, { previous: null, cards, setUpFirst: false });
     return [];
   } catch (error) {
     if (!(error instanceof BlueprintDocumentError)) throw error;
@@ -82,7 +82,7 @@ function problems(raw: unknown, cards: readonly BlueprintCardRef[] = []): readon
   }
 }
 
-const built = (raw: unknown, cards: readonly BlueprintCardRef[] = []): BlueprintDocument => parseBlueprintDocument(raw, { previous: null, cards });
+const built = (raw: unknown, cards: readonly BlueprintCardRef[] = []): BlueprintDocument => parseBlueprintDocument(raw, { previous: null, cards, setUpFirst: false });
 
 describe('build plan: in the Blueprint document', () => {
   it('stores the build plan as the document\'s last part, and reads a revision stored before the build plan as having none', () => {
@@ -147,8 +147,12 @@ describe('build plan: in the Blueprint document', () => {
     expect(problems(withBuild([heist('a', { covers: ['R1'] })]))).toEqual([
       'document.build.heists: R2 is in no heist: every requirement that still applies is built by at least one heist ("covers")',
     ]);
+    // Found with the plan's other build problems, so all are fixed at once.
     expect(problems(withBuild([heist('a', { covers: ['R1', 'R9', 'R3'] }), heist('b', { covers: [] })]))).toEqual([
+      'document.build.heists[0].covers[1]: R9 is not a requirement in this document',
+      'document.build.heists[0].covers[2]: R3 is dropped: a heist builds only requirements that still apply',
       'document.build.heists[1].covers: names no requirement: every heist builds at least one (R1, R2, …)',
+      'document.build.heists: R2 is in no heist: every requirement that still applies is built by at least one heist ("covers")',
     ]);
     expect(problems(withBuild([heist('a', { covers: ['R1', 'R9', 'R3'] }), heist('b', { covers: ['R2'] })]))).toEqual([
       'document.build.heists[0].covers[1]: R9 is not a requirement in this document',

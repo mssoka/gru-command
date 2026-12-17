@@ -19,6 +19,7 @@ import {
   tickHeist,
   tickKind,
   untickHeist,
+  takeOutHeistId,
   versionChanges,
   type BuildFacts,
   type BuildHandover,
@@ -45,7 +46,7 @@ type Stand = Partial<HeistStanding> & { readonly handover: BuildHandover };
 function factsOf(standing: Readonly<Record<string, Stand>> = {}, held: ReadonlyMap<string, HeldBy> = new Map(), dropped: readonly DroppedStanding[] = []): BuildFacts {
   return {
     build: plan(),
-    standing: new Map(Object.entries(standing).map(([key, value]) => [key, { merged: false, moves: [], builtAs: null, ...value }])),
+    standing: new Map(Object.entries(standing).map(([key, value]) => [key, { merged: false, moves: [], builtAs: null, hasBase: false, baseMerged: false, changes: [], unknown: false, ...value }])),
     dropped,
     held,
   };
@@ -57,11 +58,14 @@ function handedOver(rest: Readonly<Record<string, Stand>> = {}): Readonly<Record
 }
 
 describe('each heist\'s tick', () => {
-  it('gives a heist a tick by how it stands: build it, its new version, try it again; none when handed over as it reads now, or started', () => {
+  it('gives a heist a tick by how it stands: build it, its new version, make the change to started work, try it again; none when handed over as it reads now', () => {
     const facts = factsOf({ 'barcode-scanning': { handover: 'changed' }, 'quick-add': { handover: 'failed' }, 'live-updates': { handover: 'handed-over' }, 'offline-ticks': { handover: 'started', builtAs: 1 } });
-    expect(ALL.map((key) => tickKind(facts, key))).toEqual(['build', 'new-version', 'again', null, null]);
+    expect(ALL.map((key) => tickKind(facts, key))).toEqual(['build', 'new-version', 'again', null, 'change']);
     expect(startedWords(facts, 'offline-ticks')).toBe('It is built as version 1 reads it.');
     expect(startedWords(factsOf({ 'offline-ticks': { handover: 'started' } }), 'offline-ticks')).toBe('It is built as you approved it before.');
+    // A change to a waiting follow-up is a change of started work, not a first rebuild.
+    expect(tickKind(factsOf({ 'shared-list': { handover: 'changed', hasBase: true, baseMerged: true } }), 'shared-list')).toBe('change');
+    expect(tickKind(factsOf({ 'shared-list': { handover: 'changed' } }), 'shared-list')).toBe('new-version');
   });
 
   it('leaves out what waits for a heist left out, near or far', () => {
@@ -90,12 +94,12 @@ describe('each heist\'s tick', () => {
     for (const handover of ['changed', 'failed'] as const) {
       expect(keys(tickHeist(factsOf({ 'shared-list': { handover: 'handed-over' }, 'live-updates': { handover } }), new Set(), 'offline-ticks')), handover).toEqual(['live-updates', 'offline-ticks']);
     }
-    // Started: it is built as the version approved, so what waits on it can't go.
-    expect(keys(tickHeist(factsOf({ 'shared-list': { handover: 'handed-over' }, 'live-updates': { handover: 'started' } }), new Set(), 'offline-ticks'))).toEqual([]);
+    // Started: its change goes with what waits on it.
+    expect(keys(tickHeist(factsOf({ 'shared-list': { handover: 'handed-over' }, 'live-updates': { handover: 'started' } }), new Set(), 'offline-ticks'))).toEqual(['live-updates', 'offline-ticks']);
     expect(keys(tickHeist(factsOf({ 'shared-list': { handover: 'handed-over' } }), new Set(), 'shared-list'))).toEqual([]);
     expect(keys(tickHeist(factsOf({}, new Map([['shared-list', 'answer']])), new Set(), 'offline-ticks'))).toEqual([]);
     // GC never takes a tick the rules can't: one with no tick, or what needs it.
-    expect(keys(settleTicks(factsOf({ 'shared-list': { handover: 'started' } }), new Set(ALL)))).toEqual(['barcode-scanning']);
+    expect(keys(settleTicks(factsOf({ 'shared-list': { handover: 'started' } }), new Set(ALL)))).toEqual(keys(ALL));
   });
 
   it('brings along the heists whose queued work waits on a heist ticked again, and what they wait for', () => {
@@ -109,6 +113,30 @@ describe('each heist\'s tick', () => {
     const ticked = tickHeist(changed, new Set(), 'shared-list');
     expect(keys(ticked)).toEqual(['barcode-scanning', 'quick-add', 'shared-list']);
     expect(keys(untickHeist(changed, ticked, 'quick-add'))).toEqual(['barcode-scanning']);
+  });
+
+  it('gives a dropped heist that started a take-out tick, off by default, never in the first ticks, and none once taken out or not started', () => {
+    const dropped: DroppedStanding[] = [
+      { key: 'sync', title: 'Sync', started: true, moves: [] },
+      { key: 'export', title: 'Export', started: false, moves: [] },
+      { key: 'share', title: 'Share', started: true, moves: [], takeOut: true },
+    ];
+    const facts = factsOf(handedOver(), new Map(), dropped);
+    expect(tickKind(facts, takeOutHeistId('sync'))).toBe('take-out');
+    expect(tickKind(facts, takeOutHeistId('export'))).toBeNull();
+    expect(tickKind(facts, takeOutHeistId('share'))).toBeNull();
+    expect(keys(firstTicks(facts))).toEqual([]);
+    expect(keys(tickHeist(facts, new Set(), takeOutHeistId('sync')))).toEqual([takeOutHeistId('sync')]);
+    const only = approvalEffect(facts, new Set([takeOutHeistId('sync')]), false);
+    expect([only.refusal, only.ticked, only.moved, only.takeOuts, only.cancels]).toEqual([null, [], [], ['sync'], ['export']]);
+    expect(approvalEffect(factsOf(handedOver()), new Set(), false).refusal?.words).toBe('There is nothing to approve: every heist is handed over as it reads in this version, and the repository\'s copy is current.');
+    // A take-out moves what waits on the dropped heist, as a change does.
+    const waiting = factsOf(handedOver({ 'offline-ticks': { handover: 'handed-over' } }), new Map(), [{ key: 'sync', title: 'Sync', started: true, moves: ['offline-ticks'] }]);
+    const moved = approvalEffect(waiting, new Set([takeOutHeistId('sync')]), false);
+    expect([moved.refusal, moved.takeOuts, moved.moved]).toEqual([null, ['sync'], ['offline-ticks']]);
+    const changed = approvalEffect(factsOf(handedOver({ 'offline-ticks': { handover: 'changed' } }), new Map(), [{ key: 'sync', title: 'Sync', started: true, moves: ['offline-ticks'] }]), new Set([takeOutHeistId('sync')]), false);
+    expect(changed.refusal?.words).toBe('Offline ticks waits on Sync, which this approval takes out: tick Offline ticks too, so it waits on what the plan says now.');
+    expect(() => approvalEffect(facts, new Set([takeOutHeistId('export')]), false)).toThrow(BuildRulesError);
   });
 
   it('refuses by name a heist the build plan does not have', () => {
@@ -151,9 +179,10 @@ describe('what can\'t be ticked', () => {
     expect(new Set(blockedTicks(factsOf({}, whole)).values())).toEqual(new Set(['Waits until the Blueprint is shorter.']));
   });
 
-  it('holds back what waits on a heist that started: it is built as the version approved', () => {
+  it('lets a started base be ticked for its change, and what waits on it with it', () => {
     const facts = factsOf({ 'shared-list': { handover: 'handed-over' }, 'live-updates': { handover: 'started', builtAs: 1 } });
-    expect([...blockedTicks(facts)]).toEqual([['offline-ticks', 'Waits for Live updates, which is built as version 1 reads it.']]);
+    expect([...blockedTicks(facts)]).toEqual([]);
+    expect(keys(tickHeist(facts, new Set(), 'offline-ticks'))).toEqual(['live-updates', 'offline-ticks']);
   });
 
   it('holds back a heist ticked again when a heist that would move with it can\'t go', () => {
@@ -166,7 +195,7 @@ describe('the first ticks', () => {
   it('ticks every heist never approved or changed since; one that stopped waits for the owner to tick it, and so does what needs it', () => {
     const facts = factsOf({ 'shared-list': { handover: 'handed-over' }, 'barcode-scanning': { handover: 'failed' }, 'live-updates': { handover: 'changed' }, 'offline-ticks': { handover: 'started' } });
     // Quick add waits on Barcode scanning, which stopped and is not ticked: it can't go alone.
-    expect(keys(firstTicks(facts))).toEqual(['live-updates']);
+    expect(keys(firstTicks(facts))).toEqual(['live-updates', 'offline-ticks']);
     expect(keys(firstTicks(factsOf({ 'shared-list': { handover: 'handed-over' }, 'barcode-scanning': { handover: 'handed-over' }, 'live-updates': { handover: 'changed' } }))))
       .toEqual(['live-updates', 'offline-ticks', 'quick-add']);
     expect(keys(firstTicks(factsOf({ 'shared-list': { handover: 'handed-over' } }, new Map([['live-updates', 'answer']]))))).toEqual(['barcode-scanning', 'quick-add']);
@@ -179,12 +208,12 @@ describe('the first ticks', () => {
 });
 
 describe('what an approval does', () => {
-  it('refuses a heist handed over as it reads now, or one that started, by name, before anything else', () => {
+  it('refuses a heist handed over as it reads now by name, and takes a started one as its change', () => {
     const facts = factsOf({ 'shared-list': { handover: 'handed-over' }, 'live-updates': { handover: 'started' } });
     expect(approvalEffect(facts, new Set(['shared-list', 'quick-add']), false).refusal)
       .toEqual({ code: 'build_selection', words: 'Shared list is already handed over as it reads in this version: untick it.', heists: ['shared-list'] });
-    expect(approvalEffect(facts, new Set(['live-updates', 'offline-ticks']), false).refusal)
-      .toEqual({ code: 'build_selection', words: 'Live updates has started, so it is built as the version you approved: untick it.', heists: ['live-updates'] });
+    const change = approvalEffect(facts, new Set(['live-updates', 'offline-ticks']), false);
+    expect([change.refusal, change.ticked]).toEqual([null, ['live-updates', 'offline-ticks']]);
   });
 
   it('moves queued work that waits on work handed over again, and refuses a changed heist left behind', () => {
@@ -246,10 +275,11 @@ describe('what an approval does', () => {
     expect(canApprove(factsOf(handedOver({ 'barcode-scanning': { handover: 'failed' } })), open)).toBe(false);
     // A changed heist opens ticked: something to approve.
     expect(canApprove(factsOf(handedOver({ 'barcode-scanning': { handover: 'changed' } })), open)).toBe(true);
-    // A heist that started has no tick.
-    expect(canApprove(factsOf(handedOver({ 'live-updates': { handover: 'started' } })), open)).toBe(false);
+    // A started heist whose version changed has its change ticked by firstTicks.
+    expect(canApprove(factsOf(handedOver({ 'live-updates': { handover: 'started' } })), open)).toBe(true);
     // A dropped heist not started is cancelled by an approval: that waits on the owner.
     expect(canApprove(factsOf(handedOver(), new Map(), [{ key: 'sync', title: 'Sync', started: false, moves: [] }]), open)).toBe(true);
+    // A dropped started heist's take-out is off by default: no approval waits on it.
     expect(canApprove(factsOf(handedOver(), new Map(), [{ key: 'sync', title: 'Sync', started: true, moves: [] }]), open)).toBe(false);
   });
 });
@@ -258,14 +288,16 @@ describe('the route\'s words', () => {
   const body = { surface: 'plan-room', revision: 2, sha256: 'a'.repeat(64), selected: ['shared-list'], blueprintFile: true };
 
   it('reads an approval\'s body as the route does, refusing a bad one in its words', () => {
-    expect(readApproveBody(body)).toEqual({ revision: 2, sha256: 'a'.repeat(64), selected: ['shared-list'], blueprintFile: true });
+    expect(readApproveBody(body)).toEqual({ revision: 2, sha256: 'a'.repeat(64), selected: ['shared-list'], blueprintFile: true, repository: null });
+    expect(readApproveBody({ ...body, repository: { name: 'pantry-pal', host: 'GitHub.com' } })).toEqual({ revision: 2, sha256: 'a'.repeat(64), selected: ['shared-list'], blueprintFile: true, repository: { name: 'pantry-pal', host: 'github.com' } });
     const refused = (input: Record<string, unknown>): string => {
       const read = readApproveBody(input);
       if (!isBodyRefusal(read)) throw new Error('expected a refusal');
       return `${read.status} ${read.code}: ${read.words}`;
     };
     expect(refused({ ...body, surface: 'board' })).toBe('403 build_owner_only: Only the owner approves a build plan, on the Plan page. Tell them it is ready.');
-    expect(refused({ ...body, extra: 1 })).toBe('400 plan_invalid: the body has an unknown field "extra" (allowed: surface, revision, sha256, selected, blueprintFile)');
+    expect(refused({ ...body, extra: 1 })).toBe('400 plan_invalid: the body has an unknown field "extra" (allowed: surface, revision, sha256, selected, blueprintFile, repository)');
+    expect(refused({ ...body, repository: { name: 'pantry-pal' } })).toBe('400 plan_invalid: repository names the one GC creates for a plan without one: {"name": "pantry-pal", "host": "github.com"}');
     expect(refused({ ...body, revision: 0 })).toBe('400 plan_invalid: revision is the Blueprint version you read, a whole number from 1');
     expect(refused({ ...body, sha256: 'A'.repeat(64) })).toMatch(/^400 plan_invalid: sha256 is/u);
     expect(refused({ ...body, selected: ['shared-list', 'shared-list'] })).toBe('400 plan_invalid: selected lists the heists you ticked, by key, each once');

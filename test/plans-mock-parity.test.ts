@@ -2,7 +2,9 @@ import { createServer, type Server } from 'node:http';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { PlanError } from '../src/ledger/plans.js';
 import { minimalPng } from './helpers/images.js';
-import { handoffFixture } from './helpers/plans-handoff-fixture.js';
+import { createBuildStatusReader } from '../src/plans/build-status-reader.js';
+import { setUpCiWords } from '../src/plans/new-repo.js';
+import { entriesByHeist, handoffFixture, REPO, writeVersion } from './helpers/plans-handoff-fixture.js';
 
 /**
  * The mock's build routes against the real route's shape (#693 phase 3):
@@ -228,4 +230,99 @@ describe('the mock plan routes against GC (parity)', () => {
   });
 });
 
+  it('serves the set-up card\'s host CI reason from /__plan-build-ci and hides it once merged', async () => {
+    type Build = { revision: number; sha256: string; status?: { heists: readonly { key: string; state: string; ciNote?: string | null }[] } };
+    const { plan } = await call<{ plan: { id: string } }>('POST', '/api/plans', { name: 'Pantry Pal' });
+    const planId = plan.id;
+    await call('POST', '/__plan-new-repo?slow=0');
+    const turn = async (text: string): Promise<void> => {
+      await call('POST', `/api/plans/${planId}/messages`, { text });
+      await expect.poll(async () => (await call<Conversation>('GET', `/api/plans/${planId}/messages`)).turn.state, { timeout: 5_000 }).toBe('idle');
+    };
+    await turn('A household app.');
+    await turn('Go on.');
+    for (const key of ['data-storage', 'sign-in']) await call('POST', `/api/plans/${planId}/questions/${key}/answer`, { answer: { kind: 'your-call' }, cardRevision: 1 });
+    await turn('Yes, I agree.');
+    const before = await call<{ build: Build }>('GET', `/api/plans/${planId}/build`);
+    await call('POST', `/api/plans/${planId}/build/approve`, {
+      surface: 'plan-room', revision: before.build.revision, sha256: before.build.sha256,
+      selected: ['set-up', 'shared-list', 'barcode-scanning', 'quick-add', 'live-updates', 'offline-ticks'], blueprintFile: true,
+      repository: { name: 'pantry-pal', host: 'github.com' },
+    });
+    await call('POST', '/__plan-build-ci?reason=billing');
+    const shown = await call<{ build: Build }>('GET', `/api/plans/${planId}/build`);
+    expect(shown.build.status?.heists.find((heist) => heist.key === 'set-up')?.ciNote)
+      .toBe(setUpCiWords('github', 'github.com', 'mona/pantry-pal', 'billing'));
+    await call('POST', '/__plan-build-state?key=set-up&state=merged');
+    const merged = await call<{ build: Build }>('GET', `/api/plans/${planId}/build`);
+    expect(merged.build.status?.heists.find((heist) => heist.key === 'set-up')).toMatchObject({ state: 'merged' });
+    expect(merged.build.status?.heists.find((heist) => heist.key === 'set-up')?.ciNote).toBeUndefined();
+  });
+
+  it('keeps the route\'s shape and status words past one approval: a follow-up on a merged base', async () => {
+    const keyPaths = (value: unknown, prefix = ''): string[] => {
+      if (Array.isArray(value)) return value.flatMap((item) => keyPaths(item, `${prefix}[]`));
+      if (value === null || typeof value !== 'object') return [];
+      return Object.keys(value).flatMap((key) => {
+        const path = prefix === '' ? key : `${prefix}.${key}`;
+        return [path, ...keyPaths((value as Record<string, unknown>)[key], path)];
+      });
+    };
+    const pathsOf = (value: unknown): readonly string[] => [...new Set(keyPaths(value))].sort();
+    const withoutStatus = (value: unknown): unknown => {
+      const { status: _status, ...rest } = value as Record<string, unknown>;
+      return rest;
+    };
+    // Mock: agree, approve Shared list, merge its base, change it in a newer version, approve the follow-up.
+    const { plan } = await call<{ plan: { id: string } }>('POST', '/api/plans', { name: 'Pantry Pal' });
+    const planId = plan.id;
+    const turn = async (text: string, revision: number): Promise<void> => {
+      await call('POST', `/api/plans/${planId}/messages`, { text });
+      await expect.poll(async () => (await call<{ blueprint: { revision: number } }>('GET', `/api/plans/${planId}`)).blueprint.revision, { timeout: 5_000 }).toBe(revision);
+      await expect.poll(async () => (await call<Conversation>('GET', `/api/plans/${planId}/messages`)).turn.state, { timeout: 5_000 }).toBe('idle');
+    };
+    await turn('A household app.', 1);
+    await turn('Go on.', 2);
+    for (const key of ['data-storage', 'sign-in']) await call('POST', `/api/plans/${planId}/questions/${key}/answer`, { answer: { kind: 'your-call' }, cardRevision: 1 });
+    await turn('Yes, I agree.', 3);
+    await call('POST', '/__plan-build-repo?name=pantry-pal');
+    let mock = await call<{ build: Record<string, unknown> }>('GET', `/api/plans/${planId}/build`);
+    await call('POST', `/api/plans/${planId}/build/approve`, { surface: 'plan-room', revision: mock.build['revision'], sha256: mock.build['sha256'], selected: ['shared-list'], blueprintFile: true });
+    await call('POST', '/__plan-build-state?key=shared-list&state=merged');
+    await turn('One change to the list.', 4);
+    await call('POST', '/__plan-build-handover?key=shared-list&handover=started');
+    await call('POST', `/__plan-build-change?key=shared-list&what=${encodeURIComponent('What it builds now says')}&now=${encodeURIComponent('A new goal.')}&before=${encodeURIComponent('An old goal.')}`);
+    mock = await call<{ build: Record<string, unknown> }>('GET', `/api/plans/${planId}/build`);
+    await call('POST', `/api/plans/${planId}/build/approve`, { surface: 'plan-room', revision: mock.build['revision'], sha256: mock.build['sha256'], selected: ['shared-list'], blueprintFile: false });
+    const mockAfter = await call<{ build: { heists: readonly { key: string; handover: string; base: { job: string | null } | null; changes: readonly unknown[] }[]; status: { heists: readonly { key: string; state: string; words: string; changed: string | null }[]; summary: { merged: number } } } }>('GET', `/api/plans/${planId}/build`);
+    // Route: the same shape of work over HTTP with the real ledger, intake and status reader.
+    const h = await handoffFixture();
+    const realPlanId = h.agreedPlan();
+    expect((await h.approve(realPlanId, ['shared-list'], { blueprintFile: false })).status).toBe(200);
+    const base = entriesByHeist(h).get('shared-list')!;
+    h.db.handle.prepare("UPDATE pipeline_entries SET state = 'admitting' WHERE id = ?").run(base.id);
+    h.ledger.addJob({ id: base.id, repo: REPO, title: 'Shared list', briefing: base.briefing });
+    h.db.handle.prepare("UPDATE pipeline_entries SET state = 'admitted', job_id = id WHERE id = ?").run(base.id);
+    h.db.handle.prepare("UPDATE jobs SET status = 'merged' WHERE id = ?").run(base.id);
+    writeVersion(h, realPlanId, (doc) => {
+      const build = doc['build'] as { heists: Record<string, unknown>[] };
+      return { ...doc, build: { heists: build.heists.map((heist) => (heist['key'] === 'shared-list' ? { ...heist, goal: 'A new goal.' } : heist)) } };
+    });
+    expect((await h.approve(realPlanId, ['shared-list'], { blueprintFile: false })).status).toBe(200);
+    const realAfter = await h.buildView(realPlanId) as unknown as Record<string, unknown>;
+    const reader = createBuildStatusReader({ ledger: h.ledger, repoPath: h.repos.pathOf, workflow: () => h.intake.workflow() });
+    const realStatus = reader.status(h.ledger.getPlanView(realPlanId).plan)!;
+    reader.dispose();
+    expect(pathsOf(withoutStatus(mockAfter.build))).toEqual(pathsOf(withoutStatus(realAfter)));
+    const norm = (words: string): string => words.replace(/version \d+/gu, 'version N');
+    const mockHeist = mockAfter.build.heists.find((heist) => heist.key === 'shared-list')!;
+    const realHeist = (realAfter['heists'] as readonly { key: string; handover: string; base: { job: string | null } | null; changes: readonly unknown[] }[]).find((heist) => heist.key === 'shared-list')!;
+    expect([mockHeist.handover, mockHeist.base?.job ?? null, mockHeist.changes]).toEqual([realHeist.handover, realHeist.base?.job ?? null, realHeist.changes]);
+    const mockStatusHeist = mockAfter.build.status.heists.find((heist) => heist.key === 'shared-list')!;
+    const realStatusHeist = realStatus.heists.find((heist) => heist.key === 'shared-list')!;
+    expect([mockStatusHeist.state, norm(mockStatusHeist.words), norm(mockStatusHeist.changed ?? '')]).toEqual([
+      realStatusHeist.state, norm(realStatusHeist.words), norm(realStatusHeist.changed ?? ''),
+    ]);
+    expect(mockAfter.build.status.summary.merged).toBe(realStatus.summary.merged);
+  });
 });

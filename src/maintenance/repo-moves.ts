@@ -73,6 +73,9 @@ export interface RepoMoveReconcilerOptions {
   readonly notifications: Pick<NotificationCenter, 'post'>;
   readonly workspaceRoot: string;
   readonly managedRepos: readonly string[];
+  /** The managed names now (the running registry, src/repos/registry.ts),
+   * asked at every check; absent, `managedRepos`. */
+  readonly liveRepos?: () => readonly string[];
   /** Resolve a managed repository's name (default resolveManagedRepoPathSync). */
   readonly resolve?: (workspaceRoot: string, name: string) => ManagedRepoPath;
   readonly log?: Log;
@@ -207,7 +210,7 @@ export class RepoMoveReconciler {
   /** The managed names, resolved now. */
   private names(): { readonly managedRepos: readonly string[]; readonly resolve: (name: string) => ManagedRepoPath } {
     const resolve = this.opts.resolve ?? resolveManagedRepoPathSync;
-    return { managedRepos: this.opts.managedRepos, resolve: (name) => resolve(this.opts.workspaceRoot, name) };
+    return { managedRepos: this.opts.liveRepos?.() ?? this.opts.managedRepos, resolve: (name) => resolve(this.opts.workspaceRoot, name) };
   }
 
   /** Gru's one row naming a lane whose administration changed with no move

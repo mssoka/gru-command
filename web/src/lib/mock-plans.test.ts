@@ -259,6 +259,35 @@ describe('the mock planner (#693)', () => {
     expect(listPlanSummaries().find((plan) => plan.id === planId)?.build).toMatchObject({ started: true });
   });
 
+  it('serves the host reason a set-up CI job never started, and hides it once the set-up is merged', async () => {
+    await call('POST', '/__plan-new-repo?slow=0');
+    const planId = await startPlan();
+    const turn = async (text: string): Promise<void> => {
+      await call('POST', `/api/plans/${planId}/messages`, { text });
+      await expect.poll(async () => (await call<Conversation>('GET', `/api/plans/${planId}/messages`)).turn.state, { timeout: 5_000 }).toBe('idle');
+    };
+    await turn('A household app.');
+    await turn('Go on.');
+    for (const key of ['data-storage', 'sign-in']) await call('POST', `/api/plans/${planId}/questions/${key}/answer`, { answer: { kind: 'your-call' }, cardRevision: 1 });
+    await turn('Yes, I agree.');
+    const before = await call<{ build: { revision: number; sha256: string } }>('GET', `/api/plans/${planId}/build`);
+    await call('POST', `/api/plans/${planId}/build/approve`, {
+      surface: 'plan-room', revision: before.build.revision, sha256: before.build.sha256,
+      selected: ['set-up', 'shared-list', 'barcode-scanning', 'quick-add', 'live-updates', 'offline-ticks'], blueprintFile: true,
+      repository: { name: 'pantry-pal', host: 'github.com' },
+    });
+    type Status = { heists: readonly { key: string; state: string; ciNote?: string | null }[] };
+    const note = async (): Promise<string | null | undefined> => {
+      const view = await call<{ build: { status?: Status } }>('GET', `/api/plans/${planId}/build`);
+      return view.build.status?.heists.find((heist) => heist.key === 'set-up')?.ciNote;
+    };
+    expect(await note()).toBeUndefined();
+    await call('POST', '/__plan-build-ci?reason=billing');
+    expect(await note()).toContain('GitHub didn\'t start the job for mona/pantry-pal');
+    await call('POST', '/__plan-build-state?key=set-up&state=merged');
+    expect(await note()).toBeUndefined();
+  });
+
   it('approves as GC\'s route does: only from the Plan page, the body exact, each heist once, the copy once, and says how each heist stands after', async () => {
     type Build = { revision: number; sha256: string; heists: readonly { key: string; handover: string }[]; blueprintFile: { path: string; current: boolean }; mergedBy: string; status?: { heists: readonly { words: string }[]; summary: { approvable: boolean } } };
     const read = async (): Promise<Build> => (await call<{ build: Build }>('GET', `/api/plans/${planId}/build`)).build;
@@ -767,4 +796,104 @@ describe('the mock planner (#693)', () => {
     }
     expect(listPlanSummaries()).toEqual([]);
   });
+
+
+describe('the mock build mirrors base and follow-up work', () => {
+  type BuildStatus = {
+    heists: readonly { key: string; state: string; words: string; changed: string | null }[];
+    summary: { merged: number; ready: number; failed: number; held: number; unreadable: boolean; approvable: boolean };
+    lines: readonly string[];
+  };
+  type Build = {
+    revision: number; sha256: string;
+    heists: readonly { key: string; handover: string; entry: { id: string; state: string; job: string | null } | null; base: { id: string; job: string | null } | null; changes: readonly unknown[] }[];
+    dropped: readonly { key: string; title: string; started: boolean; takeOut: boolean }[];
+    limits: readonly { kind: string; heists: readonly string[]; words: string }[];
+    status?: BuildStatus;
+  };
+
+  it('keeps base and follow-up entries, pairs their status words and merge count, waits take-outs on their base, and names the specific limits', async () => {
+    const planId = await startPlan();
+    const turn = async (text: string, revision: number): Promise<void> => {
+      await call('POST', `/api/plans/${planId}/messages`, { text });
+      await expect.poll(async () => (await call<{ blueprint: { revision: number } }>('GET', `/api/plans/${planId}`)).blueprint.revision, { timeout: 5_000 }).toBe(revision);
+      await expect.poll(async () => (await call<Conversation>('GET', `/api/plans/${planId}/messages`)).turn.state, { timeout: 5_000 }).toBe('idle');
+    };
+    const read = async (): Promise<Build> => (await call<{ build: Build }>('GET', `/api/plans/${planId}/build`)).build;
+    const approve = (view: Build, selected: readonly string[]): Promise<Record<string, unknown>> => call<Record<string, unknown>>('POST', `/api/plans/${planId}/build/approve`, {
+      surface: 'plan-room', revision: view.revision, sha256: view.sha256, selected, blueprintFile: true,
+    });
+    await turn('A household app.', 1);
+    await turn('Go on.', 2);
+    for (const key of ['data-storage', 'sign-in']) await call('POST', `/api/plans/${planId}/questions/${key}/answer`, { answer: { kind: 'your-call' }, cardRevision: 1 });
+    await turn('Yes, I agree.', 3);
+    await call('POST', '/__plan-build-repo?name=pantry-pal');
+    let view = await read();
+    const keys = ['shared-list', 'barcode-scanning', 'quick-add', 'live-updates', 'offline-ticks'];
+    expect(await approve(view, keys)).toMatchObject({ handedOver: expect.arrayContaining([expect.objectContaining({ key: 'shared-list' })]) });
+    // The base is merged; a newer version changes Shared list, which starts a follow-up.
+    await call('POST', '/__plan-build-state?key=shared-list&state=merged');
+    await turn('One change to the list.', 4);
+    await call('POST', '/__plan-build-handover?key=shared-list&handover=started');
+    await call('POST', `/__plan-build-change?key=shared-list&what=${encodeURIComponent('What it builds now says')}&now=${encodeURIComponent('A new goal.')}&before=${encodeURIComponent('An old goal.')}`);
+    view = await read();
+    const before = view.heists.find((heist) => heist.key === 'shared-list')!;
+    expect(before).toMatchObject({ handover: 'started', base: { job: 'merged' } });
+    expect(before.changes).toHaveLength(1);
+    expect(view.status!.heists.find((heist) => heist.key === 'shared-list')).toMatchObject({
+      state: 'merged', changed: 'Merged as version 3 read it; version 4 changes it: ticking it queues the change',
+    });
+    // Approving the change queues the follow-up on the merged base; changes clear, and it is not yet merged.
+    expect(await approve(view, ['shared-list'])).toMatchObject({ handedOver: expect.arrayContaining([expect.objectContaining({ key: 'shared-list', state: 'ready' })]) });
+    view = await read();
+    expect(view.heists.find((heist) => heist.key === 'shared-list')).toMatchObject({
+      handover: 'handed-over', changes: [], base: { job: 'merged' }, entry: { state: 'ready', job: null },
+    });
+    expect(view.status!.heists.find((heist) => heist.key === 'shared-list')).toMatchObject({
+      state: 'queued', words: 'Queued for the next free minion', changed: "Merged as version 3 read it; version 4's change is queued",
+    });
+    expect(view.status!.summary.merged).toBe(0);
+    // Being built: the change's own state, beside the merged base.
+    await call('POST', '/__plan-build-state?key=shared-list&state=working');
+    view = await read();
+    expect(view.status!.heists.find((heist) => heist.key === 'shared-list')).toMatchObject({
+      state: 'working', words: 'A minion is building it', changed: "Merged as version 3 read it; version 4's change is being built",
+    });
+    // A take-out waits on its base, is queued once the base merges, and leaves once merged.
+    await call('POST', `/__plan-build-drop?key=sync&title=Sync&started=1&covers=R4`);
+    view = await read();
+    expect(await approve(view, ['plan.take-out.sync'])).toMatchObject({ handedOver: [expect.objectContaining({ key: 'sync', state: 'waiting' })] });
+    view = await read();
+    // A stale press of the same take-out says plainly it is already being taken out.
+    const stale = await fetch(`${base}/api/plans/${planId}/build/approve`, {
+      method: 'POST', headers: { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ surface: 'plan-room', revision: view.revision, sha256: view.sha256, selected: ['plan.take-out.sync'], blueprintFile: false }),
+    });
+    expect(stale.status).toBe(409);
+    expect(await stale.json()).toMatchObject({ error: 'build_stale', detail: 'Sync is already being taken out: read the plan again, then approve what is left.', heists: ['sync'] });
+    expect(view.dropped.find((heist) => heist.key === 'sync')).toMatchObject({ started: true, takeOut: true });
+    expect(view.status!.heists.find((heist) => heist.key === 'sync')).toMatchObject({
+      state: 'working', words: 'A minion is building it', changed: expect.stringMatching(/take-out follows once this is merged$/u),
+    });
+    await call('POST', '/__plan-build-state?key=sync&state=merged');
+    view = await read();
+    expect(view.status!.heists.find((heist) => heist.key === 'sync')).toMatchObject({
+      state: 'queued', words: 'Queued to take it out for the next free minion', changed: expect.stringMatching(/take-out is queued$/u),
+    });
+    await call('POST', '/__plan-build-takeout?key=sync&state=merged');
+    view = await read();
+    expect(view.dropped.some((heist) => heist.key === 'sync')).toBe(false);
+    expect(view.status!.heists.some((heist) => heist.key === 'sync')).toBe(false);
+    // The limits say what changed or removed work leaves the owner able to do.
+    await call('POST', '/__plan-build-limit?kind=heist&heists=shared-list');
+    await call('POST', '/__plan-build-limit?kind=heist&heists=plan.take-out.sync');
+    view = await read();
+    expect(view.limits).toContainEqual({ kind: 'heist', heists: ['shared-list'], words: expect.stringContaining('Leave its change unticked, so it stays as it was built') });
+    expect(view.limits).toContainEqual({ kind: 'heist', heists: ['plan.take-out.sync'], words: expect.stringContaining('Leave it unticked: that work stays as it was built.') });
+    // An unreadable status says so, with its line.
+    await call('POST', '/__plan-build-unreadable?on=1');
+    view = await read();
+    expect(view.status).toMatchObject({ heists: [], summary: { unreadable: true }, lines: ["GC can't tell how this build stands: ask Gru to look into it."] });
+  });
+});
 });

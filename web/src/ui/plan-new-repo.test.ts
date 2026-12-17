@@ -1,0 +1,324 @@
+// @vitest-environment happy-dom
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { parseBlueprintDocument, type BlueprintDocument } from '../../../src/plans/blueprint-doc.js';
+import { PANTRY_AGREED, pantryPalNewRepoDocument } from '../../mock/plan-examples.js';
+import { approveWait } from '../lib/plan-waves.js';
+import { blockedTicks, buildFactsOf, heldHeists } from '../../../src/plans/build-rules.js';
+import { hostLabel, newRepoWait, repoChoice, stepStates } from '../lib/plan-new-repo.js';
+import {
+  PlanClientError,
+  type PlanBuildApprovedJson,
+  type PlanBuildApproveInput,
+  type PlanBuildJson,
+  type PlanNewRepositoryJson,
+  type PlanRecordJson,
+  type PlanRepoCheckJson,
+  type PlanViewQuestionJson,
+} from '../lib/plan-client.js';
+import type { BlueprintView } from './plan-blueprint.js';
+import { wavesPart } from './plan-waves.js';
+
+/**
+ * A plan without a repository on the Plan page (#693 phase 3): Approve names
+ * the repository GC creates, says in GC's words where and as whom, waits
+ * while the name can't be used, shows each step while GC works, and after a
+ * try that failed offers Try again and Use another name.
+ */
+
+afterEach(() => {
+  document.body.replaceChildren();
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
+
+const plan: PlanRecordJson = { id: 'plan-0123456789ab', name: 'Pantry Pal', repo: null, status: 'planning', blueprintRevision: 3, createdAt: 't', updatedAt: 't' };
+const doc: BlueprintDocument = parseBlueprintDocument(pantryPalNewRepoDocument(), { previous: null, cards: PANTRY_AGREED.cards, setUpFirst: true });
+const KEYS = doc.build!.heists.map((heist) => heist.key);
+
+function card(key: string): PlanViewQuestionJson {
+  return {
+    planId: plan.id, key, seq: key.length, status: 'answered', cardRevision: 1,
+    card: { kind: 'open', question: key, context: 'c', tag: null, options: [], recommendedOption: null, recommendation: null, keep: null },
+    answer: { kind: 'your-call' }, note: null, answeredBy: 'owner', askedAt: 't', answeredAt: 't', parkedAt: null, changedSinceBlueprint: false,
+  };
+}
+
+const fresh: PlanNewRepositoryJson = { suggested: 'pantry-pal', creating: null, failure: null, created: null };
+
+function buildView(repository: PlanNewRepositoryJson = fresh): PlanBuildJson {
+  return {
+    planId: plan.id, revision: 3, shape: 'agreed', sha256: 'a'.repeat(64), repo: null, holds: [], limits: [],
+    heists: doc.build!.heists.map((heist) => ({ key: heist.key, title: heist.title, handover: 'new', entry: null, base: null, changes: [], moves: [] })),
+    dropped: [], blueprintFile: { path: '.gru-command/plans/pantry-pal-01234567.md', current: false }, approvals: [], mergedBy: 'owner', notesWaiting: [], newRepository: repository,
+  };
+}
+
+function check(name: string, ready = true, words = `GC will create a private repository, ${name}, on GitHub as mona, when you approve.`): PlanRepoCheckJson {
+  return { name, host: 'github.com', kind: 'github', account: 'mona', hosts: [{ host: 'github.com', kind: 'github', account: 'mona', problem: null }], ready, words };
+}
+
+function rig(checks: (name: string, host: string | null) => Promise<PlanRepoCheckJson> = async (name) => check(name)) {
+  const mount = document.createElement('section');
+  document.body.append(mount);
+  const actions = {
+    keep: vi.fn(async () => undefined), star: vi.fn(async () => undefined), say: vi.fn(async () => undefined),
+    addNote: vi.fn(async () => undefined), changeNote: vi.fn(async () => undefined), withdrawNote: vi.fn(async () => undefined),
+    sendNotes: vi.fn(async () => undefined), reopenNote: vi.fn(async () => undefined),
+    revisions: vi.fn(async () => []), revision: vi.fn(async () => { throw new Error('not read here'); }), openDeckAt: vi.fn(),
+    approveBuild: vi.fn(async (input: PlanBuildApproveInput): Promise<PlanBuildApprovedJson> => ({
+      approval: { approvalId: 'v3-1', planId: plan.id, revision: 3, sha256: input.sha256, selected: input.selected, moved: [], cancelled: [], blueprintFile: true, repo: input.repository?.name ?? 'pantry-pal', after: null, approvedAt: 't' },
+      handedOver: input.selected.map((key, index) => ({ key, title: key, entryId: `e${index}`, state: 'queued' })),
+      cancelled: [], again: false, words: 'Approved.',
+    })),
+    checkRepository: vi.fn(checks),
+  };
+  const part = wavesPart(mount);
+  let last: BlueprintView = {
+    plan, blueprint: { planId: plan.id, revision: 3, createdAt: 't', format: 2, document: doc }, questions: [card('data-storage'), card('sign-in')],
+    marks: [], notes: [], actions, build: buildView(), turn: 'idle', showStep: vi.fn(() => true),
+  };
+  return {
+    mount, actions,
+    draw(input: Partial<BlueprintView> = {}): void {
+      last = { ...last, ...input };
+      part.update(last);
+    },
+    $: <T extends HTMLElement = HTMLElement>(selector: string): T => mount.querySelector<T>(selector)!,
+    settle: async (): Promise<void> => { for (let i = 0; i < 6; i += 1) await Promise.resolve(); },
+  };
+}
+
+describe('the repository GC creates, before the press', () => {
+  it('names GC\'s suggestion, checks it, and says in GC\'s words where and as whom', async () => {
+    const r = rig();
+    r.draw();
+    await r.settle();
+    expect(r.actions.checkRepository).toHaveBeenCalledWith('pantry-pal', null);
+    expect(r.$<HTMLInputElement>('#plan-new-repo-name').value).toBe('pantry-pal');
+    expect(r.$('#plan-new-repo-sentence').textContent).toBe('GC will create a private repository, pantry-pal, on GitHub as mona, when you approve.');
+    // One host: nothing to pick. No steps before the press.
+    expect(r.$('#plan-new-repo-host').hidden).toBe(true);
+    expect(r.$('.plan-new-repo__steps').hidden).toBe(true);
+    // Approve can go: every heist ticked, the set-up first, in the new repository.
+    expect(r.$('.plan-waves__why-wait').textContent).toBe('');
+    expect(r.$('.plan-waves__go').getAttribute('aria-disabled')).toBeNull();
+    expect(r.$('.plan-waves__sentence').textContent).toContain('pantry-pal');
+    expect(r.$('.plan-waves__card[data-key="set-up"] .plan-waves__goal').textContent).toBe(doc.build!.heists[0]!.goal);
+    r.$('.plan-waves__go').click();
+    await r.settle();
+    expect(r.actions.approveBuild).toHaveBeenCalledWith(expect.objectContaining({ selected: KEYS, repository: { name: 'pantry-pal', host: 'github.com' } }));
+  });
+
+  it('waits, in GC\'s words, while the name can\'t be used; a name typed is checked once the owner pauses', async () => {
+    vi.useFakeTimers();
+    const r = rig(async (name) => (name === 'taken' ? check(name, false, 'taken is taken on GitHub (mona/taken). Choose another name.') : check(name)));
+    r.draw();
+    await vi.runAllTimersAsync();
+    const input = r.$<HTMLInputElement>('#plan-new-repo-name');
+    input.focus();
+    input.value = 'taken';
+    input.dispatchEvent(new Event('input'));
+    expect(r.$('.plan-waves__why-wait').textContent).toBe('Waiting for GC to check the name.');
+    expect(r.$('#plan-new-repo-sentence').textContent).toBe('Checking the name…');
+    expect(r.$('.plan-waves__go').getAttribute('aria-disabled')).toBe('true');
+    expect(r.actions.checkRepository).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(400);
+    expect(r.actions.checkRepository).toHaveBeenLastCalledWith('taken', 'github.com');
+    // GC's words once, under the name; Approve points there.
+    expect(r.$('#plan-new-repo-sentence').textContent).toBe('taken is taken on GitHub (mona/taken). Choose another name.');
+    expect(r.$('.plan-waves__why-wait').textContent).toBe('Waiting for a name GC can use: see under the name.');
+    expect(r.$('#plan-new-repo-sentence').dataset['tone']).toBe('stop');
+    // The field kept the focus through Approve's redraw.
+    expect(document.activeElement).toBe(r.$('#plan-new-repo-name'));
+    r.$('.plan-waves__go').click();
+    expect(r.actions.approveBuild).not.toHaveBeenCalled();
+    input.value = '';
+    input.dispatchEvent(new Event('input'));
+    await vi.advanceTimersByTimeAsync(400);
+    expect(r.$('.plan-waves__why-wait').textContent).toBe('Name the new repository first.');
+  });
+
+  it('lets the owner pick the host when GC could use several, and says so as GC answers for each', async () => {
+    const hosts = [{ host: 'github.com', kind: 'github' as const, account: 'mona', problem: null }, { host: 'gitlab.com', kind: 'gitlab' as const, account: 'mona-lab', problem: null }];
+    const r = rig(async (name, host) => ({ ...check(name), hosts, host: host ?? 'github.com', account: host === 'gitlab.com' ? 'mona-lab' : 'mona', words: `GC will create a private repository, ${name}, on ${host === 'gitlab.com' ? 'GitLab as mona-lab' : 'GitHub as mona'}, when you approve.` }));
+    r.draw();
+    await r.settle();
+    const pick = r.$<HTMLSelectElement>('#plan-new-repo-host');
+    expect(pick.hidden).toBe(false);
+    expect([...pick.options].map((option) => option.textContent)).toEqual(['GitHub as mona', 'GitLab as mona-lab']);
+    pick.value = 'gitlab.com';
+    pick.dispatchEvent(new Event('change'));
+    await r.settle();
+    expect(r.actions.checkRepository).toHaveBeenLastCalledWith('pantry-pal', 'gitlab.com');
+    expect(r.$('#plan-new-repo-sentence').textContent).toBe('GC will create a private repository, pantry-pal, on GitLab as mona-lab, when you approve.');
+  });
+});
+
+describe('the repository GC creates, after the press', () => {
+  it('shows the step GC is on while it works, from GC\'s build view, the field locked', async () => {
+    const r = rig();
+    r.draw({ build: buildView({ ...fresh, creating: { approvalId: 'v3-1', name: 'pantry-pal', host: 'github.com', step: 'push', startedAt: 't' } }) });
+    await r.settle();
+    expect(r.$('.plan-new-repo__steps').hidden).toBe(false);
+    const steps = [...r.mount.querySelectorAll<HTMLElement>('.plan-new-repo__step')];
+    expect(steps.map((step) => [step.textContent, step.className.replace('plan-new-repo__step ', '')])).toEqual([
+      ['Checking the name is still free', 'is-done'], ['Making its folder', 'is-done'], ['Writing its first page', 'is-done'], ['Putting it on GitHub', 'is-done'],
+      ['Checking GitHub keeps it private', 'is-done'], ['Sending its first page to GitHub', 'is-now'], ["Adding it to GC's settings", 'is-next'], ['Handing the heists over', 'is-next'],
+    ]);
+    expect(steps[5]?.getAttribute('aria-current')).toBe('step');
+    expect(r.$<HTMLInputElement>('#plan-new-repo-name').disabled).toBe(true);
+    // A page opened while another press creates it: Approve waits for it.
+    expect(r.$('.plan-waves__why-wait').textContent).toBe('GC is creating pantry-pal now: its build starts when it is done.');
+  });
+
+  it('after a try that failed: its one line in coral with Use another name, and Approve is the one Try again; another name brings Approve back', async () => {
+    const r = rig();
+    const failure = { approvalId: 'v3-1', name: 'pantry-pal', host: 'github.com', step: 'remote', words: 'GitHub refused to create pantry-pal: gh\'s sign-in may not create repositories for mona. Sign it in again with `gh auth login --hostname github.com`, or ask whoever manages mona on GitHub to allow it, then try again.', failedAt: '2026-12-16T12:00:00.000Z' };
+    r.actions.approveBuild.mockRejectedValueOnce(new PlanClientError('build_repository', failure.words, 409, { step: 'remote', name: 'pantry-pal', host: 'github.com' }));
+    r.draw();
+    await r.settle();
+    r.$('.plan-waves__go').click();
+    await r.settle();
+    // GC's view, read again after the press, carries the failure.
+    r.draw({ build: buildView({ ...fresh, failure }) });
+    await r.settle();
+    const box = r.$('.plan-new-repo__failure');
+    expect(box.hidden).toBe(false);
+    expect(box.getAttribute('role')).toBe('alert');
+    expect(r.$('.plan-new-repo__failure-words').textContent).toBe('GitHub refused to create pantry-pal: gh\'s sign-in may not create repositories for mona. Sign it in again with the line below, or ask whoever manages mona on GitHub to allow it, then try again.');
+    expect(box.querySelector('.plan-new-repo__terminal-line')?.textContent).toBe('gh auth login --hostname github.com');
+    // Said once: not again as Approve's refusal.
+    expect(r.mount.querySelector('.plan-waves__refusal')).toBeNull();
+    // One button for each thing: the box offers another name, Approve tries again.
+    expect([...box.querySelectorAll<HTMLButtonElement>('button')].map((button) => button.textContent)).toEqual(['Copy', 'Use another name']);
+    expect(r.$('.plan-waves__go').textContent).toBe('Try again');
+    r.$('.plan-waves__go').click();
+    await r.settle();
+    expect(r.actions.approveBuild).toHaveBeenCalledTimes(2);
+    // Use another name: to the field; a new name is no longer the one that failed.
+    r.draw({ build: buildView({ ...fresh, failure }) });
+    await r.settle();
+    [...box.querySelectorAll<HTMLButtonElement>('button')].find((button) => button.textContent === 'Use another name')!.click();
+    const input = r.$<HTMLInputElement>('#plan-new-repo-name');
+    expect(document.activeElement).toBe(input);
+    input.value = 'pantry-pal-app';
+    input.dispatchEvent(new Event('input'));
+    expect(box.hidden).toBe(true);
+    expect(r.$('.plan-waves__go').textContent).toBe('Approve');
+    // Nothing made on the host: nothing said to stay.
+    expect(r.mount.querySelector('.plan-new-repo__stays')).toBeNull();
+
+    // Made on the host before it failed: that it stays, before Use another name.
+    const stays = 'pantry-pal is on GitHub now, private and empty: Try again finishes it. With another name it stays there as it is, since GC never deletes a repository; you can delete it on GitHub, in its Settings, under Danger Zone.';
+    input.value = 'pantry-pal';
+    input.dispatchEvent(new Event('input'));
+    r.draw({ build: buildView({ ...fresh, failure: { ...failure, step: 'push', words: 'git took too long to push to the new repository on GitHub: the connection may be slow, or the computer GC runs on was asleep. Try again.', stays, failedAt: '2026-12-16T12:05:00.000Z' } }) });
+    await r.settle();
+    expect([...box.children].map((child) => child.className)).toEqual(['plan-new-repo__failure-words', 'plan-new-repo__stays', 'plan-new-repo__failure-row']);
+    expect(r.$('.plan-new-repo__stays').textContent).toBe(stays);
+  });
+
+  it('when the host said CI can\'t run in it, the set-up card says so and what to do, until the set-up is merged', () => {
+    const ci = 'GitHub Actions is off for mona/pantry-pal, so its CI can\'t run and the set-up heist can\'t pass: turn Actions on in mona/pantry-pal\'s Settings, under Actions → General.';
+    const created = { approvalId: 'v3-1', name: 'pantry-pal', host: 'github.com', account: 'mona', url: 'u', createdAt: 't', ci };
+    const r = rig();
+    const view = (state: 'queued' | 'merged', ciNote: string | null = null): PlanBuildJson => ({
+      ...buildView({ ...fresh, created }), repo: 'pantry-pal',
+      status: {
+        heists: KEYS.map((key) => ({ key, state: key === 'set-up' ? state : 'waiting', requirements: [], steps: [], words: 'w', waitingOn: [], reason: null, heldBy: null, jobId: null, prUrl: null, revision: 3, changed: null, ...(key === 'set-up' && ciNote !== null ? { ciNote } : {}) })),
+        requirements: [], steps: [], summary: { total: KEYS.length, merged: state === 'merged' ? 1 : 0, ready: 0, failed: 0, held: 0, started: true, unreadable: false }, lines: [],
+      },
+    });
+    r.draw({ plan: { ...plan, repo: 'pantry-pal' }, build: view('queued') });
+    const note = r.$('.plan-waves__card[data-key="set-up"] .plan-waves__ci');
+    expect(note.textContent).toBe(ci);
+    expect(note.getAttribute('role')).toBe('note');
+    expect(r.mount.querySelectorAll('.plan-waves__ci')).toHaveLength(1);
+    // A host's reason a job never started comes from the live status and wins over the note read at creation.
+    const reason = "GitHub didn't start the job for mona/pantry-pal: the account's payments failed or its spending limit needs raising, so the set-up heist's CI can't run. In GitHub, open Settings → Billing and plans and fix the payment or raise the spending limit, then run the workflow again.";
+    r.draw({ build: view('queued', reason) });
+    expect(r.$('.plan-waves__card[data-key="set-up"] .plan-waves__ci').textContent).toBe(reason);
+    r.draw({ build: view('merged') });
+    expect(r.mount.querySelector('.plan-waves__ci')).toBeNull();
+  });
+
+  it('a command GC names stands alone with where to run it and Copy, and Check again once it is run', async () => {
+    let words = 'gh\'s sign-in can\'t push the CI file a new repository needs: run `gh auth refresh -h github.com -s workflow`, then check again.';
+    const r = rig(async (name) => check(name, words === '', words || undefined));
+    r.draw();
+    await r.settle();
+    const sentence = r.$('#plan-new-repo-sentence');
+    expect(sentence.querySelector('.plan-new-repo__sentence-words')?.textContent).toBe('gh\'s sign-in can\'t push the CI file a new repository needs: run the line below, then check again.');
+    expect(sentence.querySelector('.plan-new-repo__terminal-how')?.textContent).toBe('On the computer GC runs on, open the Terminal app, paste this line and press Enter:');
+    expect(sentence.querySelector('.plan-new-repo__terminal-line')?.textContent).toBe('gh auth refresh -h github.com -s workflow');
+    expect(sentence.textContent).not.toContain('`');
+    // Copy: on the clipboard, said so.
+    const writeText = vi.fn(async () => undefined);
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+    const copy = sentence.querySelector<HTMLButtonElement>('.plan-new-repo__copy')!;
+    copy.click();
+    await r.settle();
+    expect(writeText).toHaveBeenCalledWith('gh auth refresh -h github.com -s workflow');
+    expect(sentence.querySelector('.plan-new-repo__copied')?.textContent).toBe('Copied.');
+    // A redraw with the same words keeps the box, its focus and what it said.
+    copy.focus();
+    r.draw();
+    expect(document.activeElement).toBe(copy);
+    expect(sentence.querySelector('.plan-new-repo__copied')?.textContent).toBe('Copied.');
+    // Where the browser won't: the line is selected for the keyboard.
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: vi.fn(async () => { throw new Error('denied'); }) } });
+    copy.click();
+    await r.settle();
+    expect(window.getSelection()?.toString()).toBe('gh auth refresh -h github.com -s workflow');
+    expect(sentence.querySelector('.plan-new-repo__copied')?.textContent).toBe('Selected: copy it with your keyboard.');
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: undefined });
+    // Run, then Check again: GC asks once more.
+    const recheck = r.$<HTMLButtonElement>('.plan-new-repo__recheck');
+    expect(recheck.hidden).toBe(false);
+    words = '';
+    recheck.click();
+    await r.settle();
+    expect(r.actions.checkRepository).toHaveBeenCalledTimes(2);
+    expect(sentence.textContent).toBe('GC will create a private repository, pantry-pal, on GitHub as mona, when you approve.');
+    expect(recheck.hidden).toBe(true);
+  });
+
+  it('is gone once the plan has its repository, and never shown by a GC that does not create one', async () => {
+    const r = rig();
+    r.draw({ plan: { ...plan, repo: 'pantry-pal' }, build: { ...buildView(), repo: 'pantry-pal', newRepository: { ...fresh, created: { approvalId: 'v3-1', name: 'pantry-pal', host: 'github.com', account: 'mona', url: 'u', createdAt: 't', ci: null } } } });
+    expect(r.mount.querySelector('.plan-new-repo')).toBeNull();
+    const old = rig();
+    const { newRepository: _, ...before } = buildView();
+    old.draw({ build: before });
+    expect(old.mount.querySelector('.plan-new-repo')).toBeNull();
+    expect(old.$('.plan-waves__why-wait').textContent).toBe("Pantry Pal has no repository yet, so its build can't start.");
+  });
+});
+
+describe('the words around it', () => {
+  it('steps, the choice, why Approve waits and the host\'s label', () => {
+    expect(stepStates('check', 'github.com').map((entry) => entry.state)).toEqual(['now', 'next', 'next', 'next', 'next', 'next', 'next', 'next']);
+    expect(stepStates('manage', 'gitlab.com').map((entry) => entry.state)).toEqual(['done', 'done', 'done', 'done', 'done', 'done', 'done', 'now']);
+    const ready = { kind: 'checked', check: check('pantry-pal') } as const;
+    expect(repoChoice('pantry-pal', ready)).toEqual({ name: 'pantry-pal', host: 'github.com' });
+    expect(repoChoice('pantry-pals', ready)).toBeNull();
+    expect(repoChoice('pantry-pal', { kind: 'checked', check: check('pantry-pal', false, 'no') })).toBeNull();
+    expect(newRepoWait('pantry-pal', ready, fresh, false)).toBeNull();
+    expect(newRepoWait('pantry-pal', { kind: 'unchecked', name: 'pantry-pal', words: 'GC couldn\'t check the name: offline' }, fresh, false)).toBe('Waiting until GC can check the name.');
+    expect(stepStates('remote', 'git.example.org')[3]).toEqual({ step: 'remote', words: 'Putting it on git.example.org', state: 'now' });
+    expect(stepStates('push', 'gitlab.com')[5]?.words).toBe('Sending its first page to GitLab');
+    expect(hostLabel({ host: 'git.example.org', kind: 'gitlab', account: null, problem: 'signed out' })).toBe('git.example.org (not signed in)');
+  });
+
+  it('a plan whose build plan does not start with its set-up: every heist waits for Margo to redraw it', () => {
+    const limits = [{ kind: 'setup', heists: KEYS, words: 'w' }];
+    const held = heldHeists([], limits);
+    expect([...new Set(held.values())]).toEqual(['setup']);
+    const facts = buildFactsOf(doc.build!, { heists: [], dropped: [], holds: [], limits, approvals: [] }, true);
+    expect(blockedTicks(facts).get('set-up')).toBe('Waits for Margo to start the plan with one heist that sets the new repository up.');
+    const wait = { planName: 'Pantry Pal', turn: 'idle' as const, agreed: true, repo: null, sameVersion: true, ticked: 1, tickable: 1, alsoDoes: true, notesWaiting: [], unknown: false, refusal: null };
+    expect(approveWait({ ...wait, newRepo: 'Waiting for GC to check the name.' })).toBe('Waiting for GC to check the name.');
+    expect(approveWait({ ...wait, newRepo: null })).toBeNull();
+    expect(approveWait({ ...wait, agreed: false, newRepo: 'Waiting for GC to check the name.' })).toBe('This is a draft: agree the Blueprint with Margo first, then approve its build plan.');
+  });
+});

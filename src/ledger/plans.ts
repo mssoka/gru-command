@@ -282,6 +282,88 @@ export interface PlanBuildApproval {
   readonly approvedAt: string;
 }
 
+/**
+ * GC created the plan's repository (#693 phase 3, docs/PLAN-ROOM.md, "A plan
+ * without a repository"): a `plan.repo-created` event, written with
+ * `plans.repo` in one transaction, inside the owner's approval it names.
+ */
+export interface PlanRepoCreated {
+  readonly planId: string;
+  /** The approval the repository was created in. */
+  readonly approvalId: string;
+  readonly name: string;
+  /** The code host, as a hostname: `github.com`, `gitlab.com`, … */
+  readonly host: string;
+  /** The account it was created under. */
+  readonly account: string;
+  /** Its remote, as origin names it. */
+  readonly url: string;
+  /** The first commit, GC's README. */
+  readonly commit: string;
+  /** The previous config.toml's name, beside it; null when the name was
+   * listed already. */
+  readonly backup: string | null;
+  /** The host said CI can't run there: why and what to do; null when it
+   * didn't say so. */
+  readonly ci: string | null;
+  readonly createdAt: string;
+}
+
+/** Why GC could not create the plan's repository: a `plan.repo-failed`
+ * event. Nothing was handed over; the build view and FOR YOU show the newest
+ * one until a repository is created. */
+export interface PlanRepoFailed {
+  readonly planId: string;
+  readonly approvalId: string;
+  readonly name: string;
+  readonly host: string;
+  /** The step that failed (src/plans/new-repo.ts). */
+  readonly step: string;
+  /** The owner's one line. */
+  readonly words: string;
+  /** When GC made the repository on the host before the step failed: that
+   * it stays there and how to finish or delete it; null when nothing was
+   * made there. */
+  readonly stays: string | null;
+  readonly failedAt: string;
+}
+
+function eventRecord(payload: unknown, kind: string): Record<string, unknown> {
+  if (typeof payload !== 'object' || payload === null || Array.isArray(payload)) throw new Error(`a ${kind} event is malformed`);
+  return payload as Record<string, unknown>;
+}
+
+function eventText(raw: Record<string, unknown>, key: string, kind: string): string {
+  const value = raw[key];
+  if (typeof value !== 'string' || value === '') throw new Error(`a ${kind} event has no ${key}`);
+  return value;
+}
+
+export function planRepoCreatedOf(payload: unknown, ts: string): PlanRepoCreated {
+  const kind = 'plan.repo-created';
+  const raw = eventRecord(payload, kind);
+  const text = (key: string): string => eventText(raw, key, kind);
+  const nullable = (key: string): string | null => {
+    const value = raw[key];
+    if (value === null) return null;
+    if (typeof value !== 'string' || value === '') throw new Error(`a ${kind} event's ${key} is malformed`);
+    return value;
+  };
+  return {
+    planId: text('planId'), approvalId: text('approvalId'), name: text('name'), host: text('host'), account: text('account'),
+    url: text('url'), commit: text('commit'), backup: nullable('backup'), ci: nullable('ci'), createdAt: ts,
+  };
+}
+
+export function planRepoFailedOf(payload: unknown, ts: string): PlanRepoFailed {
+  const kind = 'plan.repo-failed';
+  const raw = eventRecord(payload, kind);
+  const text = (key: string): string => eventText(raw, key, kind);
+  const stays = raw['stays'];
+  if (stays !== undefined && stays !== null && (typeof stays !== 'string' || stays === '')) throw new Error(`a ${kind} event's stays is malformed`);
+  return { planId: text('planId'), approvalId: text('approvalId'), name: text('name'), host: text('host'), step: text('step'), words: text('words'), stays: stays ?? null, failedAt: ts };
+}
+
 /** A heist's hand-over as the plan keeps it (#693): what the build view and
  * the next approval read, never the briefing, which intake's record of the
  * approval keeps under the intake id `<planId>.<approvalId>`. */
@@ -293,6 +375,8 @@ export interface PlanHandOver {
   readonly identity: string;
   /** The entries it waits on. */
   readonly prerequisites: readonly string[];
+  /** True when this hand-over takes out the dropped heist's work. */
+  readonly takeOut?: boolean;
   readonly approvalId: string;
 }
 
@@ -344,7 +428,9 @@ export function planHandOversOf(payload: unknown): readonly PlanHandOver[] {
     };
     const prerequisites = entry['prerequisites'];
     if (!Array.isArray(prerequisites) || prerequisites.some((id) => typeof id !== 'string')) throw new Error('a plan.build-approved hand-over has no prerequisites list');
-    return { key: text('key'), title: text('title'), entryId: text('entryId'), identity: text('identity'), prerequisites: prerequisites as string[], approvalId: text('approvalId') };
+    const takeOut = entry['takeOut'];
+    if (takeOut !== undefined && typeof takeOut !== 'boolean') throw new Error('a plan.build-approved hand-over has a malformed takeOut');
+    return { key: text('key'), title: text('title'), entryId: text('entryId'), identity: text('identity'), prerequisites: prerequisites as string[], ...(takeOut === true ? { takeOut: true } : {}), approvalId: text('approvalId') };
   });
 }
 
