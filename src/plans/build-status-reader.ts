@@ -3,21 +3,22 @@ import { GITLAB_EVIDENCE_MAX_AGE_MS } from '../dispatch/gitlab-poll.js';
 import type { BusEvent, EventBus } from '../events/bus.js';
 import type { IntakeReviewRecord } from '../intake/types.js';
 import type { JobSummary, LedgerApi } from '../ledger/api.js';
-import type { PlanBuildApproval, PlanRecord } from '../ledger/plans.js';
+import type { PlanBuildState, PlanRecord } from '../ledger/plans.js';
 import type { BlueprintDocument } from './blueprint-doc.js';
 import { buildStatus, UNREADABLE_STATUS, UNMANAGED_REMEDY, type HandedOverHeist, type HoldActor, type JobReview } from './build-status.js';
 import type { BuildStatus, BuildSummary } from './build-status-types.js';
-import { BLUEPRINT_FILE_HEIST, planEntryIdentity, planVersionIdentities } from './build-slice.js';
+import { BLUEPRINT_FILE_HEIST, planEntryIdentity, planIntakeId, planVersionIdentities } from './build-slice.js';
 
 /**
  * Reads the records a plan's build status is computed from
  * (src/plans/build-status.ts) and keeps that read cheap enough for every
  * poll of the board and of `GET /api/plans`:
  *
- * - the build approvals of every plan asked about: one statement;
- * - which pipeline entry each approved heist became, and the heist as intake
- *   took it: each approval read from intake once, then kept (an approval
- *   never changes), so a new approval reads only itself;
+ * - what each plan asked about keeps of its hand-overs, from its newest
+ *   approval (`plan.build-approved` carries them, #721): one statement;
+ * - the heist as intake took it: each approval's intake record (under
+ *   `<planId>.<approvalId>`) read once, then kept (an approval never
+ *   changes), so a new approval reads only itself;
  * - the newest Blueprint version's document and its heists' identities
  *   (`planVersionIdentities`): read once per new version, then kept;
  * - the pipeline entries and their jobs: one statement each for every plan
@@ -43,7 +44,7 @@ import { BLUEPRINT_FILE_HEIST, planEntryIdentity, planVersionIdentities } from '
  */
 
 export type BuildStatusLedger = Pick<LedgerApi,
-  | 'listPlanBuildApprovalsOf' | 'approvedIntakeReviewTokens' | 'getIntakeReview' | 'getPlanBlueprint' | 'planBuildSource'
+  | 'planBuildStatesOf' | 'listApprovedIntakeReviews' | 'listPlanBuildApprovals' | 'getPlanBlueprint' | 'planBuildSource'
   | 'pipelineEntryStatuses' | 'jobsByIds' | 'latestJobEventSeqs' | 'latestEventByPayloadField'
   | 'listRounds' | 'latestRoundEvent' | 'workRevisionState' | 'latestJobEvent' | 'listPlans'>;
 
@@ -105,8 +106,8 @@ export interface BuildStatusReader {
 }
 
 interface Handed {
-  /** Approval ids, repositories and whether GC manages each, in order: a
-   * new approval reads only itself from intake. */
+  /** The newest approval, where its records are and whether GC manages its
+   * repository: a new approval reads only itself from intake. */
   readonly signature: string;
   readonly heists: readonly HandedOverHeist[];
 }
@@ -166,15 +167,22 @@ function briefingHeist(briefing: string, entryId: string): { readonly identity: 
   return { identity: planEntryIdentity(briefing), title: heist.title, covers, revision: version };
 }
 
-/** The heists one approved intake review handed over (GC's own Blueprint
- * heist left out), as `selected[i]` became `entries[i]`. */
-function reviewHeists(planId: string, review: IntakeReviewRecord): readonly HandedOverHeist[] {
-  return review.selected.flatMap((key, index): HandedOverHeist[] => {
-    if (key === BLUEPRINT_FILE_HEIST) return [];
-    const entry = review.entries[index];
-    if (entry === undefined) throw new Error(`build status: plan "${planId}"'s approval ${review.requestId} has no pipeline entry for ${key}`);
-    return [{ key, ...briefingHeist(entry.briefing, entry.id), entryId: entry.id, approvalId: review.requestId, unmanaged: null, unreadable: null }];
-  });
+/** The heists one approval's intake records handed over (GC's own
+ * Blueprint heist left out), by entry id, as `selected[i]` became
+ * `entries[i]`. */
+function reviewHeists(planId: string, approvalId: string, reviews: readonly IntakeReviewRecord[]): ReadonlyMap<string, HandedOverHeist> {
+  const out = new Map<string, HandedOverHeist>();
+  for (const review of reviews) {
+    review.selected.forEach((key, index) => {
+      if (key === BLUEPRINT_FILE_HEIST) return;
+      const entry = review.entries[index];
+      if (entry === undefined) throw new Error(`build status: plan "${planId}"'s approval ${approvalId} has no pipeline entry for ${key}`);
+      const known = out.get(entry.id);
+      if (known !== undefined && known.key !== key) throw new Error(`build status: plan "${planId}"'s approval ${approvalId} lists pipeline entry "${entry.id}" for both "${known.key}" and "${key}"`);
+      out.set(entry.id, { key, ...briefingHeist(entry.briefing, entry.id), entryId: entry.id, approvalId, unmanaged: null, unreadable: null });
+    });
+  }
+  return out;
 }
 
 function summariesOf(plans: readonly BuildStatusPlan[], statuses: ReadonlyMap<string, { readonly status: BuildStatus | null }>): ReadonlyMap<string, BuildSummary | null> {
@@ -186,49 +194,66 @@ export function createBuildStatusReader(options: BuildStatusReaderOptions): Buil
   // Read the clock on each call, never a copy of `Date.now` taken once.
   const now = options.now ?? ((): number => Date.now());
   const handedCache = new Map<string, Handed>();
-  /** Each approved intake review read, by repository path and token. */
-  const reviewCache = new Map<string, readonly HandedOverHeist[]>();
+  /** Each approval's intake records read, by repository path and intake id. */
+  const reviewCache = new Map<string, ReadonlyMap<string, HandedOverHeist>>();
   const versionCache = new Map<string, Version>();
   const gateCache = new Map<string, Gate>();
   const holdCache = new Map<string, { readonly reason: string; readonly by: HoldActor }>();
   /** The error each plan GC can't read last logged, so a poll logs it once. */
   const failing = new Map<string, string>();
 
-  /** Every heist the plan's approvals handed over, oldest first. */
-  function handedOver(plan: BuildStatusPlan, approvals: readonly PlanBuildApproval[]): readonly HandedOverHeist[] {
-    const repos = [...new Set(approvals.map((approval) => approval.repo))];
-    const paths = new Map(repos.map((repo) => [repo, options.repoPath(repo)] as const));
-    const signature = approvals.map((approval) => `${approval.approvalId}@${approval.repo}:${paths.get(approval.repo) === null ? 'unmanaged' : 'managed'}`).join('\n');
+  /**
+   * What the plan keeps of its hand-overs, as its newest approval left them
+   * (by heist, the newest and the newest that had started before it), each
+   * as intake took it. A plan's repository never changes, so all its
+   * approvals' records are under that repository's path.
+   */
+  function handedOver(plan: BuildStatusPlan, state: PlanBuildState | null): readonly HandedOverHeist[] {
+    if (state === null) return [];
+    const repo = state.approval.repo;
+    const managed = options.repoPath(repo);
+    const path = managed ?? options.recordsPath?.(repo) ?? null;
+    const signature = `${state.approval.approvalId}@${path ?? ''}:${managed === null ? 'unmanaged' : 'managed'}`;
     const cached = handedCache.get(plan.id);
     if (cached?.signature === signature) return cached.heists;
-    const heists: HandedOverHeist[] = [];
-    for (const repo of repos) {
-      const managed = paths.get(repo) ?? null;
-      const path = managed ?? options.recordsPath?.(repo) ?? null;
-      const tokens = path === null ? [] : ledger.approvedIntakeReviewTokens(path, plan.id);
-      if (path === null || (managed === null && tokens.length === 0)) {
-        // Its records are kept under the repository's path, which GC can't
-        // find now: the heists are told, and said to be unreadable.
-        for (const approval of approvals.filter((candidate) => candidate.repo === repo)) {
-          for (const key of approval.selected) {
-            if (key === BLUEPRINT_FILE_HEIST) continue;
-            heists.push({ key, title: key, covers: [], entryId: null, revision: approval.revision, approvalId: approval.approvalId, identity: null, unmanaged: repo, unreadable: `GC no longer manages ${repo}, so it can't tell how this heist stands: ${UNMANAGED_REMEDY}` });
-          }
-        }
-        continue;
+    const kept = state.handOvers.filter((item) => item.key !== BLUEPRINT_FILE_HEIST);
+    const reads = new Map<string, ReadonlyMap<string, HandedOverHeist>>();
+    for (const approvalId of new Set(kept.map((item) => item.approvalId))) {
+      if (path === null) break;
+      const intakeId = planIntakeId(plan.id, approvalId);
+      const cacheKey = `${path}\u0000${intakeId}`;
+      let read = reviewCache.get(cacheKey);
+      if (read === undefined) {
+        read = reviewHeists(plan.id, approvalId, ledger.listApprovedIntakeReviews(path, intakeId));
+        // An approval is recorded once intake holds it: none here is kept
+        // unread, as GC may find the repository again.
+        if (read.size > 0) reviewCache.set(cacheKey, read);
       }
-      for (const token of tokens) {
-        const cacheKey = `${path}\u0000${token}`;
-        let read = reviewCache.get(cacheKey);
-        if (read === undefined) {
-          const review = ledger.getIntakeReview(path, plan.id, token);
-          if (review === null) throw new Error(`build status: intake has no approved review ${token} of plan "${plan.id}"`);
-          read = reviewHeists(plan.id, review);
-          reviewCache.set(cacheKey, read);
-        }
-        for (const heist of read) heists.push(managed === null ? { ...heist, unmanaged: repo } : heist);
-      }
+      reads.set(approvalId, read);
     }
+    /** An approval's version, for a heist whose records GC can't read. */
+    let versions: ReadonlyMap<string, number> | null = null;
+    const versionOf = (approvalId: string): number => {
+      versions ??= new Map(ledger.listPlanBuildApprovals(plan.id, Number.MAX_SAFE_INTEGER).map((approval) => [approval.approvalId, approval.revision]));
+      const revision = versions.get(approvalId);
+      if (revision === undefined) throw new Error(`build status: plan "${plan.id}" has no approval ${approvalId}`);
+      return revision;
+    };
+    const heists = kept.map((item): HandedOverHeist => {
+      const approvalReads = reads.get(item.approvalId);
+      const found = approvalReads?.get(item.entryId);
+      if (found !== undefined) {
+        if (found.key !== item.key) throw new Error(`build status: intake holds plan "${plan.id}"'s approval ${item.approvalId} entry ${item.entryId} as "${found.key}", not "${item.key}"`);
+        return managed === null ? { ...found, unmanaged: repo } : found;
+      }
+      if (managed !== null || (approvalReads !== undefined && approvalReads.size > 0)) throw new Error(`build status: intake holds no record of plan "${plan.id}"'s approval ${item.approvalId} for ${item.key}`);
+      // Its records are kept under the repository's path, which GC can't
+      // find now: the heist is told, and said to be unreadable.
+      return {
+        key: item.key, title: item.title, covers: [], entryId: null, revision: versionOf(item.approvalId), approvalId: item.approvalId, identity: item.identity,
+        unmanaged: repo, unreadable: `GC no longer manages ${repo}, so it can't tell how this heist stands: ${UNMANAGED_REMEDY}`,
+      };
+    });
     handedCache.set(plan.id, { signature, heists });
     return heists;
   }
@@ -314,10 +339,10 @@ export function createBuildStatusReader(options: BuildStatusReaderOptions): Buil
   /** Every plan's records in one pass, and each plan's status. A plan GC
    * can't read is told so, logged with its name, and leaves the others be. */
   function read(plans: readonly BuildStatusPlan[]): ReadonlyMap<string, PlanRead> {
-    const approvals = ledger.listPlanBuildApprovalsOf(plans.map((plan) => plan.id));
+    const states = ledger.planBuildStatesOf(plans.map((plan) => plan.id));
     const handed = new Map<string, readonly HandedOverHeist[] | Error>();
     for (const plan of plans) {
-      try { handed.set(plan.id, handedOver(plan, approvals.get(plan.id) ?? [])); } catch (error) { handed.set(plan.id, error instanceof Error ? error : new Error(String(error))); }
+      try { handed.set(plan.id, handedOver(plan, states.get(plan.id) ?? null)); } catch (error) { handed.set(plan.id, error instanceof Error ? error : new Error(String(error))); }
     }
     const readable = [...handed.values()].flatMap((heists) => (heists instanceof Error ? [] : [heists]));
     const entryIds = readable.flatMap((heists) => heists.flatMap((heist) => (heist.entryId === null ? [] : [heist.entryId])));
@@ -344,7 +369,7 @@ export function createBuildStatusReader(options: BuildStatusReaderOptions): Buil
         const newest = version(plan);
         const status = buildStatus({
           revision: newest.revision, document: newest.document, identities: newest.identities, handedOver: heists,
-          newestApproval: approvals.get(plan.id)?.at(-1)?.approvalId ?? null, entries, jobs, holds: held, review: review.answers,
+          entries, jobs, holds: held, review: review.answers,
         });
         let expires = Number.POSITIVE_INFINITY;
         for (const heist of status?.heists ?? []) if (heist.jobId !== null) expires = Math.min(expires, review.expiry.get(heist.jobId) ?? Number.POSITIVE_INFINITY);

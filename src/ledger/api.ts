@@ -14978,20 +14978,21 @@ export class LedgerApi {
     return { approval: planBuildApprovalOf(payload, str(row.ts)), handOvers: planHandOversOf(payload) };
   }
 
-  /** The build approvals of the plans named, each plan's oldest first, in
-   * one read for all of them (the build status of the PLANS band and of
-   * `GET /api/plans`). A plan with none is absent. */
-  listPlanBuildApprovalsOf(ids: readonly string[]): ReadonlyMap<string, readonly PlanBuildApproval[]> {
+  /** Each named plan's build as its newest approval left it
+   * (`planBuildState`), in one read for all of them (the build status of the
+   * PLANS band and of `GET /api/plans`). A plan with no approval is absent. */
+  planBuildStatesOf(ids: readonly string[]): ReadonlyMap<string, PlanBuildState> {
     const wanted = new Set(ids);
-    const byPlan = new Map<string, PlanBuildApproval[]>();
+    const byPlan = new Map<string, PlanBuildState>();
     if (wanted.size === 0) return byPlan;
-    const rows = this.db.prepare("SELECT ts, payload FROM events WHERE kind = 'plan.build-approved' ORDER BY seq").all() as Row[];
+    const rows = this.db.prepare(
+      `SELECT e.ts, e.payload FROM events e JOIN (SELECT MAX(seq) AS seq FROM events WHERE kind = 'plan.build-approved'
+        GROUP BY json_extract(payload, '$.planId')) newest ON newest.seq = e.seq`,
+    ).all() as Row[];
     for (const row of rows) {
-      const approval = planBuildApprovalOf(JSON.parse(str(row.payload)) as unknown, str(row.ts));
-      if (!wanted.has(approval.planId)) continue;
-      const list = byPlan.get(approval.planId);
-      if (list === undefined) byPlan.set(approval.planId, [approval]);
-      else list.push(approval);
+      const payload = JSON.parse(str(row.payload)) as unknown;
+      const approval = planBuildApprovalOf(payload, str(row.ts));
+      if (wanted.has(approval.planId)) byPlan.set(approval.planId, { approval, handOvers: planHandOversOf(payload) });
     }
     return byPlan;
   }

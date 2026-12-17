@@ -20,12 +20,14 @@ import { IntakeApprovalService } from '../src/intake/approval.js';
 import { IntakeService } from '../src/intake/service.js';
 import type { Heist } from '../src/intake/types.js';
 import { jobTokenRouteGate } from '../src/job-token.js';
-import { LedgerApi } from '../src/ledger/api.js';
+import { LedgerApi, type JobSummary } from '../src/ledger/api.js';
 import { LedgerDb } from '../src/ledger/db.js';
+import type { PipelineEntryStatus } from '../src/ledger/pipeline.js';
 import { NotificationCenter } from '../src/notifications/center.js';
 import { createBuildHandoff } from '../src/plans/build-handoff.js';
+import type { BlueprintDocument } from '../src/plans/blueprint-doc.js';
 import { createBuildStatusReader, LONGEST_TIMER_MS, REFRESH_FAILURES_LOGGED } from '../src/plans/build-status-reader.js';
-import { heldWords } from '../src/plans/build-status.js';
+import { buildStatus, heldWords, type JobReview } from '../src/plans/build-status.js';
 import type { BuildStatus, BuildSummary, HeistStatus } from '../src/plans/build-status-types.js';
 import { BLUEPRINT_FILE_HEIST, planBuildCapture } from '../src/plans/build-slice.js';
 import { createPlanServer } from '../src/plans/server.js';
@@ -220,7 +222,7 @@ describe('how a plan\'s build stands, from the records a heist leaves as it goes
     const planId = h.agreedPlan();
     const before = await h.read(planId);
     expect(before.heists.map((item) => [item.key, item.state, item.words])).toEqual(ALL.map((key) => [key, 'planned', 'Not approved yet']));
-    expect(before.summary).toEqual({ total: 5, merged: 0, ready: 0, failed: 0, held: 0, started: false, unreadable: false });
+    expect(before.summary).toEqual({ total: 5, merged: 0, ready: 0, failed: 0, held: 0, started: false, unreadable: false, approvable: false });
     expect(before.lines).toEqual(['No heist is approved yet: the build plan has 5 heists.']);
 
     expect(await h.approve(planId, ALL)).toBe(200);
@@ -253,7 +255,7 @@ describe('how a plan\'s build stands, from the records a heist leaves as it goes
     expect(heist(ready, 'shared-list')).toMatchObject({ state: 'ready-to-merge', words: 'Ready for you to merge', prUrl: h.prUrl(shared), heldBy: null, reason: null });
     expect(heist(ready, 'live-updates')).toMatchObject({ state: 'waiting', words: 'Waiting for you to merge Shared list', waitingOn: [{ key: 'shared-list', title: 'Shared list', state: 'ready-to-merge' }] });
     expect(heist(ready, 'quick-add').words).toBe('Waiting for you to merge Shared list, and on Barcode scanning');
-    expect(ready.summary).toEqual({ total: 5, merged: 0, ready: 1, failed: 0, held: 0, started: true, unreadable: false });
+    expect(ready.summary).toEqual({ total: 5, merged: 0, ready: 1, failed: 0, held: 0, started: true, unreadable: false, approvable: false });
     expect(ready.lines).toEqual([
       '0 of 5 heists merged; 1 ready for you to merge.',
       `Shared list is ready for you to merge: ${h.prUrl(shared)}.`,
@@ -449,7 +451,7 @@ describe('how a plan\'s build stands, from the records a heist leaves as it goes
     expect((await h.read(planId)).requirements.find((item) => item.id === 'R3')!.heists).toEqual(['barcode-scanning', 'quick-add']);
   });
 
-  it('says so when an approval was cut short, until it is sent again', async () => {
+  it('leaves nothing behind when an approval fails midway, and the same approval goes through when it is sent again', async () => {
     const h = await fixture();
     const planId = h.agreedPlan();
     const enqueue = h.pipeline.enqueue.bind(h.pipeline);
@@ -461,36 +463,25 @@ describe('how a plan\'s build stands, from the records a heist leaves as it goes
     });
     expect(await h.approve(planId, ALL)).toBe(503);
     const cutShort = await h.read(planId);
-    const interrupted = 'Held: GC was interrupted while handing it over: it finishes at GC\'s next start, or now if you approve the same heists again';
-    expect(cutShort.heists.filter((item) => item.words === interrupted).map((item) => item.key)).toEqual(['shared-list', 'quick-add', 'offline-ticks']);
-    expect(heist(cutShort, 'quick-add')).toMatchObject({ state: 'held', heldBy: 'gc' });
+    expect(states(cutShort)).toEqual(Object.fromEntries(ALL.map((key) => [key, 'planned: Not approved yet'])));
+    expect(h.ledger.listPipelineEntries()).toEqual([]);
+    expect(h.ledger.planBuildState(planId)).toBeNull();
     cut.mockRestore();
     expect(await h.approve(planId, ALL)).toBe(200);
-    expect((await h.read(planId)).heists.filter((item) => item.state === 'held')).toEqual([]);
+    expect((await h.read(planId)).heists.filter((item) => item.state === 'planned')).toEqual([]);
   });
 
-  it('forgets what an interruption left once the owner makes a newer approval: only the newest is ever finished', async () => {
+  it('says GC lost the record of a heist\'s place in the queue, rather than that an approval was cut short', async () => {
     const h = await fixture();
     const planId = h.agreedPlan(independentDocument());
-    const enqueue = h.pipeline.enqueue.bind(h.pipeline);
-    let calls = 0;
-    const cut = vi.spyOn(h.pipeline, 'enqueue').mockImplementation((entry) => {
-      calls += 1;
-      if (calls === 3) throw new Error('the machine went to sleep');
-      return enqueue(entry);
+    await h.approve(planId, ALL);
+    const shared = h.jobOf('shared-list');
+    const forgetful = Object.assign(Object.create(h.ledger) as LedgerApi, {
+      pipelineEntryStatuses: (ids: readonly string[]) => new Map([...h.ledger.pipelineEntryStatuses(ids)].filter(([id]) => id !== shared)),
     });
-    expect(await h.approve(planId, ALL)).toBe(503);
-    cut.mockRestore();
-    const before = states(await h.read(planId));
-    expect(before['shared-list']).toMatch(/^held: Held: GC was interrupted/u);
-    expect(await h.approve(planId, ['shared-list'])).toBe(200);
-    const after = await h.read(planId);
-    expect(states(after)).toMatchObject({
-      'barcode-scanning': 'queued: Queued for the next free minion',
-      'shared-list': 'queued: Queued for the next free minion',
-      'quick-add': 'planned: Not approved yet',
-      'offline-ticks': 'planned: Not approved yet',
-    });
+    const lost = createBuildStatusReader({ ledger: forgetful, repoPath: h.repoPathOf }).status(h.ledger.getPlanView(planId).plan)!;
+    expect(heist(lost, 'shared-list')).toMatchObject({ state: 'held', heldBy: 'gc', words: 'Held: GC has lost the record of its place in the queue; ask Gru to look into it' });
+    expect(heist(lost, 'quick-add').state).toBe('queued');
   });
 
   it('keeps a heist changed after approval as its work stands, with the change beside it, and tells one the newest version dropped while its work goes on', async () => {
@@ -548,7 +539,7 @@ describe('how a plan\'s build stands, from the records a heist leaves as it goes
       h.ledger.setJobStatus(job, 'merged');
     }
     const status = await h.read(planId);
-    expect(status.summary).toEqual({ total: 5, merged: 5, ready: 0, failed: 0, held: 0, started: true, unreadable: false });
+    expect(status.summary).toEqual({ total: 5, merged: 5, ready: 0, failed: 0, held: 0, started: true, unreadable: false, approvable: false });
     expect(status.lines).toEqual(['All 5 heists merged.']);
     expect(status.requirements.every((part) => part.state === 'merged')).toBe(true);
   });
@@ -660,64 +651,47 @@ describe('when the plan, the pull request or the repository moves on', () => {
     expect(new Set(lost.heists.map((item) => item.words))).toEqual(new Set(['Held: GC no longer manages pantry, so it can\'t tell how this heist stands: put it back in managed_repos in GC\'s settings and restart GC (ask Gru how)']));
   });
 
-  it('keeps the work as approved in view once the owner ticks its change: the change stands beside it, then is shown once the work is merged; each job keeps its plan', async () => {
+  it('keeps a ready heist a newer version changes as its work stands, with the change beside it and no tick for work that has started; the board and Gru keep its plan', async () => {
     const h = await fixture();
-    const planId = h.agreedPlan();
+    const planId = h.agreedPlan(independentDocument());
     await h.approve(planId, ALL);
-    await h.settle(2);
-    const first = h.jobOf('shared-list');
-    const pr = readyForMerge(h, first, { 'src/shared.ts': 'export const shared = 1;\n' });
-    const changed = (PANTRY_BUILD['heists'] as Record<string, unknown>[]).map((item) => (item['key'] === 'shared-list' ? { ...item, verify: 'Both phones show the same items.' } : item));
-    h.ledger.recordPlanBlueprint(planId, { document: { ...pantryPalAgreedDocument(), build: { heists: changed } } });
-    // The owner ticks the change: version 2's entry is queued beside the
-    // pull request that waits for the owner.
-    expect(await h.approve(planId, ['shared-list'])).toBe(200);
-    const change = h.jobOf('shared-list');
-    expect(change).not.toBe(first);
-    const ticked = await h.read(planId);
-    expect(heist(ticked, 'shared-list')).toMatchObject({
-      state: 'ready-to-merge', jobId: first, prUrl: pr.url, revision: 1,
-      changed: 'Being built as version 1 read it; version 2\'s change follows once this is merged',
+    await h.settle(5);
+    const shared = h.jobOf('shared-list');
+    const pr = readyForMerge(h, shared, { 'src/shared.ts': 'export const shared = 1;\n' });
+    const heists = (independentDocument()['build'] as { heists: Record<string, unknown>[] }).heists
+      .map((item) => (item['key'] === 'shared-list' ? { ...item, verify: 'Both phones show the same items.' } : item));
+    h.ledger.recordPlanBlueprint(planId, { document: { ...pantryPalAgreedDocument(), build: { heists } } });
+    // Work a minion has started is built as the version it was approved
+    // on: the rules refuse its tick by name.
+    expect(await h.approve(planId, ['shared-list'])).toBe(409);
+    expect(h.jobOf('shared-list')).toBe(shared);
+    const status = await h.read(planId);
+    expect(heist(status, 'shared-list')).toMatchObject({
+      state: 'ready-to-merge', jobId: shared, prUrl: pr.url, revision: 1,
+      changed: 'Being built as version 1 read it; version 2 changes it',
     });
-    expect(heist(ticked, 'quick-add').words).toBe('Waiting for you to merge Shared list, and on Barcode scanning');
-    expect(ticked.summary).toMatchObject({ merged: 0, ready: 1 });
+    expect(status.summary).toMatchObject({ merged: 0, ready: 1 });
+    expect(status.lines).toContain('Shared list: being built as version 1 read it; version 2 changes it.');
     const board = (): ReturnType<BoardEngine['snapshot']> => new BoardEngine({ ledger: h.ledger, bus: h.bus, planBuilds: (plans) => h.status.board(plans) }).snapshot();
     expect(board().plans?.find((plan) => plan.id === planId)?.build?.ready).toBe(1);
-    expect(board().ownerPrs?.map((row) => row.jobId)).toEqual([first]);
+    expect(board().ownerPrs?.map((row) => row.jobId)).toEqual([shared]);
     // FOR YOU's card names the plan, as the job row does.
     expect(board().ownerPrs?.map((row) => row.plan)).toEqual([{ id: planId, name: 'Pantry Pal' }]);
-    // Before the change waits for the work it changes, both can run at once.
-    await h.settle(1);
-    h.ledger.setJobStatus(change, 'working');
-    expect(heist(await h.read(planId), 'shared-list')).toMatchObject({
-      state: 'ready-to-merge', jobId: first,
-      changed: 'Being built as version 1 read it; version 2\'s change is also being built',
-    });
-    // Each job finds its plan through its own entry: rows and Gru's wakes.
-    const jobs = h.status.board(h.ledger.listPlansInPlanning()).jobs;
-    expect([jobs.get(first)?.key, jobs.get(change)?.key]).toEqual(['shared-list', 'shared-list']);
-    const rows = new Map(board().repos.flatMap((repo) => repo.jobs).map((job) => [job.id, job.plan]));
-    expect([rows.get(first), rows.get(change)]).toEqual([{ id: planId, name: 'Pantry Pal' }, { id: planId, name: 'Pantry Pal' }]);
-    // The work as approved is merged: the change is shown, and the heist is
-    // not merged while its change is under way.
-    h.ledger.setJobStatus(first, 'merged');
-    const after = await h.read(planId);
-    expect(heist(after, 'shared-list')).toMatchObject({
-      state: 'working', jobId: change, revision: 2,
-      changed: 'Merged as version 1 read it; version 2\'s change is being built',
-    });
-    expect(after.summary).toMatchObject({ merged: 0, ready: 0 });
-    expect(after.lines).toContain('Shared list: merged as version 1 read it; version 2\'s change is being built.');
-    h.openPr(change);
-    h.ledger.setJobStatus(change, 'merged');
-    expect(heist(await h.read(planId), 'shared-list')).toMatchObject({ state: 'merged', jobId: change, changed: 'Merged as version 1 read it; version 2\'s change is merged too' });
-    expect((await h.read(planId)).summary.merged).toBe(1);
+    expect(h.status.board(h.ledger.listPlansInPlanning()).jobs.get(shared)).toMatchObject({ planId, planName: 'Pantry Pal', key: 'shared-list' });
+    // Merged, it still says the version it was built as and what the newer
+    // version changes.
+    h.ledger.setJobStatus(shared, 'merged');
+    const merged = await h.read(planId);
+    expect(heist(merged, 'shared-list')).toMatchObject({ state: 'merged', revision: 1, changed: 'Merged as version 1 read it; version 2 changes it' });
+    expect(merged.summary).toMatchObject({ merged: 1, ready: 0 });
   });
 
-  it('says beside a heist how its other approval stands, whatever the pair, with the pull request\'s link when one is ready', async () => {
+  it('says beside a heist how its other approval stands, whatever the pair, with the pull request\'s link when one is ready', () => {
     type Put = 'queued' | 'working' | 'perkins' | 'ready' | 'merged' | 'binned' | 'blocked';
     // The pairs of the last review: the work as version 1 read it, then
     // version 2's change; what the heist shows, and the line beside it.
+    // The route no longer ticks work that has started, so the status is
+    // given the two hand-overs the rule reads directly.
     const pairs: readonly (readonly [Put, Put, string, string])[] = [
       ['ready', 'queued', 'ready-to-merge', 'Being built as version 1 read it; version 2\'s change follows once this is merged'],
       ['ready', 'ready', 'ready-to-merge', 'Being built as version 1 read it; version 2\'s change is also ready for you to merge: <change>'],
@@ -729,37 +703,45 @@ describe('when the plan, the pull request or the repository moves on', () => {
       ['perkins', 'perkins', 'with-perkins', 'Being built as version 1 read it; version 2\'s change is also being built'],
       ['merged', 'ready', 'ready-to-merge', 'Merged as version 1 read it; version 2\'s change is ready for you to merge: <change>'],
     ];
+    const raw = independentDocument() as { readonly flow?: { readonly steps?: readonly Record<string, unknown>[] } };
+    const document = {
+      ...raw,
+      flow: { ...raw.flow, steps: (raw.flow?.steps ?? []).map((step) => ({ ...step, requirements: Array.isArray(step['requirements']) ? step['requirements'] : [] })) },
+    } as unknown as BlueprintDocument;
     const seen: string[] = [];
     for (const [first, second, state, words] of pairs) {
-      const h = await fixture();
-      const planId = h.agreedPlan();
-      await h.approve(planId, ALL);
-      await h.settle(5);
-      const one = h.jobOf('shared-list');
-      h.ledger.setJobStatus(one, 'working');
-      const changed = (PANTRY_BUILD['heists'] as Record<string, unknown>[]).map((item) => (item['key'] === 'shared-list' ? { ...item, verify: 'Both phones show the same items.' } : item));
-      h.ledger.recordPlanBlueprint(planId, { document: { ...pantryPalAgreedDocument(), build: { heists: changed } } });
-      expect(await h.approve(planId, ['shared-list'])).toBe(200);
-      const two = h.jobOf('shared-list');
-      if (second !== 'queued') {
-        await h.settle(1);
-        h.ledger.setJobStatus(two, 'working');
-      }
-      const put = (job: string, to: Put, file: string): string | null => {
-        switch (to) {
-          case 'queued':
-          case 'working': return null;
-          case 'perkins': h.openPr(job); return null;
-          case 'ready': return readyForMerge(h, job, { [file]: `export const ${file.replace(/\W/gu, '')} = 1;\n` }).url;
-          case 'merged': h.openPr(job); h.ledger.setJobStatus(job, 'merged'); return null;
-          case 'binned':
-          case 'blocked': h.ledger.setJobStatus(job, to); return null;
+      const entries = new Map<string, PipelineEntryStatus>();
+      const jobs = new Map<string, Pick<JobSummary, 'id' | 'status' | 'prUrl'>>();
+      const review = new Map<string, JobReview>();
+      const put = (id: string, to: Put): string => {
+        const url = `https://github.com/example/pantry/pull/${id}`;
+        const base = { id, holdReason: null, failureReason: null, deferReason: null, prerequisites: [], jobId: id as string | null };
+        if (to === 'queued') {
+          entries.set(id, { ...base, state: 'ready', jobId: null });
+          return url;
         }
+        entries.set(id, { ...base, state: 'admitted' });
+        switch (to) {
+          case 'working': jobs.set(id, { id, status: 'working', prUrl: url }); break;
+          case 'perkins': jobs.set(id, { id, status: 'in-review', prUrl: url }); break;
+          case 'ready': jobs.set(id, { id, status: 'in-review', prUrl: url }); review.set(id, { kind: 'ready' }); break;
+          case 'merged': jobs.set(id, { id, status: 'merged', prUrl: url }); break;
+          case 'binned': jobs.set(id, { id, status: 'binned', prUrl: url }); break;
+          case 'blocked': jobs.set(id, { id, status: 'blocked', prUrl: url }); break;
+        }
+        return url;
       };
-      put(one, first, 'src/one.ts');
-      const url = put(two, second, 'src/two.ts');
-      const status = await h.read(planId);
-      const line = words.replace('<change>', url ?? '');
+      put('one', first);
+      const secondUrl = put('two', second);
+      const status = buildStatus({
+        revision: 2, document, identities: new Map([['shared-list', 'two-identity']]),
+        handedOver: [
+          { key: 'shared-list', title: 'Shared list', covers: ['R1'], entryId: 'one', revision: 1, approvalId: 'v1', identity: 'one-identity', unmanaged: null, unreadable: null },
+          { key: 'shared-list', title: 'Shared list', covers: ['R1'], entryId: 'two', revision: 2, approvalId: 'v2', identity: 'two-identity', unmanaged: null, unreadable: null },
+        ],
+        entries, jobs, holds: new Map(), review,
+      })!;
+      const line = words.replace('<change>', secondUrl);
       seen.push(`${first}+${second}: ${heist(status, 'shared-list').state} | ${heist(status, 'shared-list').changed}`);
       expect(heist(status, 'shared-list'), `${first}+${second}`).toMatchObject({ state, changed: line });
       // Gru's lines say it too, and the band counts every pull request ready.
@@ -1053,7 +1035,7 @@ describe('when the plan, the pull request or the repository moves on', () => {
     await h.approve(bad, ALL);
     const broken = Object.assign(Object.create(h.ledger) as LedgerApi, {
       getIntakeReview: (repoPath: string, intakeId: string, token?: string) => {
-        if (intakeId === bad) throw new Error('the review bytes are damaged');
+        if (intakeId.startsWith(`${bad}.`)) throw new Error('the review bytes are damaged');
         return h.ledger.getIntakeReview(repoPath, intakeId, token);
       },
     });
@@ -1062,7 +1044,7 @@ describe('when the plan, the pull request or the repository moves on', () => {
     const plans = h.ledger.listPlansInPlanning();
     const summaries = reader.summaries(plans);
     expect(summaries.get(good)).toMatchObject({ total: 5, started: true, unreadable: false });
-    expect(summaries.get(bad)).toEqual({ total: 0, merged: 0, ready: 0, failed: 0, held: 0, started: false, unreadable: true });
+    expect(summaries.get(bad)).toEqual({ total: 0, merged: 0, ready: 0, failed: 0, held: 0, started: false, unreadable: true, approvable: false });
     reader.summaries(plans);
     expect(log.mock.calls).toEqual([['error', 'build status: GC can\'t tell how this plan\'s build stands', { plan_id: bad, plan_name: 'Broken plan', error: 'the review bytes are damaged' }]]);
     expect(reader.status(plans.find((plan) => plan.id === bad)!)).toMatchObject({ heists: [], lines: ['GC can\'t tell how this build stands: ask Gru to look into it.'] });
@@ -1106,7 +1088,7 @@ describe('where the build\'s status is read', () => {
     h.pass(shared, h.openPr(shared));
     const reply = await h.call('GET', '/api/plans');
     const listed = new Map((reply.body['plans'] as { id: string; build: BuildSummary | null }[]).map((plan) => [plan.id, plan.build]));
-    expect(listed.get(planId)).toEqual({ total: 5, merged: 0, ready: 1, failed: 0, held: 0, started: true, unreadable: false });
+    expect(listed.get(planId)).toEqual({ total: 5, merged: 0, ready: 1, failed: 0, held: 0, started: true, unreadable: false, approvable: false });
     expect(listed.get(bare)).toBeNull();
   });
 
@@ -1120,7 +1102,7 @@ describe('where the build\'s status is read', () => {
     const loose = h.ledger.addJob({ id: 'not-a-plan-job', repo: REPO, title: 'Something else' }).id;
     const engine = new BoardEngine({ ledger: h.ledger, bus: h.bus, planBuilds: (plans) => h.status.board(plans) });
     const snapshot = engine.snapshot();
-    expect(snapshot.plans?.find((plan) => plan.id === planId)?.build).toEqual({ total: 5, merged: 0, ready: 0, failed: 0, held: 0, started: true, unreadable: false });
+    expect(snapshot.plans?.find((plan) => plan.id === planId)?.build).toEqual({ total: 5, merged: 0, ready: 0, failed: 0, held: 0, started: true, unreadable: false, approvable: false });
     const jobs = new Map(snapshot.repos.flatMap((repo) => repo.jobs).map((job) => [job.id, job.plan]));
     expect(jobs.get(shared)).toEqual({ id: planId, name: 'Pantry Pal' });
     expect(jobs.get(loose)).toBeNull();
@@ -1215,19 +1197,19 @@ describe('what reading the build costs', () => {
     }
     const plans = h.ledger.listPlansInPlanning();
     expect(plans).toHaveLength(20);
-    const calls = countCalls(h, ['listPlanBuildApprovalsOf', 'approvedIntakeReviewTokens', 'getIntakeReview', 'getPlanBlueprint', 'planBuildSource', 'pipelineEntryStatuses', 'jobsByIds', 'latestJobEventSeqs', 'listRounds']);
+    const calls = countCalls(h, ['planBuildStatesOf', 'listApprovedIntakeReviews', 'getIntakeReview', 'getPlanBlueprint', 'planBuildSource', 'pipelineEntryStatuses', 'jobsByIds', 'latestJobEventSeqs', 'listRounds']);
     // A reader that has read nothing yet, as after a restart.
     const reader = createBuildStatusReader({ ledger: h.ledger, repoPath: h.repoPathOf });
     const first = reader.summaries(plans);
     expect([...first.values()].map((item) => item?.total)).toEqual(plans.map((plan) => (plan.id === big ? 30 : 5)));
     // The first read learns each plan's approvals and versions once.
     // Each version once, and again inside planBuildSource for its answers.
-    const once = { approvedIntakeReviewTokens: 20, getIntakeReview: 20, getPlanBlueprint: 40, planBuildSource: 20 };
-    expect(calls()).toEqual({ listPlanBuildApprovalsOf: 1, ...once, pipelineEntryStatuses: 1, jobsByIds: 1, latestJobEventSeqs: 1, listRounds: 3 });
+    const once = { listApprovedIntakeReviews: 20, getIntakeReview: 20, getPlanBlueprint: 40, planBuildSource: 20 };
+    expect(calls()).toEqual({ planBuildStatesOf: 1, ...once, pipelineEntryStatuses: 1, jobsByIds: 1, latestJobEventSeqs: 1, listRounds: 3 });
     const again = reader.summaries(plans);
     expect(again).toEqual(first);
     // Every later read is one query per kind of record, whatever the size.
-    expect(calls()).toEqual({ listPlanBuildApprovalsOf: 2, ...once, pipelineEntryStatuses: 2, jobsByIds: 2, latestJobEventSeqs: 2, listRounds: 3 });
+    expect(calls()).toEqual({ planBuildStatesOf: 2, ...once, pipelineEntryStatuses: 2, jobsByIds: 2, latestJobEventSeqs: 2, listRounds: 3 });
   }, 90_000); // twenty real approvals through intake take a few seconds
 });
 
