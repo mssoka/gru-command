@@ -13,7 +13,10 @@ import { expect, test, type Page, type TestInfo } from '@playwright/test';
  * pile, nothing moving under the pointer, "Sorted so far" while one still
  * reads; the focus goes to what took Stop's place, and a voice says once
  * what each reader brought; a card sorted in another window says so; a
- * full tray leads to the tray.
+ * full tray leads to the tray. Nothing moves under the owner's hand by
+ * itself: the reading card holds the pile's place from Start, the first
+ * finding takes it, what the pointer or finger is on stays under it, and a
+ * card that came by itself holds its buttons a moment.
  */
 
 const MOCK_TOKEN = process.env.GRU_MOCK_TOKEN ?? 'dev-token';
@@ -41,12 +44,18 @@ async function planWithBlueprint(page: Page): Promise<void> {
   await expect(page.locator('#plan-doc-title')).toHaveText('Blueprint · version 1');
 }
 
-/** Readers asked, read, and their three findings in: the first card up. */
+/** A card that came by itself has been seen: its buttons count. */
+async function cardReady(page: Page): Promise<void> {
+  await expect(page.locator('.plan-challenge__card .plan-challenge__drop')).not.toHaveAttribute('aria-disabled', 'true');
+}
+
+/** Readers asked, read, and their three findings in: the first card up, seen. */
 async function findingsIn(page: Page): Promise<void> {
   await page.locator('#plan-challenge-go').click();
   await page.locator('.plan-challenge__start').click();
   await expect(page.locator('.plan-challenge__card')).toBeVisible();
   await expect(page.locator('.plan-challenge__card .lbl')).toHaveText('Challenge · 3 to sort');
+  await cardReady(page);
 }
 
 /** A shot of the page for the record, in the test's own output folder,
@@ -119,6 +128,7 @@ test('Challenge it says who reads and what it costs, its readers read with Stop 
   expect(await focusName(page)).toBe('F1');
   await shot(page, testInfo, '1440-light-3-card');
   // Key 1 sends it on: stamped, then the next card has the focus.
+  await cardReady(page);
   await page.keyboard.press('1');
   await expect(page.locator('.plan-challenge__stamp')).toHaveText('With your notes, not sent yet');
   await expect(page.locator('.plan-challenge__card .lbl')).toHaveText('Challenge · 2 to sort');
@@ -252,6 +262,7 @@ test('readers that end one after the other keep one pile: the open card stays an
   expect(await send.boundingBox()).toEqual(before);
   await shot(page, testInfo, '1440-light-10-pile');
   await page.locator('.plan-challenge__card').focus();
+  await cardReady(page);
   await page.keyboard.press('1');
   for (const next of ['F2', 'F3', 'F4']) {
     await expect.poll(() => focusName(page)).toBe(next);
@@ -290,6 +301,7 @@ test('by keyboard, the focus goes to what took Stop\'s place and a voice says on
   await expect.poll(() => focusName(page)).toBe('F1');
   await expect(voice).toHaveText('The skeptic found 3 things to sort.');
   await expect(page.locator('.plan-challenge__card')).toHaveAttribute('aria-label', /^3 to sort\. The skeptic, could sink it: When two changes clash/u);
+  await cardReady(page);
   for (const next of ['F2', 'F3', 'away']) {
     await page.keyboard.press('2');
     await expect.poll(() => focusName(page)).toBe(next);
@@ -370,6 +382,85 @@ test('with the tray full, the card leads to the tray instead of offering Send', 
 });
 
 /** Whether the card's head sits below the bar on top of the page. */
+/** Whether the element marked `data-mine` is under the point. */
+const mineAt = (page: Page, point: { readonly x: number; readonly y: number }): Promise<boolean> =>
+  page.evaluate(({ x, y }) => document.elementFromPoint(x, y)?.closest('[data-mine]') !== null, point);
+
+test('the reading card holds the pile\'s place from Start, the first finding takes it, the button the pointer rests on stays under it, and a press on the new card counts for nothing a moment (the second look\'s r2a and r2b)', async ({ page }, testInfo) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await control(page, '/__plan-challenge-three');
+  await planWithBlueprint(page);
+  await control(page, '/__plan-challenge-many');
+  await control(page, '/__plan-challenge-hold');
+  await page.locator('#plan-challenge-go').click();
+  await page.locator('.plan-challenge__start').click();
+  // The ask turned into the reading card: who reads, what each looks for, where each is, Stop on it.
+  const reading = page.locator('#plan-challenge .plan-challenge__pile > .plan-challenge__reading');
+  await expect(reading.locator('.plan-challenge__state')).toHaveText(['Reading', 'Reading', 'Reading']);
+  await expect(reading.locator('li').first()).toContainText('The skeptic looks for what could go wrong in version 1.');
+  await expect(page.locator('#plan-challenge-head .plan-challenge__stop')).toHaveCount(0);
+  await expect.poll(() => focusOn(page, '.plan-challenge__reading .plan-challenge__stop')).toBe(true);
+  await settled(page);
+  const pile = page.locator('#plan-challenge .plan-challenge__pile');
+  const before = (await pile.boundingBox())!;
+  await shot(page, testInfo, '1440-light-15-reading-card');
+  // The pointer rests on a button of the Blueprint (r2a).
+  const target = page.locator('#plan-sections button', { hasText: 'Add a note' }).first();
+  await target.evaluate((node) => { node.dataset['mine'] = 'yes'; });
+  await target.hover();
+  const box = (await target.boundingBox())!;
+  const point = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+  expect(await mineAt(page, point)).toBe(true);
+  await control(page, '/__plan-challenge-step');
+  await expect(pile.locator('.plan-challenge__card .lbl')).toHaveText('Challenge · 4 to sort');
+  // The first finding took the reading card's place, about as high, and the button is still under the pointer.
+  expect(await mineAt(page, point)).toBe(true);
+  const after = (await pile.boundingBox())!;
+  expect([Math.round(after.x - before.x), Math.abs(after.height - before.height) < 60]).toEqual([0, true]);
+  // A press on the new card at once (r2b: a click meant for what was there) counts for nothing.
+  await expect(page.locator('.plan-challenge__send')).toHaveAttribute('aria-disabled', 'true');
+  await page.locator('.plan-challenge__send').click();
+  await expect(page.locator('#plan-notes-waiting')).toBeHidden();
+  await expect(pile.locator('.plan-challenge__card')).toHaveAttribute('data-finding', 'F1');
+  // Once it has been seen, a press counts.
+  await cardReady(page);
+  await page.locator('.plan-challenge__send').click();
+  await expect(pile.locator('.plan-challenge__card')).toHaveAttribute('data-finding', 'F2');
+  await settled(page);
+  await shot(page, testInfo, '1440-light-16-first-card');
+  await control(page, '/__plan-challenge-release');
+});
+
+test.describe('on a touch phone, with a finger on the Blueprint', () => {
+  test.use({ hasTouch: true, isMobile: true });
+
+  test('the first finding leaves the words under the finger where they were (the second look\'s r2d)', async ({ page }, testInfo) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await control(page, '/__plan-challenge-three');
+    await planWithBlueprint(page);
+    await control(page, '/__plan-challenge-many');
+    await control(page, '/__plan-challenge-hold');
+    await page.locator('#plan-challenge-go').click();
+    await page.locator('.plan-challenge__start').click();
+    await expect(page.locator('.plan-challenge__reading .plan-challenge__state')).toHaveText(['Reading', 'Reading', 'Reading']);
+    // A finger rests on the words of a section in the middle of the screen.
+    const words = page.locator('#plan-sections .plan-doc__md p').first();
+    await words.evaluate((node) => { (node as HTMLElement).dataset['mine'] = 'yes'; node.scrollIntoView({ block: 'center' }); });
+    const box = (await words.boundingBox())!;
+    const point = { x: box.x + 12, y: box.y + box.height / 2 };
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [point] });
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    expect(await mineAt(page, point)).toBe(true);
+    await control(page, '/__plan-challenge-step');
+    await expect(page.locator('.plan-challenge__card .lbl')).toHaveText('Challenge · 4 to sort');
+    await settled(page);
+    expect(await mineAt(page, point)).toBe(true);
+    await shot(page, testInfo, '390-light-5-finger');
+    await control(page, '/__plan-challenge-release');
+  });
+});
+
 function headClear(page: Page): Promise<boolean> {
   return page.evaluate(() => {
     const bar = document.querySelector('#command-bar')?.getBoundingClientRect();
@@ -397,6 +488,7 @@ test.describe('on a small phone', () => {
     // The fourth is as long as a finding may be: set as a paragraph, and
     // Waiting on you brings it up with its head clear of the bar.
     await page.setViewportSize({ width: 390, height: 844 });
+    await cardReady(page);
     for (let index = 0; index < 3; index += 1) {
       const id = await page.locator('.plan-challenge__card').getAttribute('data-finding');
       await page.locator('.plan-challenge__drop').click();

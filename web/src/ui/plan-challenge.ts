@@ -400,10 +400,21 @@ export class ChallengePanel {
     target?.focus({ preventScroll: true });
   }
 
-  /** The next card holds its buttons a moment: it came by itself. */
+  /** The next card holds its buttons a moment: it came by itself. Then
+   * they count, on the card as it is: nothing is drawn anew under the
+   * owner's hand. A write or a card on its way off holds them still; its
+   * own drawing lets them go. */
   private unseen(): void {
-    this.unseenUntil = Date.now() + CHALLENGE_SEEN_MS;
-    this.later(CHALLENGE_SEEN_MS, () => { this.draw(); });
+    const until = Date.now() + CHALLENGE_SEEN_MS;
+    this.unseenUntil = until;
+    this.later(CHALLENGE_SEEN_MS, () => {
+      if (this.unseenUntil !== until) return;
+      this.unseenUntil = 0;
+      if (!this.pressable()) return;
+      for (const control of this.stage.querySelectorAll<HTMLButtonElement>('.plan-challenge__card:not([data-gone]) .plan-challenge__send, .plan-challenge__card:not([data-gone]) .plan-challenge__drop')) {
+        holdButton(control, false);
+      }
+    });
   }
 
   /** A press counts: no write is out, no card is on its way, and the card has been seen. */

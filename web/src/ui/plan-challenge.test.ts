@@ -502,8 +502,10 @@ describe('plan challenge: nothing moves under the owner\'s hand (the second look
     expect([held('Send to Margo'), held('Not a problem')]).toEqual(['true', 'true']);
     pressed('Send to Margo').click();
     expect(act.calls).toEqual([]);
+    const card = document.querySelector('.plan-challenge__card');
     await vi.advanceTimersByTimeAsync(CHALLENGE_SEEN_MS);
-    expect([held('Send to Margo'), held('Not a problem')]).toEqual([null, null]);
+    // Let go on the card as it is: nothing is drawn anew under the owner's hand.
+    expect([held('Send to Margo'), held('Not a problem'), document.querySelector('.plan-challenge__card') === card]).toEqual([null, null, true]);
     // The owner's own sort brings F2: pressable at once.
     pressed('Not a problem').click();
     panel.update(viewOf(act, [run([reader('done'), reader('reading', 'newcomer')], [sortedAs(found('F1'), 'dropped'), found('F2')])]));
