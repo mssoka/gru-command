@@ -157,9 +157,9 @@ describe('the client', () => {
           : new Response(JSON.stringify({ error: 'picture_gone', detail: 'gone' }), { status, headers: { 'content-type': 'application/json' } });
       },
     });
-    const blob = await answer('image/svg+xml; charset=utf-8').picture(PLAN, 'home', 2, 'dark');
+    const blob = await answer('image/svg+xml; charset=utf-8').picture(PLAN, 'front', 2, 'dark');
     expect(blob.type).toBe('image/svg+xml');
-    expect(seen).toEqual([`https://gc.test/api/plans/${PLAN}/pictures/home/2?theme=dark`]);
+    expect(seen).toEqual([`https://gc.test/api/plans/${PLAN}/pictures/front/2?theme=dark`]);
     await expect(answer('text/html').picture(PLAN, 'home', 1, 'light')).rejects.toMatchObject({ code: 'picture_unsupported' });
     await expect(answer('application/json', 410).picture(PLAN, 'home', 1, 'light')).rejects.toMatchObject({ code: 'picture_gone', status: 410 });
   });
