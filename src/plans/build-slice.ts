@@ -1,4 +1,5 @@
 import { canonical, digest, IntakeError, type Capture, type Heist, type Plan, type Proposal, type Snapshot, type Statement, type Trace } from '../intake/types.js';
+import { MANIFEST_RECLAIM_RULE, MANIFEST_SETUP_RULE } from '../onboarding/briefing.js';
 import { MANIFEST_PATH } from '../worktrees/manifest.js';
 import { blueprintMarkdown, describeCardAnswer, type BlueprintCard, type BlueprintDocument, type BuildHeist } from './blueprint-doc.js';
 
@@ -202,10 +203,10 @@ export function setUpHeistKey(source: Pick<PlanBuildSource, 'setUp' | 'document'
 
 /** GC's words to the minion of a set-up heist: what a new repository needs
  * before the plan's other heists can be checked and become ready to merge. */
-export const SET_UP_SCOPE = `This repository is new: GC created it for this plan with one commit, a README. Set it up for every heist after this one: write ${MANIFEST_PATH} ([[setup]] entries for what a fresh clone needs, and [verify] full = the command that runs the tests), add a first test that command runs, and add the CI file for the repository's host (in .github/workflows/ on GitHub, .gitlab-ci.yml on GitLab) that runs the same command on every pull request. Use the language and tools the plan's "How it is built" chooses.`;
+export const SET_UP_SCOPE = `This repository is new: GC created it for this plan with one commit, a README. Set it up for every heist after this one: write ${MANIFEST_PATH} ([[setup]] entries for what a fresh clone needs, and [verify] full = the command that runs the tests), add a first test that command runs, and add the CI file for the repository's host (in .github/workflows/ on GitHub, .gitlab-ci.yml on GitLab) that runs the same command on every pull request. Use the language and tools the plan's "How it is built" chooses. Every [[setup]] command follows GC's rule for any manifest: ${MANIFEST_SETUP_RULE} Add ${MANIFEST_RECLAIM_RULE}`;
 /** Its acceptance is GC's: the set-up builds no requirement of the plan. */
 export const SET_UP_ACCEPTANCE = `${MANIFEST_PATH} says how a fresh clone is set up and tested, a first test passes with its full verify command, and the repository's CI runs that command on this pull request.`;
-export const SET_UP_VERIFICATION = 'Run the setup commands and the full verify command in your lane, and show that CI ran on this pull request and passed: until CI runs green on a pull request here, none can be ready to merge.';
+export const SET_UP_VERIFICATION = 'Run the setup commands twice (the second run changes nothing) and the full verify command in your lane, and show that CI ran on this pull request and passed: until CI runs green on a pull request here, none can be ready to merge.';
 
 /** The intake plan of a version's build: one heist per build heist, in the
  * plan's order, and GC's Blueprint heist last. Requirements are all mapped

@@ -33,6 +33,7 @@ import {
 } from '../src/plans/build-slice.js';
 import { pantryPalAgreedDocument, pantryPalNewRepoDocument } from '../web/mock/plan-examples.js';
 import { NEW_REPO_STEP_WORDS } from '../web/src/lib/plan-new-repo.js';
+import { MANIFEST_RECLAIM_RULE, MANIFEST_SETUP_RULE, renderOnboardingBriefing } from '../src/onboarding/briefing.js';
 
 /**
  * A plan without a repository (#693 phase 3, docs/PLAN-ROOM.md, "A plan
@@ -130,6 +131,13 @@ describe('a plan without a repository starts by setting one up', () => {
     expect(setUp.verification.map((statement) => statement.text)).toContain(SET_UP_VERIFICATION);
     expect(SET_UP_SCOPE).toContain('.gru-command/worktree.toml');
     expect(SET_UP_SCOPE).toContain('.github/workflows/ on GitHub, .gitlab-ci.yml on GitLab');
+    // Onboarding's rules for any manifest, from the one place they stand in.
+    const onboardingBriefing = renderOnboardingBriefing({ repo: 'kitchen', title: 'Onboard kitchen to GC', origin: null });
+    for (const rule of [MANIFEST_SETUP_RULE, MANIFEST_RECLAIM_RULE]) {
+      expect(SET_UP_SCOPE).toContain(rule);
+      expect(onboardingBriefing).toContain(rule);
+    }
+    expect(SET_UP_VERIFICATION).toContain('setup commands twice');
     const sharedList = intake.heists.find((heist) => heist.id === 'shared-list')!;
     expect(sharedList.scope.map((statement) => statement.text)).not.toContain(SET_UP_SCOPE);
     expect(sharedList.dependencies.map((dependency) => [dependency.id, dependency.milestone])).toEqual([['set-up', 'merged']]);
@@ -543,6 +551,13 @@ describe('what GC makes on the host and on disk is its own', () => {
     expect((await copied.service.check({ ...PLAN, name: 'pantry-pal' })).words).toBe('pantry-pal is taken in your workspace: a folder by that name is there already. Choose another name.');
     expect((await refusal(create(copied))).step).toBe('folder');
     expect(readFileSync(join(path, 'README.md'), 'utf8')).toBe('My own notes, never committed.\n');
+    // GC's own folder, but another plan's: not this plan's to finish.
+    const otherPlan = sandbox();
+    expect(await crashAt(otherPlan, 'remote')).toBe('stopped at remote');
+    forged(join(otherPlan.workspace, 'pantry-pal'), { planId: 'plan-ffffffffffff' });
+    expect((await otherPlan.service.check({ ...PLAN, name: 'pantry-pal' })).words).toBe('pantry-pal is taken in your workspace: a folder by that name is there already. Choose another name.');
+    expect((await refusal(create(otherPlan))).step).toBe('folder');
+    expect(posts(otherPlan)).toBe(0);
     // Named in another case, or a link to a folder: not GC's.
     const cased = sandbox();
     execFileSync('git', ['init', '-q', join(cased.workspace, 'Pantry-Pal')]);
