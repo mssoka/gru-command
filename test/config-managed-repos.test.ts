@@ -129,6 +129,21 @@ describe('adding a created repository to managed_repos', () => {
     expect(readFileSync(raced.path, 'utf-8')).toContain('# edited');
     expect(readdirSync(raced.dir)).toEqual(['config.toml']);
 
+    // A write that fails with a temporary path in its error: plain keeps the path out.
+    const unsaved = instance(file(['managed_repos = ["alpha"]']));
+    const unwritable = (() => {
+      try {
+        addManagedRepo(unsaved.path, 'pantry-pal', { env: unsaved.env, home: HOME, now: NOW,
+          ops: { writeNewFile: () => { throw Object.assign(new Error("EACCES: permission denied, open '/srv/fixture/instance/.config.toml.repo-1.tmp'"), { code: 'EACCES' }); } } });
+      } catch (error) { return error as ManagedRepoWriteError; }
+      return null;
+    })();
+    expect(unwritable?.plain).toBe("GC couldn't write it");
+    expect(unwritable?.plain).not.toContain('/srv/fixture');
+    expect(unwritable?.message).toContain('/srv/fixture');
+    expect(readFileSync(unsaved.path, 'utf-8')).toBe(file(['managed_repos = ["alpha"]']));
+    expect(readdirSync(unsaved.dir)).toEqual(['config.toml']);
+
     // Bytes that aren't UTF-8 can't be kept byte for byte: refused before the press too.
     const latin = instance('');
     writeFileSync(latin.path, Buffer.concat([Buffer.from(file(['managed_repos = ["alpha"]']), 'utf-8'), Buffer.from([0x23, 0x20, 0x63, 0x61, 0x66, 0xe9, 0x0a])]));

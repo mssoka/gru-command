@@ -16,7 +16,7 @@ import { LedgerApi } from '../src/ledger/api.js';
 import { LedgerDb } from '../src/ledger/db.js';
 import { PlanError } from '../src/ledger/plans.js';
 import { BuildHandoffError, createBuildHandoff, type BuildHandoff } from '../src/plans/build-handoff.js';
-import { addManagedRepo, managedRepoAddProblem } from '../src/config-managed-repos.js';
+import { addManagedRepo, managedRepoAddProblem, ManagedRepoWriteError } from '../src/config-managed-repos.js';
 import { createNewRepoService, defaultGitRunner, gitFailure, NEW_REPO_MARKER, NEW_REPO_STEPS, NewRepoError, reservedNameProblem, suggestRepoName, type NewRepoService, type NewRepoStep } from '../src/plans/new-repo.js';
 import { assertNoRealHost, defaultSite, fakeCodeHost, type FakeCodeHost, type FakeSite } from './helpers/fake-code-host.js';
 import { BLUEPRINT_SECTION_MAX_CHARS, BUILD_HEIST_GOAL_MAX_CHARS, BUILD_HEIST_VERIFY_MAX_CHARS, type BlueprintDocument } from '../src/plans/blueprint-doc.js';
@@ -417,8 +417,15 @@ describe('GC creates a plan\'s repository on the owner\'s approval', () => {
       chmodSync(folder, 0o700);
     }
     expect(posts(late)).toBe(1);
+    // A write that fails with a temp path in its error: the owner sees no path.
+    const unsaved = sandbox();
+    const failedWrite = withRunners(unsaved, { addToConfig: () => { throw new ManagedRepoWriteError('write', "could not write the new config: EACCES: permission denied, open '/srv/fixture/instance/.config.toml.repo-1.tmp'", "GC couldn't write it"); } });
+    const unsavedFailure = await refusal(failedWrite.create({ ...PLAN, name: 'pantry-pal', host: 'github.com' }, () => {}));
+    expect([unsavedFailure.step, unsavedFailure.message]).toEqual(['config', "GC created pantry-pal on GitHub, but it can't add pantry-pal to its settings file, config.toml: GC couldn't write it. Add pantry-pal to managed_repos in that file yourself, then try again."]);
+    expect(unsavedFailure.message).not.toContain('/srv/fixture');
     assertNoRealHost(box.host);
     assertNoRealHost(late.host);
+    assertNoRealHost(unsaved.host);
   });
 
   it('a git failure says what to do: a host it doesn\'t know yet, a key or sign-in it lacks, no network, or ask Gru', () => {
@@ -496,12 +503,12 @@ const AS = ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid
 const crashAt = (box: Sandbox, stop: NewRepoStep, host = 'github.com', name = 'pantry-pal'): Promise<string> =>
   box.service.create({ ...PLAN, name, host }, (step) => { if (step === stop) throw new Error(`stopped at ${stop}`); }).then(() => 'made', (error: Error) => error.message);
 /** The sandbox's service with some CLI or git calls answered otherwise. */
-function withRunners(box: Sandbox, wrap: { readonly gh?: (args: readonly string[]) => ReturnType<FakeCodeHost['gh']> | null; readonly git?: (cwd: string, args: readonly string[]) => ReturnType<FakeCodeHost['git']> | null }, managed: () => readonly string[] = () => box.managed): NewRepoService {
+function withRunners(box: Sandbox, wrap: { readonly gh?: (args: readonly string[]) => ReturnType<FakeCodeHost['gh']> | null; readonly git?: (cwd: string, args: readonly string[]) => ReturnType<FakeCodeHost['git']> | null; readonly addToConfig?: () => { readonly status: 'listed' } | { readonly status: 'added'; readonly backup: string } }, managed: () => readonly string[] = () => box.managed): NewRepoService {
   return createNewRepoService({
     workspaceRoot: box.workspace, managedRepos: managed,
     gh: (args) => wrap.gh?.(args) ?? box.host.gh(args), glab: box.host.glab,
     git: (cwd, args, options) => wrap.git?.(cwd, args) ?? box.host.git(cwd, args, options),
-    configProblem: () => null, addToConfig: () => ({ status: 'listed' }), manage: () => {},
+    configProblem: () => null, addToConfig: () => wrap.addToConfig?.() ?? { status: 'listed' }, manage: () => {},
   });
 }
 const forged = (path: string, marker: Record<string, unknown> = {}): void => {
