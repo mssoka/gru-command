@@ -292,7 +292,7 @@ export interface BlueprintCardRef {
   /** The card's kind, where the caller has it: an open `conflict` card
    * (#693 phase 6) holds only the heists whose part it is about, never the
    * version's agreement. */
-  readonly card?: { readonly kind?: string };
+  readonly card?: { readonly kind?: string; readonly conflict?: { readonly part?: string } };
 }
 
 export interface BlueprintParseContext {

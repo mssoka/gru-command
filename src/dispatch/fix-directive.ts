@@ -936,7 +936,7 @@ export function flipJobToWorking(
   jobId: string,
 ): void {
   const job = ledger.getJob(jobId);
-  if (job === null || (job.status !== 'in-review' && job.status !== 'delivered')) return;
+  if (job === null || (job.status !== 'in-review' && job.status !== 'delivered' && job.status !== 'blocked')) return;
   ledger.setJobStatus(jobId, 'working');
   ledger.noteJob(jobId, 'silas follow-through: fix loop re-opened, lane back to working');
 }

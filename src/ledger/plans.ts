@@ -340,12 +340,24 @@ export function planHandOversOf(payload: unknown): readonly PlanHandOver[] {
   });
 }
 
+/** An open conflict card of a plan, for FOR YOU's one row per card (#693
+ * phase 6): the card's key, its part and the label the owner reads ("R3"). */
+export interface PlanConflictSummary {
+  readonly key: string;
+  readonly part: string;
+  readonly label: string;
+  readonly askedAt: string;
+}
+
 export interface PlanSummary extends PlanRecord {
-  /** Cards waiting for the owner; 0 for an archived plan, which takes no answers. */
+  /** Cards waiting for the owner, outside conflict cards; 0 for an archived
+   * plan, which takes no answers. */
   readonly openQuestions: number;
   /** When the card that has waited longest was asked; null when none waits,
    * and for an archived plan. */
   readonly oldestWaitingAt: string | null;
+  /** Open conflict cards, in asking order; left out when there are none. */
+  readonly conflicts?: readonly PlanConflictSummary[];
   /** The current Blueprint's shape; null while there is none, or while it is
    * phase 1's Markdown, which has no shape. */
   readonly shape: BlueprintShape | null;
@@ -391,6 +403,8 @@ export interface PlanCard {
 export interface PlanConflictFacts {
   /** The part of the plan, by its id in the heist's briefing. */
   readonly part: string;
+  /** The part as the owner names it on the card: "R3", "the step “…”". */
+  readonly label: string;
   /** The Blueprint version the first heist that ran into it was built from. */
   readonly revision: number;
   /** GC's own quote of that part in that version, never the report's. */
@@ -417,6 +431,12 @@ export type PlanAnswer =
   | { readonly kind: 'keep' }
   | { readonly kind: 'change'; readonly text: string }
   | { readonly kind: 'text'; readonly text: string };
+
+/** Whether a conflict card was answered "Leave the plan as it is": then
+ * there is no new version and no redraw, and the plan stays as written. */
+export function conflictLeftAsIs(card: PlanCard, answer: PlanAnswer | null | undefined): boolean {
+  return card.kind === 'conflict' && answer !== null && answer !== undefined && answer.kind === 'option' && answer.optionId === CONFLICT_LEAVE_OPTION;
+}
 
 export interface PlanQuestion {
   readonly planId: string;
@@ -1160,23 +1180,52 @@ function shapeFromRow(value: unknown): BlueprintShape | null {
  * board's read: archived plans are left out in SQL), newest change first.
  * The shape is read only from a document revision: phase 1's Markdown is
  * not JSON. */
+/** The label a conflict card carries, or one read from its part and question
+ * for a card written before labels were stored. */
+function conflictLabelOf(card: unknown, part: string): string {
+  const raw = record(card, 'plan_questions.card');
+  const conflict = raw['conflict'];
+  if (typeof conflict === 'object' && conflict !== null) {
+    const label = (conflict as Record<string, unknown>)['label'];
+    if (typeof label === 'string' && label.trim() !== '') return label;
+  }
+  const question = raw['question'];
+  if (typeof question === 'string' && question.startsWith('The plan and the work disagree about ')) return question.slice('The plan and the work disagree about '.length);
+  return part.startsWith('requirement-') ? part.slice('requirement-'.length) : part;
+}
+
 export function selectPlanSummaries(db: DatabaseSync, scope: 'all' | 'in-planning'): readonly PlanSummary[] {
   const where = scope === 'in-planning' ? "WHERE p.status <> 'archived'" : '';
   const rows = db.prepare(`
     SELECT p.*,
       CASE WHEN p.status = 'archived' THEN 0 ELSE
-        (SELECT COUNT(*) FROM plan_questions q WHERE q.plan_id = p.id AND q.status = 'open') END AS open_questions,
+        (SELECT COUNT(*) FROM plan_questions q WHERE q.plan_id = p.id AND q.status = 'open' AND COALESCE(json_extract(q.card, '$.kind'), '') <> 'conflict') END AS open_questions,
       CASE WHEN p.status = 'archived' THEN NULL ELSE
-        (SELECT MIN(q.asked_at) FROM plan_questions q WHERE q.plan_id = p.id AND q.status = 'open') END AS oldest_waiting_at,
+        (SELECT MIN(q.asked_at) FROM plan_questions q WHERE q.plan_id = p.id AND q.status = 'open' AND COALESCE(json_extract(q.card, '$.kind'), '') <> 'conflict') END AS oldest_waiting_at,
       (SELECT CASE WHEN b.format = 2 THEN json_extract(b.body, '$.shape') END
         FROM plan_blueprints b WHERE b.plan_id = p.id AND b.revision = p.blueprint_revision) AS shape
     FROM plans p ${where} ORDER BY p.updated_at DESC, p.id`).all() as Row[];
-  return rows.map((row) => ({
-    ...planFromRow(row),
-    openQuestions: Number(row['open_questions']),
-    oldestWaitingAt: nullableText(row['oldest_waiting_at'], 'plan_questions.asked_at'),
-    shape: shapeFromRow(row['shape']),
-  }));
+  const conflictRows = db.prepare(
+    "SELECT plan_id, key, card, asked_at FROM plan_questions WHERE plan_id = ? AND status = 'open' AND json_extract(card, '$.kind') = 'conflict' ORDER BY seq",
+  );
+  return rows.map((row) => {
+    const base = planFromRow(row);
+    const conflicts: PlanConflictSummary[] = base.status === 'archived' ? [] : (conflictRows.all(base.id) as Row[]).map((conflict) => {
+      const raw = JSON.parse(text(conflict['card'], 'plan_questions.card')) as unknown;
+      const card = record(raw, 'plan_questions.card');
+      const facts = card['conflict'];
+      const part = typeof facts === 'object' && facts !== null && typeof (facts as Record<string, unknown>)['part'] === 'string'
+        ? (facts as Record<string, unknown>)['part'] as string : '';
+      return { key: text(conflict['key'], 'plan_questions.key'), part, label: conflictLabelOf(raw, part), askedAt: text(conflict['asked_at'], 'plan_questions.asked_at') };
+    });
+    return {
+      ...base,
+      openQuestions: Number(row['open_questions']),
+      oldestWaitingAt: nullableText(row['oldest_waiting_at'], 'plan_questions.asked_at'),
+      ...(conflicts.length === 0 ? {} : { conflicts }),
+      shape: shapeFromRow(row['shape']),
+    };
+  });
 }
 
 export function insertPlan(db: DatabaseSync, plan: PlanRecord): void {

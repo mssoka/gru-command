@@ -368,7 +368,7 @@ export function createBuildStatusReader(options: BuildStatusReaderOptions): Buil
     const repo = state.approval.repo;
     const managed = options.repoPath(repo);
     const path = managed ?? options.recordsPath?.(repo) ?? null;
-    const signature = `${state.approval.approvalId}@${path ?? ''}:${managed === null ? 'unmanaged' : 'managed'}`;
+    const signature = `${state.approval.approvalId}@${path ?? ''}:${managed === null ? 'unmanaged' : 'managed'}:${state.handOvers.map((item) => `${item.key}=${item.identity}`).join('|')}`;
     const cached = handedCache.get(plan.id);
     if (cached?.signature === signature) return cached.heists;
     const kept = state.handOvers.filter((item) => item.key !== BLUEPRINT_FILE_HEIST);
@@ -399,7 +399,10 @@ export function createBuildStatusReader(options: BuildStatusReaderOptions): Buil
       const found = approvalReads?.get(item.entryId);
       if (found !== undefined) {
         if (found.key !== item.key) throw new Error(`build status: intake holds plan "${plan.id}"'s approval ${item.approvalId} entry ${item.entryId} as "${found.key}", not "${item.key}"`);
-        return managed === null ? { ...found, unmanaged: repo } : found;
+        // The amendment's identity overlay (plan.build-amended) on the kept
+        // hand-over is what the newest version compares against.
+        const current = { ...found, identity: item.identity };
+        return managed === null ? { ...current, unmanaged: repo } : current;
       }
       if (managed !== null || (approvalReads !== undefined && approvalReads.size > 0)) throw new Error(`build status: intake holds no record of plan "${plan.id}"'s approval ${item.approvalId} for ${item.key}`);
       // Its records are kept under the repository's path, which GC can't

@@ -53,6 +53,7 @@ export const KNOWN_BLOCKER_CATEGORIES = [
   'lane-unavailable',
   'restart-recovery',
   'phase-completion',
+  'plan-conflict',
 ] as const;
 export type KnownBlockerCategory = (typeof KNOWN_BLOCKER_CATEGORIES)[number];
 
@@ -163,6 +164,7 @@ export const FIRING_RULE_IDS = [
   'lane-unavailable-gru-decision',
   'restart-recovery-gru-decision',
   'phase-completion-gru-decision',
+  'plan-conflict-owner',
   'unknown-triage-gru',
 ] as const;
 export type FiringRuleId = (typeof FIRING_RULE_IDS)[number];
@@ -225,6 +227,14 @@ export const FIRING_RULES: readonly FiringRule[] = [
     category: { kind: 'known', category: 'phase-completion' },
     nextAction: { kind: 'gru-decision', decision: 'bounded phase completed on a still-blocked lane — rule on the follow-through' },
     wakeCondition: { kind: 'sweep' },
+  },
+  {
+    // A heist's conflict with its plan (#693 phase 6): the owner decides it
+    // on the Plan page; Gru is not woken to guess a side.
+    id: 'plan-conflict-owner',
+    category: { kind: 'known', category: 'plan-conflict' },
+    nextAction: { kind: 'owner-decision', decision: 'the plan and the code disagree: decide on the Plan page' },
+    wakeCondition: { kind: 'event', eventKind: 'plan.conflict-decided' },
   },
   {
     id: 'unknown-triage-gru',

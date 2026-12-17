@@ -17,6 +17,7 @@ import type { VectorBoardView } from '../vector/board.js';
 import { briefingReviewBoardView, type BriefingReviewBoardView } from '../briefing-review/board.js';
 import type { BriefingReviewStage } from '../briefing-review/types.js';
 import type { PipelineBoardView } from '../ledger/pipeline.js';
+import type { PlanConflictSummary } from '../ledger/plans.js';
 import { ownerReadyRow, type OwnerPrView } from './owner-actions.js';
 import { ownerPrMediaView } from '../media/publisher.js';
 import type { PrMediaConfig } from '../config.js';
@@ -310,6 +311,12 @@ export interface PlanBoardView {
    * newest Blueprint has no build plan, and when the build status is not
    * wired. */
   readonly build: BuildSummary | null;
+  /** Open conflict cards, in asking order; left out when there are none. */
+  readonly conflicts?: readonly PlanConflictSummary[];
+  /** The change a conflict answer just wrote into the newest version, when
+   * it has something for the owner to approve (#693 phase 6): FOR YOU names
+   * the version and the heist's change. Left out when none. */
+  readonly conflictChange?: { readonly revision: number; readonly key: string; readonly heistKey: string; readonly heistTitle: string };
 }
 
 export interface BoardSnapshot {
@@ -995,16 +1002,22 @@ export class BoardEngine {
       const listed = this.ledger.listPlansInPlanning();
       const builds = this.planBuilds?.(listed) ?? null;
       jobs = builds?.jobs ?? jobs;
-      plans = listed.map((plan) => ({
-        id: plan.id,
-        name: plan.name,
-        blueprintRevision: plan.blueprintRevision,
-        shape: plan.shape,
-        openQuestions: plan.openQuestions,
-        oldestWaitingAt: plan.oldestWaitingAt,
-        updatedAt: plan.updatedAt,
-        build: builds?.summaries.get(plan.id) ?? null,
-      }));
+      plans = listed.map((plan) => {
+        const build = builds?.summaries.get(plan.id) ?? null;
+        const conflictChange = plan.shape === 'agreed' && build?.approvable === true ? this.ledger.planConflictChange(plan.id) : null;
+        return {
+          id: plan.id,
+          name: plan.name,
+          blueprintRevision: plan.blueprintRevision,
+          shape: plan.shape,
+          openQuestions: plan.openQuestions,
+          oldestWaitingAt: plan.oldestWaitingAt,
+          updatedAt: plan.updatedAt,
+          build,
+          ...(plan.conflicts === undefined ? {} : { conflicts: plan.conflicts }),
+          ...(conflictChange === null ? {} : { conflictChange }),
+        };
+      });
     } catch (error) {
       if (!this.plansReadFailing) {
         this.plansReadFailing = true;

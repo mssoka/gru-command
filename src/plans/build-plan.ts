@@ -275,6 +275,9 @@ export interface BuildHold {
   readonly wholePlan: boolean;
   /** The heists it holds, in the plan's order. */
   readonly heists: readonly string[];
+  /** True for a heist's conflict with its plan (kind `conflict`): it holds
+   * only the heists whose part it is about. */
+  readonly conflict?: true;
 }
 
 /** `“A”`, `“A” and “B”`: step titles inside a sentence. */
@@ -295,6 +298,11 @@ function quotedTitles(titles: readonly string[]): string {
 export function holdWords(hold: BuildHold, question: string, titles: ReadonlyMap<string, string>): { readonly lead: string; readonly why: string } {
   const steps = hold.steps.map((step) => step.title);
   const held = hold.wholePlan ? 'every heist' : joinNames(hold.heists.map((key) => titles.get(key) ?? key));
+  if (hold.conflict === true) {
+    return hold.reason === 'waiting'
+      ? { lead: `“${question}” waits for your answer.`, why: `The plan and the code disagree about one part of it, so it holds ${held} until you decide it on the Plan page.` }
+      : { lead: `Your answer to “${question}” is newer than this version.`, why: `It holds ${held} until Margo redraws it with your answer.` };
+  }
   if (hold.reason === 'waiting') {
     const why = steps.length === 0
       ? `No step of How it works says what it decides, so it holds ${held}.`
@@ -322,6 +330,47 @@ export function holdWords(hold: BuildHold, question: string, titles: ReadonlyMap
  * A withdrawn card, and an answered one whose answer the version was drawn
  * from, hold nothing. Empty without a build plan.
  */
+/** The heists whose slice holds a part of the plan, by the part id the
+ * briefing's provenance names (`requirement-R3`, `step-add-item`,
+ * `decision-data-storage`, `assumption-sync-speed`, `heist-quick-add`,
+ * `how`): a heist's conflict card about it holds only these (#693 phase
+ * 6). A part that is about the whole plan (`how`, or a decision no step
+ * names) holds every heist; a dropped requirement holds none. */
+export function conflictPartHeists(doc: BlueprintDocument, part: string): readonly string[] {
+  const heists = doc.build?.heists ?? [];
+  const all = heists.map((heist) => heist.key);
+  if (part === 'how') return all;
+  const byRequirements = (ids: readonly string[]): readonly string[] => heists.filter((heist) => heist.covers.some((id) => ids.includes(id))).map((heist) => heist.key);
+  if (part.startsWith('heist-')) {
+    const key = part.slice('heist-'.length);
+    return heists.some((heist) => heist.key === key) ? [key] : [];
+  }
+  if (part.startsWith('requirement-')) return byRequirements([part.slice('requirement-'.length)]);
+  const steps = doc.flow?.steps ?? [];
+  if (part.startsWith('step-')) {
+    const id = part.slice('step-'.length);
+    const step = steps.find((candidate) => candidate.id === id);
+    if (step === undefined) return [];
+    const held = byRequirements(step.requirements);
+    return held.length > 0 || step.requirements.length > 0 ? held : all;
+  }
+  if (part.startsWith('decision-')) {
+    const key = part.slice('decision-'.length);
+    const resting = steps.filter((step) => step.decidedBy.includes(key) || step.unsure === key);
+    if (resting.length === 0) return all;
+    const held = byRequirements([...new Set(resting.flatMap((step) => step.requirements))]);
+    return resting.some((step) => step.requirements.length === 0) || held.length === 0 ? all : held;
+  }
+  if (part.startsWith('assumption-')) {
+    const key = part.slice('assumption-'.length);
+    const resting = steps.filter((step) => step.decidedBy.includes(key));
+    if (resting.length === 0) return all;
+    const held = byRequirements([...new Set(resting.flatMap((step) => step.requirements))]);
+    return resting.some((step) => step.requirements.length === 0) || held.length === 0 ? all : held;
+  }
+  return all;
+}
+
 export function buildHolds(doc: BlueprintDocument, cards: readonly BuildCardRef[]): readonly BuildHold[] {
   if (doc.build === null) return [];
   const heists = doc.build.heists;
@@ -330,8 +379,15 @@ export function buildHolds(doc: BlueprintDocument, cards: readonly BuildCardRef[
   for (const card of cards) {
     const since = card.status === 'answered' && card.changedSinceBlueprint;
     if (card.status !== 'open' && !since) continue;
-    const resting = steps.filter((step) => step.unsure === card.key || step.decidedBy.includes(card.key));
     const reason: BuildHoldReason = since ? 'newer' : 'waiting';
+    if (card.card?.kind === 'conflict') {
+      const part = card.card.conflict?.part;
+      const keys = part === undefined ? heists.map((heist) => heist.key) : conflictPartHeists(doc, part);
+      if (keys.length === 0) continue;
+      holds.push({ key: card.key, reason, steps: [], wholePlan: keys.length === heists.length, heists: keys, conflict: true });
+      continue;
+    }
+    const resting = steps.filter((step) => step.unsure === card.key || step.decidedBy.includes(card.key));
     const wholePlan = resting.length === 0 || resting.some((step) => step.requirements.length === 0);
     const requirements = new Set(resting.flatMap((step) => step.requirements));
     const held = wholePlan ? heists : heists.filter((heist) => heist.covers.some((id) => requirements.has(id)));

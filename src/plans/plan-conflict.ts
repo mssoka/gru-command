@@ -33,6 +33,32 @@ export interface PlanConflictOutcome {
   readonly again: boolean;
 }
 
+/** The events a conflict leaves: its report, join, reading, decision from
+ * the plan, owner decision, hold, resume and later amendment. */
+export const PLAN_CONFLICT_REPORTED_EVENT = 'plan.conflict-reported';
+export const PLAN_CONFLICT_JOINED_EVENT = 'plan.conflict-joined';
+export const PLAN_CONFLICT_DECIDED_EVENT = 'plan.conflict-decided';
+export const PLAN_CONFLICT_ANSWERED_EVENT = 'plan.conflict-answered';
+export const PLAN_CONFLICT_HELD_EVENT = 'plan.conflict-held';
+export const PLAN_CONFLICT_RESUMED_EVENT = 'plan.conflict-resumed';
+export const PLAN_BUILD_AMENDED_EVENT = 'plan.build-amended';
+
+/** The hold on a plan heist that reported a conflict and ended its turn
+ * (#693 phase 6): the job waits for the conflict to be decided and carried
+ * out, not for review. `owner`: the owner decides on the Plan page; `gc`:
+ * GC is carrying out the decision. */
+export interface PlanConflictHold {
+  readonly planId: string;
+  readonly key: string;
+  readonly jobId: string;
+  readonly heist: string;
+  readonly title: string;
+  readonly part: string;
+  readonly label: string;
+  readonly reason: string;
+  readonly heldBy: 'owner' | 'gc';
+}
+
 /** Who reported it, as the owner reads it: the heist's minion, or Gru for it. */
 export function reportedBy(report: Pick<PlanConflictReport, 'by' | 'title'>): string {
   return report.by === 'gru' ? `Gru (for ${report.title})` : `${report.title}'s minion`;

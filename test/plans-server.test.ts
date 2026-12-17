@@ -980,6 +980,7 @@ describe('plan routes', () => {
       '      return { baseUrl: `http://${dialHost(state.handle.host)}:${state.handle.port}`, configPath: configPathFor(config.instanceDir) };',
       '    },',
       '    buildLimits: (planId) => buildHandoff.limits(planId),',
+      '    pendingConflictPlans: () => ledger.plansWithPendingConflictTurns(),',
       '    log: (level, msg, fields) => logger.log(level, msg, fields),',
       '  });',
       '  plannerBusy = () => planner.busy();',
@@ -1043,12 +1044,16 @@ describe('plan routes', () => {
       '',
     ].join('\n'));
     expect(main.match(/createConflictReader\(/gu)).toHaveLength(1);
+    expect(main.match(/createConflictResumer\(/gu)).toHaveLength(1);
+    expect(main).toContain('  planner.wakePendingConflicts();\n');
     expect(main).toContain([
       '  state.planRoom = {',
       '    dispose: () => {',
       '      planServer.dispose();',
       '      planner.dispose();',
       '      conflictReader.dispose();',
+      '      conflictResumer.dispose();',
+      '      for (const controller of conflictResumeControllers) controller.abort();',
       '      buildStatus.dispose();',
       "      void planHelpers.dispose().catch((error: unknown) => logger.log('error', 'helper readers shutdown failed', { error: String(error) }));",
       '    },',

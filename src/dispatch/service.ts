@@ -1518,6 +1518,19 @@ export class DispatchService {
             evidence.error ?? 'runtime settled the briefing turn with an in-band error',
           ));
         }
+        // A plan heist that reported a conflict (#693 phase 6): its turn
+        // ends with the disputed part left out, so GC holds the job rather
+        // than offer it for review (Perkins would not pass it). The hold is
+        // a `plan-conflict` obligation for the owner, not an unknown one for
+        // Gru; the worktree stays, and a later directive resumes the minion.
+        const conflictHold = this.opts.ledger.holdPlanConflictJob(job.id);
+        if (conflictHold !== null) {
+          if (handoffPhaseId !== null) this.closeHandoffQuietly(handoffPhaseId, `held for the plan conflict: ${conflictHold.reason}`);
+          this.log('info', 'minion turn held for its plan conflict', {
+            job: job.id, agent: handle.id, plan: conflictHold.planId, key: conflictHold.key, part: conflictHold.part, reason: conflictHold.reason,
+          });
+          return { ok: true as const };
+        }
         // The delivery proves the revision its own prompt carried: 0, or the
         // revision of a dispatch-carried correction (#640). A material
         // amendment accepted while this turn ran stays pending until a

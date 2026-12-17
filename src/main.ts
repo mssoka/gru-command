@@ -79,6 +79,7 @@ import { GhRepoOverviewApi } from './repos/overview.js';
 import { DefaultBranchCiWatch } from './repos/default-branch-ci.js';
 import { createManagedRepoOverviewTracker } from './repos/runtime.js';
 import { createConflictReader } from './plans/conflict-reader.js';
+import { createConflictResumer } from './plans/conflict-resume.js';
 import { createPlanHelpers } from './plans/helpers.js';
 import { sweepPlanPictureFiles } from './plans/picture-store.js';
 import { createPlanner } from './plans/planner.js';
@@ -2214,6 +2215,7 @@ async function main(): Promise<number> {
       return { baseUrl: `http://${dialHost(state.handle.host)}:${state.handle.port}`, configPath: configPathFor(config.instanceDir) };
     },
     buildLimits: (planId) => buildHandoff.limits(planId),
+    pendingConflictPlans: () => ledger.plansWithPendingConflictTurns(),
     log: (level, msg, fields) => logger.log(level, msg, fields),
   });
   plannerBusy = () => planner.busy();
@@ -2256,6 +2258,30 @@ async function main(): Promise<number> {
     limitPatterns: compileRateLimitPatterns(config.pacing),
     log: (level, msg, fields) => logger.log(level, msg, fields),
   });
+  // A held plan-conflict heist resumes in its worktree with one directive
+  // (#693 phase 6): the owner keeps the plan as it is, or Margo answers the
+  // report from the plan. The directive runs through the same native
+  // admission machinery as Silas's (#640), on Claude Code and Pi alike.
+  const conflictResumeControllers = new Set<AbortController>();
+  const conflictResumer = createConflictResumer({
+    ledger,
+    bus,
+    run: async ({ requestId }) => {
+      const controller = new AbortController();
+      conflictResumeControllers.add(controller);
+      try {
+        await executeAcceptedDirective({
+          ledger, registry, worktrees: worktreeManager, notifications, signal: controller.signal, observeBlindTurn,
+          pendingProducerBlockers: (jobId) => supervisorLive.pendingProducerBlockers(jobId), workerGate: pacing.gate,
+          retrySettlement: (agentId) => supervisorLive.awaitRetrySettlement(agentId), parentTools: parentToolsFor,
+          ...(config.lessons.enabled ? { lessons: lessonReferences } : {}),
+        }, requestId);
+      } finally {
+        conflictResumeControllers.delete(controller);
+      }
+    },
+    log: (level, msg, fields) => logger.log(level, msg, fields),
+  });
   const planServer = createPlanServer({
     config,
     ledger,
@@ -2271,6 +2297,8 @@ async function main(): Promise<number> {
       planServer.dispose();
       planner.dispose();
       conflictReader.dispose();
+      conflictResumer.dispose();
+      for (const controller of conflictResumeControllers) controller.abort();
       buildStatus.dispose();
       void planHelpers.dispose().catch((error: unknown) => logger.log('error', 'helper readers shutdown failed', { error: String(error) }));
     },
@@ -2462,6 +2490,10 @@ async function main(): Promise<number> {
     },
   );
   state.handle = await service.start();
+  planner.wakePendingConflicts();
+  // Any held conflict whose decision was already made before a restart is
+  // carried out now.
+  void conflictResumer.resumeHeld();
   const handle = state.handle;
   chat.attach(handle.httpServer);
   board.attach(handle.httpServer); // last: its upgrade handler terminates unclaimed paths

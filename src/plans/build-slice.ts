@@ -492,6 +492,17 @@ export function planChanges(beforeBriefing: string, afterBriefing: string): read
   return sliceChanges(briefingParts(beforeBriefing), briefingParts(afterBriefing));
 }
 
+/** The lines of planChanges as an amendment's body (#693 phase 6): each
+ * change's own words and the plan's words now, or what is gone. */
+export function planChangeLines(changes: readonly PlanChange[]): string {
+  if (changes.length === 0) return 'The plan reads as the newest version says.';
+  return changes.map((change) => {
+    if (change.now !== null && change.before !== null) return `${change.what}:\n${change.now}`;
+    if (change.now !== null) return change.what.endsWith(change.now) ? change.what : `${change.what}\n${change.now}`;
+    return change.before === null ? change.what : `${change.what} (before: ${change.before})`;
+  }).join('\n\n');
+}
+
 function sliceChanges(before: BriefingParts, after: BriefingParts): readonly PlanChange[] {
   const changes: PlanChange[] = [];
   const text = (what: string, now: string | null, was: string | null): void => {

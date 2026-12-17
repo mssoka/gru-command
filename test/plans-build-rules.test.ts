@@ -115,6 +115,18 @@ describe('each heist\'s tick', () => {
     expect(keys(untickHeist(changed, ticked, 'quick-add'))).toEqual(['barcode-scanning']);
   });
 
+  it('a held conflict heist changed in place is amended, so its tick moves nothing and waits on no follow-up of its own', () => {
+    const facts = factsOf(handedOver({
+      'shared-list': { handover: 'started', amend: true, moves: ['live-updates'] },
+    }));
+    expect(keys(firstTicks(facts))).toEqual(['shared-list']);
+    const effect = approvalEffect(facts, new Set(['shared-list']), false);
+    expect([effect.refusal, effect.ticked, effect.moved, effect.waits.get('shared-list')]).toEqual([null, ['shared-list'], [], []]);
+    // Without amend, its change is a follow-up that moves what waits on it.
+    const ordinary = factsOf(handedOver({ 'shared-list': { handover: 'started', moves: ['live-updates'] } }));
+    expect(approvalEffect(ordinary, new Set(['shared-list']), false).moved).toEqual(['live-updates']);
+  });
+
   it('gives a dropped heist that started a take-out tick, off by default, never in the first ticks, and none once taken out or not started', () => {
     const dropped: DroppedStanding[] = [
       { key: 'sync', title: 'Sync', started: true, moves: [] },
