@@ -19,6 +19,7 @@ import type { PromptOptions, PromptTurnVerdict } from '../runtime/types.js';
 import type { WorktreePort } from './worktree-port.js';
 import { readGitState } from '../verify/scheduler.js';
 import { readDirectiveSessionHeader } from '../runtime/directive-checkpoint.js';
+import { taskProfileSpawnOptions } from '../game-dev.js';
 import { settleRetries, type PacingGate, type PacingLease, type RetrySettlement } from '../runtime/pacing.js';
 import { admittedBlindPackage, BlindPackageRecordError, isAdmittedBlind, renderBlindPackageBlock } from './blind-review.js';
 import { laneMissingObjects, recordedReviewDelta, renderReviewDeltaBlock, renderReviewSourceBlock, ReviewSourceRecordError, verifiedReviewSource } from './review-source.js';
@@ -598,6 +599,7 @@ export async function routeFixDirectiveToMinion(
         cwd: lane.path, signal: input.signal,
         ...(resumeFile !== null ? { resumeFile } : {}),
         ...identity,
+        ...taskProfileSpawnOptions(input.ledger, input.jobId, input.contract ?? null),
       });
     } catch (error) {
       if (resumeFile === null || input.signal.aborted || input.directiveTurn !== undefined) throw error;
@@ -614,7 +616,10 @@ export async function routeFixDirectiveToMinion(
       assertAdmissible();
       guard();
       nativeAttempted = true;
-      handle = await input.registry.spawn('minion', { cwd: lane.path, signal: input.signal, ...identity });
+      handle = await input.registry.spawn('minion', {
+        cwd: lane.path, signal: input.signal, ...identity,
+        ...taskProfileSpawnOptions(input.ledger, input.jobId, contract),
+      });
     }
     assertAdmissible();
     guard();
@@ -1046,6 +1051,7 @@ export async function rebriefFreshMinion(
       cwd,
       ...(input.resumeFile !== undefined && input.resumeFile !== null ? { resumeFile: input.resumeFile } : {}),
       ...identity,
+      ...taskProfileSpawnOptions(input.ledger, input.jobId, input.briefing),
     });
     let prompt: string;
     try {

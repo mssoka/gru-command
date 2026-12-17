@@ -1,4 +1,5 @@
 import { isPipelineMilestone, isSafePipelineRecordId, type PipelineMilestone } from '../ledger/pipeline.js';
+import { BUILD_HEIST_PROFILES } from '../plans/blueprint-doc.js';
 import { breakdownPlan } from './breakdown.js';
 import { IntakeError, type Acceptance, type Capture, type Dependency, type Heist, type Plan, type Statement, type Trace } from './types.js';
 
@@ -53,7 +54,7 @@ export function validatePlan(value: unknown, capture: Capture): Plan {
   const raw = object(value, 'plan', ['heists', 'unmapped', 'questions']);
   const mapped = new Set<string>();
   const heists: Heist[] = array(raw['heists'], 'plan.heists', capture.requirements.length > 0).map((value) => {
-    const heist = object(value, 'heist', ['id', 'title', 'goal', 'scope', 'exclusions', 'acceptance', 'verification', 'milestones', 'dependencies', 'unresolvedQuestions', 'splitMergeRationale']);
+    const heist = object(value, 'heist', ['id', 'title', 'goal', 'scope', 'exclusions', 'acceptance', 'verification', 'milestones', 'dependencies', 'unresolvedQuestions', 'splitMergeRationale', 'profile']);
     const acceptance: Acceptance[] = array(heist['acceptance'], 'heist.acceptance', true).map((value) => {
       const item = statement(value, 'acceptance', ['requirementIds']);
       const requirementIds = strings(item['requirementIds'], 'acceptance.requirementIds');
@@ -74,6 +75,10 @@ export function validatePlan(value: unknown, capture: Capture): Plan {
     if (new Set(dependencies.map((dependency) => dependency.id)).size !== dependencies.length) invalid('duplicate dependency id');
     const milestones = array(heist['milestones'], 'heist.milestones', true).map(milestone);
     if (new Set(milestones).size !== milestones.length) invalid('duplicate milestone');
+    const profileRaw = heist['profile'];
+    if (profileRaw !== undefined && (typeof profileRaw !== 'string' || !(BUILD_HEIST_PROFILES as readonly string[]).includes(profileRaw))) {
+      invalid(`heist.profile must be one of ${BUILD_HEIST_PROFILES.join(', ')}`);
+    }
     return {
       id: id(heist['id'], 'heist.id'), title: text(heist['title'], 'heist.title'),
       goal: statement(heist['goal'], 'heist.goal'),
@@ -82,6 +87,7 @@ export function validatePlan(value: unknown, capture: Capture): Plan {
       acceptance, verification: array(heist['verification'], 'heist.verification', true).map((value) => statement(value, 'verification')),
       milestones, dependencies, unresolvedQuestions: strings(heist['unresolvedQuestions'], 'heist.unresolvedQuestions'),
       splitMergeRationale: statement(heist['splitMergeRationale'], 'heist.splitMergeRationale'),
+      ...(profileRaw === undefined ? {} : { profile: profileRaw as string }),
     };
   });
   const byId = new Map(heists.map((heist) => [heist.id, heist]));

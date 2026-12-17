@@ -6,8 +6,8 @@ import type { WorktreeLane, WorktreePort } from '../dispatch/worktree-port.js';
 import type { AgentRecord, JobRecord } from '../ledger/api.js';
 import type { ManagedSkillSet, ManagedWorkflowSession, SpawnOptions } from '../runtime/types.js';
 import { workerVerificationPolicy, type PolicyJobScope } from '../runtime/worker-verification-policy.js';
-import { WORKFLOW_SOURCE } from './manifest.js';
-import { verifiedWorkflowResourceText, createWorkflowRuntimeBinder, loadBundledWorkflowRuntime, renderWorkflow, validateWorkflowContext, workflowRuntimeForInvocation, type WorkflowContext } from './runtime.js';
+import { REQUIRED_GAME_DEV_WORKFLOW_FILE, WORKFLOW_SOURCE } from './manifest.js';
+import { verifiedWorkflowResourceText, createWorkflowRuntimeBinder, loadBundledWorkflowRuntime, renderWorkflow, validateWorkflowContext, workflowRuntimeForInvocation, WorkflowResourceError, type WorkflowContext } from './runtime.js';
 
 export class WorkflowSessionError extends Error {
   constructor(message: string, cause?: unknown) {
@@ -84,9 +84,22 @@ export function createWorkflowSessionBinder(
    * service wires it through {@link serviceWorkflowAuthority}; omitted = the
    * job has none (unit fixtures). */
   jobScopesFor: (jobId: string) => readonly PolicyJobScope[] = () => [],
+  /** Explicit per-repository game mode: only game-mode build lanes receive
+   * the owned game playbook and resolve their task profile. */
+  gameDevForRepo?: (repoName: string) => boolean,
 ): (options: SpawnOptions) => ManagedWorkflowSession {
   const storeRoot = join(dataDir, 'bmad-runtime'); // retain the historical store and private Git binding
   const bind = createWorkflowRuntimeBinder(storeRoot, packageRoot);
+  let gamePlaybookText: string | undefined;
+  const gamePlaybook = (): string => {
+    if (gamePlaybookText === undefined) {
+      const bundle = loadBundledWorkflowRuntime(packageRoot);
+      const bytes = bundle.files.get(REQUIRED_GAME_DEV_WORKFLOW_FILE);
+      if (bytes === undefined) throw new WorkflowResourceError(`GC workflow package lacks ${REQUIRED_GAME_DEV_WORKFLOW_FILE}; rebuild or reinstall GC`);
+      gamePlaybookText = bytes.toString('utf-8');
+    }
+    return gamePlaybookText;
+  };
   return (options) => {
     const lane = laneFor(options);
     if (lane === null || lane.status === 'swept') {
@@ -99,8 +112,12 @@ export function createWorkflowSessionBinder(
     // workflow binding (issue #315). It is built once per session spawn.
     const workerVerification = workerVerificationPolicy(lane, verificationConfigFile,
       lane.kind === 'job' && lane.jobId !== null ? jobScopesFor(lane.jobId) : []);
+    const buildLane = lane.kind === 'job' && runsBuildFor(lane) &&
+      (options.roleTools === undefined || options.roleTools.includes('edit'));
+    const gameDev = buildLane && gameDevForRepo?.(lane.repoName) === true;
     const assignment = { cwd: lane.path, ...(agentId !== undefined ? { agentId } : {}),
-      ...(workerVerification !== undefined ? { workerVerification } : {}) };
+      ...(workerVerification !== undefined ? { workerVerification } : {}),
+      ...(gameDev ? { gameDev: true, jobId: lane.jobId ?? lane.id } : {}) };
     const reference = readBmadRuntimeBinding(lane.path, storeRoot);
     let retained: ManagedSkillSet | undefined;
     if (reference !== null) {
@@ -110,9 +127,11 @@ export function createWorkflowSessionBinder(
         throw new WorkflowSessionError(`job ${lane.jobId} retains workflow ${reference.id} at ${reference.dir}; restore that exact retained package and retry the same worker/lane. ${String(error)}`, error);
       }
       // Historical bindings precede the NEW-job build/report routing decision.
-      if (retained.source !== WORKFLOW_SOURCE) return { ...assignment, managedSkills: retained };
+      if (retained.source !== WORKFLOW_SOURCE) {
+        return { ...assignment, managedSkills: gameDev ? { ...retained, gameDevPlaybook: gamePlaybook() } : retained };
+      }
     }
-    if (lane.kind !== 'job' || !runsBuildFor(lane) || (options.roleTools !== undefined && !options.roleTools.includes('edit'))) {
+    if (!buildLane) {
       return assignment;
     }
     // Select read-only, then validate paths/context and render before publishing
@@ -131,9 +150,11 @@ export function createWorkflowSessionBinder(
     if (managed.runtimeId !== bundle.id || managed.contentSha256 !== bundle.contentSha256) {
       throw new WorkflowSessionError(`job ${lane.jobId} acquired a conflicting workflow binding during initialization; restore its exact artifact/runtime records before retrying`);
     }
-    return { ...assignment, managedSkills: { ...managed, workflow: {
-      context, invocation, contextFile: join(context.artifactRoot, 'workflow-context.json'),
-    } } };
+    return { ...assignment, managedSkills: { ...managed,
+      ...(gameDev ? { gameDevPlaybook: gamePlaybook() } : {}),
+      workflow: {
+        context, invocation, contextFile: join(context.artifactRoot, 'workflow-context.json'),
+      } } };
   };
 }
 

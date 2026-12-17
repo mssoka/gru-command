@@ -6830,3 +6830,28 @@ describe('#693: the Plan page links a heist to its job here', () => {
     }
   });
 });
+
+describe('GAME DEV marker and task profile on the board', () => {
+  beforeEach(mountBoardDom);
+
+  it('shows the marker and resolved profile on a game heist row and plan row, and nothing on software rows', () => {
+    const view = new BoardView(() => {});
+    const gameJob = baseJob({
+      id: 'job-game', title: 'Shared list', gameDev: true, profile: 'designer',
+      taskProfile: { profile: 'designer', runtime: 'pi', model: 'astern/astra', thinkingLevel: 'high' },
+      plan: { id: 'plan-game', name: 'A game' },
+    });
+    const planRow = {
+      id: 'plan-game', name: 'A game', blueprintRevision: 1, shape: 'agreed' as const, openQuestions: 0, oldestWaitingAt: null, updatedAt: 't',
+      build: null, gameDev: true as const,
+    };
+    view.render(snapshot({ jobs: [gameJob], plans: [planRow] }));
+    expect(document.querySelector('.board-job[data-job-id="job-game"] .board-job__game')?.textContent).toBe('GAME DEV');
+    expect(document.querySelector('.board-job[data-job-id="job-game"] .board-job__profile')?.textContent).toBe('designer · pi/astern/astra');
+    expect(document.querySelector('.board-plan[data-plan-id="plan-game"] .board-plan__mode')?.textContent).toBe('GAME DEV');
+
+    view.render(snapshot({ jobs: [baseJob({ id: 'job-software', title: 'Ordinary' })], plans: [] }));
+    expect(document.querySelector('.board-job[data-job-id="job-software"] .board-job__game')).toBeNull();
+    expect(document.querySelector('.board-job[data-job-id="job-software"] .board-job__profile')).toBeNull();
+  });
+});

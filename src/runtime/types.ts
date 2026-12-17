@@ -1,4 +1,4 @@
-import type { Role } from '../config.js';
+import type { Role, RuntimeId } from '../config.js';
 import type { WorkerVerificationPolicy } from './worker-verification-policy.js';
 import type { ClaudeReviewSnapshot } from './claude-review-settings.js';
 import type { DirectiveCheckpoint, DirectiveNativeBinding, DirectiveProducer, DirectiveTurnIdentity } from './directive-checkpoint.js';
@@ -146,6 +146,9 @@ export interface ManagedSkillSet {
   readonly skills: readonly string[];
   /** True when the binding is recorded for the job lane (survives GC updates). */
   readonly laneBound: boolean;
+  /** Game-development build playbook, present only for game-mode repos.
+   * Appended to the session system prompt; absent for software repos. */
+  readonly gameDevPlaybook?: string;
   /** Present only for GC-owned jobs; historical workflows keep their old contract. */
   readonly workflow?: {
     readonly context: WorkflowContext;
@@ -157,6 +160,10 @@ export interface ManagedSkillSet {
 
 export interface ManagedWorkflowSession {
   readonly cwd: string;
+  /** True only for an implementation job lane in a game-dev repository. */
+  readonly gameDev?: boolean;
+  /** The registered job id of this lane, when it is a job lane. */
+  readonly jobId?: string;
   /** Host-owned verification admission for this registered lane (issue #315). */
   readonly workerVerification?: WorkerVerificationPolicy;
   /** Recorded logical owner, including resumes that supplied only a file. */
@@ -193,6 +200,12 @@ export interface SpawnOptions {
    * root (the chat Gru's home, by design).
    */
   readonly cwd?: string;
+  /** Explicit runtime for this spawn (a resolved task profile may differ
+   * from the role's configured runtime). Omitted = the role's runtime. */
+  readonly runtimeId?: RuntimeId;
+  /** Task profile name that produced this spawn's runtime/model/thinking;
+   * failures name it. */
+  readonly taskProfile?: string;
   /**
    * Model override: "provider/model", or "default" (or "") for the
    * runtime harness's own configured model (SPEC ruling 16 passthrough).

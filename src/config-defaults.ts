@@ -163,6 +163,18 @@ export const DEFAULT_UPGRADES: readonly DefaultUpgrade[] = [
       { key: 'decisions', name: 'Jev decisions' },
     ],
   },
+  {
+    // Game-dev mode and config-driven task profiles: commented out for an
+    // existing file until the owner opts a repository or profile in.
+    version: 3,
+    description: 'Game-dev mode and task profiles are written into your config file as comments',
+    when: [],
+    set: [],
+    add: [
+      { key: 'game_dev', name: 'game-dev repositories' },
+      { key: 'profiles', name: 'task profiles' },
+    ],
+  },
 ];
 
 export const STAMP_KEY = 'defaults_version';

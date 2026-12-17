@@ -1282,3 +1282,28 @@ describe('#712: merging code Perkins passed', () => {
     }
   });
 });
+
+describe('game-dev fields on snapshots', () => {
+  it('accepts the optional GAME DEV marker and resolved task profile, and refuses malformed values', () => {
+    const board = snapshot();
+    const job = board.repos[0]!.jobs[0]! as unknown as Record<string, unknown>;
+    job.gameDev = true;
+    job.profile = 'designer';
+    job.taskProfile = { profile: 'designer', runtime: 'pi', model: 'astern/astra', thinkingLevel: 'high' };
+    expect(isValidSnapshot(board)).toBe(true);
+    expect(isValidSnapshot({ ...board, plans: [
+      { id: 'plan-1', name: 'A game', blueprintRevision: 0, shape: null, openQuestions: 0, oldestWaitingAt: null, updatedAt: '2026-01-01T00:00:00.000Z', gameDev: true },
+    ] } as unknown)).toBe(true);
+    for (const bad of [
+      { ...job, gameDev: false },
+      { ...job, profile: '' },
+      { ...job, taskProfile: { profile: 'designer', runtime: '', model: 'm', thinkingLevel: 'high' } },
+      { ...job, taskProfile: 'designer' },
+    ]) {
+      expect(isValidSnapshot({ ...board, repos: [{ name: 'demo-repo', jobs: [bad] }] } as unknown), JSON.stringify(bad)).toBe(false);
+    }
+    expect(isValidSnapshot({ ...board, plans: [
+      { id: 'plan-1', name: 'A game', blueprintRevision: 0, shape: null, openQuestions: 0, oldestWaitingAt: null, updatedAt: '2026-01-01T00:00:00.000Z', gameDev: false },
+    ] } as unknown)).toBe(false);
+  });
+});

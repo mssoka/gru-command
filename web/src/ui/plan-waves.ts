@@ -127,6 +127,8 @@ interface PlanChoices {
   open: string | null;
   readonly drafts: Map<string, string>;
   readonly notes: Map<string, WavesNoteDraft>;
+  /** Per heist key, the owner's game-dev profile choice while the page is open. */
+  readonly profiles: Map<string, string>;
 }
 
 /** The build plan's title, as the form names its block. */
@@ -142,7 +144,7 @@ const choicesByPlan = new Map<string, PlanChoices>();
 function choicesFor(planId: string): PlanChoices {
   let kept = choicesByPlan.get(planId);
   if (kept === undefined) {
-    kept = { choice: null, copy: null, open: null, drafts: new Map(), notes: new Map() };
+    kept = { choice: null, copy: null, open: null, drafts: new Map(), notes: new Map(), profiles: new Map() };
     choicesByPlan.set(planId, kept);
   }
   return kept;
@@ -549,6 +551,9 @@ class WavesView implements BlueprintPartHandle {
     title.tabIndex = -1;
     title.dataset['focus'] = 'head';
     head.append(title);
+    if (this.doc()?.build.heists.some((heist) => heist.profile !== undefined) === true) {
+      head.append(el('span', 'pp-chip plan-waves__mode', 'GAME DEV'));
+    }
     const summary = view.latest === undefined ? view.build?.status?.summary : undefined;
     if (summary !== undefined && summary.started) {
       // As the band says it: a plain count until every heist is merged,
@@ -1041,6 +1046,46 @@ class WavesView implements BlueprintPartHandle {
     title.addEventListener('click', () => this.openPanel(card.key, true));
     const body = el('div', 'plan-waves__card-body');
     body.id = describedBy;
+    const heist = this.doc()?.build.heists.find((entry) => entry.key === card.key);
+    const effectiveProfile = this.view?.build?.heists.find((entry) => entry.key === card.key)?.profile ?? card.profile ?? heist?.profile;
+    if (effectiveProfile !== undefined) {
+      const choices = this.view?.build?.profiles ?? [];
+      const editable = live && this.approvable() && handover === 'new' && !this.approving && choices.length > 0;
+      const wrapper = el('div', 'plan-waves__profile');
+      wrapper.dataset['profile'] = effectiveProfile;
+      if (editable) {
+        const label = el('label', 'plan-waves__profile-label lbl', 'Profile');
+        const select = el('select', 'pp-input plan-waves__profile-select');
+        select.dataset['focus'] = `profile:${card.key}`;
+        const selected = this.kept().profiles.get(card.key) ?? effectiveProfile;
+        for (const choice of choices) {
+          const option = el('option', '', `${choice.profile} · ${choice.runtime}/${choice.model}`);
+          option.value = choice.profile;
+          if (choice.profile === selected) option.selected = true;
+          select.append(option);
+        }
+        select.value = selected;
+        select.disabled = this.approving;
+        select.setAttribute('aria-label', `Task profile for ${card.title}`);
+        select.addEventListener('change', (event) => {
+          event.stopPropagation();
+          const target = event.target as HTMLSelectElement;
+          const kept = this.kept();
+          if (target.value === (heist?.profile ?? '')) kept.profiles.delete(card.key);
+          else kept.profiles.set(card.key, target.value);
+          this.refusal = null;
+          this.draw();
+        });
+        label.append(select);
+        wrapper.append(label);
+      } else {
+        const choice = choices.find((entry) => entry.profile === effectiveProfile);
+        wrapper.append(el('span', 'plan-waves__profile-chip', choice === undefined
+          ? `Profile: ${effectiveProfile}`
+          : `Profile: ${effectiveProfile} · ${choice.runtime}/${choice.model}`));
+      }
+      body.append(wrapper);
+    }
     const builds = el('ul', 'plan-waves__builds');
     for (const part of card.builds.slice(0, CARD_REQUIREMENTS)) {
       const line = el('li', 'plan-waves__build');
@@ -1227,16 +1272,28 @@ class WavesView implements BlueprintPartHandle {
     // A plan without a repository names the one GC creates first.
     const repository = buildView.repo === null ? this.newRepo?.choice() ?? null : null;
     if (buildView.repo === null && buildView.newRepository !== undefined && buildView.newRepository !== null && repository === null) return;
+    const profileChoices: Record<string, string> = {};
+    if (buildView.gameDev === true) {
+      for (const heist of doc.build.heists) {
+        const chosen = this.kept().profiles.get(heist.key) ?? buildView.heists.find((entry) => entry.key === heist.key)?.profile ?? heist.profile;
+        if (chosen !== undefined && chosen !== heist.profile) profileChoices[heist.key] = chosen;
+      }
+    }
     this.approving = true;
     this.refusal = null;
     this.approved = null;
     this.draw();
     try {
-      const result = await approve.call(view.actions, { revision: buildView.revision, sha256: buildView.sha256, selected, blueprintFile: f.copyCurrent || f.copy, ...(repository === null ? {} : { repository }) });
+      const result = await approve.call(view.actions, {
+        revision: buildView.revision, sha256: buildView.sha256, selected, blueprintFile: f.copyCurrent || f.copy,
+        ...(repository === null ? {} : { repository }),
+        ...(buildView.gameDev === true ? { profiles: profileChoices } : {}),
+      });
       this.approved = { words: result.words, press: pressOf(result.handedOver.map((entry) => entry.key), before), read: this.view?.build };
       const kept = this.kept();
       kept.choice = null;
       kept.copy = null;
+      kept.profiles.clear();
     } catch (error) {
       const now = this.doc();
       this.refusal = refusalOf(error, now === null ? '' : this.standing(this.facts(now)));

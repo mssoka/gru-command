@@ -8,7 +8,8 @@ import type { LedgerApi } from '../ledger/api.js';
 import type { PipelineEntryRecord } from '../ledger/pipeline.js';
 import type { LogLevel } from '../logger.js';
 import { conflictLeftAsIs, PlanError, type PlanBuildApproval, type PlanHandOver, type PlanView, type PlanViewQuestion } from '../ledger/plans.js';
-import type { BlueprintDocument, BuildPlan } from './blueprint-doc.js';
+import type { TaskProfileChoice } from '../game-dev.js';
+import { BUILD_HEIST_PROFILES, type BlueprintDocument, type BuildHeistProfileName, type BuildPlan } from './blueprint-doc.js';
 import { takeOutHeistId, takenOutKey, type BuildApproved, type BuildDropped, type BuildHeistChange, type BuildHeistView, type BuildLimit, type BuildView, type HandedOver, type NewRepositoryView, type RepoCreating } from './build-status-types.js';
 import { NewRepoError, suggestRepoName, type NewRepoCheck, type NewRepoService, type NewRepoStep } from './new-repo.js';
 
@@ -39,6 +40,7 @@ import {
   planBuildIntakePlan,
   planChanges,
   planChangeLines,
+  applyHeistProfiles,
   planEntryIdentity,
   planHeistTooLargeWords,
   planIntakeId,
@@ -140,6 +142,12 @@ export interface BuildHandoffOptions {
   /** Creates the repository of a plan that has none, inside its approval
    * (src/plans/new-repo.ts). Without it such a plan can't be built. */
   readonly newRepo?: Pick<NewRepoService, 'check' | 'create'>;
+  /** Explicit game-dev mode and its selectable heist profiles, from config.
+   * Absent means every plan is software. */
+  readonly gameDev?: {
+    readonly isGameRepo: (repo: string | null) => boolean;
+    readonly profileChoices: readonly TaskProfileChoice[];
+  };
   /** How long intake's preview of an approval may take; 60 s when absent. */
   readonly previewTimeoutMs?: number;
   readonly now?: () => Date;
@@ -204,7 +212,8 @@ function parseBody(body: Readonly<Record<string, unknown>>): ApproveBody {
  * approval it follows, so the same request again is the same approval and
  * the same ticks after another approval are a new one. */
 function approvalIdOf(input: ApproveBody, after: string | null): string {
-  return `v${input.revision}-${digest(canonical({ sha256: input.sha256, selected: [...input.selected].sort(), blueprintFile: input.blueprintFile, after })).slice(0, 16)}`;
+  const profiles = input.profiles !== undefined && Object.keys(input.profiles).length > 0 ? { profiles: input.profiles } : {};
+  return `v${input.revision}-${digest(canonical({ sha256: input.sha256, selected: [...input.selected].sort(), blueprintFile: input.blueprintFile, after, ...profiles })).slice(0, 16)}`;
 }
 
 function cardsOf(questions: readonly PlanViewQuestion[]): Parameters<typeof buildHolds>[1] {
@@ -372,6 +381,14 @@ function waiting(item: Handed): boolean {
   return !item.dead && !item.started;
 }
 
+/** The owner profile overrides recorded on the newest approval of this
+ * revision, by heist key. */
+function profileOverridesOf(state: BuildState, revision: number): Readonly<Record<string, BuildHeistProfileName>> {
+  const newest = state.newest;
+  if (newest === null || newest.revision !== revision || newest.profileOverrides === undefined) return {};
+  return newest.profileOverrides as Readonly<Record<string, BuildHeistProfileName>>;
+}
+
 /** What an approval does, beyond the heists ticked. */
 interface Effect {
   readonly ticked: readonly string[];
@@ -481,13 +498,15 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
 
   /** Each heist of the build plan against what was handed over: the view's
    * heists, which the rules read too. */
-  function heistsOf(state: BuildState, build: BuildPlan, identities: ReadonlyMap<string, string>, changes: ReadonlyMap<string, readonly BuildHeistChange[]> = new Map(), raising: ReadonlySet<string> = new Set()): readonly BuildHeistView[] {
+  function heistsOf(state: BuildState, build: BuildPlan, identities: ReadonlyMap<string, string>, changes: ReadonlyMap<string, readonly BuildHeistChange[]> = new Map(), raising: ReadonlySet<string> = new Set(), overrides: Readonly<Record<string, BuildHeistProfileName>> = {}): readonly BuildHeistView[] {
     return build.heists.map((heist): BuildHeistView => {
       const current = state.current.get(heist.key);
       const base = baseOf(state, heist.key);
       const handover = handoverOf(state, identities, heist.key);
+      const profile = overrides[heist.key] ?? heist.profile;
       return {
         key: heist.key, title: heist.title, handover,
+        ...(profile === undefined ? {} : { profile }),
         entry: current === undefined ? null : { id: current.entryId, state: current.row.state, job: jobOf(current) },
         base: base === undefined ? null : { id: base.entryId, job: jobOf(base) },
         changes: changes.get(heist.key) ?? [],
@@ -701,6 +720,7 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
     const view = ledger.getPlanView(planId);
     const doc = view.blueprint?.format === 2 ? view.blueprint.document : null;
     const path = blueprintFilePath(view.plan.name, planId);
+    const gameDev = options.gameDev?.isGameRepo(view.plan.repo) === true;
     const base = {
       planId,
       revision: view.blueprint?.revision ?? 0,
@@ -712,14 +732,16 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
       mergedBy: view.plan.repo === null ? 'owner' as const : options.mergedBy?.(view.plan.repo) ?? 'owner',
       notesWaiting: waitingNotes(view.notes).map((note) => ({ id: note.id, on: noteOnName(note.on) })),
       newRepository: newRepositoryOf(planId, view.plan),
+      ...(gameDev && options.gameDev !== undefined ? { gameDev: true as const, profiles: options.gameDev.profileChoices } : {}),
     };
     if (doc === null || doc.build === null) return { ...base, limits: [], heists: [], dropped: [], blueprintFile: { path, current: false } };
-    const source = ledger.planBuildSource(planId, view.blueprint!.revision);
-    const identities = planVersionIdentities(source);
     const state = stateOf(planId);
+    const overrides = profileOverridesOf(state, view.blueprint!.revision);
+    const source = applyHeistProfiles(ledger.planBuildSource(planId, view.blueprint!.revision), overrides);
+    const identities = planVersionIdentities(source);
     return {
       ...base, limits: approvalLimits(source, measureOf(planId), limitContext(planId, state, doc.build)),
-      heists: heistsOf(state, doc.build, identities, changesOf(planId, state, source, doc.build, identities), raisingKeys(planId)),
+      heists: heistsOf(state, doc.build, identities, changesOf(planId, state, source, doc.build, identities), raisingKeys(planId), overrides),
       dropped: droppedOf(state, doc.build, sameWorkOf(planId, state, doc.build)),
       blueprintFile: { path, current: handoverOf(state, identities, BLUEPRINT_FILE_HEIST) === 'handed-over' },
     };
@@ -788,8 +810,8 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
   function limits(planId: string): readonly BuildLimit[] {
     const view = ledger.getPlanView(planId);
     if (view.blueprint?.format !== 2 || view.blueprint.document.build === null) return [];
-    const source = ledger.planBuildSource(planId, view.blueprint.revision);
     const state = stateOf(planId);
+    const source = applyHeistProfiles(ledger.planBuildSource(planId, view.blueprint.revision), profileOverridesOf(state, view.blueprint.revision));
     return approvalLimits(source, measureOf(planId), limitContext(planId, state, view.blueprint.document.build));
   }
 
@@ -906,7 +928,32 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
       throw new BuildHandoffError('build_stale', BUILD_REFUSAL_WORDS.alreadyTakingOut(names), { heists: keys, revision: latest, changes: [] });
     }
 
-    const source = ledger.planBuildSource(planId, latest);
+    const game = options.gameDev?.isGameRepo(plan.repo) === true;
+    if (!game && input.profiles !== undefined && Object.keys(input.profiles).length > 0) {
+      throw new PlanError('plan_invalid', 'profiles are only accepted for a build plan in a game-dev repository');
+    }
+    const profileOverrides: Record<string, BuildHeistProfileName> = {};
+    if (game) {
+      const previous = newest !== null && newest.revision === latest ? newest.profileOverrides ?? {} : {};
+      const chosen: Record<string, string> = input.profiles !== undefined ? { ...input.profiles } : { ...previous };
+      for (const key of Object.keys(chosen)) {
+        if (!build.heists.some((heist) => heist.key === key)) {
+          throw new PlanError('plan_invalid', `profiles names "${key}", which is not a heist of this build plan`);
+        }
+      }
+      const missing = build.heists.filter((heist) => (chosen[heist.key] ?? heist.profile) === undefined);
+      if (missing.length > 0) {
+        throw new BuildHandoffError(
+          'build_refused',
+          `A game-dev plan needs a task profile for every heist (${BUILD_HEIST_PROFILES.join(', ')}): ${missing.map((heist) => heist.title).join(', ')} ${missing.length === 1 ? 'has' : 'have'} none. Ask Margo to write the build plan again with a profile on every heist, or approve once it reads so.`,
+        );
+      }
+      for (const heist of build.heists) {
+        const value = (chosen[heist.key] ?? heist.profile) as BuildHeistProfileName;
+        if (value !== heist.profile) profileOverrides[heist.key] = value;
+      }
+    }
+    const source = applyHeistProfiles(ledger.planBuildSource(planId, latest), profileOverrides);
     const identities = planVersionIdentities(source);
     const handover = (key: string): BuildHandover => handoverOf(state, identities, key);
     // The same approval sent again after some of its heists failed hands
@@ -1097,6 +1144,7 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
         const approval = ledger.recordPlanBuildApproval({
           approvalId, planId, revision: latest, sha256: input.sha256, selected: [...planned.ticked, ...planned.takeOuts.map(takeOutHeistId)], moved: planned.moved,
           cancelled: [...new Set(cancelled.map((item) => item.key))], blueprintFile: planned.copy, repo: repo.name, after: newest?.approvalId ?? null,
+          ...(Object.keys(profileOverrides).length === 0 ? {} : { profileOverrides }),
           handOvers: keptAfter(now, new Set(cancelled.map((item) => item.entryId)), added, inPlan),
         });
         for (const [key, item] of amended) {

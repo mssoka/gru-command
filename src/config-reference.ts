@@ -3,6 +3,7 @@ import { homedir } from 'node:os';
 import { latestDefaultsVersion, STAMP_KEY } from './config-defaults.js';
 import { decisionsConfigFor } from './decisions/config-template.js';
 import {
+  BUILTIN_TASK_PROFILES,
   CLAUDE_CODE_THINKING_LEVELS,
   DEFAULT_CLAUDE_BACKGROUND_WAIT_MS,
   DEFAULT_CLAUDE_MCP_MODE,
@@ -20,6 +21,7 @@ import {
   type Role,
   type SilasAutopilotRuleMode,
   type RuntimeId,
+  type TaskProfile,
 } from './config.js';
 
 /**
@@ -82,6 +84,8 @@ export const CONFIG_SECTION_HEADERS: readonly string[] = [
   '[runtimes.pi.roles]',
   '[runtimes.claude-code]',
   '[runtimes.claude-code.roles]',
+  '[game_dev]',
+  '[profiles.designer]',
   '[supervision]',
   '[pacing]',
   '[logging]',
@@ -402,6 +406,8 @@ export function renderReferenceConfig(
     const policy = preserved?.runtimes.policies[runtime];
     lines.push('', ...runtimePolicyLines(runtime, policy, policy !== undefined));
   }
+
+  lines.push('', ...gameDevSection(preserved), '', ...profilesSection(preserved));
 
   const supervision = preserved?.supervision ?? {
     enabled: true,
@@ -986,6 +992,57 @@ function briefingReviewSection(preserved: GruCommandConfig | null | undefined): 
     '# advisory. stage = 1 records provenance and refuses only a FALSE claim;',
     '# stage = 2 also refuses a high-tier dispatch; stage = 3 forces high + medium.',
     active ? `stage = ${stageLiteral}` : '# stage = "auto"',
+  ];
+}
+
+/** `[game_dev]`: explicit game repositories; commented out unless the
+ * owner's config lists some. */
+function gameDevSection(preserved: GruCommandConfig | null | undefined): string[] {
+  const repos = preserved?.gameDev.repos ?? [];
+  const active = repos.length > 0;
+  return [
+    active ? '[game_dev]' : '# [game_dev]',
+    '# Game-development repositories, by managed_repos name. Empty (the default) means every repository is software.',
+    '# Game mode adds the game build playbook, game planning template and task profiles; it is never inferred from files or models.',
+    ...(active
+      ? [`repos = [${repos.map(tomlString).join(', ')}]`]
+      : ['# For example, with a managed repository named my-game:', '# repos = ["my-game"]']),
+  ];
+}
+
+/** `[profiles.<name>]`: complete task-profile bindings that replace a
+ * built-in profile of the same name or add a new one. Generated commented
+ * out unless the owner's config overrides or adds one. */
+function profilesSection(preserved: GruCommandConfig | null | undefined): string[] {
+  const overrides = Object.entries(preserved?.profiles ?? {}).filter(([name, profile]) =>
+    !(name in BUILTIN_TASK_PROFILES) || JSON.stringify(profile) !== JSON.stringify(BUILTIN_TASK_PROFILES[name]));
+  const describe = (profile: TaskProfile): string[] => [
+    `runtime = ${tomlString(profile.runtime)}`,
+    `model = ${tomlString(profile.model)}`,
+    ...(profile.thinkingLevel === undefined ? [] : [`thinking_level = ${tomlString(profile.thinkingLevel)}`]),
+  ];
+  if (overrides.length > 0) {
+    return overrides.flatMap(([name, profile], index) => [
+      ...(index === 0 ? [
+        '# Task profiles for game-dev work: runtime "claude-code" or "pi"; model is a runtime reference',
+        '# ("default" inherits the runtime/role default); thinking_level is optional. A [profiles.<name>]',
+        '# table replaces the built-in profile of that name or adds a new one. Built-ins: designer',
+        '# (claude-code/fable), engineer (claude-code/opus), reviewer (claude-code/opus), quick (claude-code/sonnet).',
+      ] : []),
+      `[profiles.${name}]`,
+      ...describe(profile),
+    ]);
+  }
+  return [
+    '# Task profiles for game-dev work: runtime "claude-code" or "pi"; model is a runtime reference',
+    '# ("default" inherits the runtime/role default); thinking_level is optional. A [profiles.<name>]',
+    '# table replaces the built-in profile of that name or adds a new one. Built-ins: designer',
+    '# (claude-code/fable), engineer (claude-code/opus), reviewer (claude-code/opus), quick (claude-code/sonnet).',
+    '# For example, these are the built-in designer values; uncomment to pin them or edit them:',
+    '# [profiles.designer]',
+    '# runtime = "claude-code"',
+    '# model = "fable"',
+    '# thinking_level = "default"',
   ];
 }
 

@@ -10,6 +10,9 @@ import { displayManagedRepoName, managedRepoNameError } from './repos/managed-na
 import type { SurfaceMode } from './decisions/types.js';
 import { SILAS_AUTOPILOT_RULE_IDS, type SilasAutopilotRuleId } from './dispatch/silas-rules.js';
 import { BRIEFING_REVIEW_STAGES, type BriefingReviewStage } from './briefing-review/types.js';
+import { BUILD_HEIST_PROFILES, type BuildHeistProfileName } from './plans/blueprint-doc.js';
+
+export { BUILD_HEIST_PROFILES, type BuildHeistProfileName };
 
 /** Roles are product-native and runtime-agnostic (SPEC ruling 15). */
 export const ROLES = ['gru', 'silas', 'minion', 'perkins', 'bob', 'margo'] as const;
@@ -18,6 +21,32 @@ export type Role = (typeof ROLES)[number];
 /** Runtime adapters known to the config schema. Implementations land in E2/E3. */
 export const RUNTIME_IDS = ['pi', 'claude-code'] as const;
 export type RuntimeId = (typeof RUNTIME_IDS)[number];
+
+/** Explicit per-repository workflow mode. Never inferred from files or models. */
+export type RepoMode = 'software' | 'game';
+
+/** `[game_dev]`: the managed repositories that are games. Empty means every
+ * repository is software. */
+export interface GameDevConfig {
+  readonly repos: readonly string[];
+}
+
+/** One config-driven task profile under `[profiles.<name>]`. `model` is a
+ * runtime model reference; "default" inherits the runtime/role default. */
+export interface TaskProfile {
+  readonly runtime: RuntimeId;
+  readonly model: string;
+  readonly thinkingLevel?: string;
+}
+
+/** Built-in game-mode task profiles, overridden whole by `[profiles.<name>]`. */
+export const BUILTIN_TASK_PROFILES: Readonly<Record<string, TaskProfile>> = {
+  designer: { runtime: 'claude-code', model: 'fable' },
+  engineer: { runtime: 'claude-code', model: 'opus' },
+  reviewer: { runtime: 'claude-code', model: 'opus' },
+  quick: { runtime: 'claude-code', model: 'sonnet' },
+};
+
 
 export interface ServerConfig {
   readonly host: string;
@@ -994,6 +1023,10 @@ export interface GruCommandConfig {
   readonly prMedia: PrMediaConfig;
   /** `[merge]`: pull requests GC merges by itself (#702, #712). */
   readonly merge: MergeConfig;
+  /** `[game_dev]`: explicit game-development repositories (default none). */
+  readonly gameDev: GameDevConfig;
+  /** `[profiles.<name>]` merged over the built-in game-mode profiles. */
+  readonly profiles: Readonly<Record<string, TaskProfile>>;
   readonly onboarding: OnboardingConfig;
   readonly roll: RollConfig;
   /** `[ledger]`: the copy taken before a migration. */
@@ -1215,6 +1248,8 @@ const TOP_LEVEL_KEYS = [
   'concurrency',
   'review',
   'merge',
+  'game_dev',
+  'profiles',
   'verify',
   'pacing',
   'decisions',
@@ -1355,6 +1390,96 @@ function validateRuntimeId(value: unknown, file: string, field: string): Runtime
     );
   }
   return id as RuntimeId;
+}
+
+const PROFILE_NAME = /^[a-z0-9][a-z0-9_-]{0,63}$/u;
+
+/** `[game_dev]`: explicit game repository names, each a managed repository
+ * (checked against `managed_repos` after both are read), no duplicates. */
+function parseGameDevTable(value: unknown, managedRepos: readonly string[], file: string): GameDevConfig {
+  const table = requireTable(value, file, 'game_dev');
+  for (const key of Object.keys(table)) {
+    if (key !== 'repos') {
+      throw new ConfigError(`unknown key \`${key}\` in [game_dev] (valid key: repos)`, file, `game_dev.${key}`);
+    }
+  }
+  if (table['repos'] === undefined) return { repos: [] };
+  const raw = table['repos'];
+  if (!Array.isArray(raw) || raw.some((entry) => typeof entry !== 'string')) {
+    throw new ConfigError('game_dev.repos must be a list of managed repository names', file, 'game_dev.repos');
+  }
+  const repos = raw as readonly string[];
+  if (new Set(repos).size !== repos.length) {
+    throw new ConfigError('game_dev.repos must not contain duplicate repository names', file, 'game_dev.repos');
+  }
+  for (const name of repos) {
+    if (!managedRepos.includes(name)) {
+      throw new ConfigError(
+        `game_dev.repos names "${name}", which is not in managed_repos (add it to managed_repos first, spelled exactly the same)`,
+        file,
+        'game_dev.repos',
+      );
+    }
+  }
+  return { repos: [...repos] };
+}
+
+/** `[profiles.<name>]`: runtime, model and optional thinking level. Each
+ * entry is a complete binding; it replaces the built-in profile of that
+ * name, and a new name adds one. */
+function parseProfilesTable(value: unknown, file: string): Readonly<Record<string, TaskProfile>> {
+  const table = requireTable(value, file, 'profiles');
+  const profiles: Record<string, TaskProfile> = { ...BUILTIN_TASK_PROFILES };
+  for (const [name, entry] of Object.entries(table)) {
+    const field = `profiles.${name}`;
+    if (!PROFILE_NAME.test(name)) {
+      throw new ConfigError(
+        `profile name ${JSON.stringify(name)} must use lowercase letters, digits, underscores or hyphens (up to 64 characters)`,
+        file,
+        field,
+      );
+    }
+    const profile = requireTable(entry, file, field);
+    for (const key of Object.keys(profile)) {
+      if (!['runtime', 'model', 'thinking_level'].includes(key)) {
+        throw new ConfigError(
+          `unknown key \`${key}\` in [${field}] (valid keys: runtime, model, thinking_level)`,
+          file,
+          `${field}.${key}`,
+        );
+      }
+    }
+    if (profile['runtime'] === undefined) throw new ConfigError(`${field}.runtime is required`, file, `${field}.runtime`);
+    if (profile['model'] === undefined) throw new ConfigError(`${field}.model is required (use "default" to inherit the runtime/role default)`, file, `${field}.model`);
+    const runtime = validateRuntimeId(profile['runtime'], file, `${field}.runtime`);
+    const model = requireString(profile['model'], file, `${field}.model`);
+    if (model !== MODEL_DEFAULT_SENTINEL) {
+      const slash = model.indexOf('/');
+      if (runtime === 'pi' && (slash <= 0 || slash === model.length - 1)) {
+        throw new ConfigError(`${field}.model must be "provider/model" or "default" for pi, got: ${JSON.stringify(model)}`, file, `${field}.model`);
+      }
+      if (runtime === 'claude-code' && (slash === 0 || slash === model.length - 1)) {
+        throw new ConfigError(`${field}.model must be a CLI model name, "provider/model", or "default" for claude-code, got: ${JSON.stringify(model)}`, file, `${field}.model`);
+      }
+    }
+    let thinkingLevel: string | undefined;
+    if (profile['thinking_level'] !== undefined) {
+      const level = requireString(profile['thinking_level'], file, `${field}.thinking_level`);
+      const valid = runtime === 'pi'
+        ? PI_THINKING_LEVELS
+        : CLAUDE_CODE_THINKING_LEVELS;
+      if (level !== MODEL_DEFAULT_SENTINEL && !(valid as readonly string[]).includes(level)) {
+        throw new ConfigError(
+          `${field}.thinking_level must be "default" or one of ${valid.join(', ')} for ${runtime}, got: ${JSON.stringify(level)}`,
+          file,
+          `${field}.thinking_level`,
+        );
+      }
+      thinkingLevel = level;
+    }
+    profiles[name] = { runtime, model, ...(thinkingLevel === undefined ? {} : { thinkingLevel }) };
+  }
+  return profiles;
 }
 
 /** A Vector decision mode; anything else names the valid set (#351). */
@@ -1570,6 +1695,8 @@ export function loadConfig(
   let runtimes: RuntimesConfig = { default: 'pi', roles: {}, policies: {} };
   let models: ModelsConfig = { default: MODEL_DEFAULT_SENTINEL, roles: {} };
   let thinking: ThinkingConfig = { default: MODEL_DEFAULT_SENTINEL, roles: {} };
+  let gameDev: GameDevConfig = { repos: [] };
+  let profiles: Readonly<Record<string, TaskProfile>> = { ...BUILTIN_TASK_PROFILES };
   let supervision: SupervisionConfig = {
     enabled: true,
     turnSilenceMs: 900_000,
@@ -1808,6 +1935,12 @@ export function loadConfig(
         );
       }
       thinking = { default: def, roles };
+    }
+    if (raw['game_dev'] !== undefined) {
+      gameDev = parseGameDevTable(raw['game_dev'], managedRepos, file);
+    }
+    if (raw['profiles'] !== undefined) {
+      profiles = parseProfilesTable(raw['profiles'], file);
     }
     if (raw['supervision'] !== undefined) {
       const table = requireTable(raw['supervision'], file, 'supervision');
@@ -2360,6 +2493,8 @@ export function loadConfig(
     vector,
     prMedia,
     merge,
+    gameDev,
+    profiles,
     onboarding,
     roll,
     ledger,

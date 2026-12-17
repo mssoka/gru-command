@@ -1277,6 +1277,7 @@ describe('the second default upgrade: new settings, added as comments', () => {
    * that is in no release yet. */
   const FROZEN_LISTS: ReadonlyMap<number, string> = new Map([
     [2, '776f2121407536f87b591138d27f8667dc544d2828ab08e82ce5d62311327112'],
+    [3, '650cdedb607e041bed4b53dd09f6cc21afaa93a9f939fcc5e508dc9690c9adae'],
   ]);
   const digest = (list: readonly string[]): string => createHash('sha256').update(list.join('\n')).digest('hex');
 
@@ -1373,6 +1374,8 @@ describe('the second default upgrade: new settings, added as comments', () => {
     // A whole section goes to the end of the file.
     expect(after).toContain(`\n\n${generatedLines('# [merge]', '# my-app = ["payments"')}\n`);
     expect(after).toContain(`\n\n${generatedLines('# ── Jev decisions', '[decisions.jev]')}\n`);
+    expect(after).toContain(`\n\n${generatedLines('# [game_dev]', '# repos = ["my-game"]')}\n`);
+    expect(after).toContain(`\n\n${generatedLines('# Task profiles for game-dev work', '# thinking_level = "default"')}\n`);
     expect(after.endsWith('\n# require_confirm_on_act = true # Must stay true; config validation rejects false.\n')).toBe(true);
     const bySecond = report.added.filter((setting) => setting.version === SECOND.version);
     expect(bySecond.map((setting) => setting.key)).toEqual(SECOND.add?.map((setting) => setting.key).filter((key) =>

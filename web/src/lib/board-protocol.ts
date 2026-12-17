@@ -76,6 +76,12 @@ export interface JobView {
    * plan made. Absent on older servers. The name is any text a plan name
    * reads back as (`planDisplayName` draws it). */
   readonly plan?: { readonly id: string; readonly name: string } | null;
+  /** True only for a job in an explicit game-dev repository. */
+  readonly gameDev?: true;
+  /** The heist's chosen game-dev task profile, when any. */
+  readonly profile?: string;
+  /** The job's resolved profile/runtime/model, once dispatched. */
+  readonly taskProfile?: { readonly profile: string; readonly runtime: string; readonly model: string; readonly thinkingLevel: string };
 }
 
 /** Issue #161: one tracked child worker (sub-minion). */
@@ -874,6 +880,8 @@ export interface PlanBoardView {
    * newest try): one line, for a FOR YOU row that opens the plan. Absent
    * from a server from before GC created repositories. */
   readonly repoFailure?: { readonly name: string; readonly words: string; readonly failedAt: string } | null;
+  /** True only for a plan in an explicit game-dev repository. */
+  readonly gameDev?: true;
 
 }
 
@@ -1789,6 +1797,7 @@ export function isPlanBoardView(value: unknown): value is PlanBoardView {
       || typeof change.heistTitle !== 'string' || change.heistTitle === '') return false;
   }
   if (value.repoFailure !== undefined && value.repoFailure !== null && !isRepoFailure(value.repoFailure)) return false;
+  if (value.gameDev !== undefined && value.gameDev !== true) return false;
 
   return !(shape === 'agreed' && openQuestions > 0);
 }
@@ -1954,6 +1963,13 @@ export function isValidSnapshot(value: unknown): value is BoardSnapshot {
           (job.parentJobId === undefined || job.parentJobId === null ||
             (typeof job.parentJobId === 'string' && job.parentJobId.trim() !== '' && job.parentJobId !== job.id)) &&
           isPlanLink(job.plan) &&
+          (job.gameDev === undefined || job.gameDev === true) &&
+          (job.profile === undefined || (typeof job.profile === 'string' && job.profile.trim() !== '')) &&
+          (job.taskProfile === undefined || (isRecord(job.taskProfile) &&
+            typeof job.taskProfile.profile === 'string' && job.taskProfile.profile.trim() !== '' &&
+            typeof job.taskProfile.runtime === 'string' && job.taskProfile.runtime.trim() !== '' &&
+            typeof job.taskProfile.model === 'string' && job.taskProfile.model.trim() !== '' &&
+            typeof job.taskProfile.thinkingLevel === 'string' && job.taskProfile.thinkingLevel.trim() !== '')) &&
           Array.isArray(job.rounds) &&
           job.rounds.every(
             (round) =>

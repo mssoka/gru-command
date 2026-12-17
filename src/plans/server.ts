@@ -1,6 +1,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { hashToken, tokenConfigured, tokenMatches } from '../auth.js';
 import type { GruCommandConfig } from '../config.js';
+import { isGameRepo } from '../game-dev.js';
 import type { LedgerApi } from '../ledger/api.js';
 import { PlanError } from '../ledger/plans.js';
 import type { LogLevel } from '../logger.js';
@@ -103,7 +104,7 @@ export type PlanServerLedger = Pick<
 >;
 
 export interface PlanServerOptions {
-  readonly config: Pick<GruCommandConfig, 'auth' | 'dataDir'> & { readonly managedRepos?: readonly string[] };
+  readonly config: Pick<GruCommandConfig, 'auth' | 'dataDir'> & Partial<Pick<GruCommandConfig, 'managedRepos' | 'gameDev' | 'profiles'>>;
   /** Whether a name is a managed repository now (src/repos/registry.ts):
    * asked per request, so one GC created for a plan counts at once. Falls
    * back to the boot list when a caller has no live registry. */
@@ -186,6 +187,7 @@ export function createPlanServer(options: PlanServerOptions): PlanServer {
   const streams = new Set<() => void>();
   let closing = false;
   const isManagedRepo = options.isManagedRepo ?? ((name: string): boolean => (options.config.managedRepos ?? []).includes(name));
+  const gameOf = (repo: string | null): boolean => repo !== null && isGameRepo(options.config, repo);
 
   function json(res: ServerResponse, status: number, body: unknown): void {
     const text = JSON.stringify(body);
@@ -405,7 +407,7 @@ export function createPlanServer(options: PlanServerOptions): PlanServer {
       if (method === 'GET') {
         const plans = ledger.listPlans();
         const builds = options.status?.summaries(plans);
-        json(res, 200, { plans: plans.map((plan) => ({ ...plan, build: builds?.get(plan.id) ?? null })) });
+        json(res, 200, { plans: plans.map((plan) => ({ ...plan, build: builds?.get(plan.id) ?? null, ...(gameOf(plan.repo) ? { gameDev: true } : {}) })) });
         return;
       }
       const plan = ledger.createPlan(body, isManagedRepo);
@@ -422,7 +424,12 @@ export function createPlanServer(options: PlanServerOptions): PlanServer {
       const reader = new URL(req.url ?? '/', 'http://localhost').searchParams.get('for');
       if (reader !== null && reader !== 'planner') throw new PlanError('plan_invalid', '"for" names who reads the plan, and only "planner" is one: the planner\'s turn sends it');
       if (reader === null) {
-        json(res, 200, { ...ledger.getPlanView(planId), researchSearch: options.helpers.searchAvailable });
+        const view = ledger.getPlanView(planId);
+        json(res, 200, {
+          ...view,
+          plan: { ...view.plan, ...(gameOf(view.plan.repo) ? { gameDev: true } : {}) },
+          researchSearch: options.helpers.searchAvailable,
+        });
         return;
       }
       // The tray, Research and films are the owner's until they send a note
@@ -587,7 +594,7 @@ export function createPlanServer(options: PlanServerOptions): PlanServer {
     }
     if (segments.length === 2 && segments[1] === 'blueprint') {
       duringItsTurn(planId);
-      const blueprint = ledger.recordPlanBlueprint(planId, body);
+      const blueprint = ledger.recordPlanBlueprint(planId, body, undefined, { gameDev: gameOf(ledger.getPlanView(planId).plan.repo) });
       // What GC can't hand to the minions as written, so she fixes it now.
       json(res, 200, { blueprint, ...(options.build === undefined ? {} : { buildLimits: options.build.limits(planId) }) });
       return;

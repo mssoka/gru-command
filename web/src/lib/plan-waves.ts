@@ -54,6 +54,8 @@ export class WavesError extends Error {
 export interface WaveCard {
   readonly key: string;
   readonly title: string;
+  /** The game-dev task profile the Blueprint assigns, when any. */
+  readonly profile?: string;
   /** The column it stands in, 0 for the first. */
   readonly column: number;
   /** What it builds, in the requirements' own words, ids beside them. */
@@ -99,6 +101,7 @@ export function waveColumns(doc: Pick<BlueprintDocument, 'requirements'> & { rea
       return {
         key: heist.key,
         title: heist.title,
+        ...(heist.profile === undefined ? {} : { profile: heist.profile }),
         column,
         builds: heist.covers.map((id) => {
           const text = words.get(id);

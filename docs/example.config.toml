@@ -76,6 +76,20 @@ default = "default"                # runtime's configured thinking level
 # bob = { model = "default", thinking_level = "default" }
 # margo = { model = "default", thinking_level = "default" }
 
+# [game_dev]
+# Game-development repositories, by managed_repos name (default none: every repository is software).
+# Game mode adds the game build playbook, game planning template and task profiles; it is never inferred.
+# repos = ["my-game"]
+
+# Task profiles for game-dev work: runtime "claude-code" or "pi"; model is a runtime reference
+# ("default" inherits the runtime/role default); thinking_level is optional. A [profiles.<name>]
+# table replaces the built-in profile of that name or adds a new one. Built-ins: designer
+# (claude-code/fable), engineer (claude-code/opus), reviewer (claude-code/opus), quick (claude-code/sonnet).
+# [profiles.designer]
+# runtime = "claude-code"
+# model = "fable"
+# thinking_level = "default"
+
 [supervision]
 enabled = true
 turn_silence_ms = 900000

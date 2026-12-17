@@ -58,6 +58,8 @@ export interface PlanRecordJson {
   readonly blueprintRevision: number;
   readonly createdAt: string;
   readonly updatedAt: string;
+  /** Present only when the plan's repository is in game-dev mode. */
+  readonly gameDev?: true;
 }
 
 export interface PlanConflictSummaryJson {
@@ -76,6 +78,8 @@ export interface PlanSummaryJson extends PlanRecordJson {
   /** How its build goes (#693 phase 3): null when the newest Blueprint has
    * no build plan; absent from a GC that predates it. */
   readonly build?: BuildSummary | null;
+  /** Present only when the plan's repository is in game-dev mode. */
+  readonly gameDev?: true;
   /** Open conflict cards (#693 phase 6); absent when none. */
   readonly conflicts?: readonly PlanConflictSummaryJson[];
   /** The change a conflict answer wrote, when a version waits to be approved. */
@@ -296,6 +300,8 @@ export interface PlanBuildApproveInput {
   readonly blueprintFile: boolean;
   /** The repository GC creates first, for a plan that has none. */
   readonly repository?: { readonly name: string; readonly host: string };
+  /** Game-dev heist profile choices, by heist key. */
+  readonly profiles?: Readonly<Record<string, string>>;
 }
 
 /** A managed repository a new plan can be tied to. */
@@ -531,6 +537,7 @@ export class PlanClient {
       selected: input.selected,
       blueprintFile: input.blueprintFile,
       ...(input.repository === undefined ? {} : { repository: { name: input.repository.name, host: input.repository.host } }),
+      ...(input.profiles === undefined ? {} : { profiles: input.profiles }),
     });
   }
 

@@ -1,0 +1,13 @@
+# Upgrade 3's list: every setting it adds to a file generated before it,
+# its own key or one under a section it adds whole (DEFAULT_UPGRADES in
+# src/config-defaults.ts). Frozen once upgrade 3 is in a release: a file
+# stamped 3 never runs upgrade 3 again, so a setting the generator learns
+# later belongs to a new upgrade and its own list (docs/CONFIG.md, "New
+# settings for existing installs").
+game_dev
+game_dev.repos
+profiles
+profiles.designer
+profiles.designer.model
+profiles.designer.runtime
+profiles.designer.thinking_level

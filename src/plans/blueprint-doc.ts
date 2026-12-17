@@ -180,6 +180,10 @@ export interface BlueprintFlow {
   readonly steps: readonly FlowStep[];
 }
 
+/** Task profiles a game plan may assign to a build heist. */
+export const BUILD_HEIST_PROFILES = ['designer', 'engineer', 'quick'] as const;
+export type BuildHeistProfileName = (typeof BUILD_HEIST_PROFILES)[number];
+
 /** One heist of the build plan: one pull request's worth of the plan. */
 export interface BuildHeist {
   /** A slug, unique in the plan; what `after` names. */
@@ -198,6 +202,9 @@ export interface BuildHeist {
   /** Why it waits, a clause that follows "because"; null exactly when
    * `after` is empty. */
   readonly because: string | null;
+  /** The game-dev task profile (designer, engineer or quick) a game plan
+   * assigns to this heist; absent in a software plan. */
+  readonly profile?: BuildHeistProfileName;
 }
 
 /** How the plan is built (#693 phase 3): the heists, each covering
@@ -316,6 +323,10 @@ export interface BlueprintParseContext {
    * src/plans/pictures.ts), or says what is wrong. Without it a document
    * naming pictures is refused. */
   readonly pinPictures?: (value: unknown) => { readonly ok: readonly string[] } | { readonly no: string };
+  /** The plan's repository is an explicit game-dev repository: every build
+   * heist carries a profile (`designer`, `engineer` or `quick`); a software
+   * plan refuses profiles. Absent: false (software). */
+  readonly gameDev?: boolean;
 }
 
 export interface BlueprintProblem {
@@ -647,7 +658,7 @@ function parseFlow(p: Problems, value: unknown): BlueprintFlow | null | undefine
   return { lanes: lanes as FlowLane[], steps: steps as FlowStep[] };
 }
 
-const HEIST_FIELDS = ['key', 'title', 'goal', 'verify', 'covers', 'after', 'because'] as const;
+const HEIST_FIELDS = ['key', 'title', 'goal', 'verify', 'covers', 'after', 'because', 'profile'] as const;
 
 /** Punctuation a heist's title may not end in: the order puts titles inside
  * its sentences ("once Accounts is merged"). */
@@ -678,8 +689,17 @@ function parseHeist(p: Problems, value: unknown, path: string): BuildHeist | und
   if (typeof because === 'string' && /^because\b/iu.test(because)) {
     p.add(`${path}.because`, 'starts with "because": GC writes that word, so give only the reason ("lists belong to an account")');
   }
+  const profileValue = raw['profile'];
+  let profile: BuildHeistProfileName | undefined;
+  if (profileValue !== undefined && profileValue !== null) {
+    if (typeof profileValue !== 'string' || !(BUILD_HEIST_PROFILES as readonly string[]).includes(profileValue)) {
+      p.add(`${path}.profile`, `must be one of ${BUILD_HEIST_PROFILES.join(', ')}`);
+    } else {
+      profile = profileValue as BuildHeistProfileName;
+    }
+  }
   if (key === undefined || title === undefined || goal === undefined || verify === undefined || covers === undefined || after === undefined || because === undefined) return undefined;
-  return { key, title, goal, verify, covers, after, because };
+  return { key, title, goal, verify, covers, after, because, ...(profile === undefined ? {} : { profile }) };
 }
 
 function parseBuild(p: Problems, value: unknown): BuildPlan | null | undefined {
@@ -706,7 +726,7 @@ function documentChars(doc: BlueprintDocument): number {
     for (const branch of step.branches) add(branch.label);
   }
   for (const heist of doc.build?.heists ?? []) {
-    add(heist.title); add(heist.goal); add(heist.verify); add(heist.because);
+    add(heist.title); add(heist.goal); add(heist.verify); add(heist.because); add(heist.profile ?? null);
   }
   return total;
 }
@@ -963,6 +983,13 @@ function checkBuild(p: Problems, doc: BlueprintDocument, build: BuildPlan, conte
     else firstTitle.set(title, index);
     if (heist.key === setUp && heist.covers.length === 0 && heist.title !== SET_UP_TITLE) {
       p.add(`${path}.title`, `is the heist that sets up the new repository: its title is GC's, "${SET_UP_TITLE}", whatever the repository is called`);
+    }
+    if (context.gameDev === true) {
+      if (heist.profile === undefined) {
+        p.add(`${path}.profile`, `${named} is in a game-dev repository, so it needs a task profile: one of ${BUILD_HEIST_PROFILES.join(', ')} (designer for design/model work, engineer for code, quick for small changes)`);
+      }
+    } else if (heist.profile !== undefined) {
+      p.add(`${path}.profile`, `is only for a game-dev repository; leave it out in a software repository`);
     }
     if (heist.covers.length === 0 && heist.key !== setUp) {
       p.add(`${path}.covers`, context.setUpFirst === true
@@ -1372,7 +1399,7 @@ export function buildPlanMarkdown(build: BuildPlan): string {
     ? [`- **${line.lead}, at the same time:**`, ...line.items.map((item) => `  - ${orderPartsMarkdown(item.parts)}`)]
     : [`- **${line.lead}:** ${orderPartsMarkdown(line.saidParts)}`]));
   const heists = build.heists.flatMap((heist) => [
-    `**${markdownLiteral(heist.title)}** · builds ${heist.covers.join(', ')}`,
+    `**${markdownLiteral(heist.title)}** · builds ${heist.covers.join(', ')}${heist.profile === undefined ? '' : ` · profile ${heist.profile}`}`,
     '',
     markdownWithoutHeadings(heist.goal),
     '',

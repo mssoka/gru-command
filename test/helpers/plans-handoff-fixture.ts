@@ -18,6 +18,7 @@ import { createBuildHandoff, type BuildView } from '../../src/plans/build-handof
 import { planBuildCapture } from '../../src/plans/build-slice.js';
 import { createPlanServer } from '../../src/plans/server.js';
 import { createManagedRepoIntakeResolver, managedRepoPathByName } from '../../src/repos/managed-names.js';
+import type { TaskProfileChoice } from '../../src/game-dev.js';
 import { PANTRY_BUILD, pantryPalAgreedDocument } from '../../web/mock/plan-examples.js';
 
 /**
@@ -43,7 +44,11 @@ export function git(cwd: string, ...args: string[]): string {
   return execFileSync('git', ['-c', 'user.name=GC test', '-c', 'user.email=gc-test@example.invalid', ...args], { cwd, encoding: 'utf8' }).trim();
 }
 
-export async function handoffFixture(options: { readonly previewTimeoutMs?: number } = {}) {
+export async function handoffFixture(options: {
+  readonly previewTimeoutMs?: number;
+  readonly gameDev?: { readonly repos: readonly string[]; readonly profileChoices: readonly TaskProfileChoice[] };
+} = {}) {
+  const gameRepos = options.gameDev?.repos ?? [];
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'gc-handoff-')));
   const workspace = join(root, 'workspace');
   const repoPath = join(workspace, REPO);
@@ -90,10 +95,16 @@ export async function handoffFixture(options: { readonly previewTimeoutMs?: numb
       notifications.post({ id: row.id, kind: 'plan-build-approved', routing: 'fyi', severity: 'info', title: row.title });
     },
     previewTimeoutMs: options.previewTimeoutMs ?? 30_000,
+    ...(options.gameDev === undefined ? {} : {
+      gameDev: {
+        isGameRepo: (repo) => repo !== null && gameRepos.includes(repo),
+        profileChoices: options.gameDev.profileChoices,
+      },
+    }),
     log: (level, msg, fields) => { logs.push({ level, msg, fields }); },
   });
   const plans = createPlanServer({
-    config: { auth: { token: TOKEN }, managedRepos: [REPO], dataDir },
+    config: { auth: { token: TOKEN }, managedRepos: [REPO], dataDir, ...(gameRepos.length > 0 ? { gameDev: { repos: [...gameRepos] } } : {}) },
     ledger,
     planner: {
       say: () => { throw new Error('no planner in this test'); },
@@ -138,7 +149,7 @@ export async function handoffFixture(options: { readonly previewTimeoutMs?: numb
   };
   /** Pantry Pal, agreed with its build plan: both cards answered, then the
    * agreed document written as version 1. */
-  const agreedPlan = (repo: string | null = REPO, document: Record<string, unknown> = pantryPalAgreedDocument(), more: readonly string[] = []): string => {
+  const agreedPlan = (repo: string | null = REPO, document: Record<string, unknown> = pantryPalAgreedDocument(), more: readonly string[] = [], gameDevContext?: boolean): string => {
     const plan = ledger.createPlan({ name: 'Pantry Pal', ...(repo === null ? {} : { repo }) }, (name) => name === REPO || name === 'gone');
     ledger.askPlanQuestions(plan.id, [
       { key: 'data-storage', kind: 'open', question: 'Where should the list live?', context: 'One line is enough.' },
@@ -148,7 +159,7 @@ export async function handoffFixture(options: { readonly previewTimeoutMs?: numb
     for (const key of more) ledger.answerPlanQuestion(plan.id, key, { answer: { kind: 'text', text: `As you think best for ${key}` }, cardRevision: 1 });
     ledger.answerPlanQuestion(plan.id, 'data-storage', { answer: { kind: 'text', text: 'On a small server we rent' }, cardRevision: 1 });
     ledger.answerPlanQuestion(plan.id, 'sign-in', { answer: { kind: 'text', text: 'An emailed link, no password' }, cardRevision: 1 });
-    ledger.recordPlanBlueprint(plan.id, { document });
+    ledger.recordPlanBlueprint(plan.id, { document }, undefined, { gameDev: gameDevContext ?? (repo !== null && gameRepos.includes(repo)) });
     return plan.id;
   };
   const buildView = async (planId: string): Promise<BuildView> => {
@@ -160,7 +171,7 @@ export async function handoffFixture(options: { readonly previewTimeoutMs?: numb
     const view = await buildView(planId);
     return call('POST', `/api/plans/${planId}/build/approve`, { surface: 'plan-room', revision: view.revision, sha256: view.sha256, selected, blueprintFile: true, ...overrides }, auth);
   };
-  return { root, repoPath, db, bus, ledger, pipeline, room, intake, approval, dispatch, turn, repos, logs, get feed() { return feed(); }, failures, build, call, agreedPlan, buildView, approve };
+  return { root, repoPath, db, bus, ledger, pipeline, room, intake, approval, dispatch, turn, repos, logs, get feed() { return feed(); }, failures, build, call, agreedPlan, buildView, approve, gameRepos };
 }
 
 
@@ -173,7 +184,10 @@ export function entriesByHeist(h: HandoffFixture): ReadonlyMap<string, { readonl
   return new Map(h.ledger.listPipelineEntries().map((entry) => [(JSON.parse(entry.briefing) as { heist: Heist }).heist.id, entry]));
 }
 export function writeVersion(h: HandoffFixture, planId: string, change: (doc: Record<string, unknown>) => Record<string, unknown>): void {
-  h.ledger.recordPlanBlueprint(planId, { document: change(pantryPalAgreedDocument()) });
+  const repo = h.ledger.getPlanView(planId).plan.repo;
+  h.ledger.recordPlanBlueprint(planId, { document: change(pantryPalAgreedDocument()) }, undefined, {
+    gameDev: repo !== null && h.gameRepos.includes(repo),
+  });
 }
 /** The build plan with heist `key` changed by `change`. */
 export function heistsWith(key: string, change: (heist: Record<string, unknown>) => Record<string, unknown>): Record<string, unknown> {

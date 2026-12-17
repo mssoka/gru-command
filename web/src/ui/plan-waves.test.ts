@@ -1315,3 +1315,79 @@ describe('keeping Approve under the pointer', () => {
     }
   });
 });
+
+describe('GAME DEV profile controls', () => {
+  const gameDoc: BlueprintDocument = {
+    ...agreed,
+    build: {
+      heists: agreed.build!.heists.map((heist) => ({
+        ...heist,
+        profile: heist.key === 'shared-list' ? 'designer' : heist.key === 'offline-ticks' ? 'quick' : 'engineer',
+      })),
+    },
+  };
+  const profiles = [
+    { profile: 'designer', runtime: 'pi' as const, model: 'astern/astra', thinkingLevel: 'high' },
+    { profile: 'engineer', runtime: 'claude-code' as const, model: 'opus', thinkingLevel: 'default' },
+    { profile: 'quick', runtime: 'claude-code' as const, model: 'sonnet', thinkingLevel: 'default' },
+  ];
+  const gameView = (): PlanBuildJson => {
+    const base = buildView();
+    return {
+      ...base,
+      gameDev: true,
+      profiles,
+      heists: base.heists.map((heist) => ({
+        ...heist,
+        profile: gameDoc.build!.heists.find((entry) => entry.key === heist.key)!.profile!,
+      })),
+    };
+  };
+
+  it('marks the waves GAME DEV, shows each heist profile, and lets the owner override one before approving', async () => {
+    const r = rig();
+    r.draw({ plan: { ...plan, gameDev: true }, blueprint: revision(3, gameDoc), build: gameView() });
+    expect(r.text('.plan-waves__mode')).toEqual(['GAME DEV']);
+    const shared = r.$('.plan-waves__card[data-key="shared-list"]');
+    const select = shared.querySelector<HTMLSelectElement>('.plan-waves__profile-select')!;
+    expect(select.value).toBe('designer');
+    expect([...select.options].map((option) => [option.value, option.textContent])).toEqual([
+      ['designer', 'designer · pi/astern/astra'],
+      ['engineer', 'engineer · claude-code/opus'],
+      ['quick', 'quick · claude-code/sonnet'],
+    ]);
+    expect(r.$<HTMLSelectElement>('.plan-waves__card[data-key="offline-ticks"] .plan-waves__profile-select').value).toBe('quick');
+    select.value = 'engineer';
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+    expect(r.$<HTMLSelectElement>('.plan-waves__card[data-key="shared-list"] .plan-waves__profile-select').value).toBe('engineer');
+    r.$('.plan-waves__go').click();
+    await r.settle();
+    expect(r.actions.approveBuild).toHaveBeenCalledWith({
+      revision: 3, sha256: 'a'.repeat(64), selected: KEYS, blueprintFile: true,
+      profiles: { 'shared-list': 'engineer' },
+    });
+  });
+
+  it('shows the effective profile read-only once the heists are handed over', () => {
+    const r = rig();
+    r.draw({
+      plan: { ...plan, gameDev: true },
+      blueprint: revision(3, gameDoc),
+      build: {
+        ...gameView(),
+        heists: buildView({}, handedAll).heists.map((heist) => ({
+          ...heist,
+          profile: gameDoc.build!.heists.find((entry) => entry.key === heist.key)!.profile!,
+        })),
+      },
+    });
+    expect(r.$$('.plan-waves__profile-select')).toHaveLength(0);
+    expect(r.text('.plan-waves__profile-chip')).toEqual([
+      'Profile: designer · pi/astern/astra',
+      'Profile: engineer · claude-code/opus',
+      'Profile: engineer · claude-code/opus',
+      'Profile: engineer · claude-code/opus',
+      'Profile: quick · claude-code/sonnet',
+    ]);
+  });
+});

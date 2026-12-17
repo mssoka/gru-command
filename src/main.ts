@@ -171,6 +171,9 @@ import {
 import { loadPerkinsPolicy } from './dispatch/perkins-review/policy.js';
 import type { NativeAgentTool, SpawnOptions } from './runtime/types.js';
 import { serviceWorkflowAuthority } from './workflows/session.js';
+import { loadBundledWorkflowRuntime } from './workflows/runtime.js';
+import { REQUIRED_GAME_PLAN_WORKFLOW_FILE } from './workflows/manifest.js';
+import { heistProfileChoices, isGameRepo, persistedTaskProfile, resolveTaskProfile } from './game-dev.js';
 
 /** The process LISTENING on the configured instance port when it is not us
  * (null: free, ours, ephemeral, or the platform has no probe). Port-squat
@@ -500,6 +503,8 @@ async function main(): Promise<number> {
     workflowBuildFor: workflowAuthority.workflowBuildFor,
     workflowAgentFor: workflowAuthority.workflowAgentFor,
     workflowJobScopesFor: workflowAuthority.workflowJobScopesFor,
+    gameDevForRepo: (repoName) => isGameRepo(config, repoName),
+    taskProfileForJob: (jobId) => persistedTaskProfile(ledger, jobId),
     log: (level, msg, fields) => logger.log(level, msg, fields),
     // #464: review-owner cessation outlives the process that observed it.
     reviewOwnerCessation: ledgerReviewOwnerCessation(() => ledger),
@@ -718,12 +723,14 @@ async function main(): Promise<number> {
     repoPath: placeCachedRepoPath(config.workspaceRoot, (name) => managedRepoPathByName(config.workspaceRoot, live.names(), name)),
     recordsPath: placeCachedRepoPath(config.workspaceRoot, (name) => managedRepoPathByName(config.workspaceRoot, [name], name)),
     mergesItself: (jobId, sha, now) => autoMergeHeadUntil(ledger, jobId, sha, now),
+    isGameRepo: (repo) => isGameRepo(config, repo),
     workflow: () => intake.workflow(),
     log: (level, msg, fields) => logger.log(level, msg, fields),
   });
   const engine = new BoardEngine({
     ledger,
     bus,
+    isGameRepo: (repo) => isGameRepo(config, repo),
     planBuilds: (plans) => buildStatus.board(plans),
     // PR media (docs/PR-MEDIA.md): FOR YOU ready-PR rows carry the captures
     // bound to their exact head.
@@ -1509,6 +1516,7 @@ async function main(): Promise<number> {
     ledger,
     worktrees: worktreeManager,
     spawner: (role: Role, spawnOptions?: SpawnOptions) => registry.spawn(role, spawnOptions ?? {}),
+    resolveTaskProfile: (profileName) => resolveTaskProfile(config, profileName, 'minion'),
     workerGate: pacing.gate,
     retrySettlement: (agentId) => supervisorLive.awaitRetrySettlement(agentId),
     stopSignal: serviceStop.signal,
@@ -2001,6 +2009,10 @@ async function main(): Promise<number> {
     notify: (row) => { notifications.post({ id: row.id, kind: 'plan-build-approved', routing: 'fyi', severity: 'info', title: row.title }); },
     log: (level, msg, fields) => logger.log(level, msg, fields),
     newRepo,
+    gameDev: {
+      isGameRepo: (repo) => repo !== null && isGameRepo(config, repo),
+      profileChoices: heistProfileChoices(config),
+    },
     // GC merges by itself only where the repository's own line says
     // "reviewed" and it has not stopped there (#712): as its board row says.
     mergedBy: (name) => {
@@ -2235,10 +2247,21 @@ async function main(): Promise<number> {
     role: 'margo',
     spawn: (spawnOptions) => registry.spawn('margo', spawnOptions ?? {}),
   });
+  let gamePlanTemplate: string | undefined;
   const planner = createPlanner({
     ledger,
     bus,
     slot: plannerSlot,
+    gameTemplate: (repo) => {
+      if (repo === null || !isGameRepo(config, repo)) return null;
+      if (gamePlanTemplate === undefined) {
+        const bundle = loadBundledWorkflowRuntime();
+        const bytes = bundle.files.get(REQUIRED_GAME_PLAN_WORKFLOW_FILE);
+        if (bytes === undefined) throw new Error(`GC workflow package lacks ${REQUIRED_GAME_PLAN_WORKFLOW_FILE}; rebuild or reinstall GC`);
+        gamePlanTemplate = bytes.toString('utf-8');
+      }
+      return gamePlanTemplate;
+    },
     ops: () => {
       if (state.handle === undefined) throw new Error('the service is not listening yet');
       return { baseUrl: `http://${dialHost(state.handle.host)}:${state.handle.port}`, configPath: configPathFor(config.instanceDir) };
