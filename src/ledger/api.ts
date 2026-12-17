@@ -14868,7 +14868,9 @@ export class LedgerApi {
    * heist. Each approved hand-over's set-up heist is the one first heist of
    * the version it handed over; once one is merged the plan is an ordinary
    * plan. Otherwise `before` says what became of the last one handed over,
-   * when it can't set the repository up any more.
+   * when it can't set the repository up any more. Only a job marked
+   * `merged` ends it; a job marked `done` (closed without a merge) counts
+   * with dropped.
    */
   planSetUp(id: string): PlanSetUp {
     const plan = this.requirePlan(id);
@@ -14890,8 +14892,10 @@ export class LedgerApi {
       const row = this.getPipelineEntry(entry.id);
       if (row === null) continue;
       const job = row.jobId === null ? null : this.getJob(row.jobId);
-      if (job?.status === 'merged' || job?.status === 'done') return { needed: false, before: null };
-      before = row.state === 'failed' ? 'failed' : row.state === 'cancelled' || job?.status === 'binned' ? 'dropped' : null;
+      // Only an observed merge ends it: `done` is a decision (closed without
+      // a merge), so the rule stands and says the set-up did not happen.
+      if (job?.status === 'merged') return { needed: false, before: null };
+      before = row.state === 'failed' ? 'failed' : row.state === 'cancelled' || job?.status === 'binned' || job?.status === 'done' ? 'dropped' : null;
     }
     return { needed: true, before };
   }

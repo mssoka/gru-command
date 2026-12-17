@@ -70,7 +70,8 @@ export interface PlanBuildSource {
 }
 
 /** A set-up heist handed over that won't set the repository up: it failed,
- * or it was dropped (cancelled before it started, or its job discarded). */
+ * or it was dropped (cancelled before it started, its job discarded, or
+ * closed without a merge). */
 export type PlanSetUpBefore = 'failed' | 'dropped';
 
 /** Whether a plan's next version starts by setting its repository up. */

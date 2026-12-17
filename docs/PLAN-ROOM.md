@@ -1113,8 +1113,8 @@ the `setup` limit: "Pantry Pal's repository is new, so one heist sets it
 up first (how it is tested, a first test and CI) and every other heist
 waits on it: now Shared list and Barcode scanning wait on nothing." Margo
 reads it and redraws the build plan. When a set-up heist was handed over
-and failed, or was dropped (cancelled, or its job discarded), before it
-was merged, the rule stands and says so: "Pantry Pal's repository isn't
+and failed, or was dropped (cancelled, its job discarded, or closed
+without a merge), before it was merged, the rule stands and says so: "Pantry Pal's repository isn't
 set up yet: the heist that set it up failed before it was merged, so one
 heist sets it up first …". Once one is merged the plan is an ordinary
 plan: no `setup` hold, every heist builds a requirement, and no heist gets

@@ -902,14 +902,16 @@ describe('the owner\'s approval creates the repository, then hands the heists ov
     expect(words()).toEqual([`Pantry Pal's repository isn't set up yet: the heist that set it up was dropped before it was merged, ${tail}`]);
     job('binned');
     expect(words()).toEqual([`Pantry Pal's repository isn't set up yet: the heist that set it up was dropped before it was merged, ${tail}`]);
+    // A job marked done closed without a merge: not an observed merge, so the rule stands.
+    job('done');
+    expect(f.ledger.planSetUp(f.planId)).toEqual({ needed: true, before: 'dropped' });
+    expect(words()).toEqual([`Pantry Pal's repository isn't set up yet: the heist that set it up was dropped before it was merged, ${tail}`]);
     // Still set up first: a version whose first heist builds nothing is the set-up.
     expect(() => f.ledger.recordPlanBlueprint(f.planId, { document: pantryPalNewRepoDocument() })).not.toThrow();
 
-    for (const status of ['merged', 'done']) {
-      job(status);
-      expect(f.ledger.planSetUp(f.planId)).toEqual({ needed: false, before: null });
-      expect(f.build.view(f.planId).limits).toEqual([]);
-    }
+    job('merged');
+    expect(f.ledger.planSetUp(f.planId)).toEqual({ needed: false, before: null });
+    expect(f.build.view(f.planId).limits).toEqual([]);
     // Merged: no hold for two first heists, a heist that builds nothing is
     // refused, and the one first heist gets no set-up briefing.
     f.ledger.recordPlanBlueprint(f.planId, { document: pantryPalAgreedDocument() });
