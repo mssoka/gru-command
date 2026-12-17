@@ -344,7 +344,7 @@ describe('a refusal', () => {
     // The queue moved under the press: GC names the heists, and the plan
     // below says how each stands.
     for (const [code, details] of [['build_stale', { heists: ['quick-add'], revision: 3, changes: [] }], ['build_overtaken', {}]] as const) {
-      box = await refuse(new PlanClientError(code, 'Quick add is already being built: read the plan again, then approve.', 409, details));
+      box = await refuse(new PlanClientError(code, 'Quick add changed in the queue a moment ago: read the plan again, then approve.', 409, details));
       expect(box.querySelector('.plan-waves__refusal-next')?.textContent).toBe('The build plan below says how each heist stands now: read it, then approve what is left.');
     }
     box = await refuse(new PlanClientError('build_selection', 'Quick add waits on Barcode scanning: tick Barcode scanning too, or approve it first.', 409));
