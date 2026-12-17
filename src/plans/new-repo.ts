@@ -524,9 +524,12 @@ export function createNewRepoService(options: NewRepoOptions): NewRepoService {
     return result.status === 0 && result.stdout.trim() === 'ssh' ? 'ssh' : 'https';
   }
 
-  async function hostChoices(): Promise<readonly RepoHostChoice[]> {
+  async function hostChoices(keep?: string | null): Promise<readonly RepoHostChoice[]> {
     const managed = managedHosts();
-    const candidates = managed.length === 1 ? managed : managed.length > 1 ? managed : ['github.com', 'gitlab.com'];
+    const base = managed.length === 1 ? managed : managed.length > 1 ? managed : ['github.com', 'gitlab.com'];
+    // A pinned host stays a choice even when the managed repositories are
+    // elsewhere: the page offers only what this list holds.
+    const candidates = keep !== undefined && keep !== null && kindOf(keep) !== null && !base.includes(keep) ? [...base, keep] : base;
     const choices: RepoHostChoice[] = [];
     for (const host of candidates) {
       const kind = kindOf(host)!;
@@ -539,8 +542,8 @@ export function createNewRepoService(options: NewRepoOptions): NewRepoService {
       }
     }
     // With no managed repository to follow, a host whose CLI is not there
-    // or signed out is no choice, while one is.
-    if (managed.length === 0 && choices.some((choice) => choice.account !== null)) return choices.filter((choice) => choice.account !== null);
+    // or signed out is no choice, while one is; a pinned host is always kept.
+    if (managed.length === 0 && choices.some((choice) => choice.account !== null)) return choices.filter((choice) => choice.account !== null || choice.host === keep);
     return choices;
   }
 
@@ -568,25 +571,27 @@ export function createNewRepoService(options: NewRepoOptions): NewRepoService {
     return { kind: 'ours', path, marker };
   }
 
-  /** Once GC asked a host for the repository, it is there, under that
-   * account: another host or account would make a second one. */
+  /** Once GC asked a host for the repository, another host or account
+   * would make a second one. The reply may have been lost, or the name may
+   * be someone else's there, so the words say asked, not made. */
   function pinnedProblem(name: string, marker: Marker | null, host: string, account: string | null): string | null {
     if (marker === null || !marker.remote || marker.host === null || marker.account === null) return null;
     if (marker.host === host && (account === null || marker.account === account)) return null;
     const pinnedKind = kindOf(marker.host) ?? 'github';
     const where = hostName(marker.host, pinnedKind);
-    const made = `GC already made ${name} on ${where} as ${marker.account} for this plan`;
-    if (marker.host !== host) return `${made}: choose ${where} to finish it, or use another name.`;
+    const asked = `GC already asked ${where} for ${name} as ${marker.account}`;
+    if (marker.host !== host) return `${asked}: check it on ${where}, or use another name.`;
     return pinnedKind === 'github'
-      ? `${made}: sign gh in as ${marker.account} again (\`gh auth switch --hostname ${marker.host} --user ${marker.account}\`), then try again, or use another name.`
-      : `${made}: sign glab in as ${marker.account} again (\`glab auth login --hostname ${marker.host}\`), then try again, or use another name.`;
+      ? `${asked}: sign gh in as ${marker.account} again (\`gh auth switch --hostname ${marker.host} --user ${marker.account}\`), then try again, or use another name.`
+      : `${asked}: sign glab in as ${marker.account} again (\`glab auth login --hostname ${marker.host}\`), then try again, or use another name.`;
   }
 
   /** What stays on the host when a press fails after GC made it there. */
   function staysWords(name: string, host: string, kind: RepoHostKind, state: { readonly private: boolean; readonly pushed: boolean }): string {
     const where = hostName(host, kind);
     const held = state.pushed ? 'with only its first page' : 'empty';
-    return `${name} is on ${where} now, ${state.private ? 'private' : 'public'} and ${held}: Try again finishes it. With another name it stays there as it is, since GC never deletes a repository; you can delete it on ${where}, in its ${DELETE_SETTING[kind]}.`;
+    const finish = state.private ? 'Try again finishes it.' : 'make it private there, then Try again finishes it.';
+    return `${name} is on ${where} now, ${state.private ? 'private' : 'public'} and ${held}: ${finish} With another name it stays there as it is, since GC never deletes a repository; you can delete it on ${where}, in its ${DELETE_SETTING[kind]}.`;
   }
 
   function takenWords(name: string, where: 'workspace' | 'managed'): string {
@@ -601,7 +606,7 @@ export function createNewRepoService(options: NewRepoOptions): NewRepoService {
     const folder = nameOk ? folderState(name, input.planId, readmeOf(input.planName)) : { kind: 'absent' as const };
     // A repository GC already asked a host for is offered on that host only.
     const pinnedHost = folder.kind === 'ours' && folder.marker.remote ? folder.marker.host : null;
-    const every = await hostChoices();
+    const every = await hostChoices(pinnedHost);
     const hosts = every.some((choice) => choice.host === pinnedHost) ? every.filter((choice) => choice.host === pinnedHost) : every;
     const chosen = input.host === undefined || input.host === null
       ? hosts.find((choice) => choice.account !== null && choice.problem === null) ?? hosts.find((choice) => choice.account !== null) ?? hosts[0] ?? null

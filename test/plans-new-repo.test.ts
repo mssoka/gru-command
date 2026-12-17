@@ -376,6 +376,7 @@ describe('GC creates a plan\'s repository on the owner\'s approval', () => {
     const refused = await refusal(create(box));
     expect([refused.step, refused.message]).toEqual(['private', 'GC created pantry-pal on GitHub, but GitHub shows it as public, so GC put nothing in it. Make it private in its Settings, under Danger Zone, then try again.']);
     expect(git(box.host.remote('github.com', 'mona', 'pantry-pal'), 'for-each-ref')).toBe('');
+    expect(refused.stays).toBe('pantry-pal is on GitHub now, public and empty: make it private there, then Try again finishes it. With another name it stays there as it is, since GC never deletes a repository; you can delete it on GitHub, in its Settings, under Danger Zone.');
     expect(readFileSync(box.configPath, 'utf8')).toBe(before);
     expect(box.managed).toEqual([]);
     // Made private on the host, the next press finishes it.
@@ -524,12 +525,12 @@ describe('what GC makes on the host and on disk is its own', () => {
     // Offered where it is, and only there.
     const offered = await box.service.check({ ...PLAN, name: 'pantry-pal' });
     expect([offered.hosts.map((choice) => choice.host), offered.ready, offered.words]).toEqual([['github.com'], true, 'GC will finish the private repository pantry-pal it started on GitHub as mona, when you approve.']);
-    const elsewhere = 'GC already made pantry-pal on GitHub as mona for this plan: choose GitHub to finish it, or use another name.';
+    const elsewhere = 'GC already asked GitHub for pantry-pal as mona: check it on GitHub, or use another name.';
     expect(await box.service.check({ ...PLAN, name: 'pantry-pal', host: 'gitlab.com' })).toMatchObject({ ready: false, words: elsewhere });
     expect([(await refusal(create(box, [], 'pantry-pal', 'gitlab.com'))).message]).toEqual([elsewhere]);
     // Another account on the same host.
     box.host.update((state) => { state.hosts['github.com']!.login = 'mona-work'; });
-    const other = 'GC already made pantry-pal on GitHub as mona for this plan: sign gh in as mona again (`gh auth switch --hostname github.com --user mona`), then try again, or use another name.';
+    const other = 'GC already asked GitHub for pantry-pal as mona: sign gh in as mona again (`gh auth switch --hostname github.com --user mona`), then try again, or use another name.';
     expect((await box.service.check({ ...PLAN, name: 'pantry-pal' })).words).toBe(other);
     expect((await refusal(create(box))).message).toBe(other);
     expect([posts(box), Object.keys(box.host.state().repos)]).toEqual([1, ['github.com/mona/pantry-pal']]);
@@ -556,6 +557,41 @@ describe('what GC makes on the host and on disk is its own', () => {
     expect((await refusal(create(refused))).step).toBe('remote');
     expect((await refused.service.check({ ...PLAN, name: 'pantry-pal', host: 'gitlab.com' })).words).toBe('GC will create a private repository, pantry-pal, on GitLab as mona, when you approve.');
     for (const sand of [box, lost, early, refused]) assertNoRealHost(sand.host);
+  });
+
+  it('offers the pinned host even when the managed repositories are on another or its CLI is signed out, and after a lost answer says asked, not made', async () => {
+    const both = { 'github.com': defaultSite('gh', 'mona'), 'gitlab.com': defaultSite('glab', 'mona') };
+    // Made on GitHub; the only managed repository is on GitLab: GitHub is still offered.
+    const github = sandbox(both, { kitchen: 'https://gitlab.com/mona/kitchen.git' });
+    expect(await crashAt(github, 'push')).toBe('stopped at push');
+    const offered = await github.service.check({ ...PLAN, name: 'pantry-pal' });
+    expect([offered.hosts.map((choice) => choice.host), offered.host, offered.ready, offered.words]).toEqual([
+      ['github.com'], 'github.com', true, 'GC will finish the private repository pantry-pal it started on GitHub as mona, when you approve.',
+    ]);
+    // The mirror: made on GitLab; the only managed repository is on GitHub.
+    const gitlab = sandbox(both, { kitchen: 'https://github.com/mona/kitchen.git' });
+    expect(await crashAt(gitlab, 'push', 'gitlab.com')).toBe('stopped at push');
+    const mirrored = await gitlab.service.check({ ...PLAN, name: 'pantry-pal' });
+    expect([mirrored.hosts.map((choice) => choice.host), mirrored.host, mirrored.ready, mirrored.words]).toEqual([
+      ['gitlab.com'], 'gitlab.com', true, 'GC will finish the private repository pantry-pal it started on GitLab as mona, when you approve.',
+    ]);
+    // No managed repository: the pinned host is kept even when its CLI is signed out.
+    const out = sandbox(both);
+    expect(await crashAt(out, 'push')).toBe('stopped at push');
+    out.host.update((state) => { state.hosts['github.com']!.signedIn = false; });
+    const signedOut = await out.service.check({ ...PLAN, name: 'pantry-pal' });
+    expect([signedOut.hosts.map((choice) => choice.host), signedOut.words]).toEqual([['github.com'], 'gh is signed out of github.com: run `gh auth login --hostname github.com`, then try again.']);
+    expect((await out.service.check({ ...PLAN, name: 'pantry-pal', host: 'github.com' })).hosts.map((choice) => choice.host)).toEqual(['github.com']);
+    // The answer was lost or the name is someone else's there: the other host
+    // hears asked, not made, and GitHub itself says taken.
+    const stranger = sandbox(both);
+    expect(await crashAt(stranger, 'push')).toBe('stopped at push');
+    stranger.host.update((state) => { state.repos['github.com/mona/pantry-pal'] = { private: true, description: 'Someone else\'s' }; });
+    expect((await stranger.service.check({ ...PLAN, name: 'pantry-pal' })).words).toBe('pantry-pal is taken on GitHub (mona/pantry-pal). Choose another name.');
+    const asked = 'GC already asked GitHub for pantry-pal as mona: check it on GitHub, or use another name.';
+    expect((await stranger.service.check({ ...PLAN, name: 'pantry-pal', host: 'gitlab.com' })).words).toBe(asked);
+    expect((await refusal(create(stranger, [], 'pantry-pal', 'gitlab.com'))).message).toBe(asked);
+    for (const sand of [github, gitlab, out, stranger]) assertNoRealHost(sand.host);
   });
 
   it('goes on only where every file and commit is its own: the marker alone proves nothing, and a file it did not write is never written over', async () => {

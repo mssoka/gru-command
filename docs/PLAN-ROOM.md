@@ -1238,10 +1238,13 @@ pointing elsewhere is refused with "choose another name".
 **One host and one account.** Once GC asked a host for the repository,
 it is that host's, under that account: the check offers only that host,
 and another host or account is refused by name before anything is made
-there: "GC already made pantry-pal on GitHub as mona for this plan: choose
-GitHub to finish it, or use another name.", or, signed in as someone
-else, "…: sign gh in as mona again (`gh auth switch --hostname github.com
---user mona`), then try again, or use another name." Before the host was
+there: "GC already asked GitHub for pantry-pal as mona: check it on
+GitHub, or use another name.", or, signed in as someone else, "GC
+already asked GitHub for pantry-pal as mona: sign gh in as mona again
+(`gh auth switch --hostname github.com --user mona`), then try again, or
+use another name." The pinned host is offered even when the managed
+repositories are on another host or its CLI is signed out, so the way
+back is always in the picker. Before the host was
 asked, or when it said no (no right to create, signed out, a name it
 won't take), another host or account is free.
 
@@ -1280,7 +1283,9 @@ the host had the repository, the box says so before **Use another name**:
 "pantry-pal is on GitHub now, private and empty: Try again finishes it.
 With another name it stays there as it is, since GC never deletes a
 repository; you can delete it on GitHub, in its Settings, under Danger
-Zone." (`stays` in `plan.repo-failed`.) After **Use another name**, what
+Zone." When the host showed it as public, that line says "… public and
+empty: make it private there, then Try again finishes it. With another
+name …". (`stays` in `plan.repo-failed`.) After **Use another name**, what
 the first name left (a folder, a repository on the host) stays as it is:
 GC deletes nothing, and the next press under that name finishes it.
 
