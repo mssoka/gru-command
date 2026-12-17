@@ -32,8 +32,15 @@ export type PlanNotePart = (typeof PLAN_NOTE_PARTS)[number];
 /** The key of the one `build` part: the build plan. */
 export const PLAN_NOTE_BUILD_KEY = 'build';
 
-export const PLAN_NOTE_FROM = ['owner', 'challenge'] as const;
-/** Who wrote a note. Only the owner, so far. */
+/** Where a note can sit: a part of the Blueprint, or a card waiting for the
+ * owner (`card`, keyed by the card's key). Only a Research result sits on a
+ * card: the owner's own notes and Challenge's findings are on parts. */
+export const PLAN_NOTE_ANCHORS = [...PLAN_NOTE_PARTS, 'card'] as const;
+export type PlanNoteAnchor = (typeof PLAN_NOTE_ANCHORS)[number];
+
+export const PLAN_NOTE_FROM = ['owner', 'challenge', 'research'] as const;
+/** Who wrote a note: the owner, a Challenge reader whose finding the owner
+ * sent on, or a Research the owner sent on. */
 export type PlanNoteFrom = (typeof PLAN_NOTE_FROM)[number];
 
 export const PLAN_NOTE_STATUSES = ['draft', 'sent', 'done', 'replied'] as const;
@@ -61,15 +68,16 @@ export const PLAN_NOTE_ID = /^N[1-9][0-9]{0,5}$/;
 
 /** Where a note is. */
 export interface PlanNoteOn {
-  readonly part: PlanNotePart;
-  /** The section's key, the requirement's id, or the assumption's or the
-   * idea's key. */
+  readonly part: PlanNoteAnchor;
+  /** The section's key, the requirement's id, the assumption's or the
+   * idea's key, or the card's. */
   readonly key: string;
   /** The words, as the page shows them (`notePartText`), or null for a note
-   * on the part as a whole. One line. */
+   * on the part as a whole. One line. On a card: its question as it was
+   * asked when the note was made, kept however the card changes since. */
   readonly quote: string | null;
   /** Which time the words show in the part, from 1 (`quoteStarts`); null
-   * exactly when `quote` is. */
+   * when `quote` is, and on a card. */
   readonly occurrence: number | null;
   /** The version the owner was reading: the latest when the note was added. */
   readonly revision: number;
@@ -107,13 +115,21 @@ export interface PlanNoteFinding {
   readonly reader: string;
 }
 
+/** The Research a note came from (src/plans/research.ts): its run. */
+export interface PlanNoteResearch {
+  readonly run: string;
+}
+
 export interface PlanNote {
   readonly id: string;
   /** `owner`: their own words. `challenge`: a reader's finding the owner
-   * sent on, its words the reader's. */
+   * sent on, its words the reader's. `research`: a Research result the
+   * owner sent on, its words the researcher's answer. */
   readonly from: PlanNoteFrom;
-  /** The finding of a `challenge` note; null for the owner's own. */
+  /** The finding of a `challenge` note; null otherwise. */
   readonly finding: PlanNoteFinding | null;
+  /** The Research of a `research` note; null otherwise. */
+  readonly research: PlanNoteResearch | null;
   readonly text: string;
   readonly on: PlanNoteOn;
   readonly status: PlanNoteStatus;
@@ -267,11 +283,12 @@ export function quoteStarts(text: string, quote: string): readonly number[] {
   return starts;
 }
 
-/** A part as the owner and Margo read its name: `the section "What done
- * looks like"`, `requirement R3`, `the assumption "sync"`, `the idea for
- * later "dark-mode"`, `the build plan`, `the heist "quick-add" of the build
- * plan`. */
-export function notePartName(part: PlanNotePart, key: string): string {
+/** Where a note sits as the owner and Margo read its name: `the section
+ * "What done looks like"`, `requirement R3`, `the assumption "sync"`, `the
+ * idea for later "dark-mode"`, `the build plan`, `the heist "quick-add" of
+ * the build plan`, or, for a Research result on a waiting card, `the card
+ * "Where does the list live?"` with the card's question as it was asked. */
+export function notePartName(part: PlanNoteAnchor, key: string, quote: string | null = null): string {
   switch (part) {
     case 'section': return isSectionKey(key) ? `the section "${BLUEPRINT_SECTION_TITLES[key]}"` : `the section "${key}"`;
     case 'requirement': return `requirement ${key}`;
@@ -279,13 +296,24 @@ export function notePartName(part: PlanNotePart, key: string): string {
     case 'idea': return `the idea for later "${key}"`;
     case 'build': return 'the build plan';
     case 'heist': return `the heist "${key}" of the build plan`;
+    case 'card': return `the card "${quote ?? key}"`;
   }
+}
+
+/** Where a note sits, as the owner and Margo read it: a part's name
+ * (`notePartName`), or `the card "Where does the list live?"` with the
+ * card's question as it was asked. */
+export function noteOnName(on: Pick<PlanNoteOn, 'part' | 'key' | 'quote'>): string {
+  return notePartName(on.part, on.key, on.quote);
 }
 
 /** Whether a sent note's words are still where it was put, in `doc` (the
  * latest version): `here`, `words-gone` (the part is there without them) or
- * `part-gone`. A note on a part as a whole is `here` while the part is. */
+ * `part-gone`. A note on a part as a whole is `here` while the part is. A
+ * note on a card is `here`: what became of the card is told from the
+ * card itself. */
 export function noteStillThere(doc: BlueprintDocument | null, on: PlanNoteOn): 'here' | 'words-gone' | 'part-gone' {
+  if (on.part === 'card') return 'here';
   const text = doc === null ? undefined : notePartText(doc, on.part, on.key);
   if (text === undefined) return 'part-gone';
   if (on.quote === null) return 'here';
@@ -342,8 +370,8 @@ function nullable(event: PlanNoteEvent, raw: Raw, name: string): string | null {
 }
 
 function findingOf(event: PlanNoteEvent, from: PlanNoteFrom, value: unknown): PlanNoteFinding | null {
-  if (from === 'owner') {
-    if (value !== undefined && value !== null) throw new PlanNoteEventError(event.seq, 'is the owner\'s own note with a finding');
+  if (from !== 'challenge') {
+    if (value !== undefined && value !== null) throw new PlanNoteEventError(event.seq, `is a note from ${from} with a finding`);
     return null;
   }
   if (typeof value !== 'object' || value === null || Array.isArray(value)) throw new PlanNoteEventError(event.seq, 'has no "finding"');
@@ -351,12 +379,27 @@ function findingOf(event: PlanNoteEvent, from: PlanNoteFrom, value: unknown): Pl
   return { run: field(event, raw, 'run'), id: field(event, raw, 'id'), reader: field(event, raw, 'reader') };
 }
 
-function onOf(event: PlanNoteEvent, value: unknown): PlanNoteOn {
+function researchOf(event: PlanNoteEvent, from: PlanNoteFrom, value: unknown): PlanNoteResearch | null {
+  if (from !== 'research') {
+    if (value !== undefined && value !== null) throw new PlanNoteEventError(event.seq, `is a note from ${from} with a Research`);
+    return null;
+  }
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) throw new PlanNoteEventError(event.seq, 'has no "research"');
+  return { run: field(event, value as Raw, 'run') };
+}
+
+function onOf(event: PlanNoteEvent, value: unknown, from: PlanNoteFrom): PlanNoteOn {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) throw new PlanNoteEventError(event.seq, 'has no "on"');
   const raw = value as Raw;
+  const part = oneOf(event, raw, 'part', PLAN_NOTE_ANCHORS);
+  if (part === 'card') {
+    // Only a Research result sits on a card, with the card's question.
+    if (from !== 'research') throw new PlanNoteEventError(event.seq, `puts a note from ${from} on a card`);
+    return { part, key: field(event, raw, 'key'), quote: field(event, raw, 'quote'), occurrence: null, revision: count(event, raw, 'revision') };
+  }
   const quote = nullable(event, raw, 'quote');
   return {
-    part: oneOf(event, raw, 'part', PLAN_NOTE_PARTS),
+    part,
     key: field(event, raw, 'key'),
     quote,
     occurrence: quote === null ? null : count(event, raw, 'occurrence'),
@@ -442,7 +485,8 @@ function applyNoteEvent(notes: Map<string, PlanNote>, event: PlanNoteEvent): voi
       if (notes.has(id)) throw new PlanNoteEventError(event.seq, `adds note ${id} again`);
       const from = oneOf(event, raw, 'from', PLAN_NOTE_FROM);
       notes.set(id, {
-        id, from, finding: findingOf(event, from, raw['finding']), text: field(event, raw, 'text'), on: onOf(event, raw['on']),
+        id, from, finding: findingOf(event, from, raw['finding']), research: researchOf(event, from, raw['research']),
+        text: field(event, raw, 'text'), on: onOf(event, raw['on'], from),
         status: 'draft', addedAt: at, sent: null, closing: null, earlier: [],
       });
       break;

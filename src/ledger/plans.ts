@@ -48,6 +48,15 @@ export type { BlueprintRevisionInfo, PlanMark, PlanMarkKind, PlanMessageAbout, P
 export type { PlanNote } from '../plans/notes.js';
 import { PLAN_HELPER_EVENT_KINDS, type PlanHelperEvent, type PlanHelperRun } from '../plans/challenge.js';
 export type { PlanHelperRun } from '../plans/challenge.js';
+import {
+  PLAN_RESEARCH_EVENT_KINDS,
+  RESEARCH_QUESTION_MAX_CHARS,
+  researchQuestionProblem,
+  type PlanResearchEvent,
+  type PlanResearchRun,
+  type ResearchAbout,
+} from '../plans/research.js';
+export type { PlanResearchRun } from '../plans/research.js';
 
 /**
  * Plan room (#693) — durable vocabulary and persistence for planning a
@@ -141,6 +150,11 @@ export type PlanErrorCode =
   | 'finding_not_found'
   | 'finding_sorted'
   | 'finding_part_gone'
+  | 'research_not_found'
+  | 'research_sorted'
+  | 'research_part_gone'
+  | 'research_busy'
+  | 'note_from_research'
   | 'picture_invalid'
   | 'picture_not_found'
   | 'pictures_full'
@@ -178,6 +192,11 @@ const PLAN_ERROR_STATUS: Readonly<Record<PlanErrorCode, number>> = {
   finding_not_found: 404,
   finding_sorted: 409,
   finding_part_gone: 409,
+  research_not_found: 404,
+  research_sorted: 409,
+  research_part_gone: 409,
+  research_busy: 409,
+  note_from_research: 409,
   picture_invalid: 400,
   picture_not_found: 404,
   pictures_full: 409,
@@ -453,6 +472,12 @@ export interface PlanView {
   readonly unreadableNotes: number;
   /** Helper runs left out the same way: the page says so over the Blueprint. */
   readonly unreadableHelpers: number;
+  /** The Research runs the owner asked for, oldest first (src/plans/research.ts).
+   * The planner's HTTP read leaves them out: a result reaches her only as a
+   * note the owner sent. */
+  readonly research: readonly PlanResearchRun[];
+  /** Research runs left out the same way. */
+  readonly unreadableResearch: number;
   /** Every version of every picture, oldest first (src/plans/pictures.ts). */
   readonly pictures: readonly PlanPicture[];
 }
@@ -716,6 +741,58 @@ function parseAbout(value: unknown): PlanPartAbout {
   if (typeof intent !== 'string' || !(PLAN_ABOUT_INTENTS as readonly string[]).includes(intent)) refuse(`message about.intent must be one of ${PLAN_ABOUT_INTENTS.join(', ')}`);
   if (typeof revision !== 'number' || !Number.isInteger(revision) || revision < 1) refuse('message about.revision must be the Blueprint revision that was shown');
   return { kind: kind as PlanPartAbout['kind'], key, intent: intent as PlanPartAbout['intent'], revision };
+}
+
+/** The Research start route's body: `{question, about}`. Whether `about`
+ * names something in the latest Blueprint is the ledger's check. */
+export interface PlanResearchStartInput {
+  readonly question: string;
+  readonly about: ResearchAbout;
+}
+
+export function parseResearchStart(value: unknown): PlanResearchStartInput {
+  const raw = record(value, 'research');
+  onlyKeys(raw, ['question', 'about'], 'research');
+  const question = plainText(raw['question'], 'research question', RESEARCH_QUESTION_MAX_CHARS);
+  const wrong = researchQuestionProblem(question);
+  if (wrong !== null) refuse(`research ${wrong}`);
+  const aboutRaw = record(raw['about'], 'research about');
+  const kind = aboutRaw['kind'];
+  if (kind === 'card') {
+    onlyKeys(aboutRaw, ['kind', 'key', 'question'], 'research about');
+    const key = aboutRaw['key'];
+    if (typeof key !== 'string' || !SLUG.test(key)) refuse('research about.key must be the key of one of the plan\'s questions');
+    const cardQuestion = plainText(aboutRaw['question'], 'research about.question', 1_000);
+    return { question, about: { kind: 'card', key, question: cardQuestion } };
+  }
+  if (kind === 'part') {
+    onlyKeys(aboutRaw, ['kind', 'part', 'key', 'quote', 'occurrence', 'revision'], 'research about');
+    const part = oneOf(aboutRaw, 'part', PLAN_NOTE_PARTS, 'research about');
+    const key = aboutRaw['key'];
+    if (typeof key !== 'string' || key === '') refuse('research about.key must name the part');
+    const revision = aboutRaw['revision'];
+    if (typeof revision !== 'number' || !Number.isInteger(revision) || revision < 1) refuse('research about.revision must be the Blueprint revision that was shown');
+    const quote = aboutRaw['quote'];
+    if (quote === undefined || quote === null) {
+      if (aboutRaw['occurrence'] !== undefined && aboutRaw['occurrence'] !== null) refuse('research about.occurrence goes with quoted words');
+      return { question, about: { kind: 'part', part, key, quote: null, occurrence: null, revision } };
+    }
+    if (typeof quote !== 'string' || quote.trim() === '' || quote !== quote.trim() || quote.length > BLUEPRINT_QUOTE_MAX_CHARS) {
+      refuse(`research about.quote must be words of one line, at most ${BLUEPRINT_QUOTE_MAX_CHARS} characters, with no space before or after them`);
+    }
+    const occurrence = aboutRaw['occurrence'] ?? 1;
+    if (typeof occurrence !== 'number' || !Number.isInteger(occurrence) || occurrence < 1) refuse('research about.occurrence must say which time the words show, from 1');
+    return { question, about: { kind: 'part', part, key, quote, occurrence, revision } };
+  }
+  refuse('research about.kind must be "card" or "part"');
+}
+
+function oneOf<T extends string>(raw: Record<string, unknown>, name: string, allowed: readonly T[], what: string): T {
+  const value = raw[name];
+  if (typeof value !== 'string' || !(allowed as readonly string[]).includes(value)) {
+    refuse(`${what}.${name} must be one of ${allowed.join(', ')}`);
+  }
+  return value as T;
 }
 
 /** An owner message at the boundary: `{text, questionKey?, about?}`. A
@@ -1284,6 +1361,27 @@ export function selectHelperEvents(db: DatabaseSync, planId: string): readonly P
 export function countHelperRunsStarted(db: DatabaseSync, planId: string): number {
   const row = db.prepare(`SELECT COUNT(*) AS n FROM events WHERE kind = 'plan.helper.started' AND json_extract(payload, '$.planId') = ?`).get(planId) as Row;
   return Number(row['n']);
+}
+
+/** A plan's `plan.research.*` events in order (src/plans/research.ts). */
+export function selectResearchEvents(db: DatabaseSync, planId: string): readonly PlanResearchEvent[] {
+  const kinds = PLAN_RESEARCH_EVENT_KINDS.map(() => '?').join(', ');
+  return (db.prepare(`SELECT seq, kind, payload FROM events WHERE kind IN (${kinds}) AND json_extract(payload, '$.planId') = ? ORDER BY seq`)
+    .all(...PLAN_RESEARCH_EVENT_KINDS, planId) as Row[])
+    .map((row) => ({ seq: Number(row['seq']), kind: text(row['kind'], 'events.kind'), payload: parsedOrNull(text(row['payload'], 'events.payload')) }));
+}
+
+/** How many Research runs a plan ever started: the next is `Q` + this + 1,
+ * never given again, even for a run left out as unreadable. */
+export function countResearchRunsStarted(db: DatabaseSync, planId: string): number {
+  const row = db.prepare(`SELECT COUNT(*) AS n FROM events WHERE kind = 'plan.research.started' AND json_extract(payload, '$.planId') = ?`).get(planId) as Row;
+  return Number(row['n']);
+}
+
+/** The plans with a Research run that has not ended: what a restart closes. */
+export function selectPlansWithResearchRuns(db: DatabaseSync): readonly string[] {
+  return (db.prepare(`SELECT DISTINCT json_extract(payload, '$.planId') AS plan FROM events WHERE kind = 'plan.research.started' ORDER BY plan`).all() as Row[])
+    .map((row) => text(row['plan'], 'events.payload.planId'));
 }
 
 /** How many findings a plan's readers ever gave, in every run, one left

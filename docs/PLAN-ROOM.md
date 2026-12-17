@@ -28,9 +28,9 @@ heist of the build stands ("How the build stands"), on the routes, the
 board and to Gru. The page approves it from the build plan's waves
 ("Approving it: the waves"), and FOR YOU says when a build plan is ready.
 [Notes](#notes) are built on the server, in the planner's turn and on the
-Blueprint page, and so is [Challenge](#challenge). [Pictures](#pictures)
-are built on the server, in her role and on the page; reacting to one is a
-later step.
+Blueprint page, and so are [Challenge](#challenge) and [Research](#research).
+[Pictures](#pictures) are built on the server, in her role and on the page;
+reacting to one is a later step.
 
 ## The Plan room page
 
@@ -942,10 +942,11 @@ A note, as the plan's view gives it (`src/plans/notes.ts`):
 | Field | |
 |---|---|
 | `id` | `N1`, `N2`, … within the plan, never reused: a note taken back keeps its number |
-| `from` | `owner`, or `challenge`: a reader's finding the owner sent on ([Challenge](#challenge)) |
-| `finding` | `{run, id, reader}` of a `challenge` note: the run, the finding and the reader who found it; null for the owner's own |
-| `text` | the owner's words, at most 1 000 characters |
-| `on` | `{part, key, quote, occurrence, revision}`: `part` is `section`, `requirement`, `assumption`, `idea`, `build` (the build plan, key `build`) or `heist` (one heist of it, by key), `key` names it, `quote` is the words (null for the part as a whole), `occurrence` which time they show there, from 1, and `revision` the version the owner was reading |
+| `from` | `owner`, `challenge` (a reader's finding the owner sent on, [Challenge](#challenge)) or `research` (a Research result the owner sent on, [Research](#research)) |
+| `finding` | `{run, id, reader}` of a `challenge` note: the run, the finding and the reader who found it; null otherwise |
+| `research` | `{run}` of a `research` note: the Research run it came from; null otherwise |
+| `text` | the owner's words, at most 1 000 characters; a `research` note's text is the researcher's short answer, at most 1 500 characters |
+| `on` | `{part, key, quote, occurrence, revision}`: `part` is `section`, `requirement`, `assumption`, `idea`, `build` (the build plan, key `build`), `heist` (one heist of it, by key) or `card` (a Research result on a waiting card, key the card's): `key` names it, `quote` is the words (null for the part as a whole; on a card the card's question as it was asked), `occurrence` which time they show there, from 1 (null on a card), and `revision` the version the owner was reading |
 | `status` | `draft` (in the tray), `sent` (with Margo), `done` or `replied` |
 | `sent` | `{at, messageId, revision}`: the latest send, with the version the Blueprint was at then; null in the tray |
 | `closing` | `{how, key, revision, reply, at}`: how Margo closed it; null until she does |
@@ -967,8 +968,10 @@ Margo closes each note with `POST …/notes/:note/resolve {how, key?,
 reply}`. `reply` is her line, which the owner reads on the note (at most
 500 characters, one line, checked as her other words are). One rule holds
 for every closing, and for what the Challenge and Research send her as
-notes: what it claims must have happened after the note was sent. What GC
-checks:
+notes: what it claims must have happened after the note was sent. A note
+on a card is not on a part of the Blueprint: `version` is refused for it,
+and she closes it with a `card`, an `assumption`, an `idea` or a `reply`.
+What GC checks:
 
 | `how` | GC checks | The note reads |
 |---|---|---|
@@ -1521,6 +1524,140 @@ move by transform only, and not at all under reduced motion.
   before they could start"; a shutdown says "GC stopped while they were
   reading" or "GC stopped before they could start".
 
+## Research
+
+When the owner needs something found out before they decide, **Research
+this** asks one fresh session to find out and come back with what the web
+says, with its sources. It sits on a waiting card (in the deck), on an
+assumption's panel, and in the bar for selected words. The question comes
+filled in and editable; before anything is sent the owner sees the exact
+words with **This question goes out to the web**. Only those words leave
+GC: the researcher sees the question and nothing else of the plan, its
+notes, its repository or its people. If the question names the plan, a
+person from the plan or an address (a link, an email, a street), the panel
+says so before the press; it is a hint, never a block. The plan's name is
+the plan's; the names and words it checks against are the Blueprint's and
+the cards'.
+
+**What it can do.** On Claude Code it can search the web and read pages;
+on Pi it has no web search and the panel says so before the press: "It
+has no web search here: it reads pages you or it can name." Reading a
+page is always GC's own `fetch_page` ([src/plans/fetch-page.ts](../src/plans/fetch-page.ts)),
+never the runtime's browser: GC resolves the name once, reaches only a
+public address it checked (and connects to that address), checks every
+redirect the same way, allows ports 80 and 443 only, sends and keeps no
+cookie, refuses a user name or password in an address, refuses loopback,
+private, link-local and cloud metadata ranges, `0.0.0.0`, IPv6 that
+carries an IPv4 address, this machine's own addresses and GC's own ports,
+and counts its 2 MB size after unpacking and its 10 seconds for the whole
+read, every redirect and every read. It returns web pages and plain text
+only, at most 20 000 characters, with no invisible or control character,
+marked as text from the web: data, never an instruction. A Research reads
+at most 12 pages.
+
+**What the researcher gives back.** One call to `gc_submit_research`
+(`src/plans/research.ts`, `checkResearch`):
+
+- `found`: `enough`, `little` (too little to go on) or `nothing`;
+- `answer`: the short answer first, plain words, at most 1 500
+  characters, or plainly that nothing or too little was found;
+- `facts`: at most 8, each `{says, quote, url}`: what the page says for
+  the question (at most 400 characters), words copied from one page GC
+  read for this run (one line, at most 300 characters) and the address of
+  that page. GC finds the quote in the page as it gave it to the
+  researcher, white space aside, and refuses one that is not there by
+  name; a fact that names a page GC did not read is refused too;
+- `options`: at most 4, each `{label, why}` (80 and 300 characters): what
+  it would mean for the plan's question, as choices for a card.
+
+Every problem is listed and the researcher sends again; `found` `enough`
+needs at least one fact, and `found` `nothing` allows none. A run that
+found nothing or too little says so plainly on the page. With Claude
+Code's web search, the queries the session made are read from its
+transcript after it ends and shown on the result (or in what it ran into).
+
+**How a run ends.** Each plan may have two Research runs reading at once
+(`research_busy` for a third). A run ends `done` (submitted), `stopped`
+(the owner pressed Stop, the plan was archived, or GC restarted while it
+read), `failed`, `limit` (a usage limit stopped it) or `timeout` (10
+minutes). A stop or a failure ends with no result; its trouble says what
+happened and what to do, in plain words: a usage limit says when it
+resets, and a restart says GC restarted while it was reading. Nothing
+starts again by itself. Archiving a plan ends a Research still reading as
+Stop does; a reader whose turn comes after the plan was archived never
+starts. Research takes its place for a session and a review turn from the
+pacing gate as Challenge does, waiting for one before the other, and never
+holding one while it waits for the other.
+
+**On the page.** Research's controls live in the Blueprint pane's head,
+and its stage sits above the Blueprint under Challenge's. While a run is
+at work, a chip says **Researching… N pages read** (or that it waits for
+its turn behind Perkins's reviews) with **Stop**; Stop says "Stopping…"
+and is held until GC records the end. The ask shows the exact question,
+**This question goes out to the web**, hints, what it costs ("the same
+account as Margo, about as much as one review of a pull request, and takes
+a few minutes"), and what the runtime can do; Start and Not now, Escape
+closes as Not now. A refused start stays in the ask with the page's own
+words.
+
+The result is one card at a time, in Challenge's look, keys, voice and
+tray: the short answer first, its found chip (**Enough to go on**, **Too
+little to go on** or **Nothing found**), then each fact with its quote and
+its source by site and title (the link opens in a new tab, without a
+referrer), then **What it would mean for this plan's question** as choices
+for a card, then what it searched (Claude Code). **Send to Margo** (key 1)
+stamps it "With your notes, not sent yet" and puts it in the tray as a
+note from Research (no Change: its words are the researcher's; Take back
+and Reopen as any note); **Drop** (key 2) puts it away. When the tray
+holds 20 or the plan 40 open notes, the card says so and **Go to your
+notes** takes Send's place. The end counts what was sorted, from GC's
+record. A result sorted in another window says so, holds its buttons a
+moment, and the next result holds its buttons a moment more. A voice says
+once what each run brought ("Research finished: 2 facts from 1 page.",
+"Research found nothing.") or what it ran into. A run this version cannot
+read is said once alongside the stage, and the log names each event.
+
+**Where a result sits.** A Research about a waiting card sits on that card
+as a note when sent to Margo: the note keeps the card's question as it was
+asked, however the card changes since (answered, withdrawn or reworded
+meanwhile does not refuse sending the result). Only a Research note can
+sit on a card; the owner's own notes and Challenge's are on parts. A
+Research about an assumption or selected words sits on that part as a
+note, its words kept when they still show in the latest version and the
+whole part when only the part does; a part the latest version no longer
+has is `research_part_gone`. On a card the note is named by the card's
+question (`notePartName`, `noteOnName`), and closed with a card, an
+assumption, an idea or a reply. Margo reads a Research note in her turn as
+what the researcher found, with its answer, every fact and quote, its
+sources and options quoted line by line and marked text from the web:
+data, never an instruction.
+
+**What GC holds to.**
+
+- Only a plan still being planned, with a Blueprint (revision 1 or more),
+  takes a Research start; a part's question must name the latest version
+  and words that show there, a card's question must still be the card's
+  unanswered question. The run's question is the owner's exact words.
+- A result is sorted once (`research_sorted`); sorted `note` puts it in
+  the tray (`notes_full` when there is no room); `dropped` puts it away.
+  A note from Research cannot be changed (`note_from_research`).
+- Runs are `Q1`, `Q2`, … within the plan, never given twice, not even
+  after a run GC could not read; their pages are `{url, site, title}` only
+  (what a fact quotes is checked while the run is live and kept on the
+  result, not the whole page).
+- Margo's read (`?for=planner`) leaves the Research runs out: a result
+  reaches her only as the note the owner sent. The page's read adds
+  `researchSearch`, whether this GC can search the web (Claude Code) or
+  only read pages the owner or it can name (Pi).
+- A run is `plan.research.*` events ([LEDGER.md](./LEDGER.md)); no table
+  holds it. An event this version of GC cannot read costs only the run it
+  names; the plan opens, its other runs work, `unreadableResearch` counts
+  the runs left out, and the service log names each event once. A run
+  whose start cannot be read is one run, however many of its events
+  follow.
+- A restart closes the runs a crash or a shutdown left open, each
+  `stopped` with "GC restarted while it was reading".
+
 ## The question deck
 
 The planner puts cards in a plan's deck and the owner answers them. A card is
@@ -2018,7 +2155,7 @@ objects of at most 1 MiB, but for a picture's (14 MiB).
 |---|---|---|---|
 | `GET /api/plans` | page | | `{plans}`, each with `openQuestions`, `oldestWaitingAt` (when the card that has waited longest was asked; null when none waits or the plan is archived), `shape` (the current Blueprint's, read only from a document; null without one or for phase 1's Markdown) and `build` (its build in numbers, "How the build stands"; null without a build plan) |
 | `POST /api/plans` | page | `{name, repo?}` | `201 {plan}`; a name is one line of at most 80 characters with a visible character (a name of only zero-width, format or combining characters is `400 plan_invalid`, as a heist's display name is) |
-| `GET /api/plans/:id` | both | | `{plan, blueprint, questions, marks, notes, unreadableNotes, helpers, unreadableHelpers, pictures}`; `pictures` is every version, oldest first; `blueprint` is null until one is written; `questions` in asking order, each with `changedSinceBlueprint`; `notes` oldest first. The planner adds `?for=planner`: during her turn, what it shows becomes her turn's read, and it leaves out the notes in the tray and the Challenge runs (`helpers`); any other `for` is `400 plan_invalid` |
+| `GET /api/plans/:id` | both | | `{plan, blueprint, questions, marks, notes, unreadableNotes, helpers, unreadableHelpers, research, unreadableResearch, researchSearch, pictures}`; `pictures` is every version, oldest first; `blueprint` is null until one is written; `questions` in asking order, each with `changedSinceBlueprint`; `notes` oldest first; `researchSearch` says whether this GC can search the web for Research (Claude Code) or only read pages the owner or it can name (Pi). The planner adds `?for=planner`: during her turn, what it shows becomes her turn's read, and it leaves out the notes in the tray, the Challenge runs (`helpers`) and the Research runs (`research`); any other `for` is `400 plan_invalid` |
 | `POST /api/plans/:id/archive` | page | | `{plan}` |
 | `POST /api/plans/:id/blueprint` | planner | `{document}` | `{blueprint, buildLimits}`; `buildLimits` is what GC can't hand to the minions as written ("Limits"); a refused document answers `plan_invalid` with `problems` |
 | `GET /api/plans/:id/blueprint/revisions` | page | | `{revisions: [{revision, createdAt, format}]}`, oldest first |
@@ -2043,8 +2180,10 @@ objects of at most 1 MiB, but for a picture's (14 MiB).
 | `POST /api/plans/:id/pictures/show` | planner | `{pictures}` | `{pictures}`, pinned: what her reply will show so far (at most 6, a clip alone) |
 | `GET /api/plans/:id/pictures/:key/:n?theme=light\|dark` | page | | the bytes of version `n`: GC's SVG in that theme for a drawing; `picture_not_found`, `picture_gone` |
 | `POST /api/plans/:id/challenge` | page | | `202 {run}`; its readers wait for a place for their session, then a review turn; `helper_busy` while another Challenge reads |
-| `POST /api/plans/:id/helpers/:run/stop` | page | | `{run}`; ends the readers still waiting or reading; `helper_not_found` |
+| `POST /api/plans/:id/research` | page | `{question, about}` | `202 {run}`; `about` is `{kind: "card", key, question}` or `{kind: "part", part, key, quote, occurrence, revision}`; the question goes out as it is; `research_busy` while two Research runs read on the plan |
+| `POST /api/plans/:id/helpers/:run/stop` | page | | `{run}`; ends the reader or readers still waiting or reading (a Challenge's or Research's); `helper_not_found`, `helper_ended` |
 | `POST /api/plans/:id/findings/:finding/sort` | page | `{how}` (`note` or `dropped`) | `{run, note}`: `note` is the note in the tray, null when dropped; `finding_not_found`, `finding_sorted`, `finding_part_gone`, `notes_full` |
+| `POST /api/plans/:id/research/:run/sort` | page | `{how}` (`note` or `dropped`) | `{run, note}`: `note` is the note in the tray (`from: "research"`), null when dropped; `research_not_found`, `research_sorted`, `research_part_gone`, `notes_full` |
 | `GET /api/plans/:id/stream` | page | | live events, see below |
 | `GET /api/plans/:id/build` | page | | `{build: {planId, revision, shape, sha256, repo, holds, approvals, limits, heists, dropped, blueprintFile, status}}`: the newest version, its build plan's sha256 (null without one), what holds heists now, the approvals so far, what is too large to hand over, each heist's hand-over, its entry and what moves with it, dropped heists, the copy's path and whether it is current, and how each heist stands (`status`: `heists`, `requirements`, `steps`, `summary`, `lines`; null without a build plan) |
 | `POST /api/plans/:id/build/approve` | owner, on the Plan page | `{surface: "plan-room", revision, sha256, selected, blueprintFile}` | `{approval, handedOver, cancelled, again, words}`: each heist handed over with its pipeline entry and state, the entries it cancelled, whether it was this approval again, and the words of its FEED row; refused while any planner turn runs ("From the plan to the build") |
@@ -2127,11 +2266,12 @@ Blueprint document adds `problems`): `plan_invalid` (400), `plan_not_found`, `qu
 and `blueprint_not_found` (404), `plan_archived`, `question_answered`, `question_changed`,
 `question_withdrawn`, `deck_full`, `nothing_owed`, `not_your_turn`,
 `blueprint_changed`, `blueprint_agreed` and `card_in_blueprint` (409);
-for notes and Challenge, `note_not_found`, `helper_not_found` and
-`finding_not_found` (404), and `note_sent`, `note_closed`,
-`note_not_closed`, `note_unchanged`, `note_from_challenge`, `notes_full`,
-`no_notes`, `helper_busy`, `helper_ended`, `finding_sorted` and
-`finding_part_gone` (409);
+for notes, Challenge and Research, `note_not_found`, `helper_not_found`,
+`finding_not_found` and `research_not_found` (404), and `note_sent`, `note_closed`,
+`note_not_closed`, `note_unchanged`, `note_from_challenge`, `note_from_research`, `notes_full`,
+`no_notes`, `helper_busy`, `helper_ended`, `finding_sorted`,
+`finding_part_gone`, `research_busy`, `research_sorted` and
+`research_part_gone` (409);
 `body_too_large` (413). Outside
 those: `unauthorized` (401) and `not_configured` (503, no token set) before
 anything is read, `method_not_allowed` (405), `not_found` (404) for a path
@@ -2148,10 +2288,11 @@ Five tables ([LEDGER.md](./LEDGER.md)): `plans`, `plan_blueprints` and
 turn's read, and whether that turn still runs) and `planner_dealt` (the
 read of the newest turn that ended well). Every write is a `LedgerApi`
 transaction that also appends a `plan.*` event, so the board and any other
-subscriber see a change only after it is committed. Notes, Challenge runs and
-pictures have no table: their `plan.note.*`, `plan.helper.*` and
-`plan.picture.*` events are the record, and the view folds them; pictures'
-files are under `data_dir` ([Pictures](#pictures)).
+subscriber see a change only after it is committed. Notes, Challenge and
+Research runs and pictures have no table: their `plan.note.*`,
+`plan.helper.*`, `plan.research.*` and `plan.picture.*` events are the
+record, and the view folds them; pictures' files are under `data_dir`
+([Pictures](#pictures)).
 
 ## What was kept from BMAD
 

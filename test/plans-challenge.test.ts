@@ -278,7 +278,7 @@ describe('challenge: the owner sorts each finding', () => {
     f.write({ what: 'A shared list that syncs in a few seconds.' });
     const sorted = f.ledger.sortPlanFinding(f.id, 'F1', { how: 'note' }, at(3));
     expect(sorted.note).toEqual({
-      id: 'N1', from: 'challenge', finding: { run: 'H1', id: 'F1', reader: 'skeptic' }, text: 'Nothing says what a phone with no signal shows.',
+      id: 'N1', from: 'challenge', finding: { run: 'H1', id: 'F1', reader: 'skeptic' }, research: null, text: 'Nothing says what a phone with no signal shows.',
       on: { part: 'requirement', key: 'R2', quote: 'within a minute', occurrence: 1, revision: 2 },
       status: 'draft', addedAt: at(3), sent: null, closing: null, earlier: [],
     });
@@ -464,6 +464,6 @@ describe('challenge: the events GC writes', () => {
     expect(foldPlanNotes([added({ from: 'challenge', finding: { run: 'H1', id: 'F2', reader: 'newcomer' } })])[0]?.finding).toEqual({ run: 'H1', id: 'F2', reader: 'newcomer' });
     expect(foldPlanNotes([added({ from: 'owner' })])[0]?.finding).toBeNull();
     expect(() => foldPlanNotes([added({ from: 'challenge' })])).toThrow(PlanNoteEventError);
-    expect(() => foldPlanNotes([added({ from: 'owner', finding: { run: 'H1', id: 'F2', reader: 'newcomer' } })])).toThrow('is the owner\'s own note with a finding');
+    expect(() => foldPlanNotes([added({ from: 'owner', finding: { run: 'H1', id: 'F2', reader: 'newcomer' } })])).toThrow('is a note from owner with a finding');
   });
 });
