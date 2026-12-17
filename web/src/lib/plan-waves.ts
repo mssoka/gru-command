@@ -18,19 +18,19 @@
  */
 
 import type { BlueprintDocument, BuildHeist, BuildPlan } from '../../../src/plans/blueprint-doc.js';
-import { buildOrderLines, joinNames, type BuildHold } from '../../../src/plans/build-plan.js';
+import { buildOrderLines, joinNames } from '../../../src/plans/build-plan.js';
 import {
-  BUILD_HANDOVERS,
   blockedTicks,
+  buildFactsOf,
   canApprove,
   firstTicks,
-  heldHeists,
+  knownHandover,
   settleTicks,
   tickKind,
   type ApprovalEffect,
   type BuildFacts,
   type BuildHandover,
-  type HeistStanding,
+  type BuildViewFacts,
 } from '../../../src/plans/build-rules.js';
 import type { HeistState } from '../../../src/plans/build-status-types.js';
 import { PLANNER_NAME } from './plan-deck.js';
@@ -118,51 +118,12 @@ export function waitingFor(build: BuildPlan, key: string): readonly BuildHeist[]
 // GC's facts, and the owner's ticks
 // ---------------------------------------------------------------------
 
-/** What GC's build view says that the shared rules read, as the page
- * receives it: a handover is a word GC may one day add to. */
-export interface BuildViewFacts {
-  readonly heists: readonly {
-    readonly key: string;
-    readonly handover: string;
-    readonly entry: { readonly job: string | null; readonly version?: number } | null;
-    readonly moves: readonly string[];
-  }[];
-  readonly dropped: readonly { readonly key: string; readonly title: string; readonly started: boolean; readonly moves?: readonly string[] }[];
-  readonly holds: readonly Pick<BuildHold, 'reason' | 'heists'>[];
-  readonly limits: readonly { readonly kind: string; readonly heists: readonly string[] }[];
-  readonly approvals: readonly { readonly revision: number; readonly selected: readonly string[]; readonly moved: readonly string[] }[];
-}
+/** What GC's build view says that the shared rules read, and the facts
+ * the rules read from it: the route reads its own view the same way. */
+export { buildFactsOf, knownHandover, type BuildViewFacts } from '../../../src/plans/build-rules.js';
 
 /** On a card, and over Approve, when GC says what this page doesn't know. */
 export const UNKNOWN_WORDS = 'GC says something this page doesn\'t know: reload it.';
-
-export function knownHandover(value: string): value is BuildHandover {
-  return (BUILD_HANDOVERS as readonly string[]).includes(value);
-}
-
-/**
- * The shared rules' facts from GC's build view (`null` before it is read:
- * every heist new). Holds and limits count only on the version GC builds
- * from (`live`). A heist with a handover the page doesn't know has no tick
- * and holds back what waits on it, as one that started does.
- */
-export function buildFactsOf(build: BuildPlan, view: BuildViewFacts | null, live: boolean): BuildFacts {
-  if (view === null) return { build, standing: new Map(), dropped: [], held: new Map() };
-  const builtAs = (key: string, version: number | undefined): number | null =>
-    version ?? [...view.approvals].reverse().find((approval) => approval.selected.includes(key) || approval.moved.includes(key))?.revision ?? null;
-  const standing = new Map<string, HeistStanding>(view.heists.map((heist) => [heist.key, {
-    handover: knownHandover(heist.handover) ? heist.handover : 'started',
-    merged: heist.entry?.job === 'merged',
-    moves: heist.moves,
-    builtAs: builtAs(heist.key, heist.entry?.version),
-  }]));
-  return {
-    build,
-    standing,
-    dropped: view.dropped.map((heist) => ({ key: heist.key, title: heist.title, started: heist.started, moves: heist.moves ?? [] })),
-    held: live ? heldHeists(view.holds, view.limits) : new Map(),
-  };
-}
 
 /** Whether an approval of this version waits on the owner now, by the
  * shared rules (`canApprove`): what the plans list's `approvable` says,

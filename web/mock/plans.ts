@@ -1066,7 +1066,7 @@ function askedRefusal(entry: MockPlan, code: string): BuildRefusal {
     case 'build_no_repository': return new BuildRefusal(409, code, BUILD_REFUSAL_WORDS.noRepository(name));
     case 'build_not_ready': return new BuildRefusal(409, code, BUILD_REFUSAL_WORDS.draft(name, latest));
     // The queue moved under the press: the route names the heists.
-    case 'build_stale': return new BuildRefusal(409, code, BUILD_REFUSAL_WORDS.startedSince([firstHeist]), { heists: [currentDocument(entry)?.build?.heists[0]?.key ?? 'quick-add'], revision: latest, changes: [] });
+    case 'build_stale': return new BuildRefusal(409, code, BUILD_REFUSAL_WORDS.queueMoved([firstHeist]), { heists: [currentDocument(entry)?.build?.heists[0]?.key ?? 'quick-add'], revision: latest, changes: [] });
     // A newer version (its own control, so both are drawn).
     case 'build_newer': return new BuildRefusal(409, 'build_stale', BUILD_REFUSAL_WORDS.stale(latest, latest + 1, 'she changed Live updates'), { revision: latest + 1, changes: [] });
     case 'build_changed': return new BuildRefusal(409, code, BUILD_REFUSAL_WORDS.changed(latest));
@@ -1083,7 +1083,7 @@ function askedRefusal(entry: MockPlan, code: string): BuildRefusal {
       const held = heldRefusal([hold], [], new Set(['barcode-scanning']), () => sign?.card.question ?? 'How do you two sign in?', new Map([['barcode-scanning', 'Barcode scanning']]));
       return new BuildRefusal(409, code, held!.words, { holds: [hold] });
     }
-    case 'build_too_large': return new BuildRefusal(413, code, 'These heists carry more of the plan than GC hands over in one approval: tick fewer heists, approve them, then approve the rest.');
+    case 'build_too_large': return new BuildRefusal(413, code, BUILD_REFUSAL_WORDS.approvalTooLarge());
     case 'build_interrupted': return new BuildRefusal(503, code, BUILD_REFUSAL_WORDS.interrupted());
     default: return new BuildRefusal(409, code, `GC refused the approval (${code}).`);
   }
@@ -1157,14 +1157,14 @@ function approveBuild(entry: MockPlan, body: Record<string, unknown>): PlanBuild
   const ticked = new Set(same ? read.selected.filter((key) => facts.standing.get(key)?.handover !== 'handed-over') : read.selected);
   const copyWanted = read.blueprintFile && !view.blueprintFile.current;
   const effect = approvalEffect(facts, ticked, copyWanted);
-  if (effect.refusal !== null) throw new BuildRefusal(409, effect.refusal.code, effect.refusal.words, { heists: effect.refusal.heists });
+  if (effect.refusal !== null) throw new BuildRefusal(409, effect.refusal.code, effect.refusal.words, effect.refusal.heists.length === 0 ? {} : { heists: effect.refusal.heists });
   const going = new Set(effect.going);
   const holds = buildHolds(full, viewQuestions(entry));
   const limits = limitsOf(full);
   const held = heldRefusal(holds, limits.filter((limit) => limit.kind !== 'blueprint' && limit.kind !== 'approval'), going, (key) => entry.questions.find((question) => question.key === key)?.card.question ?? key, titles);
   const copyLimit = copyWanted ? limits.find((limit) => limit.kind === 'blueprint') : undefined;
   if (held !== null || copyLimit !== undefined) {
-    throw new BuildRefusal(409, 'build_held', [held?.words ?? '', copyLimit === undefined ? '' : `${copyLimit.words} Untick the copy to approve without it.`].filter(Boolean).join(' '), {
+    throw new BuildRefusal(409, 'build_held', [held?.words ?? '', copyLimit === undefined ? '' : BUILD_REFUSAL_WORDS.copyHeld(copyLimit.words)].filter(Boolean).join(' '), {
       holds: holds.filter((hold) => hold.heists.some((key) => going.has(key))).map((hold) => ({ ...hold, heists: hold.heists.filter((key) => going.has(key)) })),
       limits: limits.filter((limit) => limit.heists.some((key) => going.has(key)) || limit === copyLimit),
     });
@@ -1204,7 +1204,7 @@ function approveBuild(entry: MockPlan, body: Record<string, unknown>): PlanBuild
     handedOver: own,
     cancelled,
     again: false,
-    words: approvalWords(name, handedOver, effect.copy, cancelled, failedAgain, false),
+    words: approvalWords(name, handedOver, effect.copy, cancelled, failedAgain),
   };
 }
 

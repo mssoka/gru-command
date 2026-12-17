@@ -794,8 +794,18 @@ Claude or Pi account, as every heist does."
 The rules the page draws by are the route's: `src/plans/build-rules.ts`, a
 pure module beside `build-plan.ts`, says which heists can be ticked, what a
 tick brings along, what an approval does and when one can be made, and
-holds the route's words. The page, the mock and "Where this stands" all
-read it, so they never disagree.
+holds the route's words. The route decides with it: it reads the approval's
+body with `readApproveBody`, reads its own build view into the rules' facts
+with `buildFactsOf` (the page reads the view it receives with the same
+function), and takes what the approval hands over, moves, cancels and
+refuses from `approvalEffect`; `build-handoff.ts` only joins that to the
+entries GC holds. A heist that started has no tick, and the route refuses
+one by name ("Shared list has started, so it is built as the version you
+approved: untick it."); one the pipeline is starting right now is "GC is
+starting Shared list right now: look again in a moment.", and one that
+started while intake read the plan is "Shared list changed in the queue a
+moment ago: read the plan again, then approve." The page, the mock and
+"Where this stands" all read the rules, so they never disagree.
 
 - **Ticks.** Each heist not yet handed over as it reads now has one, beside
   its status, never in its place: "Build it" (never "now": the column and

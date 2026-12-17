@@ -267,11 +267,11 @@ describe('the route\'s words', () => {
   it('says what an approval queued, as the pipeline sees it, with the copy, what goes again and what it cancelled', () => {
     const states = ['ready', 'ready', 'waiting', 'waiting', 'waiting'];
     const handed = ALL.map((key, index) => ({ key, state: states[index]! }));
-    expect(approvalWords('Pantry Pal', handed, false, [], [], false)).toBe('The build plan for Pantry Pal was approved. GC queued 5 heists: 2 can start now, 3 wait for others.');
+    expect(approvalWords('Pantry Pal', handed, false, [], [])).toBe('The build plan for Pantry Pal was approved. GC queued 5 heists: 2 can start now, 3 wait for others.');
     expect(queuedWords([{ state: 'ready' }])).toBe('GC queued 1 heist: it can start now.');
     expect(queuedWords([{ state: 'admitted' }, { state: 'waiting' }])).toBe('GC queued 2 heists: 1 has started, 1 waits for others.');
     expect(queuedWords([])).toBeNull();
-    expect(approvalWords('Pantry Pal', [{ key: 'shared-list', state: 'ready' }], true, [{ key: 'shared-list', title: 'Shared list' }, { key: 'sync', title: 'Sync' }], ['Shared list'], false)).toBe(
+    expect(approvalWords('Pantry Pal', [{ key: 'shared-list', state: 'ready' }], true, [{ key: 'shared-list', title: 'Shared list' }, { key: 'sync', title: 'Sync' }], ['Shared list'])).toBe(
       'The build plan for Pantry Pal was approved. GC queued 1 heist: it can start now. A copy of the plan goes into the repository. '
       + 'Shared list goes again: the earlier hand-over failed or was cancelled. Shared list replaces the one handed over before, which had not started. '
       + 'Sync is no longer in the plan and was cancelled before it started.',

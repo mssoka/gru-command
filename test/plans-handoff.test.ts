@@ -567,7 +567,7 @@ describe('the owner approves the build, and intake and the pipeline take it', ()
     expect((await h.buildView(planId) as unknown as { blueprintFile: { current: boolean } }).blueprintFile.current).toBe(true);
   });
 
-  it('leaves a changed heist that has started to finish as approved, and queues the change as a follow-up', async () => {
+  it('leaves a changed heist that has started to finish as approved, refuses its tick by name, and keeps its entry for a follow-up', async () => {
     const h = await fixture();
     const planId = h.agreedPlan();
     expect((await h.approve(planId, ['shared-list'])).status).toBe(200);
@@ -581,11 +581,18 @@ describe('the owner approves the build, and intake and the pipeline take it', ()
     h.ledger.recordPlanBlueprint(planId, { document: { ...pantryPalAgreedDocument(), build: { heists } } });
     const view = await h.buildView(planId) as unknown as { heists: { key: string; handover: string; entry: { id: string; state: string } | null }[] };
     expect(view.heists[0]).toMatchObject({ key: 'shared-list', handover: 'started', entry: { id: shared.id, state: 'admitted' } });
-    const next = await h.approve(planId, ['shared-list']);
+    // Its tick is refused by name, with nothing changed: a change to work
+    // under way comes later (#693 step 6).
+    const before = written(h, planId);
+    expect(await h.approve(planId, ['shared-list'])).toMatchObject({
+      status: 409, body: { error: 'build_selection', detail: 'Shared list has started, so it is built as the version you approved: untick it.', heists: ['shared-list'] },
+    });
+    expect(written(h, planId)).toEqual(before);
+    const next = await h.approve(planId, []);
     // Only the copy's earlier entry, not started, is replaced.
     expect([next.status, (next.body['cancelled'] as { key: string }[]).map((item) => item.key)]).toEqual([200, [BLUEPRINT_FILE_HEIST]]);
     expect(h.pipeline.entry(shared.id)?.state).toBe('admitted');
-    expect(h.ledger.listPipelineEntries().filter((entry) => entry.title === 'Shared list')).toHaveLength(2);
+    expect(h.ledger.listPipelineEntries().filter((entry) => entry.title === 'Shared list')).toHaveLength(1);
     // The started entry is still the one a follow-up changes, as intake froze it.
     expect(h.build.handedOverEntry(planId, 'shared-list', shared.id)).toMatchObject({ entry: { id: shared.id, briefing: shared.briefing }, row: { state: 'admitted' } });
     expect([h.build.handedOverEntry(planId, 'barcode-scanning', shared.id), h.build.handedOverEntry(planId, 'shared-list', 'intake-0')]).toEqual([null, null]);
@@ -1155,7 +1162,7 @@ describe('what the owner approved last is what GC builds, each heist once', () =
     writeVersion(h, planId, (doc) => ({ ...doc, build: { heists: (heistsWith('quick-add', (heist) => ({ ...heist, goal: 'One scan adds it to the shared list.' }))['heists'] as Record<string, unknown>[]).map((heist) => (heist['key'] === 'offline-ticks' ? { ...heist, key: 'offline' } : heist)) } }));
     const view = await h.buildView(planId) as unknown as { heists: { key: string; handover: string }[]; dropped: unknown[] };
     expect(view.heists.map((heist) => heist.handover)).toEqual(['handed-over', 'handed-over', 'changed', 'handed-over', 'new']);
-    expect(view.dropped).toEqual([{ key: 'offline-ticks', title: 'Offline ticks', entryId: first.get('offline-ticks')!.id, started: false }]);
+    expect(view.dropped).toEqual([{ key: 'offline-ticks', title: 'Offline ticks', entryId: first.get('offline-ticks')!.id, started: false, moves: [] }]);
     const reply = await h.approve(planId, ['offline']);
     expect([reply.status, reply.body['words']]).toEqual([200,
       'The build plan for Pantry Pal was approved. GC queued 1 heist: it waits for others. A copy of the plan goes into the repository. Offline ticks is no longer in the plan and was cancelled before it started.']);

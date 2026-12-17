@@ -7,9 +7,25 @@ import type { PipelineService } from '../dispatch/pipeline.js';
 import type { LedgerApi } from '../ledger/api.js';
 import type { PipelineEntryRecord } from '../ledger/pipeline.js';
 import { PlanError, type PlanBuildApproval, type PlanHandOver, type PlanViewQuestion } from '../ledger/plans.js';
-import type { BlueprintDocument, BuildHeist } from './blueprint-doc.js';
+import type { BlueprintDocument, BuildPlan } from './blueprint-doc.js';
 import { notePartName, type PlanNote } from './notes.js';
-import { buildHolds, holdWords, joinNames, type BuildHold } from './build-plan.js';
+import { buildHolds, type BuildHold } from './build-plan.js';
+import {
+  alreadyWords,
+  approvalEffect,
+  approvalWords,
+  BUILD_REFUSAL_WORDS,
+  buildFactsOf,
+  heldRefusal,
+  isBodyRefusal,
+  readApproveBody,
+  replacedWords,
+  versionChanges,
+  type ApproveBody,
+  type BuildFacts,
+  type BuildHandover,
+  type BuildViewFacts,
+} from './build-rules.js';
 import {
   BLUEPRINT_FILE_HEIST,
   BLUEPRINT_FILE_TITLE,
@@ -75,8 +91,11 @@ export type BuildErrorCode = keyof typeof BUILD_ERROR_STATUS;
 
 /** What the Plan page sends with an approval: GC's agents share the
  * instance token, so this field is what stops one that means well. It
- * stops mistakes, not a hostile holder of the token. */
-export const BUILD_SURFACE = 'plan-room';
+ * stops mistakes, not a hostile holder of the token. The rules decide
+ * (`build-rules.ts`): the body, each heist's tick, what an approval does
+ * and the words; this module joins them to GC's records. */
+export { BUILD_SURFACE } from './build-rules.js';
+export type { BuildHandover } from './build-rules.js';
 
 /** A refused approval: `code` for callers, the message for the owner, and
  * what it is about (`holds`, `changes`, `heists`) for the page. */
@@ -112,10 +131,6 @@ export interface BuildHandoffOptions {
   readonly previewTimeoutMs?: number;
 }
 
-/** How a heist of the newest version stands against what was handed over,
- * on the whole slice a minion gets. */
-export type BuildHandover = 'new' | 'handed-over' | 'changed' | 'started' | 'failed';
-
 export interface BuildHeistView {
   readonly key: string;
   readonly title: string;
@@ -134,6 +149,9 @@ export interface BuildDropped {
   readonly entryId: string;
   /** Not started: the next approval cancels it. Started: it finishes. */
   readonly started: boolean;
+  /** Heists whose not-started entries wait on its entry: cancelling it
+   * moves them onto new ones. */
+  readonly moves: readonly string[];
 }
 
 export type BuildLimitKind = 'answers' | 'heist' | 'blueprint' | 'plan' | 'approval';
@@ -220,30 +238,12 @@ export function buildPlanSha256(build: NonNullable<BlueprintDocument['build']>):
   return digest(JSON.stringify(build));
 }
 
-
-interface ApproveBody {
-  readonly revision: number;
-  readonly sha256: string;
-  readonly selected: readonly string[];
-  readonly blueprintFile: boolean;
-}
-
-const BODY_FIELDS = ['surface', 'revision', 'sha256', 'selected', 'blueprintFile'];
-
+/** The approval's body as the rules read it, or their refusal of it. */
 function parseBody(body: Readonly<Record<string, unknown>>): ApproveBody {
-  if (body['surface'] !== BUILD_SURFACE) {
-    throw new BuildHandoffError('build_owner_only', 'Only the owner approves a build plan, on the Plan page. Tell them it is ready.');
-  }
-  const unknown = Object.keys(body).find((key) => !BODY_FIELDS.includes(key));
-  if (unknown !== undefined) throw new PlanError('plan_invalid', `the body has an unknown field "${unknown}" (allowed: ${BODY_FIELDS.join(', ')})`);
-  const { revision, sha256, selected, blueprintFile } = body;
-  if (typeof revision !== 'number' || !Number.isSafeInteger(revision) || revision < 1) throw new PlanError('plan_invalid', 'revision is the Blueprint version you read, a whole number from 1');
-  if (typeof sha256 !== 'string' || !/^[0-9a-f]{64}$/u.test(sha256)) throw new PlanError('plan_invalid', 'sha256 is the build plan\'s sha256 as the build view gives it: 64 lowercase hex digits');
-  if (!Array.isArray(selected) || selected.some((key) => typeof key !== 'string') || new Set(selected).size !== selected.length) {
-    throw new PlanError('plan_invalid', 'selected lists the heists you ticked, by key, each once');
-  }
-  if (typeof blueprintFile !== 'boolean') throw new PlanError('plan_invalid', 'blueprintFile says whether GC puts a copy of the plan in the repository: true or false');
-  return { revision, sha256, selected: selected as string[], blueprintFile };
+  const read = readApproveBody(body);
+  if (!isBodyRefusal(read)) return read;
+  if (read.code === 'build_owner_only') throw new BuildHandoffError(read.code, read.words);
+  throw new PlanError(read.code, read.words);
 }
 
 /** The approval id of a request: what the owner read and ticked, and the
@@ -257,58 +257,8 @@ function cardsOf(questions: readonly PlanViewQuestion[]): Parameters<typeof buil
   return questions.map((question) => ({ key: question.key, status: question.status, changedSinceBlueprint: question.changedSinceBlueprint }));
 }
 
-/** What changed between the version the owner read and the newest, heist by
- * heist: in the owner's words, and as a list. */
-function changesBetween(before: BlueprintDocument, after: BlueprintDocument): { readonly words: string; readonly changes: readonly { readonly key: string; readonly title: string; readonly change: 'new' | 'changed' | 'removed' }[] } {
-  const old = new Map((before.build?.heists ?? []).map((heist) => [heist.key, heist]));
-  const words = (doc: BlueprintDocument, heist: BuildHeist): string => canonical([heist, heist.covers.map((id) => doc.requirements.find((requirement) => requirement.id === id)?.text ?? null)]);
-  const changes: { key: string; title: string; change: 'new' | 'changed' | 'removed' }[] = [];
-  for (const heist of after.build?.heists ?? []) {
-    const was = old.get(heist.key);
-    if (was === undefined) changes.push({ key: heist.key, title: heist.title, change: 'new' });
-    else if (words(before, was) !== words(after, heist)) changes.push({ key: heist.key, title: heist.title, change: 'changed' });
-  }
-  const now = new Set((after.build?.heists ?? []).map((heist) => heist.key));
-  for (const heist of before.build?.heists ?? []) if (!now.has(heist.key)) changes.push({ key: heist.key, title: heist.title, change: 'removed' });
-  const said = (change: 'new' | 'changed' | 'removed', verb: string): string[] => {
-    const titles = changes.filter((item) => item.change === change).map((item) => item.title);
-    return titles.length === 0 ? [] : [`${joinNames(titles)} ${titles.length === 1 ? verb.split('|')[0] : verb.split('|')[1]}`];
-  };
-  const parts = [...said('changed', 'changed|changed'), ...said('new', 'is new|are new'), ...said('removed', 'is gone|are gone')];
-  const how = (before.sections.how ?? '') !== (after.sections.how ?? '');
-  return {
-    words: parts.length > 0
-      ? `${parts.join('; ')}${how ? '; How it is built changed' : ''}`
-      : how ? 'How it is built changed' : 'its build plan reads the same, but other parts of the Blueprint changed',
-    changes,
-  };
-}
-
-/** The holds and limits that touch the heists in the approval, in the
- * words the Blueprint page shows (`holdWords`), and the rest that can go. */
-function heldWords(holds: readonly BuildHold[], limits: readonly BuildLimit[], ticked: ReadonlySet<string>, questions: readonly PlanViewQuestion[], titles: ReadonlyMap<string, string>): { readonly sentence: string; readonly held: readonly string[] } {
-  const said: string[] = [];
-  const held = new Set<string>();
-  for (const hold of holds) {
-    const keys = hold.heists.filter((key) => ticked.has(key));
-    if (keys.length === 0) continue;
-    keys.forEach((key) => held.add(key));
-    const words = holdWords(hold, questions.find((card) => card.key === hold.key)?.card.question ?? hold.key, titles);
-    said.push(`${words.lead} ${words.why}`);
-  }
-  for (const limit of limits) {
-    const keys = limit.heists.filter((key) => ticked.has(key));
-    if (keys.length === 0) continue;
-    keys.forEach((key) => held.add(key));
-    said.push(limit.words);
-  }
-  const order = [...titles.keys()].filter((key) => held.has(key));
-  const rest = held.size > 0 && held.size < ticked.size ? ` Untick ${joinNames(order.map((key) => titles.get(key) ?? key))} to approve the rest now.` : '';
-  return { sentence: `${said.join(' ')}${rest}`, held: order };
-}
-
 /** Together, more than intake takes in one approval. */
-const APPROVAL_TOO_LARGE = 'Together the heists carry more of the plan than GC hands over in one approval: approve them in parts.';
+const APPROVAL_TOO_LARGE = BUILD_REFUSAL_WORDS.approvalTooLarge();
 
 /** What a version's approval is measured with: the workflow every
  * proposal names, and the repository's path (null while the plan has
@@ -417,7 +367,7 @@ interface Effect {
 const PREVIEW_TIMEOUT_MS = 60_000;
 
 function overtaken(planName: string): BuildHandoffError {
-  return new BuildHandoffError('build_overtaken', `Another approval of ${planName} went through a moment ago: read the plan again, then approve what is left.`);
+  return new BuildHandoffError('build_overtaken', BUILD_REFUSAL_WORDS.overtaken(planName));
 }
 
 export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
@@ -427,7 +377,7 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
 
   function handedOf(item: PlanHandOver): Handed {
     const row = options.pipeline.entry(item.entryId);
-    if (row === null) throw new BuildHandoffError('build_refused', `GC's record of this plan's build names an entry its queue does not have (${item.entryId.slice(0, 80)}), so it hands nothing over from this plan. Tell Gru.`, {}, 500);
+    if (row === null) throw new BuildHandoffError('build_refused', BUILD_REFUSAL_WORDS.entryMissing(item.entryId), {}, 500);
     const dead = row.state === 'failed' || row.state === 'cancelled' || ledger.getJob(row.jobId ?? item.entryId)?.status === 'binned';
     return { ...item, row, dead, started: !dead && (row.state === 'admitting' || row.state === 'admitted') };
   }
@@ -465,57 +415,57 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
     return found;
   }
 
+  /** Heists whose not-started entries wait on `item`'s, but `key` itself:
+   * an entry that started moves nothing. */
+  function movesOf(state: BuildState, item: Handed | undefined, key: string): readonly string[] {
+    return item === undefined || item.started ? [] : [...new Set(waitingOn(state, item.entryId).map((other) => other.key))].filter((other) => other !== key);
+  }
+
+  /** Each heist of the build plan against what was handed over: the view's
+   * heists, which the rules read too. */
+  function heistsOf(state: BuildState, build: BuildPlan, identities: ReadonlyMap<string, string>): readonly BuildHeistView[] {
+    return build.heists.map((heist): BuildHeistView => {
+      const current = state.current.get(heist.key);
+      return {
+        key: heist.key, title: heist.title, handover: handoverOf(state, identities, heist.key),
+        entry: current === undefined ? null : { id: current.entryId, state: current.row.state, job: current.row.jobId === null ? null : ledger.getJob(current.row.jobId)?.status ?? null },
+        moves: movesOf(state, current, heist.key),
+      };
+    });
+  }
+
+  /** The heists handed over that the build plan no longer has, alive. */
+  function droppedOf(state: BuildState, build: BuildPlan): readonly BuildDropped[] {
+    const inPlan = new Set(build.heists.map((heist) => heist.key));
+    return [...state.current.values()]
+      .filter((item) => item.key !== BLUEPRINT_FILE_HEIST && !inPlan.has(item.key) && !item.dead)
+      .map((item) => ({ key: item.key, title: item.title, entryId: item.entryId, started: item.started, moves: movesOf(state, item, item.key) }));
+  }
+
+  /** The rules' facts of a plan's build now, read from what its view says
+   * (`buildFactsOf`), as the page reads them. */
+  function factsOf(planId: string, state: BuildState, build: BuildPlan, identities: ReadonlyMap<string, string>, holds: readonly BuildHold[], limits: readonly BuildLimit[]): BuildFacts {
+    const read: BuildViewFacts = { heists: heistsOf(state, build, identities), dropped: droppedOf(state, build), holds, limits, approvals: ledger.listPlanBuildApprovals(planId) };
+    return buildFactsOf(build, read, true);
+  }
+
   /**
-   * What an approval of `keys`'s version does: the entries it cancels
-   * (ticked heists' and dropped heists' entries that have not started, and
-   * the not-started entries that wait on what goes again), and the heists
-   * it moves. A heist whose entry would wait on what never comes and that
-   * cannot move as it is (it reads otherwise now) is refused by name.
+   * What an approval does, as the rules decide it (`approvalEffect`),
+   * joined to the plan's entries: it cancels the not-started entries of
+   * each heist that goes again (ticked or moved), of each the plan dropped,
+   * and the copy's when the copy goes again. The rules' refusal, by name.
    */
-  function effectOf(state: BuildState, keys: readonly string[], titles: ReadonlyMap<string, string>, identities: ReadonlyMap<string, string>, ticked: ReadonlySet<string>, copyWanted: boolean): Effect {
-    const inPlan = new Set(keys);
+  function effectOf(state: BuildState, facts: BuildFacts, identities: ReadonlyMap<string, string>, ticked: ReadonlySet<string>, copyWanted: boolean): Effect {
     const copy = copyWanted && handoverOf(state, identities, BLUEPRINT_FILE_HEIST) !== 'handed-over';
-    const again = (key: string): boolean => ticked.has(key) || (key === BLUEPRINT_FILE_HEIST && copy);
-    const dropped = (key: string): boolean => key !== BLUEPRINT_FILE_HEIST && !inPlan.has(key);
-    const replace = new Set<Handed>();
-    // Entries that never come once this approval is the newest.
-    const gone = new Map<string, Handed>();
-    for (const item of state.handed) {
-      if (item.started) continue;
-      if (again(item.key)) {
-        if (waiting(item)) replace.add(item);
-        gone.set(item.entryId, item);
-      } else if (dropped(item.key) && waiting(item)) {
-        replace.add(item);
-        gone.set(item.entryId, item);
-      }
+    const decided = approvalEffect(facts, ticked, copy);
+    if (decided.refusal !== null) {
+      throw new BuildHandoffError(decided.refusal.code, decided.refusal.words, decided.refusal.heists.length === 0 ? {} : { heists: decided.refusal.heists });
     }
-    const moved = new Set<string>();
-    for (let grew = true; grew;) {
-      grew = false;
-      for (const item of state.handed) {
-        if (!waiting(item) || replace.has(item)) continue;
-        const on = item.prerequisites.map((id) => gone.get(id)).find((found) => found !== undefined);
-        if (on === undefined) continue;
-        if (state.current.get(item.key) === item && !dropped(item.key)) {
-          if (handoverOf(state, identities, item.key) !== 'handed-over') {
-            const name = titles.get(item.key) ?? item.title;
-            throw new BuildHandoffError('build_selection',
-              `${name} waits on ${titles.get(on.key) ?? on.title}, which this approval ${dropped(on.key) ? 'cancels' : 'hands over again'}: tick ${name} too, so it waits on what the plan says now.`,
-              { heists: [item.key] });
-          }
-          moved.add(item.key);
-        }
-        replace.add(item);
-        gone.set(item.entryId, item);
-        grew = true;
-      }
-    }
-    const inOrder = (set: ReadonlySet<string>): string[] => keys.filter((key) => set.has(key));
+    const goes = new Set([...decided.going, ...decided.cancels, ...(copy ? [BLUEPRINT_FILE_HEIST] : [])]);
     return {
-      ticked: inOrder(ticked), moved: inOrder(moved),
-      selection: [...inOrder(new Set([...ticked, ...moved])), ...(copy ? [BLUEPRINT_FILE_HEIST] : [])],
-      copy, replace: [...replace],
+      ticked: decided.ticked, moved: decided.moved,
+      selection: [...decided.going, ...(copy ? [BLUEPRINT_FILE_HEIST] : [])],
+      copy, replace: state.handed.filter((item) => waiting(item) && goes.has(item.key)),
     };
   }
   /** What the plan keeps after an approval, oldest first: by heist, the
@@ -552,8 +502,8 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
   function startingNow(state: BuildState, keys: Iterable<string>, titles: ReadonlyMap<string, string>, revision: number): void {
     const starting = [...new Set(keys)].filter((key) => state.current.get(key)?.row.state === 'admitting');
     if (starting.length === 0) return;
-    const names = joinNames(starting.map((key) => (key === BLUEPRINT_FILE_HEIST ? BLUEPRINT_FILE_TITLE : titles.get(key) ?? state.current.get(key)!.title)));
-    throw new BuildHandoffError('build_stale', `GC is starting ${names} right now: look again in a moment.`, { heists: starting, revision, changes: [] });
+    const names = starting.map((key) => (key === BLUEPRINT_FILE_HEIST ? BLUEPRINT_FILE_TITLE : titles.get(key) ?? state.current.get(key)!.title));
+    throw new BuildHandoffError('build_stale', BUILD_REFUSAL_WORDS.starting(names), { heists: starting, revision, changes: [] });
   }
 
   function repoOf(planId: string): { readonly name: string; readonly path: string } | null {
@@ -586,22 +536,8 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
     const source = ledger.planBuildSource(planId, view.blueprint!.revision);
     const identities = planVersionIdentities(source);
     const state = stateOf(planId);
-    const keys = doc.build.heists.map((heist) => heist.key);
-    const inPlan = new Set(keys);
-    const heists = doc.build.heists.map((heist): BuildHeistView => {
-      const current = state.current.get(heist.key);
-      const handover = handoverOf(state, identities, heist.key);
-      return {
-        key: heist.key, title: heist.title, handover,
-        entry: current === undefined ? null : { id: current.entryId, state: current.row.state, job: current.row.jobId === null ? null : ledger.getJob(current.row.jobId)?.status ?? null },
-        moves: current === undefined || current.started ? [] : [...new Set(waitingOn(state, current.entryId).map((item) => item.key))].filter((key) => key !== heist.key),
-      };
-    });
-    const dropped = [...state.current.values()]
-      .filter((item) => item.key !== BLUEPRINT_FILE_HEIST && !inPlan.has(item.key) && !item.dead)
-      .map((item) => ({ key: item.key, title: item.title, entryId: item.entryId, started: item.started }));
     return {
-      ...base, limits: limitsOf(source, measureOf(planId)), heists, dropped,
+      ...base, limits: limitsOf(source, measureOf(planId)), heists: heistsOf(state, doc.build, identities), dropped: droppedOf(state, doc.build),
       blueprintFile: { path, current: handoverOf(state, identities, BLUEPRINT_FILE_HEIST) === 'handed-over' },
     };
   }
@@ -614,13 +550,11 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
     const view = ledger.getPlanView(planId);
     const latest = view.blueprint?.revision ?? 0;
     if (latest !== revision) {
-      throw new BuildHandoffError('build_stale', `Margo wrote version ${latest} a moment ago: read it, then approve it.`, { revision: latest, changes: [] });
+      throw new BuildHandoffError('build_stale', BUILD_REFUSAL_WORDS.newVersion(latest), { revision: latest, changes: [] });
     }
     const waiting = waitingNotes(view.notes);
     if (waiting.length > 0) {
-      const ids = joinNames(waiting.map((note) => note.id));
-      const which = waiting.length === 1 ? `your note ${ids} on ${notePartName(waiting[0]!.on.part, waiting[0]!.on.key)}` : `your notes ${ids}`;
-      throw new BuildHandoffError('build_not_ready', `Margo has not closed ${which} yet: approve once she has, so the plan you approve takes ${waiting.length === 1 ? 'it' : 'them'} in.`, { notes: waiting.map((note) => note.id) });
+      throw new BuildHandoffError('build_not_ready', BUILD_REFUSAL_WORDS.notesWaiting(waiting.map((note) => ({ id: note.id, on: notePartName(note.on.part, note.on.key) }))), { notes: waiting.map((note) => note.id) });
     }
   }
 
@@ -647,24 +581,15 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
   function cancel(planName: string, items: readonly Handed[], keys: readonly string[]): readonly { readonly key: string; readonly title: string; readonly entryId: string }[] {
     const place = (key: string): number => (key === BLUEPRINT_FILE_HEIST ? keys.length + 1 : keys.includes(key) ? keys.indexOf(key) : keys.length);
     return [...items].sort((left, right) => place(left.key) - place(right.key)).map((item) => {
-      options.pipeline.cancel(item.entryId, `A newer approval of the build plan for ${planName} replaced it before it started.`, { by: 'plan-room' });
+      options.pipeline.cancel(item.entryId, replacedWords(planName), { by: 'plan-room' });
       return { key: item.key, title: item.title, entryId: item.entryId };
     });
   }
-  /** The approval's words: the FEED row and the line in the plan's
-   * conversation, so an approval the owner did not make is seen. */
-  function approvalWords(planName: string, handed: readonly HandedOver[], cancelled: readonly { readonly key: string; readonly title: string }[], failedAgain: readonly string[]): string {
-    const lines = [`The build plan for ${planName} was approved.`];
-    const queued = queuedWords(handed.filter((item) => item.key !== BLUEPRINT_FILE_HEIST));
-    if (queued !== null) lines.push(queued);
-    if (handed.some((item) => item.key === BLUEPRINT_FILE_HEIST)) lines.push('A copy of the plan goes into the repository.');
-    if (failedAgain.length > 0) lines.push(`${joinNames(failedAgain)} ${failedAgain.length === 1 ? 'goes' : 'go'} again: the earlier hand-over failed or was cancelled.`);
-    const going = new Set(handed.map((item) => item.key));
-    const replaced = cancelled.filter((item) => going.has(item.key) && item.key !== BLUEPRINT_FILE_HEIST).map((item) => item.title);
-    const dropped = cancelled.filter((item) => !going.has(item.key) && item.key !== BLUEPRINT_FILE_HEIST).map((item) => item.title);
-    if (replaced.length > 0) lines.push(`${joinNames(replaced)} ${replaced.length === 1 ? 'replaces the one' : 'replace the ones'} handed over before, which had not started.`);
-    if (dropped.length > 0) lines.push(`${joinNames(dropped)} ${dropped.length === 1 ? 'is' : 'are'} no longer in the plan and ${dropped.length === 1 ? 'was' : 'were'} cancelled before ${dropped.length === 1 ? 'it' : 'they'} started.`);
-    return lines.join(' ');
+  /** The approval's words (the rules'): the FEED row and the line in the
+   * plan's conversation, so an approval the owner did not make is seen. */
+  function wordsOf(planName: string, handed: readonly HandedOver[], cancelled: readonly { readonly key: string; readonly title: string }[], failedAgain: readonly string[]): string {
+    const heists = handed.filter((item) => item.key !== BLUEPRINT_FILE_HEIST);
+    return approvalWords(planName, heists, heists.length < handed.length, cancelled.filter((item) => item.key !== BLUEPRINT_FILE_HEIST), failedAgain);
   }
   async function approve(planId: string, body: Readonly<Record<string, unknown>>): Promise<BuildApproved> {
     const input = parseBody(body);
@@ -685,7 +610,7 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
     if (busy === null) return;
     let name = 'a plan';
     try { name = ledger.getPlanView(busy).plan.name; } catch { /* the busy plan's name is a courtesy */ }
-    throw new BuildHandoffError('planner_working', `Margo is working on ${name} right now. Approve once she has finished, so the plan you approve is the one you read.`);
+    throw new BuildHandoffError('planner_working', BUILD_REFUSAL_WORDS.plannerWorking(name));
   }
 
   async function approveNow(planId: string, input: ApproveBody, seen: string | null): Promise<BuildApproved> {
@@ -693,9 +618,9 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
     const view = ledger.getPlanView(planId);
     const { plan } = view;
     if (plan.status === 'archived') throw new PlanError('plan_archived', `plan "${plan.name}" is archived and takes no more changes`);
-    if (plan.repo === null) throw new BuildHandoffError('build_no_repository', `${plan.name} has no repository yet, so its build can't start.`);
+    if (plan.repo === null) throw new BuildHandoffError('build_no_repository', BUILD_REFUSAL_WORDS.noRepository(plan.name));
     const repo = repoOf(planId);
-    if (repo === null) throw new BuildHandoffError('build_no_repository', `${plan.name}'s repository, ${plan.repo}, is not one GC manages now, so its build can't start.`);
+    if (repo === null) throw new BuildHandoffError('build_no_repository', BUILD_REFUSAL_WORDS.notManaged(plan.name, plan.repo));
     const state = stateOf(planId);
     const newest = state.newest;
     // The same approval again: the newest one, with the same version,
@@ -703,36 +628,34 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
     // went through already (even after Margo wrote a newer version).
     if (newest !== null && newest.approvalId === approvalIdOf(input, newest.after) && !state.handed.some((item) => item.approvalId === newest.approvalId && item.dead)) {
       const own = state.handed.filter((item) => item.approvalId === newest.approvalId);
-      return { approval: newest, handedOver: handedOver(own), cancelled: [], again: true, words: `This approval of ${plan.name} went through already: nothing is handed over twice.` };
+      return { approval: newest, handedOver: handedOver(own), cancelled: [], again: true, words: alreadyWords(plan.name) };
     }
     const same = newest !== null && newest.approvalId === approvalIdOf(input, newest.after);
     if (seen !== (newest?.approvalId ?? null)) throw overtaken(plan.name);
     const approvalId = approvalIdOf(input, newest?.approvalId ?? null);
-    if (newest !== null && newest.revision > input.revision) throw new BuildHandoffError('build_stale', 'You approved a newer version of this plan since. Open it again.', { revision: view.blueprint?.revision ?? input.revision, changes: [] });
+    if (newest !== null && newest.revision > input.revision) throw new BuildHandoffError('build_stale', BUILD_REFUSAL_WORDS.newerApproved(), { revision: view.blueprint?.revision ?? input.revision, changes: [] });
 
-    if (view.blueprint === null) throw new BuildHandoffError('build_not_ready', `${plan.name} has no Blueprint yet, so there is no build plan to approve.`);
+    if (view.blueprint === null) throw new BuildHandoffError('build_not_ready', BUILD_REFUSAL_WORDS.noBlueprint(plan.name));
     const latest = view.blueprint.revision;
-    if (input.revision > latest) throw new PlanError('plan_invalid', `${plan.name} has no version ${input.revision}: its newest is version ${latest}`);
+    if (input.revision > latest) throw new PlanError('plan_invalid', BUILD_REFUSAL_WORDS.noVersion(plan.name, input.revision, latest));
     if (input.revision < latest) {
       const read = ledger.getPlanBlueprint(planId, input.revision);
       const newestDoc = view.blueprint;
-      const changed = read.format === 2 && newestDoc.format === 2 ? changesBetween(read.document, newestDoc.document) : { words: 'the Blueprint changed', changes: [] };
-      throw new BuildHandoffError('build_stale',
-        `Margo wrote version ${latest} after version ${input.revision}, the one you read: ${changed.words}. Read version ${latest}, then approve it.`,
-        { revision: latest, changes: changed.changes });
+      const changed = read.format === 2 && newestDoc.format === 2 ? versionChanges(read.document, newestDoc.document) : { words: 'the Blueprint changed', changes: [] };
+      throw new BuildHandoffError('build_stale', BUILD_REFUSAL_WORDS.stale(input.revision, latest, changed.words), { revision: latest, changes: changed.changes });
     }
     const doc = view.blueprint.format === 2 ? view.blueprint.document : null;
-    if (doc?.shape !== 'agreed') throw new BuildHandoffError('build_not_ready', `Version ${latest} of ${plan.name} is still a draft: agree the Blueprint with Margo first, then approve its build plan.`);
+    if (doc?.shape !== 'agreed') throw new BuildHandoffError('build_not_ready', BUILD_REFUSAL_WORDS.draft(plan.name, latest));
     // An agreed version carries its build plan; one agreed before GC kept
     // build plans has none.
-    if (doc.build === null) throw new BuildHandoffError('build_not_ready', `Version ${latest} of ${plan.name} was agreed before Blueprints carried a build plan: ask Margo to write it again with one, then approve that.`);
+    if (doc.build === null) throw new BuildHandoffError('build_not_ready', BUILD_REFUSAL_WORDS.noBuildPlan(plan.name, latest));
     stillAsRead(planId, latest);
-    if (buildPlanSha256(doc.build) !== input.sha256) throw new BuildHandoffError('build_changed', `This is not the build plan of version ${latest} as GC keeps it: read it again, then approve what you see.`);
-    const heists = doc.build.heists;
-    const keys = heists.map((heist) => heist.key);
-    const titles = new Map(heists.map((heist) => [heist.key, heist.title]));
+    if (buildPlanSha256(doc.build) !== input.sha256) throw new BuildHandoffError('build_changed', BUILD_REFUSAL_WORDS.changed(latest));
+    const build = doc.build;
+    const keys = build.heists.map((heist) => heist.key);
+    const titles = new Map(build.heists.map((heist) => [heist.key, heist.title]));
     const unknown = input.selected.filter((key) => !titles.has(key));
-    if (unknown.length > 0) throw new PlanError('plan_invalid', `version ${latest}'s build plan has no heist ${unknown.map((key) => `"${key}"`).join(', ')}`);
+    if (unknown.length > 0) throw new PlanError('plan_invalid', BUILD_REFUSAL_WORDS.unknownHeists(latest, unknown));
 
     const source = ledger.planBuildSource(planId, latest);
     const identities = planVersionIdentities(source);
@@ -740,34 +663,27 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
     // The same approval sent again after some of its heists failed hands
     // those over again; the rest of it stands.
     const ticked = new Set(same ? input.selected.filter((key) => handover(key) !== 'handed-over') : input.selected);
-    const again = keys.filter((key) => ticked.has(key) && handover(key) === 'handed-over');
-    if (again.length > 0) {
-      throw new BuildHandoffError('build_selection', `${joinNames(again.map((key) => titles.get(key)!))} ${again.length === 1 ? 'is' : 'are'} already handed over as ${again.length === 1 ? 'it reads' : 'they read'} in this version: untick ${again.length === 1 ? 'it' : 'them'}.`, { heists: again });
-    }
-    const planned = effectOf(state, keys, titles, identities, ticked, input.blueprintFile);
-    const going = new Set([...planned.ticked, ...planned.moved]);
-    for (const heist of heists.filter((candidate) => going.has(candidate.key))) {
-      const missing = heist.after.filter((key) => !going.has(key) && handover(key) !== 'handed-over');
-      if (missing.length > 0) {
-        const names = joinNames(missing.map((key) => titles.get(key)!));
-        throw new BuildHandoffError('build_selection', `${heist.title} waits on ${names}: tick ${names} too, or approve ${missing.length === 1 ? 'it' : 'them'} first.`, { heists: missing });
-      }
-    }
     // What holds a heist back: an open question, or an answer given after
     // this version, that a step of the heists it holds rests on; or more of
     // the plan than a minion can read whole.
     const holds = buildHolds(doc, cardsOf(view.questions));
     const limits = limitsOf(source, { workflow: options.intake.workflow(), repoPath: repo.path });
-    const blocked = heldWords(holds, limits.filter((limit) => limit.kind !== 'blueprint' && limit.kind !== 'approval'), going, view.questions, titles);
+    // A ticked heist the pipeline is starting right now may go back to
+    // waiting: look again in a moment, before the rules call it started.
+    startingNow(state, ticked, titles, latest);
+    // The rules decide what the approval does, or refuse it by name: a
+    // heist handed over as it reads now, or started; one that would wait on
+    // what never comes; what a heist waits for left out; nothing to do.
+    const planned = effectOf(state, factsOf(planId, state, build, identities, holds, limits), identities, ticked, input.blueprintFile);
+    const going = new Set([...planned.ticked, ...planned.moved]);
+    const question = (key: string): string => view.questions.find((card) => card.key === key)?.card.question ?? key;
+    const blocked = heldRefusal(holds, limits.filter((limit) => limit.kind !== 'blueprint' && limit.kind !== 'approval'), going, question, titles);
     const copyLimit = planned.copy ? limits.find((limit) => limit.kind === 'blueprint') : undefined;
-    if (blocked.held.length > 0 || copyLimit !== undefined) {
-      throw new BuildHandoffError('build_held', [blocked.sentence, copyLimit === undefined ? '' : `${copyLimit.words} Untick the copy to approve without it.`].filter(Boolean).join(' '), {
+    if (blocked !== null || copyLimit !== undefined) {
+      throw new BuildHandoffError('build_held', [blocked?.words ?? '', copyLimit === undefined ? '' : BUILD_REFUSAL_WORDS.copyHeld(copyLimit.words)].filter(Boolean).join(' '), {
         holds: holds.filter((hold) => hold.heists.some((key) => going.has(key))).map((hold) => ({ ...hold, heists: hold.heists.filter((key) => going.has(key)) })),
         limits: limits.filter((limit) => limit.heists.some((key) => going.has(key)) || limit === copyLimit),
       });
-    }
-    if (planned.selection.length === 0 && planned.replace.length === 0) {
-      throw new BuildHandoffError('build_selection', 'There is nothing to approve: every heist is handed over as it reads in this version, and the repository\'s copy is current.');
     }
     const failedAgain = planned.ticked.filter((key) => handover(key) === 'failed').map((key) => titles.get(key)!);
     // Heists GC hands over again, and the copy: one the pipeline is starting
@@ -788,7 +704,7 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
         proposal = await within(options.intake.previewPlan({ repoPath: repo.path, intakeId, requestId: approvalId, source: { kind: 'plan', planId, revision: latest }, plan: planBuildIntakePlan(source, capture) }), plan.name);
       } catch (error) {
         if (error instanceof IntakeError && (error.code === 'intake_output_bounds' || error.code === 'intake_aggregate_bounds')) {
-          throw new BuildHandoffError('build_too_large', `${plan.name}'s plan is too large to hand to the minions in one piece: ask Margo to shorten the Blueprint.`);
+          throw new BuildHandoffError('build_too_large', BUILD_REFUSAL_WORDS.planTooLarge(plan.name));
         }
         throw refused(error);
       }
@@ -823,11 +739,19 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
         const now = stateOf(planId);
         if ((now.newest?.approvalId ?? null) !== (newest?.approvalId ?? null)) throw overtaken(plan.name);
         startingNow(now, [...handsOver, ...planned.replace.map((item) => item.key)], titles, latest);
-        const effect = effectOf(now, keys, titles, identities, ticked, input.blueprintFile);
+        let effect: Effect;
+        try {
+          effect = effectOf(now, factsOf(planId, now, build, identities, holds, limits), identities, ticked, input.blueprintFile);
+        } catch (error) {
+          // The rules took these ticks before the preview: what refuses them
+          // now moved in the queue meanwhile, as the owner did not read it.
+          if (!(error instanceof BuildHandoffError && error.code === 'build_selection')) throw error;
+          const heists = (error.details['heists'] as readonly string[] | undefined) ?? [];
+          throw new BuildHandoffError('build_stale', BUILD_REFUSAL_WORDS.queueMoved(heists.map((key) => titles.get(key) ?? key)), { heists, revision: latest, changes: [] });
+        }
         if (fingerprint(effect, acceptedOf(now, effect.replace)) !== fingerprint(planned, accepted)) {
           const moved = new Set([...planned.replace, ...effect.replace].filter((item) => !planned.replace.some((other) => other.entryId === item.entryId) || !effect.replace.some((other) => other.entryId === item.entryId)).map((item) => item.key));
-          const names = joinNames([...moved].map((key) => titles.get(key) ?? key));
-          throw new BuildHandoffError('build_stale', moved.size > 0 ? `${names} changed in the queue a moment ago: read the plan again, then approve.` : 'The queue changed a moment ago: read the plan again, then approve.', { heists: [...moved], revision: latest, changes: [] });
+          throw new BuildHandoffError('build_stale', BUILD_REFUSAL_WORDS.queueMoved([...moved].map((key) => titles.get(key) ?? key)), { heists: [...moved], revision: latest, changes: [] });
         }
         if (prepared !== null) options.approval.commitPlan(prepared);
         const cancelled = cancel(plan.name, planned.replace, keys);
@@ -837,7 +761,7 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
           handOvers: keptAfter(now, new Set(cancelled.map((item) => item.entryId)), added, inPlan),
         });
         const handed = handedOver(added, titles);
-        const words = approvalWords(plan.name, handed, cancelled.map((item) => ({ key: item.key, title: titles.get(item.key) ?? item.title })), failedAgain);
+        const words = wordsOf(plan.name, handed, cancelled.map((item) => ({ key: item.key, title: titles.get(item.key) ?? item.title })), failedAgain);
         ledger.recordPlanNotice(planId, words);
         options.notify({ id: `plan-build-approved-${planId}-${approvalId}`, title: words });
         return { approval, handedOver: handed, cancelled, again: false, words };
@@ -852,7 +776,7 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
   async function within<T>(work: Promise<T>, planName: string): Promise<T> {
     let timer: NodeJS.Timeout | undefined;
     const limit = new Promise<never>((_resolve, reject) => {
-      timer = setTimeout(() => reject(new BuildHandoffError('build_interrupted', `GC took too long to read ${planName}'s plan for the hand-over, and nothing changed: approve again.`)), options.previewTimeoutMs ?? PREVIEW_TIMEOUT_MS);
+      timer = setTimeout(() => reject(new BuildHandoffError('build_interrupted', BUILD_REFUSAL_WORDS.previewTooSlow(planName))), options.previewTimeoutMs ?? PREVIEW_TIMEOUT_MS);
     });
     try {
       return await Promise.race([work, limit]);
@@ -875,29 +799,12 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
   return { view, limits, approve, handedOverEntry };
 }
 
-/** What the pipeline made of the heists an approval queued, counted as
- * they are: "GC queued 5 heists: 2 can start now, 3 wait for others." Null
- * when it queued none. */
-function queuedWords(heists: readonly HandedOver[]): string | null {
-  if (heists.length === 0) return null;
-  const started = heists.filter((item) => item.state === 'admitting' || item.state === 'admitted').length;
-  const ready = heists.filter((item) => item.state === 'ready').length;
-  const waiting = heists.length - started - ready;
-  const one = heists.length === 1;
-  const parts = [
-    ...(started > 0 ? [one ? 'it has started' : `${started} ${started === 1 ? 'has' : 'have'} started`] : []),
-    ...(ready > 0 ? [one ? 'it can start now' : `${ready} can start now`] : []),
-    ...(waiting > 0 ? [one ? 'it waits for others' : `${waiting} ${waiting === 1 ? 'waits' : 'wait'} for others`] : []),
-  ];
-  return `GC queued ${heists.length} ${one ? 'heist' : 'heists'}: ${parts.join(', ')}.`;
-}
-
 /** A write of an approval's transaction that failed: all of it rolled
  * back, so the same approval goes through when it is sent again. */
 function interrupted(error: unknown, planName: string): unknown {
   if (error instanceof BuildHandoffError) return error;
   if (error instanceof PlanError && error.code === 'build_approved_since') return overtaken(planName);
-  return new BuildHandoffError('build_interrupted', 'GC was interrupted while handing the heists over, and nothing changed: approve again.', {}, undefined, error);
+  return new BuildHandoffError('build_interrupted', BUILD_REFUSAL_WORDS.interrupted(), {}, undefined, error);
 }
 
 /** An intake refusal: its words and status under one code. Anything else

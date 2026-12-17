@@ -102,6 +102,50 @@ export function heldHeists(holds: readonly Pick<BuildHold, 'reason' | 'heists'>[
   return out;
 }
 
+/** What GC's build view says that the rules read: the route reads its own
+ * view with it, and the page the view it receives, so both see the same
+ * facts. A handover is a word GC may one day add to. */
+export interface BuildViewFacts {
+  readonly heists: readonly {
+    readonly key: string;
+    readonly handover: string;
+    readonly entry: { readonly job: string | null; readonly version?: number } | null;
+    readonly moves: readonly string[];
+  }[];
+  readonly dropped: readonly { readonly key: string; readonly title: string; readonly started: boolean; readonly moves?: readonly string[] }[];
+  readonly holds: readonly Pick<BuildHold, 'reason' | 'heists'>[];
+  readonly limits: readonly { readonly kind: string; readonly heists: readonly string[] }[];
+  readonly approvals: readonly { readonly revision: number; readonly selected: readonly string[]; readonly moved: readonly string[] }[];
+}
+
+export function knownHandover(value: string): value is BuildHandover {
+  return (BUILD_HANDOVERS as readonly string[]).includes(value);
+}
+
+/**
+ * The rules' facts from a build view (`null` before it is read: every
+ * heist new). Holds and limits count only on the version GC builds from
+ * (`live`). A heist with a handover the page doesn't know has no tick and
+ * holds back what waits on it, as one that started does.
+ */
+export function buildFactsOf(build: BuildPlan, view: BuildViewFacts | null, live: boolean): BuildFacts {
+  if (view === null) return { build, standing: new Map(), dropped: [], held: new Map() };
+  const builtAs = (key: string, version: number | undefined): number | null =>
+    version ?? [...view.approvals].reverse().find((approval) => approval.selected.includes(key) || approval.moved.includes(key))?.revision ?? null;
+  const standing = new Map<string, HeistStanding>(view.heists.map((heist) => [heist.key, {
+    handover: knownHandover(heist.handover) ? heist.handover : 'started',
+    merged: heist.entry?.job === 'merged',
+    moves: heist.moves,
+    builtAs: builtAs(heist.key, heist.entry?.version),
+  }]));
+  return {
+    build,
+    standing,
+    dropped: view.dropped.map((heist) => ({ key: heist.key, title: heist.title, started: heist.started, moves: heist.moves ?? [] })),
+    held: live ? heldHeists(view.holds, view.limits) : new Map(),
+  };
+}
+
 function handoverOf(facts: BuildFacts, key: string): BuildHandover {
   return facts.standing.get(key)?.handover ?? 'new';
 }
@@ -428,15 +472,39 @@ export function isBodyRefusal(read: ApproveBody | BodyRefusal): read is BodyRefu
 export const BUILD_REFUSAL_WORDS = {
   plannerWorking: (planName: string): string => `Margo is working on ${planName} right now. Approve once she has finished, so the plan you approve is the one you read.`,
   noRepository: (planName: string): string => `${planName} has no repository yet, so its build can't start.`,
+  notManaged: (planName: string, repo: string): string => `${planName}'s repository, ${repo}, is not one GC manages now, so its build can't start.`,
+  noBlueprint: (planName: string): string => `${planName} has no Blueprint yet, so there is no build plan to approve.`,
   noVersion: (planName: string, revision: number, latest: number): string => `${planName} has no version ${revision}: its newest is version ${latest}`,
   stale: (revision: number, latest: number, changes: string): string => `Margo wrote version ${latest} after version ${revision}, the one you read: ${changes}. Read version ${latest}, then approve it.`,
+  /** A newer version written while the approval was being made. */
+  newVersion: (latest: number): string => `Margo wrote version ${latest} a moment ago: read it, then approve it.`,
+  newerApproved: (): string => 'You approved a newer version of this plan since. Open it again.',
   draft: (planName: string, latest: number): string => `Version ${latest} of ${planName} is still a draft: agree the Blueprint with Margo first, then approve its build plan.`,
+  noBuildPlan: (planName: string, latest: number): string => `Version ${latest} of ${planName} was agreed before Blueprints carried a build plan: ask Margo to write it again with one, then approve that.`,
+  /** While a note the owner sent waits for Margo (`build_not_ready`, `notes`). */
+  notesWaiting: (notes: readonly { readonly id: string; readonly on: string }[]): string => {
+    const ids = joinNames(notes.map((note) => note.id));
+    const which = notes.length === 1 ? `your note ${ids} on ${notes[0]!.on}` : `your notes ${ids}`;
+    return `${PLANNER} has not closed ${which} yet: approve once she has, so the plan you approve takes ${notes.length === 1 ? 'it' : 'them'} in.`;
+  },
   changed: (latest: number): string => `This is not the build plan of version ${latest} as GC keeps it: read it again, then approve what you see.`,
   unknownHeists: (latest: number, keys: readonly string[]): string => `version ${latest}'s build plan has no heist ${keys.map((key) => `"${key}"`).join(', ')}`,
+  /** The copy of the Blueprint is too long, after what else holds the approval. */
+  copyHeld: (words: string): string => `${words} Untick the copy to approve without it.`,
   overtaken: (planName: string): string => `Another approval of ${planName} went through a moment ago: read the plan again, then approve what is left.`,
   interrupted: (): string => 'GC was interrupted while handing the heists over, and nothing changed: approve again.',
   starting: (titles: readonly string[]): string => `GC is starting ${joinNames(titles)} right now: look again in a moment.`,
-  startedSince: (titles: readonly string[]): string => `${joinNames(titles)} ${titles.length === 1 ? 'is' : 'are'} already being built: read the plan again, then approve.`,
+  /** What the approval stood on in the queue changed while it was made. */
+  queueMoved: (titles: readonly string[]): string => (titles.length > 0
+    ? `${joinNames(titles)} changed in the queue a moment ago: read the plan again, then approve.`
+    : 'The queue changed a moment ago: read the plan again, then approve.'),
+  /** Intake's preview found the plan too long to hand over in one piece. */
+  planTooLarge: (planName: string): string => `${planName}'s plan is too large to hand to the minions in one piece: ask Margo to shorten the Blueprint.`,
+  /** More than intake takes in one approval: the `approval` limit's words too. */
+  approvalTooLarge: (): string => 'Together the heists carry more of the plan than GC hands over in one approval: approve them in parts.',
+  /** GC's record of the plan's build names an entry its queue doesn't have. */
+  entryMissing: (entryId: string): string => `GC's record of this plan's build names an entry its queue does not have (${entryId.slice(0, 80)}), so it hands nothing over from this plan. Tell Gru.`,
+  previewTooSlow: (planName: string): string => `GC took too long to read ${planName}'s plan for the hand-over, and nothing changed: approve again.`,
 } as const;
 
 /** What changed between the version the owner read and the newest, heist
@@ -534,14 +602,15 @@ function stable(value: unknown): string {
 /** The approval's words: the FEED row, the line in the plan's conversation
  * and the approval's answer. `handed`: the heists it queued, with the
  * pipeline's state (the copy of the Blueprint is not one); `cancelled`:
- * the entries it cancelled, those of heists it hands over again included. */
+ * the entries it cancelled, those of heists it hands over again included
+ * (the copy's is not one). An approval is one transaction: none is ever
+ * finished later. */
 export function approvalWords(
   planName: string,
   handed: readonly { readonly key: string; readonly state: string | null }[],
   copy: boolean,
   cancelled: readonly { readonly key: string; readonly title: string }[],
   failedAgain: readonly string[],
-  finished: boolean,
 ): string {
   const lines = [`The build plan for ${planName} was approved.`];
   const queued = queuedWords(handed);
@@ -553,8 +622,12 @@ export function approvalWords(
   const dropped = cancelled.filter((item) => !going.has(item.key)).map((item) => item.title);
   if (replaced.length > 0) lines.push(`${joinNames(replaced)} ${replaced.length === 1 ? 'replaces the one' : 'replace the ones'} handed over before, which had not started.`);
   if (dropped.length > 0) lines.push(`${joinNames(dropped)} ${dropped.length === 1 ? 'is' : 'are'} no longer in the plan and ${dropped.length === 1 ? 'was' : 'were'} cancelled before ${dropped.length === 1 ? 'it' : 'they'} started.`);
-  if (finished) lines.push('GC finished handing it over after an interruption.');
   return lines.join(' ');
+}
+
+/** Why GC cancelled an entry an approval replaced, on the entry. */
+export function replacedWords(planName: string): string {
+  return `A newer approval of the build plan for ${planName} replaced it before it started.`;
 }
 
 /** The answer to the same approval sent again once it went through. */
