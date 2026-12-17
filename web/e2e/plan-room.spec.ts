@@ -134,6 +134,32 @@ test('BUILD → PLAN: start a plan, her reply streams in, the Blueprint renders,
   await expect(page.locator('#board-view')).toBeVisible();
 });
 
+test('the Start a plan card is centered while no plan exists, and keeps the panes\' left edge when opened above a shown plan', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await pair(page);
+  await page.goto('/plan');
+  const form = page.locator('#plan-new-form');
+  await expect(form).toBeVisible();
+  const empty = await page.evaluate(() => {
+    const rect = (selector: string) => document.querySelector(selector)!.getBoundingClientRect();
+    const formBox = rect('#plan-new-form');
+    const room = rect('#plan-room');
+    return { formCenter: (formBox.left + formBox.right) / 2, roomCenter: (room.left + room.right) / 2, formWidth: formBox.width };
+  });
+  expect(Math.abs(empty.formCenter - empty.roomCenter)).toBeLessThanOrEqual(1);
+  expect(empty.formWidth).toBeGreaterThanOrEqual(540);
+  expect(empty.formWidth).toBeLessThanOrEqual(560);
+
+  await startPlan(page, 'Pantry Pal');
+  await page.locator('#plan-new').click();
+  await expect(form).toBeVisible();
+  const above = await page.evaluate(() => {
+    const rect = (selector: string) => document.querySelector(selector)!.getBoundingClientRect();
+    return { formLeft: rect('#plan-new-form').left, panesLeft: rect('.plan-room__panes').left };
+  });
+  expect(Math.abs(above.formLeft - above.panesLeft)).toBeLessThanOrEqual(1);
+});
+
 test('a turn that fails says so and leaves the message owed; asking again gets her reply', async ({ page }) => {
   await pair(page);
   await page.goto('/plan');
