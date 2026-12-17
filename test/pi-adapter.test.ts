@@ -1041,6 +1041,17 @@ describe('PiRuntime over the stub model (offline SDK round-trip)', () => {
     }
   });
 
+  it('refuses a policy that asks for web search loudly: Pi has none', async () => {
+    const fx = await fixture();
+    try {
+      await expect(fx.runtime.spawn('perkins', {
+        isolatedReview: { systemPrompt: 'isolated policy', tools: [], webSearch: true },
+      })).rejects.toThrowError(/pi has no web search/u);
+    } finally {
+      await fx.runtime.dispose();
+    }
+  });
+
   it('runs a whole-PR Perkins lead through the production registry and real Pi adapter', async () => {
     let leadTurns = 0;
     const harvested: Array<{

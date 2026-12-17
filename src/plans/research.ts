@@ -125,6 +125,9 @@ export interface PlanResearchRun {
 export interface ResearchPage extends ResearchSource {
   /** The address the researcher asked for, before any redirect. */
   readonly asked: string;
+  /** Other addresses the researcher asked for that ended on this same page
+   * (a redirect, or a second address for it): every one a fact may name. */
+  readonly alsoAsked?: readonly string[];
   readonly text: string;
 }
 
@@ -191,7 +194,7 @@ export function checkResearch(input: unknown, pages: readonly ResearchPage[]): R
       else if (says.length > RESEARCH_FACT_SAYS_MAX_CHARS) problems.push(`${at}: says is ${says.length} characters; keep it to ${RESEARCH_FACT_SAYS_MAX_CHARS}`);
       else if (wrong !== null) problems.push(`${at}: says ${wrong}`);
       const url = typeof item['url'] === 'string' ? item['url'].trim() : '';
-      const page = pages.find((candidate) => candidate.url === url || candidate.asked === url);
+      const page = pages.find((candidate) => candidate.url === url || candidate.asked === url || (candidate.alsoAsked ?? []).includes(url));
       if (page === undefined) {
         problems.push(`${at}: ${url === '' ? 'url must name' : `"${url.slice(0, 200)}" is not`} a page you read with fetch_page; a fact stands on a page GC read for you`);
         return;
@@ -302,7 +305,7 @@ export function researchHintSource(
     for (const step of document.flow?.steps ?? []) {
       pieces.push(step.title, step.sub ?? '', step.what ?? '', ...step.branches.map((branch) => branch.label));
     }
-    for (const name of capitalised(document.sections.who)) names.push(name);
+    for (const name of whoNames(document.sections.who)) names.push(name);
   }
   for (const question of questions) {
     pieces.push(question.card.question, question.card.context, question.card.keep ?? '', question.card.recommendation ?? '', question.note ?? '');
@@ -312,7 +315,7 @@ export function researchHintSource(
   return {
     names: names.filter((name) => {
       const key = name.toLocaleLowerCase();
-      if (name.trim().length < 2 || seen.has(key) || GENERIC_PEOPLE.has(key)) return false;
+      if (name.trim() === '' || seen.has(key) || GENERIC_PEOPLE.has(key) || COMMON_WORDS.has(key)) return false;
       seen.add(key);
       return true;
     }),
@@ -323,6 +326,7 @@ export function researchHintSource(
 const GENERIC_PEOPLE = new Set(['you', 'your partner', 'the user', 'the app', 'anyone', 'someone', 'people']);
 
 const COMMON_WORDS = new Set([
+  'a', 'an', 'as', 'at', 'by', 'i', 'in', 'of', 'on', 'or', 'to', 'up', 'if', 'so', 'my', 'me', 'him',
   'the', 'this', 'that', 'these', 'those', 'what', 'when', 'where', 'which', 'while', 'who', 'whom', 'whose', 'why', 'how',
   'and', 'but', 'for', 'nor', 'not', 'yet', 'with', 'without', 'from', 'into', 'onto', 'over', 'under', 'about', 'after',
   'before', 'between', 'through', 'during', 'since', 'until', 'unless', 'because', 'although', 'though', 'while', 'then',
@@ -346,6 +350,25 @@ function capitalised(text: string): readonly string[] {
   return found;
 }
 
+/** People the "Who it is for" section names, in any script or case: its
+ * capitalised Latin words, and the first word of every clause (split on
+ * punctuation and conjunctions), minus stop words and generic people. */
+function whoNames(who: string): readonly string[] {
+  const names = new Set<string>(capitalised(who));
+  const clauses = who.split(/[.,;:!?/\\|()[\]{}"“”‘’<>、。，；：！？・]+/u)
+    .flatMap((part) => part.split(/\s+(?:and|or|with|plus|et|und|y|e|と|や)\s+|\s*[&+]\s*/iu));
+  for (const clause of clauses) {
+    const first = clause.trim().split(/\s+/u)[0];
+    if (first === undefined) continue;
+    const token = first.replace(/['’]s$/iu, '').replace(/[.,;:!?、。，；：！？・]+$/u, '');
+    if (token === '') continue;
+    const key = token.toLocaleLowerCase();
+    if (COMMON_WORDS.has(key) || GENERIC_PEOPLE.has(key)) continue;
+    names.add(token);
+  }
+  return [...names];
+}
+
 function hasPhrase(text: string, phrase: string): boolean {
   const needle = phrase.trim();
   if (needle === '') return false;
@@ -353,10 +376,13 @@ function hasPhrase(text: string, phrase: string): boolean {
   return new RegExp(`(^|[^\\p{L}\\p{N}])${escaped}($|[^\\p{L}\\p{N}])`, 'iu').test(text);
 }
 
-function hasExactWord(text: string, word: string): boolean {
-  const escaped = word.trim().replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
-  if (escaped === '') return false;
-  return new RegExp(`(^|[^\\p{L}\\p{N}])${escaped}($|[^\\p{L}\\p{N}])`, 'u').test(text);
+/** A name in a question, in any script: Latin names on word boundaries,
+ * caseless scripts anywhere in the text (田中さんは…). */
+function mentionsName(text: string, name: string): boolean {
+  const needle = name.trim();
+  if (needle === '') return false;
+  if (/^[\p{Script=Latin}\p{N}\s'’-]+$/u.test(needle)) return hasPhrase(text, needle);
+  return text.toLocaleLowerCase().includes(needle.toLocaleLowerCase());
 }
 
 const ADDRESS_PATTERNS: readonly { readonly pattern: RegExp; readonly street?: boolean }[] = [
@@ -375,29 +401,19 @@ export function researchQuestionHints(question: string, planName: string, source
   const text = question.trim();
   if (text === '') return hints;
   const name = planName.trim();
-  const named = name.length >= 2 && hasPhrase(text, name);
+  const named = name !== '' && mentionsName(text, name);
   if (named) hints.push({ kind: 'plan-name', found: name });
   const seen = new Set<string>([name.toLocaleLowerCase()]);
   // The plan's own name is one hint, not each of its words as a person.
-  const rest = named ? text.replace(new RegExp(name.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&'), 'giu'), ' ') : text;
+  const escapedName = name.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
+  const rest = named
+    ? text.replace(new RegExp(`(?<![\\p{L}\\p{N}])${escapedName}(?![\\p{L}\\p{N}])`, 'giu'), ' ')
+    : text;
   for (const candidate of source.names) {
     const key = candidate.toLocaleLowerCase();
-    if (seen.has(key) || !hasPhrase(rest, candidate)) continue;
+    if (seen.has(key) || !mentionsName(rest, candidate)) continue;
     seen.add(key);
     hints.push({ kind: 'person', found: candidate });
-  }
-  for (const match of rest.matchAll(/\b[\p{Lu}][\p{L}\p{M}'’-]{2,}\b/gu)) {
-    const word = match[0];
-    const key = word.toLocaleLowerCase();
-    const at = match.index ?? 0;
-    const before = rest.slice(0, at).trimEnd();
-    const previous = before.at(-1);
-    // A capital at the start of a sentence or after a colon is the sentence
-    // speaking, not a name: emails and "Is this true: Within…" stay quiet.
-    if (at === 0 || previous === undefined || /[.!?:;]/u.test(previous)) continue;
-    if (seen.has(key) || COMMON_WORDS.has(key) || !hasExactWord(source.text, word)) continue;
-    seen.add(key);
-    hints.push({ kind: 'person', found: word });
   }
   for (const { pattern } of ADDRESS_PATTERNS) {
     const found = pattern.exec(text)?.[0];

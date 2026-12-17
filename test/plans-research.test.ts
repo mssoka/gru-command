@@ -10,6 +10,7 @@ import { parseBlueprintDocument } from '../src/plans/blueprint-doc.js';
 import { PageRefusal, type FetchedPage } from '../src/plans/fetch-page.js';
 import {
   createPlanHelpers,
+  limitResetWords,
   readResearchQueries,
   RESEARCH_SYSTEM_PROMPT,
   researchPageTool,
@@ -132,6 +133,36 @@ describe('Research model (#693)', () => {
     expect(researchQuestionHints('What do apps at 12 Market Street charge?', 'Pantry Pal', source))
       .toEqual([{ kind: 'address', found: '12 Market Street' }]);
     expect(researchQuestionHints('What do shared list apps cost?', 'Pantry Pal', source)).toEqual([]);
+  });
+
+  it('hints at names in any script or case and a one-character plan name, and not at ordinary plan words', () => {
+    const doc = parseBlueprintDocument({
+      sections: {
+        what: 'Shops charge for a shared list. Nobody buys a double. Within a minute is fast enough.',
+        who: '田中さん and priya share a kitchen.',
+        done: 'Ticking off works with no signal.',
+        scope: 'The list.',
+      },
+      requirements: [{ id: 'R1', text: 'Ticking off works with no signal.' }],
+      assumptions: [],
+      ideas: [],
+    }, { previous: null, cards: [], openNotes: [] });
+    const source = researchHintSource(doc);
+    expect(source.names).toEqual(expect.arrayContaining(['田中さん', 'priya']));
+    expect(researchQuestionHints('田中さんは何を必要としていますか？', 'Pantry Pal', source)).toEqual([{ kind: 'person', found: '田中さん' }]);
+    expect(researchQuestionHints('What does priya need from a shared list?', 'Pantry Pal', source)).toEqual([{ kind: 'person', found: 'priya' }]);
+    expect(researchQuestionHints('What does X cost?', 'X', source)).toEqual([{ kind: 'plan-name', found: 'X' }]);
+    // Ordinary plan words at sentence starts or in requirements are not people.
+    for (const question of ['Do Shops charge for a shared list?', 'What does Ticking off need?', 'What happens when Nobody buys a double?', 'Is this true: Within a minute is fast enough?']) {
+      expect(researchQuestionHints(question, 'Pantry Pal', source), question).toEqual([]);
+    }
+  });
+
+  it('keeps a usage limit\'s reset time and strips the wire\'s technical tail', () => {
+    expect(limitResetWords('resets Dec 22 at 7pm (Europe/Dublin) (HTTP 429, rate_limit)')).toBe('resets Dec 22 at 7pm (Europe/Dublin)');
+    expect(limitResetWords("You've hit your limit · resets 4pm (UTC)")).toBe('resets 4pm (UTC)');
+    expect(limitResetWords('429 rate_limit error, try again in 5 minutes')).toBe('try again in 5 minutes');
+    expect(limitResetWords('socket hang up')).toBeNull();
   });
 
   it('checks a submission against the pages GC read, refusing each problem by name', () => {
@@ -480,6 +511,34 @@ describe('Research runner (#693)', () => {
     facts: [{ says: 'It costs five dollars a month.', quote: 'costs five dollars a month', source: SOURCE }],
     options: [{ label: 'Charge for one shared plan', why: 'Matches what the market charges.' }],
   };
+
+  it('keeps every asked address of a redirected page, so a fact may cite the second address asked', async () => {
+    const asked: string[] = [];
+    const f = fixture({
+      steps: [
+        { tool: 'fetch', input: { url: 'https://a.test/' } },
+        { tool: 'fetch', input: { url: 'https://c.test/' } },
+        { tool: 'submit', input: {
+          found: 'enough', answer: 'A page says so.',
+          facts: [{ says: 'It costs five dollars.', quote: 'The shared plan costs five dollars a month.', url: 'https://c.test/' }],
+          options: [],
+        } },
+      ],
+    }, {
+      fetchPage: async (address) => {
+        asked.push(address);
+        return { url: 'https://b.test/pricing', site: 'b.test', title: 'Pricing', text: 'The shared plan costs five dollars a month.', cut: false };
+      },
+    });
+    f.start('What does it cost?');
+    await f.helpers.idle();
+    const run = f.run();
+    expect(asked).toEqual(['https://a.test/', 'https://c.test/']);
+    expect(run).toMatchObject({ state: 'done' });
+    expect(run.pages).toEqual([{ url: 'https://b.test/pricing', site: 'b.test', title: 'Pricing' }]);
+    expect(run.result?.facts[0]?.source).toEqual({ url: 'https://b.test/pricing', site: 'b.test', title: 'Pricing' });
+    expect(f.spawned[0]!.replies[2]).toContain('GC has your answer: 1 fact.');
+  });
 
   it('reads pages through fetch_page, checks every fact, records the sources and what it searched, with nothing of the plan shown', async () => {
     const f = fixture({

@@ -245,5 +245,59 @@ describe('fetch_page (#693)', () => {
   it('gives text with no control, invisible or text-direction character, and a page\'s words without its markup', () => {
     expect(cleanText('One​ list‮ here\u0007.\r\n\r\n\r\n\tTwo  phones  sync. Three')).toBe('One list here.\n\nTwo phones sync.\nThree');
     expect(htmlText('<title>A <b>bold</b> &#x41;&#66; &unknown;</title><p>x &lt;y&gt; &#0; &#xD800;</p>')).toEqual({ title: 'A bold AB &unknown;', text: 'x <y>' });
+    // Closed and unclosed dropped tags and comments in one linear pass.
+    expect(htmlText('<script>ignored</script><p>kept</p><style>x{}</style><!-- hidden -->')).toEqual({ title: null, text: 'kept' });
+    expect(htmlText('<script>ignored to the end').text).toBe('');
+    expect(htmlText('<p>before<!-- unclosed').text).toBe('before');
+  });
+
+  it('parses an HTML storm in linear time, never blocking for long, and refuses at the whole deadline', async () => {
+    const storms = ['<!--'.repeat(50_000), '<'.repeat(200_000), '<script>'.repeat(25_000), '<a'.repeat(100_000)];
+    for (const storm of storms) {
+      const started = Date.now();
+      htmlText(storm);
+      expect(Date.now() - started, `storm ${storm.slice(0, 8)}`).toBeLessThan(500);
+    }
+    // 200 KB of unclosed comments through fetchPage finishes fast and holds
+    // nothing; 2 MB of '<' cannot finish by a short deadline and is refused at it.
+    const commentPort = await standIn((_req, res) => {
+      res.writeHead(200, { 'content-type': 'text/html' });
+      res.end('<!--'.repeat(50_000));
+    });
+    const started = Date.now();
+    const page = await fetchPage('http://site.test/', options(commentPort, { ms: 200 }));
+    expect([Date.now() - started < 1_000, page.text]).toEqual([true, '']);
+    const stormPort = await standIn((_req, res) => {
+      setTimeout(() => {
+        res.writeHead(200, { 'content-type': 'text/html' });
+        res.end('<'.repeat(2_000_000));
+      }, 150);
+    });
+    const slow = Date.now();
+    expect(await refusal(fetchPage('http://site.test/', options(stormPort, { ms: 200 })))).toEqual([
+      'time', 'the page took longer than 200 ms, every redirect and read together',
+    ]);
+    expect(Date.now() - slow).toBeLessThan(1_500);
+  });
+
+  it('times DNS resolution within the whole request: a slow or never-settling resolver is refused at the deadline', async () => {
+    const port = await standIn((_req, res) => res.end('never'));
+    const slow = options(port, {
+      ms: 300,
+      resolve: async () => new Promise<readonly string[]>((resolve) => setTimeout(() => resolve(['93.184.216.34']), 1_500)),
+    });
+    const started = Date.now();
+    expect(await refusal(fetchPage('http://site.test/', slow))).toEqual([
+      'time', 'the page took longer than 300 ms, every redirect and read together',
+    ]);
+    expect(Date.now() - started < 1_000).toBe(true);
+    expect(slow.dialed).toEqual([]);
+    const never = options(port, { ms: 200, resolve: () => new Promise<readonly string[]>(() => undefined) });
+    const hanging = Date.now();
+    expect(await refusal(fetchPage('http://site.test/', never))).toEqual([
+      'time', 'the page took longer than 200 ms, every redirect and read together',
+    ]);
+    expect(Date.now() - hanging < 1_000).toBe(true);
+    expect(never.dialed).toEqual([]);
   });
 });

@@ -147,9 +147,23 @@ function bare(hostname: string): string {
   return hostname.startsWith('[') && hostname.endsWith(']') ? hostname.slice(1, -1) : hostname;
 }
 
+/** Resolve a name, never longer than the whole request may take: a DNS
+ * lookup that hangs or answers late is refused at the deadline, not after it. */
+function raceWithSignal<T>(work: Promise<T>, signal: AbortSignal, timedOut: () => PageRefusal): Promise<T> {
+  if (signal.aborted) return Promise.reject(timedOut());
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = (): void => { reject(timedOut()); };
+    signal.addEventListener('abort', onAbort, { once: true });
+    work.then(
+      (value) => { signal.removeEventListener('abort', onAbort); resolve(value); },
+      (error: unknown) => { signal.removeEventListener('abort', onAbort); reject(error); },
+    );
+  });
+}
+
 /** The address GC checks and will connect to, for an address the
  * researcher or a redirect gave. */
-async function checkedTarget(url: URL, options: FetchPageOptions): Promise<{ readonly address: string; readonly port: number }> {
+async function checkedTarget(url: URL, options: FetchPageOptions, signal: AbortSignal, timedOut: () => PageRefusal): Promise<{ readonly address: string; readonly port: number }> {
   if (url.protocol !== 'http:' && url.protocol !== 'https:') {
     throw new PageRefusal('address', `GC reads http and https pages only, not ${url.protocol.replace(/:$/u, '')}`);
   }
@@ -164,8 +178,9 @@ async function checkedTarget(url: URL, options: FetchPageOptions): Promise<{ rea
   if (literal) addresses = [host];
   else {
     try {
-      addresses = await (options.resolve ?? systemResolve)(host);
+      addresses = await raceWithSignal((options.resolve ?? systemResolve)(host), signal, timedOut);
     } catch (error) {
+      if (error instanceof PageRefusal) throw error;
       throw new PageRefusal('network', `no site answers to ${host}: ${errorWords(error)}`);
     }
     if (addresses.length === 0) throw new PageRefusal('network', `no site answers to ${host}`);
@@ -257,10 +272,14 @@ async function body(response: IncomingMessage, maxBytes: number, signal: AbortSi
 /** Reads one page: see the module's comment for what it holds to. */
 export async function fetchPage(address: string, options: FetchPageOptions = {}): Promise<FetchedPage> {
   const ms = options.ms ?? FETCH_PAGE_MS;
+  const startedAt = Date.now();
   const timeout = AbortSignal.timeout(ms);
   const signal = options.signal === undefined ? timeout : AbortSignal.any([options.signal, timeout]);
   const limit = ms >= 1000 ? `${Math.round(ms / 1000)} seconds` : `${ms} ms`;
   const timedOut = (): PageRefusal => new PageRefusal('time', `the page took longer than ${limit}, every redirect and read together`);
+  // Parsing is synchronous: a timeout's timer cannot run while it works, so
+  // the wall clock after it is what holds the whole read to its deadline.
+  const late = (): boolean => signal.aborted || Date.now() - startedAt >= ms;
   if (address.length > FETCH_PAGE_URL_MAX_CHARS) throw new PageRefusal('address', `an address is ${FETCH_PAGE_URL_MAX_CHARS} characters at most`);
   let url: URL;
   try {
@@ -270,8 +289,8 @@ export async function fetchPage(address: string, options: FetchPageOptions = {})
   }
   try {
     for (let hop = 0; ; hop += 1) {
-      const target = await checkedTarget(url, options);
-      if (signal.aborted) throw timedOut();
+      const target = await checkedTarget(url, options, signal, timedOut);
+      if (late()) throw timedOut();
       let response: IncomingMessage;
       try {
         response = await ask(url, target, options, signal);
@@ -307,9 +326,11 @@ export async function fetchPage(address: string, options: FetchPageOptions = {})
         if (error instanceof PageRefusal) throw error;
         throw new PageRefusal('network', `GC could not read the page: ${errorWords(error)}`);
       }
-      if (signal.aborted) throw timedOut();
+      if (late()) throw timedOut();
       const decoded = decode(read.bytes, String(response.headers['content-type'] ?? ''));
+      if (late()) throw timedOut();
       const page = type === 'text/plain' ? { title: null, text: cleanText(decoded) } : htmlText(decoded);
+      if (late()) throw timedOut();
       const maxChars = options.maxChars ?? FETCH_PAGE_MAX_CHARS;
       const clipped = page.text.length > maxChars;
       return {
@@ -371,16 +392,143 @@ export function cleanText(text: string): string {
   return visible.split('\n').map((line) => line.replace(/[^\S\n]+/gu, ' ').trim()).join('\n').replace(/\n{3,}/gu, '\n\n').trim();
 }
 
-const DROPPED = ['head', 'title', 'script', 'style', 'noscript', 'template', 'svg', 'math', 'iframe', 'object', 'canvas'];
-const BREAKS = /<\/?(?:br|p|div|li|h[1-6]|tr|td|th|section|article|header|footer|nav|aside|main|blockquote|pre|ul|ol|table|dl|dt|dd|hr|figure|figcaption|form|details|summary)\b[^>]*>/giu;
+const DROPPED = new Set(['title', 'script', 'style', 'noscript', 'template', 'svg', 'math', 'iframe', 'object', 'canvas']);
+const BREAK_TAGS = new Set([
+  'br', 'p', 'div', 'li', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'tr', 'td', 'th', 'section', 'article', 'header', 'footer',
+  'nav', 'aside', 'main', 'blockquote', 'pre', 'ul', 'ol', 'table', 'dl', 'dt', 'dd', 'hr', 'figure', 'figcaption', 'form',
+  'details', 'summary',
+]);
+
+function asciiLowerCode(code: number): number {
+  return code >= 65 && code <= 90 ? code + 32 : code;
+}
+
+/** `needleLower` in `text`, ASCII case-insensitive, in one pass. */
+function indexOfAsciiCI(text: string, needleLower: string, from: number): number {
+  const length = needleLower.length;
+  if (length === 0) return from;
+  const first = needleLower.charCodeAt(0);
+  const max = text.length - length;
+  for (let at = from; at <= max; at += 1) {
+    if (asciiLowerCode(text.charCodeAt(at)) !== first) continue;
+    let offset = 1;
+    while (offset < length && asciiLowerCode(text.charCodeAt(at + offset)) === needleLower.charCodeAt(offset)) offset += 1;
+    if (offset === length) return at;
+  }
+  return -1;
+}
+
+/** The next `>`, as long as no `<` starts another tag first; -1 when this
+ * `<` was not a tag at all. Linear, and never scans a whole page per `<`. */
+function tagEnd(html: string, from: number): number {
+  for (let at = from; at < html.length; at += 1) {
+    const code = html.charCodeAt(at);
+    if (code === 62) return at;
+    if (code === 60) return -1;
+  }
+  return -1;
+}
+
+/** The matching close tag of `name`, or null: the first `</name` whose end is
+ * `>` (or white space then `>`), searching forward once. */
+function closingTag(html: string, name: string, from: number): { readonly start: number; readonly end: number } | null {
+  const needle = `</${name}`;
+  let at = from;
+  for (;;) {
+    const found = indexOfAsciiCI(html, needle, at);
+    if (found === -1) return null;
+    const after = found + needle.length;
+    if (html[after] === '>') return { start: found, end: after + 1 };
+    if (/\s/u.test(html[after] ?? '')) {
+      const gt = tagEnd(html, after + 1);
+      if (gt !== -1) return { start: found, end: gt + 1 };
+    }
+    at = found + 2;
+  }
+}
+
+function stripTags(text: string): string {
+  let out = '';
+  let at = 0;
+  while (at < text.length) {
+    const lt = text.indexOf('<', at);
+    if (lt === -1) { out += text.slice(at); break; }
+    out += text.slice(at, lt);
+    const gt = tagEnd(text, lt + 1);
+    if (gt === -1) { out += '<'; at = lt + 1; continue; }
+    out += ' ';
+    at = gt + 1;
+  }
+  return out;
+}
 
 /** A web page's title and text: what a person reading it sees, without
- * its scripts, styles and markup. */
+ * its scripts, styles and markup. A single forward scan: no regex backtracks,
+ * so a public page (or a hostile one) never holds GC's event loop. */
 export function htmlText(html: string): { readonly title: string | null; readonly text: string } {
-  const titleWords = /<title\b[^>]*>([\s\S]*?)<\/title\s*>/iu.exec(html)?.[1];
-  const title = titleWords === undefined ? null : cleanText(entities(titleWords.replace(/<[^>]*>/gu, ' '))).replace(/\n+/gu, ' ').slice(0, 200) || null;
-  let text = html.replace(/<!--[\s\S]*?-->/gu, ' ');
-  for (const tag of DROPPED) text = text.replace(new RegExp(`<${tag}\\b[\\s\\S]*?<\\/${tag}\\s*>`, 'giu'), ' ');
-  text = text.replace(/<li\b[^>]*>/giu, '\n- ').replace(BREAKS, '\n').replace(/<[^>]*>/gu, ' ');
-  return { title, text: cleanText(entities(text)) };
+  let titleRaw: string | null = null;
+  let out = '';
+  let at = 0;
+  while (at < html.length) {
+    const lt = html.indexOf('<', at);
+    if (lt === -1) { out += html.slice(at); break; }
+    if (lt > at) out += html.slice(at, lt);
+    if (html.startsWith('<!--', lt)) {
+      const end = html.indexOf('-->', lt + 4);
+      out += ' ';
+      if (end === -1) break;
+      at = end + 3;
+      continue;
+    }
+    if (html[lt + 1] === '!' || html[lt + 1] === '?') {
+      const gt = tagEnd(html, lt + 2);
+      if (gt === -1) {
+        out += '<';
+        at = lt + 1;
+        continue;
+      }
+      out += ' ';
+      at = gt + 1;
+      continue;
+    }
+    let next = lt + 1;
+    const closing = html[next] === '/';
+    if (closing) next += 1;
+    const nameStart = next;
+    while (next < html.length) {
+      const code = html.charCodeAt(next);
+      if ((code >= 65 && code <= 90) || (code >= 97 && code <= 122) || (code >= 48 && code <= 57) || code === 45 || code === 58) next += 1;
+      else break;
+    }
+    if (next === nameStart) {
+      out += '<';
+      at = lt + 1;
+      continue;
+    }
+    const name = html.slice(nameStart, next).toLowerCase();
+    const gt = tagEnd(html, next);
+    if (gt === -1) {
+      out += '<';
+      at = lt + 1;
+      continue;
+    }
+    const end = gt + 1;
+    const selfClosed = html[gt - 1] === '/';
+    if (!closing && !selfClosed && DROPPED.has(name)) {
+      const close = closingTag(html, name, end);
+      if (name === 'title' && titleRaw === null) {
+        titleRaw = close === null ? html.slice(end, end + 10_000) : html.slice(end, close.start);
+      }
+      out += ' ';
+      if (close === null) break;
+      at = close.end;
+      continue;
+    }
+    if (name === 'li' && !closing) out += '\n- ';
+    else if (BREAK_TAGS.has(name)) out += '\n';
+    else out += ' ';
+    at = end;
+  }
+  const title = titleRaw === null ? null : cleanText(entities(stripTags(titleRaw))).replace(/\n+/gu, ' ').slice(0, 200) || null;
+  return { title, text: cleanText(entities(out)) };
 }

@@ -375,7 +375,7 @@ export function researchPageTool(options: {
         '',
         entry.text,
       ].filter((line): line is string => line !== null).join('\n');
-      const already = options.pages.find((page) => page.asked === address || page.url === address);
+      const already = options.pages.find((page) => page.asked === address || page.url === address || (page.alsoAsked ?? []).includes(address));
       if (already !== undefined) return { text: render(already, false) };
       if (options.pages.length >= RESEARCH_PAGES_MAX) {
         return { text: `GC has read ${RESEARCH_PAGES_MAX} pages for this Research, as many as it can: use the pages you have and submit.` };
@@ -391,11 +391,20 @@ export function researchPageTool(options: {
         return { text: `GC did not read ${address}: ${message}` };
       }
       if (options.signal.aborted) throw new Error('the Research was stopped');
-      const known = options.pages.find((candidate) => candidate.url === page.url || candidate.asked === address);
-      const entry: ResearchPage = known ?? { asked: address, url: page.url, site: page.site, title: page.title, text: page.text };
-      if (known === undefined) {
+      const knownIndex = options.pages.findIndex((candidate) => candidate.url === page.url || candidate.asked === page.url
+        || candidate.asked === address || (candidate.alsoAsked ?? []).includes(page.url) || (candidate.alsoAsked ?? []).includes(address));
+      let entry: ResearchPage;
+      if (knownIndex === -1) {
+        entry = { asked: address, url: page.url, site: page.site, title: page.title, text: page.text };
         options.pages.push(entry);
         options.onPage(entry);
+      } else {
+        const known = options.pages[knownIndex]!;
+        const aliases = known.alsoAsked ?? [];
+        if (known.asked !== address && known.url !== address && !aliases.includes(address)) {
+          entry = { ...known, alsoAsked: [...aliases, address] };
+          options.pages[knownIndex] = entry;
+        } else entry = known;
       }
       return { text: render(entry, page.cut) };
     },
@@ -547,7 +556,12 @@ export function isUsageLimit(error: string, patterns: readonly RegExp[] = []): b
  * or null when the error does not say. */
 export function limitResetWords(error: string): string | null {
   const found = /\b(?:resets?|try again)\b[^\n.;|]{0,60}/iu.exec(visible(error));
-  return found === null ? null : found[0].trim();
+  if (found === null) return null;
+  // A provider's tail can carry HTTP and error codes ("(HTTP 429,
+  // rate_limit)"): keep what tells the owner when it resets, not the wire.
+  let words = found[0].trim().replace(/\s*\(\s*HTTP\b[\s\S]*$/iu, '').trim();
+  words = words.split(/\s+/u).filter((word) => !/^\w+_\w+$/u.test(word)).join(' ');
+  return words === '' ? null : words;
 }
 
 interface ActiveRun {
