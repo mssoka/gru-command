@@ -250,12 +250,13 @@ use this role and the owner's direct messages for authority:
   "idempotencyKey": "<optional>", "decision": {
   "question": "...", "context": "...", "recommendation": "...",
   "recommendedOption": "<optional: the id of the option you recommend>",
+  "link": "<optional: { \"url\": \"https://…\", \"label\": \"…\" }>",
   "ifNothing": "what happens if the owner does nothing",
   "reservedClass": "scope-design" | "authority-cost" | "destructive" |
   "merge" | "lessons", "whyNotDelegable": "...", "discussion": false,
   "options": [{ "id": "approve", "label": "Approve …", "consequence": "what
   happens / does not happen" }] } }`. Every field is required except
-  `recommendedOption` (options may
+  `recommendedOption` and `link` (options may
   be empty only when `discussion` is true), and the card is written for a
   non-technical owner: plain words in the title, the question, the context,
   the recommendation, `ifNothing` and every option; `detail` is the ONE slot
@@ -274,7 +275,14 @@ use this role and the owner's direct messages for authority:
   yet. Options you attach later to a discussion card carry no mark of
   their own (the route refuses a `recommendedOption` there): say which one
   you recommend in the chat instead. `docs/FOR-YOU.md` is the standard
-  and the server refuses (`400`) a card that breaks it. A discussion-only row is settled
+  and the server refuses (`400`) a card that breaks it. For a merge question —
+  including a promotion or documentation change with no job — always pass
+  `link`: `{ "url": "https://…", "label": "Open the staging promotion pull request" }`.
+  The url must be https with no credentials or alternate port, and the label
+  is a short plain name checked like the other owner text; the card shows the
+  same `OPEN PR ↗` action the ready row uses beside the question and keeps it
+  on the answered card until you resolve the row. Opening the link only opens
+  the provider page — it never merges and records nothing. A discussion-only row is settled
   by talking with the owner in chat and then attaching the agreed options
   with `POST /api/notifications/:id/decision-options` `{ "options": [...],
   "by": "gru" }` — audited, records no choice, and refused once a decision

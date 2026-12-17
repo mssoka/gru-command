@@ -13,7 +13,9 @@ This is the written standard the code enforces (issue #570). The boundary is
 1. **Question card** — a typed decision (`decision_json`). It carries the
    question, one or two sentences of context, Gru's recommendation, why it
    cannot be decided below the owner, the concrete options with their
-   consequences, and the do-nothing line.
+   consequences, and the do-nothing line. It may also carry an optional
+   provider link (`decision.link`), shown beside the question as the same
+   `OPEN PR ↗` action the ready row uses.
 2. **Notice card** — a title plus the central, static guidance for its kind:
    why the owner is seeing it, what happens if they do nothing, and the
    manual step. A notice never grows a control of its own.
@@ -32,6 +34,7 @@ Every question card states:
 | `context` | One or two sentences on what happened and why it matters. |
 | `recommendation` | Required. Either what Gru recommends, or the explicit no-preference form (below). |
 | `recommendedOption` | Optional. The `id` of the option the recommendation picks; the card marks that choice "Gru's pick". |
+| `link` | Optional. `{ url, label }`: one https-only provider page (no credentials, no alternate port — the `isHttpsUrlOrNull` rule `ownerPrs` uses) and a short plain label (one line, at most 120 characters, checked like the other owner-facing text). The visible action stays the ready row's `OPEN PR ↗`; the label names the destination (its tooltip and accessible name). It stays on the answered card face until its follow-through resolves, and opening it only opens the provider page: a link click is never a merge and records nothing. |
 | `ifNothing` | Required. What happens if the owner does nothing. |
 | `whyNotDelegable` | Why Silas/Gru cannot decide it. |
 | `options[]` | Concrete choices; every `consequence` says what happens or does not happen. |
@@ -162,8 +165,8 @@ edit. The owner is free to choose any option, marked or not.
 ## Where the owner's text ends and evidence begins
 
 `title`, `question`, `context`, `recommendation`, `ifNothing`,
-`whyNotDelegable`, `options[].label` and `options[].consequence` are
-**owner-facing** and are checked.
+`whyNotDelegable`, `link.label`, `options[].label` and
+`options[].consequence` are **owner-facing** and are checked.
 
 `detail` is the **evidence slot**. It is never checked and is shown verbatim
 behind the card's "Details" disclosure. Identifiers, paths, hashes, logs,
@@ -244,7 +247,10 @@ offending token — the producer fixes the copy, never the validator.
    it is true).
 4. Give every option a consequence in outcomes, not mechanisms.
 5. Move every id, path, hash, log line and setting name into `detail`.
-6. For a notice, register `whyAsked` / `ifNothing` / `howTo` for its kind.
+6. For a merge question (or any question that needs the provider page,
+   including a promotion or documentation change with no job), add `link`:
+   the exact https URL and a short plain label.
+7. For a notice, register `whyAsked` / `ifNothing` / `howTo` for its kind.
 
 Gru's own escalation contract (`POST /api/notifications/needs-owner`,
 `roles/gru.md`) carries the same rules, and the route refuses a card that
