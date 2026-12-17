@@ -5,6 +5,7 @@ import type { LedgerApi } from '../ledger/api.js';
 import { PlanError } from '../ledger/plans.js';
 import type { LogLevel } from '../logger.js';
 import { readPictureBody, servePicture, storePicture } from './picture-store.js';
+import { PICTURE_KEY_RESERVED_MESSAGE } from './pictures.js';
 import type { Planner, PlanStreamEvent } from './planner.js';
 
 type Log = (level: LogLevel, msg: string, fields?: Record<string, unknown>) => void;
@@ -242,6 +243,14 @@ export function createPlanServer(options: PlanServerOptions): PlanServer {
       json(res, 201, stored);
       return;
     }
+    // `/pictures/show` is the show route: a drawing sent to that key is
+    // refused by name rather than read as a show request's bad JSON.
+    if (method === 'POST' && segments.length === 3 && segments[1] === 'pictures' && segments[2] === 'show' &&
+      (req.headers['content-type'] ?? '').split(';')[0]?.trim().toLowerCase() === 'image/svg+xml') {
+      await readPictureBody(req);
+      duringItsTurn(segments[0] ?? '');
+      throw new PlanError('picture_invalid', PICTURE_KEY_RESERVED_MESSAGE);
+    }
     const body = method === 'POST' ? await readBody(req) : {};
 
     if (segments.length === 0) {
@@ -306,6 +315,9 @@ export function createPlanServer(options: PlanServerOptions): PlanServer {
     }
     if (segments.length === 3 && segments[1] === 'pictures' && segments[2] === 'show') {
       duringItsTurn(planId);
+      if (Object.hasOwn(body, 'content_base64') || Object.hasOwn(body, 'title') || Object.hasOwn(body, 'description')) {
+        throw new PlanError('picture_invalid', PICTURE_KEY_RESERVED_MESSAGE);
+      }
       json(res, 200, { pictures: ledger.showPlanPictures(planId, body) });
       return;
     }

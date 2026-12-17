@@ -330,9 +330,9 @@ import {
   foldPlanPictures,
   foldShownPictures,
   pendingShow,
+  pictureKeyProblem,
   pictureView,
   pinFigure,
-  PICTURE_KEY,
   PICTURES_PER_FIGURE_MAX,
   PICTURES_PER_TURN_MAX,
   PLAN_PICTURE_ADDED,
@@ -15454,7 +15454,8 @@ export class LedgerApi {
   addPlanPicture(id: string, key: string, input: PlanPictureInput, write: () => { readonly file: string; readonly sha256: string }, now = nowIso()): PlanPicture {
     return this.transaction(() => {
       this.requireOpenPlan(id);
-      if (!PICTURE_KEY.test(key)) throw new PlanError('picture_invalid', 'a picture key is a lowercase slug (a-z, 0-9, hyphen), at most 48 characters');
+      const keyProblem = pictureKeyProblem(key);
+      if (keyProblem !== null) throw new PlanError('picture_invalid', keyProblem);
       const { read } = selectPlannerReads(this.db, id);
       if (read?.running !== true) {
         throw new PlanError('not_your_turn', 'pictures are added only during a turn of this plan: draw them once the owner\'s message has started one');

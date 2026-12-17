@@ -157,6 +157,35 @@ describe('Margo posts pictures', () => {
     expect((await draw('front')).body['error']).toBe('plan_archived');
   });
 
+  it('reserves the show key, so a drawing for it is refused by name rather than read as the show route (review L4)', async () => {
+    const { send, ledger, data, id } = await fixture();
+    const drawn = await send(`/api/plans/${id}/pictures/show`, DRAWING(), 'image/svg+xml');
+    expect(drawn.status).toBe(400);
+    expect(drawn.body['error']).toBe('picture_invalid');
+    expect(drawn.body['detail']).toMatch(/key "show" is reserved/);
+    const input = { kind: 'drawing' as const, mediaType: 'image/svg+xml' as const, title: 'A', description: 'B', reads: ['A'], width: 390, height: 844, bytes: 10 };
+    let wrote = false;
+    const refused = refusal(() => ledger.addPlanPicture(id, 'show', input, () => { wrote = true; return { file: 'p-00000000-0000-4000-8000-000000000000.json', sha256: 'a'.repeat(64) }; }));
+    expect(refused.code).toBe('picture_invalid');
+    expect(refused.message).toMatch(/key "show" is reserved/);
+    expect(wrote).toBe(false);
+    expect(ledger.getPlanView(id).pictures).toEqual([]);
+    expect(() => readdirSync(planPicturesDir(data, id))).toThrow();
+    // A card naming the reserved key is refused by name too.
+    const named = refusal(() => ledger.askPlanQuestions(id, [{ key: 'layout', kind: 'open', question: 'Which?', context: 'Look.', pictures: ['show'] }]));
+    expect(named.message).toMatch(/key "show" is reserved/);
+    // The show route itself still works with {pictures}.
+    await send(`/api/plans/${id}/pictures/front`, DRAWING(), 'image/svg+xml');
+    const shown = await send(`/api/plans/${id}/pictures/show`, JSON.stringify({ pictures: ['front'] }), 'application/json');
+    expect(shown.status).toBe(200);
+    expect(shown.body).toEqual({ pictures: ['front@1'] });
+    // A picture posted as JSON to the show route is refused the same way.
+    const upload = await send(`/api/plans/${id}/pictures/show`, JSON.stringify({ title: 'A', description: 'B', content_base64: minimalPng().toString('base64') }), 'application/json');
+    expect(upload.status).toBe(400);
+    expect(upload.body['error']).toBe('picture_invalid');
+    expect(upload.body['detail']).toMatch(/key "show" is reserved/);
+  });
+
   it('counts a turn only while its ledger turn runs: the gap before it begins and after it ends takes nothing (review L1)', async () => {
     const { send, ledger, id, data } = await fixture();
     // The planner is thinking (the fixture's server stand-in), but the

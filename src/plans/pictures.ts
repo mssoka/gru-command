@@ -24,6 +24,17 @@ export type PictureMediaType = (typeof PICTURE_MEDIA_TYPES)[number];
 
 /** A key: a slug Margo chooses, unique in the plan. */
 export const PICTURE_KEY = /^[a-z0-9][a-z0-9-]{0,47}$/;
+/** Keys the picture routes themselves use (`POST …/pictures/show`): a
+ * drawing or a file cannot be named for one, or its upload would be read
+ * as that route. */
+export const RESERVED_PICTURE_KEYS: readonly string[] = ['show'];
+export const PICTURE_KEY_RESERVED_MESSAGE = 'the picture key "show" is reserved: POST /api/plans/:id/pictures/show shows pictures under a reply, so choose another key';
+
+export function pictureKeyProblem(key: string): string | null {
+  if (!PICTURE_KEY.test(key)) return 'must be a lowercase slug (a-z, 0-9, hyphen), at most 48 characters';
+  if (RESERVED_PICTURE_KEYS.includes(key)) return PICTURE_KEY_RESERVED_MESSAGE;
+  return null;
+}
 /** A reference as written: `home`, or `home@2` for one version. */
 export const PICTURE_REF = /^([a-z0-9][a-z0-9-]{0,47})(?:@([1-9][0-9]{0,4}))?$/;
 /** Pictures in one figure: one, or a flip-through of two to six. */
@@ -95,7 +106,7 @@ export function readPictureAdded(event: PlanPictureEvent): StoredPlanPicture | n
   if (event.kind !== PLAN_PICTURE_ADDED || !isRecord(event.payload)) return null;
   const p = event.payload;
   const { key, version, kind, mediaType, title, description, reads, width, height, bytes, sha256, file, turn } = p;
-  if (typeof key !== 'string' || !PICTURE_KEY.test(key)) return null;
+  if (typeof key !== 'string' || pictureKeyProblem(key) !== null) return null;
   if (typeof version !== 'number' || !Number.isSafeInteger(version) || version < 1) return null;
   if (typeof kind !== 'string' || !(PICTURE_KINDS as readonly string[]).includes(kind)) return null;
   if (typeof mediaType !== 'string' || !(PICTURE_MEDIA_TYPES as readonly string[]).includes(mediaType)) return null;
@@ -133,7 +144,7 @@ export function foldShownPictures(events: readonly PlanPictureEvent[]): Readonly
   for (const event of events) {
     if (event.kind !== PLAN_PICTURE_SHOWN || !isRecord(event.payload)) continue;
     const { messageId, pictures } = event.payload;
-    if (typeof messageId !== 'number' || !Array.isArray(pictures) || pictures.some((ref) => typeof ref !== 'string' || !PICTURE_REF.test(ref))) continue;
+    if (typeof messageId !== 'number' || !Array.isArray(pictures) || pictures.some((ref) => typeof ref !== 'string' || readPictureRef(ref) === null || RESERVED_PICTURE_KEYS.includes(readPictureRef(ref)!.key))) continue;
     shown.set(messageId, pictures as string[]);
   }
   return shown;
@@ -146,7 +157,11 @@ export function pendingShow(events: readonly PlanPictureEvent[], turn: number): 
     if (event.kind !== PLAN_PICTURE_SHOW || !isRecord(event.payload) || event.payload['turn'] !== turn) continue;
     const listed = event.payload['pictures'];
     if (!Array.isArray(listed)) continue;
-    for (const ref of listed) if (typeof ref === 'string' && PICTURE_REF.test(ref) && !pictures.includes(ref)) pictures.push(ref);
+    for (const ref of listed) {
+      if (typeof ref !== 'string') continue;
+      const read = readPictureRef(ref);
+      if (read !== null && !RESERVED_PICTURE_KEYS.includes(read.key) && !pictures.includes(ref)) pictures.push(ref);
+    }
   }
   return pictures;
 }
@@ -190,7 +205,9 @@ export function pinFigure(value: unknown, pictures: readonly Pick<PlanPicture, '
   const pinned: string[] = [];
   const kinds: PictureKind[] = [];
   for (const ref of value) {
-    if (typeof ref !== 'string' || readPictureRef(ref) === null) return { no: `names ${JSON.stringify(ref).slice(0, 70)}, which is no picture key ("home", or "home@2")` };
+    const read = typeof ref === 'string' ? readPictureRef(ref) : null;
+    if (read === null) return { no: `names ${JSON.stringify(ref).slice(0, 70)}, which is no picture key ("home", or "home@2")` };
+    if (RESERVED_PICTURE_KEYS.includes(read.key)) return { no: `names ${JSON.stringify(ref).slice(0, 70)}: ${PICTURE_KEY_RESERVED_MESSAGE}` };
     const picture = findPicture(pictures, ref);
     if (picture === undefined) {
       const key = readPictureRef(ref)!.key;
