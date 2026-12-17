@@ -71,7 +71,7 @@ import {
 } from './provider-recovery/composition.js';
 import { claimProviderRecoveryContinuation } from './provider-recovery/resume.js';
 import { GhCliApi, GitHubSignalPoll, type LaneRemoteResolver } from './dispatch/github-poll.js';
-import { AutoMerger, AutoMergeUndoRefusal, managedRepoNameResolver } from './dispatch/auto-merge.js';
+import { AutoMerger, AutoMergeUndoRefusal, autoMergeHeadUntil, managedRepoNameResolver } from './dispatch/auto-merge.js';
 import { GhReviewedApi } from './dispatch/reviewed-merge.js';
 import { GitLabSignalPoll } from './dispatch/gitlab-poll.js';
 import { GitLabRepoOverviewApi } from './repos/gitlab-overview.js';
@@ -83,8 +83,9 @@ import { sweepPlanPictureFiles } from './plans/picture-store.js';
 import { createPlanner } from './plans/planner.js';
 import { createPlanServer } from './plans/server.js';
 import { createBuildHandoff } from './plans/build-handoff.js';
+import { createBuildStatusReader } from './plans/build-status-reader.js';
 import { planBuildCapture } from './plans/build-slice.js';
-import { createManagedRepoIntakeResolver, managedRepoPathByName } from './repos/managed-names.js';
+import { createManagedRepoIntakeResolver, managedRepoPathByName, placeCachedRepoPath } from './repos/managed-names.js';
 import { routeFixDirectiveToMinion } from './dispatch/fix-directive.js';
 import { reconcilePendingLegacyDirectives, reconcilePendingRebriefs } from './dispatch/rebrief-recovery.js';
 import { adoptBlockedLanes, observeFollowUpDelivery, observePhaseCompletion, reconcilePhaseHandoffs, reconcileUnmarkedHandbacks } from './dispatch/obligations.js';
@@ -691,9 +692,27 @@ async function main(): Promise<number> {
     },
     prepareWorkerTurn: laneHooks.beforeWorkerTurn,
   });
+  // How each plan's build stands (#693 phase 3): the PLANS band, the job
+  // rows, the plan routes and the Plan room's stream read it. A head GC
+  // merges by itself (#702) is "merging", never one for the owner: the same
+  // answer that keeps it off FOR YOU (`autoMergeHasHead`), with the moment
+  // it can end. A repository GC no longer manages keeps its records under
+  // the workspace, where intake put them.
+  const buildStatus = createBuildStatusReader({
+    ledger,
+    bus,
+    // Each repository looked up once, again only when its place changes:
+    // a read of the plans runs no git.
+    repoPath: placeCachedRepoPath(config.workspaceRoot, (name) => managedRepoPathByName(config.workspaceRoot, config.managedRepos, name)),
+    recordsPath: placeCachedRepoPath(config.workspaceRoot, (name) => managedRepoPathByName(config.workspaceRoot, [name], name)),
+    mergesItself: (jobId, sha, now) => autoMergeHeadUntil(ledger, jobId, sha, now),
+    workflow: () => intake.workflow(),
+    log: (level, msg, fields) => logger.log(level, msg, fields),
+  });
   const engine = new BoardEngine({
     ledger,
     bus,
+    planBuilds: (plans) => buildStatus.board(plans),
     // PR media (docs/PR-MEDIA.md): FOR YOU ready-PR rows carry the captures
     // bound to their exact head.
     prMedia: () => config.prMedia,
@@ -1221,6 +1240,8 @@ async function main(): Promise<number> {
     dir: chatDir,
     ledger,
     bus,
+    // A wake about a plan heist's job names its plan and requirements.
+    jobPlans: () => buildStatus.board(ledger.listPlansInPlanning()).jobs,
     mailbox: engine.mailbox,
     mailboxReconcileIntervalMs: config.chat.mailboxReconcileIntervalMs,
     wakeMode: config.chat.notifyWake,
@@ -2226,12 +2247,14 @@ async function main(): Promise<number> {
     planner,
     helpers: planHelpers,
     build: buildHandoff,
+    status: buildStatus,
     log: (level, msg, fields) => logger.log(level, msg, fields),
   });
   state.planRoom = {
     dispose: () => {
       planServer.dispose();
       planner.dispose();
+      buildStatus.dispose();
       void planHelpers.dispose().catch((error: unknown) => logger.log('error', 'challenge readers shutdown failed', { error: String(error) }));
     },
   };

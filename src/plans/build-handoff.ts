@@ -204,7 +204,7 @@ const APPROVAL_TOO_LARGE = BUILD_REFUSAL_WORDS.approvalTooLarge();
 /** What a version's approval is measured with: the workflow every
  * proposal names, and the repository's path (null while the plan has
  * none, when only the press can measure the approval as a whole). */
-interface Measure {
+export interface Measure {
   readonly workflow: Proposal['workflow'];
   readonly repoPath: string | null;
 }
@@ -214,7 +214,7 @@ interface Measure {
  * own freezeDecision, on a proposal that differs from the press's only in
  * ids of the same length: the press refuses exactly what this calls too
  * large. */
-function limitsOf(source: PlanBuildSource, measure: Measure): readonly BuildLimit[] {
+export function approvalLimits(source: PlanBuildSource, measure: Measure): readonly BuildLimit[] {
   const capture = planBuildCapture(source);
   const keys = (source.document.build?.heists ?? []).map((heist) => heist.key);
   const titles = new Map((source.document.build?.heists ?? []).map((heist) => [heist.key, heist.title]));
@@ -483,7 +483,7 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
     const identities = planVersionIdentities(source);
     const state = stateOf(planId);
     return {
-      ...base, limits: limitsOf(source, measureOf(planId)), heists: heistsOf(state, doc.build, identities), dropped: droppedOf(state, doc.build),
+      ...base, limits: approvalLimits(source, measureOf(planId)), heists: heistsOf(state, doc.build, identities), dropped: droppedOf(state, doc.build),
       blueprintFile: { path, current: handoverOf(state, identities, BLUEPRINT_FILE_HEIST) === 'handed-over' },
     };
   }
@@ -510,7 +510,7 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
   function limits(planId: string): readonly BuildLimit[] {
     const view = ledger.getPlanView(planId);
     if (view.blueprint?.format !== 2 || view.blueprint.document.build === null) return [];
-    return limitsOf(ledger.planBuildSource(planId, view.blueprint.revision), measureOf(planId));
+    return approvalLimits(ledger.planBuildSource(planId, view.blueprint.revision), measureOf(planId));
   }
 
   /** Heists an approval queued, with the pipeline's view of each. */
@@ -615,7 +615,7 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
     // What holds a heist back: an open question, or an answer given after
     // this version, that a step of the heists it holds rests on; or more of
     // the plan than a minion can read whole.
-    const limits = limitsOf(source, { workflow: options.intake.workflow(), repoPath: repo.path });
+    const limits = approvalLimits(source, { workflow: options.intake.workflow(), repoPath: repo.path });
     // A ticked heist the pipeline is starting right now may go back to
     // waiting: look again in a moment, before the rules call it started.
     startingNow(state, ticked, titles, latest);

@@ -33,7 +33,7 @@ const BRIEFING_BYTES = 11_200;
  * board regression, whatever the queries look like. */
 const JOB_VIEW_FIELDS = [
   'baseBranch', 'displayName', 'id', 'lane', 'lastAgentActivity', 'note', 'parentJobId',
-  'prState', 'prUrl', 'repo', 'rounds', 'status', 'title', 'updatedAt',
+  'plan', 'prState', 'prUrl', 'repo', 'rounds', 'status', 'title', 'updatedAt',
 ] as const;
 
 const cleanupDirs: string[] = [];

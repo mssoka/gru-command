@@ -165,7 +165,10 @@ and — as the last-attached handler — terminates unclaimed upgrade paths
   feed. The row's action is **OPEN PR** for a GitHub pull and **OPEN
   MR** for a GitLab merge request (external https link only) — a link
   click is never a merge; the provider is the job's own link, never
-  inferred from whichever observation exists. Readiness is projected
+  inferred from whichever observation exists. A heist of a plan names it
+  above its facts ("📐 Pantry Pal", `plan` on the row, a link to the plan),
+  as its job row does, so two heists of one name in two plans are told
+  apart. Readiness is projected
   SERVER-side (`ownerPrs` on the snapshot) from the conjunction of
   durable exact-head facts: `in-review` job + a recorded PR/MR link that
   parses on a supported host, an observation of that same provider — a
@@ -234,8 +237,16 @@ and — as the last-attached handler — terminates unclaimed upgrade paths
   ticked green, in motion yellow (Shape while Margo drafts, also beside
   waiting cards; Build plan once agreed), Decide coral with the number
   waiting, the rest dashed; each chip's words follow for a screen reader,
-  and no chip has hover text — then **All plans** (`/plan`) and `+N more`
-  past five. The stage is Decide while a card waits (parked ones too),
+  and no chip has hover text. Once heists are handed over, Build plan
+  counts them ("Build plan · 2 of 8 merged", ticked green once all are; a
+  screen reader hears "Build plan, 2 of 8 merged", once), and a plan with
+  a heist Perkins passed that waits for the owner's merge says so in green
+  under its steps ("1 ready for you to merge"), and beside it, in coral,
+  the heists that stopped or are held ("1 stopped, 2 held"). The band's
+  head counts the plans ("4 plans"), built or not. A build GC can't read says
+  "Build plan · GC can't tell how it stands" and nothing more. Then
+  **All plans** (`/plan`) and `+N more` past five. In IN FLIGHT, a heist
+  of a plan names it in its row ("📐 Pantry Pal"), a link to the plan. The stage is Decide while a card waits (parked ones too),
   Build plan once the Blueprint is agreed, and Shape otherwise; a phase-1
   plan has no shape, so it is Shape or Decide. While the band shows, the
   sticky section nav carries a **Plans** shortcut (with the number in
