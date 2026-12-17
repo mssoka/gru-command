@@ -28,8 +28,8 @@ import {
   planBuildCapture,
   planBuildIntakePlan,
   planHeistBriefing,
-  SET_UP_ACCEPTANCE,
-  SET_UP_SCOPE,
+  setUpAcceptance,
+  setUpScope,
   SET_UP_VERIFICATION,
   type PlanBuildSource,
 } from '../src/plans/build-slice.js';
@@ -126,22 +126,24 @@ describe('a plan without a repository starts by setting one up', () => {
     const planId = plan(ledger, pantryPalNewRepoDocument());
     const source = ledger.planBuildSource(planId, 1);
     expect(source.setUp).toBe(true);
+    const scope = setUpScope();
+    const acceptance = setUpAcceptance();
     const intake = planBuildIntakePlan(source, planBuildCapture(source));
     const setUp = intake.heists.find((heist) => heist.id === 'set-up')!;
-    expect(setUp.scope.map((statement) => statement.text)).toEqual([SET_UP_SCOPE]);
-    expect(setUp.acceptance).toEqual([{ text: SET_UP_ACCEPTANCE, traces: [], clarification: true, requirementIds: [] }]);
+    expect(setUp.scope.map((statement) => statement.text)).toEqual([scope]);
+    expect(setUp.acceptance).toEqual([{ text: acceptance, traces: [], clarification: true, requirementIds: [] }]);
     expect(setUp.verification.map((statement) => statement.text)).toContain(SET_UP_VERIFICATION);
-    expect(SET_UP_SCOPE).toContain('.gru-command/worktree.toml');
-    expect(SET_UP_SCOPE).toContain('.github/workflows/ on GitHub, .gitlab-ci.yml on GitLab');
+    expect(scope).toContain('.gru-command/worktree.toml');
+    expect(scope).toContain('.github/workflows/ on GitHub, .gitlab-ci.yml on GitLab');
     // Onboarding's rules for any manifest, from the one place they stand in.
     const onboardingBriefing = renderOnboardingBriefing({ repo: 'kitchen', title: 'Onboard kitchen to GC', origin: null });
     for (const rule of [MANIFEST_SETUP_RULE, MANIFEST_RECLAIM_RULE]) {
-      expect(SET_UP_SCOPE).toContain(rule);
+      expect(scope).toContain(rule);
       expect(onboardingBriefing).toContain(rule);
     }
     expect(SET_UP_VERIFICATION).toContain('setup commands twice');
     const sharedList = intake.heists.find((heist) => heist.id === 'shared-list')!;
-    expect(sharedList.scope.map((statement) => statement.text)).not.toContain(SET_UP_SCOPE);
+    expect(sharedList.scope.map((statement) => statement.text)).not.toContain(scope);
     expect(sharedList.dependencies.map((dependency) => [dependency.id, dependency.milestone])).toEqual([['set-up', 'merged']]);
     const copy = intake.heists.find((heist) => heist.id === BLUEPRINT_FILE_HEIST)!;
     expect(copy.dependencies.map((dependency) => [dependency.id, dependency.milestone])).toEqual([['set-up', 'merged']]);
@@ -150,7 +152,7 @@ describe('a plan without a repository starts by setting one up', () => {
     // acceptance stays the plan's, with what it builds.
     const covering = ledger.planBuildSource(plan(ledger, oneFirstDocument()), 1);
     const first = planBuildIntakePlan(covering, planBuildCapture(covering)).heists.find((heist) => heist.id === 'shared-list')!;
-    expect(first.scope.map((statement) => statement.text)[0]).toBe(SET_UP_SCOPE);
+    expect(first.scope.map((statement) => statement.text)[0]).toBe(scope);
     expect(first.acceptance.map((statement) => [statement.text, statement.requirementIds])).toEqual([
       ['Two people, signed in on two phones, add to the list and both see the same items.', ['R1']],
     ]);
@@ -159,7 +161,7 @@ describe('a plan without a repository starts by setting one up', () => {
     const other = ledger.planBuildSource(plan(ledger, pantryPalAgreedDocument(), 'pantry'), 1);
     expect(other.setUp).toBe(false);
     const plain = planBuildIntakePlan(other, planBuildCapture(other));
-    expect(plain.heists.flatMap((heist) => heist.scope.map((statement) => statement.text))).not.toContain(SET_UP_SCOPE);
+    expect(plain.heists.flatMap((heist) => heist.scope.map((statement) => statement.text))).not.toContain(scope);
     expect(plain.heists.find((heist) => heist.id === BLUEPRINT_FILE_HEIST)!.dependencies).toEqual([]);
   });
 
@@ -180,7 +182,7 @@ describe('a plan without a repository starts by setting one up', () => {
     const capture = planBuildCapture(source);
     const heist = planBuildIntakePlan(source, capture).heists.find((item) => item.id === 'set-up')!;
     const briefing = planHeistBriefing({ proposal: { snapshots: capture.snapshots, workflow: { id: 'w', sha256: 'f'.repeat(64) } as never }, heist, sourcePolicy: 'policy', approval: {} });
-    expect(briefing).toContain(JSON.stringify(SET_UP_SCOPE).slice(1, -1));
+    expect(briefing).toContain(JSON.stringify(setUpScope()).slice(1, -1));
     expect(Buffer.byteLength(briefing)).toBeLessThanOrEqual(PLAN_BRIEFING_MAX_BYTES);
   });
 });
@@ -969,7 +971,7 @@ describe('the owner\'s approval creates the repository, then hands the heists ov
     const source = f.ledger.planBuildSource(f.planId, latest);
     expect([source.setUp, source.setUpBefore]).toEqual([false, undefined]);
     const intake = planBuildIntakePlan(source, planBuildCapture(source));
-    expect(intake.heists.flatMap((heist) => heist.scope.map((statement) => statement.text))).not.toContain(SET_UP_SCOPE);
+    expect(intake.heists.flatMap((heist) => heist.scope.map((statement) => statement.text))).not.toContain(setUpScope());
     expect(intake.heists.find((heist) => heist.id === BLUEPRINT_FILE_HEIST)!.dependencies).toEqual([]);
     assertNoRealHost(f.box.host);
   });
