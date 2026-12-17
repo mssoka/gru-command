@@ -6,7 +6,7 @@ import { approvalEffect, blockedTicks, buildFactsOf, firstTicks, tickHeist, tick
 import { BLUEPRINT_FILE_HEIST } from '../src/plans/build-slice.js';
 import { approvedBeforeWords } from '../web/src/lib/plan-waves.js';
 import { pantryPalAgreedDocument } from '../web/mock/plan-examples.js';
-import { entriesByHeist, handoffFixture, liveEntries, REPO, setState, type HandoffFixture } from './helpers/plans-handoff-fixture.js';
+import { entriesByHeist, handoffFixture, REPO, setState, type HandoffFixture } from './helpers/plans-handoff-fixture.js';
 
 /**
  * The shared build rules (src/plans/build-rules.ts) against the approval
@@ -247,7 +247,8 @@ async function runSeed(seed: number, extras: boolean): Promise<Run> {
   expect(new Map(freshHeists.map((entry) => [heistOf(entry), entry.state === 'ready' ? 'now' : 'waits'])), at(`what starts now: rules ${JSON.stringify([...effect.waits])}; ${said}`))
     .toEqual(new Map(effect.going.map((key) => [key, effect.waits.get(key)!.length === 0 ? 'now' : 'waits'])));
   // A heist that started is never handed over a second time.
-  liveEntries(h);
+  const live = after.filter((entry) => entry.state !== 'cancelled' && entry.state !== 'failed').map(heistOf);
+  expect(live.filter((key, index) => live.indexOf(key) !== index), at(`a heist has two entries live: ${said}`)).toEqual([]);
   expect(effect.going.filter((key) => facts.standing.get(key)?.handover === 'started'), at(`a started heist goes again: ${said}`)).toEqual([]);
   // What moves without a tick reads as the owner approved it.
   expect(effect.moved.filter((key) => facts.standing.get(key)?.handover !== 'handed-over'), at(`moves what was not approved as it reads: ${said}`)).toEqual([]);
