@@ -339,6 +339,7 @@ const COMMON_WORDS = new Set([
   'show', 'shows', 'tell', 'tells', 'give', 'gives', 'see', 'sees', 'know', 'knows', 'say', 'says', 'said', 'like', 'want',
   'plan', 'blueprint', 'requirement', 'requirements', 'assumption', 'assumptions', 'idea', 'ideas', 'build', 'heist', 'card',
   'section', 'user', 'users', 'web', 'app', 'phone', 'list', 'data', 'text', 'line', 'lines', 'file', 'files', 'code',
+  'families', 'households', 'couples', 'roommates', 'teams', 'shoppers', 'customers',
 ]);
 
 function capitalised(text: string): readonly string[] {
@@ -350,17 +351,34 @@ function capitalised(text: string): readonly string[] {
   return found;
 }
 
+/** Where a CJK clause stops being a name: Japanese particles and common
+ * Chinese verbs (共用, 使用, ...). */
+const CJK_PARTICLE = /[はがをもにでへ]/u;
+const CJK_VERB = /共[用享]|分[享用]|使[用]|需[要]|想[要]|喜[欢]|管[理]|负[责]|买|用|吃|喝|住|做|去|来|看|玩/u;
+
+function cjkName(piece: string): string {
+  let end = piece.length;
+  for (const boundary of [CJK_PARTICLE, CJK_VERB]) {
+    const match = boundary.exec(piece);
+    if (match !== null && match.index < end) end = match.index;
+  }
+  return piece.slice(0, end);
+}
+
 /** People the "Who it is for" section names, in any script or case: its
  * capitalised Latin words, and the first word of every clause (split on
- * punctuation and conjunctions), minus stop words and generic people. */
+ * punctuation and conjunctions, without needing spaces for CJK names),
+ * cut at particles, minus stop words and generic people. */
 function whoNames(who: string): readonly string[] {
   const names = new Set<string>(capitalised(who));
   const clauses = who.split(/[.,;:!?/\\|()[\]{}"“”‘’<>、。，；：！？・]+/u)
-    .flatMap((part) => part.split(/\s+(?:and|or|with|plus|et|und|y|e|と|や)\s+|\s*[&+]\s*/iu));
+    .flatMap((part) => part.split(/\s+(?:and|or|with|plus|et|und|y|e)\s+|\s*[&+]\s*/iu))
+    .flatMap((part) => part.split(/[とや和与及]/u));
   for (const clause of clauses) {
     const first = clause.trim().split(/\s+/u)[0];
     if (first === undefined) continue;
-    const token = first.replace(/['’]s$/iu, '').replace(/[.,;:!?、。，；：！？・]+$/u, '');
+    const stripped = first.replace(/['’]s$/iu, '').replace(/[.,;:!?、。，；：！？・]+$/u, '');
+    const token = cjkName(stripped);
     if (token === '') continue;
     const key = token.toLocaleLowerCase();
     if (COMMON_WORDS.has(key) || GENERIC_PEOPLE.has(key)) continue;

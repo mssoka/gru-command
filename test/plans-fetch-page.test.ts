@@ -300,4 +300,23 @@ describe('fetch_page (#693)', () => {
     expect(Date.now() - hanging < 1_000).toBe(true);
     expect(never.dialed).toEqual([]);
   });
+
+  it('leaves no unhandled rejection when the signal is already aborted and the resolver rejects', async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown): void => { unhandled.push(reason); };
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      const resolve = async (): Promise<readonly string[]> => {
+        await new Promise((done) => setTimeout(done, 20));
+        throw Object.assign(new Error('getaddrinfo ENOTFOUND site.test'), { code: 'ENOTFOUND' });
+      };
+      expect(await refusal(fetchPage('http://site.test/', { signal: AbortSignal.abort(), resolve }))).toEqual([
+        'time', 'the page took longer than 10 seconds, every redirect and read together',
+      ]);
+      await new Promise((done) => setTimeout(done, 60));
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
+  });
 });

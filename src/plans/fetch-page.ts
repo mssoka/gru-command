@@ -150,7 +150,12 @@ function bare(hostname: string): string {
 /** Resolve a name, never longer than the whole request may take: a DNS
  * lookup that hangs or answers late is refused at the deadline, not after it. */
 function raceWithSignal<T>(work: Promise<T>, signal: AbortSignal, timedOut: () => PageRefusal): Promise<T> {
-  if (signal.aborted) return Promise.reject(timedOut());
+  if (signal.aborted) {
+    // The work was started before the check: consume a late rejection so an
+    // already-aborted signal never leaves an unhandled rejection behind.
+    work.then(() => undefined, () => undefined);
+    return Promise.reject(timedOut());
+  }
   return new Promise<T>((resolve, reject) => {
     const onAbort = (): void => { reject(timedOut()); };
     signal.addEventListener('abort', onAbort, { once: true });

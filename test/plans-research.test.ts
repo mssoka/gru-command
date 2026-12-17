@@ -158,6 +158,39 @@ describe('Research model (#693)', () => {
     }
   });
 
+  it('splits caseless-script names joined without spaces and cuts them at particles', () => {
+    const cases = [
+      { who: '田中さんと佐藤さんが台所を共有しています。', names: ['田中さん', '佐藤さん'], questions: ['田中さんは何を必要としていますか？', '佐藤さんは何を必要としていますか？'] },
+      { who: '田中さん、佐藤さんが台所を共有しています。', names: ['田中さん', '佐藤さん'], questions: ['田中さんは何を必要としていますか？', '佐藤さんは何を必要としていますか？'] },
+      { who: '张伟和李娜共用一个清单。', names: ['张伟', '李娜'], questions: ['张伟需要什么？', '李娜需要什么？'] },
+    ];
+    for (const { who, names, questions } of cases) {
+      const doc = parseBlueprintDocument({
+        sections: { what: 'A shared list.', who, done: 'Ticking off works.', scope: 'The list.' },
+        requirements: [], assumptions: [], ideas: [],
+      }, { previous: null, cards: [], openNotes: [] });
+      const source = researchHintSource(doc);
+      expect(source.names, who).toEqual(names);
+      for (const [index, question] of questions.entries()) {
+        expect(researchQuestionHints(question, 'Pantry Pal', source), question).toEqual([{ kind: 'person', found: names[index]! }]);
+      }
+    }
+  });
+
+  it('does not hint at ordinary group words at the start of who', () => {
+    for (const word of ['families', 'households', 'couples', 'roommates', 'teams', 'shoppers', 'customers']) {
+      for (const who of [`${word} share a kitchen.`, `${word.charAt(0).toUpperCase()}${word.slice(1)} share a kitchen.`]) {
+        const doc = parseBlueprintDocument({
+          sections: { what: 'A shared list.', who, done: 'Ticking off works.', scope: 'The list.' },
+          requirements: [], assumptions: [], ideas: [],
+        }, { previous: null, cards: [], openNotes: [] });
+        const source = researchHintSource(doc);
+        expect(source.names, who).not.toContain(word);
+        expect(researchQuestionHints(`What do ${word} need from a shared list?`, 'Pantry Pal', source), who).toEqual([]);
+      }
+    }
+  });
+
   it('keeps a usage limit\'s reset time and strips the wire\'s technical tail', () => {
     expect(limitResetWords('resets Dec 22 at 7pm (Europe/Dublin) (HTTP 429, rate_limit)')).toBe('resets Dec 22 at 7pm (Europe/Dublin)');
     expect(limitResetWords("You've hit your limit · resets 4pm (UTC)")).toBe('resets 4pm (UTC)');
