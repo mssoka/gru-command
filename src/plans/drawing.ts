@@ -383,6 +383,12 @@ function readSource(source: string, problems: Problems): ReadElement | null {
     for (const char of out) {
       const code = char.codePointAt(0) ?? 0;
       if (code === 0x0d) continue;
+      // Not characters XML allows (XML 1.0, Char): what GC wrote with one
+      // would not be well-formed, and every browser would show it broken.
+      if (code === 0xfffe || code === 0xffff || (code >= 0xd800 && code <= 0xdfff)) {
+        problems.add(at(index), `${what} has U+${code.toString(16).toUpperCase()}, which is no character XML allows`);
+        break;
+      }
       if (isRefusedReasonCharacter(code)) {
         problems.add(at(index), `${what} has a control or text-direction character (U+${code.toString(16).toUpperCase().padStart(4, '0')})`);
         break;
@@ -421,6 +427,20 @@ function readSource(source: string, problems: Problems): ReadElement | null {
     if (stack.some((element) => element.refused)) return;
     const value = decode(raw, start, 'the words');
     if (top.name === 'text' || top.name === 'tspan' || top.name === 'title' || top.name === 'desc') {
+      // Words a comment split are one run again: a comment never makes a
+      // run of its own, so the runs GC writes are bounded by the elements.
+      const last = top.children.at(-1);
+      if (last !== undefined && 'text' in last) {
+        last.text += value;
+        return;
+      }
+      // Each run is written out as its own, so it counts as an element.
+      if (elements >= DRAWING_MAX_ELEMENTS) {
+        if (!tooMany) problems.add(at(start), `a drawing holds at most ${DRAWING_MAX_ELEMENTS} elements and runs of words: draw less, or split it into two drawings`);
+        tooMany = true;
+        return;
+      }
+      elements += 1;
       top.children.push({ text: value, line: lineOf(start) });
       return;
     }
@@ -1283,6 +1303,8 @@ export function readStoredDrawing(value: unknown): Drawing {
     return raw.map((node): DrawingNode => {
       if (!isRecord(node)) return fail('a node');
       if ('text' in node) {
+        count += 1;
+        if (count > DRAWING_MAX_ELEMENTS) return fail('a run of words');
         if (typeof node['text'] !== 'string' || (parent !== 'text' && parent !== 'tspan') || Object.keys(node).length !== 1) return fail('words');
         if (invisibleCharacterIn(node['text']) !== null || [...node['text']].some((char) => isRefusedReasonCharacter(char.codePointAt(0) ?? 0) || char === '\n' || char === '\t')) return fail('words');
         return { text: node['text'] };

@@ -105,11 +105,15 @@ describe('reading a drawing', () => {
       ['<text x="1 2 3" y="20">abc</text>', /x must be one number: start a <tspan> for each line/],
       ['<rect width="9" height="9" font-family="Comic Sans"/>', /font-family must be body .* or mono/],
       ['<!-- a -- b -->', /a comment may not hold “--”/],
+      // Not characters XML allows: what GC wrote would not be well-formed.
+      ['<text x="1" y="20">a&#xFFFE;b</text>', /U\+FFFE, which is no character XML allows/],
+      ['<text x="1" y="20">a\uffffb</text>', /U\+FFFF, which is no character XML allows/],
     ];
     for (const [body, reason] of hostile) {
       const problems = problemsOf(svg(body));
       expect(problems.some((problem) => reason.test(problem)), `${body}\n${problems.join('\n')}`).toBe(true);
     }
+    expect(problemsOf('<svg viewBox="0 0 390 844"><title>Home\uffff</title><desc>d</desc></svg>').join()).toMatch(/U\+FFFF, which is no character XML allows/);
   });
 
   it('refuses a DOCTYPE and its entities before any can be read', () => {
@@ -142,6 +146,15 @@ describe('reading a drawing', () => {
     expect(problemsOf(`${HEAD}${' '.repeat(DRAWING_MAX_CHARS)}</svg>`).join()).toMatch(/a drawing holds at most 200000/);
     const crowd = Array.from({ length: DRAWING_MAX_ELEMENTS }, () => '<rect x="1" y="1" width="1" height="1"/>').join('');
     expect(problemsOf(svg(crowd)).join()).toMatch(/at most 2000 elements/);
+    // A comment never makes a run of its own: words it split are one run
+    // again, written once (review M3: 24 000 runs took Firefox 19 s).
+    const split = checkDrawing(svg(`<text x="10" y="40" font-size="16">Go${'\u0301<!---->'.repeat(3_000)}</text>`));
+    const run = split.drawing.children.find((child) => child.name === 'text')!;
+    expect(run.children).toEqual([{ text: `Go${'\u0301'.repeat(3_000)}` }]);
+    expect(drawingSvg(split.drawing, 'light').split('<tspan').length).toBeLessThanOrEqual(2);
+    // Runs count toward the cap: 1 000 texts of two runs each are 3 000.
+    const runs = Array.from({ length: 1_000 }, () => '<text x="1" y="20">a<tspan>b</tspan></text>').join('');
+    expect(problemsOf(svg(runs)).join()).toMatch(/at most 2000 elements and runs of words|at most 2000 elements/);
     const deep = `${'<g>'.repeat(DRAWING_MAX_DEPTH)}${'</g>'.repeat(DRAWING_MAX_DEPTH)}`;
     expect(problemsOf(svg(deep)).join()).toMatch(/at most 24 elements deep/);
     expect(problemsOf('<rect/>').join()).toMatch(/starts with <svg/);
