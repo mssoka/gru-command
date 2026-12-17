@@ -17,6 +17,7 @@ import type { LogLevel } from '../logger.js';
 import { notePartName, noteStillThere, type PlanNote } from './notes.js';
 import { isRefusedReasonCharacter } from '../notifications/owner-language.js';
 import { promptWithTerminalVerdict } from '../runtime/prompt-verdict.js';
+import { CHALLENGE_READER_NAMES } from './challenge.js';
 import type { AgentHandle, RuntimeEvent } from '../runtime/types.js';
 
 type Log = (level: LogLevel, msg: string, fields?: Record<string, unknown>) => void;
@@ -116,8 +117,22 @@ function visible(text: string): string {
   return [...text].filter((char) => !isRefusedReasonCharacter(char.codePointAt(0) ?? 0)).join('');
 }
 
+/** Every way text can break a line: a line in a prompt that is not
+ * marked as quoted could pose as the prompt's own words. The control
+ * characters are the point: the file, group and record separators break
+ * lines too. */
+// eslint-disable-next-line no-control-regex
+const LINE_BREAKS = /\r\n|[\n\v\f\r\u001c-\u001e\u0085\u2028\u2029]/u;
+
+/** Text in a prompt as a quote: every line it has, however it breaks,
+ * starts with "> ". The owner's words, notes, answers and a reader's
+ * findings all go through it. */
+export function promptQuote(text: string): string {
+  return text.split(LINE_BREAKS).map((line) => `> ${line}`).join('\n');
+}
+
 function quoted(text: string): string {
-  return text.split('\n').map((line) => `> ${line}`).join('\n');
+  return promptQuote(text);
 }
 
 function clipped(text: string, max: number): string {
@@ -198,7 +213,12 @@ function noteLines({ note, still }: OpenPlanNote, latest: number): string[] {
   const lines = note.on.quote === null
     ? [`- ${note.id}, on ${where} as a whole, as version ${note.on.revision} has it.`]
     : [`- ${note.id}, on ${where} as version ${note.on.revision} has it, where these words show the ${ordinal(note.on.occurrence ?? 1)} time:`, quoted(note.on.quote)];
-  lines.push('  The owner\'s note:', quoted(note.text));
+  if (note.finding === null) lines.push('  The owner\'s note:', quoted(note.text));
+  else {
+    // A reader's words, which the owner chose to send on: still data.
+    const reader = (CHALLENGE_READER_NAMES as Readonly<Record<string, string>>)[note.finding.reader] ?? 'A reader';
+    lines.push(`  A finding of the Challenge, which the owner sent on to you. ${reader} read the plan and said:`, quoted(note.text));
+  }
   if (still === 'part-gone') lines.push(`  Version ${latest}, the latest, no longer has ${where}.`);
   else if (still === 'words-gone') lines.push(`  Version ${latest}, the latest, no longer has these words there.`);
   else if (note.on.revision < latest) lines.push(`  Version ${latest}, the latest, still has ${note.on.quote === null ? 'it' : 'these words there'}.`);

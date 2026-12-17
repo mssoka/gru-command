@@ -119,6 +119,11 @@ async function fixture(options: { readonly previewTimeoutMs?: number } = {}) {
       turnOf: (planId: string) => ({ state: turn.thinking === planId ? 'thinking' : 'idle', partial: '' }),
       subscribe: () => () => {},
     },
+    helpers: {
+      challenge: () => { throw new Error('no Challenge in this test'); },
+      stop: () => { throw new Error('no Challenge in this test'); },
+      archived: () => {},
+    },
     build,
   });
   const gate = jobTokenRouteGate({ instanceToken: TOKEN, log: () => {} });

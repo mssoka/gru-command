@@ -142,15 +142,17 @@ describe('prune-stale-dist', () => {
     // dist/dispatch/low-risk.js, #702). Then merging code Perkins passed in
     // a "reviewed" repository: its classifier
     // (dist/dispatch/reviewed-change.js) and its stops, Undo and main-branch
-    // watch (dist/dispatch/reviewed-merge.js, #712). Then the Plan room's
-    // pictures: Margo's drawings, read and written by GC
-    // (dist/plans/drawing.js, its type widths dist/plans/drawing-type.js),
-    // what a plan holds (dist/plans/pictures.js) and where its files are
-    // kept (dist/plans/picture-store.js, #693).
+    // watch (dist/dispatch/reviewed-merge.js, #712). Then Challenge's runs
+    // and findings (dist/plans/challenge.js) and its readers
+    // (dist/plans/helpers.js, #693), and the Plan room's pictures: Margo's
+    // drawings, read and written by GC (dist/plans/drawing.js, its type
+    // widths dist/plans/drawing-type.js), what a plan holds
+    // (dist/plans/pictures.js) and where its files are kept
+    // (dist/plans/picture-store.js, #693).
     expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.has('dist/dispatch/gitlab-delivered-pr.js')).toBe(true);
-    expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.size).toBe(5349);
+    expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.size).toBe(5351);
     expect(createHash('sha256').update(`${[...PUBLIC_REVIEW_EXECUTABLE_PATHS].sort().join('\n')}\n`).digest('hex'))
-      .toBe('4a3ff181ac27b4a861c621bfb49453774b781345bab3135da506cee0648ba630');
+      .toBe('b92a1b56d1ca1884c099832fbd4a10e3c8471adc07eed93c3ded64d68f94889e');
     const root = fixtureRoot();
     touch(root, 'src/worktrees/handoff.ts'); touch(root, 'dist/worktrees/handoff.js');
     touch(root, 'src/dispatch/gitlab-conflict.ts'); touch(root, 'dist/dispatch/gitlab-conflict.js');

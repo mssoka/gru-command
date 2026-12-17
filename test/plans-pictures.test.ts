@@ -51,6 +51,11 @@ async function fixture() {
       turnOf: () => ({ state: thinking ? 'thinking' : 'idle', partial: '' }),
       subscribe: () => () => {},
     },
+    helpers: {
+      challenge: () => { throw new Error('no Challenge in these tests'); },
+      stop: () => { throw new Error('no Challenge in these tests'); },
+      archived: () => {},
+    },
   });
   const server: Server = createServer((req, res) => {
     const path = new URL(req.url ?? '/', 'http://localhost').pathname;

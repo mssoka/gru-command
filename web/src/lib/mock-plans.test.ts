@@ -2,7 +2,7 @@ import { createServer, type Server } from 'node:http';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { parseBlueprintDocument, type BlueprintCardRef, type BlueprintDocument } from '../../../src/plans/blueprint-doc.js';
 import { MOCK_CLIP_BASE64, MOCK_STILL_BASE64 } from '../../mock/plan-pictures.js';
-import { PlanStreamParser, type PlanStreamEventJson } from './plan-client.js';
+import { PlanStreamParser, type PlanHelperRunJson, type PlanStreamEventJson } from './plan-client.js';
 
 /**
  * The mock's scripted planner (web/mock/plans.ts, dev tooling) behaves like
@@ -14,6 +14,10 @@ import { PlanStreamParser, type PlanStreamEventJson } from './plan-client.js';
 const TOKEN = 'mock-plans-test-token';
 // Her words come 1 ms apart instead of 40: the order, not the pace, is tested.
 process.env['GRU_MOCK_PLAN_DELTA_MS'] = '1';
+// Challenge's readers read for 20 ms.
+process.env['GRU_MOCK_CHALLENGE_MS'] = '20';
+process.env['GRU_MOCK_CHALLENGE_GAP_MS'] = '20';
+process.env['GRU_MOCK_CHALLENGE_STOP_MS'] = '20';
 const { handlePlanRequest, listPlanSummaries, pausePlanTurn, planControl, resetPlans } = await import('../../mock/plans.js');
 
 let server: Server;
@@ -22,7 +26,7 @@ let base = '';
 beforeAll(async () => {
   server = createServer((req, res) => {
     const url = new URL(req.url ?? '/', 'http://localhost');
-    if (req.method === 'POST' && planControl(url.pathname)) {
+    if (req.method === 'POST' && planControl(url.pathname, url.searchParams)) {
       req.resume();
       res.end('{}');
       return;
@@ -316,8 +320,116 @@ describe('the mock planner (#693)', () => {
     expect(extreme.pictures.slice(-2).map((picture) => [picture.key, picture.width, picture.height])).toEqual([['wide-board', 2400, 300], ['tall-list', 390, 2400]]);
   });
 
+  it('runs Challenge as GC does: its readers read, end with findings on the version, and the owner sorts each into the tray or away', async () => {
+    const planId = await startPlan();
+    await call('POST', `/api/plans/${planId}/messages`, { text: 'A household app that knows what is in the pantry.' });
+    await expect.poll(async () => (await call<Conversation>('GET', `/api/plans/${planId}/messages`)).turn.state, { timeout: 5_000 }).toBe('idle');
+    const refused = async (path: string, body: unknown = {}): Promise<[number, string]> => {
+      const response = await fetch(`${base}${path}`, { method: 'POST', headers: { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' }, body: JSON.stringify(body) });
+      return [response.status, ((await response.json()) as { error: string }).error];
+    };
+    interface View { readonly helpers: readonly PlanHelperRunJson[]; readonly notes: readonly { readonly id: string; readonly from: string; readonly on: unknown }[] }
+    const view = (): Promise<View> => call<View>('GET', `/api/plans/${planId}`);
+    await call('POST', '/__plan-challenge-hold');
+    const { run } = await call<{ run: PlanHelperRunJson }>('POST', `/api/plans/${planId}/challenge`, {});
+    // No stakes card answered: one reader, the skeptic.
+    expect([run.id, run.readers.map((reader) => [reader.reader, reader.state])]).toEqual(['H1', [['skeptic', 'waiting']]]);
+    await expect.poll(async () => (await view()).helpers[0]?.readers[0]?.state).toBe('reading');
+    expect(await refused(`/api/plans/${planId}/challenge`)).toEqual([409, 'helper_busy']);
+    await call('POST', '/__plan-challenge-release');
+    await expect.poll(async () => (await view()).helpers[0]?.running).toBe(false);
+    const found = (await view()).helpers[0]!.findings;
+    expect(found.map((finding) => [finding.id, finding.weight, finding.on.part, finding.on.key, finding.on.quote])).toEqual([
+      ['F1', 'sink', 'requirement', 'R4', 'catches up later'],
+      ['F2', 'look', 'section', 'done', 'Nobody buys a double for a month.'],
+      ['F3', 'look', 'section', 'how', null],
+    ]);
+    const sorted = await call<{ note: { id: string; from: string; finding: unknown; on: unknown } }>('POST', `/api/plans/${planId}/findings/F1/sort`, { how: 'note' });
+    expect(sorted.note).toMatchObject({ id: 'N1', from: 'challenge', finding: { run: 'H1', id: 'F1', reader: 'skeptic' }, on: { part: 'requirement', key: 'R4', quote: 'catches up later', occurrence: 1, revision: 1 } });
+    await call('POST', `/api/plans/${planId}/findings/F2/sort`, { how: 'dropped' });
+    expect(await refused(`/api/plans/${planId}/findings/F2/sort`, { how: 'note' })).toEqual([409, 'finding_sorted']);
+    expect(await refused(`/api/plans/${planId}/notes/N1/change`, { text: 'Mine.' })).toEqual([409, 'note_from_challenge']);
+    expect((await view()).helpers[0]!.findings.map((finding) => finding.sorted?.how ?? null)).toEqual(['note', 'dropped', null]);
+    // Stop answers before its readers end, as GC's does; then they end as stopped.
+    await call('POST', '/__plan-challenge-hold');
+    await call('POST', `/api/plans/${planId}/challenge`, {});
+    await expect.poll(async () => (await view()).helpers[1]?.readers[0]?.state).toBe('reading');
+    expect((await call<{ run: PlanHelperRunJson }>('POST', `/api/plans/${planId}/helpers/H2/stop`, {})).run.running).toBe(true);
+    await expect.poll(async () => (await view()).helpers[1]?.running).toBe(false);
+    expect((await view()).helpers[1]).toMatchObject({ running: false, readers: [{ reader: 'skeptic', state: 'stopped', detail: null }], findings: [] });
+    expect(await refused(`/api/plans/${planId}/helpers/H2/stop`)).toEqual([409, 'helper_ended']);
+    await call('POST', '/__plan-challenge-release');
+    await call('POST', '/__plan-challenge-limit');
+    await call('POST', `/api/plans/${planId}/challenge`, {});
+    await expect.poll(async () => (await view()).helpers[2]?.running, { timeout: 5_000 }).toBe(false);
+    expect((await view()).helpers[2]?.readers).toMatchObject([{ reader: 'skeptic', state: 'limit', detail: 'the limit resets in about two hours' }]);
+  });
+
+  it('ends a Challenge\'s readers one after the other as GC does, a failing one with GC\'s words, ends those a restart caught, and keeps GC\'s limits on open notes', async () => {
+    await call('POST', '/__plan-challenge-three');
+    const planId = await startPlan();
+    await call('POST', `/api/plans/${planId}/messages`, { text: 'A household app that knows what is in the pantry.' });
+    await expect.poll(async () => (await call<Conversation>('GET', `/api/plans/${planId}/messages`)).turn.state, { timeout: 5_000 }).toBe('idle');
+    interface View { readonly helpers: readonly PlanHelperRunJson[] }
+    const view = (): Promise<View> => call<View>('GET', `/api/plans/${planId}`);
+    const states = async (index: number): Promise<readonly string[]> => (await view()).helpers[index]?.readers.map((reader) => reader.state) ?? [];
+    await call('POST', '/__plan-challenge-hold');
+    await call('POST', '/__plan-challenge-fail');
+    await call('POST', '/__plan-challenge-many');
+    const { run } = await call<{ run: PlanHelperRunJson }>('POST', `/api/plans/${planId}/challenge`, {});
+    // The stakes card answered for everyone: three readers.
+    expect(run.readers.map((reader) => reader.reader)).toEqual(['skeptic', 'newcomer', 'audience']);
+    await expect.poll(() => states(0)).toEqual(['reading', 'reading', 'reading']);
+    await call('POST', '/__plan-challenge-step');
+    await expect.poll(() => states(0)).toEqual(['done', 'reading', 'reading']);
+    // Four things on every kind of part the version has (no build plan yet).
+    expect((await view()).helpers[0]?.findings.map((finding) => [finding.on.part, finding.on.key])).toEqual([
+      ['requirement', 'R2'], ['assumption', 'retry-often'], ['idea', 'recipes'], ['assumption', 'newest-wins'],
+    ]);
+    await call('POST', '/__plan-challenge-step');
+    await expect.poll(() => states(0)).toEqual(['done', 'done', 'reading']);
+    await call('POST', '/__plan-challenge-step');
+    await expect.poll(() => states(0)).toEqual(['done', 'done', 'failed']);
+    expect((await view()).helpers[0]?.readers[2]?.detail).toBe('Error: socket hang up');
+    // A restart ends the readers still at work, saying why.
+    await call('POST', `/api/plans/${planId}/challenge`, {});
+    await expect.poll(() => states(1)).toEqual(['reading', 'reading', 'reading']);
+    await call('POST', '/__plan-challenge-restart');
+    expect((await view()).helpers[1]?.readers.map((reader) => [reader.state, reader.detail])).toEqual(Array.from({ length: 3 }, () => ['stopped', 'GC restarted while they were reading']));
+    // Readers that wait for a place say so, and one a restart catches there never started.
+    await call('POST', '/__plan-challenge-wait?for=place');
+    await call('POST', `/api/plans/${planId}/challenge`, {});
+    await expect.poll(async () => (await view()).helpers[2]?.readers.map((reader) => [reader.state, reader.waits])).toEqual(Array.from({ length: 3 }, () => ['waiting', 'place']));
+    await call('POST', '/__plan-challenge-restart');
+    expect((await view()).helpers[2]?.readers.map((reader) => reader.detail)).toEqual(Array.from({ length: 3 }, () => 'GC restarted before they could start'));
+    await call('POST', '/__plan-challenge-release');
+    // GC's limits on notes, in its words: 20 in the tray, then 40 open in the plan.
+    const add = (): Promise<Response> => fetch(`${base}/api/plans/${planId}/notes`, {
+      method: 'POST', headers: { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ text: 'Hm.', on: { part: 'section', key: 'who', quote: null, occurrence: null, revision: 1 } }),
+    });
+    const refusal = async (): Promise<[number, string]> => {
+      const response = await add();
+      return [response.status, ((await response.json()) as { detail: string }).detail];
+    };
+    for (let index = 0; index < 20; index += 1) expect((await add()).status).toBe(201);
+    expect(await refusal()).toEqual([409, '20 notes wait in the tray, as many as it holds: send them to Margo first']);
+    // Margo's turn fails before she writes anything, so what was sent stays
+    // open and the Blueprint keeps its version (a turn that runs answers the
+    // notes and writes the next one).
+    await call('POST', '/__plan-turn-fail');
+    await call('POST', `/api/plans/${planId}/notes/send`, {});
+    const refused: string[] = [];
+    for (let index = 0; index < 20; index += 1) {
+      const response = await add();
+      if (response.status !== 201) refused.push(`${String(index)} ${String(response.status)} ${await response.text()}`);
+    }
+    expect(refused).toEqual([]);
+    expect(await refusal()).toEqual([409, `plan "${planId}" has 40 open notes, as many as a plan holds at once: there is room again once Margo closes some`]);
+  });
+
   it('refuses a plan name with nothing visible, as GC does', async () => {
-    for (const name of ['\u200b', '\u2060', '\u0301', '\u200d\u200b']) {
+    for (const name of ['\u200b', '\u2060', '\u0301', '\u200d\u200b', '\u3164', '\u115f\u1160', '\uffa0 \u2800', '\u034f']) {
       const response = await fetch(`${base}/api/plans`, {
         method: 'POST',
         headers: { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' },
