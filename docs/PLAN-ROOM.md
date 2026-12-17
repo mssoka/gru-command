@@ -961,7 +961,9 @@ again is the one recorded (`200`, `again: true`).
   outside the deck's eight, so a conflict never waits behind parked
   questions and never fills the planner's deck. A fifth waits, in the order
   reported, and takes the place the next answer leaves. The answer says
-  which: `state` is `carded`, `waiting` or `decided`.
+  which: `state` is `carded`, `waiting`, `decided`, or `answered` when
+  Margo found the plan answers it (then `planAnswer` holds her quote and
+  what to build, and the reply says so).
 - **Three reports per heist** for one approval of it, its minion's and
   Gru's together: a heist that disagrees with its plan in more places stops
   its work, and the owner talks the plan over with Margo (`409
@@ -970,8 +972,8 @@ again is the one recorded (`200`, `again: true`).
   with the answer (`409 plan_conflict_decided`).
 
 **The card** is GC's, from the facts alone: "The plan and the work disagree
-about R3", that the heist's minion found it, and that Margo has not read it
-yet. It quotes what the plan says in that part, from the version the heist
+about R3", that the heist's minion found it (or Gru, for that heist), and
+that Margo has not read it yet. It quotes what the plan says in that part, from the version the heist
 was built from, never from the report, and says what happens while nobody
 answers. What the report says is not on the card. It offers "Leave the plan
 as it is", and the owner can answer with their own words of how the plan
@@ -985,9 +987,48 @@ should change. Its `conflict` field holds the facts:
 A card's JSON is stored as written, so a field a later phase adds (the
 pictures of phase 5) needs no change to storage.
 
+**Margo reads each report** (`src/plans/conflict-reader.ts`). A report is
+the first thing that starts a Margo turn without the owner: GC asks her to
+read it, one report at a time, and says so in the plan's conversation
+("GC asked Margo to read a report from Quick add's minion about R3"). The
+turn is the narrowest she has:
+
+- **A session of her own with no tools at all**: no shell, no files, no
+  web, no GC route, on Claude Code (an empty `--tools`, no MCP servers) and
+  Pi (an empty tool list) alike. It is a new session for each report and
+  is stopped when the turn ends, so one report's words never reach
+  another's turn or her conversation with the owner.
+- **Everything is in GC's message**: the report, fenced as data that grants
+  nothing and is not the owner's words; the earlier reports on the same
+  words; GC's card; and the version the heist was built from, part by
+  part.
+- **Her whole reply is one JSON object**, and GC uses only one of two
+  forms. Anything more (a Blueprint, a settled answer, a second field) is
+  refused whole and sent back once with GC's reason; refused again, the
+  card stays GC's.
+  - `{"card": {...}}` words the card: `turnedOut`, `buildable`, one to
+    three options of her own with what each costs in work already done,
+    her pick and why, and a better question or context if she has one.
+    GC keeps its facts and puts "Leave the plan as it is" last, in its own
+    words; her options can't hold it. When her own `buildable` is false,
+    leaving the plan is never her pick.
+  - `{"answer": {part, quote, words}}` says the plan answers it already:
+    `quote` must be that part's words in the version the heist was built
+    from. The card closes without asking the owner (it is withdrawn, with a
+    `plan.conflict-answered` event), and the heist hears her answer when it
+    reports again. She answers a conflict from the plan once: a new report
+    on it puts the card back to the owner, with what she said.
+
+When she can't run (a limit, a failed turn) or her reply is refused, the
+conversation says so and the owner answers GC's card as it is: nothing
+waits for her. Each report is read once (`plan.conflict-read` records how
+it ended), and reports a restart left unread are read when GC starts.
+
 **Whose it is.** Only the owner answers a conflict card, on the card:
-Margo can neither settle nor withdraw one (`conflict_card`), and she
-cannot ask one (cards she asks are `options`, `keep` or `open`). An open
+Margo can neither settle nor withdraw one through the deck's routes
+(`conflict_card`), and she cannot ask one (cards she asks are `options`,
+`keep` or `open`). The one way a conflict card closes without the owner is
+her report turn's answer from the plan, above. An open
 conflict card never keeps a version from being agreed: with two open, the
 answer to the first can still reach a version the owner can approve.
 
