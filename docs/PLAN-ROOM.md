@@ -610,7 +610,10 @@ never renumbered.
   each question and its answer, what Margo assumed and the ideas for later
   from their own lists, and the requirements by id (new, changed,
   restored or dropped; changed only when the words the page shows
-  changed). A `##` line inside a section stays in that section. When a
+  changed). A section's pictures are compared by key and version: the
+  summary says "A picture changed: <its title>, version 1 to 2." (or that
+  one was added or taken out), so a redrawn picture never reads as
+  nothing changed. A `##` line inside a section stays in that section. When a
   side is a phase-1 version both are read as Markdown instead (the
   document through `blueprintMarkdown`), split at their `##` headings and
   paired by heading; an opening that is only the plan's `#` title is left

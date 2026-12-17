@@ -1198,7 +1198,7 @@ export class PlanRoomView {
     const blueprint = view?.blueprint ?? null;
     this.docTitle.textContent = blueprintPaneTitle(blueprint?.revision ?? null, this.shownRevision);
     if (view === null) this.blueprint.showEmpty();
-    else this.blueprint.render({ plan: view.plan, blueprint, questions: view.questions, marks: view.marks, notes: view.notes, unreadableNotes: view.unreadableNotes, actions: this.blueprintActions(view.plan.id), figure: this.figureFor(view.plan.id) });
+    else this.blueprint.render({ plan: view.plan, blueprint, questions: view.questions, marks: view.marks, notes: view.notes, unreadableNotes: view.unreadableNotes, actions: this.blueprintActions(view.plan.id), figure: this.figureFor(view.plan.id), pictures: view.pictures ?? [] });
   }
 
   /** A figure of Margo's pictures in the plan `planId`, at `place`. */
