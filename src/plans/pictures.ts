@@ -15,6 +15,7 @@
  */
 
 import { hasRefusedReasonChars } from '../notifications/owner-language.js';
+import { filmAddressCheck, FILM_ID } from './film.js';
 
 export const PICTURE_KINDS = ['drawing', 'picture', 'clip'] as const;
 /** `drawing`: GC's SVG from Margo's; `picture`: a still from a file;
@@ -143,6 +144,15 @@ export function messageMediaView(media: StoredPlanMessageMedia): PlanMessageMedi
   return { kind, mediaType, bytes, name, width, height, addedBy, at };
 }
 
+/** Where a picture came from when GC's camera filmed it from the web
+ * (#722): data, never Margo's own picture. */
+export interface PictureFilmed {
+  readonly film: string;
+  readonly url: string;
+  readonly site: string;
+  readonly at: string;
+}
+
 /** One version of one picture, as the plan's view gives it. */
 export interface PlanPicture {
   readonly key: string;
@@ -150,9 +160,11 @@ export interface PlanPicture {
   readonly version: number;
   readonly kind: PictureKind;
   readonly mediaType: PictureMediaType;
-  /** Margo's title: what a screen reader names it by. */
+  /** Margo's title: what a screen reader names it by; for a film picture,
+   * GC's label "Filmed from <site>, <date>" (never Margo's words). */
   readonly title: string;
-  /** Margo's description: what it is for. */
+  /** Margo's description: what it is for; for a film picture, the address
+   * and what it is (never Margo's words). */
   readonly description: string;
   /** A drawing's own words in reading order, one line each, worked out by
    * GC; empty for a picture or a clip. */
@@ -162,6 +174,8 @@ export interface PlanPicture {
   readonly height: number | null;
   readonly bytes: number;
   readonly addedAt: string;
+  /** Present only on a picture GC's camera filmed from the web. */
+  readonly filmed?: PictureFilmed;
 }
 
 /** A picture's version as stored: the view's fields and where its file is. */
@@ -207,9 +221,21 @@ export function readPictureAdded(event: PlanPictureEvent): StoredPlanPicture | n
   if (typeof sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(sha256)) return null;
   if (typeof file !== 'string' || !FILE.test(file) || (kind === 'drawing') !== file.endsWith('.json')) return null;
   if (typeof turn !== 'number' || !Number.isSafeInteger(turn) || turn < 0) return null;
+  let filmed: PictureFilmed | undefined;
+  if (p['filmed'] !== undefined) {
+    const raw = p['filmed'];
+    if (!isRecord(raw) || Object.keys(raw).some((field) => !['film', 'url', 'site', 'at'].includes(field))) return null;
+    const film = raw['film'];
+    const address = filmAddressCheck(raw['url']);
+    const site = raw['site'];
+    const at = raw['at'];
+    if (typeof film !== 'string' || !FILM_ID.test(film) || !address.ok || typeof site !== 'string' || site === '' || typeof at !== 'string' || at === '') return null;
+    filmed = { film, url: address.url, site, at };
+  }
   return {
     key, version, kind: kind as PictureKind, mediaType: mediaType as PictureMediaType, title, description, reads: reads as string[],
     width, height, bytes, sha256, file, turn, addedAt: typeof p['at'] === 'string' ? p['at'] : event.ts,
+    ...(filmed === undefined ? {} : { filmed }),
   };
 }
 
@@ -270,8 +296,8 @@ export function pictureWords(picture: Pick<PlanPicture, 'key' | 'version' | 'tit
 
 /** The view's fields of a stored version. */
 export function pictureView(picture: StoredPlanPicture): PlanPicture {
-  const { key, version, kind, mediaType, title, description, reads, width, height, bytes, addedAt } = picture;
-  return { key, version, kind, mediaType, title, description, reads, width, height, bytes, addedAt };
+  const { key, version, kind, mediaType, title, description, reads, width, height, bytes, addedAt, filmed } = picture;
+  return { key, version, kind, mediaType, title, description, reads, width, height, bytes, addedAt, ...(filmed === undefined ? {} : { filmed }) };
 }
 
 /** `key@version`. */

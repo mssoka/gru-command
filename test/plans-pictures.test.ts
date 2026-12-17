@@ -58,6 +58,11 @@ async function fixture() {
       stop: () => { throw new Error('no Challenge in these tests'); },
       archived: () => {},
     },
+    films: {
+      start: () => { throw new Error('no film in these tests'); },
+      stop: () => { throw new Error('no film in these tests'); },
+      archived: () => {},
+    },
   });
   const server: Server = createServer((req, res) => {
     const path = new URL(req.url ?? '/', 'http://localhost').pathname;

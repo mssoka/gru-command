@@ -161,11 +161,12 @@ describe('prune-stale-dist', () => {
     // (dist/plans/pictures.js) and where its files are kept
     // (dist/plans/picture-store.js, #693). Then Research's page reader
     // (dist/plans/fetch-page.js) and Research's rules and checks
-    // (dist/plans/research.js, #693).
+    // (dist/plans/research.js, #693), and Research filming with GC's camera
+    // (dist/plans/film.js, dist/plans/film-runner.js, #722).
     expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.has('dist/dispatch/gitlab-delivered-pr.js')).toBe(true);
-    expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.size).toBe(5364);
+    expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.size).toBe(5366);
     expect(createHash('sha256').update(`${[...PUBLIC_REVIEW_EXECUTABLE_PATHS].sort().join('\n')}\n`).digest('hex'))
-      .toBe('a55d73501689ab3215eb875a3de26fc699ceae5a82f720416d1a8eeeaa943616');
+      .toBe('b20d47850c6cafadeb291ec4c5b0488d6840040a76d23762ffa638d366606253');
     const root = fixtureRoot();
     touch(root, 'src/worktrees/handoff.ts'); touch(root, 'dist/worktrees/handoff.js');
     touch(root, 'src/dispatch/gitlab-conflict.ts'); touch(root, 'dist/dispatch/gitlab-conflict.js');

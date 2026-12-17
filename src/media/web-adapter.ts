@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { redactCredentials } from '../redaction.js';
-import type { PlannedCapture, ShotStep } from './shot-list.js';
+import type { PlannedCapture, ShotKind, ShotStep, ShotViewport } from './shot-list.js';
 
 /**
  * The camera's web adapter (PR media, docs/PR-MEDIA.md "GC's camera"): it
@@ -26,16 +26,40 @@ import type { PlannedCapture, ShotStep } from './shot-list.js';
  * the run's signal. The session is closed whatever the outcome.
  */
 
+/** A step GC's camera can film: the PR media shot list's steps, and the
+ * Research film steps (a whole address, a scroll, a named link). */
+export type CameraStep = ShotStep
+  | { readonly action: 'open_url'; readonly url: string }
+  | { readonly action: 'scroll'; readonly direction: 'down' | 'up' | 'left' | 'right'; readonly pixels: number }
+  | { readonly action: 'press_link'; readonly name: string };
+
+/** One capture's plan as the adapter films it (PlannedCapture fits). */
+export interface WebShotPlan {
+  readonly shotId: string;
+  readonly kind: ShotKind;
+  readonly viewport: ShotViewport;
+  readonly steps: readonly CameraStep[];
+}
+
 /** One capture to film. */
 export interface WebShotRequest {
-  /** The app's origin for this run, `http://127.0.0.1:<port>`. */
+  /** The app's origin for this run (`http://127.0.0.1:<port>`), or the page
+   * address for an `open_url` step. */
   readonly baseUrl: string;
-  readonly plan: PlannedCapture;
+  readonly plan: WebShotPlan | PlannedCapture;
   /** Absolute path of the file to write (`.png` still, `.webm` clip). */
   readonly outFile: string;
   /** The run's private folder: the adapter's config and working directory. */
   readonly workDir: string;
   readonly signal: AbortSignal;
+  /** Hosts for `--allowed-domains`: undefined keeps PR media's loopback host
+   * only; null passes none (Research films any confirmed address, #722). */
+  readonly allowedDomains?: readonly string[] | null;
+  /** Shared page-load counter across a film run's captures; the adapter
+   * keeps it current from agent-browser's request log. */
+  readonly pageLoads?: { total: number };
+  /** End the capture (CaptureCapError) past this many document loads. */
+  readonly maxPageLoads?: number;
 }
 
 /** A step of the shot list failed against the app: the shot list's or the
@@ -53,6 +77,14 @@ export class CaptureToolError extends Error {
   constructor(message: string) {
     super(message);
     this.name = 'CaptureToolError';
+  }
+}
+
+/** The page passed a run's cap (Research filming, #722): a named failure. */
+export class CaptureCapError extends Error {
+  constructor(readonly cap: 'page_loads', message: string) {
+    super(message);
+    this.name = 'CaptureCapError';
   }
 }
 
@@ -138,6 +170,21 @@ export function cameraBrowserEnv(base: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   return env;
 }
 
+/** The environment a Research film run's camera gets: the same as the PR
+ * media camera's, and no GC token, secret or proxy variable (#722: the
+ * page runs in GC's own browser, with no pairing token and no proxy). */
+export function filmBrowserEnv(base: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {};
+  for (const [key, value] of Object.entries(base)) {
+    if (key.startsWith('AGENT_BROWSER_') || key.startsWith('GRU_')) continue;
+    if (/^(?:.*_)?PROXY$/iu.test(key)) continue;
+    if (/(?:TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|API_KEY|PRIVATE_KEY|AUTH)/iu.test(key)) continue;
+    env[key] = value;
+  }
+  env['AGENT_BROWSER_DEFAULT_TIMEOUT'] = String(WEB_STEP_TIMEOUT_MS);
+  return env;
+}
+
 /** ANSI escape sequences (colors, cursor moves): built from the escape
  * character so the pattern holds no literal control character. */
 const ANSI_RE = new RegExp(`${String.fromCharCode(0x1b)}\\[[0-9;?]*[A-Za-z]`, 'gu');
@@ -157,25 +204,33 @@ function detail(result: CliResult): string {
   return redactCredentials(bounded === '' ? `exit ${String(result.code)}` : bounded);
 }
 
-function describeStep(step: ShotStep): string {
+function describeStep(step: CameraStep): string {
   switch (step.action) {
     case 'open': return `open ${JSON.stringify(step.path)}`;
+    case 'open_url': return `open ${JSON.stringify(step.url)}`;
     case 'click': return `click ${JSON.stringify(step.selector)}`;
     case 'type': return `type into ${JSON.stringify(step.selector)}`;
     case 'wait_for_text': return `wait for text ${JSON.stringify(step.text)}`;
+    case 'scroll': return `scroll ${step.direction} ${step.pixels}`;
+    case 'press_link': return `press link ${JSON.stringify(step.name)}`;
   }
 }
 
 /** The agent-browser arguments for one step (after the session options). */
-export function stepArgs(step: ShotStep, baseUrl: string): readonly string[] {
+export function stepArgs(step: CameraStep, baseUrl: string): readonly string[] {
   switch (step.action) {
     case 'open': return ['open', `${baseUrl}${step.path}`];
+    case 'open_url': return ['open', step.url];
     case 'click': return ['click', step.selector];
+    case 'scroll': return ['scroll', step.direction, String(step.pixels)];
+    case 'press_link': return ['find', 'role', 'link', 'click', '--name', step.name];
     // "type" replaces the field's value: a shot shows one deterministic state.
     case 'type': return ['fill', step.selector, step.text];
     case 'wait_for_text': return ['wait', '--text', step.text];
   }
 }
+
+export type { PlannedCapture };
 
 /** The `agent-browser` driver. */
 export class AgentBrowserDriver implements WebCaptureDriver {
@@ -209,12 +264,14 @@ export class AgentBrowserDriver implements WebCaptureDriver {
     writeFileSync(config, '{}\n', { mode: 0o600, flag: 'wx' });
     const session = `gc-capture-${randomUUID().slice(0, 8)}`;
     const env = cameraBrowserEnv(this.baseEnv());
-    const base = [AGENT_BROWSER_BIN, '--config', config, '--session', session, '--allowed-domains', host];
+    const base = [AGENT_BROWSER_BIN, '--config', config, '--session', session];
+    const domains = request.allowedDomains === undefined ? [host] : request.allowedDomains;
+    if (domains !== null && domains.length > 0) base.push('--allowed-domains', domains.join(','));
     const call = (args: readonly string[]): Promise<CliResult> =>
       this.run([...base, ...args], { cwd: request.workDir, env, timeoutMs: WEB_STEP_TIMEOUT_MS + COMMAND_SLACK_MS, signal: request.signal });
-    const must = async (args: readonly string[], what: string, step: number | null): Promise<void> => {
+    const must = async (args: readonly string[], what: string, step: number | null): Promise<CliResult> => {
       const result = await call(args);
-      if (result.code === 0) return;
+      if (result.code === 0) return result;
       if (result.error === 'ENOENT') throw new CaptureToolError('agent-browser is not installed on the Gru Command host');
       if (request.signal.aborted) throw new CaptureToolError('the capture run was stopped');
       // No exit status (killed past its bound, or never started): the tool
@@ -223,12 +280,41 @@ export class AgentBrowserDriver implements WebCaptureDriver {
       if (step === null) throw new CaptureToolError(`agent-browser ${what} failed: ${detail(result)}`);
       throw new ShotStepError(plan.shotId, step, `shot "${plan.shotId}" step ${step + 1} (${what}) failed at ${plan.viewport.name}: ${detail(result)}`);
     };
+    const baseLoads = request.pageLoads?.total ?? 0;
+    /** Ask agent-browser for its tracked requests; the first call starts
+     * tracking on the page it is on, the second reads what it saw. */
+    const requestLog = async (): Promise<number> => {
+      const result = await must(['network', 'requests', '--json'], 'network requests', null);
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(result.stdout) as unknown;
+      } catch {
+        throw new CaptureToolError(`agent-browser network requests did not answer as JSON: ${detail(result)}`);
+      }
+      const requests = typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)
+        ? (parsed as { readonly data?: { readonly requests?: unknown } }).data?.requests
+        : undefined;
+      if (!Array.isArray(requests)) throw new CaptureToolError('agent-browser network requests did not answer as expected');
+      return requests.filter((item) => typeof item === 'object' && item !== null && !Array.isArray(item)
+        && (item as { readonly resourceType?: unknown }).resourceType === 'document').length;
+    };
+    const checkPageLoads = async (manual: number): Promise<void> => {
+      if (request.maxPageLoads === undefined) return;
+      const documents = await requestLog();
+      const total = baseLoads + manual + documents;
+      if (request.pageLoads !== undefined) request.pageLoads.total = total;
+      if (total > request.maxPageLoads) {
+        throw new CaptureCapError('page_loads', `the page loaded ${total} times, past the ${request.maxPageLoads}-page cap`);
+      }
+    };
     const viewport = ['set', 'viewport', String(plan.viewport.width), String(plan.viewport.height)];
     // A clip's first take: see below. In the run's folder, never a capture.
     const warmUp = join(request.workDir, `warm-up-${randomUUID()}.webm`);
     try {
       const [first, ...rest] = plan.steps;
-      if (first === undefined || first.action !== 'open') throw new ShotStepError(plan.shotId, 0, `shot "${plan.shotId}" must start with an open step`);
+      if (first === undefined || (first.action !== 'open' && first.action !== 'open_url')) {
+        throw new ShotStepError(plan.shotId, 0, `shot "${plan.shotId}" must start with an open step`);
+      }
       if (plan.kind === 'clip') {
         // A clip is filmed at the shot's viewport, as a still is. The tool
         // opens a recording in a fresh context at its own default size,
@@ -238,15 +324,22 @@ export class AgentBrowserDriver implements WebCaptureDriver {
         // the real file, which takes the viewport as its frame and keeps the
         // page as it is. The clip shows the flow from the first page and
         // rolls a moment past the last step.
-        await must(['record', 'start', warmUp, `${request.baseUrl}${first.path}`], describeStep(first), 0);
+        const firstUrl = first.action === 'open_url' ? first.url : `${request.baseUrl}${first.path}`;
+        await must(['record', 'start', warmUp, firstUrl], describeStep(first), 0);
         await must(viewport, 'set viewport', null);
         await must(['record', 'restart', request.outFile], 'record restart', null);
+        // The recording's two page loads are counted by hand; tracking starts
+        // on the page that plays the rest of the steps.
+        if (request.maxPageLoads !== undefined) await requestLog();
         for (const [index, step] of rest.entries()) await must(stepArgs(step, request.baseUrl), describeStep(step), index + 1);
+        await checkPageLoads(2);
         await must(['wait', String(CLIP_TAIL_MS)], 'clip tail', null);
         await must(['record', 'stop'], 'record stop', null);
       } else {
+        if (request.maxPageLoads !== undefined) await requestLog();
         await must(viewport, 'set viewport', null);
         for (const [index, step] of plan.steps.entries()) await must(stepArgs(step, request.baseUrl), describeStep(step), index);
+        await checkPageLoads(0);
         await must(['screenshot', request.outFile], 'screenshot', null);
       }
     } finally {

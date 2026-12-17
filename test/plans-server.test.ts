@@ -179,6 +179,11 @@ async function fixture(options: { token?: string; ledger?: (real: LedgerApi) => 
         }
       },
     },
+    films: {
+      start: () => { throw new Error('no film in these tests'); },
+      stop: () => { throw new Error('no film in these tests'); },
+      archived: () => {},
+    },
     streamPingMs: 20,
     log: (level, msg, fields) => { logs.push({ level, msg, fields: fields ?? {} }); },
   });
@@ -1101,6 +1106,7 @@ describe('plan routes', () => {
       '    ledger,',
       '    planner,',
       '    helpers: planHelpers,',
+      '    films: planFilms,',
       '    build: buildHandoff,',
       '    status: buildStatus,',
       '    jobTokens,',
@@ -1163,6 +1169,7 @@ describe('plan routes', () => {
       '      for (const controller of conflictResumeControllers) controller.abort();',
       '      buildStatus.dispose();',
       "      void planHelpers.dispose().catch((error: unknown) => logger.log('error', 'helper readers shutdown failed', { error: String(error) }));",
+      "      void planFilms.dispose().catch((error: unknown) => logger.log('error', 'film runs shutdown failed', { error: String(error) }));",
       '    },',
       '  };',
     ].join('\n'));

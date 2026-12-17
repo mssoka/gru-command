@@ -1,5 +1,6 @@
 import { SOFT_HYPHEN } from '../notifications/owner-language.js';
 import { HELPER_OUTCOMES, textProblem, type HelperOutcome, type HelperReaderState } from './challenge.js';
+import { filmAddressCheck, filmStepsCheck, type FilmShotList } from './film.js';
 import { PLAN_NOTE_PARTS, type PlanNotePart } from './notes.js';
 
 /**
@@ -88,6 +89,9 @@ export interface ResearchResult {
   readonly answer: string;
   readonly facts: readonly ResearchFact[];
   readonly options: readonly ResearchOption[];
+  /** A short shot list GC's camera could film for one cited source; absent
+   * when the researcher proposed none. */
+  readonly shotList?: FilmShotList;
 }
 
 /** How the owner sorted a result: sent to Margo as a note, or dropped. */
@@ -163,8 +167,8 @@ export type ResearchCheck =
 export function checkResearch(input: unknown, pages: readonly ResearchPage[]): ResearchCheck {
   const problems: string[] = [];
   if (!isRaw(input)) return { ok: false, problems: ['send {"found": ..., "answer": ..., "facts": [...], "options": [...]}'] };
-  const unknown = Object.keys(input).filter((key) => !['found', 'answer', 'facts', 'options'].includes(key));
-  if (unknown.length > 0) problems.push(`unknown fields ${unknown.map((key) => `"${key}"`).join(', ')}: send found, answer, facts and options`);
+  const unknown = Object.keys(input).filter((key) => !['found', 'answer', 'facts', 'options', 'shot_list'].includes(key));
+  if (unknown.length > 0) problems.push(`unknown fields ${unknown.map((key) => `"${key}"`).join(', ')}: send found, answer, facts, options and shot_list`);
   const found = input['found'];
   if (typeof found !== 'string' || !(RESEARCH_FOUND as readonly string[]).includes(found)) {
     problems.push('found must be "enough" (the facts answer it), "little" (too little to go on) or "nothing" (nothing to stand on)');
@@ -236,10 +240,32 @@ export function checkResearch(input: unknown, pages: readonly ResearchPage[]): R
       if (problems.length === before) options.push({ label, why });
     });
   }
+  let shotList: FilmShotList | undefined;
+  const rawShotList = input['shot_list'] ?? null;
+  if (rawShotList !== null) {
+    if (!isRaw(rawShotList)) problems.push('shot_list must be an object with url and steps, or left out');
+    else {
+      const extra = Object.keys(rawShotList).filter((key) => !['url', 'steps'].includes(key));
+      if (extra.length > 0) problems.push(`shot_list has unknown fields ${extra.map((key) => `"${key}"`).join(', ')}`);
+      const before = problems.length;
+      const url = typeof rawShotList['url'] === 'string' ? rawShotList['url'].trim() : '';
+      const page = pages.find((candidate) => candidate.url === url || candidate.asked === url || (candidate.alsoAsked ?? []).includes(url));
+      if (page === undefined) {
+        problems.push(`shot_list.url: ${url === '' ? 'url must name' : `"${url.slice(0, 200)}" is not`} a page you read with fetch_page; a shot list is for a page GC read for you`);
+      } else if (!facts.some((fact) => fact.source.url === page.url)) {
+        problems.push(`shot_list.url: "${page.url.slice(0, 200)}" is not a source your facts cite: propose a shot list for one of them, or leave it out`);
+      }
+      const steps = filmStepsCheck(rawShotList['steps'], 'shot_list.steps');
+      if (!steps.ok) problems.push(...steps.problems);
+      if (page !== undefined && facts.some((fact) => fact.source.url === page.url) && steps.ok && extra.length === 0 && problems.length === before) {
+        shotList = { url: page.url, steps: steps.steps };
+      }
+    }
+  }
   if (found === 'enough' && facts.length === 0 && problems.length === 0) problems.push('found "enough" stands on at least one fact: send the facts, or say "little" or "nothing"');
   if (found === 'nothing' && facts.length > 0 && problems.length === 0) problems.push('found "nothing" has no facts that stand on a page: send none, or say "little"');
   if (problems.length > 0) return { ok: false, problems };
-  return { ok: true, result: { found: found as ResearchFound, answer, facts, options } };
+  return { ok: true, result: { found: found as ResearchFound, answer, facts, options, ...(shotList === undefined ? {} : { shotList }) } };
 }
 
 /** What is wrong with a question the owner asks, or null: it goes out to
@@ -528,9 +554,22 @@ function sourceOf(event: PlanResearchEvent, value: unknown): ResearchSource {
   return { url: field(event, raw, 'url'), site: field(event, raw, 'site'), title: nullable(event, raw, 'title') };
 }
 
+function shotListOf(event: PlanResearchEvent, value: unknown): FilmShotList | undefined {
+  if (value === undefined || value === null) return undefined;
+  const raw = rawOf(event, value, 'shotList');
+  const extra = Object.keys(raw).filter((key) => key !== 'url' && key !== 'steps');
+  if (extra.length > 0) throw new PlanResearchEventError(event.seq, 'has a shot list with unknown fields');
+  const address = filmAddressCheck(raw['url']);
+  if (!address.ok) throw new PlanResearchEventError(event.seq, 'has a shot list with an address GC does not film');
+  const steps = filmStepsCheck(raw['steps'], 'steps');
+  if (!steps.ok) throw new PlanResearchEventError(event.seq, 'has a shot list with steps GC does not write');
+  return { url: address.url, steps: steps.steps };
+}
+
 function resultOf(event: PlanResearchEvent, value: unknown): ResearchResult | null {
   if (value === null) return null;
   const raw = rawOf(event, value, 'result');
+  const shotList = shotListOf(event, raw['shotList']);
   return {
     found: oneOf(event, raw, 'found', RESEARCH_FOUND),
     answer: field(event, raw, 'answer'),
@@ -542,6 +581,7 @@ function resultOf(event: PlanResearchEvent, value: unknown): ResearchResult | nu
       const option = rawOf(event, item, 'option');
       return { label: field(event, option, 'label'), why: field(event, option, 'why') };
     }),
+    ...(shotList === undefined ? {} : { shotList }),
   };
 }
 

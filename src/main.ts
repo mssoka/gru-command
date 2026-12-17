@@ -81,6 +81,7 @@ import { createManagedRepoOverviewTracker } from './repos/runtime.js';
 import { createConflictReader } from './plans/conflict-reader.js';
 import { createConflictResumer } from './plans/conflict-resume.js';
 import { createPlanHelpers } from './plans/helpers.js';
+import { createPlanFilmRunner } from './plans/film-runner.js';
 import { sweepPlanPictureFiles } from './plans/picture-store.js';
 import { createPlanner } from './plans/planner.js';
 import { createPlanServer } from './plans/server.js';
@@ -2264,6 +2265,8 @@ async function main(): Promise<number> {
   // cap on sessions; her readers are not: each waits for a place, as
   // Vector and Perkins's specialists do, and never holds a place while it
   // waits for its turn, or a turn while it waits for a place.
+  const closedFilms = ledger.closeUnfinishedPlanFilms();
+  if (closedFilms > 0) logger.log('info', 'film runs closed after a restart', { films: closedFilms });
   const closedReaders = ledger.closeUnfinishedPlanHelpers();
   if (closedReaders > 0) logger.log('info', 'challenge readers closed after a restart', { readers: closedReaders });
   const closedResearch = ledger.closeUnfinishedPlanResearch();
@@ -2284,6 +2287,14 @@ async function main(): Promise<number> {
     disposeReader: (handle) => registry.disposeHandle(handle),
     acquireTurn: (input) => pacing.gate.acquireReviewTurn(input),
     limitPatterns: compileRateLimitPatterns(config.pacing),
+    log: (level, msg, fields) => logger.log(level, msg, fields),
+  });
+  // Research filming (#722): GC's camera films a page the owner confirmed
+  // from a Research answer, local or public, with a fresh session and no
+  // proxy or allowlist, bounded by caps; nothing runs without the press.
+  const planFilms = createPlanFilmRunner({
+    ledger,
+    dataDir: config.dataDir,
     log: (level, msg, fields) => logger.log(level, msg, fields),
   });
   // A held plan-conflict heist resumes in its worktree with one directive
@@ -2316,6 +2327,7 @@ async function main(): Promise<number> {
     ledger,
     planner,
     helpers: planHelpers,
+    films: planFilms,
     build: buildHandoff,
     status: buildStatus,
     jobTokens,
@@ -2330,6 +2342,7 @@ async function main(): Promise<number> {
       for (const controller of conflictResumeControllers) controller.abort();
       buildStatus.dispose();
       void planHelpers.dispose().catch((error: unknown) => logger.log('error', 'helper readers shutdown failed', { error: String(error) }));
+      void planFilms.dispose().catch((error: unknown) => logger.log('error', 'film runs shutdown failed', { error: String(error) }));
     },
   };
   // PR media (owner rulings 2026-11-15, docs/PR-MEDIA.md): minions submit

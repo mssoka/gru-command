@@ -108,6 +108,11 @@ export async function handoffFixture(options: { readonly previewTimeoutMs?: numb
       stop: () => { throw new Error('no helper run in this test'); },
       archived: () => {},
     },
+    films: {
+      start: () => { throw new Error('no film in this test'); },
+      stop: () => { throw new Error('no film in this test'); },
+      archived: () => {},
+    },
   });
   const gate = jobTokenRouteGate({ instanceToken: TOKEN, log: () => {} });
   const server: Server = createServer((req, res) => {

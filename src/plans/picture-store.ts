@@ -103,7 +103,7 @@ export function sweepPlanPictureFiles(dataDir: string, ledger: Pick<LedgerApi, '
     } catch {
       continue;
     }
-    for (const folder of ['pictures', 'owner-media']) {
+    for (const folder of ['pictures', 'owner-media', 'film-runs']) {
       const dir = join(keyDir, folder);
       try {
         if (!lstatSync(dir).isDirectory() || lstatSync(dir).isSymbolicLink()) continue;
@@ -119,8 +119,8 @@ export function sweepPlanPictureFiles(dataDir: string, ledger: Pick<LedgerApi, '
         } catch {
           continue;
         }
-        if (stat.isDirectory()) continue;
-        rmSync(path, { force: true });
+        if (folder !== 'film-runs' && stat.isDirectory()) continue;
+        rmSync(path, { recursive: folder === 'film-runs', force: true });
         removed.push(path);
       }
     }

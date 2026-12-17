@@ -134,6 +134,11 @@ async function fixture() {
       stop: () => { throw new Error('no challenge in this test'); },
       archived: () => {},
     },
+    films: {
+      start: () => { throw new Error('no film in this test'); },
+      stop: () => { throw new Error('no film in this test'); },
+      archived: () => {},
+    },
     build,
     status,
     streamPingMs: 60_000,

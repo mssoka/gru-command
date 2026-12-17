@@ -308,6 +308,11 @@ async function served(ledger: LedgerApi): Promise<{
       stop: () => { throw new Error('no helpers here'); },
       archived: () => {},
     },
+    films: {
+      start: () => { throw new Error('no film here'); },
+      stop: () => { throw new Error('no film here'); },
+      archived: () => {},
+    },
     jobTokens: JOB_TOKENS,
     log: (level, msg, fields) => { logs.push({ level, msg, ...fields }); },
   });
