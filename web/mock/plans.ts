@@ -2069,7 +2069,7 @@ function buildView(entry: MockPlan): PlanBuildJson {
     blueprintFile: { path: copyPath(entry), current: build !== null && entry.copyFor === sha256(build) },
     approvals: entry.approvals,
     ...(full === null ? {} : { status: buildStatus(entry, full) }),
-    newRepository: repoOf(entry) !== null && (entry.repository?.created ?? null) === null ? null : repositoryOf(entry),
+    newRepository: newRepo === null || (repoOf(entry) !== null && (entry.repository?.created ?? null) === null) ? null : repositoryOf(entry),
   };
 }
 
