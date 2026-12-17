@@ -254,10 +254,10 @@ repos = ["my-game"]
 An unknown name (not in `managed_repos`) or a duplicate fails at startup with
 the field named. Game mode adds a `GAME DEV` marker in the Plan room and on
 the board, the game-dev build playbook for its build minions, Margo's game
-planning template, game build-plan heist profiles, and the later decision
-boards, test checklist and review lenses. A software repository gets none of
-those instructions, and the mode lookup is cached from the loaded config, so
-software paths do no extra queries or disk reads.
+planning template and game build-plan heist profiles. Later slices will add
+decision boards, the test checklist and review lenses. A software repository
+gets none of those instructions, and the mode lookup is cached from the
+loaded config, so software paths do no extra queries or disk reads.
 
 Task profiles are config-driven bindings under `[profiles.<name>]`, each a
 complete runtime/model/thinking binding. Built-in defaults for game work are:
@@ -271,15 +271,16 @@ complete runtime/model/thinking binding. Built-in defaults for game work are:
 
 `runtime` must be `"claude-code"` or `"pi"`. `model` uses the runtime
 reference syntax (`"default"` inherits the runtime/role default, otherwise a
-CLI model name or `"provider/model"`); `thinking_level` is optional and must
-be valid for the chosen runtime or `"default"`. Invalid profiles fail at
-startup. An owner can override a built-in profile (for example `designer` on
-`pi` with an explicit provider/model) or add a new one:
+claude-code CLI model name, or for `pi` a `"provider/model"` that your Pi
+setup serves, for example `"my-provider/my-model"`). `thinking_level` is
+optional and must be valid for the chosen runtime or `"default"`. Invalid
+profiles fail at startup. An owner can override a built-in profile (for
+example `designer` on `pi` with an explicit provider/model) or add a new one:
 
 ```toml
 [profiles.designer]
 runtime = "pi"
-model = "astern/astra"
+model = "my-provider/my-model"
 thinking_level = "high"
 ```
 
@@ -299,8 +300,8 @@ upgrade** with it, and the service applies it to your file at its next
 start, before it loads the config. `gru update`, `gru roll` and the
 board's Update Now button all end in that start. No `gru` command applies
 it. Upgrade 1 turns on [Silas's autopilot](#silas-autopilot-on-by-default)
-in a file that never changed it. Upgrade 2 changes no value: it adds the
-settings your file does not have yet, as comments
+in a file that never changed it. Upgrades 2 and 3 change no value: they add
+the settings your file does not have yet, as comments
 ([below](#new-settings-for-existing-installs)).
 
 - An upgrade covers settings that belong together. It applies only while
@@ -568,15 +569,19 @@ default = "default"
 
 # [game_dev]
 # Game-development repositories, by managed_repos name. Empty (the default) means every repository is software.
-# Game mode adds the game build playbook, game planning template and task profiles; it is never inferred from files or models.
+# Game mode adds the game build playbook, game planning template and task profiles; later slices will add
+# decision boards, the test checklist and review lenses. It is never inferred from files or models.
 # For example, with a managed repository named my-game:
 # repos = ["my-game"]
 
 # Task profiles for game-dev work: runtime "claude-code" or "pi"; model is a runtime reference
-# ("default" inherits the runtime/role default); thinking_level is optional. A [profiles.<name>]
-# table replaces the built-in profile of that name or adds a new one. Built-ins: designer
-# (claude-code/fable), engineer (claude-code/opus), reviewer (claude-code/opus), quick (claude-code/sonnet).
-# For example, these are the built-in designer values; uncomment to pin them or edit them:
+# ("default" inherits the runtime/role default). For pi, model must name a provider/model your Pi setup
+# serves (for example "my-provider/my-model"); claude-code takes a CLI model name. thinking_level is
+# optional. A [profiles.<name>] table replaces the built-in profile of that name or adds a new one.
+# Built-ins: designer (claude-code/fable), engineer (claude-code/opus), reviewer
+# (claude-code/opus), quick (claude-code/sonnet).
+# For example, these are the built-in designer values (an explicit thinking_level of "default"
+# is the same as leaving it out); uncomment to pin them or edit them:
 # [profiles.designer]
 # runtime = "claude-code"
 # model = "fable"
@@ -1193,6 +1198,8 @@ example.
 | Unknown game repository | `game_dev.repos names "x", which is not in managed_repos` |
 | Duplicate game repository | `game_dev.repos must not contain duplicate repository names` |
 | Invalid task profile | `profiles.designer.runtime` / `model` / `thinking_level` names the missing or invalid field and its valid values |
+| Unknown game-dev/profile key | `unknown key` names the unsupported field in `[game_dev]` or `[profiles.<name>]` |
+| Invalid profile name | `profile name` names the allowed lowercase/underscore/dash form |
 | Empty required string | `auth.token must not be empty` |
 | Unknown runtime id | `unknown runtime \`x\` (valid runtimes: pi, claude-code)` |
 | Unknown role | `unknown role \`x\` (valid roles: gru, silas, minion, perkins, bob, margo)` |

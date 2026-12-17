@@ -10,7 +10,7 @@ import { displayManagedRepoName, managedRepoNameError } from './repos/managed-na
 import type { SurfaceMode } from './decisions/types.js';
 import { SILAS_AUTOPILOT_RULE_IDS, type SilasAutopilotRuleId } from './dispatch/silas-rules.js';
 import { BRIEFING_REVIEW_STAGES, type BriefingReviewStage } from './briefing-review/types.js';
-import { BUILD_HEIST_PROFILES, type BuildHeistProfileName } from './plans/blueprint-doc.js';
+import { BUILD_HEIST_PROFILES, type BuildHeistProfileName } from './plans/profile-names.js';
 
 export { BUILD_HEIST_PROFILES, type BuildHeistProfileName };
 

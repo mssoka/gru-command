@@ -1,5 +1,5 @@
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { chmodSync, lstatSync, mkdirSync, readFileSync, statSync } from 'node:fs';
 import { configPathFor, loadConfig, ConfigError } from './config.js';
 import { announceConfigDefaults, logConfigDefaultsOutcome, runConfigDefaultsStep } from './config-defaults.js';
@@ -173,7 +173,7 @@ import type { NativeAgentTool, SpawnOptions } from './runtime/types.js';
 import { serviceWorkflowAuthority } from './workflows/session.js';
 import { loadBundledWorkflowRuntime } from './workflows/runtime.js';
 import { REQUIRED_GAME_PLAN_WORKFLOW_FILE } from './workflows/manifest.js';
-import { heistProfileChoices, isGameRepo, persistedTaskProfile, resolveTaskProfile } from './game-dev.js';
+import { heistProfileChoices, isGameRepo, persistedTaskProfile, resolveTaskProfile, taskProfileSpawnOptions } from './game-dev.js';
 
 /** The process LISTENING on the configured instance port when it is not us
  * (null: free, ours, ephemeral, or the platform has no probe). Port-squat
@@ -1129,6 +1129,15 @@ async function main(): Promise<number> {
     // #680 M2: a provider policy stop an earlier process left unproven is
     // discharged once OS evidence proves its producer gone (#464 ruling).
     policyProducerExitPass: () => registry.policyProducerExitPass(),
+    // Game-dev jobs keep their resolved task profile across supervision
+    // restarts; software jobs and lanes without a profile stay on role config.
+    taskProfileSpawnOptionsFor: (jobId) => {
+      if (config.gameDev.repos.length === 0) return {};
+      const job = ledger.getJob(jobId);
+      if (job === null || !isGameRepo(config, job.repo)) return {};
+      const full = ledger.getJobWithBriefing(jobId);
+      return full === null ? {} : taskProfileSpawnOptions(ledger, jobId, full.briefing);
+    },
     // A stall must name its cause: a watchdog thread captures what the main
     // thread is doing while its heartbeat is silent, and the supervisor adds
     // it to the stall record. Supervision off = no stall detection, so no
@@ -1517,6 +1526,7 @@ async function main(): Promise<number> {
     worktrees: worktreeManager,
     spawner: (role: Role, spawnOptions?: SpawnOptions) => registry.spawn(role, spawnOptions ?? {}),
     resolveTaskProfile: (profileName) => resolveTaskProfile(config, profileName, 'minion'),
+    isGameRepo: (repoName) => isGameRepo(config, repoName),
     workerGate: pacing.gate,
     retrySettlement: (agentId) => supervisorLive.awaitRetrySettlement(agentId),
     stopSignal: serviceStop.signal,
@@ -1976,6 +1986,7 @@ async function main(): Promise<number> {
     workspaceRoot: config.workspaceRoot,
     managedRepos: resolveIntakeRepos,
     uploadsDir,
+    isGameRepo: (repoPath) => isGameRepo(config, basename(repoPath)),
     // A plan's agreed version, captured for its build's hand-off (#693 phase 3).
     plans: (planId, revision) => planBuildCapture(ledger.planBuildSource(planId, revision)),
   });

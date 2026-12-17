@@ -6847,8 +6847,9 @@ describe('GAME DEV marker and task profile on the board', () => {
     };
     view.render(snapshot({ jobs: [gameJob], plans: [planRow] }));
     expect(document.querySelector('.board-job[data-job-id="job-game"] .board-job__game')?.textContent).toBe('GAME DEV');
-    expect(document.querySelector('.board-job[data-job-id="job-game"] .board-job__profile')?.textContent).toBe('designer · pi/astern/astra');
-    expect(document.querySelector('.board-plan[data-plan-id="plan-game"] .board-plan__mode')?.textContent).toBe('GAME DEV');
+    expect(document.querySelector('.board-job[data-job-id="job-game"] .board-job__profile')?.textContent).toBe('Profile: designer · pi/astern/astra');
+    expect(document.querySelector('.board-plan[data-plan-id="plan-game"] .board-plan__lead .board-plan__name')?.textContent).toBe('A game');
+    expect(document.querySelector('.board-plan[data-plan-id="plan-game"] .board-plan__lead .board-plan__mode')?.textContent).toBe('GAME DEV');
 
     view.render(snapshot({ jobs: [baseJob({ id: 'job-software', title: 'Ordinary' })], plans: [] }));
     expect(document.querySelector('.board-job[data-job-id="job-software"] .board-job__game')).toBeNull();

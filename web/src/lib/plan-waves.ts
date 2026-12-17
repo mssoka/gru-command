@@ -195,6 +195,13 @@ export function heistReading(doc: Pick<BlueprintDocument, 'requirements' | 'flow
   ]);
 }
 
+/** A heist's profile identity for kept choices: its Blueprint content and
+ * assigned profile, without handover timing (approving another heist does
+ * not invalidate a profile choice on a heist the owner still controls). */
+export function profileReading(doc: Pick<BlueprintDocument, 'requirements' | 'flow'>, heist: BuildHeist): string {
+  return JSON.stringify([heistReading(doc, heist, ''), heist.profile ?? null]);
+}
+
 /** Every heist's reading, by key. */
 export function readingsOf(doc: Pick<BlueprintDocument, 'requirements' | 'flow'> & { readonly build: BuildPlan }, facts: BuildFacts, unknown: ReadonlySet<string> = new Set()): ReadonlyMap<string, string> {
   return new Map(doc.build.heists.map((heist) => [heist.key, heistReading(doc, heist, unknown.has(heist.key) ? 'unknown' : handoverIn(facts, heist.key))]));

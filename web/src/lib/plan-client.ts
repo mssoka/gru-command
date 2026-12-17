@@ -78,8 +78,6 @@ export interface PlanSummaryJson extends PlanRecordJson {
   /** How its build goes (#693 phase 3): null when the newest Blueprint has
    * no build plan; absent from a GC that predates it. */
   readonly build?: BuildSummary | null;
-  /** Present only when the plan's repository is in game-dev mode. */
-  readonly gameDev?: true;
   /** Open conflict cards (#693 phase 6); absent when none. */
   readonly conflicts?: readonly PlanConflictSummaryJson[];
   /** The change a conflict answer wrote, when a version waits to be approved. */

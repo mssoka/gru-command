@@ -113,6 +113,15 @@
   gap: 6px;
 }
 
+.plan-pane__title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.plan-mode-chip { flex: none; }
+
 @media (max-width: 1099px) {
   .plan-room__panes { grid-template-columns: minmax(0, 1fr); }
   .plan-pane + .plan-pane { border-left: 0; border-top: var(--outline); }

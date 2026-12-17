@@ -8,7 +8,8 @@ import type { JobSummary, LedgerApi } from '../ledger/api.js';
 import type { PipelineEntryStatus } from '../ledger/pipeline.js';
 import type { PlanBuildState, PlanHandOver, PlanRecord, PlanRepoCreated } from '../ledger/plans.js';
 import { loadBundledWorkflowRuntime } from '../workflows/runtime.js';
-import { BUILD_HEIST_PROFILES, type BlueprintDocument, type BuildHeistProfileName, type BuildPlan } from './blueprint-doc.js';
+import type { BlueprintDocument, BuildHeistProfileName, BuildPlan } from './blueprint-doc.js';
+import { BUILD_HEIST_PROFILES } from './profile-names.js';
 import { JOB_TASK_PROFILE_EVENT, parseTaskProfileEvent, type ResolvedTaskProfile } from '../game-dev.js';
 import { approvalLimits, type LimitContext } from './build-handoff.js';
 import { buildHolds, type BuildCardRef, type BuildHold } from './build-plan.js';
@@ -59,9 +60,8 @@ import { SET_UP_CI_SILENT_MS, setUpCiNotRunWords, setUpCiReason, setUpCiWords } 
 
 export type BuildStatusLedger = Pick<LedgerApi,
   | 'planBuildStatesOf' | 'planBuildCardsOf' | 'planConflictRaisers' | 'listApprovedIntakeReviews' | 'listPlanBuildApprovals' | 'getPlanBlueprint' | 'planBuildSource'
-  | 'pipelineEntryStatuses' | 'jobsByIds' | 'latestJobEventSeqs' | 'latestEventByPayloadField'
-  | 'listRounds' | 'latestRoundEvent' | 'workRevisionState' | 'latestJobEvent' | 'listPlans' | 'planRepoCreationsOf'> &
-  Partial<Pick<LedgerApi, 'latestJobEventsOfKind'>>;
+  | 'pipelineEntryStatuses' | 'jobsByIds' | 'latestJobEventSeqs' | 'latestJobEventsOfKind' | 'latestEventByPayloadField'
+  | 'listRounds' | 'latestRoundEvent' | 'workRevisionState' | 'latestJobEvent' | 'listPlans' | 'planRepoCreationsOf'>;
 
 /** A plan as the reader needs it. */
 export type BuildStatusPlan = Pick<PlanRecord, 'id' | 'name' | 'repo' | 'blueprintRevision'>;
@@ -462,8 +462,9 @@ export function createBuildStatusReader(options: BuildStatusReaderOptions): Buil
    * answers and the started work a change builds on: the cards' holds and
    * the version's limits, kept per plan. */
   function rulesFor(plan: BuildStatusPlan, newest: Version, path: string, cards: readonly BuildCardRef[], context: LimitContext): Rules {
+    const gameDev = plan.repo !== null && options.isGameRepo?.(plan.repo) === true;
     const bases = [...context.builtBefore?.entries() ?? []].map(([key, briefing]) => `${key}=${briefing.length}`).join(',');
-    const signature = `${newest.revision}\u0000${newest.answers}\u0000${newest.overridesKey}\u0000${path}\u0000${context.approvalId ?? ''}\u0000${bases}\u0000${(context.takeOuts ?? []).map((item) => item.key).join(',')}`;
+    const signature = `${newest.revision}\u0000${newest.answers}\u0000${newest.overridesKey}\u0000${path}\u0000${context.approvalId ?? ''}\u0000${bases}\u0000${(context.takeOuts ?? []).map((item) => item.key).join(',')}\u0000${gameDev ? 'game' : 'software'}`;
     const cached = rulesCache.get(plan.id);
     if (cached?.signature === signature) return cached;
     const document = newest.document;
@@ -471,7 +472,7 @@ export function createBuildStatusReader(options: BuildStatusReaderOptions): Buil
     const read = {
       signature,
       holds: buildHolds(document, cards),
-      limits: approvalLimits(newest.source, { workflow: workflow(), repoPath: path }, context),
+      limits: approvalLimits(newest.source, { workflow: workflow(), repoPath: path }, { ...context, gameDev }),
     };
     rulesCache.set(plan.id, read);
     return read;
@@ -851,7 +852,7 @@ export function createBuildStatusReader(options: BuildStatusReaderOptions): Buil
           if (game) gameJobIds.push(jobId);
         }
       }
-      if (gameJobIds.length > 0 && ledger.latestJobEventsOfKind !== undefined) {
+      if (gameJobIds.length > 0) {
         const events = ledger.latestJobEventsOfKind(JOB_TASK_PROFILE_EVENT, gameJobIds);
         for (const [jobId, event] of events) {
           const job = jobs.get(jobId);

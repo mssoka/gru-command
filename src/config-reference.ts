@@ -1003,7 +1003,8 @@ function gameDevSection(preserved: GruCommandConfig | null | undefined): string[
   return [
     active ? '[game_dev]' : '# [game_dev]',
     '# Game-development repositories, by managed_repos name. Empty (the default) means every repository is software.',
-    '# Game mode adds the game build playbook, game planning template and task profiles; it is never inferred from files or models.',
+    '# Game mode adds the game build playbook, game planning template and task profiles; later slices will add',
+    '# decision boards, the test checklist and review lenses. It is never inferred from files or models.',
     ...(active
       ? [`repos = [${repos.map(tomlString).join(', ')}]`]
       : ['# For example, with a managed repository named my-game:', '# repos = ["my-game"]']),
@@ -1025,9 +1026,11 @@ function profilesSection(preserved: GruCommandConfig | null | undefined): string
     return overrides.flatMap(([name, profile], index) => [
       ...(index === 0 ? [
         '# Task profiles for game-dev work: runtime "claude-code" or "pi"; model is a runtime reference',
-        '# ("default" inherits the runtime/role default); thinking_level is optional. A [profiles.<name>]',
-        '# table replaces the built-in profile of that name or adds a new one. Built-ins: designer',
-        '# (claude-code/fable), engineer (claude-code/opus), reviewer (claude-code/opus), quick (claude-code/sonnet).',
+        '# ("default" inherits the runtime/role default). For pi, model must name a provider/model your Pi setup',
+        '# serves (for example "my-provider/my-model"); claude-code takes a CLI model name. thinking_level is',
+        '# optional. A [profiles.<name>] table replaces the built-in profile of that name or adds a new one.',
+        '# Built-ins: designer (claude-code/fable), engineer (claude-code/opus), reviewer',
+        '# (claude-code/opus), quick (claude-code/sonnet).',
       ] : []),
       `[profiles.${name}]`,
       ...describe(profile),
@@ -1035,10 +1038,13 @@ function profilesSection(preserved: GruCommandConfig | null | undefined): string
   }
   return [
     '# Task profiles for game-dev work: runtime "claude-code" or "pi"; model is a runtime reference',
-    '# ("default" inherits the runtime/role default); thinking_level is optional. A [profiles.<name>]',
-    '# table replaces the built-in profile of that name or adds a new one. Built-ins: designer',
-    '# (claude-code/fable), engineer (claude-code/opus), reviewer (claude-code/opus), quick (claude-code/sonnet).',
-    '# For example, these are the built-in designer values; uncomment to pin them or edit them:',
+    '# ("default" inherits the runtime/role default). For pi, model must name a provider/model your Pi setup',
+    '# serves (for example "my-provider/my-model"); claude-code takes a CLI model name. thinking_level is',
+    '# optional. A [profiles.<name>] table replaces the built-in profile of that name or adds a new one.',
+    '# Built-ins: designer (claude-code/fable), engineer (claude-code/opus), reviewer',
+    '# (claude-code/opus), quick (claude-code/sonnet).',
+    '# For example, these are the built-in designer values (an explicit thinking_level of "default"',
+    '# is the same as leaving it out); uncomment to pin them or edit them:',
     '# [profiles.designer]',
     '# runtime = "claude-code"',
     '# model = "fable"',

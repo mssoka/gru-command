@@ -266,6 +266,9 @@ export interface DispatchServiceOptions {
   /** Resolve a game-dev heist's task profile once at dispatch. Absent means
    * game-dev profiles are unavailable and such a dispatch refuses loudly. */
   readonly resolveTaskProfile?: (profileName: string) => ResolvedTaskProfile;
+  /** Explicit game-dev repository mode for the job's repository; absent
+   * means software, where a briefing that requests a profile is refused. */
+  readonly isGameRepo?: (repo: string) => boolean;
   /** Provider pacing: FIFO worker (minion turn) admission gate. Absent =
    * off; an unlimited or disabled gate admits immediately. */
   readonly workerGate?: PacingGate;
@@ -815,6 +818,12 @@ export class DispatchService {
     const requestedProfile = profileFromBriefing(input.briefing);
     let taskAssignment: ResolvedTaskProfile | null = null;
     let taskProfileRecorded = false;
+    if (requestedProfile !== null && this.opts.isGameRepo?.(repoName) !== true) {
+      throw new TaskProfileError(
+        `job "${input.jobId}" carries task profile "${requestedProfile}", but repository "${repoName}" is not in game_dev.repos; task profiles are only for game-dev repositories`,
+        requestedProfile,
+      );
+    }
     if (requestedProfile !== null) {
       const recorded = input.creationContinuation === undefined ? null : persistedTaskProfile(this.opts.ledger, input.jobId);
       if (recorded !== null) {

@@ -172,8 +172,9 @@ export interface RuntimeRegistryOptions {
   readonly bmadRuntime?: (cwd: string) => ManagedSkillSet;
   /** Production GC-owned selection with an explicit registered assignment. */
   readonly workflowRuntime?: (options: SpawnOptions) => ManagedWorkflowSession;
-  /** The persisted task profile of a game-dev job (asked only for game-dev
-   * build lanes when the spawn did not already carry one). */
+  /** The persisted task profile of a job (asked only for game-dev build
+   * lanes when the spawn did not already carry one; absent means the lane
+   * uses role config unchanged). */
   readonly taskProfileForJob?: (jobId: string) => ResolvedTaskProfile | null;
   /** Explicit per-repository game mode, read once by the workflow binder. */
   readonly gameDevForRepo?: (repoName: string) => boolean;
@@ -832,21 +833,17 @@ export class RuntimeRegistry {
     let profileName = options.taskProfile;
     let modelOverride = options.model;
     let thinkingOverride = options.thinkingLevel;
-    // A game-dev build lane resolves its recorded profile when the caller did
-    // not already carry one (supervisor restarts, fresh fallback workers).
-    if (profileName === undefined && workflowSession?.gameDev === true) {
-      const jobId = workflowSession.jobId;
-      if (jobId === undefined) {
-        throw new TaskProfileError(`game-dev workflow session for role "${role}" has no registered job id; cannot resolve its task profile`);
+    // A game-dev lane carries the playbook regardless of profile. Only a
+    // job with a recorded profile (a plan heist assigned one) overrides role
+    // config; Blueprint-copy/take-out/direct lanes keep the role config.
+    if (profileName === undefined && workflowSession?.gameDev === true && workflowSession.jobId !== undefined) {
+      const resolved = this.opts.taskProfileForJob?.(workflowSession.jobId) ?? null;
+      if (resolved !== null) {
+        runtimeId = resolved.runtime;
+        profileName = resolved.profile;
+        modelOverride = resolved.model;
+        thinkingOverride = resolved.thinkingLevel;
       }
-      const resolved = this.opts.taskProfileForJob?.(jobId) ?? null;
-      if (resolved === null) {
-        throw new TaskProfileError(`job "${jobId}" is in a game-dev repository, so it needs a resolved task profile (designer, engineer or quick); re-dispatch the job`);
-      }
-      runtimeId = resolved.runtime;
-      profileName = resolved.profile;
-      modelOverride = resolved.model;
-      thinkingOverride = resolved.thinkingLevel;
     }
     if (!(RUNTIME_IDS as readonly string[]).includes(runtimeId)) {
       throw new TaskProfileError(
@@ -1030,6 +1027,23 @@ export class RuntimeRegistry {
           const wrapper = (...args: unknown[]) => {
             if (disposingNow || released) return Promise.reject(new WorkerDisposalInProgressError());
             if (publicationFailure !== null) return Promise.reject(publicationFailure.error);
+            const profileFailure = (value: unknown): string | null => {
+              if (profileName === undefined) return null;
+              const text = typeof value === 'string' ? value : value instanceof Error ? value.message : String(value);
+              if (!/\bmodel\b/iu.test(text) || text.includes(`task profile "${profileName}"`)) return null;
+              return `task profile "${profileName}" could not resolve or run its model on runtime "${runtimeId}": ${text}`;
+            };
+            const finish = <T>(value: T): T => {
+              pending -= 1;
+              // Only a real prompt delivers the briefing — plain or
+              // verdict-carrying: steer/followUp alone must never mark an
+              // un-briefed session reclaim-eligible (docs/FLOW.md §4d
+              // "as-yet-undelivered first prompt").
+              if (tracked === 'prompt' || tracked === 'promptWithVerdict') completedPrompt = true;
+              budget.changed();
+              laneSettled();
+              return value;
+            };
             pending += 1;
             budget.changed();
             // Invoke SYNCHRONOUSLY: adapter wrappers (e.g. the claude
@@ -1038,15 +1052,26 @@ export class RuntimeRegistry {
             try {
               assertHandoff();
               const operation = method.apply(target, args);
-              return Promise.resolve(operation).finally(() => {
-                pending -= 1;
-                // Only a real prompt delivers the briefing — plain or
-                // verdict-carrying: steer/followUp alone must never mark an
-                // un-briefed session reclaim-eligible (docs/FLOW.md §4d
-                // "as-yet-undelivered first prompt").
-                if (tracked === 'prompt' || tracked === 'promptWithVerdict') completedPrompt = true;
-                budget.changed();
-                laneSettled();
+              if (profileName === undefined) {
+                return Promise.resolve(operation).finally(() => {
+                  finish(undefined);
+                });
+              }
+              return Promise.resolve(operation).then((value) => {
+                finish(undefined);
+                if (tracked === 'promptWithVerdict' && typeof value === 'object' && value !== null) {
+                  const verdict = value as { readonly ok?: unknown; readonly error?: unknown };
+                  if (verdict.ok === false && typeof verdict.error === 'string') {
+                    const message = profileFailure(verdict.error);
+                    if (message !== null) return { ...(value as object), error: message };
+                  }
+                }
+                return value;
+              }, (error: unknown) => {
+                const message = profileFailure(error);
+                finish(undefined);
+                if (message !== null) throw new TaskProfileError(message, profileName ?? null, error);
+                throw error;
               });
             } catch (error) {
               pending -= 1;

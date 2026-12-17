@@ -1,7 +1,8 @@
 import { canonical, digest, IntakeError, type Capture, type Heist, type Plan, type Proposal, type Snapshot, type Statement, type Trace } from '../intake/types.js';
 import { MANIFEST_RECLAIM_RULE, MANIFEST_SETUP_RULE } from '../onboarding/briefing.js';
 import { MANIFEST_PATH } from '../worktrees/manifest-path.js';
-import { BLUEPRINT_SECTION_KEYS, blueprintMarkdown, describeCardAnswer, type BlueprintCard, type BlueprintDocument, type BlueprintSectionKey, type BuildHeist, type BuildHeistProfileName } from './blueprint-doc.js';
+import { BLUEPRINT_SECTION_KEYS, blueprintMarkdown, describeCardAnswer, type BlueprintCard, type BlueprintDocument, type BlueprintSectionKey, type BuildHeist } from './blueprint-doc.js';
+import type { BuildHeistProfileName } from './profile-names.js';
 import { BLUEPRINT_FILE_HEIST, BLUEPRINT_FILE_TITLE, takeOutHeistId, takenOutKey, type BuildHeistChange } from './build-status-types.js';
 export { BLUEPRINT_FILE_HEIST, BLUEPRINT_FILE_TITLE, TAKE_OUT_HEIST_PREFIX, takenOutKey, takeOutHeistId } from './build-status-types.js';
 import { findPicture, pictureWords, type PlanPictureWords } from './pictures.js';

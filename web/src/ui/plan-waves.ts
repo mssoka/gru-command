@@ -57,6 +57,7 @@ import {
   jobHref,
   keptChoice,
   leftOutWords,
+  profileReading,
   linesBottom,
   pressOf,
   readingsOf,
@@ -117,6 +118,12 @@ interface WavesNoteDraft {
   readonly kept: NoteFormKept;
 }
 
+/** One kept game-dev profile choice, with the heist identity it was made on. */
+interface KeptProfile {
+  readonly profile: string;
+  readonly reading: string;
+}
+
 /** What the owner chose on one plan, kept while the page is open, as the
  * Notes drafts are: the ticks and what each heist read then, the copy, the
  * open panel, what they wrote to Margo about each heist, and the notes they
@@ -128,7 +135,10 @@ interface PlanChoices {
   readonly drafts: Map<string, string>;
   readonly notes: Map<string, WavesNoteDraft>;
   /** Per heist key, the owner's game-dev profile choice while the page is open. */
-  readonly profiles: Map<string, string>;
+  readonly profiles: Map<string, KeptProfile>;
+  /** Profile choices cleared by a Margo rewrite, shown beside Approve for
+   * the revision that invalidated them. */
+  profileNotes: { readonly revision: number; readonly lines: readonly string[] } | null;
 }
 
 /** The build plan's title, as the form names its block. */
@@ -144,7 +154,7 @@ const choicesByPlan = new Map<string, PlanChoices>();
 function choicesFor(planId: string): PlanChoices {
   let kept = choicesByPlan.get(planId);
   if (kept === undefined) {
-    kept = { choice: null, copy: null, open: null, drafts: new Map(), notes: new Map(), profiles: new Map() };
+    kept = { choice: null, copy: null, open: null, drafts: new Map(), notes: new Map(), profiles: new Map(), profileNotes: null };
     choicesByPlan.set(planId, kept);
   }
   return kept;
@@ -339,6 +349,61 @@ class WavesView implements BlueprintPartHandle {
     return this.live() ? buildHolds(doc, this.view!.questions) : [];
   }
 
+  /** Explicit game-dev plan/build mode: never inferred from profiles. */
+  private isGameDev(): boolean {
+    return this.view?.plan.gameDev === true || this.view?.build?.gameDev === true;
+  }
+
+  /** The saved effective profile: a recorded override only when the build
+   * view belongs to the shown revision; an older Blueprint shows its own. */
+  private effectiveProfileOf(doc: BlueprintDocument, heist: BuildHeist): string | undefined {
+    const view = this.view;
+    const buildHeist = view !== null && view.latest === undefined && view.build?.revision === view.blueprint.revision
+      ? view.build.heists.find((entry) => entry.key === heist.key)
+      : undefined;
+    return buildHeist?.profile ?? heist.profile;
+  }
+
+  private missingProfileHeists(doc: BlueprintDocument & { readonly build: BuildPlan }): readonly BuildHeist[] {
+    if (!this.isGameDev()) return [];
+    return doc.build.heists.filter((heist) => this.effectiveProfileOf(doc, heist) === undefined);
+  }
+
+  private missingProfilesWords(doc: BlueprintDocument & { readonly build: BuildPlan }): string {
+    const missing = this.missingProfileHeists(doc);
+    if (missing.length === 0) return '';
+    const names = missing.map((heist) => heist.title).join(', ');
+    return `This is a game-dev plan, but ${names} ${missing.length === 1 ? 'has' : 'have'} no task profile: ask ${PLANNER_NAME} to write the build plan again with a profile on every heist.`;
+  }
+
+  /** Clear profile choices whose heist was rewritten, keeping their line
+   * for this revision. Runs only on the live latest version. */
+  private reconcileProfiles(doc: BlueprintDocument & { readonly build: BuildPlan }): void {
+    if (!this.live()) return;
+    const kept = this.kept();
+    const revision = this.view?.blueprint.revision ?? 0;
+    const lines: string[] = [];
+    for (const [key, keptChoice] of [...kept.profiles]) {
+      const heist = doc.build.heists.find((entry) => entry.key === key);
+      if (heist === undefined) {
+        kept.profiles.delete(key);
+        lines.push(`Your profile choice on ${key} no longer holds: ${PLANNER_NAME} removed that heist, so the Blueprint's profiles apply.`);
+        continue;
+      }
+      if (profileReading(doc, heist) !== keptChoice.reading) {
+        kept.profiles.delete(key);
+        lines.push(`Your profile choice on ${heist.title} no longer holds: ${PLANNER_NAME} changed the heist, so it uses the profile in the Blueprint.`);
+      }
+    }
+    if (lines.length > 0) kept.profileNotes = { revision, lines };
+    else if (kept.profileNotes !== null && kept.profileNotes.revision !== revision) kept.profileNotes = null;
+  }
+
+  private profileChoiceLines(): readonly string[] {
+    const notes = this.kept().profileNotes;
+    return notes !== null && notes.revision === this.view?.blueprint.revision ? notes.lines : [];
+  }
+
   /** Everything the cards and Approve say, from GC's build view, the shared
    * rules and the owner's choices. */
   private facts(doc: BlueprintDocument & { readonly build: BuildPlan }): Facts {
@@ -401,6 +466,7 @@ class WavesView implements BlueprintPartHandle {
     const anchor = this.anchor(active);
 
     const build = doc.build;
+    this.reconcileProfiles(doc);
     const facts = this.facts(doc);
     const kept = this.kept();
     this.followNote(doc);
@@ -551,7 +617,7 @@ class WavesView implements BlueprintPartHandle {
     title.tabIndex = -1;
     title.dataset['focus'] = 'head';
     head.append(title);
-    if (this.doc()?.build.heists.some((heist) => heist.profile !== undefined) === true) {
+    if (this.isGameDev()) {
       head.append(el('span', 'pp-chip plan-waves__mode', 'GAME DEV'));
     }
     const summary = view.latest === undefined ? view.build?.status?.summary : undefined;
@@ -646,7 +712,7 @@ class WavesView implements BlueprintPartHandle {
     const skip = new Set([...build.heists.filter((heist) => handoverIn(f.rules, heist.key) !== 'new').map((heist) => heist.key), ...f.blocked.keys()]);
     // What leaving a heist approved before unticked means is said even when
     // nothing is ticked; what moves comes only with an approval that goes.
-    const later = [...leftOutWords(f.rules, f.ticked, skip), ...approvedBeforeWords(f.rules, f.effect)];
+    const later = [...leftOutWords(f.rules, f.ticked, skip), ...approvedBeforeWords(f.rules, f.effect), ...this.profileChoiceLines()];
     const left = el('ul', 'plan-waves__left');
     left.setAttribute('aria-live', 'polite');
     for (const line of later) left.append(el('li', '', line));
@@ -669,7 +735,8 @@ class WavesView implements BlueprintPartHandle {
     const label = this.approving ? 'Approving…' : newRepo?.retrying() === true ? 'Try again' : f.ticked.size === 0 || f.ticked.size === openCount ? 'Approve' : `Approve ${f.ticked.size} of ${openCount}`;
     const go = button('plan-flow__btn plan-waves__go', label, 'approve');
     go.dataset['anchor'] = 'approve-go';
-    const why = el('p', 'plan-waves__why-wait', wait ?? '');
+    const missingProfile = this.isGameDev() && this.missingProfileHeists(doc).length > 0;
+    const why = el('p', `plan-waves__why-wait${missingProfile ? ' plan-waves__missing-profiles' : ''}`, wait ?? '');
     why.id = 'plan-waves-wait';
     go.setAttribute('aria-describedby', wait === null ? 'plan-waves-sentence' : 'plan-waves-wait');
     if (wait !== null || this.approving) go.setAttribute('aria-disabled', 'true');
@@ -696,6 +763,7 @@ class WavesView implements BlueprintPartHandle {
   private waitWords(doc: BlueprintDocument & { readonly build: BuildPlan }, f: Facts, newRepo: string | null | undefined = undefined): string | null {
     const view = this.view!;
     const buildView = view.build!;
+    if (this.isGameDev() && this.missingProfileHeists(doc).length > 0) return this.missingProfilesWords(doc);
     const tickable = doc.build.heists.filter((heist) => tickKind(f.rules, heist.key) !== null && !f.blocked.has(heist.key)).length
       + (buildView.dropped ?? []).filter((heist) => tickKind(f.rules, takeOutHeistId(heist.key)) !== null).length;
     return approveWait({
@@ -1046,18 +1114,19 @@ class WavesView implements BlueprintPartHandle {
     title.addEventListener('click', () => this.openPanel(card.key, true));
     const body = el('div', 'plan-waves__card-body');
     body.id = describedBy;
-    const heist = this.doc()?.build.heists.find((entry) => entry.key === card.key);
-    const effectiveProfile = this.view?.build?.heists.find((entry) => entry.key === card.key)?.profile ?? card.profile ?? heist?.profile;
-    if (effectiveProfile !== undefined) {
+    const doc = this.doc();
+    const heist = doc?.build.heists.find((entry) => entry.key === card.key);
+    const effectiveProfile = heist === undefined ? card.profile : this.effectiveProfileOf(doc!, heist);
+    if (effectiveProfile !== undefined && heist !== undefined) {
       const choices = this.view?.build?.profiles ?? [];
       const editable = live && this.approvable() && handover === 'new' && !this.approving && choices.length > 0;
       const wrapper = el('div', 'plan-waves__profile');
       wrapper.dataset['profile'] = effectiveProfile;
       if (editable) {
-        const label = el('label', 'plan-waves__profile-label lbl', 'Profile');
+        const label = el('label', 'plan-waves__profile-label', 'Profile');
         const select = el('select', 'pp-input plan-waves__profile-select');
         select.dataset['focus'] = `profile:${card.key}`;
-        const selected = this.kept().profiles.get(card.key) ?? effectiveProfile;
+        const selected = this.kept().profiles.get(card.key)?.profile ?? effectiveProfile;
         for (const choice of choices) {
           const option = el('option', '', `${choice.profile} · ${choice.runtime}/${choice.model}`);
           option.value = choice.profile;
@@ -1071,8 +1140,13 @@ class WavesView implements BlueprintPartHandle {
           event.stopPropagation();
           const target = event.target as HTMLSelectElement;
           const kept = this.kept();
-          if (target.value === (heist?.profile ?? '')) kept.profiles.delete(card.key);
-          else kept.profiles.set(card.key, target.value);
+          // Compare with the saved effective profile: choosing a different
+          // profile (even the Blueprint's own) is kept explicitly; choosing
+          // the saved one needs no entry. Approval compares to the Blueprint
+          // profile, so choosing the Blueprint truly clears an override.
+          if (target.value === effectiveProfile) kept.profiles.delete(card.key);
+          else if (doc !== null) kept.profiles.set(card.key, { profile: target.value, reading: profileReading(doc, heist) });
+          kept.profileNotes = null;
           this.refusal = null;
           this.draw();
         });
@@ -1084,6 +1158,10 @@ class WavesView implements BlueprintPartHandle {
           ? `Profile: ${effectiveProfile}`
           : `Profile: ${effectiveProfile} · ${choice.runtime}/${choice.model}`));
       }
+      body.append(wrapper);
+    } else if (this.isGameDev()) {
+      const wrapper = el('div', 'plan-waves__profile plan-waves__profile--missing');
+      wrapper.append(el('p', 'plan-waves__profile-missing', `No task profile yet: ask ${PLANNER_NAME} to write the build plan again with a profile on every heist.`));
       body.append(wrapper);
     }
     const builds = el('ul', 'plan-waves__builds');
@@ -1274,8 +1352,10 @@ class WavesView implements BlueprintPartHandle {
     if (buildView.repo === null && buildView.newRepository !== undefined && buildView.newRepository !== null && repository === null) return;
     const profileChoices: Record<string, string> = {};
     if (buildView.gameDev === true) {
+      const going = new Set(f.effect.going);
       for (const heist of doc.build.heists) {
-        const chosen = this.kept().profiles.get(heist.key) ?? buildView.heists.find((entry) => entry.key === heist.key)?.profile ?? heist.profile;
+        if (!going.has(heist.key) || handoverIn(f.rules, heist.key) !== 'new') continue;
+        const chosen = this.kept().profiles.get(heist.key)?.profile ?? this.effectiveProfileOf(doc, heist) ?? heist.profile;
         if (chosen !== undefined && chosen !== heist.profile) profileChoices[heist.key] = chosen;
       }
     }
@@ -1294,6 +1374,7 @@ class WavesView implements BlueprintPartHandle {
       kept.choice = null;
       kept.copy = null;
       kept.profiles.clear();
+      kept.profileNotes = null;
     } catch (error) {
       const now = this.doc();
       this.refusal = refusalOf(error, now === null ? '' : this.standing(this.facts(now)));

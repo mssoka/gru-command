@@ -1,5 +1,5 @@
 import { isPipelineMilestone, isSafePipelineRecordId, type PipelineMilestone } from '../ledger/pipeline.js';
-import { BUILD_HEIST_PROFILES } from '../plans/blueprint-doc.js';
+import { BUILD_HEIST_PROFILES } from '../plans/profile-names.js';
 import { breakdownPlan } from './breakdown.js';
 import { IntakeError, type Acceptance, type Capture, type Dependency, type Heist, type Plan, type Statement, type Trace } from './types.js';
 
@@ -30,7 +30,12 @@ function milestone(value: unknown): PipelineMilestone {
   if (typeof value !== 'string' || !isPipelineMilestone(value)) invalid('milestone must be admitted, delivered, merged or done');
   return value;
 }
-export function validatePlan(value: unknown, capture: Capture): Plan {
+export interface ValidatePlanOptions {
+  /** Whether the plan's repository is explicitly in game-dev mode. */
+  readonly gameDev?: boolean;
+}
+
+export function validatePlan(value: unknown, capture: Capture, options: ValidatePlanOptions = {}): Plan {
   const requirements = new Map(capture.requirements.map((requirement) => [requirement.id, requirement]));
   const snapshots = new Map(capture.snapshots.map((snapshot) => [snapshot.id, snapshot]));
   const trace = (value: unknown): Trace => {
@@ -76,8 +81,11 @@ export function validatePlan(value: unknown, capture: Capture): Plan {
     const milestones = array(heist['milestones'], 'heist.milestones', true).map(milestone);
     if (new Set(milestones).size !== milestones.length) invalid('duplicate milestone');
     const profileRaw = heist['profile'];
-    if (profileRaw !== undefined && (typeof profileRaw !== 'string' || !(BUILD_HEIST_PROFILES as readonly string[]).includes(profileRaw))) {
-      invalid(`heist.profile must be one of ${BUILD_HEIST_PROFILES.join(', ')}`);
+    if (profileRaw !== undefined) {
+      if (options.gameDev !== true) invalid('heist.profile is only for a game-dev repository; leave it out in a software repository');
+      if (typeof profileRaw !== 'string' || !(BUILD_HEIST_PROFILES as readonly string[]).includes(profileRaw)) {
+        invalid(`heist.profile must be one of ${BUILD_HEIST_PROFILES.join(', ')}`);
+      }
     }
     return {
       id: id(heist['id'], 'heist.id'), title: text(heist['title'], 'heist.title'),

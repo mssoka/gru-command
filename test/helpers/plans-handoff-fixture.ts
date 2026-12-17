@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'nod
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { PipelineService } from '../../src/dispatch/pipeline.js';
 import { EventBus } from '../../src/events/bus.js';
 import { NotificationCenter } from '../../src/notifications/center.js';
@@ -74,6 +74,7 @@ export async function handoffFixture(options: {
   const intake = new IntakeService({
     dataDir, workspaceRoot: workspace, uploadsDir: join(dataDir, 'uploads'),
     managedRepos: createManagedRepoIntakeResolver(workspace, [REPO]),
+    isGameRepo: (repoPath) => gameRepos.includes(basename(repoPath)),
     plans: (planId, revision) => planBuildCapture(ledger.planBuildSource(planId, revision)),
   });
   const approval = new IntakeApprovalService({ intake, ledger, pipeline });

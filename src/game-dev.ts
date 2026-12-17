@@ -1,8 +1,6 @@
 import {
-  BUILD_HEIST_PROFILES,
   RUNTIME_IDS,
   resolveSpawnPolicy,
-  type BuildHeistProfileName,
   type GameDevConfig,
   type GruCommandConfig,
   type RepoMode,
@@ -10,6 +8,7 @@ import {
   type RuntimeId,
   type TaskProfile,
 } from './config.js';
+import { BUILD_HEIST_PROFILES, type BuildHeistProfileName } from './plans/profile-names.js';
 import type { EventRecord, LedgerApi } from './ledger/api.js';
 
 export type { RepoMode } from './config.js';
@@ -57,15 +56,26 @@ export class TaskProfileError extends Error {
 }
 
 function profileOf(config: Pick<GruCommandConfig, 'profiles'>, profileName: string): TaskProfile {
-  const profile = config.profiles[profileName];
-  if (profile === undefined) {
+  if (!Object.hasOwn(config.profiles, profileName)) {
     const known = Object.keys(config.profiles).sort().join(', ');
     throw new TaskProfileError(
       `unknown task profile "${profileName}" (configured profiles: ${known}); add [profiles.${profileName}] with runtime and model to config.toml`,
       profileName,
     );
   }
-  return profile;
+  const profile = config.profiles[profileName] as unknown;
+  if (typeof profile !== 'object' || profile === null || Array.isArray(profile) ||
+      typeof (profile as Partial<TaskProfile>).runtime !== 'string' ||
+      !(RUNTIME_IDS as readonly string[]).includes((profile as Partial<TaskProfile>).runtime as string) ||
+      typeof (profile as Partial<TaskProfile>).model !== 'string' ||
+      (profile as Partial<TaskProfile>).model!.trim() === '' ||
+      ((profile as Partial<TaskProfile>).thinkingLevel !== undefined && typeof (profile as Partial<TaskProfile>).thinkingLevel !== 'string')) {
+    throw new TaskProfileError(
+      `task profile "${profileName}" is malformed; set [profiles.${profileName}] with runtime ${RUNTIME_IDS.map((id) => `"${id}"`).join(' or ')} and a non-empty model`,
+      profileName,
+    );
+  }
+  return profile as TaskProfile;
 }
 
 /** Resolve one profile against config once: its runtime, model reference

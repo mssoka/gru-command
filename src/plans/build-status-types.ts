@@ -22,7 +22,7 @@
  * - `failed`: it stopped and will not finish by itself (`reason`).
  * - `held`: held by the owner, GC or its minion (`heldBy`, `reason`).
  */
-import type { BuildHeistProfileName } from './blueprint-doc.js';
+import type { BuildHeistProfileName } from './profile-names.js';
 import type { BuildHold } from './build-plan.js';
 import type { BuildHandover } from './build-rules.js';
 import type { TaskProfileChoice } from '../game-dev.js';

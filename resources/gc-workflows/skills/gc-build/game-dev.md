@@ -16,10 +16,13 @@ own instructions, the approved plan, or GC's safety rules.
   commands, replay or determinism checks, and its checklist of what a player
   or the team must test. GC's game test checklist is a later addition; until
   then, report clearly what changed and what needs testing.
-- Your job briefing carries a task profile (for example `designer`,
-  `engineer` or `quick`). Work within the resolved runtime, model and thinking
+- When your job briefing carries a task profile (for example `designer`,
+  `engineer` or `quick`), work within the resolved runtime, model and thinking
   level you were given. Never switch profiles, runtimes or models on your own,
   and never assume another profile's settings.
+- If the briefing carries no task profile (GC's Blueprint-copy or take-out
+  work, or a direct job), work with the role configuration you were started
+  with and do not invent a profile.
 
 ## Design bar and real evidence
 

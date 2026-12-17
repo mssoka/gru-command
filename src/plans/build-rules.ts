@@ -1,4 +1,5 @@
-import { BUILD_HEIST_PROFILES, type BlueprintDocument, type BuildHeistProfileName, type BuildPlan } from './blueprint-doc.js';
+import type { BlueprintDocument, BuildHeistProfileName, BuildPlan } from './blueprint-doc.js';
+import { BUILD_HEIST_PROFILES } from './profile-names.js';
 import { holdWords, joinNames, type BuildHold } from './build-plan.js';
 import { takeOutHeistId, takenOutKey, type BuildHeistChange } from './build-status-types.js';
 export { takeOutHeistId, takenOutKey };

@@ -7,7 +7,6 @@ import {
   BLUEPRINT_FORMAT_DOCUMENT,
   BLUEPRINT_FORMAT_MARKDOWN,
   BLUEPRINT_SHAPES,
-  BUILD_HEIST_PROFILES,
   describeCardAnswer,
   echo,
   PLAN_ABOUT_INTENTS,
@@ -23,6 +22,7 @@ import {
   type PlanMessageAbout,
   type PlanPartAbout,
 } from '../plans/blueprint-doc.js';
+import { BUILD_HEIST_PROFILES } from '../plans/profile-names.js';
 import {
   PLAN_NOTE_CLOSINGS,
   PLAN_NOTE_EVENT_KINDS,

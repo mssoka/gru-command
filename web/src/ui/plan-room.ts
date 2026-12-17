@@ -550,7 +550,9 @@ export class PlanRoomView {
     this.modeChip.hidden = true;
     this.challenge = new ChallengePanel();
     this.research = new ResearchPanel();
-    docHead.append(this.docTitle, this.modeChip, this.challenge.head, this.research.head);
+    const docHeadline = el('span', 'plan-pane__title');
+    docHeadline.append(this.docTitle, this.modeChip);
+    docHead.append(docHeadline, this.challenge.head, this.research.head);
     this.docBody = el('div', 'plan-doc__body');
     this.docBody.id = 'plan-doc-body';
     // What the pointer or finger is on in the Blueprint stays where it is

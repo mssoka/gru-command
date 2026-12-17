@@ -3118,6 +3118,22 @@ body {
   background: var(--soft);
 }
 
+.board-plan__lead {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1 1 160px;
+  min-width: 0;
+}
+
+.board-plan__lead .board-plan__name {
+  flex: 1 1 auto;
+}
+
+.board-plan__mode {
+  flex: none;
+}
+
 .board-plan__name {
   flex: 1 1 160px;
   min-width: 0;
@@ -3167,6 +3183,11 @@ body {
     display: grid;
     grid-column: 1 / -1;
     grid-template-columns: subgrid;
+  }
+
+  .board-plan__lead {
+    grid-column: 1;
+    min-width: 0;
   }
 
   .board-plan__name {
@@ -4293,6 +4314,17 @@ body {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  font-size: 11px;
+  font-weight: 800;
+  color: var(--ink);
+}
+
+/* A game-dev heist's chosen profile, labelled like the waves' read-only
+   chip: small, readable, and allowed to wrap in a narrow row. */
+.board-job__profile {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
   font-size: 11px;
   font-weight: 800;
   color: var(--ink);

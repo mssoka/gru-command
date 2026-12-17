@@ -595,11 +595,12 @@ export async function routeFixDirectiveToMinion(
       assertAdmissible();
       guard();
       nativeAttempted = true; // a rejected spawn is still uncertain, never a deferral
+      const profileContract = input.contract ?? input.ledger.getJobWithBriefing(input.jobId)?.briefing ?? null;
       handle = await input.registry.spawn('minion', {
         cwd: lane.path, signal: input.signal,
         ...(resumeFile !== null ? { resumeFile } : {}),
         ...identity,
-        ...taskProfileSpawnOptions(input.ledger, input.jobId, input.contract ?? null),
+        ...taskProfileSpawnOptions(input.ledger, input.jobId, profileContract),
       });
     } catch (error) {
       if (resumeFile === null || input.signal.aborted || input.directiveTurn !== undefined) throw error;

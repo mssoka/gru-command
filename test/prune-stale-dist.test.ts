@@ -163,15 +163,16 @@ describe('prune-stale-dist', () => {
     // (dist/plans/fetch-page.js) and Research's rules and checks
     // (dist/plans/research.js, #693), and Research filming with GC's camera
     // (dist/plans/film.js, dist/plans/film-runner.js, #722), and game-dev
-    // mode and task-profile resolution (dist/game-dev.js, #744).
+    // mode and task-profile resolution (dist/game-dev.js) and its node-free
+    // profile names shared with the web build (dist/plans/profile-names.js, #744).
     expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.has('dist/dispatch/gitlab-delivered-pr.js')).toBe(true);
     // The primary-lane preservation predicate is live review-runtime code.
     expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.has('dist/worktrees/release-protection.js')).toBe(true);
     expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.has('dist/ledger/plans.js')).toBe(true);
     expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.has('dist/plans/server.js')).toBe(true);
-    expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.size).toBe(5368);
+    expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.size).toBe(5369);
     expect(createHash('sha256').update(`${[...PUBLIC_REVIEW_EXECUTABLE_PATHS].sort().join('\n')}\n`).digest('hex'))
-      .toBe('98efa403bcd1b3075c4ccf8b1993e984980cd06d1799e314a5de8750ea8c2644');
+      .toBe('cafa9027f7c00905433d47050b75d53008fffdf1097b052203868d278e2f308e');
     const root = fixtureRoot();
     touch(root, 'src/worktrees/handoff.ts'); touch(root, 'dist/worktrees/handoff.js');
     touch(root, 'src/worktrees/release-protection.ts'); touch(root, 'dist/worktrees/release-protection.js');

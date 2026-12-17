@@ -1,4 +1,5 @@
 import { hasRefusedReasonChars, invisibleCharacterIn, isRefusedReasonCharacter, SOFT_HYPHEN } from '../notifications/owner-language.js';
+import { BUILD_HEIST_PROFILES, type BuildHeistProfileName } from './profile-names.js';
 import { buildCycle, buildOrderLines, BUILD_TOGETHER_NOTE, markdownLiteral, markdownUnescape, markdownWithoutHeadings, orderPartsMarkdown } from './build-plan.js';
 
 /**
@@ -180,9 +181,7 @@ export interface BlueprintFlow {
   readonly steps: readonly FlowStep[];
 }
 
-/** Task profiles a game plan may assign to a build heist. */
-export const BUILD_HEIST_PROFILES = ['designer', 'engineer', 'quick'] as const;
-export type BuildHeistProfileName = (typeof BUILD_HEIST_PROFILES)[number];
+export { BUILD_HEIST_PROFILES, type BuildHeistProfileName } from './profile-names.js';
 
 /** One heist of the build plan: one pull request's worth of the plan. */
 export interface BuildHeist {

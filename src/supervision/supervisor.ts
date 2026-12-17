@@ -537,6 +537,10 @@ export interface SupervisorOptions {
    * behavior (stop for provider walls, nothing for other in-band errors). */
   readonly rateLimitBackoff?: RateLimitBackoffPolicy | null;
   readonly workerGate?: PacingGate;
+  /** Game-dev restart seam: the recorded task-profile spawn options for a
+   * restarted job (resolved from its briefing and durable assignment), or
+   * empty for a job without a profile. Absent = role config unchanged. */
+  readonly taskProfileSpawnOptionsFor?: (jobId: string) => Pick<SpawnOptions, 'runtimeId' | 'model' | 'thinkingLevel' | 'taskProfile'>;
   /** Test seam: backoff sleep (default a real unref'd timer). */
   readonly sleep?: (ms: number) => Promise<void>;
   /** Test seam: jitter over [0, capMs) added to each backoff delay (default
@@ -684,6 +688,7 @@ export class Supervisor {
   private readonly stallContext: StallContextSource | null;
   private readonly rateLimitBackoff: RateLimitBackoffPolicy | null;
   private readonly workerGate: PacingGate | undefined;
+  private readonly taskProfileSpawnOptionsFor: ((jobId: string) => Pick<SpawnOptions, 'runtimeId' | 'model' | 'thinkingLevel' | 'taskProfile'>) | undefined;
   private readonly sleep: (ms: number) => Promise<void>;
   private readonly jitter: (capMs: number) => number;
   /** Late-bound restart specialization (issue #161; see the option doc). */
@@ -755,6 +760,7 @@ export class Supervisor {
     this.stallContext = opts.stallContext ?? null;
     this.rateLimitBackoff = opts.rateLimitBackoff ?? null;
     this.workerGate = opts.workerGate;
+    this.taskProfileSpawnOptionsFor = opts.taskProfileSpawnOptionsFor;
     this.sleep = opts.sleep ?? defaultSleep;
     this.jitter = opts.jitter ?? ((capMs: number) => Math.random() * capMs);
     this.restartPolicyFor = opts.restartPolicyFor ?? (() => undefined);
@@ -3464,10 +3470,15 @@ export class Supervisor {
         // also keeps the lane's bound BMAD runtime, issue #283), unless its
         // owning subsystem's policy names the cwd itself.
         const laneCwd = agent.role === 'minion' ? this.jobLanePath(agent.agentId) : undefined;
+        const profileJobId = agent.role === 'minion' ? predecessor?.jobId ?? restartAuthority.jobId : null;
+        const profileOptions = profileJobId !== null && this.taskProfileSpawnOptionsFor !== undefined
+          ? this.taskProfileSpawnOptionsFor(profileJobId)
+          : {};
         const spawnOptions = stageSpawnRegistration({
           ...(resumeFile !== null ? { resumeFile } : {}),
           ...(laneCwd !== undefined ? { cwd: laneCwd } : {}),
           ...(policy !== undefined && 'options' in policy ? policy.options : {}),
+          ...profileOptions,
         }, (handle, publish) => {
           flight.handle = handle;
           flight.publish = publish;
