@@ -502,6 +502,34 @@ describe('board server-frame validator', () => {
 
     // Malformed: a field of the wrong type, or a stage the ledger can never
     // be in. Each refuses the whole frame, as any malformed block does.
+    // A decision board may wait on an agreed Blueprint (#745): valid only
+    // with its metadata summary, one per plan, bounded and whole.
+    const boardSummary = {
+      key: 'board-layout', question: 'How should the pantry look?', optionCount: 3,
+      recommendedLabel: 'A list', askedAt: '2026-12-16T09:00:00.000Z',
+    };
+    const agreedBoard = { ...agreed, openQuestions: 1, oldestWaitingAt: '2026-12-16T09:00:00.000Z', boards: [boardSummary] };
+    expect(isValidSnapshot({ ...snapshot(), plans: [agreedBoard] } as unknown)).toBe(true);
+    for (const broken of [
+      { ...agreedBoard, boards: [] },
+      { ...agreedBoard, boards: [boardSummary, boardSummary] },
+      { ...agreedBoard, boards: [{ ...boardSummary, optionCount: 1 }] },
+      { ...agreedBoard, boards: [{ ...boardSummary, optionCount: 5 }] },
+      { ...agreedBoard, boards: [{ ...boardSummary, key: '' }] },
+      { ...agreedBoard, boards: [{ ...boardSummary, key: 'Board Layout' }] },
+      { ...agreedBoard, boards: [{ ...boardSummary, key: 'b'.repeat(65) }] },
+      { ...agreedBoard, boards: [{ ...boardSummary, question: '' }] },
+      { ...agreedBoard, boards: [{ ...boardSummary, question: 'q'.repeat(301) }] },
+      { ...agreedBoard, boards: [{ ...boardSummary, recommendedLabel: '' }] },
+      { ...agreedBoard, boards: [{ ...boardSummary, recommendedLabel: 'r'.repeat(121) }] },
+      { ...agreedBoard, boards: [{ ...boardSummary, askedAt: 'yesterday' }] },
+      { ...agreedBoard, boards: 'one' },
+      // A board summary describes a waiting card: never with zero waiting.
+      { ...agreed, boards: [boardSummary] },
+      { ...waiting, boards: [boardSummary], openQuestions: 0, oldestWaitingAt: null },
+    ]) {
+      expect(isValidSnapshot({ ...snapshot(), plans: [broken] } as unknown), JSON.stringify(broken)).toBe(false);
+    }
     for (const broken of [
       { ...waiting, id: '' },
       { ...waiting, id: '   ' },

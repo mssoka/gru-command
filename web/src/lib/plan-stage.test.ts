@@ -2,8 +2,10 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { planIdFromPath } from '../ui/plan-room.js';
 import {
+  boardAsked,
   cardAsked,
   deckAsked,
+  planBoardHref,
   planConflictHref,
   planDisplayName,
   planNameInText,
@@ -163,6 +165,10 @@ describe('plan stage', () => {
     expect(planConflictHref('plan-1', 'conflict-requirement-r3-abc')).toBe('/plan/plan-1?card=conflict-requirement-r3-abc');
     expect(cardAsked('?card=conflict-requirement-r3-abc')).toBe('conflict-requirement-r3-abc');
     expect(cardAsked('?deck=1')).toBeNull();
+    expect(planBoardHref('plan-1', 'board-layout')).toBe('/plan/plan-1?card=board-layout&board=1');
+    expect(boardAsked('?card=board-layout&board=1')).toBe(true);
+    expect(boardAsked('?card=board-layout&board=0')).toBe(false);
+    expect(boardAsked('')).toBe(false);
   });
 
   it('counts questions in plain words', () => {

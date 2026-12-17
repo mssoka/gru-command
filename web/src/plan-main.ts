@@ -11,7 +11,7 @@ import './styles/plan-room.css';
 import { safeStorage } from './lib/chat-storage.js';
 import { PAIRING_TOKEN_KEY } from './lib/pairing-token.js';
 import { PlanClient } from './lib/plan-client.js';
-import { cardAsked, deckAsked, PLAN_CARD_PARAM, PLAN_DECK_PARAM } from './lib/plan-stage.js';
+import { boardAsked, cardAsked, deckAsked, PLAN_BOARD_PARAM, PLAN_CARD_PARAM, PLAN_DECK_PARAM } from './lib/plan-stage.js';
 import { applyTheme, getTheme, setTheme } from './theme.js';
 import { watchChromeHeight } from './ui/chrome-height.js';
 import { mustGet } from './ui/dom.js';
@@ -63,10 +63,12 @@ if (token === null || token === '') {
   // reload or a link copied later does not open it again.
   const openDeck = deckAsked(location.search);
   const openCard = cardAsked(location.search);
-  if (openDeck || openCard !== null) {
+  const openBoard = boardAsked(location.search);
+  if (openDeck || openCard !== null || openBoard) {
     const address = new URL(location.href);
     address.searchParams.delete(PLAN_DECK_PARAM);
     address.searchParams.delete(PLAN_CARD_PARAM);
+    address.searchParams.delete(PLAN_BOARD_PARAM);
     history.replaceState(history.state, '', `${address.pathname}${address.search}${address.hash}`);
   }
   const view = new PlanRoomView({

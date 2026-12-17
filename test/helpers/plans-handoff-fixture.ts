@@ -11,7 +11,7 @@ import { NotificationCenter } from '../../src/notifications/center.js';
 import { IntakeApprovalService } from '../../src/intake/approval.js';
 import { IntakeService } from '../../src/intake/service.js';
 import type { Heist } from '../../src/intake/types.js';
-import { jobTokenRouteGate } from '../../src/job-token.js';
+import { createJobTokenAuthority, jobTokenRouteGate } from '../../src/job-token.js';
 import { LedgerApi } from '../../src/ledger/api.js';
 import { LedgerDb } from '../../src/ledger/db.js';
 import { createBuildHandoff, type BuildView } from '../../src/plans/build-handoff.js';
@@ -104,6 +104,7 @@ export async function handoffFixture(options: {
     }),
     log: (level, msg, fields) => { logs.push({ level, msg, fields }); },
   });
+  const jobTokens = createJobTokenAuthority();
   const plans = createPlanServer({
     config: { auth: { token: TOKEN }, managedRepos: [REPO], dataDir, ...(gameRepos.length > 0 ? { gameDev: { repos: [...gameRepos] } } : {}) },
     ledger,
@@ -116,6 +117,7 @@ export async function handoffFixture(options: {
       subscribe: () => () => {},
     },
     build,
+    jobTokens,
     helpers: {
       searchAvailable: false,
       challenge: () => { throw new Error('no Challenge in this test'); },
@@ -148,6 +150,17 @@ export async function handoffFixture(options: {
     });
     return { status: response.status, body: (await response.json()) as Record<string, unknown> };
   };
+  const raw = async (method: string, path: string, body?: string | Buffer, contentType = 'application/json', auth: string | null = TOKEN): Promise<{ readonly status: number; readonly body: Record<string, unknown>; readonly headers: Headers; readonly bytes: Buffer }> => {
+    const response = await fetch(`${base}${path}`, {
+      method,
+      headers: { ...(auth === null ? {} : { authorization: `Bearer ${auth}` }), 'content-type': contentType },
+      ...(body === undefined ? {} : { body }),
+    });
+    const bytes = Buffer.from(await response.arrayBuffer());
+    let parsed: Record<string, unknown> = {};
+    try { parsed = JSON.parse(bytes.toString('utf-8')) as Record<string, unknown>; } catch { /* binary */ }
+    return { status: response.status, body: parsed, headers: response.headers, bytes };
+  };
   /** Pantry Pal, agreed with its build plan: both cards answered, then the
    * agreed document written as version 1. */
   const agreedPlan = (repo: string | null = REPO, document: Record<string, unknown> = pantryPalAgreedDocument(), more: readonly string[] = [], gameDevContext?: boolean): string => {
@@ -172,7 +185,7 @@ export async function handoffFixture(options: {
     const view = await buildView(planId);
     return call('POST', `/api/plans/${planId}/build/approve`, { surface: 'plan-room', revision: view.revision, sha256: view.sha256, selected, blueprintFile: true, ...overrides }, auth);
   };
-  return { root, repoPath, db, bus, ledger, pipeline, room, intake, approval, dispatch, turn, repos, logs, get feed() { return feed(); }, failures, build, call, agreedPlan, buildView, approve, gameRepos };
+  return { root, repoPath, base, db, bus, ledger, pipeline, room, intake, approval, dispatch, turn, repos, logs, get feed() { return feed(); }, failures, build, jobTokens, call, raw, agreedPlan, buildView, approve, gameRepos };
 }
 
 

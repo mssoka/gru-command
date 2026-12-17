@@ -54,6 +54,15 @@ import {
 } from '../plans/pictures.js';
 import { validateMediaBytes, MediaError } from '../media/store.js';
 import { PICTURE_DESCRIPTION_MAX_CHARS, PICTURE_TITLE_MAX_CHARS } from '../plans/drawing.js';
+import {
+  boardSummaryOf,
+  PLAN_BOARD_TRADEOFFS_MAX_CHARS,
+  readBoardApprovalDecision,
+  readBoardReleases,
+  type PlanBoardApprovalDecision,
+  type PlanBoardRef,
+  type PlanBoardSummary,
+} from '../plans/board.js';
 
 export type { BlueprintRevisionInfo, PlanMark, PlanMarkKind, PlanMessageAbout, PlanPartAbout } from '../plans/blueprint-doc.js';
 export type { PlanNote } from '../plans/notes.js';
@@ -145,6 +154,7 @@ export type PlanErrorCode =
   | 'question_answered'
   | 'question_changed'
   | 'question_withdrawn'
+  | 'plan_board_releases'
   | 'deck_full'
   | 'nothing_owed'
   | 'not_your_turn'
@@ -197,6 +207,7 @@ const PLAN_ERROR_STATUS: Readonly<Record<PlanErrorCode, number>> = {
   question_answered: 409,
   question_changed: 409,
   question_withdrawn: 409,
+  plan_board_releases: 409,
   deck_full: 409,
   nothing_owed: 409,
   not_your_turn: 409,
@@ -300,6 +311,8 @@ export interface PlanBuildApproval {
   readonly after: string | null;
   /** Owner-chosen game-dev heist profiles, by heist key; absent when none. */
   readonly profileOverrides?: Readonly<Record<string, string>>;
+  /** The board choice this approval carried, when it approved one (#745). */
+  readonly boardDecision?: PlanBoardApprovalDecision;
   readonly approvedAt: string;
 }
 
@@ -441,10 +454,13 @@ export function planBuildApprovalOf(payload: unknown, ts: string): PlanBuildAppr
     }
     if (Object.keys(entries).length > 0) profileOverrides = entries;
   }
+  const boardDecision = readBoardApprovalDecision(raw['boardDecision']);
   return {
     approvalId: text('approvalId'), planId: text('planId'), revision, sha256: text('sha256'),
     selected: keys('selected'), moved: keys('moved'), cancelled: keys('cancelled'), blueprintFile: raw['blueprintFile'], repo: text('repo'), after,
-    ...(profileOverrides === undefined ? {} : { profileOverrides }), approvedAt: ts,
+    ...(profileOverrides === undefined ? {} : { profileOverrides }),
+    ...(boardDecision === null ? {} : { boardDecision }),
+    approvedAt: ts,
   };
 }
 
@@ -487,6 +503,9 @@ export interface PlanSummary extends PlanRecord {
   readonly oldestWaitingAt: string | null;
   /** Open conflict cards, in asking order; left out when there are none. */
   readonly conflicts?: readonly PlanConflictSummary[];
+  /** The waiting decision board's summary (#745), metadata only: one per
+   * plan, left out when none waits. */
+  readonly boards?: readonly PlanBoardSummary[];
   /** The current Blueprint's shape; null while there is none, or while it is
    * phase 1's Markdown, which has no shape. */
   readonly shape: BlueprintShape | null;
@@ -501,6 +520,9 @@ export interface PlanCardOption {
   readonly label: string;
   /** What choosing it means for the owner. */
   readonly consequence: string;
+  /** What choosing it gives up (#745 decision boards), in the planner's
+   * words; left out when there is none. */
+  readonly tradeoffs?: string;
   /** Pictures that show it, pinned (`home@2`): one, or two to six as a
    * flip-through (src/plans/pictures.ts). Left out when there are none. */
   readonly pictures?: readonly string[];
@@ -524,6 +546,9 @@ export interface PlanCard {
    * A card's JSON is read back as stored, so a field later phases add (the
    * `pictures` of phase 5) needs no change here. */
   readonly conflict?: PlanConflictFacts;
+  /** `options` cards only: a decision board (#745), naming the build heists
+   * its choice releases; absent on an ordinary options card. */
+  readonly board?: PlanBoardRef;
   /** Pictures for the whole card, pinned; left out when there are none. */
   readonly pictures?: readonly string[];
 }
@@ -815,7 +840,7 @@ function parseCardOptions(value: unknown, what: string): readonly PlanCardOption
   const seen = new Set<string>();
   return value.map((entry: unknown, index) => {
     const raw = record(entry, `${what} option ${index + 1}`);
-    onlyKeys(raw, ['id', 'label', 'consequence', 'pictures'], `${what} option ${index + 1}`);
+    onlyKeys(raw, ['id', 'label', 'consequence', 'tradeoffs', 'pictures'], `${what} option ${index + 1}`);
     const id = raw['id'];
     if (typeof id !== 'string' || !SLUG.test(id)) {
       refuse(`${what} option ${index + 1} id must be a lowercase slug (a-z, 0-9, hyphen), at most 64 characters`);
@@ -823,10 +848,12 @@ function parseCardOptions(value: unknown, what: string): readonly PlanCardOption
     if (seen.has(id)) refuse(`${what} option id "${id}" is used twice`);
     seen.add(id);
     const pictures = pictureRefs(raw['pictures'], `${what} option "${id}" pictures`);
+    const tradeoffs = optionalPlannerText(raw['tradeoffs'], `${what} option "${id}" tradeoffs`, PLAN_BOARD_TRADEOFFS_MAX_CHARS, true);
     return {
       id,
       label: plannerText(raw['label'], `${what} option "${id}" label`, 120),
       consequence: plannerText(raw['consequence'], `${what} option "${id}" consequence`, 400, true),
+      ...(tradeoffs === null ? {} : { tradeoffs }),
       ...(pictures === null ? {} : { pictures }),
     };
   });
@@ -921,7 +948,7 @@ export interface PlanQuestionInput {
  * loud planner bug, never something the owner is shown. */
 export function parsePlanQuestion(value: unknown): PlanQuestionInput {
   const raw = record(value, 'question');
-  onlyKeys(raw, ['key', 'kind', 'question', 'context', 'tag', 'options', 'recommendedOption', 'recommendation', 'keep', 'pictures'], 'question');
+  onlyKeys(raw, ['key', 'kind', 'question', 'context', 'tag', 'options', 'recommendedOption', 'recommendation', 'keep', 'pictures', 'board'], 'question');
   const key = typeof raw['key'] === 'string' ? raw['key'] : '';
   if (!SLUG.test(key)) refuse(`question key "${key}" must be a lowercase slug (a-z, 0-9, hyphen), at most 64 characters`);
   const what = `question "${key}"`;
@@ -940,6 +967,9 @@ export function parsePlanQuestion(value: unknown): PlanQuestionInput {
   if (kind !== 'options' && (!absent(raw['options']) || !absent(raw['recommendedOption']))) {
     refuse(`${what}: only an options card carries "options" and "recommendedOption"`);
   }
+  if (kind !== 'options' && raw['board'] !== undefined && raw['board'] !== null) {
+    refuse(`${what}: only an options card carries "board"`);
+  }
   if (kind === 'options') {
     const options = parseCardOptions(raw['options'], what);
     const recommendedOption = raw['recommendedOption'];
@@ -947,7 +977,16 @@ export function parsePlanQuestion(value: unknown): PlanQuestionInput {
       refuse(`${what} recommendedOption must name one of its options: every options card carries your pick, so agreeing is one tap`);
     }
     if (base.recommendation === null) refuse(`${what} recommendation must say why you pick "${recommendedOption}"`);
-    return { key, card: { kind, ...base, options, recommendedOption, keep: null, ...shown } };
+    let board: PlanBoardRef | undefined;
+    if (raw['board'] !== undefined && raw['board'] !== null) {
+      const boardRaw = record(raw['board'], `${what} board`);
+      onlyKeys(boardRaw, ['releases'], `${what} board`);
+      if (boardRaw['releases'] === undefined) refuse(`${what} board needs "releases": the heist keys your choice releases ([] for none)`);
+      const releases = readBoardReleases(boardRaw['releases']);
+      if ('no' in releases) refuse(`${what} board releases ${releases.no}`);
+      board = { releases: releases.ok };
+    }
+    return { key, card: { kind, ...base, options, recommendedOption, keep: null, ...(board === undefined ? {} : { board }), ...shown } };
   }
   if (kind === 'keep') {
     return { key, card: { kind, ...base, options: [], recommendedOption: null, keep: plannerText(raw['keep'], `${what} keep`, 200), ...shown } };
@@ -1482,31 +1521,46 @@ export function selectPlanSummaries(db: DatabaseSync, scope: 'all' | 'in-plannin
     FROM plans p ${where} ORDER BY p.updated_at DESC, p.id`).all() as Row[];
   // One batched read of every open conflict card, keyed by plan: one
   // statement for the whole pass, never one per plan (ledger-shared-reads).
+  // The same one batched read covers open conflict cards and open decision
+  // boards (#745): one statement for the whole pass, never one per plan, and
+  // no extra query for software plans (they have neither kind open).
   const conflictRows = db.prepare(
     `SELECT q.plan_id, q.key, q.card, q.asked_at FROM plan_questions q JOIN plans p ON p.id = q.plan_id
-      ${scope === 'in-planning' ? "WHERE p.status <> 'archived' AND" : 'WHERE'} q.status = 'open' AND json_extract(q.card, '$.kind') = 'conflict'
+      ${scope === 'in-planning' ? "WHERE p.status <> 'archived' AND" : 'WHERE'} q.status = 'open'
+      AND (json_extract(q.card, '$.kind') = 'conflict' OR json_type(q.card, '$.board') = 'object')
       ORDER BY q.seq`,
   ).all() as Row[];
   const conflictsByPlan = new Map<string, PlanConflictSummary[]>();
+  const boardsByPlan = new Map<string, PlanBoardSummary>();
   for (const conflict of conflictRows) {
     const raw = JSON.parse(text(conflict['card'], 'plan_questions.card')) as unknown;
     const card = record(raw, 'plan_questions.card');
-    const facts = card['conflict'];
-    const part = typeof facts === 'object' && facts !== null && typeof (facts as Record<string, unknown>)['part'] === 'string'
-      ? (facts as Record<string, unknown>)['part'] as string : '';
     const planId = text(conflict['plan_id'], 'plan_questions.plan_id');
-    const list = conflictsByPlan.get(planId) ?? [];
-    list.push({ key: text(conflict['key'], 'plan_questions.key'), part, label: conflictLabelOf(raw, part), askedAt: text(conflict['asked_at'], 'plan_questions.asked_at') });
-    conflictsByPlan.set(planId, list);
+    const key = text(conflict['key'], 'plan_questions.key');
+    const askedAt = text(conflict['asked_at'], 'plan_questions.asked_at');
+    if (card['kind'] === 'conflict') {
+      const facts = card['conflict'];
+      const part = typeof facts === 'object' && facts !== null && typeof (facts as Record<string, unknown>)['part'] === 'string'
+        ? (facts as Record<string, unknown>)['part'] as string : '';
+      const list = conflictsByPlan.get(planId) ?? [];
+      list.push({ key, part, label: conflictLabelOf(raw, part), askedAt });
+      conflictsByPlan.set(planId, list);
+      continue;
+    }
+    if (boardsByPlan.has(planId)) continue;
+    const summary = boardSummaryOf({ key, status: 'open', askedAt, card: card as never });
+    if (summary !== null) boardsByPlan.set(planId, summary);
   }
   return rows.map((row) => {
     const base = planFromRow(row);
     const conflicts: PlanConflictSummary[] = base.status === 'archived' ? [] : conflictsByPlan.get(base.id) ?? [];
+    const board = base.status === 'archived' ? undefined : boardsByPlan.get(base.id);
     return {
       ...base,
       openQuestions: Number(row['open_questions']),
       oldestWaitingAt: nullableText(row['oldest_waiting_at'], 'plan_questions.asked_at'),
       ...(conflicts.length === 0 ? {} : { conflicts }),
+      ...(board === undefined ? {} : { boards: [board] }),
       shape: shapeFromRow(row['shape']),
     };
   });

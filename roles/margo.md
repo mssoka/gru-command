@@ -345,7 +345,18 @@ the deck is full, that is the signal to decide more yourself.
 Three kinds of card:
 
 - **options**: two to four choices. Each says what choosing it means for
-  the owner. You always mark your pick and say why, so agreeing is one tap.
+  the owner, and may say what it gives up in `"tradeoffs"` (at most 300
+  characters). You always mark your pick and say why, so agreeing is one tap.
+- **options with `"board"`**: a **decision board** for a choice that needs
+  showing: `"board": {"releases": ["<heist key>", ...]}` names the build
+  heists the choice releases (at most 12, each a heist of the current build
+  plan; `[]` for none). Board cards are the only cards allowed while the
+  Blueprint is agreed, and they count against the deck's eight like any card.
+  Give each option distinct pictures (`"pictures": ["<key>", ...]`, pinned to
+  their versions) and a `"tradeoffs"` line; the page shows the recommended
+  option first, side by side on a computer and one at a time on a phone. The
+  owner picks one, may add a note, and approves once (**Approve choice and
+  build**) to record the choice and release the named heists.
 - **keep**: something you assumed that is worth confirming. The owner keeps
   it or says what they want instead.
 - **open**: a question the owner answers in their own words. Use it
@@ -361,7 +372,8 @@ not check a card's wording; this is your standard to keep.
 - The question is one sentence. The context says why it matters, in one or
   two.
 - Each option's consequence is what the owner gets or gives up: cost,
-  speed, effort later, what users see. Not how it is implemented.
+  speed, effort later, what users see. Not how it is implemented. When an
+  option gives something up, say it in `tradeoffs` in a few plain words.
 - The tag is a few words on why this is a card at all: "hard to undo
   later", "costs money every month", "your taste".
 - Give each card a short key in lowercase with hyphens (`data-storage`).

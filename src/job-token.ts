@@ -30,6 +30,9 @@ import type { LaneProvenance } from './worktrees/lane-provenance.js';
  * - `POST /api/jobs/<its job>/plan-conflict` (#693 phase 6): its own
  *   heist's report that its plan can't be built as written (checked by the
  *   plan routes, src/plans/server.ts).
+ * - `POST /api/jobs/<its job>/plan-pictures/<key>` and
+ *   `POST /api/jobs/<its job>/plan-board` (#745): its own heist's board
+ *   pictures and decision board for its plan (checked by the plan routes).
  *
  * Anywhere else it is refused with a named 403 and never falls through to
  * instance authority. It stops working once its job is terminal (merged,
@@ -152,7 +155,7 @@ export function jobTokenForLane(
  * binding is checked by the route itself (see `src/dispatch/server.ts`). */
 export type JobTokenRouteKind =
   | 'review-readback' | 'blind-coverage' | 'review-disposition' | 'blind-coverage-release' | 'contract' | 'coverage-carry'
-  | 'review-wait' | 'review-rounds' | 'plan-conflict';
+  | 'review-wait' | 'review-rounds' | 'plan-conflict' | 'plan-picture' | 'plan-board';
 export type JobTokenRoute =
   | { readonly kind: 'review-dispatch' }
   | { readonly kind: JobTokenRouteKind; readonly jobId: string };
@@ -167,6 +170,8 @@ const JOB_ROUTES: readonly { readonly method: string; readonly pattern: RegExp; 
   { method: 'POST', pattern: /^\/api\/dispatch\/jobs\/([^/]+)\/wait$/u, kind: 'review-wait' },
   { method: 'GET', pattern: /^\/api\/dispatch\/jobs\/([^/]+)\/review-rounds$/u, kind: 'review-rounds' },
   { method: 'POST', pattern: /^\/api\/jobs\/([^/]+)\/plan-conflict$/u, kind: 'plan-conflict' },
+  { method: 'POST', pattern: /^\/api\/jobs\/([^/]+)\/plan-pictures\/([^/]+)$/u, kind: 'plan-picture' },
+  { method: 'POST', pattern: /^\/api\/jobs\/([^/]+)\/plan-board$/u, kind: 'plan-board' },
 ];
 
 export function jobTokenRoute(method: string | undefined, path: string): JobTokenRoute | null {
@@ -189,7 +194,8 @@ export const JOB_TOKEN_ROUTE_REFUSED = {
   detail: 'A job token authorizes only its own job\'s reviews and its plan report: POST /api/dispatch (deliverable "review", parent_job_id its job); ' +
     'GET /api/dispatch/jobs/<review job>/review-request and /blind-coverage; POST /api/jobs/<review job>/disposition and ' +
     '/api/dispatch/jobs/<review job>/blind-coverage/release; GET /api/dispatch/jobs/<its job>/contract, POST ' +
-    '/api/dispatch/jobs/<its job>/coverage-carry and /wait, GET /api/dispatch/jobs/<its job>/review-rounds, and POST /api/jobs/<its job>/plan-conflict. ' +
+    '/api/dispatch/jobs/<its job>/coverage-carry and /wait, GET /api/dispatch/jobs/<its job>/review-rounds, ' +
+    'POST /api/jobs/<its job>/plan-conflict, POST /api/jobs/<its job>/plan-pictures/<key> and POST /api/jobs/<its job>/plan-board. ' +
     'Every other route takes the instance [auth] token.',
 } as const;
 

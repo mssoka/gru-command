@@ -10,6 +10,7 @@ import { ChatClient, type ConnectionState } from './lib/chat-client.js';
 import { migrateLegacyOutbox, safeStorage } from './lib/chat-storage.js';
 import { AttachClient, readFileBytes } from './lib/attach-client.js';
 import { IntakeClient } from './lib/intake-client.js';
+import { PlanClient } from './lib/plan-client.js';
 import { PAIRING_TOKEN_KEY } from './lib/pairing-token.js';
 import { IntakeView } from './ui/intake.js';
 import { WS_PATH, type LoggedFrame } from './lib/protocol.js';
@@ -395,6 +396,7 @@ function startBoard(token: string): void {
   // surface for newly-arrived notifications. New arrivals also ring the
   // owner chime — it decides on routing (needs-owner only) and throttle.
   boardView.bindClient(boardClient);
+  boardView.setPlanClient(new PlanClient({ token, host: location.host, secure }));
   boardView.setToastHandler((notification) => {
     const onScreen = surfaceNotification(notification);
     ownerChime.notify(notification);

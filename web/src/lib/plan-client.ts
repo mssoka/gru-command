@@ -32,6 +32,7 @@ import type { PlanResearchRun, ResearchAbout, ResearchFound, ResearchResult } fr
 import type { FilmKind, FilmShotList, FilmStep, PlanFilmRun } from '../../../src/plans/film.js';
 import { PICTURE_MEDIA_TYPES, type PlanMessageMedia, type PlanPicture } from '../../../src/plans/pictures.js';
 import type { PlanAnswerJson, PlanQuestionJson } from './plan-deck.js';
+import { isPlanBoardHistoryResponse, type PlanBoardDecisionChoice, type PlanBoardHistoryEntry, type PlanBoardSummary } from '../../../src/plans/board.js';
 
 export type {
   BlueprintAssumption,
@@ -82,6 +83,8 @@ export interface PlanSummaryJson extends PlanRecordJson {
   readonly conflicts?: readonly PlanConflictSummaryJson[];
   /** The change a conflict answer wrote, when a version waits to be approved. */
   readonly conflictChange?: { readonly revision: number; readonly key: string; readonly heistKey: string; readonly heistTitle: string };
+  /** A waiting decision board's summary (#745): metadata only. */
+  readonly boards?: readonly PlanBoardSummary[];
 }
 
 /** One revision: phase 1's Markdown (`format: 1`, `body`) or a document
@@ -187,6 +190,9 @@ export interface PlanViewJson {
   /** Whether this GC's runtime can search the web for Research (Claude Code)
    * or only read pages the owner or it can name (Pi). */
   readonly researchSearch: boolean;
+  /** Margo's live turn for this plan, when the route sends it (FOR YOU's
+   * inline board reads it; absent on older servers). */
+  readonly turn?: PlanTurnJson;
   /** Margo's pictures, every version, oldest first. A card, a Blueprint
    * section and a reply name them pinned (`key@version`). Absent from a
    * GC older than pictures. */
@@ -300,7 +306,13 @@ export interface PlanBuildApproveInput {
   readonly repository?: { readonly name: string; readonly host: string };
   /** Game-dev heist profile choices, by heist key. */
   readonly profiles?: Readonly<Record<string, string>>;
+  /** The decision board choice this approval records, with its released
+   * heists ticked (#745). */
+  readonly decision?: PlanBoardDecisionChoice;
 }
+
+/** One entry of a board's history (`GET /api/plans/:id/boards/:key/history`). */
+export type PlanBoardHistoryEntryJson = PlanBoardHistoryEntry;
 
 /** A managed repository a new plan can be tied to. */
 export interface PlanRepositoryJson {
@@ -536,7 +548,16 @@ export class PlanClient {
       blueprintFile: input.blueprintFile,
       ...(input.repository === undefined ? {} : { repository: { name: input.repository.name, host: input.repository.host } }),
       ...(input.profiles === undefined ? {} : { profiles: input.profiles }),
+      ...(input.decision === undefined ? {} : { decision: { key: input.decision.key, optionId: input.decision.optionId, note: input.decision.note, cardRevision: input.decision.cardRevision } }),
     });
+  }
+
+  /** One board's published snapshots, answers and approvals, newest 20
+   * (#745). Read only when the owner opens history. */
+  async boardHistory(planId: string, key: string): Promise<readonly PlanBoardHistoryEntryJson[]> {
+    const response = await this.request<unknown>('GET', `/${encodeURIComponent(planId)}/boards/${encodeURIComponent(key)}/history`);
+    if (!isPlanBoardHistoryResponse(response)) throw new PlanClientError('plan_failed', 'GC sent a malformed board history.', 502);
+    return response.entries;
   }
 
   /** Before the press, only reading: whether GC can create the plan's

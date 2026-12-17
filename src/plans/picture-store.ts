@@ -245,6 +245,7 @@ export function readPictureBody(req: IncomingMessage): Promise<Buffer> {
 }
 
 export type PictureLedger = Pick<LedgerApi, 'addPlanPicture' | 'getPlanPicture'>;
+export type JobPictureLedger = PictureLedger & Pick<LedgerApi, 'addPlanPictureFromJob'>;
 
 export interface StoredPictureAnswer {
   readonly picture: PlanPicture;
@@ -252,13 +253,25 @@ export interface StoredPictureAnswer {
   readonly hints: readonly DrawingProblem[];
 }
 
-/**
- * Store what Margo posted for `key`: a drawing (`image/svg+xml`), read by
- * GC's own reader and kept as its tree, or a picture or clip
- * (`application/json` `{title, description, content_base64}`), checked by
- * its magic number. Refusals are named `PlanError`s.
- */
-export function storePicture(dataDir: string, ledger: PictureLedger, planId: string, key: string, contentType: string | undefined, body: Buffer): StoredPictureAnswer {
+export interface StoredJobPictureAnswer extends StoredPictureAnswer {
+  /** True when the same job posted the same content under this key before:
+   * no new version was written. */
+  readonly again: boolean;
+}
+
+interface ParsedPictureContent {
+  readonly input: PlanPictureInput;
+  readonly bytes: Buffer;
+  readonly extension: string;
+  readonly hints: readonly DrawingProblem[];
+}
+
+/** Read a picture route's body into the ledger's input: a drawing
+ * (`image/svg+xml`) read by GC's own reader and kept as its tree, or a
+ * picture or clip (`application/json` `{title, description,
+ * content_base64}`), checked by its magic number. Refusals are named
+ * `PlanError`s. */
+function parsePictureContent(contentType: string | undefined, body: Buffer): ParsedPictureContent {
   const type = (contentType ?? '').split(';')[0]?.trim().toLowerCase() ?? '';
   let input: PlanPictureInput;
   let bytes: Buffer;
@@ -313,6 +326,17 @@ export function storePicture(dataDir: string, ledger: PictureLedger, planId: str
   } else {
     throw new PlanError('picture_unsupported', 'send a drawing as the SVG itself with Content-Type: image/svg+xml, or a picture or clip as JSON {title, description, content_base64} with Content-Type: application/json');
   }
+  return { input, bytes, extension, hints };
+}
+
+/**
+ * Store what Margo posted for `key`: a drawing (`image/svg+xml`), read by
+ * GC's own reader and kept as its tree, or a picture or clip
+ * (`application/json` `{title, description, content_base64}`), checked by
+ * its magic number. Refusals are named `PlanError`s.
+ */
+export function storePicture(dataDir: string, ledger: PictureLedger, planId: string, key: string, contentType: string | undefined, body: Buffer): StoredPictureAnswer {
+  const { input, bytes, extension, hints } = parsePictureContent(contentType, body);
   let written: string | null = null;
   try {
     const picture = ledger.addPlanPicture(planId, key, input, () => {
@@ -324,6 +348,38 @@ export function storePicture(dataDir: string, ledger: PictureLedger, planId: str
   } catch (error) {
     // A refusal after the write leaves no file behind.
     if (written !== null) rmSync(join(planPicturesDir(dataDir, planId), written), { force: true });
+    throw error;
+  }
+}
+
+/**
+ * Store what a heist posted for its plan's board with its job token (#745):
+ * the same checks and Pictures store as Margo's route, under the job's own
+ * cap (JOB_PICTURES_MAX versions, JOB_PICTURE_BYTES_MAX bytes) and the
+ * plan's. The same job, key and content again returns the same version
+ * (`again: true`) and writes nothing.
+ */
+export function storePictureFromJob(
+  dataDir: string,
+  ledger: JobPictureLedger,
+  source: { readonly jobId: string },
+  key: string,
+  contentType: string | undefined,
+  body: Buffer,
+): StoredJobPictureAnswer {
+  const { input, bytes, extension, hints } = parsePictureContent(contentType, body);
+  const sha256 = createHash('sha256').update(bytes).digest('hex');
+  const written: { planId: string | null; file: string | null } = { planId: null, file: null };
+  try {
+    const stored = ledger.addPlanPictureFromJob(source.jobId, key, input, (planId) => {
+      const file = writePictureFile(dataDir, planId, extension, bytes);
+      written.planId = planId;
+      written.file = file.file;
+      return file;
+    }, sha256);
+    return { picture: stored.picture, hints, again: stored.again };
+  } catch (error) {
+    if (written.planId !== null && written.file !== null) rmSync(join(planPicturesDir(dataDir, written.planId), written.file), { force: true });
     throw error;
   }
 }

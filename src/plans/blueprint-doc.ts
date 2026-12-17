@@ -301,7 +301,7 @@ export interface BlueprintCardRef {
   /** The card's kind, where the caller has it: an open `conflict` card
    * (#693 phase 6) holds only the heists whose part it is about, never the
    * version's agreement. */
-  readonly card?: { readonly kind?: string; readonly conflict?: { readonly part?: string } };
+  readonly card?: { readonly kind?: string; readonly conflict?: { readonly part?: string }; readonly board?: unknown };
 }
 
 export interface BlueprintParseContext {
@@ -799,7 +799,9 @@ function checkReferences(p: Problems, doc: BlueprintDocument, context: Blueprint
     // A heist's conflict with the plan holds only the heists whose part it
     // is about (#693 phase 6): with two open, the answer to the first must
     // still reach a version that can be agreed and approved.
-    const open = context.cards.filter((card) => card.status === 'open' && card.card?.kind !== 'conflict').map((card) => card.key);
+    // A heist's conflict card (§6) and a decision board (#745) are settled
+    // outside the flow: a board may wait on an agreed plan.
+    const open = context.cards.filter((card) => card.status === 'open' && card.card?.kind !== 'conflict' && card.card?.board === undefined).map((card) => card.key);
     if (open.length > 0) {
       p.add('document.shape', `cannot be "agreed" while cards wait for the owner (${open.join(', ')}); a Blueprint is settled only when no card is waiting`);
     }

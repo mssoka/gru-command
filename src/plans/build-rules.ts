@@ -1,6 +1,7 @@
 import type { BlueprintDocument, BuildHeistProfileName, BuildPlan } from './blueprint-doc.js';
 import { BUILD_HEIST_PROFILES } from './profile-names.js';
 import { holdWords, joinNames, type BuildHold } from './build-plan.js';
+import { parseBoardDecision, type PlanBoardDecisionChoice } from './board.js';
 import { takeOutHeistId, takenOutKey, type BuildHeistChange } from './build-status-types.js';
 export { takeOutHeistId, takenOutKey };
 export type { BuildHeistChange } from './build-status-types.js';
@@ -395,7 +396,7 @@ export interface ApprovalEffect {
  * for has to go too or stand approved; and an approval that does nothing
  * is refused.
  */
-export function approvalEffect(facts: BuildFacts, ticked: ReadonlySet<string>, copy: boolean): ApprovalEffect {
+export function approvalEffect(facts: BuildFacts, ticked: ReadonlySet<string>, copy: boolean, recordsDecision = false): ApprovalEffect {
   const heists = facts.build.heists;
   const byKey = byKeyOf(facts.build);
   const titles = (keys: readonly string[]): string => joinNames(keys.map((key) => byKey.get(key)?.title ?? key));
@@ -466,7 +467,7 @@ export function approvalEffect(facts: BuildFacts, ticked: ReadonlySet<string>, c
 
     return refuse(`${byKey.get(key)!.title} waits on ${names}: tick ${names} too, or approve ${missing.length === 1 ? 'it' : 'them'} first.`, missing);
   }
-  if (going.size === 0 && takeOuts.length === 0 && !copy && cancels.length === 0) {
+  if (going.size === 0 && takeOuts.length === 0 && !copy && cancels.length === 0 && !recordsDecision) {
     return refuse('There is nothing to approve: every heist is handed over as it reads in this version, and the repository\'s copy is current.', []);
   }
   return effect(moved, null);
@@ -491,7 +492,7 @@ export function canApprove(facts: BuildFacts, options: { readonly agreed: boolea
 /** The page an approval must say it comes from. */
 export const BUILD_SURFACE = 'plan-room';
 
-export const APPROVE_BODY_FIELDS: readonly string[] = ['surface', 'revision', 'sha256', 'selected', 'blueprintFile', 'repository', 'profiles'];
+export const APPROVE_BODY_FIELDS: readonly string[] = ['surface', 'revision', 'sha256', 'selected', 'blueprintFile', 'repository', 'profiles', 'decision'];
 
 /** An approval's body, as the route takes it. */
 export interface ApproveBody {
@@ -504,6 +505,9 @@ export interface ApproveBody {
   /** Owner profile choices for game-dev heists, by heist key; absent means
    * the caller did not choose any. */
   readonly profiles?: Readonly<Record<string, BuildHeistProfileName>>;
+  /** The decision board choice this approval records and its released
+   * heists tick (#745); absent for an ordinary approval. */
+  readonly decision?: PlanBoardDecisionChoice;
 }
 
 /** A body the route refuses before it looks at the plan: its code, HTTP
@@ -544,7 +548,17 @@ export function readApproveBody(body: Readonly<Record<string, unknown>>): Approv
     }
     profiles = choices;
   }
-  return { revision, sha256, selected: selected as string[], blueprintFile, repository: parsedRepository, ...(profiles === undefined ? {} : { profiles }) };
+  let decision: PlanBoardDecisionChoice | undefined;
+  if (body['decision'] !== undefined) {
+    const read = parseBoardDecision(body['decision']);
+    if ('no' in read) return invalid(read.no);
+    decision = read.ok;
+  }
+  return {
+    revision, sha256, selected: selected as string[], blueprintFile, repository: parsedRepository,
+    ...(profiles === undefined ? {} : { profiles }),
+    ...(decision === undefined ? {} : { decision }),
+  };
 }
 
 /** The repository a plan without one asks GC to create, or why the body's

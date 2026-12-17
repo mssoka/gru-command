@@ -287,7 +287,7 @@ function sampleSnapshot(): unknown {
 function boardPlans(): readonly PlanBoardView[] {
   return listPlanSummaries()
     .filter((plan) => plan.status !== 'archived')
-    .map(({ id, name, blueprintRevision, shape, openQuestions, oldestWaitingAt, updatedAt, build, conflicts, conflictChange }) => ({
+    .map(({ id, name, blueprintRevision, shape, openQuestions, oldestWaitingAt, updatedAt, build, conflicts, boards, conflictChange }) => ({
       repoFailure: planRepoFailure(id),
       id,
       name,
@@ -298,6 +298,7 @@ function boardPlans(): readonly PlanBoardView[] {
       updatedAt,
       build: build ?? null,
       ...(conflicts === undefined ? {} : { conflicts }),
+      ...(boards === undefined ? {} : { boards }),
       ...(conflictChange === undefined ? {} : { conflictChange }),
     }));
 }

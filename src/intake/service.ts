@@ -194,7 +194,7 @@ export class IntakeService {
 
   /** The Plan room's build approval previews a plan version here
    * (src/plans/build-handoff.ts); intake's own routes cannot. */
-  async previewPlan(value: unknown): Promise<Proposal> { return this.previewCaptured(value, 'plan'); }
+  async previewPlan(value: unknown, retainedCapture?: Capture): Promise<Proposal> { return this.previewCaptured(value, 'plan', retainedCapture); }
 
   /** The request folder of one preview, present or not: what the Plan room
    * guards while a press runs and marks refused if it fails. */
