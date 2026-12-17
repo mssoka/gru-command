@@ -695,7 +695,8 @@ wait on the main thread is still a freeze, and the `git` in `expiredRefs`
 (`src/maintenance/expiry.ts`) had no timeout at all. #705 made the Perkins
 head probe asynchronous; #707 moved the lane cleanup sites and
 `expiredRefs` off the main thread (see *#707: lane cleanup off the event
-loop* below). `reviewDirectoryTree` is still on it.
+loop* below). #713 moved `reviewDirectoryTree` off it (see *#713: review
+build identity off the event loop* below).
 
 ### What #705 changed
 
@@ -781,9 +782,23 @@ What still runs on the main thread during a release, so #707 is not read as
   folder in the repository's git folder) and the part-way path that removes
   a tree git left half removed (`removeLaneRemains`).
 * Outside a release: **lane creation** resolves its base with a bounded
-  fetch on the main thread; the **accept path** of an expired snapshot
-  (`rev-parse`, `update-ref -d`) and **`reviewDirectoryTree`** are on it
-  too.
+  fetch on the main thread, and the **accept path** of an expired snapshot
+  (`rev-parse`, `update-ref -d`) is on it too.
+
+### #713: review build identity off the event loop
+
+The review runtime identity is the same bounded proof over held no-follow
+descriptors: the Python enumerator walks the inherited descriptors, every
+directory and file receipt is checked before and after its read, and every
+selected path and the installed root are re-opened and re-checked before the
+digest is returned. The service now uses `reviewRuntimeVersionAsync`
+(`reviewServiceRuntimeIdentity` awaits it in Perkins round setup). Each
+`reviewDirectoryTree` child is spawned asynchronously with the same 20 s
+timeout and 32 MB output bound, so the event loop keeps running while a slow
+directory walk finishes. `reviewDirectoryTreeSync` keeps the blocking
+driver for the deterministic race-seam tests. The identity is not cached:
+a cheap unchanged-build key could miss changed bytes. On Linux the proof
+pass has no child scan and its synchronous file reads are unchanged.
 
 ### At the next freeze
 
