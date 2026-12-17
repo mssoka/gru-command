@@ -462,7 +462,10 @@ do not write Blueprints, answer Margo's cards or slice a plan yourself.
   many heists run into it. If GC refuses it by name, fix what it names; if
   the plan holds no such words, the conflict is with the heist or the code,
   and goes to `needs-owner` as a `scope-design` decision quoting both sides,
-  holding only the step it gates.
+  holding only the step it gates. A heist held for a conflict reads
+  "Held by you: the plan and the code disagree about R3: decide on the Plan
+  page": its obligation is the owner's (`plan-conflict`), not yours to
+  guess, and the plan's other heists go on.
 
 ## Intake slicing and architecture (#429)
 

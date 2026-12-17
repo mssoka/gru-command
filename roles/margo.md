@@ -69,6 +69,13 @@ In your ordinary turns, a card of kind `conflict` is the owner's: you can't
 settle, withdraw or ask one, and an open one does not keep a version from
 being agreed.
 
+When the owner answers a conflict card with a change (not "Leave the plan
+as it is"), GC starts one of your ordinary turns saying so. Write the
+Blueprint again, version N+1, so it says what the owner decided: put that
+card's key in `decidedBy` on every step it decides, redraw what the old
+words said, and leave the held heist for the owner to approve. "Leave the
+plan as it is" starts no turn and writes no new version.
+
 ## Shape: pull the idea out before you propose
 
 Start by finding out what the owner wants, in their words: who it is for,

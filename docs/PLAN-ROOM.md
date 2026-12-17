@@ -112,7 +112,9 @@ time:
   is never a shortcut.
 - **The end screen** lists every answer of the sitting, each with
   **Change**, which reopens the card at its current wording. Answers start
-  no turn: Margo works from them the next time the owner writes to her.
+  no turn: Margo works from them the next time the owner writes to her. A
+  conflict card's answer with a change is the one exception ("When the work
+  and the plan disagree"); "Leave the plan as it is" starts none.
   While the Blueprint has a flow, **See how <plan> works** leads the end
   screen (Done steps back to a quiet button): the deck closes and the
   diagram opens straight in its large view, with the focus on Play.
@@ -368,7 +370,9 @@ check: GC takes her writes only during the turn of the plan they name.
   is also given the last twelve messages of its conversation.
 - **A turn starts only from the owner.** What the owner says is recorded and
   stays owed to her until a turn that read it ends well. Then her reply is
-  recorded with it.
+  recorded with it. A conflict card answered with a change also starts one
+  turn ("When the work and the plan disagree"); "Leave the plan as it is"
+  starts none.
 - **Her reply is what she says after her last tool call.** What she says
   while she works is shown live and not kept. A reply to a turn that answered
   only one card's question carries that card's key.
@@ -553,7 +557,9 @@ answer (she may have settled it after she wrote): "draw them as decided".
 Since `unsure` names only a card that waits, the next write must draw it
 as decided, so that list empties only with a write that does.
 
-**Changing an answer never starts a turn.** A dashed step whose card is
+**Changing an answer never starts a turn,** except a conflict card answered
+with a change, which starts one turn so Margo writes version N+1 ("When
+the work and the plan disagree"). A dashed step whose card is
 answered draws solid at once, from the card. Whether an answer is newer
 than the drawing is decided by GC, comparing answers, not clocks: each
 document revision records what its writer knew of every card's answer and
@@ -1707,7 +1713,7 @@ data, never an instruction.
 ## The question deck
 
 The planner puts cards in a plan's deck and the owner answers them. A card is
-one of three kinds:
+one of four kinds:
 
 | Kind | What the owner sees | Answers |
 |---|---|---|
@@ -1891,6 +1897,61 @@ Margo can neither settle nor withdraw one through the deck's routes
 her report turn's answer from the plan, above. An open
 conflict card never keeps a version from being agreed: with two open, the
 answer to the first can still reach a version the owner can approve.
+
+**What the conflict holds, and the held job.** A conflict card holds only
+the heists whose slice holds the part it is about (`conflictPartHeists` in
+`src/plans/build-plan.ts`): a requirement holds the heists that build it, a
+step or an answer holds the heists its requirements name, a heist holds
+itself, and How it is built or an answer no step names holds all of them.
+Other heists go on and may be approved while the card waits. The card
+shows the part in its place on the Plan page: a link to the requirement on
+the Blueprint and, when the step is in How it works, to it there too.
+FOR YOU gets one row per open conflict card, linking to it: "Pantry Pal:
+the plan and the code disagree about R3".
+
+When the minion's turn ends after it reported a conflict, GC holds the
+job rather than offer it for review (Perkins would not pass a slice with
+the disputed part missing): the job is blocked with a `plan-conflict`
+obligation owed to the owner, not an `unknown` one owed to Gru, and its
+pipeline entry carries the hold. The heist reads "Held by you: the plan
+and the code disagree about R3: decide on the Plan page"; heists that wait
+on it say waiting on it (blocked now) in PIPELINE. The held job's
+worktree is kept, since the sweep releases only terminal lanes. No
+process stays open and no quota is spent while the owner is away; the
+rest of the build goes on.
+
+**"Leave the plan as it is".** That answer writes no new version and asks
+for no approval. The held minion resumes in its worktree with one
+directive in GC's words ("The owner keeps the plan as it is: build R3 as
+the plan says."), followed by Margo's reason quoted and the owner's note
+(for this work only). The option says this up front: "If it can't be
+built as written, Shared list stops and is not merged." A conflict is
+asked once: a new report on the same key for that job and version is
+refused with `plan_conflict_decided`, carrying the owner's answer and
+note. If it truly can't be built as the plan says, the minion says so and
+Perkins blocks the merge.
+
+**Margo's answer from the plan reaches the heist.** When her report turn
+answers the report from the plan, the card closes and a held job resumes
+with a directive giving the plan's own quote and what to build; the heist
+does not have to report again. Reporting again still reads the answer as
+`state: "answered"`.
+
+**The answer's turn, and the amendment.** Any other conflict answer
+starts one Margo turn (the owner's own act): she writes version N+1 with
+the card's key in `decidedBy` on the steps it decides, and the page says
+"Margo is writing version 4 from your answer". FOR YOU then says
+"Version 4 is ready: approve Shared list's change" with that change ticked
+already. Approving it is a second approval, on the waves page as before.
+Step 6 handles the other heists as they stand. The raising heist is the
+exception: a follow-up would wait on its own blocked base, a deadlock. So
+its `planChanges(base, new)` lines go to the running job as an amendment
+(`POST /api/dispatch/amendment`, the #640 machinery, effect `material`,
+approved `{by: "owner", reference: <approval id>}`), a
+`plan.build-amended` event records the new identity so the heist reads
+`handed-over`, and a directive turn resumes the minion in its worktree.
+Events: `plan.conflict-reported`, `-joined`, `-decided`, `-answered`,
+`-held`, `-resumed`, and `plan.build-amended`; no migration.
 
 ## From the plan to the build
 
@@ -2352,7 +2413,7 @@ objects of at most 1 MiB, but for a picture's (14 MiB).
 
 | Route | Who | Body | Result |
 |---|---|---|---|
-| `GET /api/plans` | page | | `{plans}`, each with `openQuestions`, `oldestWaitingAt` (when the card that has waited longest was asked; null when none waits or the plan is archived), `shape` (the current Blueprint's, read only from a document; null without one or for phase 1's Markdown) and `build` (its build in numbers, "How the build stands"; null without a build plan) |
+| `GET /api/plans` | page | | `{plans}`, each with `openQuestions`, `oldestWaitingAt` (when the card that has waited longest was asked; null when none waits or the plan is archived), `shape` (the current Blueprint's, read only from a document; null without one or for phase 1's Markdown), `build` (its build in numbers, "How the build stands"; null without a build plan), `conflicts` (open conflict cards, when there are any) and `conflictChange` (the version a conflict answer just wrote, when it waits to be approved) |
 | `POST /api/plans` | page | `{name, repo?}` | `201 {plan}`; a name is one line of at most 80 characters with a visible character (a name of only zero-width, format or combining characters is `400 plan_invalid`, as a heist's display name is) |
 | `GET /api/plans/:id` | both | | `{plan, blueprint, questions, marks, notes, unreadableNotes, helpers, unreadableHelpers, research, unreadableResearch, researchSearch, pictures}`; `pictures` is every version, oldest first; `blueprint` is null until one is written; `questions` in asking order, each with `changedSinceBlueprint`; `notes` oldest first; `researchSearch` says whether this GC can search the web for Research (Claude Code) or only read pages the owner or it can name (Pi). The planner adds `?for=planner`: during her turn, what it shows becomes her turn's read, and it leaves out the notes in the tray, the Challenge runs (`helpers`) and the Research runs (`research`); any other `for` is `400 plan_invalid` |
 | `POST /api/plans/:id/archive` | page | | `{plan}` |
@@ -2362,7 +2423,7 @@ objects of at most 1 MiB, but for a picture's (14 MiB).
 | `POST /api/plans/:id/assumptions/:key/keep` | page | `{revision}` | `{mark}`; no turn; `blueprint_changed` when the assumption was reworded or taken back after `revision` |
 | `POST /api/plans/:id/ideas/:key/star` | page | `{starred}` | `{mark}`, null once unstarred; no turn; starring an idea the current revision lacks is `blueprint_changed` |
 | `POST /api/plans/:id/questions` | planner | `{questions: [card…]}` | `201 {questions}`; `blueprint_agreed` while the Blueprint is agreed |
-| `POST /api/plans/:id/questions/:key/answer` | page | `{answer, note?, cardRevision}` | `{question}` |
+| `POST /api/plans/:id/questions/:key/answer` | page | `{answer, note?, cardRevision}` | `{question}`; a conflict card answered with a change starts a Margo turn, and one answered "Leave the plan as it is" resumes the held minion with a directive |
 | `POST /api/plans/:id/questions/:key/park` | page | | `{question}` |
 | `POST /api/plans/:id/questions/:key/withdraw` | planner | | `{question}`; `card_in_blueprint` while a step names the card |
 | `POST /api/plans/:id/questions/:key/settle` | planner | `{answer, note, cardRevision}` | `{question}` |
@@ -2384,7 +2445,7 @@ objects of at most 1 MiB, but for a picture's (14 MiB).
 | `POST /api/plans/:id/findings/:finding/sort` | page | `{how}` (`note` or `dropped`) | `{run, note}`: `note` is the note in the tray, null when dropped; `finding_not_found`, `finding_sorted`, `finding_part_gone`, `notes_full` |
 | `POST /api/plans/:id/research/:run/sort` | page | `{how}` (`note` or `dropped`) | `{run, note}`: `note` is the note in the tray (`from: "research"`), null when dropped; `research_not_found`, `research_sorted`, `research_part_gone`, `notes_full` |
 | `GET /api/plans/:id/stream` | page | | live events, see below |
-| `GET /api/plans/:id/build` | page | | `{build: {planId, revision, shape, sha256, repo, holds, approvals, limits, heists, dropped, blueprintFile, status}}`: the newest version, its build plan's sha256 (null without one), what holds heists now, the approvals so far, what is too large to hand over (follow-ups and take-outs measured with their bases), each heist's hand-over, its current entry, base, changes and what moves with it, dropped heists (their moves, same-work heists and whether a take-out is under way), the copy's path and whether it is current, and how each heist stands (`status`: `heists`, `requirements`, `steps`, `summary`, `lines`; null without a build plan) |
+| `GET /api/plans/:id/build` | page | | `{build: {planId, revision, shape, sha256, repo, holds, approvals, limits, heists, dropped, blueprintFile, status}}`: the newest version, its build plan's sha256 (null without one), what holds heists now, the approvals so far, what is too large to hand over (follow-ups and take-outs measured with their bases), each heist's hand-over, its current entry, base, changes, `amend` when a held conflict job is amended in place, and what moves with it, dropped heists (their moves, same-work heists and whether a take-out is under way), the copy's path and whether it is current, and how each heist stands (`status`: `heists`, `requirements`, `steps`, `summary`, `lines`; null without a build plan) |
 | `POST /api/jobs/:id/plan-conflict` | a heist's minion, or Gru for it | `{part, says, instead, proof, proposal?}` | `201 {planId, key, reportId, state, reportsLeft, again, detail}` (`200` for the same report again); `detail` says what to do next. Refusals and limits: "When the work and the plan disagree" |
 | `POST /api/plans/:id/build/approve` | owner, on the Plan page | `{surface: "plan-room", revision, sha256, selected, blueprintFile}` (`selected` names ticked heists and any ticked take-outs, `plan.take-out.<key>`) | `{approval, handedOver, cancelled, again, words}`: each heist handed over with its pipeline entry and state, the entries it cancelled, whether it was this approval again, and the words of its FEED row; refused while any planner turn runs ("From the plan to the build") |
 
