@@ -163,11 +163,16 @@ describe('prune-stale-dist', () => {
     // (dist/plans/fetch-page.js) and Research's rules and checks
     // (dist/plans/research.js, #693).
     expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.has('dist/dispatch/gitlab-delivered-pr.js')).toBe(true);
-    expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.size).toBe(5364);
+    // The primary-lane preservation predicate is live review-runtime code.
+    expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.has('dist/worktrees/release-protection.js')).toBe(true);
+    expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.has('dist/ledger/plans.js')).toBe(true);
+    expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.has('dist/plans/server.js')).toBe(true);
+    expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.size).toBe(5365);
     expect(createHash('sha256').update(`${[...PUBLIC_REVIEW_EXECUTABLE_PATHS].sort().join('\n')}\n`).digest('hex'))
-      .toBe('a55d73501689ab3215eb875a3de26fc699ceae5a82f720416d1a8eeeaa943616');
+      .toBe('2c00a007e3476b798fdeb3fd94702c708b6ca8e8dd8c695d6309939fa9b3b728');
     const root = fixtureRoot();
     touch(root, 'src/worktrees/handoff.ts'); touch(root, 'dist/worktrees/handoff.js');
+    touch(root, 'src/worktrees/release-protection.ts'); touch(root, 'dist/worktrees/release-protection.js');
     touch(root, 'src/dispatch/gitlab-conflict.ts'); touch(root, 'dist/dispatch/gitlab-conflict.js');
     writeFileSync(join(root, 'package.json'), JSON.stringify({ name: 'fixture', version: '1.0.0', dependencies: {} }));
     writeFileSync(join(root, 'dist/review-dependency-identity.json'), JSON.stringify({ schemaVersion: 1, dependencySha256: 'a'.repeat(64) }));
@@ -178,10 +183,12 @@ describe('prune-stale-dist', () => {
     const changed = reviewRuntimeVersion(root); expect(changed).not.toBe(original);
     writeFileSync(join(root, 'dist/dispatch/gitlab-conflict.js'), '// changed conflict executable\n');
     const conflictChanged = reviewRuntimeVersion(root); expect(conflictChanged).not.toBe(changed);
+    writeFileSync(join(root, 'dist/worktrees/release-protection.js'), '// changed release guard\n');
+    const guardChanged = reviewRuntimeVersion(root); expect(guardChanged).not.toBe(conflictChanged);
     touch(root, 'dist/worktrees/unregistered-handoff.js');
     expect(() => reviewRuntimeVersion(root)).toThrow(/unproven executable path/);
     rmSync(join(root, 'dist/worktrees/unregistered-handoff.js'));
-    expect(reviewRuntimeVersion(root)).toBe(conflictChanged);
+    expect(reviewRuntimeVersion(root)).toBe(guardChanged);
   });
   it('removes every tsc output whose source is gone, and the directories it empties', () => {
     const root = fixtureRoot();

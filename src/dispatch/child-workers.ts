@@ -1121,6 +1121,9 @@ export class ChildWorkerService {
 
   private async releaseLaneQuietly(worktreeId: string): Promise<void> {
     try {
+      // Deliberate classification: this releases a child lane (kind child,
+      // id = child id), never the job's primary lane. The independent
+      // sweep-ack preservation promise guards a primary job lane only.
       const result = await this.opts.worktrees.release({ worktreeId });
       if (result.status === 'paused') {
         this.log('warn', 'child lane release paused on live processes — ask recorded', {

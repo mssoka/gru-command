@@ -168,6 +168,8 @@ const PINS: Record<string, number> = {
   'onboarding-real-service.test.ts': 1,
   'onboarding-proof.test.ts': 148,
   'redaction.test.ts': 18,
+  'release-protection.test.ts': 56,
+  'release-protection-boundary.test.ts': 14,
   'owner-actions.test.ts': 51,
   'owner-approvals.test.ts': 70,
   'owner-approval-text.test.ts': 6,

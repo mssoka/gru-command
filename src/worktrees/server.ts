@@ -4,6 +4,7 @@ import type { GruCommandConfig } from '../config.js';
 import type { LogLevel } from '../logger.js';
 import { LaneSubmoduleWorkError, type WorktreeManager } from './manager.js';
 import { LaneResidueError } from './handoff.js';
+import { DurableSweepAckHoldError, durableSweepAckHold, durableSweepAckHoldWhileTreeStands } from './release-protection.js';
 import type { LedgerApi } from '../ledger/api.js';
 import { isJobTerminal } from '../ledger/states.js';
 import { parseSilasActionRuleId } from '../dispatch/silas-rules.js';
@@ -236,11 +237,26 @@ export function createWorktreeServer(options: WorktreeServerOptions): WorktreeSe
         });
         return;
       }
-      const releaseJob = options.ledger?.getJob(releasedJobId) ?? null;
+      const ledger = options.ledger;
+      if (ledger === undefined) throw new Error('no ledger wired for a silas release');
+      const releaseJob = ledger.getJob(releasedJobId);
       if (releaseJob === null || !isJobTerminal(releaseJob.status)) {
         json(res, 409, {
           error: 'job_not_terminal',
           detail: `job "${releasedJobId}" is ${releaseJob?.status ?? 'unknown'} — sweep-ack releases only terminal lanes`,
+        });
+        return;
+      }
+      // Direct Silas attribution does not add generic temporary coverage:
+      // only an uncleared, indefinite hold independently preserves a tree
+      // that still stands; a missing tree is reconciled without removal.
+      const durable = lane === null
+        ? durableSweepAckHold(ledger, releasedJobId)
+        : durableSweepAckHoldWhileTreeStands(ledger, releasedJobId, lane.path);
+      if (durable !== null) {
+        json(res, 409, {
+          error: 'decision_hold',
+          detail: `an active decision (${durable.id}) indefinitely holds the job's lane release`,
         });
         return;
       }
@@ -250,6 +266,7 @@ export function createWorktreeServer(options: WorktreeServerOptions): WorktreeSe
       ...(confirmKill ? { confirmKill: true } : {}),
       ...(discardSubmoduleWork !== undefined ? { discardSubmoduleWork } : {}),
       ...(baseBranch !== undefined ? { baseBranch } : {}),
+      ...(silasRelease ? { respectDurableSweepAckHold: true } : {}),
     });
     if (silasRelease && options.ledger !== undefined) {
       // The sweep-ack receipt lands on the JOB only after the release
@@ -295,6 +312,10 @@ export function createWorktreeServer(options: WorktreeServerOptions): WorktreeSe
             reasons: reasonsOf(error),
             ...(error instanceof LaneResidueError ? { residue: error.residue } : {}),
           });
+          if (!res.headersSent && error instanceof DurableSweepAckHoldError) {
+            json(res, 409, { error: 'decision_hold', detail: message });
+            return;
+          }
           // A submodule refusal carries the digest a discard must name (#427).
           const submodules = error instanceof LaneSubmoduleWorkError ? { digest: error.digest, submodules: error.submodules } : {};
           // The removal ran and a resource of the lane's own still stands: not a

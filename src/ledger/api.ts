@@ -14599,6 +14599,20 @@ export class LedgerApi {
     );
   }
 
+  /** Find any indefinite sweep-ack hold on one exact job/status basis.
+   * This is independent of newest-decision coverage. The existing
+   * (subject, cleared_at) index restricts one pass to this subject; no
+   * ordering or repeated OFFSET sort is needed because any qualifying hold
+   * is sufficient. SQLite matches the signal as an array element. */
+  findDurableSweepAckDecision(opts: { subject: string; basis: string }): DecisionRecord | null {
+    const row = this.db.prepare(`SELECT d.* FROM decisions AS d
+      WHERE d.subject = ? AND d.cleared_at IS NULL AND d.decision = 'hold'
+        AND d.recheck_at IS NULL AND (d.basis_fingerprint IS NULL OR d.basis_fingerprint = ?)
+        AND EXISTS (SELECT 1 FROM json_each(d.covers) AS signal WHERE signal.value = 'sweep-ack')
+      LIMIT 1`).get(opts.subject, opts.basis) as Row | undefined;
+    return row === undefined ? null : this.decisionFromRow(row);
+  }
+
   /** Count decisions (`activeOnly` = not cleared) — the board pairs its
    * bounded activeDecisions window with this truthful total so a hidden
    * overflow is visible, never silent. */

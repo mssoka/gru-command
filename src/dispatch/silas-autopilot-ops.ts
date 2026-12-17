@@ -56,6 +56,7 @@ import {
 import { resolvePreservationReference, type PreservationReference } from './silas-preservation-reference.js';
 import type { SilasAutopilotRuleId } from './silas-rules.js';
 import type { WorktreePort, WorktreeSweepResult } from './worktree-port.js';
+import { durableSweepAckHoldWhileTreeStands, laneTreeStands } from '../worktrees/release-protection.js';
 
 /** The skip key a missing glab sets: it speaks for every GitLab host. */
 const ANY_GITLAB_HOST = 'gitlab:*';
@@ -792,9 +793,21 @@ export function createSilasAutopilotOps(deps: SilasAutopilotOpsDeps): SilasAutop
         });
       }
     }
+    const lane = deps.worktrees
+      .listWorktrees({ jobId: input.jobId })
+      .find((candidate) => candidate.kind === 'job' && candidate.status !== 'swept');
+    if (lane === undefined) throw new Error(`job "${input.jobId}" has no active job lane`);
+    if (lane.jobId !== input.jobId) throw new Error(`lane "${lane.id}" does not belong to job "${input.jobId}"`);
+    // Independent of the caller's coverage triple: use the selected lane's
+    // job and its current terminal status immediately before the effect.
+    const treeStands = laneTreeStands(lane.path);
+    const durable = durableSweepAckHoldWhileTreeStands(deps.ledger, lane.jobId, lane.path);
+    if (durable !== null) throw new Error(`an active decision (${durable.id}) indefinitely holds the job's lane release`);
     // Final mutation boundary (issue #243 R2-H1): re-prove the decision-hold
-    // coverage immediately before the release, after every awaited seam.
-    const covered = decisionHold(deps.ledger, input.jobId, input.hold ?? sweepAckHold(job));
+    // coverage immediately before the release, after every awaited seam. A
+    // missing tree is only reconciled without removal, so sweep-ack coverage
+    // does not block it.
+    const covered = treeStands ? decisionHold(deps.ledger, input.jobId, input.hold ?? sweepAckHold(job)) : null;
     if (covered !== null) throw new Error(covered);
     const outstanding = deps.ledger.listChildWorkers({ jobId: input.jobId }).filter((child) => child.resultState === null);
     if (outstanding.length > 0) {
@@ -802,10 +815,6 @@ export function createSilasAutopilotOps(deps: SilasAutopilotOpsDeps): SilasAutop
         `job "${input.jobId}" has ${outstanding.length} non-terminal child worker(s) — cancel them first`,
       );
     }
-    const lane = deps.worktrees
-      .listWorktrees({ jobId: input.jobId })
-      .find((candidate) => candidate.kind === 'job' && candidate.status !== 'swept');
-    if (lane === undefined) throw new Error(`job "${input.jobId}" has no active job lane`);
     const result: WorktreeSweepResult = await deps.worktrees.release({
       worktreeId: lane.id,
       // Issue #243 F-H1: the unattended autopilot release owes its
@@ -814,6 +823,7 @@ export function createSilasAutopilotOps(deps: SilasAutopilotOpsDeps): SilasAutop
       // work is snapshotted by every release (#427), never refused; the
       // autopilot never discards submodule work.
       requireReleaseProofs: true,
+      respectDurableSweepAckHold: true,
     });
     if (result.status !== 'swept') {
       // A paused release is a refusal, never an override: the pause-and-ask
