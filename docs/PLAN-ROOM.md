@@ -1845,7 +1845,8 @@ answers. What the report says is not on the card. It offers "Leave the plan
 as it is", and the owner can answer with their own words of how the plan
 should change. Its `conflict` field holds the facts:
 
-- `part`, `revision` and `planSays`;
+- `part`, `label` (how the owner names the part: "R3"), `revision` and
+  `planSays`;
 - `ifNothing`;
 - `turnedOut` and `buildable`: Margo's words and judgement, null until she
   reads it.

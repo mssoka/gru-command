@@ -70,6 +70,7 @@ export interface ConflictResumerLedger {
   getPlanView: LedgerApi['getPlanView'];
   listPlanConflictReports: LedgerApi['listPlanConflictReports'];
   listPlanConflictAnswers: LedgerApi['listPlanConflictAnswers'];
+  listPlanBuildAmendments: LedgerApi['listPlanBuildAmendments'];
   planBuildSource: LedgerApi['planBuildSource'];
   listPlansInPlanning: LedgerApi['listPlansInPlanning'];
   getJob: LedgerApi['getJob'];
@@ -155,10 +156,11 @@ export function createConflictResumer(options: ConflictResumerOptions): Conflict
       if (!ledger.planConflictHeld(jobId)) continue;
       const report = reportOf(planId, key, jobId);
       if (report === null) continue;
+      const amended = approvedChange || ledger.listPlanBuildAmendments(planId).some((amendment) => amendment.conflictKey === key && amendment.entryId === jobId);
       const directive = buildConflictResumeDirective({
         card, report, label: labelOf(planId, report),
         planAnswer: card?.status === 'withdrawn' ? planAnswer : null,
-        approvedChange,
+        approvedChange: amended,
       });
       if (directive === null) continue;
       const requestId = `plan-conflict:${planId}:${key}:${jobId}`;
