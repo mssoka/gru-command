@@ -59,7 +59,7 @@ test('her reply shows three screens as a flip-through a screen reader hears in w
   await expect(image).toHaveAttribute('alt', 'Pantry Pal: the shared list');
   await expect(image).toHaveJSProperty('complete', true);
   expect(await image.evaluate((node: HTMLImageElement) => node.naturalWidth)).toBeGreaterThan(0);
-  expect(await image.getAttribute('src')).toMatch(/^blob:/u);
+  expect(await image.getAttribute('src')).toMatch(/^data:image\/svg\+xml;base64,/u);
   // Her words, then the drawing's own, in reading order.
   const described = await image.evaluate((node) => document.getElementById(node.getAttribute('aria-describedby') ?? '')?.textContent ?? '');
   expect(described).toMatch(/^The home screen both phones share\./u);
@@ -173,8 +173,12 @@ test('a drawing is fetched again in the dark theme', async ({ page }) => {
 
 test('a drawing that tries to run and load things is shown as a picture, and does neither', async ({ page }) => {
   const beacons: string[] = [];
+  const allBeacons: string[] = [];
   page.on('request', (request) => {
     if (request.url().includes('/__picture-beacon/')) beacons.push(request.url());
+  });
+  page.context().on('request', (request) => {
+    if (request.url().includes('/__picture-beacon/')) allBeacons.push(request.url());
   });
   await withPictures(page, '/__plan-pictures-hostile');
   const image = page.locator('#plan-log .plan-msg--planner .plan-fig img').first();
@@ -202,7 +206,7 @@ test('a drawing that tries to run and load things is shown as a picture, and doe
   const popup = await opened;
   await page.waitForTimeout(500);
   if (popup !== null) expect(await popup.evaluate(() => document.documentElement.getAttribute('data-token')).catch(() => null)).not.toBe(token);
-  expect(beacons.filter((url) => url.includes(encodeURIComponent(token!)))).toEqual([]);
+  expect(allBeacons.filter((url) => url.includes(encodeURIComponent(token!)))).toEqual([]);
   expect(beacons).toEqual([]);
 
   // The watch would see it: the same text as markup in the page loads.
@@ -222,5 +226,5 @@ test('a drawing that tries to run and load things is shown as a picture, and doe
   const leak = await page.context().newPage();
   await leak.goto(blob);
   await expect.poll(() => leak.evaluate(() => document.documentElement.getAttribute('data-token'))).toBe(token);
-  await expect.poll(() => beacons.some((url) => url.includes(encodeURIComponent(token!)))).toBe(true);
+  await expect.poll(() => allBeacons.some((url) => url.includes(encodeURIComponent(token!)))).toBe(true);
 });

@@ -4,7 +4,7 @@
  * "Pictures"): Pantry Pal's screens, drawn the way roles/margo.md asks.
  * They go through GC's own reader and writer (src/plans/drawing.ts), as a
  * real drawing does. `hostileDrawing` is not one GC would take: the mock
- * serves it as it is, so the page's second lock (an `<img>` from an object
+ * serves it as it is, so the page's second lock (an `<img>` from a `data:`
  * URL) is tested on its own.
  * ───────────────────────────────────────────────────────────────────────────
  */
