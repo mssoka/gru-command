@@ -67,8 +67,15 @@ export const CHALLENGE_READER_MS = 8 * 60_000;
 export const HELPER_OUTCOMES = ['done', 'stopped', 'failed', 'limit', 'timeout'] as const;
 export type HelperOutcome = (typeof HELPER_OUTCOMES)[number];
 
-/** Where a reader is: waiting for a review turn, reading, or ended. */
+/** Where a reader is: waiting to start, reading, or ended. */
 export type HelperReaderState = 'waiting' | 'reading' | HelperOutcome;
+
+/** What a waiting reader waits for, once it has to: a free place for its
+ * session (`place`, the factory's sessions are all taken), or a review turn
+ * from the pacing gate, with Perkins's reviews in front of it (`reviews`) or
+ * only other readers (`turn`). A reader that waits for neither is starting. */
+export const HELPER_WAITS = ['place', 'reviews', 'turn'] as const;
+export type HelperWait = (typeof HELPER_WAITS)[number];
 
 export const PLAN_HELPER_KINDS = ['challenge'] as const;
 export type PlanHelperKind = (typeof PLAN_HELPER_KINDS)[number];
@@ -107,6 +114,9 @@ export interface PlanFinding {
 export interface PlanHelperReader {
   readonly reader: ChallengeReader;
   readonly state: HelperReaderState;
+  /** What a `waiting` reader waits for; null while it is only starting,
+   * and once it reads or ended. */
+  readonly waits: HelperWait | null;
   /** Why it ended as it did, in plain words (a usage limit's own words
    * about when it resets, or what failed); null when there is nothing to say. */
   readonly detail: string | null;
@@ -232,6 +242,7 @@ export function checkFindings(doc: BlueprintDocument, input: unknown): FindingCh
 
 export const PLAN_HELPER_EVENT_KINDS = [
   'plan.helper.started',
+  'plan.helper.waiting',
   'plan.helper.reading',
   'plan.helper.ended',
   'plan.helper.sorted',
@@ -386,7 +397,7 @@ function applyHelperEvent(runs: Map<string, PlanHelperRun>, event: PlanHelperEve
         if (!Array.isArray(names) || names.length === 0) throw new PlanHelperEventError(event.seq, 'asks no readers');
         const readers = names.map((name): PlanHelperReader => {
           if (typeof name !== 'string' || !(CHALLENGE_READERS as readonly string[]).includes(name)) throw new PlanHelperEventError(event.seq, `asks the reader "${String(name)}"`);
-          return { reader: name as ChallengeReader, state: 'waiting', detail: null, endedAt: null };
+          return { reader: name as ChallengeReader, state: 'waiting', waits: null, detail: null, endedAt: null };
         });
         runs.set(id, {
           id, kind: oneOf(event, raw, 'kind', PLAN_HELPER_KINDS), revision: whole(event, raw, 'revision'), startedAt: at,
@@ -394,10 +405,17 @@ function applyHelperEvent(runs: Map<string, PlanHelperRun>, event: PlanHelperEve
         });
         break;
       }
+      case 'plan.helper.waiting': {
+        const run = need(event, field(event, raw, 'run'));
+        const reader = oneOf(event, raw, 'reader', CHALLENGE_READERS);
+        const waits = oneOf(event, raw, 'for', HELPER_WAITS);
+        runs.set(run.id, withReader(event, run, reader, ['waiting'], { reader, state: 'waiting', waits, detail: null, endedAt: null }));
+        break;
+      }
       case 'plan.helper.reading': {
         const run = need(event, field(event, raw, 'run'));
         const reader = oneOf(event, raw, 'reader', CHALLENGE_READERS);
-        runs.set(run.id, withReader(event, run, reader, ['waiting'], { reader, state: 'reading', detail: null, endedAt: null }));
+        runs.set(run.id, withReader(event, run, reader, ['waiting'], { reader, state: 'reading', waits: null, detail: null, endedAt: null }));
         break;
       }
       case 'plan.helper.ended': {
@@ -407,7 +425,7 @@ function applyHelperEvent(runs: Map<string, PlanHelperRun>, event: PlanHelperEve
         const detail = raw['detail'] === null ? null : field(event, raw, 'detail');
         const list = raw['findings'];
         if (!Array.isArray(list)) throw new PlanHelperEventError(event.seq, 'has no "findings"');
-        const ended = withReader(event, run, reader, ['waiting', 'reading'], { reader, state: outcome, detail, endedAt: at });
+        const ended = withReader(event, run, reader, ['waiting', 'reading'], { reader, state: outcome, waits: null, detail, endedAt: at });
         runs.set(run.id, { ...ended, findings: [...ended.findings, ...list.map((item) => findingOf(event, item, reader))] });
         break;
       }

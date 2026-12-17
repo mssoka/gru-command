@@ -47,11 +47,46 @@ function fixture(scripts: Partial<Record<string, Script>> = {}, change: (options
   const timers: { run: () => void; ms: number; cleared: boolean }[] = [];
   let holdTurns: Promise<void> | null = null;
   let holdSpawn: Promise<void> | null = null;
+  // The factory's places for sessions, and the pacing gate's review turns
+  // (limit 0: as many as asked), with what happened to each, in order.
+  const places = { free: 4, waiters: [] as (() => void)[] };
+  const gate = { limit: 0, running: 0, queue: [] as (() => void)[] };
+  const steps: string[] = [];
+  const takePlace = (): (() => void) => {
+    places.free -= 1;
+    steps.push('place taken');
+    let given = false;
+    return () => {
+      if (given) return;
+      given = true;
+      places.free += 1;
+      steps.push('place given back');
+      places.waiters.shift()?.();
+    };
+  };
+  const owners = new Map<string, () => void>();
+  const aborted = (signal: AbortSignal): Promise<void> => new Promise((resolve) => {
+    if (signal.aborted) resolve();
+    signal.addEventListener('abort', () => resolve(), { once: true });
+  });
   const options: PlanHelpersOptions = {
     ledger,
     workspaceRoot,
     emptyDir,
-    spawnReader: async ({ reader, policy, cwd }) => {
+    reservePlace: async (signal) => {
+      while (places.free <= 0) {
+        if (signal.aborted) throw new Error('resident admission cancelled');
+        let wake = (): void => undefined;
+        await Promise.race([new Promise<void>((resolve) => { wake = resolve; places.waiters.push(wake); }), aborted(signal)]);
+        if (places.waiters.includes(wake)) places.waiters.splice(places.waiters.indexOf(wake), 1);
+      }
+      if (signal.aborted) throw new Error('resident admission cancelled');
+      return takePlace();
+    },
+    tryPlace: () => (places.free > 0 && places.waiters.length === 0 ? takePlace() : null),
+    spawnReader: async ({ reader, policy, cwd, place }) => {
+      // The session owns its place from here: it goes back when it is disposed.
+      owners.set(`reader-${reader}`, place);
       if (holdSpawn !== null) await holdSpawn;
       const seen = { reader, policy, cwd, prompt: '', replies: [] as string[] };
       spawned.push(seen);
@@ -74,13 +109,37 @@ function fixture(scripts: Partial<Record<string, Script>> = {}, change: (options
       };
       return handle as unknown as AgentHandle;
     },
-    disposeReader: async (handle) => { disposed.push(handle.id); },
-    acquireTurn: async ({ id, signal }) => {
+    disposeReader: async (handle) => {
+      disposed.push(handle.id);
+      owners.get(handle.id)?.();
+    },
+    acquireTurn: async ({ id, signal, queued }) => {
       turns.push(id);
       if (holdTurns !== null) {
-        await Promise.race([holdTurns, new Promise<void>((resolve) => signal.addEventListener('abort', () => resolve(), { once: true }))]);
-      }
-      return { release: () => released.push(id), waitedMs: 0 };
+        queued({ position: 1, limit: 1 });
+        await Promise.race([holdTurns, aborted(signal)]);
+      } else if (gate.limit > 0 && gate.running >= gate.limit) {
+        let admit = (): void => undefined;
+        const admitted = new Promise<void>((resolve) => { admit = resolve; });
+        gate.queue.push(admit);
+        queued({ position: gate.queue.length, limit: gate.limit });
+        await Promise.race([admitted, aborted(signal)]);
+        if (signal.aborted && gate.queue.includes(admit)) {
+          gate.queue.splice(gate.queue.indexOf(admit), 1);
+          throw new Error('pacing wait aborted');
+        }
+      } else gate.running += 1;
+      steps.push(`turn taken by ${id.split(':').at(-1)!}`);
+      return {
+        release: () => {
+          released.push(id);
+          steps.push(`turn given back by ${id.split(':').at(-1)!}`);
+          const next = gate.queue.shift();
+          if (next !== undefined) next();
+          else gate.running = Math.max(0, gate.running - 1);
+        },
+        waitedMs: 0,
+      };
     },
     setTimer: (run, ms) => {
       const timer = { run, ms, cleared: false };
@@ -121,7 +180,13 @@ function fixture(scripts: Partial<Record<string, Script>> = {}, change: (options
     holdSpawn = new Promise<void>((resolve) => { open = resolve; });
     return () => { holdSpawn = null; open(); };
   };
-  return { ledger, helpers, plan, spawned, disposed, turns, released, timers, emptyDir, workspaceRoot, stakes, run, hold, holdStart };
+  /** A Perkins review hands its turn back. */
+  const reviewEnds = (): void => {
+    const next = gate.queue.shift();
+    if (next !== undefined) next();
+    else gate.running = Math.max(0, gate.running - 1);
+  };
+  return { db, ledger, helpers, plan, spawned, disposed, turns, released, timers, emptyDir, workspaceRoot, stakes, run, hold, holdStart, places, gate, steps, reviewEnds };
 }
 
 const sink = (says: string, quote?: string) => ({ weight: 'sink', says, part: 'section', key: 'what', ...(quote === undefined ? {} : { quote }) });
@@ -350,7 +415,7 @@ describe('challenge readers: how each one ends', () => {
     expect(f.timers.map((timer) => timer.ms)).toEqual([8 * 60_000]);
     f.timers[0]?.run();
     await f.helpers.idle();
-    expect(f.run().readers).toMatchObject([{ state: 'timeout', detail: 'it read for 8 minutes without sending its findings' }]);
+    expect(f.run().readers).toMatchObject([{ state: 'timeout', detail: 'they read for 8 minutes without sending their findings' }]);
     expect(f.disposed).toEqual(['reader-skeptic']);
   });
 
@@ -369,7 +434,7 @@ describe('challenge readers: how each one ends', () => {
     await g.helpers.idle();
     expect(g.run().readers).toMatchObject([
       { reader: 'skeptic', state: 'failed', detail: 'socket hang up' },
-      { reader: 'newcomer', state: 'failed', detail: 'it finished without sending its findings' },
+      { reader: 'newcomer', state: 'failed', detail: 'they finished without sending their findings' },
     ]);
   });
 
@@ -378,7 +443,120 @@ describe('challenge readers: how each one ends', () => {
     f.helpers.challenge(f.plan.id);
     await new Promise((resolve) => setTimeout(resolve, 5));
     await f.helpers.dispose();
-    expect(f.run().readers).toMatchObject([{ state: 'stopped', detail: 'GC stopped while it was reading' }]);
+    expect(f.run().readers).toMatchObject([{ state: 'stopped', detail: 'GC stopped while they were reading' }]);
     expect(() => f.helpers.challenge(f.plan.id)).toThrow('GC is shutting down: Challenge can run again once it is back');
+  });
+});
+
+describe('challenge readers: a place for the session, then a review turn, never holding one while waiting for the other', () => {
+  const tick = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 5));
+  const waits = (f: ReturnType<typeof fixture>) => f.run().readers.map((reader) => [reader.reader, reader.state, reader.waits]);
+
+  it('waits for a place before it asks for a turn, is called reading, or has its time running, and Stop or archiving ends it there (the reviewer\'s P9)', async () => {
+    const f = fixture({ skeptic: { hang: true } });
+    f.places.free = 0;
+    f.helpers.challenge(f.plan.id);
+    await tick();
+    // No turn asked for, no time running, no session: it waits, and says for what.
+    expect([waits(f), f.turns, f.timers, f.spawned]).toEqual([[['skeptic', 'waiting', 'place']], [], [], []]);
+    f.helpers.stop(f.plan.id, 'H1');
+    await f.helpers.idle();
+    expect([f.run().readers[0], f.turns, f.places.free, f.places.waiters]).toEqual([expect.objectContaining({ state: 'stopped', detail: null, waits: null }), [], 0, []]);
+    // Archived while it waits for a place: it ends saying so.
+    const g = fixture();
+    g.places.free = 0;
+    g.helpers.challenge(g.plan.id);
+    g.ledger.archivePlan(g.plan.id);
+    g.helpers.archived(g.plan.id);
+    await g.helpers.idle();
+    expect([g.run().readers[0], g.turns, g.spawned]).toEqual([expect.objectContaining({ state: 'stopped', detail: 'the plan was archived' }), [], []]);
+  });
+
+  it('reads once a place is free: only then is its turn asked, its time started, and the place is its session\'s until it ends', async () => {
+    const f = fixture({ skeptic: { hang: true } });
+    f.places.free = 0;
+    f.helpers.challenge(f.plan.id);
+    await tick();
+    f.places.free = 1;
+    f.places.waiters.shift()?.();
+    await tick();
+    expect([waits(f), f.timers.length, f.places.free, f.steps]).toEqual([[['skeptic', 'reading', null]], 1, 0, ['place taken', 'turn taken by skeptic']]);
+    f.helpers.stop(f.plan.id, 'H1');
+    await f.helpers.idle();
+    expect([f.places.free, f.steps.slice(2)]).toEqual([1, ['place given back', 'turn given back by skeptic']]);
+  });
+
+  it('gives its place back while it waits for a turn, says Perkins\'s reviews are in front only when one is, and takes a place again once its turn comes', async () => {
+    // A Perkins review holds the gate's one turn.
+    const f = fixture({ skeptic: { hang: true }, newcomer: { hang: true } });
+    f.stakes('internal');
+    f.gate.limit = 1;
+    f.gate.running = 1;
+    f.helpers.challenge(f.plan.id);
+    await tick();
+    expect([waits(f), f.places.free, f.steps]).toEqual([
+      [['skeptic', 'waiting', 'reviews'], ['newcomer', 'waiting', 'reviews']], 4,
+      ['place taken', 'place given back', 'place taken', 'place given back'],
+    ]);
+    // The review ends: the skeptic reads. Someone new waits behind the
+    // skeptic alone now, but GC said what it knew when it queued.
+    f.reviewEnds();
+    await tick();
+    expect([waits(f), f.places.free]).toEqual([[['skeptic', 'reading', null], ['newcomer', 'waiting', 'reviews']], 3]);
+    // Readers only in front: their turn, with no review named.
+    const g = fixture({ skeptic: { hang: true }, newcomer: { hang: true } });
+    g.stakes('internal');
+    g.gate.limit = 1;
+    g.helpers.challenge(g.plan.id);
+    await tick();
+    expect(waits(g)).toEqual([['skeptic', 'reading', null], ['newcomer', 'waiting', 'turn']]);
+    await g.helpers.dispose();
+    expect([g.places.free, g.gate.running, g.gate.queue]).toEqual([4, 0, []]);
+  });
+
+  it('gives a turn that came with no place free back, and waits for a place again, holding nothing', async () => {
+    const f = fixture({ skeptic: { hang: true } });
+    f.gate.limit = 1;
+    f.gate.running = 1;
+    f.helpers.challenge(f.plan.id);
+    await tick();
+    // While it waits for its turn, minions take every place.
+    f.places.free = 0;
+    f.reviewEnds();
+    await tick();
+    expect([waits(f), f.gate.running, f.released.length, f.timers]).toEqual([[['skeptic', 'waiting', 'place']], 0, 1, []]);
+    f.places.free = 1;
+    f.places.waiters.shift()?.();
+    await tick();
+    expect([waits(f), f.turns.length]).toEqual([[['skeptic', 'reading', null]], 2]);
+    await f.helpers.dispose();
+  });
+
+  it('records a wait once, and a wait it cannot record costs the reader nothing', async () => {
+    const f = fixture();
+    f.places.free = 0;
+    f.helpers.challenge(f.plan.id);
+    await tick();
+    const kinds = (): string[] => (f.db.handle.prepare("SELECT kind FROM events WHERE kind LIKE 'plan.helper.%' ORDER BY seq").all() as { kind: string }[]).map((row) => row.kind);
+    expect(kinds()).toEqual(['plan.helper.started', 'plan.helper.waiting']);
+    f.places.free = 1;
+    f.places.waiters.shift()?.();
+    await f.helpers.idle();
+    expect([kinds(), f.run().readers[0]?.state]).toEqual([['plan.helper.started', 'plan.helper.waiting', 'plan.helper.reading', 'plan.helper.ended'], 'done']);
+    const logged: string[] = [];
+    const g = fixture({}, (options) => ({
+      ...options,
+      ledger: { ...options.ledger, getPlanView: options.ledger.getPlanView.bind(options.ledger), getPlanBlueprint: options.ledger.getPlanBlueprint.bind(options.ledger),
+        startPlanChallenge: options.ledger.startPlanChallenge.bind(options.ledger), recordPlanHelperReading: options.ledger.recordPlanHelperReading.bind(options.ledger),
+        endPlanHelperReader: options.ledger.endPlanHelperReader.bind(options.ledger), recordPlanHelperWaiting: () => { throw new Error('disk full'); } },
+      log: (_level, msg) => { logged.push(msg); },
+    }));
+    g.places.free = 0;
+    g.helpers.challenge(g.plan.id);
+    await tick();
+    g.places.free = 1;
+    g.places.waiters.shift()?.();
+    await g.helpers.idle();
+    expect([g.run().readers[0]?.state, logged.includes('challenge reader wait not recorded')]).toEqual(['done', true]);
   });
 });

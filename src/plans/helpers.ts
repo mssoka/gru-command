@@ -18,6 +18,7 @@ import {
   type ChallengeReader,
   type FindingDraft,
   type HelperOutcome,
+  type HelperWait,
   type PlanHelperRun,
 } from './challenge.js';
 import { notePartText, PLAN_NOTE_BUILD_KEY, PLAN_NOTE_PARTS, type PlanNotePart } from './notes.js';
@@ -47,13 +48,19 @@ export const CHALLENGE_SUBMIT_TOOL = 'gc_submit_findings';
 export interface PlanHelpersOptions {
   readonly ledger: Pick<
     LedgerApi,
-    'getPlanView' | 'getPlanBlueprint' | 'startPlanChallenge' | 'recordPlanHelperReading' | 'endPlanHelperReader'
+    'getPlanView' | 'getPlanBlueprint' | 'startPlanChallenge' | 'recordPlanHelperWaiting' | 'recordPlanHelperReading' | 'endPlanHelperReader'
   >;
   /** Where managed repositories are checked out: a plan's repository is a folder in it. */
   readonly workspaceRoot: string;
   /** An empty folder readers of a plan with no repository start in. */
   readonly emptyDir: string;
-  /** A fresh isolated session for one reader (main: on Margo's role). */
+  /** A place for one more session (main: the registry's resident places,
+   * which minions' sessions take too), once one is free; its release. */
+  readonly reservePlace: (signal: AbortSignal) => Promise<() => void>;
+  /** A place for one more session if one is free now, or null. */
+  readonly tryPlace: () => (() => void) | null;
+  /** A fresh isolated session for one reader (main: on Margo's role), on
+   * the place `reservePlace` or `tryPlace` gave, which it then owns. */
   readonly spawnReader: (input: {
     readonly planId: string;
     readonly run: string;
@@ -61,10 +68,18 @@ export interface PlanHelpersOptions {
     readonly policy: IsolatedReviewPolicy;
     readonly cwd: string;
     readonly signal: AbortSignal;
+    readonly place: () => void;
   }) => Promise<AgentHandle>;
   readonly disposeReader: (handle: AgentHandle) => Promise<void>;
-  /** A review turn from the pacing gate (src/runtime/pacing.ts). */
-  readonly acquireTurn: (input: { readonly id: string; readonly label: string; readonly signal: AbortSignal }) => Promise<PacingLease>;
+  /** A review turn from the pacing gate (src/runtime/pacing.ts). `queued`
+   * is called before it returns when the turn is not free now: where the
+   * reader stands in the gate's queue, and the gate's limit. */
+  readonly acquireTurn: (input: {
+    readonly id: string;
+    readonly label: string;
+    readonly signal: AbortSignal;
+    readonly queued: (info: { readonly position: number; readonly limit: number }) => void;
+  }) => Promise<PacingLease>;
   /** The owner's own rate-limit signatures (`[pacing.providers]`), beyond GC's words for a limit. */
   readonly limitPatterns?: readonly RegExp[];
   /** How long one reader may read; `CHALLENGE_READER_MS` unless a test says. */
@@ -295,7 +310,7 @@ interface ActiveRun {
 const STOPPED_WORDS: Readonly<Record<'owner' | 'archived' | 'closing', string | null>> = {
   owner: null,
   archived: 'the plan was archived',
-  closing: 'GC stopped while it was reading',
+  closing: 'GC stopped while they were reading',
 };
 
 export function createPlanHelpers(options: PlanHelpersOptions): PlanHelpers {
@@ -310,6 +325,85 @@ export function createPlanHelpers(options: PlanHelpersOptions): PlanHelpers {
   const log = options.log ?? (() => undefined);
   const active = new Map<string, ActiveRun>();
   let closing = false;
+  // Review turns readers hold, and readers in the gate's queue: what is
+  // left of the gate's turns, and of the queue in front, is Perkins's.
+  let turnsHeld = 0;
+  let turnsQueued = 0;
+
+  /**
+   * A place for the reader's session and a review turn, never holding one
+   * while it waits for the other: it waits for a place holding nothing,
+   * then asks for a turn; a turn that is not free now gives the place back
+   * at once, and once the turn comes it takes a place only if one is free,
+   * else gives the turn back and waits for a place again. Each wait is
+   * recorded as what it is (`HelperWait`), so the page says it.
+   */
+  async function placeAndTurn(planId: string, runId: string, reader: ChallengeReader, signal: AbortSignal): Promise<{ readonly place: () => void; readonly lease: PacingLease }> {
+    let said: HelperWait | null = null;
+    // What it waits for is for the page: a record that fails costs the
+    // reader nothing, and is logged.
+    const wait = (waits: HelperWait): void => {
+      if (waits === said) return;
+      try {
+        ledger.recordPlanHelperWaiting(planId, runId, reader, waits);
+        said = waits;
+      } catch (error) {
+        log('error', 'challenge reader wait not recorded', { plan_id: planId, run: runId, reader, waits, error: reasonOf(error) });
+      }
+    };
+    for (;;) {
+      let place = options.tryPlace();
+      if (place === null) {
+        wait('place');
+        place = await options.reservePlace(signal);
+      }
+      let lease: PacingLease;
+      try {
+        if (signal.aborted) throw new Error('stopped while they waited for a place');
+        let queued: { readonly position: number; readonly limit: number } | null = null;
+        const ahead = turnsQueued;
+        const asked = options.acquireTurn({
+          id: `challenge:${planId}:${runId}:${reader}`, label: `Challenge (${CHALLENGE_READER_NAMES[reader]})`, signal,
+          queued: (info) => { queued = info; },
+        });
+        const line = queued as { readonly position: number; readonly limit: number } | null;
+        if (line !== null) {
+          // Not free now: it waits for its turn holding no place.
+          place();
+          place = null;
+          turnsQueued += 1;
+          wait(line.limit - turnsHeld > 0 || line.position - 1 - ahead > 0 ? 'reviews' : 'turn');
+        } else {
+          // Given at once: a reader holds it from now, for the next to know.
+          turnsHeld += 1;
+        }
+        try {
+          lease = await asked;
+        } catch (error) {
+          if (line === null) turnsHeld -= 1;
+          throw error;
+        } finally {
+          if (line !== null) turnsQueued -= 1;
+        }
+        if (line !== null) turnsHeld += 1;
+      } catch (error) {
+        place?.();
+        throw error;
+      }
+      const taken = lease;
+      const held: PacingLease = { waitedMs: taken.waitedMs, release: () => { turnsHeld -= 1; taken.release(); } };
+      if (signal.aborted) {
+        place?.();
+        held.release();
+        throw new Error('stopped while they waited for their turn');
+      }
+      place ??= options.tryPlace();
+      if (place !== null) return { place, lease: held };
+      // Its turn came with no place free: the turn goes back, and it waits
+      // for a place again.
+      held.release();
+    }
+  }
 
   async function read(run: ActiveRun, reader: ChallengeReader, doc: BlueprintDocument, prompt: string, cwd: string): Promise<void> {
     const { planId, runId } = run;
@@ -320,16 +414,17 @@ export function createPlanHelpers(options: PlanHelpersOptions): PlanHelpers {
     let timedOut = false;
     let timer: unknown = null;
     let lease: PacingLease | null = null;
+    let place: (() => void) | null = null;
     let handle: AgentHandle | null = null;
     let verdict: { readonly ok: boolean; readonly error: string | null } = { ok: false, error: null };
     try {
-      lease = await options.acquireTurn({ id: `challenge:${planId}:${runId}:${reader}`, label: `Challenge (${CHALLENGE_READER_NAMES[reader]})`, signal: abort.signal });
-      if (abort.signal.aborted) throw new Error('stopped while it waited for its turn');
+      // A place, then a turn: only then is it reading, with its time running.
+      ({ place, lease } = await placeAndTurn(planId, runId, reader, abort.signal));
       // Its turn may come late: a plan archived meanwhile is not read.
       if (ledger.getPlanView(planId).plan.status !== 'planning') {
         run.why ??= 'archived';
         abort.abort();
-        throw new Error('the plan was archived while it waited for its turn');
+        throw new Error('the plan was archived while they waited');
       }
       ledger.recordPlanHelperReading(planId, runId, reader);
       timer = setTimer(() => {
@@ -341,7 +436,9 @@ export function createPlanHelpers(options: PlanHelpersOptions): PlanHelpers {
         tools: ['read', 'grep', 'find', 'ls'],
         nativeTools: [challengeFindingsTool(doc, (taken) => { findings = taken; })],
       };
-      handle = await options.spawnReader({ planId, run: runId, reader, policy, cwd, signal: abort.signal });
+      const owned = place;
+      place = null;
+      handle = await options.spawnReader({ planId, run: runId, reader, policy, cwd, signal: abort.signal, place: owned });
       // Stopped while its session started: no prompt, nothing paid for.
       if (abort.signal.aborted) throw new Error('stopped while its session started');
       const ended = new Promise<{ ok: false; error: null }>((resolve) => {
@@ -359,14 +456,16 @@ export function createPlanHelpers(options: PlanHelpersOptions): PlanHelpers {
       if (handle !== null) {
         await options.disposeReader(handle).catch((error: unknown) => log('warn', 'challenge reader dispose failed', { plan_id: planId, run: runId, reader, error: reasonOf(error) }));
       }
+      // A place never handed to a session goes back here.
+      place?.();
       lease?.release();
     }
     const end = ((): { readonly outcome: HelperOutcome; readonly detail: string | null } => {
       if (findings !== null) return { outcome: 'done', detail: null };
-      if (timedOut) return { outcome: 'timeout', detail: `it read for ${Math.round(readerMs / 60_000)} minutes without sending its findings` };
+      if (timedOut) return { outcome: 'timeout', detail: `they read for ${Math.round(readerMs / 60_000)} minutes without sending their findings` };
       if (abort.signal.aborted) return { outcome: 'stopped', detail: STOPPED_WORDS[closing ? 'closing' : run.why ?? 'owner'] };
       if (verdict.error !== null && isUsageLimit(verdict.error, options.limitPatterns)) return { outcome: 'limit', detail: limitResetWords(verdict.error) };
-      return { outcome: 'failed', detail: verdict.error === null ? 'it finished without sending its findings' : reasonOf(verdict.error) };
+      return { outcome: 'failed', detail: verdict.error === null ? 'they finished without sending their findings' : reasonOf(verdict.error) };
     })();
     try {
       ledger.endPlanHelperReader(planId, runId, reader, { ...end, findings: findings ?? [] });

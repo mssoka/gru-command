@@ -15,6 +15,7 @@ import {
   findingsToSort,
   PLAN_STAKES_KEY,
   type ChallengeReader,
+  type HelperWait,
   type PlanFinding,
   type PlanHelperRun,
 } from '../../../src/plans/challenge.js';
@@ -70,23 +71,47 @@ export function challengeAsk(readers: readonly ChallengeReader[], revision: numb
   };
 }
 
-/** What readers wait behind: the pacing gate's review turns, which
- * Perkins's reviews take too. */
-const BEHIND = 'behind Perkins\'s reviews';
-
 function named(run: PlanHelperRun, state: 'reading' | 'waiting'): readonly ChallengeReader[] {
   return run.readers.filter((reader) => reader.state === state).map((reader) => reader.reader);
 }
 
+/** What waiting readers do, as GC knows it (`HelperWait`): one reader's
+ * words, then several's, then with "still" for one, and for several. A
+ * reader that waits for nothing is starting; Perkins's reviews are named
+ * only when one is in front of it. */
+const WAITING_WORDS: Readonly<Record<HelperWait | 'start', readonly [string, string, string, string]>> = {
+  start: ['is starting', 'are starting', 'is still starting', 'are still starting'],
+  place: ['waits for a free place', 'wait for a free place', 'still waits for a free place', 'still wait for a free place'],
+  reviews: [
+    'waits for their turn behind Perkins\'s reviews', 'wait for their turn behind Perkins\'s reviews',
+    'still waits for their turn behind Perkins\'s reviews', 'still wait for their turn behind Perkins\'s reviews',
+  ],
+  turn: ['waits for their turn', 'wait for their turn', 'still waits for their turn', 'still wait for their turn'],
+};
+
+/** The readers still waiting, by what they wait for, in the run's order:
+ * "The skeptic waits for a free place, someone new is starting". */
+function waitingWords(run: PlanHelperRun, still: boolean): string {
+  const groups = new Map<HelperWait | 'start', ChallengeReader[]>();
+  for (const reader of run.readers) {
+    if (reader.state !== 'waiting') continue;
+    const key = reader.waits ?? 'start';
+    groups.set(key, [...(groups.get(key) ?? []), reader.reader]);
+  }
+  return [...groups].map(([key, readers], index) => {
+    const names = readerList(readers);
+    const words = WAITING_WORDS[key][(readers.length === 1 ? 0 : 1) + (still ? 2 : 0)];
+    return `${index === 0 ? names : lowerFirst(names)} ${words}`;
+  }).join(', ');
+}
+
 /** Who is reading ("The skeptic is reading", "The skeptic and someone
- * new are reading"), or, before any has started, who waits for a turn and
- * behind what. */
+ * new are reading"), or, before any reads, what each waits for. */
 export function workingWords(run: PlanHelperRun): string {
   const reading = named(run, 'reading');
   if (reading.length > 0) return `${readerList(reading)} ${reading.length === 1 ? 'is' : 'are'} reading`;
-  const waiting = named(run, 'waiting');
-  if (waiting.length === 0) return `Waiting for a turn ${BEHIND}`;
-  return `${readerList(waiting)} ${waiting.length === 1 ? 'waits for its turn' : 'wait for their turn'} ${BEHIND}`;
+  const waiting = waitingWords(run, false);
+  return waiting === '' ? 'Starting' : waiting;
 }
 
 /** Every finding so far is sorted and a reader is still at work: "Sorted
@@ -94,8 +119,7 @@ export function workingWords(run: PlanHelperRun): string {
 export function sortedSoFarWords(run: PlanHelperRun): string {
   const reading = named(run, 'reading');
   if (reading.length > 0) return `Sorted so far. ${readerList(reading)} ${reading.length === 1 ? 'is' : 'are'} still reading.`;
-  const waiting = named(run, 'waiting');
-  return `Sorted so far. ${readerList(waiting)} still ${waiting.length === 1 ? 'waits for its turn' : 'wait for their turn'}.`;
+  return `Sorted so far. ${waitingWords(run, true)}.`;
 }
 
 /** What a reader brought, said once when it ends: "The skeptic found 3
@@ -216,7 +240,7 @@ export function readerEndTrouble(reader: PlanHelperRun['readers'][number], open:
     case 'limit':
       return `${name} stopped at a usage limit${reader.detail === null ? '' : ` (${reader.detail})`}.${open ? ' Challenge it again once the limit resets.' : ''}`;
     case 'timeout':
-      return `${name} ran out of time: ${reader.detail ?? 'it did not send its findings in time'}.${again}`;
+      return `${name} ran out of time: ${reader.detail ?? 'they did not send their findings in time'}.${again}`;
     case 'failed':
       // What failed is in GC's log, in its own words; the page says what to do.
       return `${name} could not finish.${open ? ' Challenge it again; if it fails again, GC\'s log says why.' : ''}`;

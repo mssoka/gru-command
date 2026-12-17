@@ -36,7 +36,7 @@ const record = (status: PlanRecordJson['status'] = 'planning'): PlanRecordJson =
 const blueprint: PlanBlueprintJson = { planId: 'plan-0123456789ab', revision: 2, createdAt: 't', format: 2, document: document2 };
 
 const reader = (state: PlanHelperReader['state'], name: PlanHelperReader['reader'] = 'skeptic', detail: string | null = null): PlanHelperReader => ({
-  reader: name, state, detail, endedAt: state === 'waiting' || state === 'reading' ? null : 't',
+  reader: name, state, waits: null, detail, endedAt: state === 'waiting' || state === 'reading' ? null : 't',
 });
 const found = (id: string, more: Partial<PlanFinding> = {}): PlanFinding => ({
   id, reader: 'skeptic', weight: 'look', says: `Finding ${id}.`, sorted: null, on: { part: 'section', key: 'who', quote: null, occurrence: null }, ...more,
@@ -146,7 +146,7 @@ describe('plan challenge: Challenge it', () => {
     act.finish();
     await settle();
     expect([text('#plan-challenge-working'), focus(), document.querySelector('.plan-challenge__ask'), voice()]).toEqual([
-      'The skeptic waits for its turn behind Perkins\'s reviews', 'stop', null, 'Challenge started. The skeptic waits for its turn behind Perkins\'s reviews.',
+      'The skeptic is starting', 'stop', null, 'Challenge started. The skeptic is starting.',
     ]);
   });
 
@@ -212,8 +212,8 @@ describe('plan challenge: readers at work', () => {
     const act = actions();
     const panel = mount(viewOf(act, [run([reader('reading')])]));
     pressed('Stop').focus();
-    panel.update(viewOf(act, [run([reader('stopped', 'skeptic', 'GC restarted while it was reading')])]));
-    const said = 'The skeptic stopped: GC restarted while it was reading. Challenge it again when you are ready.';
+    panel.update(viewOf(act, [run([reader('stopped', 'skeptic', 'GC restarted while they were reading')])]));
+    const said = 'The skeptic stopped: GC restarted while they were reading. Challenge it again when you are ready.';
     expect([text('.plan-challenge__said p'), onLine('.plan-challenge__said'), voice(), document.querySelector('#plan-challenge-go') !== null]).toEqual([said, true, said, true]);
   });
 });

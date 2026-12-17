@@ -309,8 +309,9 @@ test('by keyboard, the focus goes to what took Stop\'s place and a voice says on
   await page.locator('#plan-challenge-go').click();
   await page.locator('.plan-challenge__start').click();
   await expect.poll(() => focusName(page)).toBe('stop');
+  await expect(page.locator('#plan-challenge-working')).toHaveText('The skeptic is reading');
   await control(page, '/__plan-challenge-restart');
-  const restarted = 'The skeptic stopped: GC restarted while it was reading. Challenge it again when you are ready.';
+  const restarted = 'The skeptic stopped: GC restarted while they were reading. Challenge it again when you are ready.';
   await expect(page.locator('.plan-challenge__said p')).toHaveText([restarted]);
   await expect(voice).toHaveText(restarted);
   await expect.poll(() => focusOn(page, '.plan-challenge__said')).toBe(true);

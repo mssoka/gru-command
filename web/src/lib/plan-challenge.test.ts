@@ -87,23 +87,31 @@ describe('plan challenge: who reads, and what it costs', () => {
 });
 
 describe('plan challenge: a run', () => {
-  it('says who is reading, or who waits for a turn and behind what', () => {
-    const waiting = { reader: 'skeptic', state: 'waiting', detail: null, endedAt: null } as const;
+  it('says who is reading, or what each reader waits for as GC knows it: starting, a free place, or their turn, behind Perkins\'s reviews only when one is in front', () => {
+    const waiting = { reader: 'skeptic', state: 'waiting', waits: null, detail: null, endedAt: null } as const;
     const reading = { ...waiting, state: 'reading' } as const;
     expect([
       workingWords(run([waiting, { ...waiting, reader: 'newcomer' }])),
       workingWords(run([reading, { ...waiting, reader: 'newcomer' }])),
       workingWords(run([reading, { ...reading, reader: 'newcomer' }])),
       workingWords(run([waiting])),
+      workingWords(run([{ ...waiting, waits: 'place' }])),
+      workingWords(run([{ ...waiting, waits: 'reviews' }, { ...waiting, reader: 'newcomer', waits: 'reviews' }])),
+      workingWords(run([{ ...waiting, waits: 'turn' }])),
+      workingWords(run([{ ...waiting, waits: 'place' }, { ...waiting, reader: 'newcomer' }, { ...waiting, reader: 'audience', waits: 'place' }])),
     ]).toEqual([
-      'The skeptic and someone new wait for their turn behind Perkins\'s reviews', 'The skeptic is reading', 'The skeptic and someone new are reading',
-      'The skeptic waits for its turn behind Perkins\'s reviews',
+      'The skeptic and someone new are starting', 'The skeptic is reading', 'The skeptic and someone new are reading',
+      'The skeptic is starting',
+      'The skeptic waits for a free place',
+      'The skeptic and someone new wait for their turn behind Perkins\'s reviews',
+      'The skeptic waits for their turn',
+      'The skeptic and the person it is for wait for a free place, someone new is starting',
     ]);
   });
 
   it('says what each reader brought, how many are left, and who is still at work once everything so far is sorted', () => {
-    const waiting = { reader: 'newcomer', state: 'waiting', detail: null, endedAt: null } as const;
-    const done = { reader: 'skeptic', state: 'done', detail: null, endedAt: 't' } as const;
+    const waiting = { reader: 'newcomer', state: 'waiting', waits: null, detail: null, endedAt: null } as const;
+    const done = { reader: 'skeptic', state: 'done', waits: null, detail: null, endedAt: 't' } as const;
     expect([foundWords('skeptic', 3), foundWords('newcomer', 1), foundWords('audience', 0), leftWords(5)]).toEqual([
       'The skeptic found 3 things to sort.', 'Someone new found 1 thing to sort.', 'The person it is for found nothing that could sink it.', '5 to sort',
     ]);
@@ -111,15 +119,19 @@ describe('plan challenge: a run', () => {
       sortedSoFarWords(run([done, { ...waiting, state: 'reading' }])),
       sortedSoFarWords(run([done, { ...waiting, state: 'reading' }, { ...waiting, reader: 'audience', state: 'reading' }])),
       sortedSoFarWords(run([done, waiting])),
+      sortedSoFarWords(run([done, { ...waiting, waits: 'turn' }])),
+      sortedSoFarWords(run([done, { ...waiting, waits: 'place' }, { ...waiting, reader: 'audience', waits: 'reviews' }])),
     ]).toEqual([
       'Sorted so far. Someone new is still reading.',
       'Sorted so far. Someone new and the person it is for are still reading.',
-      'Sorted so far. Someone new still waits for its turn.',
+      'Sorted so far. Someone new is still starting.',
+      'Sorted so far. Someone new still waits for their turn.',
+      'Sorted so far. Someone new still waits for a free place, the person it is for still waits for their turn behind Perkins\'s reviews.',
     ]);
   });
 
   it('names the readers that finished and found nothing, and no more than that', () => {
-    const done = (reader: 'skeptic' | 'newcomer' | 'audience') => ({ reader, state: 'done', detail: null, endedAt: 't' }) as const;
+    const done = (reader: 'skeptic' | 'newcomer' | 'audience') => ({ reader, state: 'done', waits: null, detail: null, endedAt: 't' }) as const;
     const one = { id: 'F1', reader: 'newcomer', weight: 'look', says: 'Hm.', sorted: null, on: { part: 'section', key: 'who', quote: null, occurrence: null } } as const;
     expect([
       nothingFoundWords(run([done('skeptic')])),
@@ -130,19 +142,20 @@ describe('plan challenge: a run', () => {
   });
 
   it('says what each reader that did not finish ran into and what to do, in plain words, and nothing for one that finished or that the owner stopped', () => {
-    const ended = (state: 'limit' | 'timeout' | 'failed' | 'done' | 'stopped', detail: string | null, reader: 'skeptic' | 'newcomer' = 'skeptic') => ({ reader, state, detail, endedAt: 't' });
+    const ended = (state: 'limit' | 'timeout' | 'failed' | 'done' | 'stopped', detail: string | null, reader: 'skeptic' | 'newcomer' = 'skeptic') => ({ reader, state, waits: null, detail, endedAt: 't' });
     expect(readerTrouble(run([ended('limit', 'the limit resets in about two hours'), ended('limit', null, 'newcomer')]))).toEqual([
       'The skeptic stopped at a usage limit (the limit resets in about two hours). Challenge it again once the limit resets.',
       'Someone new stopped at a usage limit. Challenge it again once the limit resets.',
     ]);
     // A failure's raw words stay in GC's log; the page says what to do.
     expect(readerTrouble(run([ended('timeout', null), ended('failed', 'Error: socket hang up at TLSSocket.onConnectEnd', 'newcomer')]))).toEqual([
-      'The skeptic ran out of time: it did not send its findings in time. Challenge it again when you are ready.',
+      'The skeptic ran out of time: they did not send their findings in time. Challenge it again when you are ready.',
       'Someone new could not finish. Challenge it again; if it fails again, GC\'s log says why.',
     ]);
     // A restart of GC, or archiving, says so; the owner's own Stop says nothing.
-    expect(readerTrouble(run([ended('stopped', 'GC restarted while it was reading'), ended('stopped', null, 'newcomer')]))).toEqual([
-      'The skeptic stopped: GC restarted while it was reading. Challenge it again when you are ready.',
+    expect(readerTrouble(run([ended('stopped', 'GC restarted while they were reading'), ended('stopped', 'GC restarted before they could start', 'newcomer')]))).toEqual([
+      'The skeptic stopped: GC restarted while they were reading. Challenge it again when you are ready.',
+      'Someone new stopped: GC restarted before they could start. Challenge it again when you are ready.',
     ]);
     expect(readerTrouble(run([ended('stopped', 'the plan was archived'), ended('failed', 'x', 'newcomer')]), false)).toEqual([
       'The skeptic stopped: the plan was archived.', 'Someone new could not finish.',

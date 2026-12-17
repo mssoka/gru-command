@@ -838,7 +838,7 @@ const httpServer = createServer((req: IncomingMessage, res: ServerResponse) => {
       res.end('{"error":"unauthorized"}\n');
       return;
     }
-    const known = planControl(url.pathname);
+    const known = planControl(url.pathname, url.searchParams);
     res.writeHead(known ? 200 : 404, { 'content-type': 'application/json' });
     res.end(known ? '{"ok":true}\n' : '{"error":"unknown plan control"}\n');
     return;

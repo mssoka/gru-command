@@ -37,8 +37,10 @@
  * /__plan-challenge-fail has the next Challenge's last reader fail, POST
  * /__plan-challenge-many has its readers find four things each, on every
  * kind of part, POST /__plan-challenge-restart ends every reader still at
- * work as a restart of GC does, and POST /__plan-challenge-three gives the
- * next new plan a stakes card answered for everyone (three readers).
+ * work as a restart of GC does, POST /__plan-challenge-three gives the
+ * next new plan a stakes card answered for everyone (three readers), and
+ * POST /__plan-challenge-wait?for=place (or reviews, or turn) has the next
+ * Challenge's readers wait for that first, as GC's say when they have to.
  * /__reset clears it all through `resetPlans`. GRU_MOCK_PLAN_DELTA_MS sets
  * the wait between her words, GRU_MOCK_CHALLENGE_MS how long the first
  * reader reads, GRU_MOCK_CHALLENGE_GAP_MS how long each next one reads on,
@@ -62,7 +64,7 @@ import type {
   PlanViewQuestionJson,
 } from '../src/lib/plan-client.js';
 import { notePartName, notePartText, PLAN_NOTE_PARTS, PLAN_NOTES_OPEN_MAX, PLAN_NOTES_TRAY_MAX, quoteStarts, type PlanNote, type PlanNotePart } from '../../src/plans/notes.js';
-import { challengeReaders, PLAN_STAKES_KEY, type ChallengeReader, type FindingDraft, type PlanHelperRun } from '../../src/plans/challenge.js';
+import { challengeReaders, HELPER_WAITS, PLAN_STAKES_KEY, type ChallengeReader, type FindingDraft, type HelperWait, type PlanHelperRun } from '../../src/plans/challenge.js';
 import { hasVisibleCharacters } from '../src/lib/visible-text.js';
 import { PANTRY_BUILD, pantryPalDocument } from './plan-examples.js';
 
@@ -121,6 +123,8 @@ let challengeHold: { readonly promise: Promise<void>; readonly release: () => vo
 let nextEnd: 'found' | 'limit' | 'nothing' | 'fail' = 'found';
 /** The next Challenge's readers find four things each, on every kind of part. */
 let manyNext = false;
+/** What the next Challenge's readers wait for before they read, if anything. */
+let waitsNext: HelperWait | null = null;
 /** The next new plan gets a stakes card answered for everyone. */
 let stakesNext = false;
 /** Steps asked for while no held reader waited, and the one that waits. */
@@ -621,20 +625,29 @@ function stillReading(entry: MockPlan, runId: string): boolean {
 
 /** The readers of a run read, then end one after the other, as GC's do:
  * with their findings, at a usage limit, or the last one failing. */
-async function readRun(entry: MockPlan, runId: string, readers: readonly ChallengeReader[], end: typeof nextEnd, many: boolean): Promise<void> {
+async function readRun(entry: MockPlan, runId: string, readers: readonly ChallengeReader[], end: typeof nextEnd, many: boolean, waits: HelperWait | null): Promise<void> {
   const mine = generation;
+  if (waits !== null) {
+    await wait(DELTA_MS);
+    if (mine !== generation) return;
+    for (const reader of readers) setReader(entry, runId, reader, ['waiting'], { state: 'waiting', waits, detail: null, endedAt: null });
+    emit(entry, { type: 'plan' });
+    // Held: they wait until the hold is released.
+    await readerTurn(DELTA_MS * 6);
+    if (mine !== generation) return;
+  }
   await wait(DELTA_MS * 3);
   if (mine !== generation) return;
-  for (const reader of readers) setReader(entry, runId, reader, ['waiting'], { state: 'reading', detail: null, endedAt: null });
+  for (const reader of readers) setReader(entry, runId, reader, ['waiting'], { state: 'reading', waits: null, detail: null, endedAt: null });
   emit(entry, { type: 'plan' });
   for (const [index, reader] of readers.entries()) {
     await readerTurn(index === 0 ? CHALLENGE_MS : CHALLENGE_GAP_MS);
     if (mine !== generation || !stillReading(entry, runId)) return;
     const from = ['waiting', 'reading'];
-    if (end === 'limit') setReader(entry, runId, reader, from, { state: 'limit', detail: 'the limit resets in about two hours', endedAt: now() });
+    if (end === 'limit') setReader(entry, runId, reader, from, { state: 'limit', waits: null, detail: 'the limit resets in about two hours', endedAt: now() });
     // GC records a failed session's own first words; the page says what to do.
-    else if (end === 'fail' && index === readers.length - 1) setReader(entry, runId, reader, from, { state: 'failed', detail: 'Error: socket hang up', endedAt: now() });
-    else setReader(entry, runId, reader, from, { state: 'done', detail: null, endedAt: now() }, end === 'nothing' ? [] : foundIn(entry, reader, many));
+    else if (end === 'fail' && index === readers.length - 1) setReader(entry, runId, reader, from, { state: 'failed', waits: null, detail: 'Error: socket hang up', endedAt: now() });
+    else setReader(entry, runId, reader, from, { state: 'done', waits: null, detail: null, endedAt: now() }, end === 'nothing' ? [] : foundIn(entry, reader, many));
     touch(entry);
     emit(entry, { type: 'plan' });
   }
@@ -648,7 +661,7 @@ async function stopRun(entry: MockPlan, runId: string): Promise<void> {
   const run = entry.helpers.find((candidate) => candidate.id === runId);
   for (const reader of run?.readers ?? []) {
     if (mine !== generation) return;
-    setReader(entry, runId, reader.reader, ['waiting', 'reading'], { state: 'stopped', detail: null, endedAt: now() });
+    setReader(entry, runId, reader.reader, ['waiting', 'reading'], { state: 'stopped', waits: null, detail: null, endedAt: now() });
     touch(entry);
     emit(entry, { type: 'plan' });
     await wait(DELTA_MS * 2);
@@ -680,15 +693,16 @@ function challenge(entry: MockPlan, res: ServerResponse, part: string, key: stri
     const readers = challengeReaders(stakes?.status === 'answered' && stakes.answer?.kind === 'option' ? stakes.answer.optionId : null);
     const run: PlanHelperRun = {
       id: `H${entry.helpers.length + 1}`, kind: 'challenge', revision: latest.revision, startedAt: now(),
-      readers: readers.map((reader) => ({ reader, state: 'waiting', detail: null, endedAt: null })), findings: [], running: true,
+      readers: readers.map((reader) => ({ reader, state: 'waiting', waits: null, detail: null, endedAt: null })), findings: [], running: true,
     };
     entry.helpers = [...entry.helpers, run];
     touch(entry);
     emit(entry, { type: 'plan' });
     json(res, 202, { run });
-    void readRun(entry, run.id, readers, nextEnd, manyNext);
+    void readRun(entry, run.id, readers, nextEnd, manyNext, waitsNext);
     nextEnd = 'found';
     manyNext = false;
+    waitsNext = null;
     return;
   }
   if (part === 'helpers' && key !== undefined && action === 'stop') {
@@ -1006,7 +1020,7 @@ export function handlePlanRequest(req: IncomingMessage, res: ServerResponse, url
 
 /** The test controls: hold, release and fail the planner's next turn;
  * hold and release Challenge's readers, or stop the next ones at a limit. */
-export function planControl(path: string): boolean {
+export function planControl(path: string, query: URLSearchParams = new URLSearchParams()): boolean {
   if (path === '/__plan-turn-hold') {
     let release: () => void = () => undefined;
     const promise = new Promise<void>((resolve) => {
@@ -1057,6 +1071,12 @@ export function planControl(path: string): boolean {
     stakesNext = true;
     return true;
   }
+  if (path === '/__plan-challenge-wait') {
+    const waits = query.get('for');
+    if (!(HELPER_WAITS as readonly (string | null)[]).includes(waits)) throw new Error('/__plan-challenge-wait needs ?for=place, reviews or turn');
+    waitsNext = waits as HelperWait;
+    return true;
+  }
   if (path === '/__plan-challenge-step') {
     if (stepWaiter === null) stepsOwed += 1;
     else stepWaiter();
@@ -1066,7 +1086,10 @@ export function planControl(path: string): boolean {
     // As GC's start after a restart: every reader still at work ends, saying why.
     for (const entry of plans.values()) {
       for (const run of entry.helpers.filter((candidate) => candidate.running)) {
-        for (const reader of run.readers) setReader(entry, run.id, reader.reader, ['waiting', 'reading'], { state: 'stopped', detail: 'GC restarted while it was reading', endedAt: now() });
+        for (const reader of run.readers) {
+          const detail = reader.state === 'reading' ? 'GC restarted while they were reading' : 'GC restarted before they could start';
+          setReader(entry, run.id, reader.reader, ['waiting', 'reading'], { state: 'stopped', waits: null, detail, endedAt: now() });
+        }
       }
       touch(entry);
       emit(entry, { type: 'plan' });
@@ -1089,6 +1112,7 @@ export function resetPlans(): void {
   challengeHold = null;
   nextEnd = 'found';
   manyNext = false;
+  waitsNext = null;
   stakesNext = false;
   stepsOwed = 0;
   stepWaiter = null;
