@@ -38,6 +38,7 @@ import type { BlueprintDocument, BuildPlan } from '../../../src/plans/blueprint-
 import { PICTURE_FILE_MAX_BYTES, type OwnerMediaKind, type OwnerMediaType } from '../../../src/plans/pictures.js';
 import type { BuildSummary } from '../../../src/plans/build-status-types.js';
 import { isComposing, type PlanDeckHandle, type PlanDeckOptions } from './plan-deck.js';
+import { mountPlanBoard, type PlanBoardHandle } from './plan-board.js';
 import { PlanPictureShelf } from './plan-pictures.js';
 import { mountPlanStageStrip, type PlanStageStrip } from './plan-stage-strip.js';
 
@@ -53,7 +54,7 @@ export type PlanRoomClient = Pick<
   | 'challenge' | 'stopChallenge' | 'sortFinding'
   | 'research' | 'stopResearch' | 'sortResearch' | 'film' | 'stopFilm'
   | 'retry' | 'repositories' | 'stream' | 'build' | 'approveBuild'
-> & Partial<Pick<PlanClient, 'checkRepository' | 'picture' | 'sayWithMedia' | 'mediaMessage'>>;
+> & Partial<Pick<PlanClient, 'checkRepository' | 'picture' | 'sayWithMedia' | 'mediaMessage' | 'boardHistory'>>;
 
 /** How often the build view is read while GC creates a plan's repository,
  * so the page shows the step it is on. */
@@ -334,6 +335,14 @@ export class PlanRoomView {
    * closed deck (Escape, Close, Done or another plan) never drops typed
    * words, and settles what was still being sent when it closed. */
   private readonly closedDecks = new Map<string, PlanDeckHandle>();
+  /** Mounted decision boards in the deck, updated in place when the plan,
+   * build view or turn changes so a typed note and choice stay (#745). */
+  private readonly mountedBoards = new Map<string, { readonly root: HTMLElement; readonly handle: PlanBoardHandle; readonly planId: string; readonly key: string }>();
+  /** What the owner typed/chose on each board while it waits, kept across a
+   * reword so the newest wording opens with the same choice and note. */
+  private readonly boardDrafts = new Map<string, { readonly optionId: string | null; readonly note: string }>();
+  /** The refusal a board last showed, so a refreshed card shows it again. */
+  private readonly boardErrors = new Map<string, string>();
   /** Everything outside the deck's layer that the deck made inert. */
   private inertBehindDeck: HTMLElement[] = [];
   private streamAbort: AbortController | null = null;
@@ -565,6 +574,7 @@ export class PlanRoomView {
     this.docBody.addEventListener(BLUEPRINT_SHOWN_EVENT, (event) => {
       this.shownRevision = (event as CustomEvent<number | null>).detail;
       this.docTitle.textContent = blueprintPaneTitle(this.view?.blueprint?.revision ?? null, this.shownRevision);
+      this.updateBoards();
     });
 
     // ── Waiting on you.
@@ -1279,7 +1289,12 @@ export class PlanRoomView {
    * opens it at a step's card) and at the first that waits otherwise. */
   private openDeck(startAt: string | null = null): void {
     const view = this.view;
-    if (this.deck !== null || view === null || view.plan.status !== 'planning') return;
+    if (this.deck !== null || view === null) return;
+    const target = startAt === null ? undefined : view.questions.find((question) => question.key === startAt);
+    const boardTarget = target !== undefined && target.card.kind === 'options' && target.card.board !== undefined;
+    // An archived plan (or an older revision shown read-only) still opens a
+    // board for reading; other cards take no answer there.
+    if (view.plan.status !== 'planning' && !boardTarget) return;
     const planId = view.plan.id;
     const root = el('div', 'plan-deck-layer__root');
     this.deckLayer.replaceChildren(root);
@@ -1289,14 +1304,17 @@ export class PlanRoomView {
     const deck = this.mountDeck(root, {
       planName: view.plan.name,
       // Every card, every status: the deck picks what it shows, and reads a
-      // card missing from its list as taken back.
-      questions: view.questions,
+      // card missing from its list as taken back. An archived plan opened at
+      // a board shows that board alone, read-only.
+      questions: view.plan.status === 'planning' ? view.questions : view.questions.filter((question) => question.key === startAt),
+      readOnly: () => this.view?.plan.status !== 'planning' || this.shownRevision !== null,
       drafts: this.closedDecks.get(planId)?.drafts() ?? {},
       notices: this.closedDecks.get(planId)?.notices() ?? {},
       ...(startAt === null ? {} : { startAt }),
       hasFlow: this.blueprint.drawsFlow(view.blueprint),
       figure: this.figureFor(planId),
       tile: (place, refs, label) => this.pictures.tile({ planId, place, refs, label }),
+      board: (root, question) => { this.mountBoard(planId, root, question); },
       onShowFlow: () => this.showFlow(),
       onAnswer: async (question, answer, note) => {
         await this.cardWrite(planId, () => this.client.answer(planId, question.key, { answer, note, cardRevision: question.cardRevision }));
@@ -1332,6 +1350,93 @@ export class PlanRoomView {
     this.behindDeck(true);
     // The deck's keys work where the focus is: put it on the card.
     root.querySelector<HTMLElement>('.plan-deck__card')?.focus({ preventScroll: true });
+  }
+
+  /** Put a native decision board (#745) in the deck or at a card: the same
+   * component FOR YOU uses, with the plan's Pictures and this page's build
+   * view and approval. A refusal keeps the board's note and selection, and
+   * the newest card is read again after it. */
+  private mountBoard(planId: string, root: HTMLElement, question: PlanQuestionJson): void {
+    const view = this.view;
+    if (view === null || view.plan.id !== planId) throw new Error(`mountBoard: plan "${planId}" is not on screen`);
+    const slot = `${planId}:${question.key}`;
+    const previous = this.mountedBoards.get(slot);
+    if (previous !== undefined && previous.root !== root) previous.handle.destroy();
+    const handle = mountPlanBoard(root, this.boardOptions(planId, question));
+    this.mountedBoards.set(slot, { root, handle, planId, key: question.key });
+  }
+
+  /** One board's options from the page's current plan, build view and turn. */
+  private boardOptions(planId: string, question: PlanQuestionJson): Parameters<typeof mountPlanBoard>[1] {
+    const view = this.view;
+    if (view === null || view.plan.id !== planId) throw new Error(`mountBoard: plan "${planId}" is not on screen`);
+    const slot = `${planId}:${question.key}`;
+    const document = view.blueprint?.format === 2 ? view.blueprint.document : null;
+    const build = this.build?.planId === planId ? this.build : null;
+    const older = this.shownRevision !== null;
+    return {
+      planId,
+      planName: view.plan.name,
+      question,
+      document,
+      build,
+      revision: view.blueprint?.revision ?? null,
+      turn: this.turn.state,
+      archived: view.plan.status === 'archived',
+      embedded: true,
+      readOnlyReason: older ? 'You are reading an older Blueprint version: return to the latest version to approve this board.' : null,
+      ...(question.status === 'open' && this.boardDrafts.has(slot) ? { draft: this.boardDrafts.get(slot)! } : {}),
+      onDraft: (draft) => { this.boardDrafts.set(slot, draft); },
+      initialError: this.boardErrors.get(slot) ?? null,
+      onErrorChange: (message) => {
+        if (message === null) this.boardErrors.delete(slot);
+        else this.boardErrors.set(slot, message);
+      },
+      pictures: this.pictures,
+      onApprove: async (input) => {
+        try {
+          const result = await this.client.approveBuild(planId, input);
+          this.boardDrafts.delete(slot);
+          this.boardErrors.delete(slot);
+          if (planId === this.planId) await this.refresh();
+          return result;
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          this.boardErrors.set(slot, message);
+          // Read the newest wording and build view again: the refusal stays
+          // on the card, with the owner's note and choice kept.
+          if (planId === this.planId) await this.refresh();
+          throw error;
+        }
+      },
+      onAsk: async (text) => {
+        const sent = await this.client.say(planId, text, question.key);
+        if (planId !== this.planId) return;
+        this.addMessages([sent.message]);
+        this.owed = Math.max(this.owed, 1);
+        this.applyTurn(sent.turn);
+      },
+      ...(this.client.boardHistory === undefined ? {} : { onHistory: () => this.client.boardHistory!(planId, question.key) }),
+    };
+  }
+
+  /** Refresh every mounted board in place after a plan, build or turn read:
+   * same card wording keeps the owner's note and chosen option. */
+  private updateBoards(): void {
+    for (const [slot, item] of [...this.mountedBoards]) {
+      if (!item.root.isConnected) {
+        this.mountedBoards.delete(slot);
+        continue;
+      }
+      if (this.view === null || this.view.plan.id !== item.planId) continue;
+      const question = this.view.questions.find((candidate) => candidate.key === item.key);
+      if (question === undefined) continue;
+      try {
+        item.handle.update(this.boardOptions(item.planId, question));
+      } catch {
+        /* a board whose card moved on is re-rendered by the deck */
+      }
+    }
   }
 
   /** Everything outside the deck's layer — the panes, the picker, and the
@@ -1609,6 +1714,7 @@ export class PlanRoomView {
 
   private renderTurn(): void {
     const { state } = this.turn;
+    this.updateBoards();
     // Approve waits while she works on the plan.
     if (this.view !== null) this.blueprint.setTurn(state);
     const live = this.liveTurn;
@@ -1917,7 +2023,9 @@ export class PlanRoomView {
     row.append(head);
     const { card } = question;
     let line: string;
-    if (card.kind === 'options') {
+    if (card.kind === 'options' && card.board !== undefined) {
+      line = `Decision board · ${card.options.length} options`;
+    } else if (card.kind === 'options') {
       const pick = card.options.find((option) => option.id === card.recommendedOption);
       line = `${PLANNER_NAME}'s pick: ${pick?.label ?? 'none yet'}`;
     } else if (card.kind === 'keep') {
@@ -1928,6 +2036,12 @@ export class PlanRoomView {
       line = 'In your own words';
     }
     row.append(el('span', 'plan-q__line', line));
+    if (card.kind === 'options' && card.board !== undefined) {
+      const openBoard = el('button', 'plan-q__part-link', 'Open board');
+      openBoard.type = 'button';
+      openBoard.addEventListener('click', () => this.openDeck(question.key));
+      row.append(openBoard);
+    }
     if (card.kind === 'conflict' && card.conflict !== undefined && this.view !== null) {
       const links = this.partLinks(this.view, card.conflict.part);
       if (links.length > 0) {
@@ -1951,6 +2065,12 @@ export class PlanRoomView {
     if (question.answer !== null) row.append(el('span', 'plan-q__line', describeAnswer(question.card, question.answer)));
     if (question.answeredBy === 'planner') row.append(el('span', 'plan-q__by', `${PLANNER_NAME} recorded it from what you said`));
     if (question.note !== null) row.append(el('span', 'plan-q__note', `Your note: ${question.note}`));
+    if (question.card.kind === 'options' && question.card.board !== undefined) {
+      const openBoard = el('button', 'plan-q__part-link', 'Open board');
+      openBoard.type = 'button';
+      openBoard.addEventListener('click', () => this.openDeck(question.key));
+      row.append(openBoard);
+    }
     return row;
   }
 

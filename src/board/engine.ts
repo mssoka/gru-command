@@ -18,6 +18,7 @@ import { briefingReviewBoardView, type BriefingReviewBoardView } from '../briefi
 import type { BriefingReviewStage } from '../briefing-review/types.js';
 import type { PipelineBoardView } from '../ledger/pipeline.js';
 import type { PlanConflictSummary } from '../ledger/plans.js';
+import type { PlanBoardSummary } from '../plans/board.js';
 import { ownerReadyRow, type OwnerPrView } from './owner-actions.js';
 import type { TestChecklistView } from '../game/checklist-types.js';
 import { checklistEventSetFromLedger, evaluateChecklist } from '../game/checklist.js';
@@ -337,6 +338,9 @@ export interface PlanBoardView {
   readonly repoFailure: { readonly name: string; readonly words: string; readonly failedAt: string } | null;
   /** True only for a plan in an explicit game-dev repository. */
   readonly gameDev?: true;
+  /** The waiting decision board's summary (#745): metadata only, one per
+   * plan; absent when none waits. */
+  readonly boards?: readonly PlanBoardSummary[];
 }
 
 export interface BoardSnapshot {
@@ -1042,6 +1046,7 @@ export class BoardEngine {
           build,
           repoFailure: repoFailureOf(repoFailures.get(plan.id) ?? null),
           ...(plan.conflicts === undefined ? {} : { conflicts: plan.conflicts }),
+          ...(plan.boards === undefined ? {} : { boards: plan.boards }),
           ...(conflictChange === null ? {} : { conflictChange }),
           ...(plan.repo !== null && this.repoIsGame?.(plan.repo) === true ? { gameDev: true as const } : {}),
         };

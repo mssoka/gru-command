@@ -183,8 +183,11 @@ export interface StoredPlanPicture extends PlanPicture {
   readonly sha256: string;
   /** The file's name in the plan's picture folder: GC's own, never a key. */
   readonly file: string;
-  /** Margo's turn that made it. */
+  /** Margo's turn that made it; 0 for a picture a heist posted with its
+   * own job token (#745). */
   readonly turn: number;
+  /** Present only on a picture a heist posted with its job token (#745). */
+  readonly by?: { readonly jobId: string; readonly heist: string };
 }
 
 export interface PlanPictureEvent {
@@ -232,10 +235,20 @@ export function readPictureAdded(event: PlanPictureEvent): StoredPlanPicture | n
     if (typeof film !== 'string' || !FILM_ID.test(film) || !address.ok || typeof site !== 'string' || site === '' || typeof at !== 'string' || at === '') return null;
     filmed = { film, url: address.url, site, at };
   }
+  let by: { readonly jobId: string; readonly heist: string } | undefined;
+  if (p['by'] !== undefined) {
+    const raw = p['by'];
+    if (!isRecord(raw) || Object.keys(raw).some((field) => !['jobId', 'heist'].includes(field))) return null;
+    const jobId = raw['jobId'];
+    const heist = raw['heist'];
+    if (typeof jobId !== 'string' || jobId === '' || typeof heist !== 'string' || heist === '') return null;
+    by = { jobId, heist };
+  }
   return {
     key, version, kind: kind as PictureKind, mediaType: mediaType as PictureMediaType, title, description, reads: reads as string[],
     width, height, bytes, sha256, file, turn, addedAt: typeof p['at'] === 'string' ? p['at'] : event.ts,
     ...(filmed === undefined ? {} : { filmed }),
+    ...(by === undefined ? {} : { by }),
   };
 }
 

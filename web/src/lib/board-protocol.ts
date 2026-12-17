@@ -2,6 +2,7 @@ import type { MailboxSnapshot, MailboxItem } from '../../../src/gru-mailbox/type
 import type { BuildSummary } from '../../../src/plans/build-status-types.js';
 import type { TestChecklistView } from '../../../src/game/checklist-types.js';
 export type { TestChecklistView } from '../../../src/game/checklist-types.js';
+import type { PlanBoardSummary } from '../../../src/plans/board.js';
 import { hasVisibleCharacters } from './visible-text.js';
 export type MailboxView = MailboxSnapshot;
 export type MailboxItemView = MailboxItem;
@@ -889,7 +890,9 @@ export interface PlanBoardView {
   readonly repoFailure?: { readonly name: string; readonly words: string; readonly failedAt: string } | null;
   /** True only for a plan in an explicit game-dev repository. */
   readonly gameDev?: true;
-
+  /** The waiting decision board's summary (#745), metadata only: one per
+   * plan, absent when none waits (and from a server older than boards). */
+  readonly boards?: readonly PlanBoardSummary[];
 }
 
 export interface BoardSnapshot {
@@ -1842,8 +1845,28 @@ export function isPlanBoardView(value: unknown): value is PlanBoardView {
   }
   if (value.repoFailure !== undefined && value.repoFailure !== null && !isRepoFailure(value.repoFailure)) return false;
   if (value.gameDev !== undefined && value.gameDev !== true) return false;
+  if (value.boards !== undefined) {
+    if (!Array.isArray(value.boards) || value.boards.length === 0 || value.boards.length > 1 || !value.boards.every(isPlanBoardSummary)) return false;
+    // A board summary describes a waiting card: never with zero waiting.
+    if (openQuestions === 0) return false;
+  }
+  // An agreed Blueprint takes no ordinary card, but a waiting decision board
+  // is a build-stage choice beside it (#745): a waiting count on an agreed
+  // plan is valid only when the board summary is present.
+  if (shape === 'agreed' && openQuestions > 0) return Array.isArray(value.boards) && value.boards.length > 0;
+  return true;
+}
 
-  return !(shape === 'agreed' && openQuestions > 0);
+/** One waiting decision board's metadata (#745): a card key slug, bounded
+ * question and label, and its waiting time. */
+function isPlanBoardSummary(value: unknown): value is PlanBoardSummary {
+  if (!isRecord(value)) return false;
+  const { key, question, optionCount, recommendedLabel, askedAt } = value;
+  return typeof key === 'string' && /^[a-z0-9][a-z0-9-]{0,63}$/u.test(key)
+    && typeof question === 'string' && question.trim() !== '' && question.length <= 300
+    && typeof optionCount === 'number' && Number.isSafeInteger(optionCount) && optionCount >= 2 && optionCount <= 4
+    && typeof recommendedLabel === 'string' && recommendedLabel.trim() !== '' && recommendedLabel.length <= 120
+    && isIsoStamp(askedAt);
 }
 
 /** Why GC could not create a plan's repository: its name and one line. */

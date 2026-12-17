@@ -525,3 +525,91 @@ describe('the mock plan routes against GC (parity)', () => {
   });
 
 });
+
+describe('the mock decision board against GC (#745)', () => {
+  it('sends the same build view, approval and history shapes, and holds the same released heists', async () => {
+    const pathsOf = (value: unknown, prefix = ''): readonly string[] => {
+      const walk = (entry: unknown, at: string): string[] => {
+        if (Array.isArray(entry)) return entry.flatMap((item) => walk(item, `${at}[]`));
+        if (entry === null || typeof entry !== 'object') return [];
+        return Object.keys(entry).flatMap((key) => {
+          const path = at === '' ? key : `${at}.${key}`;
+          return [path, ...walk((entry as Record<string, unknown>)[key], path)];
+        });
+      };
+      return [...new Set(walk(value, prefix))].sort();
+    };
+    const withoutStatus = (value: unknown): unknown => {
+      const { status: _status, ...rest } = value as Record<string, unknown>;
+      return rest;
+    };
+    // The mock: agree a plan with its build plan, then publish a board.
+    const { plan } = await call<{ plan: { id: string } }>('POST', '/api/plans', { name: 'Pantry Pal' });
+    const mockId = plan.id;
+    const turn = async (text: string): Promise<void> => {
+      await call('POST', `/api/plans/${mockId}/messages`, { text });
+      await expect.poll(async () => (await call<Conversation>('GET', `/api/plans/${mockId}/messages`)).turn.state, { timeout: 5_000 }).toBe('idle');
+    };
+    await turn('A household app.');
+    await turn('Go on.');
+    for (const key of ['data-storage', 'sign-in']) await call('POST', `/api/plans/${mockId}/questions/${key}/answer`, { answer: { kind: 'your-call' }, cardRevision: 1 });
+    await turn('Yes, I agree.');
+    await call('POST', '/__plan-build-repo?name=pantry-pal');
+    const control = await fetch(`${base}/__plan-board?plan=${mockId}&key=board-layout&releases=shared-list`, { method: 'POST', headers: { authorization: `Bearer ${TOKEN}` } });
+    expect(control.status).toBe(200);
+    // The real fixture: the same agreed build and the same board card.
+    const h = await handoffFixture();
+    const realId = h.agreedPlan();
+    h.ledger.beginPlannerTurn(realId);
+    for (const [key, title] of [['board-list', 'The pantry as a list'], ['board-grid', 'The pantry as a grid'], ['board-scan', 'Pantry Pal: scanning an item']] as const) {
+      h.ledger.addPlanPicture(realId, key, {
+        kind: 'drawing', mediaType: 'image/svg+xml', title, description: 'What it looks like.', reads: [], width: 390, height: 600, bytes: 120,
+      }, () => ({ file: `p-00000000-0000-4000-8000-${key.length.toString().padStart(12, '0')}.json`, sha256: 'b'.repeat(64) }));
+    }
+    h.ledger.endPlannerTurn(realId);
+    const boardCard = {
+      key: 'board-layout', kind: 'options',
+      question: 'How should the pantry look?', context: 'The shared list is where you check what you have.', tag: 'look',
+      options: [
+        { id: 'list', label: 'A list', consequence: 'One item a row, running low on top: quickest to read in the shop.', tradeoffs: 'Slower to tap than cards.', pictures: ['board-list@1'] },
+        { id: 'grid', label: 'A grid', consequence: 'Cards two across with bigger pictures: easiest to spot at a glance.', tradeoffs: 'Fewer items fit on one screen.', pictures: ['board-grid@1'] },
+        { id: 'scan', label: 'Scan first', consequence: 'Opens the camera straight away: fastest to add something.', tradeoffs: 'Browsing what you have takes an extra tap.', pictures: ['board-scan@1'] },
+      ],
+      recommendedOption: 'list', recommendation: 'A list: the shop is where you check it, and one row reads quickest.',
+      board: { releases: ['shared-list'] },
+    };
+    h.ledger.askPlanQuestions(realId, [boardCard]);
+    // The plans list's metadata-only board summary matches.
+    const plansMock = await call<{ plans: { id: string; boards?: Record<string, unknown>[] }[] }>('GET', '/api/plans');
+    const mockBoard = plansMock.plans.find((entry) => entry.id === mockId)?.boards?.[0];
+    const realBoard = h.ledger.listPlansInPlanning().find((entry) => entry.id === realId)?.boards?.[0];
+    expect(Object.keys(mockBoard ?? {}).sort()).toEqual(Object.keys(realBoard ?? {}).sort());
+    expect({ ...mockBoard, askedAt: 't' }).toEqual({ ...realBoard, askedAt: 't' });
+    // Build views: same keys, same board hold.
+    const mockBefore = await call<{ build: Record<string, unknown> }>('GET', `/api/plans/${mockId}/build`);
+    const realBefore = await h.buildView(realId) as unknown as Record<string, unknown>;
+    expect(pathsOf(withoutStatus(mockBefore.build))).toEqual(pathsOf(withoutStatus(realBefore)));
+    expect((mockBefore.build['holds'] as { key: string }[]).map((hold) => hold.key)).toEqual(['board-layout']);
+    // One approval with the same decision: same answer keys.
+    const approvalBody = (view: Record<string, unknown>): Record<string, unknown> => ({
+      surface: 'plan-room', revision: view['revision'], sha256: view['sha256'], selected: ['shared-list'], blueprintFile: false,
+      decision: { key: 'board-layout', optionId: 'grid', note: 'Grid for Sam.', cardRevision: 1 },
+    });
+    const mockApproved = await call<Record<string, unknown>>('POST', `/api/plans/${mockId}/build/approve`, approvalBody(mockBefore.build));
+    const realApproved = await h.call('POST', `/api/plans/${realId}/build/approve`, approvalBody(realBefore));
+    expect(realApproved.status).toBe(200);
+    expect(pathsOf(mockApproved)).toEqual(pathsOf(realApproved.body));
+    expect(pathsOf(mockApproved['approval'])).toEqual(pathsOf(realApproved.body['approval']));
+    expect((mockApproved['approval'] as Record<string, unknown>)['boardDecision']).toEqual((realApproved.body['approval'] as Record<string, unknown>)['boardDecision']);
+    // History: published, answered and approved entries, same keys.
+    const mockHistory = await call<{ entries: Record<string, unknown>[] }>('GET', `/api/plans/${mockId}/boards/board-layout/history`);
+    const realHistory = await h.call('GET', `/api/plans/${realId}/boards/board-layout/history`);
+    expect(realHistory.status).toBe(200);
+    const realEntries = realHistory.body['entries'] as Record<string, unknown>[];
+    expect(mockHistory.entries.map((entry) => entry['kind'])).toEqual(['published', 'answered', 'approved']);
+    expect(realEntries.map((entry) => entry['kind'])).toEqual(['published', 'answered', 'approved']);
+    for (let at = 0; at < mockHistory.entries.length; at += 1) {
+      expect(pathsOf(mockHistory.entries[at]), `entry ${at}`).toEqual(pathsOf(realEntries[at]));
+    }
+  });
+});

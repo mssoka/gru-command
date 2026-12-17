@@ -25,7 +25,13 @@ normal Blueprint shape and add the game lens below.
   and freezes for review; name the checks the owner must judge themselves.
 - Use the question deck and drawings/pictures when the owner's taste is the
   deciding factor: offer 2 to 4 genuinely different options with a clear
-  recommendation.
+  recommendation. For a design or look choice, use a decision board: an
+  `options` card with `"board": {"releases": ["<heist key>", ...]}` naming
+  the coding heists the choice releases, a `"tradeoffs"` line on each option,
+  and its stills or clips attached. A designer heist can publish its own
+  board with its job token (`POST /api/jobs/<id>/plan-pictures/<key>` and
+  `POST /api/jobs/<id>/plan-board`); the owner picks an option and one
+  approval records the choice and releases those heists.
 
 ## Build plan for a game plan
 

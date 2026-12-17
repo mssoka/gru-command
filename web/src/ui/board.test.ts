@@ -6965,3 +6965,295 @@ describe('game test checklist board renderer (#746)', () => {
     expect(refused.querySelector<HTMLButtonElement>('.board-checklist__waive-confirm')!.disabled).toBe(false);
   });
 });
+
+describe('FOR YOU decision board row (#745)', () => {
+  beforeEach(mountBoardDom);
+
+  const boardQuestion = {
+    planId: 'plan-pantry', key: 'board-layout', seq: 1, status: 'open', cardRevision: 1,
+    card: {
+      kind: 'options', question: 'How should the pantry look?', context: 'The shared list is where you check what you have.',
+      tag: 'look',
+      options: [
+        { id: 'list', label: 'A list', consequence: 'One item a row.', tradeoffs: 'Slower to tap than cards.' },
+        { id: 'grid', label: 'A grid', consequence: 'Cards two across.', tradeoffs: 'Fewer items fit.' },
+      ],
+      recommendedOption: 'list', recommendation: 'A list reads quickest in the shop.', keep: null,
+      board: { releases: ['shared-list'] },
+    },
+    answer: null, note: null, answeredBy: null, askedAt: '2026-12-15T10:00:00.000Z', answeredAt: null, parkedAt: null,
+  };
+  const blueprintDoc = {
+    shape: 'agreed',
+    sections: { what: 'A shared list.', who: 'Two people.', done: 'No doubles.', scope: 'The list.', today: null, how: null },
+    requirements: [{ id: 'R1', text: 'Both see the same list.' }],
+    assumptions: [], ideas: [], flow: null,
+    build: { heists: [{ key: 'shared-list', title: 'Shared list', goal: 'One list.', verify: 'Both see it.', covers: ['R1'], after: [], because: null }] },
+  };
+  const planView = {
+    plan: { id: 'plan-pantry', name: 'Pantry Pal', repo: 'pantry', status: 'planning', blueprintRevision: 1, createdAt: 't', updatedAt: 't' },
+    blueprint: { planId: 'plan-pantry', revision: 1, createdAt: 't', format: 2, document: blueprintDoc },
+    questions: [boardQuestion], marks: [], notes: [], helpers: [], unreadableNotes: 0, unreadableHelpers: 0,
+    research: [], unreadableResearch: 0, researchSearch: false, pictures: [],
+  };
+  const planBuild = {
+    planId: 'plan-pantry', revision: 1, shape: 'agreed', sha256: 'a'.repeat(64), repo: 'pantry',
+    holds: [{ key: 'board-layout', reason: 'waiting', steps: [], wholePlan: false, heists: ['shared-list'], board: true }],
+    limits: [],
+    heists: [{ key: 'shared-list', title: 'Shared list', handover: 'new', entry: null, base: null, changes: [], moves: [] }],
+    dropped: [], blueprintFile: { path: '.gru-command/plans/pantry-pal.md', current: true }, approvals: [], mergedBy: 'owner', notesWaiting: [],
+  };
+  const approved = {
+    approval: { approvalId: 'v1-abc', planId: 'plan-pantry', revision: 1, sha256: 'a'.repeat(64), selected: ['shared-list'], moved: [], cancelled: [], blueprintFile: false, repo: 'pantry', after: null, approvedAt: 't' },
+    handedOver: [{ key: 'shared-list', title: 'Shared list', entryId: 'entry-1', state: 'ready' }], cancelled: [], again: false, words: 'Approved.',
+  };
+
+  it('shows one row from the metadata summary and lazy-loads the board view, build view and pictures only when opened', async () => {
+    const view = new BoardView(() => {});
+    const planClient = {
+      view: vi.fn(async () => planView), build: vi.fn(async () => planBuild), approveBuild: vi.fn(async () => approved),
+      say: vi.fn(async () => ({ message: {}, turn: {} })), picture: vi.fn(async () => new Blob()), addNote: vi.fn(async () => ({})), boardHistory: vi.fn(async () => []),
+    };
+    view.setPlanClient(planClient as never);
+    view.render(snapshot({
+      plans: [{
+        id: 'plan-pantry', name: 'Pantry Pal', blueprintRevision: 1, shape: 'agreed', openQuestions: 1,
+        oldestWaitingAt: '2026-12-15T10:00:00.000Z', updatedAt: 't',
+        boards: [{ key: 'board-layout', question: 'How should the pantry look?', optionCount: 2, recommendedLabel: 'A list', askedAt: '2026-12-15T10:00:00.000Z' }],
+      }],
+    }));
+    const row = document.querySelector<HTMLElement>('#board-owner .board-owner__row--plan-board');
+    expect(row?.dataset['reason']).toBe('board');
+    expect(row?.textContent).toContain('Choose an option on Pantry Pal: How should the pantry look?');
+    expect(row?.textContent).toContain('2 options · Recommended: A list');
+    expect(row?.querySelector('.board-owner__board-link')?.getAttribute('href')).toBe('/plan/plan-pantry?card=board-layout&board=1');
+    // Nothing beyond the snapshot is read until the owner expands the row.
+    expect(planClient.view).not.toHaveBeenCalled();
+    expect(planClient.build).not.toHaveBeenCalled();
+    expect(row?.querySelector('.plan-board')).toBeNull();
+    const expand = row!.querySelector<HTMLButtonElement>('button.board-owner__plan-open')!;
+    expect(expand.getAttribute('aria-expanded')).toBe('false');
+    expect(expand.textContent).toBe('Review the board');
+    expand.click();
+    for (let turn = 0; turn < 6; turn += 1) await Promise.resolve();
+    expect(planClient.view).toHaveBeenCalledTimes(1);
+    expect(planClient.build).toHaveBeenCalledTimes(1);
+    const opened = document.querySelector<HTMLElement>('#board-owner .board-owner__row--plan-board')!;
+    expect(opened.querySelector<HTMLButtonElement>('button.board-owner__plan-open')?.getAttribute('aria-expanded')).toBe('true');
+    const board = opened.querySelector<HTMLElement>('.plan-board')!;
+    expect(board.querySelector('.plan-board__recommend')?.textContent).toContain('Margo recommends: A list');
+    expect([...board.querySelectorAll<HTMLElement>('.plan-board__option')].map((node) => node.dataset['option'])).toEqual(['list', 'grid']);
+    // Choosing and approving posts the decision through the plan client.
+    board.querySelectorAll<HTMLButtonElement>('.plan-board__pick')[1]!.click();
+    const note = board.querySelector<HTMLTextAreaElement>('.plan-board__note')!;
+    note.value = 'Grid for Sam.';
+    note.dispatchEvent(new Event('input', { bubbles: true }));
+    board.querySelector<HTMLButtonElement>('.plan-board__approve')!.click();
+    for (let turn = 0; turn < 6; turn += 1) await Promise.resolve();
+    expect(planClient.approveBuild).toHaveBeenCalledWith('plan-pantry', {
+      revision: 1, sha256: 'a'.repeat(64), selected: ['shared-list'], blueprintFile: false,
+      decision: { key: 'board-layout', optionId: 'grid', note: 'Grid for Sam.', cardRevision: 1 },
+    });
+    // Folding and reopening keeps the loaded board and reads nothing again.
+    const after = document.querySelector<HTMLElement>('#board-owner .board-owner__row--plan-board')!;
+    after.querySelector<HTMLButtonElement>('button.board-owner__plan-open')!.click();
+    for (let turn = 0; turn < 4; turn += 1) await Promise.resolve();
+    const hidden = document.querySelector<HTMLElement>('#board-owner .board-owner__row--plan-board')!;
+    expect(hidden.querySelector<HTMLElement>('.board-owner__board')?.hidden).toBe(true);
+    hidden.querySelector<HTMLButtonElement>('button.board-owner__plan-open')!.click();
+    for (let turn = 0; turn < 4; turn += 1) await Promise.resolve();
+    // Reopening reads the view and build again (never a stale cache).
+    expect(planClient.view).toHaveBeenCalledTimes(2);
+    expect(planClient.build).toHaveBeenCalledTimes(2);
+    expect(document.querySelector('#board-owner .board-owner__row--plan-board .plan-board')).not.toBeNull();
+  });
+
+  it('refetches after Ask while Margo rewords, keeps the draft and approves the newest cardRevision; stale build refusal refreshes in place and keeps the note', async () => {
+    const view = new BoardView(() => {});
+    const freshQuestion = (revision: number, label = 'A list') => ({
+      ...boardQuestion,
+      cardRevision: revision,
+      card: {
+        ...boardQuestion.card,
+        options: [
+          { ...boardQuestion.card.options[0]!, label },
+          boardQuestion.card.options[1]!,
+        ],
+      },
+    });
+    let currentView: Record<string, unknown> = { ...planView, turn: { state: 'thinking', partial: '' } };
+    const currentBuild: Record<string, unknown> = planBuild;
+    let questionRevision = 1;
+    let failApprove = false;
+    const calls = { view: 0, build: 0 };
+    const planClient = {
+      view: vi.fn(async () => { calls.view += 1; return currentView; }),
+      build: vi.fn(async () => { calls.build += 1; return currentBuild; }),
+      approveBuild: vi.fn(async () => {
+        if (failApprove) {
+          currentView = { ...planView, questions: [freshQuestion(2, 'A list, reworded')], turn: { state: 'idle', partial: '' } };
+          questionRevision = 2;
+          failApprove = false;
+          throw new Error('question "board-layout" is not the card that was shown (it is at revision 2, not 1): show the card as it is now and answer that');
+        }
+        return approved;
+      }),
+      say: vi.fn(async () => {
+        currentView = { ...planView, turn: { state: 'thinking', partial: '' } };
+        return { message: { id: 9, planId: 'plan-pantry', author: 'owner', questionKey: 'board-layout', about: null, createdAt: 't', deliveredAt: null, body: 'Show a darker look' }, turn: { state: 'thinking', partial: '' } };
+      }),
+      picture: vi.fn(async () => new Blob()), addNote: vi.fn(async () => ({})), boardHistory: vi.fn(async () => []),
+    };
+    view.setPlanClient(planClient as never);
+    const plan = {
+      id: 'plan-pantry', name: 'Pantry Pal', blueprintRevision: 1, shape: 'agreed' as const, openQuestions: 1,
+      oldestWaitingAt: '2026-12-15T10:00:00.000Z', updatedAt: 't',
+      boards: [{ key: 'board-layout', question: 'How should the pantry look?', optionCount: 2, recommendedLabel: 'A list', askedAt: '2026-12-15T10:00:00.000Z' }],
+    };
+    view.render(snapshot({ plans: [plan] }));
+    document.querySelector<HTMLButtonElement>('#board-owner button.board-owner__plan-open')!.click();
+    for (let turn = 0; turn < 8; turn += 1) await Promise.resolve();
+    // Margo is working: the inline board disables Approve with her words.
+    let board = document.querySelector<HTMLElement>('#board-owner .board-owner__row--plan-board .plan-board')!;
+    expect(board.querySelector('.plan-board__wait')?.textContent).toContain('Margo is working on the plan.');
+    expect(board.querySelector<HTMLButtonElement>('.plan-board__approve')?.getAttribute('aria-disabled')).toBe('true');
+    const note = board.querySelector<HTMLTextAreaElement>('.plan-board__note')!;
+    note.value = 'Keep this note across the reword.';
+    note.dispatchEvent(new Event('input', { bubbles: true }));
+    board.querySelectorAll<HTMLButtonElement>('.plan-board__pick')[1]!.click();
+    // Focus stays in the note across a snapshot push while she works.
+    note.focus();
+    view.render(snapshot({ plans: [{ ...plan, updatedAt: 't2', boards: [{ ...plan.boards![0]!, askedAt: '2026-12-15T10:01:00.000Z' }] }] }));
+    for (let turn = 0; turn < 8; turn += 1) await Promise.resolve();
+    expect(document.activeElement?.className).toBe('plan-board__note');
+    expect(document.querySelector<HTMLTextAreaElement>('#board-owner .plan-board__note')?.value).toBe('Keep this note across the reword.');
+    // Ask for another take sends the message without answering.
+    board = document.querySelector<HTMLElement>('#board-owner .board-owner__row--plan-board .plan-board')!;
+    board.querySelector<HTMLInputElement>('.plan-board__ask-box')!.value = 'Show a darker look';
+    board.querySelector<HTMLButtonElement>('.plan-board__ask')!.click();
+    for (let turn = 0; turn < 8; turn += 1) await Promise.resolve();
+    expect(planClient.say).toHaveBeenCalledWith('plan-pantry', 'Show a darker look', 'board-layout');
+    board = document.querySelector<HTMLElement>('#board-owner .board-owner__row--plan-board .plan-board')!;
+    expect(board.querySelector('.plan-board__wait')?.textContent).toContain('Margo is working');
+    // Margo rewords the card; the snapshot summary changes and the row
+    // refetches, remounting the newest wording with the kept draft.
+    questionRevision = 2;
+    currentView = { ...planView, questions: [freshQuestion(2, 'A list, reworded')], turn: { state: 'idle', partial: '' } };
+    const beforeAskLoads = calls.view;
+    view.render(snapshot({ plans: [{ ...plan, blueprintRevision: 2, updatedAt: 't3', boards: [{ ...plan.boards![0]!, askedAt: '2026-12-15T10:02:00.000Z' }] }] }));
+    for (let turn = 0; turn < 10; turn += 1) await Promise.resolve();
+    expect(calls.view).toBeGreaterThan(beforeAskLoads);
+    board = document.querySelector<HTMLElement>('#board-owner .board-owner__row--plan-board .plan-board')!;
+    expect(board.querySelector('.plan-board__pick')?.textContent).toContain('A list, reworded');
+    expect(board.querySelector<HTMLTextAreaElement>('.plan-board__note')?.value).toBe('Keep this note across the reword.');
+    expect(board.querySelectorAll<HTMLButtonElement>('.plan-board__pick')[1]!.getAttribute('aria-checked')).toBe('true');
+    // A refusal refreshes the newest card, shows the route words, and keeps
+    // the note and choice; the retry then sends the newest cardRevision.
+    failApprove = true;
+    board.querySelector<HTMLButtonElement>('.plan-board__approve')!.click();
+    for (let turn = 0; turn < 12; turn += 1) await Promise.resolve();
+    board = document.querySelector<HTMLElement>('#board-owner .board-owner__row--plan-board .plan-board')!;
+    expect(board.querySelector('.plan-board__error')?.textContent).toContain('is not the card that was shown');
+    expect(board.querySelector<HTMLTextAreaElement>('.plan-board__note')?.value).toBe('Keep this note across the reword.');
+    expect(board.querySelectorAll<HTMLButtonElement>('.plan-board__pick')[1]!.getAttribute('aria-checked')).toBe('true');
+    board.querySelector<HTMLButtonElement>('.plan-board__approve')!.click();
+    for (let turn = 0; turn < 10; turn += 1) await Promise.resolve();
+    expect(planClient.approveBuild).toHaveBeenLastCalledWith('plan-pantry', expect.objectContaining({
+      decision: { key: 'board-layout', optionId: 'grid', note: 'Keep this note across the reword.', cardRevision: questionRevision },
+    }));
+    // A row that leaves the snapshot destroys its state; the next board of
+    // the same plan and key starts fresh.
+    view.render(snapshot({ plans: [] }));
+    expect(document.querySelector('#board-owner .board-owner__row--plan-board')).toBeNull();
+    const loadsBefore = calls.view;
+    view.render(snapshot({ plans: [plan] }));
+    document.querySelector<HTMLButtonElement>('#board-owner button.board-owner__plan-open')!.click();
+    for (let turn = 0; turn < 8; turn += 1) await Promise.resolve();
+    expect(calls.view).toBe(loadsBefore + 1);
+  });
+
+  it('refreshes an inline board after a stale build refusal and retries with the newest build revision and repository', async () => {
+    const view = new BoardView(() => {});
+    let currentBuild: Record<string, unknown> = planBuild;
+    let currentView: Record<string, unknown> = planView;
+    let rejectOnce = true;
+    const planClient = {
+      view: vi.fn(async () => currentView),
+      build: vi.fn(async () => currentBuild),
+      approveBuild: vi.fn(async () => {
+        if (rejectOnce) {
+          rejectOnce = false;
+          currentBuild = {
+            ...planBuild, revision: 2, sha256: 'b'.repeat(64), repo: 'pantry-2',
+            holds: [],
+            heists: [{ ...planBuild.heists[0]!, title: 'Shared list, updated' }],
+            blueprintFile: { path: '.gru-command/plans/pantry-pal.md', current: false },
+          };
+          currentView = {
+            ...planView,
+            blueprint: {
+              ...planView.blueprint, revision: 2,
+              document: {
+                ...blueprintDoc,
+                build: { heists: [{ ...blueprintDoc.build.heists[0]!, title: 'Shared list, updated' }] },
+              },
+            },
+          };
+          throw new Error('the build plan changed since you read it: read it again');
+        }
+        return {
+          ...approved,
+          approval: { ...approved.approval, approvalId: 'v2-new', revision: 2, sha256: 'b'.repeat(64), repo: 'pantry-2', blueprintFile: true },
+        };
+      }),
+      say: vi.fn(async () => ({ message: {}, turn: {} })), picture: vi.fn(async () => new Blob()), addNote: vi.fn(async () => ({})), boardHistory: vi.fn(async () => []),
+    };
+    view.setPlanClient(planClient as never);
+    const plan = {
+      id: 'plan-pantry', name: 'Pantry Pal', blueprintRevision: 1, shape: 'agreed' as const, openQuestions: 1,
+      oldestWaitingAt: '2026-12-15T10:00:00.000Z', updatedAt: 't',
+      boards: [{ key: 'board-layout', question: 'How should the pantry look?', optionCount: 2, recommendedLabel: 'A list', askedAt: '2026-12-15T10:00:00.000Z' }],
+    };
+    view.render(snapshot({ plans: [plan] }));
+    document.querySelector<HTMLButtonElement>('#board-owner button.board-owner__plan-open')!.click();
+    for (let turn = 0; turn < 8; turn += 1) await Promise.resolve();
+    let board = document.querySelector<HTMLElement>('#board-owner .board-owner__row--plan-board .plan-board')!;
+    board.querySelectorAll<HTMLButtonElement>('.plan-board__pick')[1]!.click();
+    const note = board.querySelector<HTMLTextAreaElement>('.plan-board__note')!;
+    note.value = 'Keep this note on a stale build.';
+    note.dispatchEvent(new Event('input', { bubbles: true }));
+    expect(board.querySelector('.plan-board__releases')?.textContent).toBe('Releases for the build: Shared list. Build in pantry.');
+    board.querySelector<HTMLButtonElement>('.plan-board__approve')!.click();
+    for (let turn = 0; turn < 12; turn += 1) await Promise.resolve();
+    board = document.querySelector<HTMLElement>('#board-owner .board-owner__row--plan-board .plan-board')!;
+    // The refusal refreshed the build view in place: newest repo/copy state,
+    // route words shown, and the owner's note and option still kept.
+    expect(board.querySelector('.plan-board__error')?.textContent).toContain('the build plan changed since you read it');
+    expect(board.querySelector('.plan-board__releases')?.textContent).toBe('Releases for the build: Shared list, updated. Build in pantry-2.');
+    expect(board.querySelector<HTMLTextAreaElement>('.plan-board__note')?.value).toBe('Keep this note on a stale build.');
+    expect(board.querySelectorAll<HTMLButtonElement>('.plan-board__pick')[1]!.getAttribute('aria-checked')).toBe('true');
+    expect(board.querySelector<HTMLButtonElement>('.plan-board__approve')!.getAttribute('aria-disabled')).toBeNull();
+    board.querySelector<HTMLButtonElement>('.plan-board__approve')!.click();
+    for (let turn = 0; turn < 10; turn += 1) await Promise.resolve();
+    expect(planClient.approveBuild).toHaveBeenLastCalledWith('plan-pantry', {
+      revision: 2, sha256: 'b'.repeat(64), selected: ['shared-list'], blueprintFile: true,
+      decision: { key: 'board-layout', optionId: 'grid', note: 'Keep this note on a stale build.', cardRevision: 1 },
+    });
+  });
+
+  it('shows the board row without the generic questions row when it is the only waiting card', () => {
+    const view = new BoardView(() => {});
+    view.render(snapshot({
+      plans: [{
+        id: 'plan-pantry', name: 'Pantry Pal', blueprintRevision: 1, shape: 'agreed', openQuestions: 1,
+        oldestWaitingAt: '2026-12-15T10:00:00.000Z', updatedAt: 't',
+        boards: [{ key: 'board-layout', question: 'How should the pantry look?', optionCount: 2, recommendedLabel: 'A list', askedAt: '2026-12-15T10:00:00.000Z' }],
+      }],
+    }));
+    expect(document.querySelectorAll('#board-owner .board-owner__row--plan-board')).toHaveLength(1);
+    expect(document.querySelectorAll('#board-owner .board-owner__row--plan[data-reason="questions"]')).toHaveLength(0);
+    // Without a plan client the row says so instead of loading anything.
+    document.querySelector<HTMLButtonElement>('#board-owner button.board-owner__plan-open')!.click();
+    expect(document.querySelector('#board-owner .board-owner__board-error')?.textContent).toContain('pair it again');
+  });
+});

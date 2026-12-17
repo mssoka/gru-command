@@ -305,6 +305,7 @@ describe('job tokens (#678)', () => {
       ['PUT', '/api/dispatch'],
       ['POST', '/api/dispatch/jobs/parent/review-request'],
       ['POST', '/api/dispatch/jobs/parent/review-rounds'],
+      ['POST', '/api/jobs/parent/plan-pictures'],
     ] as const) {
       const answer = await call(h.port, token, method, path, method === 'GET' ? undefined : {});
       expect({ method, path, status: answer.status, json: answer.json }).toMatchObject({ status: 403, json: offRoute });
@@ -330,6 +331,10 @@ describe('job tokens (#678)', () => {
     expect(jobTokenRoute('POST', '/api/dispatch/jobs/lane/coverage-carry')).toEqual({ kind: 'coverage-carry', jobId: 'lane' });
     expect(jobTokenRoute('GET', '/api/dispatch/jobs/lane/review-rounds')).toEqual({ kind: 'review-rounds', jobId: 'lane' });
     expect(jobTokenRoute('POST', '/api/test-checklist/evidence')).toEqual({ kind: 'checklist-evidence' });
+    expect(jobTokenRoute('POST', '/api/jobs/job-a/plan-board')).toEqual({ kind: 'plan-board', jobId: 'job-a' });
+    expect(jobTokenRoute('POST', '/api/jobs/job-a/plan-pictures/hero')).toEqual({ kind: 'plan-picture', jobId: 'job-a' });
+    expect(jobTokenRoute('GET', '/api/jobs/job-a/plan-board')).toBeNull();
+    expect(jobTokenRoute('POST', '/api/jobs/job-a/plan-pictures')).toBeNull();
     expect(jobTokenRoute('GET', '/api/jobs/rv-a/disposition')).toBeNull();
     expect(jobTokenRoute('POST', '/api/dispatch/jobs/lane/contract')).toBeNull();
     expect(jobTokenRoute('POST', '/api/jobs/a/b/disposition')).toBeNull();

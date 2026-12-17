@@ -127,6 +127,7 @@ describe('prune-stale-dist', () => {
     // Job tokens (dist/job-token.js, #678).
     // The delivered-branch GitLab reader (dist/dispatch/gitlab-delivered-pr.js).
     // GitLab conflict eligibility is part of the installed executable identity.
+    // The Plan room's decision board rules (dist/plans/board.js, #745).
     // The Plan room's storage and routes (dist/ledger/plans.js,
     // dist/plans/server.js, #693), then the planner's turns
     // (dist/plans/planner.js), then the Blueprint document
@@ -173,9 +174,9 @@ describe('prune-stale-dist', () => {
     expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.has('dist/worktrees/release-protection.js')).toBe(true);
     expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.has('dist/ledger/plans.js')).toBe(true);
     expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.has('dist/plans/server.js')).toBe(true);
-    expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.size).toBe(5377);
+    expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.size).toBe(5378);
     expect(createHash('sha256').update(`${[...PUBLIC_REVIEW_EXECUTABLE_PATHS].sort().join('\n')}\n`).digest('hex'))
-      .toBe('41b85b0b63a002fa464a3d35921933e557ba37177b4430f687ab049350d532ae');
+      .toBe('6bac8ed579b962dfd1c1e897f2d93925ddff5ad8a99326a45bbdab149854ec0a');
     const root = fixtureRoot();
     touch(root, 'src/worktrees/handoff.ts'); touch(root, 'dist/worktrees/handoff.js');
     touch(root, 'src/worktrees/release-protection.ts'); touch(root, 'dist/worktrees/release-protection.js');

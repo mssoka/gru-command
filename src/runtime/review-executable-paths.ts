@@ -2599,6 +2599,7 @@ export const PUBLIC_REVIEW_EXECUTABLE_PATHS: ReadonlySet<string> = new Set([
   "dist/onboarding/proof.js",
   "dist/onboarding/server.js",
   "dist/plans/blueprint-doc.js",
+  "dist/plans/board.js",
   "dist/plans/build-handoff.js",
   "dist/plans/build-plan.js",
   "dist/plans/build-rules.js",

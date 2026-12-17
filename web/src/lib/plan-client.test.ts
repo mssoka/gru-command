@@ -73,6 +73,8 @@ describe('PlanClient routes', () => {
       if (path.includes('/blueprint/')) return ok({ blueprint: { planId: plan.id, revision: Number(path.split('/').at(-1)), createdAt: 't', format: 1, body: '# Old' } });
       if (path.endsWith('/keep')) return ok({ mark: { kind: 'kept', key: 'speed', text: 'A minute.', markedAt: 't' } });
       if (path.endsWith('/star')) return ok({ mark: (call.body as { starred: boolean }).starred ? { kind: 'starred', key: 'expiry/x', text: 'Later.', markedAt: 't' } : null });
+      if (path.endsWith('/boards/board-layout/history')) return ok({ entries: [{ kind: 'approved', at: 't', approvalId: 'v1-x', optionId: 'list', note: null, says: 'A list' }] });
+      if (path.endsWith('/build/approve')) return ok({ approval: { approvalId: 'v1-x', planId: plan.id, revision: 1, sha256: 'a'.repeat(64), selected: ['shared-list'], moved: [], cancelled: [], blueprintFile: false, repo: 'pantry', after: null, approvedAt: 't' }, handedOver: [], cancelled: [], again: false, words: 'ok' });
       return ok({ error: 'not_found' }, 404);
     });
 
@@ -96,6 +98,11 @@ describe('PlanClient routes', () => {
     expect(await c.keep(plan.id, 'speed', 3)).toMatchObject({ kind: 'kept', key: 'speed' });
     expect(await c.star(plan.id, 'expiry/x', true)).toMatchObject({ kind: 'starred' });
     expect(await c.star(plan.id, 'expiry/x', false)).toBeNull();
+    expect(await c.boardHistory(plan.id, 'board-layout')).toEqual([{ kind: 'approved', at: 't', approvalId: 'v1-x', optionId: 'list', note: null, says: 'A list' }]);
+    expect((await c.approveBuild(plan.id, {
+      revision: 1, sha256: 'a'.repeat(64), selected: ['shared-list'], blueprintFile: false,
+      decision: { key: 'board-layout', optionId: 'list', note: 'Keep it simple.', cardRevision: 1 },
+    })).words).toBe('ok');
 
     const card = `/api/plans/${plan.id}/questions/data%20storage%2F1`;
     expect(calls.map((call) => [call.method, call.url.replace('https://gc.local:7777', ''), call.body])).toEqual([
@@ -118,6 +125,8 @@ describe('PlanClient routes', () => {
       ['POST', `/api/plans/${plan.id}/assumptions/speed/keep`, { revision: 3 }],
       ['POST', `/api/plans/${plan.id}/ideas/expiry%2Fx/star`, { starred: true }],
       ['POST', `/api/plans/${plan.id}/ideas/expiry%2Fx/star`, { starred: false }],
+      ['GET', `/api/plans/${plan.id}/boards/board-layout/history`, undefined],
+      ['POST', `/api/plans/${plan.id}/build/approve`, { surface: 'plan-room', revision: 1, sha256: 'a'.repeat(64), selected: ['shared-list'], blueprintFile: false, decision: { key: 'board-layout', optionId: 'list', note: 'Keep it simple.', cardRevision: 1 } }],
     ]);
     for (const call of calls) {
       expect(call.headers['authorization']).toBe('Bearer tok');
@@ -307,5 +316,14 @@ describe('PlanClient.stream', () => {
     const reading = c.stream(plan.id, () => {}, new AbortController().signal);
     pull.error(new Error('socket hang up'));
     expect(await reading.catch((caught: unknown) => caught)).toMatchObject({ code: 'plan_unreachable' });
+  });
+
+  it('refuses a malformed board history answer as plan_failed', async () => {
+    const { client: c } = client(() => ok({ entries: [{ kind: 'approved', at: 't', approvalId: 'v1-x', optionId: 'list', note: null, says: 'A list', extra: 1 }] }));
+    await expect(c.boardHistory(plan.id, 'board-layout')).rejects.toMatchObject({ code: 'plan_failed', message: 'GC sent a malformed board history.' });
+    const huge = client(() => ok({ entries: Array.from({ length: 21 }, () => ({ kind: 'approved', at: 't', approvalId: 'v1-x', optionId: 'list', note: null, says: 'A list' })) }));
+    await expect(huge.client.boardHistory(plan.id, 'board-layout')).rejects.toMatchObject({ code: 'plan_failed' });
+    const missing = client(() => ok({ entries: null }));
+    await expect(missing.client.boardHistory(plan.id, 'board-layout')).rejects.toMatchObject({ code: 'plan_failed' });
   });
 });

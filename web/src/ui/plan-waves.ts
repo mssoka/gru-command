@@ -877,7 +877,7 @@ class WavesView implements BlueprintPartHandle {
       text.append(el('b', '', words.lead), ' ', words.why);
       item.append(text);
       if (hold.reason === 'waiting' && card !== undefined) {
-        const answer = button('plan-flow__btn plan-flow__btn--2 plan-flow__btn--sm', 'Answer it', `answer:${hold.key}`);
+        const answer = button('plan-flow__btn plan-flow__btn--2 plan-flow__btn--sm', hold.board === true ? 'Open board' : 'Answer it', `answer:${hold.key}`);
         answer.addEventListener('click', () => this.view?.actions.openDeckAt(hold.key));
         item.append(answer);
       }
@@ -989,7 +989,8 @@ class WavesView implements BlueprintPartHandle {
       case 'build_held': {
         if (refusal.card === null) return null;
         const key = refusal.card;
-        const answer = button('plan-flow__btn plan-flow__btn--2 plan-flow__btn--sm', 'Answer it', 'refusal-answer');
+        const card = this.view?.questions.find((question) => question.key === key);
+        const answer = button('plan-flow__btn plan-flow__btn--2 plan-flow__btn--sm', card?.card.board !== undefined ? 'Open board' : 'Answer it', 'refusal-answer');
         answer.addEventListener('click', () => this.view?.actions.openDeckAt(key));
         return answer;
       }
