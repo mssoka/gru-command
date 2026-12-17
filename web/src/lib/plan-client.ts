@@ -27,6 +27,7 @@ import type {
 } from '../../../src/plans/blueprint-doc.js';
 import type { PlanFinding, PlanHelperRun } from '../../../src/plans/challenge.js';
 import type { PlanNote, PlanNotePart } from '../../../src/plans/notes.js';
+import type { PlanResearchRun, ResearchAbout, ResearchFound, ResearchResult } from '../../../src/plans/research.js';
 import type { PlanAnswerJson, PlanQuestionJson } from './plan-deck.js';
 
 export type {
@@ -84,6 +85,10 @@ export type PlanNoteJson = PlanNote;
 /** A Challenge run, its readers and their findings (src/plans/challenge.ts). */
 export type PlanHelperRunJson = PlanHelperRun;
 export type PlanFindingJson = PlanFinding;
+/** A Research run, the pages it read and what it found (src/plans/research.ts). */
+export type PlanResearchRunJson = PlanResearchRun;
+export type { ResearchAbout, ResearchFound, ResearchResult };
+export type ResearchAboutJson = ResearchAbout;
 /** Where a new note goes: a part of the latest version, the words in it
  * (and which time they show) or the part as a whole, and that version. */
 export interface PlanNoteOnJson {
@@ -122,6 +127,13 @@ export interface PlanViewJson {
   readonly unreadableNotes: number;
   /** Challenge runs left out the same way. */
   readonly unreadableHelpers: number;
+  /** The Research runs the owner asked for, oldest first. */
+  readonly research: readonly PlanResearchRunJson[];
+  /** Research runs left out the same way. */
+  readonly unreadableResearch: number;
+  /** Whether this GC's runtime can search the web for Research (Claude Code)
+   * or only read pages the owner or it can name (Pi). */
+  readonly researchSearch: boolean;
 }
 
 export interface PlanMessageJson {
@@ -321,6 +333,24 @@ export class PlanClient {
    * longer has its part, `notes_full` when the tray is full. */
   sortFinding(planId: string, finding: string, how: 'note' | 'dropped'): Promise<{ readonly run: PlanHelperRunJson; readonly note: PlanNoteJson | null }> {
     return this.request('POST', `/${encodeURIComponent(planId)}/findings/${encodeURIComponent(finding)}/sort`, { how });
+  }
+
+  /** Ask Research a question about a waiting card, an assumption or words
+   * of the latest version; the question goes out as it is. */
+  async research(planId: string, question: string, about: ResearchAbout): Promise<PlanResearchRunJson> {
+    return (await this.request<{ run: PlanResearchRunJson }>('POST', `/${encodeURIComponent(planId)}/research`, { question, about })).run;
+  }
+
+  /** Stop a Research run still waiting or reading; one that ended keeps its
+   * result (`helper_ended` once it is no longer reading). */
+  async stopResearch(planId: string, run: string): Promise<PlanResearchRunJson> {
+    return (await this.request<{ run: PlanResearchRunJson }>('POST', `/${encodeURIComponent(planId)}/helpers/${encodeURIComponent(run)}/stop`, {})).run;
+  }
+
+  /** Sort a Research result: `note` sends it on to Margo as a note in the
+   * tray, `dropped` puts it away. */
+  sortResearch(planId: string, run: string, how: 'note' | 'dropped'): Promise<{ readonly run: PlanResearchRunJson; readonly note: PlanNoteJson | null }> {
+    return this.request('POST', `/${encodeURIComponent(planId)}/research/${encodeURIComponent(run)}/sort`, { how });
   }
 
   /** Run a turn for every message still owed (`nothing_owed` if none is). */

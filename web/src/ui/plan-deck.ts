@@ -91,6 +91,9 @@ export interface PlanDeckOptions {
   onPark(question: PlanQuestionJson): Promise<void>;
   /** Send the owner's words to Margo as a message with this card's key. */
   onAsk(question: PlanQuestionJson, text: string): Promise<void>;
+  /** Ask Research about this waiting card: the page puts the question
+   * before the owner and sends only words they pressed for. */
+  onResearch?(question: PlanQuestionJson): void;
   onClose(): void;
 }
 
@@ -451,6 +454,14 @@ class PlanDeck implements PlanDeckHandle {
         const park = button('plan-deck__btn plan-deck__btn--quiet', 'Park it');
         park.addEventListener('click', () => void this.park());
         actions.push(park);
+        if (this.options.onResearch !== undefined) {
+          const research = button('plan-deck__btn plan-deck__btn--quiet plan-deck__research', 'Research this');
+          research.addEventListener('click', () => {
+            if (this.blocked()) return;
+            this.options.onResearch?.(question);
+          });
+          actions.push(research);
+        }
       }
     }
 
