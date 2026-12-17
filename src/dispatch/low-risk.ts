@@ -22,10 +22,14 @@ import {
 } from './review-source.js';
 
 /**
- * Low-risk changes (issue #702): the service decides, in code, from two
- * commits, whether a pull request only changes documentation or tests.
- * Nothing a model says enters the judgement, and every doubt answers "not
- * low-risk": a wrong automatic merge is far worse than a missed one.
+ * Low-risk changes (issues #702 and #711): the service decides, in code,
+ * from two commits, whether a pull request changes only documentation,
+ * tests, or wording (changed sentences inside quoted code strings). The
+ * wording check is only a mechanical FIRST FILTER; a wording change merges
+ * only when Perkins's verdict lists the same changed strings and confirms
+ * each is only shown to people (see auto-merge.ts). Every doubt answers
+ * "not low-risk" or waits for the owner: a wrong automatic merge is far
+ * worse than a missed one.
  *
  * The change is the two trees `base..head`, where `base` is the one merge
  * base of the pull request's head with its target branch: exactly what a
@@ -39,12 +43,12 @@ import {
  *
  * GC works on repositories in any language, so no rule assumes one: each
  * rule is a fixed list across many languages, and anything it does not
- * know is not low-risk. Text inside code is not a class: a
- * character test cannot tell text shown to people from a query, a
- * comparison, a key or an instruction to a model.
+ * know is not low-risk. A character test cannot tell text shown to people
+ * from a query, a comparison, a key or an instruction to a model, which is
+ * why wording is never accepted on the mechanical check alone.
  */
 
-export const LOW_RISK_CLASSES = ['documentation', 'test'] as const;
+export const LOW_RISK_CLASSES = ['documentation', 'test', 'wording'] as const;
 export type LowRiskClass = (typeof LOW_RISK_CLASSES)[number];
 
 /** Why a change is not low-risk. The first group is about the commits and
@@ -78,6 +82,13 @@ export type LowRiskRefusal =
   | 'test_unreadable'
   | 'instruction_imports_unreadable'
   | 'code_changed'
+  | 'wording_unreadable'
+  | 'wording_lines_added_or_removed'
+  | 'wording_code_changed'
+  | 'wording_not_text'
+  | 'wording_text_elsewhere'
+  | 'wording_too_many'
+  | 'wording_too_large'
   | 'documentation_format'
   | 'documentation_unreadable'
   | 'documentation_html'
@@ -113,16 +124,34 @@ export const LOW_RISK_REFUSAL_TEXT: Readonly<Record<LowRiskRefusal, string>> = {
   test_unreadable: 'GC could not read a changed test file',
   instruction_imports_unreadable: 'GC could not read which files the agent instruction files import',
   code_changed: 'it changes code',
+  wording_unreadable: 'GC could not read a changed source file for wording',
+  wording_lines_added_or_removed: 'it adds or removes lines in a source file',
+  wording_code_changed: 'it changes code outside the quoted text',
+  wording_not_text: 'a changed string is not a plain sentence people read',
+  wording_text_elsewhere: 'the old text still appears elsewhere in the repository',
+  wording_too_many: 'it rewords too many strings for one confirmation',
+  wording_too_large: 'a changed string is too long for the confirmation',
   documentation_format: 'it changes a document in a format GC does not check (only Markdown, plain text and pictures count)',
   documentation_unreadable: 'GC could not read a changed document',
   documentation_html: 'it changes a page with HTML in it',
   documentation_active_content: 'a changed document gains front matter, an expression, a directive, an include, a script link or an import, or is a page whose code blocks may run',
-  outside_classes: 'it changes more than documentation or tests',
+  outside_classes: 'it changes more than documentation, tests or wording',
 };
 
 export interface LowRiskFile {
   readonly path: string;
   readonly class: LowRiskClass;
+}
+
+/** One changed quoted string the mechanical first filter found. The same
+ * exact entries must appear in Perkins's `human_text` confirmation before
+ * GC merges a wording change (#711). */
+export interface WordingChange {
+  readonly path: string;
+  /** 1-based line in both sides (wording requires the same line count). */
+  readonly line: number;
+  readonly before: string;
+  readonly after: string;
 }
 
 export type LowRiskJudgement =
@@ -131,6 +160,9 @@ export type LowRiskJudgement =
     readonly base: string;
     readonly head: string;
     readonly files: readonly LowRiskFile[];
+    /** Changed quoted strings the first filter found; empty for a change
+     * with no wording files. */
+    readonly wording?: readonly WordingChange[];
     /** The manifest blob whose `[review] docs` was read; null when none. */
     readonly manifestBlob: string | null;
   }
@@ -156,6 +188,14 @@ export interface LowRiskInput {
 /** A changed text document larger than this is never read, and waits. */
 export const DOCUMENT_READ_MAX_BYTES = 256 * 1024;
 
+/** A source file larger than this is never read for wording, and waits. */
+export const WORDING_FILE_MAX_BYTES = DOCUMENT_READ_MAX_BYTES;
+/** How many changed strings one wording change may carry, so the verdict
+ * list and its git search stay bounded. */
+export const WORDING_MAX_CHANGES = 100;
+/** Longest changed string accepted for wording confirmation. */
+export const WORDING_MAX_STRING_BYTES = 4_000;
+
 // ------------------------------------------------------------------
 // File-name rules, across languages
 // ------------------------------------------------------------------
@@ -177,6 +217,17 @@ export const CODE_EXTENSIONS: ReadonlySet<string> = new Set([
   ...TEST_SOURCE_EXTENSIONS,
   'sh', 'bash', 'zsh', 'fish', 'ksh', 'csh', 'tcsh', 'ps1', 'psm1', 'psd1', 'bat', 'cmd', 'vbs', 'applescript',
   'pl', 'pm', 'tcl', 'awk', 'sql', 'kts', 'gradle', 'bzl', 'cmake', 'mk', 'nix', 'vue', 'svelte', 'astro', 'wasm',
+]);
+
+/** Source files whose quoted strings the wording first filter can lex:
+ * `"…"` and `'…'` are strings there. Left out on purpose: languages where
+ * `'` is an operator or a symbol (Lisp family, MATLAB/Objective-C `.m`,
+ * Visual Basic comments) or a quoted atom (Erlang), and build-script
+ * languages (Groovy, Kotlin script). */
+export const WORDING_EXTENSIONS: ReadonlySet<string> = new Set([
+  'c', 'h', 'cc', 'cpp', 'cxx', 'hpp', 'hh', 'hxx', 'cs', 'fs', 'java', 'kt', 'scala', 'swift',
+  'go', 'rs', 'py', 'pyi', 'rb', 'php', 'js', 'jsx', 'mjs', 'cjs', 'ts', 'tsx', 'mts', 'cts',
+  'dart', 'ex', 'exs', 'gleam', 'hs', 'ml', 'mli', 'lua', 'r', 'jl', 'zig', 'nim', 'cr', 'elm',
 ]);
 
 /** The documents and pictures that can count as documentation: Markdown,
@@ -661,6 +712,152 @@ export function instructionImportsAt(read: CarryRead, commit: string, check: () 
 }
 
 // ------------------------------------------------------------------
+// Wording: only text people read moved (mechanical first filter, #711)
+// ------------------------------------------------------------------
+
+interface LexedString {
+  readonly quote: '"' | "'";
+  readonly text: string;
+  /** The opening quote follows a letter, a digit or a sigil (`f"`, `b"`,
+   * `r"`, `@"`, `$"`, `:"`): a prefix that can make it a format, a byte
+   * string, a pattern or a symbol. Such a string never counts as wording. */
+  readonly prefixed: boolean;
+}
+
+interface LexedLine {
+  /** The text outside strings, split at each string. */
+  readonly outside: readonly string[];
+  readonly strings: readonly LexedString[];
+}
+
+const WORD_CHAR = /[\p{L}\p{N}_]/u;
+/** What may stand right before an opening quote of a string that can be
+ * wording: the line's start, a space, an opening bracket, `,`, `=` or `+`. */
+const PLAIN_BEFORE_QUOTE = /[\s([{,=+]/u;
+
+/**
+ * One line lexed on its own, from its start, with one generic lexer:
+ * `"…"` and `'…'` with backslash escapes. A `'` after a letter or digit is
+ * not a quote (an apostrophe, a prime, a lifetime). Null when a quote does
+ * not close on the line, or a `'` string touches a letter or digit outside:
+ * the line cannot be read, so it is not wording.
+ */
+export function lexLine(line: string): LexedLine | null {
+  const outside: string[] = [];
+  const strings: LexedString[] = [];
+  let segment = '';
+  let index = 0;
+  while (index < line.length) {
+    const char = line[index]!;
+    const before = index === 0 ? '' : line[index - 1]!;
+    if (char !== '"' && char !== "'") {
+      segment += char;
+      index += 1;
+      continue;
+    }
+    if (char === "'" && before !== '' && WORD_CHAR.test(before)) {
+      segment += char;
+      index += 1;
+      continue;
+    }
+    let close = index + 1;
+    while (close < line.length && line[close] !== char) close += line[close] === '\\' ? 2 : 1;
+    if (close >= line.length) return null;
+    const after = line[close + 1] ?? '';
+    if (char === "'" && after !== '' && WORD_CHAR.test(after)) return null;
+    outside.push(segment);
+    segment = '';
+    strings.push({
+      quote: char,
+      text: line.slice(index + 1, close),
+      prefixed: (before !== '' && !PLAIN_BEFORE_QUOTE.test(before)) || (after !== '' && WORD_CHAR.test(after)),
+    });
+    index = close + 1;
+  }
+  outside.push(segment);
+  return { outside, strings };
+}
+
+/** Letters, marks, digits, spaces and plain sentence punctuation; nothing a
+ * format, a path, a URL, a query, a pattern or a command needs. */
+const TEXT_CHARS = /^[\p{L}\p{M}\p{Nd} .,!?'"’‘“”\-–—…:]+$/u;
+const SENTENCE_START = /^[\p{Lu}\p{Lt}\p{Lo}]/u;
+const SENTENCE_END = /[.!?…]$/u;
+
+/**
+ * Whether a string's contents read as a sentence a person reads: only the
+ * characters above, a `:` only before a space, no space at either end, at
+ * least two words, starting with a capital letter (or a letter of a script
+ * without case) and ending with `.`, `!`, `?` or `…`. Every language's
+ * interpolation marker (`$`, `{}`, `%`, `#{`, `@`, `\(`) and every escape
+ * falls outside, and so do keys (`save_button`), commands (`vitest run`),
+ * queries without end punctuation and URLs.
+ */
+export function readsAsText(text: string): boolean {
+  if (!TEXT_CHARS.test(text) || text !== text.trim() || /:(?! )/u.test(text)) return false;
+  if (!SENTENCE_START.test(text) || !SENTENCE_END.test(text)) return false;
+  return text.split(/\s+/u).filter((word) => /\p{L}/u.test(word)).length >= 2;
+}
+
+/** The string pairs one changed line pair moved, or null when anything
+ * outside a string moved, or a moved string does not read as text on both
+ * sides. */
+function movedText(oldLine: string, newLine: string): readonly { readonly before: string; readonly after: string }[] | 'code' | 'not_text' {
+  const before = lexLine(oldLine);
+  const after = lexLine(newLine);
+  if (before === null || after === null) return 'code';
+  if (before.strings.length !== after.strings.length || before.outside.some((text, index) => text !== after.outside[index])) return 'code';
+  const moved: { before: string; after: string }[] = [];
+  for (const [index, old] of before.strings.entries()) {
+    const now = after.strings[index]!;
+    if (old.quote !== now.quote || old.prefixed !== now.prefixed) return 'code';
+    if (old.text === now.text) continue;
+    if (old.prefixed || !readsAsText(old.text) || !readsAsText(now.text)) return 'not_text';
+    moved.push({ before: old.text, after: now.text });
+  }
+  return moved.length === 0 ? 'code' : moved;
+}
+
+/** The changed strings a modified source file's wording change replaced, or
+ * why it is not a wording change. */
+function wordingChange(read: CarryRead, base: string, head: string, path: string, check: () => void): readonly WordingChange[] | LowRiskRefusal {
+  const before = readText(read, base, path);
+  const after = readText(read, head, path);
+  if (before === null || after === null) return 'wording_unreadable';
+  const oldLines = before.split('\n');
+  const newLines = after.split('\n');
+  if (oldLines.length !== newLines.length) return 'wording_lines_added_or_removed';
+  const changes: WordingChange[] = [];
+  for (const [index, oldLine] of oldLines.entries()) {
+    check();
+    const newLine = newLines[index]!;
+    if (oldLine === newLine) continue;
+    const moved = movedText(oldLine, newLine);
+    if (moved === 'code') return 'wording_code_changed';
+    if (moved === 'not_text') return 'wording_not_text';
+    for (const pair of moved) {
+      if (Buffer.byteLength(pair.before, 'utf8') > WORDING_MAX_STRING_BYTES || Buffer.byteLength(pair.after, 'utf8') > WORDING_MAX_STRING_BYTES) return 'wording_too_large';
+      changes.push({ path, line: index + 1, before: pair.before, after: pair.after });
+    }
+  }
+  if (changes.length === 0) return 'wording_code_changed';
+  if (changes.length > WORDING_MAX_CHANGES) return 'wording_too_many';
+  return changes;
+}
+
+/** Whether any of `texts` still occurs anywhere in `head`'s tree: a text
+ * also matched or used as a key elsewhere waits for the owner. Null when
+ * git cannot say. */
+function occursAt(read: CarryRead, head: string, texts: readonly string[]): { readonly found: boolean; readonly path: string | null } | null {
+  const unique = [...new Set(texts)];
+  const result = read(['grep', '-F', '-I', '-l', '-z', '--no-color', '--no-textconv', ...unique.flatMap((text) => ['-e', text]), head, '--']);
+  if (result.status === 1 && !result.overflow) return { found: false, path: null };
+  if (result.status !== 0) return null;
+  const [first] = result.stdout.toString('utf-8').split('\0');
+  return { found: true, path: first === undefined || first === '' ? null : first.slice(head.length + 1) };
+}
+
+// ------------------------------------------------------------------
 // The judgement
 // ------------------------------------------------------------------
 
@@ -683,7 +880,7 @@ function oneMergeBase(read: CarryRead, base: string, head: string, target: strin
   return sole === base ? true : 'merge_base_differs';
 }
 
-function fileClass(record: CoverageDiffRecord, isDocs: (path: string) => boolean): LowRiskClass | LowRiskRefusal {
+function fileClass(record: CoverageDiffRecord, isDocs: (path: string) => boolean): 'documentation' | 'test' | 'wording-candidate' | LowRiskRefusal {
   if (record.status === 'D') return 'file_deleted';
   if (isHiddenPath(record.path)) return 'hidden_path';
   if (isAgentInstructionFile(record.path)) return 'instruction_file';
@@ -692,6 +889,7 @@ function fileClass(record: CoverageDiffRecord, isDocs: (path: string) => boolean
   const test = testStanding(record.path);
   if (test !== null) return test;
   const extension = extensionOf(baseName(record.path));
+  if (record.status === 'M' && WORDING_EXTENSIONS.has(extension)) return 'wording-candidate';
   if (CODE_EXTENSIONS.has(extension)) return 'code_changed';
   if (!isDocs(record.path)) return 'outside_classes';
   return DOCUMENT_EXTENSIONS.has(extension) ? 'documentation' : 'documentation_format';
@@ -722,9 +920,17 @@ function judge(read: CarryRead, input: LowRiskInput, deadline: CarryDeadline): L
   const globs = rules.review.docs.map(compileCaptureGlob);
   const isDocs = (path: string): boolean => globs.length > 0 && isDocumentation(globs, path, deadline.check);
   const files: LowRiskFile[] = [];
+  const wording: WordingChange[] = [];
   for (const record of delta) {
     deadline.check();
     const judged = fileClass(record, isDocs);
+    if (judged === 'wording-candidate') {
+      const changed = wordingChange(read, base, head, record.path, deadline.check);
+      if (typeof changed === 'string') return refuse(changed, record.path);
+      wording.push(...changed);
+      files.push({ path: record.path, class: 'wording' });
+      continue;
+    }
     if (judged !== 'documentation' && judged !== 'test') return refuse(judged, record.path);
     const extension = extensionOf(baseName(record.path));
     if (judged === 'test' && extension === 'go') {
@@ -749,7 +955,12 @@ function judge(read: CarryRead, input: LowRiskInput, deadline: CarryDeadline): L
   if (imported === null) return refuse('instruction_imports_unreadable');
   const instruction = files.find((file) => imported.has(foldedPath(file.path)));
   if (instruction !== undefined) return refuse('instruction_file', instruction.path);
-  return { lowRisk: true, base, head, files, manifestBlob: rules.manifestBlob };
+  if (wording.length > 0) {
+    const elsewhere = occursAt(read, head, wording.map((change) => change.before));
+    if (elsewhere === null) return refuse('wording_unreadable');
+    if (elsewhere.found) return refuse('wording_text_elsewhere', elsewhere.path);
+  }
+  return { lowRisk: true, base, head, files, wording, manifestBlob: rules.manifestBlob };
 }
 
 /**
@@ -771,7 +982,7 @@ export function classifyLowRiskChange(input: LowRiskInput): LowRiskJudgement {
 
 /** Counts of a low-risk change's files per class, for records and notices. */
 export function classCounts(files: readonly LowRiskFile[]): Readonly<Record<LowRiskClass, number>> {
-  const counts = { documentation: 0, test: 0 };
+  const counts = { documentation: 0, test: 0, wording: 0 };
   for (const file of files) counts[file.class] += 1;
   return counts;
 }
