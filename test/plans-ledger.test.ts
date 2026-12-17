@@ -173,6 +173,9 @@ describe('plans: the plan and its Blueprint', () => {
       ['must not contain control or text-direction characters', `del${String.fromCharCode(0x7f)}`],
       ['must not contain control or text-direction characters', 'bare\rreturn'],
       ['has a text-direction control (U+202E): invisible and text-direction characters change what the owner reads, so leave it out', `flipped${String.fromCodePoint(0x202e)}text`],
+      ['has a combining grapheme joiner (U+034F): invisible and text-direction characters change what the owner reads, so leave it out', 'word\u034fword'],
+      ['has a Hangul filler (U+3164): invisible and text-direction characters change what the owner reads, so leave it out', 'word\u3164word'],
+      ['has a blank Braille pattern (U+2800): invisible and text-direction characters change what the owner reads, so leave it out', 'word\u2800word'],
     ];
     for (const [detail, what] of sections) {
       expect(problems(() => ledger.recordPlanBlueprint(id, { document: doc(what as string) }))).toEqual([{ path: 'document.sections.what', detail }]);

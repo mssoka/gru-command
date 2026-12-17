@@ -154,8 +154,9 @@ describe('challenge: who reads', () => {
       problem('a\u0085b'), problem('a\u009bb'), problem('a\u007fb'),
       problem('safe ‮etirw ot gnirts'), problem('a⁦b'), problem('a​b'), problem('a﻿b'), problem('a\u{E0041}b'),
       problem('́́'),
-      // The second look's L1: letters that draw as nothing.
-      problem('\u3164'), problem('\u115f\u1160'), problem('\uffa0 \u2800'), problem('\u2800\u034f'),
+      // The second look's L1: letters that draw as nothing, alone or inside words.
+      problem('\u3164'), problem('\u115f\u1160'), problem('\u1160'), problem('\uffa0 \u2800'), problem('\u2800\u034f'),
+      problem('a\u034fb'), problem('a\u3164b'), problem('a\u2800b'),
     ]).toEqual([
       separators, separators, separators, separators,
       'finding 1: says has a text-direction control (U+202E): invisible and text-direction characters change what the owner reads, so leave it out',
@@ -164,10 +165,14 @@ describe('challenge: who reads', () => {
       'finding 1: says has a zero-width no-break space (U+FEFF): invisible and text-direction characters change what the owner reads, so leave it out',
       'finding 1: says has an invisible character (U+E0041): invisible and text-direction characters change what the owner reads, so leave it out',
       'finding 1: says must have words the owner can see',
-      'finding 1: says must have words the owner can see',
-      'finding 1: says must have words the owner can see',
-      'finding 1: says must have words the owner can see',
-      'finding 1: says must have words the owner can see',
+      'finding 1: says has a Hangul filler (U+3164): invisible and text-direction characters change what the owner reads, so leave it out',
+      'finding 1: says has a Hangul filler (U+115F): invisible and text-direction characters change what the owner reads, so leave it out',
+      'finding 1: says has a Hangul filler (U+1160): invisible and text-direction characters change what the owner reads, so leave it out',
+      'finding 1: says has a Hangul filler (U+FFA0): invisible and text-direction characters change what the owner reads, so leave it out',
+      'finding 1: says has a blank Braille pattern (U+2800): invisible and text-direction characters change what the owner reads, so leave it out',
+      'finding 1: says has a combining grapheme joiner (U+034F): invisible and text-direction characters change what the owner reads, so leave it out',
+      'finding 1: says has a Hangul filler (U+3164): invisible and text-direction characters change what the owner reads, so leave it out',
+      'finding 1: says has a blank Braille pattern (U+2800): invisible and text-direction characters change what the owner reads, so leave it out',
     ]);
     // As for Margo: a soft hyphen is taken out, CRLF is a line break, a joiner in an emoji stays.
     expect(says('Two­ lists?\r\nOr one.\u{1F469}‍\u{1F373}')).toEqual({ ok: true, findings: [finding(onWords(null, 'section', 'who'), 'Two lists?\nOr one.\u{1F469}‍\u{1F373}', 'look')] });
