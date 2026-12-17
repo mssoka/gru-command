@@ -509,7 +509,7 @@ const PINS: Record<string, number> = {
   'thread-capture.test.ts': 3,
   'thread-capture-real.test.ts': 1,
   'tool-call-policy.test.ts': 12,
-  'verification-capture.test.ts': 54,
+  'verification-capture.test.ts': 56,
 
 };
 
