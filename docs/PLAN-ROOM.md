@@ -926,7 +926,8 @@ reduced motion are as in "How it works". The mock (`web/mock/plans.ts`)
 answers `GET /build` and approve as GC does, by the same rules and in the
 route's words (a bad body, a repeat, a stale press), with test controls under
 `/__plan-build-*` for repositories, statuses, handovers, dropped heists,
-limits and refusals, and `/__plan-new-repo` (`slow`, `ci=off`),
+limits, refusals and the set-up card's CI reason (`/__plan-build-ci?reason=`),
+and `/__plan-new-repo` (`slow`, `ci=off`),
 `/__plan-new-repo-fail` and `/__plan-new-repo-taken` for a plan without a
 repository. It refuses a status no build can be in (409, with
 why): only a heist whose prerequisites are all merged has started or
@@ -2023,12 +2024,16 @@ spending limit needs raising) and GitLab's job `failure_reason`
 (`ci_quota_exceeded`, `user_not_verified` or
 `identity_verification_required`, `no_matching_runner` or
 `runner_unsupported`). The GitHub poll reads the annotation of a failed
-check run that carries annotations; the GitLab poll reads the failed
-pipeline's jobs. After ten minutes with no CI observation at all, the
-card says "CI hasn't run on mona/pantry-pal's pull request yet: check the
-repository's CI settings in GitHub, then run the workflow again." The
-host's reason wins over the setting read when GC made the repository, and
-that setting wins over the ten-minute note.
+check run that carries annotations (bounded and control-free, and read
+again only when its count changes); the GitLab poll reads the failed
+pipeline's jobs once and keeps their reasons while the pipeline id and
+status stay the same. The note stops once the set-up is merged, and a
+later GitLab read failure leaves the last observation's reason standing.
+After ten minutes with no CI observation at all, the card says "CI hasn't
+run on mona/pantry-pal's pull request yet: check the repository's CI
+settings in GitHub, then run the workflow again." The host's reason wins
+over the setting read when GC made the repository, and that setting wins
+over the ten-minute note.
 
 **A failure** is one plain line that says what the owner can do, or whom
 to ask: a command to run, a setting on the host, another name, or, when GC

@@ -256,6 +256,35 @@ describe('the mock planner (#693)', () => {
     expect(listPlanSummaries().find((plan) => plan.id === planId)?.build).toMatchObject({ started: true });
   });
 
+  it('serves the host reason a set-up CI job never started, and hides it once the set-up is merged', async () => {
+    await call('POST', '/__plan-new-repo?slow=0');
+    const planId = await startPlan();
+    const turn = async (text: string): Promise<void> => {
+      await call('POST', `/api/plans/${planId}/messages`, { text });
+      await expect.poll(async () => (await call<Conversation>('GET', `/api/plans/${planId}/messages`)).turn.state, { timeout: 5_000 }).toBe('idle');
+    };
+    await turn('A household app.');
+    await turn('Go on.');
+    for (const key of ['data-storage', 'sign-in']) await call('POST', `/api/plans/${planId}/questions/${key}/answer`, { answer: { kind: 'your-call' }, cardRevision: 1 });
+    await turn('Yes, I agree.');
+    const before = await call<{ build: { revision: number; sha256: string } }>('GET', `/api/plans/${planId}/build`);
+    await call('POST', `/api/plans/${planId}/build/approve`, {
+      surface: 'plan-room', revision: before.build.revision, sha256: before.build.sha256,
+      selected: ['set-up', 'shared-list', 'barcode-scanning', 'quick-add', 'live-updates', 'offline-ticks'], blueprintFile: true,
+      repository: { name: 'pantry-pal', host: 'github.com' },
+    });
+    type Status = { heists: readonly { key: string; state: string; ciNote?: string | null }[] };
+    const note = async (): Promise<string | null | undefined> => {
+      const view = await call<{ build: { status?: Status } }>('GET', `/api/plans/${planId}/build`);
+      return view.build.status?.heists.find((heist) => heist.key === 'set-up')?.ciNote;
+    };
+    expect(await note()).toBeUndefined();
+    await call('POST', '/__plan-build-ci?reason=billing');
+    expect(await note()).toContain('GitHub didn\'t start the job for mona/pantry-pal');
+    await call('POST', '/__plan-build-state?key=set-up&state=merged');
+    expect(await note()).toBeUndefined();
+  });
+
   it('approves as GC\'s route does: only from the Plan page, the body exact, each heist once, the copy once, and says how each heist stands after', async () => {
     type Build = { revision: number; sha256: string; heists: readonly { key: string; handover: string }[]; blueprintFile: { path: string; current: boolean }; mergedBy: string; status?: { heists: readonly { words: string }[]; summary: { approvable: boolean } } };
     const read = async (): Promise<Build> => (await call<{ build: Build }>('GET', `/api/plans/${planId}/build`)).build;

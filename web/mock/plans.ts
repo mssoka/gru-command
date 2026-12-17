@@ -183,6 +183,8 @@ let refuseNext: string | null = null;
 let newRepo: { slowMs: number; fail: { step: PlanRepoStep; words: string } | null; readonly taken: Set<string>; readonly ciOff: boolean; noWorkflow: boolean } | null = null;
 /** Who merges the pull requests in the build's repository, as the test sets it. */
 let buildMergedBy: 'owner' | 'gc' = 'owner';
+/** The host reason a set-up CI job never started, as `/__plan-build-ci` sets it. */
+let buildCiReason: 'billing' | 'minutes' | 'identity' | 'no-runner' | null = null;
 /** The test's word for how a heist stands, over what the approvals say. */
 const buildHandovers = new Map<string, PlanHandover>();
 /** Heists the test says a newer version dropped, on every plan. */
@@ -1372,10 +1374,14 @@ function movedWords(state: HeistState, revision: number): string {
 function buildStatus(entry: MockPlan, doc: Doc): BuildStatus {
   const titles = new Map(doc.build.heists.map((heist) => [heist.key, heist.title]));
   const states = heistStates(entry, doc);
+  const created = entry.repository?.created ?? null;
   const heists: HeistStatus[] = doc.build.heists.map((heist, index) => {
     const state = states.get(heist.key)!;
     const approvedAs = entry.handed.get(heist.key)?.revision ?? latestOf(entry);
     const waitingOn = heist.after.map((key) => ({ key, title: titles.get(key)!, state: states.get(key)! }));
+    const note = state !== 'merged' && buildCiReason !== null && heist.key === 'set-up' && created !== null
+      ? mockCiNote(buildCiReason, `${MOCK_ACCOUNT}/${created.name}`)
+      : null;
     return {
       key: heist.key,
       state,
@@ -1389,6 +1395,7 @@ function buildStatus(entry: MockPlan, doc: Doc): BuildStatus {
       prUrl: PR_STATES.has(state) ? `https://example.com/pantry-pal/pull/${index + 1}` : null,
       revision: state === 'planned' ? null : approvedAs,
       changed: changedWords(entry, heist, state, approvedAs),
+      ...(note === null ? {} : { ciNote: note }),
     };
   });
   // Dropped heists come after the plan's, as GC's status function puts them.
@@ -1570,6 +1577,21 @@ function buildView(entry: MockPlan): PlanBuildJson {
 // ---------------------------------------------------------------------
 
 const MOCK_ACCOUNT = 'mona';
+
+/** The host's reason a set-up CI job never started, in GC's GitHub words. */
+function mockCiNote(reason: 'billing' | 'minutes' | 'identity' | 'no-runner', full: string): string {
+  const cannot = "so the set-up heist's CI can't run";
+  switch (reason) {
+    case 'billing':
+      return `GitHub didn't start the job for ${full}: the account's payments failed or its spending limit needs raising, ${cannot}. In GitHub, open Settings → Billing and plans and fix the payment or raise the spending limit, then run the workflow again.`;
+    case 'minutes':
+      return `GitHub didn't start the job for ${full}: the account has used its Actions minutes or reached its usage limit, ${cannot}. In GitHub, open Settings → Billing and plans to add minutes or raise the spending limit, then run the workflow again.`;
+    case 'identity':
+      return `GitHub didn't start the job for ${full}: the account still has to verify its identity (or add a payment method), ${cannot}. In GitHub, follow the verification banner or open Settings → Billing and plans and verify the account, then run the workflow again.`;
+    case 'no-runner':
+      return `GitHub didn't start the job for ${full}: no runner is available for it, ${cannot}. In GitHub, check the repository's runner settings (Settings → Actions → Runners), then run the workflow again.`;
+  }
+}
 
 function repositoryOf(entry: MockPlan): NonNullable<MockPlan['repository']> {
   const suggested = entry.record.name.toLowerCase().replace(/[^a-z0-9]+/gu, '-').replace(/^-+|-+$/gu, '').slice(0, 64) || 'new-project';
@@ -1880,9 +1902,10 @@ export function handlePlanRequest(req: IncomingMessage, res: ServerResponse, url
  * approval is refused so), `/__plan-build-handover?key=&handover=` (how a
  * heist stands against what was handed over), `/__plan-build-drop?key=&title=&started=1`
  * (a heist a newer version dropped), `/__plan-build-limit?kind=&heists=a,b`
- * (what is too large) and `/__plan-build-merged-by?who=owner|gc` (who
- * merges the pull requests); Challenge's controls hold and release its
- * readers or stop the next ones at a limit. */
+ * (what is too large), `/__plan-build-merged-by?who=owner|gc` (who
+ * merges the pull requests) and `/__plan-build-ci?reason=billing|minutes|identity|no-runner`
+ * (the host reason the set-up heist's CI never started); Challenge's
+ * controls hold and release its readers or stop the next ones at a limit. */
 export function planControl(path: string, query: URLSearchParams = new URLSearchParams()): boolean {
   // New-repository mode: `/__plan-new-repo?slow=ms` turns it on;
   // `/__plan-new-repo-fail?step=&words=` fails the next try at that step;
@@ -1947,6 +1970,13 @@ export function planControl(path: string, query: URLSearchParams = new URLSearch
     const who = query.get('who');
     if (who !== 'owner' && who !== 'gc') return false;
     buildMergedBy = who;
+    for (const entry of plans.values()) emit(entry, { type: 'plan' });
+    return true;
+  }
+  if (path === '/__plan-build-ci') {
+    const reason = query.get('reason');
+    if (reason !== 'billing' && reason !== 'minutes' && reason !== 'identity' && reason !== 'no-runner') return false;
+    buildCiReason = reason;
     for (const entry of plans.values()) emit(entry, { type: 'plan' });
     return true;
   }
@@ -2232,6 +2262,7 @@ export function resetPlans(): void {
   buildLimits.length = 0;
   newRepo = null;
   buildMergedBy = 'owner';
+  buildCiReason = null;
   challengeHold?.release();
   challengeHold = null;
   nextEnd = 'found';
