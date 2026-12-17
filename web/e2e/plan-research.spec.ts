@@ -265,13 +265,29 @@ test('a finished result on an archived plan stays read-only, and ordinary plan w
   await shot(page, testInfo, '1440-light-8-archived');
 });
 
-test('at 200% zoom the running chip and the result head stay clear of the top bar', async ({ page }, testInfo) => {
+test('at 200% zoom the waiting chip, reading chip and result head stay clear of the top bar', async ({ page }, testInfo) => {
   await page.setViewportSize({ width: 720, height: 450 });
   await planWithBlueprint(page);
-  await page.evaluate(() => window.scrollTo(0, 200));
   await openResearchFromCard(page);
-  await control(page, '/__plan-research-hold');
+  await page.waitForTimeout(200);
+  // Keep the run waiting until the two-row waiting chip has settled, then
+  // release it to the shorter one-row reading chip without a new reveal.
+  await control(page, '/__plan-research-wait');
   await page.locator('.plan-research__start').click();
+  await expect(page.locator('.plan-research__chip')).toHaveText("Research waits for its turn behind Perkins's reviews");
+  // Put the two-row waiting head just clear of the bar: when the chip
+  // shortens and the header wraps back to one row, the head moves up by a
+  // row (about 34px) unless the page reveals it again.
+  await page.evaluate(() => {
+    const bar = document.querySelector<HTMLElement>('.command-bar')?.getBoundingClientRect().bottom ?? 0;
+    const head = document.querySelector<HTMLElement>('#plan-research-head')!.getBoundingClientRect();
+    window.scrollBy(0, head.top - (bar + 12 + 8));
+  });
+  await expect.poll(async () => (await clearOfBar(page, '#plan-research-head')).clear).toBe(true);
+  await shot(page, testInfo, '720x450-light-0-waiting');
+  await control(page, '/__plan-research-release');
+  await expect(page.locator('.plan-research__chip')).toHaveText(/^Researching…/u);
+  await control(page, '/__plan-research-hold');
   await expect(page.locator('.plan-research__chip')).toHaveText('Researching… 2 pages read');
   await expect.poll(async () => (await clearOfBar(page, '#plan-research-head')).clear).toBe(true);
   await expect(page.locator('#plan-research-head .plan-research__stop')).toBeInViewport();

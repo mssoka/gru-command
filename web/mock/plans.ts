@@ -195,6 +195,8 @@ let nextEnd: 'found' | 'limit' | 'nothing' | 'fail' = 'found';
 let manyNext = false;
 /** What the next Challenge's readers wait for before they read, if anything. */
 let waitsNext: HelperWait | null = null;
+/** While set, Research's run waits before it starts reading, until released. */
+let researchWait: { readonly promise: Promise<void>; readonly release: () => void } | null = null;
 /** While set, Research's run reads its pages then waits until released. */
 let researchHold: { readonly promise: Promise<void>; readonly release: () => void } | null = null;
 /** Whether the mock's runtime can search the web (Claude Code) or only read pages (Pi). */
@@ -866,6 +868,8 @@ function updateResearchRun(entry: MockPlan, runId: string, change: (run: PlanRes
 async function readResearchRun(entry: MockPlan, runId: string, end: typeof nextResearchEnd): Promise<void> {
   const mine = generation;
   await wait(DELTA_MS * 3);
+  if (mine !== generation || !stillResearching(entry, runId)) return;
+  if (researchWait !== null) await researchWait.promise;
   if (mine !== generation || !stillResearching(entry, runId)) return;
   updateResearchRun(entry, runId, (run) => ({ ...run, state: 'reading' }));
   touch(entry);
@@ -2007,6 +2011,14 @@ export function planControl(path: string, query: URLSearchParams = new URLSearch
     }
     return true;
   }
+  if (path === '/__plan-research-wait') {
+    let release: () => void = () => undefined;
+    const promise = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    researchWait = { promise, release };
+    return true;
+  }
   if (path === '/__plan-research-hold') {
     let release: () => void = () => undefined;
     const promise = new Promise<void>((resolve) => {
@@ -2016,6 +2028,8 @@ export function planControl(path: string, query: URLSearchParams = new URLSearch
     return true;
   }
   if (path === '/__plan-research-release') {
+    researchWait?.release();
+    researchWait = null;
     researchHold?.release();
     researchHold = null;
     return true;
@@ -2072,6 +2086,8 @@ export function resetPlans(): void {
   buildMergedBy = 'owner';
   challengeHold?.release();
   challengeHold = null;
+  researchWait?.release();
+  researchWait = null;
   researchHold?.release();
   researchHold = null;
   researchSearch = INITIAL_RESEARCH_SEARCH;

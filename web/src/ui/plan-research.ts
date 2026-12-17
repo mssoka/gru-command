@@ -241,9 +241,9 @@ export class ResearchPanel {
     const onLine = inside ? LINES.find((name) => active.classList.contains(name)) ?? null : null;
     const running = view.research.filter((run) => run.running);
     for (const id of [...this.stopping]) if (!running.some((run) => run.id === id)) this.stopping.delete(id);
-    const runningIds = running.map((run) => run.id).sort().join(',');
-    if (runningIds !== this.runningSeen) {
-      this.runningSeen = runningIds;
+    const runningKey = running.map((run) => `${run.id}:${run.state}:${workingWords(run)}`).sort().join('|');
+    if (runningKey !== this.runningSeen) {
+      this.runningSeen = runningKey;
       if (running.length > 0) this.runningReveal = true;
     }
     this.controls.replaceChildren(...this.drawHead(view, running));

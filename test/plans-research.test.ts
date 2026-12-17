@@ -191,6 +191,25 @@ describe('Research model (#693)', () => {
     }
   });
 
+  it('does not hint at no or nothing at the start of who clauses', () => {
+    const cases = [
+      { who: 'Two busy parents; no time to spare.', questions: ['Can it work with no account?', 'What happens with no signal?'] },
+      { who: 'A household of two; nothing fancy.', questions: ['What happens with nothing but a list?', 'Can it keep a list with nothing else?'] },
+    ];
+    for (const { who, questions } of cases) {
+      const doc = parseBlueprintDocument({
+        sections: { what: 'A shared list.', who, done: 'Ticking off works.', scope: 'The list.' },
+        requirements: [], assumptions: [], ideas: [],
+      }, { previous: null, cards: [], openNotes: [] });
+      const source = researchHintSource(doc);
+      expect(source.names, who).not.toContain('no');
+      expect(source.names, who).not.toContain('nothing');
+      for (const question of questions) {
+        expect(researchQuestionHints(question, 'Pantry Pal', source), question).toEqual([]);
+      }
+    }
+  });
+
   it('keeps a usage limit\'s reset time and strips the wire\'s technical tail', () => {
     expect(limitResetWords('resets Dec 22 at 7pm (Europe/Dublin) (HTTP 429, rate_limit)')).toBe('resets Dec 22 at 7pm (Europe/Dublin)');
     expect(limitResetWords("You've hit your limit · resets 4pm (UTC)")).toBe('resets 4pm (UTC)');

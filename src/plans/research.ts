@@ -340,6 +340,8 @@ const COMMON_WORDS = new Set([
   'plan', 'blueprint', 'requirement', 'requirements', 'assumption', 'assumptions', 'idea', 'ideas', 'build', 'heist', 'card',
   'section', 'user', 'users', 'web', 'app', 'phone', 'list', 'data', 'text', 'line', 'lines', 'file', 'files', 'code',
   'families', 'households', 'couples', 'roommates', 'teams', 'shoppers', 'customers',
+  'no', 'nothing', 'nobody', 'none', 'everything', 'everyone', 'everybody', 'anything', 'anyone', 'anybody',
+  'something', 'someone', 'somebody', 'nowhere', 'everywhere', 'anywhere', 'somewhere',
 ]);
 
 function capitalised(text: string): readonly string[] {
