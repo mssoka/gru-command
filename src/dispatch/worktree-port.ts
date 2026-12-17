@@ -152,8 +152,11 @@ export interface WorktreePort {
      * carries no submodule discard: only an operator release may pass one. */
     requireReleaseProofs?: boolean;
     /** Recheck the durable sweep-ack promise at the coordinated removal
-     * boundary for unattended primary-job releases only. */
-    respectDurableSweepAckHold?: boolean;
+     * boundary for unattended primary-job releases only. `'terminal-only'`
+     * is the failed-dispatch rollback intent: the guard applies when the
+     * actual job is terminal at that boundary and leaves nonterminal
+     * rollback unchanged; a missing tree is reconciled, never removed. */
+    respectDurableSweepAckHold?: boolean | 'terminal-only';
   }): Promise<WorktreeSweepResult>;
 }
 

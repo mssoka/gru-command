@@ -56,7 +56,7 @@ import {
 import { resolvePreservationReference, type PreservationReference } from './silas-preservation-reference.js';
 import type { SilasAutopilotRuleId } from './silas-rules.js';
 import type { WorktreePort, WorktreeSweepResult } from './worktree-port.js';
-import { durableSweepAckHold } from '../worktrees/release-protection.js';
+import { durableSweepAckHoldWhileTreeStands } from '../worktrees/release-protection.js';
 
 /** The skip key a missing glab sets: it speaks for every GitLab host. */
 const ANY_GITLAB_HOST = 'gitlab:*';
@@ -800,7 +800,7 @@ export function createSilasAutopilotOps(deps: SilasAutopilotOpsDeps): SilasAutop
     if (lane.jobId !== input.jobId) throw new Error(`lane "${lane.id}" does not belong to job "${input.jobId}"`);
     // Independent of the caller's coverage triple: use the selected lane's
     // job and its current terminal status immediately before the effect.
-    const durable = durableSweepAckHold(deps.ledger, lane.jobId);
+    const durable = durableSweepAckHoldWhileTreeStands(deps.ledger, lane.jobId, lane.path);
     if (durable !== null) throw new Error(`an active decision (${durable.id}) indefinitely holds the job's lane release`);
     // Final mutation boundary (issue #243 R2-H1): re-prove the decision-hold
     // coverage immediately before the release, after every awaited seam.

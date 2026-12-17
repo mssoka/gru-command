@@ -56,7 +56,7 @@ import type { LogLevel } from '../logger.js';
 import { MAX_RELEASES_PER_PASS, RELEASE_RETRY_MS } from '../maintenance/disk.js';
 import { ANSWER_KINDS } from '../worktrees/slimming.js';
 import { sweepPausedKind } from '../worktrees/sweep-card.js';
-import { durableSweepAckHold } from '../worktrees/release-protection.js';
+import { durableSweepAckHold, durableSweepAckHoldWhileTreeStands } from '../worktrees/release-protection.js';
 import { AUTOPILOT_DECISION_EVENT, AUTOPILOT_SOURCE, SILAS_AUTOPILOT_RULE_IDS, type SilasAutopilotRuleId } from './silas-rules.js';
 import type { PreservationReference } from './silas-preservation-reference.js';
 import {
@@ -940,8 +940,12 @@ function planSweepAck(row: ReleaseEligibleRow, ledger: AutopilotLedger): Verdict
     return refuse(`job is ${job.status} — sweep-ack releases only terminal lanes`);
   }
   // A no-recheck preservation hold remains effective even when a newer
-  // monitoring decision has re-opened the ordinary coverage query.
-  const durable = durableSweepAckHold(ledger, job.id);
+  // monitoring decision has re-opened the ordinary coverage query. A lane
+  // whose tree is already gone is only reconciled, never removed.
+  const lane = ledger.listWorktrees({ jobId: job.id }).find((candidate) => candidate.kind === 'job' && candidate.status !== 'swept');
+  const durable = lane === undefined
+    ? durableSweepAckHold(ledger, job.id)
+    : durableSweepAckHoldWhileTreeStands(ledger, job.id, lane.path);
   if (durable !== null) return refuse(`an active decision (${durable.id}) indefinitely holds the job's lane release`);
   // Issue #243 R2-H1: a valid decision-memory hold covers the terminal lane
   // exactly like every other family's row. The terminality check above is
@@ -1080,17 +1084,42 @@ export interface SilasAutopilotPassResult extends Record<string, unknown> {
   readonly rules: Readonly<Record<string, AutopilotRuleCounts>>;
 }
 
-/** Rotate a bounded family's starting job across scheduled passes. */
+/** Rotate a bounded family's starting job across scheduled passes.
+ * When the saved cursor target disappears (its lane was released by cleanup
+ * between passes), continue from the first row still present after it in
+ * the previous order; never silently rewind to the start of the family. */
 class JobRowRotation<Row extends { readonly jobId: string }> {
   private nextJob: string | null = null;
+  private lastOrder: readonly string[] = [];
 
   order(rows: readonly Row[]): readonly Row[] {
-    const index = this.nextJob === null ? 0 : Math.max(0, rows.findIndex((row) => row.jobId === this.nextJob));
+    const ids = rows.map((row) => row.jobId);
+    let index = 0;
+    if (this.nextJob !== null) {
+      const direct = ids.indexOf(this.nextJob);
+      if (direct >= 0) {
+        index = direct;
+      } else {
+        const previous = this.lastOrder.indexOf(this.nextJob);
+        if (previous >= 0) {
+          for (let step = 1; step <= this.lastOrder.length; step += 1) {
+            const candidate = this.lastOrder[(previous + step) % this.lastOrder.length]!;
+            const found = ids.indexOf(candidate);
+            if (found >= 0) {
+              index = found;
+              break;
+            }
+          }
+        }
+      }
+    }
     return [...rows.slice(index), ...rows.slice(0, index)];
   }
 
   advance(rows: readonly Row[], consumed: number): void {
-    if (consumed > 0 && rows.length > 0) this.nextJob = rows[consumed % rows.length]?.jobId ?? null;
+    if (consumed <= 0 || rows.length === 0) return;
+    this.nextJob = rows[consumed % rows.length]?.jobId ?? null;
+    this.lastOrder = rows.map((row) => row.jobId);
   }
 }
 

@@ -1878,7 +1878,9 @@ again, so a lane made right after a reclaim does not start another.
    - no child worker of the job is unfinished (for the job's lane and each
      child's lane);
    - the lane's release is not paused;
-   - no active `sweep-ack` decision holds it;
+   - no active `sweep-ack` decision holds it, including an uncleared
+     no-recheck `hold` whose newer monitoring decision has expired (a lane
+     whose tree is already gone is reconciled without removing anything);
    - no process is rooted in it (one listing per pass). A listing that could not
      read the processes' working directories releases nothing: the lane waits
      for a later pass, with nothing copied and no refusal held against it.

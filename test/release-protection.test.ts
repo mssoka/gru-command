@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -59,8 +59,10 @@ function fixture(options: { readonly associatedLanes?: boolean; readonly blocker
     if (status === 'merged') ledger.setJobStatus(jobId, 'in-review');
     ledger.setJobStatus(jobId, status);
   }
+  mkdirSync(join(dir, 'lane'));
   ledger.registerWorktree({ id: laneId, kind: 'job', jobId, repoPath: join(dir, 'repo'), repoName: 'fixture', path: join(dir, 'lane'), branch: 'gru/synthetic', sha: 'a'.repeat(40) });
   if (options.associatedLanes === true && round !== null) {
+    mkdirSync(join(dir, 'child')); mkdirSync(join(dir, 'review'));
     ledger.registerWorktree({ id: 'synthetic-child-lane', kind: 'child', jobId, repoPath: join(dir, 'repo'), repoName: 'fixture', path: join(dir, 'child'), sha: 'a'.repeat(40) });
     ledger.registerWorktree({ id: 'synthetic-review-lane', kind: 'review', roundId: round.id, repoPath: join(dir, 'repo'), repoName: 'fixture', path: join(dir, 'review'), sha: 'a'.repeat(40) });
   }
@@ -190,7 +192,7 @@ function disk(h: Fixture, options: {
     budgetGb: options.pressure === true ? 1 : 0, mode: options.mode ?? 'automatic',
     paths: {
       dataDir: h.dir, lanes: join(h.dir, 'lanes'), reviews: join(h.dir, 'reviews'),
-      preserves: join(h.dir, 'preserves'), probes: join(h.dir, 'probes'), ledger: join(h.dir, 'ledger'), logs: join(h.dir, 'logs'),
+      preserves: join(h.dir, 'preserves'), probes: join(h.dir, 'probes'), plans: join(h.dir, 'plans'), ledger: join(h.dir, 'ledger'), logs: join(h.dir, 'logs'),
     },
     usage: options.usage ?? (async (path) => ({ bytes: path === join(h.dir, 'lane') ? 2 * GIB : 0, sharedBytes: 0 })),
     listProcesses: async () => ({ cwdsListed: true, rootedIn: () => [] }),
@@ -420,6 +422,7 @@ describe('durable sweep-ack release protection (synthetic effects)', () => {
       h.ledger.addJob({ id: jobId, repo: 'fixture', title: 'Synthetic queued release' });
       h.ledger.setJobStatus(jobId, 'working');
       h.ledger.setJobStatus(jobId, 'done');
+      mkdirSync(join(h.dir, `lane-${jobId}`));
       h.ledger.registerWorktree({ id: `lane-${jobId}`, kind: 'job', jobId, repoPath: join(h.dir, 'repo'), repoName: 'fixture',
         path: join(h.dir, `lane-${jobId}`), branch: `gru/${jobId}`, sha: 'a'.repeat(40) });
       if (jobId !== unheld) {
@@ -445,6 +448,88 @@ describe('durable sweep-ack release protection (synthetic effects)', () => {
     expect(h.ledger.listJobEventsByKinds(unheld, ['silas.lane-released'])).toHaveLength(1);
     expect(held.every((jobId) => h.ledger.getWorktree(`lane-${jobId}`)?.status === 'active')).toBe(true);
     expect(held.every((jobId) => h.ledger.listJobEventsByKinds(jobId, ['silas.lane-released']).length === 0)).toBe(true);
+  });
+
+  it('keeps sweep rotation advancing when the saved next job disappears before the next pass', async () => {
+    const h = fixture();
+    const held = Array.from({ length: 20 }, (_, index) => `held-${String(index).padStart(2, '0')}`);
+    const firstEligible = 'eligible-x';
+    const laterEligible = 'eligible-y';
+    for (const jobId of [...held, firstEligible, laterEligible]) {
+      h.ledger.addJob({ id: jobId, repo: 'fixture', title: 'Synthetic queued release' });
+      h.ledger.setJobStatus(jobId, 'working');
+      h.ledger.setJobStatus(jobId, 'done');
+      mkdirSync(join(h.dir, `lane-${jobId}`));
+      h.ledger.registerWorktree({ id: `lane-${jobId}`, kind: 'job', jobId, repoPath: join(h.dir, 'repo'), repoName: 'fixture',
+        path: join(h.dir, `lane-${jobId}`), branch: `gru/${jobId}`, sha: 'a'.repeat(40) });
+      if (jobId !== firstEligible && jobId !== laterEligible) {
+        decision(h, { subject: `job:${jobId}`, basis: 'status:done' });
+        decision(h, { subject: `job:${jobId}`, basis: 'status:done', recheckAt: PAST });
+      }
+    }
+    const rows = [...held, firstEligible, laterEligible].map((jobId) => ({
+      jobId, repo: 'fixture', status: 'done' as const, branch: `gru/${jobId}`,
+    }));
+    const hook = createSilasAutopilotHook({
+      ledger: h.ledger,
+      config: { enabled: true, defaultMode: 'off', rules: { 'sweep-ack': 'enforce' } },
+      ops: h.ops,
+      digest: async () => ({ ...digest(h), releaseEligible: rows.filter((row) => h.ledger.getWorktree(`lane-${row.jobId}`)?.status === 'active') }),
+      now: () => Date.parse(NOW),
+    });
+    const first = await hook({ trigger: 'sweep', wakeInFlight: false });
+    expect(first).toMatchObject({ ok: true, autopilot: { refusals: 20, enforced: 0 } });
+    expect(h.effects).toEqual([]);
+    // Disk cleanup releases the saved next job between passes; the digest the
+    // next pass sees no longer contains it.
+    h.ledger.setWorktreeStatus(`lane-${firstEligible}`, 'swept', 'synthetic cleanup release');
+    rmSync(join(h.dir, `lane-${firstEligible}`), { recursive: true, force: true });
+    const second = await hook({ trigger: 'sweep', wakeInFlight: false });
+    expect(second).toMatchObject({ ok: true, autopilot: { enforced: 1, failures: 0 } });
+    expect(h.effects).toEqual([expect.objectContaining({ worktreeId: `lane-${laterEligible}` })]);
+    expect(h.ledger.getWorktree(`lane-${laterEligible}`)?.status).toBe('swept');
+    expect(held.every((jobId) => h.ledger.getWorktree(`lane-${jobId}`)?.status === 'active')).toBe(true);
+  });
+
+  it('reconciles an already-missing tree despite a later durable hold at every unattended surface', async () => {
+    for (const surface of genericSurfaces) {
+      const h = fixture();
+      const durable = decision(h);
+      decision(h, { recheckAt: PAST });
+      expect(covered(h)).toBeNull();
+      const lanePath = join(h.dir, 'lane');
+      rmSync(lanePath, { recursive: true, force: true });
+      h.ledger.appendCustomEvent({
+        kind: 'worktree.removal-started', jobId: h.jobId,
+        payload: { id: h.laneId, path: lanePath, preserved: null, snapshot: null, discarded: null },
+      });
+      const result = await attempt(h, surface);
+      expect(result.allowed, surface).toBe(true);
+      if (surface === 'planner') {
+        expect(h.effects).toEqual([]);
+        continue;
+      }
+      expect(h.effects).toEqual([expect.objectContaining({ worktreeId: h.laneId, requireReleaseProofs: true })]);
+      expect(h.ledger.getWorktree(h.laneId)?.status).toBe('swept');
+      if (surface === 'housekeeping' || surface === 'reclaim') {
+        expect(diskSteps(h)).toMatchObject([{ step: 'release', outcome: 'done' }]);
+      }
+      expect(durable.id).not.toBe('');
+    }
+    const h = fixture();
+    decision(h);
+    decision(h, { recheckAt: PAST });
+    const lanePath = join(h.dir, 'lane');
+    rmSync(lanePath, { recursive: true, force: true });
+    h.ledger.appendCustomEvent({
+      kind: 'worktree.removal-started', jobId: h.jobId,
+      payload: { id: h.laneId, path: lanePath, preserved: null, snapshot: null, discarded: null },
+    });
+    const response = await direct(h, { job_id: h.jobId, by: 'silas', rule_id: 'sweep-ack' });
+    expect(response.status).toBe(200);
+    expect(h.effects).toEqual([expect.objectContaining({ worktreeId: h.laneId })]);
+    expect(h.ledger.getWorktree(h.laneId)?.status).toBe('swept');
+    expect(receipts(h)).toHaveLength(1);
   });
 });
 

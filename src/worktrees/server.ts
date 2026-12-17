@@ -4,7 +4,7 @@ import type { GruCommandConfig } from '../config.js';
 import type { LogLevel } from '../logger.js';
 import { LaneSubmoduleWorkError, type WorktreeManager } from './manager.js';
 import { LaneResidueError } from './handoff.js';
-import { DurableSweepAckHoldError, durableSweepAckHold } from './release-protection.js';
+import { DurableSweepAckHoldError, durableSweepAckHold, durableSweepAckHoldWhileTreeStands } from './release-protection.js';
 import type { LedgerApi } from '../ledger/api.js';
 import { isJobTerminal } from '../ledger/states.js';
 import { parseSilasActionRuleId } from '../dispatch/silas-rules.js';
@@ -248,8 +248,11 @@ export function createWorktreeServer(options: WorktreeServerOptions): WorktreeSe
         return;
       }
       // Direct Silas attribution does not add generic temporary coverage:
-      // only an uncleared, indefinite hold independently preserves this lane.
-      const durable = durableSweepAckHold(ledger, releasedJobId);
+      // only an uncleared, indefinite hold independently preserves a tree
+      // that still stands; a missing tree is reconciled without removal.
+      const durable = lane === null
+        ? durableSweepAckHold(ledger, releasedJobId)
+        : durableSweepAckHoldWhileTreeStands(ledger, releasedJobId, lane.path);
       if (durable !== null) {
         json(res, 409, {
           error: 'decision_hold',

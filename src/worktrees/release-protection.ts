@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs';
 import type { LedgerApi } from '../ledger/api.js';
 import type { DecisionRecord } from '../ledger/decision-memory.js';
 import { isJobTerminal } from '../ledger/states.js';
@@ -28,4 +29,21 @@ export function durableSweepAckHold(
   const job = ledger.getJob(jobId);
   if (job === null || !isJobTerminal(job.status)) return null;
   return ledger.findDurableSweepAckDecision({ subject: `job:${job.id}`, basis: `status:${job.status}` });
+}
+
+/**
+ * The same promise as it applies to an unattended release of one lane:
+ * authoritative while the lane's tree stands. Once the tree is gone, a
+ * release can only reconcile the completed removal (the manager never starts
+ * a removal for a missing tree), so the hold does not block that
+ * reconciliation. A hold recorded after removal started must not leave a
+ * nonexistent active lane forever.
+ */
+export function durableSweepAckHoldWhileTreeStands(
+  ledger: Pick<LedgerApi, 'getJob' | 'findDurableSweepAckDecision'>,
+  jobId: string,
+  treePath: string,
+): DecisionRecord | null {
+  if (!existsSync(treePath)) return null;
+  return durableSweepAckHold(ledger, jobId);
 }

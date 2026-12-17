@@ -995,8 +995,15 @@ job and its current status basis (or no basis). A later monitoring decision
 does not clear that promise. After the lane and repository locks and release
 preparation, the manager rechecks immediately before starting removal. A hold
 recorded during preparation therefore wins; a hold recorded after removal starts
-does not undo the completed removal. Temporary decisions, explicit operator
-releases, and owner-controlled reclaim retain their prior controls.
+does not undo the completed removal. When the lane's tree is already gone, the
+unattended checks let the release reach the manager's missing-tree
+reconciliation instead of refusing: that path records the completed removal
+and launches no removal, while the hold stays authoritative whenever a tree
+still exists. Failed-dispatch rollback carries a terminal-aware unattended
+intent: a job that becomes terminal while dispatch waits and matches such a
+hold is preserved, while nonterminal rollback is unchanged. Temporary
+decisions, explicit operator releases, and owner-controlled reclaim retain
+their prior controls.
 
 **Writes** go through `LedgerApi` (`recordDecision`, `clearDecision`,
 each appending a `decision.recorded` / `decision.cleared` event in the

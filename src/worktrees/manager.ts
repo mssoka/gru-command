@@ -656,8 +656,10 @@ export interface SweepRequest {
   readonly requireReleaseProofs?: boolean;
   /** An unattended primary-job release rechecks the durable sweep-ack
    * promise at the coordinated removal boundary. Operator and associated-lane
-   * releases do not opt into this independent guard. */
-  readonly respectDurableSweepAckHold?: boolean;
+   * releases do not opt into this independent guard. A failed-dispatch
+   * rollback carries `'terminal-only'`: the guard applies only when the
+   * actual job is terminal at that boundary. */
+  readonly respectDurableSweepAckHold?: boolean | 'terminal-only';
   /** #427: an OPERATOR release may discard submodule work the removal
    * destroys (a commit that survives nowhere else, modified tracked
    * content), which every other release refuses by name. It carries the
@@ -728,7 +730,7 @@ interface SweepAttempt {
    * release saves what stands again and tells both. */
   readonly cutOff: SavedWorkParts | null;
   /** Recheck the durable primary-lane hold immediately before removal. */
-  readonly respectDurableSweepAckHold: boolean;
+  readonly respectDurableSweepAckHold: boolean | 'terminal-only';
 }
 
 /** What a release's proof found before it touched anything (#427 PR 3,
@@ -3255,16 +3257,23 @@ export class WorktreeManager {
   /** Called under both release locks, immediately before starting removal.
    * Resolve the registered lane and its job again: a caller's status is not
    * authority for this independent preservation promise. */
-  private assertUnattendedReleaseAllowed(row: WorktreeRecord, respectHold: boolean | undefined): void {
-    if (respectHold !== true) return;
+  private assertUnattendedReleaseAllowed(row: WorktreeRecord, respectHold: boolean | 'terminal-only' | undefined): void {
+    if (respectHold !== true && respectHold !== 'terminal-only') return;
     const lane = this.opts.ledger.getWorktree(row.id);
     if (lane === null || lane.kind !== 'job' || lane.jobId === null || lane.jobId !== row.jobId || lane.createdAt !== row.createdAt) {
       throw new Error(`worktree "${row.id}" is not the registered primary job lane — unattended release refused`);
     }
     const job = this.opts.ledger.getJob(lane.jobId);
     if (job === null || !isJobTerminal(job.status)) {
+      // A failed-dispatch rollback of a still-open job is unchanged: the
+      // terminal-aware intent only guards a job that became terminal.
+      if (respectHold === 'terminal-only') return;
       throw new Error(`job "${lane.jobId}" is ${job?.status ?? 'unknown'} — unattended release requires a terminal job`);
     }
+    // A missing tree is already past removal: the release only reconciles
+    // the completed effect and launches no removal. The hold stays
+    // authoritative for every tree that still exists.
+    if (!existsSync(row.path)) return;
     const hold = durableSweepAckHold(this.opts.ledger, lane.jobId);
     if (hold !== null) throw new DurableSweepAckHoldError(hold.id);
   }
@@ -3520,7 +3529,7 @@ export class WorktreeManager {
         diskBudget: input.diskBudget === true,
         proof,
         cutOff: saveAgain === null ? null : { snapshot: saveAgain.snapshot, preserved: saveAgain.preserved },
-        respectDurableSweepAckHold: input.respectDurableSweepAckHold === true,
+        respectDurableSweepAckHold: input.respectDurableSweepAckHold ?? false,
       };
       // (1) Preserve untracked deliverables FIRST — before any process
       // decision, before any removal. Deliverables are never hostages.

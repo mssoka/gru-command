@@ -17,7 +17,7 @@ import type { JobWorkerTurns } from '../runtime/pacing.js';
 import { normalizedManifestPath, processTableAsync, type ProcessTable, type WorktreeManager } from '../worktrees/manager.js';
 import { MANIFEST_PATH, parseWorktreeManifest } from '../worktrees/manifest.js';
 import { reclaimState, treeUsage } from '../worktrees/reclaim.js';
-import { durableSweepAckHold } from '../worktrees/release-protection.js';
+import { durableSweepAckHoldWhileTreeStands } from '../worktrees/release-protection.js';
 import { ANSWER_KINDS, LAST_ACTIVITY_KINDS, SLIM_MIN_IDLE_MS } from '../worktrees/slimming.js';
 import type { ExpirableReviews, ExpiryService } from './expiry.js';
 
@@ -1822,7 +1822,7 @@ export class DiskService {
     // the primary lane. Proposed/accepted steps and associated lanes retain
     // their existing generic decision coverage below.
     if (this.opts.mode === 'automatic' && lane.kind === 'job') {
-      const durable = durableSweepAckHold(this.opts.ledger, job.id);
+      const durable = durableSweepAckHoldWhileTreeStands(this.opts.ledger, job.id, lane.path);
       if (durable !== null) return `an active decision (${durable.id}) holds the job's lane release`;
     }
     const covering = this.opts.ledger.coveringDecision({ subject: `job:${jobId}`, signal: 'sweep-ack', basis: `status:${job.status}` });

@@ -8177,6 +8177,9 @@ export class WaveRunner {
    * action-required alert; unrelated sweep failures still alert. */
   private async sweepReviewWorktree(worktreeId: string, context: { readonly alreadyNotified?: boolean } = {}): Promise<void> {
     try {
+      // Deliberate classification: this releases a review lane (kind review,
+      // id = round id), never the job's primary lane; the independent
+      // sweep-ack preservation promise guards primary job lanes only.
       const result = await this.opts.worktrees.release({ worktreeId });
       if (result.status === 'paused' && context.alreadyNotified === true) {
         this.log('warn', 'review worktree release paused on live processes; the refusal already escalated', {
