@@ -953,9 +953,10 @@ describe('plan routes', () => {
       '    intake,',
       '    approval: intakeApproval,',
       '    pipeline,',
-      '    repoPath: (name) => managedRepoPathByName(config.workspaceRoot, config.managedRepos, name),',
+      '    repoPath: live.repoPath,',
       '    busy: () => plannerBusy(),',
       "    notify: (row) => { notifications.post({ id: row.id, kind: 'plan-build-approved', routing: 'fyi', severity: 'info', title: row.title }); },",
+      '    newRepo,',
       // Two comment lines, taken out, leave their indentation.
       '    ',
       '    ',
@@ -968,6 +969,23 @@ describe('plan routes', () => {
       '',
     ].join('\n'));
     expect(main).not.toContain('finishInterrupted');
+    // GC creates a plan's repository with the real CLIs and git, writes
+    // config.toml as the defaults step does, and manages it at once.
+    expect(main).toContain([
+      '',
+      '  const newRepo = createNewRepoService({',
+      '    workspaceRoot: config.workspaceRoot,',
+      '    managedRepos: live.names,',
+      '    gh: defaultGhRunner(),',
+      "    glab: defaultGhRunner('glab'),",
+      '    git: defaultGitRunner(),',
+      '    configProblem: (name) => managedRepoAddProblem(configPathFor(config.instanceDir), name),',
+      '    addToConfig: (name) => addManagedRepo(configPathFor(config.instanceDir), name, {',
+      '      guard: (next) => assertWorktreeListenPort({ checkoutRoot: defaultPackageRoot(), port: next.server.port, env: process.env }),',
+      '    }),',
+      '    manage: live.add,',
+      '  });',
+    ].join('\n'));
     // The whole statement at its own indentation: a commented-out or nested line does not match.
     expect(main).toContain([
       '',
@@ -990,6 +1008,7 @@ describe('plan routes', () => {
       '',
       '  const planServer = createPlanServer({',
       '    config,',
+      '    isManagedRepo: live.has,',
       '    ledger,',
       '    planner,',
       '    helpers: planHelpers,',

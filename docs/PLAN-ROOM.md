@@ -905,16 +905,21 @@ pipeline has it.
 - **Why it waits.** While nothing can be approved, the button is off and
   says why under it: "Margo is working on the plan. Approve once she has
   finished, so what you approve is what you read.", "Pantry Pal has no
-  repository yet, so its build can't start.", "Tick at least one heist to
-  approve it.", and when GC sends a status it can't read: "GC can't tell
-  how this build stands: ask Gru to look into it." That unreadable status
-  is shown as a coral alert (its `lines`), every card reads as unknown
-  rather than "Approved", and Approve waits. While a note the owner sent waits for Margo (GC's build
+  repository yet, so its build can't start." (a GC that does not create
+  one), "Tick at least one heist to approve it.", and when GC sends a
+  status it can't read: "GC can't tell how this build stands: ask Gru to
+  look into it." That unreadable status is shown as a coral alert (its
+  `lines`), every card reads as unknown rather than "Approved", and
+  Approve waits. While a note the owner sent waits for Margo (GC's build
   view lists it in `notesWaiting`), it says GC's own refusal before the
   press, "Margo has not closed your note N1 on the heist "quick-add" of
   the build plan yet: approve once she has, so the plan you approve takes
   it in.", with **Go to your note** (or **Go to your notes**), which puts
   the first one in view in the owner's notes with the focus on it.
+- **Its new repository**, for a plan without one: the name, GC's sentence,
+  the host when there are several, the steps while GC works, and a failure
+  with **Use another name**, while Approve says **Try again** ("A plan
+  without a repository").
 - **Refusals.** Every refusal of the route is shown beside the button in
   its own words, with the next step where there is one: "The build plan
   below is the newest version now: read it, then approve it." for a newer
@@ -963,7 +968,10 @@ reduced motion are as in "How it works". The mock (`web/mock/plans.ts`)
 answers `GET /build` and approve as GC does, by the same rules and in the
 route's words (a bad body, a repeat, a stale press), with test controls under
 `/__plan-build-*` for repositories, statuses, handovers, changes, dropped
-heists, take-out progress, limits, unreadable status and refusals. It
+heists, take-out progress, limits, unreadable status, refusals and the
+set-up card's CI reason (`/__plan-build-ci?reason=`), and
+`/__plan-new-repo` (`slow`, `ci=off`), `/__plan-new-repo-fail` and
+`/__plan-new-repo-taken` for a plan without a repository. It
 mirrors the route past one simple approval: a base entry and its
 follow-up, their paired status words and merge count, a take-out waiting
 on its base and leaving once merged, the follow-up and take-out limit
@@ -1779,11 +1787,13 @@ hold for any caller, not only for the routes):
 
 The owner approves a plan's build on the Plan page, which sends `POST
 /api/plans/:id/build/approve` (`src/plans/build-handoff.ts`) with the body
-`{surface: "plan-room", revision, sha256, selected, blueprintFile}`: the
-Blueprint version they read, the sha256 of its build plan as `GET
+`{surface: "plan-room", revision, sha256, selected, blueprintFile,
+repository?}`: the Blueprint version they read, the sha256 of its build plan as `GET
 /api/plans/:id/build` gives it, the keys of the heists they ticked (none is
-allowed when only the copy in the repository needs refreshing), and whether
-GC puts a copy of the plan in the repository. One approval covers every
+allowed when only the copy in the repository needs refreshing), whether
+GC puts a copy of the plan in the repository, and for a plan without one
+the repository GC creates (`{name, host}`, "A plan without a
+repository"). One approval covers every
 wave: a heist that waits on others is queued at once and starts only when
 they are merged. Ticking fewer heists holds the rest back for a later
 approval.
@@ -1857,7 +1867,9 @@ said):
 1. The body (`400 plan_invalid`), then the surface (403).
 2. No planner turn runs (`planner_working`); the plan is not archived
    (`plan_archived`); it has a repository GC manages now
-   (`build_no_repository`).
+   (`build_no_repository`), or names the one GC creates for it ("Pantry
+   Pal has no repository yet: name it on the Plan page, and GC creates it
+   when you approve."; "A plan without a repository").
 3. Two approvals of one plan run one after the other. One that arrives
    while another goes through is refused once that one has: "Another
    approval of Pantry Pal went through a moment ago: read the plan again,
@@ -2050,6 +2062,217 @@ waits on; never the briefing, which intake's record of that approval
 keeps). The build view and the next approval read only that event and
 those entries' rows, so they take as long after 500 approvals as after 5,
 and `GET /build` lists the newest 20 approvals.
+
+### A plan without a repository
+
+A plan may start with no repository (`repo` is null): Margo plans the
+project, and GC creates the repository when the owner approves its build
+(`src/plans/new-repo.ts`). Only that approval creates one, through the
+same route and `surface` as any approval; Margo, Gru and the minions can't.
+
+**The build plan starts with its set-up.** A plan without a repository
+(or whose repository GC created, until a set-up heist is merged) must start
+with exactly one heist that waits on nothing and builds no requirement:
+it sets the new repository up. Every other heist waits on it, directly or
+through another. GC checks this shape when Margo writes the Blueprint and
+before the press; a plan that doesn't hold to it has every heist held by
+the `setup` limit: "Pantry Pal's repository is new, so one heist sets it
+up first (how it is tested, a first test and CI) and every other heist
+waits on it: now Shared list and Barcode scanning wait on nothing." Margo
+reads it and redraws the build plan. When a set-up heist was handed over
+and failed, or was dropped (cancelled, its job discarded, or closed
+without a merge), before it was merged, the rule stands and says so:
+"Pantry Pal's repository isn't set up yet: the heist that set it up failed
+before it was merged, so one heist sets it up first …". Once one is
+merged the plan is an ordinary plan: no `setup` hold, every heist builds a
+requirement, and no heist gets the set-up briefing. Its title is GC's,
+"Set up the repository", whatever the owner names the repository; Margo's
+write is refused with any other. The owner sees an ordinary first card,
+which says what it does. Its briefing is GC's (`SET_UP_SCOPE` in
+`src/plans/build-slice.ts`): write `.gru-command/worktree.toml`
+(`[[setup]]` and `[verify] full`), a first test that command runs, and the
+CI file for the host (`.github/workflows/` or `.gitlab-ci.yml`), in the
+language and tools "How it is built" chooses. Its acceptance is GC's
+too, so intake takes it although it maps no requirement, and its
+verification asks for CI green on its own pull request. The copy of the
+Blueprint waits on it like every other heist.
+Onboarding's automatic scan leaves a repository GC created for a plan
+alone: its first heist sets it up. Onboarding the owner asks for is
+refused while that heist is not merged ("pantry-pal is the repository GC
+created for the plan Pantry Pal, and its heist "Set up the repository"
+isn't merged yet: GC starts no second set-up beside it."), and runs after.
+Onboarding, like every part of the running service, reads the names GC
+manages now, one it created while it runs included.
+
+**Before the press.** Approve shows the name GC suggests from the plan's
+(lowercase letters, digits and dashes, at most 64), which the owner can
+change, and GC's sentence under it, read from `GET
+/api/plans/:id/build/repository?name=&host=` a moment after the owner
+stops typing: "GC will create a private repository, pantry-pal, on GitHub
+as mona, when you approve." The check only reads. It picks the host the
+managed repositories use (their origins); with none, the hosts whose CLI
+is signed in, github.com and gitlab.com. When GC could use several, the
+owner picks one; each is named with its account. Approve waits, and says
+where to look ("Waiting for a name GC can use: see under the name."),
+while the name can't be used, with GC's reason under the name:
+
+- not a valid name, or one the host keeps for itself: GitLab's reserved
+  project names (`new`, `edit`, `tree`, `raw`, `files`, …, per its
+  reserved-names page; GitHub documents none) are refused before the
+  press, and never suggested (a plan called "New" gets `new-project`);
+- taken in the workspace, a folder of that name (in any letter case)
+  under `workspace_root`: "pantry-pal is taken in your workspace: a folder
+  by that name is there already. Choose another name.";
+- one of GC's repositories already;
+- taken on the host under the account ("taken on GitHub
+  (mona/pantry-pal)"), unless it is the repository GC itself created for
+  this plan; GC's own, shown as public, says what the press would ("GC
+  made pantry-pal on GitHub, but GitHub shows it as public, … then check
+  again.");
+- asked of another host or under another account, for this plan (below,
+  "One host and one account");
+- GC can't add the name to `managed_repos`: the list can't be edited
+  safely, or GC may not write config.toml or its folder (the words say
+  how the owner adds it themselves; CONFIG.md, "Settings GC writes");
+- the host can't be used: its CLI is not installed, the host can't be
+  reached, the CLI is signed out ("gh is signed out of github.com: run `gh
+  auth login --hostname github.com`, then try again."), or its sign-in
+  may not do what is needed. On GitHub a classic token needs `repo`, and
+  `workflow` unless the repositories there are reached over ssh, since the
+  set-up heist pushes a CI file: "run `gh auth refresh -h github.com -s
+  workflow`, then check again." On GitLab glab's token needs `api`: "run
+  `glab auth login --hostname gitlab.com` with the api scope". A
+  fine-grained token says nothing about its rights; the step it can't do
+  says so.
+
+**A command GC names** is never left in the sentence: the sentence says
+"the line below", and a box under it says "On the computer GC runs on,
+open the Terminal app, paste this line and press Enter:", with the line
+alone (broken only between words on a narrow screen) and **Copy**, which
+puts it on the clipboard or, where the browser won't, selects it. Under a
+check that names one, **Check again** asks GC once more.
+
+**The press.** GC checks everything an approval checks first (a held
+heist, a newer version, …): a refused approval creates nothing. Then,
+before intake reads the plan, it creates the repository, step by step,
+each shown on the page while it runs (the page reads GC's build view every
+second; a page opened meanwhile shows the step too, and Approve waits):
+
+1. *Checking the name is still free*: the check again, after the press.
+2. *Making its folder*: `.gc-new-<name>-<the plan id's last 12 characters>`
+   under `workspace_root`, `git init -b main` with no template (the
+   owner's could name an origin or bring hooks), and a marker in its
+   `.git` naming the plan, the name, the host and the account
+   (`gru-command-new-repo.json`).
+3. *Writing its first page*: one commit, `README.md` = "# Pantry Pal" and
+   "Planned in Gru Command.", added with `-f` (an ignore rule of the
+   owner's never hides it), as GC (`Gru Command
+   <gru-command@localhost>`), no hooks, no signing. Then the folder is
+   renamed to the name, and an `origin` it has already must be this
+   repository on this host: read before the host is asked.
+4. *Putting it on GitHub* (or GitLab, or the self-hosted host's name): read first; when absent, the marker
+   records that the host was asked, then it is created through
+   `gh api` (`user/repos`, `private=true`) or `glab api` (`projects`,
+   `visibility=private`), its description "Pantry Pal (Gru Command plan
+   <id>)", nothing else of the plan.
+5. *Checking GitHub keeps it private*: read back. Public: GC pushes
+   nothing and says so: "GC created pantry-pal on GitHub, but GitHub shows
+   it as public, so GC put nothing in it. Make it private in its Settings,
+   under Danger Zone, then try again."
+6. *Sending its first page to GitHub*: `origin` over the protocol the
+   repositories on that host use, or the CLI's `git_protocol`; pushed
+   only when `main` there is not already GC's commit.
+7. *Adding it to GC's settings*: `managed_repos` through GC's editor, the
+   previous file kept beside it (CONFIG.md, "Settings GC writes").
+8. *Handing the heists over*: the running registry takes the name (no
+   restart), `plans.repo` is set and `plan.repo-created` recorded with the
+   approval's id, then intake reads the plan and the pipeline queues the
+   heists in the new repository as with any approval.
+
+Each step can run again: a crash between any two, or a closed page, is
+finished by the next press, once, from where it stopped (a closed page
+does not stop the press). GC never uses a folder or a repository it can't
+prove its own and never deletes one. The marker alone proves nothing: GC
+goes on only where every file and commit is its own, and never writes
+over a file it did not write. A folder without GC's marker for this plan,
+one named in another letter case or that is a link, a half-made folder
+with files GC did not write or whose `.git` is a link, a commit other
+than GC's one (a second file, a second commit, other words in
+`README.md`), a repository on the host whose description is not this
+plan's, one with branches other than GC's `main`, or an `origin`
+pointing elsewhere is refused with "choose another name".
+
+**One host and one account.** Once GC asked a host for the repository,
+it is that host's, under that account: the check offers only that host,
+and another host or account is refused by name before anything is made
+there: "GC already asked GitHub for pantry-pal as mona: check it on
+GitHub, or use another name.", or, signed in as someone else, "GC
+already asked GitHub for pantry-pal as mona: sign gh in as mona again
+(`gh auth switch --hostname github.com --user mona`), then try again, or
+use another name." The pinned host is offered even when the managed
+repositories are on another host or its CLI is signed out, so the way
+back is always in the picker. Before the host was
+asked, or when it said no (no right to create, signed out, a name it
+won't take), another host or account is free.
+
+After the last step GC reads, without stopping for it, whether the host
+lets CI run there: GitHub's Actions switch and allowed actions, GitLab's
+CI/CD switch and runners. When the host says it can't, the words are kept
+with `plan.repo-created` and the set-up card says them, in coral, until
+the set-up is merged: "GitHub Actions is off for mona/pantry-pal, so its
+CI can't run and the set-up heist can't pass: turn Actions on in
+mona/pantry-pal's Settings, under Actions → General." A reply GC can't
+read claims nothing; the set-up's own review is what proves CI runs.
+
+When the set-up heist's pull request has CI that never started, the card
+says why in plain words and what to do, from the host's own evidence: a
+GitHub check run's annotation (the account's payments failed or its
+spending limit needs raising) and GitLab's job `failure_reason`
+(`ci_quota_exceeded`, `user_not_verified` or
+`identity_verification_required`, `no_matching_runner` or
+`runner_unsupported`). The GitHub poll reads the annotation of a failed
+check run that carries annotations (bounded and control-free, and read
+again only when its count changes); the GitLab poll reads the failed
+pipeline's jobs once and keeps their reasons while the pipeline id and
+status stay the same. The note stops once the set-up is merged, and a
+later GitLab read failure leaves the last observation's reason standing.
+After ten minutes with no CI observation at all, the card says "CI hasn't
+run on mona/pantry-pal's pull request yet: check the repository's CI
+settings in GitHub, then run the workflow again." The host's reason wins
+over the setting read when GC made the repository, and that setting wins
+over the ten-minute note.
+
+**A failure** is one plain line that says what the owner can do, or whom
+to ask: a command to run, a setting on the host, another name, or, when GC
+can't name a way, "Try again; if it fails the same way, ask Gru about it
+in the chat." No line carries git's command line or a path on the
+computer GC runs on. A git step that ran past its time says so ("git took
+too long to push to the new repository on GitHub: the connection may be
+slow, or the computer GC runs on was asleep. Try again."); a lock a
+stopped git left in GC's folder asks for Gru; git signed in as another
+account than the CLI says how to make it the same (`gh auth setup-git`,
+or the ssh key on that account); a name the host won't take says to
+choose another. A plan can't switch to a repository GC already manages, so
+no failure offers that. It is recorded as `plan.repo-failed` with the
+step, and nothing is handed over or queued (`409 build_repository`, with
+`step`, `name` and `host`). The page shows it in coral under the name,
+with its command box and **Use another name** (to the field), while the
+name in the field is the one that failed; Approve then says **Try again**,
+the one button that presses again. Another name hides the failure and
+Approve is Approve again. FOR YOU shows it too, "GC couldn't create
+pantry-pal for Pantry Pal", with the same line, a command said as "the
+line on the Plan page", and "Nothing was handed over.", and opens the
+build plan.
+The row goes once a later press creates it. When the failure came after
+the host had the repository, the box says so before **Use another name**:
+"pantry-pal is on GitHub now, private and empty: Try again finishes it.
+With another name it stays there as it is, since GC never deletes a
+repository; you can delete it on GitHub, in its Settings, under Danger
+Zone." When the host showed it as public, that line says "… public and
+empty: make it private there, then Try again finishes it. With another
+name …". (`stays` in `plan.repo-failed`.) After **Use another name**, what
+the first name left (a folder, a repository on the host) stays as it is:
+GC deletes nothing, and the next press under that name finishes it.
 
 ### How the build stands
 
@@ -2264,8 +2487,9 @@ objects of at most 1 MiB, but for a picture's (14 MiB).
 | `POST /api/plans/:id/findings/:finding/sort` | page | `{how}` (`note` or `dropped`) | `{run, note}`: `note` is the note in the tray, null when dropped; `finding_not_found`, `finding_sorted`, `finding_part_gone`, `notes_full` |
 | `POST /api/plans/:id/research/:run/sort` | page | `{how}` (`note` or `dropped`) | `{run, note}`: `note` is the note in the tray (`from: "research"`), null when dropped; `research_not_found`, `research_sorted`, `research_part_gone`, `notes_full` |
 | `GET /api/plans/:id/stream` | page | | live events, see below |
-| `GET /api/plans/:id/build` | page | | `{build: {planId, revision, shape, sha256, repo, holds, approvals, limits, heists, dropped, blueprintFile, status}}`: the newest version, its build plan's sha256 (null without one), what holds heists now, the approvals so far, what is too large to hand over (follow-ups and take-outs measured with their bases), each heist's hand-over, its current entry, base, changes and what moves with it, dropped heists (their moves, same-work heists and whether a take-out is under way), the copy's path and whether it is current, and how each heist stands (`status`: `heists`, `requirements`, `steps`, `summary`, `lines`; null without a build plan) |
-| `POST /api/plans/:id/build/approve` | owner, on the Plan page | `{surface: "plan-room", revision, sha256, selected, blueprintFile}` (`selected` names ticked heists and any ticked take-outs, `plan.take-out.<key>`) | `{approval, handedOver, cancelled, again, words}`: each heist handed over with its pipeline entry and state, the entries it cancelled, whether it was this approval again, and the words of its FEED row; refused while any planner turn runs ("From the plan to the build") |
+| `GET /api/plans/:id/build` | page | | `{build: {planId, revision, shape, sha256, repo, holds, approvals, limits, heists, dropped, blueprintFile, status, newRepository}}`: the newest version, its build plan's sha256 (null without one), what holds heists now, the approvals so far, what is too large to hand over (follow-ups and take-outs measured with their bases, and a new repository's set-up rule), each heist's hand-over, its current entry, base, changes and what moves with it, dropped heists (their moves, same-work heists and whether a take-out is under way), the copy's path and whether it is current, how each heist stands (`status`: `heists`, `requirements`, `steps`, `summary`, `lines`; null without a build plan), and for a plan without a repository or one GC created `{suggested, creating, failure, created}` ("A plan without a repository") |
+| `GET /api/plans/:id/build/repository?name=&host=` | page | | `{check: {name, host, kind, account, hosts, ready, words}}`: whether GC can create the repository by that name, on that host or the one it picks, in GC's words; only reads |
+| `POST /api/plans/:id/build/approve` | owner, on the Plan page | `{surface: "plan-room", revision, sha256, selected, blueprintFile, repository?}` (`selected` names ticked heists and any ticked take-outs, `plan.take-out.<key>`) | `{approval, handedOver, cancelled, again, words}`: each heist handed over with its pipeline entry and state, the entries it cancelled, whether it was this approval again, and the words of its FEED row; refused while any planner turn runs ("From the plan to the build") |
 
 "Who" says which side each route is for. Both hold the same instance
 token. The planner's writes (`blueprint`, `questions`, `withdraw`,

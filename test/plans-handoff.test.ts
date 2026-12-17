@@ -456,7 +456,7 @@ describe('the owner approves the build, and intake and the pipeline take it', ()
       h.repos.pathOf = () => null;
       return proposal;
     });
-    expect(await h.approve(planId, ALL)).toMatchObject({ status: 409, body: { error: 'build_no_repository', detail: 'Pantry Pal\'s repository, pantry, is not one GC manages now, so its build can\'t start.' } });
+    expect(await h.approve(planId, ALL)).toMatchObject({ status: 409, body: { error: 'build_no_repository', detail: "Pantry Pal's repository, pantry, is not one GC manages now, so its build can't start: put pantry back in managed_repos in GC's settings file, config.toml, and restart GC, then approve again." } });
     h.repos.pathOf = managed;
     vi.spyOn(h.intake, 'previewPlan').mockImplementationOnce(async (input) => {
       const proposal = await preview(input);
@@ -745,9 +745,9 @@ describe('the approval binds to what the owner read', () => {
     expect(await h.call('POST', `/api/plans/${unbuilt}/build/approve`, { surface: 'plan-room', revision: 1, sha256: '0'.repeat(64), selected: ['shared-list'], blueprintFile: true }))
       .toMatchObject({ status: 409, body: { error: 'build_not_ready', detail: 'Version 1 of Pantry Pal was agreed before Blueprints carried a build plan: ask Margo to write it again with one, then approve that.' } });
     const homeless = h.agreedPlan(null);
-    expect(await h.approve(homeless, ALL)).toMatchObject({ status: 409, body: { error: 'build_no_repository', detail: "Pantry Pal has no repository yet, so its build can't start." } });
+    expect(await h.approve(homeless, ALL)).toMatchObject({ status: 409, body: { error: 'build_no_repository', detail: 'Pantry Pal has no repository yet: name it on the Plan page, and GC creates it when you approve.' } });
     const gone = h.agreedPlan('gone');
-    expect(await h.approve(gone, ALL)).toMatchObject({ status: 409, body: { error: 'build_no_repository', detail: "Pantry Pal's repository, gone, is not one GC manages now, so its build can't start." } });
+    expect(await h.approve(gone, ALL)).toMatchObject({ status: 409, body: { error: 'build_no_repository', detail: "Pantry Pal's repository, gone, is not one GC manages now, so its build can't start: put gone back in managed_repos in GC's settings file, config.toml, and restart GC, then approve again." } });
     expect(h.ledger.listPipelineEntries()).toEqual([]);
   });
 
@@ -942,7 +942,7 @@ describe('the size of a plan heist\'s briefing', () => {
     // Three bytes in UTF-8 for each unit the section limits count.
     const wide = (count: number): string => '中'.repeat(count);
     const briefing = (document: BlueprintDocument, heist: string): string => {
-      const source: PlanBuildSource = { planId: 'plan-big', planName: 'Big', revision: 1, document, decisions: [] };
+      const source: PlanBuildSource = { planId: 'plan-big', planName: 'Big', revision: 1, document, decisions: [], setUp: false };
       const capture = planBuildCapture(source);
       const plan = planBuildIntakePlan(source, capture);
       return planHeistBriefing({ proposal: { snapshots: capture.snapshots, workflow: { id: 'w', sha256: 'f'.repeat(64) } as never }, heist: plan.heists.find((item) => item.id === heist)!, sourcePolicy: 'policy', approval: {} });

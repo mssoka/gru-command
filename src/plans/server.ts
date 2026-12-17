@@ -53,7 +53,8 @@ type Log = (level: LogLevel, msg: string, fields?: Record<string, unknown>) => v
  *   GET  /api/plans/:id/pictures/:key/:version   one version, GC's SVG for a drawing (?theme=light|dark)
  *   GET  /api/plans/:id/stream                   live events while a page is open (text/event-stream)
  *   GET  /api/plans/:id/build                    the build plan: version, sha256, holds, limits, each heist's hand-over, dropped heists, the copy's path, approvals, and each heist's status
- *   POST /api/plans/:id/build/approve            the owner approves heists of the build on the Plan page {surface, revision, sha256, selected, blueprintFile}
+ *   GET  /api/plans/:id/build/repository?name=&host=   only reads: whether GC can create a plan's repository under that name
+ *   POST /api/plans/:id/build/approve            the owner approves heists of the build on the Plan page {surface, revision, sha256, selected, blueprintFile, repository?}
  *
  * The approval is meant for the owner alone (src/plans/build-handoff.ts):
  * a job token is refused before any route here sees it (src/job-token.ts),
@@ -94,7 +95,11 @@ export type PlanServerLedger = Pick<
 >;
 
 export interface PlanServerOptions {
-  readonly config: Pick<GruCommandConfig, 'auth' | 'managedRepos' | 'dataDir'>;
+  readonly config: Pick<GruCommandConfig, 'auth' | 'dataDir'> & { readonly managedRepos?: readonly string[] };
+  /** Whether a name is a managed repository now (src/repos/registry.ts):
+   * asked per request, so one GC created for a plan counts at once. Falls
+   * back to the boot list when a caller has no live registry. */
+  readonly isManagedRepo?: (name: string) => boolean;
   readonly ledger: PlanServerLedger;
   /** The planner's conversation turns and their live events. */
   readonly planner: Pick<Planner, 'say' | 'sendNotes' | 'retry' | 'turnOf' | 'subscribe'>;
@@ -104,7 +109,7 @@ export interface PlanServerOptions {
   /** How often an open stream is sent a keep-alive comment. */
   readonly streamPingMs?: number;
   /** The build hand-off (#693 phase 3); its routes answer 503 without it. */
-  readonly build?: Pick<BuildHandoff, 'view' | 'approve' | 'limits'>;
+  readonly build?: Pick<BuildHandoff, 'view' | 'approve' | 'limits' | 'repository'>;
   /** How each plan's build stands (src/plans/build-status-reader.ts): the
    * plan list's `build`, the build view's `status`, and the stream's nudge
    * when a heist changes state. Without it both read null. */
@@ -139,7 +144,7 @@ export function createPlanServer(options: PlanServerOptions): PlanServer {
   const streamPingMs = options.streamPingMs ?? PLAN_STREAM_PING_MS;
   const streams = new Set<() => void>();
   let closing = false;
-  const isManagedRepo = (name: string): boolean => options.config.managedRepos.includes(name);
+  const isManagedRepo = options.isManagedRepo ?? ((name: string): boolean => (options.config.managedRepos ?? []).includes(name));
 
   function json(res: ServerResponse, status: number, body: unknown): void {
     const text = JSON.stringify(body);
@@ -254,7 +259,7 @@ export function createPlanServer(options: PlanServerOptions): PlanServer {
       'this route is the planner\'s, and it takes a write only during the turn of the plan it names; no turn of this plan is running');
   }
 
-  function hostedBuild(): Pick<BuildHandoff, 'view' | 'approve'> {
+  function hostedBuild(): Pick<BuildHandoff, 'view' | 'approve' | 'repository'> {
     if (options.build === undefined) throw new BuildHandoffError('build_refused', 'this service does not hand plans to the minions', {}, 503);
     return options.build;
   }
@@ -336,6 +341,13 @@ export function createPlanServer(options: PlanServerOptions): PlanServer {
     if (segments.length === 2 && segments[1] === 'build' && method === 'GET') {
       const build = hostedBuild().view(planId);
       json(res, 200, { build: { ...build, status: options.status?.status(ledger.getPlanView(planId).plan) ?? null } });
+      return;
+    }
+    if (segments.length === 3 && segments[1] === 'build' && segments[2] === 'repository' && method === 'GET') {
+      const query = new URL(req.url ?? '/', 'http://localhost').searchParams;
+      const name = query.get('name');
+      if (name === null || name.length > 200) throw new PlanError('plan_invalid', 'name is the repository name to check');
+      json(res, 200, { check: await hostedBuild().repository(planId, name, query.get('host')) });
       return;
     }
     if (segments.length === 3 && segments[1] === 'blueprint' && method === 'GET') {

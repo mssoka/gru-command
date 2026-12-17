@@ -76,7 +76,7 @@ export interface DroppedStanding {
 /** What holds a heist back: an answer the owner owes, Margo redrawing it
  * with one, the answers too long for a minion, the heist too large, or the
  * whole plan too long to hand over in one piece. */
-export type HeldBy = 'answer' | 'redraw' | 'answers' | 'too-large' | 'plan';
+export type HeldBy = 'answer' | 'redraw' | 'answers' | 'too-large' | 'plan' | 'setup';
 
 /** Everything the rules read. A heist with no standing was never handed
  * over. */
@@ -96,9 +96,10 @@ const HELD_WORDS: Readonly<Record<HeldBy, { readonly own: string; readonly which
   answers: { own: 'Waits until the answers are folded into the Blueprint.', which: 'waits until the answers are folded into the Blueprint' },
   'too-large': { own: `Too much for one minion: ask ${PLANNER} to split it.`, which: 'is too much for one minion' },
   plan: { own: 'Waits until the Blueprint is shorter.', which: 'waits until the Blueprint is shorter' },
+  setup: { own: `Waits for ${PLANNER} to start the plan with one heist that sets the new repository up.`, which: `waits for ${PLANNER} to start the plan with one heist that sets the new repository up` },
 };
 
-const HELD_RANK: Readonly<Record<HeldBy, number>> = { answer: 0, 'too-large': 1, answers: 2, plan: 3, redraw: 4 };
+const HELD_RANK: Readonly<Record<HeldBy, number>> = { answer: 0, 'too-large': 1, answers: 2, plan: 3, redraw: 4, setup: 5 };
 
 /** Which heists are held back, and by what: the cards' holds and GC's
  * limits. One the owner can act on says so first. */
@@ -113,6 +114,7 @@ export function heldHeists(holds: readonly Pick<BuildHold, 'reason' | 'heists'>[
     if (limit.kind === 'heist') for (const key of limit.heists) hold(key, 'too-large');
     if (limit.kind === 'answers') for (const key of limit.heists) hold(key, 'answers');
     if (limit.kind === 'plan') for (const key of limit.heists) hold(key, 'plan');
+    if (limit.kind === 'setup') for (const key of limit.heists) hold(key, 'setup');
   }
   return out;
 }
@@ -482,7 +484,7 @@ export function canApprove(facts: BuildFacts, options: { readonly agreed: boolea
 /** The page an approval must say it comes from. */
 export const BUILD_SURFACE = 'plan-room';
 
-export const APPROVE_BODY_FIELDS: readonly string[] = ['surface', 'revision', 'sha256', 'selected', 'blueprintFile'];
+export const APPROVE_BODY_FIELDS: readonly string[] = ['surface', 'revision', 'sha256', 'selected', 'blueprintFile', 'repository'];
 
 /** An approval's body, as the route takes it. */
 export interface ApproveBody {
@@ -490,6 +492,8 @@ export interface ApproveBody {
   readonly sha256: string;
   readonly selected: readonly string[];
   readonly blueprintFile: boolean;
+  /** The repository GC creates for a plan that has none. */
+  readonly repository: { readonly name: string; readonly host: string } | null;
 }
 
 /** A body the route refuses before it looks at the plan: its code, HTTP
@@ -513,7 +517,20 @@ export function readApproveBody(body: Readonly<Record<string, unknown>>): Approv
     return invalid('selected lists the heists you ticked, by key, each once');
   }
   if (typeof blueprintFile !== 'boolean') return invalid('blueprintFile says whether GC puts a copy of the plan in the repository: true or false');
-  return { revision, sha256, selected: selected as string[], blueprintFile };
+  const parsedRepository = parseRepository(body['repository']);
+  if (typeof parsedRepository === 'string') return invalid(parsedRepository);
+  return { revision, sha256, selected: selected as string[], blueprintFile, repository: parsedRepository };
+}
+
+/** The repository a plan without one asks GC to create, or why the body's
+ * shape is wrong (a string), or null when the body names none. */
+function parseRepository(value: unknown): { readonly name: string; readonly host: string } | null | string {
+  if (value === undefined) return null;
+  const shape = 'repository names the one GC creates for a plan without one: {"name": "pantry-pal", "host": "github.com"}';
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return shape;
+  const { name, host, ...rest } = value as Record<string, unknown>;
+  if (typeof name !== 'string' || typeof host !== 'string' || Object.keys(rest).length > 0 || name === '' || host === '') return shape;
+  return { name, host: host.toLowerCase() };
 }
 
 export function isBodyRefusal(read: ApproveBody | BodyRefusal): read is BodyRefusal {
@@ -523,8 +540,8 @@ export function isBodyRefusal(read: ApproveBody | BodyRefusal): read is BodyRefu
 /** The words of the route's other refusals, by code. */
 export const BUILD_REFUSAL_WORDS = {
   plannerWorking: (planName: string): string => `Margo is working on ${planName} right now. Approve once she has finished, so the plan you approve is the one you read.`,
-  noRepository: (planName: string): string => `${planName} has no repository yet, so its build can't start.`,
-  notManaged: (planName: string, repo: string): string => `${planName}'s repository, ${repo}, is not one GC manages now, so its build can't start.`,
+  noRepository: (planName: string): string => `${planName} has no repository yet: name it on the Plan page, and GC creates it when you approve.`,
+  notManaged: (planName: string, repo: string): string => `${planName}'s repository, ${repo}, is not one GC manages now, so its build can't start: put ${repo} back in managed_repos in GC's settings file, config.toml, and restart GC, then approve again.`,
   repositoryChanged: (planName: string): string => `GC's settings for ${planName}'s repository changed a moment ago: approve again.`,
   noBlueprint: (planName: string): string => `${planName} has no Blueprint yet, so there is no build plan to approve.`,
   noVersion: (planName: string, revision: number, latest: number): string => `${planName} has no version ${revision}: its newest is version ${latest}`,

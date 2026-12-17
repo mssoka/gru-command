@@ -10,6 +10,8 @@ import {
 } from './overview.js';
 
 export interface ManagedRepoOverviewRuntimeOptions {
+  /** The managed names now (the running registry); absent, the config's. */
+  readonly liveRepos?: () => readonly string[];
   readonly api: RepoOverviewApiPort;
   /** The GitLab (`glab` CLI) port for `gitlab` rows; required, so
    * production can never construct the tracker without it. */
@@ -35,6 +37,7 @@ export function createManagedRepoOverviewTracker(
   return new ManagedRepoOverviewTracker({
     workspaceRoot: config.workspaceRoot,
     managedRepos: config.managedRepos,
+    ...(options.liveRepos !== undefined ? { liveRepos: options.liveRepos } : {}),
     api: options.api,
     gitlabApi: options.gitlabApi,
     ...(options.log !== undefined ? { log: options.log } : {}),

@@ -8,10 +8,11 @@ import type { LedgerApi } from '../ledger/api.js';
 import type { PipelineEntryRecord } from '../ledger/pipeline.js';
 import { PlanError, type PlanBuildApproval, type PlanHandOver, type PlanView, type PlanViewQuestion } from '../ledger/plans.js';
 import type { BlueprintDocument, BuildPlan } from './blueprint-doc.js';
-import { takeOutHeistId, takenOutKey, type BuildApproved, type BuildDropped, type BuildHeistChange, type BuildHeistView, type BuildLimit, type BuildView, type HandedOver } from './build-status-types.js';
+import { takeOutHeistId, takenOutKey, type BuildApproved, type BuildDropped, type BuildHeistChange, type BuildHeistView, type BuildLimit, type BuildView, type HandedOver, type NewRepositoryView, type RepoCreating } from './build-status-types.js';
+import { NewRepoError, suggestRepoName, type NewRepoCheck, type NewRepoService, type NewRepoStep } from './new-repo.js';
 
 import { noteOnName, type PlanNote } from './notes.js';
-import { buildHolds, type BuildHold } from './build-plan.js';
+import { buildHolds, joinNames, type BuildHold } from './build-plan.js';
 import {
   alreadyWords,
   approvalEffect,
@@ -41,6 +42,7 @@ import {
   planIntakeId,
   planVersionIdentities,
   renderPlanHeistBriefing,
+  setUpHeistKey,
   type PlanBuildSource,
 } from './build-slice.js';
 
@@ -90,6 +92,7 @@ export const BUILD_ERROR_STATUS = {
   build_too_large: 413,
   build_interrupted: 503,
   build_refused: 409,
+  build_repository: 409,
 } as const;
 export type BuildErrorCode = keyof typeof BUILD_ERROR_STATUS;
 
@@ -115,7 +118,8 @@ export class BuildHandoffError extends Error {
 export interface BuildHandoffOptions {
   readonly ledger: Pick<LedgerApi,
     | 'getPlanView' | 'getPlanBlueprint' | 'planBuildSource' | 'recordPlanBuildApproval' | 'listPlanBuildApprovals' | 'planBuildState' | 'recordPlanNotice'
-    | 'listApprovedIntakeReviews' | 'getJob'>;
+    | 'listApprovedIntakeReviews' | 'getJob'
+    | 'recordPlanRepoCreated' | 'recordPlanRepoFailed' | 'latestPlanRepoFailure' | 'planRepoCreation'>;
   readonly intake: Pick<IntakeService, 'previewPlan' | 'workflow'>;
   readonly approval: Pick<IntakeApprovalService, 'preparePlan' | 'commitPlan'>;
   readonly pipeline: Pick<PipelineService, 'entry' | 'cancel' | 'assess' | 'atomically'>;
@@ -131,12 +135,16 @@ export interface BuildHandoffOptions {
    * once Perkins passed it (`[merge.repos]` says "reviewed" and GC has not
    * stopped merging there), else the owner. Absent: the owner. */
   readonly mergedBy?: (repo: string) => 'owner' | 'gc';
+  /** Creates the repository of a plan that has none, inside its approval
+   * (src/plans/new-repo.ts). Without it such a plan can't be built. */
+  readonly newRepo?: Pick<NewRepoService, 'check' | 'create'>;
   /** How long intake's preview of an approval may take; 60 s when absent. */
   readonly previewTimeoutMs?: number;
+  readonly now?: () => Date;
 }
 
 export type {
-  BuildApproved, BuildDropped, BuildHeistView, BuildLimit, BuildLimitKind, BuildView, HandedOver,
+  BuildApproved, BuildDropped, BuildHeistView, BuildLimit, BuildLimitKind, BuildView, HandedOver, NewRepositoryView, RepoCreating,
 } from './build-status-types.js';
 
 export interface BuildHandoff {
@@ -145,6 +153,9 @@ export interface BuildHandoff {
    * in the answer to her Blueprint. Empty without a build plan. */
   limits(planId: string): readonly BuildLimit[];
   approve(planId: string, body: Readonly<Record<string, unknown>>): Promise<BuildApproved>;
+  /** Before the press, only reading: whether GC can create the plan's
+   * repository under `name` (on `host`, or the one it would choose). */
+  repository(planId: string, name: string, host: string | null): Promise<NewRepoCheck>;
   /** The entry an earlier approval of this plan handed over for heist `key`,
    * as intake froze it, with its pipeline row: what a follow-up names as the
    * work it changes (`builtOn`). The plan keeps, by heist, its newest
@@ -162,6 +173,18 @@ function waitingNotes(notes: readonly PlanNote[]): readonly PlanNote[] {
 /** sha256 of a build plan as GC stores it: what an approval binds to. */
 export function buildPlanSha256(build: NonNullable<BlueprintDocument['build']>): string {
   return digest(JSON.stringify(build));
+}
+
+/** A failure the creation did not name, for the owner: the system's code
+ * (EACCES, ENOSPC…) in words, never its message, which names paths. */
+function unexpectedWords(name: string, error: unknown): string {
+  const code = (error as { readonly code?: unknown } | null)?.code;
+  const why = code === 'EACCES' || code === 'EPERM'
+    ? 'GC may not write in your workspace folder'
+    : code === 'ENOSPC'
+      ? 'the disk is full'
+      : 'something went wrong on the computer GC runs on';
+  return `GC couldn't create ${name}: ${why}. Try again; if it fails the same way, ask Gru about it in the chat.`;
 }
 
 /** The approval's body as the rules read it, or their refusal of it. */
@@ -211,6 +234,25 @@ export interface Measure {
   readonly repoPath: string | null;
 }
 
+/** In a repository GC creates, one heist sets it up and every other heist
+ * waits on it: until the version says so, every heist is held. */
+function setUpLimit(source: PlanBuildSource): BuildLimit | null {
+  const heists = source.document.build?.heists ?? [];
+  if (!source.setUp || heists.length === 0 || setUpHeistKey(source) !== null) return null;
+  const first = heists.filter((heist) => heist.after.length === 0).map((heist) => heist.title);
+  const why = source.setUpBefore === 'failed'
+    ? `${source.planName}'s repository isn't set up yet: the heist that set it up failed before it was merged`
+    : source.setUpBefore === 'dropped'
+      ? `${source.planName}'s repository isn't set up yet: the heist that set it up was dropped before it was merged`
+      : `${source.planName}'s repository is new`;
+  return {
+    kind: 'setup',
+    heists: heists.map((heist) => heist.key),
+    words: `${why}, so one heist sets it up first (how it is tested, a first test and CI) and every other heist waits on it: now ${joinNames(first)} wait on nothing.`,
+  };
+}
+
+
 /** What a version's limits are measured with: the workflow, the repository,
  * and by intake heist id the frozen briefing of the work it changes (a
  * started heist's base, or a dropped heist's, under its take-out id). */
@@ -228,6 +270,13 @@ export interface LimitContext {
  * proposal that differs from the press's only in ids of the same length:
  * the press refuses exactly what this calls too large. */
 export function approvalLimits(source: PlanBuildSource, measure: Measure, context: LimitContext = {}): readonly BuildLimit[] {
+  const setUp = setUpLimit(source);
+  const size = sizeLimitsOf(source, measure, context);
+  return setUp === null ? size : [setUp, ...size];
+}
+
+/** What is too large to hand over in a version, the answers counted. */
+function sizeLimitsOf(source: PlanBuildSource, measure: Measure, context: LimitContext = {}): readonly BuildLimit[] {
   const capture = planBuildCapture(source);
   const keys = (source.document.build?.heists ?? []).map((heist) => heist.key);
   const answers = 'The answers are too long for a minion to read whole: fold them into the Blueprint.';
@@ -344,8 +393,11 @@ function overtaken(planName: string): BuildHandoffError {
 
 export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
   const { ledger } = options;
+  const now = options.now ?? (() => new Date());
   /** One approval of a plan at a time. */
   const queues = new Map<string, Promise<unknown>>();
+  /** The repositories GC is creating now, by plan. */
+  const creating = new Map<string, RepoCreating>();
 
   function handedOf(item: PlanHandOver): Handed {
     const row = options.pipeline.entry(item.entryId);
@@ -642,6 +694,7 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
       approvals: ledger.listPlanBuildApprovals(planId),
       mergedBy: view.plan.repo === null ? 'owner' as const : options.mergedBy?.(view.plan.repo) ?? 'owner',
       notesWaiting: waitingNotes(view.notes).map((note) => ({ id: note.id, on: noteOnName(note.on) })),
+      newRepository: newRepositoryOf(planId, view.plan),
     };
     if (doc === null || doc.build === null) return { ...base, limits: [], heists: [], dropped: [], blueprintFile: { path, current: false } };
     const source = ledger.planBuildSource(planId, view.blueprint!.revision);
@@ -653,6 +706,47 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
       dropped: droppedOf(state, doc.build, sameWorkOf(planId, state, doc.build)),
       blueprintFile: { path, current: handoverOf(state, identities, BLUEPRINT_FILE_HEIST) === 'handed-over' },
     };
+  }
+
+  function newRepositoryOf(planId: string, plan: { readonly name: string; readonly repo: string | null }): NewRepositoryView | null {
+    const created = ledger.planRepoCreation(planId);
+    if (plan.repo !== null && created === null) return null;
+    return { suggested: suggestRepoName(plan.name), creating: creating.get(planId) ?? null, failure: ledger.latestPlanRepoFailure(planId), created };
+  }
+
+  async function repository(planId: string, name: string, host: string | null): Promise<NewRepoCheck> {
+    const { plan } = ledger.getPlanView(planId);
+    if (plan.repo !== null) throw new BuildHandoffError('build_repository', `${plan.name} is built in ${plan.repo} already.`);
+    if (options.newRepo === undefined) throw new BuildHandoffError('build_refused', 'this service does not create repositories', {}, 503);
+    return options.newRepo.check({ planId, planName: plan.name, name, host });
+  }
+
+  /** Create the plan's repository, inside its approval: the step it is on
+   * is in the build view while it runs; how it ended is in the ledger, a
+   * failure in one line for the page and FOR YOU. */
+  async function createRepository(planId: string, planName: string, approvalId: string, wanted: { readonly name: string; readonly host: string }): Promise<{ readonly name: string; readonly path: string }> {
+    const service = options.newRepo;
+    if (service === undefined) throw new BuildHandoffError('build_no_repository', `${planName} has no repository yet, and this service does not create repositories.`);
+    const progress = (step: NewRepoStep): void => {
+      creating.set(planId, { approvalId, name: wanted.name, host: wanted.host, step, startedAt: creating.get(planId)?.startedAt ?? now().toISOString() });
+    };
+    progress('check');
+    try {
+      const made = await service.create({ planId, planName, approvalId, name: wanted.name, host: wanted.host }, progress);
+      ledger.recordPlanRepoCreated({ planId, approvalId, name: made.name, host: made.host, account: made.account, url: made.url, commit: made.commit, backup: made.backup, ci: made.ci }, now().toISOString());
+    } catch (error) {
+      if (error instanceof BuildHandoffError || error instanceof PlanError) throw error;
+      const step = error instanceof NewRepoError ? error.step : creating.get(planId)?.step ?? 'check';
+      // Anything else names no path: what the computer said, in a word.
+      const words = error instanceof NewRepoError ? error.message : unexpectedWords(wanted.name, error);
+      ledger.recordPlanRepoFailed({ planId, approvalId, name: wanted.name, host: wanted.host, step, words, stays: error instanceof NewRepoError ? error.stays : null });
+      throw new BuildHandoffError('build_repository', words, { step, name: wanted.name, host: wanted.host });
+    } finally {
+      creating.delete(planId);
+    }
+    const path = options.repoPath(wanted.name);
+    if (path === null) throw new BuildHandoffError('build_repository', `GC created ${wanted.name}, but does not manage it yet: try again.`, { step: 'manage', name: wanted.name, host: wanted.host });
+    return { name: wanted.name, path };
   }
 
   /** Refuses while the plan is not as the owner read it: Margo's turn
@@ -736,9 +830,17 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
     const view = ledger.getPlanView(planId);
     const { plan } = view;
     if (plan.status === 'archived') throw new PlanError('plan_archived', `plan "${plan.name}" is archived and takes no more changes`);
-    if (plan.repo === null) throw new BuildHandoffError('build_no_repository', BUILD_REFUSAL_WORDS.noRepository(plan.name));
-    const repo = repoOf(planId);
-    if (repo === null) throw new BuildHandoffError('build_no_repository', BUILD_REFUSAL_WORDS.notManaged(plan.name, plan.repo));
+    // A plan without a repository gets one in its approval, once every
+    // other check has passed: the owner names it on the page.
+    const wanted = plan.repo === null ? input.repository : null;
+    if (plan.repo === null && wanted === null) {
+      throw new BuildHandoffError('build_no_repository', BUILD_REFUSAL_WORDS.noRepository(plan.name));
+    }
+    if (plan.repo !== null && input.repository !== null && input.repository.name !== plan.repo) {
+      throw new BuildHandoffError('build_overtaken', `${plan.name} is built in ${plan.repo} now: read the plan again, then approve what is left.`);
+    }
+    let repo = plan.repo === null ? null : repoOf(planId);
+    if (plan.repo !== null && repo === null) throw new BuildHandoffError('build_no_repository', BUILD_REFUSAL_WORDS.notManaged(plan.name, plan.repo));
     const state = stateOf(planId);
     const newest = state.newest;
     // The same approval again: the newest one, with the same version,
@@ -796,7 +898,7 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
     // What holds a heist back: an open question, or an answer given after
     // this version, that a step of the heists it holds rests on; or more of
     // the plan than a minion can read whole.
-    const limits = approvalLimits(source, { workflow: options.intake.workflow(), repoPath: repo.path }, limitContext(planId, state, build));
+    let limits = approvalLimits(source, { workflow: options.intake.workflow(), repoPath: repo?.path ?? null }, limitContext(planId, state, build));
     // A ticked heist the pipeline is starting right now may go back to
     // waiting: look again in a moment, before the rules call it started.
     startingNow(state, ticked, titles, latest);
@@ -807,12 +909,23 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
     const planned = effectOf(state, factsOf(planId, state, build, identities, holds, limits), identities, ticked, input.blueprintFile);
     const going = new Set([...planned.ticked, ...planned.moved, ...planned.takeOuts.map(takeOutHeistId)]);
     refuseHeld(doc, view.questions, limits, going, refuseTitles, planned.copy);
+    // In a repository GC creates, the copy of the Blueprint waits on the set-up too.
+    const setUp = setUpHeistKey(source);
+    if (planned.copy && setUp !== null && !going.has(setUp) && handover(setUp) !== 'handed-over') {
+      const name = titles.get(setUp)!;
+      throw new BuildHandoffError('build_selection', `The copy of the Blueprint waits on ${name}: tick ${name} too, or leave the copy out for now.`, { heists: [setUp] });
+    }
     const failedAgain = planned.ticked.filter((key) => handover(key) === 'failed').map((key) => titles.get(key)!);
     // Heists GC hands over again, and the copy: one the pipeline is starting
     // right now is named, and the rest can go without it.
     const handsOver = [...planned.ticked, ...planned.moved, ...planned.takeOuts.map(takeOutHeistId), ...(planned.copy ? [BLUEPRINT_FILE_HEIST] : [])];
     startingNow(state, handsOver, titles, latest);
     const accepted = acceptedOf(state, planned.replace);
+    if (repo === null) {
+      repo = await createRepository(planId, plan.name, approvalId, wanted!);
+      limits = approvalLimits(source, { workflow: options.intake.workflow(), repoPath: repo.path }, limitContext(planId, state, build));
+      refuseHeld(doc, view.questions, limits, going, refuseTitles, planned.copy);
+    }
 
     // Read, render and measure first: intake's preview, its records of the
     // approval with every briefing, and what the plan keeps of each.
@@ -896,6 +1009,11 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
           const heists = (error.details['heists'] as readonly string[] | undefined) ?? [];
           throw new BuildHandoffError('build_stale', BUILD_REFUSAL_WORDS.queueMoved(heists.map((key) => titles.get(key) ?? key)), { heists, revision: latest, changes: [] });
         }
+        const goingNow = new Set([...effect.ticked, ...effect.moved]);
+        if (effect.copy && setUp !== null && !goingNow.has(setUp) && handoverOf(now, identities, setUp) !== 'handed-over') {
+          const name = titles.get(setUp)!;
+          throw new BuildHandoffError('build_selection', `The copy of the Blueprint waits on ${name}: tick ${name} too, or leave the copy out for now.`, { heists: [setUp] });
+        }
         if (fingerprint(effect, acceptedOf(now, effect.replace)) !== fingerprint(planned, accepted)) {
           const moved = new Set([...planned.replace, ...effect.replace].filter((item) => !planned.replace.some((other) => other.entryId === item.entryId) || !effect.replace.some((other) => other.entryId === item.entryId)).map((item) => item.key));
           throw new BuildHandoffError('build_stale', BUILD_REFUSAL_WORDS.queueMoved([...moved].map((key) => titles.get(key) ?? key)), { heists: [...moved], revision: latest, changes: [] });
@@ -946,7 +1064,7 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
     return { entry: record.entries[index]!, row };
   }
 
-  return { view, limits, approve, handedOverEntry };
+  return { view, limits, approve, repository, handedOverEntry };
 }
 
 /** A write of an approval's transaction that failed: all of it rolled

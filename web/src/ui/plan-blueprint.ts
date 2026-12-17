@@ -54,6 +54,7 @@ import {
   type PlanBlueprintRevisionJson,
   type PlanBuildApprovedJson,
   type PlanBuildApproveInput,
+  type PlanRepoCheckJson,
   type PlanBuildJson,
   type PlanMarkJson,
   type PlanNoteJson,
@@ -121,6 +122,10 @@ export interface BlueprintActions {
    * again after it, approved or refused; a refusal rejects with the route's
    * `PlanClientError`. A page that hands nothing over leaves it out. */
   approveBuild?(input: PlanBuildApproveInput): Promise<PlanBuildApprovedJson>;
+  /** Before the press, only reading: whether GC can create the plan's
+   * repository as `name` (on `host`, or the one GC would choose). A page or
+   * a GC that does not create repositories leaves it out. */
+  checkRepository?(name: string, host: string | null): Promise<PlanRepoCheckJson>;
   /** Read the plan and its build view again, after a read of the build view
    * failed. */
   readBuildAgain?(): void;

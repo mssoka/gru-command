@@ -1,0 +1,125 @@
+#!/usr/bin/env node
+// A stand-in for `gh` and `glab` (#693 phase 3): a code host kept in a JSON
+// file, its repositories bare git repositories on disk. Tests never reach a
+// real host: see test/helpers/fake-code-host.ts.
+//
+//   fake-code-host.mjs <gh|glab> api --hostname H --include [--method M] [-f k=v | -F k=v]… PATH
+//   fake-code-host.mjs <gh|glab> config get git_protocol (-h|--host) H
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import process from 'node:process';
+
+const statePath = process.env.FAKE_HOST_STATE;
+if (statePath === undefined) {
+  process.stderr.write('fake-code-host: FAKE_HOST_STATE is not set\n');
+  process.exit(2);
+}
+const state = JSON.parse(readFileSync(statePath, 'utf8'));
+const [cli, ...args] = process.argv.slice(2);
+state.calls.push([cli, ...args]);
+const save = () => writeFileSync(statePath, `${JSON.stringify(state, null, 2)}\n`);
+
+function reply(status, body, headers = {}) {
+  const reason = { 200: 'OK', 201: 'Created', 401: 'Unauthorized', 403: 'Forbidden', 404: 'Not Found', 422: 'Unprocessable Entity' }[status] ?? 'Status';
+  const lines = [`HTTP/2.0 ${status} ${reason}`, 'Content-Type: application/json; charset=utf-8', ...Object.entries(headers).map(([key, value]) => `${key}: ${value}`)];
+  process.stdout.write(`${lines.join('\r\n')}\r\n\r\n${JSON.stringify(body)}`);
+  save();
+  if (status >= 400) process.stderr.write(`${cli}: ${body.message ?? reason} (HTTP ${status})\n`);
+  process.exit(status < 400 ? 0 : 1);
+}
+
+function fail(code, text) {
+  save();
+  process.stderr.write(`${text}\n`);
+  process.exit(code);
+}
+
+if (args[0] === 'config' && args[1] === 'get' && args[2] === 'git_protocol') {
+  const host = args[4];
+  save();
+  process.stdout.write(`${state.hosts[host]?.protocol ?? ''}\n`);
+  process.exit(0);
+}
+if (args[0] !== 'api') fail(2, `fake-code-host: ${cli} ${args.join(' ')} is not something GC runs`);
+
+let host = null;
+let method = 'GET';
+let path = null;
+const fields = {};
+for (let at = 1; at < args.length; at += 1) {
+  const arg = args[at];
+  if (arg === '--hostname') host = args[++at];
+  else if (arg === '--include') continue;
+  else if (arg === '--method') method = args[++at];
+  else if (arg === '-f' || arg === '-F') {
+    const [key, ...value] = args[++at].split('=');
+    const text = value.join('=');
+    fields[key] = arg === '-F' && (text === 'true' || text === 'false') ? text === 'true' : text;
+  } else if (path === null) path = arg;
+  else fail(2, `fake-code-host: unexpected argument ${arg}`);
+}
+const site = state.hosts[host];
+if (site === undefined || site.cli !== cli) fail(1, `error connecting to ${host}`);
+if (site.down) fail(1, `error connecting to api.${host}: dial tcp: lookup api.${host}: no such host`);
+if (!site.signedIn) {
+  fail(4, cli === 'gh' ? 'To get started with GitHub CLI, please run:  gh auth login' : `could not find token for ${host}; run glab auth login`);
+}
+
+const remoteDir = (owner, name) => join(state.remotes, host, owner, `${name}.git`);
+const describe = (key) => {
+  const repo = state.repos[key];
+  const [owner, name] = key.split('/').slice(1);
+  if (cli === 'gh') {
+    return {
+      name, full_name: `${owner}/${name}`, private: repo.private, description: repo.description,
+      clone_url: `https://${host}/${owner}/${name}.git`, ssh_url: `git@${host}:${owner}/${name}.git`,
+    };
+  }
+  return {
+    path: name, path_with_namespace: `${owner}/${name}`, visibility: repo.private ? 'private' : 'public', description: repo.description,
+    builds_access_level: site.ci === 'off' ? 'disabled' : 'enabled', shared_runners_enabled: site.ci !== 'no-runner',
+    http_url_to_repo: `https://${host}/${owner}/${name}.git`, ssh_url_to_repo: `git@${host}:${owner}/${name}.git`,
+  };
+};
+
+if (method === 'GET' && path === 'user') {
+  reply(200, cli === 'gh' ? { login: site.login } : { username: site.login }, cli === 'gh' && site.scopes !== null ? { 'X-Oauth-Scopes': site.scopes } : {});
+}
+if (method === 'GET' && path === 'personal_access_tokens/self') {
+  if (site.scopes === null) reply(401, { message: '401 Unauthorized' });
+  reply(200, { scopes: site.scopes.split(',').map((scope) => scope.trim()) });
+}
+// Whether CI can run in a repository: GitHub's Actions switch, GitLab's
+// runners (its CI/CD switch is in the project itself).
+const actions = /^repos\/([^/]+)\/([^/]+)\/actions\/permissions$/u.exec(path ?? '');
+const runners = /^projects\/([^/]+)\/runners$/u.exec(path ?? '');
+if (method === 'GET' && (actions !== null || runners !== null)) {
+  const full = actions !== null ? `${actions[1]}/${actions[2]}` : decodeURIComponent(runners[1]);
+  if (state.repos[`${host}/${full}`] === undefined) reply(404, { message: 'Not Found' });
+  if (site.ci === 'unreadable') reply(403, { message: 'Must have admin rights to Repository.' });
+  if (actions !== null) reply(200, { enabled: site.ci !== 'off', allowed_actions: site.ci === 'local-only' ? 'local_only' : 'all' });
+  reply(200, []);
+}
+const github = /^repos\/([^/]+)\/([^/]+)$/u.exec(path ?? '');
+const gitlab = /^projects\/([^/]+)$/u.exec(path ?? '');
+if (method === 'GET' && (github !== null || gitlab !== null)) {
+  const full = github !== null ? `${github[1]}/${github[2]}` : decodeURIComponent(gitlab[1]);
+  const key = `${host}/${full}`;
+  if (state.repos[key] === undefined) reply(404, { message: 'Not Found' });
+  reply(200, describe(key));
+}
+if (method === 'POST' && (path === 'user/repos' || path === 'projects')) {
+  if (site.forbidCreate) reply(403, { message: 'Resource not accessible by personal access token' });
+  if (site.createStatus !== null) reply(site.createStatus, { message: 'Server Error' });
+  const name = fields.name;
+  const key = `${host}/${site.login}/${name}`;
+  if (state.repos[key] !== undefined) reply(cli === 'gh' ? 422 : 400, { message: cli === 'gh' ? 'Repository creation failed. name already exists on this account' : 'has already been taken' });
+  const asked = cli === 'gh' ? fields.private === true : fields.visibility === 'private';
+  state.repos[key] = { private: asked && !site.createPublic, description: fields.description ?? null };
+  const dir = remoteDir(site.login, name);
+  mkdirSync(dirname(dir), { recursive: true });
+  execFileSync('git', ['init', '-q', '--bare', dir]);
+  reply(201, describe(key));
+}
+fail(2, `fake-code-host: ${method} ${path} is not something GC calls`);

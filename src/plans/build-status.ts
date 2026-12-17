@@ -122,6 +122,9 @@ export interface BuildStatusInput {
   /** Whether the owner has something to approve of the newest version now
    * (`canApprove`, src/plans/build-rules.ts); false when not given. */
   readonly approvable?: boolean;
+  /** For a plan GC created a repository for: the set-up heist's key and the
+   * note its card shows about CI; null without one. */
+  readonly setUp?: { readonly key: string; readonly ciNote: string | null } | null;
 }
 
 /** An entry's status before it is a heist's: the state and its facts. */
@@ -298,7 +301,11 @@ export function buildStatus(input: BuildStatusInput): BuildStatus | null {
       const changes = `version ${input.revision} changes it: ticking it queues the change`;
       moved.push(moved.length > 0 ? changes : `${movedWords(shown.entry, shown.record.revision)}; ${changes}`);
     }
-    return { ...base, ...shown.entry, revision: shown.record.revision, changed: moved.length === 0 ? null : moved.join('; ') };
+    const ciNote = input.setUp !== undefined && input.setUp !== null && input.setUp.key === key && input.setUp.ciNote !== null
+      && shown.entry.state !== 'merged'
+      ? { ciNote: input.setUp.ciNote }
+      : {};
+    return { ...base, ...shown.entry, revision: shown.record.revision, changed: moved.length === 0 ? null : moved.join('; '), ...ciNote };
   };
   const ours = planned.map((heist) => statusOf(heist.key)!);
   const dropped = [...records.keys()].filter((key) => !inPlan.has(key)).flatMap((key) => statusOf(key) ?? []);

@@ -142,8 +142,11 @@ describe('prune-stale-dist', () => {
     // #693); and that status read from the records
     // (dist/plans/build-status.js, dist/plans/build-status-reader.js, #693).
     // Then the owner's notes on the Blueprint (dist/plans/notes.js, #693),
-    // and automatic merging of low-risk pull requests
-    // (dist/dispatch/auto-merge.js and its classifier
+    // the running process's managed repositories (dist/repos/registry.js,
+    // #693), GC's one write to managed_repos
+    // (dist/config-managed-repos.js, #693), and a plan's new repository
+    // (dist/plans/new-repo.js, #693). And automatic merging of low-risk
+    // pull requests (dist/dispatch/auto-merge.js and its classifier
     // dist/dispatch/low-risk.js, #702). Then merging code Perkins passed in
     // a "reviewed" repository: its classifier
     // (dist/dispatch/reviewed-change.js) and its stops, Undo and main-branch
@@ -157,9 +160,9 @@ describe('prune-stale-dist', () => {
     // (dist/plans/fetch-page.js) and Research's rules and checks
     // (dist/plans/research.js, #693).
     expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.has('dist/dispatch/gitlab-delivered-pr.js')).toBe(true);
-    expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.size).toBe(5357);
+    expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.size).toBe(5361);
     expect(createHash('sha256').update(`${[...PUBLIC_REVIEW_EXECUTABLE_PATHS].sort().join('\n')}\n`).digest('hex'))
-      .toBe('8a6dc6779d6b6cd0972ca566079ba1ef0797064945d48bfa5f46eb84a7cc60c9');
+      .toBe('217c7ddfdda99d00c39124cb42d3556565fb846efe8b8b1b40552b104e74eb95');
     const root = fixtureRoot();
     touch(root, 'src/worktrees/handoff.ts'); touch(root, 'dist/worktrees/handoff.js');
     touch(root, 'src/dispatch/gitlab-conflict.ts'); touch(root, 'dist/dispatch/gitlab-conflict.js');

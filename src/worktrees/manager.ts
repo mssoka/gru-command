@@ -49,6 +49,7 @@ import { redactedText } from '../decisions/questions.js';
 import { boundedTail, recordedTail, redactCredentials, redactCredentialWindow } from '../redaction.js';
 import { oneLineErrorText } from '../property/error-text.js';
 import { repositoryGitEnv } from '../dispatch/perkins-review/artifacts.js';
+import { GC_GIT_IDENTITY } from '../git-env.js';
 import { processCommandSha256, readLaneTokens, readProcessFacts, type LaneTokenRead, type LaneTokenReader, type ProcessFacts } from './lane-provenance.js';
 import type { ManagedRepoPath } from '../repos/managed-names.js';
 import { assertSafeRequirementsPatch, originIdentitySha256, readPreBootstrapDependencyPatchPackage, PreBootstrapPatchError, type LoadedPreBootstrapPatch } from './prebootstrap-patch.js';
@@ -1034,13 +1035,6 @@ interface BuiltSnapshot {
   readonly tree: string;
   readonly files: number;
 }
-
-const GC_GIT_IDENTITY = {
-  GIT_AUTHOR_NAME: 'Gru Command',
-  GIT_AUTHOR_EMAIL: 'gru-command@localhost',
-  GIT_COMMITTER_NAME: 'Gru Command',
-  GIT_COMMITTER_EMAIL: 'gru-command@localhost',
-} as const;
 
 function preBootstrapSha256(value: string | Buffer): string {
   return createHash('sha256').update(value).digest('hex');

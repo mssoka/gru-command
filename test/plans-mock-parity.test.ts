@@ -1,6 +1,7 @@
 import { createServer, type Server } from 'node:http';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { createBuildStatusReader } from '../src/plans/build-status-reader.js';
+import { setUpCiWords } from '../src/plans/new-repo.js';
 import { entriesByHeist, handoffFixture, REPO, writeVersion } from './helpers/plans-handoff-fixture.js';
 
 /**
@@ -120,6 +121,35 @@ describe('the mock build view against the route (parity)', () => {
     const mockRefusal = { status: mockResponse.status, body: (await mockResponse.json()) as Record<string, unknown> };
     expect(mockRefusal).toMatchObject({ status: 409, body: { error: 'build_selection', detail: expect.stringContaining('There is nothing to approve') } });
     expect(Object.keys(mockRefusal.body).sort()).toEqual(Object.keys(realRefusal.body).sort());
+  });
+
+  it('serves the set-up card\'s host CI reason from /__plan-build-ci and hides it once merged', async () => {
+    type Build = { revision: number; sha256: string; status?: { heists: readonly { key: string; state: string; ciNote?: string | null }[] } };
+    const { plan } = await call<{ plan: { id: string } }>('POST', '/api/plans', { name: 'Pantry Pal' });
+    const planId = plan.id;
+    await call('POST', '/__plan-new-repo?slow=0');
+    const turn = async (text: string): Promise<void> => {
+      await call('POST', `/api/plans/${planId}/messages`, { text });
+      await expect.poll(async () => (await call<Conversation>('GET', `/api/plans/${planId}/messages`)).turn.state, { timeout: 5_000 }).toBe('idle');
+    };
+    await turn('A household app.');
+    await turn('Go on.');
+    for (const key of ['data-storage', 'sign-in']) await call('POST', `/api/plans/${planId}/questions/${key}/answer`, { answer: { kind: 'your-call' }, cardRevision: 1 });
+    await turn('Yes, I agree.');
+    const before = await call<{ build: Build }>('GET', `/api/plans/${planId}/build`);
+    await call('POST', `/api/plans/${planId}/build/approve`, {
+      surface: 'plan-room', revision: before.build.revision, sha256: before.build.sha256,
+      selected: ['set-up', 'shared-list', 'barcode-scanning', 'quick-add', 'live-updates', 'offline-ticks'], blueprintFile: true,
+      repository: { name: 'pantry-pal', host: 'github.com' },
+    });
+    await call('POST', '/__plan-build-ci?reason=billing');
+    const shown = await call<{ build: Build }>('GET', `/api/plans/${planId}/build`);
+    expect(shown.build.status?.heists.find((heist) => heist.key === 'set-up')?.ciNote)
+      .toBe(setUpCiWords('github', 'github.com', 'mona/pantry-pal', 'billing'));
+    await call('POST', '/__plan-build-state?key=set-up&state=merged');
+    const merged = await call<{ build: Build }>('GET', `/api/plans/${planId}/build`);
+    expect(merged.build.status?.heists.find((heist) => heist.key === 'set-up')).toMatchObject({ state: 'merged' });
+    expect(merged.build.status?.heists.find((heist) => heist.key === 'set-up')?.ciNote).toBeUndefined();
   });
 
   it('keeps the route\'s shape and status words past one approval: a follow-up on a merged base', async () => {

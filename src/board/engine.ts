@@ -293,6 +293,10 @@ export interface ActiveDecisionView {
 /** One plan on the PLANS band (#693 phase 2): what the band and the FOR YOU
  * plan row need, read from the plan list. Archived plans are left out:
  * they take no answers and have no stage left to show. */
+function repoFailureOf(failure: { readonly name: string; readonly words: string; readonly failedAt: string } | null): PlanBoardView['repoFailure'] {
+  return failure === null ? null : { name: failure.name, words: failure.words, failedAt: failure.failedAt };
+}
+
 export interface PlanBoardView {
   readonly id: string;
   readonly name: string;
@@ -310,6 +314,9 @@ export interface PlanBoardView {
    * newest Blueprint has no build plan, and when the build status is not
    * wired. */
   readonly build: BuildSummary | null;
+  /** Why GC could not create the repository of a plan that has none, the
+   * newest try (src/plans/new-repo.ts); null otherwise. */
+  readonly repoFailure: { readonly name: string; readonly words: string; readonly failedAt: string } | null;
 }
 
 export interface BoardSnapshot {
@@ -995,6 +1002,7 @@ export class BoardEngine {
       const listed = this.ledger.listPlansInPlanning();
       const builds = this.planBuilds?.(listed) ?? null;
       jobs = builds?.jobs ?? jobs;
+      const repoFailures = this.ledger.latestPlanRepoFailuresOf(listed.map((plan) => plan.id));
       plans = listed.map((plan) => ({
         id: plan.id,
         name: plan.name,
@@ -1004,6 +1012,7 @@ export class BoardEngine {
         oldestWaitingAt: plan.oldestWaitingAt,
         updatedAt: plan.updatedAt,
         build: builds?.summaries.get(plan.id) ?? null,
+        repoFailure: repoFailureOf(repoFailures.get(plan.id) ?? null),
       }));
     } catch (error) {
       if (!this.plansReadFailing) {

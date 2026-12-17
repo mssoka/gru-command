@@ -52,7 +52,11 @@ export type PlanRoomClient = Pick<
   | 'challenge' | 'stopChallenge' | 'sortFinding'
   | 'research' | 'stopResearch' | 'sortResearch'
   | 'retry' | 'repositories' | 'stream' | 'build' | 'approveBuild'
-> & Partial<Pick<PlanClient, 'picture'>>;
+> & Partial<Pick<PlanClient, 'checkRepository' | 'picture'>>;
+
+/** How often the build view is read while GC creates a plan's repository,
+ * so the page shows the step it is on. */
+const CREATION_READ_MS = 1_000;
 
 /**
  * What draws the Blueprint's two mounts (web/src/ui/plan-blueprint.ts). Left
@@ -275,6 +279,10 @@ export class PlanRoomView {
   private refreshAgain = false;
   /** A read failed: it is tried again after the next of the reconnect waits. */
   private rereadTimer: ReturnType<typeof setTimeout> | null = null;
+  /** The next read of the build view while GC creates a repository. */
+  private creationTimer: ReturnType<typeof setTimeout> | null = null;
+  /** The plan whose approval, creating its repository, this page awaits. */
+  private creatingFor: string | null = null;
   private readFailures = 0;
   private readFailedNotice: string | null = null;
   /** The first read of the plan list or of the shown plan failed: tried
@@ -537,6 +545,8 @@ export class PlanRoomView {
     this.generation += 1;
     this.endStream();
     this.stopReread();
+    if (this.creationTimer !== null) clearTimeout(this.creationTimer);
+    this.creationTimer = null;
     this.closeDeck();
     this.blueprint.showEmpty();
     this.challenge.update(null);
@@ -1296,7 +1306,31 @@ export class PlanRoomView {
         plan: view.plan, blueprint, questions: view.questions, research: view.research, unreadableResearch: view.unreadableResearch,
         researchSearch: view.researchSearch, notes: view.notes, actions: this.researchActions(view.plan.id),
       });
+      if (this.build?.planId === view.plan.id && (this.build.newRepository?.creating ?? null) !== null) this.watchCreation(view.plan.id);
     }
+  }
+
+  /** While GC creates the plan's repository (this page's press, or one made
+   * before the page was opened), its build view is read every second so the
+   * page shows the step it is on. When it ends, the plan is read again. */
+  private watchCreation(planId: string): void {
+    if (this.creationTimer !== null || this.stopped) return;
+    this.creationTimer = setTimeout(() => {
+      this.creationTimer = null;
+      if (planId !== this.planId || this.stopped) return;
+      void this.client.build(planId).then((build) => {
+        if (planId !== this.planId || this.stopped) return;
+        const was = this.build?.newRepository?.creating ?? null;
+        this.build = build;
+        const now = build.newRepository?.creating ?? null;
+        if (was !== null && now === null && this.creatingFor !== planId) void this.refresh();
+        else this.renderBlueprint();
+        // A creation shown keeps the reads going (renderBlueprint); the page's own press does too.
+        if (this.creatingFor === planId) this.watchCreation(planId);
+      }, () => {
+        if (planId === this.planId && !this.stopped) this.watchCreation(planId);
+      });
+    }, CREATION_READ_MS);
   }
 
   /** What Research can do, for the plan shown: each write reads the plan
@@ -1363,9 +1397,22 @@ export class PlanRoomView {
       }),
       approveBuild: async (input) => {
         let approved: Awaited<ReturnType<PlanRoomClient['approveBuild']>> | null = null;
-        await this.cardWrite(planId, async () => { approved = await this.client.approveBuild(planId, input); });
+        // Creating the repository first can take a while: the page reads
+        // which step GC is on until the approval answers.
+        if (input.repository !== undefined) {
+          this.creatingFor = planId;
+          this.watchCreation(planId);
+        }
+        try {
+          await this.cardWrite(planId, async () => { approved = await this.client.approveBuild(planId, input); });
+        } finally {
+          if (this.creatingFor === planId) this.creatingFor = null;
+        }
         return approved!;
       },
+      ...(this.client.checkRepository === undefined ? {} : {
+        checkRepository: (name: string, host: string | null) => this.client.checkRepository!(planId, name, host),
+      }),
       readBuildAgain: () => {
         if (planId === this.planId) void this.refresh();
       },

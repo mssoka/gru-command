@@ -85,6 +85,39 @@ unavailable directory stays selected and is shown as unavailable rather than
 being replaced by another workspace child. Existing jobs and history are not
 removed when the overview list changes.
 
+### Settings GC writes
+
+Besides the new defaults an update brings ("New defaults for existing
+installs"), GC changes `config.toml` itself in one case: when the owner
+approves the build of a plan that has no repository, GC creates it and
+adds its name to `managed_repos` ([PLAN-ROOM.md](./PLAN-ROOM.md), "A plan without a
+repository"). That approval is the owner's choice of the name. The running
+service takes the name at once, without `gru restart`.
+
+The edit changes only `managed_repos`, a list on one line or over several,
+with its comments; every other byte of the file stays as it was. The
+previous file is kept beside it first, as
+`config.toml.before-repo-<name>-<time>`, and the new one replaces it
+through a temporary file. GC loads the edited file before writing it and
+writes it only when it changes nothing but that list and lists the name. A
+name already listed writes nothing, so the step can run again. A new line
+in the list ends as the line before it does. GC checks before the press
+that the edit can be made and that it may write the file, the folder it is
+in and, for a link, the link's folder. A file the owner made read-only is
+theirs: GC refuses it and never rewrites it. When it can't, GC says so
+instead of creating anything, without a path: "GC can't add pantry-pal to
+its settings file, config.toml: the file is read-only. Add pantry-pal to
+managed_repos in that file yourself, then check again." That works
+whatever the cause: the step finds the name listed. A symlinked
+`config.toml` keeps its link: the file it points at is replaced, and the
+previous file is kept beside the link.
+
+If the name later leaves the list (an editor saving an older copy, say),
+the plan's build stops with "Pantry Pal's repository, pantry-pal, is not
+one GC manages now, so its build can't start: put pantry-pal back in
+managed_repos in GC's settings file, config.toml, and restart GC, then
+approve again."
+
 The overview reads GitHub origins through the `gh` login and GitLab origins
 (`gitlab.com`, or a self-hosted host whose first label is `gitlab`) through the
 `glab` login; GC never reads or handles a GitLab token. Run `glab auth login`
