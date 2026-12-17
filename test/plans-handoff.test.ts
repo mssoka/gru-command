@@ -588,6 +588,25 @@ describe('the owner approves the build, and intake and the pipeline take it', ()
     expect((await h.approve(planId, ALL)).status).toBe(200);
   });
 
+  it('refuses at the write heists that build on an entry cancelled during the press, which would leave them waiting for ever (#721)', async () => {
+    const h = await fixture();
+    const planId = h.agreedPlan();
+    expect((await h.approve(planId, ['shared-list', 'barcode-scanning'])).status).toBe(200);
+    const shared = entriesByHeist(h).get('shared-list')!;
+    const queued = h.ledger.listPipelineEntries().length;
+    const approvals = planEvents(h);
+    const preview = h.intake.previewPlan.bind(h.intake);
+    vi.spyOn(h.intake, 'previewPlan').mockImplementationOnce(async (input) => {
+      const proposal = await preview(input);
+      h.pipeline.cancel(shared.id, 'Cancelled on the board.', { by: 'owner' });
+      return proposal;
+    });
+    expect(await h.approve(planId, ['quick-add'])).toMatchObject({ status: 409, body: { error: 'build_stale', detail: 'The queue changed a moment ago: read the plan again, then approve.' } });
+    expect([h.ledger.listPipelineEntries().length, planEvents(h)]).toEqual([queued, approvals]);
+    // Read again, the plan asks for Shared list too.
+    expect(await h.approve(planId, ['quick-add'])).toMatchObject({ status: 409, body: { error: 'build_selection', heists: ['shared-list'] } });
+  });
+
   it('refuses an approval while a note the owner sent waits for Margo, before the preview and again at the write; no note reaches a briefing, the copy or Perkins\'s spec (#721)', async () => {
     const h = await fixture();
     const planId = h.agreedPlan();
@@ -744,6 +763,17 @@ describe('the owner approves the build, and intake and the pipeline take it', ()
     // The started entry is still the one a follow-up changes, as intake froze it.
     expect(h.build.handedOverEntry(planId, 'shared-list', shared.id)).toMatchObject({ entry: { id: shared.id, briefing: shared.briefing }, row: { state: 'admitted' } });
     expect([h.build.handedOverEntry(planId, 'barcode-scanning', shared.id), h.build.handedOverEntry(planId, 'shared-list', 'intake-0')]).toEqual([null, null]);
+    // A hand-over the plan's record names under another heist's key is not
+    // that heist's: intake froze the entry for the copy.
+    const state = h.ledger.planBuildState(planId)!;
+    const copy = state.handOvers.find((item) => item.key === BLUEPRINT_FILE_HEIST)!;
+    const { approval } = state;
+    h.ledger.recordPlanBuildApproval({
+      approvalId: `v2-${'f'.repeat(16)}`, planId, revision: approval.revision, sha256: approval.sha256, selected: [], moved: [], cancelled: [],
+      blueprintFile: false, repo: approval.repo, after: approval.approvalId, handOvers: [...state.handOvers, { ...copy, key: 'shared-list' }],
+    });
+    expect(h.build.handedOverEntry(planId, BLUEPRINT_FILE_HEIST, copy.entryId)).toMatchObject({ entry: { id: copy.entryId } });
+    expect(h.build.handedOverEntry(planId, 'shared-list', copy.entryId)).toBeNull();
   });
 });
 
@@ -923,6 +953,33 @@ describe('the size of a plan heist\'s briefing', () => {
     const one = JSON.parse(entries.find((entry) => (JSON.parse(entry.briefing) as { heist: Heist }).heist.id === 'heist-30')!.briefing) as { plan: { requirements: unknown[]; architecture: string } };
     expect(one.plan.requirements).toHaveLength(12);
     expect(one.plan.architecture).toHaveLength(BLUEPRINT_SECTION_MAX_CHARS);
+  });
+
+  it('measures the approval of the heists that fit with one over its own limit standing in for it, so the heists after it are measured too (#721)', async () => {
+    const h = await fixture();
+    // Shared list builds eleven more requirements, and 26 more steps build
+    // them, in words of three bytes a letter: they reach its briefing only,
+    // and take it over its own limit. How reaches every briefing.
+    const extra = Array.from({ length: 11 }, (_, index) => ({ id: `R${index + 5}`, text: '棚'.repeat(500) }));
+    const more = Array.from({ length: 26 }, (_, index) => ({
+      id: `more-${index + 1}`, icon: 'list', lane: 'app', kind: 'step', title: `More ${index + 1}`, sub: '棚'.repeat(60), what: '棚'.repeat(600),
+      next: index === 25 ? 'server' : `more-${index + 2}`, requirements: [extra[index % extra.length]!.id],
+    }));
+    const doc = pantryPalAgreedDocument() as { sections: Record<string, unknown>; requirements: readonly unknown[]; flow: { steps: readonly Record<string, unknown>[] }; build: { heists: readonly Record<string, unknown>[] } };
+    const planId = h.agreedPlan(REPO, {
+      ...doc,
+      sections: { ...doc.sections, how: '計'.repeat(BLUEPRINT_SECTION_MAX_CHARS) },
+      requirements: [...doc.requirements, ...extra],
+      flow: { ...doc.flow, steps: doc.flow.steps.flatMap((step) => (step['id'] === 'save' ? [{ ...step, next: 'more-1' }, ...more] : [step])) },
+      build: { ...doc.build, heists: doc.build.heists.map((heist) => (heist['key'] === 'shared-list' ? { ...heist, goal: '棚'.repeat(1_000), verify: '棚'.repeat(1_000), covers: [...(heist['covers'] as string[]), ...extra.map((requirement) => requirement.id)] } : heist)) },
+    });
+    // Quick add and Live updates wait on it and fit: the approval of all
+    // that fits is measured with Shared list standing in, and it fits too.
+    expect((await h.buildView(planId)).limits).toEqual([
+      { kind: 'heist', heists: ['shared-list'], words: '“Shared list” carries too much of the plan for one minion: split it into smaller heists, or shorten what it builds on.' },
+    ]);
+    expect(await h.approve(planId, ['shared-list', 'barcode-scanning'])).toMatchObject({ status: 409, body: { error: 'build_held', limits: [expect.objectContaining({ kind: 'heist', heists: ['shared-list'] })] } });
+    expect((await h.approve(planId, ['barcode-scanning'])).status).toBe(200);
   });
 
   it('measures an approval as intake does: a byte under its limit goes through, a byte over is refused, and the view says so before the press (#721)', async () => {
