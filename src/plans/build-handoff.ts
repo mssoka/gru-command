@@ -557,10 +557,16 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
       throw new BuildHandoffError(decided.refusal.code, decided.refusal.words, decided.refusal.heists.length === 0 ? {} : { heists: decided.refusal.heists });
     }
     const goes = new Set([...decided.going, ...decided.cancels, ...decided.takeOuts, ...(copy ? [BLUEPRINT_FILE_HEIST] : [])]);
+    const droppedKeys = new Set(facts.dropped.map((heist) => heist.key));
     return {
       ticked: decided.ticked, moved: decided.moved,
       selection: [...decided.going, ...decided.takeOuts.map(takeOutHeistId), ...(copy ? [BLUEPRINT_FILE_HEIST] : [])],
-      copy, replace: state.handed.filter((item) => waiting(item) && goes.has(item.key)), takeOuts: decided.takeOuts,
+      copy,
+      // Every approval clears a dropped heist's waiting change, even when
+      // the dropped heist started and no take-out was ticked; a live
+      // take-out of a started heist stays (it was already approved).
+      replace: state.handed.filter((item) => waiting(item) && (goes.has(item.key) || (droppedKeys.has(item.key) && item.takeOut !== true))),
+      takeOuts: decided.takeOuts,
     };
   }
   /** What the plan keeps after an approval, oldest first: by heist, the
@@ -580,6 +586,12 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
       keep.add(newest.entryId);
       const base = own.slice(0, -1).reverse().find((item) => item.started && !item.dead);
       if (base !== undefined) keep.add(base.entryId);
+      // Keep the base a live follow-up or take-out names even after it died,
+      // so the hand-over still reads failed and the status finds it.
+      if (!newest.dead) {
+        const named = own.slice(0, -1).reverse().find((item) => newest.prerequisites.includes(item.entryId));
+        if (named !== undefined) keep.add(named.entryId);
+      }
     }
     return all.filter((item) => keep.has(item.entryId)).map(({ key, title, entryId, identity, prerequisites, takeOut, approvalId }) => ({ key, title, entryId, identity, prerequisites, ...(takeOut === true ? { takeOut: true } : {}), approvalId }));
   }
@@ -879,13 +891,14 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
         }
         if (prepared !== null) options.approval.commitPlan(prepared);
         const cancelled = cancel(plan.name, planned.replace, keys);
+        const startedDropped = new Set(droppedStartedOf(now, build).map((item) => item.key));
         const approval = ledger.recordPlanBuildApproval({
           approvalId, planId, revision: latest, sha256: input.sha256, selected: [...planned.ticked, ...planned.takeOuts.map(takeOutHeistId)], moved: planned.moved,
           cancelled: [...new Set(cancelled.map((item) => item.key))], blueprintFile: planned.copy, repo: repo.name, after: newest?.approvalId ?? null,
           handOvers: keptAfter(now, new Set(cancelled.map((item) => item.entryId)), added, inPlan),
         });
         const handed = handedOver(added, titles);
-        const words = wordsOf(plan.name, handed, cancelled.map((item) => ({ key: item.key, title: titles.get(item.key) ?? item.title })), failedAgain);
+        const words = wordsOf(plan.name, handed, cancelled.map((item) => ({ key: item.key, title: titles.get(item.key) ?? item.title, ...(startedDropped.has(item.key) ? { change: true } : {}) })), failedAgain);
         ledger.recordPlanNotice(planId, words);
         options.notify({ id: `plan-build-approved-${planId}-${approvalId}`, title: words });
         return { approval, handedOver: handed, cancelled, again: false, words };

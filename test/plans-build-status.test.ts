@@ -830,6 +830,47 @@ describe('when the plan, the pull request or the repository moves on', () => {
     expect(outMerged.heists.some((item) => item.key === 'offline-ticks')).toBe(false);
   });
 
+  it('reads a take-out whose base died as failed, and keeps a failed take-out after a merged base', () => {
+    const rawDoc = pantryPalAgreedDocument() as { readonly flow?: { readonly steps?: readonly Record<string, unknown>[] } };
+    const droppedDoc = {
+      ...rawDoc,
+      flow: { ...rawDoc.flow, steps: (rawDoc.flow?.steps ?? []).map((step) => ({ ...step, requirements: Array.isArray(step['requirements']) ? step['requirements'] : [] })) },
+      build: { heists: (independentDocument()['build'] as { heists: Record<string, unknown>[] }).heists.filter((item) => item['key'] !== 'offline-ticks') },
+    } as unknown as BlueprintDocument;
+    const base = { key: 'offline-ticks', title: 'Offline ticks', covers: ['R4'], entryId: 'base', revision: 1, approvalId: 'v1', identity: 'old', unmanaged: null, unreadable: null };
+    const takeOut = { key: 'offline-ticks', title: 'Offline ticks', covers: ['R4'], entryId: 'out', revision: 2, approvalId: 'v2', identity: 'take-out', prerequisites: ['base'], takeOut: true, unmanaged: null, unreadable: null };
+    // Rule 3: a take-out whose base died reads failed.
+    const dead = buildStatus({
+      revision: 2, document: droppedDoc, identities: new Map(),
+      handedOver: [base, takeOut],
+      entries: new Map<string, PipelineEntryStatus>([
+        ['base', { id: 'base', state: 'failed', holdReason: null, failureReason: null, deferReason: null, prerequisites: [], jobId: null }],
+        ['out', { id: 'out', state: 'waiting', holdReason: null, failureReason: null, deferReason: null, prerequisites: [{ id: 'base', milestone: 'merged' }], jobId: null }],
+      ]),
+      jobs: new Map(), holds: new Map(), review: new Map(),
+    })!;
+    expect(heist(dead, 'offline-ticks')).toMatchObject({ state: 'failed', words: 'Failed: the work it changes failed', changed: expect.stringContaining('version 2\'s take-out failed too: the work it changes failed') });
+    // A failed take-out after its merged base stays, with its own words.
+    const failed = buildStatus({
+      revision: 2, document: droppedDoc, identities: new Map(),
+      handedOver: [base, takeOut],
+      entries: new Map<string, PipelineEntryStatus>([
+        ['base', { id: 'base', state: 'admitted', holdReason: null, failureReason: null, deferReason: null, prerequisites: [], jobId: 'base-job' }],
+        ['out', { id: 'out', state: 'admitted', holdReason: null, failureReason: null, deferReason: null, prerequisites: [{ id: 'base', milestone: 'merged' }], jobId: 'out-job' }],
+      ]),
+      jobs: new Map<string, Pick<JobSummary, 'id' | 'status' | 'prUrl'>>([
+        ['base-job', { id: 'base-job', status: 'merged', prUrl: null }],
+        ['out-job', { id: 'out-job', status: 'binned', prUrl: null }],
+      ]),
+      holds: new Map(), review: new Map(),
+    })!;
+    expect(heist(failed, 'offline-ticks')).toMatchObject({
+      state: 'failed', words: 'Failed: its job was binned',
+      changed: 'Merged as version 1 read it; version 2\'s take-out failed: its job was binned',
+    });
+    expect(failed.lines.some((line) => line.includes('Offline ticks') && line.includes('failed'))).toBe(true);
+  });
+
   it('counts every pull request of the plan ready for the owner, a dropped heist\'s too, and tells the owner to merge it or close it', async () => {
     const h = await fixture();
     const planId = h.agreedPlan(independentDocument());

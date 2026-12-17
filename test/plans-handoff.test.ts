@@ -14,6 +14,7 @@ import { LedgerDb } from '../src/ledger/db.js';
 import { blueprintMarkdown, BLUEPRINT_SECTION_MAX_CHARS, parseBlueprintDocument, type BlueprintDocument } from '../src/plans/blueprint-doc.js';
 import { markdownLiteral } from '../src/plans/build-plan.js';
 import { buildPlanSha256 } from '../src/plans/build-handoff.js';
+import { createBuildStatusReader } from '../src/plans/build-status-reader.js';
 import {
   BLUEPRINT_FILE_HEIST,
   BLUEPRINT_FILE_TITLE,
@@ -1597,5 +1598,100 @@ describe('changes after building started (#693 step 6)', () => {
     expect(refused.status).toBe(409);
     expect(refused.body).toMatchObject({ error: 'build_held', detail: view.limits[0]!.words, limits: [view.limits[0]] });
     expect(entriesFor(h, 'shared-list')).toHaveLength(1);
+  });
+
+  it('keeps a dead base in the hand-overs through a later approval: the follow-up stays failed, status stays readable, and ticking it again goes fresh', async () => {
+    const h = await fixture();
+    const planId = h.agreedPlan();
+    expect((await h.approve(planId, ['shared-list'], { blueprintFile: false })).status).toBe(200);
+    const base = entriesFor(h, 'shared-list')[0]!;
+    start(h, { ...base, title: 'Shared list' });
+    writeVersion(h, planId, goalOf('shared-list', 'One list on a server, for both phones.'));
+    expect((await h.approve(planId, ['shared-list'], { blueprintFile: false })).status).toBe(200);
+    const follow = entriesFor(h, 'shared-list').find((entry) => entry.id !== base.id)!;
+    // The base dies while the follow-up waits.
+    setState(h, base.id, 'failed');
+    // A later, unrelated approval keeps the dead base with the waiting follow-up.
+    writeVersion(h, planId, (doc) => {
+      const build = doc['build'] as { heists: Record<string, unknown>[] };
+      return { ...doc, build: { heists: build.heists.map((heist) => (heist['key'] === 'barcode-scanning' ? { ...heist, goal: 'Scanning a barcode finds its name.' } : heist)) } };
+    });
+    expect((await h.approve(planId, ['barcode-scanning'], { blueprintFile: false })).status).toBe(200);
+    expect(h.ledger.planBuildState(planId)!.handOvers.filter((item) => item.key === 'shared-list').map((item) => item.entryId).sort()).toEqual([base.id, follow.id].sort());
+    const view = await h.buildView(planId) as unknown as { heists: { key: string; handover: string; entry: { id: string } | null; base: unknown }[] };
+    expect(view.heists.find((heist) => heist.key === 'shared-list')).toMatchObject({ handover: 'failed', entry: { id: follow.id }, base: null });
+    const reader = createBuildStatusReader({ ledger: h.ledger, repoPath: h.repos.pathOf, workflow: () => h.intake.workflow() });
+    const status = reader.status(h.ledger.getPlanView(planId).plan)!;
+    expect(status.summary.unreadable).toBe(false);
+    expect(status.heists.find((heist) => heist.key === 'shared-list')).toMatchObject({ state: 'failed' });
+    // Ticking the failed heist again cancels the waiting follow-up and hands over fresh.
+    const again = await h.approve(planId, ['shared-list'], { blueprintFile: false });
+    expect(again.status, JSON.stringify(again.body)).toBe(200);
+    expect(again.body['cancelled']).toEqual([expect.objectContaining({ key: 'shared-list', entryId: follow.id })]);
+    const fresh = entriesFor(h, 'shared-list').find((entry) => entry.id !== base.id && entry.id !== follow.id)!;
+    expect([fresh.state, fresh.prerequisites]).toEqual(['ready', []]);
+    expect((JSON.parse(fresh.briefing) as { plan: { followUp?: unknown } }).plan.followUp).toBeUndefined();
+    reader.dispose();
+  });
+
+  it('keeps a dead base for a waiting take-out too, so status stays readable and tells the failed take-out', async () => {
+    const h = await fixture();
+    const planId = h.agreedPlan();
+    expect((await h.approve(planId, ALL, { blueprintFile: false })).status).toBe(200);
+    const base = entriesFor(h, 'offline-ticks')[0]!;
+    start(h, { ...base, title: 'Offline ticks' });
+    // Version 2 drops Offline ticks for Offline; the owner takes the old one out.
+    writeVersion(h, planId, (doc) => {
+      const build = doc['build'] as { heists: Record<string, unknown>[] };
+      return { ...doc, build: { heists: build.heists.map((heist) => (heist['key'] === 'offline-ticks' ? { ...heist, key: 'offline' } : heist)) } };
+    });
+    const takeOutId = takeOutHeistId('offline-ticks');
+    expect((await h.approve(planId, [takeOutId], { blueprintFile: false })).status).toBe(200);
+    const out = h.ledger.listPipelineEntries().find((entry) => (JSON.parse(entry.briefing) as { heist: Heist }).heist.id === takeOutId)!;
+    expect(out.state).toBe('waiting');
+    // The base dies, then an unrelated approval goes through.
+    setState(h, base.id, 'failed');
+    writeVersion(h, planId, (doc) => {
+      const build = doc['build'] as { heists: Record<string, unknown>[] };
+      return { ...doc, build: { heists: build.heists.map((heist) => (heist['key'] === 'barcode-scanning' ? { ...heist, goal: 'Scanning a barcode finds its name.' } : heist)) } };
+    });
+    expect((await h.approve(planId, ['barcode-scanning'], { blueprintFile: false })).status).toBe(200);
+    expect(h.ledger.planBuildState(planId)!.handOvers.filter((item) => item.key === 'offline-ticks').map((item) => item.entryId).sort()).toEqual([base.id, out.id].sort());
+    const reader = createBuildStatusReader({ ledger: h.ledger, repoPath: h.repos.pathOf, workflow: () => h.intake.workflow() });
+    const status = reader.status(h.ledger.getPlanView(planId).plan)!;
+    expect(status.summary.unreadable).toBe(false);
+    expect(status.heists.find((heist) => heist.key === 'offline-ticks')).toMatchObject({ state: 'failed' });
+    expect(status.heists.find((heist) => heist.key === 'offline-ticks')?.words).toBe('Failed: the work it changes failed');
+    reader.dispose();
+  });
+
+  it('cancels the waiting follow-up of a dropped started heist on approval, and words it as its change, not the heist never starting', async () => {
+    const h = await fixture();
+    const planId = h.agreedPlan();
+    expect((await h.approve(planId, ALL, { blueprintFile: false })).status).toBe(200);
+    const base = entriesFor(h, 'offline-ticks')[0]!;
+    start(h, { ...base, title: 'Offline ticks' });
+    writeVersion(h, planId, goalOf('offline-ticks', 'Ticking off works with no signal and catches up once online.'));
+    expect((await h.approve(planId, ['offline-ticks'], { blueprintFile: false })).status).toBe(200);
+    const follow = entriesFor(h, 'offline-ticks').find((entry) => entry.id !== base.id)!;
+    expect(follow.state).toBe('waiting');
+    // Version 3 drops Offline ticks for Offline; approving the new heist cancels the waiting change.
+    writeVersion(h, planId, (doc) => {
+      const build = doc['build'] as { heists: Record<string, unknown>[] };
+      return { ...doc, build: { heists: build.heists.map((heist) => (heist['key'] === 'offline-ticks' ? { ...heist, key: 'offline' } : heist)) } };
+    });
+    const reply = await h.approve(planId, ['offline'], { blueprintFile: false });
+    expect(reply.status, JSON.stringify(reply.body)).toBe(200);
+    expect(reply.body['cancelled']).toEqual([expect.objectContaining({ key: 'offline-ticks', entryId: follow.id })]);
+    expect(reply.body['words']).toContain('Offline ticks is no longer in the plan: the change waiting for it was cancelled before it started.');
+    expect(reply.body['words']).not.toContain('Offline ticks is no longer in the plan and was cancelled before it started.');
+    expect(h.pipeline.entry(follow.id)?.state).toBe('cancelled');
+    expect(h.pipeline.entry(base.id)?.state).toBe('admitted');
+    // Merging the base starts nothing: the waiting change is gone.
+    h.db.handle.prepare("UPDATE jobs SET status = 'merged' WHERE id = ?").run(base.id);
+    h.pipeline.schedule();
+    await h.pipeline.whenIdle();
+    const own = h.ledger.listPipelineEntries().filter((entry) => (JSON.parse(entry.briefing) as { heist: Heist }).heist.id === 'offline-ticks');
+    expect(own.map((entry) => entry.state).sort()).toEqual(['admitted', 'cancelled']);
   });
 });

@@ -662,7 +662,7 @@ export function approvalWords(
   planName: string,
   handed: readonly { readonly key: string; readonly state: string | null }[],
   copy: boolean,
-  cancelled: readonly { readonly key: string; readonly title: string }[],
+  cancelled: readonly { readonly key: string; readonly title: string; readonly change?: boolean }[],
   failedAgain: readonly string[],
 ): string {
   const lines = [`The build plan for ${planName} was approved.`];
@@ -671,10 +671,12 @@ export function approvalWords(
   if (copy) lines.push('A copy of the plan goes into the repository.');
   if (failedAgain.length > 0) lines.push(`${joinNames(failedAgain)} ${failedAgain.length === 1 ? 'goes' : 'go'} again: the earlier hand-over failed or was cancelled.`);
   const going = new Set(handed.map((item) => item.key));
-  const replaced = cancelled.filter((item) => going.has(item.key)).map((item) => item.title);
-  const dropped = cancelled.filter((item) => !going.has(item.key)).map((item) => item.title);
+  const changes = cancelled.filter((item) => item.change === true).map((item) => item.title);
+  const replaced = cancelled.filter((item) => item.change !== true && going.has(item.key)).map((item) => item.title);
+  const dropped = cancelled.filter((item) => item.change !== true && !going.has(item.key)).map((item) => item.title);
   if (replaced.length > 0) lines.push(`${joinNames(replaced)} ${replaced.length === 1 ? 'replaces the one' : 'replace the ones'} handed over before, which had not started.`);
   if (dropped.length > 0) lines.push(`${joinNames(dropped)} ${dropped.length === 1 ? 'is' : 'are'} no longer in the plan and ${dropped.length === 1 ? 'was' : 'were'} cancelled before ${dropped.length === 1 ? 'it' : 'they'} started.`);
+  if (changes.length > 0) lines.push(`${joinNames(changes)} ${changes.length === 1 ? 'is' : 'are'} no longer in the plan: the change waiting for ${changes.length === 1 ? 'it' : 'them'} was cancelled before it started.`);
   return lines.join(' ');
 }
 

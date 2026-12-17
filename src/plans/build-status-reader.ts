@@ -181,10 +181,15 @@ function holdActor(by: unknown): HoldActor {
 
 /** A briefing's heist and plan, as the hand-off wrote them. */
 function briefingHeist(briefing: string, entryId: string): { readonly identity: string; readonly title: string; readonly covers: readonly string[]; readonly revision: number } {
-  const parsed = JSON.parse(briefing) as { readonly heist?: unknown; readonly plan?: { readonly version?: unknown; readonly requirements?: unknown } };
+  const parsed = JSON.parse(briefing) as {
+    readonly heist?: unknown;
+    readonly plan?: { readonly version?: unknown; readonly requirements?: unknown; readonly takeOut?: { readonly built?: { readonly requirements?: unknown } } };
+  };
   const heist = parsed.heist as { readonly title?: unknown } | undefined;
   const version = parsed.plan?.version;
-  const requirements = parsed.plan?.requirements;
+  // A take-out's slice has no requirements of its own; the work it removes
+  // carries them, so the dropped heist shows what it built.
+  const requirements = Array.isArray(parsed.plan?.requirements) ? parsed.plan.requirements : parsed.plan?.takeOut?.built?.requirements;
   if (heist === undefined || typeof heist.title !== 'string' || typeof version !== 'number' || !Array.isArray(requirements)) {
     throw new Error(`build status: the briefing of pipeline entry "${entryId}" is not a plan heist's`);
   }

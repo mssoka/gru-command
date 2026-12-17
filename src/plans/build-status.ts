@@ -250,7 +250,7 @@ export function buildStatus(input: BuildStatusInput): BuildStatus | null {
     // Rule 3: a follow-up whose base died reads failed.
     for (let index = 1; index < all.length; index += 1) {
       const item = all[index]!;
-      if (item.record.takeOut === true || OVER.has(item.entry.state)) continue;
+      if (OVER.has(item.entry.state)) continue;
       const died = all.slice(0, index).find((earlier) => earlier.record.entryId !== null && (item.record.prerequisites ?? []).includes(earlier.record.entryId) && earlier.entry.state === 'failed');
       if (died !== undefined) {
         item.entry = { ...item.entry, state: 'failed', words: 'Failed: the work it changes failed', reason: 'the work it changes failed', waitingOn: [], heldBy: null };
@@ -281,7 +281,9 @@ export function buildStatus(input: BuildStatusInput): BuildStatus | null {
     if (!inPlan.has(key)) {
       // Dropped by the newest version: told while its work goes on. One
       // cancelled before a minion started it went with the plan's change.
-      if (open === -1) return null;
+      // A failed take-out stays to say what happened; a merged one leaves.
+      const failedTakeOut = newest.takeOut === true && all.at(-1)!.entry.state === 'failed';
+      if (open === -1 && !failedTakeOut) return null;
       const said = moved.length > 0 ? moved[0]! : movedWords(shown.entry, shown.record.revision);
       const drops = newest.takeOut === true ? said : `${said}; version ${input.revision} drops it`;
       return { ...base, ...shown.entry, revision: shown.record.revision, changed: drops };
