@@ -23,12 +23,16 @@
  * again, which keeps its place in a flip-through and its loaded images.
  */
 
-import { DRAWING_SHOWN_WIDTH } from '../../../src/plans/drawing.js';
+import { DRAWING_LARGE_WIDTH, DRAWING_SHOWN_WIDTH } from '../../../src/plans/drawing.js';
 import { findPicture } from '../../../src/plans/pictures.js';
 import type { PlanPictureJson, PlanPictureTheme } from '../lib/plan-client.js';
 import { el } from './dom.js';
 import { openModal, type ModalHandle } from './modal.js';
 import '../styles/plan-pictures.css';
+
+/** The large view draws a picture half as large again as it is drawn, up
+ * to `DRAWING_LARGE_WIDTH`. */
+const LARGE_SCALE = 1.5;
 
 /** A flip-through playing moves on this often. */
 export const PICTURE_PLAY_MS = 2_600;
@@ -311,6 +315,7 @@ class PictureFigure {
     // Beside the plan a drawing is never drawn wider than it is (GC's
     // checks count on it); the large view gives it up to the screen.
     if (picture.width !== null && !large) stage.style.maxWidth = `min(100%, ${picture.width}px, ${DRAWING_SHOWN_WIDTH}px)`;
+    else if (picture.width !== null) stage.style.maxWidth = `min(100%, ${Math.round(picture.width * LARGE_SCALE)}px, ${DRAWING_LARGE_WIDTH}px)`;
     else stage.style.removeProperty('max-width');
     stage.dataset['kind'] = picture.kind;
     if (flipped) stage.replaceChildren();

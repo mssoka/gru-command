@@ -47,6 +47,9 @@ import type {
 import { notePartName, notePartText, PLAN_NOTE_PARTS, PLAN_NOTES_TRAY_MAX, quoteStarts, type PlanNote, type PlanNotePart } from '../../src/plans/notes.js';
 import { hasVisibleCharacters } from '../src/lib/visible-text.js';
 import { PANTRY_BUILD, pantryPalDocument } from './plan-examples.js';
+import { checkDrawing, drawingSvg, type Drawing, type DrawingTheme } from '../../src/plans/drawing.js';
+import { pinFigure, type PlanPicture } from '../../src/plans/pictures.js';
+import { hostileDrawing, MOCK_DRAWINGS } from './plan-pictures.js';
 
 const PREFIX = '/api/plans';
 const DELTA_MS = Number(process.env.GRU_MOCK_PLAN_DELTA_MS ?? 40);
@@ -76,6 +79,9 @@ interface MockPlan {
   /** The same, as the current revision's writer knew them (GC's `knew`). */
   knew: Record<string, string>;
   readonly streams: Set<(event: PlanStreamEventJson) => void>;
+  /** Margo's pictures, every version: a drawing's tree as GC keeps it, or
+   * (the lock test's) raw text served as it is. */
+  pictures: { readonly picture: PlanPicture; readonly drawing: Drawing | null; readonly raw: string | null }[];
 }
 
 const plans = new Map<string, MockPlan>();
@@ -201,7 +207,10 @@ function currentDocument(entry: MockPlan): BlueprintDocument | null {
 function writeBlueprint(entry: MockPlan, sent: unknown): void {
   let document: BlueprintDocument;
   try {
-    document = parseBlueprintDocument(sent, { previous: currentDocument(entry), cards: entry.questions });
+    document = parseBlueprintDocument(sent, {
+      previous: currentDocument(entry), cards: entry.questions,
+      pinPictures: (listed) => pinFigure(listed, entry.pictures.map((stored) => stored.picture)),
+    });
   } catch (error) {
     if (error instanceof BlueprintDocumentError) throw new Error(`the mock planner wrote a document GC would refuse: ${error.message}`);
     throw error;
@@ -569,14 +578,30 @@ async function handle(req: IncomingMessage, res: ServerResponse, url: URL): Prom
     const at = now();
     const id = `plan-${planSeq.toString(16).padStart(12, '0')}`;
     const record: PlanRecordJson = { id, name, repo: typeof repo === 'string' ? repo : null, status: 'planning', blueprintRevision: 0, createdAt: at, updatedAt: at };
-    plans.set(id, { record, blueprint: null, revisions: [], marks: [], notes: [], notesAdded: 0, questions: [], messages: [], partial: '', turnRead: null, knew: {}, streams: new Set() });
+    plans.set(id, { record, blueprint: null, revisions: [], marks: [], notes: [], notesAdded: 0, questions: [], messages: [], partial: '', turnRead: null, knew: {}, streams: new Set(), pictures: [] });
     json(res, 201, { plan: record });
     return;
   }
   const entry = plan(segments[0] ?? '');
   const [, part, key, action] = segments;
   if (method === 'GET' && part === undefined) {
-    json(res, 200, { plan: entry.record, blueprint: entry.blueprint, questions: viewQuestions(entry), marks: entry.marks, notes: entry.notes, unreadableNotes: entry.unreadableNotes ?? 0 });
+    json(res, 200, { plan: entry.record, blueprint: entry.blueprint, questions: viewQuestions(entry), marks: entry.marks, notes: entry.notes, unreadableNotes: entry.unreadableNotes ?? 0, pictures: entry.pictures.map((stored) => stored.picture) });
+    return;
+  }
+  if (method === 'GET' && part === 'pictures' && key !== undefined && action !== undefined) {
+    const stored = entry.pictures.find((each) => each.picture.key === key && String(each.picture.version) === action);
+    if (stored === undefined) throw new Refusal(404, 'picture_not_found', `plan "${entry.record.id}" has no picture "${key}" at version ${action}`);
+    const theme: DrawingTheme = url.searchParams.get('theme') === 'dark' ? 'dark' : 'light';
+    const body = stored.raw ?? drawingSvg(stored.drawing!, theme);
+    res.writeHead(200, {
+      'content-type': 'image/svg+xml; charset=utf-8',
+      'cache-control': 'private, no-store',
+      'x-content-type-options': 'nosniff',
+      // The lock test's drawing is served without GC's sandbox: the page's
+      // own lock is what is tested.
+      ...(stored.raw === null ? { 'content-security-policy': "default-src 'none'; sandbox" } : {}),
+    });
+    res.end(body);
     return;
   }
   if (method === 'GET' && part === 'blueprint' && key !== undefined && action === undefined) {
@@ -754,7 +779,74 @@ export function planControl(path: string): boolean {
     failNext = true;
     return true;
   }
+  if (path === '/__plan-pictures' || path === '/__plan-pictures-hostile') {
+    showPictures(path === '/__plan-pictures-hostile');
+    return true;
+  }
   return false;
+}
+
+function withPictures(entry: MockPlan, message: PlanMessageJson, pictures: readonly string[]): void {
+  entry.messages[entry.messages.indexOf(message)] = { ...message, pictures };
+}
+
+/** Margo shows pictures on the newest plan: a card whose options each
+ * have one, Pantry Pal's three screens under "What this is" and under a
+ * reply of hers. With `hostile`, a reply shows the drawing GC would refuse,
+ * served as it is. */
+function showPictures(hostile: boolean): void {
+  const entry = [...plans.values()].at(-1);
+  if (entry === undefined) throw new Error('the mock has no plan to show pictures in: start one first');
+  const at = now();
+  const add = (key: string, source: string | null, raw: string | null): string => {
+    const version = entry.pictures.filter((stored) => stored.picture.key === key).length + 1;
+    if (raw !== null) {
+      entry.pictures.push({
+        picture: { key, version, kind: 'drawing', mediaType: 'image/svg+xml', title: 'A drawing that tries everything', description: 'For the page\'s own lock.', reads: [], width: 390, height: 200, bytes: raw.length, addedAt: at },
+        drawing: null,
+        raw,
+      });
+      return `${key}@${version}`;
+    }
+    const checked = checkDrawing(source!);
+    const [, , width, height] = checked.drawing.viewBox;
+    entry.pictures.push({
+      picture: { key, version, kind: 'drawing', mediaType: 'image/svg+xml', title: checked.drawing.title, description: checked.drawing.description, reads: checked.reads, width, height, bytes: JSON.stringify(checked.drawing).length, addedAt: at },
+      drawing: checked.drawing,
+      raw: null,
+    });
+    return `${key}@${version}`;
+  };
+  if (hostile) {
+    const ref = add('hostile', null, hostileDrawing(`http://localhost:${process.env.GRU_MOCK_PORT ?? 8788}`));
+    withPictures(entry, record(entry, 'planner', 'This one tries to run and to load things: it is shown as a picture, so nothing in it does.', null), [ref]);
+  } else {
+    for (const [key, source] of Object.entries(MOCK_DRAWINGS)) add(key, source, null);
+    const pictures = entry.pictures.map((stored) => stored.picture);
+    const pin = (listed: readonly string[]): readonly string[] => {
+      const pinned = pinFigure(listed, pictures);
+      if ('no' in pinned) throw new Error(`the mock's pictures do not pin: ${pinned.no}`);
+      return pinned.ok;
+    };
+    const screens = pin(['pantry-home', 'pantry-empty', 'pantry-scan']);
+    const document = currentDocument(entry);
+    if (document !== null) writeBlueprint(entry, { ...JSON.parse(JSON.stringify(document)), pictures: { what: screens } });
+    entry.questions.push({
+      key: 'list-layout', seq: entry.questions.length + 1, planId: entry.record.id, status: 'open', cardRevision: 1, answer: null, note: null, answeredBy: null, answeredAt: null, parkedAt: null,
+      askedAt: now(),
+      card: {
+        kind: 'options', question: 'How should the pantry look?', context: 'Both of you open it in the shop, often with one hand.', tag: 'your taste',
+        options: [
+          { id: 'list', label: 'A list', consequence: 'Quickest to read down in the shop.', pictures: pin(['layout-list']) },
+          { id: 'tiles', label: 'Tiles', consequence: 'Bigger to tap, fewer on a screen.', pictures: pin(['layout-grid']) },
+        ],
+        recommendedOption: 'list', recommendation: 'A list: in the shop you read more than you tap.', keep: null,
+      },
+    });
+    withPictures(entry, record(entry, 'planner', 'Here are the three screens you will see most, in the order you meet them.', null), screens);
+  }
+  touch(entry);
+  emit(entry, { type: 'plan' });
 }
 
 export function resetPlans(): void {

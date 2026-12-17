@@ -116,18 +116,33 @@
 .plan-fig-row .plan-fig { margin: 0; }
 .plan-fig__option { font-size: 0.8125rem; font-weight: 700; }
 
-/* The large view: as wide as the screen allows, up to a desktop page. */
-.plan-fig-large__card { width: min(96vw, 1320px); }
+/* The large view: a drawing half as large again as it is drawn (a phone
+   screen's 16 px words read at 24), up to a desktop page; taller than the
+   screen, it scrolls. It pops in by transform only, never through
+   transparency, and not at all under reduced motion. */
+.gru-modal__card.plan-fig-large__card {
+  width: min(96vw, 1320px);
+  animation: plan-fig-pop 0.22s var(--ease-pop);
+}
+
+@keyframes plan-fig-pop {
+  from { transform: translateY(12px) scale(0.96); }
+  to { transform: none; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .gru-modal__card.plan-fig-large__card { animation: none; }
+}
 
 .plan-fig-large { display: grid; gap: 10px; justify-items: center; }
 
 .plan-fig-large__stage {
   max-width: min(100%, 1280px);
-  max-height: 78vh;
+  max-height: none;
 }
 
-.plan-fig-large__stage .plan-fig__img,
-.plan-fig-large__stage .plan-fig__video { max-height: 78vh; cursor: default; }
+.plan-fig-large__stage .plan-fig__img { max-height: none; cursor: default; }
+.plan-fig-large__stage .plan-fig__video { max-height: 78vh; }
 
 .plan-fig-large__words {
   margin: 0;
