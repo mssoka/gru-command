@@ -210,12 +210,12 @@ const GRAPHEMES = new Intl.Segmenter('en', { granularity: 'grapheme' });
 function advanceOf(char: string, weight: DrawingFontWeight, family: DrawingFontFamily): readonly [number, boolean] {
   if (isZeroWidth(char)) return [0, true];
   const code = char.codePointAt(0) ?? 0;
-  if (isWide(code)) return [1000, true];
   const measured = TABLES[weight].get(code);
   // Mono faces hold Latin, Greek and Cyrillic, each 0.6 em; other letters
   // come from another face.
   if (family === 'mono' && measured !== undefined && code < 0x0590) return [MONO_ADVANCE, true];
   if (measured !== undefined) return [measured, true];
+  if (isWide(code)) return [1000, true];
   const guessed = GUESSED.find(([from, to]) => code >= from && code <= to);
   return [guessed?.[2] ?? UNKNOWN_ADVANCE, false];
 }

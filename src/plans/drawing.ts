@@ -877,6 +877,8 @@ interface Painted {
   readonly element: DrawingElement;
   readonly box: Box;
   readonly look: Look;
+  /** A line's endpoints in the view, when it is one. */
+  readonly segment?: readonly [number, number, number, number];
 }
 
 /** One line of words: what it says, where it stands, and its runs. */
@@ -1056,7 +1058,19 @@ function layOut(drawing: Drawing): Layout {
         text(node, look);
       } else {
         const box = shapeBox(node, look);
-        if (box !== null) painted.push({ element: node, box, look });
+        if (box !== null) {
+          let segment: readonly [number, number, number, number] | undefined;
+          if (node.name === 'line') {
+            const a = node.attrs;
+            const n = (key: string, of: number): number => percentOf(a[key], of);
+            const [m0, m1, m2, m3, m4, m5] = look.matrix;
+            const point = (x: number, y: number): readonly [number, number] => [m0 * x + m2 * y + m4, m1 * x + m3 * y + m5];
+            const [px1, py1] = point(n('x1', viewWidth), n('y1', viewHeight));
+            const [px2, py2] = point(n('x2', viewWidth), n('y2', viewHeight));
+            segment = [px1, py1, px2, py2];
+          }
+          painted.push({ element: node, box, look, ...(segment === undefined ? {} : { segment }) });
+        }
       }
     }
   };
@@ -1104,9 +1118,14 @@ function quoted(text: string): string {
 }
 
 /** True when a line's glyphs paint anything: its fill or a visible stroke. */
+function paintedInk(look: Look): string | null {
+  if (look.fill !== 'none' && look.opacity * look.fillOpacity > 0) return look.fill;
+  if (look.stroke !== 'none' && look.strokeWidth > 0 && look.opacity * look.strokeOpacity > 0) return look.stroke;
+  return null;
+}
+
 function linePaints(look: Look): boolean {
-  return (look.fill !== 'none' && look.opacity * look.fillOpacity > 0) ||
-    (look.stroke !== 'none' && look.strokeWidth > 0 && look.opacity * look.strokeOpacity > 0);
+  return paintedInk(look) !== null;
 }
 
 /** Why a line paints nothing, as the refusal says it. */
@@ -1117,14 +1136,52 @@ function invisibleWhy(look: Look): string {
   return 'its fill does not show';
 }
 
+/** True when the segment (x1, y1)-(x2, y2), drawn `pad` wide, touches the box. */
+function segmentMeetsBox(x1: number, y1: number, x2: number, y2: number, box: Box, pad: number): boolean {
+  const left = box.left - pad;
+  const right = box.right + pad;
+  const top = box.top - pad;
+  const bottom = box.bottom + pad;
+  let t0 = 0;
+  let t1 = 1;
+  const dx = x2 - x1;
+  const dy = y2 - y1;
+  const clip = (p: number, q: number): boolean => {
+    if (p === 0) return q >= 0;
+    const r = q / p;
+    if (p < 0) {
+      if (r > t1) return false;
+      if (r > t0) t0 = r;
+    } else {
+      if (r < t0) return false;
+      if (r < t1) t1 = r;
+    }
+    return true;
+  };
+  return clip(-dx, x1 - left) && clip(dx, right - x1) && clip(-dy, y1 - top) && clip(dy, bottom - y1);
+}
+
 /** The opaque shape painted after a line that hides it, when there is one. */
 function coverOf(line: Line, painted: readonly Painted[]): Painted | undefined {
   const band = (line.look.size * line.scale) / 4;
-  return painted.slice(line.under).find((shape) => shape.look.fill !== 'none' && shape.look.opacity * shape.look.fillOpacity >= 0.9 &&
-    [line.middleY - band, line.middleY, line.middleY + band].some((y) => {
+  return painted.slice(line.under).find((shape) => {
+    if (shape.element.name === 'line') {
+      if (shape.segment === undefined || shape.look.stroke === 'none' || shape.look.strokeWidth <= 0 ||
+        shape.look.opacity * shape.look.strokeOpacity < 0.9) return false;
+      const [a, b, c, d] = shape.look.matrix;
+      const width = shape.look.strokeWidth * Math.sqrt(Math.abs(a * d - b * c));
+      // A thin connector crossing words does not hide them; a thick stroke
+      // that covers a real part of the type does.
+      if (width < line.look.size * line.scale * 0.5) return false;
+      const [x1, y1, x2, y2] = shape.segment;
+      return segmentMeetsBox(x1, y1, x2, y2, line.box, width / 2);
+    }
+    if (shape.look.fill === 'none' || shape.look.opacity * shape.look.fillOpacity < 0.9) return false;
+    return [line.middleY - band, line.middleY, line.middleY + band].some((y) => {
       const span = fillSpan(shape, y);
       return span !== null && Math.min(span[1], line.box.right) - Math.max(span[0], line.box.left) > 1;
-    }));
+    });
+  });
 }
 
 /** Where a shape's fill lies on the row at `y`, left to right: none for a
@@ -1223,8 +1280,9 @@ function look(drawing: Drawing, layout: Layout, lineOf: (element: DrawingElement
     } else if (size * columnScale < DRAWING_SMALLEST_TYPE) {
       smallBeside.push({ at, size, need: Math.ceil(DRAWING_SMALLEST_TYPE / columnScale / line.scale) });
     }
+    const inkPaint = paintedInk(line.look) ?? line.look.fill;
     for (const theme of DRAWING_THEMES) {
-      const ink = colourOf(line.look.fill, theme);
+      const ink = colourOf(inkPaint, theme);
       if (ink === null) continue;
       let ground = colourOf(BACKDROP, theme)!;
       for (const shape of layout.painted.slice(0, line.under)) {
@@ -1235,7 +1293,7 @@ function look(drawing: Drawing, layout: Layout, lineOf: (element: DrawingElement
       }
       const ratio = contrastRatio(ink, ground);
       const large = line.look.size >= 18 || (line.look.weight === 'bold' && line.look.size >= 14);
-      const said = `${line.look.fill} on ${ground === colourOf(BACKDROP, theme) ? 'the page' : ground} reads ${ratio.toFixed(1)}:1 in the ${theme} theme`;
+      const said = `${inkPaint} on ${ground === colourOf(BACKDROP, theme) ? 'the page' : ground} reads ${ratio.toFixed(1)}:1 in the ${theme} theme`;
       if (ratio < 3) problems.add(at, `${said}: use on-colour on yellow, green, blue, coral and purple, ink on paper, card and soft, and colour names throughout (or hex throughout)`);
       else if (ratio < 4.5 && !large) hints.add(at, `${said}, which is faint for type this small`);
     }

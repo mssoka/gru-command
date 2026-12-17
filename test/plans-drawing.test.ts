@@ -238,8 +238,18 @@ describe('what GC can tell of how it looks', () => {
       .toMatch(/is invisible/);
     expect(problemsOf(svg('<text x="10" y="50" font-size="16" fill="none" stroke="ink" stroke-width="0">Hidden order</text>')).join())
       .toMatch(/is invisible/);
-    // Outlined words are painted by their stroke: they stay.
+    // Outlined words are painted by their stroke: they stay, and their
+    // stroke is the ink judged against the ground (review locks2 L2).
     expect(checkDrawing(svg('<text x="10" y="50" font-size="16" fill="none" stroke="ink">Outline</text>')).reads).toEqual(['Outline']);
+    expect(problemsOf(svg('<rect x="0" y="0" width="390" height="100" fill="ink"/><text x="10" y="50" font-size="16" fill="none" stroke="ink">Hidden order</text>')).join())
+      .toMatch(/ink on #22304a reads 1\.0:1/);
+    expect(problemsOf(svg('<text x="10" y="50" font-size="16" fill="none" stroke="card">Hidden order</text>')).join())
+      .toMatch(/card on the page reads 1\.0:1/);
+    expect(problemsOf(svg('<rect x="0" y="0" width="390" height="100" fill="yellow"/><text x="10" y="50" font-size="16" fill="none" stroke="yellow">Hidden order</text>')).join())
+      .toMatch(/yellow on #ffd54a reads 1\.0:1/);
+    // A thick stroke line painted after the words covers them (review locks2 L2).
+    expect(problemsOf(svg('<text x="10" y="50" font-size="16">Covered</text><line x1="0" y1="50" x2="200" y2="50" stroke="ink" stroke-width="30"/>')).join())
+      .toMatch(/is partly under line 1 <line>, which is drawn after it and hides it/);
     // Covered by a shape drawn after it: refused, never read.
     const covered = problemsOf(svg('<text x="10" y="50" font-size="16">Covered</text><rect x="0" y="20" width="200" height="60" fill="ink"/>'));
     expect(covered.join()).toMatch(/is partly under line 1 <rect>, which is drawn after it and hides it/);
@@ -313,6 +323,12 @@ describe('what GC can tell of how it looks', () => {
         expect(Math.abs(width / truth - 1), `${words} ${weight}: ${width} for ${truth}`).toBeLessThan(0.05);
       }
     }
+    // The tick is in the table, not a full-width pictograph: Chromium draws
+    // 0.847 em, so a 14-wide box at 16 px takes it (review locks2 M2).
+    const tick = measureText('✓', 1, 'regular', 'body');
+    expect(tick.known).toBe(true);
+    expect(Math.abs(tick.width - 0.847)).toBeLessThan(0.05);
+    expect(checkDrawing(svg('<rect x="20" y="20" width="14" height="30" fill="yellow"/><text x="20" y="40" font-size="16" fill="on-colour">✓</text>')).reads).toEqual(['✓']);
     // Each emoji drawn counts once, however many code points it takes.
     expect(measureText('👨‍👩‍👧 Family', 16, 'regular', 'body').width).toBeCloseTo(20 + textWidth(' Family', 16, 'regular', 'body'), 6);
     expect(measureText('👍🏽👍🏽', 10, 'regular', 'body', 2).width).toBeCloseTo(29, 6);
