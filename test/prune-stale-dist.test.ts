@@ -142,11 +142,12 @@ describe('prune-stale-dist', () => {
     // (dist/dispatch/reviewed-change.js) and its stops, Undo and main-branch
     // watch (dist/dispatch/reviewed-merge.js, #712). Then Challenge's runs
     // and findings (dist/plans/challenge.js) and its readers
-    // (dist/plans/helpers.js, #693).
+    // (dist/plans/helpers.js, #693). Then Research's page reader
+    // (dist/plans/fetch-page.js, #693).
     expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.has('dist/dispatch/gitlab-delivered-pr.js')).toBe(true);
-    expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.size).toBe(5345);
+    expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.size).toBe(5346);
     expect(createHash('sha256').update(`${[...PUBLIC_REVIEW_EXECUTABLE_PATHS].sort().join('\n')}\n`).digest('hex'))
-      .toBe('083dc0127f42e24d153efecf5736962651ebf7198cc02bd7f40d5a3efa1bc53a');
+      .toBe('1a7385641987f2e29bf35fa8c8674681eccb578b9575edcec4f048ae411c0893');
     const root = fixtureRoot();
     touch(root, 'src/worktrees/handoff.ts'); touch(root, 'dist/worktrees/handoff.js');
     touch(root, 'src/dispatch/gitlab-conflict.ts'); touch(root, 'dist/dispatch/gitlab-conflict.js');

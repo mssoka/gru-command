@@ -2593,6 +2593,7 @@ export const PUBLIC_REVIEW_EXECUTABLE_PATHS: ReadonlySet<string> = new Set([
   "dist/plans/notes.js",
   "dist/plans/challenge.js",
   "dist/plans/helpers.js",
+  "dist/plans/fetch-page.js",
   "dist/plans/build-plan.js",
   "dist/plans/planner.js",
   "dist/plans/server.js",
