@@ -100,12 +100,14 @@ export async function handoffFixture(options: { readonly previewTimeoutMs?: numb
       turnOf: (planId: string) => ({ state: turn.thinking === planId ? 'thinking' : 'idle', partial: '' }),
       subscribe: () => () => {},
     },
+    build,
     helpers: {
+      searchAvailable: false,
       challenge: () => { throw new Error('no Challenge in this test'); },
-      stop: () => { throw new Error('no Challenge in this test'); },
+      research: () => { throw new Error('no Research in this test'); },
+      stop: () => { throw new Error('no helper run in this test'); },
       archived: () => {},
     },
-    build,
   });
   const gate = jobTokenRouteGate({ instanceToken: TOKEN, log: () => {} });
   const server: Server = createServer((req, res) => {

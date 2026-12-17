@@ -283,6 +283,7 @@
 }
 
 .plan-bp__keepbtn { background: var(--done); color: var(--on-state); padding: 7px 16px; font-size: 13px; }
+.plan-bp__researchbtn { padding: 7px 16px; font-size: 13px; }
 
 .plan-bp__talk {
   display: grid;
@@ -474,6 +475,7 @@
   .plan-bp__back,
   .plan-bp__cdone,
   .plan-bp__keepbtn,
+  .plan-bp__researchbtn,
   .plan-bp__change,
   .plan-bp__ask,
   .plan-bp__idea { min-height: 44px; }

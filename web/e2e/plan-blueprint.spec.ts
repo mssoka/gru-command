@@ -191,8 +191,16 @@ test('on a phone the Blueprint page, an open panel and What changed? scroll noth
   await page.setViewportSize({ width: 390, height: 844 });
   await planWithBlueprint(page);
   await page.locator('#plan-sections .plan-bp__abtn[data-key="household"]').click();
+  const settled = async (): Promise<void> => {
+    await page.evaluate(() => Promise.all(document.getAnimations()
+      .filter((animation) => animation.effect?.getComputedTiming().endTime !== Infinity)
+      .map((animation) => animation.finished.catch(() => undefined))));
+  };
   const heights = async (selector: string): Promise<readonly number[]> => {
-    const boxes = await page.locator(selector).evaluateAll((nodes) => nodes.map((node) => node.getBoundingClientRect().height));
+    // A control's layout height, after the panel's opening move has settled:
+    // a bounding box can be caught mid-animation or at a subpixel fraction.
+    await settled();
+    const boxes = await page.locator(selector).evaluateAll((nodes) => nodes.map((node) => (node as HTMLElement).offsetHeight));
     expect(boxes.length, selector).toBeGreaterThan(0);
     return boxes;
   };

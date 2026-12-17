@@ -52,7 +52,9 @@ async function fixture() {
       subscribe: () => () => {},
     },
     helpers: {
+      searchAvailable: false,
       challenge: () => { throw new Error('no Challenge in these tests'); },
+      research: () => { throw new Error('no Research in these tests'); },
       stop: () => { throw new Error('no Challenge in these tests'); },
       archived: () => {},
     },

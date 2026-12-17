@@ -10,7 +10,7 @@ import { PlanError, type PlanBuildApproval, type PlanHandOver, type PlanView, ty
 import type { BlueprintDocument, BuildPlan } from './blueprint-doc.js';
 import { takeOutHeistId, takenOutKey, type BuildApproved, type BuildDropped, type BuildHeistChange, type BuildHeistView, type BuildLimit, type BuildView, type HandedOver } from './build-status-types.js';
 
-import { notePartName, type PlanNote } from './notes.js';
+import { noteOnName, type PlanNote } from './notes.js';
 import { buildHolds, type BuildHold } from './build-plan.js';
 import {
   alreadyWords,
@@ -641,7 +641,7 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
       holds: doc === null ? [] : buildHolds(doc, cardsOf(view.questions)),
       approvals: ledger.listPlanBuildApprovals(planId),
       mergedBy: view.plan.repo === null ? 'owner' as const : options.mergedBy?.(view.plan.repo) ?? 'owner',
-      notesWaiting: waitingNotes(view.notes).map((note) => ({ id: note.id, on: notePartName(note.on.part, note.on.key) })),
+      notesWaiting: waitingNotes(view.notes).map((note) => ({ id: note.id, on: noteOnName(note.on) })),
     };
     if (doc === null || doc.build === null) return { ...base, limits: [], heists: [], dropped: [], blueprintFile: { path, current: false } };
     const source = ledger.planBuildSource(planId, view.blueprint!.revision);
@@ -669,7 +669,7 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
     }
     const waiting = waitingNotes(view.notes);
     if (waiting.length > 0) {
-      throw new BuildHandoffError('build_not_ready', BUILD_REFUSAL_WORDS.notesWaiting(waiting.map((note) => ({ id: note.id, on: notePartName(note.on.part, note.on.key) }))), { notes: waiting.map((note) => note.id) });
+      throw new BuildHandoffError('build_not_ready', BUILD_REFUSAL_WORDS.notesWaiting(waiting.map((note) => ({ id: note.id, on: noteOnName(note.on) }))), { notes: waiting.map((note) => note.id) });
     }
     return view;
   }

@@ -16,7 +16,7 @@ afterEach(() => {
 });
 
 const note = (id: string, more: Partial<PlanNote> = {}): PlanNote => ({
-  id, from: 'owner', finding: null, text: `Note ${id}.`, status: 'draft', addedAt: 't', sent: null, closing: null, earlier: [],
+  id, from: 'owner', finding: null, research: null, text: `Note ${id}.`, status: 'draft', addedAt: 't', sent: null, closing: null, earlier: [],
   on: { part: 'section', key: 'what', quote: 'a few minutes', occurrence: 1, revision: 1 }, ...more,
 });
 
@@ -433,6 +433,33 @@ describe('plan notes: the bar for selected words', () => {
     expect(bar.root.hidden).toBe(true);
     bar.dispose();
     expect(document.querySelector('.plan-note-bar')).toBeNull();
+  });
+
+  it('offers Research this beside Add a note for selected words, and gives it the same words', () => {
+    const part = renderMarkdown('Syncs in a few minutes.', document.createElement('div'));
+    part.dataset['notePart'] = 'section:what';
+    document.body.append(part);
+    const asked: NoteTarget[] = [];
+    const bar = new SelectionBar(
+      () => ({ root: part, part: 'section' as const, key: 'what' }),
+      () => { throw new Error('Add a note should not be used'); },
+      () => true,
+      () => null,
+      (target) => { asked.push(target); },
+    );
+    const words = part.querySelector('p')!.firstChild as Text;
+    const range = document.createRange();
+    range.setStart(words, 9);
+    range.setEnd(words, 22);
+    document.getSelection()!.removeAllRanges();
+    document.getSelection()!.addRange(range);
+    bar.read();
+    const research = bar.root.querySelector<HTMLButtonElement>('.plan-note-bar__research')!;
+    expect([research.hidden, research.textContent]).toEqual([false, 'Research this']);
+    research.click();
+    expect(asked).toEqual([{ part: 'section', key: 'what', quote: 'a few minutes', occurrence: 1 }]);
+    expect(bar.root.hidden).toBe(true);
+    bar.dispose();
   });
 
   it('says why, in one sentence with what to do instead, where selected words take no note: over two parts, or where the page says why', () => {

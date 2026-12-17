@@ -128,7 +128,9 @@ async function fixture() {
       subscribe: () => () => {},
     },
     helpers: {
+      searchAvailable: false,
       challenge: () => { throw new Error('no challenge in this test'); },
+      research: () => { throw new Error('no research in this test'); },
       stop: () => { throw new Error('no challenge in this test'); },
       archived: () => {},
     },
