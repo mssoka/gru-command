@@ -546,9 +546,10 @@ export class PipelineService {
 
   /** What evaluating `ids` weighs: those entries and every entry their
    * prerequisites reach, read by id; and, when one of them has an exclusive
-   * scope, every entry that can hold one (admitting, or admitted with a
-   * live job: `heldExclusiveScopes`). Entries nothing here reaches cannot
-   * change the evaluation, so they are not read. */
+   * scope, every entry that holds one now (`listPipelineScopeHolders`: an
+   * admitting claim, or an admitted entry whose job has not ended).
+   * Entries nothing here reaches cannot change the evaluation, so they are
+   * not read. */
   private weighedFor(ids: readonly string[]): readonly PipelineEntryRecord[] {
     const ledger = this.opts.ledger;
     const found = new Map<string, PipelineEntryRecord>();
@@ -563,12 +564,49 @@ export class PipelineService {
       found.set(id, entry);
       next.push(...entry.prerequisites.map((prerequisite) => prerequisite.id));
     }
-    if ([...found.values()].some((entry) => entry.exclusiveScopes.length > 0)) {
-      for (const holder of ledger.listPipelineEntries({ states: ['admitting', 'admitted'] })) {
-        if (!found.has(holder.id)) found.set(holder.id, holder);
+    this.includeScopeHolders(found);
+    return [...found.values()].sort((left, right) => left.enqueueSeq - right.enqueueSeq);
+  }
+
+  /** What a reconsider pass weighs: every live entry (waiting, ready,
+   * admitting), every entry their prerequisites reach by id, and every
+   * current exclusive-scope holder when a live entry has a scope. Finished
+   * queue history cannot change any of those decisions, so the pass never
+   * reads it (#727). */
+  private liveWeighed(): { readonly live: readonly PipelineEntryRecord[]; readonly entries: readonly PipelineEntryRecord[] } {
+    const live = this.opts.ledger.listPipelineEntries({ states: ['waiting', 'ready', 'admitting'] });
+    const found = new Map<string, PipelineEntryRecord>(live.map((entry) => [entry.id, entry] as const));
+    const seen = new Set<string>();
+    const next: string[] = [];
+    for (const entry of live) {
+      for (const prerequisite of entry.prerequisites) {
+        if (!found.has(prerequisite.id)) next.push(prerequisite.id);
       }
     }
-    return [...found.values()];
+    while (next.length > 0) {
+      const id = next.pop()!;
+      if (seen.has(id)) continue;
+      seen.add(id);
+      const entry = this.opts.ledger.getPipelineEntry(id);
+      if (entry === null) continue;
+      if (!found.has(id)) found.set(id, entry);
+      for (const prerequisite of entry.prerequisites) {
+        if (!found.has(prerequisite.id)) next.push(prerequisite.id);
+      }
+    }
+    this.includeScopeHolders(found);
+    // Durable enqueue order is the full queue's order: when two entries hold
+    // the same scope the first one named is the one the owner sees.
+    return { live, entries: [...found.values()].sort((left, right) => left.enqueueSeq - right.enqueueSeq) };
+  }
+
+  /** Add every current exclusive-scope holder when a weighed entry has a
+   * scope: admitting claims and admitted entries whose jobs are live. */
+  private includeScopeHolders(found: Map<string, PipelineEntryRecord>): void {
+    if (![...found.values()].some((entry) => entry.exclusiveScopes.length > 0)) return;
+    for (const holder of this.opts.ledger.listPipelineScopeHolders()) {
+      if (!found.has(holder.id)) found.set(holder.id, holder);
+    }
   }
 
   private evalContext(entries: readonly PipelineEntryRecord[]): PipelineEvaluationContext {
@@ -593,10 +631,11 @@ export class PipelineService {
     // provenance); a changed refusal code → refresh; unchanged → write
     // nothing, so an idle deferred queue appends no events per pass.
     this.reEvaluateDeferrals();
-    const before = this.opts.ledger.listPipelineEntries();
-    for (const entry of before) {
+    const before = this.liveWeighed();
+    const beforeCtx = this.evalContext(before.entries);
+    for (const entry of before.live) {
       if (entry.state !== 'waiting' && entry.state !== 'ready') continue;
-      const evaluation = evaluatePipelineEntry(entry, this.evalContext(before));
+      const evaluation = evaluatePipelineEntry(entry, beforeCtx);
       const target = evaluation.state === 'waiting' ? 'waiting' : 'ready';
       if (entry.state !== target) {
         this.opts.ledger.setPipelineEntryState({ id: entry.id, state: target, reason: evaluation.reason });
@@ -608,14 +647,14 @@ export class PipelineService {
     // restart, and an unadvanced recovery (both writes failing) arms the
     // bounded retry instead of stranding silently.
     let recoveryFailed = false;
-    for (const entry of before) {
+    for (const entry of before.live) {
       if (entry.state !== 'admitting' || this.inFlightAdmissions.has(entry.id)) continue;
       if (this.reconcileClaim(entry) === 'failed') recoveryFailed = true;
     }
     if (recoveryFailed) this.armRetry();
     for (;;) {
       if (this.disposed) return;
-      const entries = this.opts.ledger.listPipelineEntries();
+      const entries = this.liveWeighed().entries;
       const ctx = this.evalContext(entries);
       const next = entries
         .filter((entry) => entry.state === 'waiting' || entry.state === 'ready')

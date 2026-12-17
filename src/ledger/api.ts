@@ -13738,6 +13738,23 @@ export class LedgerApi {
     return rows.map((row) => this.pipelineEntryFromRow(row));
   }
 
+  /** Entries that hold an exclusive scope now, whatever history came
+   * before: an admitting claim, or an admitted entry whose job row exists
+   * and has not reached a terminal status. The join reads admitted history
+   * without materialising it, so a reconsider pass sees every current
+   * holder and never the admitted rows whose jobs have ended. */
+  listPipelineScopeHolders(): readonly PipelineEntryRecord[] {
+    const terminal = TERMINAL_JOB_STATUSES.map(() => '?').join(', ');
+    const rows = this.db.prepare(
+      `SELECT e.* FROM pipeline_entries e
+         LEFT JOIN jobs j ON j.id = e.job_id
+        WHERE e.exclusive_scopes <> '[]'
+          AND (e.state = 'admitting' OR (e.state = 'admitted' AND e.job_id IS NOT NULL AND j.status IS NOT NULL AND j.status NOT IN (${terminal})))
+        ORDER BY e.enqueue_seq ASC`,
+    ).all(...TERMINAL_JOB_STATUSES) as Row[];
+    return rows.map((row) => this.pipelineEntryFromRow(row));
+  }
+
   /** Atomic admission claim: waiting|ready without a hold becomes
    * `admitting` with the claim persisted BEFORE any side effect. A
    * non-claimable row returns null (never a silent no-op throw); a

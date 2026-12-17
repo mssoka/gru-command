@@ -285,7 +285,7 @@ describe('pipeline service — admission and ordering', () => {
     h.db.close();
   });
 
-  it('assesses entries as a pass leaves them, reading only what weighs on them: their prerequisites by id, and the scope holders when one has a scope (#693)', async () => {
+  it('assesses entries as a pass leaves them, reading only what weighs on them: their prerequisites by id, and the live scope holders when one has a scope (#693, #727)', async () => {
     const h = boot();
     // Earlier work nothing below reaches.
     for (let index = 0; index < 50; index += 1) {
@@ -307,12 +307,14 @@ describe('pipeline service — admission and ordering', () => {
     }));
     expect(asThePassLeft).toEqual(new Map([['scoped', 'waiting'], ['first', 'waiting'], ['second', 'waiting'], ['free', 'ready'], ['holder', 'admitted'], ['old-0', 'cancelled']]));
     const lists = vi.spyOn(h.ledger, 'listPipelineEntries');
+    const holders = vi.spyOn(h.ledger, 'listPipelineScopeHolders');
     const reads = vi.spyOn(h.ledger, 'getPipelineEntry');
     expect(h.service.assess(['second', 'free'])).toEqual(new Map([['second', 'waiting'], ['free', 'ready']]));
-    expect(lists).not.toHaveBeenCalled();
+    expect([lists.mock.calls, holders.mock.calls]).toEqual([[], []]);
     expect(reads.mock.calls.map(([id]) => id).sort()).toEqual(['first', 'free', 'second']);
     expect(h.service.assess(['scoped'])).toEqual(new Map([['scoped', 'waiting']]));
-    expect(lists.mock.calls).toEqual([[{ states: ['admitting', 'admitted'] }]]);
+    expect(lists).not.toHaveBeenCalled();
+    expect(holders).toHaveBeenCalledTimes(1);
     expect(h.service.assess(ids)).toEqual(asThePassLeft);
     // The holder's job ends: the scope is free.
     h.ledger.setJobStatus('holder', 'working');

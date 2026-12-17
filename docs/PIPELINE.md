@@ -369,7 +369,13 @@ dispatched directly holds none.
 The service reconsiders the queue when something that can change eligibility
 happens: an enqueue, a cleared hold, a Nefario verdict or push-back, any job
 transition, a resident worker slot freeing up or being taken, and once at
-boot. There is no polling timer. In that pass it takes the first eligible entry
+boot. There is no polling timer. A pass reads only what its decisions depend
+on: the live entries (`waiting`, `ready`, `admitting`), whatever their
+prerequisites reach by id, and the entries holding an exclusive scope now (an
+admitting claim, or an admitted entry whose job is not terminal). Finished
+queue history cannot change a wait reason, an admission or a holder name, so
+the pass does not read it; its cost follows the work in flight, not the
+approvals of the past. In that pass it takes the first eligible entry
 in the order above and admits it only when the shared resident worker budget
 has a free slot and no older resident admission is queued ahead of it. The budget stays the one capacity
 authority; the pipeline keeps no counter of its own. When eligible work waits
