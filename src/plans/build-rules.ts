@@ -542,6 +542,7 @@ export const BUILD_REFUSAL_WORDS = {
   },
   changed: (latest: number): string => `This is not the build plan of version ${latest} as GC keeps it: read it again, then approve what you see.`,
   unknownHeists: (latest: number, keys: readonly string[]): string => `version ${latest}'s build plan has no heist ${keys.map((key) => `"${key}"`).join(', ')}`,
+  alreadyTakingOut: (titles: readonly string[]): string => `${joinNames(titles)} ${titles.length === 1 ? 'is' : 'are'} already being taken out: read the plan again, then approve what is left.`,
   /** The copy of the Blueprint is too long, after what else holds the approval. */
   copyHeld: (words: string): string => `${words} Untick the copy to approve without it.`,
   overtaken: (planName: string): string => `Another approval of ${planName} went through a moment ago: read the plan again, then approve what is left.`,

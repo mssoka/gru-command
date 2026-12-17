@@ -443,6 +443,7 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
       if (key === BLUEPRINT_FILE_HEIST || inPlan.has(key)) return [];
       const newest = entriesOf(state, key).filter((item) => !item.dead).at(-1);
       if (newest === undefined) return [];
+      if (newest.takeOut === true && jobOf(newest) === 'merged') return [];
       const base = baseOf(state, key);
       if (base === undefined) return [];
       return [{ key, title: base.title, base, newest, takeOut: newest.takeOut === true }];
@@ -457,6 +458,9 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
       if (key === BLUEPRINT_FILE_HEIST || inPlan.has(key)) return [];
       const newest = entriesOf(state, key).filter((item) => !item.dead).at(-1);
       if (newest === undefined) return [];
+      // A finished take-out settles the dropped heist: the view and page
+      // stop showing it (status already leaves it).
+      if (newest.takeOut === true && jobOf(newest) === 'merged') return [];
       const base = baseOf(state, key);
       const chosen = base ?? newest;
       return [{ key, title: chosen.title, entryId: chosen.entryId, started: base !== undefined, moves: movesOf(state, key), sameWork: sameWork.get(key) ?? [], takeOut: newest.takeOut === true }];
@@ -774,7 +778,14 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
     const takeOutIds = new Set(droppedStarted.filter((item) => !item.takeOut).map((item) => takeOutHeistId(item.key)));
     const refuseTitles = new Map([...titles, ...droppedStarted.map((item) => [takeOutHeistId(item.key), `Take out ${item.title}`] as const)]);
     const unknown = input.selected.filter((key) => !titles.has(key) && !takeOutIds.has(key));
-    if (unknown.length > 0) throw new PlanError('plan_invalid', BUILD_REFUSAL_WORDS.unknownHeists(latest, unknown));
+    const unknownTakeOuts = unknown.filter((key) => takenOutKey(key) !== null);
+    const unknownHeists = unknown.filter((key) => takenOutKey(key) === null);
+    if (unknownHeists.length > 0) throw new PlanError('plan_invalid', BUILD_REFUSAL_WORDS.unknownHeists(latest, unknownHeists));
+    if (unknownTakeOuts.length > 0) {
+      const keys = unknownTakeOuts.map((key) => takenOutKey(key)!);
+      const names = keys.map((key) => entriesOf(state, key).at(-1)?.title ?? state.handed.find((item) => item.key === key)?.title ?? key);
+      throw new BuildHandoffError('build_stale', BUILD_REFUSAL_WORDS.alreadyTakingOut(names), { heists: keys, revision: latest, changes: [] });
+    }
 
     const source = ledger.planBuildSource(planId, latest);
     const identities = planVersionIdentities(source);

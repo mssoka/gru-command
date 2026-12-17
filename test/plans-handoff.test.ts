@@ -1578,7 +1578,9 @@ describe('changes after building started (#693 step 6)', () => {
       sections: { ...(doc['sections'] as Record<string, unknown>), what: 'A shared shopping list.' },
       build: { heists: (doc['build'] as { heists: Record<string, unknown>[] }).heists.map((heist) => (heist['key'] === 'offline-ticks' ? { ...heist, key: 'offline' } : heist)) },
     }));
-    expect(await h.approve(planId, [takeOutId], { blueprintFile: false })).toMatchObject({ status: 400, body: { error: 'plan_invalid' } });
+    expect(await h.approve(planId, [takeOutId], { blueprintFile: false })).toMatchObject({
+      status: 409, body: { error: 'build_stale', detail: 'Offline ticks is already being taken out: read the plan again, then approve what is left.', heists: ['offline-ticks'] },
+    });
   });
 
   it('measures a follow-up with what changed, and says what the owner can do when it passes the heist limit', async () => {

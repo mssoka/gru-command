@@ -871,6 +871,46 @@ describe('when the plan, the pull request or the repository moves on', () => {
     expect(failed.lines.some((line) => line.includes('Offline ticks') && line.includes('failed'))).toBe(true);
   });
 
+  it('keeps a take-out status readable after its approval, waits on its base, and leaves the view and status once merged', async () => {
+    const h = await fixture();
+    const planId = h.agreedPlan(independentDocument());
+    expect(await h.approve(planId, ALL)).toBe(200);
+    await h.settle(5);
+    // Version 2 drops Offline ticks for Offline; the owner takes the old work out.
+    const heists = (independentDocument()['build'] as { heists: Record<string, unknown>[] }).heists
+      .map((item) => (item['key'] === 'offline-ticks' ? { ...item, key: 'offline', title: 'Offline' } : item));
+    h.ledger.recordPlanBlueprint(planId, { document: { ...pantryPalAgreedDocument(), build: { heists } } });
+    const takeOutId = 'plan.take-out.offline-ticks';
+    expect(await h.approve(planId, [takeOutId])).toBe(200);
+    let status = await h.read(planId);
+    expect(status.summary.unreadable).toBe(false);
+    expect(heist(status, 'offline-ticks')).toMatchObject({
+      state: 'working', words: 'A minion is building it',
+      changed: "Being built as version 1 read it; version 2's take-out follows once this is merged",
+    });
+    expect(status.lines.some((line) => line.includes('Offline ticks'))).toBe(true);
+    // Its base merges: the take-out is queued with its version pair.
+    h.db.handle.prepare("UPDATE jobs SET status = 'merged' WHERE id = ?").run(h.jobOf('offline-ticks'));
+    status = await h.read(planId);
+    expect(heist(status, 'offline-ticks')).toMatchObject({
+      state: 'queued', words: 'Queued to take it out for the next free minion',
+      changed: "Merged as version 1 read it; version 2's take-out is queued",
+    });
+    // The take-out merges: it leaves the status, and the view drops the settled heist too.
+    const out = h.ledger.listPipelineEntries().find((entry) => (JSON.parse(entry.briefing) as { heist: Heist }).heist.id === takeOutId)!;
+    h.db.handle.prepare("UPDATE pipeline_entries SET state = 'admitting' WHERE id = ?").run(out.id);
+    h.ledger.addJob({ id: out.id, repo: REPO, title: 'Take out Offline ticks', briefing: out.briefing });
+    h.db.handle.prepare("UPDATE pipeline_entries SET state = 'admitted', job_id = id WHERE id = ?").run(out.id);
+    h.db.handle.prepare("UPDATE jobs SET status = 'merged' WHERE id = ?").run(out.id);
+    status = await h.read(planId);
+    expect(status.summary.unreadable).toBe(false);
+    expect(status.heists.some((item) => item.key === 'offline-ticks')).toBe(false);
+    const reply = await h.call('GET', `/api/plans/${planId}/build`);
+    expect(reply.status).toBe(200);
+    const view = reply.body['build'] as { dropped: { key: string }[] };
+    expect(view.dropped.some((item) => item.key === 'offline-ticks')).toBe(false);
+  });
+
   it('counts every pull request of the plan ready for the owner, a dropped heist\'s too, and tells the owner to merge it or close it', async () => {
     const h = await fixture();
     const planId = h.agreedPlan(independentDocument());

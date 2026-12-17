@@ -320,6 +320,7 @@ function viewFactsOf(
     .flatMap((key) => {
       const newest = entriesOf(key).filter((standing) => !standing.dead).at(-1);
       if (newest === undefined) return [];
+      if (newest.item.takeOut === true && jobOf(newest) === 'merged') return [];
       const base = baseOf(key);
       const chosen = base ?? newest;
       return [{ key, title: chosen.item.title, started: base !== undefined, moves: movesOf(key), sameWork: [] as readonly string[], takeOut: newest.item.takeOut === true }];
