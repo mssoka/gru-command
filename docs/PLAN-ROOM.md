@@ -1004,9 +1004,10 @@ browser fits the words to that width whatever face it uses.
 **What GC can tell Margo of the look.** She cannot see what she drew, so
 GC works out what it can: words wider than their box, a shape or words
 outside the view, type under 11 px even at full size, words too faint in
-one of the two themes, and words nobody can see (opacity 0, fill none with
-no stroke, or under an opaque shape painted after them), each refused by
-name. Plainly wrong is a refusal; what may be meant comes back as `hints`
+one of the two themes (outlined words are judged by their stroke, the
+paint that shows), and words nobody can see (opacity 0, fill none with no
+stroke, under an opaque shape or a thick stroke line painted after them),
+each refused by name. Plainly wrong is a refusal; what may be meant comes back as `hints`
 in the `201`: words close to their box's edge, type that reads only in the
 large view (one hint for the whole drawing), faint small type, and layout
 checks that rest on a guessed width. She reads them and fixes what she did
@@ -1022,20 +1023,24 @@ description, then "The screen says: …" with those words. Her description
 says what the screen is for, not what it spells.
 
 **Shown so nothing can run.** The page fetches each version with the
-token. A drawing is shown as an `<img>` from a `data:image/svg+xml` URL,
-where an SVG runs no script and loads nothing; a `data:` document has an
-origin of its own, with no storage of the board's and nothing to revoke,
-so the same drawing opened as a page (Open image in a new tab,
-`window.open`) can read no pairing token. A still (PNG, JPEG, GIF, WebP)
-or a clip (WebM, MP4) is shown from an object URL of its own type, fixed
-by the page: an `<img>` for a still, a `<video>` with its controls, muted,
-fetching only its size and length until played, never starting by itself;
-those six types are decoded or played by the browser's own viewer with no
-script and no links. The bytes route answers with `content-security-policy:
-default-src 'none'; sandbox` and `x-content-type-options: nosniff`. Each
-lock is tested without the other: GC's reader against a corpus of hostile
-drawings, and the page against a drawing GC would refuse, served as it is,
-opened in place and as a page of its own (web/e2e/plan-pictures.spec.ts).
+token into a Blob, and shows every element from a `blob:` URL of its own
+(the shelf caches the bytes, not a URL string). A drawing is shown as an
+`<img>` (where an SVG runs no script and loads nothing), and its URL is
+revoked as soon as the image has loaded or failed: the image stays
+painted, and the address is already dead, so opening it by hand
+("Open image in a new tab", a drag, `window.open`) loads no document, runs
+no script and sends no beacon, and can read no token. A still (PNG, JPEG,
+GIF, WebP) or a clip (WebM, MP4) is shown from a `blob:` URL of its own
+type, fixed by the page: an `<img>` for a still, a `<video>` with its
+controls, muted, fetching only its size and length until played, never
+starting by itself; those six types are decoded or played by the browser's
+own viewer with no script and no links. The bytes route answers with
+`content-security-policy: default-src 'none'; sandbox` and
+`x-content-type-options: nosniff`. Each lock is tested without the other:
+GC's reader against a corpus of hostile drawings (with a seeded fuzz whose
+outputs a real XML parser checks), and the page against a drawing GC would
+refuse, served as it is, opened in place and as a page of its own
+(web/e2e/plan-pictures.spec.ts).
 
 **Pinned when written.** A card, an option, a section and a reply name
 pictures by key (`list-empty`); GC pins each to its version then
