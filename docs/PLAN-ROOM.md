@@ -1723,7 +1723,7 @@ prove it:
 | merging | `Passed: GC is merging it` | that gate passes and GC merges it by itself |
 | merged | `Merged` | its job is `merged` |
 | failed | `Failed: GC could not start a minion on it` (the entry failed), `… it was cancelled before a minion started it`, `… its job was binned`, `… its pull request was closed without being merged` or `… it ended without a pull request to merge` (done) | the entry or the job |
-| held | `Held by you: <the reason>`, `Held by Gru: …`, `Held by Silas: …` or `Held by GC: …` (whoever the newest `pipeline.held` names: Gru, Silas or GC by name, anyone else the owner; `heldWords`, which says `Held: …` where the reason already starts with the holder's name); `Held: its work is blocked: ask Gru what it needs` (GC and its minion both block jobs, and neither is named); `Held: Gru parked it: ask Gru why, or to start it again` (only Gru parks a job); `Held by you: its pull request was closed without merging. Open it again on GitHub and the work goes on, or ask Gru to bin the job; then you can approve this heist again`; or `Held: GC …` when GC cannot read it (an approval cut short, a lost job) | the entry's hold, the job's `blocked` or `parked`, the newest observation of its pull request (closed, not merged), or a record missing |
+| held | `Held by you: <the reason>`, `Held by Gru: …`, `Held by Silas: …` or `Held by GC: …` (whoever the newest `pipeline.held` names: Gru, Silas or GC by name, anyone else the owner; `heldWords`, which says `Held: …` where the reason already starts with the holder's name); `Held: its work is blocked: ask Gru what it needs` (GC and its minion both block jobs, and neither is named); `Held: Gru parked it: ask Gru why, or to start it again` (only Gru parks a job); `Held by you: its pull request was closed without merging. Open it again on GitHub and the work goes on, or ask Gru to bin the job; then you can approve this heist again`; or `Held: GC …` when GC cannot read it (a lost queue entry or job) | the entry's hold, the job's `blocked` or `parked`, the newest observation of its pull request (closed, not merged), or a record missing |
 
 **When the plan moves on.** A heist handed over keeps its state, words,
 job and pull request whatever a newer version says: its work goes on as
@@ -1806,8 +1806,17 @@ ready for you to merge: <link>.", "Sharing waits for you to merge Saved
 lists."), then what a newer version changes, the dropped heists whose work
 goes on, then "Not approved yet: …". The plan list carries the build in
 numbers (`build`: `total`, `merged`, `ready`, `failed`, `held`, `started`,
-`unreadable`; null for a plan whose newest Blueprint has no build plan and
-nothing handed over).
+`unreadable`, `approvable`; null for a plan whose newest Blueprint has no
+build plan and nothing handed over).
+
+**Something to approve.** The summary's `approvable` is the owner's one
+answer to whether something of the newest version waits to be approved
+now: a heist the page opens ticked (never handed over, changed since, or
+moved by a dropped heist), or a dropped heist to cancel, with an agreed
+Blueprint and a managed repository (`canApprove`, `src/plans/build-rules.ts`).
+A stopped heist asks for no approval and the Blueprint's copy alone calls
+no one. FOR YOU, "Where this stands", "Waiting on you" and the page read
+this one answer; absent means no.
 
 **A plan GC can't read.** One plan whose records GC can't read shows
 "GC can't tell how this build stands: ask Gru to look into it."
@@ -1824,13 +1833,15 @@ again only when its place changes (the workspace, its directory or its
 `.git` read differently with `stat`), so a read runs no git. Each
 approval is read from intake once and kept (an approval never changes), so
 a new approval reads only itself; a version's heists are read once per
-version, and the owner-ready gate once per job event (a GitLab read also
-when it grows old). Twenty plans, one of 30 heists, read in about a
-millisecond once these are known.
+version, the cards' answer state once per read, and that version's holds
+and limits are kept per version and answers; the owner-ready gate is read
+once per job event (a GitLab read also when it grows old). Twenty plans,
+one of 30 heists, read in about a millisecond once these are known.
 
 **Live.** A page that has the plan open hears a `plan` event on its
-stream when a heist of the plan changes state or words, or the plan gets a
-new version or approval, and re-reads the build. What only time changes
+stream when a heist of the plan changes state or words, when a card changes
+whether anything can be approved, or when the plan gets a new version or
+approval, and re-reads the build. What only time changes
 (GC's merge request going unanswered for 5 minutes, a GitLab merge
 request's evidence growing old) is heard by one timer, set at the earliest
 moment any answer an open page shows can expire and set anew on each read;
