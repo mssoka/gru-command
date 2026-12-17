@@ -145,7 +145,7 @@ describe('the PLANS band', () => {
       plan('building', { name: 'Pantry Pal', ...agreed, build: build({ ready: 1 }), updatedAt: minutesAgo(1) }),
       plan('quiet', { name: 'Bakery', ...agreed, build: build({ merged: 3 }), updatedAt: minutesAgo(2) }),
       plan('done', { name: 'Physio', ...agreed, build: build({ merged: 8 }), updatedAt: minutesAgo(3) }),
-      plan('approvable', { name: 'Garden', ...agreed, build: build({ merged: 0, started: false }), updatedAt: minutesAgo(4) }),
+      plan('approvable', { name: 'Garden', ...agreed, build: build({ merged: 0, started: false, approvable: true }), updatedAt: minutesAgo(4) }),
       plan('no-build', { name: 'Invoices', ...agreed, build: null, updatedAt: minutesAgo(5) }),
     ]));
     const row = (id: string): HTMLElement => rows().find((candidate) => candidate.dataset.planId === id)!;
