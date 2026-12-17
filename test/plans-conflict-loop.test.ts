@@ -126,6 +126,28 @@ describe('plan conflicts: the hold on the build and the held job', () => {
     expect(buildHolds(doc, answered)).toEqual([]);
   });
 
+  it('an open conflict card holds only its own heists, and another heist can be approved while it waits', async () => {
+    const h = await handoffFixture();
+    const planId = h.agreedPlan();
+    const source = h.ledger.planBuildSource(planId, 1);
+    const capture = planBuildCapture(source);
+    const plan = planBuildIntakePlan(source, capture);
+    const heist = plan.heists.find((candidate) => candidate.id === 'quick-add')!;
+    const briefing = renderPlanHeistBriefing({
+      proposal: { snapshots: capture.snapshots, workflow: h.intake.workflow() }, heist, sourcePolicy: INTAKE_SOURCE_POLICY,
+      approval: { intakeId: planId, requestId: 'v1-0', revisionId: '0'.repeat(64), selected: ['quick-add'] },
+    });
+    h.ledger.addJob({ id: 'job-quick-add', repo: REPO, title: heist.title, briefing });
+    h.ledger.setJobStatus('job-quick-add', 'working');
+    expect(h.ledger.reportPlanConflict({ jobId: 'job-quick-add', by: 'minion', body: REPORT }).state).toBe('carded');
+    const view = await h.buildView(planId);
+    expect(view.holds).toMatchObject([{ key: expect.stringContaining('conflict-requirement-r3-'), conflict: true, heists: ['barcode-scanning', 'quick-add'] }]);
+    // Shared list does not build R3: the open conflict card holds it not.
+    const reply = await h.approve(planId, ['shared-list']);
+    expect(reply.status).toBe(200);
+    expect((await h.buildView(planId)).heists.find((candidate) => candidate.key === 'shared-list')?.handover).toBe('handed-over');
+  });
+
   it('holds a plan heist whose minion reported a conflict: blocked for the owner, its entry says why, never an unknown Gru obligation', () => {
     const { ledger, planId, db } = loop();
     ledger.reportPlanConflict({ jobId: 'job-quick-add', by: 'minion', body: REPORT });
