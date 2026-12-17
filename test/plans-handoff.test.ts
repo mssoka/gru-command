@@ -19,7 +19,7 @@ import { createJobTokenAuthority, jobTokenRouteGate } from '../src/job-token.js'
 import { LedgerApi } from '../src/ledger/api.js';
 import { LedgerDb } from '../src/ledger/db.js';
 import { blueprintMarkdown, BLUEPRINT_SECTION_MAX_CHARS, parseBlueprintDocument, type BlueprintDocument } from '../src/plans/blueprint-doc.js';
-import { buildPlanSha256, createBuildHandoff } from '../src/plans/build-handoff.js';
+import { buildPlanSha256, createBuildHandoff, type BuildView } from '../src/plans/build-handoff.js';
 import {
   BLUEPRINT_FILE_HEIST,
   BLUEPRINT_FILE_TITLE,
@@ -112,6 +112,7 @@ async function fixture(options: { readonly previewTimeoutMs?: number } = {}) {
     planner: {
       say: () => { throw new Error('no planner in this test'); },
       retry: () => { throw new Error('no planner in this test'); },
+      sendNotes: () => { throw new Error('no planner in this test'); },
       turnOf: (planId: string) => ({ state: turn.thinking === planId ? 'thinking' : 'idle', partial: '' }),
       subscribe: () => () => {},
     },
@@ -151,7 +152,7 @@ async function fixture(options: { readonly previewTimeoutMs?: number } = {}) {
     ledger.recordPlanBlueprint(plan.id, { document });
     return plan.id;
   };
-  const buildView = async (planId: string): Promise<{ revision: number; sha256: string; holds: unknown[]; approvals: { approvalId: string; selected: string[]; blueprintFile: boolean }[] }> => {
+  const buildView = async (planId: string): Promise<BuildView> => {
     const reply = await call('GET', `/api/plans/${planId}/build`);
     expect(reply.status).toBe(200);
     return reply.body['build'] as never;
