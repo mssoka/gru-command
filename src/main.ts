@@ -2213,6 +2213,7 @@ async function main(): Promise<number> {
       return { baseUrl: `http://${dialHost(state.handle.host)}:${state.handle.port}`, configPath: configPathFor(config.instanceDir) };
     },
     buildLimits: (planId) => buildHandoff.limits(planId),
+    dataDir: config.dataDir,
     log: (level, msg, fields) => logger.log(level, msg, fields),
   });
   plannerBusy = () => planner.busy();

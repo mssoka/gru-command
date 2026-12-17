@@ -29,19 +29,29 @@ import {
   PLAN_NOTE_PARTS,
   PLAN_NOTE_REPLY_MAX_CHARS,
   PLAN_NOTE_TEXT_MAX_CHARS,
+  PLAN_PICTURE_REACTION_TEXT,
   type PlanNote,
   type PlanNoteClosingKind,
   type PlanNoteEvent,
   type PlanNotePart,
+  type PlanPictureReaction,
 } from '../plans/notes.js';
 import {
+  PICTURE_FILE_MAX_BYTES,
   PICTURE_REF,
   PICTURES_PER_FIGURE_MAX,
   PLAN_PICTURE_ADDED,
   PLAN_PICTURE_EVENT_KINDS,
+  OWNER_MEDIA_NAME_MAX_CHARS,
+  PLAN_MESSAGE_MEDIA_ADDED,
+  type OwnerMediaKind,
+  type OwnerMediaType,
+  type PlanMessageMedia,
+  type PlanMessageMediaEvent,
   type PlanPicture,
   type PlanPictureEvent,
 } from '../plans/pictures.js';
+import { validateMediaBytes, MediaError } from '../media/store.js';
 import { PICTURE_DESCRIPTION_MAX_CHARS, PICTURE_TITLE_MAX_CHARS } from '../plans/drawing.js';
 
 export type { BlueprintRevisionInfo, PlanMark, PlanMarkKind, PlanMessageAbout, PlanPartAbout } from '../plans/blueprint-doc.js';
@@ -146,7 +156,11 @@ export type PlanErrorCode =
   | 'pictures_full'
   | 'picture_too_large'
   | 'picture_unsupported'
-  | 'picture_gone';
+  | 'picture_gone'
+  | 'media_unsupported'
+  | 'media_too_large'
+  | 'media_full'
+  | 'media_gone';
 
 const PLAN_ERROR_STATUS: Readonly<Record<PlanErrorCode, number>> = {
   plan_invalid: 400,
@@ -184,6 +198,10 @@ const PLAN_ERROR_STATUS: Readonly<Record<PlanErrorCode, number>> = {
   picture_too_large: 413,
   picture_unsupported: 415,
   picture_gone: 410,
+  media_unsupported: 415,
+  media_too_large: 413,
+  media_full: 409,
+  media_gone: 410,
 };
 
 /** A refused plan write. `code` is the stable machine name a caller branches
@@ -475,6 +493,9 @@ export interface PlanMessage {
   /** A planner reply's pictures, pinned, shown under it; left out when it
    * shows none. */
   readonly pictures?: readonly string[];
+  /** An owner message's picture or clip (GC's own stored copy), when it
+   * carried one. */
+  readonly media?: PlanMessageMedia;
 }
 
 type Row = Record<string, unknown>;
@@ -701,10 +722,64 @@ export function parsePlanAnswer(card: PlanCard, value: unknown): PlanAnswerInput
   return { answer: { kind: kind === 'keep' ? 'keep' : 'your-call' }, note, cardRevision };
 }
 
+/** A picture or clip the owner attaches to a message, before GC stores it. */
+export interface OwnerMediaInput {
+  readonly bytes: Buffer;
+  readonly kind: OwnerMediaKind;
+  readonly mediaType: OwnerMediaType;
+  readonly name: string | null;
+  readonly extension: string;
+}
+
 export interface PlanMessageInput {
   readonly text: string;
   readonly questionKey: string | null;
   readonly about?: PlanMessageAbout | null;
+  readonly media?: OwnerMediaInput | null;
+}
+
+function parseMessageMedia(value: unknown): OwnerMediaInput {
+  const raw = record(value, 'message media');
+  onlyKeys(raw, ['content_base64', 'name'], 'message media');
+  const base64Value = raw['content_base64'];
+  if (typeof base64Value !== 'string' || base64Value.trim() === '') refuse('message media.content_base64 must be the file, base64');
+  const base64 = base64Value.replace(/\s+/g, '');
+  if (!/^[A-Za-z0-9+/]*={0,2}$/.test(base64) || base64.length % 4 !== 0) refuse('message media.content_base64 is not base64');
+  // A file of 10 MB is about 13.4 MB of base64; refuse larger before decoding.
+  if (base64.length > Math.ceil(PICTURE_FILE_MAX_BYTES / 3) * 4) {
+    throw new PlanError('media_too_large', 'the file is over 10 MB; a picture or clip is at most 10 MB: shorten the clip or lower its resolution');
+  }
+  const bytes = Buffer.from(base64, 'base64');
+  if (bytes.length > PICTURE_FILE_MAX_BYTES) {
+    throw new PlanError('media_too_large', `the file is ${bytes.length.toLocaleString('en')} bytes; a picture or clip is at most 10 MB: shorten the clip or lower its resolution`);
+  }
+  if (bytes.length === 0) throw new PlanError('media_unsupported', 'the attachment is empty: choose a picture or a short clip');
+  let mediaType: OwnerMediaType;
+  try {
+    mediaType = validateMediaBytes(bytes) as OwnerMediaType;
+  } catch (error) {
+    if (!(error instanceof MediaError)) throw error;
+    if (error.status === 413) throw new PlanError('media_too_large', `the file is ${bytes.length.toLocaleString('en')} bytes; a picture or clip is at most 10 MB: shorten the clip or lower its resolution`);
+    throw new PlanError('media_unsupported', error.code === 'media_invalid'
+      ? `that file is not a picture GC can show: ${error.message.replaceAll('the capture', 'the picture')}`
+      : 'that file is not a picture or clip GC can use: send a PNG, JPEG, GIF or WebP picture, or a WebM or MP4 clip');
+  }
+  const kind: OwnerMediaKind = mediaType.startsWith('video/') ? 'clip' : 'picture';
+  const name = raw['name'];
+  let label: string | null = null;
+  if (name !== undefined && name !== null) {
+    if (typeof name !== 'string') refuse('message media.name must be the file name, one line');
+    const trimmed = name.trim();
+    if (trimmed === '') label = null;
+    else {
+      if (trimmed.length > OWNER_MEDIA_NAME_MAX_CHARS) refuse(`message media.name must be at most ${OWNER_MEDIA_NAME_MAX_CHARS} characters`);
+      if (hasRefusedReasonChars(trimmed) || trimmed.includes('\n')) refuse('message media.name must be one line with no control or text-direction characters');
+      label = trimmed;
+    }
+  }
+  const extension = mediaType === 'image/png' ? 'png' : mediaType === 'image/jpeg' ? 'jpg' : mediaType === 'image/gif' ? 'gif'
+    : mediaType === 'image/webp' ? 'webp' : mediaType === 'video/webm' ? 'webm' : 'mp4';
+  return { bytes, kind, mediaType, name: label, extension };
 }
 
 function parseAbout(value: unknown): PlanPartAbout {
@@ -721,16 +796,18 @@ function parseAbout(value: unknown): PlanPartAbout {
 /** An owner message at the boundary: `{text, questionKey?, about?}`. A
  * message is about one card or one part of the Blueprint, not both. Whether
  * `about` names something in its revision is the ledger's check. */
-export function parsePlanMessage(value: unknown): PlanMessageInput & { readonly about: PlanPartAbout | null } {
+export function parsePlanMessage(value: unknown): PlanMessageInput & { readonly about: PlanPartAbout | null; readonly media: OwnerMediaInput | null } {
   const raw = record(value, 'message');
-  onlyKeys(raw, ['text', 'questionKey', 'about'], 'message');
-  const text = plainText(raw['text'], 'message text', PLAN_MESSAGE_MAX_CHARS, true);
+  onlyKeys(raw, ['text', 'questionKey', 'about', 'media'], 'message');
+  const media = raw['media'] === undefined || raw['media'] === null ? null : parseMessageMedia(raw['media']);
+  // A picture or clip alone is a message: text may be left out with media.
+  const text = absent(raw['text']) && media !== null ? '' : plainText(raw['text'], 'message text', PLAN_MESSAGE_MAX_CHARS, true);
   const questionKey = raw['questionKey'];
   const about = raw['about'] === undefined || raw['about'] === null ? null : parseAbout(raw['about']);
-  if (questionKey === undefined || questionKey === null) return { text, questionKey: null, about };
+  if (questionKey === undefined || questionKey === null) return { text, questionKey: null, about, media };
   if (typeof questionKey !== 'string' || !SLUG.test(questionKey)) refuse('message questionKey must be the key of one of the plan\'s questions');
   if (about !== null) refuse('a message is about one card (questionKey) or one part of the Blueprint (about), not both');
-  return { text, questionKey, about: null };
+  return { text, questionKey, about: null, media };
 }
 
 /** A text's words, for comparing what was quoted with what was said: Unicode
@@ -791,16 +868,7 @@ export function parseStarBody(value: unknown): boolean {
 
 /** A note the owner adds, at the boundary. Whether `on` names words of that
  * version is the ledger's check. */
-export interface PlanNoteInput {
-  readonly text: string;
-  readonly on: {
-    readonly part: PlanNotePart;
-    readonly key: string;
-    readonly quote: string | null;
-    readonly occurrence: number | null;
-    readonly revision: number;
-  };
-}
+export type PlanNoteInput = { readonly text: string; readonly on: PlanNoteAddOn };
 
 /** A part's key as a note names it: a section key, a requirement id, or an
  * assumption's or idea's key. Which one it must be is the ledger's check. */
@@ -808,17 +876,71 @@ const NOTE_PART_KEY = /^[A-Za-z0-9][A-Za-z0-9-]{0,63}$/;
 /** Ten thousand times is more than any part holds words. */
 const NOTE_MAX_OCCURRENCE = 10_000;
 
+/** A picture spot as the owner's route sends it: fractions of the picture's
+ * own frame; the ledger gives it its number for that picture version. */
+export interface PlanPictureSpotInput {
+  readonly x: number;
+  readonly y: number;
+}
+
+export interface PlanNoteAddOn {
+  readonly part: PlanNotePart;
+  readonly key: string;
+  readonly quote: string | null;
+  readonly occurrence: number | null;
+  readonly revision: number;
+  readonly picture?: { readonly version: number; readonly reaction: PlanPictureReaction; readonly spot: PlanPictureSpotInput | null };
+}
+
 /** The add route's body: `{text, on: {part, key, quote?, occurrence?,
- * revision}}`. Words (`quote`, with the `occurrence` that says which time
- * they show) or none, for a note on the part as a whole. */
-export function parseNoteAdd(value: unknown): PlanNoteInput {
+ * revision, picture?}}`. Words (`quote`, with the `occurrence` that says
+ * which time they show) or none, for a note on the part as a whole; a
+ * picture note names its version, reaction and (for `change`) the pin. */
+export function parseNoteAdd(value: unknown): { readonly text: string; readonly on: PlanNoteAddOn } {
   const raw = record(value, 'note');
   onlyKeys(raw, ['text', 'on'], 'note');
-  const text = plainText(raw['text'], 'note text', PLAN_NOTE_TEXT_MAX_CHARS, true);
   const on = record(raw['on'], 'note on');
-  onlyKeys(on, ['part', 'key', 'quote', 'occurrence', 'revision'], 'note on');
-  const { part, key, revision } = on;
+  const part = on['part'];
   if (typeof part !== 'string' || !(PLAN_NOTE_PARTS as readonly string[]).includes(part)) refuse(`note on.part must be one of ${PLAN_NOTE_PARTS.join(', ')}`);
+  if (part === 'picture') {
+    onlyKeys(on, ['part', 'key', 'quote', 'occurrence', 'revision', 'picture'], 'note on');
+    const key = on['key'];
+    if (typeof key !== 'string' || !NOTE_PART_KEY.test(key)) refuse('note on.key must name the picture by its slug');
+    const revision = on['revision'];
+    if (typeof revision !== 'number' || !Number.isInteger(revision) || revision < 0) refuse('note on.revision must be the Blueprint version that was shown');
+    if (on['quote'] !== undefined && on['quote'] !== null) refuse('a note on a picture quotes no words');
+    if (on['occurrence'] !== undefined && on['occurrence'] !== null) refuse('a note on a picture has no occurrence');
+    const p = record(on['picture'], 'note on.picture');
+    onlyKeys(p, ['version', 'reaction', 'spot'], 'note on.picture');
+    const version = p['version'];
+    if (typeof version !== 'number' || !Number.isInteger(version) || version < 1) refuse('note on.picture.version must be the picture version the owner saw');
+    const reaction = p['reaction'];
+    if (typeof reaction !== 'string' || !['like', 'not', 'change'].includes(reaction)) refuse('note on.picture.reaction must be like, not or change');
+    const rawSpot = p['spot'];
+    let spot: PlanPictureSpotInput | null = null;
+    if (rawSpot !== undefined && rawSpot !== null) {
+      const spotRaw = record(rawSpot, 'note on.picture.spot');
+      onlyKeys(spotRaw, ['x', 'y'], 'note on.picture.spot');
+      const x = spotRaw['x'];
+      const y = spotRaw['y'];
+      if (typeof x !== 'number' || !Number.isFinite(x) || x < 0 || x > 1 || typeof y !== 'number' || !Number.isFinite(y) || y < 0 || y > 1) {
+        refuse('note on.picture.spot.x and y must be fractions of the picture from 0 to 1');
+      }
+      spot = { x, y };
+    }
+    if ((reaction === 'change') !== (spot !== null)) refuse('a change note pins a spot on the picture (x and y); like and not take none');
+    const text = plainText(raw['text'], 'note text', PLAN_NOTE_TEXT_MAX_CHARS, true);
+    if (reaction !== 'change' && text !== PLAN_PICTURE_REACTION_TEXT[reaction as 'like' | 'not']) {
+      refuse(`a "${reaction}" reaction's text is "${PLAN_PICTURE_REACTION_TEXT[reaction as 'like' | 'not']}"`);
+    }
+    return {
+      text,
+      on: { part: 'picture', key, quote: null, occurrence: null, revision, picture: { version, reaction: reaction as PlanPictureReaction, spot } },
+    };
+  }
+  const text = plainText(raw['text'], 'note text', PLAN_NOTE_TEXT_MAX_CHARS, true);
+  onlyKeys(on, ['part', 'key', 'quote', 'occurrence', 'revision'], 'note on');
+  const { key, revision } = on;
   if (typeof key !== 'string' || !NOTE_PART_KEY.test(key)) refuse('note on.key must name the part: a section key, a requirement id, or the key of an assumption or an idea');
   if (typeof revision !== 'number' || !Number.isInteger(revision) || revision < 1) refuse('note on.revision must be the Blueprint version that was shown');
   const at = { part: part as PlanNotePart, key, revision };
@@ -1236,6 +1358,40 @@ export function selectNoteEvents(db: DatabaseSync, planId: string): readonly Pla
   return (db.prepare(`SELECT seq, kind, payload FROM events WHERE kind IN (${kinds}) AND json_extract(payload, '$.planId') = ? ORDER BY seq`)
     .all(...PLAN_NOTE_EVENT_KINDS, planId) as Row[])
     .map((row) => ({ seq: Number(row['seq']), kind: text(row['kind'], 'events.kind'), payload: parsedOrNull(text(row['payload'], 'events.payload')) }));
+}
+
+/** A plan's `plan.message.media.added` events, oldest first: the messages
+ * read their attachments from these. */
+export function selectMessageMediaEvents(db: DatabaseSync, planId: string): readonly PlanMessageMediaEvent[] {
+  return (db.prepare('SELECT seq, kind, payload, ts FROM events WHERE kind = ? AND json_extract(payload, \'$.planId\') = ? ORDER BY seq')
+    .all(PLAN_MESSAGE_MEDIA_ADDED, planId) as Row[])
+    .map((row) => ({ seq: Number(row['seq']), kind: text(row['kind'], 'events.kind'), payload: parsedOrNull(text(row['payload'], 'events.payload')), ts: text(row['ts'], 'events.ts') }));
+}
+
+/** Every owner attachment file an event names, by plan id: what the
+ * owner-media store keeps; a file no event names is GC's to sweep. */
+export function selectMessageMediaAddedFiles(db: DatabaseSync): readonly { readonly planId: string; readonly file: string }[] {
+  const rows = db.prepare('SELECT payload FROM events WHERE kind = ? ORDER BY seq').all(PLAN_MESSAGE_MEDIA_ADDED) as Row[];
+  const files: { readonly planId: string; readonly file: string }[] = [];
+  for (const row of rows) {
+    const payload = parsedOrNull(text(row['payload'], 'events.payload'));
+    if (typeof payload !== 'object' || payload === null || Array.isArray(payload)) continue;
+    const { planId, media } = payload as Record<string, unknown>;
+    if (typeof planId !== 'string' || typeof media !== 'object' || media === null || Array.isArray(media)) continue;
+    const file = (media as Record<string, unknown>)['file'];
+    if (typeof file === 'string') files.push({ planId, file });
+  }
+  return files;
+}
+
+/** The next spot number for one picture version: one more than the highest
+ * ever given there, withdrawn spots counted, so no number is reused. */
+export function nextPictureSpotNumber(db: DatabaseSync, planId: string, key: string, version: number): number {
+  const row = db.prepare(`SELECT COALESCE(MAX(CAST(json_extract(payload, '$.on.picture.spot.number') AS INTEGER)), 0) AS n FROM events
+    WHERE kind = 'plan.note.added' AND json_extract(payload, '$.planId') = ? AND json_extract(payload, '$.on.part') = 'picture'
+    AND json_extract(payload, '$.on.key') = ? AND json_extract(payload, '$.on.picture.version') = ?
+    AND json_type(payload, '$.on.picture.spot') = 'object'`).get(planId, key, version) as Row;
+  return Number(row['n']) + 1;
 }
 
 /** A plan's `plan.picture.*` events, oldest first: src/plans/pictures.ts

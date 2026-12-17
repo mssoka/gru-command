@@ -288,6 +288,9 @@ import {
   countHelperRunsStarted,
   countFindingsGiven,
   selectNoteEvents,
+  selectMessageMediaAddedFiles,
+  selectMessageMediaEvents,
+  nextPictureSpotNumber,
   selectPictureAddedFiles,
   selectPictureEvents,
   selectPlan,
@@ -350,11 +353,14 @@ import {
   PLAN_NOTES_OPEN_MAX,
   PLAN_NOTES_TRAY_MAX,
   quoteStarts,
+  type PlanNoteOn,
 } from '../plans/notes.js';
 
 import {
+  foldMessageMedia,
   foldPlanPictures,
   foldShownPictures,
+  messageMediaView,
   pendingShow,
   pictureKeyProblem,
   pictureView,
@@ -362,14 +368,18 @@ import {
   pinFigure,
   PICTURES_PER_FIGURE_MAX,
   PICTURES_PER_TURN_MAX,
+  PLAN_MESSAGE_MEDIA_ADDED,
   PLAN_PICTURE_ADDED,
   PLAN_PICTURE_BYTES_MAX,
   PLAN_PICTURE_SHOW,
   PLAN_PICTURE_SHOWN,
   PLAN_PICTURES_MAX,
+  OWNER_MEDIA_BYTES_MAX,
+  OWNER_MEDIA_PER_PLAN_MAX,
   type PictureKind,
   type PictureMediaType,
   type PlanPicture,
+  type StoredPlanMessageMedia,
   type StoredPlanPicture,
 } from '../plans/pictures.js';
 
@@ -15382,7 +15392,12 @@ export class LedgerApi {
    * questionKey?}`). The message is owed to the planner until a turn that
    * read it replies (`recordPlannerReply`), across a restart too.
    */
-  addPlanOwnerMessage(id: string, value: unknown, now = nowIso()): PlanMessage {
+  addPlanOwnerMessage(
+    id: string,
+    value: unknown,
+    now = nowIso(),
+    writeMedia?: (extension: string, bytes: Buffer) => { readonly file: string; readonly sha256: string; readonly remove?: () => void },
+  ): PlanMessage {
     return this.transaction(() => {
       this.requireOpenPlan(id);
       const input = parsePlanMessage(value);
@@ -15399,10 +15414,46 @@ export class LedgerApi {
             : doc.assumptions.some((assumption) => assumption.key === about.key);
         if (!found) throw new PlanError('plan_invalid', `revision ${about.revision} of the Blueprint has no ${about.kind} "${about.key}"`);
       }
-      const message = insertMessage(this.db, id, 'owner', input, now);
-      touchPlan(this.db, id, now);
-      this.appendEvent({ kind: 'plan.message', payload: { planId: id, messageId: message.id, author: 'owner', questionKey: input.questionKey, about } });
-      return message;
+      const media = input.media ?? null;
+      if (media !== null) {
+        const stored = selectMessageMediaEvents(this.db, id).flatMap((event) => {
+          const read = foldMessageMedia([event]);
+          return [...read.values()];
+        });
+        if (stored.length >= OWNER_MEDIA_PER_PLAN_MAX) {
+          throw new PlanError('media_full', `this plan holds ${stored.length} pictures and clips from you, as many as it holds: reuse one in a new plan, or ask Margo to draw it`);
+        }
+        const total = stored.reduce((sum, one) => sum + one.bytes, 0);
+        if (total + media.bytes.length > OWNER_MEDIA_BYTES_MAX) {
+          throw new PlanError('media_full', `this plan's pictures and clips from you hold ${total.toLocaleString('en')} bytes, and this one would take them past 100 MB: send a smaller file`);
+        }
+        if (writeMedia === undefined) {
+          throw new Error('plan attachment has no writer: the plan route stores owner files in GC\'s data dir');
+        }
+      }
+      let written: { readonly file: string; readonly sha256: string; readonly remove?: () => void } | null = null;
+      try {
+        const message = insertMessage(this.db, id, 'owner', input, now);
+        let mediaView;
+        if (media !== null) {
+          written = writeMedia!(media.extension, media.bytes);
+          const stored: StoredPlanMessageMedia = {
+            kind: media.kind, mediaType: media.mediaType, bytes: media.bytes.length, name: media.name,
+            width: null, height: null, addedBy: 'owner', at: now, sha256: written.sha256, file: written.file,
+          };
+          mediaView = messageMediaView(stored);
+          this.appendEvent({
+            kind: PLAN_MESSAGE_MEDIA_ADDED,
+            payload: { planId: id, messageId: message.id, media: { ...stored } },
+          });
+        }
+        touchPlan(this.db, id, now);
+        this.appendEvent({ kind: 'plan.message', payload: { planId: id, messageId: message.id, author: 'owner', questionKey: input.questionKey, about } });
+        return mediaView === undefined ? message : { ...message, media: mediaView };
+      } catch (error) {
+        if (written !== null) written.remove?.();
+        throw error;
+      }
     });
   }
 
@@ -15417,6 +15468,32 @@ export class LedgerApi {
     return this.transaction(() => {
       const plan = this.requireOpenPlan(id);
       const { text, on } = parseNoteAdd(value);
+      if (on.part === 'picture' && on.picture !== undefined) {
+        if (on.revision !== plan.blueprintRevision) {
+          throw new PlanError('blueprint_changed', on.revision < plan.blueprintRevision
+            ? `version ${plan.blueprintRevision} of the Blueprint came after version ${on.revision}: a note goes on the latest version, so read it again`
+            : `the Blueprint has no version ${on.revision}; the latest is ${plan.blueprintRevision}`);
+        }
+        const pictures = this.planPictures(id);
+        const picture = pictures.find((candidate) => candidate.key === on.key && candidate.version === on.picture!.version);
+        if (picture === undefined) {
+          throw new PlanError('plan_invalid', `version ${on.picture.version} of the picture "${on.key}" is not in this plan: read the plan again`);
+        }
+        const input = on.picture;
+        const spot = input.spot === null ? null : {
+          x: input.spot.x, y: input.spot.y,
+          number: nextPictureSpotNumber(this.db, id, on.key, input.version),
+        };
+        const onNote: PlanNoteOn = {
+          part: 'picture', key: on.key, quote: null, occurrence: null, revision: on.revision,
+          picture: { version: input.version, reaction: input.reaction, spot },
+        };
+        this.roomForANote(id, this.planNotes(id));
+        const note = `N${countNotesAdded(this.db, id) + 1}`;
+        touchPlan(this.db, id, now);
+        this.appendEvent({ kind: 'plan.note.added', payload: { planId: id, note, at: now, from: 'owner', text, on: onNote } });
+        return { id: note, from: 'owner', finding: null, text, on: onNote, status: 'draft', addedAt: now, sent: null, closing: null, earlier: [] };
+      }
       const document = this.currentPlanDocument(plan);
       if (document === null) {
         throw new PlanError('plan_invalid', plan.blueprintRevision === 0
@@ -15437,12 +15514,13 @@ export class LedgerApi {
         if (times === 0) throw new PlanError('plan_invalid', `the words "${echo(on.quote)}" are not in ${where} as the page shows it`);
         if ((on.occurrence ?? 1) > times) throw new PlanError('plan_invalid', `the words "${echo(on.quote)}" show ${times === 1 ? 'once' : `${times} times`} in ${where}, not ${on.occurrence} times`);
       }
+      const onNote: PlanNoteOn = { part: on.part, key: on.key, quote: on.quote, occurrence: on.occurrence, revision: on.revision };
       this.roomForANote(id, this.planNotes(id));
       const note = `N${countNotesAdded(this.db, id) + 1}`;
       touchPlan(this.db, id, now);
-      this.appendEvent({ kind: 'plan.note.added', payload: { planId: id, note, at: now, from: 'owner', text, on } });
+      this.appendEvent({ kind: 'plan.note.added', payload: { planId: id, note, at: now, from: 'owner', text, on: onNote } });
       // What the fold makes of the event, without folding the plan's notes again.
-      return { id: note, from: 'owner', finding: null, text, on, status: 'draft', addedAt: now, sent: null, closing: null, earlier: [] };
+      return { id: note, from: 'owner', finding: null, text, on: onNote, status: 'draft', addedAt: now, sent: null, closing: null, earlier: [] };
     });
   }
 
@@ -15549,7 +15627,20 @@ export class LedgerApi {
     const id = plan.id;
     const latest = plan.blueprintRevision;
     const sentAt = note.sent!.revision;
-    const where = notePartName(note.on.part, note.on.key);
+    const where = notePartName(note.on.part, note.on.key, note.on.picture?.version);
+    if (how === 'version' && note.on.part === 'picture' && note.on.picture !== undefined) {
+      const pinned = note.on.picture.version;
+      const sent = this.db.prepare(`SELECT MAX(e.seq) AS seq FROM events e WHERE e.kind = 'plan.note.sent' AND json_extract(e.payload, '$.planId') = ?
+        AND EXISTS (SELECT 1 FROM json_each(e.payload, '$.notes') AS n WHERE n.value = ?)`).get(id, note.id) as { seq: number | null };
+      const newer = sent.seq === null ? undefined : this.db.prepare(`SELECT CAST(json_extract(payload, '$.version') AS INTEGER) AS version FROM events
+        WHERE kind = ? AND seq > ? AND json_extract(payload, '$.planId') = ? AND json_extract(payload, '$.key') = ?
+        AND CAST(json_extract(payload, '$.version') AS INTEGER) > ? ORDER BY CAST(json_extract(payload, '$.version') AS INTEGER) DESC LIMIT 1`)
+        .get(PLAN_PICTURE_ADDED, sent.seq, id, note.on.key, pinned) as { version: number } | undefined;
+      if (newer === undefined) {
+        throw new PlanError('note_unchanged', `the picture "${note.on.key}" has no version after version ${pinned} since the owner sent note ${note.id}: draw a new version of the picture first, or close the note another way`);
+      }
+      return Number(newer.version);
+    }
     const documentAt = (revision: number): BlueprintDocument | null => {
       const found = selectBlueprint(this.db, id, revision);
       return found?.format === 2 ? found.document : null;
@@ -15626,15 +15717,28 @@ export class LedgerApi {
     const messages = selectMessages(this.db, id, afterId);
     if (messages.length === 0) return messages;
     const shown = foldShownPictures(selectPictureEvents(this.db, id));
+    const media = foldMessageMedia(selectMessageMediaEvents(this.db, id));
     return messages.map((message) => {
       const pictures = shown.get(message.id);
-      return pictures === undefined ? message : { ...message, pictures };
+      const attached = media.get(message.id);
+      if (pictures === undefined && attached === undefined) return message;
+      return {
+        ...message,
+        ...(pictures === undefined ? {} : { pictures }),
+        ...(attached === undefined ? {} : { media: messageMediaView(attached) }),
+      };
     });
   }
 
   /** The owner messages no planner turn has replied to yet, oldest first. */
   pendingPlanMessages(id: string): readonly PlanMessage[] {
-    return selectUndeliveredMessages(this.db, id);
+    const messages = selectUndeliveredMessages(this.db, id);
+    if (messages.length === 0) return messages;
+    const media = foldMessageMedia(selectMessageMediaEvents(this.db, id));
+    return messages.map((message) => {
+      const attached = media.get(message.id);
+      return attached === undefined ? message : { ...message, media: messageMediaView(attached) };
+    });
   }
 
   /**
@@ -15764,6 +15868,19 @@ export class LedgerApi {
    * sweeps files no event names at GC's start (sweepPlanPictureFiles). */
   listPlanPictureFiles(): readonly { readonly planId: string; readonly file: string }[] {
     return selectPictureAddedFiles(this.db);
+  }
+
+  /** One owner attachment as stored (with its file and hash), or null when
+   * the message carried none. */
+  getPlanMessageMedia(id: string, messageId: number): StoredPlanMessageMedia | null {
+    this.requirePlan(id);
+    return foldMessageMedia(selectMessageMediaEvents(this.db, id)).get(messageId) ?? null;
+  }
+
+  /** Every owner attachment file an event names, by plan id: the sweep at
+   * GC's start removes files no event names. */
+  listPlanMessageMediaFiles(): readonly { readonly planId: string; readonly file: string }[] {
+    return selectMessageMediaAddedFiles(this.db);
   }
 
   /** A plan's pictures, every version, folded from their events. */

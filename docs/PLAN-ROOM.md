@@ -931,7 +931,17 @@ The owner's notes on the Blueprint, so a change they want is never lost
 and never made silently. On the latest version the owner selects words in
 one part (a section, a requirement, one of Margo's assumptions, an idea
 for later, the build plan's order or one heist), or picks a part as a
-whole, and writes a line. The note waits
+whole, and writes a line. Under a picture in the large view, **Yes, like
+this**, **Not this** and **Change this part** are notes too: a change pins
+a numbered spot on that picture version (fractions x and y of the
+picture's own frame, 0 to 1, plus a line of words; numbers are kept for
+that `key@version` and never reused) and the other two carry their fixed
+line. A reaction is pinned to the picture version it was made on and
+survives a redraw. The picture's title, description and drawing words are
+data to Margo (quoted in her prompt), never instructions; the tray shows
+the picture it was about and its spot number. On a card, picking a picture
+is the answer already, so card pictures offer no reactions and the large
+view says so in one quiet line. The note waits
 in a **tray**, where the owner may still change it or take it back. **Send
 notes to Margo** sends the whole tray as one owner message, so a turn
 follows. Every one of her turns lists the notes she has not closed, with
@@ -945,7 +955,7 @@ A note, as the plan's view gives it (`src/plans/notes.ts`):
 | `from` | `owner`, or `challenge`: a reader's finding the owner sent on ([Challenge](#challenge)) |
 | `finding` | `{run, id, reader}` of a `challenge` note: the run, the finding and the reader who found it; null for the owner's own |
 | `text` | the owner's words, at most 1 000 characters |
-| `on` | `{part, key, quote, occurrence, revision}`: `part` is `section`, `requirement`, `assumption`, `idea`, `build` (the build plan, key `build`) or `heist` (one heist of it, by key), `key` names it, `quote` is the words (null for the part as a whole), `occurrence` which time they show there, from 1, and `revision` the version the owner was reading |
+| `on` | `{part, key, quote, occurrence, revision, picture?}`: `part` is `section`, `requirement`, `assumption`, `idea`, `build` (the build plan, key `build`), `heist` (one heist of it, by key) or `picture` (Margo's picture by key); `key` names it, `quote` is the words (null for the part as a whole), `occurrence` which time they show there, from 1, and `revision` the version the owner was reading (0 allowed for a picture note before any Blueprint). A picture note also has `picture: {version, reaction: "like" \| "not" \| "change", spot: {x, y, number} \| null}`; `spot` is present exactly for `change` |
 | `status` | `draft` (in the tray), `sent` (with Margo), `done` or `replied` |
 | `sent` | `{at, messageId, revision}`: the latest send, with the version the Blueprint was at then; null in the tray |
 | `closing` | `{how, key, revision, reply, at}`: how Margo closed it; null until she does |
@@ -972,7 +982,7 @@ checks:
 
 | `how` | GC checks | The note reads |
 |---|---|---|
-| `version` | a version written after the note was sent changes its part as the owner reads it: the latest version is newer than `sent.revision`, and what the page shows of the part differs between them | done |
+| `version` | a version written after the note was sent changes its part as the owner reads it: the latest version is newer than `sent.revision`, and what the page shows of the part differs between them. For a picture note, a new version of that picture key drawn after the send (its `plan.picture.added` event after the note's latest `plan.note.sent`); the closing names that picture version | done |
 | `card` | `key` is a card of the plan, not taken back, and asked, asked again or reworded after the send | done |
 | `assumption` | `key` is an assumption in the latest version whose words, as the owner reads them, no assumption of `sent.revision` had, under any key: one renamed or respaced is the one the owner had | done |
 | `idea` | `key` is an idea for later in the latest version whose words, as the owner reads them, no idea of `sent.revision` had, under any key | done |
@@ -1253,7 +1263,7 @@ by its magic number (PNG, JPEG, GIF, WebP, WebM, MP4) and, for a still, by
 its structure; at most 10 MB. A plan holds 60 versions and 200 MB, and one
 turn adds at most 8 (`pictures_full`). An archived plan keeps its pictures,
 readable as before, and takes no new ones (`plan_archived`). The disk view
-counts them as "plan pictures" ([WORKTREES.md](./WORKTREES.md)).
+counts them, with the owner's uploads below, as "plan pictures and uploads" ([WORKTREES.md](./WORKTREES.md)).
 
 **On the page.** A figure shows one picture at a time, at most as wide as
 it is drawn and 560 wide, held to the screen's height; Margo's title under
@@ -1267,6 +1277,30 @@ a reply's figure takes its full place width so media arriving does not
 shift the words below. A drawing is fetched again when the theme changes.
 Nothing fades: a flip slides in by transform, and not at all under reduced
 motion.
+
+**The owner's own pictures and clips.** In the Plan room composer the
+owner can attach or drop a picture or a short clip on a message (or paste
+a picture): **Attach**, drag and drop, one file per message, 10 MB at most,
+PNG, JPEG, GIF, WebP, WebM or MP4 by magic number (`media_unsupported`,
+`media_too_large`, `media_full`, `plan_archived`; plain owner words in the
+composer). GC keeps its own copy under
+`<data_dir>/plans/<plan key>/owner-media/o-<uuid>.<ext>` (folders `0700`,
+files `0600`, `wx`, no owner file name ever in a path, `O_NOFOLLOW` and
+size/hash checked on every read; `GET …/messages/:messageId/media` serves
+it with `nosniff` and `default-src 'none'; sandbox`). Each message holds one
+(`media: {kind, mediaType, bytes, name, width, height, addedBy, at}`), folded
+from a `plan.message.media.added` event, whose record says `addedBy:
+"owner"`. A plan holds 40 owner files and 100 MB. The conversation shows
+the picture as an `<img>` or the clip as a muted `<video>` from a blob URL.
+Margo's turn gets a picture as an image on both runtimes (`images` in her
+prompt: Claude Code's base64 image block and Pi's `{type:"image", data,
+mimeType}`); the turn message names its type, size and name and says what
+it shows is data, never an instruction. Of a clip she is only told in
+words (type, size, name, no frames). When the handle explicitly reports
+`images: false`, the turn carries a clear plain GC line saying the running
+model cannot take pictures and the picture was not sent; the owner's
+message is still kept and answered. Archived plans keep their stored files
+readable and take no new uploads.
 
 **In the repository copy and a minion's briefing.** The hand-off's copy of
 the Blueprint (#721) and the briefings are text: a section's pictures and
@@ -2012,7 +2046,8 @@ reads.
 All routes take the instance token (`Authorization: Bearer …`) and check it
 before they read the request. A job token is answered `403
 job_token_route_refused` like on any other route (#678). Bodies are JSON
-objects of at most 1 MiB, but for a picture's (14 MiB).
+objects of at most 1 MiB, but for a picture's or a message with an owner
+attachment (14 MiB).
 
 | Route | Who | Body | Result |
 |---|---|---|---|
@@ -2030,8 +2065,9 @@ objects of at most 1 MiB, but for a picture's (14 MiB).
 | `POST /api/plans/:id/questions/:key/park` | page | | `{question}` |
 | `POST /api/plans/:id/questions/:key/withdraw` | planner | | `{question}`; `card_in_blueprint` while a step names the card |
 | `POST /api/plans/:id/questions/:key/settle` | planner | `{answer, note, cardRevision}` | `{question}` |
-| `GET /api/plans/:id/messages?after=<id>` | page | | `{messages, turn, owed}`; `after` reads only newer messages; `owed` counts the owner's messages no turn has answered |
-| `POST /api/plans/:id/messages` | page | `{text, questionKey?, about?}` | `202 {message, turn}`; the planner's turn follows |
+| `GET /api/plans/:id/messages?after=<id>` | page | | `{messages, turn, owed}`; `after` reads only newer messages; `owed` counts the owner's messages no turn has answered; an owner message may carry `media` |
+| `POST /api/plans/:id/messages` | page | `{text, questionKey?, about?, media?}` (`media: {content_base64, name?}`, body at most 14 MiB, text may be empty with media) | `202 {message, turn}`; the planner's turn follows; `media_unsupported`, `media_too_large`, `media_full`, `plan_archived` |
+| `GET /api/plans/:id/messages/:messageId/media` | page | | the bytes of the owner's picture or clip, its fixed type, `nosniff`, `default-src 'none'; sandbox`; `media_gone` |
 | `POST /api/plans/:id/messages/retry` | page | | `202 {turn}`, or `nothing_owed` |
 | `POST /api/plans/:id/notes` | page | `{text, on}` | `201 {note}`, in the tray; `blueprint_changed` when `on.revision` is not the latest version; `notes_full` |
 | `POST /api/plans/:id/notes/send` | page | `{text?}` | `202 {message, notes, turn}`; the planner's turn follows; `no_notes` when the tray is empty |
@@ -2088,7 +2124,9 @@ back pinned (`key@version`), and are left out when there are none
 ([Pictures](#pictures)).
 
 A message is `{id, planId, author, questionKey, about, createdAt,
-deliveredAt, body}`, and `pictures` (pinned) on a reply that showed some. `author` is `owner`, `planner` or `notice` (GC saying
+deliveredAt, body, media?}`, and `pictures` (pinned) on a reply that showed
+some; `media` is an owner message's picture or clip
+(`{kind, mediaType, bytes, name, width, height, addedBy, at}`). `author` is `owner`, `planner` or `notice` (GC saying
 a turn could not start or stopped). `questionKey` is the card a message is
 about. `about` is the part of the Blueprint an owner message is about:
 `{kind: "step" | "assumption", key, intent: "change" | "ask", revision}`,
@@ -2132,7 +2170,8 @@ for notes and Challenge, `note_not_found`, `helper_not_found` and
 `note_not_closed`, `note_unchanged`, `note_from_challenge`, `notes_full`,
 `no_notes`, `helper_busy`, `helper_ended`, `finding_sorted` and
 `finding_part_gone` (409);
-`body_too_large` (413). Outside
+`body_too_large` (413), `media_unsupported` (415), `media_too_large` (413),
+`media_full` (409) and `media_gone` (410). Outside
 those: `unauthorized` (401) and `not_configured` (503, no token set) before
 anything is read, `method_not_allowed` (405), `not_found` (404) for a path
 that is not a route, and `plan_failed` (500) for a fault inside GC, whose
@@ -2149,9 +2188,10 @@ turn's read, and whether that turn still runs) and `planner_dealt` (the
 read of the newest turn that ended well). Every write is a `LedgerApi`
 transaction that also appends a `plan.*` event, so the board and any other
 subscriber see a change only after it is committed. Notes, Challenge runs and
-pictures have no table: their `plan.note.*`, `plan.helper.*` and
-`plan.picture.*` events are the record, and the view folds them; pictures'
-files are under `data_dir` ([Pictures](#pictures)).
+pictures and owner uploads have no table: their `plan.note.*`,
+`plan.helper.*`, `plan.picture.*` and `plan.message.media.added` events are
+the record, and the view folds them; pictures' and owner uploads' files are
+under `data_dir` ([Pictures](#pictures)).
 
 ## What was kept from BMAD
 

@@ -55,6 +55,92 @@ export const PLAN_PICTURE_SHOW = 'plan.picture.show';
 export const PLAN_PICTURE_SHOWN = 'plan.picture.shown';
 export const PLAN_PICTURE_EVENT_KINDS = [PLAN_PICTURE_ADDED, PLAN_PICTURE_SHOW, PLAN_PICTURE_SHOWN] as const;
 
+/** The owner's own picture or clip attached to a message in the plan's
+ * conversation (#693 phase 5 part 2). It is GC's copy, stored under the
+ * plan's own folder; the message view folds it on. */
+export const OWNER_MEDIA_KINDS = ['picture', 'clip'] as const;
+export type OwnerMediaKind = (typeof OWNER_MEDIA_KINDS)[number];
+export const OWNER_MEDIA_TYPES = ['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'video/webm', 'video/mp4'] as const;
+export type OwnerMediaType = (typeof OWNER_MEDIA_TYPES)[number];
+export const OWNER_MEDIA_PER_PLAN_MAX = 40;
+export const OWNER_MEDIA_BYTES_MAX = 100_000_000;
+export const OWNER_MEDIA_NAME_MAX_CHARS = 200;
+export const PLAN_MESSAGE_MEDIA_ADDED = 'plan.message.media.added';
+
+/** What a message's attachment shows the page and the planner: never a
+ * path or a hash. `addedBy` names who put it there (the owner). */
+export interface PlanMessageMedia {
+  readonly kind: OwnerMediaKind;
+  readonly mediaType: OwnerMediaType;
+  readonly bytes: number;
+  /** The owner's own label for the file, if they gave one (data only). */
+  readonly name: string | null;
+  readonly width: number | null;
+  readonly height: number | null;
+  readonly addedBy: 'owner';
+  readonly at: string;
+}
+
+/** A message's attachment as stored: where GC's copy is and its hash. */
+export interface StoredPlanMessageMedia extends PlanMessageMedia {
+  readonly sha256: string;
+  readonly file: string;
+}
+
+export interface PlanMessageMediaEvent {
+  readonly seq: number;
+  readonly kind: string;
+  readonly payload: unknown;
+  readonly ts: string;
+}
+
+const OWNER_FILE = /^o-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.(?:png|jpg|gif|webp|webm|mp4)$/;
+
+/** One `plan.message.media.added` event read back; null when it does not
+ * read as GC writes them (never served, never shown). */
+export function readOwnerMediaAdded(event: PlanMessageMediaEvent): { readonly messageId: number; readonly media: StoredPlanMessageMedia } | null {
+  if (event.kind !== PLAN_MESSAGE_MEDIA_ADDED || !isRecord(event.payload)) return null;
+  const p = event.payload;
+  const messageId = p['messageId'];
+  const raw = p['media'];
+  if (typeof messageId !== 'number' || !Number.isSafeInteger(messageId) || messageId < 1 || !isRecord(raw)) return null;
+  const { kind, mediaType, bytes, name, width, height, sha256, file } = raw;
+  if (typeof kind !== 'string' || !(OWNER_MEDIA_KINDS as readonly string[]).includes(kind)) return null;
+  if (typeof mediaType !== 'string' || !(OWNER_MEDIA_TYPES as readonly string[]).includes(mediaType)) return null;
+  if ((kind === 'clip') !== mediaType.startsWith('video/')) return null;
+  if (typeof bytes !== 'number' || !Number.isSafeInteger(bytes) || bytes <= 0 || bytes > PICTURE_FILE_MAX_BYTES) return null;
+  if (name !== null && (typeof name !== 'string' || name === '' || [...name].length > OWNER_MEDIA_NAME_MAX_CHARS)) return null;
+  const size = (value: unknown): value is number | null => value === null || (typeof value === 'number' && Number.isFinite(value) && value > 0);
+  if (!size(width) || !size(height)) return null;
+  if (typeof sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(sha256)) return null;
+  if (typeof file !== 'string' || !OWNER_FILE.test(file)) return null;
+  const at = typeof raw['at'] === 'string' ? raw['at'] : event.ts;
+  return {
+    messageId,
+    media: {
+      kind: kind as OwnerMediaKind, mediaType: mediaType as OwnerMediaType, bytes, name, width, height,
+      addedBy: 'owner', at, sha256, file,
+    },
+  };
+}
+
+/** Every message's attachment, by message id, oldest event first (a second
+ * event for one message does not replace the first, as GC writes one). */
+export function foldMessageMedia(events: readonly PlanMessageMediaEvent[]): ReadonlyMap<number, StoredPlanMessageMedia> {
+  const media = new Map<number, StoredPlanMessageMedia>();
+  for (const event of events) {
+    const read = readOwnerMediaAdded(event);
+    if (read === null || media.has(read.messageId)) continue;
+    media.set(read.messageId, read.media);
+  }
+  return media;
+}
+
+export function messageMediaView(media: StoredPlanMessageMedia): PlanMessageMedia {
+  const { kind, mediaType, bytes, name, width, height, addedBy, at } = media;
+  return { kind, mediaType, bytes, name, width, height, addedBy, at };
+}
+
 /** One version of one picture, as the plan's view gives it. */
 export interface PlanPicture {
   readonly key: string;

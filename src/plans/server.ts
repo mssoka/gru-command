@@ -7,7 +7,7 @@ import type { LogLevel } from '../logger.js';
 import { BuildHandoffError, type BuildHandoff } from './build-handoff.js';
 import type { BuildStatusReader } from './build-status-reader.js';
 import type { PlanHelpers } from './helpers.js';
-import { readPictureBody, servePicture, storePicture } from './picture-store.js';
+import { readOwnerMediaFile, readPictureBody, removeOwnerMediaFile, serveOwnerMedia, servePicture, storePicture, writeOwnerMediaFile } from './picture-store.js';
 import { PICTURE_KEY_RESERVED_MESSAGE } from './pictures.js';
 import type { Planner, PlanStreamEvent } from './planner.js';
 
@@ -87,6 +87,7 @@ export type PlanServerLedger = Pick<
   | 'sortPlanFinding'
   | 'addPlanPicture'
   | 'getPlanPicture'
+  | 'getPlanMessageMedia'
   | 'showPlanPictures'
 >;
 
@@ -120,6 +121,9 @@ export interface PlanServer {
  * and punctuation at its largest (40 steps, 200 requirements, 100
  * assumptions and ideas) stay well under the rest. */
 export const PLAN_MAX_BODY_BYTES = 1024 * 1024;
+/** A message with a picture or clip carries it as base64: 10 MB of bytes
+ * plus the JSON words, with headroom. Only `POST /messages` takes this. */
+export const PLAN_MESSAGE_BODY_MAX_BYTES = 14 * 1024 * 1024;
 
 /** How often an open stream is sent a comment line, so nothing between the
  * page and GC closes it for being idle. */
@@ -159,7 +163,7 @@ export function createPlanServer(options: PlanServerOptions): PlanServer {
     return true;
   }
 
-  function readBody(req: IncomingMessage): Promise<Record<string, unknown>> {
+  function readBody(req: IncomingMessage, maxBytes = PLAN_MAX_BODY_BYTES): Promise<Record<string, unknown>> {
     return new Promise((resolveBody, rejectBody) => {
       let seen = 0;
       const chunks: Buffer[] = [];
@@ -167,12 +171,12 @@ export function createPlanServer(options: PlanServerOptions): PlanServer {
       req.on('data', (chunk: Buffer) => {
         if (rejected) return;
         seen += chunk.length;
-        if (seen > PLAN_MAX_BODY_BYTES) {
+        if (seen > maxBytes) {
           rejected = true;
           chunks.length = 0;
           // Keep draining: destroying the request races the response write,
           // and the caller would see a reset instead of the 413.
-          rejectBody(new BodyError(413, `request body exceeds ${PLAN_MAX_BODY_BYTES} bytes`));
+          rejectBody(new BodyError(413, `request body exceeds ${maxBytes} bytes`));
           return;
         }
         chunks.push(chunk);
@@ -284,7 +288,8 @@ export function createPlanServer(options: PlanServerOptions): PlanServer {
       duringItsTurn(segments[0] ?? '');
       throw new PlanError('picture_invalid', PICTURE_KEY_RESERVED_MESSAGE);
     }
-    const body = method === 'POST' ? await readBody(req) : {};
+    const messagePost = method === 'POST' && segments.length === 2 && segments[1] === 'messages';
+    const body = method === 'POST' ? await readBody(req, messagePost ? PLAN_MESSAGE_BODY_MAX_BYTES : PLAN_MAX_BODY_BYTES) : {};
 
     if (segments.length === 0) {
       if (method === 'GET') {
@@ -345,6 +350,15 @@ export function createPlanServer(options: PlanServerOptions): PlanServer {
       json(res, 200, { blueprint: ledger.getPlanBlueprint(planId, Number(revision)) });
       return;
     }
+    if (segments.length === 4 && segments[1] === 'messages' && segments[3] === 'media' && method === 'GET') {
+      const messageText = segments[2] ?? '';
+      if (!/^[1-9][0-9]{0,15}$/.test(messageText)) throw new PlanError('plan_invalid', 'a message id is a whole number from 1');
+      const media = ledger.getPlanMessageMedia(planId, Number(messageText));
+      if (media === null) throw new PlanError('media_gone', 'This file is gone from the plan.');
+      const bytes = readOwnerMediaFile(options.config.dataDir, planId, media);
+      serveOwnerMedia(res, media, bytes);
+      return;
+    }
     if (segments.length === 4 && segments[1] === 'pictures' && method === 'GET') {
       const theme = new URL(req.url ?? '/', 'http://localhost').searchParams.get('theme');
       servePicture(options.config.dataDir, ledger, res, planId, segments[2] ?? '', segments[3] ?? '', theme, (message, fields) => log('warn', message, fields));
@@ -363,7 +377,11 @@ export function createPlanServer(options: PlanServerOptions): PlanServer {
       return;
     }
     if (segments.length === 2 && segments[1] === 'messages') {
-      json(res, 202, { message: planner.say(planId, body), turn: planner.turnOf(planId) });
+      const message = planner.say(planId, body, (extension, bytes) => {
+        const stored = writeOwnerMediaFile(options.config.dataDir, planId, extension, bytes);
+        return { ...stored, remove: () => removeOwnerMediaFile(options.config.dataDir, planId, stored.file) };
+      });
+      json(res, 202, { message, turn: planner.turnOf(planId) });
       return;
     }
     if (segments.length === 3 && segments[1] === 'messages' && segments[2] === 'retry') {

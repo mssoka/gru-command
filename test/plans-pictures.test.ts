@@ -9,7 +9,7 @@ import { LedgerApi } from '../src/ledger/api.js';
 import { LedgerDb } from '../src/ledger/db.js';
 import { PlanError } from '../src/ledger/plans.js';
 import { diskPaths } from '../src/maintenance/disk.js';
-import { planKey, planPicturesDir, plansRoot, storePicture, sweepPlanPictureFiles, type PictureLedger } from '../src/plans/picture-store.js';
+import { planKey, planOwnerMediaDir, planPicturesDir, plansRoot, storePicture, sweepPlanPictureFiles, type PictureLedger } from '../src/plans/picture-store.js';
 import { foldPlanPictures, PICTURES_PER_TURN_MAX, PLAN_PICTURE_ADDED, PLAN_PICTURE_BYTES_MAX, PLAN_PICTURES_MAX, readPictureAdded, type PlanPictureEvent } from '../src/plans/pictures.js';
 import { createPlanServer } from '../src/plans/server.js';
 import { minimalPng, minimalWebm } from './helpers/images.js';
@@ -227,7 +227,7 @@ describe('the store', () => {
     await draw('front');
     const folder = planPicturesDir(data, id);
     expect(folder).toBe(join(data, 'plans', planKey(id), 'pictures'));
-    // The disk view counts them as plan pictures.
+    // The disk view counts them as plan pictures and uploads.
     expect(diskPaths({ dataDir: data, worktrees: { root: join(data, 'lanes'), preserveRoot: join(data, 'keep') } }).plans).toBe(plansRoot(data));
     expect(planKey(id)).toMatch(/^[0-9a-f]{32}$/);
     for (const path of [join(data, 'plans'), join(data, 'plans', planKey(id)), folder]) expect(lstatSync(path).mode & 0o777).toBe(0o700);
@@ -370,7 +370,12 @@ describe('the store', () => {
     writeFileSync(outside, 'keep me');
     const linked = join(folder, 'p-33333333-3333-4333-8333-333333333333.png');
     symlinkSync(outside, linked);
-    expect([...sweepPlanPictureFiles(data, ledger)].sort()).toEqual([linked, loose, stray].sort());
+    // An owner upload's file no plan.message.media.added names is swept too.
+    const ownerFolder = planOwnerMediaDir(data, id);
+    mkdirSync(ownerFolder, { recursive: true, mode: 0o700 });
+    const looseOwner = join(ownerFolder, 'o-44444444-4444-4444-8444-444444444444.png');
+    writeFileSync(looseOwner, 'x');
+    expect([...sweepPlanPictureFiles(data, ledger)].sort()).toEqual([linked, loose, looseOwner, stray].sort());
     expect(readdirSync(folder).sort()).toEqual(named);
     expect(existsSync(stray)).toBe(false);
     expect(readFileSync(outside, 'utf-8')).toBe('keep me');
