@@ -602,7 +602,9 @@ function readSource(source: string, problems: Problems): ReadElement | null {
   }
   const svg = root as ReadElement;
   if (titles.title === 0) problems.add(`line ${svg.line}`, `the <svg> needs a <title>: one line, at most ${PICTURE_TITLE_MAX_CHARS} characters, naming what is drawn`);
+  if (titles.title > 1) problems.add(`line ${svg.line}`, `the <svg> has ${titles.title} <title> elements: a drawing has one <title>, naming what is drawn`);
   if (titles.desc === 0) problems.add(`line ${svg.line}`, `the <svg> needs a <desc>: what the screen is for, at most ${PICTURE_DESCRIPTION_MAX_CHARS} characters`);
+  if (titles.desc > 1) problems.add(`line ${svg.line}`, `the <svg> has ${titles.desc} <desc> elements: a drawing has one <desc>, saying what the screen is for`);
   if (!svg.attrs.has('viewBox')) problems.add(`line ${svg.line}`, 'the <svg> needs a viewBox="0 0 <width> <height>"');
   return svg;
 }

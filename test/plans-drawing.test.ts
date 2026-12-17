@@ -161,6 +161,12 @@ describe('reading a drawing', () => {
     expect(problemsOf(`${svg('')}<svg/>`).join()).toMatch(/nothing may follow it/);
     expect(problemsOf(svg('<g>')).join()).toMatch(/<\/svg> does not close <g>/);
   });
+
+  it('takes one title and one description, and refuses a second of either (review L3)', () => {
+    expect(checkDrawing(svg('')).drawing).toMatchObject({ title: 'Pantry Pal home', description: 'What the two of you have, and what runs low.' });
+    expect(problemsOf(svg('<title>A second name</title>')).join()).toMatch(/has 2 <title> elements: a drawing has one <title>/);
+    expect(problemsOf(svg('<desc>A second story</desc>')).join()).toMatch(/has 2 <desc> elements: a drawing has one <desc>/);
+  });
 });
 
 describe('what GC can tell of how it looks', () => {
