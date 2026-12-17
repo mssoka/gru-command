@@ -339,6 +339,7 @@ import {
   pendingShow,
   pictureKeyProblem,
   pictureView,
+  pictureWords,
   pinFigure,
   PICTURES_PER_FIGURE_MAX,
   PICTURES_PER_TURN_MAX,
@@ -14940,7 +14941,7 @@ export class LedgerApi {
       const known = knew.answers[question.key];
       return known === undefined ? [] : [{ key: question.key, status: 'answered' as const, card: question.card, answer: known.answer, note: known.note }];
     });
-    return { planId: id, planName: plan.name, revision, document: blueprint.document, decisions };
+    return { planId: id, planName: plan.name, revision, document: blueprint.document, decisions, pictures: this.planPictures(id).map(pictureWords) };
   }
 
   /** Record an approval of a plan's build with the hand-overs it leaves

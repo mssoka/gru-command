@@ -1,5 +1,6 @@
 import { canonical, digest, IntakeError, type Capture, type Heist, type Plan, type Proposal, type Snapshot, type Statement, type Trace } from '../intake/types.js';
-import { blueprintMarkdown, describeCardAnswer, type BlueprintCard, type BlueprintDocument, type BuildHeist } from './blueprint-doc.js';
+import { BLUEPRINT_SECTION_KEYS, blueprintMarkdown, describeCardAnswer, type BlueprintCard, type BlueprintDocument, type BlueprintSectionKey, type BuildHeist } from './blueprint-doc.js';
+import { findPicture, pictureWords, type PlanPictureWords } from './pictures.js';
 
 /**
  * A plan's build handed to intake (#693 phase 3, docs/PLAN-ROOM.md, "From
@@ -69,6 +70,9 @@ export interface PlanBuildSource {
   /** The answers this version was drawn from (what its writer knew), each
    * with its card's face: the plan's decisions. */
   readonly decisions: readonly BlueprintCard[];
+  /** Every version of the plan's pictures as words (key, version, title,
+   * description), never `reads`: what the copy and the briefings quote. */
+  readonly pictures?: readonly PlanPictureWords[];
 }
 
 /** A plan is handed over in one piece: every snapshot of its capture is a
@@ -94,6 +98,11 @@ interface DecisionPart {
   readonly question: string;
   readonly answer: string;
   readonly note: string | null;
+  /** The chosen option's pictures and the card's own, as words. */
+  readonly pictures?: readonly PlanPictureWords[];
+}
+interface SectionPicture extends PlanPictureWords {
+  readonly section: BlueprintSectionKey;
 }
 interface AssumptionPart {
   readonly key: string;
@@ -108,6 +117,7 @@ const PART = {
   assumption: (key: string) => `assumption-${key}`,
   step: (id: string) => `step-${id}`,
   heist: (key: string) => `heist-${key}`,
+  sectionPictures: 'section-pictures',
   blueprint: 'blueprint',
 } as const;
 
@@ -127,6 +137,12 @@ function heistText(heist: BuildHeist): { readonly text: string; readonly goal: r
  * inventory. Deterministic: the same version gives the same bytes. */
 export function planBuildCapture(source: PlanBuildSource): Capture {
   const { document: doc } = source;
+  // Only the words travel: a picture's `reads`, file and bytes never do.
+  const pictures: readonly PlanPictureWords[] = (source.pictures ?? []).map(pictureWords);
+  const lookupPicture = (ref: string): { readonly title: string; readonly description: string } | null => {
+    const found = findPicture(pictures, ref);
+    return found === undefined ? null : { title: found.title, description: found.description };
+  };
   const snapshots: Snapshot[] = [];
   const add = (id: string, value: unknown, text: string): void => {
     const raw = canonical(value);
@@ -141,10 +157,25 @@ export function planBuildCapture(source: PlanBuildSource): Capture {
   for (const requirement of live) add(PART.requirement(requirement.id), { id: requirement.id, text: requirement.text }, `${requirement.id}: ${requirement.text}`);
   if (doc.sections.how !== null) add(PART.how, doc.sections.how, doc.sections.how);
   for (const card of source.decisions) {
-    if (card.answer === null) continue;
-    const part: DecisionPart = { key: card.key, question: card.card.question, answer: describeCardAnswer(card.card, card.answer), note: card.note };
+    const answer = card.answer;
+    if (answer === null) continue;
+    const chosen = answer.kind === 'option' ? card.card.options.find((option) => option.id === answer.optionId) : undefined;
+    const refs = [...new Set([...(card.card.pictures ?? []), ...(chosen?.pictures ?? [])])];
+    const decisionPictures = refs.flatMap((ref) => {
+      const found = findPicture(pictures, ref);
+      return found === undefined ? [] : [pictureWords(found)];
+    });
+    const part: DecisionPart = {
+      key: card.key, question: card.card.question, answer: describeCardAnswer(card.card, answer), note: card.note,
+      ...(decisionPictures.length === 0 ? {} : { pictures: decisionPictures }),
+    };
     add(PART.decision(card.key), part, `${part.question}\n${part.answer}`);
   }
+  const sectionPictures: SectionPicture[] = BLUEPRINT_SECTION_KEYS.flatMap((section) => (doc.pictures?.[section] ?? []).flatMap((ref) => {
+    const found = findPicture(pictures, ref);
+    return found === undefined ? [] : [{ ...pictureWords(found), section }];
+  }));
+  if (sectionPictures.length > 0) add(PART.sectionPictures, sectionPictures, sectionPictures.map((picture) => `${picture.section}: ${picture.title}`).join('\n'));
   for (const assumption of doc.assumptions) {
     const part: AssumptionPart = { key: assumption.key, says: assumption.says, on: assumption.on };
     add(PART.assumption(assumption.key), part, assumption.says);
@@ -158,7 +189,7 @@ export function planBuildCapture(source: PlanBuildSource): Capture {
     add(PART.step(step.id), part, step.title);
   }
   for (const heist of doc.build?.heists ?? []) add(PART.heist(heist.key), heist, heistText(heist).text);
-  const markdown = blueprintMarkdown(doc, source.decisions, { title: source.planName, repositoryCopy: true });
+  const markdown = blueprintMarkdown(doc, source.decisions, { title: source.planName, repositoryCopy: true, pictures: lookupPicture });
   add(PART.blueprint, { name: source.planName, path: blueprintFilePath(source.planName, source.planId), markdown }, markdown);
   const byId = new Map(snapshots.map((snapshot) => [snapshot.id, snapshot]));
   return {
@@ -267,7 +298,9 @@ export interface PlanSlice {
    * its requirements, and the answers and assumptions no step of any slice
    * names (calls for the whole plan, such as where data lives): those go to
    * every heist. */
-  readonly decisions: readonly ({ readonly question: string; readonly answer: string; readonly note: string | null } | { readonly assumed: string })[];
+  readonly decisions: readonly ({ readonly question: string; readonly answer: string; readonly note: string | null; readonly pictures?: readonly PlanPictureWords[] } | { readonly assumed: string })[];
+  /** Pictures under the Blueprint's sections, as words; left out when none. */
+  readonly pictures?: readonly SectionPicture[];
   readonly waitsFor: readonly { readonly title: string; readonly because: string }[];
   /** Where the Blueprint is in the repository, for reference. */
   readonly blueprintFile: string;
@@ -317,7 +350,10 @@ function sliceOf(proposal: Pick<Proposal, 'snapshots'>, heistId: string): { read
       const decision = parsed<DecisionPart>(snapshot);
       if (!behind.has(decision.key) && named.has(decision.key)) continue;
       used.add(snapshot);
-      decisions.push({ question: decision.question, answer: decision.answer, note: decision.note });
+      decisions.push({
+        question: decision.question, answer: decision.answer, note: decision.note,
+        ...(decision.pictures === undefined ? {} : { pictures: decision.pictures }),
+      });
     } else if (snapshot.id.startsWith('assumption-')) {
       const assumption = parsed<AssumptionPart>(snapshot);
       // One about a requirement goes with the heists that build it; one
@@ -339,10 +375,13 @@ function sliceOf(proposal: Pick<Proposal, 'snapshots'>, heistId: string): { read
     used.add(snapshot);
     return [{ title: other.title, requirements: shared, steps: alike }];
   });
+  const sectionPictures = snapshots.has(PART.sectionPictures) ? parsed<readonly SectionPicture[]>(take(PART.sectionPictures)) : null;
   const slice: PlanSlice = {
     name, version, requirements, architecture,
     steps: steps.map(({ step }) => ({ title: step.title, sub: step.sub, what: step.what, who: step.who, requirements: step.requirements })),
-    sharedWith, decisions, waitsFor, blueprintFile: file.path,
+    sharedWith, decisions,
+    ...(sectionPictures === null ? {} : { pictures: sectionPictures }),
+    waitsFor, blueprintFile: file.path,
   };
   return { slice: { ...slice }, used: [...used] };
 }

@@ -1245,9 +1245,11 @@ export type BlueprintCardAnswer =
 /** The face of a card, as far as saying its answer needs it. */
 export interface BlueprintCardFace {
   readonly question: string;
-  readonly options: readonly { readonly id: string; readonly label: string }[];
+  readonly options: readonly { readonly id: string; readonly label: string; readonly pictures?: readonly string[] }[];
   readonly recommendedOption: string | null;
   readonly keep: string | null;
+  /** Pictures for the whole card, pinned (`home@2`), when it has any. */
+  readonly pictures?: readonly string[];
 }
 
 /** A card as `blueprintMarkdown` reads it: the plan's `PlanQuestion` (or the
@@ -1289,6 +1291,25 @@ export interface BlueprintMarkdownOptions {
    * the repository reads: no notes on answers, no parked ideas, no dropped
    * requirements and no "today". The answers stay. */
   readonly repositoryCopy?: boolean;
+  /** A picture's words by its pinned ref (`home@2`), or null when the plan
+   * has none. When given, a section's pictures and the chosen option's
+   * pictures (and the card's own) are written under them as
+   * `Picture: **title**: description`, title and description escaped as
+   * Markdown literal text so neither Markdown nor HTML in them runs. */
+  readonly pictures?: (ref: string) => { readonly title: string; readonly description: string } | null;
+}
+
+/** A picture's words as Markdown literal text: hostile Markdown and HTML
+ * stay what was written, never a link, a tag or code. */
+function pictureLiterals(refs: readonly string[] | undefined, pictures: BlueprintMarkdownOptions['pictures']): readonly string[] {
+  if (pictures === undefined) return [];
+  return (refs ?? []).flatMap((ref) => {
+    const picture = pictures(ref);
+    if (picture === null) return [];
+    const title = markdownLiteral(picture.title.replace(/[\r\n]+/gu, ' '));
+    const description = markdownLiteral(picture.description.replace(/[\r\n]+/gu, ' '));
+    return [`Picture: **${title}**: ${description}`];
+  });
 }
 
 /** Ends a phrase with a full stop unless it already ends a sentence. */
@@ -1350,7 +1371,9 @@ export function blueprintMarkdown(doc: BlueprintDocument, cards: readonly Bluepr
   const copy = options.repositoryCopy === true;
   for (const key of ['what', 'who', 'done', 'scope', 'today'] as const) {
     const body = doc.sections[key];
-    if (body !== null && !(copy && key === 'today')) section(BLUEPRINT_SECTION_TITLES[key], body);
+    if (body === null || (copy && key === 'today')) continue;
+    const lines = pictureLiterals(doc.pictures?.[key], options.pictures);
+    section(BLUEPRINT_SECTION_TITLES[key], lines.length === 0 ? body : `${body}\n\n${lines.join('\n')}`);
   }
   const requirements = copy ? doc.requirements.filter((requirement) => !requirement.dropped) : doc.requirements;
   if (requirements.length > 0) {
@@ -1361,9 +1384,15 @@ export function blueprintMarkdown(doc: BlueprintDocument, cards: readonly Bluepr
   if (doc.sections.how !== null) section(BLUEPRINT_SECTION_TITLES.how, doc.sections.how);
   const decided = cards.filter((card) => card.status === 'answered' && card.answer !== null);
   if (decided.length > 0) {
-    section('Decisions', decided.map((card) => {
+    section('Decisions', decided.flatMap((card) => {
       const note = card.note === null || copy ? '' : ` Note: ${card.note.replaceAll('\n', ' ')}`;
-      return `- **${card.card.question}** ${sentence(describeCardAnswer(card.card, card.answer!))}${note}`;
+      const answer = card.answer!;
+      const chosen = answer.kind === 'option' ? card.card.options.find((option) => option.id === answer.optionId) : undefined;
+      const refs = [...new Set([...(card.card.pictures ?? []), ...(chosen?.pictures ?? [])])];
+      return [
+        `- **${card.card.question}** ${sentence(describeCardAnswer(card.card, answer))}${note}`,
+        ...pictureLiterals(refs, options.pictures).map((line) => `  ${line}`),
+      ];
     }).join('\n'));
   }
   const marked = (kind: PlanMarkKind, key: string, said: string): boolean =>

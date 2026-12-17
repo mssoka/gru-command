@@ -166,6 +166,20 @@ export function pendingShow(events: readonly PlanPictureEvent[], turn: number): 
   return pictures;
 }
 
+/** A picture's words as the build's hand-off carries them: its key and
+ * version, title and description, and never `reads` or its file. */
+export interface PlanPictureWords {
+  readonly key: string;
+  readonly version: number;
+  readonly title: string;
+  readonly description: string;
+}
+
+export function pictureWords(picture: Pick<PlanPicture, 'key' | 'version' | 'title' | 'description'>): PlanPictureWords {
+  const { key, version, title, description } = picture;
+  return { key, version, title, description };
+}
+
 /** The view's fields of a stored version. */
 export function pictureView(picture: StoredPlanPicture): PlanPicture {
   const { key, version, kind, mediaType, title, description, reads, width, height, bytes, addedAt } = picture;
