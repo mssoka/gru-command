@@ -4146,7 +4146,9 @@ export class BoardView {
     anchor.target = '_blank';
     anchor.rel = 'noopener noreferrer';
     anchor.title = link.label;
-    anchor.setAttribute('aria-label', link.label);
+    // Keep the visible action text in the accessible name (WCAG 2.5.3
+    // label-in-name / voice control); the label names the destination.
+    anchor.setAttribute('aria-label', `OPEN PR ↗ — ${link.label}`);
     anchor.dataset.focusKey = `notif:${item.id}:link`;
     if (bandVisible) anchor.dataset.ownerFocusKey = `notif:${item.id}:link`;
     return anchor;
@@ -4166,11 +4168,16 @@ export class BoardView {
   ): HTMLElement {
     const block = el('section', 'board-notification__decision');
     if (split) block.append(el('div', 'board-notification__kicker lbl', 'Your call'));
-    const questionRow = el('div', 'board-notification__question-row');
-    questionRow.append(el('div', 'board-notification__question', decision.question));
+    const question = el('div', 'board-notification__question', decision.question);
     const openLink = withLink ? this.decisionLink(item, decision, bandVisible) : null;
-    if (openLink !== null) questionRow.append(openLink);
-    block.append(questionRow);
+    if (openLink !== null) {
+      const questionRow = el('div', 'board-notification__question-row');
+      questionRow.append(question, openLink);
+      block.append(questionRow);
+    } else {
+      // No link = the question's original DOM, unwrapped.
+      block.append(question);
+    }
     if (decision.recommendation !== null) {
       // A producer with no preference states that form explicitly; it is not
       // dressed up as a recommendation (#570).

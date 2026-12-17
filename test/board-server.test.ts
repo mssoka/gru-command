@@ -674,7 +674,13 @@ describe('board server — HTTP API', () => {
       { url: 'http://github.com/example/demo/pull/163', label: 'Open the pull request' },
       { url: 'https://user:pass@github.com/example/demo/pull/163', label: 'Open the pull request' },
       { url: 'https://github.com:8443/example/demo/pull/163', label: 'Open the pull request' },
+      { url: 'https://github.com/example/demo/pull/163\n', label: 'Open the pull request' },
+      { url: 'https://github.com/example/demo/pull/ 163', label: 'Open the pull request' },
       { url: 'https://github.com/example/demo/pull/163', label: '' },
+      { url: 'https://github.com/example/demo/pull/163', label: '\u200b' },
+      { url: 'https://github.com/example/demo/pull/163', label: '\u0301' },
+      { url: 'https://github.com/example/demo/pull/163', label: 'Open\u202ePR' },
+      { url: 'https://github.com/example/demo/pull/163', label: 'Open\tPR' },
       { url: 'https://github.com/example/demo/pull/163', label: 'Open\nPR' },
       { url: 'https://github.com/example/demo/pull/163', label: 'Open the breaker page' },
       { url: 'https://github.com/example/demo/pull/163', label: 'x'.repeat(121) },
@@ -701,18 +707,37 @@ describe('board server — HTTP API', () => {
       status: 200,
       body: { decidedOption: 'approve', resolvedAt: null, decision: { link: decision.link } },
     });
+    // A 120-character label is the accepted upper bound.
+    const maxLabelDecision = { ...decision, link: { ...decision.link, label: 'x'.repeat(120) } };
+    const keyedDecision = maxLabelDecision;
     const keyed = await postJson(port, path, 'board-test-token', {
-      title: 'Keyed merge call', detail: 'evidence', decision, idempotencyKey: 'link-691',
+      title: 'Keyed merge call', detail: 'evidence', decision: keyedDecision, idempotencyKey: 'link-691',
     });
     expect(keyed.status).toBe(201);
     expect(
       await postJson(port, path, 'board-test-token', {
         title: 'Keyed merge call',
         detail: 'evidence',
-        decision: { ...decision, link: { ...decision.link, label: 'Open another page' } },
+        decision: { ...keyedDecision, link: { ...keyedDecision.link, label: 'Open another page' } },
         idempotencyKey: 'link-691',
       }),
     ).toMatchObject({ status: 409, body: { error: 'idempotency_conflict' } });
+    // The choice echo must carry the displayed link: omitting or changing it
+    // is a stale decision and records nothing.
+    const keyedId = (keyed.body as { id: string }).id;
+    const { link: _omittedLink, ...withoutLink } = keyedDecision;
+    for (const stale of [
+      withoutLink,
+      { ...keyedDecision, link: { ...keyedDecision.link, label: 'Open another page' } },
+      { ...keyedDecision, link: { ...keyedDecision.link, url: 'https://github.com/example/demo/pull/164' } },
+    ]) {
+      expect(
+        await postJson(port, `/api/notifications/${keyedId}/decision`, 'board-test-token', {
+          optionId: 'approve', by: 'web', expectedDecision: stale,
+        }),
+      ).toMatchObject({ status: 409, body: { error: 'decision_refused', code: 'decision_changed' } });
+    }
+    expect(api.getNotification(keyedId)?.decidedAt).toBeNull();
   });
 
   it('withdraws an undecided Gru escalation through the authenticated route, and refuses the amended cases by type', async () => {

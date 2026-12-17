@@ -1220,15 +1220,26 @@ describe('owner decision view: the recommended option', () => {
     const link = { url: 'https://github.com/example/demo/pull/7', label: 'Open the payment pull request' };
     expect(isNotificationDecisionView(decision)).toBe(true);
     expect(isNotificationDecisionView({ ...decision, link })).toBe(true);
+    expect(isNotificationDecisionView({ ...decision, link: { ...link, label: 'x'.repeat(120) } })).toBe(true);
     expect(isNotificationDecisionView({ ...decision, link: null })).toBe(true);
     for (const bad of [
       { ...link, url: 'http://github.com/example/demo/pull/7' },
       { ...link, url: 'javascript:alert(1)' },
       { ...link, url: 'https://user:pass@github.com/example/demo/pull/7' },
       { ...link, url: 'https://github.com:8443/example/demo/pull/7' },
+      { ...link, url: 'https://github.com/example/demo/pull/7\n' },
+      { ...link, url: 'https://github.com/example/demo/pull/7\t' },
+      { ...link, url: 'https://github.com/example/demo/pull/ 7' },
+      { ...link, url: 'https://github.com/example/demo/pull/7\u0000' },
+      { ...link, url: ' https://github.com/example/demo/pull/7 ' },
       { ...link, url: null },
       { ...link, label: '' },
       { ...link, label: '   ' },
+      { ...link, label: '\u200b' },
+      { ...link, label: '\u0301' },
+      { ...link, label: 'Open\u200bPR' },
+      { ...link, label: 'Open\u202ePR' },
+      { ...link, label: 'Open\tPR' },
       { ...link, label: 'Open\nPR' },
       { ...link, label: 'Open\u0007PR' },
       { ...link, label: 'x'.repeat(121) },

@@ -399,8 +399,10 @@ readiness rule. A question card may also carry an optional provider link
 (`decision.link: {url, label}`), rendered beside the question as the same
 green `OPEN PR ↗` external action the ready row uses (`target="_blank"`,
 `rel="noopener noreferrer"`, https-only with no credentials or alternate
-port); the label is its tooltip and accessible name, and opening the link
-records nothing — a link click is never a merge. An answered card keeps
+port); the label is its tooltip and names the destination in its
+accessible name (`OPEN PR ↗ — <label>`, keeping the visible action in the
+name), and opening the link records nothing — a link click is never a
+merge. An answered card keeps
 the link on its face until follow-through resolves, and cards with no job
 use the same action. Owner-facing copy follows [FOR-YOU.md](./FOR-YOU.md): the
 question card's face is guidance and choices only — never the short
@@ -449,10 +451,10 @@ read:
   Answered cards sort after everything still owed, and the expander names
   what it hides (`+N older pending`, `+N answered`).
 - A question card's optional `OPEN PR ↗` link sits beside the question,
-  with its plain label as tooltip and accessible name; an answered card
-  keeps the link on its face (not folded into the recap) until
-  follow-through resolves. Clicking it opens the provider page and records
-  nothing.
+  with its plain label as tooltip and in its accessible name
+  (`OPEN PR ↗ — <label>`); an answered card keeps the link on its face
+  (not folded into the recap) until follow-through resolves. Clicking it
+  opens the provider page and records nothing.
 - The ready row states its three facts in plain words (Reviewed and
   approved, Checks are green, Can be merged) above the exact evidence
   line, and its strip says when that evidence was last observed

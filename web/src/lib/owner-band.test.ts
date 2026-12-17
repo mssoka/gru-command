@@ -321,6 +321,8 @@ describe('safeOwnerLinkUrl', () => {
     expect(safeOwnerLinkUrl('https://user:pass@github.com/x/y/pull/7')).toBeNull();
     expect(safeOwnerLinkUrl('https://user@github.com/x/y/pull/7')).toBeNull();
     expect(safeOwnerLinkUrl('https://github.com:8443/x/y/pull/7')).toBeNull();
+    expect(safeOwnerLinkUrl('https://github.com/x/y/pull/7\n')).toBeNull();
+    expect(safeOwnerLinkUrl('https://github.com/x/y/pull/ 7')).toBeNull();
     expect(safeOwnerLinkUrl('https://')).toBeNull();
     expect(safeOwnerLinkUrl('')).toBeNull();
   });

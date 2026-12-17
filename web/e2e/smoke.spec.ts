@@ -621,7 +621,7 @@ test.describe('board (E6, mock feed)', () => {
     await expect(openPr).toHaveAttribute('href', 'https://example.invalid/pr/41');
     await expect(openPr).toHaveAttribute('target', '_blank');
     await expect(openPr).toHaveAttribute('rel', 'noopener noreferrer');
-    await expect(openPr).toHaveAttribute('aria-label', 'Open the payment retry pull request');
+    await expect(openPr).toHaveAttribute('aria-label', 'OPEN PR ↗ — Open the payment retry pull request');
     // No generic Ack and no routine re-arm control on the owner surface.
     await expect(decision.locator('.board-owner__ack')).toHaveCount(0);
     await expect(decision.locator('.board-notification__ack')).toHaveCount(0);

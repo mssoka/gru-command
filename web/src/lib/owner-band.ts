@@ -400,9 +400,14 @@ export function safePrUrl(url: string): string | null {
 }
 
 /** Question-card links follow the same https-only rule as ownerPrs, plus no
- * credentials and no alternate port (mirrors isHttpsUrlOrNull). A payload
+ * credentials, no alternate port and no whitespace/control characters
+ * (mirrors isHttpsUrlOrNull and the server's clean-URL guard). A payload
  * that breaks it renders no link. */
 export function safeOwnerLinkUrl(url: string): string | null {
+  for (const char of url) {
+    const code = char.codePointAt(0) ?? 0;
+    if (code <= 0x20 || (code >= 0x7f && code <= 0x9f) || /\s/u.test(char)) return null;
+  }
   try {
     const parsed = new URL(url);
     return parsed.protocol === 'https:' && parsed.username === '' && parsed.password === '' && parsed.port === ''

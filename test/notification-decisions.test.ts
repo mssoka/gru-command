@@ -228,6 +228,10 @@ describe('typed decision validation', () => {
       link: { url: 'https://github.com/example/demo/pull/7', label: '  Open the payment pull request  ' },
     });
     expect(linked.link).toEqual({ url: 'https://github.com/example/demo/pull/7', label: 'Open the payment pull request' });
+    const maxLabel = 'x'.repeat(120);
+    expect(
+      parseNotificationDecision({ ...decision(), link: { url: 'https://github.com/example/demo/pull/7', label: maxLabel } }).link,
+    ).toEqual({ url: 'https://github.com/example/demo/pull/7', label: maxLabel });
     expect(parseStoredNotificationDecision(serializeNotificationDecision(linked))).toEqual(linked);
     expect(serializeNotificationDecision(linked)).not.toBe(serializeNotificationDecision(plain));
     // A stored link the boundary would refuse is dropped on read, never
@@ -252,16 +256,43 @@ describe('typed decision validation', () => {
       'https://user:pass@example.test/pr/7',
       'https://user@example.test/pr/7',
       'https://example.test:8443/pr/7',
+      'https://example.test/a b',
+      'https://example.test/a\nb',
+      'https://example.test/a\tb',
+      'https://example.test/\u0000',
+      ' https://example.test/pr/7 ',
     ]) {
       expect(() => withLink({ url, label: 'Open the pull request' }), url).toThrow(/decision\.link\.url/u);
     }
+    expect(() => withLink({ url: 'http://example.test/pr/7', label: 'Open the pull request' })).toThrow(/must use https/u);
+    expect(() => withLink({ url: 'https://user:pass@example.test/pr/7', label: 'Open the pull request' })).toThrow(
+      /credentials/u,
+    );
+    expect(() => withLink({ url: 'https://user@example.test/pr/7', label: 'Open the pull request' })).toThrow(
+      /credentials/u,
+    );
+    expect(() => withLink({ url: 'https://example.test:8443/pr/7', label: 'Open the pull request' })).toThrow(
+      /alternate port/u,
+    );
     for (const link of [7, 'https://example.test/pr/7', []]) {
       expect(() => withLink(link), JSON.stringify(link)).toThrow(/decision\.link must be an object/);
     }
     for (const link of [{ url: 'https://example.test/pr/7' }, { label: 'Open it' }, { url: 7, label: 'Open it' }]) {
       expect(() => withLink(link), JSON.stringify(link)).toThrow(/decision\.link/u);
     }
-    for (const label of ['', '   ', 'Open\nPR', 'Open\u0007PR', 'x'.repeat(121), 7]) {
+    for (const label of [
+      '',
+      '   ',
+      '\u200b',
+      '\u0301',
+      'Open\u200bPR',
+      'Open\u202ePR',
+      'Open\tPR',
+      'Open\nPR',
+      'Open\u0007PR',
+      'x'.repeat(121),
+      7,
+    ]) {
       expect(() => withLink({ url: 'https://example.test/pr/7', label }), JSON.stringify(label)).toThrow(
         /decision\.link\.label/u,
       );

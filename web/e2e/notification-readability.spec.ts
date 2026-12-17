@@ -1435,6 +1435,7 @@ test.describe('notification readability — fixed long-content fixtures', () => 
       await expect(providerLink).toHaveAttribute('href', 'https://example.invalid/pr/256');
       await expect(providerLink).toHaveAttribute('target', '_blank');
       await expect(providerLink).toHaveAttribute('rel', 'noopener noreferrer');
+      await expect(providerLink).toHaveAttribute('aria-label', 'OPEN PR ↗ — Open the re-commission pull request');
       await providerLink.scrollIntoViewIfNeeded();
       const [providerPage] = await Promise.all([page.waitForEvent('popup'), providerLink.click()]);
       await expect(providerPage).toHaveURL('https://example.invalid/pr/256');

@@ -201,7 +201,8 @@ describe('owner look — the headline strip and the split body', () => {
     expect(anchor.target).toBe('_blank');
     expect(anchor.rel).toBe('noopener noreferrer');
     expect(anchor.title).toBe(link.label);
-    expect(anchor.getAttribute('aria-label')).toBe(link.label);
+    expect(anchor.getAttribute('aria-label')).toBe(`OPEN PR ↗ — ${link.label}`);
+    expect(anchor.getAttribute('aria-label')?.startsWith(anchor.textContent ?? '')).toBe(true);
     // Clicking the provider page records nothing: no decision, ack or disposition.
     anchor.addEventListener('click', (event) => event.preventDefault());
     anchor.click();
@@ -213,6 +214,16 @@ describe('owner look — the headline strip and the split body', () => {
     const panelLink = cardOf('merge-ask', document.getElementById('notification-list')!).querySelector<HTMLAnchorElement>('a.board-notification__open');
     expect(panelLink?.getAttribute('href')).toBe(link.url);
     expect(panelLink?.textContent).toBe('OPEN PR ↗');
+  });
+
+  it('a question card without a link keeps the plain question DOM and renders no OPEN PR action', () => {
+    const view = new BoardView(() => {});
+    view.render(snapshot([notification({ id: 'plain-ask', decision: decision({ reservedClass: 'merge' }) })]));
+    const card = cardOf('plain-ask');
+    expect(card.querySelector('a.board-notification__open')).toBeNull();
+    expect(card.querySelector('.board-notification__question-row')).toBeNull();
+    const question = card.querySelector('.board-notification__question')!;
+    expect(question.parentElement?.classList.contains('board-notification__decision')).toBe(true);
   });
 
   it('an answered card keeps the provider link on its face until follow-through resolves', () => {
@@ -245,6 +256,7 @@ describe('owner look — the headline strip and the split body', () => {
       { url: 'http://github.com/example/demo/pull/7', label: 'Open the pull request' },
       { url: 'https://user:pass@github.com/example/demo/pull/7', label: 'Open the pull request' },
       { url: 'https://github.com:8443/example/demo/pull/7', label: 'Open the pull request' },
+      { url: 'https://github.com/example/demo/pull/7\n', label: 'Open the pull request' },
     ];
     for (const [index, link] of unsafe.entries()) {
       view.render(snapshot([

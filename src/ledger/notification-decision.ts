@@ -1,3 +1,5 @@
+import { hasVisibleCharacters } from '../notifications/owner-language.js';
+
 /**
  * Typed owner-decision metadata (owner release 2026-10-11).
  *
@@ -143,6 +145,10 @@ export function producerWithdrawable(kind: string): boolean {
 
 const OPTION_ID = /^[a-z0-9][a-z0-9-]{0,63}$/;
 
+/** Code points that draw as nothing (neither control nor ordinary combining
+ * marks): refused anywhere inside a short link label. */
+const DRAWN_AS_NOTHING = new Set([0x034f, 0x115f, 0x1160, 0x2800, 0x3164, 0xffa0]);
+
 /** Reject C0 controls (except tab/LF) and DEL without a raw control range
  * literal in the source. */
 function hasControlChars(value: string): boolean {
@@ -209,15 +215,44 @@ export function parseDecisionOptions(value: unknown): readonly NotificationDecis
   return options;
 }
 
+/** ASCII controls/whitespace and Unicode whitespace make a URL ambiguous
+ * (WHATWG URL parsing silently strips tab/newline), so the raw link URL
+ * refuses them rather than storing a different spelling. */
+function hasWhitespaceOrControl(value: string): boolean {
+  for (const char of value) {
+    const code = char.codePointAt(0) ?? 0;
+    if (code <= 0x20 || (code >= 0x7f && code <= 0x9f) || /\s/u.test(char)) return true;
+  }
+  return false;
+}
+
 /** The URL rule shared by owner projection links: https only, no
- * credentials and no alternate port (the browser's isHttpsUrlOrNull). */
+ * credentials, no alternate port, and no whitespace/control characters
+ * (the browser's isHttpsUrlOrNull plus the clean-URL guard). */
 export function isSafeOwnerLinkUrl(url: string): boolean {
+  if (hasWhitespaceOrControl(url)) return false;
   try {
     const parsed = new URL(url);
     return parsed.protocol === 'https:' && parsed.username === '' && parsed.password === '' && parsed.port === '';
   } catch {
     return false;
   }
+}
+
+/** A short plain label may not hide or reorder text: controls (including
+ * tab and line breaks), Unicode format characters (zero-width, bidi, soft
+ * hyphen), line/paragraph separators and drawn-as-nothing code points are
+ * all refused. Mirrored by the browser's isDecisionLinkLabel so a 201 can
+ * never poison the board snapshot. */
+function hasForbiddenLinkLabelChars(value: string): boolean {
+  for (const char of value) {
+    const code = char.codePointAt(0) ?? 0;
+    if (code <= 0x1f || (code >= 0x7f && code <= 0x9f)) return true;
+    if (code === 0x2028 || code === 0x2029) return true;
+    if ((code >= 0x202a && code <= 0x202e) || (code >= 0x2066 && code <= 0x2069)) return true;
+    if (/\p{Cf}/u.test(char) || DRAWN_AS_NOTHING.has(code)) return true;
+  }
+  return false;
 }
 
 function parseDecisionLink(value: unknown): NotificationDecisionLink | null {
@@ -228,20 +263,35 @@ function parseDecisionLink(value: unknown): NotificationDecisionLink | null {
   const raw = value as Record<string, unknown>;
   const urlRaw = raw['url'];
   if (typeof urlRaw !== 'string') throw new Error('decision.link.url must be a string');
-  const url = urlRaw.trim();
-  if (url === '') throw new Error('decision.link.url must not be blank');
+  if (urlRaw.trim() === '') throw new Error('decision.link.url must not be blank');
+  if (hasWhitespaceOrControl(urlRaw)) {
+    throw new Error('decision.link.url must not contain whitespace or control characters');
+  }
+  const url = urlRaw;
   let parsed: URL;
   try {
     parsed = new URL(url);
   } catch {
     throw new Error(`decision.link.url "${url}" must be an absolute https URL`);
   }
-  if (!isSafeOwnerLinkUrl(url)) {
-    throw new Error(
-      `decision.link.url "${url}" must be https with no credentials and no alternate port (got ${parsed.protocol})`,
-    );
+  if (parsed.protocol !== 'https:') {
+    throw new Error(`decision.link.url "${url}" must use https (got ${parsed.protocol})`);
   }
-  const label = boundedString(raw['label'], 'decision.link.label', OWNER_DECISION_LINK_LABEL_MAX);
+  if (parsed.username !== '' || parsed.password !== '') {
+    throw new Error(`decision.link.url "${url}" must not include credentials`);
+  }
+  if (parsed.port !== '') {
+    throw new Error(`decision.link.url "${url}" must not use an alternate port (got ${parsed.port})`);
+  }
+  const labelRaw = raw['label'];
+  if (typeof labelRaw !== 'string') throw new Error('decision.link.label must be a string');
+  if (hasForbiddenLinkLabelChars(labelRaw)) {
+    throw new Error('decision.link.label must not contain control or invisible characters');
+  }
+  const label = boundedString(labelRaw, 'decision.link.label', OWNER_DECISION_LINK_LABEL_MAX);
+  if (!hasVisibleCharacters(label)) {
+    throw new Error('decision.link.label must contain visible characters');
+  }
   return { url, label };
 }
 

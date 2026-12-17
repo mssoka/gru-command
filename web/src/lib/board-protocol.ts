@@ -1530,26 +1530,38 @@ function isSafeCountOrNull(value: unknown): value is number | null {
   return value === null || (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0);
 }
 
-/** A short plain link label: one line, bounded, visible, no control chars. */
+/** Mirror of the server's decision-link URL guard: no ASCII controls or
+ * whitespace, and the shared https/no-credentials/no-alternate-port rule. */
+function isDecisionLinkUrl(value: unknown): value is string {
+  if (typeof value !== 'string') return false;
+  for (const char of value) {
+    const code = char.codePointAt(0) ?? 0;
+    if (code <= 0x20 || (code >= 0x7f && code <= 0x9f) || /\s/u.test(char)) return false;
+  }
+  return isHttpsUrlOrNull(value) === true;
+}
+
+/** Mirror of the server's short plain link label: one line, bounded, with
+ * visible characters and no controls, format/invisible characters, bidi
+ * controls or drawn-as-nothing code points. */
 function isDecisionLinkLabel(value: unknown): value is string {
   if (typeof value !== 'string') return false;
   const trimmed = value.trim();
   if (trimmed === '' || trimmed.length > 120) return false;
+  if (!hasVisibleCharacters(trimmed)) return false;
   for (const char of value) {
     const code = char.codePointAt(0) ?? 0;
-    if (code === 0x7f) return false;
-    if (code < 0x20 && code !== 0x09) return false;
+    if (code <= 0x1f || (code >= 0x7f && code <= 0x9f)) return false;
+    if (code === 0x2028 || code === 0x2029) return false;
+    if ((code >= 0x202a && code <= 0x202e) || (code >= 0x2066 && code <= 0x2069)) return false;
+    if (/\p{Cf}/u.test(char)) return false;
+    if (/[\u034f\u115f\u1160\u2800\u3164\uffa0]/u.test(char)) return false;
   }
-  return hasVisibleCharacters(trimmed);
+  return true;
 }
 
 function isNotificationDecisionLinkView(value: unknown): value is NotificationDecisionLinkView {
-  return (
-    isRecord(value) &&
-    typeof value.url === 'string' &&
-    isHttpsUrlOrNull(value.url) === true &&
-    isDecisionLinkLabel(value.label)
-  );
+  return isRecord(value) && isDecisionLinkUrl(value.url) && isDecisionLinkLabel(value.label);
 }
 
 /** hrefs are https-or-nothing (the same fail-closed rule as ownerPrs). */
