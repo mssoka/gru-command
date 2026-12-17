@@ -164,7 +164,7 @@ describe('build plan: in the Blueprint document', () => {
     ]);
     expect(problems(withBuild([]))).toEqual(['document.build.heists: has 0; it needs at least 1']);
     expect(problems(withBuild([heist('a', { owner: 'x' })]))).toEqual([
-      'document.build.heists[0].owner: is not a field here (allowed: key, title, goal, verify, covers, after, because)',
+      'document.build.heists[0].owner: is not a field here (allowed: key, title, goal, verify, covers, after, because, profile)',
     ]);
     // Left out or null, there is no build plan.
     expect(built({ ...withBuild([]), build: null }).build).toBeNull();

@@ -42,6 +42,7 @@ import type { EventRecord } from '../ledger/api.js';
 import type { BlueprintShape } from '../plans/blueprint-doc.js';
 import type { BuildSummary } from '../plans/build-status-types.js';
 import type { BuildStatusPlan, PlanBuildsView } from '../plans/build-status-reader.js';
+import type { ResolvedTaskProfile } from '../task-profiles.js';
 
 /** Newest closed receipts kept in every snapshot (D3): older ones are
  * served by the paged `GET /api/notifications/receipts` route. */
@@ -132,6 +133,12 @@ export interface JobView {
   /** The plan whose heist this job builds (#693 phase 3); null for a job
    * no plan's approval made. */
   readonly plan: { readonly id: string; readonly name: string } | null;
+  /** True only for a job in an explicit game-dev repository. */
+  readonly gameDev?: true;
+  /** The heist's chosen game-dev task profile, when any. */
+  readonly profile?: string;
+  /** The job's recorded resolved profile/runtime/model, once dispatched. */
+  readonly taskProfile?: ResolvedTaskProfile;
 }
 
 /** Issue #171 runtime ownership: the agent ids the LIVE process owns
@@ -324,6 +331,8 @@ export interface PlanBoardView {
   /** Why GC could not create the repository of a plan that has none, the
    * newest try (src/plans/new-repo.ts); null otherwise. */
   readonly repoFailure: { readonly name: string; readonly words: string; readonly failedAt: string } | null;
+  /** True only for a plan in an explicit game-dev repository. */
+  readonly gameDev?: true;
 }
 
 export interface BoardSnapshot {
@@ -596,6 +605,9 @@ export interface BoardEngineOptions {
    * (src/plans/build-status-reader.ts). Absent = no build numbers on the
    * band and no plan named on a job row. */
   readonly planBuilds?: (plans: readonly BuildStatusPlan[]) => PlanBuildsView;
+  /** Explicit game-dev repository lookup, cached by config; absent means
+   * no repository is in game mode. */
+  readonly isGameRepo?: (repo: string) => boolean;
 }
 
 export class BoardEngine {
@@ -603,6 +615,7 @@ export class BoardEngine {
   private readonly prMedia: (() => PrMediaConfig) | null;
   private readonly planBuilds: ((plans: readonly BuildStatusPlan[]) => PlanBuildsView) | null;
   private readonly prMediaPublishing: () => boolean;
+  private readonly repoIsGame: ((repo: string) => boolean) | null;
   private readonly ledger: LedgerApi;
   private readonly bus: EventBus;
   private readonly log: Log;
@@ -615,6 +628,7 @@ export class BoardEngine {
     this.ledger = opts.ledger;
     this.prMedia = opts.prMedia ?? null;
     this.planBuilds = opts.planBuilds ?? null;
+    this.repoIsGame = opts.isGameRepo ?? null;
     this.prMediaPublishing = opts.prMediaPublishing ?? (() => true);
     this.mailbox = new GruMailbox(opts.ledger, opts.now);
     this.bus = opts.bus;
@@ -1025,6 +1039,7 @@ export class BoardEngine {
           repoFailure: repoFailureOf(repoFailures.get(plan.id) ?? null),
           ...(plan.conflicts === undefined ? {} : { conflicts: plan.conflicts }),
           ...(conflictChange === null ? {} : { conflictChange }),
+          ...(plan.repo !== null && this.repoIsGame?.(plan.repo) === true ? { gameDev: true as const } : {}),
         };
       });
     } catch (error) {
@@ -1292,9 +1307,13 @@ export class BoardEngine {
     const byRepo = new Map<string, JobView[]>();
     for (const job of jobs) {
       const plan = jobPlans.get(job.id);
+      const gameDev = plan?.gameDev === true || this.repoIsGame?.(job.repo) === true;
       const view = {
         ...this.jobView(job, activityByJob.get(job.id) ?? null, attemptsByRound, roundsByJob, lanesByJob),
         plan: plan === undefined ? null : { id: plan.planId, name: plan.planName },
+        ...(gameDev ? { gameDev: true as const } : {}),
+        ...(plan?.profile === undefined ? {} : { profile: plan.profile }),
+        ...(plan?.taskProfile === undefined ? {} : { taskProfile: plan.taskProfile }),
       };
       const group = byRepo.get(job.repo) ?? [];
       group.push(view);

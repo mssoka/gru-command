@@ -22,6 +22,8 @@ export interface IntakeServiceOptions extends SourcePorts {
   readonly managedRepos: (requestedRepoPath: string) => readonly string[];
   readonly workflow?: () => BundledWorkflowRuntime;
   readonly planner?: IntakePlanner;
+  /** Explicit game-dev repository mode for plan validation (absent = software). */
+  readonly isGameRepo?: (repoPath: string) => boolean;
 }
 
 /** One synchronous API operation's explicit-root snapshot. Do not retain it
@@ -111,6 +113,11 @@ export class IntakeService {
 
   private managedRepoPaths(repoPath: string): readonly string[] {
     return this.options.managedRepos(repoPath);
+  }
+
+  /** Whether this repository is explicitly configured for game-dev mode. */
+  isGameRepo(repoPath: string): boolean {
+    return this.options.isGameRepo?.(repoPath) === true;
   }
 
   private bundled: BundledWorkflowRuntime | null = null;
@@ -230,7 +237,7 @@ export class IntakeService {
       const candidate = request.plan === undefined
         ? await (this.options.planner ?? defaultPlan)(structuredClone(capture))
         : request.plan;
-      plan = validatePlan(candidate, capture);
+      plan = validatePlan(candidate, capture, { gameDev: this.isGameRepo(request.repoPath) });
     } catch (error) {
       retainFailure(error);
       if (error instanceof IntakeError) throw error;
@@ -280,7 +287,7 @@ export class IntakeService {
     if (proposal.executable !== false || proposal.repoPath !== repoPath || proposal.intakeId !== intakeId || proposal.requestId !== id ||
         proposal.projectKey !== context.projectKey || proposal.schemaVersion !== 1 || revisionId !== digest(canonical(body)) ||
         request.repoPath !== repoPath || request.intakeId !== intakeId || request.requestId !== id) throw new IntakeError('intake_storage_error', 'stored proposal binding is invalid', 500);
-    validatePlan(proposal.plan, proposal);
+    validatePlan(proposal.plan, proposal, { gameDev: this.isGameRepo(repoPath) });
     return proposal;
   }
 

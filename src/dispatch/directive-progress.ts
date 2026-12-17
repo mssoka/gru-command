@@ -9,6 +9,7 @@ import type { AgentHandle, NativeAgentTool } from '../runtime/types.js';
 import type { PacingGate, PacingLease, RetrySettlement } from '../runtime/pacing.js';
 import { lineSafeLiteral, shownText } from './line-safe.js';
 import { assertNoProviderPolicyStop, DirectiveDispatchDeferredError, DirectivePromptRefusedError, flipJobToWorking, freshReviewInput, ProviderPolicyStoppedError, recordFollowUpDelivery, renderRebriefPrompt, routeFixDirectiveToMinion, type DirectiveRegistry } from './fix-directive.js';
+import { taskProfileSpawnOptions } from '../game-dev.js';
 import { isAdmittedBlind } from './blind-review.js';
 import { observePendingRebriefs, postRecoveryIncident, type RecoveryNotifications } from './rebrief-recovery.js';
 import type { WorktreeLane, WorktreePort } from './worktree-port.js';
@@ -922,7 +923,8 @@ export class DirectiveProgressService {
       const predecessor = inspectDirectiveProducers(proof.binding.sessionFile, identity).at(-1);
       handle = await deps.registry.spawn('minion', { resumeFile: proof.binding.sessionFile, agentId: proof.binding.agentId,
         ...(predecessor === undefined ? {} : { directiveRecoveryProducer: predecessor.producer }),
-        cwd: lane.path, signal: deps.signal, ...(tools.length === 0 ? {} : { nativeTools: tools }) });
+        cwd: lane.path, signal: deps.signal, ...(tools.length === 0 ? {} : { nativeTools: tools }),
+        ...taskProfileSpawnOptions(deps.ledger, row.jobId, row.contractSnapshot) });
       deps.signal.addEventListener('abort', abort, { once: true });
       check(deps, identity);
       assertOriginalBranch(); // refuse before preparing or claiming a new continuation producer

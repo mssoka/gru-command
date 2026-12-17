@@ -107,6 +107,9 @@ export interface PlannerOptions {
   readonly buildLimits?: (planId: string) => readonly PlannerBuildLimit[];
   /** Where the plan's owner attachments are kept (src/plans/picture-store.ts). */
   readonly dataDir?: string;
+  /** The game planning template for a game-dev repository, or null for a
+   * software plan; absent leaves every prompt unchanged. */
+  readonly gameTemplate?: (repo: string | null) => string | null;
   readonly log?: Log;
 }
 
@@ -213,6 +216,8 @@ export interface PlannerPromptInput {
   readonly mediaIssues?: Readonly<Record<number, 'gone' | 'over-budget'>>;
   /** Per filmed picture (key@version), why it was not sent as an image. */
   readonly filmIssues?: Readonly<Record<string, 'gone' | 'over-budget' | 'no-images'>>;
+  /** The game-dev planning template, only for a game-dev repository. */
+  readonly gameTemplate?: string | null;
 }
 
 /** Conflict cards the owner answered with a change (not "Leave the plan as
@@ -484,6 +489,9 @@ export function buildPlannerPrompt(input: PlannerPromptInput): string {
     `Plan room turn for the plan ${plan.id}. The owner calls it:`,
     quoted(plan.name),
     ...(plan.repo === null ? ['It is a project that has no repository yet.'] : ['It is for this repository in the workspace:', quoted(plan.repo)]),
+    ...(input.gameTemplate === undefined || input.gameTemplate === null || input.gameTemplate.trim() === ''
+      ? []
+      : ['', 'This repository is in game-development mode. Use this game planning template:', '', input.gameTemplate.trim()]),
     `This turn is about this plan only: every call you make uses ${plan.id}. GC refuses your writes to any other plan.`,
     '',
     `GC is at ${ops.baseUrl}. Its token is the [auth] token in the config file. Read it into a variable at the start of every command that calls GC (a variable does not last from one command to the next), and never print it:`,
@@ -837,6 +845,7 @@ export function createPlanner(options: PlannerOptions): Planner {
       limits: buildLimitsOf(planId),
       notes: open,
       conflicts: pendingConflictAnswers(read.view),
+      ...(options.gameTemplate === undefined ? {} : { gameTemplate: options.gameTemplate(read.view.plan.repo) }),
       ...(imagesUnavailable ? { imagesUnavailable: true } : {}),
       ...(Object.keys(mediaIssues).length > 0 ? { mediaIssues } : {}),
       ...(Object.keys(filmIssues).length > 0 ? { filmIssues } : {}),

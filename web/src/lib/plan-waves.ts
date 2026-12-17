@@ -54,6 +54,8 @@ export class WavesError extends Error {
 export interface WaveCard {
   readonly key: string;
   readonly title: string;
+  /** The game-dev task profile the Blueprint assigns, when any. */
+  readonly profile?: string;
   /** The column it stands in, 0 for the first. */
   readonly column: number;
   /** What it builds, in the requirements' own words, ids beside them. */
@@ -99,6 +101,7 @@ export function waveColumns(doc: Pick<BlueprintDocument, 'requirements'> & { rea
       return {
         key: heist.key,
         title: heist.title,
+        ...(heist.profile === undefined ? {} : { profile: heist.profile }),
         column,
         builds: heist.covers.map((id) => {
           const text = words.get(id);
@@ -190,6 +193,13 @@ export function heistReading(doc: Pick<BlueprintDocument, 'requirements' | 'flow
     heist.title, heist.goal, heist.verify, heist.covers.map((id) => [id, words.get(id) ?? null]), heist.after, heist.because,
     heistSteps(doc, heist).map((step) => step.title), handover,
   ]);
+}
+
+/** A heist's profile identity for kept choices: its Blueprint content and
+ * assigned profile, without handover timing (approving another heist does
+ * not invalidate a profile choice on a heist the owner still controls). */
+export function profileReading(doc: Pick<BlueprintDocument, 'requirements' | 'flow'>, heist: BuildHeist): string {
+  return JSON.stringify([heistReading(doc, heist, ''), heist.profile ?? null]);
 }
 
 /** Every heist's reading, by key. */

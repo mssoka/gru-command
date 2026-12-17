@@ -22,8 +22,10 @@
  * - `failed`: it stopped and will not finish by itself (`reason`).
  * - `held`: held by the owner, GC or its minion (`heldBy`, `reason`).
  */
+import type { BuildHeistProfileName } from './profile-names.js';
 import type { BuildHold } from './build-plan.js';
 import type { BuildHandover } from './build-rules.js';
+import type { TaskProfileChoice } from '../task-profiles.js';
 
 /** GC's own heist in every approval: the Blueprint, as Markdown, in the
  * repository. A dot keeps it apart from every build heist's key (a slug).
@@ -171,6 +173,9 @@ export interface BuildHeistChange {
 export interface BuildHeistView {
   readonly key: string;
   readonly title: string;
+  /** The game-dev task profile this heist will run as (owner override or
+   * the Blueprint's); absent in a software plan. */
+  readonly profile?: BuildHeistProfileName;
   readonly handover: BuildHandover;
   /** Its current pipeline entry, or null. */
   readonly entry: { readonly id: string; readonly state: 'waiting' | 'ready' | 'admitting' | 'admitted' | 'failed' | 'cancelled'; readonly job: string | null } | null;
@@ -306,6 +311,11 @@ export interface BuildView {
   readonly status?: BuildStatus | null;
   /** Null for a plan built in a repository GC did not create for it. */
   readonly newRepository: NewRepositoryView | null;
+  /** True only for a plan in an explicit game-dev repository. */
+  readonly gameDev?: true;
+  /** The game-dev task profiles the owner can choose, resolved for this
+   * instance; absent in a software plan. */
+  readonly profiles?: readonly TaskProfileChoice[];
 }
 
 /** A heist an approval handed over, with its pipeline entry. */

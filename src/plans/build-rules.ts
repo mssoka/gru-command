@@ -1,4 +1,5 @@
-import type { BlueprintDocument, BuildPlan } from './blueprint-doc.js';
+import type { BlueprintDocument, BuildHeistProfileName, BuildPlan } from './blueprint-doc.js';
+import { BUILD_HEIST_PROFILES } from './profile-names.js';
 import { holdWords, joinNames, type BuildHold } from './build-plan.js';
 import { takeOutHeistId, takenOutKey, type BuildHeistChange } from './build-status-types.js';
 export { takeOutHeistId, takenOutKey };
@@ -490,7 +491,7 @@ export function canApprove(facts: BuildFacts, options: { readonly agreed: boolea
 /** The page an approval must say it comes from. */
 export const BUILD_SURFACE = 'plan-room';
 
-export const APPROVE_BODY_FIELDS: readonly string[] = ['surface', 'revision', 'sha256', 'selected', 'blueprintFile', 'repository'];
+export const APPROVE_BODY_FIELDS: readonly string[] = ['surface', 'revision', 'sha256', 'selected', 'blueprintFile', 'repository', 'profiles'];
 
 /** An approval's body, as the route takes it. */
 export interface ApproveBody {
@@ -500,6 +501,9 @@ export interface ApproveBody {
   readonly blueprintFile: boolean;
   /** The repository GC creates for a plan that has none. */
   readonly repository: { readonly name: string; readonly host: string } | null;
+  /** Owner profile choices for game-dev heists, by heist key; absent means
+   * the caller did not choose any. */
+  readonly profiles?: Readonly<Record<string, BuildHeistProfileName>>;
 }
 
 /** A body the route refuses before it looks at the plan: its code, HTTP
@@ -525,7 +529,22 @@ export function readApproveBody(body: Readonly<Record<string, unknown>>): Approv
   if (typeof blueprintFile !== 'boolean') return invalid('blueprintFile says whether GC puts a copy of the plan in the repository: true or false');
   const parsedRepository = parseRepository(body['repository']);
   if (typeof parsedRepository === 'string') return invalid(parsedRepository);
-  return { revision, sha256, selected: selected as string[], blueprintFile, repository: parsedRepository };
+  let profiles: Readonly<Record<string, BuildHeistProfileName>> | undefined;
+  if (body['profiles'] !== undefined) {
+    const raw = body['profiles'];
+    if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+      return invalid('profiles maps each game-dev heist key to a task profile (designer, engineer or quick)');
+    }
+    const choices: Record<string, BuildHeistProfileName> = {};
+    for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+      if (key.trim() === '' || key.length > 128 || typeof value !== 'string' || !(BUILD_HEIST_PROFILES as readonly string[]).includes(value)) {
+        return invalid(`profiles.${key} must be one of ${BUILD_HEIST_PROFILES.join(', ')}`);
+      }
+      choices[key] = value as BuildHeistProfileName;
+    }
+    profiles = choices;
+  }
+  return { revision, sha256, selected: selected as string[], blueprintFile, repository: parsedRepository, ...(profiles === undefined ? {} : { profiles }) };
 }
 
 /** The repository a plan without one asks GC to create, or why the body's

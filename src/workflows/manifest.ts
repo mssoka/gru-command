@@ -31,6 +31,11 @@ export const REQUIRED_SLICING_WORKFLOW_FILE = 'skills/gc-build/slice.md';
  * guarded on refresh and at commission, never at parse time — a retained
  * historical package must keep loading and binding its lanes. */
 export const REQUIRED_BRIEFING_REVIEW_WORKFLOW_FILE = 'skills/briefing-review/lenses.md';
+/** Game-dev build playbook (loaded only for game-mode repos) and Margo's
+ * game planning template. Guarded on refresh/use, never parse-time, so a
+ * retained historical package still binds its lanes. */
+export const REQUIRED_GAME_DEV_WORKFLOW_FILE = 'skills/gc-build/game-dev.md';
+export const REQUIRED_GAME_PLAN_WORKFLOW_FILE = 'skills/gc-build/game-plan.md';
 
 export class WorkflowResourceError extends Error {
   constructor(message: string) {

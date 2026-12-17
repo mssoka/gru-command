@@ -1,5 +1,6 @@
 import { captureCwdHandoff } from '../worktrees/handoff.js';
 import { RUNTIME_IDS, resolveSpawnPolicy, type Role, type RuntimeId } from '../config.js';
+import { TaskProfileError, type ResolvedTaskProfile } from '../game-dev.js';
 import type { LogLevel } from '../logger.js';
 import type { GrowthReport, SessionStore } from '../sessions/store.js';
 import type { LedgerApi } from '../ledger/api.js';
@@ -171,6 +172,12 @@ export interface RuntimeRegistryOptions {
   readonly bmadRuntime?: (cwd: string) => ManagedSkillSet;
   /** Production GC-owned selection with an explicit registered assignment. */
   readonly workflowRuntime?: (options: SpawnOptions) => ManagedWorkflowSession;
+  /** The persisted task profile of a job (asked only for game-dev build
+   * lanes when the spawn did not already carry one; absent means the lane
+   * uses role config unchanged). */
+  readonly taskProfileForJob?: (jobId: string) => ResolvedTaskProfile | null;
+  /** Explicit per-repository game mode, read once by the workflow binder. */
+  readonly gameDevForRepo?: (repoName: string) => boolean;
   /** #486: the registered lane a spawn's cwd is (null: none). Its token
    * rides the session's environment ({@link SpawnOptions.laneProvenance}).
    * The host wires the ledger; omitted = no lane provenance. */
@@ -191,7 +198,7 @@ export interface RuntimeRegistryOptions {
 /** New jobs use GC-owned resources; retained historical bindings keep their bytes.
  * The caller supplies ledger/registry authority, never a directory-name guess. */
 export function serviceRegistryOptions(
-  base: Pick<RuntimeRegistryOptions, 'config' | 'store' | 'log' | 'laneProvenanceFor' | 'jobTokenFor' | 'onLaneQuiet'> & {
+  base: Pick<RuntimeRegistryOptions, 'config' | 'store' | 'log' | 'laneProvenanceFor' | 'jobTokenFor' | 'onLaneQuiet' | 'taskProfileForJob' | 'gameDevForRepo'> & {
     /** Required (#464): a service registry without it loses review-owner
      * cessation on every restart. */
     readonly reviewOwnerCessation: ReviewOwnerCessationLedger;
@@ -209,7 +216,7 @@ export function serviceRegistryOptions(
   },
 ): RuntimeRegistryOptions {
   const { workflowLaneFor, workflowBuildFor, workflowAgentFor, workflowJobScopesFor, verificationConfigFile, ...options } = base;
-  return { ...options, workflowRuntime: createWorkflowSessionBinder(base.config.dataDir, workflowLaneFor, undefined, workflowBuildFor, workflowAgentFor, verificationConfigFile, workflowJobScopesFor) };
+  return { ...options, workflowRuntime: createWorkflowSessionBinder(base.config.dataDir, workflowLaneFor, undefined, workflowBuildFor, workflowAgentFor, verificationConfigFile, workflowJobScopesFor, base.gameDevForRepo) };
 }
 
 /**
@@ -815,22 +822,51 @@ export class RuntimeRegistry {
       ((options.reviewLead ?? options.isolatedReview) === undefined || !validReviewOwnerGeneration(options.reviewOwnerGeneration))) {
       throw new Error('review ownership generation requires an isolated review with a valid generation');
     }
-    if (options.reviewModel !== undefined && this.runtimeIdFor(role) === 'pi' &&
+    // Assignment lookup must see the same canonical URI/tilde path that both
+    // adapters lock/open, otherwise a legitimate recorded resume looks unowned.
+    const workflowOptions = options.resumeFile === undefined ? options
+      : { ...options, resumeFile: normalizeSessionPath(options.resumeFile) };
+    const workflowSession = this.opts.workflowRuntime !== undefined && ROLE_DEFINITIONS[role].managedBmadRuntime &&
+      (options.reviewLead ?? options.isolatedReview) === undefined
+      ? this.opts.workflowRuntime(workflowOptions) : undefined;
+    let runtimeId: RuntimeId = options.runtimeId ?? this.runtimeIdFor(role);
+    let profileName = options.taskProfile;
+    let modelOverride = options.model;
+    let thinkingOverride = options.thinkingLevel;
+    // A game-dev lane carries the playbook regardless of profile. Only a
+    // job with a recorded profile (a plan heist assigned one) overrides role
+    // config; Blueprint-copy/take-out/direct lanes keep the role config.
+    if (profileName === undefined && workflowSession?.gameDev === true && workflowSession.jobId !== undefined) {
+      const resolved = this.opts.taskProfileForJob?.(workflowSession.jobId) ?? null;
+      if (resolved !== null) {
+        runtimeId = resolved.runtime;
+        profileName = resolved.profile;
+        modelOverride = resolved.model;
+        thinkingOverride = resolved.thinkingLevel;
+      }
+    }
+    if (!(RUNTIME_IDS as readonly string[]).includes(runtimeId)) {
+      throw new TaskProfileError(
+        `unknown runtime "${runtimeId}"${profileName === undefined ? '' : ` for task profile "${profileName}"`} (valid runtimes: ${RUNTIME_IDS.join(', ')})`,
+        profileName ?? null,
+      );
+    }
+    if (options.reviewModel !== undefined && runtimeId === 'pi' &&
       (options.reviewLead ?? options.isolatedReview) === undefined) {
       throw new Error('Pi review model snapshot requires an isolated review lead or lens');
     }
-    const adapter = this.runtimeFor(this.runtimeIdFor(role));
+    const adapter = this.runtimeFor(runtimeId);
     // SPEC ruling 16: resolve the model & thinking policy from config
     // (most specific wins) with spawn options overriding, "default"
     // passing straight through to the runtime harness.
     const policy = resolveSpawnPolicy(
       this.opts.config,
-      this.runtimeIdFor(role),
+      runtimeId,
       role,
-      options.model !== undefined || options.thinkingLevel !== undefined
+      modelOverride !== undefined || thinkingOverride !== undefined
         ? {
-            ...(options.model !== undefined ? { model: options.model } : {}),
-            ...(options.thinkingLevel !== undefined ? { thinkingLevel: options.thinkingLevel } : {}),
+            ...(modelOverride !== undefined ? { model: modelOverride } : {}),
+            ...(thinkingOverride !== undefined ? { thinkingLevel: thinkingOverride } : {}),
           }
         : {},
     );
@@ -845,13 +881,6 @@ export class RuntimeRegistry {
       });
     }
     const thinkingLevel = applyThinkingFallback(adapter, policy.thinkingLevel, this.log);
-    // Assignment lookup must see the same canonical URI/tilde path that both
-    // adapters lock/open, otherwise a legitimate recorded resume looks unowned.
-    const workflowOptions = options.resumeFile === undefined ? options
-      : { ...options, resumeFile: normalizeSessionPath(options.resumeFile) };
-    const workflowSession = this.opts.workflowRuntime !== undefined && ROLE_DEFINITIONS[role].managedBmadRuntime &&
-      (options.reviewLead ?? options.isolatedReview) === undefined
-      ? this.opts.workflowRuntime(workflowOptions) : undefined;
     const managedSkills = workflowSession !== undefined ? workflowSession.managedSkills : this.managedSkillsFor(role, options);
     const cwd = workflowSession?.cwd ?? options.cwd;
     if (managedSkills !== undefined) this.log('info', 'managed workflow bound', {
@@ -866,25 +895,38 @@ export class RuntimeRegistry {
     // review session never does.
     const jobToken = (options.reviewLead ?? options.isolatedReview) !== undefined || laneProvenance === undefined ? undefined
       : options.jobToken ?? this.opts.jobTokenFor?.(laneProvenance) ?? undefined;
-    const handle = await adapter.spawn(role, {
-      ...(options.resumeFile !== undefined ? { resumeFile: options.resumeFile } : {}),
-      ...(options.directiveRecoveryProducer !== undefined ? { directiveRecoveryProducer: options.directiveRecoveryProducer } : {}),
-      ...(cwd !== undefined ? { cwd } : {}),
-      ...((workflowSession?.agentId ?? options.agentId) !== undefined ? { agentId: workflowSession?.agentId ?? options.agentId } : {}),
-      ...(options.roleTools !== undefined ? { roleTools: options.roleTools } : {}),
-      ...((workflowSession?.workerVerification ?? options.workerVerification) !== undefined &&
-        (options.reviewLead ?? options.isolatedReview) === undefined
-        ? { workerVerification: workflowSession?.workerVerification ?? options.workerVerification } : {}),
-      ...(options.isolatedReview !== undefined ? { isolatedReview: options.isolatedReview } : {}),
-      ...(options.reviewLead !== undefined ? { reviewLead: options.reviewLead } : {}),
-      ...(options.reviewModel !== undefined ? { reviewModel: options.reviewModel } : {}),
-      ...(managedSkills !== undefined ? { managedSkills } : {}),
-      ...(laneProvenance !== undefined ? { laneProvenance } : {}),
-      ...(jobToken !== undefined ? { jobToken } : {}),
-      model: options.reviewModel !== undefined && this.runtimeIdFor(role) === 'pi'
-        ? options.reviewModel.modelRef : policy.model,
-      thinkingLevel,
-    });
+    let handle: AgentHandle;
+    try {
+      handle = await adapter.spawn(role, {
+        ...(options.resumeFile !== undefined ? { resumeFile: options.resumeFile } : {}),
+        ...(options.directiveRecoveryProducer !== undefined ? { directiveRecoveryProducer: options.directiveRecoveryProducer } : {}),
+        ...(cwd !== undefined ? { cwd } : {}),
+        ...((workflowSession?.agentId ?? options.agentId) !== undefined ? { agentId: workflowSession?.agentId ?? options.agentId } : {}),
+        ...(options.roleTools !== undefined ? { roleTools: options.roleTools } : {}),
+        ...((workflowSession?.workerVerification ?? options.workerVerification) !== undefined &&
+          (options.reviewLead ?? options.isolatedReview) === undefined
+          ? { workerVerification: workflowSession?.workerVerification ?? options.workerVerification } : {}),
+        ...(options.isolatedReview !== undefined ? { isolatedReview: options.isolatedReview } : {}),
+        ...(options.reviewLead !== undefined ? { reviewLead: options.reviewLead } : {}),
+        ...(options.reviewModel !== undefined ? { reviewModel: options.reviewModel } : {}),
+        ...(managedSkills !== undefined ? { managedSkills } : {}),
+        ...(laneProvenance !== undefined ? { laneProvenance } : {}),
+        ...(jobToken !== undefined ? { jobToken } : {}),
+        model: options.reviewModel !== undefined && runtimeId === 'pi'
+          ? options.reviewModel.modelRef : policy.model,
+        thinkingLevel,
+      });
+    } catch (error) {
+      if (profileName !== undefined) {
+        const reason = error instanceof Error ? error.message : String(error);
+        throw new TaskProfileError(
+          `task profile "${profileName}" could not resolve or spawn on runtime "${runtimeId}": ${reason}`,
+          profileName,
+          error,
+        );
+      }
+      throw error;
+    }
     let pending = 0;
     let completedPrompt = false;
     // #486: the lane's sessions decide when the lane is quiet.
@@ -985,6 +1027,23 @@ export class RuntimeRegistry {
           const wrapper = (...args: unknown[]) => {
             if (disposingNow || released) return Promise.reject(new WorkerDisposalInProgressError());
             if (publicationFailure !== null) return Promise.reject(publicationFailure.error);
+            const profileFailure = (value: unknown): string | null => {
+              if (profileName === undefined) return null;
+              const text = typeof value === 'string' ? value : value instanceof Error ? value.message : String(value);
+              if (!/\bmodel\b/iu.test(text) || text.includes(`task profile "${profileName}"`)) return null;
+              return `task profile "${profileName}" could not resolve or run its model on runtime "${runtimeId}": ${text}`;
+            };
+            const finish = <T>(value: T): T => {
+              pending -= 1;
+              // Only a real prompt delivers the briefing — plain or
+              // verdict-carrying: steer/followUp alone must never mark an
+              // un-briefed session reclaim-eligible (docs/FLOW.md §4d
+              // "as-yet-undelivered first prompt").
+              if (tracked === 'prompt' || tracked === 'promptWithVerdict') completedPrompt = true;
+              budget.changed();
+              laneSettled();
+              return value;
+            };
             pending += 1;
             budget.changed();
             // Invoke SYNCHRONOUSLY: adapter wrappers (e.g. the claude
@@ -993,15 +1052,26 @@ export class RuntimeRegistry {
             try {
               assertHandoff();
               const operation = method.apply(target, args);
-              return Promise.resolve(operation).finally(() => {
-                pending -= 1;
-                // Only a real prompt delivers the briefing — plain or
-                // verdict-carrying: steer/followUp alone must never mark an
-                // un-briefed session reclaim-eligible (docs/FLOW.md §4d
-                // "as-yet-undelivered first prompt").
-                if (tracked === 'prompt' || tracked === 'promptWithVerdict') completedPrompt = true;
-                budget.changed();
-                laneSettled();
+              if (profileName === undefined) {
+                return Promise.resolve(operation).finally(() => {
+                  finish(undefined);
+                });
+              }
+              return Promise.resolve(operation).then((value) => {
+                finish(undefined);
+                if (tracked === 'promptWithVerdict' && typeof value === 'object' && value !== null) {
+                  const verdict = value as { readonly ok?: unknown; readonly error?: unknown };
+                  if (verdict.ok === false && typeof verdict.error === 'string') {
+                    const message = profileFailure(verdict.error);
+                    if (message !== null) return { ...(value as object), error: message };
+                  }
+                }
+                return value;
+              }, (error: unknown) => {
+                const message = profileFailure(error);
+                finish(undefined);
+                if (message !== null) throw new TaskProfileError(message, profileName ?? null, error);
+                throw error;
               });
             } catch (error) {
               pending -= 1;

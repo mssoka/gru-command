@@ -2398,3 +2398,19 @@ describe('the Plan page card: the part in its place', () => {
     expect(shown).toEqual(['requirement:R3', 'step:add']);
   });
 });
+
+describe('GAME DEV marker on the Plan room', () => {
+  it('shows the marker only for a plan in an explicit game-dev repository', async () => {
+    const h = harness();
+    const gameView = h.views.get(PLAN)!;
+    h.views.set(PLAN, { ...gameView, plan: { ...gameView.plan, gameDev: true } });
+    await h.view.start();
+    expect([h.$('.plan-mode-chip').hidden, h.$('.plan-mode-chip').textContent]).toEqual([false, 'GAME DEV']);
+    expect(h.$('.plan-mode-chip').parentElement?.classList.contains('plan-pane__title')).toBe(true);
+    expect(h.$('.plan-pane__title').querySelector('.lbl')?.textContent).toContain('Blueprint');
+    h.views.set(OTHER, { ...h.views.get(OTHER)!, plan: { ...h.views.get(OTHER)!.plan, gameDev: undefined } });
+    h.router.go(OTHER, true);
+    await h.view.show(OTHER);
+    expect(h.$('.plan-mode-chip').hidden).toBe(true);
+  });
+});

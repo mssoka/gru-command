@@ -8,13 +8,16 @@ import type { JobSummary, LedgerApi } from '../ledger/api.js';
 import type { PipelineEntryStatus } from '../ledger/pipeline.js';
 import type { PlanBuildState, PlanHandOver, PlanRecord, PlanRepoCreated } from '../ledger/plans.js';
 import { loadBundledWorkflowRuntime } from '../workflows/runtime.js';
-import type { BlueprintDocument, BuildPlan } from './blueprint-doc.js';
+import type { BlueprintDocument, BuildHeistProfileName, BuildPlan } from './blueprint-doc.js';
+import { BUILD_HEIST_PROFILES } from './profile-names.js';
+import { JOB_TASK_PROFILE_EVENT, parseTaskProfileEvent } from '../game-dev.js';
+import type { ResolvedTaskProfile } from '../task-profiles.js';
 import { approvalLimits, type LimitContext } from './build-handoff.js';
 import { buildHolds, type BuildCardRef, type BuildHold } from './build-plan.js';
 import { buildFactsOf, canApprove, type BuildViewFacts } from './build-rules.js';
 import { buildStatus, UNREADABLE_STATUS, UNMANAGED_REMEDY, type HandedOverHeist, type HoldActor, type JobReview } from './build-status.js';
 import { takeOutHeistId, takenOutKey, type BuildHeistChange, type BuildLimit, type BuildStatus, type BuildSummary } from './build-status-types.js';
-import { BLUEPRINT_FILE_HEIST, planEntryIdentity, planIntakeId, planVersionIdentities, setUpHeistKey, type PlanBuildSource } from './build-slice.js';
+import { BLUEPRINT_FILE_HEIST, applyHeistProfiles, planEntryIdentity, planIntakeId, planVersionIdentities, setUpHeistKey, type PlanBuildSource } from './build-slice.js';
 import { SET_UP_CI_SILENT_MS, setUpCiNotRunWords, setUpCiReason, setUpCiWords } from './new-repo.js';
 
 /**
@@ -58,7 +61,7 @@ import { SET_UP_CI_SILENT_MS, setUpCiNotRunWords, setUpCiReason, setUpCiWords } 
 
 export type BuildStatusLedger = Pick<LedgerApi,
   | 'planBuildStatesOf' | 'planBuildCardsOf' | 'planConflictRaisers' | 'listApprovedIntakeReviews' | 'listPlanBuildApprovals' | 'getPlanBlueprint' | 'planBuildSource'
-  | 'pipelineEntryStatuses' | 'jobsByIds' | 'latestJobEventSeqs' | 'latestEventByPayloadField'
+  | 'pipelineEntryStatuses' | 'jobsByIds' | 'latestJobEventSeqs' | 'latestJobEventsOfKind' | 'latestEventByPayloadField'
   | 'listRounds' | 'latestRoundEvent' | 'workRevisionState' | 'latestJobEvent' | 'listPlans' | 'planRepoCreationsOf'>;
 
 /** A plan as the reader needs it. */
@@ -82,6 +85,8 @@ export interface BuildStatusReaderOptions {
   /** The workflow every proposal names, as intake reads it (`IntakeService.workflow`),
    * for the plan's limits: absent, GC's bundled workflow is used. */
   readonly workflow?: () => { readonly id: string; readonly sha256: string };
+  /** Explicit game-dev repository mode; absent = all software. */
+  readonly isGameRepo?: (repo: string) => boolean;
   readonly now?: () => number;
   /** The ledger's events: with it, `watch` hears a heist change state. */
   readonly bus?: Pick<EventBus, 'subscribe'>;
@@ -97,6 +102,12 @@ export interface JobPlan {
    * version says (as it was handed over, for one the newest has dropped). */
   readonly title: string;
   readonly requirements: readonly string[];
+  /** True when the plan's repository is an explicit game-dev repository. */
+  readonly gameDev?: true;
+  /** The heist's chosen game-dev task profile, when any. */
+  readonly profile?: string;
+  /** The job's recorded resolved task profile, once the job is dispatched. */
+  readonly taskProfile?: ResolvedTaskProfile;
 }
 
 /** What the board reads for its plans in one pass. */
@@ -135,6 +146,7 @@ interface Version {
   readonly document: BlueprintDocument | null;
   readonly identities: ReadonlyMap<string, string>;
   readonly source: PlanBuildSource | null;
+  readonly overridesKey: string;
 }
 
 /** What the shared rules need that only changes with the version and the
@@ -183,12 +195,12 @@ function holdActor(by: unknown): HoldActor {
 }
 
 /** A briefing's heist and plan, as the hand-off wrote them. */
-function briefingHeist(briefing: string, entryId: string): { readonly identity: string; readonly title: string; readonly covers: readonly string[]; readonly revision: number } {
+function briefingHeist(briefing: string, entryId: string): { readonly identity: string; readonly title: string; readonly covers: readonly string[]; readonly revision: number; readonly profile?: string } {
   const parsed = JSON.parse(briefing) as {
     readonly heist?: unknown;
     readonly plan?: { readonly version?: unknown; readonly requirements?: unknown; readonly takeOut?: { readonly built?: { readonly requirements?: unknown } } };
   };
-  const heist = parsed.heist as { readonly title?: unknown } | undefined;
+  const heist = parsed.heist as { readonly title?: unknown; readonly profile?: unknown } | undefined;
   const version = parsed.plan?.version;
   // A take-out's slice has no requirements of its own; the work it removes
   // carries them, so the dropped heist shows what it built.
@@ -198,7 +210,8 @@ function briefingHeist(briefing: string, entryId: string): { readonly identity: 
   }
   const covers = requirements.map((requirement) => (requirement as { readonly id?: unknown }).id);
   if (!covers.every((id): id is string => typeof id === 'string')) throw new Error(`build status: the briefing of pipeline entry "${entryId}" names a requirement without an id`);
-  return { identity: planEntryIdentity(briefing), title: heist.title, covers, revision: version };
+  const profile = typeof heist.profile === 'string' && (BUILD_HEIST_PROFILES as readonly string[]).includes(heist.profile) ? heist.profile : undefined;
+  return { identity: planEntryIdentity(briefing), title: heist.title, covers, revision: version, ...(profile === undefined ? {} : { profile }) };
 }
 
 /** The heists one approval's intake records handed over (GC's own
@@ -422,9 +435,10 @@ export function createBuildStatusReader(options: BuildStatusReaderOptions): Buil
   /** The newest version's document, its heists' identities, and its source
    * for the limits: kept per revision and answers, since the writer's known
    * answers (`knew`) can change without a new revision. */
-  function version(plan: BuildStatusPlan, answers: string): Version {
+  function version(plan: BuildStatusPlan, answers: string, overrides: Readonly<Record<string, BuildHeistProfileName>>): Version {
+    const overridesKey = JSON.stringify(Object.entries(overrides).sort(([left], [right]) => left.localeCompare(right)));
     const cached = versionCache.get(plan.id);
-    if (cached?.revision === plan.blueprintRevision && cached.answers === answers) return cached;
+    if (cached?.revision === plan.blueprintRevision && cached.answers === answers && cached.overridesKey === overridesKey) return cached;
     let document: BlueprintDocument | null = null;
     if (plan.blueprintRevision > 0) {
       const blueprint = ledger.getPlanBlueprint(plan.id, plan.blueprintRevision);
@@ -435,12 +449,12 @@ export function createBuildStatusReader(options: BuildStatusReaderOptions): Buil
     if (document?.build != null) {
       // The same identities the hand-off compares: a heist reads the same
       // exactly when a minion would get the same heist and slice.
-      source = ledger.planBuildSource(plan.id, plan.blueprintRevision);
+      source = applyHeistProfiles(ledger.planBuildSource(plan.id, plan.blueprintRevision), overrides);
       for (const [key, identity] of planVersionIdentities(source)) {
         if (key !== BLUEPRINT_FILE_HEIST) identities.set(key, identity);
       }
     }
-    const read = { revision: plan.blueprintRevision, answers, document, identities, source };
+    const read = { revision: plan.blueprintRevision, answers, document, identities, source, overridesKey };
     versionCache.set(plan.id, read);
     return read;
   }
@@ -449,8 +463,9 @@ export function createBuildStatusReader(options: BuildStatusReaderOptions): Buil
    * answers and the started work a change builds on: the cards' holds and
    * the version's limits, kept per plan. */
   function rulesFor(plan: BuildStatusPlan, newest: Version, path: string, cards: readonly BuildCardRef[], context: LimitContext): Rules {
+    const gameDev = plan.repo !== null && options.isGameRepo?.(plan.repo) === true;
     const bases = [...context.builtBefore?.entries() ?? []].map(([key, briefing]) => `${key}=${briefing.length}`).join(',');
-    const signature = `${newest.revision}\u0000${newest.answers}\u0000${path}\u0000${context.approvalId ?? ''}\u0000${bases}\u0000${(context.takeOuts ?? []).map((item) => item.key).join(',')}`;
+    const signature = `${newest.revision}\u0000${newest.answers}\u0000${newest.overridesKey}\u0000${path}\u0000${context.approvalId ?? ''}\u0000${bases}\u0000${(context.takeOuts ?? []).map((item) => item.key).join(',')}\u0000${gameDev ? 'game' : 'software'}`;
     const cached = rulesCache.get(plan.id);
     if (cached?.signature === signature) return cached;
     const document = newest.document;
@@ -458,7 +473,7 @@ export function createBuildStatusReader(options: BuildStatusReaderOptions): Buil
     const read = {
       signature,
       holds: buildHolds(document, cards),
-      limits: approvalLimits(newest.source, { workflow: workflow(), repoPath: path }, context),
+      limits: approvalLimits(newest.source, { workflow: workflow(), repoPath: path }, { ...context, gameDev }),
     };
     rulesCache.set(plan.id, read);
     return read;
@@ -684,8 +699,9 @@ export function createBuildStatusReader(options: BuildStatusReaderOptions): Buil
         if (mine instanceof Error) throw mine;
         const heists = mine ?? [];
         const cards = cardsByPlan.get(plan.id) ?? [];
-        const newest = version(plan, answersOf(cards));
-        const approvable = approvableOf(plan, states.get(plan.id) ?? null, heists, newest, cards, entries, jobs);
+        const state = states.get(plan.id) ?? null;
+        const newest = version(plan, answersOf(cards), state?.approval.revision === plan.blueprintRevision ? state.approval.profileOverrides as Readonly<Record<string, BuildHeistProfileName>> ?? {} : {});
+        const approvable = approvableOf(plan, state, heists, newest, cards, entries, jobs);
         const amend = new Set(ledger.planConflictRaisers(plan.id).map((raiser) => raiser.heistKey));
         const setUp = setUpCiOf(creations.get(plan.id), newest.document, heists, entries, jobs);
         const status = buildStatus({
@@ -815,16 +831,35 @@ export function createBuildStatusReader(options: BuildStatusReaderOptions): Buil
     board(plans) {
       const statuses = read(plans);
       const jobs = new Map<string, JobPlan>();
+      const gameJobIds: string[] = [];
       for (const plan of plans) {
         const { status, handed, jobs: keys } = statuses.get(plan.id)!;
-        const planned = new Map((versionCache.get(plan.id)?.document?.build?.heists ?? []).map((heist) => [heist.key, heist.title]));
+        const document = versionCache.get(plan.id)?.document ?? null;
+        const game = plan.repo !== null && options.isGameRepo?.(plan.repo) === true;
+        const planned = new Map((document?.build?.heists ?? []).map((heist) => [heist.key, heist]));
         // Each job finds its plan through its own entry, whichever approval
         // made it: the work as approved and a change beside it alike.
         for (const [jobId, key] of keys) {
           const last = [...handed].reverse().find((candidate) => candidate.key === key);
-          const title = planned.get(key) ?? last?.title ?? key;
+          const plannedHeist = planned.get(key);
+          const title = plannedHeist?.title ?? last?.title ?? key;
           const requirements = status?.heists.find((heist) => heist.key === key)?.requirements ?? last?.covers ?? [];
-          jobs.set(jobId, { planId: plan.id, planName: plan.name, key, title, requirements });
+          const profile = last?.profile ?? plannedHeist?.profile;
+          jobs.set(jobId, {
+            planId: plan.id, planName: plan.name, key, title, requirements,
+            ...(game ? { gameDev: true as const } : {}),
+            ...(profile === undefined ? {} : { profile }),
+          });
+          if (game) gameJobIds.push(jobId);
+        }
+      }
+      if (gameJobIds.length > 0) {
+        const events = ledger.latestJobEventsOfKind(JOB_TASK_PROFILE_EVENT, gameJobIds);
+        for (const [jobId, event] of events) {
+          const job = jobs.get(jobId);
+          if (job === undefined || job.gameDev !== true) continue;
+          const taskProfile = parseTaskProfileEvent(event.payload, jobId);
+          jobs.set(jobId, { ...job, taskProfile });
         }
       }
       return { summaries: summariesOf(plans, statuses), jobs };

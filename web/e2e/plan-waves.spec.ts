@@ -489,3 +489,71 @@ test('an unreadable status shows its line as an alert, marks cards unknown, and 
   await expect(alert).toHaveCount(0);
   await expect(approve.locator('.plan-waves__go')).not.toHaveAttribute('aria-disabled', 'true');
 });
+
+test('a game plan profile select is reachable by real mouse click on desktop and changes the choice without opening the card', async ({ page }) => {
+  await control(page, '/__plan-game-dev?mode=profiles');
+  await control(page, '/__plan-build-repo?name=pantry-pal');
+  await agreedPlan(page);
+  const build = page.locator('#plan-build');
+  await expect(build.locator('.plan-waves__mode')).toHaveText('GAME DEV');
+  const shared = card(page, 'shared-list');
+  const select = shared.locator('.plan-waves__profile-select');
+  await expect(select).toBeVisible();
+  await expect(select).toHaveValue('designer');
+  const style = await select.evaluate((node) => {
+    const computed = getComputedStyle(node);
+    return { fontSize: Number.parseFloat(computed.fontSize), textTransform: computed.textTransform, letterSpacing: computed.letterSpacing };
+  });
+  expect(style.fontSize).toBeGreaterThanOrEqual(14);
+  expect(style.fontSize).toBeLessThanOrEqual(16);
+  expect(style.textTransform).toBe('none');
+  expect(['0px', 'normal']).toContain(style.letterSpacing);
+  // A real pointer click must hit the select, not the card's title overlay.
+  await select.click();
+  await select.selectOption('engineer');
+  await expect(select).toHaveValue('engineer');
+  await expect(page.locator('#plan-waves-panel')).toHaveCount(0);
+  // The choice is sent with the approval and the plan hands over.
+  await build.locator('.plan-waves__go').click();
+  await expect(build.locator('.plan-waves__approved')).toBeVisible();
+});
+
+test.describe('a game plan profile select on a touch phone', () => {
+  test.use({ hasTouch: true, isMobile: true });
+
+  test('can be tapped at 390x844, stays in its card, and is a 44px target', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await control(page, '/__plan-game-dev?mode=profiles');
+    await control(page, '/__plan-build-repo?name=pantry-pal');
+    await agreedPlan(page);
+    const build = page.locator('#plan-build');
+    await expect(build.locator('.plan-waves__mode')).toHaveText('GAME DEV');
+    const shared = card(page, 'shared-list');
+    const select = shared.locator('.plan-waves__profile-select');
+    await expect(select).toBeVisible();
+    const [cardBox, selectBox] = await Promise.all([shared.boundingBox(), select.boundingBox()]);
+    expect(selectBox!.height).toBeGreaterThanOrEqual(44);
+    expect(selectBox!.width).toBeLessThanOrEqual(cardBox!.width + 1);
+    // A real touch tap must hit the select, not the card's title overlay.
+    await select.tap();
+    await select.selectOption('quick');
+    await expect(select).toHaveValue('quick');
+    await expect(page.locator('#plan-waves-panel')).toHaveCount(0);
+    for (const selector of ['#plan-build .plan-waves__profile-select', '#plan-build .plan-waves__tick', '#plan-build .plan-waves__go']) {
+      const heights = await page.locator(selector).evaluateAll((nodes) => nodes.map((node) => node.getBoundingClientRect().height));
+      expect(heights.length, selector).toBeGreaterThan(0);
+      expect(heights.every((height) => height >= 44), selector).toBe(true);
+    }
+  });
+});
+
+test('a game plan whose Blueprint predates game mode shows GAME DEV and missing profiles before Approve', async ({ page }) => {
+  await control(page, '/__plan-game-dev?mode=missing');
+  await control(page, '/__plan-build-repo?name=pantry-pal');
+  await agreedPlan(page);
+  const build = page.locator('#plan-build');
+  await expect(build.locator('.plan-waves__mode')).toHaveText('GAME DEV');
+  await expect(build.locator('.plan-waves__profile-missing')).toHaveCount(5);
+  await expect(build.locator('.plan-waves__missing-profiles')).toContainText('no task profile');
+  await expect(build.locator('.plan-waves__go')).toHaveAttribute('aria-disabled', 'true');
+});

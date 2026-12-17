@@ -8,6 +8,10 @@ import { LaneWriterConflictError, RecordNotFound, creationContinuationJobRefusal
 import type { CompletionHandoffIntent } from '../ledger/obligations.js';
 import { isJobStatus, isJobTerminal } from '../ledger/states.js';
 import type { Role } from '../config.js';
+import {
+  JOB_TASK_PROFILE_EVENT, parseTaskProfileEvent, persistedTaskProfile, profileFromBriefing,
+  taskProfileEventPayload, TaskProfileError, type ResolvedTaskProfile,
+} from '../game-dev.js';
 import type { AgentHandle, NativeAgentTool, SpawnOptions } from '../runtime/types.js';
 import { requireSpawnCwd } from '../roles.js';
 import { renderLessonsSection } from '../lessons/references.js';
@@ -259,6 +263,12 @@ export interface DispatchServiceOptions {
    * split: the manager implementation is its own lane. */
   readonly worktrees: WorktreePort;
   readonly spawner: AgentSpawner;
+  /** Resolve a game-dev heist's task profile once at dispatch. Absent means
+   * game-dev profiles are unavailable and such a dispatch refuses loudly. */
+  readonly resolveTaskProfile?: (profileName: string) => ResolvedTaskProfile;
+  /** Explicit game-dev repository mode for the job's repository; absent
+   * means software, where a briefing that requests a profile is refused. */
+  readonly isGameRepo?: (repo: string) => boolean;
   /** Provider pacing: FIFO worker (minion turn) admission gate. Absent =
    * off; an unlimited or disabled gate admits immediately. */
   readonly workerGate?: PacingGate;
@@ -344,6 +354,8 @@ export function renderMinionBriefing(input: {
    *  nothing, and an unmodified tree is the expected result; artifact and
    *  investigation jobs hand back their artifacts without opening a PR. */
   deliverable?: JobDeliverable;
+  /** The resolved game-dev task profile for this job; absent for software jobs. */
+  taskProfile?: ResolvedTaskProfile;
   /** Issue #317: the preflight-verified review source, bound verbatim. */
   reviewSource?: ReviewSourceBinding;
   /** #636: a round after the first — the delta and the findings to re-check. */
@@ -365,6 +377,9 @@ export function renderMinionBriefing(input: {
     `Branch: ${input.branch} (worktree: ${input.worktreePath})`,
     `Base head at dispatch: ${input.sha}`,
     ...(input.agentId === undefined ? [] : [`Your agent id: ${input.agentId}`]),
+    ...(input.taskProfile === undefined
+      ? []
+      : [`Task profile: ${input.taskProfile.profile} (${input.taskProfile.runtime}, model ${input.taskProfile.model}, thinking ${input.taskProfile.thinkingLevel})`]),
     '',
     'BRIEFING:',
     input.briefing,
@@ -798,6 +813,44 @@ export class DispatchService {
     const targetRef = isReportKind ? input.targetRef?.trim() : undefined;
     const targetSha = isReportKind ? input.targetSha?.trim() : undefined;
     const repoName = input.repoPath.split('/').filter(Boolean).pop() ?? input.repoPath;
+    // Resolve a game plan heist's task profile before any job or lane effect;
+    // a creation continuation reuses the assignment recorded for the job.
+    const requestedProfile = profileFromBriefing(input.briefing);
+    let taskAssignment: ResolvedTaskProfile | null = null;
+    let taskProfileRecorded = false;
+    if (requestedProfile !== null && this.opts.isGameRepo?.(repoName) !== true) {
+      throw new TaskProfileError(
+        `job "${input.jobId}" carries task profile "${requestedProfile}", but repository "${repoName}" is not in game_dev.repos; task profiles are only for game-dev repositories`,
+        requestedProfile,
+      );
+    }
+    if (requestedProfile !== null) {
+      const recorded = input.creationContinuation === undefined ? null : persistedTaskProfile(this.opts.ledger, input.jobId);
+      if (recorded !== null) {
+        if (recorded.profile !== requestedProfile) {
+          throw new TaskProfileError(
+            `job "${input.jobId}" carries task profile "${requestedProfile}" but its recorded assignment is "${recorded.profile}"; re-dispatch the job instead of changing profiles in place`,
+            requestedProfile,
+          );
+        }
+        taskAssignment = recorded;
+        taskProfileRecorded = true;
+      } else {
+        if (this.opts.resolveTaskProfile === undefined) {
+          throw new TaskProfileError(
+            `job "${input.jobId}" carries task profile "${requestedProfile}", but this service cannot resolve task profiles`,
+            requestedProfile,
+          );
+        }
+        taskAssignment = this.opts.resolveTaskProfile(requestedProfile);
+        if (taskAssignment.profile !== requestedProfile) {
+          throw new TaskProfileError(
+            `job "${input.jobId}" carries task profile "${requestedProfile}", but the resolver returned "${taskAssignment.profile}"`,
+            requestedProfile,
+          );
+        }
+      }
+    }
     let preBootstrapPatch: LoadedPreBootstrapPatch | null = null;
     if (input.preBootstrapPatch !== undefined) {
       if (input.deliverable !== undefined && input.deliverable !== 'pr') {
@@ -1010,6 +1063,20 @@ export class DispatchService {
         : {}),
     });
 
+    if (taskAssignment !== null && !taskProfileRecorded) {
+      // The job's resolved profile is durable before any worktree or spawn:
+      // resume, retry and supervisor restarts reuse this exact assignment.
+      const recorded = this.opts.ledger.latestJobEvent(job.id, JOB_TASK_PROFILE_EVENT);
+      if (recorded === null) {
+        this.opts.ledger.appendCustomEvent({
+          kind: JOB_TASK_PROFILE_EVENT,
+          jobId: job.id,
+          payload: taskProfileEventPayload(taskAssignment),
+        });
+      } else {
+        taskAssignment = parseTaskProfileEvent(recorded.payload, job.id);
+      }
+    }
     if (input.briefingReview !== undefined) {
       // GH-505: the job records which review admitted it and which exact
       // briefing sha it received. A push-back dispatch carries no verdict
@@ -1265,6 +1332,12 @@ export class DispatchService {
         reviewRequestStage('worker-slot');
         handle = await this.opts.spawner('minion', {
           cwd,
+          ...(taskAssignment === null ? {} : {
+            runtimeId: taskAssignment.runtime,
+            model: taskAssignment.model,
+            thinkingLevel: taskAssignment.thinkingLevel,
+            taskProfile: taskAssignment.profile,
+          }),
           ...(input.reviewRequest !== undefined ? { residentAdmitted: () => reviewRequestStage('starting-reviewer') } : {}),
           ...(parentAgentId !== undefined ? { agentId: parentAgentId } : {}),
           ...(parentNativeTools.length > 0 ? { nativeTools: parentNativeTools } : {}),
@@ -1579,6 +1652,7 @@ export class DispatchService {
         worktreePath: worktree.path,
         sha: worktree.sha,
         briefing: firstTurn.briefing,
+        ...(taskAssignment === null ? {} : { taskProfile: taskAssignment }),
         ...(input.deliverable !== undefined ? { deliverable: input.deliverable } : {}),
         reviewRole,
         ...(input.readOnly === true ? { readOnly: true } : {}),

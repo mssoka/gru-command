@@ -84,6 +84,8 @@ export interface Heist {
   readonly dependencies: readonly Dependency[];
   readonly unresolvedQuestions: readonly string[];
   readonly splitMergeRationale: Statement;
+  /** Game-dev task profile for a plan heist (designer, engineer or quick). */
+  readonly profile?: string;
 }
 export interface Plan {
   readonly heists: readonly Heist[];

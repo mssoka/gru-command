@@ -144,6 +144,13 @@ this is routing compatibility, not an external BMAD dependency.
   only when a claims lens checked the fix commit, and names the lenses that did
   not see it (contract in
   [REVIEW-INPUTS.md](REVIEW-INPUTS.md#13-one-full-review-then-a-check-of-only-the-fixes-issue-703)).
+- Since `gru-command-workflows@14`, the package ships two game-dev
+  resources loaded only for repositories in explicit game-dev mode: the build
+  playbook (`skills/gc-build/game-dev.md`, appended to the session system
+  prompt of game build minions) and Margo's planning template
+  (`skills/gc-build/game-plan.md`, added to her turn prompt for a game plan).
+  Software repositories receive neither instruction. Both files are covered
+  by the same integrity manifest as the rest of this package.
 - Intake helpers, read by intake rather than rendered into a lane:
   `skills/gc-build/intake.md` (the planning contract) and, since
   `gru-command-workflows@3`, `skills/gc-build/slice.md` (#429).

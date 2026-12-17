@@ -677,6 +677,13 @@ one-line field (a requirement, a step's title) refuses line breaks too.
 
 ### The build plan
 
+In a game-dev repository (explicit `[game_dev] repos` in config), every build
+heist also carries a `profile` (`designer`, `engineer` or `quick`). The waves
+show each heist's profile and let the owner override it before approving the
+build; the chosen profile travels in the frozen briefing to the queued job,
+where its runtime/model/thinking are resolved once and reused on resume or
+retry. Software plans have no `profile` field and reject one.
+
 The Blueprint's last part, `build`, is the plan sliced into **heists**, the
 pieces minions build, one pull request each (#693 phase 3). Margo writes it
 when the requirements and how it works are clear enough to slice, at the

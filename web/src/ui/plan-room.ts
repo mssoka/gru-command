@@ -256,6 +256,7 @@ export class PlanRoomView {
   private readonly ownerMediaUrls = new Map<number, string>();
   private readonly scope: HTMLElement;
   private readonly docTitle: HTMLElement;
+  private readonly modeChip: HTMLElement;
   private readonly docBody: HTMLElement;
   private readonly blueprint: PlanBlueprintHost;
   /** The earlier revision the Blueprint page shows; null for the latest. */
@@ -545,9 +546,13 @@ export class PlanRoomView {
     const docHead = el('div', 'plan-pane__head');
     this.docTitle = el('span', 'lbl', 'Blueprint');
     this.docTitle.id = 'plan-doc-title';
+    this.modeChip = el('span', 'pp-chip plan-mode-chip', 'GAME DEV');
+    this.modeChip.hidden = true;
     this.challenge = new ChallengePanel();
     this.research = new ResearchPanel();
-    docHead.append(this.docTitle, this.challenge.head, this.research.head);
+    const docHeadline = el('span', 'plan-pane__title');
+    docHeadline.append(this.docTitle, this.modeChip);
+    docHead.append(docHeadline, this.challenge.head, this.research.head);
     this.docBody = el('div', 'plan-doc__body');
     this.docBody.id = 'plan-doc-body';
     // What the pointer or finger is on in the Blueprint stays where it is
@@ -1468,6 +1473,7 @@ export class PlanRoomView {
     const view = this.view;
     if (view === null) return;
     const archived = view.plan.status === 'archived';
+    this.modeChip.hidden = view.plan.gameDev !== true;
     this.scope.textContent = `This is ${PLANNER_NAME}'s conversation about ${view.plan.name} only. Factory alerts and the Gru chat stay in BUILD.`;
     this.composeInput.disabled = archived;
     this.composeAttach.disabled = archived || this.sending;

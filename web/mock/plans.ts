@@ -258,6 +258,14 @@ let failNext = false;
  * approval. */
 let buildRepo: string | null = null;
 let buildSize: 1 | 5 | 30 = 5;
+/** Game-dev mode for the mock (POST /__plan-game-dev): off, profiles on
+ * every heist, or a legacy game Blueprint whose heists have no profile. */
+let gameDevMode: 'off' | 'profiles' | 'missing' = 'off';
+const MOCK_GAME_PROFILES: NonNullable<PlanBuildJson['profiles']> = [
+  { profile: 'designer', runtime: 'claude-code', model: 'fable', thinkingLevel: 'default' },
+  { profile: 'engineer', runtime: 'claude-code', model: 'opus', thinkingLevel: 'default' },
+  { profile: 'quick', runtime: 'claude-code', model: 'sonnet', thinkingLevel: 'default' },
+];
 const buildStates = new Map<string, HeistState>();
 let refuseNext: string | null = null;
 /** New-repository mode (POST /__plan-new-repo): a plan without a repository
@@ -534,11 +542,33 @@ function currentDocument(entry: MockPlan): BlueprintDocument | null {
 
 /** Her write, through the real parser: a mock document that breaks a rule
  * fails as loudly as GC would refuse it. A keep whose words changed lapses. */
+function withMockGameProfiles(sent: unknown): unknown {
+  if (gameDevMode !== 'profiles' || typeof sent !== 'object' || sent === null) return sent;
+  const document = sent as Record<string, unknown>;
+  const build = document['build'];
+  if (typeof build !== 'object' || build === null || Array.isArray(build)) return sent;
+  const heists = (build as { readonly heists?: unknown }).heists;
+  if (!Array.isArray(heists)) return sent;
+  const profiles = ['designer', 'engineer', 'quick'] as const;
+  return {
+    ...document,
+    build: {
+      ...(build as Record<string, unknown>),
+      heists: heists.map((heist, index) => {
+        if (typeof heist !== 'object' || heist === null || Array.isArray(heist)) return heist;
+        const raw = heist as Record<string, unknown>;
+        return raw['profile'] === undefined ? { ...raw, profile: profiles[index % profiles.length]! } : raw;
+      }),
+    },
+  };
+}
+
 function writeBlueprint(entry: MockPlan, sent: unknown): void {
   let document: BlueprintDocument;
   try {
-    document = parseBlueprintDocument(sent, {
+    document = parseBlueprintDocument(withMockGameProfiles(sent), {
       previous: currentDocument(entry), cards: entry.questions,
+      gameDev: gameDevMode === 'profiles',
       setUpFirst: newRepo !== null && (entry.record.repo === null || (entry.repository?.created ?? null) !== null),
       pinPictures: (listed) => pinFigure(listed, entry.pictures.map((stored) => stored.picture)),
     });
@@ -1873,7 +1903,7 @@ async function handle(req: IncomingMessage, res: ServerResponse, url: URL): Prom
     planSeq += 1;
     const at = now();
     const id = `plan-${planSeq.toString(16).padStart(12, '0')}`;
-    const record: PlanRecordJson = { id, name, repo: typeof repo === 'string' ? repo : null, status: 'planning', blueprintRevision: 0, createdAt: at, updatedAt: at };
+    const record: PlanRecordJson = withGameMode({ id, name, repo: typeof repo === 'string' ? repo : null, status: 'planning', blueprintRevision: 0, createdAt: at, updatedAt: at });
     plans.set(id, { record, blueprint: null, revisions: [], marks: [], notes: [], notesAdded: 0, helpers: [], research: [], films: [], pictures: [], ownerMedia: new Map(), spotSeq: new Map(), sentPictureOrder: new Map(), questions: [], messages: [], partial: '', turnRead: null, knew: {}, streams: new Set(), approvals: [], handed: new Map(), bases: new Map(), copyFor: null, handedBy: new Map(), conflicts: new Map(), conflictHeld: new Map(), waitingConflicts: [] });
     json(res, 201, { plan: record });
     return;
@@ -1885,7 +1915,7 @@ async function handle(req: IncomingMessage, res: ServerResponse, url: URL): Prom
     if (reader !== null && reader !== 'planner') throw new Refusal(400, 'plan_invalid', '"for" names who reads the plan, and only "planner" is one: the planner\'s turn sends it');
     const waitingConflicts = entry.waitingConflicts.map((conflict) => ({ key: conflict.key, part: conflict.part, label: conflict.label, askedAt: conflict.askedAt }));
     const base = {
-      plan: entry.record, blueprint: entry.blueprint, questions: viewQuestions(entry), marks: entry.marks,
+      plan: withGameMode(entry.record), blueprint: entry.blueprint, questions: viewQuestions(entry), marks: entry.marks,
       ...(waitingConflicts.length === 0 ? {} : { waitingConflicts }),
       notes: reader === 'planner' ? entry.notes.filter((note) => note.status !== 'draft') : entry.notes,
       unreadableNotes: entry.unreadableNotes ?? 0, unreadableHelpers: entry.unreadableHelpers ?? 0,
@@ -2040,7 +2070,7 @@ async function handle(req: IncomingMessage, res: ServerResponse, url: URL): Prom
     }
     touch(entry);
     emit(entry, { type: 'plan' });
-    json(res, 200, { plan: entry.record });
+    json(res, 200, { plan: withGameMode(entry.record) });
     return;
   }
   if (part === 'assumptions' && key !== undefined && action === 'keep') {
@@ -2170,6 +2200,10 @@ const sha256 = (build: BuildPlan): string => createHash('sha256').update(JSON.st
 /** The repository a plan builds in: its own, or the one the test set. */
 function repoOf(entry: MockPlan): string | null {
   return entry.record.repo ?? buildRepo;
+}
+
+function withGameMode(record: PlanRecordJson): PlanRecordJson {
+  return gameDevMode === 'off' ? record : { ...record, gameDev: true };
 }
 
 const STARTED: ReadonlySet<HeistState> = new Set<HeistState>(['working', 'with-perkins', 'ready-to-merge', 'merging', 'merged']);
@@ -2592,6 +2626,7 @@ function heistViews(entry: MockPlan, doc: Doc): PlanBuildJson['heists'] {
     return {
       key: heist.key,
       title: heist.title,
+      ...(heist.profile === undefined ? {} : { profile: heist.profile }),
       handover,
       entry: handover === 'new' ? null : {
         id: was?.entryId ?? `entry-${heist.key}`,
@@ -2717,6 +2752,7 @@ function buildView(entry: MockPlan): PlanBuildJson {
     blueprintFile: { path: copyPath(entry), current: build !== null && entry.copyFor === sha256(build) },
     approvals: entry.approvals,
     ...(full === null ? {} : { status: buildStatus(entry, full) }),
+    ...(gameDevMode !== 'off' ? { gameDev: true as const, profiles: MOCK_GAME_PROFILES } : {}),
     newRepository: newRepo === null || (repoOf(entry) !== null && (entry.repository?.created ?? null) === null) ? null : repositoryOf(entry),
   };
 }
@@ -3079,7 +3115,7 @@ export function listPlanSummaries(): readonly PlanSummaryJson[] {
       const build = buildSummary(entry);
       const conflictChange = entry.blueprint?.format === 2 && entry.blueprint.document.shape === 'agreed' && build?.approvable === true ? conflictChangeOf(entry) : null;
       return {
-        ...entry.record,
+        ...withGameMode(entry.record),
         openQuestions: waiting.length,
         oldestWaitingAt: waiting.map((question) => question.askedAt).sort()[0] ?? null,
         shape: entry.blueprint?.format === 2 ? entry.blueprint.document.shape : null,
@@ -3332,6 +3368,13 @@ export function planControl(path: string, query: URLSearchParams = new URLSearch
     newRepo.taken.add(query.get('name') ?? '');
     return true;
 
+  }
+  if (path === '/__plan-game-dev') {
+    const mode = query.get('mode') ?? 'profiles';
+    if (mode !== 'off' && mode !== 'profiles' && mode !== 'missing') return false;
+    gameDevMode = mode;
+    for (const entry of plans.values()) emit(entry, { type: 'plan' });
+    return true;
   }
   if (path === '/__plan-build-repo') {
     buildRepo = query.get('name');
@@ -3800,6 +3843,7 @@ export function resetPlans(): void {
   failNext = false;
   buildRepo = null;
   buildSize = 5;
+  gameDevMode = 'off';
   buildStates.clear();
   refuseNext = null;
   buildHandovers.clear();

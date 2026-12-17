@@ -22,6 +22,7 @@ import {
   type PlanMessageAbout,
   type PlanPartAbout,
 } from '../plans/blueprint-doc.js';
+import { BUILD_HEIST_PROFILES } from '../plans/profile-names.js';
 import {
   PLAN_NOTE_CLOSINGS,
   PLAN_NOTE_EVENT_KINDS,
@@ -297,6 +298,8 @@ export interface PlanBuildApproval {
   readonly repo: string;
   /** The approval of this plan it follows, or null for the first. */
   readonly after: string | null;
+  /** Owner-chosen game-dev heist profiles, by heist key; absent when none. */
+  readonly profileOverrides?: Readonly<Record<string, string>>;
   readonly approvedAt: string;
 }
 
@@ -425,9 +428,23 @@ export function planBuildApprovalOf(payload: unknown, ts: string): PlanBuildAppr
   }
   const after = raw['after'];
   if (after !== null && (typeof after !== 'string' || after === '')) throw new Error('a plan.build-approved event has no after');
+  let profileOverrides: Readonly<Record<string, string>> | undefined;
+  if (raw['profileOverrides'] !== undefined) {
+    const value = raw['profileOverrides'];
+    if (typeof value !== 'object' || value === null || Array.isArray(value)) throw new Error('a plan.build-approved event has malformed profileOverrides');
+    const entries: Record<string, string> = {};
+    for (const [key, profile] of Object.entries(value as Record<string, unknown>)) {
+      if (key === '' || typeof profile !== 'string' || !(BUILD_HEIST_PROFILES as readonly string[]).includes(profile)) {
+        throw new Error('a plan.build-approved event has a malformed profileOverrides entry');
+      }
+      entries[key] = profile;
+    }
+    if (Object.keys(entries).length > 0) profileOverrides = entries;
+  }
   return {
     approvalId: text('approvalId'), planId: text('planId'), revision, sha256: text('sha256'),
-    selected: keys('selected'), moved: keys('moved'), cancelled: keys('cancelled'), blueprintFile: raw['blueprintFile'], repo: text('repo'), after, approvedAt: ts,
+    selected: keys('selected'), moved: keys('moved'), cancelled: keys('cancelled'), blueprintFile: raw['blueprintFile'], repo: text('repo'), after,
+    ...(profileOverrides === undefined ? {} : { profileOverrides }), approvedAt: ts,
   };
 }
 

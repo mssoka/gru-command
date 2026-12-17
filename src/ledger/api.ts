@@ -2620,6 +2620,22 @@ export class LedgerApi {
     return row === undefined ? null : this.eventFromRow(row);
   }
 
+  /** Each job's newest event of one kind, by job id, in one read per 500
+   * jobs. Jobs without that kind are absent. */
+  latestJobEventsOfKind(kind: string, jobIds: readonly string[]): ReadonlyMap<string, EventRecord> {
+    const events = new Map<string, EventRecord>();
+    for (const chunk of idChunks(jobIds)) {
+      const rows = this.db.prepare(
+        `SELECT e.* FROM events e JOIN (SELECT job_id, MAX(seq) AS seq FROM events WHERE kind = ? AND job_id IN (${chunk.map(() => '?').join(', ')}) GROUP BY job_id) newest ON newest.seq = e.seq`,
+      ).all(kind, ...chunk) as Row[];
+      for (const row of rows) {
+        const event = this.eventFromRow(row);
+        if (event.jobId !== null) events.set(event.jobId, event);
+      }
+    }
+    return events;
+  }
+
   /** Job events restricted to an explicit kind set (newest first). The
    * exclusive sequence cursor permits complete walks without an arbitrary
    * newest-N history cutoff. */
@@ -15122,7 +15138,7 @@ export class LedgerApi {
    * again is a no-op. A keep whose assumption this revision rewords or
    * leaves out lapses with it.
    */
-  recordPlanBlueprint(id: string, value: unknown, now = nowIso()): PlanBlueprint {
+  recordPlanBlueprint(id: string, value: unknown, now = nowIso(), context: { readonly gameDev?: boolean } = {}): PlanBlueprint {
     return this.transaction(() => {
       const plan = this.requireOpenPlan(id);
       const raw = blueprintWriteDocument(value);
@@ -15134,6 +15150,7 @@ export class LedgerApi {
           cards: selectQuestions(this.db, id),
           openNotes: this.planNotes(id).filter((note) => note.status === 'sent').map((note) => note.id),
           setUpFirst: this.planSetUp(id).needed,
+          gameDev: context.gameDev === true,
           pinPictures: (listed) => pinFigure(listed, this.planPictures(id)),
         });
       } catch (error) {
@@ -15918,6 +15935,7 @@ export class LedgerApi {
       const payload = {
         approvalId: input.approvalId, planId: input.planId, revision: input.revision, sha256: input.sha256,
         selected: [...input.selected], moved: [...input.moved], cancelled: [...input.cancelled], blueprintFile: input.blueprintFile, repo: input.repo, after: input.after,
+        ...(input.profileOverrides === undefined ? {} : { profileOverrides: { ...input.profileOverrides } }),
         handOvers: input.handOvers.map((item) => ({ key: item.key, title: item.title, entryId: item.entryId, identity: item.identity, prerequisites: [...item.prerequisites], ...(item.takeOut === true ? { takeOut: true } : {}), approvalId: item.approvalId })),
       };
       planHandOversOf(payload);

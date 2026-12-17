@@ -2,6 +2,7 @@ import { canonical, digest, IntakeError, type Capture, type Heist, type Plan, ty
 import { MANIFEST_RECLAIM_RULE, MANIFEST_SETUP_RULE } from '../onboarding/briefing.js';
 import { MANIFEST_PATH } from '../worktrees/manifest-path.js';
 import { BLUEPRINT_SECTION_KEYS, blueprintMarkdown, describeCardAnswer, type BlueprintCard, type BlueprintDocument, type BlueprintSectionKey, type BuildHeist } from './blueprint-doc.js';
+import type { BuildHeistProfileName } from './profile-names.js';
 import { BLUEPRINT_FILE_HEIST, BLUEPRINT_FILE_TITLE, takeOutHeistId, takenOutKey, type BuildHeistChange } from './build-status-types.js';
 export { BLUEPRINT_FILE_HEIST, BLUEPRINT_FILE_TITLE, TAKE_OUT_HEIST_PREFIX, takenOutKey, takeOutHeistId } from './build-status-types.js';
 import { findPicture, pictureWords, type PlanPictureWords } from './pictures.js';
@@ -90,6 +91,21 @@ export interface PlanBuildSource {
  * or it was dropped (cancelled before it started, its job discarded, or
  * closed without a merge). */
 export type PlanSetUpBefore = 'failed' | 'dropped';
+
+/** The version with owner-chosen heist profile overrides applied: the
+ * hand-off and status compare the profiles actually approved. Pure. */
+export function applyHeistProfiles(
+  source: PlanBuildSource,
+  overrides: Readonly<Record<string, BuildHeistProfileName>>,
+): PlanBuildSource {
+  const keys = Object.keys(overrides);
+  if (keys.length === 0 || source.document.build === null) return source;
+  const heists = source.document.build.heists.map((heist) => {
+    const profile = overrides[heist.key];
+    return profile === undefined ? heist : { ...heist, profile };
+  });
+  return { ...source, document: { ...source.document, build: { ...source.document.build, heists } } };
+}
 
 /** Whether a plan's next version starts by setting its repository up. */
 export interface PlanSetUp {
@@ -309,6 +325,7 @@ export function planBuildIntakePlan(source: PlanBuildSource, capture: Capture, t
       })),
       unresolvedQuestions: [],
       splitMergeRationale: gc('One heist of the build plan the owner agreed with the planner: one pull request\'s worth, useful and checkable on its own.'),
+      ...(heist.profile === undefined ? {} : { profile: heist.profile }),
     };
   });
   // GC's own words, traced to nothing: the Blueprint reaches the minion once,

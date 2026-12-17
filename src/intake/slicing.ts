@@ -173,7 +173,7 @@ export class IntakeSlicingService {
     if (this.options.ledger.getApprovedIntakeReview(proposal.repoPath, proposal.intakeId, proposal.revisionId) !== null && !landed()) throw new IntakeError('intake_slicing_approved', 'The sliced revision gained accepted work after its planning minion was commissioned; a sliced plan of it would plan that work twice', 409);
     if (this.options.ledger.getJob(jobId) === null) throw new IntakeError('intake_slicing_not_commissioned', `No planning minion was commissioned for revision ${proposal.revisionId}; commission one with POST /api/intake/slice`, 409);
     const plan = slicingPlan(raw['breakdown'], proposal);
-    validatePlan(plan, proposal);
+    validatePlan(plan, proposal, { gameDev: this.options.intake.isGameRepo(proposal.repoPath) });
     // revise() records its request before the proposal's output bound, so the
     // exact proposal it would publish is bounded here, leaving an oversized
     // plan's result request unwritten.

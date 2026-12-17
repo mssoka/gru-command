@@ -1315,3 +1315,178 @@ describe('keeping Approve under the pointer', () => {
     }
   });
 });
+
+describe('GAME DEV profile controls', () => {
+  const gameDoc: BlueprintDocument = {
+    ...agreed,
+    build: {
+      heists: agreed.build!.heists.map((heist) => ({
+        ...heist,
+        profile: heist.key === 'shared-list' ? 'designer' : heist.key === 'offline-ticks' ? 'quick' : 'engineer',
+      })),
+    },
+  };
+  const profiles = [
+    { profile: 'designer', runtime: 'pi' as const, model: 'astern/astra', thinkingLevel: 'high' },
+    { profile: 'engineer', runtime: 'claude-code' as const, model: 'opus', thinkingLevel: 'default' },
+    { profile: 'quick', runtime: 'claude-code' as const, model: 'sonnet', thinkingLevel: 'default' },
+  ];
+  const gameView = (): PlanBuildJson => {
+    const base = buildView();
+    return {
+      ...base,
+      gameDev: true,
+      profiles,
+      heists: base.heists.map((heist) => ({
+        ...heist,
+        profile: gameDoc.build!.heists.find((entry) => entry.key === heist.key)!.profile!,
+      })),
+    };
+  };
+
+  it('marks the waves GAME DEV, shows each heist profile, and lets the owner override one before approving', async () => {
+    const r = rig();
+    r.draw({ plan: { ...plan, gameDev: true }, blueprint: revision(3, gameDoc), build: gameView() });
+    expect(r.text('.plan-waves__mode')).toEqual(['GAME DEV']);
+    const shared = r.$('.plan-waves__card[data-key="shared-list"]');
+    const select = shared.querySelector<HTMLSelectElement>('.plan-waves__profile-select')!;
+    expect(select.value).toBe('designer');
+    expect([...select.options].map((option) => [option.value, option.textContent])).toEqual([
+      ['designer', 'designer · pi/astern/astra'],
+      ['engineer', 'engineer · claude-code/opus'],
+      ['quick', 'quick · claude-code/sonnet'],
+    ]);
+    expect(r.$<HTMLSelectElement>('.plan-waves__card[data-key="offline-ticks"] .plan-waves__profile-select').value).toBe('quick');
+    select.value = 'engineer';
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+    expect(r.$<HTMLSelectElement>('.plan-waves__card[data-key="shared-list"] .plan-waves__profile-select').value).toBe('engineer');
+    r.$('.plan-waves__go').click();
+    await r.settle();
+    expect(r.actions.approveBuild).toHaveBeenCalledWith({
+      revision: 3, sha256: 'a'.repeat(64), selected: KEYS, blueprintFile: true,
+      profiles: { 'shared-list': 'engineer' },
+    });
+  });
+
+  it('shows the effective profile read-only once the heists are handed over', () => {
+    const r = rig();
+    r.draw({
+      plan: { ...plan, gameDev: true },
+      blueprint: revision(3, gameDoc),
+      build: {
+        ...gameView(),
+        heists: buildView({}, handedAll).heists.map((heist) => ({
+          ...heist,
+          profile: gameDoc.build!.heists.find((entry) => entry.key === heist.key)!.profile!,
+        })),
+      },
+    });
+    expect(r.$$('.plan-waves__profile-select')).toHaveLength(0);
+    expect(r.text('.plan-waves__profile-chip')).toEqual([
+      'Profile: designer · pi/astern/astra',
+      'Profile: engineer · claude-code/opus',
+      'Profile: engineer · claude-code/opus',
+      'Profile: engineer · claude-code/opus',
+      'Profile: quick · claude-code/sonnet',
+    ]);
+  });
+
+  it('reverts a saved override to the Blueprint profile and sends no key for it', async () => {
+    const r = rig();
+    const saved = buildView();
+    r.draw({
+      plan: { ...plan, gameDev: true },
+      blueprint: revision(3, gameDoc),
+      build: {
+        ...gameView(),
+        heists: saved.heists.map((heist) => ({
+          ...heist,
+          profile: heist.key === 'shared-list' ? 'quick' : gameDoc.build!.heists.find((entry) => entry.key === heist.key)!.profile!,
+        })),
+      },
+    });
+    const select = r.$<HTMLSelectElement>('.plan-waves__card[data-key="shared-list"] .plan-waves__profile-select');
+    expect(select.value).toBe('quick');
+    select.value = 'designer';
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+    expect(r.$<HTMLSelectElement>('.plan-waves__card[data-key="shared-list"] .plan-waves__profile-select').value).toBe('designer');
+    r.$('.plan-waves__go').click();
+    await r.settle();
+    expect(r.actions.approveBuild).toHaveBeenCalledWith(expect.objectContaining({ profiles: {} }));
+  });
+
+  it('sends overrides only for heists handed over in this approval', async () => {
+    const r = rig();
+    r.draw({ plan: { ...plan, gameDev: true }, blueprint: revision(3, gameDoc), build: gameView() });
+    const offline = r.$<HTMLSelectElement>('.plan-waves__card[data-key="offline-ticks"] .plan-waves__profile-select');
+    offline.value = 'engineer';
+    offline.dispatchEvent(new Event('change', { bubbles: true }));
+    r.$<HTMLInputElement>('.plan-waves__card[data-key="offline-ticks"] .plan-waves__tick-box').checked = false;
+    r.$<HTMLInputElement>('.plan-waves__card[data-key="offline-ticks"] .plan-waves__tick-box').dispatchEvent(new Event('change', { bubbles: true }));
+    r.$('.plan-waves__go').click();
+    await r.settle();
+    expect(r.actions.approveBuild).toHaveBeenCalledWith(expect.objectContaining({ profiles: {} }));
+  });
+
+  it('shows an older Blueprint revision\'s own profile, not the latest build view\'s override', () => {
+    const r = rig();
+    r.draw({
+      plan: { ...plan, gameDev: true },
+      blueprint: revision(3, gameDoc),
+      latest: 4,
+      build: {
+        ...gameView(),
+        revision: 4,
+        heists: buildView().heists.map((heist) => ({
+          ...heist,
+          profile: heist.key === 'shared-list' ? 'quick' : gameDoc.build!.heists.find((entry) => entry.key === heist.key)!.profile!,
+        })),
+      },
+    });
+    expect(r.$$('.plan-waves__profile-select')).toHaveLength(0);
+    expect(r.text('.plan-waves__profile-chip')[0]).toBe('Profile: designer · pi/astern/astra');
+  });
+
+  it('clears a kept profile choice when Margo rewrites the heist, with a no-longer-holds line', async () => {
+    const r = rig();
+    r.draw({ plan: { ...plan, gameDev: true }, blueprint: revision(3, gameDoc), build: gameView() });
+    const select = r.$<HTMLSelectElement>('.plan-waves__card[data-key="shared-list"] .plan-waves__profile-select');
+    select.value = 'engineer';
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+    const next: BlueprintDocument = {
+      ...gameDoc,
+      build: {
+        heists: gameDoc.build!.heists.map((heist) => heist.key === 'shared-list' ? { ...heist, goal: 'A changed goal.' } : heist),
+      },
+    };
+    r.draw({ plan: { ...plan, gameDev: true }, blueprint: revision(4, next), build: { ...gameView(), revision: 4 } });
+    expect(r.$<HTMLSelectElement>('.plan-waves__card[data-key="shared-list"] .plan-waves__profile-select').value).toBe('designer');
+    expect(r.text('.plan-waves__left li').join(' ')).toContain('no longer holds');
+    r.$('.plan-waves__go').click();
+    await r.settle();
+    expect(r.actions.approveBuild).toHaveBeenCalledWith(expect.objectContaining({ profiles: {} }));
+  });
+
+  it('shows GAME DEV and the missing-profile state on a game plan whose Blueprint predates game mode', () => {
+    const r = rig();
+    r.draw({
+      plan: { ...plan, gameDev: true },
+      blueprint: revision(3, agreed),
+      build: { ...buildView(), gameDev: true, profiles },
+    });
+    expect(r.text('.plan-waves__mode')).toEqual(['GAME DEV']);
+    expect(r.$$('.plan-waves__profile-missing')).toHaveLength(5);
+    expect(r.text('.plan-waves__missing-profiles')[0]).toContain('no task profile');
+    expect(r.$('.plan-waves__go').getAttribute('aria-disabled')).toBe('true');
+    expect(r.$$('.plan-waves__profile-select')).toHaveLength(0);
+  });
+
+  it('leaves a software plan waves without any GAME DEV or profile wrapper', () => {
+    const r = rig();
+    r.draw();
+    expect(r.$$('.plan-waves__mode')).toHaveLength(0);
+    expect(r.$$('.plan-waves__profile')).toHaveLength(0);
+    expect(r.$$('.plan-waves__profile-select')).toHaveLength(0);
+    expect(r.$$('.plan-waves__profile-missing')).toHaveLength(0);
+  });
+});

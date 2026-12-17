@@ -67,6 +67,8 @@ export interface HandedOverHeist {
   readonly key: string;
   /** Its title and requirements as it was handed over. */
   readonly title: string;
+  /** The game-dev task profile it was handed over with, when any. */
+  readonly profile?: string;
   readonly covers: readonly string[];
   /** The pipeline entry (and job) id; null when its record cannot be read
    * (`unreadable` says why). */

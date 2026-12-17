@@ -1873,7 +1873,14 @@ export class BoardView {
       chip.append(el('span', 'board-plan__sr', `, ${step.word}`));
       stages.append(chip);
     }
-    row.append(name, stages);
+    if (plan.gameDev === true) {
+      const lead = el('div', 'board-plan__lead');
+      lead.append(name, el('span', 'pp-chip board-plan__mode', 'GAME DEV'));
+      row.append(lead);
+    } else {
+      row.append(name);
+    }
+    row.append(stages);
     // A heist that waits for the owner's merge (#693 phase 3): said in
     // green, the colour of a pull request ready to merge; beside it, in
     // coral, the heists that stopped or are held.
@@ -3030,6 +3037,11 @@ export class BoardView {
 
     const meta = el('div', 'board-job__meta lbl');
     if (!child) meta.append(el('span', 'board-job__repo', `📦 ${job.repo}`));
+    if (job.gameDev === true) meta.append(el('span', 'pp-chip board-job__game', 'GAME DEV'));
+    const profileWords = job.taskProfile !== undefined
+      ? `${job.taskProfile.profile} · ${job.taskProfile.runtime}/${job.taskProfile.model}`
+      : job.profile ?? null;
+    if (profileWords !== null) meta.append(el('span', 'board-job__profile', `Profile: ${profileWords}`));
     // A heist of a plan names it (#693 phase 3), and opens it in the Plan room.
     const plan = job.plan ?? null;
     if (plan !== null) {
