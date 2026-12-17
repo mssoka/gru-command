@@ -1,0 +1,75 @@
+{
+  "version": 1,
+  "fallbackArea": { "id": "other", "label": "Other changes" },
+  "areas": [
+    {
+      "id": "sim-logic",
+      "label": "Simulation and logic",
+      "paths": ["src/sim/**", "src/game/**", "src/logic/**", "src/core/**", "game/**", "sim/**"]
+    },
+    {
+      "id": "input",
+      "label": "Input",
+      "paths": ["src/input/**", "src/controls/**", "input/**", "controls/**"]
+    },
+    {
+      "id": "saves-state",
+      "label": "Saves and state",
+      "paths": ["src/save/**", "src/saves/**", "src/state/**", "save/**", "saves/**", "**/*save*", "**/*state*"]
+    },
+    {
+      "id": "ui-frames",
+      "label": "UI and frames",
+      "paths": ["web/src/**", "ui/**", "src/ui/**", "assets/**", "art/**", "sprites/**", "textures/**", "shaders/**", "**/*.glsl", "**/*.wgsl"]
+    },
+    {
+      "id": "audio",
+      "label": "Audio",
+      "paths": ["audio/**", "sound/**", "music/**", "src/audio/**", "src/sound/**", "**/*.ogg", "**/*.wav", "**/*.mp3"]
+    },
+    {
+      "id": "balance-config",
+      "label": "Balance and config",
+      "paths": ["config/**", "data/**", "balance/**", "content/**", "**/*.json", "**/*.toml"]
+    },
+    {
+      "id": "text",
+      "label": "Text",
+      "paths": ["locales/**", "i18n/**", "**/*.po", "**/*.csv", "docs/**", "**/*.md"]
+    }
+  ],
+  "items": [
+    {
+      "id": "gc-full-check",
+      "label": "The repository's full check (verify or CI) binds this head",
+      "required": true,
+      "ownerOnly": false,
+      "evidence": "ci",
+      "areas": ["*"]
+    },
+    {
+      "id": "gc-look-frames",
+      "label": "Look at real frames (desktop + Steam Deck)",
+      "required": true,
+      "ownerOnly": true,
+      "evidence": "note",
+      "areas": ["sim-logic", "input", "saves-state", "ui-frames", "balance-config", "text"]
+    },
+    {
+      "id": "gc-playtest-feel",
+      "label": "Playtest feel",
+      "required": true,
+      "ownerOnly": true,
+      "evidence": "note",
+      "areas": ["sim-logic", "input", "saves-state", "balance-config"]
+    },
+    {
+      "id": "gc-listen",
+      "label": "Listen",
+      "required": true,
+      "ownerOnly": true,
+      "evidence": "note",
+      "areas": ["audio"]
+    }
+  ]
+}

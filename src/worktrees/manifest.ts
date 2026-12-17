@@ -336,6 +336,128 @@ export function captureBaseUrl(capture: ManifestCapture): string {
   return 'http://127.0.0.1:{port}';
 }
 
+/** One repository-configured game test check ([[test_check]], issue #746).
+ * Evidence is one of `verify:<scope>`, `ci`, `capture`, `link` or `note`. */
+export interface ManifestTestCheck {
+  readonly id: string;
+  readonly label: string;
+  /** Repository-relative globs, normalized like [capture] paths. */
+  readonly paths: readonly string[];
+  readonly required: boolean;
+  readonly ownerOnly: boolean;
+  readonly evidence: string;
+  /** The verify scope of `verify:<scope>` evidence, when that kind. */
+  readonly verifyScope?: string;
+}
+
+/** A `[[test_check]]` table that cannot be used, named by its item and key. */
+export class GameChecklistConfigError extends Error {
+  constructor(readonly source: string, readonly key: string, reason: string) {
+    super(`worktree manifest ${source} ${key} ${reason}`);
+    this.name = 'GameChecklistConfigError';
+  }
+}
+
+export const GAME_TEST_CHECK_MAX = 64;
+export const GAME_TEST_CHECK_ID = /^[a-z0-9][a-z0-9-]{0,31}$/u;
+export const GAME_TEST_CHECK_PATH_MAX = 16;
+const GAME_TEST_CHECK_KEYS = ['id', 'label', 'paths', 'required', 'owner_only', 'evidence'] as const;
+
+function parseTestChecks(raw: unknown, source: string): readonly ManifestTestCheck[] {
+  if (!Array.isArray(raw)) {
+    throw new GameChecklistConfigError(source, 'test_check', 'must be an array of tables ([[test_check]] with id, label, paths and evidence)');
+  }
+  if (raw.length > GAME_TEST_CHECK_MAX) {
+    throw new GameChecklistConfigError(source, 'test_check', `may list at most ${GAME_TEST_CHECK_MAX} items (got ${raw.length})`);
+  }
+  const items: ManifestTestCheck[] = [];
+  const ids = new Map<string, number>();
+  for (const [index, entry] of raw.entries()) {
+    const prefix = `test_check[${index}]`;
+    if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) {
+      throw new GameChecklistConfigError(source, prefix, 'must be a table');
+    }
+    const table = entry as Record<string, unknown>;
+    for (const key of Object.keys(table)) {
+      if (!(GAME_TEST_CHECK_KEYS as readonly string[]).includes(key)) {
+        throw new GameChecklistConfigError(source, `${prefix}.${key}`, `is unknown (valid: ${GAME_TEST_CHECK_KEYS.join(', ')})`);
+      }
+    }
+    const id = table['id'];
+    if (typeof id !== 'string' || !GAME_TEST_CHECK_ID.test(id)) {
+      throw new GameChecklistConfigError(source, `${prefix}.id`, `must be a lowercase slug (a-z, 0-9, -, 1-32 chars), got: ${JSON.stringify(id)}`);
+    }
+    const earlier = ids.get(id);
+    if (earlier !== undefined) {
+      throw new GameChecklistConfigError(source, `${prefix}.id`, `duplicates test_check[${earlier}].id (${JSON.stringify(id)})`);
+    }
+    ids.set(id, index);
+    const rawLabel = table['label'];
+    if (typeof rawLabel !== 'string' || rawLabel.trim() === '' || [...rawLabel.trim()].length > 120 || /\p{Cc}/u.test(rawLabel)) {
+      throw new GameChecklistConfigError(source, `${prefix}.label`, 'must be 1-120 characters on one line');
+    }
+    const label = rawLabel.trim();
+    const rawPaths = table['paths'];
+    if (!Array.isArray(rawPaths) || rawPaths.length === 0 || rawPaths.length > GAME_TEST_CHECK_PATH_MAX) {
+      throw new GameChecklistConfigError(source, `${prefix}.paths`, `must be an array of 1-${GAME_TEST_CHECK_PATH_MAX} repository-relative globs`);
+    }
+    const paths: string[] = [];
+    for (const [pathIndex, value] of rawPaths.entries()) {
+      if (typeof value !== 'string') {
+        throw new GameChecklistConfigError(source, `${prefix}.paths[${pathIndex}]`, `must be a string, got: ${JSON.stringify(value)}`);
+      }
+      let pattern: string;
+      try {
+        pattern = compileCaptureGlob(value).pattern;
+      } catch (error) {
+        if (error instanceof CaptureGlobError) {
+          throw new GameChecklistConfigError(source, `${prefix}.paths[${pathIndex}]`, error.message.replace(/^capture path glob/u, 'glob'));
+        }
+        throw error;
+      }
+      const duplicate = paths.indexOf(pattern);
+      if (duplicate !== -1) {
+        throw new GameChecklistConfigError(source, `${prefix}.paths[${pathIndex}]`, `duplicates paths[${duplicate}] (${JSON.stringify(pattern)})`);
+      }
+      paths.push(pattern);
+    }
+    if (paths.every((pattern) => pattern.startsWith('!'))) {
+      throw new GameChecklistConfigError(source, `${prefix}.paths`, 'lists only exclusions (! entries), so nothing could match this check: add the globs that do');
+    }
+    const required = table['required'] ?? true;
+    if (typeof required !== 'boolean') {
+      throw new GameChecklistConfigError(source, `${prefix}.required`, `must be true or false, got: ${JSON.stringify(required)}`);
+    }
+    const ownerOnly = table['owner_only'] ?? false;
+    if (typeof ownerOnly !== 'boolean') {
+      throw new GameChecklistConfigError(source, `${prefix}.owner_only`, `must be true or false, got: ${JSON.stringify(ownerOnly)}`);
+    }
+    const evidenceRaw = table['evidence'];
+    if (typeof evidenceRaw !== 'string' || evidenceRaw.trim() === '') {
+      throw new GameChecklistConfigError(source, `${prefix}.evidence`, 'must be one of verify:<scope>, ci, capture, link or note');
+    }
+    const evidence = evidenceRaw.trim();
+    let verifyScope: string | undefined;
+    if (evidence.startsWith('verify:')) {
+      const scope = evidence.slice('verify:'.length);
+      if (!VERIFY_SCOPE_NAME.test(scope)) {
+        throw new GameChecklistConfigError(source, `${prefix}.evidence`, `verify scope "${scope}" must be a lowercase identifier (a-z, 0-9, _, -, ≤32 chars)`);
+      }
+      if (isReservedVerifyScope(scope)) {
+        throw new GameChecklistConfigError(source, `${prefix}.evidence`, `verify scope "${scope}" is reserved for ${RESERVED_SCOPE_OWNERS[scope] ?? 'GC'}; name another scope`);
+      }
+      verifyScope = scope;
+    } else if (!['ci', 'capture', 'link', 'note'].includes(evidence)) {
+      throw new GameChecklistConfigError(source, `${prefix}.evidence`, `must be one of verify:<scope>, ci, capture, link or note, got: ${JSON.stringify(evidence)}`);
+    }
+    if (ownerOnly && verifyScope !== undefined) {
+      throw new GameChecklistConfigError(source, `${prefix}.evidence`, 'owner_only items cannot require verify evidence: an agent cannot tick an owner check');
+    }
+    items.push({ id, label, paths, required, ownerOnly, evidence, ...(verifyScope === undefined ? {} : { verifyScope }) });
+  }
+  return items;
+}
+
 export interface WorktreeManifest {
   readonly links: readonly ManifestLink[];
   readonly copies: readonly ManifestCopy[];
@@ -345,6 +467,8 @@ export interface WorktreeManifest {
   readonly gate: ManifestGate;
   /** The review coverage carry (#644); the defaults when it declares no `[review]`. */
   readonly review: ManifestReview;
+  /** Game test checks ([[test_check]], issue #746); absent means none configured. */
+  readonly testChecks?: readonly ManifestTestCheck[];
   /** Per-repository raid opt-out (#351); absent means the instance setting decides. */
   readonly vector?: { readonly enabled: boolean };
   /** PR media capture (docs/PR-MEDIA.md); absent = nothing owes media and GC films nothing. */
@@ -387,8 +511,8 @@ export function parseWorktreeManifest(text: string, source = MANIFEST_PATH): Wor
     throw new Error(`worktree manifest ${source} is not valid TOML: ${String(error)}`);
   }
   for (const key of Object.keys(raw)) {
-    if (!['link', 'copy', 'setup', 'verify', 'vector', 'reclaim', 'capture', 'gate', 'review'].includes(key)) {
-      throw new Error(`worktree manifest ${source} has unknown key "${key}" (valid: link, copy, setup, verify, vector, reclaim, capture, gate, review)`);
+    if (!['link', 'copy', 'setup', 'verify', 'vector', 'reclaim', 'capture', 'gate', 'review', 'test_check'].includes(key)) {
+      throw new Error(`worktree manifest ${source} has unknown key "${key}" (valid: link, copy, setup, verify, vector, reclaim, capture, gate, review, test_check)`);
     }
   }
 
@@ -501,6 +625,7 @@ export function parseWorktreeManifest(text: string, source = MANIFEST_PATH): Wor
 
   const capture = raw['capture'] === undefined ? undefined : parseCapture(raw['capture'], source);
   const review = raw['review'] === undefined ? DEFAULT_MANIFEST_REVIEW : parseReview(raw['review'], source);
+  const testChecks = raw['test_check'] === undefined ? undefined : parseTestChecks(raw['test_check'], source);
 
   // Distinguish actual comment markers from the same text inside a user's
   // multiline setup string. Removing a comment cannot alter parsed TOML.
@@ -518,6 +643,7 @@ export function parseWorktreeManifest(text: string, source = MANIFEST_PATH): Wor
     ...(vector === undefined ? {} : { vector }),
     ...(reclaim === undefined ? {} : { reclaim }),
     ...(capture === undefined ? {} : { capture }),
+    ...(testChecks === undefined ? {} : { testChecks }),
     ...(retired ? { retiredGcBmadBootstrap: true as const } : {}),
   };
 }

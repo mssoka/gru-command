@@ -6,7 +6,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, statSync, writeFileSync, type Stats } from 'node:fs';
 import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import type { LogLevel } from '../logger.js';
-import { DEFAULT_REVIEW_CHILDREN } from '../config.js';
+import { DEFAULT_REVIEW_CHILDREN, type RepoMode, type RuntimeId } from '../config.js';
 import type { JobStatus, LedgerApi, OnboardingProofDebt, RoundRecord, RoundVerdict } from '../ledger/api.js';
 import { NoSpawnProofRefusedError, requireSafeRecordId } from '../ledger/api.js';
 import { isJobTerminal, isRoundTerminal } from '../ledger/states.js';
@@ -38,11 +38,12 @@ import { decisionHold, deliveredPrRegisterHold } from './silas-autopilot.js';
 import type { CanonicalReviewVerdict, VerifiedFinding } from './perkins-review/types.js';
 import { PerkinsWholeReview, verifiedSpecialistCheckpointResults, type PerkinsWholeResult, type RoundBudgetRefusal } from './perkins-review/whole.js';
 import { publicRecoveryModelIdentity } from '../runtime/review-model-identity.js';
-import { loadPerkinsPolicy, type PerkinsLens, type PerkinsPolicy } from './perkins-review/policy.js';
+import { loadPerkinsPolicy, lensesForMode, type PerkinsLens, type PerkinsPolicy } from './perkins-review/policy.js';
 import { planPerkinsReviewScope, validateRetainedReviewLinkage, type PriorAcceptanceBinding, type PriorNativeReceipt } from './perkins-review/convergence.js';
 import {
   freezeReviewInputs,
   compatibleReviewIdentity,
+  assertFrozenModePackStable,
   proveRecoveredBaseMergeability,
   refMovedSinceFreeze,
   probeAdvertisedTipMovementAsync,
@@ -59,6 +60,8 @@ import {
   FROZEN_SPEC_MAX_BYTES,
   type DiffHiddenText,
   type FreezeReviewInput,
+  type FrozenLensModel,
+  type FrozenLensPack,
   type FrozenReview,
 } from './perkins-review/artifacts.js';
 import { reviewDiffArgv, reviewDiffEnv } from '../git-env.js';
@@ -93,6 +96,17 @@ import { JOB_VERIFY_SCOPES_EVIDENCE_MAX_BYTES, JOB_VERIFY_SCOPES_OMITTED_NOTICE,
 import { readGitHubCommitStatusCount } from './review-source.js';
 import { evidenceRequestFingerprint, type ReviewEvidenceRequest } from '../review-inputs/evidence.js';
 import { parseGitHubPrUrl } from './github-poll.js';
+import {
+  JOB_TEST_CHECKLIST_EVENT,
+  JOB_TEST_CHECKLIST_EVIDENCE_EVENT,
+  JOB_TEST_CHECKLIST_WAIVER_EVENT,
+  checklistEventSetFromRecords,
+  deriveFrozenChecklist,
+  evaluateChecklist,
+  parseChecklistEvent,
+  plannedChecklistSeed,
+  type TestChecklistPayload,
+} from '../game/checklist.js';
 import { appendOnboardingProof, renderOnboardingProofEvidence } from '../onboarding/proof.js';
 import { REDACTION_PLACEHOLDER, redactReviewForPublication } from '../redaction.js';
 import {
@@ -110,6 +124,7 @@ import {
   type FallbackFinding,
   type RepoRemote,
   type ReviewCapabilityFailure,
+  type ReviewLensModelProof,
   type ReviewPreflightResult,
 } from './review-path.js';
 import {
@@ -124,6 +139,55 @@ import {
   type PrHeadProbe,
 } from './perkins-review/fresh-head.js';
 import { recordGitLabMrRead, type GitLabMrFetch } from './perkins-review/gitlab-mr-read.js';
+
+function lensModelSettingsHash(model: ReviewLensModelProof['model'], thinkingLevel: string): string {
+  return createHash('sha256').update(JSON.stringify({
+    model: model.settings.model ?? null,
+    thinkingLevel,
+    routingSha256: model.routingSha256 ?? null,
+  })).digest('hex');
+}
+
+function frozenLensModelsFrom(proofs: readonly ReviewLensModelProof[]): readonly FrozenLensModel[] {
+  return [...proofs]
+    .sort((left, right) => (left.lens === right.lens ? 0 : left.lens === null ? -1 : right.lens === null ? 1 : left.lens.localeCompare(right.lens)))
+    .map((proof) => ({
+      lens: proof.lens,
+      profile: proof.profile,
+      runtimeId: proof.runtimeId,
+      modelRef: proof.model.modelRef,
+      thinkingLevel: proof.thinkingLevel,
+      settingsSha256: lensModelSettingsHash(proof.model, proof.thinkingLevel),
+      routingSha256: proof.model.routingSha256 ?? null,
+    }));
+}
+
+function frozenLensModelsHash(models: readonly FrozenLensModel[]): string {
+  return createHash('sha256').update(JSON.stringify(models)).digest('hex');
+}
+
+/** Refuse a request-owned lens model proof whose runtime, model, thinking or
+ * settings hash no longer matches the frozen binding (issue #746): model or
+ * thinking drift after freeze requires a new review, exactly like the
+ * software route's frozen thinking check. */
+export function assertFrozenLensModelProof(input: {
+  readonly lens: string | null;
+  readonly frozen: FrozenLensModel | undefined;
+  readonly proof: ReviewLensModelProof | undefined;
+}): ReviewLensModelProof {
+  if (input.frozen === undefined) {
+    throw new Error(`game review lens "${input.lens ?? 'default'}" has no frozen model binding — a new review is required`);
+  }
+  if (input.proof === undefined) {
+    throw new Error(`game review lens "${input.lens ?? 'default'}" has no preflighted model proof — re-request the review`);
+  }
+  const currentSettings = lensModelSettingsHash(input.proof.model, input.proof.thinkingLevel);
+  if (input.proof.runtimeId !== input.frozen.runtimeId || input.proof.model.modelRef !== input.frozen.modelRef ||
+    input.proof.thinkingLevel !== input.frozen.thinkingLevel || currentSettings !== input.frozen.settingsSha256) {
+    throw new Error(`review lens model for "${input.lens ?? 'default'}" changed since freeze — a new review is required`);
+  }
+  return input.proof;
+}
 
 /** Transport wait slice for one fallback-review turn: on expiry the live
  * minion is reported still-running and the SAME session is re-attached — the
@@ -1978,8 +2042,13 @@ export interface WaveRunnerOptions {
   /** Test/packaging seam. Production always uses the integrity-pinned loader. */
   readonly reviewPolicyLoader?: () => PerkinsPolicy;
   /** Fail-closed four-leg capability pre-flight, evaluated per review request
-   * with the job's repository path. Absent = Perkins route (test seam). */
-  readonly reviewPreflight?: (input: { readonly repoPath: string }) => Promise<ReviewPreflightResult>;
+   * with the job's repository path (and its managed repository name, so the
+   * host can resolve game mode without guessing from a lane path). Absent =
+   * Perkins route (test seam). */
+  readonly reviewPreflight?: (input: { readonly repoPath: string; readonly repo?: string }) => Promise<ReviewPreflightResult>;
+  /** Issue #746: the host-owned repository mode (cached config lookup).
+   * Absent = software; repo files never decide it. */
+  readonly repoModeFor?: (repo: string) => RepoMode;
   /** Read-only instrumentation (gh-169 Q9): invoked exactly once per
    * round, immediately after the freeze receipts and BEFORE the admission
    * preflight — the single seam where tests observe (or, for refusal
@@ -4120,8 +4189,9 @@ export class WaveRunner {
       settlementSeq: this.opts.ledger.latestJobEvent(input.jobId, 'silas.rebrief-settled')?.seq ?? 0,
     };
     const preflight = this.opts.reviewPreflight;
+    const preflightRepo = repoPath === null ? null : this.opts.ledger.getJob(input.jobId)?.repo ?? null;
     const result: ReviewPreflightResult = preflight !== undefined && repoPath !== null
-      ? await preflight({ repoPath })
+      ? await preflight({ repoPath, ...(preflightRepo === null ? {} : { repo: preflightRepo }) })
       : { ok: true, failures: [] };
     // R7-17: a shutdown during the awaited pre-flight starts nothing — no
     // fallback gate, no round.
@@ -4196,6 +4266,7 @@ export class WaveRunner {
     const begun = await this.beginPerkinsRound({ ...input,
       ...(armedTargetRef !== undefined ? { armedTargetRef } : {}), reviewModel: result.reviewModel,
       reviewThinkingLevel: result.reviewThinkingLevel,
+      ...(result.lensModels !== undefined ? { reviewLensModels: result.lensModels } : {}),
       ...(forceAuthorization !== undefined ? { forceAuthorization } : {}) });
     // The round is ADMITTED (a refusal above never reports it): the named
     // advisories are reported exactly once, beside the round they qualify.
@@ -4401,18 +4472,22 @@ export class WaveRunner {
       ...(armedTargetRef !== undefined ? { targetRef: armedTargetRef } : {}) });
     let reviewModel: ReviewPreflightResult['reviewModel'];
     let reviewThinkingLevel: string | undefined;
+    let reviewLensModels: readonly ReviewLensModelProof[] | undefined;
     let result: ReviewPreflightResult | null = null;
     if (this.opts.reviewPreflight !== undefined) {
       const repoPath = this.resolveReviewRequestRepo(input);
       if (repoPath !== null) {
-        result = await this.opts.reviewPreflight({ repoPath });
+        const repoName = this.opts.ledger.getJob(input.jobId)?.repo;
+        result = await this.opts.reviewPreflight({ repoPath, ...(repoName === undefined ? {} : { repo: repoName }) });
         if (!result.ok) throw new FallbackGateRequiredError(result.failures);
         reviewModel = result.reviewModel;
         reviewThinkingLevel = result.reviewThinkingLevel;
+        reviewLensModels = result.lensModels;
       }
     }
     const begun = await this.beginPerkinsRound({ ...input,
       ...(armedTargetRef !== undefined ? { armedTargetRef } : {}), reviewModel, reviewThinkingLevel,
+      ...(reviewLensModels !== undefined ? { reviewLensModels } : {}),
       ...(forceAuthorization !== undefined ? { forceAuthorization } : {}) });
     if (result !== null) this.reportPreflightWarnings(input.jobId, result);
     return begun;
@@ -4734,6 +4809,7 @@ export class WaveRunner {
     claimedFixedPriors?: readonly number[];
     reviewModel?: ReviewPreflightResult['reviewModel'];
     reviewThinkingLevel?: string;
+    reviewLensModels?: readonly ReviewLensModelProof[];
     /** The automatic admission retry this round carries out. */
     admissionRetry?: AdmissionRetry;
     /** What a forced request authorized at its original arm (#267): the
@@ -5665,6 +5741,7 @@ export class WaveRunner {
     claimedFixedPriors?: readonly number[];
     reviewModel?: ReviewPreflightResult['reviewModel'];
     reviewThinkingLevel?: string;
+    reviewLensModels?: readonly ReviewLensModelProof[];
     /** The automatic admission retry this round carries out. */
     admissionRetry?: AdmissionRetry;
     /** What a forced request authorized at its original arm (#267): the
@@ -5694,9 +5771,8 @@ export class WaveRunner {
       throw new Error('complete review requires the job briefing/spec or explicit noSpec=true');
     }
     const originalJobHandoff = capturePortLaneHandoff(this.opts.worktrees, jobWorktree);
-    const canonicalLenses = input.noSpec === true
-      ? [...policy.portableContract.rules.noSpecLenses]
-      : [...policy.portableContract.rules.fullLenses];
+    const repoMode: RepoMode = this.opts.repoModeFor?.(job.repo) ?? 'software';
+    const canonicalLenses = [...lensesForMode(policy, repoMode === 'game' ? 'game' : 'software', input.noSpec === true)];
     if (input.lenses !== undefined && input.lenses.length > 0 && input.lenses.join(',') !== canonicalLenses.join(',')) {
       throw new Error('Perkins review lens set is canonical and cannot be reduced or reordered');
     }
@@ -5980,11 +6056,33 @@ export class WaveRunner {
       }
       assembleReviewInputs(gitlabMr);
       const model = input.reviewModel;
-      if (input.reviewThinkingLevel !== undefined &&
+      if (repoMode === 'software' && input.reviewThinkingLevel !== undefined &&
         input.reviewThinkingLevel !== this.opts.reviewThinkingLevel?.()) {
         throw new Error('review thinking level changed since preflight — retry the review request');
       }
-      const thinkingLevel = input.reviewThinkingLevel ?? this.opts.reviewThinkingLevel?.();
+      const thinkingLevel = repoMode === 'game'
+        ? input.reviewThinkingLevel
+        : (input.reviewThinkingLevel ?? this.opts.reviewThinkingLevel?.());
+      // Issue #746: game reviews freeze the host-selected lens pack and the
+      // preflighted per-lens model bindings (non-secret). Software rounds
+      // freeze neither field, keeping their manifest bytes identical.
+      const loadedPolicySha256 = createHash('sha256').update(JSON.stringify(policy)).digest('hex');
+      let lensPackInput: FrozenLensPack | undefined;
+      let lensModelsInput: readonly FrozenLensModel[] | undefined;
+      if (repoMode === 'game') {
+        if (input.reviewLensModels === undefined || !input.reviewLensModels.some((proof) => proof.lens === null)) {
+          throw new Error(`game review for job "${job.id}" requires preflighted lens models (reviewer profile and any [game_dev] lens_profiles); re-request the review`);
+        }
+        lensPackInput = {
+          mode: 'game',
+          id: policy.gamePack.identity,
+          version: policy.gamePack.version,
+          fullLenses: [...policy.gamePack.fullLenses],
+          noSpecLenses: [...policy.gamePack.noSpecLenses],
+          lenses: { ...policy.gamePack.lenses },
+        };
+        lensModelsInput = frozenLensModelsFrom(input.reviewLensModels);
+      }
       // Provider-routing environment is not persistable without risking
       // credential exposure. If it exists, its value could switch the
       // effective model behind an unchanged modelRef: refuse reuse instead.
@@ -6006,7 +6104,38 @@ export class WaveRunner {
               thinkingLevel: thinkingLevel ?? null,
               routingSha256: model.routingSha256 ?? null,
             })).digest('hex'),
+            ...(lensModelsInput === undefined ? {} : { lensModelsSha256: frozenLensModelsHash(lensModelsInput) }),
           } : undefined;
+      // Issue #746: game-only checklist freeze inputs. Software repos read
+      // no manifest and freeze no checklist; byte-identical manifests.
+      let frozenChecklistPayload: TestChecklistPayload | null = null;
+      let gameChecklistInput: { readonly derive: (changedFiles: readonly string[]) => ReturnType<typeof evaluateChecklist> | null } | null = null;
+      if (repoMode === 'game') {
+        const gameManifest = loadWorktreeManifest(reviewWorktree.path, this.log) ?? {
+          links: [], copies: [], setup: [], verify: {}, gate: { full: 'ci' as const }, review: { carry: true, docs: [] },
+        };
+        const plannedRecord = this.opts.ledger.latestJobEvent(job.id, JOB_TEST_CHECKLIST_EVENT);
+        const seed = plannedRecord === null
+          ? plannedChecklistSeed({ title: job.title, briefing: job.briefing ?? '' })
+          : parseChecklistEvent(plannedRecord.payload, job.id).plannedChanged;
+        gameChecklistInput = {
+          derive: (changedFiles) => {
+            const derived = deriveFrozenChecklist({
+              mode: repoMode, manifest: gameManifest, changedFiles, seed, headSha: targetSha,
+            });
+            if (derived === null) return null;
+            const records = this.opts.ledger.listJobEventsByKinds(job.id, [
+              JOB_TEST_CHECKLIST_EVENT, JOB_TEST_CHECKLIST_EVIDENCE_EVENT, JOB_TEST_CHECKLIST_WAIVER_EVENT,
+            ], { limit: 256 });
+            const eventSet = checklistEventSetFromRecords(job.id, records, { requireChecklist: false });
+            frozenChecklistPayload = derived;
+            return evaluateChecklist(
+              { checklist: derived, evidence: eventSet?.evidence ?? [], waivers: eventSet?.waivers ?? [] },
+              { headSha: targetSha },
+            );
+          },
+        };
+      }
       frozenReview = freezeReviewInputs({
         roundId: round.id,
         ...(recoveryIdentity !== undefined ? { recoveryIdentity } : {}),
@@ -6031,10 +6160,22 @@ export class WaveRunner {
             omittedNotice: JOB_VERIFY_SCOPES_OMITTED_NOTICE,
           };
         })(),
+        ...(gameChecklistInput === null ? {} : { gameChecklist: gameChecklistInput }),
+        ...(lensPackInput === undefined ? {} : { lensPack: lensPackInput }),
+        ...(lensModelsInput === undefined ? {} : { lensModels: lensModelsInput }),
         ...(input.force === true
           ? { branchIdle: { forced: true as const, targetBranch: idle.targetBranch, blockers: idle.blockers } }
           : {}),
       });
+      // Issue #746: refresh the job's authoritative checklist now that the
+      // frozen diff selected its items, after the freeze bytes exist.
+      if (frozenChecklistPayload !== null) {
+        this.opts.ledger.appendCustomEvent({
+          kind: JOB_TEST_CHECKLIST_EVENT,
+          jobId: job.id,
+          payload: frozenChecklistPayload,
+        });
+      }
       // Frozen-input audit trail: metadata hashes/provenance only (no
       // pixels, no upload paths, no contract body duplication).
       this.opts.ledger.appendCustomEvent({
@@ -6052,6 +6193,16 @@ export class WaveRunner {
             consent_ref: attachment.consentRef,
           })),
           ci: frozenReview.manifest.reviewEvidence?.ci ?? null,
+          ...(frozenReview.manifest.lensPack === undefined ? {} : {
+            lens_pack: {
+              mode: frozenReview.manifest.lensPack.mode,
+              id: frozenReview.manifest.lensPack.id,
+              version: frozenReview.manifest.lensPack.version,
+              full_lenses: frozenReview.manifest.lensPack.fullLenses,
+              no_spec_lenses: frozenReview.manifest.lensPack.noSpecLenses,
+            },
+          }),
+          ...(frozenReview.manifest.lensModels === undefined ? {} : { lens_models: frozenReview.manifest.lensModels }),
         },
       });
       // The manifest's self-declared hashes are not its authority: pin the
@@ -6112,6 +6263,7 @@ export class WaveRunner {
       const admission = admissionPreflight(frozenReview, movementRef, {
         precomputedRemoteMovement,
         frozenManifestReceiptRequired: true,
+        ...(repoMode === 'game' && lensPackInput !== undefined ? { expectedLensPack: lensPackInput, expectedPolicySha256: loadedPolicySha256 } : {}),
         ...(prBody !== undefined ? { prBody } : {}),
         ...(prStatusCount !== undefined ? { prStatusCount } : {}),
         ...(receiptValid ? { frozenManifestSha256: (uniqueReceipt!.payload as { sha256: string }).sha256 } : {}),
@@ -6271,6 +6423,7 @@ export class WaveRunner {
           assertReviewAuthority,
           input.reviewModel,
           input.claimedFixedPriors,
+          input.reviewLensModels,
         );
         // Stage-5 convergence: a delta round that posted READY still owes
         // the final whole-change pass. Chain it NOW, after this round's
@@ -6286,6 +6439,7 @@ export class WaveRunner {
             ...(input.evidence !== undefined ? { evidence: input.evidence } : {}),
             ...(input.reviewModel !== undefined ? { reviewModel: input.reviewModel } : {}),
             ...(input.reviewThinkingLevel !== undefined ? { reviewThinkingLevel: input.reviewThinkingLevel } : {}),
+            ...(input.reviewLensModels !== undefined ? { reviewLensModels: input.reviewLensModels } : {}),
           });
           return await next.run;
         } catch (error) {
@@ -6556,6 +6710,7 @@ export class WaveRunner {
     assertReviewAuthority: () => void,
     reviewModel?: ReviewPreflightResult['reviewModel'],
     claimedFixedPriors?: readonly number[],
+    reviewLensModels?: readonly ReviewLensModelProof[],
   ): Promise<WaveOutcome> {
     let reservation: ResidentReviewRound | undefined;
     let settledOutcome: WaveOutcome | null = null;
@@ -6583,7 +6738,7 @@ export class WaveRunner {
         });
       }
       assertReviewAuthority(); // residency awaits and residency-admitted observers
-      const outcome = await this.runOwnedReview(job, round, lenses, movementRef, noSpec, frozenReview, policy, signal, assertReviewAuthority, reviewModel, beginSpawn, () => spawnInitiated, reservation, claimedFixedPriors);
+      const outcome = await this.runOwnedReview(job, round, lenses, movementRef, noSpec, frozenReview, policy, signal, assertReviewAuthority, reviewModel, beginSpawn, () => spawnInitiated, reservation, claimedFixedPriors, reviewLensModels);
       settledOutcome = outcome;
       return outcome;
     } catch (error) {
@@ -6654,13 +6809,15 @@ export class WaveRunner {
     spawnInitiated: () => boolean,
     reservation?: ResidentReviewRound,
     claimedFixedPriors?: readonly number[],
+    reviewLensModels?: readonly ReviewLensModelProof[],
   ): Promise<WaveOutcome> {
     // The model-resolution closure belongs to one round. A concurrent
     // preflight cannot replace the proof used by its lead or specialist
     // children, and a reserved round routes through its own admission.
     const owner = this.reviewOwnerMarker(round);
-    const frozenThinking = this.opts.reviewThinkingLevel?.();
-    if (frozenReview.manifest.recoveryIdentity !== null && reviewModel !== undefined &&
+    const gameMode = frozenReview.manifest.lensPack?.mode === 'game';
+    const frozenThinking = gameMode ? undefined : this.opts.reviewThinkingLevel?.();
+    if (!gameMode && frozenReview.manifest.recoveryIdentity !== null && reviewModel !== undefined &&
       createHash('sha256').update(JSON.stringify({
         model: reviewModel.settings.model ?? null, thinkingLevel: frozenThinking ?? null,
         routingSha256: reviewModel.routingSha256 ?? null,
@@ -6668,18 +6825,42 @@ export class WaveRunner {
       throw new Error('review thinking/model settings changed since freeze — a new review is required');
     }
     const spawnWithOptions: AgentSpawner = async (role, options) => {
-      if (frozenThinking !== undefined && this.opts.reviewThinkingLevel?.() !== frozenThinking) {
+      if (!gameMode && frozenThinking !== undefined && this.opts.reviewThinkingLevel?.() !== frozenThinking) {
         throw new Error('review thinking level changed since freeze — a new review is required');
       }
       if (reservation !== undefined && role !== 'perkins') {
         throw new Error(`review reservation spawns perkins sessions only, got role "${role}"`);
       }
+      let lensSelection: {
+        readonly runtimeId: RuntimeId;
+        readonly model: string;
+        readonly thinkingLevel: string;
+        readonly reviewModel: ReviewLensModelProof['model'];
+      } | null = null;
+      if (gameMode && (options?.isolatedReview !== undefined || options?.reviewLead !== undefined)) {
+        const lens = options?.reviewLens ?? null;
+        const frozen = (frozenReview.manifest.lensModels ?? []).find((entry) => entry.lens === lens);
+        const proof = (reviewLensModels ?? []).find((entry) => entry.lens === lens);
+        const checked = assertFrozenLensModelProof({ lens, frozen, proof });
+        lensSelection = {
+          runtimeId: frozen!.runtimeId as RuntimeId,
+          model: frozen!.modelRef,
+          thinkingLevel: frozen!.thinkingLevel,
+          reviewModel: checked.model,
+        };
+      }
       const resolved = {
         ...options,
         ...(frozenThinking !== undefined ? { thinkingLevel: frozenThinking } : {}),
+        ...(lensSelection === null ? {} : {
+          runtimeId: lensSelection.runtimeId,
+          model: lensSelection.model,
+          thinkingLevel: lensSelection.thinkingLevel,
+          reviewModel: lensSelection.reviewModel,
+        }),
         ...(owner !== null && (options?.isolatedReview !== undefined || options?.reviewLead !== undefined)
           ? { reviewOwnerGeneration: owner.generation } : {}),
-        ...(reviewModel !== undefined && (options?.isolatedReview !== undefined || options?.reviewLead !== undefined)
+        ...(lensSelection === null && reviewModel !== undefined && (options?.isolatedReview !== undefined || options?.reviewLead !== undefined)
           ? { reviewModel } : {}),
       };
       assertReviewAuthority(); // after provider pacing, before invoking any spawner
@@ -6788,6 +6969,7 @@ export class WaveRunner {
         const pinned = freeze?.payload as { sha256?: unknown } | null;
         if (freeze?.jobId !== job.id || freeze.roundId !== candidate.id ||
           typeof pinned?.sha256 !== 'string' || !/^[0-9a-f]{64}$/u.test(pinned.sha256)) break;
+        assertFrozenModePackStable(frozenReview, directory);
         if (!compatibleReviewIdentity(frozenReview, directory, pinned.sha256)) break;
         const manifestBytes = readReviewCheckpointBytes(directory, 'manifest.json', FROZEN_MANIFEST_MAX_BYTES);
         if (createHash('sha256').update(manifestBytes).digest('hex') !== pinned.sha256) break;

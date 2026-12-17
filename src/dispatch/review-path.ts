@@ -1,5 +1,6 @@
 import { spawnSync } from 'node:child_process';
 import type { ClaudeReviewSnapshot } from '../runtime/claude-review-settings.js';
+import type { RuntimeId } from '../config.js';
 import { existsSync, lstatSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import type { IsolatedReviewPolicy } from '../runtime/types.js';
 import { repositoryGitEnv } from './perkins-review/artifacts.js';
@@ -49,6 +50,17 @@ export interface ReviewPreflightWarning {
   readonly remediation: string;
 }
 
+/** Issue #746: one host-resolved lens model proof (non-secret request-owned
+ * snapshot plus its profile/runtime/thinking). `lens: null` is the lead /
+ * default reviewer model; other entries are per-lens overrides. */
+export interface ReviewLensModelProof {
+  readonly lens: string | null;
+  readonly profile: string;
+  readonly runtimeId: RuntimeId;
+  readonly model: ClaudeReviewSnapshot;
+  readonly thinkingLevel: string;
+}
+
 export interface ReviewPreflightResult {
   readonly ok: boolean;
   readonly failures: readonly ReviewCapabilityFailure[];
@@ -59,6 +71,9 @@ export interface ReviewPreflightResult {
   readonly reviewModel?: ClaudeReviewSnapshot;
   /** Effective non-secret thinking policy captured beside the model probe. */
   readonly reviewThinkingLevel?: string;
+  /** Issue #746: game review lens model proofs (default + overrides);
+   * absent on the software route and on pre-game callers. */
+  readonly lensModels?: readonly ReviewLensModelProof[];
 }
 
 const LEG_REMEDIATION: Readonly<Record<ReviewCapabilityLeg, string>> = {

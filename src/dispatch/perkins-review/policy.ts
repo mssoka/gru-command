@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 
 export const PERKINS_POLICY_ID = 'perkins-code-review';
 export const PERKINS_CANONICAL_SOURCE_SHA256 = 'f38c28ffb10b4e44fa1f87f260a08507bb0a5c8872de2cf47e05a985c5eb92e7';
-export const PERKINS_POLICY_SHA256 = '8c68193fbe9d1a3740056344751b0387c008695e32f65f82f39246e67ef4569d';
+export const PERKINS_POLICY_SHA256 = '2856c31b6f121012b5c2b3b1a88e0e9160c2a02fb0d684083d072fff1cbdbebd';
 
 export const PERKINS_LENSES = [
   'blind',
@@ -18,12 +18,58 @@ export const PERKINS_LENSES = [
   'performance',
   'operations',
 ] as const;
-export type PerkinsLens = (typeof PERKINS_LENSES)[number];
+export type SoftwarePerkinsLens = (typeof PERKINS_LENSES)[number];
+
+/** The game-mode lens pack (issue #746): generic game review lenses selected
+ * by the host-owned repository mode, never by repository files. */
+export const PERKINS_GAME_LENSES = [
+  'blind',
+  'verification',
+  'correctness',
+  'sim',
+  'consistency',
+  'performance',
+  'frames',
+  'words',
+  'rulings',
+  'balance',
+  'sound',
+  'input',
+] as const;
+export type GamePerkinsLens = (typeof PERKINS_GAME_LENSES)[number];
+
+/** Any lens a review may run: software or game pack. */
+export type PerkinsLens = SoftwarePerkinsLens | GamePerkinsLens;
 
 /** Authoring sources of a whole-PR review finding: any specialist lens, or
  * the lead's own investigation. */
-export const PERKINS_FINDING_SOURCES = [...PERKINS_LENSES, 'lead'] as const;
+export const PERKINS_FINDING_SOURCES = [
+  ...PERKINS_LENSES,
+  'verification',
+  'correctness',
+  'sim',
+  'consistency',
+  'frames',
+  'words',
+  'rulings',
+  'balance',
+  'sound',
+  'input',
+  'lead',
+] as const;
 export type PerkinsFindingSource = (typeof PERKINS_FINDING_SOURCES)[number];
+
+/** The additive game lens pack in resources/perkins-code-review/policy.json.
+ * Software lenses, prompts and rules stay exactly as they were. */
+export interface PerkinsGamePack {
+  readonly identity: string;
+  readonly version: number;
+  readonly fullLenses: readonly GamePerkinsLens[];
+  readonly noSpecLenses: readonly GamePerkinsLens[];
+  readonly lenses: Readonly<Record<GamePerkinsLens, string>>;
+}
+
+export type ReviewLensMode = 'software' | 'game';
 
 export interface PerkinsConvergenceRules {
   /** Delta rounds start at this round sequence (round 1 stays whole). */
@@ -61,7 +107,7 @@ export interface PerkinsPolicy {
       readonly blindNativeTool: string;
     };
     readonly leadWorkflow: string;
-    readonly lenses: Readonly<Record<PerkinsLens, string>>;
+    readonly lenses: Readonly<Record<string, string>>;
     readonly rules: {
       readonly fullLenses: readonly PerkinsLens[];
       readonly noSpecLenses: readonly PerkinsLens[];
@@ -78,6 +124,9 @@ export interface PerkinsPolicy {
     };
   };
   readonly hostReplacements: readonly string[];
+  /** Additive game-mode lens pack (issue #746); absent only in pre-game
+   * resources, which this build's pin refuses. */
+  readonly gamePack: PerkinsGamePack;
 }
 
 /** src/ and dist/ share the same depth under the product root. */
@@ -199,6 +248,43 @@ export function loadPerkinsPolicy(file = PERKINS_POLICY_FILE): PerkinsPolicy {
   if (policy.portableContract.rules.fullLenses.join(',') !== PERKINS_LENSES.join(',')) {
     throw new Error(`bundled ${PERKINS_POLICY_ID} full-lens order drifted`);
   }
+  const gamePack = policy.gamePack as unknown;
+  if (typeof gamePack !== 'object' || gamePack === null || Array.isArray(gamePack)) {
+    throw new Error(`bundled ${PERKINS_POLICY_ID} resource is missing its gamePack`);
+  }
+  const pack = gamePack as Record<string, unknown>;
+  if (Object.keys(pack).sort().join('\0') !== ['fullLenses', 'identity', 'lenses', 'noSpecLenses', 'version'].sort().join('\0')) {
+    throw new Error(`bundled ${PERKINS_POLICY_ID} gamePack keys do not match the required schema`);
+  }
+  if (pack['identity'] !== 'perkins-game-review' || pack['version'] !== 1) {
+    throw new Error(`bundled ${PERKINS_POLICY_ID} gamePack identity/version drifted`);
+  }
+  const packFull = pack['fullLenses'];
+  const packNoSpec = pack['noSpecLenses'];
+  if (!Array.isArray(packFull) || !Array.isArray(packNoSpec) ||
+    packFull.length > 16 ||
+    packFull.join(',') !== PERKINS_GAME_LENSES.join(',') ||
+    packNoSpec.join(',') !== PERKINS_GAME_LENSES.filter((lens) => lens !== 'rulings').join(',')) {
+    throw new Error(`bundled ${PERKINS_POLICY_ID} gamePack lens lists drifted or exceed the round cap`);
+  }
+  if (new Set(packFull).size !== packFull.length || new Set(packNoSpec).size !== packNoSpec.length) {
+    throw new Error(`bundled ${PERKINS_POLICY_ID} gamePack lists duplicate lenses`);
+  }
+  const packLenses = pack['lenses'];
+  if (typeof packLenses !== 'object' || packLenses === null || Array.isArray(packLenses)) {
+    throw new Error(`bundled ${PERKINS_POLICY_ID} gamePack is missing its lens briefs`);
+  }
+  const briefs = packLenses as Record<string, unknown>;
+  const expectedKeys = [...PERKINS_GAME_LENSES].sort().join('\0');
+  if (Object.keys(briefs).sort().join('\0') !== expectedKeys) {
+    throw new Error(`bundled ${PERKINS_POLICY_ID} gamePack lens brief keys do not match its catalog`);
+  }
+  for (const lens of PERKINS_GAME_LENSES) {
+    const brief = briefs[lens];
+    if (typeof brief !== 'string' || brief.trim() === '' || Buffer.byteLength(brief, 'utf8') > 4_096) {
+      throw new Error(`bundled ${PERKINS_POLICY_ID} gamePack is missing the brief for lens ${lens}`);
+    }
+  }
   // The lead workflow must carry the Stage-5 convergence guidance so a
   // resource that silently drops it can never ship under the pin.
   if (!policy.portableContract.leadWorkflow.includes('DELTA ROUND') ||
@@ -208,4 +294,37 @@ export function loadPerkinsPolicy(file = PERKINS_POLICY_FILE): PerkinsPolicy {
     throw new Error(`bundled ${PERKINS_POLICY_ID} lead workflow is missing the convergence guidance`);
   }
   return policy;
+}
+
+/** The lens ids one review mode may invoke, in canonical policy order. The
+ * caller resolves the mode from host config; nothing here reads repo files. */
+export function lensesForMode(
+  policy: PerkinsPolicy,
+  mode: ReviewLensMode,
+  noSpec = false,
+): readonly PerkinsLens[] {
+  if (mode === 'game') {
+    return noSpec ? [...policy.gamePack.noSpecLenses] : [...policy.gamePack.fullLenses];
+  }
+  return noSpec
+    ? [...policy.portableContract.rules.noSpecLenses]
+    : [...policy.portableContract.rules.fullLenses];
+}
+
+/** The policy brief for one lens in its review mode. Software lenses keep
+ * their exact briefs; game lenses use the game pack (including shared ids
+ * such as blind and performance). */
+export function lensBrief(policy: PerkinsPolicy, lens: PerkinsLens, mode: ReviewLensMode = 'software'): string {
+  if (mode === 'game') {
+    const brief = policy.gamePack.lenses[lens as GamePerkinsLens];
+    if (typeof brief === 'string' && brief.trim() !== '') return brief;
+    throw new Error(`bundled ${PERKINS_POLICY_ID} gamePack has no brief for lens ${lens}`);
+  }
+  const brief = policy.portableContract.lenses[lens];
+  if (typeof brief === 'string' && brief.trim() !== '') return brief;
+  // Game-exclusive lenses resolve from the game pack even when the caller
+  // omits the mode; shared ids keep their software briefs unless mode is game.
+  const gameBrief = policy.gamePack.lenses[lens as GamePerkinsLens];
+  if (typeof gameBrief === 'string' && gameBrief.trim() !== '') return gameBrief;
+  throw new Error(`bundled ${PERKINS_POLICY_ID} resource has no brief for lens ${lens}`);
 }

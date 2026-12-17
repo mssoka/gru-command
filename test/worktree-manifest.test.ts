@@ -168,7 +168,39 @@ describe('worktree bootstrap manifest (E8, ruling 18a)', () => {
     for (const [text, message] of rejected) {
       expect(() => parseWorktreeManifest(text), text).toThrowError(message);
     }
-    expect(() => parseWorktreeManifest('gates = 1')).toThrowError('(valid: link, copy, setup, verify, vector, reclaim, capture, gate, review)');
+    expect(() => parseWorktreeManifest('gates = 1')).toThrowError('(valid: link, copy, setup, verify, vector, reclaim, capture, gate, review, test_check)');
+  });
+
+
+  it('parses [[test_check]] game checks strictly and refuses bad schemas by name (#746)', () => {
+    const valid = parseWorktreeManifest([
+      '[verify]', 'full = "npm test"',
+      '[[test_check]]', 'id = "combat"', 'label = "Combat rules"', 'paths = ["src/sim/**"]',
+      'required = true', 'evidence = "verify:full"',
+      '[[test_check]]', 'id = "look"', 'label = "Look at frames"', 'paths = ["assets/**"]',
+      'owner_only = true', 'required = false', 'evidence = "note"',
+    ].join('\n'));
+    expect(valid.testChecks).toEqual([
+      { id: 'combat', label: 'Combat rules', paths: ['src/sim/**'], required: true, ownerOnly: false, evidence: 'verify:full', verifyScope: 'full' },
+      { id: 'look', label: 'Look at frames', paths: ['assets/**'], required: false, ownerOnly: true, evidence: 'note' },
+    ]);
+    expect('testChecks' in parseWorktreeManifest('')).toBe(false);
+    const rejected: ReadonlyArray<readonly [string, RegExp]> = [
+      ['test_check = "x"', /test_check must be an array of tables/u],
+      ['[test_check]\nid = "a"', /test_check must be an array of tables/u],
+      ['[[test_check]]\nid = "a"\nlabel = "x"\npaths = ["src/**"]\nevidence = "ci"\nextra = 1', /test_check\[0\]\.extra is unknown \(valid: id, label, paths, required, owner_only, evidence\)/u],
+      ['[[test_check]]\nid = "Bad"\nlabel = "x"\npaths = ["src/**"]\nevidence = "ci"', /test_check\[0\]\.id must be a lowercase slug/u],
+      ['[[test_check]]\nid = "a"\nlabel = "x"\npaths = ["src/**"]\nevidence = "ci"\n[[test_check]]\nid = "a"\nlabel = "y"\npaths = ["src/**"]\nevidence = "ci"', /duplicates test_check\[0\]\.id/u],
+      ['[[test_check]]\nid = "a"\nlabel = "x"\npaths = []\nevidence = "ci"', /test_check\[0\]\.paths must be an array of 1-16/u],
+      ['[[test_check]]\nid = "a"\nlabel = "x"\npaths = ["../x"]\nevidence = "ci"', /test_check\[0\]\.paths\[0\] glob/u],
+      ['[[test_check]]\nid = "a"\nlabel = "x"\npaths = ["!src/**"]\nevidence = "ci"', /lists only exclusions/u],
+      ['[[test_check]]\nid = "a"\nlabel = "x"\npaths = ["src/**"]\nevidence = "done"', /test_check\[0\]\.evidence must be one of/u],
+      ['[[test_check]]\nid = "a"\nlabel = "x"\npaths = ["src/**"]\nevidence = "verify:Bad"', /verify scope "Bad" must be a lowercase identifier/u],
+      ['[[test_check]]\nid = "a"\nlabel = "x"\npaths = ["src/**"]\nowner_only = true\nevidence = "verify:full"', /owner_only items cannot require verify evidence/u],
+    ];
+    for (const [text, pattern] of rejected) expect(() => parseWorktreeManifest(text), text).toThrowError(pattern);
+    const many = Array.from({ length: 65 }, (_unused, index) => `[[test_check]]\nid = "c${String(index)}"\nlabel = "x"\npaths = ["src/**"]\nevidence = "ci"`).join('\n');
+    expect(() => parseWorktreeManifest(many)).toThrowError(/may list at most 64 items/u);
   });
 
   it('parses [review] docs and carry over their defaults, and refuses anything else naming what is valid (#644)', () => {

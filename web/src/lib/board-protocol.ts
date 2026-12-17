@@ -1,5 +1,7 @@
 import type { MailboxSnapshot, MailboxItem } from '../../../src/gru-mailbox/types.js';
 import type { BuildSummary } from '../../../src/plans/build-status-types.js';
+import type { TestChecklistView } from '../../../src/game/checklist-types.js';
+export type { TestChecklistView } from '../../../src/game/checklist-types.js';
 import { hasVisibleCharacters } from './visible-text.js';
 export type MailboxView = MailboxSnapshot;
 export type MailboxItemView = MailboxItem;
@@ -82,6 +84,8 @@ export interface JobView {
   readonly profile?: string;
   /** The job's resolved profile/runtime/model, once dispatched. */
   readonly taskProfile?: { readonly profile: string; readonly runtime: string; readonly model: string; readonly thinkingLevel: string };
+  /** Issue #746: the game test checklist (planned or frozen), for game jobs. */
+  readonly testChecklist?: TestChecklistView | null;
 }
 
 /** Issue #161: one tracked child worker (sub-minion). */
@@ -499,6 +503,9 @@ export interface OwnerPrView {
   /** The plan whose heist it builds (#693 phase 3), as the job row names
    * it; absent for a job no plan made and on older servers. */
   readonly plan?: { readonly id: string; readonly name: string } | null;
+  /** Issue #746: the frozen game test checklist, for game jobs; absent on
+   * software jobs and older servers. */
+  readonly testChecklist?: TestChecklistView | null;
 }
 
 /** One capture on the FOR YOU card; its bytes come from
@@ -1489,6 +1496,42 @@ function isPlanLink(value: unknown): boolean {
     (isRecord(value) && typeof value.id === 'string' && value.id.trim() !== '' && typeof value.name === 'string');
 }
 
+const CHECKLIST_STATES = ['planned', 'pending', 'missing', 'passed', 'failed', 'stale', 'waived'] as const;
+
+function isTestChecklistItem(value: unknown): boolean {
+  if (!isRecord(value)) return false;
+  return typeof value.id === 'string' && value.id !== '' &&
+    typeof value.label === 'string' && value.label !== '' &&
+    typeof value.required === 'boolean' && typeof value.ownerOnly === 'boolean' &&
+    typeof value.evidence === 'string' && value.evidence !== '' &&
+    typeof value.state === 'string' && (CHECKLIST_STATES as readonly string[]).includes(value.state) &&
+    (value.detail === undefined || typeof value.detail === 'string');
+}
+
+function isTestChecklistView(value: unknown): value is TestChecklistView {
+  if (!isRecord(value)) return false;
+  if (value.version !== 1) return false;
+  if (value.source !== 'plan' && value.source !== 'review') return false;
+  if (value.headSha !== null && (typeof value.headSha !== 'string' || value.headSha === '')) return false;
+  if (!Array.isArray(value.agentItems) || value.agentItems.length > 64 || !value.agentItems.every(isTestChecklistItem)) return false;
+  if (!Array.isArray(value.ownerItems) || value.ownerItems.length > 64 || !value.ownerItems.every(isTestChecklistItem)) return false;
+  if (typeof value.blocked !== 'boolean') return false;
+  if (!isRecord(value.changed)) return false;
+  const changed = value.changed;
+  const nullableText = (input: unknown): boolean => input === null || typeof input === 'string';
+  if (!nullableText(changed.title) || !nullableText(changed.goal) || !nullableText(changed.planName)) return false;
+  if (!Array.isArray(changed.verify) || !changed.verify.every((entry) => typeof entry === 'string')) return false;
+  if (!Array.isArray(changed.requirementIds) || !changed.requirementIds.every((entry) => typeof entry === 'string')) return false;
+  if (!Array.isArray(changed.areas) || !changed.areas.every((area) => isRecord(area) &&
+    typeof area.area === 'string' && typeof area.label === 'string' &&
+    typeof area.count === 'number' && Number.isSafeInteger(area.count) && area.count >= 0 &&
+    Array.isArray(area.paths) && area.paths.every((path) => typeof path === 'string'))) return false;
+  if (!isRecord(value.counts)) return false;
+  const counts = value.counts;
+  return ['agentRequired', 'agentPassed', 'agentFailed', 'agentMissing', 'ownerTotal', 'ownerWaived', 'ownerPending']
+    .every((key) => typeof counts[key] === 'number' && Number.isSafeInteger(counts[key]) && Number(counts[key]) >= 0);
+}
+
 function isOwnerPrView(value: unknown): value is OwnerPrView {
   if (
     !isRecord(value) ||
@@ -1502,7 +1545,8 @@ function isOwnerPrView(value: unknown): value is OwnerPrView {
     !(value.provider === undefined || isRepoProvider(value.provider)) ||
     !(value.media === undefined || value.media === null || isOwnerPrMediaView(value.media, value.sha)) ||
     !(value.autoMergeNote === undefined || value.autoMergeNote === null || (typeof value.autoMergeNote === 'string' && hasVisibleCharacters(value.autoMergeNote))) ||
-    !isPlanLink(value.plan)
+    !isPlanLink(value.plan) ||
+    !(value.testChecklist === undefined || value.testChecklist === null || isTestChecklistView(value.testChecklist))
   ) {
     return false;
   }
@@ -1964,6 +2008,7 @@ export function isValidSnapshot(value: unknown): value is BoardSnapshot {
             (typeof job.parentJobId === 'string' && job.parentJobId.trim() !== '' && job.parentJobId !== job.id)) &&
           isPlanLink(job.plan) &&
           (job.gameDev === undefined || job.gameDev === true) &&
+          (job.testChecklist === undefined || job.testChecklist === null || isTestChecklistView(job.testChecklist)) &&
           (job.profile === undefined || (typeof job.profile === 'string' && job.profile.trim() !== '')) &&
           (job.taskProfile === undefined || (isRecord(job.taskProfile) &&
             typeof job.taskProfile.profile === 'string' && job.taskProfile.profile.trim() !== '' &&

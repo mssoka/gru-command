@@ -1,0 +1,638 @@
+import { createHash } from 'node:crypto';
+import { createServer, type Server as HttpServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { loadConfig } from '../src/config.js';
+import { EventBus } from '../src/events/bus.js';
+import { LedgerApi } from '../src/ledger/api.js';
+import { LedgerDb } from '../src/ledger/db.js';
+import { BoardEngine } from '../src/board/engine.js';
+import { createBoardServer } from '../src/board/server.js';
+import { NotificationCenter } from '../src/notifications/center.js';
+import { TranscriptService } from '../src/transcripts/service.js';
+import { createVerificationServer, LANE_TOKEN_HEADER } from '../src/verify/server.js';
+import { parseWorktreeManifest, loadWorktreeManifest, type WorktreeManifest } from '../src/worktrees/manifest.js';
+import {
+  CHECKLIST_RENDER_MAX_BYTES,
+  GAME_CHECKLIST_RESOURCE_FILE,
+  GAME_CHECKLIST_RESOURCE_SHA256,
+  JOB_TEST_CHECKLIST_EVENT,
+  JOB_TEST_CHECKLIST_EVIDENCE_EVENT,
+  JOB_TEST_CHECKLIST_WAIVER_EVENT,
+  checklistGateViolations,
+  deriveFrozenChecklist,
+  evaluateChecklist,
+  loadGameChecklistResource,
+  parseGameChecklistResource,
+  plannedChecklist,
+  plannedChecklistSeed,
+  type TestChecklistPayload,
+  type TestChecklistView,
+} from '../src/game/checklist.js';
+import { recordChecklistEvidence, recordChecklistWaiver } from '../src/game/checklist-actions.js';
+import { renderChecklistText, renderChecklistSummary } from '../src/game/checklist-render.js';
+import {
+  CHECKLIST_SECTION_BEGIN,
+  CHECKLIST_SECTION_END,
+  renderChecklistPrSection,
+  spliceChecklistSection,
+  stripHostSections,
+} from '../src/game/pr-section.js';
+import { GAME_TEST_CHECKLIST_RULE } from '../src/dispatch/worker-rules.js';
+import { DispatchService, renderMinionBriefing } from '../src/dispatch/service.js';
+import type { AgentHandle } from '../src/runtime/types.js';
+import { storeMedia } from '../src/media/store.js';
+import { minimalPng } from './helpers/images.js';
+import { InMemoryWorktreePort } from './helpers/in-memory-worktrees.js';
+import { makeFixtureRepo, type FixtureRepo } from './helpers/fixture-repo.js';
+
+const TOKEN = 'game-checklist-token';
+const HEAD = 'a'.repeat(40);
+const OTHER_HEAD = 'b'.repeat(40);
+const dirs: string[] = [];
+const repos: FixtureRepo[] = [];
+const closers: (() => Promise<void>)[] = [];
+
+afterEach(async () => {
+  vi.restoreAllMocks();
+  while (closers.length > 0) await closers.pop()!();
+  while (repos.length > 0) repos.pop()!.cleanup();
+  while (dirs.length > 0) rmSync(dirs.pop()!, { recursive: true, force: true });
+});
+
+function tempDir(prefix: string): string {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  dirs.push(dir);
+  return dir;
+}
+
+function openLedger(): { ledger: LedgerApi; db: LedgerDb; dir: string } {
+  const dir = tempDir('gru-game-checklist-db-');
+  const db = new LedgerDb(dir);
+  closers.push(async () => { db.close(); });
+  return { ledger: new LedgerApi(db.handle, { bus: new EventBus() }), db, dir };
+}
+
+const MANIFEST = [
+  '[verify]',
+  'full = "npm test"',
+  '[[test_check]]',
+  'id = "combat"',
+  'label = "Combat rules"',
+  'paths = ["src/sim/**"]',
+  'evidence = "verify:full"',
+  '[[test_check]]',
+  'id = "look"',
+  'label = "Look at real frames"',
+  'paths = ["assets/**"]',
+  'owner_only = true',
+  'required = false',
+  'evidence = "note"',
+  '[[test_check]]',
+  'id = "audio-glue"',
+  'label = "Audio triggers"',
+  'paths = ["audio/**"]',
+  'required = false',
+  'evidence = "link"',
+].join('\n');
+
+function manifest(): WorktreeManifest {
+  return parseWorktreeManifest(MANIFEST);
+}
+
+function completedRun(ledger: LedgerApi, jobId: string, input: {
+  readonly scope?: string; readonly ok?: boolean; readonly runId?: string; readonly sha?: string;
+  readonly dirty?: boolean; readonly laneMoved?: boolean;
+}): void {
+  ledger.appendCustomEvent({
+    kind: 'verification.completed', jobId,
+    payload: {
+      sha: input.sha ?? HEAD, scope: input.scope ?? 'full', command: 'npm test', ok: input.ok ?? true,
+      exit_code: input.ok === false ? 1 : 0, timed_out: false, tracked_dirty: input.dirty ?? false,
+      run_id: input.runId ?? 'run-1', output_bytes: 3, output_sha256: 'f'.repeat(64), output_tail: 'ok',
+      lane_moved: input.laneMoved ?? false,
+    },
+  });
+}
+
+function frozenPayload(overrides: Partial<TestChecklistPayload> = {}): TestChecklistPayload {
+  return {
+    version: 1,
+    source: 'review',
+    headSha: HEAD,
+    plannedChanged: { title: 'Combat', goal: 'Hit harder', planName: 'Sample', verify: ['npm test'], requirementIds: ['R1'] },
+    areas: [{ id: 'sim-logic', label: 'Simulation and logic', count: 1, paths: ['src/sim/tick.ts'] }],
+    items: [
+      { id: 'combat', label: 'Combat rules', required: true, ownerOnly: false, evidence: 'verify:full', verifyScope: 'full' },
+      { id: 'ci-check', label: 'CI builds', required: true, ownerOnly: false, evidence: 'ci' },
+      { id: 'opt', label: 'Optional note', required: false, ownerOnly: false, evidence: 'note' },
+      { id: 'look', label: 'Look at frames', required: true, ownerOnly: true, evidence: 'note' },
+    ],
+    ...overrides,
+  };
+}
+
+describe('game test checklist resource and derivation (#746)', () => {
+  it('pins and validates the versioned generic resource', () => {
+    const bytes = readFileSync(GAME_CHECKLIST_RESOURCE_FILE, 'utf8');
+    expect(createHash('sha256').update(bytes).digest('hex')).toBe(GAME_CHECKLIST_RESOURCE_SHA256);
+    const resource = loadGameChecklistResource();
+    expect(resource.version).toBe(1);
+    expect(resource.areas.map((area) => area.id)).toEqual(['sim-logic', 'input', 'saves-state', 'ui-frames', 'audio', 'balance-config', 'text']);
+    expect(resource.items.map((item) => item.id).sort()).toEqual(['gc-full-check', 'gc-listen', 'gc-look-frames', 'gc-playtest-feel']);
+    expect(() => parseGameChecklistResource('{')).toThrow(/malformed JSON/u);
+    expect(() => parseGameChecklistResource(JSON.stringify({ ...JSON.parse(bytes), version: 2 }))).toThrow(/version must be 1/u);
+    const duplicate = JSON.parse(bytes) as { areas: unknown[] };
+    duplicate.areas.push((duplicate.areas[0] as Record<string, unknown>));
+    expect(() => parseGameChecklistResource(JSON.stringify(duplicate))).toThrow(/invalid or duplicated/u);
+  });
+
+  it('returns null for software before touching the resource, and plans repo + generic items deterministically for game', () => {
+    const unreadable = new Proxy({}, { get: () => { throw new Error('software mode read the checklist resource'); } });
+    const seed = plannedChecklistSeed({ title: 'Fix jump', briefing: 'not json' });
+    expect(plannedChecklist({ mode: 'software', manifest: null, seed, resource: unreadable as never })).toBeNull();
+    const briefing = JSON.stringify({
+      plan: { name: 'Sample Plan', requirements: [{ id: 'R1', text: 'One' }, { id: 'R2', text: 'Two' }] },
+      heist: {
+        title: 'Jump tuning', goal: { text: 'Jump feels fair' },
+        verification: [{ text: 'Run the tests' }],
+        acceptance: [{ requirementIds: ['R1'] }],
+      },
+    });
+    const planSeed = plannedChecklistSeed({ title: 'ignored', briefing });
+    expect(planSeed).toEqual({
+      title: 'Jump tuning', goal: 'Jump feels fair', planName: 'Sample Plan', verify: ['Run the tests'], requirementIds: ['R1'],
+    });
+    const planned = plannedChecklist({ mode: 'game', manifest: manifest(), seed: planSeed })!;
+    expect(planned.source).toBe('plan');
+    expect(planned.headSha).toBeNull();
+    expect(planned.items.map((item) => item.id)).toEqual(['audio-glue', 'combat', 'look', 'gc-full-check', 'gc-listen', 'gc-look-frames', 'gc-playtest-feel']);
+    expect(planned.items.find((item) => item.id === 'combat')).toMatchObject({ required: true, ownerOnly: false, verifyScope: 'full' });
+    // Repo items override a generic id; repo items sort by id, then generic by id.
+    const override = plannedChecklist({
+      mode: 'game',
+      manifest: parseWorktreeManifest('[[test_check]]\nid = "gc-full-check"\nlabel = "Custom full check"\npaths = ["**"]\nevidence = "ci"\n'),
+      seed,
+    })!;
+    expect(override.items.find((item) => item.id === 'gc-full-check')).toMatchObject({ label: 'Custom full check' });
+    expect(override.items.filter((item) => item.id === 'gc-full-check')).toHaveLength(1);
+  });
+
+  it('derives the frozen checklist from changed files, drops unmatched repo items and keeps applicable generic items', () => {
+    const seed = plannedChecklistSeed({ title: 'Mix', briefing: '' });
+    const resource = new Proxy({}, { get: () => { throw new Error('software mode read the checklist resource'); } });
+    expect(deriveFrozenChecklist({
+      mode: 'software', manifest: manifest(), changedFiles: ['src/sim/tick.ts'], seed, headSha: HEAD, resource: resource as never,
+    })).toBeNull();
+    const frozen = deriveFrozenChecklist({
+      mode: 'game', manifest: manifest(), changedFiles: ['src/sim/tick.ts', 'audio/music.ogg', 'docs/readme.md', 'assets/hero.png', 'src/sim/tick.ts'],
+      seed, headSha: HEAD,
+    })!;
+    expect(frozen.source).toBe('review');
+    expect(frozen.headSha).toBe(HEAD);
+    // audio-glue matches audio/**; look matches assets/**; combat matches src/sim/**.
+    expect(frozen.items.map((item) => item.id)).toEqual(['audio-glue', 'combat', 'look', 'gc-full-check', 'gc-listen', 'gc-look-frames', 'gc-playtest-feel']);
+    expect(frozen.areas.map((area) => [area.id, area.count])).toEqual([
+      ['sim-logic', 1], ['ui-frames', 1], ['audio', 1], ['text', 1],
+    ]);
+    expect(frozen.areas.find((area) => area.id === 'sim-logic')?.paths).toEqual(['src/sim/tick.ts']);
+    const dropped = deriveFrozenChecklist({
+      mode: 'game', manifest: manifest(), changedFiles: ['README.md'], seed, headSha: HEAD,
+    })!;
+    // Only generic text-applicable checks remain; repo-only sim/audio/look items drop.
+    expect(dropped.items.map((item) => item.id)).toEqual(['gc-full-check', 'gc-look-frames']);
+    expect(() => deriveFrozenChecklist({ mode: 'game', manifest: manifest(), changedFiles: ['x'], seed, headSha: 'nope' }))
+      .toThrow(/full commit sha/u);
+  });
+});
+
+describe('game test checklist evidence, waivers, rendering and gate (#746)', () => {
+  it('evaluates missing/passed/failed/stale evidence, refuses agent-ticks on owner checks, and never treats a waiver as passed', () => {
+    const payload = frozenPayload();
+    const base = evaluateChecklist({ checklist: payload, evidence: [], waivers: [] });
+    expect(base.agentItems.map((item) => [item.id, item.state])).toEqual([
+      ['combat', 'missing'], ['ci-check', 'missing'], ['opt', 'missing'],
+    ]);
+    expect(base.ownerItems).toEqual([expect.objectContaining({ id: 'look', state: 'pending' })]);
+    expect(checklistGateViolations(base).map((violation) => [violation.itemId, violation.reason])).toEqual([
+      ['combat', 'missing'], ['ci-check', 'missing'],
+    ]);
+
+    const passed = evaluateChecklist({
+      checklist: payload,
+      evidence: [
+        { itemId: 'combat', kind: 'verify', verifyScope: 'full', runId: 'run-1', outcome: 'passed', headSha: HEAD, actor: 'worker' },
+        { itemId: 'ci-check', kind: 'ci', outcome: 'passed', headSha: HEAD, actor: 'worker' },
+      ],
+      waivers: [{ itemId: 'look', reason: 'Owner watched the clip', actor: 'owner' }],
+    });
+    expect(passed.agentItems.map((item) => item.state)).toEqual(['passed', 'passed', 'missing']);
+    expect(passed.ownerItems[0]).toMatchObject({ id: 'look', state: 'waived', detail: 'waived by owner — Owner watched the clip' });
+    // Optional missing never blocks; owner-only never blocks and never reads as passed.
+    expect(checklistGateViolations(passed)).toEqual([]);
+    expect(passed.ownerItems[0]?.detail).not.toMatch(/\bpassed\b/u);
+
+    const stale = evaluateChecklist({
+      checklist: payload,
+      evidence: [{ itemId: 'combat', kind: 'verify', verifyScope: 'full', runId: 'run-old', outcome: 'passed', headSha: OTHER_HEAD, actor: 'worker' }],
+      waivers: [],
+    });
+    expect(stale.agentItems.find((item) => item.id === 'combat')).toMatchObject({ state: 'stale' });
+    const failed = evaluateChecklist({
+      checklist: payload,
+      evidence: [
+        { itemId: 'combat', kind: 'verify', verifyScope: 'full', runId: 'run-1', outcome: 'failed', headSha: HEAD, actor: 'worker' },
+        { itemId: 'ci-check', kind: 'ci', outcome: 'passed', headSha: HEAD, actor: 'worker' },
+      ],
+      waivers: [],
+    });
+    expect(checklistGateViolations(failed).map((violation) => [violation.itemId, violation.reason])).toEqual([['combat', 'failed']]);
+    const ticked = evaluateChecklist({
+      checklist: payload,
+      evidence: [
+        { itemId: 'combat', kind: 'verify', verifyScope: 'full', runId: 'run-1', outcome: 'passed', headSha: HEAD, actor: 'worker' },
+        { itemId: 'ci-check', kind: 'ci', outcome: 'passed', headSha: HEAD, actor: 'worker' },
+        { itemId: 'look', kind: 'note', note: 'agent says looks fine', outcome: 'passed', headSha: HEAD, actor: 'worker' },
+      ],
+      waivers: [],
+    });
+    expect(checklistGateViolations(ticked).map((violation) => [violation.itemId, violation.reason])).toEqual([['look', 'owner-ticked']]);
+  });
+
+  it('records verify/CI/capture/link evidence only from real bound records and refuses stale, wrong-head or owner items', () => {
+    const { ledger } = openLedger();
+    const jobId = 'job-game';
+    ledger.addJob({ id: jobId, repo: 'game-fixture', title: 'Game change', briefing: 'Fix combo' });
+    ledger.appendCustomEvent({ kind: JOB_TEST_CHECKLIST_EVENT, jobId, payload: frozenPayload() });
+    const job = { id: jobId, repo: 'game-fixture', prUrl: null };
+    const jobScopes: string[] = [];
+    completedRun(ledger, jobId, { ok: true, runId: 'run-clean' });
+    const verifyResult = recordChecklistEvidence({
+      ledger, job, manifest: manifest(), jobScopes, headSha: HEAD, itemId: 'combat',
+    });
+    expect(verifyResult.payload).toMatchObject({ itemId: 'combat', kind: 'verify', verifyScope: 'full', runId: 'run-clean', outcome: 'passed', headSha: HEAD });
+
+    // A newer dirty run supersedes the clean one and refuses evidence.
+    completedRun(ledger, jobId, { ok: true, runId: 'run-dirty', dirty: true, sha: HEAD });
+    expect(() => recordChecklistEvidence({ ledger, job, manifest: manifest(), jobScopes, headSha: HEAD, itemId: 'combat' }))
+      .toThrow(expect.objectContaining({ code: 'evidence_unbound' }));
+    // Wrong checklist head, unknown item, owner-only item and undeclared scope refuse by name.
+    expect(() => recordChecklistEvidence({ ledger, job, manifest: manifest(), jobScopes, headSha: OTHER_HEAD, itemId: 'combat' }))
+      .toThrow(expect.objectContaining({ code: 'checklist_stale_head' }));
+    expect(() => recordChecklistEvidence({ ledger, job, manifest: manifest(), jobScopes, headSha: HEAD, itemId: 'nope' }))
+      .toThrow(expect.objectContaining({ code: 'checklist_unknown_item' }));
+    expect(() => recordChecklistEvidence({ ledger, job, manifest: manifest(), jobScopes, headSha: HEAD, itemId: 'look' }))
+      .toThrow(expect.objectContaining({ code: 'owner_only_item' }));
+    expect(() => recordChecklistEvidence({
+      ledger, job, manifest: parseWorktreeManifest(''), jobScopes, headSha: HEAD, itemId: 'combat',
+    })).toThrow(expect.objectContaining({ code: 'verify_scope_undeclared' }));
+
+    // CI evidence from a real branch-state observation at this head.
+    ledger.appendCustomEvent({
+      kind: 'github.branch-state', jobId,
+      payload: {
+        repo: 'acme/game-fixture', pr_number: 4, sha: HEAD,
+        ci: { sha: HEAD, status: 'green', runs: [{ name: 'CI', url: 'https://example.invalid/run/1' }] },
+      },
+    });
+    expect(recordChecklistEvidence({
+      ledger, job: { ...job, prUrl: 'https://github.com/acme/game-fixture/pull/4' },
+      manifest: manifest(), jobScopes, headSha: HEAD, itemId: 'ci-check',
+    }).payload).toMatchObject({ kind: 'ci', outcome: 'passed' });
+
+  });
+
+  it('binds capture, link and note evidence, and refuses bad links and unbound captures', () => {
+    const { ledger, dir } = openLedger();
+    const jobId = 'job-game-2';
+    ledger.addJob({ id: jobId, repo: 'game-fixture', title: 'Game change', briefing: 'Fix audio' });
+    const payload = frozenPayload({
+      items: [
+        { id: 'capture', label: 'Capture frame', required: true, ownerOnly: false, evidence: 'capture' },
+        { id: 'link', label: 'Clip link', required: false, ownerOnly: false, evidence: 'link' },
+        { id: 'note', label: 'Note check', required: false, ownerOnly: false, evidence: 'note' },
+      ],
+    });
+    ledger.appendCustomEvent({ kind: JOB_TEST_CHECKLIST_EVENT, jobId, payload });
+    const job = { id: jobId, repo: 'game-fixture', prUrl: null };
+    const media = storeMedia({ dataDir: dir, ledger, jobId, headSha: HEAD, caption: 'frame', role: 'after', bytes: minimalPng() });
+    expect(recordChecklistEvidence({
+      ledger, job, manifest: manifest(), jobScopes: [], headSha: HEAD, itemId: 'capture', mediaId: media.id,
+    }).payload).toMatchObject({ kind: 'capture', mediaId: media.id, outcome: 'passed' });
+    storeMedia({ dataDir: dir, ledger, jobId: 'other-job', headSha: OTHER_HEAD, caption: 'other', role: 'after', bytes: minimalPng() });
+    const other = ledger.listJobEvents('other-job').find((event) => event.kind === 'media.captured')!;
+    const otherId = (other.payload as { id: string }).id;
+    expect(() => recordChecklistEvidence({
+      ledger, job, manifest: manifest(), jobScopes: [], headSha: HEAD, itemId: 'capture', mediaId: otherId,
+    })).toThrow(expect.objectContaining({ code: 'evidence_unbound' }));
+    expect(() => recordChecklistEvidence({
+      ledger, job, manifest: manifest(), jobScopes: [], headSha: HEAD, itemId: 'link', url: 'ftp://example.invalid/x',
+    })).toThrow(expect.objectContaining({ code: 'bad_request' }));
+    expect(recordChecklistEvidence({
+      ledger, job, manifest: manifest(), jobScopes: [], headSha: HEAD, itemId: 'link', url: 'https://example.invalid/clip', note: 'clip',
+    }).payload).toMatchObject({ kind: 'link', url: 'https://example.invalid/clip', outcome: 'passed' });
+    expect(recordChecklistEvidence({
+      ledger, job, manifest: manifest(), jobScopes: [], headSha: HEAD, itemId: 'note', note: 'Manual read-through done',
+    }).payload).toMatchObject({ kind: 'note', note: 'Manual read-through done', outcome: 'passed' });
+  });
+
+  it('records owner waivers only for owner-only items with a reason, and never as a pass', () => {
+    const { ledger } = openLedger();
+    const jobId = 'job-waive';
+    ledger.addJob({ id: jobId, repo: 'game-fixture', title: 'Game change', briefing: 'Fix look' });
+    ledger.appendCustomEvent({ kind: JOB_TEST_CHECKLIST_EVENT, jobId, payload: frozenPayload() });
+    expect(() => recordChecklistWaiver({ ledger, jobId, itemId: 'combat', reason: 'skip' }))
+      .toThrow(expect.objectContaining({ code: 'waiver_not_owner_item' }));
+    expect(() => recordChecklistWaiver({ ledger, jobId, itemId: 'look', reason: '   ' }))
+      .toThrow(expect.objectContaining({ code: 'bad_request' }));
+    expect(recordChecklistWaiver({ ledger, jobId, itemId: 'look', reason: 'Playtested on device' }).payload)
+      .toEqual({ itemId: 'look', reason: 'Playtested on device', actor: 'owner' });
+    const records = ledger.listJobEvents(jobId, { kinds: [JOB_TEST_CHECKLIST_EVENT, JOB_TEST_CHECKLIST_WAIVER_EVENT, JOB_TEST_CHECKLIST_EVIDENCE_EVENT] });
+    expect(records.some((event) => event.kind === JOB_TEST_CHECKLIST_WAIVER_EVENT)).toBe(true);
+  });
+
+  it('renders the one bounded checklist text with all three sections, clear waivers and a hard 4 KiB cap', () => {
+    const payload = frozenPayload({
+      items: Array.from({ length: 60 }, (_unused, index) => ({
+        id: `item-${String(index).padStart(2, '0')}`,
+        label: `Check ${String(index)} ${'x'.repeat(100)}`,
+        required: index < 4,
+        ownerOnly: index >= 58,
+        evidence: 'note',
+      })),
+    });
+    const view = evaluateChecklist({
+      checklist: payload,
+      evidence: [{ itemId: 'item-00', kind: 'note', note: 'done', outcome: 'passed', headSha: HEAD, actor: 'worker' }],
+      waivers: [{ itemId: 'item-58', reason: 'Owner looked', actor: 'owner' }],
+    });
+    const text = renderChecklistText(view);
+    expect(text).toContain('What changed');
+    expect(text).toContain('Agent checks');
+    expect(text).toContain('Owner checks (you)');
+    expect(text).toContain('waived by owner — Owner looked');
+    expect(Buffer.byteLength(`${text}\n`, 'utf8')).toBeLessThanOrEqual(CHECKLIST_RENDER_MAX_BYTES);
+    expect(text).toContain('omitted (bounded to');
+    expect(renderChecklistSummary(view)).toContain('Game test checklist — frozen at aaaaaaaaaaaa');
+  });
+
+  it('splices the PR checklist section idempotently, repairs damaged markers, and strips host sections from evidence parsing', () => {
+    const view: TestChecklistView = evaluateChecklist({
+      checklist: frozenPayload(),
+      evidence: [{ itemId: 'combat', kind: 'verify', verifyScope: 'full', runId: 'run-1', outcome: 'passed', headSha: HEAD, actor: 'worker' }],
+      waivers: [],
+    });
+    const section = renderChecklistPrSection(view);
+    const once = spliceChecklistSection('PR body\n', section);
+    expect(once).toContain(CHECKLIST_SECTION_BEGIN);
+    expect(once).toContain(CHECKLIST_SECTION_END);
+    expect(spliceChecklistSection(once, section)).toBe(once);
+    const replaced = spliceChecklistSection(once, `${CHECKLIST_SECTION_BEGIN}\nNEW\n${CHECKLIST_SECTION_END}`);
+    expect(replaced).toContain('NEW');
+    expect((replaced.match(/gc-test-checklist:begin/gu) ?? []).length).toBe(1);
+    const damaged = `intro\n${CHECKLIST_SECTION_BEGIN}\nstale\n${CHECKLIST_SECTION_BEGIN}\ncut\ntrailing prose`;
+    const repaired = spliceChecklistSection(damaged, section);
+    expect(repaired).toContain('intro');
+    expect(repaired).toContain('trailing prose');
+    expect((repaired.match(/gc-test-checklist:begin/gu) ?? []).length).toBe(1);
+    expect((repaired.match(/gc-test-checklist:end/gu) ?? []).length).toBe(1);
+    const stripped = stripHostSections(`${once}\n\nCI: all 2 checks passed.`);
+    expect(stripped.split('\n')).toHaveLength(`${once}\n\nCI: all 2 checks passed.`.split('\n').length);
+    expect(stripped).not.toContain('Game test checklist');
+    expect(stripped).toContain('CI: all 2 checks passed.');
+  });
+
+  it('adds the game checklist worker rule only for game-mode briefings', () => {
+    const base = {
+      jobId: 'job-brief', repoName: 'game-fixture', branch: 'gru/job-brief', worktreePath: '/tmp/lane',
+      sha: HEAD, briefing: 'Fix the jump.', deliverable: 'pr' as const,
+      checklist: 'Game test checklist — planned\n\nWhat changed',
+      gameMode: true,
+    };
+    const game = renderMinionBriefing(base);
+    expect(game).toContain(GAME_TEST_CHECKLIST_RULE);
+    expect(game).toContain('TEST CHECKLIST');
+    const software = renderMinionBriefing({
+      jobId: 'job-brief', repoName: 'app', branch: 'gru/job-brief', worktreePath: '/tmp/lane', sha: HEAD,
+      briefing: 'Fix the jump.', deliverable: 'pr' as const,
+    });
+    expect(software).not.toContain(GAME_TEST_CHECKLIST_RULE);
+    expect(software).not.toContain('TEST CHECKLIST');
+  });
+});
+
+describe('game test checklist dispatch handoff (#746)', () => {
+  it('seeds the planned checklist and game rule for game jobs only, and keeps software dispatch clean', async () => {
+    function handle(id: string, prompts: string[]): AgentHandle {
+      return {
+        id, role: 'minion', sessionFile: `/tmp/${id}.jsonl`, capabilities: { streaming: true, steer: 'native', resume: 'file', images: false, thinking: true, thinkingLevelControl: true, followUp: true },
+        subscribe: () => () => {},
+        health: () => ({ state: 'ok' }),
+        prompt: async (text: string) => { prompts.push(text); },
+        dispose: async () => {},
+      } as unknown as AgentHandle;
+    }
+    const { ledger } = openLedger();
+    const dir = tempDir('gru-game-checklist-dispatch-');
+    const repoPath = join(dir, 'game-fixture');
+    mkdirSync(join(repoPath, '.gru-command'), { recursive: true });
+    writeFileSync(join(repoPath, '.gru-command', 'worktree.toml'), MANIFEST, 'utf8');
+    const prompts: string[] = [];
+    const dispatch = new DispatchService({
+      ledger,
+      worktrees: new InMemoryWorktreePort(join(dir, 'lanes-game'), ledger),
+      isGameRepo: (repo) => repo === 'game-fixture',
+      spawner: async (): Promise<AgentHandle> => handle(`agent-${String(prompts.length)}`, prompts),
+    });
+    await (await dispatch.dispatch({
+      jobId: 'job-game-plan', repoPath, title: 'Combat tuning',
+      briefing: JSON.stringify({
+        plan: { name: 'Sample Plan', requirements: [{ id: 'R1', text: 'Hit harder' }] },
+        heist: { title: 'Combat tuning', goal: { text: 'Fair combos' }, verification: [{ text: 'npm test' }], acceptance: [{ requirementIds: ['R1'] }] },
+      }),
+    })).settled;
+    const event = ledger.latestJobEvent('job-game-plan', JOB_TEST_CHECKLIST_EVENT)!;
+    expect(event).not.toBeNull();
+    expect(event.payload).toMatchObject({
+      version: 1, source: 'plan', headSha: null,
+      plannedChanged: { title: 'Combat tuning', goal: 'Fair combos', planName: 'Sample Plan', verify: ['npm test'], requirementIds: ['R1'] },
+    });
+    expect((event.payload as TestChecklistPayload).items.map((item) => item.id)).toEqual(['audio-glue', 'combat', 'look', 'gc-full-check', 'gc-listen', 'gc-look-frames', 'gc-playtest-feel']);
+    expect(prompts[0]).toContain(GAME_TEST_CHECKLIST_RULE);
+    expect(prompts[0]).toContain('TEST CHECKLIST');
+    expect(prompts[0]).toContain('Combat tuning');
+
+    const softwarePath = join(dir, 'software-fixture');
+    mkdirSync(softwarePath, { recursive: true });
+    const softwarePrompts: string[] = [];
+    const software = new DispatchService({
+      ledger,
+      worktrees: new InMemoryWorktreePort(join(dir, 'lanes-software'), ledger),
+      isGameRepo: () => false,
+      spawner: async (_role): Promise<AgentHandle> => handle('agent-soft', softwarePrompts),
+    });
+    const before = ledger.listJobEvents('job-game-plan').length;
+    await (await software.dispatch({ jobId: 'job-soft-plan', repoPath: softwarePath, title: 'App work', briefing: 'ordinary briefing' })).settled;
+    expect(ledger.latestJobEvent('job-soft-plan', JOB_TEST_CHECKLIST_EVENT)).toBeNull();
+    expect(softwarePrompts[0]).not.toContain(GAME_TEST_CHECKLIST_RULE);
+    expect(softwarePrompts[0]).not.toContain('TEST CHECKLIST');
+    expect(ledger.listJobEvents('job-game-plan')).toHaveLength(before);
+  });
+});
+
+describe('game test checklist routes and board surfaces (#746)', () => {
+  interface Harness {
+    readonly port: number;
+    readonly ledger: LedgerApi;
+    readonly repo: FixtureRepo;
+    readonly jobId: string;
+    readonly laneToken: string;
+  }
+
+  async function boot(): Promise<Harness> {
+    const dir = tempDir('gru-game-checklist-http-');
+    writeFileSync(join(dir, 'config.toml'),
+      `managed_repos = ["game-fixture"]\n[auth]\ntoken = "${TOKEN}"\n[game_dev]\nrepos = ["game-fixture"]\n[server]\nhost = "127.0.0.1"\nport = 0\n`, 'utf-8');
+    mkdirSync(join(dir, 'wtroot'));
+    const config = loadConfig({ GRU_COMMAND_HOME: dir }, '/home/tester');
+    const { ledger } = openLedger();
+    const worktrees = new InMemoryWorktreePort(join(dir, 'wtroot'), ledger);
+    const repo = makeFixtureRepo('game-fixture');
+    repos.push(repo);
+    repo.commitFile('.gru-command/worktree.toml', MANIFEST);
+    ledger.addJob({ id: 'job-http', repo: 'game-fixture', title: 'HTTP checklist', baseBranch: 'main', briefing: 'Fix combat' });
+    ledger.setJobStatus('job-http', 'working');
+    const created = await worktrees.createJobWorktree({ repoPath: repo.path, jobId: 'job-http' });
+    const laneToken = ledger.getWorktree(created.id)?.laneToken;
+    if (laneToken === null || laneToken === undefined) throw new Error('fixture lane has no lane token');
+    const laneManifest = loadWorktreeManifest(created.path)!;
+    const planned = plannedChecklist({
+      mode: 'game', manifest: laneManifest,
+      seed: plannedChecklistSeed({ title: 'HTTP checklist', briefing: 'Fix combat' }),
+    })!;
+    ledger.appendCustomEvent({ kind: JOB_TEST_CHECKLIST_EVENT, jobId: 'job-http', payload: planned });
+    const server = createVerificationServer({ config, ledger, worktrees });
+    const http: HttpServer = createServer((req, res) => {
+      if (server.requestHook(req, res, new URL(req.url ?? '/', 'http://localhost').pathname)) return;
+      res.writeHead(404); res.end();
+    });
+    await new Promise<void>((resolve) => http.listen(0, '127.0.0.1', resolve));
+    closers.push(async () => {
+      await new Promise<void>((resolve) => http.close(() => resolve()));
+      await server.dispose();
+    });
+    return { port: (http.address() as AddressInfo).port, ledger, repo, jobId: 'job-http', laneToken };
+  }
+
+  async function post(port: number, path: string, body: unknown, headers: Record<string, string>): Promise<{ status: number; json: Record<string, unknown> }> {
+    const res = await fetch(`http://127.0.0.1:${String(port)}${path}`, {
+      method: 'POST', headers: { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json', ...headers }, body: JSON.stringify(body),
+    });
+    return { status: res.status, json: await res.json() as Record<string, unknown> };
+  }
+
+  it('requires the instance token AND the job lane token on the evidence route, then records real evidence', async () => {
+    const h = await boot();
+    const body = { job_id: h.jobId, item_id: 'gc-full-check', head_sha: h.repo.head() };
+    expect((await fetch(`http://127.0.0.1:${String(h.port)}/api/test-checklist/evidence`, { method: 'POST' })).status).toBe(401);
+    const noLane = await post(h.port, '/api/test-checklist/evidence', body, {});
+    expect(noLane.status).toBe(403);
+    expect(noLane.json['error']).toBe('lane_token_required');
+    const wrongLane = await post(h.port, '/api/test-checklist/evidence', body, { [LANE_TOKEN_HEADER]: 'f'.repeat(32) });
+    expect(wrongLane.status).toBe(403);
+    expect(wrongLane.json['error']).toBe('lane_token_mismatch');
+    const owner = await post(h.port, '/api/test-checklist/evidence', { ...body, item_id: 'gc-look-frames' }, { [LANE_TOKEN_HEADER]: h.laneToken });
+    expect(owner.status).toBe(403);
+    expect(owner.json['error']).toBe('owner_only_item');
+    const unknown = await post(h.port, '/api/test-checklist/evidence', { ...body, item_id: 'missing' }, { [LANE_TOKEN_HEADER]: h.laneToken });
+    expect(unknown.status).toBe(404);
+    expect(unknown.json['error']).toBe('checklist_unknown_item');
+    const ci = await post(h.port, '/api/test-checklist/evidence', {
+      ...body, item_id: 'gc-full-check', run_id: 'run-http',
+    }, { [LANE_TOKEN_HEADER]: h.laneToken });
+    expect(ci.status).toBe(409);
+    expect(ci.json['error']).toBe('evidence_unbound');
+  });
+
+  it('serves the owner waiver route with bearer auth, refuses non-owner items, and surfaces the checklist on board snapshots', async () => {
+    const dir = tempDir('gru-game-checklist-board-');
+    writeFileSync(join(dir, 'config.toml'), `[auth]\ntoken = "${TOKEN}"\n[server]\nhost = "127.0.0.1"\nport = 0\n`, 'utf-8');
+    const config = loadConfig({ GRU_COMMAND_HOME: dir }, '/home/tester');
+    const { ledger } = openLedger();
+    const bus = new EventBus();
+    ledger.addJob({ id: 'job-game', repo: 'game-fixture', title: 'Game row', baseBranch: 'main', briefing: 'Fix' });
+    ledger.addJob({ id: 'job-soft', repo: 'app', title: 'Software row', baseBranch: 'main', briefing: 'Fix' });
+    ledger.appendCustomEvent({ kind: JOB_TEST_CHECKLIST_EVENT, jobId: 'job-game', payload: frozenPayload() });
+    const engine = new BoardEngine({ ledger, bus, isGameRepo: (repo) => repo === 'game-fixture' });
+    const notifications = new NotificationCenter({ ledger, bus });
+    const board = createBoardServer({
+      config, engine, ledger, transcripts: new TranscriptService(join(dir, 'sessions'), { ledger }),
+      bus, notifications,
+    });
+    const http: HttpServer = createServer((req, res) => {
+      if (board.requestHook(req, res, new URL(req.url ?? '/', 'http://localhost').pathname)) return;
+      res.writeHead(404); res.end();
+    });
+    await new Promise<void>((resolve) => http.listen(0, '127.0.0.1', resolve));
+    closers.push(async () => {
+      await new Promise<void>((resolve) => http.close(() => resolve()));
+      await board.dispose();
+    });
+    const port = (http.address() as AddressInfo).port;
+    const call = async (body: unknown, auth = true): Promise<{ status: number; json: Record<string, unknown> }> => {
+      const res = await fetch(`http://127.0.0.1:${String(port)}/api/test-checklist/waiver`, {
+        method: 'POST',
+        headers: { ...(auth ? { authorization: `Bearer ${TOKEN}` } : {}), 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      return { status: res.status, json: await res.json() as Record<string, unknown> };
+    };
+    expect((await call({ job_id: 'job-game', item_id: 'look', reason: 'watched' }, false)).status).toBe(401);
+    const notOwner = await call({ job_id: 'job-game', item_id: 'combat', reason: 'skip' });
+    expect(notOwner.status).toBe(409);
+    expect(notOwner.json['error']).toBe('waiver_not_owner_item');
+    const ok = await call({ job_id: 'job-game', item_id: 'look', reason: 'Owner watched the clip' });
+    expect(ok.status).toBe(201);
+    expect(ok.json).toEqual({ recorded: true, itemId: 'look', reason: 'Owner watched the clip', actor: 'owner' });
+    // A ready game PR row carries the checklist on FOR YOU too.
+    const readySha = 'c'.repeat(40);
+    ledger.setJobStatus('job-game', 'working');
+    ledger.setJobStatus('job-game', 'in-review');
+    ledger.setJobPr('job-game', 'https://github.com/acme/game-fixture/pull/4');
+    ledger.appendCustomEvent({
+      kind: 'github.branch-state', jobId: 'job-game',
+      payload: {
+        repo: 'acme/game-fixture', pr_number: 4, pr_url: 'https://github.com/acme/game-fixture/pull/4',
+        branch: 'gru/job-game', sha: readySha, merged: false, pr_open: true, mergeable_state: 'clean',
+        ci: { sha: readySha, status: 'green', runs: [{ name: 'CI', url: null }] },
+      },
+    });
+    const round = ledger.addRound({ jobId: 'job-game', lenses: ['blind'], targetRef: readySha });
+    ledger.setRoundStatus(round.id, 'live');
+    ledger.setRoundStatus(round.id, 'verdict-posted');
+    ledger.setRoundVerdict(round.id, 'approved');
+    const reads = vi.spyOn(ledger, 'listJobEventsByKinds');
+    const snapshot = engine.snapshot();
+    const checklistReads = reads.mock.calls.filter((call) => call[1].includes(JOB_TEST_CHECKLIST_EVENT));
+    expect(checklistReads).toHaveLength(1);
+    const gameRow = snapshot.repos.flatMap((repo) => repo.jobs).find((job) => job.id === 'job-game')!;
+    expect(gameRow.testChecklist?.ownerItems.find((item) => item.id === 'look')).toMatchObject({
+      state: 'waived', detail: 'waived by owner — Owner watched the clip',
+    });
+    const ownerRow = snapshot.ownerPrs?.find((row) => row.jobId === 'job-game');
+    expect(ownerRow?.testChecklist?.ownerItems.find((item) => item.id === 'look')).toMatchObject({ state: 'waived' });
+    const softwareRow = snapshot.repos.flatMap((repo) => repo.jobs).find((job) => job.id === 'job-soft')!;
+    expect('testChecklist' in softwareRow).toBe(false);
+
+    // Software-only snapshot: zero checklist reads and no checklist fields.
+    const solo = openLedger();
+    solo.ledger.addJob({ id: 'job-solo', repo: 'app', title: 'Solo', baseBranch: 'main', briefing: 'x' });
+    const soloReads = vi.spyOn(solo.ledger, 'listJobEventsByKinds');
+    const soloSnapshot = new BoardEngine({ ledger: solo.ledger, bus: new EventBus(), isGameRepo: () => false }).snapshot();
+    expect(soloReads.mock.calls.filter((call) => call[1].includes(JOB_TEST_CHECKLIST_EVENT))).toHaveLength(0);
+    expect(JSON.stringify(soloSnapshot)).not.toContain('testChecklist');
+  });
+});

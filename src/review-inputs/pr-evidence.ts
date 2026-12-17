@@ -1,5 +1,6 @@
 import type { CiEvidenceRecord } from './ci-evidence.js';
 import { CI_BRANCH_STATE_EVENT, CI_EVIDENCE_MAX_CHECKS, CI_GREEN_EVENT } from './ci-evidence.js';
+import { stripHostSections } from '../game/pr-section.js';
 
 /**
  * PR-body evidence checks (issue #635): two claims a pull-request body makes
@@ -148,8 +149,9 @@ const CI_LINE = /^\s*(?:[-*+]\s+)?(?:\*\*|__)?CI(?:\*\*|__)?\s*:/u;
  * kept together): fenced code blocks at any indentation, HTML comments and
  * blockquote lines are dropped, so quoted output is never read as a claim. */
 function proseBlocks(body: string): Block[] {
-  // Comments are blanked line-preservingly so line numbers stay true.
-  const text = body.replace(/\r\n?/gu, '\n').replace(/<!--[\s\S]*?(?:-->|$)/gu, (comment) => comment.replace(/[^\n]/gu, ' '));
+  // GC host sections (checklist, media) are not the author's claims; blank
+  // them line-preservingly, then comments, so line numbers stay true.
+  const text = stripHostSections(body).replace(/\r\n?/gu, '\n').replace(/<!--[\s\S]*?(?:-->|$)/gu, (comment) => comment.replace(/[^\n]/gu, ' '));
   const blocks: Block[] = [];
   let current: string[] = [];
   let start = 0;

@@ -560,6 +560,15 @@ export class BoardClient {
     return body;
   }
 
+  /** Issue #746: record the owner's waiver for one owner-only game test
+   * check. The server records the reason and never reads it as a pass. */
+  async waiveTestChecklist(jobId: string, itemId: string, reason: string): Promise<void> {
+    const body = await this.postApi('/api/test-checklist/waiver', { job_id: jobId, item_id: itemId, reason });
+    if (typeof body !== 'object' || body === null || (body as { readonly recorded?: unknown }).recorded !== true) {
+      throw new Error('the server did not confirm the checklist waiver');
+    }
+  }
+
   /** E7: human ack (feed/notice clearance; machine rows refuse). */
   async ackNotification(id: string): Promise<void> {
     await this.postApi(`/api/notifications/${encodeURIComponent(id)}/ack`, { by: 'web' });

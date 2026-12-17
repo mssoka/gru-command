@@ -6978,3 +6978,19 @@ html.gru-modal-open {
     height: 42px;
   }
 }
+
+/* Game test checklist (issue #746): job detail + FOR YOU rows. */
+.board-checklist { margin-top: 10px; padding: 10px 12px; border: 1px solid var(--line, #d8dce3); border-radius: 10px; display: grid; gap: 8px; }
+.board-checklist__head { display: flex; align-items: center; gap: 8px; }
+.board-checklist__title { font-weight: 600; }
+.board-checklist__heading { font-size: 12px; text-transform: uppercase; letter-spacing: 0.04em; opacity: 0.75; margin-bottom: 2px; }
+.board-checklist__item { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 3px 0; }
+.board-checklist__state { font-size: 12px; font-weight: 600; }
+.board-checklist__state--passed { color: #1b7f3b; }
+.board-checklist__state--failed, .board-checklist__state--stale { color: #b3261e; }
+.board-checklist__state--waived { color: #7a5b00; }
+.board-checklist__detail { flex: 1 1 100%; font-size: 12px; opacity: 0.8; }
+.board-checklist__waive, .board-checklist__waive-confirm { min-height: 32px; padding: 2px 10px; border-radius: 8px; border: 1px solid var(--line, #d8dce3); background: transparent; cursor: pointer; }
+.board-checklist__waive-form { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.board-checklist__waive-reason { min-height: 32px; padding: 2px 8px; border-radius: 8px; border: 1px solid var(--line, #d8dce3); background: transparent; color: inherit; }
+.board-job__checklist-chip--blocked { color: #b3261e; }

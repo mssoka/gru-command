@@ -13,6 +13,7 @@ import { withoutOwnerNotes } from '../../plans/build-slice.js';
 import { repositoryGitEnv, reviewDiffArgv, reviewDiffEnv } from '../../git-env.js';
 import { parseKernWaketime, readKernWaketime, SUSPEND_EVIDENCE_TIMEOUT_MS } from '../../runtime/suspend-evidence.js';
 import type { CiEvidenceRecord } from '../../review-inputs/ci-evidence.js';
+import type { TestChecklistView } from '../../game/checklist-types.js';
 import {
   freezeEvidenceAttachments,
   REVIEW_EVIDENCE_MAX_FILE_BYTES,
@@ -59,6 +60,32 @@ export interface FrozenReviewEvidenceManifest {
    * does. Absent when the job registered none, and in every manifest frozen
    * before job scopes existed. Pinned with the manifest's own bytes. */
   readonly jobScopes?: string;
+  /** Issue #746: the structured frozen game test checklist (game mode only).
+   * Absent in every software round and every round frozen before it. */
+  readonly gameChecklist?: TestChecklistView;
+}
+
+/** Issue #746: the host-selected game lens pack frozen with the round.
+ * Absent (every software round) means the software lens catalog. */
+export interface FrozenLensPack {
+  readonly mode: 'game';
+  readonly id: string;
+  readonly version: number;
+  readonly fullLenses: readonly string[];
+  readonly noSpecLenses: readonly string[];
+  readonly lenses: Readonly<Record<string, string>>;
+}
+
+/** One frozen lens model binding (host-owned, non-secret): the lead/default
+ * model (`lens: null`) and any per-lens profile override. */
+export interface FrozenLensModel {
+  readonly lens: string | null;
+  readonly profile: string;
+  readonly runtimeId: string;
+  readonly modelRef: string;
+  readonly thinkingLevel: string;
+  readonly settingsSha256: string;
+  readonly routingSha256?: string | null;
 }
 
 export interface FrozenReviewInputs {
@@ -93,6 +120,10 @@ export interface FrozenReviewInputs {
    * frozen diff prints as binary. Absent when nothing was found or left
    * unchecked, as in every round frozen before the record existed. */
   readonly diffHiddenText?: FrozenDiffHiddenText;
+  /** Issue #746: the game lens pack selector. Absent = software. */
+  readonly lensPack?: FrozenLensPack;
+  /** Issue #746: frozen host-owned lens model bindings (game rounds). */
+  readonly lensModels?: readonly FrozenLensModel[];
 }
 
 export interface ReviewRecoveryIdentity {
@@ -105,6 +136,9 @@ export interface ReviewRecoveryIdentity {
   readonly modelSettingsSha256: string;
   /** Entire tracked target tree, including assets not shown in the diff. */
   readonly trackedTreeSha: string;
+  /** Issue #746: hash of the frozen game lens model bindings (game mode
+   * only; absent in every software round). */
+  readonly lensModelsSha256?: string;
 }
 
 export interface FreezeReviewInput {
@@ -141,6 +175,15 @@ export interface FreezeReviewInput {
    * host's block within that many bytes (or null), and `omittedNotice` is the
    * fixed short notice that stands in for it. Null/absent: none registered. */
   readonly jobScopes?: { readonly render: (maxBytes: number) => string | null; readonly omittedNotice: string } | null;
+  /** Issue #746: game-mode checklist derivation, invoked once the frozen
+   * changed-file list is known. Absent/null for software rounds (no extra
+   * manifest read or work). */
+  readonly gameChecklist?: {
+    readonly derive: (changedFiles: readonly string[]) => TestChecklistView | null;
+  } | null;
+  /** Issue #746: frozen game lens pack + host-owned lens model bindings. */
+  readonly lensPack?: FrozenLensPack;
+  readonly lensModels?: readonly FrozenLensModel[];
 }
 
 export interface FrozenReview {
@@ -1526,12 +1569,49 @@ export function freezeReviewInputs(input: FreezeReviewInput): FrozenReview {
     throw new Error('complete review requires frozen spec/context or explicit noSpec=true');
   }
   if (input.baseRef.trim() === '' || input.targetRef.trim() === '') throw new Error('review base and target refs are required');
-  if (input.recoveryIdentity !== undefined &&
-    (Object.keys(input.recoveryIdentity).sort().join(',') !== [
+  if (input.recoveryIdentity !== undefined) {
+    const required = [
       'jobId', 'policySha256', 'runtimeId', 'runtimeVersion', 'modelRef', 'modelRole', 'modelSettingsSha256',
-    ].sort().join(',') || Object.values(input.recoveryIdentity).some((value) =>
-      typeof value !== 'string' || value.trim() === ''))) {
-    throw new Error('recovery identity must contain every non-empty provenance field');
+    ];
+    const allowed = [...required, 'lensModelsSha256'];
+    const keys = Object.keys(input.recoveryIdentity);
+    if (required.some((key) => !keys.includes(key)) ||
+      keys.some((key) => !allowed.includes(key)) ||
+      Object.values(input.recoveryIdentity).some((value) => typeof value !== 'string' || value.trim() === '')) {
+      throw new Error('recovery identity must contain every non-empty provenance field');
+    }
+  }
+  if (input.lensPack !== undefined) {
+    const pack = input.lensPack;
+    if (pack.mode !== 'game' || typeof pack.id !== 'string' || pack.id.trim() === '' ||
+      !Number.isSafeInteger(pack.version) || pack.version < 1 ||
+      !Array.isArray(pack.fullLenses) || pack.fullLenses.length === 0 || pack.fullLenses.length > 16 ||
+      !Array.isArray(pack.noSpecLenses) || pack.noSpecLenses.length === 0 ||
+      typeof pack.lenses !== 'object' || pack.lenses === null || Array.isArray(pack.lenses) ||
+      new Set(pack.fullLenses).size !== pack.fullLenses.length ||
+      new Set(pack.noSpecLenses).size !== pack.noSpecLenses.length ||
+      pack.noSpecLenses.some((lens) => !pack.fullLenses.includes(lens)) ||
+      Object.keys(pack.lenses).sort().join('\0') !== [...pack.fullLenses].sort().join('\0') ||
+      Object.values(pack.lenses).some((brief) => typeof brief !== 'string' || brief.trim() === '')) {
+      throw new Error('frozen lens pack is malformed');
+    }
+  }
+  if (input.lensModels !== undefined) {
+    const seen = new Set<string>();
+    for (const model of input.lensModels) {
+      const key = model.lens ?? '';
+      if ((model.lens !== null && (typeof model.lens !== 'string' || model.lens.trim() === '')) ||
+        typeof model.profile !== 'string' || model.profile.trim() === '' ||
+        typeof model.runtimeId !== 'string' || model.runtimeId.trim() === '' ||
+        typeof model.modelRef !== 'string' || model.modelRef.trim() === '' ||
+        typeof model.thinkingLevel !== 'string' ||
+        !/^[a-f0-9]{64}$/u.test(model.settingsSha256) || seen.has(key) ||
+        (model.routingSha256 !== undefined && model.routingSha256 !== null && typeof model.routingSha256 !== 'string')) {
+        throw new Error('frozen lens model binding is malformed');
+      }
+      seen.add(key);
+    }
+    if (!seen.has('')) throw new Error('frozen lens models must include the default (lead) binding');
   }
 
   const targetSha = resolveGitCommit(input.repoPath, input.targetRef);
@@ -1549,6 +1629,7 @@ export function freezeReviewInputs(input: FreezeReviewInput): FrozenReview {
   ]);
   const changedFiles = changedFilePaths(input.repoPath, diffBaseSha, targetSha);
   if (changedFiles.length === 0) throw new Error(`frozen review diff is empty for ${diffBaseSha}..${targetSha}`);
+  const gameChecklist = input.gameChecklist?.derive(changedFiles) ?? null;
 
   const givenSpec = input.noSpec === true ? 'EXPLICIT NO-SPEC REVIEW' : input.spec!;
   // A review quotes its spec on the pull request: an owner's note in a
@@ -1648,17 +1729,20 @@ export function freezeReviewInputs(input: FreezeReviewInput): FrozenReview {
     createdAt: (input.now ?? (() => new Date()))().toISOString(),
     changedFiles,
     ...(acceptance !== undefined ? { acceptance } : {}),
-    ...(frozenEvidence !== null || ciEvidence !== null || jobScopes !== null
+    ...(frozenEvidence !== null || ciEvidence !== null || jobScopes !== null || gameChecklist !== null
       ? {
           reviewEvidence: {
             attachments: frozenEvidence?.receipt ?? [],
             ci: ciEvidence,
             ...(jobScopes !== null ? { jobScopes } : {}),
+            ...(gameChecklist !== null ? { gameChecklist } : {}),
           },
         }
       : {}),
     ...(input.branchIdle !== undefined ? { branchIdle: input.branchIdle } : {}),
     ...(diffHiddenText !== null ? { diffHiddenText } : {}),
+    ...(input.lensPack === undefined ? {} : { lensPack: input.lensPack }),
+    ...(input.lensModels === undefined ? {} : { lensModels: input.lensModels }),
   });
   const fits = (choice: string | null): { readonly manifest: FrozenReviewInputs; readonly bytes: string } | null => {
     const candidate = manifestWith(choice);
@@ -2364,6 +2448,8 @@ function effectiveEvidenceIdentity(evidence: FrozenReviewEvidenceManifest | unde
     ci: effectiveCiIdentity(evidence.ci),
     // #665: the scopes a round's lenses read are a frozen input too.
     jobScopes: typeof evidence.jobScopes === 'string' ? evidence.jobScopes : null,
+    // #746: the frozen game test checklist is a frozen input too.
+    gameChecklist: evidence.gameChecklist ?? null,
     // Each manifest keeps its own freeze time. It is provenance of the copy,
     // not a change to the bytes or owner-authorized purpose/consent.
     attachments: evidence.attachments.map(({ frozenAt: _frozenAt, ...effective }) => effective),
@@ -2387,6 +2473,34 @@ function authenticateFrozenAttachments(directory: string, evidence: FrozenReview
   return true;
 }
 
+/** Issue #746: refuse recovery from a predecessor whose frozen mode/lens
+ * pack or lens models differ from this round, naming the boundary. A
+ * legacy/software manifest without a lens pack compares equal to software. */
+export function assertFrozenModePackStable(current: FrozenReview, predecessorDirectory: string): void {
+  let bytes: Buffer;
+  try {
+    bytes = readReviewCheckpointBytes(predecessorDirectory, 'manifest.json', FROZEN_MANIFEST_MAX_BYTES);
+  } catch {
+    return; // an unreadable predecessor is handled by compatibleReviewIdentity
+  }
+  let prior: FrozenReviewInputs;
+  try {
+    prior = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)) as FrozenReviewInputs;
+  } catch {
+    return;
+  }
+  const samePack = JSON.stringify(prior.lensPack ?? null) === JSON.stringify(current.manifest.lensPack ?? null);
+  const sameModels = JSON.stringify(prior.lensModels ?? null) === JSON.stringify(current.manifest.lensModels ?? null);
+  const game = prior.lensPack !== undefined || current.manifest.lensPack !== undefined ||
+    prior.lensModels !== undefined || current.manifest.lensModels !== undefined;
+  const samePolicy = !game || prior.recoveryIdentity?.policySha256 === undefined ||
+    current.manifest.recoveryIdentity?.policySha256 === undefined ||
+    prior.recoveryIdentity.policySha256 === current.manifest.recoveryIdentity.policySha256;
+  if (!samePack || !sameModels || !samePolicy) {
+    throw new Error('mode/lens pack changed since freeze — a new review is required');
+  }
+}
+
 export function compatibleReviewIdentity(
   current: FrozenReview, predecessorDirectory: string, expectedManifestSha256?: string,
 ): boolean {
@@ -2398,7 +2512,7 @@ export function compatibleReviewIdentity(
     if (prior.schemaVersion !== 2 || prior.roundId !== basename(predecessorDirectory) ||
       identity === null || prior.recoveryIdentity === null ||
       JSON.stringify(prior.recoveryIdentity) !== JSON.stringify(identity)) return false;
-    for (const key of ['targetSha', 'baseRef', 'diffBaseSha', 'diffSha256', 'specMode', 'specSha256', 'conventionsSha256', 'changedFiles', 'acceptance', 'diffHiddenText'] as const) {
+    for (const key of ['targetSha', 'baseRef', 'diffBaseSha', 'diffSha256', 'specMode', 'specSha256', 'conventionsSha256', 'changedFiles', 'acceptance', 'diffHiddenText', 'lensPack', 'lensModels'] as const) {
       if (JSON.stringify(prior[key]) !== JSON.stringify(current.manifest[key])) return false;
     }
     if (JSON.stringify(effectiveEvidenceIdentity(prior.reviewEvidence)) !==

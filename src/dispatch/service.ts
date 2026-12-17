@@ -27,7 +27,13 @@ import type { PromptTurnVerdict } from '../runtime/types.js';
 import { settleRetries, RetrySettlementUnavailableError, type PacingGate, type PacingLease, type RetrySettlement } from '../runtime/pacing.js';
 import type { DiskFloorGate, FloorAdmission } from '../maintenance/disk.js';
 import type { EventBus } from '../events/bus.js';
-import { READ_ONLY_REVIEW_ORDERS, WORKER_RULE_BLOCKS } from './worker-rules.js';
+import { GAME_TEST_CHECKLIST_RULE, READ_ONLY_REVIEW_ORDERS, WORKER_RULE_BLOCKS } from './worker-rules.js';
+import { loadWorktreeManifest } from '../worktrees/manifest.js';
+import {
+  JOB_TEST_CHECKLIST_EVENT, evaluateChecklist, plannedChecklist, plannedChecklistSeed,
+  type TestChecklistPayload,
+} from '../game/checklist.js';
+import { renderChecklistSummary } from '../game/checklist-render.js';
 import { readReviewRequest, type ReviewRequestReadback, type ReviewRequestStage, type ReviewRequestStageName, type WorkerPoolOccupancy } from './review-request.js';
 import { BRIEFING_REVIEW_DISPATCHED } from '../briefing-review/events.js';
 import type { BriefingReviewProvenance } from '../briefing-review/gate.js';
@@ -369,6 +375,10 @@ export function renderMinionBriefing(input: {
    * orders say change nothing, commit nothing, push nothing, open no PR —
    * the generic investigation order to commit must never be the last word. */
   readOnly?: boolean;
+  /** Issue #746: game-mode repos get the game test checklist rule and the
+   * rendered checklist summary; software briefings stay byte-identical. */
+  gameMode?: boolean;
+  checklist?: string;
 }): string {
   const lessonsSection = input.reviewRole === 'blind' ? '' : renderLessonsSection(input.lessons ?? []);
   return [
@@ -387,8 +397,10 @@ export function renderMinionBriefing(input: {
     ...(input.reviewDelta === undefined ? [] : ['', ...renderReviewDeltaBlock(input.reviewDelta, { blind: input.reviewRole === 'blind' })]),
     ...(input.jobScopes === undefined ? [] : ['', input.jobScopes]),
     ...(input.blindPackage === undefined ? [] : ['', ...renderBlindPackageBlock(input.blindPackage)]),
+    ...(input.checklist === undefined || input.checklist === '' ? [] : ['', 'TEST CHECKLIST (render; owner checks are the owner\'s):', input.checklist]),
     ...(lessonsSection === '' ? [] : ['', lessonsSection]),
     ...WORKER_RULE_BLOCKS.flatMap((block) => ['', block]),
+    ...(input.gameMode === true ? ['', GAME_TEST_CHECKLIST_RULE] : []),
     '',
     // A blind reviewer commissions no child: a child holds neither its
     // package nor its isolation rule, and its reads are never observed.
@@ -1077,6 +1089,29 @@ export class DispatchService {
         taskAssignment = parseTaskProfileEvent(recorded.payload, job.id);
       }
     }
+    // Issue #746: a game job's planned test checklist is seeded once at
+    // creation/handoff. Software repos do no manifest read and no extra
+    // query; report/review jobs carry no checklist.
+    let plannedChecklistView: string | undefined;
+    const gameMode = this.opts.isGameRepo?.(repoName) === true && !isReportKind;
+    if (gameMode && input.creationContinuation === undefined && this.opts.ledger.latestJobEvent(job.id, JOB_TEST_CHECKLIST_EVENT) === null) {
+      const manifest = loadWorktreeManifest(input.repoPath, this.log) ?? { links: [], copies: [], setup: [], verify: {}, gate: { full: 'ci' as const }, review: { carry: true, docs: [] } };
+      const planned = plannedChecklist({
+        mode: 'game',
+        manifest,
+        seed: plannedChecklistSeed({ title: input.title, briefing: input.briefing }),
+      });
+      if (planned !== null) {
+        this.opts.ledger.appendCustomEvent({ kind: JOB_TEST_CHECKLIST_EVENT, jobId: job.id, payload: planned });
+        plannedChecklistView = renderChecklistSummary(evaluateChecklist({ checklist: planned, evidence: [], waivers: [] }));
+      }
+    } else if (gameMode && input.creationContinuation !== undefined) {
+      const recorded = this.opts.ledger.latestJobEvent(job.id, JOB_TEST_CHECKLIST_EVENT);
+      if (recorded !== null) {
+        const payload = recorded.payload as TestChecklistPayload;
+        plannedChecklistView = renderChecklistSummary(evaluateChecklist({ checklist: payload, evidence: [], waivers: [] }));
+      }
+    }
     if (input.briefingReview !== undefined) {
       // GH-505: the job records which review admitted it and which exact
       // briefing sha it received. A push-back dispatch carries no verdict
@@ -1668,6 +1703,8 @@ export class DispatchService {
           ? { childWorkerTools: true }
           : {}),
         ...(lessons.length > 0 ? { lessons } : {}),
+        ...(gameMode ? { gameMode: true } : {}),
+        ...(plannedChecklistView === undefined ? {} : { checklist: plannedChecklistView }),
       });
       // A synchronous spawn listener can change job state before briefing.
       // No await separates this last check from actual prompt delivery. A

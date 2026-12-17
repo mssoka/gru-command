@@ -61,6 +61,7 @@ import {
   type ChangeMergeability,
 } from '../review-inputs/ci-evidence.js';
 import type { LedgerApi } from '../ledger/api.js';
+import type { TestChecklistView } from '../game/checklist-types.js';
 
 /** How old a GitLab observation may be and still certify readiness: a record
  * older than this can no longer speak for a merge, close or re-run that
@@ -158,6 +159,9 @@ export interface OwnerPrView {
   /** The plan whose heist this pull request builds (#693 phase 3), as its
    * job row names it; absent for a job no plan made. */
   readonly plan?: { readonly id: string; readonly name: string };
+  /** Issue #746: the frozen game test checklist (agent + owner checks);
+   * absent for software jobs and older servers. */
+  readonly testChecklist?: TestChecklistView | null;
 }
 
 /** One capture as the FOR YOU card lists it (bytes come from

@@ -866,8 +866,8 @@ export class PiRuntime implements AgentRuntime {
 
   /** Capture the actual Pi provider/model selected by the same resolver as
    * spawn, not the mutable "default" setting or a credential-bearing value. */
-  async prepareReviewModel(role: Role): Promise<ClaudeReviewSnapshot> {
-    const model = await this.resolveModel(role);
+  async prepareReviewModel(role: Role, override?: { readonly model?: string }): Promise<ClaudeReviewSnapshot> {
+    const model = await this.resolveModel(role, override?.model);
     if (model === undefined) {
       // With no settings default the offline SDK snapshot cannot choose a
       // model. Do not treat an arbitrary authenticated provider as success.
@@ -913,7 +913,7 @@ export class PiRuntime implements AgentRuntime {
         Object.keys(options.reviewModel.authEnv).length > 0 || Object.keys(options.reviewModel.settings).length > 0) {
         throw new Error('Pi review model proof requires a matching isolated role and no Claude settings or credentials');
       }
-      const current = await this.resolveModel(role);
+      const current = await this.resolveModel(role, options.model);
       if (current === undefined || `${current.provider}/${current.id}` !== options.reviewModel.modelRef ||
         options.model !== options.reviewModel.modelRef ||
         !isDeepStrictEqual(current, this.reviewModels.get(options.reviewModel)) ||

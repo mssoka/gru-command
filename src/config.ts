@@ -11,6 +11,7 @@ import type { SurfaceMode } from './decisions/types.js';
 import { SILAS_AUTOPILOT_RULE_IDS, type SilasAutopilotRuleId } from './dispatch/silas-rules.js';
 import { BRIEFING_REVIEW_STAGES, type BriefingReviewStage } from './briefing-review/types.js';
 import { BUILD_HEIST_PROFILES, type BuildHeistProfileName } from './plans/profile-names.js';
+import { PERKINS_GAME_LENSES } from './dispatch/perkins-review/policy.js';
 
 export { BUILD_HEIST_PROFILES, type BuildHeistProfileName };
 
@@ -29,6 +30,9 @@ export type RepoMode = 'software' | 'game';
  * repository is software. */
 export interface GameDevConfig {
   readonly repos: readonly string[];
+  /** Optional per-lens review task profile overrides (issue #746):
+   * `[game_dev.lens_profiles]` maps a game lens id to a [profiles.*] name. */
+  readonly lensProfiles?: Readonly<Record<string, string>>;
 }
 
 /** One config-driven task profile under `[profiles.<name>]`. `model` is a
@@ -1396,32 +1400,72 @@ const PROFILE_NAME = /^[a-z0-9][a-z0-9_-]{0,63}$/u;
 
 /** `[game_dev]`: explicit game repository names, each a managed repository
  * (checked against `managed_repos` after both are read), no duplicates. */
-function parseGameDevTable(value: unknown, managedRepos: readonly string[], file: string): GameDevConfig {
+function parseGameDevTable(
+  value: unknown,
+  managedRepos: readonly string[],
+  profiles: Readonly<Record<string, TaskProfile>>,
+  file: string,
+): GameDevConfig {
   const table = requireTable(value, file, 'game_dev');
   for (const key of Object.keys(table)) {
-    if (key !== 'repos') {
-      throw new ConfigError(`unknown key \`${key}\` in [game_dev] (valid key: repos)`, file, `game_dev.${key}`);
+    if (key !== 'repos' && key !== 'lens_profiles') {
+      throw new ConfigError(`unknown key \`${key}\` in [game_dev] (valid keys: repos, lens_profiles)`, file, `game_dev.${key}`);
     }
   }
-  if (table['repos'] === undefined) return { repos: [] };
-  const raw = table['repos'];
-  if (!Array.isArray(raw) || raw.some((entry) => typeof entry !== 'string')) {
-    throw new ConfigError('game_dev.repos must be a list of managed repository names', file, 'game_dev.repos');
-  }
-  const repos = raw as readonly string[];
-  if (new Set(repos).size !== repos.length) {
-    throw new ConfigError('game_dev.repos must not contain duplicate repository names', file, 'game_dev.repos');
-  }
-  for (const name of repos) {
-    if (!managedRepos.includes(name)) {
-      throw new ConfigError(
-        `game_dev.repos names "${name}", which is not in managed_repos (add it to managed_repos first, spelled exactly the same)`,
-        file,
-        'game_dev.repos',
-      );
+  let repos: string[] = [];
+  if (table['repos'] !== undefined) {
+    const raw = table['repos'];
+    if (!Array.isArray(raw) || raw.some((entry) => typeof entry !== 'string')) {
+      throw new ConfigError('game_dev.repos must be a list of managed repository names', file, 'game_dev.repos');
     }
+    const names = raw as readonly string[];
+    if (new Set(names).size !== names.length) {
+      throw new ConfigError('game_dev.repos must not contain duplicate repository names', file, 'game_dev.repos');
+    }
+    for (const name of names) {
+      if (!managedRepos.includes(name)) {
+        throw new ConfigError(
+          `game_dev.repos names "${name}", which is not in managed_repos (add it to managed_repos first, spelled exactly the same)`,
+          file,
+          'game_dev.repos',
+        );
+      }
+    }
+    repos = [...names];
   }
-  return { repos: [...repos] };
+  let lensProfiles: Readonly<Record<string, string>> | undefined;
+  if (table['lens_profiles'] !== undefined) {
+    const raw = table['lens_profiles'];
+    if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+      throw new ConfigError('game_dev.lens_profiles must be a table of game lens id = profile name', file, 'game_dev.lens_profiles');
+    }
+    const entries: Record<string, string> = {};
+    for (const [lens, profile] of Object.entries(raw as Record<string, unknown>)) {
+      const field = `game_dev.lens_profiles.${lens}`;
+      if (!(PERKINS_GAME_LENSES as readonly string[]).includes(lens)) {
+        throw new ConfigError(
+          `unknown game review lens "${lens}" in game_dev.lens_profiles (valid lenses: ${PERKINS_GAME_LENSES.join(', ')})`,
+          file,
+          field,
+        );
+      }
+      if (typeof profile !== 'string' || profile.trim() === '') {
+        throw new ConfigError(`${field} must name a task profile`, file, field);
+      }
+      const name = profile.trim();
+      if (!Object.hasOwn(profiles, name)) {
+        const known = Object.keys(profiles).sort().join(', ');
+        throw new ConfigError(
+          `${field} names profile "${name}", which is not configured (known profiles: ${known}); add [profiles.${name}] or use a built-in`,
+          file,
+          field,
+        );
+      }
+      entries[lens] = name;
+    }
+    lensProfiles = entries;
+  }
+  return { repos, ...(lensProfiles === undefined ? {} : { lensProfiles }) };
 }
 
 /** `[profiles.<name>]`: runtime, model and optional thinking level. Each
@@ -1936,11 +1980,11 @@ export function loadConfig(
       }
       thinking = { default: def, roles };
     }
-    if (raw['game_dev'] !== undefined) {
-      gameDev = parseGameDevTable(raw['game_dev'], managedRepos, file);
-    }
     if (raw['profiles'] !== undefined) {
       profiles = parseProfilesTable(raw['profiles'], file);
+    }
+    if (raw['game_dev'] !== undefined) {
+      gameDev = parseGameDevTable(raw['game_dev'], managedRepos, profiles, file);
     }
     if (raw['supervision'] !== undefined) {
       const table = requireTable(raw['supervision'], file, 'supervision');

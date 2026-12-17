@@ -21,6 +21,8 @@ import { AutoMergeUndoFailed, AutoMergeUndoRefusal, type AutoMergeUndoResult } f
 import { GhApiError } from '../dispatch/github-poll.js';
 import type { DecisionRuntimeStatus } from '../decisions/runtime.js';
 import type { NotificationDispositionAction } from '../supervision/supervisor.js';
+import { recordChecklistWaiver } from '../game/checklist-actions.js';
+import { GameChecklistError } from '../game/checklist.js';
 
 type Log = (level: LogLevel, msg: string, fields?: Record<string, unknown>) => void;
 
@@ -375,6 +377,29 @@ export function createBoardServer(options: BoardServerOptions): BoardServer {
         }
 
         // --- writes (the thin record API; authorship UI is E8) ----------
+        // Issue #746: an owner waiver for one owner-only game test check.
+        // The bearer gate is the owner surface; the record never reads as a
+        // pass and refuses every non-owner item by name.
+        if (req.method === 'POST' && path === '/api/test-checklist/waiver') {
+          if (!authed(req, res)) return;
+          const body = (await readBody(req)) as Record<string, unknown>;
+          try {
+            const result = recordChecklistWaiver({
+              ledger,
+              jobId: strField(body, 'job_id'),
+              itemId: strField(body, 'item_id'),
+              reason: strField(body, 'reason'),
+            });
+            json(res, 201, { recorded: true, ...result.payload });
+          } catch (error) {
+            if (error instanceof GameChecklistError) {
+              json(res, error.status, { error: error.code, detail: error.message });
+              return;
+            }
+            throw error;
+          }
+          return;
+        }
         if (req.method === 'GET' && path === '/api/mailbox') {
           if (!authed(req, res)) return;
           const query = new URL(req.url ?? path, 'http://localhost').searchParams;
