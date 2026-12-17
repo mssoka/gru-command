@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Heist } from '../src/intake/types.js';
 import { BLUEPRINT_SECTION_MAX_CHARS, type BuildPlan } from '../src/plans/blueprint-doc.js';
+import type { BuildView } from '../src/plans/build-handoff.js';
 import { approvalEffect, blockedTicks, buildFactsOf, firstTicks, tickHeist, tickKind, untickHeist, type BuildFacts } from '../src/plans/build-rules.js';
 import { BLUEPRINT_FILE_HEIST } from '../src/plans/build-slice.js';
 import { approvedBeforeWords } from '../web/src/lib/plan-waves.js';
@@ -51,7 +52,8 @@ interface PlanHeist {
   readonly after: readonly string[];
   readonly because?: string;
 }
-type View = Record<string, any>;
+/** GC's build view, as the route sends it. */
+type View = BuildView;
 
 const NAMES = ['Alpha', 'Bravo', 'Charlie', 'Delta', 'Echo', 'Foxtrot', 'Golf', 'Hotel'];
 
@@ -167,11 +169,11 @@ async function runSeed(seed: number, extras: boolean): Promise<Run> {
   for (let round = 0; round < (r() < 0.5 ? 2 : 1); round += 1) {
     const view = await viewOf(h, planId);
     const { facts, ticks } = pageTicks(r, buildOf(v1), view);
-    const copyLimit = (view['limits'] as { kind: string }[]).some((limit) => limit.kind === 'blueprint');
-    const copy = !view['blueprintFile'].current && r() < 0.7 && !copyLimit;
+    const copyLimit = view.limits.some((limit) => limit.kind === 'blueprint');
+    const copy = !view.blueprintFile.current && r() < 0.7 && !copyLimit;
     const effect = approvalEffect(facts, ticks, copy);
     if (effect.refusal !== null || (effect.ticked.length === 0 && !copy)) continue;
-    const first = await h.call('POST', `/api/plans/${planId}/build/approve`, { surface: 'plan-room', revision: view['revision'], sha256: view['sha256'], selected: effect.ticked, blueprintFile: view['blueprintFile'].current || copy });
+    const first = await h.call('POST', `/api/plans/${planId}/build/approve`, { surface: 'plan-room', revision: view.revision, sha256: view.sha256, selected: effect.ticked, blueprintFile: view.blueprintFile.current || copy });
     expect(first.status, at(`the first approval, ${JSON.stringify(effect.ticked)}, was refused: ${JSON.stringify(first.body)}`)).toBe(200);
     minionsWork(r, h, v1, merged);
   }
@@ -188,8 +190,8 @@ async function runSeed(seed: number, extras: boolean): Promise<Run> {
   const { facts, ticks } = pageTicks(r, build, view);
   const blocked = blockedTicks(facts);
   const titles = new Map(build.heists.map((heist) => [heist.key, heist.title]));
-  const droppedMoves = Object.fromEntries((view['dropped'] as { key: string; moves?: string[] }[]).map((heist) => [heist.key, heist.moves ?? []]));
-  const where = `plan ${JSON.stringify(v2.map((heist) => [heist.key, heist.after]))}; heists ${JSON.stringify(view['heists'].map((heist: View) => [heist.key, heist.handover, heist.entry?.state ?? null, heist.entry?.job ?? null, heist.moves]))}; dropped ${JSON.stringify(view['dropped'])}; holds ${JSON.stringify(view['holds'])}; limits ${JSON.stringify(view['limits'])}`;
+  const droppedMoves = Object.fromEntries(view.dropped.map((heist) => [heist.key, heist.moves]));
+  const where = `plan ${JSON.stringify(v2.map((heist) => [heist.key, heist.after]))}; heists ${JSON.stringify(view.heists.map((heist) => [heist.key, heist.handover, heist.entry?.state ?? null, heist.entry?.job ?? null, heist.moves]))}; dropped ${JSON.stringify(view.dropped)}; holds ${JSON.stringify(view.holds)}; limits ${JSON.stringify(view.limits)}`;
 
   // Why Approve waits never asks for a tick the page can't give.
   const asksFor = (words: string): readonly string[] => build.heists
@@ -206,7 +208,7 @@ async function runSeed(seed: number, extras: boolean): Promise<Run> {
     const selected = new Set([target]);
     let taken: readonly string[] | null = null;
     for (let tries = 0; tries < 8 && taken === null; tries += 1) {
-      const reply = await h.call('POST', `/api/plans/${planId}/build/approve`, { surface: 'plan-room', revision: view['revision'], sha256: view['sha256'], selected: build.heists.map((heist) => heist.key).filter((key) => selected.has(key)), blueprintFile: false });
+      const reply = await h.call('POST', `/api/plans/${planId}/build/approve`, { surface: 'plan-room', revision: view.revision, sha256: view.sha256, selected: build.heists.map((heist) => heist.key).filter((key) => selected.has(key)), blueprintFile: false });
       if (reply.status === 200) { taken = [...selected]; break; }
       const more = (reply.body['heists'] as string[] | undefined) ?? [];
       if (reply.body['error'] !== 'build_selection' || more.length === 0 || more.every((key) => selected.has(key))) break;
@@ -216,15 +218,15 @@ async function runSeed(seed: number, extras: boolean): Promise<Run> {
     return { last: 'probe', droppedMoves, ticked: [], refusal: null };
   }
 
-  const copyCurrent = view['blueprintFile'].current as boolean;
-  const copyLimit = (view['limits'] as { kind: string }[]).some((limit) => limit.kind === 'blueprint');
+  const copyCurrent = view.blueprintFile.current;
+  const copyLimit = view.limits.some((limit) => limit.kind === 'blueprint');
   const copy = !copyCurrent && !copyLimit && r() < 0.7;
   const effect = approvalEffect(facts, ticks, copy);
   const cancels = facts.dropped.filter((heist) => !heist.started).map((heist) => heist.key);
   if (effect.ticked.length === 0 && !copy && cancels.length === 0) return { last: 'nothing', droppedMoves, ticked: [], refusal: null };
   const also = approvedBeforeWords(facts, effect);
   const before = new Map(h.ledger.listPipelineEntries().map((entry) => [entry.id, entry.state]));
-  const reply = await h.call('POST', `/api/plans/${planId}/build/approve`, { surface: 'plan-room', revision: view['revision'], sha256: view['sha256'], selected: effect.ticked, blueprintFile: copyCurrent || copy });
+  const reply = await h.call('POST', `/api/plans/${planId}/build/approve`, { surface: 'plan-room', revision: view.revision, sha256: view.sha256, selected: effect.ticked, blueprintFile: copyCurrent || copy });
   const said = `ticks ${JSON.stringify(effect.ticked)}, copy ${copy}; the route said ${reply.status} ${JSON.stringify(reply.body)}. ${where}`;
   if (effect.refusal !== null) {
     expect(asksFor(effect.refusal.words), at(`the words ask for a tick the page can't give: ${said}`)).toEqual([]);
@@ -263,13 +265,17 @@ async function runSeed(seed: number, extras: boolean): Promise<Run> {
   return { last: 'approved', droppedMoves, ticked: effect.ticked, refusal: null };
 }
 
-const FIRST_SEED = 1;
-const RUNS = 25;
+/** Five fixed seeds from `first` on, each a plan of its own. */
+const seeds = (first: number) => async (): Promise<void> => {
+  for (let seed = first; seed < first + 5; seed += 1) await runSeed(seed, true);
+};
 
 describe('the shared build rules against the approval route (#693)', () => {
-  it(`lets the owner press only what the route takes, and the route does what the page said: seeds ${FIRST_SEED} to ${FIRST_SEED + RUNS - 1}`, async () => {
-    for (let seed = FIRST_SEED; seed < FIRST_SEED + RUNS; seed += 1) await runSeed(seed, true);
-  }, 300_000);
+  it('lets the owner press only what the route takes, and the route does what the page said: seeds 1 to 5', seeds(1));
+  it('lets the owner press only what the route takes, and the route does what the page said: seeds 6 to 10', seeds(6));
+  it('lets the owner press only what the route takes, and the route does what the page said: seeds 11 to 15', seeds(11));
+  it('lets the owner press only what the route takes, and the route does what the page said: seeds 16 to 20', seeds(16));
+  it('lets the owner press only what the route takes, and the route does what the page said: seeds 21 to 25', seeds(21));
 
   // The two presses the page let through and the route refused, before the
   // route said what waits on a dropped heist (`dropped[].moves`).
@@ -279,10 +285,10 @@ describe('the shared build rules against the approval route (#693)', () => {
       last: 'refused', droppedMoves: { h1: ['h2', 'h3'] }, ticked: ['h5'],
       refusal: 'Charlie part waits on Bravo part, which this approval cancels, so Charlie part has to go again too, and it can\'t yet. Charlie part: Waits for Alpha part, which is built as version 1 reads it.',
     });
-  }, 60_000);
+  });
 
   it('seed 1149: a changed heist the owner leaves unticked waits on one this version dropped: Approve asks for its tick, and the route refuses alike', async () => {
     const run = await runSeed(1149, false);
     expect(run).toEqual({ last: 'refused', droppedMoves: { h2: ['h3'] }, ticked: [], refusal: 'Delta part waits on Charlie part, which this approval cancels: tick Delta part too, so it waits on what the plan says now.' });
-  }, 60_000);
+  });
 });

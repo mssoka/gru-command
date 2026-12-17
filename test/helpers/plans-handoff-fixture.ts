@@ -14,7 +14,7 @@ import type { Heist } from '../../src/intake/types.js';
 import { jobTokenRouteGate } from '../../src/job-token.js';
 import { LedgerApi } from '../../src/ledger/api.js';
 import { LedgerDb } from '../../src/ledger/db.js';
-import { createBuildHandoff } from '../../src/plans/build-handoff.js';
+import { createBuildHandoff, type BuildView } from '../../src/plans/build-handoff.js';
 import { planBuildCapture } from '../../src/plans/build-slice.js';
 import { createPlanServer } from '../../src/plans/server.js';
 import { createManagedRepoIntakeResolver, managedRepoPathByName } from '../../src/repos/managed-names.js';
@@ -94,6 +94,7 @@ export async function handoffFixture(options: { readonly previewTimeoutMs?: numb
     planner: {
       say: () => { throw new Error('no planner in this test'); },
       retry: () => { throw new Error('no planner in this test'); },
+      sendNotes: () => { throw new Error('no planner in this test'); },
       turnOf: (planId: string) => ({ state: turn.thinking === planId ? 'thinking' : 'idle', partial: '' }),
       subscribe: () => () => {},
     },
@@ -133,7 +134,7 @@ export async function handoffFixture(options: { readonly previewTimeoutMs?: numb
     ledger.recordPlanBlueprint(plan.id, { document });
     return plan.id;
   };
-  const buildView = async (planId: string): Promise<{ revision: number; sha256: string; holds: unknown[]; approvals: { approvalId: string; selected: string[]; blueprintFile: boolean }[] }> => {
+  const buildView = async (planId: string): Promise<BuildView> => {
     const reply = await call('GET', `/api/plans/${planId}/build`);
     expect(reply.status).toBe(200);
     return reply.body['build'] as never;
