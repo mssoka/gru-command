@@ -1,0 +1,166 @@
+// @vitest-environment happy-dom
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { PlanClient, PlanClientError, type PlanPictureJson, type PlanPictureTheme } from '../lib/plan-client.js';
+import { pictureDescription, PlanPictureShelf, PICTURE_PLAY_MS } from './plan-pictures.js';
+
+/**
+ * Margo's pictures drawn (#693 phase 5): a figure's words for a screen
+ * reader, the flip-through, a figure kept through a redraw of the page, a
+ * drawing fetched again in the other theme, a clip that never starts by
+ * itself, a picture gone, and what the client takes as a picture.
+ */
+
+const PLAN = 'plan-0123456789ab';
+
+const picture = (key: string, more: Partial<PlanPictureJson> = {}): PlanPictureJson => ({
+  key, version: 1, kind: 'drawing', mediaType: 'image/svg+xml', title: `Screen ${key}`, description: `What ${key} is for.`,
+  reads: [`${key} heading`, 'Add an item'], width: 390, height: 844, bytes: 100, addedAt: 't', ...more,
+});
+
+const shelves: PlanPictureShelf[] = [];
+afterEach(() => {
+  for (const shelf of shelves.splice(0)) shelf.dispose();
+  document.body.replaceChildren();
+  document.documentElement.classList.remove('dark');
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
+
+let urls = 0;
+function shelfOf(pictures: readonly PlanPictureJson[]) {
+  vi.spyOn(URL, 'createObjectURL').mockImplementation(() => `blob:test/${(urls += 1)}`);
+  vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined);
+  const loads: string[] = [];
+  const shelf = new PlanPictureShelf({
+    pictures: (planId) => (planId === PLAN ? pictures : []),
+    load: async (planId, key, version, theme: PlanPictureTheme) => {
+      loads.push(`${planId} ${key}@${version} ${theme}`);
+      if (key === 'broken') throw new PlanClientError('picture_gone', 'picture "broken" version 1 changed after it was stored', 410);
+      return new Blob(['<svg/>'], { type: 'image/svg+xml' });
+    },
+  });
+  shelves.push(shelf);
+  return { shelf, loads };
+}
+
+const settle = async (): Promise<void> => {
+  for (let at = 0; at < 5; at += 1) await Promise.resolve();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+};
+
+describe('a figure', () => {
+  it('names a picture by its title and describes it with her words, then the drawing\'s own', async () => {
+    const { shelf } = shelfOf([picture('home')]);
+    const figure = shelf.figure({ planId: PLAN, place: 'reply:7', refs: ['home@1'] });
+    document.body.append(figure);
+    await settle();
+    const image = figure.querySelector('img')!;
+    expect(image.alt).toBe('Screen home');
+    expect(image.getAttribute('src')).toMatch(/^blob:test\//u);
+    expect(document.getElementById(image.getAttribute('aria-describedby')!)!.textContent).toBe('What home is for. The screen says: home heading. Add an item.');
+    // The visible title is the image's name already: read once.
+    expect(figure.querySelector('.plan-fig__title')!.getAttribute('aria-hidden')).toBe('true');
+    expect(pictureDescription({ description: 'A photo of the shelf.', reads: [] })).toBe('A photo of the shelf.');
+    // Never wider beside the plan than it is drawn, nor than the screen's height lets it be.
+    expect(figure.querySelector<HTMLElement>('.plan-fig__stage')!.style.maxWidth).toContain('390px');
+    expect(figure.querySelector('.plan-fig__bar')!.textContent).toBe('Larger');
+  });
+
+  it('flips through two to six, from its buttons or the arrow keys, and plays only when asked', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    const { shelf } = shelfOf([picture('a'), picture('b'), picture('c')]);
+    const figure = shelf.figure({ planId: PLAN, place: 'section:what', refs: ['a@1', 'b@1', 'c@1'], label: 'What this is' });
+    document.body.append(figure);
+    await settle();
+    const count = (): string => figure.querySelector('.plan-fig__count')!.textContent ?? '';
+    const named = (text: string): HTMLButtonElement => [...figure.querySelectorAll('button')].find((button) => button.textContent === text)!;
+    expect(figure.querySelector('[role="group"]')!.getAttribute('aria-label')).toBe('What this is: 3 pictures');
+    expect([count(), named('‹ Back').disabled, named('Next ›').disabled]).toEqual(['1 of 3', true, false]);
+    // Nothing moves by itself.
+    vi.advanceTimersByTime(PICTURE_PLAY_MS * 3);
+    expect(count()).toBe('1 of 3');
+    named('Next ›').click();
+    await settle();
+    expect(count()).toBe('2 of 3');
+    expect(figure.querySelector('img')!.alt).toBe('Screen b');
+    expect(figure.querySelector('.plan-fig__status')!.textContent).toBe('Picture 2 of 3: Screen b');
+    figure.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }));
+    expect(count()).toBe('1 of 3');
+    named('Play').click();
+    expect(named('Pause').getAttribute('aria-pressed')).toBe('true');
+    vi.advanceTimersByTime(PICTURE_PLAY_MS);
+    expect(count()).toBe('2 of 3');
+    vi.advanceTimersByTime(PICTURE_PLAY_MS * 3);
+    // It stops at the last.
+    expect(count()).toBe('3 of 3');
+    expect(named('Play').getAttribute('aria-pressed')).toBe('false');
+  });
+
+  it('is the same element when the page draws again, where the owner left it, with nothing fetched twice', async () => {
+    const { shelf, loads } = shelfOf([picture('a'), picture('b')]);
+    const first = shelf.figure({ planId: PLAN, place: 'reply:7', refs: ['a@1', 'b@1'] });
+    document.body.append(first);
+    await settle();
+    [...first.querySelectorAll('button')].find((button) => button.textContent === 'Next ›')!.click();
+    await settle();
+    const again = shelf.figure({ planId: PLAN, place: 'reply:7', refs: ['a@1', 'b@1'] });
+    expect(again).toBe(first);
+    expect(again.querySelector('.plan-fig__count')!.textContent).toBe('2 of 2');
+    expect(loads).toEqual([`${PLAN} a@1 light`, `${PLAN} b@1 light`]);
+    // Another place is another figure.
+    expect(shelf.figure({ planId: PLAN, place: 'section:what', refs: ['a@1', 'b@1'] })).not.toBe(first);
+  });
+
+  it('fetches a drawing again in the dark theme, but not a picture from a file', async () => {
+    const { shelf, loads } = shelfOf([picture('home'), picture('shelf', { kind: 'picture', mediaType: 'image/png', reads: [], width: null, height: null })]);
+    document.body.append(
+      shelf.figure({ planId: PLAN, place: 'reply:1', refs: ['home@1'] }),
+      shelf.figure({ planId: PLAN, place: 'reply:2', refs: ['shelf@1'] }),
+    );
+    await settle();
+    document.documentElement.classList.add('dark');
+    await settle();
+    expect(loads).toEqual([`${PLAN} home@1 light`, `${PLAN} shelf@1 light`, `${PLAN} home@1 dark`]);
+  });
+
+  it('shows a clip with its controls, muted, never starting by itself', async () => {
+    const { shelf } = shelfOf([picture('walk', { kind: 'clip', mediaType: 'video/webm', reads: [], width: null, height: null })]);
+    const figure = shelf.figure({ planId: PLAN, place: 'reply:3', refs: ['walk@1'] });
+    document.body.append(figure);
+    await settle();
+    const video = figure.querySelector('video')!;
+    expect([video.controls, video.muted, video.autoplay, video.preload, video.getAttribute('aria-label')]).toEqual([true, true, false, 'metadata', 'Screen walk']);
+    expect(figure.querySelector('img')).toBeNull();
+  });
+
+  it('says so when a picture is not in the plan, or cannot be shown', async () => {
+    const { shelf } = shelfOf([picture('broken')]);
+    const missing = shelf.figure({ planId: PLAN, place: 'card:k', refs: ['ghost@2'] });
+    const broken = shelf.figure({ planId: PLAN, place: 'card:j', refs: ['broken@1'] });
+    document.body.append(missing, broken);
+    await settle();
+    expect(missing.querySelector('.plan-fig__gone')!.textContent).toBe('This picture is not in the plan any more.');
+    expect(broken.querySelector('.plan-fig__gone')!.textContent).toBe('This picture could not be shown. picture "broken" version 1 changed after it was stored');
+    expect(broken.querySelector('img')).toBeNull();
+  });
+});
+
+describe('the client', () => {
+  it('fetches a version in a theme, and takes only what a picture may be', async () => {
+    const seen: string[] = [];
+    const answer = (type: string, status = 200) => new PlanClient({
+      token: 't', host: 'gc.test',
+      fetch: async (input) => {
+        seen.push(String(input));
+        return status === 200
+          ? new Response('<svg/>', { status, headers: { 'content-type': type } })
+          : new Response(JSON.stringify({ error: 'picture_gone', detail: 'gone' }), { status, headers: { 'content-type': 'application/json' } });
+      },
+    });
+    const blob = await answer('image/svg+xml; charset=utf-8').picture(PLAN, 'home', 2, 'dark');
+    expect(blob.type).toBe('image/svg+xml');
+    expect(seen).toEqual([`https://gc.test/api/plans/${PLAN}/pictures/home/2?theme=dark`]);
+    await expect(answer('text/html').picture(PLAN, 'home', 1, 'light')).rejects.toMatchObject({ code: 'picture_unsupported' });
+    await expect(answer('application/json', 410).picture(PLAN, 'home', 1, 'light')).rejects.toMatchObject({ code: 'picture_gone', status: 410 });
+  });
+});
