@@ -816,7 +816,7 @@ async function approvalFixture(document: Record<string, unknown> = pantryPalNewR
     config: { auth: { token: TOKEN }, dataDir },
     isManagedRepo: (name) => registry.has(name),
     ledger,
-    helpers: { challenge: unused, stop: unused, archived: unused },
+    helpers: { challenge: unused, research: unused, stop: unused, archived: unused, searchAvailable: false },
     planner: {
       say: () => { throw new Error('no planner in this test'); },
       sendNotes: () => { throw new Error('no planner in this test'); },

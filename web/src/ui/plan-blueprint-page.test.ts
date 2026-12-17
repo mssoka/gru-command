@@ -1334,7 +1334,7 @@ describe('the Blueprint page: one page with How it works', () => {
 
 describe('the Blueprint page: notes', () => {
   const note = (id: string, more: Partial<PlanNoteJson> = {}): PlanNoteJson => ({
-    id, from: 'owner', finding: null, text: `Note ${id}.`, status: 'draft', addedAt: 't', sent: null, closing: null, earlier: [],
+    id, from: 'owner', finding: null, research: null, text: `Note ${id}.`, status: 'draft', addedAt: 't', sent: null, closing: null, earlier: [],
     on: { part: 'section', key: 'done', quote: 'it', occurrence: 2, revision: 2 }, ...more,
   });
   const blocksWithAdd = (r: Rig): string[] => r.$$('.plan-note-add').map((add) => add.closest<HTMLElement>('[data-block]')!.dataset['block']!);
@@ -1901,6 +1901,28 @@ describe('the Blueprint page: notes', () => {
     const done = r.$('[data-block="done"] .plan-bp__md p').firstChild as Text;
     await selectWords(who, 0, 2, { node: done, at: 3 });
     expect(bar()).toEqual([true, 'These words are in two parts. Select words in one part, or press its Add a note.']);
+  });
+
+  it('offers Research this on an assumption\'s panel and for selected words, with only the part, words and version', async () => {
+    const r = rig();
+    const research = vi.fn();
+    (r.actions as unknown as { research: typeof research }).research = research;
+    r.part.update(r.view());
+    r.$('.plan-bp__abtn[data-key="household"]').click();
+    const button = r.$<HTMLButtonElement>('.plan-bp__researchbtn');
+    expect(button.textContent).toBe('Research this');
+    button.click();
+    expect(research).toHaveBeenLastCalledWith({
+      part: 'assumption', key: 'household', quote: null, occurrence: null, revision: 2, subject: says('household'),
+    });
+    // Selected words carry the words and which time they show.
+    const done = r.$('[data-block="done"] .plan-bp__md p').firstChild as Text;
+    await selectWords(done, done.data.indexOf('it already'), 2);
+    const bar = document.querySelector<HTMLElement>('.plan-note-bar')!;
+    bar.querySelector<HTMLButtonElement>('.plan-note-bar__research')!.click();
+    expect(research).toHaveBeenLastCalledWith({
+      part: 'section', key: 'done', quote: 'it', occurrence: 2, revision: 2, subject: 'it',
+    });
   });
 
   it('sends the tray, changes, takes back and reopens notes through the page\'s actions', async () => {

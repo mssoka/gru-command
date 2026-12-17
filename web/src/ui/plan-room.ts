@@ -26,9 +26,11 @@ import { renderMarkdown } from '../lib/markdown.js';
 import { PLANNER_NAME, describeAnswer } from '../lib/plan-deck.js';
 import { traySummary } from '../lib/plan-notes.js';
 import { findingsToSort, toSortWords } from '../lib/plan-challenge.js';
+import { assumptionResearchQuestion, cardResearchQuestion, selectionResearchQuestion } from '../lib/plan-research.js';
 import { el } from './dom.js';
-import { BLUEPRINT_SHOWN_EVENT, blueprintPaneTitle, blueprintSections, mountPlanBlueprint, type BlueprintActions, type PlanBlueprintHost, type PlanBlueprintParts } from './plan-blueprint.js';
+import { BLUEPRINT_SHOWN_EVENT, blueprintPaneTitle, blueprintSections, mountPlanBlueprint, type BlueprintActions, type BlueprintResearchTarget, type PlanBlueprintHost, type PlanBlueprintParts } from './plan-blueprint.js';
 import { ChallengePanel, type ChallengeActions } from './plan-challenge.js';
+import { ResearchPanel, type ResearchActions } from './plan-research.js';
 import { flowPart } from './plan-flow.js';
 import { wavesPart } from './plan-waves.js';
 import { jobHref } from '../lib/plan-waves.js';
@@ -48,6 +50,7 @@ export type PlanRoomClient = Pick<
   | 'list' | 'create' | 'view' | 'answer' | 'park' | 'messages' | 'say' | 'sayAbout' | 'keep' | 'star' | 'revisions' | 'blueprint'
   | 'addNote' | 'changeNote' | 'withdrawNote' | 'sendNotes' | 'reopenNote'
   | 'challenge' | 'stopChallenge' | 'sortFinding'
+  | 'research' | 'stopResearch' | 'sortResearch'
   | 'retry' | 'repositories' | 'stream' | 'build' | 'approveBuild'
 > & Partial<Pick<PlanClient, 'checkRepository' | 'picture'>>;
 
@@ -216,6 +219,8 @@ export class PlanRoomView {
   private readonly challengeRow: HTMLButtonElement;
   /** Challenge it, its readers at work, and its findings one at a time (look B). */
   private readonly challenge: ChallengePanel;
+  /** Research: the ask, runs at work, and their results one at a time. */
+  private readonly research: ResearchPanel;
   private readonly deckStatus: HTMLElement;
   private readonly decidedHead: HTMLElement;
   private readonly decidedList: HTMLElement;
@@ -418,13 +423,14 @@ export class PlanRoomView {
     this.docTitle = el('span', 'lbl', 'Blueprint');
     this.docTitle.id = 'plan-doc-title';
     this.challenge = new ChallengePanel();
-    docHead.append(this.docTitle, this.challenge.head);
+    this.research = new ResearchPanel();
+    docHead.append(this.docTitle, this.challenge.head, this.research.head);
     this.docBody = el('div', 'plan-doc__body');
     this.docBody.id = 'plan-doc-body';
     // What the pointer or finger is on in the Blueprint stays where it is
-    // when Challenge's stage above it changes (keep-in-place.ts).
+    // when Challenge's or Research's stage above it changes (keep-in-place.ts).
     this.docBody.dataset['anchor'] = 'blueprint';
-    doc.append(docHead, this.challenge.stage, this.docBody);
+    doc.append(docHead, this.challenge.stage, this.research.stage, this.docBody);
     this.challenge.keepInPlace(doc);
     this.blueprint = mountPlanBlueprint(this.docBody, options.blueprintParts ?? BLUEPRINT_PARTS);
     // The pane's heading names an earlier revision while the page shows one.
@@ -543,6 +549,7 @@ export class PlanRoomView {
     this.closeDeck();
     this.blueprint.showEmpty();
     this.challenge.update(null);
+    this.research.update(null);
   }
 
   /** The tab woke or came back online: a stream a sleep cut off may end
@@ -1055,6 +1062,15 @@ export class PlanRoomView {
         this.owed = Math.max(this.owed, 1);
         this.applyTurn(sent.turn);
       },
+      onResearch: (question) => {
+        this.closeDeck();
+        if (planId !== this.planId) return;
+        this.research.openAsk({
+          question: cardResearchQuestion(question.card.question),
+          about: { kind: 'card', key: question.key, question: question.card.question },
+          returnFocus: () => { (this.deckButton.hidden ? this.sidePane : this.deckButton).focus({ preventScroll: true }); },
+        });
+      },
       onClose: () => this.closeDeck(),
     });
     this.deck = deck;
@@ -1275,6 +1291,7 @@ export class PlanRoomView {
     if (view === null) {
       this.blueprint.showEmpty();
       this.challenge.update(null);
+      this.research.update(null);
     } else {
       this.blueprint.render({
         plan: view.plan, blueprint, questions: view.questions, marks: view.marks, notes: view.notes, unreadableNotes: view.unreadableNotes, actions: this.blueprintActions(view.plan.id),
@@ -1283,6 +1300,10 @@ export class PlanRoomView {
       });
       this.challenge.update({
         plan: view.plan, blueprint, questions: view.questions, helpers: view.helpers, unreadableHelpers: view.unreadableHelpers, notes: view.notes, actions: this.challengeActions(view.plan.id),
+      });
+      this.research.update({
+        plan: view.plan, blueprint, questions: view.questions, research: view.research, unreadableResearch: view.unreadableResearch,
+        researchSearch: view.researchSearch, notes: view.notes, actions: this.researchActions(view.plan.id),
       });
       if (this.build?.planId === view.plan.id && (this.build.newRepository?.creating ?? null) !== null) this.watchCreation(view.plan.id);
     }
@@ -1309,6 +1330,37 @@ export class PlanRoomView {
         if (planId === this.planId && !this.stopped) this.watchCreation(planId);
       });
     }, CREATION_READ_MS);
+  }
+
+  /** What Research can do, for the plan shown: each write reads the plan
+   * again after it, refused or not. Starting sends only the question. */
+  private researchActions(planId: string): ResearchActions {
+    return {
+      start: (question, about) => this.cardWrite(planId, () => this.client.research(planId, question, about)),
+      stop: (run) => this.cardWrite(planId, () => this.client.stopResearch(planId, run)),
+      sort: (run, how) => this.cardWrite(planId, () => this.client.sortResearch(planId, run, how)),
+      showNotes: () => { if (planId === this.planId) this.blueprint.showNotes(); },
+    };
+  }
+
+  /** Open Research's ask for an assumption or selected words, as the
+   * Blueprint's parts ask; only the question and nothing else of the plan
+   * goes out when the owner presses Start. */
+  private openResearchAbout(target: BlueprintResearchTarget): void {
+    if (target.quote === null) {
+      this.research.openAsk({
+        question: assumptionResearchQuestion(target.subject),
+        about: { kind: 'part', part: target.part, key: target.key, quote: null, occurrence: null, revision: target.revision },
+        returnFocus: () => { this.blueprint.sectionsMount.querySelector<HTMLElement>(`[data-focus="research:${CSS.escape(target.key)}"]`)?.focus({ preventScroll: true }); },
+      });
+      return;
+    }
+    const block = target.part === 'section' ? target.key : target.part === 'requirement' ? 'requirements' : target.part === 'assumption' ? 'assumed' : target.part === 'idea' ? 'parked' : 'build';
+    this.research.openAsk({
+      question: selectionResearchQuestion(target.subject),
+      about: { kind: 'part', part: target.part, key: target.key, quote: target.quote, occurrence: target.occurrence, revision: target.revision },
+      returnFocus: () => { this.blueprint.sectionsMount.querySelector<HTMLElement>(`.plan-bp__block[data-block="${CSS.escape(block)}"] .plan-note-add`)?.focus({ preventScroll: true }); },
+    });
   }
 
   /** A figure of Margo's pictures in the plan `planId`, at `place`. */
@@ -1382,6 +1434,10 @@ export class PlanRoomView {
           throw new Error(`openDeckAt: "${cardKey}" is not a card the deck holds: no card of the plan shown that waits or is answered`);
         }
         this.openDeck(cardKey);
+      },
+      research: (target) => {
+        if (planId !== this.planId) return;
+        this.openResearchAbout(target);
       },
     };
   }

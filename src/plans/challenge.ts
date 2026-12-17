@@ -163,7 +163,7 @@ function isRaw(value: unknown): value is Raw {
  * owner's card and Margo's prompt, so they are held to her rule, not
  * looser.
  */
-function textProblem(text: string, lines: boolean): string | null {
+export function textProblem(text: string, lines: boolean): string | null {
   const invisible = invisibleCharacterIn(text);
   if (invisible !== null) return `has ${invisible}: invisible and text-direction characters change what the owner reads, so leave it out`;
   if (hasRefusedReasonChars(text)) return lines ? 'must have no control characters or line separators: break lines with a plain line break' : 'must have no control characters or line separators';

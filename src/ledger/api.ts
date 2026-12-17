@@ -271,6 +271,7 @@ import {
   parsePlanMessage,
   parsePlanQuestions,
   parseFindingSort,
+  parseResearchStart,
   parseStarBody,
   PlanError,
   quotesWords,
@@ -287,6 +288,9 @@ import {
   selectHelperEvents,
   countHelperRunsStarted,
   countFindingsGiven,
+  selectResearchEvents,
+  countResearchRunsStarted,
+  selectPlansWithResearchRuns,
   selectNoteEvents,
   selectPictureAddedFiles,
   selectPictureEvents,
@@ -317,6 +321,7 @@ import {
   type PlanCard,
   type PlanHandOver,
   type PlanHelperRun,
+  type PlanResearchRun,
   type PlanMark,
   type PlanRepoCreated,
   type PlanRepoFailed,
@@ -355,6 +360,13 @@ import {
   PLAN_NOTES_TRAY_MAX,
   quoteStarts,
 } from '../plans/notes.js';
+import {
+  PLAN_RESEARCH_ID,
+  readPlanResearch,
+  RESEARCH_AT_ONCE,
+  type ResearchResult,
+  type ResearchSource,
+} from '../plans/research.js';
 
 import {
   foldPlanPictures,
@@ -1666,6 +1678,7 @@ export class LedgerApi {
   /** Unreadable note events already named in the log, once each. */
   private readonly loggedNoteEvents = new Set<number>();
   private readonly loggedHelperEvents = new Set<number>();
+  private readonly loggedResearchEvents = new Set<number>();
 
   constructor(db: DatabaseSync, opts: { bus?: EventBus; log?: (level: 'warn', msg: string, fields: Record<string, unknown>) => void } = {}) {
     this.db = db;
@@ -14844,6 +14857,7 @@ export class LedgerApi {
     const knew = blueprint?.format === 2 ? this.blueprintKnowledge(id, blueprint.revision) : null;
     const notes = this.readNotes(id);
     const helpers = this.readHelpers(id);
+    const research = this.readResearch(id);
     return {
       plan,
       blueprint,
@@ -14856,6 +14870,8 @@ export class LedgerApi {
       unreadableNotes: notes.unreadable,
       helpers: helpers.runs,
       unreadableHelpers: helpers.unreadable,
+      research: research.runs,
+      unreadableResearch: research.unreadable,
       pictures: this.planPictures(id).map(pictureView),
     };
   }
@@ -15574,7 +15590,7 @@ export class LedgerApi {
       touchPlan(this.db, id, now);
       this.appendEvent({ kind: 'plan.note.added', payload: { planId: id, note, at: now, from: 'owner', text, on } });
       // What the fold makes of the event, without folding the plan's notes again.
-      return { id: note, from: 'owner', finding: null, text, on, status: 'draft', addedAt: now, sent: null, closing: null, earlier: [] };
+      return { id: note, from: 'owner', finding: null, research: null, text, on, status: 'draft', addedAt: now, sent: null, closing: null, earlier: [] };
     });
   }
 
@@ -15587,6 +15603,9 @@ export class LedgerApi {
       const note = inTray(this.requirePlanNote(id, noteId), 'changed');
       if (note.finding !== null) {
         throw new PlanError('note_from_challenge', `note ${note.id} is what a Challenge reader found, in their words: take it back, or add a note of your own`);
+      }
+      if (note.research !== null) {
+        throw new PlanError('note_from_research', `note ${note.id} is what Research found, in the researcher's words: take it back, or add a note of your own`);
       }
       if (note.text === text) return note;
       touchPlan(this.db, id, now);
@@ -15681,7 +15700,7 @@ export class LedgerApi {
     const id = plan.id;
     const latest = plan.blueprintRevision;
     const sentAt = note.sent!.revision;
-    const where = notePartName(note.on.part, note.on.key);
+    const where = notePartName(note.on.part, note.on.key, note.on.quote);
     const documentAt = (revision: number): BlueprintDocument | null => {
       const found = selectBlueprint(this.db, id, revision);
       return found?.format === 2 ? found.document : null;
@@ -15689,6 +15708,9 @@ export class LedgerApi {
     const before = documentAt(sentAt);
     const current = this.currentPlanDocument(plan);
     if (how === 'version') {
+      if (note.on.part === 'card') {
+        throw new PlanError('plan_invalid', `note ${note.id} is on a card, not a part of the Blueprint: close it with a card, an assumption, an idea or a reply`);
+      }
       if (latest <= sentAt) {
         throw new PlanError('note_unchanged', `the Blueprint is at version ${latest}, as it was when the owner sent note ${note.id}: write a version that changes ${where} first, or close the note another way`);
       }
@@ -16151,6 +16173,203 @@ export class LedgerApi {
       this.appendEvent({ kind: 'plan.helper.sorted', payload: { planId: id, run: run.id, at: now, finding: finding.id, how, note } });
       return { run: this.requirePlanHelper(id, run.id), note: note === null ? null : this.requirePlanNote(id, note) };
     });
+  }
+
+  /**
+   * The owner asks Research about a card, an assumption or words of the
+   * latest version (src/plans/research.ts). The question goes out as it is;
+   * the researcher sees it and nothing else of the plan. Two Research runs
+   * read at once on one plan (`research_busy`), never on an archived plan.
+   */
+  startPlanResearch(id: string, value: unknown, search = false, now = nowIso()): PlanResearchRun {
+    return this.transaction(() => {
+      const plan = this.requireOpenPlan(id);
+      const input = parseResearchStart(value);
+      if (plan.blueprintRevision === 0) {
+        throw new PlanError('plan_invalid', 'this plan has no Blueprint yet: Research asks about a waiting card, an assumption or words of one');
+      }
+      if (input.about.kind === 'part') {
+        const revision = selectBlueprint(this.db, id, plan.blueprintRevision);
+        if (revision?.format !== 2) {
+          throw new PlanError('plan_invalid', `version ${plan.blueprintRevision} of the Blueprint is phase 1's Markdown, which Research does not read`);
+        }
+        const doc = revision.document;
+        if (input.about.revision !== plan.blueprintRevision) {
+          throw new PlanError('blueprint_changed', input.about.revision < plan.blueprintRevision
+            ? `version ${plan.blueprintRevision} of the Blueprint came after version ${input.about.revision}: Research asks about the latest version, so read it again`
+            : `the Blueprint has no version ${input.about.revision}; the latest is ${plan.blueprintRevision}`);
+        }
+        const where = notePartName(input.about.part, input.about.key);
+        const shown = notePartText(doc, input.about.part, input.about.key);
+        if (shown === undefined) throw new PlanError('plan_invalid', `version ${plan.blueprintRevision} of the Blueprint does not have ${where}`);
+        if (shown === null) throw new PlanError('plan_invalid', `${where} is empty in version ${plan.blueprintRevision} of the Blueprint`);
+        if (input.about.quote !== null) {
+          const times = quoteStarts(shown, input.about.quote).length;
+          if (times === 0) throw new PlanError('plan_invalid', `the words "${echo(input.about.quote)}" are not in ${where} as the page shows it`);
+          if ((input.about.occurrence ?? 1) > times) {
+            throw new PlanError('plan_invalid', `the words "${echo(input.about.quote)}" show ${times === 1 ? 'once' : `${times} times`} in ${where}, not ${input.about.occurrence} times`);
+          }
+        }
+      } else {
+        const card = selectQuestion(this.db, id, input.about.key);
+        if (card === null) throw new PlanError('question_not_found', `plan "${id}" has no question "${input.about.key}"`);
+        if (card.status === 'withdrawn') throw new PlanError('question_withdrawn', `question "${card.key}" was withdrawn: there is nothing left to research on it`);
+        if (card.status === 'answered') throw new PlanError('question_answered', `question "${card.key}" is already answered: change the answer on the card instead of researching it`);
+        if (card.card.question !== input.about.question) {
+          throw new PlanError('question_changed', `the card "${card.key}" changed since you read it: read the plan and ask Research again`);
+        }
+      }
+      const active = this.planResearch(id).filter((run) => run.running).length;
+      if (active >= RESEARCH_AT_ONCE) {
+        throw new PlanError('research_busy', `this plan has ${RESEARCH_AT_ONCE} Research runs reading already: stop one, or wait for its result`);
+      }
+      const run = `Q${countResearchRunsStarted(this.db, id) + 1}`;
+      this.appendEvent({
+        kind: 'plan.research.started',
+        payload: { planId: id, run, at: now, revision: plan.blueprintRevision, question: input.question, about: input.about, search },
+      });
+      return this.requirePlanResearch(id, run);
+    });
+  }
+
+  /** A Research run got its review turn and is reading. */
+  recordPlanResearchReading(id: string, runId: string, now = nowIso()): void {
+    this.transaction(() => {
+      this.requirePlan(id);
+      const run = this.requirePlanResearch(id, runId);
+      if (run.state !== 'waiting') throw new PlanError('helper_ended', `Research ${run.id} is ${run.state}, not waiting for its turn`);
+      this.appendEvent({ kind: 'plan.research.reading', payload: { planId: id, run: run.id, at: now } });
+    });
+  }
+
+  /** A page GC read for a Research run: what its facts stand on. */
+  recordPlanResearchPage(id: string, runId: string, page: ResearchSource, now = nowIso()): void {
+    this.transaction(() => {
+      this.requirePlan(id);
+      const run = this.requirePlanResearch(id, runId);
+      if (run.state !== 'reading') throw new PlanError('helper_ended', `Research ${run.id} is ${run.state}, not reading`);
+      this.appendEvent({
+        kind: 'plan.research.page',
+        payload: { planId: id, run: run.id, at: now, page: { url: page.url, site: page.site, title: page.title } },
+      });
+    });
+  }
+
+  /** A Research run ended: how, what it found (only when `done`), what it
+   * searched the web for, and why when there is something to say. An
+   * archived plan still takes the end of a run that was reading. */
+  endPlanResearch(
+    id: string,
+    runId: string,
+    input: { readonly outcome: HelperOutcome; readonly detail: string | null; readonly queries: readonly string[]; readonly result: ResearchResult | null },
+    now = nowIso(),
+  ): PlanResearchRun {
+    return this.transaction(() => {
+      this.requirePlan(id);
+      const run = this.requirePlanResearch(id, runId);
+      if (!run.running) throw new PlanError('helper_ended', `Research ${run.id} has ended already`);
+      if ((input.outcome === 'done') !== (input.result !== null)) {
+        throw new PlanError('plan_invalid', `Research ${run.id} ends done with a result, and any other way without one`);
+      }
+      this.appendEvent({
+        kind: 'plan.research.ended',
+        payload: { planId: id, run: run.id, at: now, outcome: input.outcome, detail: input.detail, result: input.result, queries: input.queries },
+      });
+      return this.requirePlanResearch(id, run.id);
+    });
+  }
+
+  /** GC started: a Research run still waiting or reading when it stopped is
+   * ended as stopped, saying GC restarted. Nothing starts again by itself.
+   * Returns how many runs it ended. */
+  closeUnfinishedPlanResearch(now = nowIso()): number {
+    return this.transaction(() => {
+      let closed = 0;
+      for (const planId of selectPlansWithResearchRuns(this.db)) {
+        for (const run of this.planResearch(planId)) {
+          if (!run.running) continue;
+          this.appendEvent({
+            kind: 'plan.research.ended',
+            payload: { planId, run: run.id, at: now, outcome: 'stopped', detail: 'GC restarted while it was reading', result: null, queries: [] },
+          });
+          closed += 1;
+        }
+      }
+      return closed;
+    });
+  }
+
+  /**
+   * The owner sorts a Research result (`{how}`). `note`: it goes into the
+   * tray as a note from Research, on the card or part the question was
+   * about. A card answered, taken back or reworded since asks nothing new:
+   * the note keeps the question as it was asked. A part the latest version
+   * no longer has is `research_part_gone`. `dropped`: put away. A result is
+   * sorted once (`research_sorted`).
+   */
+  sortPlanResearch(id: string, runId: string, value: unknown, now = nowIso()): { readonly run: PlanResearchRun; readonly note: PlanNote | null } {
+    return this.transaction(() => {
+      const plan = this.requireOpenPlan(id);
+      const how = parseFindingSort(value);
+      const run = this.requirePlanResearch(id, runId);
+      if (run.result === null) throw new PlanError('plan_invalid', `Research ${run.id} has no result to sort: it did not finish`);
+      if (run.sorted !== null) {
+        throw new PlanError('research_sorted', `Research ${run.id} is sorted already: ${run.sorted.how === 'note' ? `it is note ${run.sorted.note ?? ''}` : 'it was dropped'}`);
+      }
+      let note: string | null = null;
+      if (how === 'note') {
+        const about = run.about;
+        let on: PlanNote['on'];
+        if (about.kind === 'card') {
+          on = { part: 'card', key: about.key, quote: about.question, occurrence: null, revision: plan.blueprintRevision };
+        } else {
+          const document = this.currentPlanDocument(plan);
+          const where = notePartName(about.part, about.key);
+          const shown = document === null ? undefined : notePartText(document, about.part, about.key);
+          if (shown === undefined || shown === null) {
+            throw new PlanError('research_part_gone', `version ${plan.blueprintRevision} of the Blueprint ${shown === null ? `has ${where} empty` : `no longer has ${where}`}: say it in the conversation, or drop it`);
+          }
+          const times = about.quote === null ? 0 : quoteStarts(shown, about.quote).length;
+          on = times === 0
+            ? { part: about.part, key: about.key, quote: null, occurrence: null, revision: plan.blueprintRevision }
+            : { part: about.part, key: about.key, quote: about.quote, occurrence: Math.min(about.occurrence ?? 1, times), revision: plan.blueprintRevision };
+        }
+        this.roomForANote(id, this.planNotes(id));
+        note = `N${countNotesAdded(this.db, id) + 1}`;
+        this.appendEvent({
+          kind: 'plan.note.added',
+          payload: { planId: id, note, at: now, from: 'research', research: { run: run.id }, text: run.result.answer, on },
+        });
+      }
+      touchPlan(this.db, id, now);
+      this.appendEvent({ kind: 'plan.research.sorted', payload: { planId: id, run: run.id, at: now, how, note } });
+      return { run: this.requirePlanResearch(id, run.id), note: note === null ? null : this.requirePlanNote(id, note) };
+    });
+  }
+
+  /** A plan's Research runs, folded from their events (src/plans/research.ts). */
+  private planResearch(id: string): readonly PlanResearchRun[] {
+    return this.readResearch(id).runs;
+  }
+
+  /** A plan's Research runs, and how many an event GC could not read cost:
+   * each such event is named in the log, once. */
+  private readResearch(id: string): { readonly runs: readonly PlanResearchRun[]; readonly unreadable: number } {
+    const read = readPlanResearch(selectResearchEvents(this.db, id));
+    for (const { seq, run, error } of read.unreadable) {
+      if (this.loggedResearchEvents.has(seq)) continue;
+      this.loggedResearchEvents.add(seq);
+      this.log('warn', 'plan research event unreadable: its run is left out', { plan_id: id, seq, run, error: error.message });
+    }
+    return { runs: read.runs, unreadable: new Set(read.unreadable.map(({ seq, run }) => run ?? `#${seq}`)).size };
+  }
+
+  private requirePlanResearch(id: string, runId: string, runs = this.planResearch(id)): PlanResearchRun {
+    const run = PLAN_RESEARCH_ID.test(runId) ? runs.find((candidate) => candidate.id === runId) : undefined;
+    if (run === undefined) {
+      throw new PlanError('research_not_found', `plan "${id}" has no Research ${PLAN_RESEARCH_ID.test(runId) ? `"${runId}"` : 'by that id'}`);
+    }
+    return run;
   }
 
   /** A plan's helper runs, folded from their events (src/plans/challenge.ts). */

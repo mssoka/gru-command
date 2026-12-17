@@ -146,9 +146,17 @@ async function fixture(options: { token?: string; ledger?: (real: LedgerApi) => 
     // The readers themselves are src/plans/helpers.ts's (test/plans-helpers.test.ts):
     // here a run starts in the ledger, and Stop ends its readers there.
     helpers: {
+      searchAvailable: true,
       challenge: (id) => real.startPlanChallenge(id),
+      research: (id, value) => real.startPlanResearch(id, value, true),
       stop: (id, runId) => {
         stopped.push(runId);
+        if (/^Q[0-9]{1,6}$/.test(runId)) {
+          const run = real.getPlanView(id).research.find((candidate) => candidate.id === runId);
+          if (run === undefined) throw new PlanError('helper_not_found', `this plan has no Research ${runId}`);
+          real.endPlanResearch(id, runId, { outcome: 'stopped', detail: null, queries: [], result: null });
+          return real.getPlanView(id).research.find((candidate) => candidate.id === runId)!;
+        }
         const run = real.getPlanView(id).helpers.find((candidate) => candidate.id === runId);
         if (run === undefined) throw new PlanError('helper_not_found', `this plan has no Challenge ${runId}`);
         for (const reader of run.readers.filter((candidate) => candidate.endedAt === null)) {
@@ -162,6 +170,9 @@ async function fixture(options: { token?: string; ledger?: (real: LedgerApi) => 
           for (const reader of run.readers.filter((candidate) => candidate.endedAt === null)) {
             real.endPlanHelperReader(id, run.id, reader.reader, { outcome: 'stopped', detail: 'the plan was archived', findings: [] });
           }
+        }
+        for (const run of real.getPlanView(id).research.filter((candidate) => candidate.running)) {
+          real.endPlanResearch(id, run.id, { outcome: 'stopped', detail: 'the plan was archived', queries: [], result: null });
         }
       },
     },
@@ -650,9 +661,9 @@ describe('plan routes', () => {
       { id: 'keep', lane: 'you', kind: 'step', title: 'Keep it', next: 'end', decidedBy: ['data'] },
       { id: 'end', lane: 'you', kind: 'end', title: 'Done' },
     ] } });
-    // Outside her turn it only reads, without the Challenge runs; another reader is refused.
-    const { helpers, ...page } = (await call('GET', `/api/plans/${a}`)).body;
-    expect([helpers, (await call('GET', `/api/plans/${a}?for=planner`)).body]).toEqual([[], page]);
+    // Outside her turn it only reads, without the Challenge or Research runs; another reader is refused.
+    const { helpers, research, ...page } = (await call('GET', `/api/plans/${a}`)).body;
+    expect([helpers, research, (await call('GET', `/api/plans/${a}?for=planner`)).body]).toEqual([[], [], page]);
     const other = await call('GET', `/api/plans/${a}?for=page`);
     expect([other.status, other.body['error'], other.body['detail']]).toEqual([400, 'plan_invalid', '"for" names who reads the plan, and only "planner" is one: the planner\'s turn sends it']);
     expect(reads).toEqual([]);
@@ -669,6 +680,40 @@ describe('plan routes', () => {
     await planner.idle();
     expect(reads).toEqual([a]);
     expect((await call('GET', `/api/plans/${a}`)).body['questions']).toMatchObject([{ key: 'data', changedSinceBlueprint: false }]);
+  });
+
+  it('carries Research: the owner starts one, stops it, sorts its result into the tray or away, and the runtime says whether it can search', async () => {
+    const { call, newPlan, ledger, stopped } = await fixture({ fenced: true });
+    const id = await newPlan();
+    ledger.recordPlanBlueprint(id, { document: doc('A list that syncs within a minute.') });
+    const about = { kind: 'part', part: 'section', key: 'what', quote: null, occurrence: null, revision: 1 };
+    const started = await call('POST', `/api/plans/${id}/research`, { question: 'What do shared list apps cost?', about });
+    expect([started.status, started.body['run']]).toMatchObject([202, { id: 'Q1', revision: 1, question: 'What do shared list apps cost?', about, search: true, state: 'waiting', running: true }]);
+    const page = (await call('GET', `/api/plans/${id}`)).body;
+    expect([page['researchSearch'], (page['research'] as { id: string }[]).map((run) => run.id)]).toEqual([true, ['Q1']]);
+    const planner = (await call('GET', `/api/plans/${id}?for=planner`)).body;
+    expect(['research' in planner, 'helpers' in planner]).toEqual([false, false]);
+    const bad = await call('POST', `/api/plans/${id}/research`, { question: 'Q?', about, extra: true });
+    expect([bad.status, bad.body['error']]).toEqual([400, 'plan_invalid']);
+
+    ledger.recordPlanResearchReading(id, 'Q1');
+    ledger.recordPlanResearchPage(id, 'Q1', { url: 'https://site.test/pricing', site: 'site.test', title: 'Pricing' });
+    ledger.endPlanResearch(id, 'Q1', {
+      outcome: 'done', detail: null, queries: ['shared list pricing'],
+      result: { found: 'enough', answer: 'About five dollars a month.', facts: [{ says: 'It costs five dollars.', quote: 'costs five dollars a month', source: { url: 'https://site.test/pricing', site: 'site.test', title: 'Pricing' } }], options: [] },
+    });
+    const kept = await call('POST', `/api/plans/${id}/research/Q1/sort`, { how: 'note' });
+    expect([kept.status, kept.body['note']]).toMatchObject([200, { id: 'N1', from: 'research', research: { run: 'Q1' }, text: 'About five dollars a month.', status: 'draft' }]);
+    const twice = await call('POST', `/api/plans/${id}/research/Q1/sort`, { how: 'dropped' });
+    expect([twice.status, twice.body['error']]).toEqual([409, 'research_sorted']);
+    const unknown = await call('POST', `/api/plans/${id}/research/Q9/sort`, { how: 'dropped' });
+    expect([unknown.status, unknown.body['error']]).toEqual([404, 'research_not_found']);
+
+    expect((await call('POST', `/api/plans/${id}/research`, { question: 'Another question?', about })).status).toBe(202);
+    const fields = await call('POST', `/api/plans/${id}/helpers/Q2/stop`, { now: true });
+    expect([fields.status, fields.body['detail']]).toEqual([400, 'Stop takes no fields, and the body has "now"']);
+    expect((await call('POST', `/api/plans/${id}/helpers/Q2/stop`)).status).toBe(200);
+    expect(stopped).toEqual(['Q2']);
   });
 
   it('carries notes: the owner fills the tray and sends it, she closes each one only during her turn, and her read leaves out the tray', async () => {
@@ -982,15 +1027,19 @@ describe('plan routes', () => {
       '',
       '  const closedReaders = ledger.closeUnfinishedPlanHelpers();',
       "  if (closedReaders > 0) logger.log('info', 'challenge readers closed after a restart', { readers: closedReaders });",
+      '  const closedResearch = ledger.closeUnfinishedPlanResearch();',
+      "  if (closedResearch > 0) logger.log('info', 'research runs closed after a restart', { runs: closedResearch });",
       '  const planHelpers = createPlanHelpers({',
       '    ledger,',
       '    workspaceRoot: config.workspaceRoot,',
       "    emptyDir: join(config.dataDir, 'plans', 'challenge-empty'),",
       '    reservePlace: (signal) => registry.reserveResident(signal),',
       '    tryPlace: () => registry.tryReserveResident(),',
-      '    spawnReader: async ({ policy, cwd, signal, place }) => {',
+      "    searchAvailable: registry.runtimeIdFor('margo') === 'claude-code',",
+      '    fetchOptions: { ownPorts: () => (state.handle === undefined ? [] : [state.handle.port]) },',
+      '    spawnReader: async ({ kind, policy, cwd, signal, place }) => {',
       "      const handle = await registry.spawnWithResident('margo', { cwd, signal, isolatedReview: policy }, place);",
-      "      ledger.registerAgent({ id: handle.id, role: 'margo', label: 'challenge', sessionFile: handle.sessionFile, parentage: 'top-level' });",
+      "      ledger.registerAgent({ id: handle.id, role: 'margo', label: kind, sessionFile: handle.sessionFile, parentage: 'top-level' });",
       '      return handle;',
       '    },',
       '    disposeReader: (handle) => registry.disposeHandle(handle),',
@@ -1006,7 +1055,7 @@ describe('plan routes', () => {
       '      planServer.dispose();',
       '      planner.dispose();',
       '      buildStatus.dispose();',
-      "      void planHelpers.dispose().catch((error: unknown) => logger.log('error', 'challenge readers shutdown failed', { error: String(error) }));",
+      "      void planHelpers.dispose().catch((error: unknown) => logger.log('error', 'helper readers shutdown failed', { error: String(error) }));",
       '    },',
       '  };',
     ].join('\n'));
@@ -1052,6 +1101,7 @@ function plansOf(ledger: LedgerApi): PlanServerLedger {
     resolvePlanNote: (id, note, value) => ledger.resolvePlanNote(id, note, value),
     reopenPlanNote: (id, note, value) => ledger.reopenPlanNote(id, note, value),
     sortPlanFinding: (id, finding, value) => ledger.sortPlanFinding(id, finding, value),
+    sortPlanResearch: (id, run, value) => ledger.sortPlanResearch(id, run, value),
     addPlanPicture: (id, key, input, write) => ledger.addPlanPicture(id, key, input, write),
     getPlanPicture: (id, key, version) => ledger.getPlanPicture(id, key, version),
     showPlanPictures: (id, value) => ledger.showPlanPictures(id, value),
