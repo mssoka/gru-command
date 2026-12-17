@@ -2061,7 +2061,7 @@ describe('the build in the Plan room', () => {
     const count = (state: HeistState): number => heists.filter((heist) => heist.state === state).length;
     return {
       planId, revision: 3, shape: 'agreed', sha256: 'b'.repeat(64), repo: 'pantry-pal', holds: [], limits: [],
-      heists: KEYS.map((key) => ({ key, title: agreed.build!.heists.find((heist) => heist.key === key)!.title, handover: states[key] === 'failed' ? 'failed' as const : 'handed-over' as const, entry: { id: `e-${key}`, state: 'admitted', job: states[key] === 'merged' ? 'merged' : null }, moves: [] })),
+      heists: KEYS.map((key) => ({ key, title: agreed.build!.heists.find((heist) => heist.key === key)!.title, handover: states[key] === 'failed' ? 'failed' as const : 'handed-over' as const, entry: { id: `e-${key}`, state: 'admitted', job: states[key] === 'merged' ? 'merged' : null }, base: null, changes: [], moves: [] })),
       dropped: [], blueprintFile: { path: '.gru-command/plans/pantry-pal-00000000.md', current: true },
       approvals: [{ approvalId: 'v3-1', planId, revision: 3, sha256: 'b'.repeat(64), selected: KEYS, moved: [], cancelled: [], blueprintFile: true, repo: 'pantry-pal', after: null, approvedAt: 't' }],
       status: { heists, requirements: [], steps: [], summary: { total: 5, merged: count('merged'), ready: count('ready-to-merge'), failed: count('failed'), held: count('held'), started: true, unreadable: false, ...(approvable === undefined ? {} : { approvable }) }, lines: [] },
@@ -2141,7 +2141,7 @@ describe('the build in the Plan room', () => {
     const attempt = async (handovers: Readonly<Record<string, typeof handoverWords[number]>>, options: {
       readonly repo?: string | null; readonly holds?: readonly { readonly key: string; readonly reason: 'waiting' | 'newer'; readonly steps: readonly { readonly id: string; readonly title: string }[]; readonly wholePlan: boolean; readonly heists: readonly string[] }[];
       readonly limits?: readonly { readonly kind: 'answers' | 'plan' | 'heist' | 'blueprint' | 'approval'; readonly heists: readonly string[]; readonly words: string }[];
-      readonly dropped?: readonly { readonly key: string; readonly title: string; readonly entryId: string; readonly started: boolean; readonly moves: readonly string[] }[];
+      readonly dropped?: readonly { readonly key: string; readonly title: string; readonly entryId: string; readonly started: boolean; readonly moves: readonly string[]; readonly sameWork: readonly string[]; readonly takeOut: boolean }[];
     } = {}): Promise<void> => {
       const repo = options.repo === undefined ? 'pantry-pal' : options.repo;
       const holds = options.holds ?? [];
@@ -2149,7 +2149,7 @@ describe('the build in the Plan room', () => {
       const dropped = options.dropped ?? [];
       const heists = doc.build!.heists.map((heist) => {
         const handover = handovers[heist.key] ?? 'handed-over';
-        return { key: heist.key, title: heist.title, handover, entry: handover === 'new' ? null : { id: `e-${heist.key}`, state: 'admitted' as const, job: null }, moves: [] };
+        return { key: heist.key, title: heist.title, handover, entry: handover === 'new' ? null : { id: `e-${heist.key}`, state: 'admitted' as const, job: null }, base: null, changes: [], moves: [] };
       });
       const approvals = [{ approvalId: 'v3-1', planId: PLAN, revision: 3, sha256: 'b'.repeat(64), selected: KEYS, moved: [], cancelled: [], blueprintFile: true, repo: 'pantry-pal', after: null, approvedAt: 't' }];
       const viewFacts = { heists, dropped, holds, limits, approvals };
@@ -2158,7 +2158,7 @@ describe('the build in the Plan room', () => {
       const summary: BuildSummary = { ...read.status!.summary, started: true, approvable: expected };
       const build: PlanBuildJson = {
         ...read, repo, holds, limits, dropped,
-        heists: heists.map((heist) => ({ key: heist.key, title: heist.title, handover: heist.handover as never, entry: heist.entry, moves: [] })),
+        heists: heists.map((heist) => ({ key: heist.key, title: heist.title, handover: heist.handover as never, entry: heist.entry, base: null, changes: [], moves: [] })),
         approvals, status: { ...read.status!, summary },
       };
       h.client.build.mockResolvedValue(build);
@@ -2187,8 +2187,8 @@ describe('the build in the Plan room', () => {
     await attempt(allDone, { holds: [held] }); // the whole plan held
     await attempt({}, { holds: [held] });
     await attempt({}, { limits: [{ kind: 'plan', heists: KEYS, words: 'The plan is too long.' }] });
-    await attempt(allDone, { dropped: [{ key: 'sync', title: 'Sync', entryId: 'e9', started: false, moves: [] }] });
-    await attempt(allDone, { dropped: [{ key: 'sync', title: 'Sync', entryId: 'e9', started: true, moves: [] }] });
+    await attempt(allDone, { dropped: [{ key: 'sync', title: 'Sync', entryId: 'e9', started: false, moves: [], sameWork: [], takeOut: false }] });
+    await attempt(allDone, { dropped: [{ key: 'sync', title: 'Sync', entryId: 'e9', started: true, moves: [], sameWork: [], takeOut: false }] });
   });
 
   it('calls no one to the copy of the Blueprint when it is all that is left: the build plan offers it quietly', async () => {
@@ -2220,6 +2220,15 @@ describe('the build in the Plan room', () => {
     h.client.build.mockRejectedValueOnce(new PlanClientError('plan_unreachable', 'GC did not answer'));
     await h.view.show(PLAN);
     expect([drawn.at(-1)!.build, drawn.at(-1)!.buildError]).toEqual([null, 'GC did not answer. Check the connection and try again.']);
+  });
+
+  it('says a 500 fallback for GET /build in plain words, with no status code', async () => {
+    const { drawn, parts } = drawing();
+    const h = harness({ blueprintParts: parts });
+    withAgreed(h);
+    h.client.build.mockRejectedValueOnce(new PlanClientError('plan_failed', 'The request failed (500).', 500));
+    await h.view.start();
+    expect(drawn.at(-1)!.buildError).toBe('GC did not answer. Check the connection and try again.');
   });
 
   it('shows the plan when only its build could not be read, says so, and reads it again on Try again', async () => {

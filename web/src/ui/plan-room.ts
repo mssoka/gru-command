@@ -148,6 +148,7 @@ function failureWords(error: unknown): string {
  * GC that has no build view (it hands nothing over, and says nothing). */
 function buildReadFailure(error: unknown): string | null {
   if (error instanceof PlanClientError && error.code === 'not_found') return null;
+  if (error instanceof PlanClientError && /^The request failed \(\d+\)\.$/u.test(error.message)) return 'GC did not answer. Check the connection and try again.';
   return failureWords(error);
 }
 

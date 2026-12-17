@@ -518,7 +518,7 @@ describe('how a plan\'s build stands, from the records a heist leaves as it goes
     h.ledger.recordPlanBlueprint(planId, { document: { ...pantryPalAgreedDocument(), build: { heists } } });
     const status = await h.read(planId);
     expect(status.heists.map((item) => item.key)).toEqual(['shared-list', 'barcode-scanning', 'quick-add', 'live-updates', 'offline-ticks']);
-    expect(heist(status, 'shared-list')).toMatchObject({ state: 'working', words: 'A minion is building it', jobId: shared, revision: 1, changed: 'Being built as version 1 read it; version 2 changes it' });
+    expect(heist(status, 'shared-list')).toMatchObject({ state: 'working', words: 'A minion is building it', jobId: shared, revision: 1, changed: 'Being built as version 1 read it; version 2 changes it: ticking it queues the change' });
     expect(heist(status, 'quick-add')).toMatchObject({ state: 'waiting', revision: 1, changed: 'Approved as version 1 read it; version 2 changes it: ticking it queues the change' });
     expect(heist(status, 'barcode-scanning').changed).toBeNull();
     // Dropped from version 2, its work goes on as approved, out of the
@@ -532,7 +532,7 @@ describe('how a plan\'s build stands, from the records a heist leaves as it goes
       'A minion is building Barcode scanning.',
       'Quick add waits on Shared list and Barcode scanning.',
       'Live updates waits on Shared list.',
-      'Shared list: being built as version 1 read it; version 2 changes it.',
+      'Shared list: being built as version 1 read it; version 2 changes it: ticking it queues the change.',
       'Quick add: approved as version 1 read it; version 2 changes it: ticking it queues the change.',
       'Live updates: approved as version 1 read it; version 2 changes it: ticking it queues the change.',
       'Offline ticks is no longer in the plan: your next approval cancels it, and it waits on Live updates.',
@@ -580,13 +580,13 @@ describe('when the plan, the pull request or the repository moves on', () => {
     h.ledger.recordPlanBlueprint(planId, { document: { ...pantryPalAgreedDocument(), build: { heists } } });
     const status = await h.read(planId);
     expect(heist(status, 'shared-list')).toMatchObject({
-      state: 'ready-to-merge', words: 'Ready for you to merge', jobId: shared, prUrl: pr.url, revision: 1, changed: 'Being built as version 1 read it; version 2 changes it',
+      state: 'ready-to-merge', words: 'Ready for you to merge', jobId: shared, prUrl: pr.url, revision: 1, changed: 'Being built as version 1 read it; version 2 changes it: ticking it queues the change',
     });
-    expect(heist(status, 'live-updates')).toMatchObject({ state: 'merged', changed: 'Merged as version 1 read it; version 2 changes it' });
+    expect(heist(status, 'live-updates')).toMatchObject({ state: 'merged', changed: 'Merged as version 1 read it; version 2 changes it: ticking it queues the change' });
     expect(status.summary).toMatchObject({ total: 5, merged: 1, ready: 1 });
     expect(status.lines[0]).toBe('1 of 5 heists merged; 1 ready for you to merge.');
     expect(status.lines).toContain(`Shared list is ready for you to merge: ${pr.url}.`);
-    expect(status.lines).toContain('Shared list: being built as version 1 read it; version 2 changes it.');
+    expect(status.lines).toContain('Shared list: being built as version 1 read it; version 2 changes it: ticking it queues the change.');
     const snapshot = new BoardEngine({ ledger: h.ledger, bus: h.bus, planBuilds: (plans) => h.status.board(plans) }).snapshot();
     expect(snapshot.ownerPrs?.map((row) => row.jobId)).toEqual([shared]);
     expect(snapshot.plans?.find((plan) => plan.id === planId)?.build).toMatchObject({ merged: 1, ready: 1 });
@@ -669,7 +669,7 @@ describe('when the plan, the pull request or the repository moves on', () => {
     expect(new Set(lost.heists.map((item) => item.words))).toEqual(new Set(['Held: GC no longer manages pantry, so it can\'t tell how this heist stands: put it back in managed_repos in GC\'s settings and restart GC (ask Gru how)']));
   });
 
-  it('keeps a ready heist a newer version changes as its work stands, with the change beside it and no tick for work that has started; the board and Gru keep its plan', async () => {
+  it('keeps a ready heist a newer version changes as its work stands, with the change beside it; ticking it hands over a follow-up that waits beside it; the board and Gru keep its plan', async () => {
     const h = await fixture();
     const planId = h.agreedPlan(independentDocument());
     await h.approve(planId, ALL);
@@ -679,29 +679,38 @@ describe('when the plan, the pull request or the repository moves on', () => {
     const heists = (independentDocument()['build'] as { heists: Record<string, unknown>[] }).heists
       .map((item) => (item['key'] === 'shared-list' ? { ...item, verify: 'Both phones show the same items.' } : item));
     h.ledger.recordPlanBlueprint(planId, { document: { ...pantryPalAgreedDocument(), build: { heists } } });
-    // Work a minion has started is built as the version it was approved
-    // on: the rules refuse its tick by name.
-    expect(await h.approve(planId, ['shared-list'])).toBe(409);
-    expect(h.jobOf('shared-list')).toBe(shared);
+    // Work a minion has started can be ticked for its change: the follow-up
+    // waits for it, and the base's work stands unchanged.
+    expect(await h.approve(planId, ['shared-list'])).toBe(200);
+    const entries = h.ledger.listPipelineEntries().filter((entry) => (JSON.parse(entry.briefing) as { heist: Heist }).heist.id === 'shared-list');
+    expect(entries).toHaveLength(2);
+    expect(entries.find((entry) => entry.id === shared)).toBeDefined();
+    const follow = entries.find((entry) => entry.id !== shared)!;
+    expect(follow.state).toBe('waiting');
+    expect(h.pipeline.entry(shared)?.jobId).toBe(shared);
     const status = await h.read(planId);
     expect(heist(status, 'shared-list')).toMatchObject({
       state: 'ready-to-merge', jobId: shared, prUrl: pr.url, revision: 1,
-      changed: 'Being built as version 1 read it; version 2 changes it',
+      changed: 'Being built as version 1 read it; version 2\'s change follows once this is merged',
     });
     expect(status.summary).toMatchObject({ merged: 0, ready: 1 });
-    expect(status.lines).toContain('Shared list: being built as version 1 read it; version 2 changes it.');
+    expect(status.lines).toContain('Shared list: being built as version 1 read it; version 2\'s change follows once this is merged.');
     const board = (): ReturnType<BoardEngine['snapshot']> => new BoardEngine({ ledger: h.ledger, bus: h.bus, planBuilds: (plans) => h.status.board(plans) }).snapshot();
     expect(board().plans?.find((plan) => plan.id === planId)?.build?.ready).toBe(1);
     expect(board().ownerPrs?.map((row) => row.jobId)).toEqual([shared]);
     // FOR YOU's card names the plan, as the job row does.
     expect(board().ownerPrs?.map((row) => row.plan)).toEqual([{ id: planId, name: 'Pantry Pal' }]);
     expect(h.status.board(h.ledger.listPlansInPlanning()).jobs.get(shared)).toMatchObject({ planId, planName: 'Pantry Pal', key: 'shared-list' });
-    // Merged, it still says the version it was built as and what the newer
-    // version changes.
+    // Merged, the base is settled and the change is shown, queued; it does
+    // not count as merged while its change is under way or waiting.
     h.ledger.setJobStatus(shared, 'merged');
     const merged = await h.read(planId);
-    expect(heist(merged, 'shared-list')).toMatchObject({ state: 'merged', revision: 1, changed: 'Merged as version 1 read it; version 2 changes it' });
-    expect(merged.summary).toMatchObject({ merged: 1, ready: 0 });
+    expect(heist(merged, 'shared-list')).toMatchObject({
+      state: 'queued', revision: 2,
+      changed: 'Merged as version 1 read it; version 2\'s change is queued',
+    });
+    expect(merged.summary).toMatchObject({ merged: 0, ready: 0 });
+    expect(merged.lines).toContain('Shared list: merged as version 1 read it; version 2\'s change is queued.');
   });
 
   it('says beside a heist how its other approval stands, whatever the pair, with the pull request\'s link when one is ready', () => {
@@ -769,6 +778,141 @@ describe('when the plan, the pull request or the repository moves on', () => {
     expect(seen).toHaveLength(pairs.length);
   });
 
+  it('reads a follow-up whose base died as failed, and a take-out as the dropped heist\'s own change', () => {
+    const raw = independentDocument() as { readonly flow?: { readonly steps?: readonly Record<string, unknown>[] } };
+    const document = {
+      ...raw,
+      flow: { ...raw.flow, steps: (raw.flow?.steps ?? []).map((step) => ({ ...step, requirements: Array.isArray(step['requirements']) ? step['requirements'] : [] })) },
+    } as unknown as BlueprintDocument;
+    // Rule 3: a follow-up whose base died reads failed.
+    const entries = new Map<string, PipelineEntryStatus>([
+      ['base', { id: 'base', state: 'failed', holdReason: null, failureReason: null, deferReason: null, prerequisites: [], jobId: null }],
+      ['follow', { id: 'follow', state: 'waiting', holdReason: null, failureReason: null, deferReason: null, prerequisites: [{ id: 'base', milestone: 'merged' }], jobId: null }],
+    ]);
+    const died = buildStatus({
+      revision: 2, document, identities: new Map([['shared-list', 'now']]),
+      handedOver: [
+        { key: 'shared-list', title: 'Shared list', covers: ['R1'], entryId: 'base', revision: 1, approvalId: 'v1', identity: 'old', unmanaged: null, unreadable: null },
+        { key: 'shared-list', title: 'Shared list', covers: ['R1'], entryId: 'follow', revision: 2, approvalId: 'v2', identity: 'now', prerequisites: ['base'], unmanaged: null, unreadable: null },
+      ],
+      entries, jobs: new Map(), holds: new Map(), review: new Map(),
+    })!;
+    expect(heist(died, 'shared-list')).toMatchObject({ state: 'failed', revision: 2 });
+    expect(heist(died, 'shared-list').changed).toContain('version 2\'s change failed too: the work it changes failed');
+    expect(died.summary).toMatchObject({ failed: 1 });
+    // A take-out under way: the dropped heist shows the take-out state, and
+    // it counts as merged only once the take-out is merged too.
+    const droppedDoc = { ...document, build: { heists: (independentDocument()['build'] as { heists: Record<string, unknown>[] }).heists.filter((item) => item['key'] !== 'offline-ticks') } } as unknown as BlueprintDocument;
+    const outEntries = new Map<string, PipelineEntryStatus>([
+      ['base', { id: 'base', state: 'admitted', holdReason: null, failureReason: null, deferReason: null, prerequisites: [], jobId: 'base-job' }],
+      ['out', { id: 'out', state: 'ready', holdReason: null, failureReason: null, deferReason: null, prerequisites: [{ id: 'base', milestone: 'merged' }], jobId: null }],
+    ]);
+    const outJobs = new Map<string, Pick<JobSummary, 'id' | 'status' | 'prUrl'>>([['base-job', { id: 'base-job', status: 'merged', prUrl: null }]]);
+    const takingOut = buildStatus({
+      revision: 2, document: droppedDoc, identities: new Map(),
+      handedOver: [
+        { key: 'offline-ticks', title: 'Offline ticks', covers: ['R4'], entryId: 'base', revision: 1, approvalId: 'v1', identity: 'old', unmanaged: null, unreadable: null },
+        { key: 'offline-ticks', title: 'Offline ticks', covers: ['R4'], entryId: 'out', revision: 2, approvalId: 'v2', identity: 'take-out', prerequisites: ['base'], takeOut: true, unmanaged: null, unreadable: null },
+      ],
+      entries: outEntries, jobs: outJobs, holds: new Map(), review: new Map(),
+    })!;
+    expect(heist(takingOut, 'offline-ticks')).toMatchObject({ state: 'queued', words: 'Queued to take it out for the next free minion', revision: 2 });
+    expect(heist(takingOut, 'offline-ticks').changed).toBe('Merged as version 1 read it; version 2\'s take-out is queued');
+    expect(takingOut.summary).toMatchObject({ total: 4, merged: 0 });
+    const outMerged = buildStatus({
+      revision: 2, document: droppedDoc, identities: new Map(),
+      handedOver: [
+        { key: 'offline-ticks', title: 'Offline ticks', covers: ['R4'], entryId: 'base', revision: 1, approvalId: 'v1', identity: 'old', unmanaged: null, unreadable: null },
+        { key: 'offline-ticks', title: 'Offline ticks', covers: ['R4'], entryId: 'out', revision: 2, approvalId: 'v2', identity: 'take-out', prerequisites: ['base'], takeOut: true, unmanaged: null, unreadable: null },
+      ],
+      entries: new Map([...outEntries, ['out', { id: 'out', state: 'admitted', holdReason: null, failureReason: null, deferReason: null, prerequisites: [{ id: 'base', milestone: 'merged' }], jobId: 'out-job' }]]),
+      jobs: new Map([...outJobs, ['out-job', { id: 'out-job', status: 'merged', prUrl: null }]]), holds: new Map(), review: new Map(),
+    })!;
+    // Once taken out and merged, the dropped heist leaves the status.
+    expect(outMerged.heists.some((item) => item.key === 'offline-ticks')).toBe(false);
+  });
+
+  it('reads a take-out whose base died as failed, and keeps a failed take-out after a merged base', () => {
+    const rawDoc = pantryPalAgreedDocument() as { readonly flow?: { readonly steps?: readonly Record<string, unknown>[] } };
+    const droppedDoc = {
+      ...rawDoc,
+      flow: { ...rawDoc.flow, steps: (rawDoc.flow?.steps ?? []).map((step) => ({ ...step, requirements: Array.isArray(step['requirements']) ? step['requirements'] : [] })) },
+      build: { heists: (independentDocument()['build'] as { heists: Record<string, unknown>[] }).heists.filter((item) => item['key'] !== 'offline-ticks') },
+    } as unknown as BlueprintDocument;
+    const base = { key: 'offline-ticks', title: 'Offline ticks', covers: ['R4'], entryId: 'base', revision: 1, approvalId: 'v1', identity: 'old', unmanaged: null, unreadable: null };
+    const takeOut = { key: 'offline-ticks', title: 'Offline ticks', covers: ['R4'], entryId: 'out', revision: 2, approvalId: 'v2', identity: 'take-out', prerequisites: ['base'], takeOut: true, unmanaged: null, unreadable: null };
+    // Rule 3: a take-out whose base died reads failed.
+    const dead = buildStatus({
+      revision: 2, document: droppedDoc, identities: new Map(),
+      handedOver: [base, takeOut],
+      entries: new Map<string, PipelineEntryStatus>([
+        ['base', { id: 'base', state: 'failed', holdReason: null, failureReason: null, deferReason: null, prerequisites: [], jobId: null }],
+        ['out', { id: 'out', state: 'waiting', holdReason: null, failureReason: null, deferReason: null, prerequisites: [{ id: 'base', milestone: 'merged' }], jobId: null }],
+      ]),
+      jobs: new Map(), holds: new Map(), review: new Map(),
+    })!;
+    expect(heist(dead, 'offline-ticks')).toMatchObject({ state: 'failed', words: 'Failed: the work it changes failed', changed: expect.stringContaining('version 2\'s take-out failed too: the work it changes failed') });
+    // A failed take-out after its merged base stays, with its own words.
+    const failed = buildStatus({
+      revision: 2, document: droppedDoc, identities: new Map(),
+      handedOver: [base, takeOut],
+      entries: new Map<string, PipelineEntryStatus>([
+        ['base', { id: 'base', state: 'admitted', holdReason: null, failureReason: null, deferReason: null, prerequisites: [], jobId: 'base-job' }],
+        ['out', { id: 'out', state: 'admitted', holdReason: null, failureReason: null, deferReason: null, prerequisites: [{ id: 'base', milestone: 'merged' }], jobId: 'out-job' }],
+      ]),
+      jobs: new Map<string, Pick<JobSummary, 'id' | 'status' | 'prUrl'>>([
+        ['base-job', { id: 'base-job', status: 'merged', prUrl: null }],
+        ['out-job', { id: 'out-job', status: 'binned', prUrl: null }],
+      ]),
+      holds: new Map(), review: new Map(),
+    })!;
+    expect(heist(failed, 'offline-ticks')).toMatchObject({
+      state: 'failed', words: 'Failed: its job was binned',
+      changed: 'Merged as version 1 read it; version 2\'s take-out failed: its job was binned',
+    });
+    expect(failed.lines.some((line) => line.includes('Offline ticks') && line.includes('failed'))).toBe(true);
+  });
+
+  it('keeps a take-out status readable after its approval, waits on its base, and leaves the view and status once merged', async () => {
+    const h = await fixture();
+    const planId = h.agreedPlan(independentDocument());
+    expect(await h.approve(planId, ALL)).toBe(200);
+    await h.settle(5);
+    // Version 2 drops Offline ticks for Offline; the owner takes the old work out.
+    const heists = (independentDocument()['build'] as { heists: Record<string, unknown>[] }).heists
+      .map((item) => (item['key'] === 'offline-ticks' ? { ...item, key: 'offline', title: 'Offline' } : item));
+    h.ledger.recordPlanBlueprint(planId, { document: { ...pantryPalAgreedDocument(), build: { heists } } });
+    const takeOutId = 'plan.take-out.offline-ticks';
+    expect(await h.approve(planId, [takeOutId])).toBe(200);
+    let status = await h.read(planId);
+    expect(status.summary.unreadable).toBe(false);
+    expect(heist(status, 'offline-ticks')).toMatchObject({
+      state: 'working', words: 'A minion is building it',
+      changed: "Being built as version 1 read it; version 2's take-out follows once this is merged",
+    });
+    expect(status.lines.some((line) => line.includes('Offline ticks'))).toBe(true);
+    // Its base merges: the take-out is queued with its version pair.
+    h.db.handle.prepare("UPDATE jobs SET status = 'merged' WHERE id = ?").run(h.jobOf('offline-ticks'));
+    status = await h.read(planId);
+    expect(heist(status, 'offline-ticks')).toMatchObject({
+      state: 'queued', words: 'Queued to take it out for the next free minion',
+      changed: "Merged as version 1 read it; version 2's take-out is queued",
+    });
+    // The take-out merges: it leaves the status, and the view drops the settled heist too.
+    const out = h.ledger.listPipelineEntries().find((entry) => (JSON.parse(entry.briefing) as { heist: Heist }).heist.id === takeOutId)!;
+    h.db.handle.prepare("UPDATE pipeline_entries SET state = 'admitting' WHERE id = ?").run(out.id);
+    h.ledger.addJob({ id: out.id, repo: REPO, title: 'Take out Offline ticks', briefing: out.briefing });
+    h.db.handle.prepare("UPDATE pipeline_entries SET state = 'admitted', job_id = id WHERE id = ?").run(out.id);
+    h.db.handle.prepare("UPDATE jobs SET status = 'merged' WHERE id = ?").run(out.id);
+    status = await h.read(planId);
+    expect(status.summary.unreadable).toBe(false);
+    expect(status.heists.some((item) => item.key === 'offline-ticks')).toBe(false);
+    const reply = await h.call('GET', `/api/plans/${planId}/build`);
+    expect(reply.status).toBe(200);
+    const view = reply.body['build'] as { dropped: { key: string }[] };
+    expect(view.dropped.some((item) => item.key === 'offline-ticks')).toBe(false);
+  });
+
   it('counts every pull request of the plan ready for the owner, a dropped heist\'s too, and tells the owner to merge it or close it', async () => {
     const h = await fixture();
     const planId = h.agreedPlan(independentDocument());
@@ -802,7 +946,7 @@ describe('when the plan, the pull request or the repository moves on', () => {
       .map((item) => (item['key'] === 'shared-list' || item['key'] === 'barcode-scanning' ? { ...item, verify: 'Both phones show the same items.' } : item));
     h.ledger.recordPlanBlueprint(planId, { document: { ...pantryPalAgreedDocument(), build: { heists } } });
     const status = await h.read(planId);
-    expect(heist(status, 'barcode-scanning')).toMatchObject({ state: 'held', changed: 'Being built as version 1 read it; version 2 changes it' });
+    expect(heist(status, 'barcode-scanning')).toMatchObject({ state: 'held', changed: 'Being built as version 1 read it; version 2 changes it: ticking it queues the change' });
     expect(heist(status, 'shared-list')).toMatchObject({ state: 'queued', changed: 'Approved as version 1 read it; version 2 changes it: ticking it queues the change' });
   });
 
@@ -1241,7 +1385,7 @@ describe('the owner\'s approvable answer, from the shared rule', () => {
     dropped.ledger.recordPlanBlueprint(droppedId, { document: { ...pantryPalAgreedDocument(), build: { heists: droppedHeists } } });
     expect((await dropped.read(droppedId)).summary.approvable).toBe(true); // a dropped heist not started can be cancelled
     await dropped.settle(5);
-    expect((await dropped.read(droppedId)).summary.approvable).toBe(false); // started work finishes, no approval needed
+    expect((await dropped.read(droppedId)).summary.approvable).toBe(true); // a started heist the change touches can be ticked for its follow-up
 
     const changed = await fixture();
     const changedId = changed.agreedPlan(independentDocument());
@@ -1251,7 +1395,7 @@ describe('the owner\'s approvable answer, from the shared rule', () => {
     changed.ledger.recordPlanBlueprint(changedId, { document: { ...pantryPalAgreedDocument(), build: { heists: changedHeists } } });
     expect((await changed.read(changedId)).summary.approvable).toBe(true); // a changed heist not started can be ticked
     await changed.settle(5);
-    expect((await changed.read(changedId)).summary.approvable).toBe(false); // a changed heist a minion started cannot
+    expect((await changed.read(changedId)).summary.approvable).toBe(true); // a changed heist a minion started can be ticked for its follow-up
   });
 
   it('keeps the shared rule\'s holds and limits per version and answers, not on every read', async () => {

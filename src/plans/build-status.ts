@@ -76,6 +76,12 @@ export interface HandedOverHeist {
   readonly approvalId: string;
   /** `planEntryIdentity` of its briefing; null when unreadable. */
   readonly identity: string | null;
+  /** The entry ids it waits on, when the reader knows them. */
+  readonly prerequisites?: readonly string[];
+  /** Its frozen briefing, when the reader kept it (for measuring a change). */
+  readonly briefing?: string;
+  /** True when it takes out a dropped heist's work. */
+  readonly takeOut?: boolean;
   /** The repository's name when GC no longer manages it; null while it does. */
   readonly unmanaged: string | null;
   /** Why GC cannot read how it stands, in the owner's words; null when it can. */
@@ -244,6 +250,22 @@ export function buildStatus(input: BuildStatusInput): BuildStatus | null {
     // once all are. It counts as merged only when nothing of it is under
     // way or waiting.
     const all = list.map((record) => ({ record, entry: entryStatus(record) }));
+    // Rule 3: a follow-up whose base died reads failed.
+    for (let index = 1; index < all.length; index += 1) {
+      const item = all[index]!;
+      if (OVER.has(item.entry.state)) continue;
+      const died = all.slice(0, index).find((earlier) => earlier.record.entryId !== null && (item.record.prerequisites ?? []).includes(earlier.record.entryId) && earlier.entry.state === 'failed');
+      if (died !== undefined) {
+        item.entry = { ...item.entry, state: 'failed', words: 'Failed: the work it changes failed', reason: 'the work it changes failed', waitingOn: [], heldBy: null };
+      }
+    }
+    // A take-out's words say what it does; waiting on its own earlier
+    // version is not a wait on another heist.
+    for (const item of all) {
+      if (item.record.takeOut !== true) continue;
+      if (item.entry.state === 'waiting') item.entry = { ...item.entry, words: 'Waiting for its earlier version to be merged before taking it out', waitingOn: [] };
+      if (item.entry.state === 'queued') item.entry = { ...item.entry, words: 'Queued to take it out for the next free minion' };
+    }
     const open = all.findIndex((item) => !OVER.has(item.entry.state));
     const shown = all[open === -1 ? all.length - 1 : open]!;
     const moved: string[] = [];
@@ -262,9 +284,12 @@ export function buildStatus(input: BuildStatusInput): BuildStatus | null {
     if (!inPlan.has(key)) {
       // Dropped by the newest version: told while its work goes on. One
       // cancelled before a minion started it went with the plan's change.
-      if (open === -1) return null;
+      // A failed take-out stays to say what happened; a merged one leaves.
+      const failedTakeOut = newest.takeOut === true && all.at(-1)!.entry.state === 'failed';
+      if (open === -1 && !failedTakeOut) return null;
       const said = moved.length > 0 ? moved[0]! : movedWords(shown.entry, shown.record.revision);
-      return { ...base, ...shown.entry, revision: shown.record.revision, changed: `${said}; version ${input.revision} drops it` };
+      const drops = newest.takeOut === true ? said : `${said}; version ${input.revision} drops it`;
+      return { ...base, ...shown.entry, revision: shown.record.revision, changed: drops };
     }
     // The newest version reads it differently from the newest approval.
     // Work not started (or stopped) takes the change with a tick on the
@@ -273,9 +298,7 @@ export function buildStatus(input: BuildStatusInput): BuildStatus | null {
     // the hand-off's), so nothing is promised for it.
     const now = input.identities.get(key);
     if (newest.identity !== null && now !== undefined && now !== newest.identity) {
-      const row = newest.entryId === null ? undefined : input.entries.get(newest.entryId);
-      const started = (row?.state === 'admitting' || row?.state === 'admitted') && all.at(-1)!.entry.state !== 'failed';
-      const changes = started ? `version ${input.revision} changes it` : `version ${input.revision} changes it: ticking it queues the change`;
+      const changes = `version ${input.revision} changes it: ticking it queues the change`;
       moved.push(moved.length > 0 ? changes : `${movedWords(shown.entry, shown.record.revision)}; ${changes}`);
     }
     const ciNote = input.setUp !== undefined && input.setUp !== null && input.setUp.key === key && input.setUp.ciNote !== null
@@ -348,7 +371,7 @@ interface Approved {
  */
 function pairWords(older: Approved, newer: Approved): string {
   const retry = older.record.identity !== null && older.record.identity === newer.record.identity;
-  const name = retry ? 'the new try' : `version ${newer.record.revision}'s change`;
+  const name = retry ? 'the new try' : newer.record.takeOut === true ? `version ${newer.record.revision}'s take-out` : `version ${newer.record.revision}'s change`;
   const first = older.entry.state === 'merged'
     ? `Merged as version ${older.record.revision} read it`
     : older.entry.state === 'failed'

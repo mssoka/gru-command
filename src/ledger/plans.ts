@@ -357,6 +357,8 @@ export interface PlanHandOver {
   readonly identity: string;
   /** The entries it waits on. */
   readonly prerequisites: readonly string[];
+  /** True when this hand-over takes out the dropped heist's work. */
+  readonly takeOut?: boolean;
   readonly approvalId: string;
 }
 
@@ -408,7 +410,9 @@ export function planHandOversOf(payload: unknown): readonly PlanHandOver[] {
     };
     const prerequisites = entry['prerequisites'];
     if (!Array.isArray(prerequisites) || prerequisites.some((id) => typeof id !== 'string')) throw new Error('a plan.build-approved hand-over has no prerequisites list');
-    return { key: text('key'), title: text('title'), entryId: text('entryId'), identity: text('identity'), prerequisites: prerequisites as string[], approvalId: text('approvalId') };
+    const takeOut = entry['takeOut'];
+    if (takeOut !== undefined && typeof takeOut !== 'boolean') throw new Error('a plan.build-approved hand-over has a malformed takeOut');
+    return { key: text('key'), title: text('title'), entryId: text('entryId'), identity: text('identity'), prerequisites: prerequisites as string[], ...(takeOut === true ? { takeOut: true } : {}), approvalId: text('approvalId') };
   });
 }
 

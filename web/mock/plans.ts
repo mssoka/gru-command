@@ -63,7 +63,7 @@ import {
   versionChanges,
   type ApproveBody,
 } from '../../src/plans/build-rules.js';
-import { BLUEPRINT_FILE_TITLE, HEIST_STATES, attentionState, type BuildStatus, type BuildSummary, type HeistState, type HeistStatus } from '../../src/plans/build-status-types.js';
+import { BLUEPRINT_FILE_TITLE, HEIST_STATES, attentionState, takeOutHeistId, takenOutKey, type BuildHeistChange, type BuildStatus, type BuildSummary, type HeistState, type HeistStatus } from '../../src/plans/build-status-types.js';
 import type {
   PlanBuildApprovalJson,
   PlanHandedOverJson,
@@ -160,6 +160,8 @@ interface MockPlan {
   approvals: PlanBuildApprovalJson[];
   /** Each heist handed over, by key: as it read then (JSON), with its entry. */
   handed: Map<string, MockHanded>;
+  /** When a change follows work that started: the base entry and its state. */
+  bases: Map<string, { readonly handed: MockHanded; readonly state: HeistState }>;
   /** The build plan (its sha256) the repository's copy of the Blueprint reads as. */
   copyFor: string | null;
   /** The repository GC creates for it (new-repository mode): the step it is
@@ -174,6 +176,8 @@ interface MockHanded {
   readonly title: string;
   readonly entryId: string;
   readonly revision: number;
+  /** A change handed over after started work: never "the new try" of the base. */
+  readonly change?: boolean;
 }
 
 const plans = new Map<string, MockPlan>();
@@ -205,7 +209,15 @@ let buildCiReason: 'billing' | 'minutes' | 'identity' | 'no-runner' | null = nul
 /** The test's word for how a heist stands, over what the approvals say. */
 const buildHandovers = new Map<string, PlanHandover>();
 /** Heists the test says a newer version dropped, on every plan. */
-const buildDropped: { readonly key: string; readonly title: string; readonly entryId: string; readonly started: boolean }[] = [];
+const buildDropped: { readonly key: string; readonly title: string; readonly entryId: string; readonly started: boolean; readonly covers: readonly string[]; readonly moves?: readonly string[]; readonly sameWork?: readonly string[] }[] = [];
+/** What the test says changed since the hand-over, by heist key. */
+const buildChanges = new Map<string, readonly BuildHeistChange[]>();
+/** Dropped heists the test has handed a take-out for, its state and version. */
+const buildTakeOuts = new Set<string>();
+const buildTakeOutStates = new Map<string, HeistState>();
+const buildTakeOutRevisions = new Map<string, number>();
+/** When set, the mock's build status is unreadable, as a reader failure is. */
+let buildUnreadable: readonly string[] | null = null;
 /** What the test says is too large, on every plan. */
 const buildLimits: { readonly kind: PlanBuildLimitJson['kind']; readonly heists: readonly string[] }[] = [];
 /** While set, Challenge's readers keep reading until it is released. */
@@ -1310,7 +1322,7 @@ async function handle(req: IncomingMessage, res: ServerResponse, url: URL): Prom
     const at = now();
     const id = `plan-${planSeq.toString(16).padStart(12, '0')}`;
     const record: PlanRecordJson = { id, name, repo: typeof repo === 'string' ? repo : null, status: 'planning', blueprintRevision: 0, createdAt: at, updatedAt: at };
-    plans.set(id, { record, blueprint: null, revisions: [], marks: [], notes: [], notesAdded: 0, helpers: [], research: [], pictures: [], questions: [], messages: [], partial: '', turnRead: null, knew: {}, streams: new Set(), approvals: [], handed: new Map(), copyFor: null, handedBy: new Map() });
+    plans.set(id, { record, blueprint: null, revisions: [], marks: [], notes: [], notesAdded: 0, helpers: [], research: [], pictures: [], questions: [], messages: [], partial: '', turnRead: null, knew: {}, streams: new Set(), approvals: [], handed: new Map(), bases: new Map(), copyFor: null, handedBy: new Map() });
     json(res, 201, { plan: record });
     return;
   }
@@ -1555,6 +1567,7 @@ function repoOf(entry: MockPlan): string | null {
 }
 
 const STARTED: ReadonlySet<HeistState> = new Set<HeistState>(['working', 'with-perkins', 'ready-to-merge', 'merging', 'merged']);
+const OVER: ReadonlySet<HeistState> = new Set<HeistState>(['merged', 'failed']);
 
 type Doc = BlueprintDocument & { readonly build: BuildPlan };
 type Heist = BuildPlan['heists'][number];
@@ -1564,24 +1577,72 @@ type Heist = BuildPlan['heists'][number];
 function handoverOf(entry: MockPlan, heist: Heist): PlanHandover {
   const set = buildHandovers.get(heist.key);
   if (set !== undefined) return set;
-  const was = entry.handed.get(heist.key);
-  if (was === undefined) return 'new';
-  const state = buildStates.get(heist.key);
-  if (state === 'failed') return 'failed';
-  if (was.heist === JSON.stringify(heist)) return 'handed-over';
+  const current = entry.handed.get(heist.key);
+  if (current === undefined) return 'new';
+  const base = entry.bases.get(heist.key);
+  const override = buildStates.get(heist.key);
+  if (base !== undefined && (base.state === 'failed')) return 'failed';
+  if (override === 'failed') return 'failed';
+  if (current.heist === JSON.stringify(heist)) return 'handed-over';
+  const state = override ?? (base === undefined ? undefined : base.state === 'merged' ? 'queued' : 'waiting');
   return state !== undefined && STARTED.has(state) ? 'started' : 'changed';
 }
 
-/** Each heist's state: the test's word for it, else planned until it is
- * handed over, then waiting for what it waits on, or queued. */
+/** Each heist's current (newest) entry state: the test's word for it, else
+ * planned/new, the follow-up waiting on its base, or a handed-over entry
+ * waiting on what it waits for. */
 function heistStates(entry: MockPlan, doc: Doc): ReadonlyMap<string, HeistState> {
   const states = new Map<string, HeistState>();
+  const pending: Heist[] = [];
   for (const heist of doc.build.heists) {
+    const key = heist.key;
+    const base = entry.bases.get(key);
+    if (base !== undefined && (base.state === 'failed')) { states.set(key, 'failed'); continue; }
+    const override = buildStates.get(key);
+    if (override !== undefined) { states.set(key, override); continue; }
     const handover = handoverOf(entry, heist);
-    const set = buildStates.get(heist.key) ?? (handover === 'started' ? 'working' : handover === 'failed' ? 'failed' : undefined);
-    states.set(heist.key, set ?? (handover === 'new' ? 'planned' : heist.after.every((key) => (buildStates.get(key) ?? '') === 'merged') ? 'queued' : 'waiting'));
+    if (base !== undefined) { pending.push(heist); continue; }
+    if (handover === 'new') states.set(key, 'planned');
+    else if (handover === 'failed') states.set(key, 'failed');
+    else if (handover === 'started') states.set(key, 'working');
+    else pending.push(heist);
+  }
+  for (const heist of pending) {
+    const key = heist.key;
+    const base = entry.bases.get(key);
+    const depsMerged = heist.after.every((other) => (states.get(other) ?? buildStates.get(other)) === 'merged');
+    if (base !== undefined) states.set(key, base.state === 'merged' && depsMerged ? 'queued' : 'waiting');
+    else states.set(key, depsMerged ? 'queued' : 'waiting');
   }
   return states;
+}
+
+/** The state of the base work of a dropped heist, as the test set it or
+ * working once it started. */
+function droppedBaseState(entry: MockPlan, key: string, started: boolean): HeistState {
+  return entry.bases.get(key)?.state ?? buildStates.get(key) ?? (started ? 'working' : 'queued');
+}
+
+/** The state of a dropped heist's take-out: explicit by the test, else
+ * waiting on its base, or queued once the base is merged. */
+function takeOutStateOf(entry: MockPlan, key: string, started: boolean): HeistState {
+  const explicit = buildTakeOutStates.get(key);
+  if (explicit !== undefined) return explicit;
+  const base = droppedBaseState(entry, key, started);
+  if (base === 'merged') return 'queued';
+  if (base === 'failed') return 'failed';
+  return 'waiting';
+}
+
+function baseRevisionOf(entry: MockPlan, key: string): number {
+  const base = entry.bases.get(key)?.handed ?? entry.handed.get(key);
+  if (base !== undefined) return base.revision;
+  const approval = [...entry.approvals].reverse().find((item) => item.selected.includes(key) || item.moved.includes(key));
+  return approval?.revision ?? latestOf(entry);
+}
+
+function droppedTitle(entry: MockPlan, key: string): string {
+  return entry.handed.get(key)?.title ?? buildDropped.find((item) => item.key === key)?.title ?? key;
 }
 
 /** Heists handed over before that this version no longer has. */
@@ -1589,9 +1650,24 @@ function droppedOf(entry: MockPlan, doc: Doc): readonly PlanBuildDroppedJson[] {
   const keys = new Set(doc.build.heists.map((heist) => heist.key));
   const gone = [...entry.handed]
     .filter(([key]) => !keys.has(key))
-    .map(([key, was]) => ({ key, title: was.title, entryId: was.entryId, started: STARTED.has(buildStates.get(key) ?? 'queued') }));
+    .map(([key, was]) => {
+      let covers: readonly string[] = [];
+      try { covers = ((JSON.parse(was.heist) as Heist).covers ?? []); } catch { covers = []; }
+      const started = entry.bases.has(key) ? STARTED.has(entry.bases.get(key)!.state) : STARTED.has(buildStates.get(key) ?? 'queued');
+      return { key, title: was.title, entryId: was.entryId, started, covers };
+    });
   return [...gone, ...buildDropped.filter((heist) => !keys.has(heist.key) && !gone.some((other) => other.key === heist.key))]
-    .map((heist) => ({ ...heist, moves: droppedMoves(entry, doc, heist.key) }));
+    .flatMap((raw) => {
+      const heist = raw as typeof raw & { readonly moves?: readonly string[]; readonly sameWork?: readonly string[] };
+      const takeOut = buildTakeOuts.has(heist.key);
+      if (takeOut && takeOutStateOf(entry, heist.key, heist.started) === 'merged') return [];
+      return [{
+        key: heist.key, title: heist.title, entryId: heist.entryId, started: heist.started,
+        moves: heist.moves ?? droppedMoves(entry, doc, heist.key),
+        sameWork: heist.sameWork ?? doc.build.heists.filter((other) => other.key !== heist.key && other.covers.some((id) => heist.covers.includes(id))).map((other) => other.key),
+        takeOut,
+      }];
+    });
 }
 
 /** A state the test asked for that no build can be in. */
@@ -1611,8 +1687,17 @@ function checkState(key: string, state: HeistState): void {
     const heist = full.build.heists.find((each) => each.key === key);
     if (heist === undefined) continue;
     const states = heistStates(entry, full);
+    const base = entry.bases.get(key);
     const open = heist.after.filter((other) => states.get(other) !== 'merged');
     const title = (other: string): string => full.build.heists.find((each) => each.key === other)?.title ?? other;
+    if (base !== undefined) {
+      if (states.get(key) === 'merged' && state !== 'merged') throw new MockBuildStateError(`${heist.title} is merged: it stays merged`);
+      if (base.state !== 'merged' && (STARTED.has(state) || state === 'queued' || state === 'merged')) {
+        throw new MockBuildStateError(`${heist.title} can't be ${state}: it waits for its earlier version, not merged yet`);
+      }
+      if (base.state === 'merged' && state === 'waiting') throw new MockBuildStateError(`${heist.title} can't be waiting: its earlier version is merged`);
+      continue;
+    }
     if (states.get(key) === 'merged' && state !== 'merged') throw new MockBuildStateError(`${heist.title} is merged: it stays merged`);
     if ((STARTED.has(state) || state === 'failed' || state === 'queued') && open.length > 0) {
       throw new MockBuildStateError(`${heist.title} can't be ${state}: it waits for ${joinNames(open.map(title))}, not merged yet`);
@@ -1659,43 +1744,124 @@ function movedWords(state: HeistState, revision: number): string {
   return `${how} as version ${revision} read it`;
 }
 
+function statusOtherWords(state: HeistState, beside: boolean, olderState: HeistState, prUrl: string | null = null): string {
+  const ready = prUrl === null ? '' : `: ${prUrl}`;
+  switch (state) {
+    case 'merged': return beside ? 'is already merged' : olderState === 'merged' ? 'is merged too' : 'is merged';
+    case 'failed': return `${olderState === 'failed' ? 'failed too' : 'failed'}: ${FAILED_REASON}`;
+    case 'working':
+    case 'with-perkins': return beside ? 'is also being built' : 'is being built';
+    case 'ready-to-merge': return `${beside ? 'is also ready' : 'is ready'} for you to merge${ready}`;
+    case 'merging': return beside ? 'is also being merged' : 'is being merged';
+    case 'held': return 'is held';
+    case 'queued': return beside ? 'follows once this is merged' : 'is queued';
+    case 'waiting':
+    case 'planned': return beside ? 'follows once this is merged' : 'waits its turn';
+  }
+}
+
+function pairStatusWords(baseState: HeistState, baseRevision: number, baseIdentity: string, currentState: HeistState, currentRevision: number, currentIdentity: string, takeOut: boolean, prUrl: string | null = null, retryAllowed = true): string {
+  const retry = retryAllowed && !takeOut && baseIdentity !== '' && baseIdentity === currentIdentity;
+  const name = retry ? 'the new try' : takeOut ? `version ${currentRevision}'s take-out` : `version ${currentRevision}'s change`;
+  const first = baseState === 'merged'
+    ? `Merged as version ${baseRevision} read it`
+    : baseState === 'failed'
+      ? `${retry ? 'An earlier try' : `Version ${baseRevision}'s work`} failed: ${FAILED_REASON}`
+      : movedWords(baseState, baseRevision);
+  return `${first}; ${name} ${statusOtherWords(currentState, !OVER.has(baseState), baseState, prUrl)}`;
+}
+
 function buildStatus(entry: MockPlan, doc: Doc): BuildStatus {
+  if (buildUnreadable !== null) {
+    return {
+      heists: [], requirements: [], steps: [],
+      summary: { total: 0, merged: 0, ready: 0, failed: 0, held: 0, started: false, unreadable: true, approvable: false },
+      lines: buildUnreadable,
+    };
+  }
   const titles = new Map(doc.build.heists.map((heist) => [heist.key, heist.title]));
   const states = heistStates(entry, doc);
   const created = entry.repository?.created ?? null;
   const heists: HeistStatus[] = doc.build.heists.map((heist, index) => {
-    const state = states.get(heist.key)!;
-    const approvedAs = entry.handed.get(heist.key)?.revision ?? latestOf(entry);
+    const base = entry.bases.get(heist.key);
+    const current = states.get(heist.key)!;
+    const currentHanded = entry.handed.get(heist.key);
+    const approvedAs = currentHanded?.revision ?? latestOf(entry);
     const waitingOn = heist.after.map((key) => ({ key, title: titles.get(key)!, state: states.get(key)! }));
+    const shown = base !== undefined && !OVER.has(base.state)
+      ? { state: base.state, revision: base.handed.revision }
+      : { state: current, revision: approvedAs };
+    const state = shown.state;
     const note = state !== 'merged' && buildCiReason !== null && heist.key === 'set-up' && created !== null
       ? mockCiNote(buildCiReason, `${MOCK_ACCOUNT}/${created.name}`)
       : null;
+    const prUrl = PR_STATES.has(state) ? `https://example.com/pantry-pal/pull/${index + 1}` : null;
+    let changed: string | null;
+    if (base !== undefined) {
+      changed = pairStatusWords(base.state, base.handed.revision, base.handed.heist, current, approvedAs, currentHanded?.heist ?? '', false, PR_STATES.has(current) ? `https://example.com/pantry-pal/pull/${index + 1}` : null, currentHanded?.change !== true);
+      const handover = handoverOf(entry, heist);
+      if (currentHanded !== undefined && currentHanded.heist !== JSON.stringify(heist) && (handover === 'changed' || handover === 'started')) {
+        changed = `${changed}; version ${latestOf(entry)} changes it: ticking it queues the change`;
+      }
+    } else {
+      changed = changedWords(entry, heist, state, approvedAs);
+    }
     return {
       key: heist.key,
       state,
       requirements: heist.covers,
       steps: (doc.flow?.steps ?? []).filter((step) => step.requirements.some((id) => heist.covers.includes(id))).map((step) => step.id),
-      words: stateWords(state, waitingOn),
-      waitingOn,
+      words: stateWords(state, state === 'waiting' ? waitingOn : []),
+      waitingOn: state === 'waiting' ? waitingOn : [],
       reason: state === 'failed' ? FAILED_REASON : state === 'held' ? HELD_REASON : null,
       heldBy: state === 'held' ? 'gru' : null,
       jobId: state === 'planned' ? null : `job-${index + 1}`,
-      prUrl: PR_STATES.has(state) ? `https://example.com/pantry-pal/pull/${index + 1}` : null,
-      revision: state === 'planned' ? null : approvedAs,
-      changed: changedWords(entry, heist, state, approvedAs),
+      prUrl,
+      revision: state === 'planned' ? null : shown.revision,
+      changed,
       ...(note === null ? {} : { ciNote: note }),
     };
   });
   // Dropped heists come after the plan's, as GC's status function puts them.
-  const dropped = droppedOf(entry, doc).map((heist): HeistStatus => {
-    const state = buildStates.get(heist.key) ?? (heist.started ? 'working' : 'queued');
-    const approvedAs = entry.handed.get(heist.key)?.revision ?? null;
-    return {
-      key: heist.key, state, requirements: [], steps: [], words: stateWords(state, []), waitingOn: [],
+  const dropped = droppedOf(entry, doc).flatMap((heist): HeistStatus[] => {
+    const baseState = droppedBaseState(entry, heist.key, heist.started);
+    const baseRevision = baseRevisionOf(entry, heist.key);
+    let state: HeistState;
+    let words: string;
+    let changed: string;
+    let revision: number;
+    if (heist.takeOut) {
+      const takeOutState = takeOutStateOf(entry, heist.key, heist.started);
+      if (takeOutState === 'merged') return [];
+      const takeOutRevision = buildTakeOutRevisions.get(heist.key) ?? latestOf(entry);
+      changed = pairStatusWords(baseState, baseRevision, entry.handed.get(heist.key)?.heist ?? '', takeOutState, takeOutRevision, 'take-out', true);
+      if (!OVER.has(baseState)) {
+        // The base's work is the oldest unsettled entry: it shows, with the take-out beside it.
+        state = baseState;
+        revision = baseRevision;
+        words = stateWords(baseState, []);
+      } else {
+        state = takeOutState;
+        revision = takeOutRevision;
+        words = state === 'failed'
+          ? (baseState === 'failed' ? 'Failed: the work it changes failed' : stateWords(state, []))
+          : state === 'waiting' ? 'Waiting for its earlier version to be merged before taking it out'
+            : state === 'queued' ? 'Queued to take it out for the next free minion'
+              : stateWords(state, []);
+      }
+    } else {
+      state = buildStates.get(heist.key) ?? (heist.started ? 'working' : 'queued');
+      if (state === 'merged') return [];
+      revision = baseRevision;
+      words = stateWords(state, []);
+      changed = `${movedWords(state, baseRevision)}; version ${latestOf(entry)} drops it`;
+    }
+    return [{
+      key: heist.key, state, requirements: [], steps: [], words, waitingOn: [],
       reason: state === 'failed' ? FAILED_REASON : state === 'held' ? HELD_REASON : null, heldBy: state === 'held' ? 'gru' : null,
-      jobId: `job-${heist.key}`, prUrl: PR_STATES.has(state) ? `https://example.com/pantry-pal/pull/${heist.key}` : null, revision: approvedAs,
-      changed: `${movedWords(state, approvedAs ?? latestOf(entry))}; version ${latestOf(entry)} drops it`,
-    };
+      jobId: `job-${heist.key}`, prUrl: PR_STATES.has(state) ? `https://example.com/pantry-pal/pull/${heist.key}` : null, revision,
+      changed,
+    }];
   });
   const part = (id: string, keys: readonly string[]): { id: string; state: HeistState; heists: readonly string[] } =>
     ({ id, state: attentionState(keys.map((key) => states.get(key)!)), heists: keys });
@@ -1728,7 +1894,7 @@ function latestOf(entry: MockPlan): number {
 function changedWords(entry: MockPlan, heist: Heist, state: HeistState, approvedAs: number): string | null {
   const handover = handoverOf(entry, heist);
   if (handover !== 'changed' && handover !== 'started') return null;
-  const changes = handover === 'started' ? `version ${latestOf(entry)} changes it` : `version ${latestOf(entry)} changes it: ticking it queues the change`;
+  const changes = `version ${latestOf(entry)} changes it: ticking it queues the change`;
   return `${movedWords(state, approvedAs)}; ${changes}`;
 }
 
@@ -1738,26 +1904,55 @@ function viewFacts(entry: MockPlan, doc: Doc): BuildViewFacts {
     heists: heistViews(entry, doc),
     dropped: droppedOf(entry, doc),
     holds: buildHolds(doc, viewQuestions(entry)),
-    limits: limitsOf(doc),
+    limits: limitsOf(entry, doc),
     approvals: entry.approvals,
   };
 }
 
 /** Each heist as GC's build view lists it. */
+/** What a heist's hand-over to this version changed, in the mock's own
+ * words: the test's lines, else what its build heist fields say. */
+function changesFor(entry: MockPlan, doc: Doc, heist: Heist, handover: PlanHandover): readonly BuildHeistChange[] {
+  if (handover !== 'changed' && handover !== 'started') return [];
+  const set = buildChanges.get(heist.key);
+  if (set !== undefined) return set;
+  const was = entry.handed.get(heist.key);
+  if (was === undefined) return [];
+  const before = JSON.parse(was.heist) as Heist;
+  const changes: BuildHeistChange[] = [];
+  if (before.title !== heist.title) changes.push({ what: 'Its name now says', now: heist.title, before: before.title });
+  if (before.goal !== heist.goal) changes.push({ what: 'What it builds now says', now: heist.goal, before: before.goal });
+  if (before.verify !== heist.verify) changes.push({ what: 'How to check it now says', now: heist.verify, before: before.verify });
+  const words = new Map(doc.requirements.map((requirement) => [requirement.id, requirement.text]));
+  for (const id of heist.covers) if (!before.covers.includes(id)) changes.push({ what: `It now also builds ${id}`, now: words.get(id) ?? id, before: null });
+  for (const id of before.covers) if (!heist.covers.includes(id)) changes.push({ what: `It no longer builds ${id}`, now: null, before: words.get(id) ?? id });
+  const after = (heist.after ?? []).join(',');
+  if ((before.after ?? []).join(',') !== after) changes.push({ what: 'What it waits on now says', now: after === '' ? 'nothing' : (heist.after ?? []).join(', '), before: (before.after ?? []).length === 0 ? 'nothing' : (before.after ?? []).join(', ') });
+  return changes;
+}
+
 function heistViews(entry: MockPlan, doc: Doc): PlanBuildJson['heists'] {
   const states = heistStates(entry, doc);
   return doc.build.heists.map((heist) => {
     const handover = handoverOf(entry, heist);
     const was = entry.handed.get(heist.key);
+    const base = entry.bases.get(heist.key);
+    const state = states.get(heist.key);
+    const started = state !== undefined && STARTED.has(state);
+    const baseView = base !== undefined
+      ? { id: base.handed.entryId, job: base.state === 'merged' ? 'merged' : null }
+      : was !== undefined && handover !== 'new' && handover !== 'failed' && started ? { id: was.entryId, job: state === 'merged' ? 'merged' : null } : null;
     return {
       key: heist.key,
       title: heist.title,
       handover,
       entry: handover === 'new' ? null : {
         id: was?.entryId ?? `entry-${heist.key}`,
-        state: entryState(states.get(heist.key)),
-        job: states.get(heist.key) === 'merged' ? 'merged' : null,
+        state: entryState(state),
+        job: state === 'merged' ? 'merged' : null,
       },
+      base: baseView,
+      changes: changesFor(entry, doc, heist, handover),
       moves: movesOf(entry, doc, heist.key),
     };
   });
@@ -1803,13 +1998,30 @@ function droppedMoves(entry: MockPlan, doc: Doc, key: string): readonly string[]
   return doc.build.heists.map((heist) => heist.key).filter((other) => found.has(other));
 }
 
-/** What GC says is too large, in its words. */
-function limitsOf(doc: Doc): readonly PlanBuildLimitJson[] {
+/** What GC says is too large, in its words: a follow-up measured with
+ * what changed, and a take-out with its work. */
+function limitsOf(entry: MockPlan, doc: Doc): readonly PlanBuildLimitJson[] {
   const titles = new Map(doc.build.heists.map((heist) => [heist.key, heist.title]));
+  const holds = 'its briefing needs 161 KiB, and one heist\'s briefing holds at most 160 KiB';
   return buildLimits.map((limit): PlanBuildLimitJson => {
     switch (limit.kind) {
       case 'answers': return { kind: 'answers', heists: doc.build.heists.map((heist) => heist.key), words: 'The answers are too long for a minion to read whole: fold them into the Blueprint.' };
-      case 'heist': return { kind: 'heist', heists: limit.heists, words: `“${titles.get(limit.heists[0] ?? '') ?? limit.heists[0] ?? ''}” carries too much of the plan for one minion: split it into smaller heists, or shorten what it builds on.` };
+      case 'heist': {
+        const key = limit.heists[0] ?? '';
+        const dropped = takenOutKey(key);
+        if (dropped !== null) {
+          const title = `Take out ${droppedTitle(entry, dropped)}`;
+          return { kind: 'heist', heists: limit.heists, words: `"${title}" is too much for one minion: ${holds}. Leave it unticked: that work stays as it was built.` };
+        }
+        const heist = doc.build.heists.find((item) => item.key === key);
+        const handover = heist === undefined ? null : handoverOf(entry, heist);
+        const hasBase = entry.bases.has(key) || handover === 'started'
+          || (heist !== undefined && entry.handed.has(key) && handover !== 'handed-over' && handover !== 'new' && STARTED.has(heistStates(entry, doc).get(key) ?? 'planned'));
+        const title = titles.get(key) ?? key;
+        return hasBase
+          ? { kind: 'heist', heists: limit.heists, words: `"${title}" with what changed since it was built is too much for one minion: ${holds}. Leave its change unticked, so it stays as it was built, or ask Margo to split it into smaller heists, or to shorten what it builds on.` }
+          : { kind: 'heist', heists: limit.heists, words: `“${title}” carries too much of the plan for one minion: split it into smaller heists, or shorten what it builds on.` };
+      }
       case 'plan': return { kind: 'plan', heists: doc.build.heists.map((heist) => heist.key), words: 'The plan is too long to hand to the minions in one piece: shorten the Blueprint.' };
       case 'blueprint': return { kind: 'blueprint', heists: [], words: 'The Blueprint is too long to put in the repository as one file: shorten it.' };
       case 'approval': return { kind: 'approval', heists: [], words: 'Together the heists carry more of the plan than GC hands over in one approval: approve them in parts.' };
@@ -1849,7 +2061,7 @@ function buildView(entry: MockPlan): PlanBuildJson {
     sha256: build === null ? null : sha256(build),
     repo: repoOf(entry),
     holds: doc === null ? [] : buildHolds(doc, viewQuestions(entry)),
-    limits: full === null ? [] : limitsOf(full),
+    limits: full === null ? [] : limitsOf(entry, full),
     heists: full === null ? [] : heistViews(entry, full),
     dropped: full === null ? [] : droppedOf(entry, full),
     mergedBy: buildMergedBy,
@@ -2042,22 +2254,31 @@ function approveBuild(entry: MockPlan, body: Record<string, unknown>): PlanBuild
   if (read.sha256 !== sha) throw new BuildRefusal(409, 'build_changed', BUILD_REFUSAL_WORDS.changed(latest));
   const byKey = new Map(full.build.heists.map((heist) => [heist.key, heist]));
   const titles = new Map(full.build.heists.map((heist) => [heist.key, heist.title]));
-  const unknown = read.selected.filter((key) => !byKey.has(key));
-  if (unknown.length > 0) throw new BuildRefusal(400, 'plan_invalid', BUILD_REFUSAL_WORDS.unknownHeists(latest, unknown));
+  const droppedNow = droppedOf(entry, full);
+  const takeOutIds = new Set(droppedNow.filter((heist) => heist.started && !heist.takeOut).map((heist) => takeOutHeistId(heist.key)));
+  const unknown = read.selected.filter((key) => !byKey.has(key) && !takeOutIds.has(key));
+  const unknownTakeOuts = unknown.filter((key) => takenOutKey(key) !== null);
+  const unknownHeists = unknown.filter((key) => takenOutKey(key) === null);
+  if (unknownHeists.length > 0) throw new BuildRefusal(400, 'plan_invalid', BUILD_REFUSAL_WORDS.unknownHeists(latest, unknownHeists));
+  if (unknownTakeOuts.length > 0) {
+    const keys = unknownTakeOuts.map((key) => takenOutKey(key)!);
+    const names = keys.map((key) => droppedTitle(entry, key));
+    throw new BuildRefusal(409, 'build_stale', BUILD_REFUSAL_WORDS.alreadyTakingOut(names), { heists: keys, revision: latest, changes: [] });
+  }
   const facts = buildFactsOf(full.build, { ...view, holds: [], limits: [] }, true);
-  const ticked = new Set(same ? read.selected.filter((key) => facts.standing.get(key)?.handover !== 'handed-over') : read.selected);
+  const ticked = new Set(same ? read.selected.filter((key) => takenOutKey(key) !== null || facts.standing.get(key)?.handover !== 'handed-over') : read.selected);
   const copyWanted = read.blueprintFile && !view.blueprintFile.current;
   const effect = approvalEffect(facts, ticked, copyWanted);
   if (effect.refusal !== null) throw new BuildRefusal(409, effect.refusal.code, effect.refusal.words, effect.refusal.heists.length === 0 ? {} : { heists: effect.refusal.heists });
-  const going = new Set(effect.going);
+  const goingKeys = new Set([...effect.going, ...effect.takeOuts.map(takeOutHeistId)]);
   const holds = buildHolds(full, viewQuestions(entry));
-  const limits = limitsOf(full);
-  const held = heldRefusal(holds, limits.filter((limit) => limit.kind !== 'blueprint' && limit.kind !== 'approval'), going, (key) => entry.questions.find((question) => question.key === key)?.card.question ?? key, titles);
+  const limits = limitsOf(entry, full);
+  const held = heldRefusal(holds, limits.filter((limit) => limit.kind !== 'blueprint' && limit.kind !== 'approval'), goingKeys, (key) => entry.questions.find((question) => question.key === key)?.card.question ?? key, titles);
   const copyLimit = copyWanted ? limits.find((limit) => limit.kind === 'blueprint') : undefined;
   if (held !== null || copyLimit !== undefined) {
     throw new BuildRefusal(409, 'build_held', [held?.words ?? '', copyLimit === undefined ? '' : BUILD_REFUSAL_WORDS.copyHeld(copyLimit.words)].filter(Boolean).join(' '), {
-      holds: holds.filter((hold) => hold.heists.some((key) => going.has(key))).map((hold) => ({ ...hold, heists: hold.heists.filter((key) => going.has(key)) })),
-      limits: limits.filter((limit) => limit.heists.some((key) => going.has(key)) || limit === copyLimit),
+      holds: holds.filter((hold) => hold.heists.some((key) => goingKeys.has(key))).map((hold) => ({ ...hold, heists: hold.heists.filter((key) => goingKeys.has(key)) })),
+      limits: limits.filter((limit) => limit.heists.some((key) => goingKeys.has(key)) || limit === copyLimit),
     });
   }
   const dropped = droppedOf(entry, full).filter((heist) => !heist.started);
@@ -2065,7 +2286,7 @@ function approveBuild(entry: MockPlan, body: Record<string, unknown>): PlanBuild
   const failedAgain = effect.ticked.filter((key) => facts.standing.get(key)?.handover === 'failed').map((key) => titles.get(key)!);
   const approval: PlanBuildApprovalJson = {
     approvalId: approvalIdOf(read, last?.approvalId ?? null), planId: entry.record.id, revision: latest, sha256: sha,
-    selected: effect.ticked, moved: effect.moved, cancelled: [...replaced, ...dropped.map((heist) => heist.key)],
+    selected: [...effect.ticked, ...effect.takeOuts.map(takeOutHeistId)], moved: effect.moved, cancelled: [...replaced, ...dropped.map((heist) => heist.key)],
     blueprintFile: effect.copy, repo: repoOf(entry)!, after: last?.approvalId ?? null, approvedAt: now(),
   };
   const cancelled = [
@@ -2073,21 +2294,47 @@ function approveBuild(entry: MockPlan, body: Record<string, unknown>): PlanBuild
     ...dropped.map((heist) => ({ key: heist.key, title: heist.title, entryId: heist.entryId })),
   ];
   for (const key of effect.going) {
-    entry.handed.set(key, { heist: JSON.stringify(byKey.get(key)), title: titles.get(key)!, entryId: `entry-${key}-${entry.approvals.length + 1}`, revision: latest });
+    const was = entry.handed.get(key);
+    const handover = facts.standing.get(key)?.handover;
+    if (was !== undefined && handover === 'started') {
+      // A change to started work: the started entry becomes the base of a follow-up.
+      const baseState = buildStates.get(key) ?? 'working';
+      entry.bases.set(key, { handed: was, state: baseState });
+      buildStates.delete(key);
+    } else if (entry.bases.has(key)) {
+      // A change to a waiting follow-up, or a failed follow-up tried again on its base.
+      buildStates.delete(key);
+    } else if (buildStates.get(key) === 'failed') {
+      buildStates.delete(key);
+    }
+    const change = handover === 'started' || handover === 'changed' || (handover === 'failed' && entry.bases.has(key));
+    entry.handed.set(key, { heist: JSON.stringify(byKey.get(key)), title: titles.get(key)!, entryId: `entry-${key}-${entry.approvals.length + 1}`, revision: latest, ...(change ? { change: true } : {}) });
     buildHandovers.delete(key);
-    if (buildStates.get(key) === 'failed') buildStates.delete(key);
+    buildChanges.delete(key);
   }
   for (const heist of dropped) {
     entry.handed.delete(heist.key);
     const at = buildDropped.findIndex((other) => other.key === heist.key);
     if (at >= 0) buildDropped.splice(at, 1);
+    entry.bases.delete(heist.key);
+  }
+  for (const key of effect.takeOuts) {
+    buildTakeOuts.add(key);
+    buildTakeOutStates.delete(key);
+    buildTakeOutRevisions.set(key, latest);
   }
   if (effect.copy) entry.copyFor = sha;
   entry.approvals.push(approval);
   touch(entry);
   emit(entry, { type: 'plan' });
   // The pipeline's states once it has looked: free to start, or waiting.
-  const handedOver = effect.going.map((key) => ({ key, title: titles.get(key)!, entryId: entry.handed.get(key)!.entryId, state: (effect.waits.get(key) ?? []).length === 0 ? 'ready' : 'waiting' }));
+  const handedOver = [
+    ...effect.going.map((key) => ({ key, title: titles.get(key)!, entryId: entry.handed.get(key)!.entryId || `entry-${key}`, state: (effect.waits.get(key) ?? []).length === 0 ? 'ready' : 'waiting' })),
+    ...effect.takeOuts.map((key) => {
+      const baseState = droppedBaseState(entry, key, droppedNow.find((item) => item.key === key)?.started === true);
+      return { key, title: droppedNow.find((item) => item.key === key)?.title ?? titles.get(key) ?? key, entryId: `entry-take-out-${key}`, state: baseState === 'merged' ? 'ready' : 'waiting' };
+    }),
+  ];
   const own = [...handedOver, ...(effect.copy ? [{ key: 'plan.blueprint', title: BLUEPRINT_FILE_TITLE, entryId: `entry-blueprint-${entry.approvals.length}`, state: 'ready' }] : [])]
     .sort((left, right) => (left.key < right.key ? -1 : left.key > right.key ? 1 : 0));
   entry.handedBy.set(approval.approvalId, own);
@@ -2250,7 +2497,35 @@ export function planControl(path: string, query: URLSearchParams = new URLSearch
     const key = query.get('key');
     const title = query.get('title');
     if (key === null || title === null) return false;
-    buildDropped.push({ key, title, entryId: `entry-${key}`, started: query.get('started') === '1' });
+    buildDropped.push({
+      key, title, entryId: `entry-${key}`, started: query.get('started') === '1',
+      covers: (query.get('covers') ?? '').split(',').filter((id) => id !== ''),
+      ...(query.get('moves') === null ? {} : { moves: (query.get('moves') ?? '').split(',').filter((item) => item !== '') }),
+      ...(query.get('sameWork') === null ? {} : { sameWork: (query.get('sameWork') ?? '').split(',').filter((item) => item !== '') }),
+    });
+    for (const entry of plans.values()) emit(entry, { type: 'plan' });
+    return true;
+  }
+  if (path === '/__plan-build-takeout') {
+    const key = query.get('key');
+    const state = query.get('state');
+    if (key === null || state === null || !(HEIST_STATES as readonly string[]).includes(state)) return false;
+    buildTakeOutStates.set(key, state as HeistState);
+    for (const entry of plans.values()) emit(entry, { type: 'plan' });
+    return true;
+  }
+  if (path === '/__plan-build-unreadable') {
+    const on = query.get('on');
+    if (on !== '0' && on !== '1') return false;
+    buildUnreadable = on === '1' ? ['GC can\'t tell how this build stands: ask Gru to look into it.'] : null;
+    for (const entry of plans.values()) emit(entry, { type: 'plan' });
+    return true;
+  }
+  if (path === '/__plan-build-change') {
+    const key = query.get('key');
+    const what = query.get('what');
+    if (key === null || what === null) return false;
+    buildChanges.set(key, [{ what, now: query.get('now'), before: query.get('before') }]);
     for (const entry of plans.values()) emit(entry, { type: 'plan' });
     return true;
   }
@@ -2600,6 +2875,11 @@ export function resetPlans(): void {
   refuseNext = null;
   buildHandovers.clear();
   buildDropped.length = 0;
+  buildChanges.clear();
+  buildTakeOuts.clear();
+  buildTakeOutStates.clear();
+  buildTakeOutRevisions.clear();
+  buildUnreadable = null;
   buildLimits.length = 0;
   newRepo = null;
   buildMergedBy = 'owner';

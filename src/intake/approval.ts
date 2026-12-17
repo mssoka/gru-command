@@ -4,7 +4,7 @@ import type { LedgerApi } from '../ledger/api.js';
 import type { PipelineService } from '../dispatch/pipeline.js';
 import { architectureSnapshots, isBreakdownPlaceholder } from './breakdown.js';
 import { conservativePlan } from './planner.js';
-import { isPlanCapture, planEntryIdentity, planHeistBriefing, planProposalIdentity } from '../plans/build-slice.js';
+import { isPlanCapture, planEntryIdentity, planHeistBriefing, planIdOfIntakeId, planIntakeId, planProposalIdentity, takenOutKey } from '../plans/build-slice.js';
 import { boundedCanonical, canonical, digest, IntakeError, type Proposal, type Statement, type IntakeReadback, type IntakeReviewRecord, type FrozenIntakeEntry } from './types.js';
 export type { IntakeReadback, IntakeReviewRecord } from './types.js';
 
@@ -103,7 +103,7 @@ function concrete(proposal: Proposal, selected: readonly string[], accepted: Acc
  * and writes nothing, so the Plan page measures an approval before the press
  * with it (#693), and intake records exactly what it returns.
  */
-export function freezeDecision(proposal: Proposal, input: Decision, status: IntakeReviewRecord['status'], accepted: Accepted): IntakeReviewRecord {
+export function freezeDecision(proposal: Proposal, input: Decision, status: IntakeReviewRecord['status'], accepted: Accepted, builtOn: ReadonlyMap<string, FrozenIntakeEntry> = new Map()): IntakeReviewRecord {
   const plan = isPlanCapture(proposal);
   // Bound both each standalone briefing and the aggregate retained allocation
   // before constructing the final approval/readback envelope.
@@ -116,14 +116,19 @@ export function freezeDecision(proposal: Proposal, input: Decision, status: Inta
     const heist = proposal.plan.heists.find((heist) => heist.id === id)!;
     const entryId = (target: string): string => `intake-${digest(canonical([proposal.projectKey, input.intakeId, input.revisionId, target]))}`;
     const approval = { intakeId: input.intakeId, requestId: input.requestId, revisionId: input.revisionId, selected: input.selected };
+    // A heist built before changes that work: it starts once that work is
+    // merged, and its briefing says what differs (#693 phase 3, step 6).
+    // A take-out heist names the entry of the heist it takes out.
+    const base = builtOn.get(id);
     // A plan heist carries only its slice of the plan, each within its own
     // bound (#693 phase 3); every other heist carries its whole capture.
     const briefing = plan
-      ? planHeistBriefing({ proposal, heist, sourcePolicy: INTAKE_SOURCE_POLICY, approval })
+      ? planHeistBriefing({ proposal, heist, sourcePolicy: INTAKE_SOURCE_POLICY, approval, ...(base === undefined ? {} : { builtBefore: base.briefing }) })
       : boundedCanonical({ sourcePolicy: INTAKE_SOURCE_POLICY, ...binding, approval, heist, provenance: { workflow: proposal.workflow, snapshots: proposal.snapshots } }, briefingBudget);
     if (Buffer.byteLength(briefing) > briefingBudget) throw new IntakeError('intake_output_bounds', `intake JSON output exceeds ${INTAKE_MAX_OUTPUT_BYTES} bytes; narrow sources or refine the proposed plan`, 413);
     briefingBudget -= Buffer.byteLength(briefing);
-    return { id: entryId(id), requestId: entryId(id), repoPath: input.repoPath, title: heist.title, briefing, prerequisites: heist.dependencies.map(({ id, milestone }) => ({ id: input.selected.includes(id) ? entryId(id) : accepted.get(id)!.entryId, milestone })) };
+    const prerequisites = heist.dependencies.map(({ id, milestone }) => ({ id: input.selected.includes(id) ? entryId(id) : accepted.get(id)!.entryId, milestone }));
+    return { id: entryId(id), requestId: entryId(id), repoPath: input.repoPath, title: heist.title, briefing, prerequisites: base === undefined ? prerequisites : [...prerequisites, { id: base.id, milestone: 'merged' as const }] };
   });
   const body = { repoPath: input.repoPath, intakeId: input.intakeId, requestId: input.requestId, revisionId: input.revisionId, previousToken: input.expectedToken, status, selected: status === 'approved' ? input.selected : [], entries };
   const record: IntakeReviewRecord = { ...body, token: digest(boundedCanonical(body, INTAKE_MAX_OUTPUT_BYTES)) };
@@ -190,6 +195,37 @@ export class IntakeApprovalService {
     const request = this.options.intake.createRequestScope(input.repoPath, input.intakeId);
     return this.decide(input, 'rejected', request);
   }
+  /** The entry a plan heist was built from before (`builtOn`, by heist): an
+   * entry of an earlier approval of this intake, of the same heist, started
+   * and neither failed, cancelled nor binned. Its frozen briefing is what the
+   * new hand-over changes. Refused by name otherwise: an entry that never
+   * comes would hold its follow-up for good. */
+  private builtBefore(input: Decision, heistId: string, entryId: string): FrozenIntakeEntry {
+    const planId = planIdOfIntakeId(input.intakeId);
+    const inputIds = new Set<string>([input.intakeId]);
+    try {
+      const state = planId === '' ? null : this.options.ledger.planBuildState(planId);
+      const hand = state?.handOvers.find((item) => item.entryId === entryId);
+      if (hand !== undefined) inputIds.add(planIntakeId(planId, hand.approvalId));
+    } catch { /* not a plan approval: only this intake's own reviews */ }
+    for (const intakeId of inputIds) {
+      for (const review of this.options.ledger.listApprovedIntakeReviews(input.repoPath, intakeId)) {
+        if (review.revisionId === input.revisionId) continue;
+        const index = review.entries.findIndex((entry) => entry.id === entryId);
+        if (index < 0) continue;
+        if (review.selected[index] !== heistId) break;
+        const entry = review.entries[index]!;
+        const row = this.options.pipeline.entry(entry.id);
+        const dead = row === null || row.state === 'failed' || row.state === 'cancelled' || this.options.ledger.getJob(row.jobId ?? entry.id)?.status === 'binned';
+        if (dead || (row.state !== 'admitting' && row.state !== 'admitted')) {
+          throw new IntakeError('intake_follow_up_base', `Heist ${heistId} would change the work of entry ${entryId}, which ${dead ? 'failed, was cancelled or never reached the pipeline' : 'has not started'}: hand the heist over as it reads now instead`, 409);
+        }
+        return entry;
+      }
+    }
+    throw new IntakeError('intake_follow_up_base', `Heist ${heistId} would change the work of entry ${entryId}, which no earlier approval of this intake handed over for that heist`, 409);
+  }
+
   private decide(input: Decision, status: IntakeReviewRecord['status'], request: IntakeRequestScope): IntakeReadback {
     const proposal = this.proposal(input, request, 'intake');
     const accepted: Accepted = status === 'approved' ? acceptedHeists(this.options.ledger, this.options.pipeline, input) : new Map();
@@ -201,16 +237,20 @@ export class IntakeApprovalService {
    * written (#693): its reviewed and approved records, for `commitPlan`.
    * Each approval of a plan has an intake id of its own, so `accepted`
    * says what the plan's earlier approvals handed over that still counts,
-   * by heist (src/plans/build-handoff.ts). */
-  preparePlan(value: unknown, accepted: Accepted): PlanApprovalRecords {
+   * by heist (src/plans/build-handoff.ts). `builtOn` names, by selected
+   * heist, the started entry whose work it changes (a follow-up or take-out). */
+  preparePlan(value: unknown, accepted: Accepted, builtOn: ReadonlyMap<string, string> = new Map()): PlanApprovalRecords {
     const input = parse(value, true);
     if (input.expectedToken !== null) invalid('a plan\'s build approval has an intake id of its own, with no decision before it');
+    for (const heistId of builtOn.keys()) if (!input.selected.includes(heistId)) invalid(`heist ${heistId} changes work built before only when it is selected`);
     const request = this.options.intake.createRequestScope(input.repoPath, input.intakeId);
     const proposal = this.proposal(input, request, 'plan');
     if (!isPlanCapture(proposal)) invalid('the Plan room approves only a plan\'s proposal');
     concrete(proposal, input.selected, accepted);
-    const reviewed = freezeDecision(proposal, input, 'reviewed', new Map());
-    return { reviewed, approved: freezeDecision(proposal, { ...input, expectedToken: reviewed.token }, 'approved', accepted) };
+    const bases = new Map<string, FrozenIntakeEntry>();
+    for (const [heistId, entryId] of builtOn) bases.set(heistId, this.builtBefore(input, takenOutKey(heistId) ?? heistId, entryId));
+    const reviewed = freezeDecision(proposal, input, 'reviewed', new Map(), bases);
+    return { reviewed, approved: freezeDecision(proposal, { ...input, expectedToken: reviewed.token }, 'approved', accepted, bases) };
   }
   /** Record a prepared plan approval and queue its entries: writes only, for
    * the caller's one transaction (PipelineService.atomically). */

@@ -1,5 +1,8 @@
 import type { BlueprintDocument, BuildPlan } from './blueprint-doc.js';
 import { holdWords, joinNames, type BuildHold } from './build-plan.js';
+import { takeOutHeistId, takenOutKey, type BuildHeistChange } from './build-status-types.js';
+export { takeOutHeistId, takenOutKey };
+export type { BuildHeistChange } from './build-status-types.js';
 
 /**
  * Who may build what, and what an approval of a plan's build does (#693
@@ -45,6 +48,16 @@ export interface HeistStanding {
   readonly moves: readonly string[];
   /** The Blueprint version its work is built as; null when GC can't say. */
   readonly builtAs: number | null;
+  /** It has a live started entry whose work a change changes. */
+  readonly hasBase: boolean;
+  /** That entry's work is merged: a change starts at once. */
+  readonly baseMerged: boolean;
+  /** What changed from the current entry to this version, in the owner's
+   * words; empty when nothing did. */
+  readonly changes: readonly BuildHeistChange[];
+  /** A handover this page doesn't know: no tick, and what waits on it held
+   * back. */
+  readonly unknown: boolean;
 }
 
 /** A heist handed over before that the plan no longer has, and whose work
@@ -56,6 +69,8 @@ export interface DroppedStanding {
   readonly started: boolean;
   /** The heists whose queued work waits on its work, near or far. */
   readonly moves: readonly string[];
+  /** A take-out of it has been handed over already: no tick for another. */
+  readonly takeOut?: boolean;
 }
 
 /** What holds a heist back: an answer the owner owes, Margo redrawing it
@@ -112,9 +127,11 @@ export interface BuildViewFacts {
     readonly key: string;
     readonly handover: string;
     readonly entry: { readonly job: string | null } | null;
+    readonly base?: { readonly job: string | null } | null;
+    readonly changes?: readonly BuildHeistChange[];
     readonly moves: readonly string[];
   }[];
-  readonly dropped: readonly { readonly key: string; readonly title: string; readonly started: boolean; readonly moves?: readonly string[] }[];
+  readonly dropped: readonly { readonly key: string; readonly title: string; readonly started: boolean; readonly moves?: readonly string[]; readonly sameWork?: readonly string[]; readonly takeOut?: boolean }[];
   readonly holds: readonly Pick<BuildHold, 'reason' | 'heists'>[];
   readonly limits: readonly { readonly kind: string; readonly heists: readonly string[] }[];
   readonly approvals: readonly { readonly revision: number; readonly selected: readonly string[]; readonly moved: readonly string[] }[];
@@ -139,11 +156,15 @@ export function buildFactsOf(build: BuildPlan, view: BuildViewFacts | null, live
     merged: heist.entry?.job === 'merged',
     moves: heist.moves,
     builtAs: builtAs(heist.key),
+    hasBase: heist.base != null,
+    baseMerged: heist.base?.job === 'merged',
+    changes: heist.changes ?? [],
+    unknown: !knownHandover(heist.handover),
   }]));
   return {
     build,
     standing,
-    dropped: view.dropped.map((heist) => ({ key: heist.key, title: heist.title, started: heist.started, moves: heist.moves ?? [] })),
+    dropped: view.dropped.map((heist) => ({ key: heist.key, title: heist.title, started: heist.started, moves: heist.moves ?? [], takeOut: heist.takeOut === true })),
     held: live ? heldHeists(view.holds, view.limits) : new Map(),
   };
 }
@@ -158,18 +179,23 @@ export function standsApproved(facts: BuildFacts, key: string): boolean {
 }
 
 /** What a heist's tick does: build it (never handed over), build the new
- * version (changed since it was handed over, not started), or try it again
- * from the beginning (it stopped). Null when it has no tick: handed over as
- * it reads now, or started, so it is built as the version approved. */
-export type TickKind = 'build' | 'new-version' | 'again';
+ * version (changed since it was handed over, not started), make the change
+ * to work that started (a follow-up), try it again from the beginning (it
+ * stopped), or take out a dropped heist's work. Null when it has no tick:
+ * handed over as it reads now, or a dropped heist that never started (the
+ * approval cancels it without a tick). */
+export type TickKind = 'build' | 'new-version' | 'again' | 'change' | 'take-out';
 
 export function tickKind(facts: BuildFacts, key: string): TickKind | null {
+  if (facts.standing.get(key)?.unknown === true) return null;
+  const out = takenOutKey(key);
+  if (out !== null) return facts.dropped.some((heist) => heist.key === out && heist.started && heist.takeOut !== true) ? 'take-out' : null;
   switch (handoverOf(facts, key)) {
     case 'new': return 'build';
-    case 'changed': return 'new-version';
+    case 'changed': return facts.standing.get(key)?.hasBase === true ? 'change' : 'new-version';
     case 'failed': return 'again';
+    case 'started': return 'change';
     case 'handed-over':
-    case 'started':
       return null;
   }
 }
@@ -179,11 +205,6 @@ export function tickKind(facts: BuildFacts, key: string): TickKind | null {
 export function startedWords(facts: BuildFacts, key: string): string {
   const version = facts.standing.get(key)?.builtAs ?? null;
   return version === null ? 'It is built as you approved it before.' : `It is built as version ${version} reads it.`;
-}
-
-function startedWhich(facts: BuildFacts, key: string): string {
-  const version = facts.standing.get(key)?.builtAs ?? null;
-  return version === null ? 'is built as you approved it before' : `is built as version ${version} reads it`;
 }
 
 const byKeyOf = (build: BuildPlan): ReadonlyMap<string, BuildPlan['heists'][number]> => new Map(build.heists.map((heist) => [heist.key, heist]));
@@ -236,7 +257,7 @@ export function blockedTicks(facts: BuildFacts): ReadonlyMap<string, string> {
   const cannot = (key: string): string | null => {
     const held = facts.held.get(key);
     if (held !== undefined) return HELD_WORDS[held].which;
-    if (handoverOf(facts, key) === 'started') return startedWhich(facts, key);
+    if (facts.standing.get(key)?.unknown === true) return 'is handed over in a way this page does not know';
     return null;
   };
   for (const heist of facts.build.heists) {
@@ -293,6 +314,11 @@ export function settleTicks(facts: BuildFacts, ticked: ReadonlySet<string>): Rea
 export function tickHeist(facts: BuildFacts, ticked: ReadonlySet<string>, key: string): ReadonlySet<string> {
   const blocked = blockedTicks(facts);
   const next = new Set(ticked);
+  if (takenOutKey(key) !== null) {
+    if (tickKind(facts, key) !== null && !blocked.has(key)) next.add(key);
+    return settleTicks(facts, next);
+  }
+  if (!byKeyOf(facts.build).has(key)) throw new BuildRulesError(`the build plan has no heist "${key}"`);
   const stack = [key];
   while (stack.length > 0) {
     const at = stack.pop()!;
@@ -319,7 +345,7 @@ export function firstTicks(facts: BuildFacts): ReadonlySet<string> {
   const forced = droppedMovers(facts);
   const start = facts.build.heists
     .map((heist) => heist.key)
-    .filter((key) => !blocked.has(key) && (tickKind(facts, key) === 'build' || tickKind(facts, key) === 'new-version' || (forced.has(key) && tickKind(facts, key) !== null)));
+    .filter((key) => !blocked.has(key) && (tickKind(facts, key) === 'build' || tickKind(facts, key) === 'new-version' || tickKind(facts, key) === 'change' || (forced.has(key) && tickKind(facts, key) !== null)));
   // Nothing comes along that is not ticked here: one that needs a heist
   // that stopped stays unticked with it.
   return settleTicks(facts, new Set(start));
@@ -343,6 +369,8 @@ export interface ApprovalEffect {
   readonly going: readonly string[];
   /** Heists the plan dropped, not started: this approval cancels them. */
   readonly cancels: readonly string[];
+  /** Dropped heists whose work started, that this approval takes out. */
+  readonly takeOuts: readonly string[];
   /** The Blueprint's copy goes into the repository. */
   readonly copy: boolean;
   /** Why the route refuses it; null when it goes through. */
@@ -365,25 +393,30 @@ export function approvalEffect(facts: BuildFacts, ticked: ReadonlySet<string>, c
   const byKey = byKeyOf(facts.build);
   const titles = (keys: readonly string[]): string => joinNames(keys.map((key) => byKey.get(key)?.title ?? key));
   const inOrder = (keys: ReadonlySet<string>): string[] => heists.map((heist) => heist.key).filter((key) => keys.has(key));
-  const unknown = [...ticked].filter((key) => !byKey.has(key));
+  const unknown = [...ticked].filter((key) => {
+    if (byKey.has(key)) return false;
+    const out = takenOutKey(key);
+    return out === null || !facts.dropped.some((heist) => heist.key === out && heist.started && heist.takeOut !== true);
+  });
   if (unknown.length > 0) throw new BuildRulesError(`the build plan has no heist ${unknown.map((key) => `"${key}"`).join(', ')}`);
+  const tickedBuild = inOrder(new Set([...ticked].filter((key) => byKey.has(key))));
+  const takeOuts = facts.dropped.filter((heist) => heist.started && heist.takeOut !== true && ticked.has(takeOutHeistId(heist.key))).map((heist) => heist.key);
   const cancels = facts.dropped.filter((heist) => !heist.started).map((heist) => heist.key);
   const effect = (moved: ReadonlySet<string>, refusal: BuildRefusal | null): ApprovalEffect => {
-    const going = new Set([...ticked, ...moved]);
-    const waits = new Map(inOrder(going).map((key) => [key, byKey.get(key)!.after.filter((before) => going.has(before) || facts.standing.get(before)?.merged !== true)]));
-    return { ticked: inOrder(ticked), moved: inOrder(moved), going: inOrder(going), cancels, copy, refusal, waits };
+    const going = new Set([...tickedBuild, ...moved]);
+    const waits = new Map(inOrder(going).map((key) => {
+      const after = byKey.get(key)!.after.filter((before) => going.has(before) || facts.standing.get(before)?.merged !== true);
+      const own = tickKind(facts, key) === 'change' && facts.standing.get(key)?.baseMerged !== true ? [key] : [];
+      return [key, [...own, ...after]];
+    }));
+    return { ticked: tickedBuild, moved: inOrder(moved), going: inOrder(going), cancels, takeOuts, copy, refusal, waits };
   };
   const refuse = (words: string, keys: readonly string[]): ApprovalEffect => effect(new Set(), { code: 'build_selection', words, heists: keys });
 
-  const already = inOrder(ticked).filter((key) => handoverOf(facts, key) === 'handed-over');
+  const already = inOrder(new Set(tickedBuild)).filter((key) => handoverOf(facts, key) === 'handed-over');
   if (already.length > 0) {
     const one = already.length === 1;
     return refuse(`${titles(already)} ${one ? 'is' : 'are'} already handed over as ${one ? 'it reads' : 'they read'} in this version: untick ${one ? 'it' : 'them'}.`, already);
-  }
-  const started = inOrder(ticked).filter((key) => handoverOf(facts, key) === 'started');
-  if (started.length > 0) {
-    const one = started.length === 1;
-    return refuse(`${titles(started)} ${one ? 'has' : 'have'} started, so ${one ? 'it is' : 'each is'} built as the version you approved: untick ${one ? 'it' : 'them'}.`, started);
   }
   // A heist the page can't tick now: never asked for, but said why, as on
   // its card ("Charlie part: Waits for Alpha part, which is built as
@@ -393,18 +426,21 @@ export function approvalEffect(facts: BuildFacts, ticked: ReadonlySet<string>, c
     const why = blocked.get(key) ?? (tickKind(facts, key) === null ? startedWords(facts, key) : null);
     return why === null ? null : `${byKey.get(key)!.title}: ${why}`;
   };
-  // What moves: queued work waiting on work that goes again, or on a
-  // dropped heist's work this approval cancels, near or far.
+  // What moves: queued work waiting on work that goes again or is taken
+  // out, or on a dropped heist's work this approval cancels, near or far.
   const moved = new Set<string>();
-  const gone = [...inOrder(ticked).filter((key) => tickKind(facts, key) !== 'build').map((key) => ({ key, cancelled: false })), ...facts.dropped.filter((heist) => !heist.started).map((heist) => ({ key: heist.key, cancelled: true }))];
-  for (const { key, cancelled } of gone) {
+  const gone: { readonly key: string; readonly verb: string }[] = [
+    ...inOrder(new Set(tickedBuild)).filter((key) => tickKind(facts, key) !== 'build').map((key) => ({ key, verb: 'hands over again' })),
+    ...facts.dropped.filter((heist) => !heist.started).map((heist) => ({ key: heist.key, verb: 'cancels' })),
+    ...facts.dropped.filter((heist) => heist.started && takeOuts.includes(heist.key)).map((heist) => ({ key: heist.key, verb: 'takes out' })),
+  ];
+  for (const { key, verb } of gone) {
     const movers = byKey.has(key) ? moversOf(facts, key) : facts.dropped.find((heist) => heist.key === key)!.moves.filter((other) => byKey.has(other));
     for (const mover of movers) {
       if (ticked.has(mover) || moved.has(mover)) continue;
       if (!standsApproved(facts, mover)) {
         const name = byKey.get(mover)!.title;
         const on = byKey.get(key)?.title ?? facts.dropped.find((heist) => heist.key === key)!.title;
-        const verb = cancelled ? 'cancels' : 'hands over again';
         const why = cannot(mover);
         return refuse(why === null
           ? `${name} waits on ${on}, which this approval ${verb}: tick ${name} too, so it waits on what the plan says now.`
@@ -413,16 +449,17 @@ export function approvalEffect(facts: BuildFacts, ticked: ReadonlySet<string>, c
       moved.add(mover);
     }
   }
-  const going = new Set([...ticked, ...moved]);
+  const going = new Set([...tickedBuild, ...moved]);
   for (const key of inOrder(going)) {
     const missing = byKey.get(key)!.after.filter((before) => !going.has(before) && !standsApproved(facts, before));
     if (missing.length === 0) continue;
     const names = titles(missing);
     const stuck = missing.find((before) => cannot(before) !== null);
     if (stuck !== undefined) return refuse(`${byKey.get(key)!.title} waits on ${names}, and ${byKey.get(stuck)!.title} can't go yet. ${cannot(stuck)!}`, missing);
+
     return refuse(`${byKey.get(key)!.title} waits on ${names}: tick ${names} too, or approve ${missing.length === 1 ? 'it' : 'them'} first.`, missing);
   }
-  if (going.size === 0 && !copy && cancels.length === 0) {
+  if (going.size === 0 && takeOuts.length === 0 && !copy && cancels.length === 0) {
     return refuse('There is nothing to approve: every heist is handed over as it reads in this version, and the repository\'s copy is current.', []);
   }
   return effect(moved, null);
@@ -522,6 +559,7 @@ export const BUILD_REFUSAL_WORDS = {
   },
   changed: (latest: number): string => `This is not the build plan of version ${latest} as GC keeps it: read it again, then approve what you see.`,
   unknownHeists: (latest: number, keys: readonly string[]): string => `version ${latest}'s build plan has no heist ${keys.map((key) => `"${key}"`).join(', ')}`,
+  alreadyTakingOut: (titles: readonly string[]): string => `${joinNames(titles)} ${titles.length === 1 ? 'is' : 'are'} already being taken out: read the plan again, then approve what is left.`,
   /** The copy of the Blueprint is too long, after what else holds the approval. */
   copyHeld: (words: string): string => `${words} Untick the copy to approve without it.`,
   overtaken: (planName: string): string => `Another approval of ${planName} went through a moment ago: read the plan again, then approve what is left.`,
@@ -642,7 +680,7 @@ export function approvalWords(
   planName: string,
   handed: readonly { readonly key: string; readonly state: string | null }[],
   copy: boolean,
-  cancelled: readonly { readonly key: string; readonly title: string }[],
+  cancelled: readonly { readonly key: string; readonly title: string; readonly change?: boolean }[],
   failedAgain: readonly string[],
 ): string {
   const lines = [`The build plan for ${planName} was approved.`];
@@ -651,10 +689,12 @@ export function approvalWords(
   if (copy) lines.push('A copy of the plan goes into the repository.');
   if (failedAgain.length > 0) lines.push(`${joinNames(failedAgain)} ${failedAgain.length === 1 ? 'goes' : 'go'} again: the earlier hand-over failed or was cancelled.`);
   const going = new Set(handed.map((item) => item.key));
-  const replaced = cancelled.filter((item) => going.has(item.key)).map((item) => item.title);
-  const dropped = cancelled.filter((item) => !going.has(item.key)).map((item) => item.title);
+  const changes = cancelled.filter((item) => item.change === true).map((item) => item.title);
+  const replaced = cancelled.filter((item) => item.change !== true && going.has(item.key)).map((item) => item.title);
+  const dropped = cancelled.filter((item) => item.change !== true && !going.has(item.key)).map((item) => item.title);
   if (replaced.length > 0) lines.push(`${joinNames(replaced)} ${replaced.length === 1 ? 'replaces the one' : 'replace the ones'} handed over before, which had not started.`);
   if (dropped.length > 0) lines.push(`${joinNames(dropped)} ${dropped.length === 1 ? 'is' : 'are'} no longer in the plan and ${dropped.length === 1 ? 'was' : 'were'} cancelled before ${dropped.length === 1 ? 'it' : 'they'} started.`);
+  if (changes.length > 0) lines.push(`${joinNames(changes)} ${changes.length === 1 ? 'is' : 'are'} no longer in the plan: the change waiting for ${changes.length === 1 ? 'it' : 'them'} was cancelled before it started.`);
   return lines.join(' ');
 }
 

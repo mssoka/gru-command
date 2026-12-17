@@ -48,7 +48,7 @@ const fresh: PlanNewRepositoryJson = { suggested: 'pantry-pal', creating: null, 
 function buildView(repository: PlanNewRepositoryJson = fresh): PlanBuildJson {
   return {
     planId: plan.id, revision: 3, shape: 'agreed', sha256: 'a'.repeat(64), repo: null, holds: [], limits: [],
-    heists: doc.build!.heists.map((heist) => ({ key: heist.key, title: heist.title, handover: 'new', entry: null, moves: [] })),
+    heists: doc.build!.heists.map((heist) => ({ key: heist.key, title: heist.title, handover: 'new', entry: null, base: null, changes: [], moves: [] })),
     dropped: [], blueprintFile: { path: '.gru-command/plans/pantry-pal-01234567.md', current: false }, approvals: [], mergedBy: 'owner', notesWaiting: [], newRepository: repository,
   };
 }
