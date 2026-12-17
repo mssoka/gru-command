@@ -149,7 +149,7 @@ test('Approve names the repository GC creates; a failure is one line here and on
   await expect(approve.locator('.plan-waves__go')).toHaveText('Approve');
   await approve.locator('.plan-waves__go').click();
   // Every heist went: what happened is said where Approve was.
-  await expect(page.locator('#plan-build .plan-waves__approved')).toHaveText('Approved: 6 heists are with the minions now. Each card says how its heist goes.');
+  await expect(page.locator('#plan-build .plan-waves__approved')).toHaveText('The build plan for Pantry Pal was approved. GC queued 6 heists: 1 can start now, 5 wait for others. A copy of the plan goes into the repository.');
   await expect(page.locator('#plan-build .plan-new-repo')).toHaveCount(0);
   // The host said CI can't run there: the set-up card says so, and what to do.
   await expect(page.locator('#plan-build .plan-waves__card[data-key="set-up"] .plan-waves__ci')).toHaveText('GitHub Actions is off for mona/pantry-pal-app, so its CI can\'t run and the set-up heist can\'t pass: turn Actions on in mona/pantry-pal-app\'s Settings, under Actions → General.');
