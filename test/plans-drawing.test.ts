@@ -299,11 +299,11 @@ describe('writing a drawing', () => {
 describe('the drawing in roles/margo.md', () => {
   it('is one GC takes as it is written there, with nothing to say about its look', () => {
     const role = readFileSync(join(import.meta.dirname, '..', 'roles', 'margo.md'), 'utf-8');
-    const example = /A phone screen, small:\n\n```\n([\s\S]*?)\n```/.exec(role)?.[1];
+    const example = /A phone screen:\n\n```\n([\s\S]*?)\n```/.exec(role)?.[1];
     expect(example).toMatch(/^<svg /);
     const checked = checkDrawing(example!);
     expect(checked.hints).toEqual([]);
     expect(checked.drawing.title).toBe('Pantry Pal: the shared list');
-    expect(checked.reads).toEqual(['Our pantry', 'Shared with Sam · updated 2 min ago', 'Oat milk · Running low', 'Add an item']);
+    expect(checked.reads).toEqual(['Our pantry', 'Shared with Sam · updated just now', 'RUNNING LOW', 'Oat milk · 1 left', 'Coffee beans · almost out', 'IN THE PANTRY', 'Pasta · 3 bags', 'Tinned tomatoes · 5 tins', 'Rice · 1 bag', 'Olive oil · half a bottle', 'Scan to add']);
   });
 });

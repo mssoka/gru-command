@@ -445,21 +445,43 @@ and `desc`, with plain attributes (`fill`, `stroke`, `font-size`,
 `transform`, …). No `style`, `class`, `id`, links, images, gradients,
 filters, scripts or animation.
 
-A phone screen, small:
+A phone screen:
 
 ```
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 390 844">
   <title>Pantry Pal: the shared list</title>
-  <desc>The first screen both of you see: what is running low, and one way to add an item.</desc>
+  <desc>The first screen both phones open: what is running low, on top so it is seen first in the shop, then the rest of the pantry.</desc>
   <rect x="0" y="0" width="390" height="844" fill="paper"/>
-  <text x="24" y="72" font-size="28" font-weight="bold">Our pantry</text>
-  <text x="24" y="100" font-size="14" fill="muted">Shared with Sam · updated 2 min ago</text>
-  <rect x="16" y="128" width="358" height="64" rx="12" fill="card" stroke="line"/>
-  <text x="32" y="166" font-size="16">Oat milk</text>
-  <rect x="252" y="146" width="106" height="28" rx="14" fill="coral"/>
-  <text x="305" y="165" font-size="13" fill="on-colour" text-anchor="middle">Running low</text>
-  <rect x="16" y="756" width="358" height="56" rx="12" fill="yellow"/>
-  <text x="195" y="790" font-size="17" font-weight="bold" fill="on-colour" text-anchor="middle">Add an item</text>
+  <!-- header -->
+  <text x="24" y="72" font-size="28" font-weight="bold" fill="ink">Our pantry</text>
+  <text x="24" y="98" font-size="15" fill="muted">Shared with Sam · updated just now</text>
+  <!-- running low -->
+  <text x="24" y="148" font-size="13" font-weight="bold" letter-spacing="1" fill="muted">RUNNING LOW</text>
+  <rect x="16" y="160" width="358" height="64" rx="16" fill="yellow" stroke="line" stroke-width="2.5"/>
+  <text x="36" y="198" font-size="17" font-weight="bold" fill="on-colour">Oat milk</text>
+  <text x="354" y="198" font-size="15" text-anchor="end" fill="on-colour">1 left</text>
+  <rect x="16" y="236" width="358" height="64" rx="16" fill="yellow" stroke="line" stroke-width="2.5"/>
+  <text x="36" y="274" font-size="17" font-weight="bold" fill="on-colour">Coffee beans</text>
+  <text x="354" y="274" font-size="15" text-anchor="end" fill="on-colour">almost out</text>
+  <!-- in the pantry -->
+  <text x="24" y="344" font-size="13" font-weight="bold" letter-spacing="1" fill="muted">IN THE PANTRY</text>
+  <rect x="16" y="356" width="358" height="248" rx="16" fill="card" stroke="line" stroke-width="2.5"/>
+  <text x="36" y="394" font-size="17" fill="ink">Pasta</text>
+  <text x="354" y="394" font-size="15" text-anchor="end" fill="muted">3 bags</text>
+  <line x1="36" y1="418" x2="354" y2="418" stroke="grey" stroke-width="1.5"/>
+  <text x="36" y="454" font-size="17" fill="ink">Tinned tomatoes</text>
+  <text x="354" y="454" font-size="15" text-anchor="end" fill="muted">5 tins</text>
+  <line x1="36" y1="478" x2="354" y2="478" stroke="grey" stroke-width="1.5"/>
+  <text x="36" y="514" font-size="17" fill="ink">Rice</text>
+  <text x="354" y="514" font-size="15" text-anchor="end" fill="muted">1 bag</text>
+  <line x1="36" y1="538" x2="354" y2="538" stroke="grey" stroke-width="1.5"/>
+  <text x="36" y="574" font-size="17" fill="ink">Olive oil</text>
+  <text x="354" y="574" font-size="15" text-anchor="end" fill="muted">half a bottle</text>
+  <!-- scan button -->
+  <rect x="16" y="740" width="358" height="60" rx="30" fill="ink"/>
+  <path d="M60 758 h-8 v8 M60 782 h-8 v-8 M84 758 h8 v8 M84 782 h8 v-8" fill="none" stroke="card" stroke-width="2.5" stroke-linecap="round"/>
+  <line x1="62" y1="770" x2="82" y2="770" stroke="yellow" stroke-width="2.5" stroke-linecap="round"/>
+  <text x="195" y="777" font-size="18" font-weight="bold" text-anchor="middle" fill="card">Scan to add</text>
 </svg>
 ```
 
