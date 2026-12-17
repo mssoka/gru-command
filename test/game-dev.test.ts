@@ -146,32 +146,37 @@ repos = ["game-fixture"]
 managed_repos = ["game-fixture"]
 [game_dev]
 repos = ["game-fixture"]
-[profiles.designer]
+lens_profiles = { frames = "artist" }
+[game_dev.profiles.designer]
 runtime = "pi"
 model = "astern/astra"
 thinking_level = "high"
-[profiles.artist]
+[game_dev.profiles.artist]
 runtime = "pi"
 model = "default"
 `);
     expect(config.profiles.designer).toEqual({ runtime: 'pi', model: 'astern/astra', thinkingLevel: 'high' });
     expect(config.profiles.artist).toEqual({ runtime: 'pi', model: 'default' });
     expect(config.profiles.engineer).toEqual(BUILTIN_TASK_PROFILES.engineer);
+    expect(config.gameDev.lensProfiles).toEqual({ frames: 'artist' });
 
-    expect(() => configWith('[profiles.designer]\nruntime = "other"\nmodel = "x"\n'))
+    expect(() => configWith('[game_dev.profiles.designer]\nruntime = "other"\nmodel = "x"\n'))
       .toThrow(/unknown runtime `other`/u);
-    expect(() => configWith('[profiles.designer]\nruntime = "pi"\n'))
-      .toThrow(/profiles\.designer\.model is required/u);
-    expect(() => configWith('[profiles.designer]\nmodel = "fable"\n'))
-      .toThrow(/profiles\.designer\.runtime is required/u);
-    expect(() => configWith('[profiles.designer]\nruntime = "pi"\nmodel = "no-provider"\n'))
-      .toThrow(/profiles\.designer\.model must be "provider\/model" or "default" for pi/u);
-    expect(() => configWith('[profiles.designer]\nruntime = "claude-code"\nmodel = "fable"\nthinking_level = "minimal"\n'))
-      .toThrow(/profiles\.designer\.thinking_level must be "default" or one of/u);
-    expect(() => configWith('[profiles.designer]\nruntime = "claude-code"\nmodel = "fable"\nbanana = "x"\n'))
-      .toThrow(/unknown key `banana` in \[profiles\.designer\]/u);
-    expect(() => configWith('[profiles."Bad Name"]\nruntime = "pi"\nmodel = "default"\n'))
+    expect(() => configWith('[game_dev.profiles.designer]\nruntime = "pi"\n'))
+      .toThrow(/game_dev\.profiles\.designer\.model is required/u);
+    expect(() => configWith('[game_dev.profiles.designer]\nmodel = "fable"\n'))
+      .toThrow(/game_dev\.profiles\.designer\.runtime is required/u);
+    expect(() => configWith('[game_dev.profiles.designer]\nruntime = "pi"\nmodel = "no-provider"\n'))
+      .toThrow(/game_dev\.profiles\.designer\.model must be "provider\/model" or "default" for pi/u);
+    expect(() => configWith('[game_dev.profiles.designer]\nruntime = "claude-code"\nmodel = "fable"\nthinking_level = "minimal"\n'))
+      .toThrow(/game_dev\.profiles\.designer\.thinking_level must be "default" or one of/u);
+    expect(() => configWith('[game_dev.profiles.designer]\nruntime = "claude-code"\nmodel = "fable"\nbanana = "x"\n'))
+      .toThrow(/unknown key `banana` in \[game_dev\.profiles\.designer\]/u);
+    expect(() => configWith('[game_dev.profiles."Bad Name"]\nruntime = "pi"\nmodel = "default"\n'))
       .toThrow(/profile name/u);
+    // The old top-level table is refused loud and points at the nested one.
+    expect(() => configWith('[profiles.designer]\nruntime = "pi"\nmodel = "astern/astra"\n'))
+      .toThrow(/\[game_dev\.profiles\.designer\]/u);
   });
 });
 
@@ -183,11 +188,11 @@ managed_repos = ["game-fixture"]
 repos = ["game-fixture"]
 [models]
 default = "default-model"
-[profiles.designer]
+[game_dev.profiles.designer]
 runtime = "pi"
 model = "astern/astra"
 thinking_level = "high"
-[profiles.quick]
+[game_dev.profiles.quick]
 runtime = "claude-code"
 model = "default"
 thinking_level = "low"
@@ -269,7 +274,7 @@ describe('game plan heist profiles', () => {
 managed_repos = ["pantry"]
 [game_dev]
 repos = ["pantry"]
-[profiles.designer]
+[game_dev.profiles.designer]
 runtime = "pi"
 model = "astern/astra"
 `);
@@ -447,7 +452,7 @@ describe('dispatch and runtime spawn honour task profiles', () => {
 managed_repos = ["game-fixture"]
 [game_dev]
 repos = ["game-fixture"]
-[profiles.designer]
+[game_dev.profiles.designer]
 runtime = "pi"
 model = "astern/astra"
 thinking_level = "high"

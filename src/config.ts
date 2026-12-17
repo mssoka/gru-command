@@ -31,19 +31,22 @@ export type RepoMode = 'software' | 'game';
 export interface GameDevConfig {
   readonly repos: readonly string[];
   /** Optional per-lens review task profile overrides (issue #746):
-   * `[game_dev.lens_profiles]` maps a game lens id to a [profiles.*] name. */
+   * `[game_dev.lens_profiles]` maps a game lens id to a configured
+   * `[game_dev.profiles.<name>]` profile name. */
   readonly lensProfiles?: Readonly<Record<string, string>>;
 }
 
-/** One config-driven task profile under `[profiles.<name>]`. `model` is a
- * runtime model reference; "default" inherits the runtime/role default. */
+/** One config-driven game-dev task profile under `[game_dev.profiles.<name>]`.
+ * `model` is a runtime model reference; "default" inherits the runtime/role
+ * default. */
 export interface TaskProfile {
   readonly runtime: RuntimeId;
   readonly model: string;
   readonly thinkingLevel?: string;
 }
 
-/** Built-in game-mode task profiles, overridden whole by `[profiles.<name>]`. */
+/** Built-in game-mode task profiles, overridden whole by
+ * `[game_dev.profiles.<name>]`. */
 export const BUILTIN_TASK_PROFILES: Readonly<Record<string, TaskProfile>> = {
   designer: { runtime: 'claude-code', model: 'fable' },
   engineer: { runtime: 'claude-code', model: 'opus' },
@@ -1029,7 +1032,8 @@ export interface GruCommandConfig {
   readonly merge: MergeConfig;
   /** `[game_dev]`: explicit game-development repositories (default none). */
   readonly gameDev: GameDevConfig;
-  /** `[profiles.<name>]` merged over the built-in game-mode profiles. */
+  /** `[game_dev.profiles.<name>]` merged over the built-in game-mode
+   * profiles. */
   readonly profiles: Readonly<Record<string, TaskProfile>>;
   readonly onboarding: OnboardingConfig;
   readonly roll: RollConfig;
@@ -1253,7 +1257,6 @@ const TOP_LEVEL_KEYS = [
   'review',
   'merge',
   'game_dev',
-  'profiles',
   'verify',
   'pacing',
   'decisions',
@@ -1398,18 +1401,27 @@ function validateRuntimeId(value: unknown, file: string, field: string): Runtime
 
 const PROFILE_NAME = /^[a-z0-9][a-z0-9_-]{0,63}$/u;
 
+/** A top-level `[profiles]` section is no longer valid: task profiles moved
+ * under `[game_dev.profiles.<name>]`. Point at the exact table when one is
+ * named, and keep provider profiles distinct. */
+function topLevelProfilesMessage(value: unknown): string {
+  const names = isPlainObject(value) ? Object.keys(value) : [];
+  const example = names.find((name) => PROFILE_NAME.test(name)) ?? 'designer';
+  return `top-level [profiles] is not a valid config section: game-dev task profiles live under [game_dev.profiles.<name>], for example move [profiles.${example}] to [game_dev.profiles.${example}]; provider profiles are [decisions.providers.<name>] and [decisions.surfaces], unrelated to task profiles`;
+}
+
 /** `[game_dev]`: explicit game repository names, each a managed repository
- * (checked against `managed_repos` after both are read), no duplicates. */
+ * (checked against `managed_repos` after both are read), no duplicates, plus
+ * the game-dev task profiles under `[game_dev.profiles.<name>]`. */
 function parseGameDevTable(
   value: unknown,
   managedRepos: readonly string[],
-  profiles: Readonly<Record<string, TaskProfile>>,
   file: string,
-): GameDevConfig {
+): { readonly gameDev: GameDevConfig; readonly profiles: Readonly<Record<string, TaskProfile>> } {
   const table = requireTable(value, file, 'game_dev');
   for (const key of Object.keys(table)) {
-    if (key !== 'repos' && key !== 'lens_profiles') {
-      throw new ConfigError(`unknown key \`${key}\` in [game_dev] (valid keys: repos, lens_profiles)`, file, `game_dev.${key}`);
+    if (key !== 'repos' && key !== 'profiles' && key !== 'lens_profiles') {
+      throw new ConfigError(`unknown key \`${key}\` in [game_dev] (valid keys: repos, profiles, lens_profiles)`, file, `game_dev.${key}`);
     }
   }
   let repos: string[] = [];
@@ -1433,6 +1445,9 @@ function parseGameDevTable(
     }
     repos = [...names];
   }
+  const profiles = table['profiles'] === undefined
+    ? { ...BUILTIN_TASK_PROFILES }
+    : parseProfilesTable(table['profiles'], file);
   let lensProfiles: Readonly<Record<string, string>> | undefined;
   if (table['lens_profiles'] !== undefined) {
     const raw = table['lens_profiles'];
@@ -1456,7 +1471,7 @@ function parseGameDevTable(
       if (!Object.hasOwn(profiles, name)) {
         const known = Object.keys(profiles).sort().join(', ');
         throw new ConfigError(
-          `${field} names profile "${name}", which is not configured (known profiles: ${known}); add [profiles.${name}] or use a built-in`,
+          `${field} names profile "${name}", which is not configured (known profiles: ${known}); add [game_dev.profiles.${name}] or use a built-in`,
           file,
           field,
         );
@@ -1465,17 +1480,20 @@ function parseGameDevTable(
     }
     lensProfiles = entries;
   }
-  return { repos, ...(lensProfiles === undefined ? {} : { lensProfiles }) };
+  return {
+    gameDev: { repos, ...(lensProfiles === undefined ? {} : { lensProfiles }) },
+    profiles,
+  };
 }
 
-/** `[profiles.<name>]`: runtime, model and optional thinking level. Each
- * entry is a complete binding; it replaces the built-in profile of that
+/** `[game_dev.profiles.<name>]`: runtime, model and optional thinking level.
+ * Each entry is a complete binding; it replaces the built-in profile of that
  * name, and a new name adds one. */
 function parseProfilesTable(value: unknown, file: string): Readonly<Record<string, TaskProfile>> {
-  const table = requireTable(value, file, 'profiles');
+  const table = requireTable(value, file, 'game_dev.profiles');
   const profiles: Record<string, TaskProfile> = { ...BUILTIN_TASK_PROFILES };
   for (const [name, entry] of Object.entries(table)) {
-    const field = `profiles.${name}`;
+    const field = `game_dev.profiles.${name}`;
     if (!PROFILE_NAME.test(name)) {
       throw new ConfigError(
         `profile name ${JSON.stringify(name)} must use lowercase letters, digits, underscores or hyphens (up to 64 characters)`,
@@ -1804,6 +1822,9 @@ export function loadConfig(
       throw new ConfigError(`failed to parse TOML: ${tomlErrorSummary(error)}`, file);
     }
     for (const key of Object.keys(raw)) {
+      if (key === 'profiles') {
+        throw new ConfigError(topLevelProfilesMessage(raw['profiles']), file, 'profiles');
+      }
       if (!(TOP_LEVEL_KEYS as readonly string[]).includes(key)) {
         throw new ConfigError(
           `unknown top-level key \`${key}\` (valid keys: ${TOP_LEVEL_KEYS.join(', ')})`,
@@ -1980,11 +2001,10 @@ export function loadConfig(
       }
       thinking = { default: def, roles };
     }
-    if (raw['profiles'] !== undefined) {
-      profiles = parseProfilesTable(raw['profiles'], file);
-    }
     if (raw['game_dev'] !== undefined) {
-      gameDev = parseGameDevTable(raw['game_dev'], managedRepos, profiles, file);
+      const parsed = parseGameDevTable(raw['game_dev'], managedRepos, file);
+      gameDev = parsed.gameDev;
+      profiles = parsed.profiles;
     }
     if (raw['supervision'] !== undefined) {
       const table = requireTable(raw['supervision'], file, 'supervision');

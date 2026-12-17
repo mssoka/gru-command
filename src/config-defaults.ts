@@ -171,8 +171,8 @@ export const DEFAULT_UPGRADES: readonly DefaultUpgrade[] = [
     when: [],
     set: [],
     add: [
-      { key: 'game_dev', name: 'game-dev repositories' },
-      { key: 'profiles', name: 'task profiles' },
+      { key: 'game_dev', name: 'game-dev repositories and task profiles' },
+      { key: 'game_dev.profiles', name: 'task profiles' },
     ],
   },
 ];

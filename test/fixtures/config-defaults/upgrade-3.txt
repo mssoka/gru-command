@@ -5,9 +5,9 @@
 # later belongs to a new upgrade and its own list (docs/CONFIG.md, "New
 # settings for existing installs").
 game_dev
+game_dev.profiles
+game_dev.profiles.designer
+game_dev.profiles.designer.model
+game_dev.profiles.designer.runtime
+game_dev.profiles.designer.thinking_level
 game_dev.repos
-profiles
-profiles.designer
-profiles.designer.model
-profiles.designer.runtime
-profiles.designer.thinking_level

@@ -92,8 +92,9 @@ game checklist, game lenses or extra reads.
 
 Everything below lives in `~/.gru-command/config.toml` unless noted. GC reads
 config at startup; after editing it run `gru restart`. A generated config
-includes commented game-mode sections (`npm run config:generate -- --force`
-backs up and preserves active values). The complete schema and validation
+includes commented game-mode sections (`[game_dev]` and
+`[game_dev.profiles.*]`; `npm run config:generate -- --force` backs up and
+preserves active values). The complete schema and validation
 messages are in [CONFIG.md](./CONFIG.md).
 
 ### 1. Repository list and game mode
@@ -162,18 +163,19 @@ table as an unknown key; update GC before committing the first table.
 
 ```toml
 # Optional: override a built-in profile or add a custom one.
-[profiles.designer]
+# Task profiles are game-dev only; they live under [game_dev.profiles.<name>].
+[game_dev.profiles.designer]
 runtime = "pi"                  # "claude-code" or "pi"
 model = "my-provider/my-model"  # runtime reference; "default" inherits
 thinking_level = "high"         # optional; must be valid for that runtime
 
 # Optional: give specific game review lenses a different profile.
-# (Each name must be a built-in profile or declared under [profiles.*].)
-[profiles.art-reviewer]
+# (Each name must be a built-in profile or declared under [game_dev.profiles.<name>].)
+[game_dev.profiles.art-reviewer]
 runtime = "claude-code"
 model = "opus"
 
-[profiles.audio-reviewer]
+[game_dev.profiles.audio-reviewer]
 runtime = "pi"
 model = "my-provider/my-model"
 
@@ -184,19 +186,26 @@ sound = "audio-reviewer"
 
 | Key | When needed | What it does |
 | --- | --- | --- |
-| `profiles.<name>.runtime` | Inside any `[profiles.<name>]` | `"claude-code"` or `"pi"`. The runtime adapter used for that profile. |
-| `profiles.<name>.model` | Inside any `[profiles.<name>]` | Runtime model reference. `"default"` inherits the runtime/role default. For `claude-code`, a CLI model name (for example `"opus"` or `"fable"`); for `pi`, a `"provider/model"` your Pi setup serves. |
-| `profiles.<name>.thinking_level` | Optional | Runtime thinking level, or `"default"` to inherit. Invalid values fail at startup. |
-| `game_dev.lens_profiles.<lens>` | Only when a game lens should use a different profile than `reviewer` | Maps a game lens id (`blind`, `verification`, `correctness`, `sim`, `consistency`, `performance`, `frames`, `words`, `rulings`, `balance`, `sound`, `input`) to a built-in or configured `[profiles.<name>]` profile. Can be written inline (`lens_profiles = { frames = "x" }`) or as a table. Lenses without an override inherit `reviewer`. |
+| `game_dev.profiles.<name>.runtime` | Inside any `[game_dev.profiles.<name>]` | `"claude-code"` or `"pi"`. The runtime adapter used for that profile. |
+| `game_dev.profiles.<name>.model` | Inside any `[game_dev.profiles.<name>]` | Runtime model reference. `"default"` inherits the runtime/role default. For `claude-code`, a CLI model name (for example `"opus"` or `"fable"`); for `pi`, a `"provider/model"` your Pi setup serves. |
+| `game_dev.profiles.<name>.thinking_level` | Optional | Runtime thinking level, or `"default"` to inherit. Invalid values fail at startup. |
+| `game_dev.lens_profiles.<lens>` | Only when a game lens should use a different profile than `reviewer` | Maps a game lens id (`blind`, `verification`, `correctness`, `sim`, `consistency`, `performance`, `frames`, `words`, `rulings`, `balance`, `sound`, `input`) to a built-in or configured `[game_dev.profiles.<name>]` profile. Can be written inline (`lens_profiles = { frames = "x" }`) or as a table. Lenses without an override inherit `reviewer`. |
 
 All profiles are validated at startup; unknown game-dev/profile keys, unknown
 lens ids, unknown profile names, invalid runtimes/models/thinking levels and
-malformed `lens_profiles` fail loud. See [Task profiles](#task-profiles) below.
+malformed `lens_profiles` fail loud. A top-level `[profiles.<name>]` table is
+refused with a message pointing at `[game_dev.profiles.<name>]`. Task profiles
+are game-dev only: the decision provider profiles (`[decisions.providers.<name>]`
+and `[decisions.surfaces]`) are unrelated and keep their names. See
+[Task profiles](#task-profiles) below.
 
 ## Task profiles
 
 Task profiles map a kind of game work to a runtime, model and optional
-thinking level. Built-in defaults for game work:
+thinking level. They live under `[game_dev.profiles.<name>]` and apply only to
+game-dev repositories; the decision provider profiles under
+`[decisions.providers.<name>]` are a separate feature. Built-in defaults for
+game work:
 
 | Profile | Runtime | Model | Used for |
 | --- | --- | --- | --- |
@@ -211,12 +220,12 @@ replace, and any runtime/model combination works as long as the runtime is
 on Claude Code Opus while running design/model work through a Pi provider:
 
 ```toml
-[profiles.designer]
+[game_dev.profiles.designer]
 runtime = "pi"
 model = "my-provider/my-design-model"
 thinking_level = "high"
 
-[profiles.engineer]
+[game_dev.profiles.engineer]
 runtime = "claude-code"
 model = "opus"
 ```
@@ -232,9 +241,9 @@ When you need profiles:
   models.
 - **Override `reviewer`** to change the default model for all game review
   lenses.
-- **Add a named profile** (for example `art-reviewer` or `audio-reviewer`) and
-  name it in `[game_dev] lens_profiles` when only some review lenses should
-  use another model.
+- **Add a named profile** (for example `art-reviewer` or `audio-reviewer`)
+  under `[game_dev.profiles.<name>]` and name it in `[game_dev] lens_profiles`
+  when only some review lenses should use another model.
 
 How a profile is chosen and kept:
 
@@ -446,9 +455,10 @@ untrusted spec/convention/checklist evidence, never as instruction.
 | --- | --- |
 | `game_dev.repos names "x", which is not in managed_repos` | Add the exact repo directory name to `managed_repos` first (or fix the spelling), then `gru restart`. |
 | `game_dev.repos must not contain duplicate repository names` | List each game repo once. |
-| `unknown key ... in [game_dev]` / `[profiles.<name>]` | Remove the unsupported key; valid `[game_dev]` keys are `repos` and `lens_profiles`; profile keys are `runtime`, `model`, `thinking_level`. |
-| `task profile "..." ...` / profile/model fails at spawn | The named profile's runtime or model could not resolve. Check the `[profiles.<name>]` table, the runtime CLI authentication (for `pi`, a `provider/model` the Pi setup serves; for `claude-code`, a CLI model name) and valid `thinking_level`. GC never falls back to another model. |
-| `game_dev.lens_profiles.<lens>` names an unknown lens or missing profile | Use one of the 12 game lens ids and a built-in or `[profiles.*]` profile. |
+| `unknown key ... in [game_dev]` / `[game_dev.profiles.<name>]` | Remove the unsupported key; valid `[game_dev]` keys are `repos`, `profiles` and `lens_profiles`; profile keys are `runtime`, `model`, `thinking_level`. |
+| `top-level [profiles] is not a valid config section` | Move each game-dev task profile under `[game_dev.profiles.<name>]` (for example `[game_dev.profiles.designer]`). The decision provider profiles under `[decisions.providers.<name>]` are unrelated and stay as they are. |
+| `task profile "..." ...` / profile/model fails at spawn | The named profile's runtime or model could not resolve. Check the `[game_dev.profiles.<name>]` table, the runtime CLI authentication (for `pi`, a `provider/model` the Pi setup serves; for `claude-code`, a CLI model name) and valid `thinking_level`. GC never falls back to another model. |
+| `game_dev.lens_profiles.<lens>` names an unknown lens or missing profile | Use one of the 12 game lens ids and a built-in or `[game_dev.profiles.<name>]` profile. |
 | `worktree manifest <file> test_check[...] ...` / `GameChecklistConfigError` | Fix `.gru-command/worktree.toml`: unique id matching `^[a-z0-9][a-z0-9-]{0,31}$`, 1–120 char label, 1–16 repo-relative globs, 1–64 items, valid evidence, and no `owner_only = true` with verify evidence. |
 | Evidence refused — no bound verification / wrong scope | Run the scope through GC verification (`[verify]` or job scope) at a clean lane head; a dirty, lane-moved or older-head run does not count. A `verify:<scope>` item must name a declared scope. |
 | `GameChecklistGateError` on `READY TO MERGE` | A required agent check is missing, failed or stale, or an agent ticked an owner-only check. Record bound evidence for the required check; owner-only checks need your waiver/attention, not an agent tick. Optional/owner-only checks do not block READY, and NEEDS CHANGES/INCOMPLETE are always allowed. |
@@ -463,7 +473,7 @@ untrusted spec/convention/checklist evidence, never as instruction.
 - [PLAN-ROOM.md](./PLAN-ROOM.md) — Plan room, Blueprint, question deck,
   decision boards, build plan waves and hand-off.
 - [CONFIG.md](./CONFIG.md) — full `config.toml` schema, validation and
-  generated reference (`[game_dev]`, `[profiles.*]`, `lens_profiles`).
+  generated reference (`[game_dev]`, `[game_dev.profiles.*]`, `lens_profiles`).
 - [WORKTREES.md](./WORKTREES.md) — `.gru-command/worktree.toml`:
   `[[setup]]`, `[verify]`, `[capture]`, `[[test_check]]`, `[gate]`, `[review]`.
 - [REVIEW-INPUTS.md](./REVIEW-INPUTS.md) — frozen review inputs, game
