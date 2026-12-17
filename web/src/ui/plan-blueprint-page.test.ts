@@ -4,6 +4,7 @@ import type { BlueprintDocument } from '../../../src/plans/blueprint-doc.js';
 import { notePartText } from '../../../src/plans/notes.js';
 import { exampleDocument, PANTRY_AGREED, PLAN_EXAMPLES } from '../../mock/plan-examples.js';
 import { shownWalk } from '../lib/plan-notes.js';
+import { holdNoteForm, type NoteForm } from './plan-notes.js';
 import { PlanClientError, type PlanBlueprintJson, type PlanMarkJson, type PlanNoteJson, type PlanRecordJson, type PlanViewQuestionJson } from '../lib/plan-client.js';
 import {
   BLUEPRINT_READING_EVENT,
@@ -1387,6 +1388,20 @@ describe('the Blueprint page: notes', () => {
     r.$('.plan-note-form textarea').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
     expect([r.$$('.plan-note-form').length, r.actions.addNote.mock.calls.length]).toEqual([0, 1]);
     expect(document.activeElement).toBe(r.$('[data-block="done"] .plan-note-add'));
+  });
+
+  it('is the one note form open on the page: a form opened elsewhere (the build plan\'s waves) leaves this one as a draft, and opening it leaves that one', () => {
+    const r = rig();
+    r.part.update(r.view());
+    const elsewhere = vi.fn();
+    holdNoteForm({} as NoteForm, elsewhere);
+    r.$<HTMLButtonElement>('[data-block="who"] .plan-note-add').click();
+    expect(elsewhere).toHaveBeenCalledOnce();
+    r.$<HTMLTextAreaElement>('[data-block="who"] .plan-note-form textarea').value = 'Our lodger too.';
+    holdNoteForm({} as NoteForm, vi.fn());
+    expect(r.$$('.plan-note-form')).toEqual([]);
+    r.$<HTMLButtonElement>('[data-block="who"] .plan-note-add').click();
+    expect(r.$<HTMLTextAreaElement>('[data-block="who"] .plan-note-form textarea').value).toBe('Our lodger too.');
   });
 
   it('asks which requirement, assumption or idea a list\'s Add a note is on, one form at a time', async () => {
