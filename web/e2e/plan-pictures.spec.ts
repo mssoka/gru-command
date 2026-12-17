@@ -185,6 +185,26 @@ test('a drawing that tries to run and load things is shown as a picture, and doe
   expect(await page.evaluate(() => (window as { __pictureRan?: string }).__pictureRan ?? null)).toBeNull();
   expect(beacons).toEqual([]);
 
+  // The drawing's address opened as a page, by hand and from the page:
+  // nothing of the board's reaches it. (H1: an object URL had the board's
+  // origin, so the drawing ran there and read the pairing token.)
+  const token = await page.evaluate(() => localStorage.getItem('gru-pairing-token'));
+  expect(token).not.toBeNull();
+  const src = (await image.getAttribute('src'))!;
+  expect(src).toMatch(/^data:image\/svg\+xml;base64,/u);
+  const tab = await page.context().newPage();
+  await tab.goto(src);
+  await tab.waitForTimeout(500);
+  expect(await tab.evaluate(() => document.documentElement.getAttribute('data-token'))).not.toBe(token);
+  await tab.close();
+  const opened = page.context().waitForEvent('page', { timeout: 1500 }).catch(() => null);
+  await page.evaluate((address) => { window.open(address); }, src);
+  const popup = await opened;
+  await page.waitForTimeout(500);
+  if (popup !== null) expect(await popup.evaluate(() => document.documentElement.getAttribute('data-token')).catch(() => null)).not.toBe(token);
+  expect(beacons.filter((url) => url.includes(encodeURIComponent(token!)))).toEqual([]);
+  expect(beacons).toEqual([]);
+
   // The watch would see it: the same text as markup in the page loads.
   const planId = new URL(page.url()).pathname.split('/').at(-1)!;
   const served = await page.request.get(`${MOCK_BASE}/api/plans/${planId}/pictures/hostile/1`, { headers: { authorization: `Bearer ${MOCK_TOKEN}` } });
@@ -195,4 +215,12 @@ test('a drawing that tries to run and load things is shown as a picture, and doe
     document.body.append(holder);
   }, text);
   await expect.poll(() => beacons.length).toBeGreaterThan(0);
+
+  // And it would see the old hole: the same drawing as an object URL,
+  // opened by hand, runs with the board's origin and reads the token.
+  const blob = await page.evaluate((markup) => URL.createObjectURL(new Blob([markup], { type: 'image/svg+xml' })), text);
+  const leak = await page.context().newPage();
+  await leak.goto(blob);
+  await expect.poll(() => leak.evaluate(() => document.documentElement.getAttribute('data-token'))).toBe(token);
+  await expect.poll(() => beacons.some((url) => url.includes(encodeURIComponent(token!)))).toBe(true);
 });

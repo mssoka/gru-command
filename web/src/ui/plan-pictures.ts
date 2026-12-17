@@ -5,10 +5,15 @@
  * large view.
  *
  * What is shown can never run or reach the network, even if GC's own check
- * of a drawing had a hole: the bytes come from the plan route as a Blob and
- * are shown only from an object URL, a still or a drawing as an `<img>`
- * (where an SVG runs no script and loads nothing) and a clip as a `<video>`
- * with its controls, muted, that never starts by itself.
+ * of a drawing had a hole. A drawing is shown as an `<img>` (where an SVG
+ * runs no script and loads nothing) from a `data:` URL, never an object
+ * URL: an object URL has the board's own origin, so the same drawing opened
+ * as a page ("Open image in new tab", a drag to the tab bar, window.open)
+ * would run there and read the pairing token. A `data:` document has an
+ * origin of its own, with no storage of the board's, and nothing to revoke.
+ * A still or a clip stays an object URL with its type fixed here (see
+ * `SHOWN_FROM_BLOB`), shown as an `<img>` or as a `<video>` with its
+ * controls, muted, that never starts by itself.
  *
  * A screen reader gets Margo's title as the image's name, and as its
  * description her words and the drawing's own words in reading order, as
@@ -68,6 +73,44 @@ export interface PictureTile {
 }
 
 type Loaded = { readonly url: string } | { readonly error: string };
+
+/**
+ * The types a picture from a file may have, each shown from an object URL.
+ * Opened as a page, each is shown by the browser's own viewer, which runs
+ * nothing of the file: PNG, JPEG, GIF and WebP are images the browser
+ * decodes and draws (an animated GIF or WebP only moves its frames); WebM
+ * and MP4 are media the browser's own player plays, with no script and no
+ * links. GC took each by its magic number, and the page fixes the Blob's
+ * type to the picture's own, so a browser never sniffs one as a page. SVG
+ * is not among them: a drawing is a `data:` URL.
+ */
+const SHOWN_FROM_BLOB: ReadonlySet<string> = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'video/webm', 'video/mp4']);
+
+/** A drawing's bytes as a `data:` URL: base64 of exactly what GC sent. */
+async function drawingUrl(blob: Blob): Promise<string> {
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  let binary = '';
+  for (let at = 0; at < bytes.length; at += 0x8000) binary += String.fromCharCode(...bytes.subarray(at, at + 0x8000));
+  return `data:image/svg+xml;base64,${btoa(binary)}`;
+}
+
+/** The URL a picture is shown from, or why it cannot be: a drawing as a
+ * `data:` URL, a still or a clip as an object URL of its own type. */
+async function shownUrl(picture: PlanPictureJson, blob: Blob): Promise<string> {
+  const sent = blob.type.split(';')[0]!.trim().toLowerCase();
+  if (picture.kind === 'drawing') {
+    if (sent !== 'image/svg+xml') throw new Error(`GC sent a drawing as "${sent}".`);
+    return drawingUrl(blob);
+  }
+  if (!SHOWN_FROM_BLOB.has(picture.mediaType) || sent !== picture.mediaType) {
+    throw new Error(`GC sent a ${picture.kind} of type "${picture.mediaType}" as "${sent}".`);
+  }
+  return URL.createObjectURL(new Blob([blob], { type: picture.mediaType }));
+}
+
+function revoke(url: string): void {
+  if (url.startsWith('blob:')) URL.revokeObjectURL(url);
+}
 
 function reducedMotion(): boolean {
   return typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -141,7 +184,7 @@ export class PlanPictureShelf {
     this.figures.clear();
     for (const loaded of this.urls.values()) {
       void loaded.then((result) => {
-        if ('url' in result) URL.revokeObjectURL(result.url);
+        if ('url' in result) revoke(result.url);
       });
     }
     this.urls.clear();
@@ -161,10 +204,16 @@ export class PlanPictureShelf {
     const id = `${planId}\n${picture.key}@${picture.version}\n${picture.kind === 'drawing' ? theme : 'file'}`;
     let loaded = this.urls.get(id);
     if (loaded === undefined) {
-      loaded = this.options.load(planId, picture.key, picture.version, theme).then(
-        (blob) => (this.disposed ? { error: 'The page moved on.' } : { url: URL.createObjectURL(blob) }),
-        (error: unknown) => ({ error: error instanceof Error ? error.message : String(error) }),
-      );
+      loaded = this.options.load(planId, picture.key, picture.version, theme)
+        .then((blob) => shownUrl(picture, blob))
+        .then(
+          (url): Loaded => {
+            if (!this.disposed) return { url };
+            revoke(url);
+            return { error: 'The page moved on.' };
+          },
+          (error: unknown) => ({ error: error instanceof Error ? error.message : String(error) }),
+        );
       // A failure is not kept: the next draw tries again.
       void loaded.then((result) => {
         if ('error' in result) this.urls.delete(id);

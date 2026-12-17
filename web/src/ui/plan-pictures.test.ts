@@ -27,20 +27,27 @@ afterEach(() => {
 });
 
 let urls = 0;
-function shelfOf(pictures: readonly PlanPictureJson[]) {
-  vi.spyOn(URL, 'createObjectURL').mockImplementation(() => `blob:test/${(urls += 1)}`);
-  vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined);
+/** What GC sends for each picture: its own type, unless a test says. */
+function shelfOf(pictures: readonly PlanPictureJson[], sent: (picture: PlanPictureJson) => string = (picture) => picture.mediaType) {
+  const made: Blob[] = [];
+  const revoked: string[] = [];
+  vi.spyOn(URL, 'createObjectURL').mockImplementation((blob) => {
+    made.push(blob as Blob);
+    return `blob:test/${(urls += 1)}`;
+  });
+  vi.spyOn(URL, 'revokeObjectURL').mockImplementation((url) => { revoked.push(url); });
   const loads: string[] = [];
   const shelf = new PlanPictureShelf({
     pictures: (planId) => (planId === PLAN ? pictures : []),
     load: async (planId, key, version, theme: PlanPictureTheme) => {
       loads.push(`${planId} ${key}@${version} ${theme}`);
       if (key === 'broken') throw new PlanClientError('picture_gone', 'picture "broken" version 1 changed after it was stored', 410);
-      return new Blob(['<svg/>'], { type: 'image/svg+xml' });
+      const picture = pictures.find((one) => one.key === key && one.version === version)!;
+      return new Blob([picture.kind === 'drawing' ? `<svg id="${key}"/>` : 'bytes'], { type: sent(picture) });
     },
   });
   shelves.push(shelf);
-  return { shelf, loads };
+  return { shelf, loads, made, revoked };
 }
 
 const settle = async (): Promise<void> => {
@@ -56,7 +63,9 @@ describe('a figure', () => {
     await settle();
     const image = figure.querySelector('img')!;
     expect(image.alt).toBe('Screen home');
-    expect(image.getAttribute('src')).toMatch(/^blob:test\//u);
+    // A drawing is never an object URL: opened as a page, that would run
+    // with the board's origin. A data: URL has none of its own to give.
+    expect(image.getAttribute('src')).toBe(`data:image/svg+xml;base64,${btoa('<svg id="home"/>')}`);
     expect(document.getElementById(image.getAttribute('aria-describedby')!)!.textContent).toBe('What home is for. The screen says: home heading. Add an item.');
     // The visible title is the image's name already: read once.
     expect(figure.querySelector('.plan-fig__title')!.getAttribute('aria-hidden')).toBe('true');
@@ -131,6 +140,26 @@ describe('a figure', () => {
     const video = figure.querySelector('video')!;
     expect([video.controls, video.muted, video.autoplay, video.preload, video.getAttribute('aria-label')]).toEqual([true, true, false, 'metadata', 'Screen walk']);
     expect(figure.querySelector('img')).toBeNull();
+  });
+
+  it('shows a still or a clip from an object URL of its own type, and refuses one GC sent as another', async () => {
+    const still = picture('shelf', { kind: 'picture', mediaType: 'image/png', reads: [], width: null, height: null });
+    const walk = picture('walk', { kind: 'clip', mediaType: 'video/webm', reads: [], width: null, height: null });
+    const { shelf, made, revoked } = shelfOf([still, walk, picture('home')], (one) => (one.key === 'walk' ? 'text/html' : one.mediaType === 'image/svg+xml' ? 'image/svg+xml; charset=utf-8' : one.mediaType));
+    const shown = shelf.figure({ planId: PLAN, place: 'reply:1', refs: ['shelf@1'] });
+    const refused = shelf.figure({ planId: PLAN, place: 'reply:2', refs: ['walk@1'] });
+    const drawn = shelf.figure({ planId: PLAN, place: 'reply:3', refs: ['home@1'] });
+    document.body.append(shown, refused, drawn);
+    await settle();
+    expect(shown.querySelector('img')!.getAttribute('src')).toMatch(/^blob:test\//u);
+    // Only the still became an object URL, with its own type, never what came over the wire.
+    expect(made.map((blob) => blob.type)).toEqual(['image/png']);
+    expect(refused.querySelector('.plan-fig__gone')!.textContent).toBe('This picture could not be shown. GC sent a clip of type "video/webm" as "text/html".');
+    expect(drawn.querySelector('img')!.getAttribute('src')).toMatch(/^data:image\/svg\+xml;base64,/u);
+    // Leaving revokes the object URLs it made, and nothing else.
+    shelf.dispose();
+    await settle();
+    expect(revoked).toEqual([shown.querySelector('img')!.getAttribute('src')]);
   });
 
   it('says so when a picture is not in the plan, or cannot be shown', async () => {
