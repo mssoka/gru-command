@@ -48,6 +48,37 @@ async function openResearchFromCard(page: Page): Promise<void> {
   await expect(page.locator('.plan-research__ask')).toBeVisible();
 }
 
+
+async function selectForResearch(page: Page, selector: string, word: string): Promise<void> {
+  await page.locator(selector).first().evaluate((root, wanted) => {
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+      const at = (node as Text).data.indexOf(wanted);
+      if (at === -1) continue;
+      const range = document.createRange();
+      range.setStart(node, at);
+      range.setEnd(node, at + wanted.length);
+      const selection = window.getSelection()!;
+      selection.removeAllRanges();
+      selection.addRange(range);
+      document.dispatchEvent(new Event('selectionchange'));
+      return;
+    }
+    throw new Error(`no "${wanted}" in ${selector}`);
+  }, word);
+  await expect(page.locator('.plan-note-bar__research')).toBeVisible();
+}
+
+/** Whether the element's top sits clear of the command bar (12px below it). */
+const clearOfBar = (page: Page, selector: string): Promise<{ readonly top: number; readonly barBottom: number; readonly clear: boolean }> => page.evaluate((wanted) => {
+  const element = document.querySelector<HTMLElement>(wanted);
+  const bar = document.querySelector<HTMLElement>('.command-bar') ?? document.querySelector<HTMLElement>('#command-bar');
+  if (element === null || bar === null) return { top: 0, barBottom: 0, clear: false };
+  const top = element.getBoundingClientRect().top;
+  const barBottom = bar.getBoundingClientRect().bottom;
+  return { top, barBottom, clear: top >= barBottom + 11.5 };
+}, selector);
+
 async function shot(page: Page, testInfo: TestInfo, name: string): Promise<void> {
   await page.evaluate(() => Promise.all(document.getAnimations()
     .filter((animation) => animation.effect?.getComputedTiming().endTime !== Infinity)
@@ -182,7 +213,7 @@ test('nothing found says so plainly, and a usage limit says when it can go on', 
   await control(page, '/__plan-research-limit');
   await page.locator('.plan-research__start').click();
   const trouble = page.locator('.plan-research__trouble');
-  await expect(trouble).toContainText('Research stopped at a usage limit (the limit resets in about two hours). Research it again once the limit resets.');
+  await expect(trouble).toContainText('Research stopped at a usage limit (resets Dec 22 at 7pm (Europe/Dublin)). Research it again once the limit resets.');
   await expect(trouble.locator('.plan-research__queries')).toHaveText('Searched the web for: “shared pantry list app pricing”, “shared list sync speed”.');
   await shot(page, testInfo, '1440-light-7-limit');
   await trouble.getByRole('button', { name: 'Put away' }).click();
@@ -209,8 +240,130 @@ test('in dark, the ask and the result read as in light', async ({ page }, testIn
   await shot(page, testInfo, '1440-dark-2-result');
 });
 
+
+test('a finished result on an archived plan stays read-only, and ordinary plan words are not name hints', async ({ page }, testInfo) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await planWithBlueprint(page);
+  await openResearchFromCard(page);
+  const input = page.locator('.plan-research__input');
+  for (const question of ['Do Shops charge for a shared list?', 'What does Ticking off need?', 'What happens when Nobody buys a double?']) {
+    await input.fill(question);
+    await expect(page.locator('.plan-research__hints'), question).toBeHidden();
+  }
+  await input.fill('What do shared list apps charge?');
+  await page.locator('.plan-research__start').click();
+  const card = page.locator('.plan-research__result');
+  await expect(card).toBeVisible();
+  const planId = page.url().split('/').at(-1) ?? '';
+  const archived = await page.request.post(`${MOCK_BASE}/api/plans/${planId}/archive`, { headers: { authorization: `Bearer ${MOCK_TOKEN}` } });
+  expect(archived.status()).toBe(200);
+  await expect(card.locator('.plan-research__room')).toHaveText('This plan is archived: nothing changes now.');
+  await expect(card.locator('.plan-research__answer')).toBeVisible();
+  await expect(card.locator('.plan-research__fact')).toHaveCount(2);
+  await expect(card.locator('.plan-research__send')).toHaveCount(0);
+  await expect(card.locator('.plan-research__drop')).toHaveCount(0);
+  await shot(page, testInfo, '1440-light-8-archived');
+});
+
+test('at 200% zoom the running chip and the result head stay clear of the top bar', async ({ page }, testInfo) => {
+  await page.setViewportSize({ width: 720, height: 450 });
+  await planWithBlueprint(page);
+  await page.evaluate(() => window.scrollTo(0, 200));
+  await openResearchFromCard(page);
+  await control(page, '/__plan-research-hold');
+  await page.locator('.plan-research__start').click();
+  await expect(page.locator('.plan-research__chip')).toHaveText('Researching… 2 pages read');
+  await expect.poll(async () => (await clearOfBar(page, '#plan-research-head')).clear).toBe(true);
+  await expect(page.locator('#plan-research-head .plan-research__stop')).toBeInViewport();
+  await shot(page, testInfo, '720x450-light-1-reading');
+  await control(page, '/__plan-research-release');
+  const card = page.locator('.plan-research__result');
+  await expect(card).toBeVisible();
+  await expect.poll(async () => (await clearOfBar(page, '.plan-research__result')).clear).toBe(true);
+  await expect(card.locator('.plan-research__answer')).toBeInViewport();
+  await shot(page, testInfo, '720x450-light-2-result');
+});
+
 test.describe('on a touch phone', () => {
   test.use({ hasTouch: true, isMobile: true });
+
+
+  test('a selection ask stays clear of the top bar, and Escape or Not now returns the focus to Add a note', async ({ page }, testInfo) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await planWithBlueprint(page);
+    await page.locator('[data-block="what"] .plan-bp__md').first().scrollIntoViewIfNeeded();
+    await selectForResearch(page, '[data-block="what"] .plan-bp__md', 'shared');
+    await page.locator('.plan-note-bar__research').click();
+    await expect(page.locator('.plan-research__ask')).toBeVisible();
+    await expect.poll(async () => (await clearOfBar(page, '.plan-research__ask')).clear).toBe(true);
+    await expect(page.locator('.plan-research__goes')).toBeInViewport();
+    await expect(page.locator('.plan-research__input')).toBeInViewport();
+    await shot(page, testInfo, '390-light-3-selection-ask');
+    await page.locator('.plan-research__input').press('Escape');
+    await expect(page.locator('.plan-research__ask')).toHaveCount(0);
+    await expect.poll(() => page.evaluate(() => document.activeElement?.matches('[data-block="what"] .plan-note-add') === true)).toBe(true);
+    await selectForResearch(page, '[data-block="what"] .plan-bp__md', 'shared');
+    await page.locator('.plan-note-bar__research').click();
+    await expect(page.locator('.plan-research__ask')).toBeVisible();
+    await page.locator('.plan-research__not').click();
+    await expect(page.locator('.plan-research__ask')).toHaveCount(0);
+    await expect.poll(() => page.evaluate(() => document.activeElement?.matches('[data-block="what"] .plan-note-add') === true)).toBe(true);
+  });
+
+  test('at 320 the ask, running chip and result head stay clear of the bar', async ({ page }, testInfo) => {
+    await page.setViewportSize({ width: 320, height: 568 });
+    await planWithBlueprint(page);
+    await page.evaluate(() => window.scrollTo(0, 545));
+    await openResearchFromCard(page);
+    await expect.poll(async () => (await clearOfBar(page, '.plan-research__ask')).clear).toBe(true);
+    await expect(page.locator('.plan-research__goes')).toBeInViewport();
+    await expect(page.locator('.plan-research__input')).toBeInViewport();
+    await shot(page, testInfo, '320-light-1-ask');
+    await control(page, '/__plan-research-hold');
+    await page.locator('.plan-research__start').click();
+    await expect(page.locator('.plan-research__chip')).toHaveText('Researching… 2 pages read');
+    await expect.poll(async () => (await clearOfBar(page, '#plan-research-head')).clear).toBe(true);
+    await expect(page.locator('#plan-research-head .plan-research__stop')).toBeInViewport();
+    await shot(page, testInfo, '320-light-2-reading');
+    await control(page, '/__plan-research-release');
+    const card = page.locator('.plan-research__result');
+    await expect(card).toBeVisible();
+    await expect.poll(async () => (await clearOfBar(page, '.plan-research__result')).clear).toBe(true);
+    await expect(card.locator('.plan-research__answer')).toBeInViewport();
+    await shot(page, testInfo, '320-light-3-result');
+  });
+
+  test('long address hints stay inside the ask at 390 and 320', async ({ page }, testInfo) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await planWithBlueprint(page);
+    await openResearchFromCard(page);
+    const input = page.locator('.plan-research__input');
+    const fits = (): Promise<{ readonly ask: boolean; readonly notNow: boolean; readonly hint: boolean; readonly sideways: boolean }> => page.evaluate(() => {
+      const ask = document.querySelector<HTMLElement>('.plan-research__ask')!;
+      const notNow = document.querySelector<HTMLElement>('.plan-research__not')!;
+      const hint = document.querySelector<HTMLElement>('.plan-research__hint')!;
+      const askBox = ask.getBoundingClientRect();
+      const buttonBox = notNow.getBoundingClientRect();
+      const hintBox = hint.getBoundingClientRect();
+      return {
+        ask: askBox.left >= 0 && askBox.right <= window.innerWidth,
+        notNow: buttonBox.left >= 0 && buttonBox.right <= window.innerWidth,
+        hint: hintBox.left >= 0 && hintBox.right <= window.innerWidth && hint.scrollWidth <= hint.clientWidth + 1,
+        sideways: document.documentElement.scrollWidth > window.innerWidth,
+      };
+    });
+    await input.fill(`What about https://example.test/${'a'.repeat(84)}?`);
+    await expect(page.locator('.plan-research__hint')).toBeVisible();
+    expect(await fits()).toEqual({ ask: true, notNow: true, hint: true, sideways: false });
+    await shot(page, testInfo, '390-light-4-long-hint');
+    await page.locator('.plan-research__input').press('Escape');
+    await page.setViewportSize({ width: 320, height: 568 });
+    await openResearchFromCard(page);
+    await page.locator('.plan-research__input').fill(`Contact ${'a'.repeat(48)}@example.com about it.`);
+    await expect(page.locator('.plan-research__hint')).toBeVisible();
+    expect(await fits()).toEqual({ ask: true, notNow: true, hint: true, sideways: false });
+    await shot(page, testInfo, '320-light-4-long-hint');
+  });
 
   for (const theme of ['light', 'dark'] as const) {
     test(`the ask and the result fit the screen in ${theme}: every control 44px tall, nothing scrolls sideways`, async ({ page }, testInfo) => {

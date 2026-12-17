@@ -5,6 +5,7 @@ import { PlanClientError, type PlanViewQuestionJson } from './plan-client.js';
 import {
   arrivedWords,
   assumptionResearchQuestion,
+  cleanLimitDetail,
   cardResearchQuestion,
   foundWords,
   queriesWords,
@@ -63,6 +64,27 @@ describe('plan research: the ask words', () => {
     expect(researchHintsFor('Email priya@example.com about the list', 'Pantry Pal', document2, questions).some((hint) => hint.kind === 'address')).toBe(true);
     expect(researchHintsFor('What do shared list apps charge?', 'Pantry Pal', document2, questions)).toEqual([]);
   });
+
+  it('keeps ordinary plan words quiet and hints at names in any script or case and a one-character plan name', () => {
+    const doc = parseBlueprintDocument({
+      sections: {
+        what: 'Shops charge for a shared list. Nobody buys a double. Within a minute is fast enough.',
+        who: '田中さん and priya share a kitchen.',
+        done: 'Ticking off works with no signal.',
+        scope: 'The list.',
+      },
+      requirements: [{ id: 'R1', text: 'Ticking off works with no signal.' }],
+      assumptions: [], ideas: [],
+    }, { previous: null, cards: [] });
+    const questions: readonly PlanViewQuestionJson[] = [];
+    expect(researchHintsFor('Do Shops charge for a shared list?', 'Pantry Pal', doc, questions)).toEqual([]);
+    expect(researchHintsFor('What does Ticking off need?', 'Pantry Pal', doc, questions)).toEqual([]);
+    expect(researchHintsFor('What happens when Nobody buys a double?', 'Pantry Pal', doc, questions)).toEqual([]);
+    expect(researchHintsFor('Is this true: Within a minute is fast enough?', 'Pantry Pal', doc, questions)).toEqual([]);
+    expect(researchHintsFor('田中さんは何を必要としていますか？', 'Pantry Pal', doc, questions).map((hint) => [hint.kind, hint.found])).toEqual([['person', '田中さん']]);
+    expect(researchHintsFor('What does priya need?', 'Pantry Pal', doc, questions).map((hint) => [hint.kind, hint.found])).toEqual([['person', 'priya']]);
+    expect(researchHintsFor('What does X cost?', 'X', doc, questions).map((hint) => [hint.kind, hint.found])).toEqual([['plan-name', 'X']]);
+  });
 });
 
 describe('plan research: a run, a result and a refusal in words', () => {
@@ -94,6 +116,10 @@ describe('plan research: a run, a result and a refusal in words', () => {
 
   it('says plainly what a run that did not finish ran into, with what to do', () => {
     const run = (state: PlanResearchRun['state'], detail: string | null): PlanResearchRun => baseRun({ state, detail, running: false, endedAt: 't' });
+    expect(cleanLimitDetail('resets Dec 22 at 7pm (Europe/Dublin) (HTTP 429, rate_limit)')).toBe('resets Dec 22 at 7pm (Europe/Dublin)');
+    expect(cleanLimitDetail('rate_limit')).toBeNull();
+    expect(troubleWords(run('limit', 'resets Dec 22 at 7pm (Europe/Dublin) (HTTP 429, rate_limit)'), true))
+      .toBe('Research stopped at a usage limit (resets Dec 22 at 7pm (Europe/Dublin)). Research it again once the limit resets.');
     expect([
       troubleWords(run('limit', 'resets 4pm'), true), troubleWords(run('limit', null), false),
       troubleWords(run('timeout', 'they read for 10 minutes without sending their answer'), true),

@@ -121,6 +121,11 @@ export class ResearchPanel {
   private unseenUntil = 0;
   private lostFocus = false;
   private epoch = 0;
+  private askReveal = false;
+  private runningSeen = '';
+  private runningReveal = false;
+  private shownResult: string | null = null;
+  private resultReveal = false;
   private readonly timers = new Set<ReturnType<typeof setTimeout>>();
   private disposed = false;
 
@@ -151,11 +156,8 @@ export class ResearchPanel {
     if (this.disposed) return;
     this.asking = { question: draft.question, about: draft.about, ...(draft.returnFocus === undefined ? {} : { returnFocus: draft.returnFocus }) };
     this.status = '';
+    this.askReveal = true;
     this.draw();
-    const ask = this.stage.querySelector<HTMLElement>('.plan-research__ask');
-    // Only as far as it takes to show it: a page already at the top keeps
-    // the Blueprint's head (and the chip once it reads) in sight.
-    ask?.scrollIntoView?.({ block: 'nearest' });
     this.stage.querySelector<HTMLInputElement>('.plan-research__input')?.focus({ preventScroll: true });
   }
 
@@ -183,6 +185,11 @@ export class ResearchPanel {
     this.unseenUntil = 0;
     this.lostFocus = false;
     this.epoch += 1;
+    this.askReveal = false;
+    this.runningSeen = '';
+    this.runningReveal = false;
+    this.shownResult = null;
+    this.resultReveal = false;
     this.voice.textContent = '';
   }
 
@@ -234,6 +241,11 @@ export class ResearchPanel {
     const onLine = inside ? LINES.find((name) => active.classList.contains(name)) ?? null : null;
     const running = view.research.filter((run) => run.running);
     for (const id of [...this.stopping]) if (!running.some((run) => run.id === id)) this.stopping.delete(id);
+    const runningIds = running.map((run) => run.id).sort().join(',');
+    if (runningIds !== this.runningSeen) {
+      this.runningSeen = runningIds;
+      if (running.length > 0) this.runningReveal = true;
+    }
     this.controls.replaceChildren(...this.drawHead(view, running));
     this.listen(view);
     if (this.leaving !== null) {
@@ -242,7 +254,7 @@ export class ResearchPanel {
     }
     const planning = view.plan.status === 'planning';
     if (!planning && this.asking !== null) this.asking = null;
-    const next = planning ? researchToSort(view.research)[0] : undefined;
+    const next = researchToSort(view.research)[0];
     const shown = this.stage.querySelector<HTMLElement>('.plan-research__result:not([data-gone])');
     const shownId = shown?.dataset['run'];
     if (shown !== null && shownId !== undefined && next?.id !== shownId && planning) {
@@ -258,6 +270,15 @@ export class ResearchPanel {
     if (lost !== null) nodes.push(el('p', 'plan-research__unreadable', lost));
     const asked = this.asking !== null && planning;
     if (asked) nodes.push(this.drawAsk(view, this.asking!));
+    if (next !== undefined && !asked) {
+      if (next.id !== this.shownResult) {
+        this.shownResult = next.id;
+        this.resultReveal = true;
+      }
+    } else if (next === undefined) {
+      this.shownResult = null;
+      this.resultReveal = false;
+    }
     if (next !== undefined) nodes.push(this.drawResult(view, next));
     else {
       const last = view.research.at(-1);
@@ -282,6 +303,18 @@ export class ResearchPanel {
     }
     this.stage.replaceChildren(...nodes);
     this.stage.hidden = nodes.length === 0;
+    if (asked && this.askReveal) {
+      this.askReveal = false;
+      this.revealTop(this.stage.querySelector<HTMLElement>('.plan-research__ask'));
+    }
+    if (this.runningReveal) {
+      this.runningReveal = false;
+      this.revealTop(this.head);
+    }
+    if (!asked && this.resultReveal) {
+      this.resultReveal = false;
+      this.revealTop(this.stage.querySelector<HTMLElement>('.plan-research__result'));
+    }
     if (onResult !== null) {
       const card = this.stage.querySelector<HTMLElement>('.plan-research__result');
       if (card !== null && card.dataset['run'] === onResult.dataset['run'] && focused !== null && this.focusOn(focused)) return;
@@ -292,6 +325,18 @@ export class ResearchPanel {
       if (same !== null) same.focus({ preventScroll: true });
       else this.focusInItsPlace();
     } else if (focused !== null && !this.focusOn(focused)) this.focusInItsPlace();
+  }
+
+  /** Bring the top of a panel clear of the command bar (measured, not
+   * assumed: it is taller on phones) and into the viewport. */
+  private revealTop(element: HTMLElement | null): void {
+    if (element === null || this.disposed) return;
+    const bar = document.querySelector<HTMLElement>('.command-bar') ?? document.getElementById('command-bar');
+    const clear = (bar === null ? 0 : bar.getBoundingClientRect().bottom) + 12;
+    const top = element.getBoundingClientRect().top;
+    if (top < clear || top > window.innerHeight - 48) {
+      if (typeof window.scrollBy === 'function') window.scrollBy(0, top - clear);
+    }
   }
 
   private focusOn(focus: string): boolean {
@@ -468,6 +513,11 @@ export class ResearchPanel {
     }
     const searched = queriesWords(run.queries);
     if (searched !== null) card.append(el('p', 'plan-research__queries', searched));
+    if (view.plan.status !== 'planning') {
+      card.append(el('p', 'plan-research__room', 'This plan is archived: nothing changes now.'));
+      stage.append(card);
+      return stage;
+    }
     const room = researchNoRoomWords(view.notes);
     const held = !this.pressable();
     const acts = el('div', 'plan-research__acts');

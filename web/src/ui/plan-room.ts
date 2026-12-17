@@ -1249,9 +1249,11 @@ export class PlanRoomView {
       });
       return;
     }
+    const block = target.part === 'section' ? target.key : target.part === 'requirement' ? 'requirements' : target.part === 'assumption' ? 'assumed' : target.part === 'idea' ? 'parked' : 'build';
     this.research.openAsk({
       question: selectionResearchQuestion(target.subject),
       about: { kind: 'part', part: target.part, key: target.key, quote: target.quote, occurrence: target.occurrence, revision: target.revision },
+      returnFocus: () => { this.blueprint.sectionsMount.querySelector<HTMLElement>(`.plan-bp__block[data-block="${CSS.escape(block)}"] .plan-note-add`)?.focus({ preventScroll: true }); },
     });
   }
 

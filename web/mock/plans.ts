@@ -830,7 +830,7 @@ async function readResearchRun(entry: MockPlan, runId: string, end: typeof nextR
   if (mine !== generation || !stillResearching(entry, runId)) return;
   const queries = researchSearch ? ['shared pantry list app pricing', 'shared list sync speed'] : [];
   if (end === 'limit') {
-    updateResearchRun(entry, runId, (run) => ({ ...run, state: 'limit', detail: 'the limit resets in about two hours', queries, endedAt: now(), running: false }));
+    updateResearchRun(entry, runId, (run) => ({ ...run, state: 'limit', detail: 'resets Dec 22 at 7pm (Europe/Dublin) (HTTP 429, rate_limit)', queries, endedAt: now(), running: false }));
   } else if (end === 'fail') {
     updateResearchRun(entry, runId, (run) => ({ ...run, state: 'failed', detail: 'Error: socket hang up', queries, endedAt: now(), running: false }));
   } else if (end === 'nothing') {
@@ -866,10 +866,18 @@ async function stopResearchRun(entry: MockPlan, runId: string): Promise<void> {
 /** Research's routes, as GC's: start (the question as it is, about a waiting
  * card, an assumption or words), stop, and sort a result into the tray or
  * away. */
+function onlyKeys(raw: Record<string, unknown>, allowed: readonly string[], what: string): void {
+  const unknown = Object.keys(raw).find((key) => !allowed.includes(key));
+  if (unknown !== undefined) throw new Refusal(400, 'plan_invalid', `${what} has an unknown field "${unknown}" (allowed: ${allowed.join(', ')})`);
+}
+
 function researchRoute(entry: MockPlan, res: ServerResponse, part: string, key: string | undefined, action: string | undefined, body: Record<string, unknown>): void {
   planning(entry);
   const latest = entry.blueprint;
   if (part === 'helpers' && key !== undefined) {
+    if (action !== 'stop') throw new Refusal(404, 'not_found', `no Research route "${action ?? ''}"`);
+    const extra = Object.keys(body)[0];
+    if (extra !== undefined) throw new Refusal(400, 'plan_invalid', `Stop takes no fields, and the body has "${extra}"`);
     const run = entry.research.find((candidate) => candidate.id === key);
     if (run === undefined) throw new Refusal(404, 'helper_not_found', `this plan has no Research ${key}`);
     if (!run.running) throw new Refusal(409, 'helper_ended', `Research ${run.id} is not reading any more`);
@@ -878,13 +886,17 @@ function researchRoute(entry: MockPlan, res: ServerResponse, part: string, key: 
     return;
   }
   if (key === undefined) {
+    onlyKeys(body, ['question', 'about'], 'research');
     if (latest === null || latest.revision === 0) throw new Refusal(400, 'plan_invalid', 'this plan has no Blueprint yet: Research asks about a waiting card, an assumption or words of one');
     const question = text(body['question'], 'research question', RESEARCH_QUESTION_MAX_CHARS);
+    if (question.includes('\n')) throw new Refusal(400, 'plan_invalid', 'research question must be a single line');
     const wrong = researchQuestionProblem(question);
     if (wrong !== null) throw new Refusal(400, 'plan_invalid', `research ${wrong}`);
-    const rawAbout = typeof body['about'] === 'object' && body['about'] !== null ? body['about'] as Record<string, unknown> : {};
+    const rawAbout = typeof body['about'] === 'object' && body['about'] !== null && !Array.isArray(body['about']) ? body['about'] as Record<string, unknown> : null;
+    if (rawAbout === null) throw new Refusal(400, 'plan_invalid', 'research about must be an object');
     let about: ResearchAbout;
     if (rawAbout['kind'] === 'card') {
+      onlyKeys(rawAbout, ['kind', 'key', 'question'], 'research about');
       const cardKey = typeof rawAbout['key'] === 'string' ? rawAbout['key'] : '';
       const card = entry.questions.find((candidate) => candidate.key === cardKey);
       if (card === undefined) throw new Refusal(404, 'question_not_found', `no card "${cardKey}" in this plan`);
@@ -894,20 +906,29 @@ function researchRoute(entry: MockPlan, res: ServerResponse, part: string, key: 
       if (cardQuestion !== card.card.question) throw new Refusal(409, 'question_changed', `the card "${card.key}" changed since you read it: read the plan and ask Research again`);
       about = { kind: 'card', key: card.key, question: card.card.question };
     } else if (rawAbout['kind'] === 'part') {
+      onlyKeys(rawAbout, ['kind', 'part', 'key', 'quote', 'occurrence', 'revision'], 'research about');
       const partName = rawAbout['part'];
       if (typeof partName !== 'string' || !(PLAN_NOTE_PARTS as readonly string[]).includes(partName)) throw new Refusal(400, 'plan_invalid', `research about.part must be one of ${PLAN_NOTE_PARTS.join(', ')}`);
       const partKey = typeof rawAbout['key'] === 'string' ? rawAbout['key'] : '';
       const revision = rawAbout['revision'];
+      if (typeof revision !== 'number' || !Number.isInteger(revision) || revision < 1) throw new Refusal(400, 'plan_invalid', 'research about.revision must be the Blueprint revision that was shown');
       if (revision !== latest.revision) throw new Refusal(409, 'blueprint_changed', 'Research asks about the latest version: read it again');
       if (latest.format !== 2) throw new Refusal(400, 'plan_invalid', `version ${latest.revision} of the Blueprint is phase 1's Markdown, which Research does not read`);
       const where = notePartName(partName as PlanNotePart, partKey);
       const shown = notePartText(latest.document, partName as PlanNotePart, partKey);
       if (shown === undefined) throw new Refusal(400, 'plan_invalid', `version ${latest.revision} of the Blueprint does not have ${where}`);
       if (shown === null) throw new Refusal(400, 'plan_invalid', `${where} is empty in version ${latest.revision} of the Blueprint`);
-      const quote = typeof rawAbout['quote'] === 'string' && rawAbout['quote'] !== '' ? rawAbout['quote'] : null;
-      const occurrence = quote === null ? null : Number(rawAbout['occurrence'] ?? 1);
-      if (quote !== null && quoteStarts(shown, quote).length < (occurrence ?? 1)) throw new Refusal(400, 'plan_invalid', `the words do not show that often in ${where}`);
-      about = { kind: 'part', part: partName as PlanNotePart, key: partKey, quote, occurrence, revision: latest.revision };
+      const rawQuote = rawAbout['quote'];
+      const quote = rawQuote === undefined || rawQuote === null ? null : rawQuote;
+      if (quote !== null && (typeof quote !== 'string' || quote.trim() === '' || quote !== quote.trim() || quote.length > 200)) {
+        throw new Refusal(400, 'plan_invalid', 'research about.quote must be words of one line, at most 200 characters, with no space before or after them');
+      }
+      const rawOccurrence = rawAbout['occurrence'];
+      if (quote === null && rawOccurrence !== undefined && rawOccurrence !== null) throw new Refusal(400, 'plan_invalid', 'research about.occurrence goes with quoted words');
+      const occurrence = quote === null ? null : (rawOccurrence ?? 1);
+      if (quote !== null && (typeof occurrence !== 'number' || !Number.isInteger(occurrence) || occurrence < 1)) throw new Refusal(400, 'plan_invalid', 'research about.occurrence must say which time the words show, from 1');
+      if (quote !== null && quoteStarts(shown, quote).length < (occurrence as number)) throw new Refusal(400, 'plan_invalid', `the words do not show that often in ${where}`);
+      about = { kind: 'part', part: partName as PlanNotePart, key: partKey, quote, occurrence: occurrence as number | null, revision: latest.revision };
     } else {
       throw new Refusal(400, 'plan_invalid', 'research about.kind must be "card" or "part"');
     }
@@ -928,6 +949,7 @@ function researchRoute(entry: MockPlan, res: ServerResponse, part: string, key: 
     return;
   }
   if (action === 'sort') {
+    onlyKeys(body, ['how'], 'sort');
     if (latest === null) throw new Refusal(409, 'blueprint_changed', 'this plan has no Blueprint to sort against');
     const run = entry.research.find((candidate) => candidate.id === key);
     if (run === undefined) throw new Refusal(404, 'research_not_found', `this plan has no Research "${key}"`);
@@ -1075,8 +1097,15 @@ async function handle(req: IncomingMessage, res: ServerResponse, url: URL): Prom
   const entry = plan(segments[0] ?? '');
   const [, part, key, action] = segments;
   if (method === 'GET' && part === undefined) {
-    json(res, 200, { plan: entry.record, blueprint: entry.blueprint, questions: viewQuestions(entry), marks: entry.marks, notes: entry.notes, unreadableNotes: entry.unreadableNotes ?? 0,
-      helpers: entry.helpers, unreadableHelpers: entry.unreadableHelpers ?? 0, research: entry.research, unreadableResearch: entry.unreadableResearch ?? 0, researchSearch });
+    const reader = url.searchParams.get('for');
+    if (reader !== null && reader !== 'planner') throw new Refusal(400, 'plan_invalid', '"for" names who reads the plan, and only "planner" is one: the planner\'s turn sends it');
+    const base = {
+      plan: entry.record, blueprint: entry.blueprint, questions: viewQuestions(entry), marks: entry.marks,
+      notes: reader === 'planner' ? entry.notes.filter((note) => note.status !== 'draft') : entry.notes,
+      unreadableNotes: entry.unreadableNotes ?? 0, unreadableHelpers: entry.unreadableHelpers ?? 0,
+      unreadableResearch: entry.unreadableResearch ?? 0, researchSearch,
+    };
+    json(res, 200, reader === 'planner' ? base : { ...base, helpers: entry.helpers, research: entry.research });
     return;
   }
   if (method === 'GET' && part === 'blueprint' && key !== undefined && action === undefined) {
@@ -1119,6 +1148,18 @@ async function handle(req: IncomingMessage, res: ServerResponse, url: URL): Prom
   }
   if (part === 'archive') {
     entry.record = { ...entry.record, status: 'archived', updatedAt: now() };
+    for (const run of entry.research.filter((candidate) => candidate.running)) {
+      updateResearchRun(entry, run.id, (candidate) => ({
+        ...candidate, state: 'stopped', detail: 'the plan was archived', queries: candidate.search ? ['shared list app pricing'] : [], endedAt: now(), running: false,
+      }));
+    }
+    for (const run of entry.helpers.filter((candidate) => candidate.running)) {
+      for (const reader of run.readers) {
+        if (reader.endedAt !== null) continue;
+        setReader(entry, run.id, reader.reader, ['waiting', 'reading'], { state: 'stopped', waits: null, detail: 'the plan was archived', endedAt: now() });
+      }
+    }
+    touch(entry);
     emit(entry, { type: 'plan' });
     json(res, 200, { plan: entry.record });
     return;
@@ -1169,6 +1210,19 @@ async function handle(req: IncomingMessage, res: ServerResponse, url: URL): Prom
     touch(entry);
     emit(entry, { type: 'plan' });
     json(res, 200, { mark });
+    return;
+  }
+  if (part === 'questions' && key !== undefined && action === 'withdraw') {
+    planning(entry);
+    const index = entry.questions.findIndex((question) => question.key === key);
+    const question = entry.questions[index];
+    if (question === undefined) throw new Refusal(404, 'question_not_found', `no card "${key}" in this plan`);
+    if (question.status === 'answered') throw new Refusal(409, 'question_answered', `question "${key}" is already answered; work from the answer`);
+    const next: PlanQuestionJson = question.status === 'withdrawn' ? question : { ...question, status: 'withdrawn', parkedAt: null };
+    entry.questions[index] = next;
+    touch(entry);
+    emit(entry, { type: 'plan' });
+    json(res, 200, { question: next });
     return;
   }
   if (part === 'questions' && key !== undefined && (action === 'answer' || action === 'park')) {

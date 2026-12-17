@@ -428,6 +428,56 @@ describe('the mock planner (#693)', () => {
     expect((await view()).research[2]?.state).toBe('stopped');
   });
 
+  it('ends Research on archive, refuses strict bodies, leaves the runs out of the planner read, and takes a card back', async () => {
+    const planId = await startPlan();
+    await call('POST', `/api/plans/${planId}/messages`, { text: 'A household app that knows what is in the pantry.' });
+    await expect.poll(async () => (await call<Conversation>('GET', `/api/plans/${planId}/messages`)).turn.state, { timeout: 5_000 }).toBe('idle');
+    interface View { readonly helpers: readonly unknown[]; readonly research: readonly PlanResearchRunJson[]; readonly notes: readonly { readonly status: string }[]; readonly questions: readonly { readonly key: string; readonly card: { readonly question: string } }[] }
+    const view = (): Promise<View> => call<View>('GET', `/api/plans/${planId}`);
+    const refuse = async (method: 'GET' | 'POST', path: string, body?: unknown): Promise<[number, string]> => {
+      const response = await fetch(`${base}${path}`, {
+        method, headers: { authorization: `Bearer ${TOKEN}`, ...(body === undefined ? {} : { 'content-type': 'application/json' }) },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      });
+      const answer = await response.json() as { error?: string };
+      return [response.status, answer.error ?? ''];
+    };
+    const question = (await view()).questions.find((card) => card.key === 'data-storage')!.card.question;
+    const about = { kind: 'card', key: 'data-storage', question };
+    expect(await refuse('POST', `/api/plans/${planId}/research`, { question: 'Q?', about, extra: true })).toEqual([400, 'plan_invalid']);
+    expect(await refuse('POST', `/api/plans/${planId}/research`, { question: 'Q?', about: { ...about, extra: true } })).toEqual([400, 'plan_invalid']);
+    expect(await refuse('POST', `/api/plans/${planId}/research`, { question: 'Q?', about: { kind: 'part', part: 'section', key: 'what', quote: 'not there', occurrence: 1, revision: 1 } })).toEqual([400, 'plan_invalid']);
+    // Planner read leaves runs and the tray out; another reader is refused.
+    const draft = await call('POST', `/api/plans/${planId}/notes`, { text: 'A note.', on: { part: 'section', key: 'what', quote: null, occurrence: null, revision: 1 } });
+    expect(draft).toMatchObject({ note: { status: 'draft' } });
+    await call('POST', '/__plan-research-hold');
+    const q1 = await call<{ run: PlanResearchRunJson }>('POST', `/api/plans/${planId}/research`, { question: 'What do shared lists cost?', about });
+    expect(q1.run.id).toBe('Q1');
+    const planner = await call<Record<string, unknown>>('GET', `/api/plans/${planId}?for=planner`);
+    expect(['research' in planner, 'helpers' in planner, (planner['notes'] as unknown[]).length]).toEqual([false, false, 0]);
+    expect(await refuse('GET', `/api/plans/${planId}?for=other`)).toEqual([400, 'plan_invalid']);
+    expect(await refuse('POST', `/api/plans/${planId}/helpers/Q1/anything`, { x: 1 })).toEqual([404, 'not_found']);
+    expect(await refuse('POST', `/api/plans/${planId}/helpers/Q1/stop`, { x: 1 })).toEqual([400, 'plan_invalid']);
+    await call('POST', `/api/plans/${planId}/helpers/Q1/stop`);
+    await expect.poll(async () => (await view()).research[0]?.state, { timeout: 5_000 }).toBe('stopped');
+    await call('POST', '/__plan-research-release');
+    const q2 = await call<{ run: PlanResearchRunJson }>('POST', `/api/plans/${planId}/research`, { question: 'What do shared lists cost?', about });
+    await expect.poll(async () => (await view()).research[1]?.state, { timeout: 5_000 }).toBe('done');
+    expect(await refuse('POST', `/api/plans/${planId}/research/${q2.run.id}/sort`, { how: 'dropped', extra: true })).toEqual([400, 'plan_invalid']);
+    expect((await call<{ run: PlanResearchRunJson }>('POST', `/api/plans/${planId}/research/${q2.run.id}/sort`, { how: 'dropped' })).run.sorted).toMatchObject({ how: 'dropped' });
+    // A card taken back cannot be researched; a running run ends on archive, saying why.
+    const withdrawn = await call<{ question: { status: string } }>('POST', `/api/plans/${planId}/questions/sign-in/withdraw`);
+    expect(withdrawn.question.status).toBe('withdrawn');
+    const signIn = (await view()).questions.find((card) => card.key === 'sign-in')!;
+    expect(await refuse('POST', `/api/plans/${planId}/research`, { question: 'How do they sign in?', about: { kind: 'card', key: 'sign-in', question: signIn.card.question } })).toEqual([409, 'question_withdrawn']);
+    await call('POST', '/__plan-research-hold');
+    const q3 = await call<{ run: PlanResearchRunJson }>('POST', `/api/plans/${planId}/research`, { question: 'What do shared lists cost?', about });
+    await expect.poll(async () => (await view()).research[2]?.pages.length).toBe(2);
+    await call('POST', `/api/plans/${planId}/archive`);
+    expect((await view()).research[2]).toMatchObject({ id: q3.run.id, state: 'stopped', detail: 'the plan was archived', running: false });
+    await call('POST', '/__plan-research-release');
+  });
+
   it('refuses a plan name with nothing visible, as GC does', async () => {
     for (const name of ['\u200b', '\u2060', '\u0301', '\u200d\u200b', '\u3164', '\u115f\u1160', '\uffa0 \u2800', '\u034f']) {
       const response = await fetch(`${base}/api/plans`, {

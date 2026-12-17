@@ -38,6 +38,7 @@
 .plan-research__end,
 .plan-research__unreadable {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 8px;
   padding: 10px 12px;
   border: var(--outline-thin);
@@ -70,7 +71,8 @@
 
 .plan-research__input { width: 100%; box-sizing: border-box; font-size: 14px; }
 
-.plan-research__hints { display: grid; gap: 4px; }
+.plan-research__ask > * { min-width: 0; }
+.plan-research__hints { display: grid; gap: 4px; min-width: 0; }
 .plan-research__hint {
   margin: 0;
   padding: 6px 9px;
@@ -78,12 +80,16 @@
   background: var(--soft);
   font-size: 13px;
   font-weight: 600;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 .plan-research__hint--address { border-left-color: var(--work); }
 
-.plan-research__problem { margin: 0; font-size: 13px; font-weight: 700; color: var(--band-needs-you-ink); }
-.plan-research__count { margin: 0; font-size: 12px; color: var(--muted); }
-.plan-research__fine { color: var(--muted); font-size: 13px; }
+.plan-research__problem { margin: 0; font-size: 13px; font-weight: 700; color: var(--band-needs-you-ink); min-width: 0; overflow-wrap: anywhere; }
+.plan-research__count { margin: 0; font-size: 12px; color: var(--muted); min-width: 0; overflow-wrap: anywhere; }
+.plan-research__fine { color: var(--muted); font-size: 13px; min-width: 0; overflow-wrap: anywhere; }
+.plan-research__goes, .plan-research__label { min-width: 0; overflow-wrap: anywhere; }
+.plan-research__input { min-width: 0; }
 
 .plan-research__acts {
   display: flex;

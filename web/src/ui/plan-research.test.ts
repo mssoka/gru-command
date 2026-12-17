@@ -324,6 +324,19 @@ describe('plan research: a result easy to judge', () => {
     expect(text('.plan-research__end')).toContain('2 dropped');
   });
 
+  it('shows a finished result on an archived plan read-only, with what it found and no Send or Drop', () => {
+    const act = actions();
+    const panel = mount(viewOf(act, [run({ state: 'done', running: false, endedAt: 't', result: result() })], { plan: record('archived') }));
+    expect(text('.plan-research__answer')).toBe('A shared list for two phones is usually free.');
+    expect(document.querySelector('.plan-research__result')).not.toBeNull();
+    expect(text('.plan-research__room')).toBe('This plan is archived: nothing changes now.');
+    expect(document.querySelector('.plan-research__send')).toBeNull();
+    expect(document.querySelector('.plan-research__drop')).toBeNull();
+    expect(document.querySelectorAll('.plan-research__fact')).toHaveLength(2);
+    panel.update(viewOf(act, [run({ state: 'done', running: false, endedAt: 't', result: result() })], { plan: record('archived') }));
+    expect(document.querySelector('.plan-research__result')).not.toBeNull();
+  });
+
   it('keeps an unreadable line when a result cannot be read, and holds a write\'s buttons without disabling them', () => {
     const act = actions();
     mount(viewOf(act, [], { unreadableResearch: 1 }));

@@ -135,13 +135,23 @@ export function arrivedWords(run: PlanResearchRun, open = true): string {
   return troubleWords(run, open) ?? 'Research stopped.';
 }
 
+/** A provider's limit detail without the wire's technical tail (HTTP/JSON
+ * codes, underscore identifiers): only what tells the owner when it resets. */
+export function cleanLimitDetail(detail: string | null): string | null {
+  if (detail === null) return null;
+  let words = detail.replace(/\s*\(\s*HTTP\b[\s\S]*$/iu, '').trim();
+  words = words.split(/\s+/u).filter((word) => !/^\w+_\w+$/u.test(word)).join(' ');
+  return words === '' ? null : words;
+}
+
 /** What a run that did not finish says, in plain words with what to do;
  * null for one that finished or that the owner stopped with nothing to add. */
 export function troubleWords(run: PlanResearchRun, open: boolean): string | null {
   const again = open ? ' Research it again when you are ready.' : '';
+  const detail = cleanLimitDetail(run.detail);
   switch (run.state) {
     case 'limit':
-      return `Research stopped at a usage limit${run.detail === null ? '' : ` (${run.detail})`}.${open ? ' Research it again once the limit resets.' : ''}`;
+      return `Research stopped at a usage limit${detail === null ? '' : ` (${detail})`}.${open ? ' Research it again once the limit resets.' : ''}`;
     case 'timeout':
       return `Research ran out of time: ${run.detail ?? 'it did not send its answer in time'}.${again}`;
     case 'failed':

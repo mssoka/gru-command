@@ -54,6 +54,14 @@ describe('plan research: the look', () => {
     expect(declared('.plan-research__card', still)).toContain('transition: none !important');
   });
 
+  it('keeps a long hint from widening the ask past a phone', () => {
+    expect(declared('.plan-research__ask')).toContain('grid-template-columns: minmax(0, 1fr)');
+    for (const selector of ['.plan-research__hint', '.plan-research__fine', '.plan-research__count']) {
+      expect(declared(selector)).toContain('overflow-wrap: anywhere');
+      expect(declared(selector)).toContain('min-width: 0');
+    }
+  });
+
   it('makes every control 44px tall at a phone\'s width, holds a write\'s buttons without hiding them, and keeps the card clear of the bar on top', () => {
     const phone = '@media (max-width: 560px)';
     for (const selector of ['.plan-research__stop', '.plan-research__acts .pp-btn', '.plan-research__away']) {
