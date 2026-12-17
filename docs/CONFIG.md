@@ -631,7 +631,7 @@ default = "default"
 # optional. A [game_dev.profiles.<name>] table replaces the built-in profile of that name or adds a new one.
 # Built-ins: designer (claude-code/fable), engineer (claude-code/opus), reviewer
 # (claude-code/opus, the default game review lens model), quick (claude-code/sonnet).
-# Decision provider profiles are unrelated: [decisions.providers.<name>] and [decisions.surfaces].
+# Decision provider profiles are unrelated: decisions.providers.<name> and decisions.surfaces (see below).
 # For example, these are the built-in designer values (an explicit thinking_level of "default"
 # is the same as leaving it out); uncomment to pin them or edit them:
 # [game_dev.profiles.designer]
