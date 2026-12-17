@@ -36,6 +36,9 @@ function mountBoardDom(): void {
 }
 
 const minutesAgo = (minutes: number): string => new Date(Date.now() - minutes * 60_000).toISOString();
+/** One fixed observation time for the PR cards: equal timestamps make the
+ * owner band's tie-break (actionId) deterministic. */
+const CHECKED_AT = '2026-01-01T00:00:00.000Z';
 
 function plan(id: string, overrides: Partial<PlanBoardView> = {}): PlanBoardView {
   return {
@@ -190,7 +193,7 @@ describe('the PLANS band', () => {
     const view = new BoardView(() => {});
     const pr = (jobId: string, plan?: { readonly id: string; readonly name: string } | null): NonNullable<BoardSnapshot['ownerPrs']>[number] => ({
       id: `owner-pr:${jobId}`, jobId, jobTitle: 'Live updates', repo: 'pantry', prUrl: `https://github.com/acme/pantry/pull/${jobId.length}`,
-      sha: 'aaaa1111bbbb2222', checkedAt: minutesAgo(2), provider: 'github', ...(plan === undefined ? {} : { plan }),
+      sha: 'aaaa1111bbbb2222', checkedAt: CHECKED_AT, provider: 'github', ...(plan === undefined ? {} : { plan }),
     });
     const prs = [pr('job-a-home', { id: 'plan-home', name: 'Pantry Pal' }), pr('job-b-work', { id: 'plan-work', name: 'Pantry Pal at work' }), pr('job-c-bare'), pr('job-d-null', null)];
     const sent = { ...snapshot([plan('plan-home', { name: 'Pantry Pal' }), plan('plan-work', { name: 'Pantry Pal at work' })]), ownerPrs: prs };
