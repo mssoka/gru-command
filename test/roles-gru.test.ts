@@ -76,6 +76,9 @@ describe('gru role definition', () => {
     // Gru names the option it recommends (the card marks it), as an
     // optional field, and knows the two cases where it must not.
     expect(prompt).toContain('"recommendedOption": "<optional: the id of the option you recommend>"');
+    expect(prompt).toContain('"link": "<optional:');
+    expect(prompt).toContain('For a merge question');
+    expect(prompt).toContain('Opening the link only opens');
     expect(prompt).toContain('name it in `recommendedOption` by its `id`');
     expect(prompt).toContain('refuses a no-preference card that marks one');
     expect(prompt).toContain('Options you attach later to a discussion card carry no mark of');

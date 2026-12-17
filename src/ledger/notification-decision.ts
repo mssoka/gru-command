@@ -1,3 +1,5 @@
+import { hasVisibleCharacters } from '../notifications/owner-language.js';
+
 /**
  * Typed owner-decision metadata (owner release 2026-10-11).
  *
@@ -39,6 +41,18 @@ export interface NotificationDecisionOption {
   readonly consequence: string;
 }
 
+/** Maximum length of the plain label naming a decision link (#691). */
+export const OWNER_DECISION_LINK_LABEL_MAX = 120;
+
+/** An optional provider page on a question card (#691): an https-only URL
+ * (no credentials, no alternate port — the same rule as ownerPrs) plus a
+ * short plain label that names it to the owner. Opening it only opens the
+ * provider page; a link click is never a merge and records nothing. */
+export interface NotificationDecisionLink {
+  readonly url: string;
+  readonly label: string;
+}
+
 export interface NotificationDecision {
   /** The precise question the owner is answering (one line). */
   readonly question: string;
@@ -56,6 +70,10 @@ export interface NotificationDecision {
    * written by an older build have none. It is stated by the producer and
    * never inferred from the recommendation's prose. */
   readonly recommendedOption?: string;
+  /** Optional https-only provider link on a question card (#691), shown as
+   * the same OPEN PR ↗ action the ready row uses. Absent on decisions that
+   * need no external page and on rows written by an older build. */
+  readonly link?: NotificationDecisionLink;
   /** What happens if the owner does nothing (issue #570). Required by the
    * write boundary — there is no automatic default, so a producer states the
    * real consequence (OWNER_NOTHING_DEFAULT when nothing changes) — and
@@ -127,6 +145,10 @@ export function producerWithdrawable(kind: string): boolean {
 
 const OPTION_ID = /^[a-z0-9][a-z0-9-]{0,63}$/;
 
+/** Code points that draw as nothing (neither control nor ordinary combining
+ * marks): refused anywhere inside a short link label. */
+const DRAWN_AS_NOTHING = new Set([0x034f, 0x115f, 0x1160, 0x2800, 0x3164, 0xffa0]);
+
 /** Reject C0 controls (except tab/LF) and DEL without a raw control range
  * literal in the source. */
 function hasControlChars(value: string): boolean {
@@ -193,6 +215,86 @@ export function parseDecisionOptions(value: unknown): readonly NotificationDecis
   return options;
 }
 
+/** ASCII controls/whitespace and Unicode whitespace make a URL ambiguous
+ * (WHATWG URL parsing silently strips tab/newline), so the raw link URL
+ * refuses them rather than storing a different spelling. */
+function hasWhitespaceOrControl(value: string): boolean {
+  for (const char of value) {
+    const code = char.codePointAt(0) ?? 0;
+    if (code <= 0x20 || (code >= 0x7f && code <= 0x9f) || /\s/u.test(char)) return true;
+  }
+  return false;
+}
+
+/** The URL rule shared by owner projection links: https only, no
+ * credentials, no alternate port, and no whitespace/control characters
+ * (the browser's isHttpsUrlOrNull plus the clean-URL guard). */
+export function isSafeOwnerLinkUrl(url: string): boolean {
+  if (hasWhitespaceOrControl(url)) return false;
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === 'https:' && parsed.username === '' && parsed.password === '' && parsed.port === '';
+  } catch {
+    return false;
+  }
+}
+
+/** A short plain label may not hide or reorder text: controls (including
+ * tab and line breaks), Unicode format characters (zero-width, bidi, soft
+ * hyphen), line/paragraph separators and drawn-as-nothing code points are
+ * all refused. Mirrored by the browser's isDecisionLinkLabel so a 201 can
+ * never poison the board snapshot. */
+function hasForbiddenLinkLabelChars(value: string): boolean {
+  for (const char of value) {
+    const code = char.codePointAt(0) ?? 0;
+    if (code <= 0x1f || (code >= 0x7f && code <= 0x9f)) return true;
+    if (code === 0x2028 || code === 0x2029) return true;
+    if ((code >= 0x202a && code <= 0x202e) || (code >= 0x2066 && code <= 0x2069)) return true;
+    if (/\p{Cf}/u.test(char) || DRAWN_AS_NOTHING.has(code)) return true;
+  }
+  return false;
+}
+
+function parseDecisionLink(value: unknown): NotificationDecisionLink | null {
+  if (value === undefined || value === null) return null;
+  if (typeof value !== 'object' || Array.isArray(value)) {
+    throw new Error('decision.link must be an object with url and label');
+  }
+  const raw = value as Record<string, unknown>;
+  const urlRaw = raw['url'];
+  if (typeof urlRaw !== 'string') throw new Error('decision.link.url must be a string');
+  if (urlRaw.trim() === '') throw new Error('decision.link.url must not be blank');
+  if (hasWhitespaceOrControl(urlRaw)) {
+    throw new Error('decision.link.url must not contain whitespace or control characters');
+  }
+  const url = urlRaw;
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    throw new Error(`decision.link.url "${url}" must be an absolute https URL`);
+  }
+  if (parsed.protocol !== 'https:') {
+    throw new Error(`decision.link.url "${url}" must use https (got ${parsed.protocol})`);
+  }
+  if (parsed.username !== '' || parsed.password !== '') {
+    throw new Error(`decision.link.url "${url}" must not include credentials`);
+  }
+  if (parsed.port !== '') {
+    throw new Error(`decision.link.url "${url}" must not use an alternate port (got ${parsed.port})`);
+  }
+  const labelRaw = raw['label'];
+  if (typeof labelRaw !== 'string') throw new Error('decision.link.label must be a string');
+  if (hasForbiddenLinkLabelChars(labelRaw)) {
+    throw new Error('decision.link.label must not contain control or invisible characters');
+  }
+  const label = boundedString(labelRaw, 'decision.link.label', OWNER_DECISION_LINK_LABEL_MAX);
+  if (!hasVisibleCharacters(label)) {
+    throw new Error('decision.link.label must contain visible characters');
+  }
+  return { url, label };
+}
+
 export function parseNotificationDecision(value: unknown): NotificationDecision {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) {
     throw new Error('decision must be an object');
@@ -238,6 +340,7 @@ export function parseNotificationDecision(value: unknown): NotificationDecision 
       throw new Error('decision.recommendedOption needs decision.recommendation: a marked choice states its reason');
     }
   }
+  const link = parseDecisionLink(raw['link']);
   return {
     question,
     context,
@@ -248,6 +351,7 @@ export function parseNotificationDecision(value: unknown): NotificationDecision 
     whyNotDelegable,
     options,
     discussion,
+    ...(link !== null ? { link } : {}),
   };
 }
 
@@ -257,9 +361,26 @@ export function parseNotificationDecision(value: unknown): NotificationDecision 
 export function parseStoredNotificationDecision(json: string | null): NotificationDecision | null {
   if (json === null || json.trim() === '') return null;
   try {
-    return parseNotificationDecision(withoutDanglingMark(JSON.parse(json)));
+    return parseNotificationDecision(withoutDanglingLink(withoutDanglingMark(JSON.parse(json))));
   } catch {
     return null;
+  }
+}
+
+/** Read side only, like the dangling mark: a stored link the boundary
+ * would refuse renders no link rather than costing the owner the whole
+ * question. The write boundary still refuses such a link loudly. */
+function withoutDanglingLink(raw: unknown): unknown {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return raw;
+  const record = raw as Record<string, unknown>;
+  if (record['link'] === undefined || record['link'] === null) return raw;
+  try {
+    parseDecisionLink(record['link']);
+    return raw;
+  } catch {
+    const { link: _refusedLink, ...rest } = record;
+    void _refusedLink;
+    return rest;
   }
 }
 
