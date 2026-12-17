@@ -383,6 +383,14 @@ export function approvalEffect(facts: BuildFacts, ticked: ReadonlySet<string>, c
     const one = started.length === 1;
     return refuse(`${titles(started)} ${one ? 'has' : 'have'} started, so ${one ? 'it is' : 'each is'} built as the version you approved: untick ${one ? 'it' : 'them'}.`, started);
   }
+  // A heist the page can't tick now: never asked for, but said why, as on
+  // its card ("Charlie part: Waits for Alpha part, which is built as
+  // version 1 reads it.").
+  const blocked = blockedTicks(facts);
+  const cannot = (key: string): string | null => {
+    const why = blocked.get(key) ?? (tickKind(facts, key) === null ? startedWords(facts, key) : null);
+    return why === null ? null : `${byKey.get(key)!.title}: ${why}`;
+  };
   // What moves: queued work waiting on work that goes again, or on a
   // dropped heist's work this approval cancels, near or far.
   const moved = new Set<string>();
@@ -394,7 +402,11 @@ export function approvalEffect(facts: BuildFacts, ticked: ReadonlySet<string>, c
       if (!standsApproved(facts, mover)) {
         const name = byKey.get(mover)!.title;
         const on = byKey.get(key)?.title ?? facts.dropped.find((heist) => heist.key === key)!.title;
-        return refuse(`${name} waits on ${on}, which this approval ${cancelled ? 'cancels' : 'hands over again'}: tick ${name} too, so it waits on what the plan says now.`, [mover]);
+        const verb = cancelled ? 'cancels' : 'hands over again';
+        const why = cannot(mover);
+        return refuse(why === null
+          ? `${name} waits on ${on}, which this approval ${verb}: tick ${name} too, so it waits on what the plan says now.`
+          : `${name} waits on ${on}, which this approval ${verb}, so ${name} has to go again too, and it can't yet. ${why}`, [mover]);
       }
       moved.add(mover);
     }
@@ -404,6 +416,8 @@ export function approvalEffect(facts: BuildFacts, ticked: ReadonlySet<string>, c
     const missing = byKey.get(key)!.after.filter((before) => !going.has(before) && !standsApproved(facts, before));
     if (missing.length === 0) continue;
     const names = titles(missing);
+    const stuck = missing.find((before) => cannot(before) !== null);
+    if (stuck !== undefined) return refuse(`${byKey.get(key)!.title} waits on ${names}, and ${byKey.get(stuck)!.title} can't go yet. ${cannot(stuck)!}`, missing);
     return refuse(`${byKey.get(key)!.title} waits on ${names}: tick ${names} too, or approve ${missing.length === 1 ? 'it' : 'them'} first.`, missing);
   }
   if (going.size === 0 && !copy && cancels.length === 0) {
