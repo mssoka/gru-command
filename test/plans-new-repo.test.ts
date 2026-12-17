@@ -841,6 +841,7 @@ async function approvalFixture(document: Record<string, unknown> = pantryPalNewR
       sendNotes: () => { throw new Error('no planner in this test'); },
       retry: () => { throw new Error('no planner in this test'); },
       turnOf: () => ({ state: 'idle', partial: '' }),
+      busy: () => null,
       subscribe: () => () => {},
     },
     build,

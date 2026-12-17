@@ -22,12 +22,12 @@ import {
   type FilmStep,
   type PlanFilmEvent,
 } from '../src/plans/film.js';
-import { createPlanFilmRunner, type PlanFilms } from '../src/plans/film-runner.js';
+import { createPlanFilmRunner, FILM_IMAGES_MAX_BYTES, type PlanFilms } from '../src/plans/film-runner.js';
 import { planKey, planPicturesDir, plansRoot, readPictureFile, writePictureFile } from '../src/plans/picture-store.js';
 import { createPlanServer } from '../src/plans/server.js';
 import { checkResearch, readPlanResearch, RESEARCH_FETCH_TOOL, RESEARCH_SUBMIT_TOOL, type ResearchPage } from '../src/plans/research.js';
 import { RESEARCH_SYSTEM_PROMPT, researchPrompt, researchSubmitTool } from '../src/plans/helpers.js';
-import { CaptureCapError, CaptureToolError, ShotStepError, type WebCaptureDriver, type WebShotRequest } from '../src/media/web-adapter.js';
+import { CaptureCapError, CaptureToolError, ShotStepError, type CliRunner, type WebCaptureDriver, type WebShotRequest } from '../src/media/web-adapter.js';
 import { minimalPng, minimalWebm } from './helpers/images.js';
 
 /**
@@ -96,7 +96,7 @@ function hangingDriver(): FakeDriver {
   }));
 }
 
-function runnerFixture(options: { readonly ms?: number; readonly bytesMax?: number; readonly driver?: FakeDriver } = {}) {
+function runnerFixture(options: { readonly ms?: number; readonly bytesMax?: number; readonly driver?: FakeDriver; readonly defaultDriver?: { readonly runCli: CliRunner; readonly baseEnv: () => NodeJS.ProcessEnv } } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'gru-plans-film-'));
   const data = join(dir, 'data');
   mkdirSync(data, { recursive: true });
@@ -104,7 +104,8 @@ function runnerFixture(options: { readonly ms?: number; readonly bytesMax?: numb
   const ledger = new LedgerApi(db.handle, { bus: new EventBus() });
   const driver = options.driver ?? new FakeDriver();
   const films: PlanFilms = createPlanFilmRunner({
-    ledger, dataDir: data, driver, now: () => AT,
+    ledger, dataDir: data, now: () => AT,
+    ...(options.defaultDriver === undefined ? { driver } : { runCli: options.defaultDriver.runCli, baseEnv: options.defaultDriver.baseEnv }),
     ...(options.ms === undefined ? {} : { ms: options.ms }),
     ...(options.bytesMax === undefined ? {} : { bytesMax: options.bytesMax }),
   });
@@ -139,7 +140,10 @@ describe('Research filming model (#722)', () => {
     expect(filmAddressCheck('ftp://example.test/')).toMatchObject({ ok: false, problem: expect.stringContaining('http and https') });
     expect(filmAddressCheck('https://user:pass@example.test/')).toMatchObject({ ok: false, problem: expect.stringContaining('user name or password') });
     expect(filmAddressCheck('http://example.test/a b')).toMatchObject({ ok: false });
-    expect(filmAddressCheck(`http://example.test/${'a'.repeat(500)}`)).toMatchObject({ ok: false });
+    expect(filmAddressCheck(`http://example.test/${'a'.repeat(500)}`)).toMatchObject({ ok: false, problem: expect.stringContaining('keep it to 500') });
+    const longUnicode = `https://example.test/${'é'.repeat(200)}`;
+    expect([...longUnicode].length).toBeLessThanOrEqual(500);
+    expect(filmAddressCheck(longUnicode)).toMatchObject({ ok: false, problem: expect.stringContaining('once written out') });
     expect(filmAddressCheck('https://www.pantryapps.example/pricing')).toMatchObject({ ok: true, url: 'https://www.pantryapps.example/pricing', site: 'pantryapps.example' });
     expect(filmAddressCheck('http://[::1]:8080/a')).toMatchObject({ ok: true, site: '[::1]' });
     expect(isLocalAddress('http://localhost:3000/x')).toBe(true);
@@ -202,6 +206,24 @@ describe('Research filming model (#722)', () => {
     if (!badSteps.ok) expect(badSteps.problems).toContain('shot_list.steps[0] must be an open step: a shot starts on the confirmed address');
     const extra = checkResearch({ ...good, shot_list: { url: SOURCE.url, steps: STEPS, kind: 'clip' } }, pages);
     expect(extra.ok).toBe(false);
+    // A page URL fetch_page allowed (up to 2000 characters) but film cannot
+    // take is refused by name at submit, never written into an unreadable run.
+    const longAsciiUrl = `https://long.test/${'a'.repeat(560)}`;
+    const longAsciiPage: ResearchPage = { asked: longAsciiUrl, url: longAsciiUrl, site: 'long.test', title: null, text: 'A long page.' };
+    const longAsciiCheck = checkResearch({
+      found: 'enough', answer: 'Long.', facts: [{ says: 'Long.', quote: 'A long page.', url: longAsciiUrl }],
+      shot_list: { url: longAsciiUrl, steps: STEPS },
+    }, [longAsciiPage]);
+    expect(longAsciiCheck.ok).toBe(false);
+    if (!longAsciiCheck.ok) expect(longAsciiCheck.problems).toContainEqual(expect.stringMatching(/^shot_list\.url: .*cannot be filmed: .*keep it to 500/u));
+    const longUnicodeUrl = `https://long.test/${'é'.repeat(200)}`;
+    const longUnicodePage: ResearchPage = { asked: longUnicodeUrl, url: longUnicodeUrl, site: 'long.test', title: null, text: 'A long page.' };
+    const longUnicodeCheck = checkResearch({
+      found: 'enough', answer: 'Long.', facts: [{ says: 'Long.', quote: 'A long page.', url: longUnicodeUrl }],
+      shot_list: { url: longUnicodeUrl, steps: STEPS },
+    }, [longUnicodePage]);
+    expect(longUnicodeCheck.ok).toBe(false);
+    if (!longUnicodeCheck.ok) expect(longUnicodeCheck.problems).toContainEqual(expect.stringMatching(/^shot_list\.url: .*cannot be filmed: .*once written out/u));
     // The submission tool carries the shot list; no tool films or opens a browser.
     let sent: unknown = null;
     const tool = researchSubmitTool(pages, (result) => { sent = result; });
@@ -216,6 +238,7 @@ describe('Research filming model (#722)', () => {
     for (const search of [true, false]) {
       const prompt = researchPrompt({ question: 'What does it cost?', search });
       expect(prompt).toContain('shot_list (optional)');
+      expect(prompt).toContain('direction: "down", "up", "left", "right"');
       expect(prompt).toContain('you never run a browser or film anything yourself');
     }
   });
@@ -261,6 +284,7 @@ describe('Research filming model (#722)', () => {
     f.ledger.endPlanResearch(f.planId, noShot.id, { outcome: 'done', detail: null, queries: [], result: researchResult(false) }, AT);
     expect(errorCode(() => f.ledger.startPlanFilm(f.planId, noShot.id, { url: SOURCE.url, kind: 'stills' }, AT))).toBe('film_no_shot_list');
     expect(errorCode(() => f.ledger.startPlanFilm(f.planId, f.runId, { url: 'ftp://x.test', kind: 'stills' }, AT))).toBe('plan_invalid');
+    expect(errorCode(() => f.ledger.startPlanFilm(f.planId, f.runId, { url: `https://example.test/${'é'.repeat(200)}`, kind: 'stills' }, AT))).toBe('plan_invalid');
     expect(errorCode(() => f.ledger.startPlanFilm(f.planId, 'Q9', { url: SOURCE.url, kind: 'stills' }, AT))).toBe('research_not_found');
     const film = f.ledger.startPlanFilm(f.planId, f.runId, { url: SOURCE.url, kind: 'stills' }, AT);
     expect(film).toMatchObject({ id: 'F1', run: 'Q1', url: SOURCE.url, site: 'pantryapps.example', kind: 'stills', local: false, state: 'filming', running: true });
@@ -394,6 +418,46 @@ describe('Research filming with GC\'s camera (#722)', () => {
     }
   });
 
+  it('stops at the per-file 10 MB limit before reading the file, naming that limit', async () => {
+    const f = runnerFixture({ driver: new FakeDriver((request) => { writeFileSync(request.outFile, Buffer.alloc(FILM_IMAGES_MAX_BYTES + 1)); }) });
+    f.films.start(f.planId, f.runId, { url: SOURCE.url, kind: 'clip' });
+    await f.films.idle();
+    const view = f.ledger.getPlanView(f.planId);
+    expect(view.films?.[0]).toMatchObject({ state: 'size', pictures: [], running: false });
+    expect(view.films?.[0]?.detail).toContain('one picture or clip is at most 10 MB');
+    expect(view.pictures).toEqual([]);
+    const folder = planPicturesDir(f.data, f.planId);
+    expect(existsSync(folder) ? readdirSync(folder) : []).toEqual([]);
+  });
+
+  it('runs the default film driver with a minimal allowed environment and no secrets', async () => {
+    const calls: { readonly argv: readonly string[]; readonly env: NodeJS.ProcessEnv }[] = [];
+    const runCli: CliRunner = async (argv, options) => {
+      calls.push({ argv, env: options.env });
+      if (argv.includes('screenshot')) writeFileSync(argv[argv.length - 1]!, minimalPng());
+      if (argv.includes('network')) return { code: 0, stdout: JSON.stringify({ success: true, data: { requests: [] }, error: null }), stderr: '', error: null };
+      return { code: 0, stdout: '', stderr: '', error: null };
+    };
+    const f = runnerFixture({
+      defaultDriver: {
+        runCli,
+        baseEnv: () => ({
+          PATH: '/usr/bin', HOME: '/home/tester', LANG: 'en_US.UTF-8',
+          AWS_ACCESS_KEY_ID: 'aws', GITHUB_PAT: 'pat', DATABASE_URL: 'postgres://db', KUBECONFIG: 'kube', GRU_TOKEN: 'gru',
+          HTTPS_PROXY: 'http://proxy.test:8080', AGENT_BROWSER_PROFILE: 'Default', CUSTOM_FLAG: 'x',
+        }),
+      },
+    });
+    f.films.start(f.planId, f.runId, { url: SOURCE.url, kind: 'stills' });
+    await f.films.idle();
+    expect(f.ledger.getPlanView(f.planId).films?.[0]).toMatchObject({ state: 'done', pictures: ['film-f1-desktop@1', 'film-f1-phone@1'] });
+    expect(calls.length).toBeGreaterThan(0);
+    expect(calls.some((call) => call.argv.includes('--allowed-domains'))).toBe(false);
+    for (const call of calls) {
+      expect(call.env).toEqual({ PATH: '/usr/bin', HOME: '/home/tester', LANG: 'en_US.UTF-8', AGENT_BROWSER_DEFAULT_TIMEOUT: '15000' });
+    }
+  });
+
   it('stops a film run on Stop, archives and GC shutdown, keeping nothing partial', async () => {
     const stopped = runnerFixture({ driver: hangingDriver() });
     const film = stopped.films.start(stopped.planId, stopped.runId, { url: SOURCE.url, kind: 'stills' });
@@ -419,11 +483,13 @@ describe('Research filming with GC\'s camera (#722)', () => {
 describe('Research filming routes (#722)', () => {
   async function serverFixture(driver?: FakeDriver) {
     const f = runnerFixture(driver === undefined ? {} : { driver });
+    let busy: string | null = null;
     const planner = {
       say: () => { throw new Error('no planner in this test'); },
       sendNotes: () => { throw new Error('no planner in this test'); },
       retry: () => {},
       turnOf: () => ({ state: 'idle' as const, partial: '' }),
+      busy: () => busy,
       subscribe: () => () => {},
     };
     const plans = createPlanServer({
@@ -457,7 +523,7 @@ describe('Research filming routes (#722)', () => {
       });
       return { status: response.status, body: (await response.json()) as Record<string, unknown> };
     };
-    return { ...f, call };
+    return { ...f, call, setBusy: (id: string | null) => { busy = id; } };
   }
 
   it('films only after the owner presses Start, shows the film on the page, hides it from Margo\'s read, and lets Stop end it', async () => {
@@ -492,6 +558,33 @@ describe('Research filming routes (#722)', () => {
     expect(stopEnded).toMatchObject({ status: 409, body: { error: 'film_ended' } });
     const extra = await s.call('POST', `/api/plans/${s.planId}/films/F1/stop`, { extra: true });
     expect(extra).toMatchObject({ status: 400, body: { error: 'plan_invalid' } });
+  });
+
+  it('refuses film start and stop while Margo\'s planner turn runs, and the owner route works once she is done', async () => {
+    const s = await serverFixture(hangingDriver());
+    s.setBusy(s.planId);
+    const refusedStart = await s.call('POST', `/api/plans/${s.planId}/research/${s.runId}/film`, { url: SOURCE.url, kind: 'stills' });
+    expect(refusedStart).toMatchObject({ status: 409, body: { error: 'planner_working' } });
+    expect((refusedStart.body['detail'] as string)).toContain('Margo is working on Pantry Pal right now');
+    expect(s.driver.requests).toHaveLength(0);
+    s.setBusy('plan-other');
+    const refusedOther = await s.call('POST', `/api/plans/${s.planId}/research/${s.runId}/film`, { url: SOURCE.url, kind: 'stills' });
+    expect(refusedOther).toMatchObject({ status: 409, body: { error: 'planner_working' } });
+    expect((await s.call('GET', `/api/plans/${s.planId}`)).body['films']).toBeUndefined();
+    s.setBusy(null);
+    const started = await s.call('POST', `/api/plans/${s.planId}/research/${s.runId}/film`, { url: SOURCE.url, kind: 'stills' });
+    expect(started.status).toBe(202);
+    s.setBusy(s.planId);
+    const refusedStop = await s.call('POST', `/api/plans/${s.planId}/films/F1/stop`, {});
+    expect(refusedStop).toMatchObject({ status: 409, body: { error: 'planner_working' } });
+    const stillRunning = await s.call('GET', `/api/plans/${s.planId}`);
+    expect((stillRunning.body['films'] as { state: string }[])[0]?.state).toBe('filming');
+    s.setBusy(null);
+    const stopped = await s.call('POST', `/api/plans/${s.planId}/films/F1/stop`, {});
+    expect(stopped.status).toBe(200);
+    await s.films.idle();
+    const after = await s.call('GET', `/api/plans/${s.planId}`);
+    expect((after.body['films'] as { state: string }[])[0]?.state).toBe('stopped');
   });
 
   it('keeps a film\'s work off the plan\'s pictures until it ends, and Stop ends a running film', async () => {

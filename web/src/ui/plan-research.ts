@@ -31,6 +31,7 @@ import {
   researchRefusal,
   researchToSort,
   troubleWords,
+  unreadableFilmsWords,
   unreadableResearchWords,
   WITH_YOUR_NOTES,
   workingWords,
@@ -311,6 +312,8 @@ export class ResearchPanel {
     const nodes: HTMLElement[] = [];
     const lost = unreadableResearchWords(view.unreadableResearch);
     if (lost !== null) nodes.push(el('p', 'plan-research__unreadable', lost));
+    const lostFilms = unreadableFilmsWords(view.unreadableFilms ?? 0);
+    if (lostFilms !== null) nodes.push(el('p', 'plan-research__unreadable plan-research__unreadable--films', lostFilms));
     const asked = this.asking !== null && planning;
     if (asked) nodes.push(this.drawAsk(view, this.asking!));
     if (next !== undefined && !asked) {
@@ -341,6 +344,7 @@ export class ResearchPanel {
       if (!film.running || this.putAwayFilms.has(film.id) || film.run === next?.id) continue;
       nodes.push(this.drawFilm(view, film));
     }
+    if (this.filmStatus !== '') nodes.push(this.filmStatusLine());
     if (this.status !== '' && next === undefined && !asked) nodes.push(this.statusLine());
     for (const name of MOVING) {
       const was = this.stage.querySelector<HTMLElement>(`.${name}`);
@@ -554,6 +558,7 @@ export class ResearchPanel {
               returnFocus: () => { this.stage.querySelector<HTMLElement>(`.plan-research__filmbtn[data-focus="film:${CSS.escape(run.id)}"]`)?.focus({ preventScroll: true }); },
             };
             this.filmProblem = '';
+            this.filmStatus = '';
             this.status = '';
             this.draw();
             this.revealTop(this.stage.querySelector<HTMLElement>('.plan-research__filmconfirm'));
@@ -668,7 +673,7 @@ export class ResearchPanel {
       row.append(radio, el('span', '', choice.text));
       kinds.append(row);
     }
-    const fine = el('p', 'plan-research__fine', 'GC films it in its own browser, with no sign-in and no stored cookies. It stops at 2 minutes, 50 MB or 12 page loads, and keeps nothing if it stops.');
+    const fine = el('p', 'plan-research__fine', 'GC films it in its own browser, with no sign-in and no stored cookies. It stops at 2 minutes, 50 MB or 12 page loads (one picture or clip at most 10 MB), and keeps nothing if it stops.');
     const problem = el('p', 'plan-research__filmproblem');
     problem.setAttribute('role', 'alert');
     const acts = el('div', 'plan-research__acts');
@@ -730,6 +735,7 @@ export class ResearchPanel {
         this.busy = null;
         this.confirming = null;
         this.filmProblem = '';
+        this.filmStatus = '';
         this.draw();
         this.say('Filming started.');
       }, (error: unknown) => {
@@ -757,6 +763,7 @@ export class ResearchPanel {
         if (stopping || this.busy !== null) return;
         const epoch = this.epoch;
         this.busy = 'stop-film';
+        this.filmStatus = '';
         this.draw();
         void view.actions.stopFilm(film.id).then(() => {
           if (epoch !== this.epoch) return;
@@ -846,6 +853,12 @@ export class ResearchPanel {
 
   private statusLine(): HTMLElement {
     const said = el('p', 'plan-research__status', this.status);
+    said.setAttribute('role', 'alert');
+    return said;
+  }
+
+  private filmStatusLine(): HTMLElement {
+    const said = el('p', 'plan-research__filmstatus', this.filmStatus);
     said.setAttribute('role', 'alert');
     return said;
   }

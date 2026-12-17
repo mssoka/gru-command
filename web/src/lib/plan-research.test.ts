@@ -20,6 +20,7 @@ import {
   filmWorkingWords,
   researchRefusal,
   researchToSort,
+  unreadableFilmsWords,
   selectionResearchQuestion,
   troubleWords,
   unreadableResearchWords,
@@ -183,10 +184,16 @@ describe('plan research: a run, a result and a refusal in words', () => {
     expect(filmTroubleWords({ ...base, state: 'stopped', detail: 'the plan was archived', running: false }, false)).toBe('Filming stopped: the plan was archived. Nothing was kept.');
     expect(filmTroubleWords({ ...base, state: 'time', running: false })).toContain('after 2 minutes. Nothing was kept.');
     expect(filmTroubleWords({ ...base, state: 'size', running: false })).toContain('50 MB cap');
+    const perFile = filmTroubleWords({ ...base, state: 'size', detail: 'the clip is 10,000,001 bytes; one picture or clip is at most 10 MB', running: false });
+    expect(perFile).toBe('Filming stopped at the size cap: the clip is 10,000,001 bytes; one picture or clip is at most 10 MB. Nothing was kept. Try again when you are ready.');
+    expect(perFile).not.toContain('50 MB cap');
     expect(filmTroubleWords({ ...base, state: 'pages', running: false })).toContain('12-page cap');
     expect(filmTroubleWords({ ...base, state: 'step', detail: 'shot "F1" step 2 failed', running: false })).toContain('Filming stopped at a step: shot "F1" step 2 failed. Nothing was kept.');
     expect(filmTroubleWords({ ...base, state: 'tool', detail: 'agent-browser is not installed', running: false })).toContain('GC could not film this page: agent-browser is not installed. Nothing was kept.');
     expect(filmTroubleWords({ ...base, state: 'failed', detail: 'disk full', running: false })).toContain('GC could not keep the pictures: disk full. Nothing was kept.');
+    expect([unreadableFilmsWords(0), unreadableFilmsWords(1), unreadableFilmsWords(2)]).toEqual([
+      null, "One filming can't be read by this version of Gru Command.", "2 filmings can't be read by this version of Gru Command.",
+    ]);
   });
 
   it('lists what waits to be sorted, oldest first', () => {

@@ -597,9 +597,10 @@ like any other note.
 - Never use the owner's routes: `answer`, `park`, `archive`, `messages` and
   `messages/retry`, `keep` and `star`, the notes routes other than
   `resolve`, `challenge`, `research`, a Challenge's or Research's `stop`, a
-  finding's `sort` or a Research result's `sort`, or starting a plan. What
-  the owner says and decides must come from the owner. `settle` is the one
-  way you record an answer, and it carries their own words.
+  finding's `sort` or a Research result's `sort`, starting or stopping a
+  film (`research/<run>/film`, `films/<film>/stop`), or starting a plan.
+  What the owner says and decides must come from the owner. `settle` is the
+  one way you record an answer, and it carries their own words.
 - Never call any other part of GC: no jobs, no reviews, no settings.
 - Never change the workspace or a repository. A plan that needs a file
   changed says so in the Blueprint. A request body may go in a temporary

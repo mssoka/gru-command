@@ -140,6 +140,7 @@ async function fixture(options: { token?: string; ledger?: (real: LedgerApi) => 
       sendNotes: (id, value) => planner.sendNotes(id, value),
       retry: (id) => { planner.retry(id); },
       turnOf: (id) => (options.fenced === true ? planner.turnOf(id) : { state: 'thinking', partial: '' }),
+      busy: () => (options.fenced === true ? planner.busy() : null),
       subscribe: (id, listener) => {
         pages += 1;
         const stop = planner.subscribe(id, listener);

@@ -110,7 +110,7 @@ export interface PlanServerOptions {
   readonly isManagedRepo?: (name: string) => boolean;
   readonly ledger: PlanServerLedger;
   /** The planner's conversation turns and their live events. */
-  readonly planner: Pick<Planner, 'say' | 'sendNotes' | 'retry' | 'turnOf' | 'subscribe'>;
+  readonly planner: Pick<Planner, 'say' | 'sendNotes' | 'retry' | 'turnOf' | 'subscribe' | 'busy'>;
   /** The readers of a Challenge and Research (src/plans/helpers.ts). */
   readonly helpers: Pick<PlanHelpers, 'searchAvailable' | 'challenge' | 'research' | 'stop' | 'archived'>;
   /** GC's camera filming a Research answer's page (#722, src/plans/film-runner.ts). */
@@ -298,6 +298,26 @@ export function createPlanServer(options: PlanServerOptions): PlanServer {
     if (planner.turnOf(planId).state === 'thinking') return;
     throw new PlanError('not_your_turn',
       'this route is the planner\'s, and it takes a write only during the turn of the plan it names; no turn of this plan is running');
+  }
+
+  /** Filming is the owner's press, and Margo holds the page's token too:
+   * film start/stop take no write while her planner turn runs, on this plan
+   * or any other (the same guard as a build approval). */
+  function filmOwnerGuard(planId: string): void {
+    const refuse = (name: string): never => {
+      throw new PlanError('planner_working', `Margo is working on ${name} right now. Start or stop filming once she has finished, so the page you film is the one you confirmed.`);
+    };
+    const busy = planner.busy();
+    if (busy !== null) {
+      let name = 'a plan';
+      try { name = ledger.getPlanView(busy).plan.name; } catch { /* the busy plan's name is a courtesy */ }
+      refuse(name);
+    }
+    if (planner.turnOf(planId).state === 'thinking') {
+      let name = 'this plan';
+      try { name = ledger.getPlanView(planId).plan.name; } catch { /* the plan's name is a courtesy */ }
+      refuse(name);
+    }
   }
 
   function hostedBuild(): Pick<BuildHandoff, 'view' | 'approve' | 'repository'> {
@@ -545,6 +565,7 @@ export function createPlanServer(options: PlanServerOptions): PlanServer {
       return;
     }
     if (segments.length === 4 && segments[1] === 'research' && segments[3] === 'film') {
+      filmOwnerGuard(planId);
       const film = options.films.start(planId, segments[2] ?? '', body);
       log('info', 'plan film started', { plan_id: planId, film: film.id, run: film.run, kind: film.kind });
       json(res, 202, { film });
@@ -552,6 +573,7 @@ export function createPlanServer(options: PlanServerOptions): PlanServer {
     }
     if (segments.length === 4 && segments[1] === 'films' && segments[3] === 'stop') {
       noFields(body, 'Stop');
+      filmOwnerGuard(planId);
       json(res, 200, { film: options.films.stop(planId, segments[2] ?? '') });
       return;
     }

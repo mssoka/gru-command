@@ -1707,24 +1707,34 @@ browser, with no sign-in." When the address is local (the computer or the
 local network: localhost, private, loopback or link-local addresses,
 `.local`, single-label names) it says plainly "This address is on this
 computer or your local network." Start runs nothing until pressed; Not
-now or Escape closes it. A refused start stays in the panel with the
+now or Escape closes it. The panel's fine print also says a picture or
+clip is at most 10 MB. A refused start stays in the panel with the
 page's own words.
 
 GC's camera films the confirmed address in an `agent-browser` session of
 its own: a fresh `--session`, a fresh empty `--config`, its private
-folder as working directory, every `AGENT_BROWSER_*`, `GRU_*`, token,
-secret and proxy environment variable dropped, and no `--proxy`,
-`--allowed-domains` or egress probe (owner ruling 2026-12-17: any URL,
-local or public, is allowed). It never uses the owner's browser, profile,
-sign-in or cookies, and no GC pairing token reaches the browser. A film
-run ends by `time` (2 minutes), `size` (50 MB), `pages` (12 document
-loads, read from agent-browser's request log), `step` (a step failed),
-`tool` (the tool is missing or broke), `failed`, `stopped` (Stop, plan
-archived, GC restart or shutdown) or `done`. Stop answers and says
-"Stopping…" until the end is recorded. Nothing partial is kept: files
-stay in the run's private folder until every shot passed the caps, then
-the pictures and the run's `done` commit together; a failure, Stop or
-cap removes the folder and stores no picture.
+folder as working directory, a minimal allowlist of host variables (such
+as `PATH`, `HOME`, temp, locale and display; nothing else reaches the
+browser), and no `--proxy`, `--allowed-domains` or egress probe (owner
+ruling 2026-12-17: any URL, local or public, is allowed). It never uses
+the owner's browser, profile, sign-in or cookies, and no GC pairing token
+reaches the browser. Film start and Stop take no write while Margo's
+planner turn runs (`planner_working`): she holds the page's token too, so
+only the owner's press starts the camera. For a clip, its two recording
+page loads are counted by hand and the rest from agent-browser's request
+log after the recording restarts, checked after the tail too;
+agent-browser tracks one page, so redirects on the recording's own first
+load and popup tabs are not in its log. A film run ends by `time` (2
+minutes), `size` (50 MB a run; one picture or clip at most 10 MB, checked
+by file size before reading), `pages` (12 document loads), `step` (a step
+failed), `tool` (the tool is missing or broke), `failed`, `stopped`
+(Stop, plan archived, GC restart or shutdown) or `done`. A size failure
+says which limit it passed. Stop answers and says "Stopping…" until the
+end is recorded; a refused Stop or Start is shown in the panel's alert
+line. Nothing partial is kept: files stay in the run's private folder
+until every shot passed the caps, then the pictures and the run's `done`
+commit together; a failure, Stop or cap removes the folder and stores no
+picture.
 
 **Filmed pictures.** A done run stores its stills or clip as plan
 pictures through the Pictures store, events, limits and viewer: keys
@@ -1742,7 +1752,9 @@ figure of the pictures (stills flip through, a clip alone) whose Larger
 opens the Pictures viewer; on a failure its plain words and nothing
 stored. If the result is sorted while a film still runs, its Stop stays
 in the stage. After sorting, the pictures remain in the plan's pictures
-(the store and viewer), with no extra tray reference.
+(the store and viewer), with no extra tray reference. A film run this
+version cannot read is said once alongside the stage, and the log names
+each event.
 
 **How a run ends.** Each plan may have two Research runs reading at once
 (`research_busy` for a third). A run ends `done` (submitted), `stopped`
@@ -1825,7 +1837,9 @@ content is never an instruction.
   search the web (Claude Code) or only read pages the owner or it can
   name (Pi), and `films` / `unreadableFilms` when there are any.
 - One film runs at a time per plan (`film_busy`); a Research answer with
-  no shot list cannot be filmed (`film_no_shot_list`). Runs are `F1`, `F2`,
+  no shot list cannot be filmed (`film_no_shot_list`); and neither start
+  nor Stop is taken while Margo's planner turn runs (`planner_working`).
+  Runs are `F1`, `F2`,
   … within the plan, never given twice; a restart closes a film still
   going as stopped ("GC restarted while it was filming"), archiving closes
   it as stopped ("the plan was archived").
@@ -2818,8 +2832,8 @@ but for a picture's or a message with an owner attachment (14 MiB).
 | `POST /api/plans/:id/helpers/:run/stop` | page | | `{run}`; ends the reader or readers still waiting or reading (a Challenge's or Research's); `helper_not_found`, `helper_ended` |
 | `POST /api/plans/:id/findings/:finding/sort` | page | `{how}` (`note` or `dropped`) | `{run, note}`: `note` is the note in the tray, null when dropped; `finding_not_found`, `finding_sorted`, `finding_part_gone`, `notes_full` |
 | `POST /api/plans/:id/research/:run/sort` | page | `{how}` (`note` or `dropped`) | `{run, note}`: `note` is the note in the tray (`from: "research"`), null when dropped; `research_not_found`, `research_sorted`, `research_part_gone`, `notes_full` |
-| `POST /api/plans/:id/research/:run/film` | page | `{url, kind}` (`kind`: `stills` or `clip`) | `202 {film}`; starts GC's camera on that exact address from the run's proposed shot list; `plan_invalid`, `research_not_found`, `film_no_shot_list`, `film_busy`, `plan_archived` |
-| `POST /api/plans/:id/films/:film/stop` | page | | `{film}`; stops the film run still going; `film_not_found`, `film_ended` |
+| `POST /api/plans/:id/research/:run/film` | page | `{url, kind}` (`kind`: `stills` or `clip`) | `202 {film}`; starts GC's camera on that exact address from the run's proposed shot list; `plan_invalid`, `research_not_found`, `film_no_shot_list`, `film_busy`, `planner_working`, `plan_archived` |
+| `POST /api/plans/:id/films/:film/stop` | page | | `{film}`; stops the film run still going; `film_not_found`, `film_ended`, `planner_working` |
 | `GET /api/plans/:id/stream` | page | | live events, see below |
 | `GET /api/plans/:id/build` | page | | `{build: {planId, revision, shape, sha256, repo, holds, approvals, limits, heists, dropped, blueprintFile, status, newRepository}}`: the newest version, its build plan's sha256 (null without one), what holds heists now, the approvals so far, what is too large to hand over (follow-ups and take-outs measured with their bases, and a new repository's set-up rule), each heist's hand-over, its current entry, base, changes, `amend` when a held conflict job is amended in place, and what moves with it, dropped heists (their moves, same-work heists and whether a take-out is under way), the copy's path and whether it is current, how each heist stands (`status`: `heists`, `requirements`, `steps`, `summary`, `lines`; null without a build plan), and for a plan without a repository or one GC created `{suggested, creating, failure, created}` ("A plan without a repository") |
 | `GET /api/plans/:id/build/repository?name=&host=` | page | | `{check: {name, host, kind, account, hosts, ready, words}}`: whether GC can create the repository by that name, on that host or the one it picks, in GC's words; only reads |
@@ -2911,8 +2925,9 @@ for notes, Challenge and Research, `note_not_found`, `helper_not_found`,
 `note_not_closed`, `note_unchanged`, `note_from_challenge`, `note_from_research`, `notes_full`,
 `no_notes`, `helper_busy`, `helper_ended`, `finding_sorted`,
 `finding_part_gone`, `research_busy`, `research_sorted`,
-`research_part_gone`, `film_busy` and `film_no_shot_list` (409), and
-`film_not_found` (404) and `film_ended` (409);
+`research_part_gone`, `film_busy`, `film_no_shot_list` and
+`planner_working` (409), and `film_not_found` (404) and `film_ended`
+(409);
 `body_too_large` (413), `media_unsupported` (415), `media_too_large` (413),
 `media_full` (409) and `media_gone` (410). Outside
 those: `unauthorized` (401) and `not_configured` (503, no token set) before

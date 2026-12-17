@@ -98,6 +98,7 @@ export async function handoffFixture(options: { readonly previewTimeoutMs?: numb
       retry: () => { throw new Error('no planner in this test'); },
       sendNotes: () => { throw new Error('no planner in this test'); },
       turnOf: (planId: string) => ({ state: turn.thinking === planId ? 'thinking' : 'idle', partial: '' }),
+      busy: () => turn.busy,
       subscribe: () => () => {},
     },
     build,

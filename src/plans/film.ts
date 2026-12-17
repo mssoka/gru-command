@@ -116,6 +116,8 @@ export function filmAddressCheck(value: unknown): { readonly ok: true; readonly 
   }
   if (url.username !== '' || url.password !== '') return { ok: false, problem: 'an address with a user name or password in it is not one GC films' };
   if (url.hostname === '') return { ok: false, problem: 'that address names no site' };
+  const written = [...url.href].length;
+  if (written > FILM_URL_MAX_CHARS) return { ok: false, problem: `the address is ${written} characters once written out; keep it to ${FILM_URL_MAX_CHARS}` };
   return { ok: true, url: url.href, site: filmSite(url.href) };
 }
 

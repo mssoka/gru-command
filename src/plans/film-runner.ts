@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import type { LedgerApi, PlanFilmedPictureInput } from '../ledger/api.js';
 import { PlanError } from '../ledger/plans.js';
@@ -171,7 +171,12 @@ export function createPlanFilmRunner(options: PlanFilmsOptions): PlanFilms {
       const inputs: PlanFilmedPictureInput[] = [];
       let totalBytes = 0;
       for (const spec of specs) {
-        const bytes = readFileSync(outFiles.get(spec.key)!);
+        const outPath = outFiles.get(spec.key)!;
+        const size = statSync(outPath).size;
+        if (size > FILM_IMAGES_MAX_BYTES) {
+          throw new FilmFailure('size', `the ${spec.kind === 'clip' ? 'clip' : 'picture'} is ${size.toLocaleString('en')} bytes; one picture or clip is at most 10 MB`);
+        }
+        const bytes = readFileSync(outPath);
         if (bytes.length > FILM_IMAGES_MAX_BYTES) {
           throw new FilmFailure('size', `the ${spec.kind === 'clip' ? 'clip' : 'picture'} is ${bytes.length.toLocaleString('en')} bytes; one picture or clip is at most 10 MB`);
         }

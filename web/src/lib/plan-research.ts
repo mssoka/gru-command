@@ -191,6 +191,13 @@ export function unreadableResearchWords(count: number): string | null {
   return count === 1 ? 'One Research can\'t be read by this version of Gru Command.' : `${count} Research results can't be read by this version of Gru Command.`;
 }
 
+/** Film runs an event this version of GC cannot read left out, said once
+ * alongside the stage; null when none were. */
+export function unreadableFilmsWords(count: number): string | null {
+  if (count === 0) return null;
+  return count === 1 ? 'One filming can\'t be read by this version of Gru Command.' : `${count} filmings can't be read by this version of Gru Command.`;
+}
+
 /** Why Send to Margo cannot put a Research result in the tray now; null
  * when there is room (the tray holds 20, the plan 40 open notes). */
 export function researchNoRoomWords(notes: readonly { readonly status: string }[]): string | null {
@@ -233,7 +240,9 @@ export function filmTroubleWords(film: PlanFilmRun, open = true): string | null 
     case 'time':
       return `Filming ran out of time after ${Math.round(FILM_MS / 60_000)} minutes. Nothing was kept.${again}`;
     case 'size':
-      return `Filming passed the ${Math.round(FILM_BYTES_MAX / 1_000_000)} MB cap and stopped. Nothing was kept.${again}`;
+      return film.detail === null
+        ? `Filming passed the ${Math.round(FILM_BYTES_MAX / 1_000_000)} MB cap and stopped. Nothing was kept.${again}`
+        : `Filming stopped at the size cap: ${film.detail}. Nothing was kept.${again}`;
     case 'pages':
       return `Filming passed the ${FILM_PAGE_LOADS_MAX}-page cap and stopped. Nothing was kept.${again}`;
     case 'step':

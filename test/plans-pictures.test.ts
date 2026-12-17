@@ -49,6 +49,7 @@ async function fixture() {
       sendNotes: () => { throw new Error('not in these tests'); },
       retry: () => {},
       turnOf: () => ({ state: thinking ? 'thinking' : 'idle', partial: '' }),
+      busy: () => null,
       subscribe: () => () => {},
     },
     helpers: {

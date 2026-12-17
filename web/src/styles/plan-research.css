@@ -220,7 +220,8 @@
 .plan-research__stamp-sub { font-size: 13px; letter-spacing: 0.04em; }
 .plan-research__stamp--dropped { background: var(--park); color: var(--ink); border-color: var(--ink); }
 
-.plan-research__status { margin: 0; font-size: 13px; font-weight: 700; color: var(--band-needs-you-ink); }
+.plan-research__status,
+.plan-research__filmstatus { margin: 0; font-size: 13px; font-weight: 700; color: var(--band-needs-you-ink); }
 
 /* A write under way: its buttons keep the focus, held. */
 .plan-research__head [aria-disabled='true'],

@@ -74,6 +74,7 @@ describe('GC\'s camera for Research filming (#722)', () => {
     const env = filmBrowserEnv({
       PATH: '/usr/bin', HOME: '/home/tester', TERM: 'xterm',
       GRU_TOKEN: 'secret', GRU_JOB_TOKEN: 'job-token', SOME_SECRET: 's', API_KEY: 'k',
+      AWS_ACCESS_KEY_ID: 'aws', GITHUB_PAT: 'pat', DATABASE_URL: 'postgres://db', KUBECONFIG: 'kube', CUSTOM_FLAG: 'x',
       HTTPS_PROXY: 'http://proxy.test:8080', http_proxy: 'http://proxy.test:8080', NO_PROXY: 'localhost',
       AGENT_BROWSER_PROFILE: 'Default', AGENT_BROWSER_SESSION: 'mine',
     });
@@ -99,6 +100,11 @@ describe('GC\'s camera for Research filming (#722)', () => {
       expect(call.env['GRU_JOB_TOKEN']).toBeUndefined();
       expect(call.env['SOME_SECRET']).toBeUndefined();
       expect(call.env['API_KEY']).toBeUndefined();
+      expect(call.env['AWS_ACCESS_KEY_ID']).toBeUndefined();
+      expect(call.env['GITHUB_PAT']).toBeUndefined();
+      expect(call.env['DATABASE_URL']).toBeUndefined();
+      expect(call.env['KUBECONFIG']).toBeUndefined();
+      expect(call.env['CUSTOM_FLAG']).toBeUndefined();
       expect(call.env['HTTPS_PROXY']).toBeUndefined();
       expect(call.env['http_proxy']).toBeUndefined();
       expect(call.env['NO_PROXY']).toBeUndefined();
@@ -152,6 +158,37 @@ describe('GC\'s camera for Research filming (#722)', () => {
     rmSync(workDir, { recursive: true, force: true });
   });
 
+  it('counts a clip\'s two recorded page loads by hand and the rest from its request log, including the tail', async () => {
+    const workDir = tmp('gru-film-adapter-');
+    let reads = 0;
+    const { run, calls } = recorder((argv) => {
+      if (!argv.includes('network')) return { code: 0 };
+      reads += 1;
+      return { code: 0, stdout: reads === 1 ? documents(0) : documents(10) };
+    });
+    const shared = { total: 0 };
+    await new AgentBrowserDriver(run, () => ({})).shoot(request(workDir, {
+      plan: plan('clip'), outFile: join(workDir, 'clip.webm'), pageLoads: shared, maxPageLoads: 12,
+    }));
+    expect(shared.total).toBe(12);
+    const tails = calls.map((call) => call.argv.slice(5));
+    expect(tails.map((tail) => tail[0])).toEqual(['record', 'set', 'record', 'network', 'scroll', 'find', 'wait', 'record', 'network', 'close']);
+    expect(tails.at(-2)).toEqual(['network', 'requests', '--json']);
+    let more = 0;
+    const capped = recorder((argv) => {
+      if (!argv.includes('network')) return { code: 0 };
+      more += 1;
+      return { code: 0, stdout: more === 1 ? documents(0) : documents(11) };
+    });
+    const failed = new AgentBrowserDriver(capped.run, () => ({})).shoot(request(workDir, {
+      plan: plan('clip'), outFile: join(workDir, 'over.webm'), maxPageLoads: 12,
+    }));
+    await expect(failed).rejects.toThrow(CaptureCapError);
+    await expect(failed).rejects.toThrow('the page loaded 13 times, past the 12-page cap');
+    expect(capped.calls.at(-1)!.argv.slice(5)).toEqual(['close']);
+    rmSync(workDir, { recursive: true, force: true });
+  });
+
   it('keeps PR media\'s loopback allowlist by default and names a failed film step', async () => {
     const workDir = tmp('gru-film-adapter-');
     const { run, calls } = recorder();
@@ -168,13 +205,15 @@ describe('GC\'s camera for Research filming (#722)', () => {
 
   it('drops every GC token, secret and proxy variable from the film camera\'s environment', () => {
     const env = filmBrowserEnv({
-      PATH: '/usr/bin', HOME: '/home/tester', LANG: 'en_US.UTF-8',
-      GRU_TOKEN: 'a', GRU_JOB_TOKEN: 'b', GITHUB_TOKEN: 'c', MY_SECRET: 'd', PASSWORD: 'e', CREDENTIAL: 'f', AUTH_SOCK: 'g',
+      PATH: '/usr/bin', HOME: '/home/tester', LANG: 'en_US.UTF-8', LC_ALL: 'C', TMPDIR: '/tmp',
+      GRU_TOKEN: 'a', GRU_JOB_TOKEN: 'b', GITHUB_TOKEN: 'c', GITHUB_PAT: 'p', MY_SECRET: 'd', PASSWORD: 'e', CREDENTIAL: 'f', AUTH_SOCK: 'g',
+      AWS_ACCESS_KEY_ID: 'aws', AWS_SECRET_ACCESS_KEY: 'aws-secret', DATABASE_URL: 'postgres://db', KUBECONFIG: 'kube',
+      GOOGLE_APPLICATION_CREDENTIALS: '/secret.json', AZURE_CLIENT_SECRET: 'azure', CUSTOM_FLAG: 'x',
       HTTP_PROXY: 'h', HTTPS_PROXY: 'i', ALL_PROXY: 'j', http_proxy: 'k', no_proxy: 'l',
       AGENT_BROWSER_PROFILE: 'm', AGENT_BROWSER_HEADED: '1',
     });
     expect(env).toEqual({
-      PATH: '/usr/bin', HOME: '/home/tester', LANG: 'en_US.UTF-8', AGENT_BROWSER_DEFAULT_TIMEOUT: '15000',
+      PATH: '/usr/bin', HOME: '/home/tester', LANG: 'en_US.UTF-8', LC_ALL: 'C', TMPDIR: '/tmp', AGENT_BROWSER_DEFAULT_TIMEOUT: '15000',
     });
   });
 });

@@ -278,8 +278,18 @@ test('Show me how it looks confirms the exact address and steps before filming, 
   expect((await view()).films).toBeUndefined();
   const filmButton = card.locator('.plan-research__filmbtn');
   await expect(filmButton).toHaveText('Show me how it looks');
+  // Escape and Not now close the film confirm without filming.
   await filmButton.click();
   const confirm = page.locator('.plan-research__filmconfirm');
+  await expect(confirm).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(confirm).toBeHidden();
+  expect((await view()).films).toBeUndefined();
+  await filmButton.click();
+  await confirm.getByRole('button', { name: 'Not now' }).click();
+  await expect(confirm).toBeHidden();
+  expect((await view()).films).toBeUndefined();
+  await filmButton.click();
   await expect(confirm).toBeVisible();
   await expect(confirm.locator('.plan-research__filmgoes')).toHaveText('This opens https://www.pantryapps.example/shared-list-pricing in GC\'s own browser, with no sign-in.');
   await expect(confirm.locator('.plan-research__filmsteps li')).toHaveText(['Open the address', 'Scroll down 600 pixels', 'Press the link “Shared list pricing”']);
@@ -314,6 +324,21 @@ test('Show me how it looks confirms the exact address and steps before filming, 
   await shot(page, testInfo, '1440-light-11-film-failed');
   await failed.locator('.plan-research__filmaway').click();
   await expect(failed).toHaveCount(0);
+  for (const one of [
+    { route: '/__plan-film-size', state: 'size', words: 'Filming stopped at the size cap: the clip is 10,000,001 bytes; one picture or clip is at most 10 MB. Nothing was kept.' },
+    { route: '/__plan-film-step', state: 'step', words: 'Filming stopped at a step: shot "F1" step 2 (press link "Shared list pricing") failed at desktop: element not found. Nothing was kept.' },
+    { route: '/__plan-film-tool', state: 'tool', words: 'GC could not film this page: agent-browser is not installed on the Gru Command host. Nothing was kept.' },
+  ] as const) {
+    await control(page, one.route);
+    await filmButton.click();
+    await address.fill('http://127.0.0.1:4321/pricing');
+    await confirm.locator('.plan-research__filmstart').click();
+    const row = card.locator(`.plan-research__film--${one.state}`);
+    await expect(row.locator('.plan-research__filmtrouble')).toContainText(one.words);
+    await expect(card.locator('.plan-fig')).toHaveCount(0);
+    await row.locator('.plan-research__filmaway').click();
+    await expect(row).toHaveCount(0);
+  }
   // Success: two stills stored as plan pictures, labelled, with the address and the Pictures viewer.
   await control(page, '/__plan-film-hold');
   await filmButton.click();

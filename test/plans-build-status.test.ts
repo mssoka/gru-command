@@ -125,6 +125,7 @@ async function fixture() {
       retry: () => { throw new Error('no planner in this test'); },
       sendNotes: () => { throw new Error('no planner in this test'); },
       turnOf: () => ({ state: 'idle', partial: '' }),
+      busy: () => null,
       subscribe: () => () => {},
     },
     helpers: {

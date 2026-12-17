@@ -170,16 +170,24 @@ export function cameraBrowserEnv(base: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   return env;
 }
 
-/** The environment a Research film run's camera gets: the same as the PR
- * media camera's, and no GC token, secret or proxy variable (#722: the
- * page runs in GC's own browser, with no pairing token and no proxy). */
+/** What agent-browser needs from the host environment to start and draw a
+ * page. An allowlist, not a denylist: nothing else (no GC token, cloud key,
+ * database URL, proxy or configuration pointer) reaches the film camera. */
+const FILM_ENV_ALLOW: ReadonlySet<string> = new Set([
+  'PATH', 'HOME', 'USER', 'LOGNAME', 'SHELL', 'TMPDIR', 'TMP', 'TEMP', 'TEMPDIR',
+  'LANG', 'LC_ALL', 'LC_CTYPE', 'LC_MESSAGES', 'TZ', 'TERM',
+  'XDG_RUNTIME_DIR', 'XDG_CACHE_HOME', 'DISPLAY', 'WAYLAND_DISPLAY',
+  'SYSTEMROOT', 'WINDIR', 'COMSPEC', 'PATHEXT', 'FONTCONFIG_PATH',
+]);
+
+/** The environment a Research film run's camera gets: a small allowlist of
+ * what a browser needs, and no GC token, secret, proxy or configuration
+ * variable (#722: the page runs in GC's own browser, with no pairing token
+ * and no proxy). */
 export function filmBrowserEnv(base: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {};
   for (const [key, value] of Object.entries(base)) {
-    if (key.startsWith('AGENT_BROWSER_') || key.startsWith('GRU_')) continue;
-    if (/^(?:.*_)?PROXY$/iu.test(key)) continue;
-    if (/(?:TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|API_KEY|PRIVATE_KEY|AUTH)/iu.test(key)) continue;
-    env[key] = value;
+    if (FILM_ENV_ALLOW.has(key)) env[key] = value;
   }
   env['AGENT_BROWSER_DEFAULT_TIMEOUT'] = String(WEB_STEP_TIMEOUT_MS);
   return env;
@@ -329,12 +337,14 @@ export class AgentBrowserDriver implements WebCaptureDriver {
         await must(viewport, 'set viewport', null);
         await must(['record', 'restart', request.outFile], 'record restart', null);
         // The recording's two page loads are counted by hand; tracking starts
-        // on the page that plays the rest of the steps.
+        // on the page that plays the rest of the steps. agent-browser tracks
+        // one page, so redirects on the recording's own first load and popup
+        // tabs are not in its request log (docs/PLAN-ROOM.md, "Research").
         if (request.maxPageLoads !== undefined) await requestLog();
         for (const [index, step] of rest.entries()) await must(stepArgs(step, request.baseUrl), describeStep(step), index + 1);
-        await checkPageLoads(2);
         await must(['wait', String(CLIP_TAIL_MS)], 'clip tail', null);
         await must(['record', 'stop'], 'record stop', null);
+        await checkPageLoads(2);
       } else {
         if (request.maxPageLoads !== undefined) await requestLog();
         await must(viewport, 'set viewport', null);

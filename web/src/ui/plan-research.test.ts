@@ -356,6 +356,18 @@ describe('plan research: a result easy to judge', () => {
     buttons[0]!.click();
     expect(act.calls).toEqual([]);
     expect(text('.plan-research__filmgoes')).toBe('This opens https://www.pantryapps.example/pricing in GC\'s own browser, with no sign-in.');
+    // Escape and Not now close the film confirm without starting anything.
+    document.querySelector<HTMLElement>('.plan-research__filmconfirm')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    expect(document.querySelector('.plan-research__filmconfirm')).toBeNull();
+    expect(act.calls).toEqual([]);
+    expect(document.activeElement?.classList.contains('plan-research__filmbtn')).toBe(true);
+    document.querySelector<HTMLButtonElement>('.plan-research__filmbtn')!.click();
+    pressed('Not now').click();
+    expect(document.querySelector('.plan-research__filmconfirm')).toBeNull();
+    expect(act.calls).toEqual([]);
+    document.querySelector<HTMLButtonElement>('.plan-research__filmbtn')!.click();
+    expect(document.querySelector<HTMLElement>('.plan-research__filmconfirm')).not.toBeNull();
+    expect(document.querySelector<HTMLElement>('.plan-research__fine')?.textContent).toContain('one picture or clip at most 10 MB');
     expect([...document.querySelectorAll('.plan-research__filmsteps li')].map((item) => item.textContent)).toEqual([
       'Open the address', 'Scroll down 600 pixels', 'Press the link “Pricing”',
     ]);
@@ -427,6 +439,22 @@ describe('plan research: a result easy to judge', () => {
     expect(text('.plan-research__filmtrouble')).toContain('Filming stopped when you pressed Stop. Nothing was kept.');
     pressed('Put away').click();
     expect(document.querySelector('.plan-research__film')).toBeNull();
+  });
+
+  it('shows a Stop refusal in the panel when filming ended first, and says when film runs cannot be read', async () => {
+    const act = actions();
+    const running = filmRun({ id: 'F1', state: 'filming', running: true, pictures: [] });
+    mount(viewOf(act, [run({ state: 'done', running: false, endedAt: 't', result: result() })], { films: [running], unreadableFilms: 1 }));
+    expect(text('.plan-research__unreadable--films')).toBe("One filming can't be read by this version of Gru Command.");
+    pressed('Stop').click();
+    await settle();
+    expect(act.calls).toEqual(['stopFilm F1']);
+    act.refuse(new PlanClientError('film_ended', 'film F1 is not filming any more', 409));
+    await settle();
+    const status = document.querySelector<HTMLElement>('.plan-research__filmstatus')!;
+    expect(status.textContent).toBe('That filming has ended already.');
+    expect(status.getAttribute('role')).toBe('alert');
+    expect(document.querySelector('.plan-research__filmstop')).not.toBeNull();
   });
 
   it('keeps an unreadable line when a result cannot be read, and holds a write\'s buttons without disabling them', () => {

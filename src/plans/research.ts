@@ -250,15 +250,18 @@ export function checkResearch(input: unknown, pages: readonly ResearchPage[]): R
       const before = problems.length;
       const url = typeof rawShotList['url'] === 'string' ? rawShotList['url'].trim() : '';
       const page = pages.find((candidate) => candidate.url === url || candidate.asked === url || (candidate.alsoAsked ?? []).includes(url));
+      const filmable = page === undefined ? null : filmAddressCheck(page.url);
       if (page === undefined) {
         problems.push(`shot_list.url: ${url === '' ? 'url must name' : `"${url.slice(0, 200)}" is not`} a page you read with fetch_page; a shot list is for a page GC read for you`);
       } else if (!facts.some((fact) => fact.source.url === page.url)) {
         problems.push(`shot_list.url: "${page.url.slice(0, 200)}" is not a source your facts cite: propose a shot list for one of them, or leave it out`);
+      } else if (filmable !== null && !filmable.ok) {
+        problems.push(`shot_list.url: "${page.url.slice(0, 200)}" cannot be filmed: ${filmable.problem}`);
       }
       const steps = filmStepsCheck(rawShotList['steps'], 'shot_list.steps');
       if (!steps.ok) problems.push(...steps.problems);
-      if (page !== undefined && facts.some((fact) => fact.source.url === page.url) && steps.ok && extra.length === 0 && problems.length === before) {
-        shotList = { url: page.url, steps: steps.steps };
+      if (page !== undefined && facts.some((fact) => fact.source.url === page.url) && filmable?.ok === true && steps.ok && extra.length === 0 && problems.length === before) {
+        shotList = { url: filmable.url, steps: steps.steps };
       }
     }
   }

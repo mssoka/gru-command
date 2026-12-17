@@ -1235,7 +1235,7 @@ function updateFilm(entry: MockPlan, filmId: string, change: (film: PlanFilmRun)
 
 const MOCK_FILM_END_DETAIL: Readonly<Record<Exclude<MockFilmEnd, 'done'>, string>> = {
   time: 'it ran past 2 minutes',
-  size: 'the pictures would hold more than 50 MB',
+  size: 'the clip is 10,000,001 bytes; one picture or clip is at most 10 MB',
   pages: 'the page loaded more than 12 times',
   step: 'shot "F1" step 2 (press link "Shared list pricing") failed at desktop: element not found',
   tool: 'agent-browser is not installed on the Gru Command host',

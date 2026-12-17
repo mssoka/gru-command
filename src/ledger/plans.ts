@@ -176,6 +176,7 @@ export type PlanErrorCode =
   | 'film_ended'
   | 'film_busy'
   | 'film_no_shot_list'
+  | 'planner_working'
   | 'picture_invalid'
   | 'picture_not_found'
   | 'pictures_full'
@@ -227,6 +228,7 @@ const PLAN_ERROR_STATUS: Readonly<Record<PlanErrorCode, number>> = {
   film_ended: 409,
   film_busy: 409,
   film_no_shot_list: 409,
+  planner_working: 409,
   picture_invalid: 400,
   picture_not_found: 404,
   pictures_full: 409,
