@@ -487,6 +487,7 @@ export const BUILD_REFUSAL_WORDS = {
   plannerWorking: (planName: string): string => `Margo is working on ${planName} right now. Approve once she has finished, so the plan you approve is the one you read.`,
   noRepository: (planName: string): string => `${planName} has no repository yet, so its build can't start.`,
   notManaged: (planName: string, repo: string): string => `${planName}'s repository, ${repo}, is not one GC manages now, so its build can't start.`,
+  repositoryChanged: (planName: string): string => `GC's settings for ${planName}'s repository changed a moment ago: approve again.`,
   noBlueprint: (planName: string): string => `${planName} has no Blueprint yet, so there is no build plan to approve.`,
   noVersion: (planName: string, revision: number, latest: number): string => `${planName} has no version ${revision}: its newest is version ${latest}`,
   stale: (revision: number, latest: number, changes: string): string => `Margo wrote version ${latest} after version ${revision}, the one you read: ${changes}. Read version ${latest}, then approve it.`,
