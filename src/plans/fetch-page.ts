@@ -73,8 +73,10 @@ export interface FetchPageOptions {
   readonly dial?: (address: string, port: number) => { readonly host: string; readonly port: number };
   /** This machine's own addresses (default: its network interfaces). */
   readonly ownAddresses?: () => readonly string[];
-  /** GC's own ports, never reached however the address reads. */
-  readonly ownPorts?: readonly number[];
+  /** GC's own ports, never reached however the address reads. A function
+   * reads them when a page is fetched (GC's address is known once it
+   * listens). */
+  readonly ownPorts?: readonly number[] | (() => readonly number[]);
   readonly ms?: number;
   readonly maxBytes?: number;
   readonly maxChars?: number;
@@ -154,7 +156,8 @@ async function checkedTarget(url: URL, options: FetchPageOptions): Promise<{ rea
   if (url.username !== '' || url.password !== '') throw new PageRefusal('address', 'an address with a user name or password in it is not one GC reads');
   const port = url.port === '' ? (url.protocol === 'https:' ? 443 : 80) : Number(url.port);
   if (!FETCH_PAGE_PORTS.includes(port)) throw new PageRefusal('address', `GC reads pages on ports 80 and 443 only, not ${port}`);
-  if ((options.ownPorts ?? []).includes(port)) throw new PageRefusal('private', `port ${port} is GC's own`);
+  const ownPorts = typeof options.ownPorts === 'function' ? options.ownPorts() : options.ownPorts ?? [];
+  if (ownPorts.includes(port)) throw new PageRefusal('private', `port ${port} is GC's own`);
   const host = bare(url.hostname);
   const literal = isIP(host) !== 0;
   let addresses: readonly string[];

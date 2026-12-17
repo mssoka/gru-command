@@ -2182,6 +2182,7 @@ async function main(): Promise<number> {
     buildLimits: (planId) => buildHandoff.limits(planId),
     log: (level, msg, fields) => logger.log(level, msg, fields),
   });
+  plannerBusy = () => planner.busy();
   // Challenge (#693 phase 4): readers on Margo's runtime and model, each an
   // isolated read-only session as Perkins's specialists and Vector are,
   // on review turns from the pacing gate. Only the owner starts one; a
@@ -2190,14 +2191,18 @@ async function main(): Promise<number> {
   // Vector and Perkins's specialists do.
   const closedReaders = ledger.closeUnfinishedPlanHelpers();
   if (closedReaders > 0) logger.log('info', 'challenge readers closed after a restart', { readers: closedReaders });
+  const closedResearch = ledger.closeUnfinishedPlanResearch();
+  if (closedResearch > 0) logger.log('info', 'research runs closed after a restart', { runs: closedResearch });
   const planHelpers = createPlanHelpers({
     ledger,
     workspaceRoot: config.workspaceRoot,
     emptyDir: join(config.dataDir, 'plans', 'challenge-empty'),
-    spawnReader: async ({ policy, cwd, signal }) => {
+    searchAvailable: registry.runtimeIdFor('margo') === 'claude-code',
+    fetchOptions: { ownPorts: () => (state.handle === undefined ? [] : [state.handle.port]) },
+    spawnReader: async ({ kind, policy, cwd, signal }) => {
       const place = await registry.reserveResident(signal);
       const handle = await registry.spawnWithResident('margo', { cwd, signal, isolatedReview: policy }, place);
-      ledger.registerAgent({ id: handle.id, role: 'margo', label: 'challenge', sessionFile: handle.sessionFile, parentage: 'top-level' });
+      ledger.registerAgent({ id: handle.id, role: 'margo', label: kind, sessionFile: handle.sessionFile, parentage: 'top-level' });
       return handle;
     },
     disposeReader: (handle) => registry.disposeHandle(handle),
@@ -2205,7 +2210,6 @@ async function main(): Promise<number> {
     limitPatterns: compileRateLimitPatterns(config.pacing),
     log: (level, msg, fields) => logger.log(level, msg, fields),
   });
-  plannerBusy = () => planner.busy();
   const planServer = createPlanServer({
     config,
     ledger,
@@ -2218,7 +2222,7 @@ async function main(): Promise<number> {
     dispose: () => {
       planServer.dispose();
       planner.dispose();
-      void planHelpers.dispose().catch((error: unknown) => logger.log('error', 'challenge readers shutdown failed', { error: String(error) }));
+      void planHelpers.dispose().catch((error: unknown) => logger.log('error', 'helper readers shutdown failed', { error: String(error) }));
     },
   };
   // PR media (owner rulings 2026-11-15, docs/PR-MEDIA.md): minions submit

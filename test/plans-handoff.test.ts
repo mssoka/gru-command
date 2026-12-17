@@ -120,8 +120,10 @@ async function fixture(options: { readonly previewTimeoutMs?: number } = {}) {
     },
     build,
     helpers: {
+      searchAvailable: false,
       challenge: () => { throw new Error('no Challenge in this test'); },
-      stop: () => { throw new Error('no Challenge in this test'); },
+      research: () => { throw new Error('no Research in this test'); },
+      stop: () => { throw new Error('no helper run in this test'); },
       archived: () => {},
     },
   });

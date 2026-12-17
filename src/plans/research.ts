@@ -37,6 +37,14 @@ export const RESEARCH_AT_ONCE = 2;
 
 export const PLAN_RESEARCH_ID = /^Q[1-9][0-9]{0,5}$/;
 
+/** The two tools a researcher has: GC's page reader and one submission. */
+export const RESEARCH_FETCH_TOOL = 'fetch_page';
+export const RESEARCH_SUBMIT_TOOL = 'gc_submit_research';
+/** What the panel says before the press when there is no web search (Pi). */
+export const RESEARCH_NO_SEARCH_WORDS = 'reads pages you or it can name';
+/** What the panel says about what goes out. */
+export const RESEARCH_GOES_OUT_WORDS = 'This question goes out to the web';
+
 /** What a question is about: a card waiting for the owner (its question as
  * it was asked), or words of a part of the latest version, or the part as a
  * whole (`quote` null). */
@@ -211,6 +219,8 @@ export function checkResearch(input: unknown, pages: readonly ResearchPage[]): R
         problems.push(`${at} must be an object with label and why`);
         return;
       }
+      const extra = Object.keys(item).filter((key) => !['label', 'why'].includes(key));
+      if (extra.length > 0) problems.push(`${at} has unknown fields ${extra.map((key) => `"${key}"`).join(', ')}`);
       const label = words(item['label']);
       const why = words(item['why']);
       const before = problems.length;
@@ -224,6 +234,7 @@ export function checkResearch(input: unknown, pages: readonly ResearchPage[]): R
     });
   }
   if (found === 'enough' && facts.length === 0 && problems.length === 0) problems.push('found "enough" stands on at least one fact: send the facts, or say "little" or "nothing"');
+  if (found === 'nothing' && facts.length > 0 && problems.length === 0) problems.push('found "nothing" has no facts that stand on a page: send none, or say "little"');
   if (problems.length > 0) return { ok: false, problems };
   return { ok: true, result: { found: found as ResearchFound, answer, facts, options } };
 }
@@ -235,6 +246,168 @@ export function researchQuestionProblem(question: string): string | null {
   if (question.length > RESEARCH_QUESTION_MAX_CHARS) return `the question is ${question.length} characters; keep it to ${RESEARCH_QUESTION_MAX_CHARS}`;
   const wrong = textProblem(question, false);
   return wrong === null ? null : `the question ${wrong}`;
+}
+
+/**
+ * What a question might give away, before it goes out: the plan's name, a
+ * name from the plan, or an address. Hints, never a block: the owner sees
+ * them beside the exact words and may send them as they are.
+ */
+export type ResearchHintKind = 'plan-name' | 'person' | 'address';
+
+export interface ResearchHint {
+  readonly kind: ResearchHintKind;
+  /** The words in the question that brought the hint. */
+  readonly found: string;
+}
+
+export interface ResearchHintSource {
+  /** People and roles the plan names (flow lanes, names in "Who it is for"). */
+  readonly names: readonly string[];
+  /** Plain text of the plan, to match a capitalised name in the question. */
+  readonly text: string;
+}
+
+/** A minimal card as hints read it (the plan view's cards fit). */
+export interface PlanForHintsQuestion {
+  readonly card: {
+    readonly question: string;
+    readonly context: string;
+    readonly options: readonly { readonly label: string; readonly consequence: string }[];
+    readonly keep: string | null;
+    readonly recommendation: string | null;
+  };
+  readonly note?: string | null;
+}
+
+/** Names and text a question is checked against: people and roles the plan
+ * names, and its words (the Blueprint's and the cards'). */
+export function researchHintSource(
+  document: import('./blueprint-doc.js').BlueprintDocument | null,
+  questions: readonly PlanForHintsQuestion[] = [],
+): ResearchHintSource {
+  if (document === null && questions.length === 0) return { names: [], text: '' };
+  const names: string[] = [];
+  const pieces: string[] = [];
+  if (document !== null) {
+    for (const value of Object.values(document.sections)) if (value !== null) pieces.push(value);
+    for (const requirement of document.requirements) pieces.push(requirement.text);
+    for (const assumption of document.assumptions) pieces.push(assumption.says, assumption.quote ?? '');
+    for (const idea of document.ideas) pieces.push(idea.text);
+    for (const heist of document.build?.heists ?? []) pieces.push(heist.title, heist.goal, heist.verify, heist.because ?? '');
+    for (const lane of document.flow?.lanes ?? []) {
+      pieces.push(lane.name);
+      if (!lane.app) names.push(lane.name);
+    }
+    for (const step of document.flow?.steps ?? []) {
+      pieces.push(step.title, step.sub ?? '', step.what ?? '', ...step.branches.map((branch) => branch.label));
+    }
+    for (const name of capitalised(document.sections.who)) names.push(name);
+  }
+  for (const question of questions) {
+    pieces.push(question.card.question, question.card.context, question.card.keep ?? '', question.card.recommendation ?? '', question.note ?? '');
+    for (const option of question.card.options) pieces.push(option.label, option.consequence);
+  }
+  const seen = new Set<string>();
+  return {
+    names: names.filter((name) => {
+      const key = name.toLocaleLowerCase();
+      if (name.trim().length < 2 || seen.has(key) || GENERIC_PEOPLE.has(key)) return false;
+      seen.add(key);
+      return true;
+    }),
+    text: pieces.join('\n'),
+  };
+}
+
+const GENERIC_PEOPLE = new Set(['you', 'your partner', 'the user', 'the app', 'anyone', 'someone', 'people']);
+
+const COMMON_WORDS = new Set([
+  'the', 'this', 'that', 'these', 'those', 'what', 'when', 'where', 'which', 'while', 'who', 'whom', 'whose', 'why', 'how',
+  'and', 'but', 'for', 'nor', 'not', 'yet', 'with', 'without', 'from', 'into', 'onto', 'over', 'under', 'about', 'after',
+  'before', 'between', 'through', 'during', 'since', 'until', 'unless', 'because', 'although', 'though', 'while', 'then',
+  'than', 'also', 'just', 'only', 'very', 'much', 'many', 'more', 'most', 'some', 'any', 'all', 'each', 'every', 'both',
+  'either', 'neither', 'other', 'another', 'such', 'same', 'different', 'new', 'old', 'first', 'second', 'third', 'last',
+  'next', 'one', 'two', 'three', 'four', 'five', 'own', 'our', 'your', 'their', 'his', 'her', 'its', 'they', 'them',
+  'she', 'he', 'it', 'we', 'us', 'are', 'was', 'were', 'been', 'being', 'is', 'am', 'be', 'has', 'have', 'had', 'does',
+  'did', 'do', 'can', 'could', 'should', 'would', 'will', 'shall', 'may', 'might', 'must', 'let', 'make', 'made', 'take',
+  'took', 'keep', 'kept', 'need', 'needs', 'use', 'used', 'uses', 'using', 'get', 'gets', 'got', 'put', 'add', 'adds',
+  'show', 'shows', 'tell', 'tells', 'give', 'gives', 'see', 'sees', 'know', 'knows', 'say', 'says', 'said', 'like', 'want',
+  'plan', 'blueprint', 'requirement', 'requirements', 'assumption', 'assumptions', 'idea', 'ideas', 'build', 'heist', 'card',
+  'section', 'user', 'users', 'web', 'app', 'phone', 'list', 'data', 'text', 'line', 'lines', 'file', 'files', 'code',
+]);
+
+function capitalised(text: string): readonly string[] {
+  const found: string[] = [];
+  for (const match of text.matchAll(/\b[\p{Lu}][\p{L}\p{M}'’-]{2,}\b/gu)) {
+    const word = match[0];
+    if (!COMMON_WORDS.has(word.toLocaleLowerCase())) found.push(word);
+  }
+  return found;
+}
+
+function hasPhrase(text: string, phrase: string): boolean {
+  const needle = phrase.trim();
+  if (needle === '') return false;
+  const escaped = needle.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
+  return new RegExp(`(^|[^\\p{L}\\p{N}])${escaped}($|[^\\p{L}\\p{N}])`, 'iu').test(text);
+}
+
+function hasWord(text: string, word: string): boolean {
+  return hasPhrase(text, word);
+}
+
+const ADDRESS_PATTERNS: readonly { readonly pattern: RegExp; readonly street?: boolean }[] = [
+  { pattern: /\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/iu },
+  { pattern: /\bhttps?:\/\/[^\s<>"']+/iu },
+  { pattern: /\bwww\.[^\s<>"']+/iu },
+  { pattern: /\b(?:\d{1,3}\.){3}\d{1,3}\b/u },
+  { pattern: /\b(?:[A-Z0-9](?:[A-Z0-9-]{0,61}[A-Z0-9])?\.)+(?:com|org|net|io|dev|app|co|uk|de|fr|es|it|nl|se|no|fi|dk|au|ca|us|info|biz|me|ai|site|xyz|online|shop|store)\b/iu },
+  { pattern: /\b\d{1,5}\s+(?:[A-Z][\p{L}.'’-]*\s+){0,3}(?:Street|St|Road|Rd|Avenue|Ave|Lane|Ln|Drive|Dr|Boulevard|Blvd|Way|Court|Ct|Place|Pl)\b/iu, street: true },
+];
+
+/** Hints for a question about to go out: its plan's name, a person's name
+ * from the plan, or an address. Empty when there is nothing to point out. */
+export function researchQuestionHints(question: string, planName: string, source: ResearchHintSource): readonly ResearchHint[] {
+  const hints: ResearchHint[] = [];
+  const text = question.trim();
+  if (text === '') return hints;
+  const name = planName.trim();
+  const named = name.length >= 2 && hasPhrase(text, name);
+  if (named) hints.push({ kind: 'plan-name', found: name });
+  const seen = new Set<string>([name.toLocaleLowerCase()]);
+  // The plan's own name is one hint, not each of its words as a person.
+  const rest = named ? text.replace(new RegExp(name.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&'), 'giu'), ' ') : text;
+  for (const candidate of source.names) {
+    const key = candidate.toLocaleLowerCase();
+    if (seen.has(key) || !hasPhrase(rest, candidate)) continue;
+    seen.add(key);
+    hints.push({ kind: 'person', found: candidate });
+  }
+  for (const match of rest.matchAll(/\b[\p{Lu}][\p{L}\p{M}'’-]{2,}\b/gu)) {
+    const word = match[0];
+    const key = word.toLocaleLowerCase();
+    if (seen.has(key) || COMMON_WORDS.has(key) || !hasWord(source.text, word)) continue;
+    seen.add(key);
+    hints.push({ kind: 'person', found: word });
+  }
+  for (const { pattern } of ADDRESS_PATTERNS) {
+    const found = pattern.exec(text)?.[0];
+    if (found !== undefined) {
+      hints.push({ kind: 'address', found });
+      break;
+    }
+  }
+  return hints;
+}
+
+/** A hint in the owner's words. */
+export function researchHintWords(hint: ResearchHint): string {
+  switch (hint.kind) {
+    case 'plan-name': return `This names the plan, “${hint.found}”. You can leave it out: the web does not need it.`;
+    case 'person': return `This names “${hint.found}”, a name from the plan. You can leave it out: the web does not need it.`;
+    case 'address': return `This holds an address, “${hint.found}”. The web does not need it: leave it out if you can.`;
+  }
 }
 
 export const PLAN_RESEARCH_EVENT_KINDS = [

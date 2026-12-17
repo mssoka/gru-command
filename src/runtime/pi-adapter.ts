@@ -1078,6 +1078,9 @@ export class PiRuntime implements AgentRuntime {
           : {}),
       });
       await loader.reload();
+      if (reviewMode?.webSearch === true) {
+        throw new Error('pi has no web search: a policy may not ask for it on this runtime');
+      }
       const isolatedTools = reviewMode === undefined ? null : confinedReviewTools(cwd, reviewMode.tools);
       // Declared native tools ride the SAME helper for leads and lens
       // children: the ADAPTER translates the declaration to in-process

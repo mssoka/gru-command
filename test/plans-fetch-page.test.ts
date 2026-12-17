@@ -135,6 +135,7 @@ describe('fetch_page (#693)', () => {
       ['address', '"not an address" is not a web address: give the whole of it, with https://'],
     ]);
     expect(await refusal(fetchPage('https://site.test/', { ...how, ownPorts: [443] }))).toEqual(['private', 'port 443 is GC\'s own']);
+    expect(await refusal(fetchPage('https://site.test/', { ...how, ownPorts: () => [443] }))).toEqual(['private', 'port 443 is GC\'s own']);
     expect(how.dialed).toEqual([]);
     // https goes to the address it checked too (the stand-in speaks no TLS).
     expect((await refusal(fetchPage('https://site.test/', how)))[0]).toBe('network');
