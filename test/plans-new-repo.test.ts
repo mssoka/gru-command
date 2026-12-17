@@ -19,7 +19,7 @@ import { BuildHandoffError, createBuildHandoff, type BuildHandoff } from '../src
 import { addManagedRepo, managedRepoAddProblem, ManagedRepoWriteError } from '../src/config-managed-repos.js';
 import { createBuildStatusReader } from '../src/plans/build-status-reader.js';
 import { createNewRepoService, defaultGitRunner, gitFailure, NEW_REPO_MARKER, NEW_REPO_STEPS, NewRepoError, reservedNameProblem, SET_UP_CI_SILENT_MS, setUpCiNotRunWords, setUpCiReason, setUpCiWords, suggestRepoName, type NewRepoService, type NewRepoStep } from '../src/plans/new-repo.js';
-import { GITLAB_MR_OBSERVED_EVENT } from '../src/review-inputs/ci-evidence.js';
+import { GITLAB_MR_OBSERVED_EVENT, GITLAB_MR_READ_FAILED_EVENT } from '../src/review-inputs/ci-evidence.js';
 import { assertNoRealHost, defaultSite, fakeCodeHost, type FakeCodeHost, type FakeSite } from './helpers/fake-code-host.js';
 import { BLUEPRINT_SECTION_MAX_CHARS, BUILD_HEIST_GOAL_MAX_CHARS, BUILD_HEIST_VERIFY_MAX_CHARS, type BlueprintDocument } from '../src/plans/blueprint-doc.js';
 import {
@@ -1033,6 +1033,14 @@ describe('the owner\'s approval creates the repository, then hands the heists ov
     expect(setUpCiWords('github', 'github.com', 'mona/pantry-pal', 'no-runner')).toContain('Settings → Actions → Runners');
     expect(setUpCiReason('github', ['something else'])).toBeNull();
     expect(setUpCiReason('github', [])).toBeNull();
+    // An ordinary failing check run is not the host refusing to start a job.
+    expect(setUpCiReason('github', ['The job failed: 3 tests failed in billing.test.ts'])).toBeNull();
+    expect(setUpCiReason('github', ['Tests timed out after 12 minutes'])).toBeNull();
+    expect(setUpCiReason('github', ['The job failed: quota exceeded'])).toBeNull();
+    expect(setUpCiReason('gitlab', ['The job was not started because billing failed.'])).toBeNull();
+    expect(setUpCiReason('github', ['The job was not started because the repository has used its Actions minutes.'])).toBe('minutes');
+    expect(setUpCiReason('github', ['The job was not started: identity verification is required.'])).toBe('identity');
+    expect(setUpCiReason('github', ['The job was not started because no matching runner is available.'])).toBe('no-runner');
     expect(setUpCiNotRunWords('gitlab', 'gitlab.com', 'mona/pantry-pal')).toBe("CI hasn't run on mona/pantry-pal's pull request yet: check the repository's CI settings in GitLab, then run the pipeline again.");
   });
 
@@ -1068,6 +1076,25 @@ describe('the owner\'s approval creates the repository, then hands the heists ov
     });
     expect(noteOf(github.statusAt(at))).toBe(setUpCiWords('github', 'github.com', 'mona/pantry-pal', 'billing'));
 
+    // A merged set-up keeps no note and the reader stops reading its history.
+    github.db.handle.prepare('UPDATE jobs SET status = ? WHERE id = ?').run('merged', 'job-set-up');
+    const latest = vi.spyOn(github.ledger, 'latestJobEvent');
+    expect(noteOf(github.statusAt(at))).toBeUndefined();
+    expect(latest).not.toHaveBeenCalled();
+    latest.mockRestore();
+
+    // The host's reason wins over the setting read when GC made the repository.
+    const githubOff = await readySetUp({ 'github.com': { ...defaultSite('gh', 'mona'), ci: 'off' } });
+    githubOff.ledger.appendCustomEvent({
+      kind: 'github.branch-state', jobId: 'job-set-up',
+      payload: {
+        repo: 'mona/pantry-pal', branch: 'gru/set-up', sha: 'a'.repeat(40), merged: false, pr_open: true, mergeable_state: 'clean',
+        pr_number: 1, pr_url: 'https://github.com/mona/pantry-pal/pull/1', merge_commit_sha: null,
+        ci: { sha: 'a'.repeat(40), status: 'failed', signature: 'test', failures: [{ name: 'test', conclusion: 'failure', url: null, annotation: 'The job was not started because recent account payments have failed or your spending limit needs to be increased.' }], checks: ['test'] },
+      },
+    });
+    expect(noteOf(githubOff.statusAt(at))).toBe(setUpCiWords('github', 'github.com', 'mona/pantry-pal', 'billing'));
+
     // GitLab's failure_reason from the failed pipeline's jobs.
     const gitlab = await readySetUp({ 'gitlab.com': defaultSite('glab', 'mona') }, 'gitlab.com');
     gitlab.ledger.appendCustomEvent({
@@ -1079,6 +1106,24 @@ describe('the owner\'s approval creates the repository, then hands the heists ov
       },
     });
     expect(noteOf(gitlab.statusAt(at))).toBe(setUpCiWords('gitlab', 'gitlab.com', 'mona/pantry-pal', 'identity'));
+    // A later GitLab read failure leaves the observation (and its reason)
+    // standing; it never falls back to "CI hasn't run yet".
+    gitlab.ledger.appendCustomEvent({
+      kind: GITLAB_MR_READ_FAILED_EVENT, jobId: 'job-set-up',
+      payload: { host: 'gitlab.com', project: 'mona/pantry-pal', mr_iid: 1, error_kind: 'other', detail: 'the read failed' },
+    });
+    expect(noteOf(gitlab.statusAt(at))).toBe(setUpCiWords('gitlab', 'gitlab.com', 'mona/pantry-pal', 'identity'));
+    expect(noteOf(gitlab.statusAt(at + SET_UP_CI_SILENT_MS))).toBe(setUpCiWords('gitlab', 'gitlab.com', 'mona/pantry-pal', 'identity'));
+    const gitlabNoRunner = await readySetUp({ 'gitlab.com': { ...defaultSite('glab', 'mona'), ci: 'no-runner' } }, 'gitlab.com');
+    gitlabNoRunner.ledger.appendCustomEvent({
+      kind: GITLAB_MR_OBSERVED_EVENT, jobId: 'job-set-up',
+      payload: {
+        host: 'gitlab.com', project: 'mona/pantry-pal', mr_iid: 1, state: 'opened', head_sha: 'a'.repeat(40),
+        head_pipeline: { id: 5, sha: 'a'.repeat(40), status: 'failed', source: 'merge_request_event', web_url: null, failure_reasons: ['user_not_verified'] },
+        merge_commit_sha: null, mergeable: 'clean',
+      },
+    });
+    expect(noteOf(gitlabNoRunner.statusAt(at))).toBe(setUpCiWords('gitlab', 'gitlab.com', 'mona/pantry-pal', 'identity'));
 
     // No CI observation at all: after a while the card says so; and the
     // host's setting read when GC made the repository comes first.
@@ -1087,7 +1132,7 @@ describe('the owner\'s approval creates the repository, then hands the heists ov
     expect(noteOf(silent.statusAt(at + SET_UP_CI_SILENT_MS))).toBe(setUpCiNotRunWords('github', 'github.com', 'mona/pantry-pal'));
     const off = await readySetUp({ 'github.com': { ...defaultSite('gh', 'mona'), ci: 'off' } });
     expect(noteOf(off.statusAt(at))).toContain('GitHub Actions is off for mona/pantry-pal');
-    for (const sand of [github, gitlab, silent, off]) assertNoRealHost(sand.box.host);
+    for (const sand of [github, githubOff, gitlab, gitlabNoRunner, silent, off]) assertNoRealHost(sand.box.host);
   });
 
   it('a closed page changes nothing: the creation goes on, and the owner finds the result on return', async () => {

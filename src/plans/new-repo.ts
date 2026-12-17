@@ -185,12 +185,20 @@ export function setUpCiReason(kind: RepoHostKind, evidence: readonly string[]): 
       if (code === 'user_not_verified' || code === 'identity_verification_required') return 'identity';
       if (code === 'no_matching_runner' || code === 'runner_unsupported') return 'no-runner';
     }
+    return null;
   }
-  for (const text of texts) {
-    if (/recent account payments have failed|spending limit|payments? (?:have )?failed|billing/i.test(text)) return 'billing';
-    if (/minutes|quota/i.test(text)) return 'minutes';
-    if (/identity verification|verify (?:your )?account/i.test(text)) return 'identity';
-    if (/no (?:matching )?runner|runner (?:is )?(?:not available|unavailable)|no runner/i.test(text)) return 'no-runner';
+  if (kind === 'github') {
+    for (const text of texts) {
+      // GitHub's own never-started wording, never a failed test's log words:
+      // an ordinary failing run saying "billing" or "minutes" is not a host
+      // refusal to start the job.
+      if (!/job (?:was not|wasn't|never) started/i.test(text)) continue;
+      if (/recent account payments have failed|spending limit|payments? (?:have )?failed|billing/i.test(text)) return 'billing';
+      if (/actions minutes|minutes|quota/i.test(text)) return 'minutes';
+      if (/identity verification|verify (?:your )?account/i.test(text)) return 'identity';
+      if (/no (?:matching )?runner|runner (?:is )?(?:not available|unavailable)|no runner/i.test(text)) return 'no-runner';
+    }
+    return null;
   }
   return null;
 }

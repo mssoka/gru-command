@@ -279,6 +279,7 @@ export function buildStatus(input: BuildStatusInput): BuildStatus | null {
       moved.push(moved.length > 0 ? changes : `${movedWords(shown.entry, shown.record.revision)}; ${changes}`);
     }
     const ciNote = input.setUp !== undefined && input.setUp !== null && input.setUp.key === key && input.setUp.ciNote !== null
+      && shown.entry.state !== 'merged'
       ? { ciNote: input.setUp.ciNote }
       : {};
     return { ...base, ...shown.entry, revision: shown.record.revision, changed: moved.length === 0 ? null : moved.join('; '), ...ciNote };

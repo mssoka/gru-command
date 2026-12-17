@@ -32,7 +32,7 @@ import type { BuildStatus, BuildSummary, HeistStatus } from '../src/plans/build-
 import { BLUEPRINT_FILE_HEIST, planBuildCapture } from '../src/plans/build-slice.js';
 import { createPlanServer } from '../src/plans/server.js';
 import { createManagedRepoIntakeResolver, managedRepoPathByName, placeCachedRepoPath } from '../src/repos/managed-names.js';
-import { largestBuildDocument, PANTRY_BUILD, pantryPalAgreedDocument } from '../web/mock/plan-examples.js';
+import { largestBuildDocument, PANTRY_BUILD, pantryPalAgreedDocument, pantryPalNewRepoDocument } from '../web/mock/plan-examples.js';
 
 /**
  * How a plan's build stands (#693 phase 3, docs/PLAN-ROOM.md, "How the build
@@ -1289,9 +1289,24 @@ describe('what reading the build costs', () => {
     const largest = largestBuildDocument();
     const keys = (largest['build'] as { heists: { key: string }[] }).heists.map((item) => item.key);
     expect(keys).toHaveLength(30);
+    // One plan GC created a repository for: its set-up heist's CI note is
+    // the one join that reads the job's history.
+    const created = h.ledger.createPlan({ name: 'Pantry New' }, () => false);
+    h.ledger.askPlanQuestions(created.id, [
+      { key: 'data-storage', kind: 'open', question: 'Where should the list live?', context: 'One line is enough.' },
+      { key: 'sign-in', kind: 'open', question: 'How should you sign in?', context: 'One line is enough.' },
+    ]);
+    h.ledger.answerPlanQuestion(created.id, 'data-storage', { answer: { kind: 'text', text: 'On a small server we rent' }, cardRevision: 1 });
+    h.ledger.answerPlanQuestion(created.id, 'sign-in', { answer: { kind: 'text', text: 'An emailed link, no password' }, cardRevision: 1 });
+    h.ledger.recordPlanBlueprint(created.id, { document: pantryPalNewRepoDocument() });
+    h.ledger.recordPlanRepoCreated({
+      planId: created.id, approvalId: 'v1-0000000000000000', name: REPO, host: 'github.com', account: 'example',
+      url: `https://github.com/example/${REPO}.git`, commit: 'a'.repeat(40), backup: null, ci: null,
+    });
+    expect(await h.approve(created.id, ['set-up', ...ALL])).toBe(200);
     const big = h.agreedPlan(largest, 'The largest plan');
     expect(await h.approve(big, keys)).toBe(200);
-    for (let index = 1; index < 20; index += 1) {
+    for (let index = 1; index < 19; index += 1) {
       const planId = h.agreedPlan(pantryPalAgreedDocument(), `Pantry Pal ${index}`);
       expect(await h.approve(planId, ALL)).toBe(200);
     }
@@ -1302,19 +1317,20 @@ describe('what reading the build costs', () => {
     }
     const plans = h.ledger.listPlansInPlanning();
     expect(plans).toHaveLength(20);
-    const calls = countCalls(h, ['planBuildStatesOf', 'planBuildCardsOf', 'planRepoCreationsOf', 'listApprovedIntakeReviews', 'getIntakeReview', 'getPlanBlueprint', 'planBuildSource', 'pipelineEntryStatuses', 'jobsByIds', 'latestJobEventSeqs', 'listRounds']);
+    expect(h.ledger.listJobs().some((job) => job.id === h.jobOf('set-up'))).toBe(true);
+    const calls = countCalls(h, ['planBuildStatesOf', 'planBuildCardsOf', 'planRepoCreationsOf', 'listApprovedIntakeReviews', 'getIntakeReview', 'getPlanBlueprint', 'planBuildSource', 'pipelineEntryStatuses', 'jobsByIds', 'latestJobEvent', 'latestJobEventSeqs', 'listRounds']);
     // A reader that has read nothing yet, as after a restart.
     const reader = createBuildStatusReader({ ledger: h.ledger, repoPath: h.repoPathOf });
     const first = reader.summaries(plans);
-    expect([...first.values()].map((item) => item?.total)).toEqual(plans.map((plan) => (plan.id === big ? 30 : 5)));
+    expect([...first.values()].map((item) => item?.total)).toEqual(plans.map((plan) => (plan.id === big ? 30 : plan.id === created.id ? 6 : 5)));
     // The first read learns each plan's approvals and versions once.
     // Each version once, and again inside planBuildSource for its answers.
-    const once = { listApprovedIntakeReviews: 20, getIntakeReview: 20, getPlanBlueprint: 40, planBuildSource: 20 };
-    expect(calls()).toEqual({ planBuildStatesOf: 1, planBuildCardsOf: 1, planRepoCreationsOf: 1, ...once, pipelineEntryStatuses: 1, jobsByIds: 1, latestJobEventSeqs: 1, listRounds: 3 });
+    const once = { listApprovedIntakeReviews: 20, getIntakeReview: 20, getPlanBlueprint: 41, planBuildSource: 20 };
+    expect(calls()).toEqual({ planBuildStatesOf: 1, planBuildCardsOf: 1, planRepoCreationsOf: 1, ...once, pipelineEntryStatuses: 1, jobsByIds: 1, latestJobEvent: 7, latestJobEventSeqs: 1, listRounds: 3 });
     const again = reader.summaries(plans);
     expect(again).toEqual(first);
     // Every later read is one query per kind of record, whatever the size.
-    expect(calls()).toEqual({ planBuildStatesOf: 2, planBuildCardsOf: 2, planRepoCreationsOf: 2, ...once, pipelineEntryStatuses: 2, jobsByIds: 2, latestJobEventSeqs: 2, listRounds: 3 });
+    expect(calls()).toEqual({ planBuildStatesOf: 2, planBuildCardsOf: 2, planRepoCreationsOf: 2, ...once, pipelineEntryStatuses: 2, jobsByIds: 2, latestJobEvent: 8, latestJobEventSeqs: 2, listRounds: 3 });
   }, 90_000); // twenty real approvals through intake take a few seconds
 });
 

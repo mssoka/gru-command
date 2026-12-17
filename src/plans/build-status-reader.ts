@@ -1,7 +1,7 @@
 import { ownerReadyRow, readBranchEvidence, readOwnerEvidence } from '../board/owner-actions.js';
 import { isGitHubRemote, isGitLabRemote } from '../dispatch/review-path.js';
 import { GITLAB_EVIDENCE_MAX_AGE_MS } from '../dispatch/gitlab-poll.js';
-import { GITLAB_MR_OBSERVED_EVENT, GITLAB_MR_READ_FAILED_EVENT, readGitLabMrObservation } from '../review-inputs/ci-evidence.js';
+import { GITLAB_MR_OBSERVED_EVENT, readGitLabMrObservation } from '../review-inputs/ci-evidence.js';
 import type { BusEvent, EventBus } from '../events/bus.js';
 import type { IntakeReviewRecord } from '../intake/types.js';
 import type { JobSummary, LedgerApi } from '../ledger/api.js';
@@ -495,6 +495,9 @@ export function createBuildStatusReader(options: BuildStatusReaderOptions): Buil
     const heist = [...heists].reverse().find((item) => item.key === key);
     const entry = heist === undefined || heist.entryId === null ? undefined : entries.get(heist.entryId);
     const job = entry === undefined || entry.jobId === null ? undefined : jobs.get(entry.jobId);
+    // Once the set-up is merged there is nothing more to say about its CI:
+    // no stale note, and no record read on every status refresh.
+    if (job?.status === 'merged') return { key, ciNote: null };
     const kind = isGitHubRemote(created.host) ? 'github' : isGitLabRemote(created.host) ? 'gitlab' : null;
     const full = `${created.account}/${created.name}`;
     let observed = false;
@@ -510,15 +513,13 @@ export function createBuildStatusReader(options: BuildStatusReaderOptions): Buil
         }
       } else {
         const observedEvent = ledger.latestJobEvent(job.id, GITLAB_MR_OBSERVED_EVENT);
-        const failedEvent = ledger.latestJobEvent(job.id, GITLAB_MR_READ_FAILED_EVENT);
-        const latest = observedEvent === null ? failedEvent : failedEvent === null || observedEvent.seq > failedEvent.seq ? observedEvent : failedEvent;
-        if (latest !== null && latest.kind === GITLAB_MR_OBSERVED_EVENT) {
-          const pipeline = readGitLabMrObservation(latest.payload)?.headPipeline ?? null;
-          if (pipeline !== null) {
-            observed = true;
-            if (pipeline.failureReason !== undefined && pipeline.failureReason !== null) evidence.push(pipeline.failureReason);
-            if (pipeline.failureReasons !== undefined) evidence.push(...pipeline.failureReasons);
-          }
+        // A later read failure leaves the last observation standing (a
+        // read failure never erases what the host already said).
+        observed = observedEvent !== null;
+        const pipeline = observedEvent === null ? null : readGitLabMrObservation(observedEvent.payload)?.headPipeline ?? null;
+        if (pipeline !== null) {
+          if (pipeline.failureReason !== undefined && pipeline.failureReason !== null) evidence.push(pipeline.failureReason);
+          if (pipeline.failureReasons !== undefined) evidence.push(...pipeline.failureReasons);
         }
       }
     }
