@@ -411,6 +411,7 @@ export function createPlanHelpers(options: PlanHelpersOptions): PlanHelpers {
     const stop = (): void => abort.abort();
     run.controller.signal.addEventListener('abort', stop, { once: true });
     let findings: readonly FindingDraft[] | null = null;
+    let reading = false;
     let timedOut = false;
     let timer: unknown = null;
     let lease: PacingLease | null = null;
@@ -427,6 +428,7 @@ export function createPlanHelpers(options: PlanHelpersOptions): PlanHelpers {
         throw new Error('the plan was archived while they waited');
       }
       ledger.recordPlanHelperReading(planId, runId, reader);
+      reading = true;
       timer = setTimer(() => {
         timedOut = true;
         abort.abort();
@@ -439,8 +441,8 @@ export function createPlanHelpers(options: PlanHelpersOptions): PlanHelpers {
       const owned = place;
       place = null;
       handle = await options.spawnReader({ planId, run: runId, reader, policy, cwd, signal: abort.signal, place: owned });
-      // Stopped while its session started: no prompt, nothing paid for.
-      if (abort.signal.aborted) throw new Error('stopped while its session started');
+      // Stopped while their session started: no prompt, nothing paid for.
+      if (abort.signal.aborted) throw new Error('stopped while their session started');
       const ended = new Promise<{ ok: false; error: null }>((resolve) => {
         if (abort.signal.aborted) resolve({ ok: false, error: null });
         abort.signal.addEventListener('abort', () => resolve({ ok: false, error: null }), { once: true });
@@ -463,7 +465,10 @@ export function createPlanHelpers(options: PlanHelpersOptions): PlanHelpers {
     const end = ((): { readonly outcome: HelperOutcome; readonly detail: string | null } => {
       if (findings !== null) return { outcome: 'done', detail: null };
       if (timedOut) return { outcome: 'timeout', detail: `they read for ${Math.round(readerMs / 60_000)} minutes without sending their findings` };
-      if (abort.signal.aborted) return { outcome: 'stopped', detail: STOPPED_WORDS[closing ? 'closing' : run.why ?? 'owner'] };
+      if (abort.signal.aborted) return {
+        outcome: 'stopped',
+        detail: closing && !reading ? 'GC stopped before they could start' : STOPPED_WORDS[closing ? 'closing' : run.why ?? 'owner'],
+      };
       if (verdict.error !== null && isUsageLimit(verdict.error, options.limitPatterns)) return { outcome: 'limit', detail: limitResetWords(verdict.error) };
       return { outcome: 'failed', detail: verdict.error === null ? 'they finished without sending their findings' : reasonOf(verdict.error) };
     })();

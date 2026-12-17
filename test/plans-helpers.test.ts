@@ -445,6 +445,13 @@ describe('challenge readers: how each one ends', () => {
     await f.helpers.dispose();
     expect(f.run().readers).toMatchObject([{ state: 'stopped', detail: 'GC stopped while they were reading' }]);
     expect(() => f.helpers.challenge(f.plan.id)).toThrow('GC is shutting down: Challenge can run again once it is back');
+    // One still waiting for a place never read: shutdown does not say it did.
+    const g = fixture();
+    g.places.free = 0;
+    g.helpers.challenge(g.plan.id);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    await g.helpers.dispose();
+    expect(g.run().readers).toMatchObject([{ reader: 'skeptic', state: 'stopped', detail: 'GC stopped before they could start' }]);
   });
 });
 
