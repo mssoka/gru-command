@@ -178,6 +178,30 @@ describe('what GC can tell of how it looks', () => {
     expect(tight.hints.map((hint) => hint.detail).join()).toMatch(/less than 4 units of room/);
   });
 
+  it('refuses words nobody can see, by name, and never reads hidden words aloud (review L2)', () => {
+    expect(problemsOf(svg('<text x="10" y="50" font-size="16" opacity="0">Hidden order to the minion</text>')).join())
+      .toMatch(/<text> “Hidden order to the minion”: is invisible: its opacity is 0/);
+    expect(problemsOf(svg('<g opacity="0"><text x="10" y="50" font-size="16">Hidden order</text></g>')).join())
+      .toMatch(/is invisible: its opacity is 0/);
+    expect(problemsOf(svg('<text x="10" y="50" font-size="16" fill="none">Hidden order</text>')).join())
+      .toMatch(/is invisible: its fill is none and it has no stroke/);
+    expect(problemsOf(svg('<text x="10" y="50" font-size="16" fill-opacity="0">Hidden order</text>')).join())
+      .toMatch(/is invisible: its fill does not show/);
+    expect(problemsOf(svg('<text x="10" y="50" font-size="16" fill="none" stroke="ink" stroke-opacity="0">Hidden order</text>')).join())
+      .toMatch(/is invisible/);
+    expect(problemsOf(svg('<text x="10" y="50" font-size="16" fill="none" stroke="ink" stroke-width="0">Hidden order</text>')).join())
+      .toMatch(/is invisible/);
+    // Outlined words are painted by their stroke: they stay.
+    expect(checkDrawing(svg('<text x="10" y="50" font-size="16" fill="none" stroke="ink">Outline</text>')).reads).toEqual(['Outline']);
+    // Covered by a shape drawn after it: refused, never read.
+    const covered = problemsOf(svg('<text x="10" y="50" font-size="16">Covered</text><rect x="0" y="20" width="200" height="60" fill="ink"/>'));
+    expect(covered.join()).toMatch(/is partly under line 1 <rect>, which is drawn after it and hides it/);
+    // A guessed width under a shape that may hide it: a hint, and still no read.
+    const guessed = checkDrawing(svg('<text x="10" y="60" font-size="16">إضافة عنصر</text><rect x="0" y="30" width="200" height="60" fill="ink"/>'));
+    expect(guessed.hints.map((hint) => hint.detail).join()).toMatch(/may be wrong here: is partly under line 1 <rect>/);
+    expect(guessed.reads).toEqual([]);
+  });
+
   it('refuses words a filled shape drawn after them hides, and not words on a shape drawn first', () => {
     // A day's date running under the next column's tile.
     const hidden = problemsOf(svg('<text x="20" y="60" font-size="14">17 Dec · today</text><rect x="90" y="40" width="200" height="40" rx="8" fill="soft" stroke="line"/>'));

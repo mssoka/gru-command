@@ -840,6 +840,7 @@ interface Look {
   readonly strokeWidth: number;
   readonly opacity: number;
   readonly fillOpacity: number;
+  readonly strokeOpacity: number;
   readonly size: number;
   readonly weight: DrawingFontWeight;
   readonly family: DrawingFontFamily;
@@ -857,6 +858,7 @@ function lookOf(attrs: Readonly<Record<string, string>>, parent: Look): Look {
     strokeWidth: attrs['stroke-width'] === undefined ? parent.strokeWidth : Number(attrs['stroke-width']),
     opacity: parent.opacity * (attrs['opacity'] === undefined ? 1 : Number(attrs['opacity'])),
     fillOpacity: attrs['fill-opacity'] === undefined ? parent.fillOpacity : Number(attrs['fill-opacity']),
+    strokeOpacity: attrs['stroke-opacity'] === undefined ? parent.strokeOpacity : Number(attrs['stroke-opacity']),
     size: attrs['font-size'] === undefined ? parent.size : Number(attrs['font-size']),
     weight: weight === undefined ? parent.weight : weight === 'bold' || Number(weight) >= 600 ? 'bold' : 'regular',
     family: (attrs['font-family'] as DrawingFontFamily | undefined) ?? parent.family,
@@ -908,7 +910,7 @@ function percentOf(value: string | undefined, of: number): number {
 
 function rootLook(drawing: Drawing): Look {
   return lookOf(drawing.attrs, {
-    fill: 'ink', stroke: 'none', strokeWidth: 1, opacity: 1, fillOpacity: 1, size: 16, weight: 'regular', family: 'body',
+    fill: 'ink', stroke: 'none', strokeWidth: 1, opacity: 1, fillOpacity: 1, strokeOpacity: 1, size: 16, weight: 'regular', family: 'body',
     anchor: 'start', baseline: 'auto', spacing: 0, matrix: IDENTITY,
   });
 }
@@ -1098,6 +1100,30 @@ function quoted(text: string): string {
   return `“${shown}”`;
 }
 
+/** True when a line's glyphs paint anything: its fill or a visible stroke. */
+function linePaints(look: Look): boolean {
+  return (look.fill !== 'none' && look.opacity * look.fillOpacity > 0) ||
+    (look.stroke !== 'none' && look.strokeWidth > 0 && look.opacity * look.strokeOpacity > 0);
+}
+
+/** Why a line paints nothing, as the refusal says it. */
+function invisibleWhy(look: Look): string {
+  if (look.opacity === 0) return 'its opacity is 0';
+  if (look.fill === 'none' && look.stroke === 'none') return 'its fill is none and it has no stroke';
+  if (look.fill === 'none') return 'it has no fill and its stroke does not show';
+  return 'its fill does not show';
+}
+
+/** The opaque shape painted after a line that hides it, when there is one. */
+function coverOf(line: Line, painted: readonly Painted[]): Painted | undefined {
+  const band = (line.look.size * line.scale) / 4;
+  return painted.slice(line.under).find((shape) => shape.look.fill !== 'none' && shape.look.opacity * shape.look.fillOpacity >= 0.9 &&
+    [line.middleY - band, line.middleY, line.middleY + band].some((y) => {
+      const span = fillSpan(shape, y);
+      return span !== null && Math.min(span[1], line.box.right) - Math.max(span[0], line.box.left) > 1;
+    }));
+}
+
 /** Where a shape's fill lies on the row at `y`, left to right: none for a
  * line (it is only ever a stroke), the chord of a circle or an ellipse (they
  * are round, not their box), the box for anything else. */
@@ -1148,6 +1174,12 @@ function look(drawing: Drawing, layout: Layout, lineOf: (element: DrawingElement
   const smallBeside: { readonly at: string; readonly size: number; readonly need: number }[] = [];
   for (const line of layout.lines) {
     const at = where(line.element, line.text);
+    // Words nobody can see are refused by name, so a screen reader never
+    // hears what the owner cannot see.
+    if (!linePaints(line.look)) {
+      problems.add(at, `is invisible: ${invisibleWhy(line.look)}, so nobody can see these words: leave them out, or paint them`);
+      continue;
+    }
     // What rests on a width GC only guessed is never refused: said as a
     // hint, with the guess, for her to check in the picture.
     const fault = (detail: string): void => {
@@ -1178,12 +1210,7 @@ function look(drawing: Drawing, layout: Layout, lineOf: (element: DrawingElement
       }
     }
     // Words a filled shape drawn after them covers: the shape hides them.
-    const band = (line.look.size * line.scale) / 4;
-    const cover = layout.painted.slice(line.under).find((shape) => shape.look.fill !== 'none' && shape.look.opacity * shape.look.fillOpacity >= 0.9 &&
-      [line.middleY - band, line.middleY, line.middleY + band].some((y) => {
-        const span = fillSpan(shape, y);
-        return span !== null && Math.min(span[1], line.box.right) - Math.max(span[0], line.box.left) > 1;
-      }));
+    const cover = coverOf(line, layout.painted);
     if (cover !== undefined) {
       fault(`is partly under ${where(cover.element)}, which is drawn after it and hides it: move the words or the shape, or shorten the words`);
     }
@@ -1228,7 +1255,10 @@ function look(drawing: Drawing, layout: Layout, lineOf: (element: DrawingElement
 function readingOrder(drawing: Drawing, layout: Layout): readonly string[] {
   const [vx, vy, vw, vh] = drawing.viewBox;
   const view: Box = { left: vx, top: vy, right: vx + vw, bottom: vy + vh };
-  const shown = layout.lines.filter((line) => overlaps(line.box, view)).sort((a, b) => a.box.top - b.box.top || a.box.left - b.box.left);
+  // What nobody can see (invisible, or under a shape painted after it) is
+  // not read aloud: `reads` is what the owner sees.
+  const shown = layout.lines.filter((line) => overlaps(line.box, view) && linePaints(line.look) && coverOf(line, layout.painted) === undefined)
+    .sort((a, b) => a.box.top - b.box.top || a.box.left - b.box.left);
   const rows: Line[][] = [];
   for (const line of shown) {
     const row = rows.at(-1);
