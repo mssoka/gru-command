@@ -160,6 +160,7 @@ import {
 } from './directives.js';
 import {
   evaluatePipelineEntry,
+  pipelineWaitWords,
   isPipelineState,
   isSafePipelineRecordId,
   parseExclusiveScopes,
@@ -178,6 +179,7 @@ import {
   type PipelineBoardView,
   type PipelineEntryBoardView,
   type PipelineEntryRecord,
+  type PipelineEntryStatus,
   type PipelineCorrectionVersion,
   type PipelineEvaluationContext,
   type PipelinePrerequisite,
@@ -243,6 +245,11 @@ import {
 } from './owner-approvals.js';
 import {
   blueprintWriteDocument,
+  CONFLICT_LEAVE_OPTION,
+  conflictLeftAsIs,
+  countNotesAdded,
+  countOpenConflictCards,
+  parsePlanConflictReading,
   countOpenQuestions,
   deleteMark,
   endPlannerRead,
@@ -255,11 +262,20 @@ import {
   markMessagesDelivered,
   MAX_OPEN_PLAN_QUESTIONS,
   newPlanId,
+  isPlanNoteId,
   parseKeepBody,
+  parseNoteAdd,
+  parseNoteChange,
+  parseNoteEmpty,
+  parseNoteResolve,
+  parseNoteSend,
+  parseShowBody,
   parsePlanAnswer,
   parsePlanCreate,
   parsePlanMessage,
   parsePlanQuestions,
+  parseFindingSort,
+  parseResearchStart,
   parseStarBody,
   PlanError,
   quotesWords,
@@ -273,7 +289,20 @@ import {
   selectMarks,
   selectMessages,
   selectNewestDeliveredOwnerMessageAt,
+  selectHelperEvents,
+  countHelperRunsStarted,
+  countFindingsGiven,
+  selectResearchEvents,
+  countResearchRunsStarted,
+  selectPlansWithResearchRuns,
+  selectNoteEvents,
+  selectMessageMediaAddedFiles,
+  selectMessageMediaEvents,
+  nextPictureSpotNumber,
+  selectPictureAddedFiles,
+  selectPictureEvents,
   selectPlan,
+  selectPlansWithHelperRuns,
   selectPlannerReads,
   selectPlanSummaries,
   selectQuestion,
@@ -292,19 +321,132 @@ import {
   type BlueprintKnowledge,
   type BlueprintRevisionInfo,
   type KnownAnswer,
+  type PlanAnswer,
   type PlanAnswerer,
   type PlanBlueprint,
+  type PlanBuildApproval,
+  type PlanBuildState,
+  type PlanCard,
+  type PlanHandOver,
+  type PlanHelperRun,
+  type PlanResearchRun,
   type PlanMark,
+  type PlanRepoCreated,
+  type PlanRepoFailed,
   type PlanMessage,
+  type PlanNote,
   type PlannerRead,
   type PlanQuestion,
+  type PlanConflictSummary,
   type PlanRecord,
   type PlanSummary,
   type PlanView,
+  planBuildApprovalOf,
+  planHandOversOf,
+  planRepoCreatedOf,
+  planRepoFailedOf,
 } from './plans.js';
-import { BlueprintDocumentError, parseBlueprintDocument, type BlueprintDocument } from '../plans/blueprint-doc.js';
+import { planBuildCapture, planHeistPartHashes, planVersionIdentities, setUpHeistKey, type PlanBuildSource, type PlanSetUp, type PlanSetUpBefore } from '../plans/build-slice.js';
+import { conflictPartHeists } from '../plans/build-plan.js';
+import {
+  foldPlanConflicts,
+  jobPlanSlice,
+  parsePlanConflictReport,
+  partLabel,
+  partSays,
+  planConflictKey,
+  reportedBy,
+  planConflictReportOf,
+  planSaysOf,
+  PLAN_CONFLICT_OPEN_MAX,
+  PLAN_CONFLICT_REPORTS_PER_JOB,
+  PlanConflictError,
+  type PlanConflict,
+  type PlanConflictAnswer,
+  type PlanConflictHold,
+  type PlanConflictOutcome,
+  type PlanConflictReadOutcome,
+  type PlanConflictReport,
+  type PlanConflictReporter,
+} from '../plans/plan-conflict.js';
+import { BlueprintDocumentError, echo, parseBlueprintDocument, type BlueprintDocument } from '../plans/blueprint-doc.js';
+import {
+  challengeReaders,
+  readPlanHelpers,
+  PLAN_FINDING_ID,
+  PLAN_HELPER_ID,
+  PLAN_STAKES_KEY,
+  type ChallengeReader,
+  type FindingDraft,
+  type HelperOutcome,
+  type HelperWait,
+} from '../plans/challenge.js';
+import {
+  readPlanNotes,
+  notePartChanged,
+  notePartName,
+  notePartText,
+  partWordsIn,
+  PLAN_NOTES_OPEN_MAX,
+  PLAN_NOTES_TRAY_MAX,
+  quoteStarts,
+  type PlanNoteOn,
+} from '../plans/notes.js';
+import {
+  PLAN_RESEARCH_ID,
+  readPlanResearch,
+  RESEARCH_AT_ONCE,
+  type ResearchResult,
+  type ResearchSource,
+} from '../plans/research.js';
+
+import {
+  foldMessageMedia,
+  foldPlanPictures,
+  foldShownPictures,
+  messageMediaView,
+  pendingShow,
+  pictureKeyProblem,
+  pictureView,
+  pictureWords,
+  pinFigure,
+  PICTURES_PER_FIGURE_MAX,
+  PICTURES_PER_TURN_MAX,
+  PLAN_MESSAGE_MEDIA_ADDED,
+  PLAN_PICTURE_ADDED,
+  PLAN_PICTURE_BYTES_MAX,
+  PLAN_PICTURE_SHOW,
+  PLAN_PICTURE_SHOWN,
+  PLAN_PICTURES_MAX,
+  OWNER_MEDIA_BYTES_MAX,
+  OWNER_MEDIA_PER_PLAN_MAX,
+  type PictureKind,
+  type PictureMediaType,
+  type PlanPicture,
+  type StoredPlanMessageMedia,
+  type StoredPlanPicture,
+} from '../plans/pictures.js';
+
+/** A picture as Margo's route read it, before GC stores it. */
+export interface PlanPictureInput {
+  readonly kind: PictureKind;
+  readonly mediaType: PictureMediaType;
+  readonly title: string;
+  readonly description: string;
+  readonly reads: readonly string[];
+  readonly width: number | null;
+  readonly height: number | null;
+  readonly bytes: number;
+}
 
 const VERIFICATION_KIND = 'verification.completed';
+
+/** A note the owner may still change or take back: one in the tray. */
+function inTray(note: PlanNote, what: string): PlanNote {
+  if (note.status === 'sent') throw new PlanError('note_sent', `note ${note.id} is with Margo already, so it cannot be ${what}: add a new note instead`);
+  if (note.status !== 'draft') throw new PlanError('note_closed', `Margo closed note ${note.id}, so it cannot be ${what}: reopen it first`);
+  return note;
+}
 const MAX_REBRIEF_RECEIPT_EVIDENCE_EVENTS = 4_096;
 const MAX_REBRIEF_RECEIPT_EVIDENCE_BYTES = 8 * 1024 * 1024;
 // Native process readback retains the same complete-receipt inspection bounds.
@@ -347,12 +489,22 @@ export type {
   PipelineBoardView,
   PipelineEntryBoardView,
   PipelineEntryRecord,
+  PipelineEntryStatus,
   PipelineMilestone,
   PipelinePrerequisite,
   PipelineState,
 } from './pipeline.js';
 
 type Row = Record<string, unknown>;
+
+/** Ids in groups of at most 500, each group one statement's `IN (…)` list:
+ * well under SQLite's bound on parameters, whatever its build. Each id once. */
+function idChunks(ids: readonly string[]): readonly (readonly string[])[] {
+  const unique = [...new Set(ids)];
+  const chunks: string[][] = [];
+  for (let at = 0; at < unique.length; at += 500) chunks.push(unique.slice(at, at + 500));
+  return chunks;
+}
 
 /** The verification runs of one admitted directive request that the in-turn
  * tool fence does not count as blockers (#542); see `ownVerificationRuns`. */
@@ -1559,9 +1711,17 @@ export class LedgerApi {
    * permanent blocker after their runtime attempt settles or crashes. */
   private readonly activeJobAdmissions = new Set<{ readonly jobId: string; readonly kind: string }>();
 
-  constructor(db: DatabaseSync, opts: { bus?: EventBus } = {}) {
+  /** Where the ledger says what it read and could not use (the service log). */
+  private readonly log: (level: 'warn', msg: string, fields: Record<string, unknown>) => void;
+  /** Unreadable note events already named in the log, once each. */
+  private readonly loggedNoteEvents = new Set<number>();
+  private readonly loggedHelperEvents = new Set<number>();
+  private readonly loggedResearchEvents = new Set<number>();
+
+  constructor(db: DatabaseSync, opts: { bus?: EventBus; log?: (level: 'warn', msg: string, fields: Record<string, unknown>) => void } = {}) {
     this.db = db;
     this.bus = opts.bus ?? null;
+    this.log = opts.log ?? (() => undefined);
   }
 
   // ------------------------------------------------------------------
@@ -1592,6 +1752,13 @@ export class LedgerApi {
     const events = this.pendingEvents.splice(0);
     for (const event of events) this.bus?.publish(event);
     return result;
+  }
+
+  /** Run several writes as one: all of them commit, or none does, and
+   * their events are published after the commit. The Plan page's approval
+   * (#693) cancels, queues and records its hand-over this way. */
+  atomically<T>(write: () => T): T {
+    return this.transaction(write);
   }
 
   private appendEvent(fields: {
@@ -13370,7 +13537,7 @@ export class LedgerApi {
           `pipeline entry id "${input.id}" collides with an existing job — pick a fresh stable id`,
         );
       }
-      if (wouldCreatePipelineCycle(input.id, prerequisites, this.listPipelineEntries())) {
+      if (wouldCreatePipelineCycle(input.id, prerequisites, (id) => this.getPipelineEntry(id))) {
         throw new PipelineConflictError(
           `pipeline prerequisites for "${input.id}" would form a dependency cycle — fix the prerequisites or the entry order`,
         );
@@ -13466,9 +13633,16 @@ export class LedgerApi {
   /** Every approved decision of an intake, oldest first (#429): a heist an
    * earlier revision accepted satisfies a later revision's prerequisite. */
   listApprovedIntakeReviews(repoPath: string, intakeId: string): readonly IntakeReviewRecord[] {
+    return this.approvedIntakeReviewTokens(repoPath, intakeId).map((token) => this.getIntakeReview(repoPath, intakeId, token)!);
+  }
+
+  /** The tokens of an intake's approved reviews, oldest first, unread: a
+   * reader that keeps each review it read (an approved review never
+   * changes) reads only the new ones with `getIntakeReview`. */
+  approvedIntakeReviewTokens(repoPath: string, intakeId: string): readonly string[] {
     this.verifyIntakeHistoryBudget(repoPath, intakeId);
     const rows = this.db.prepare("SELECT token FROM intake_reviews WHERE repo_path = ? AND intake_id = ? AND status = 'approved' ORDER BY rowid").all(repoPath, intakeId) as { token: string }[];
-    return rows.map(({ token }) => this.getIntakeReview(repoPath, intakeId, token)!);
+    return rows.map(({ token }) => token);
   }
 
   getIntakeReview(repoPath: string, intakeId: string, token?: string): IntakeReviewRecord | null {
@@ -14072,6 +14246,7 @@ export class LedgerApi {
       .filter((entry) => entry.state !== 'admitted' && entry.state !== 'cancelled')
       .map((entry) => {
         const evaluation = evaluatePipelineEntry(entry, ctx);
+        const waits = evaluation.state === 'waiting' ? pipelineWaitWords(entry, ctx) : null;
         return {
           id: entry.id,
           repo: entry.repo,
@@ -14080,6 +14255,7 @@ export class LedgerApi {
           enqueueSeq: entry.enqueueSeq,
           state: evaluation.state,
           reason: evaluation.reason,
+          words: waits ?? evaluation.reason,
           correction: entry.correction === null ? null : summarizePipelineCorrection(entry.correction),
           queuedAt: entry.queuedAt,
         };
@@ -14717,14 +14893,26 @@ export class LedgerApi {
     const plan = this.requirePlan(id);
     const blueprint = plan.blueprintRevision === 0 ? null : selectBlueprint(this.db, id, plan.blueprintRevision);
     const knew = blueprint?.format === 2 ? this.blueprintKnowledge(id, blueprint.revision) : null;
+    const notes = this.readNotes(id);
+    const helpers = this.readHelpers(id);
+    const research = this.readResearch(id);
+    const waitingConflicts = plan.status === 'archived' ? [] : this.waitingPlanConflicts(id);
     return {
       plan,
       blueprint,
       questions: selectQuestions(this.db, id).map((question) => ({
         ...question,
-        changedSinceBlueprint: knew !== null && question.status === 'answered' && !sameKnownAnswer(knew.answers[question.key], question),
+        changedSinceBlueprint: knew !== null && question.status === 'answered' && !conflictLeftAsIs(question.card, question.answer) && !sameKnownAnswer(knew.answers[question.key], question),
       })),
+      ...(waitingConflicts.length === 0 ? {} : { waitingConflicts }),
       marks: selectMarks(this.db, id),
+      notes: notes.notes,
+      unreadableNotes: notes.unreadable,
+      helpers: helpers.runs,
+      unreadableHelpers: helpers.unreadable,
+      research: research.runs,
+      unreadableResearch: research.unreadable,
+      pictures: this.planPictures(id).map(pictureView),
     };
   }
 
@@ -14787,8 +14975,39 @@ export class LedgerApi {
       if (plan.status === 'archived') return plan;
       updatePlanStatus(this.db, id, 'archived', now);
       this.appendEvent({ kind: 'plan.archived', payload: { planId: id } });
+      this.releasePlanConflictHoldsOnArchive(id);
       return this.requirePlan(id);
     });
+  }
+
+  /** Archiving a plan ends every plan-conflict hold on its heists: the
+   * conflict can no longer be decided on the Plan page, so the debt is
+   * cancelled, the entry's hold cleared, and a still-blocked held job binned
+   * (the plan it was waiting for is closed). */
+  private releasePlanConflictHoldsOnArchive(planId: string): void {
+    const rows = this.db.prepare(
+      "SELECT DISTINCT job_id AS id FROM events WHERE kind = 'plan.conflict-held' AND json_extract(payload, '$.planId') = ?",
+    ).all(planId) as Row[];
+    for (const row of rows) {
+      const jobId = str(row.id);
+      const active = this.listObligations({ jobId, states: ['open', 'waiting', 'suspended'], limit: 200 })
+        .filter((debt) => debt.category.kind === 'known' && debt.category.category === 'plan-conflict');
+      if (active.length === 0) continue;
+      const entry = this.getPipelineEntry(jobId);
+      if (entry !== null && entry.holdReason !== null) {
+        this.db.prepare('UPDATE pipeline_entries SET hold_reason = NULL, updated_at = ? WHERE id = ?').run(nowIso(), jobId);
+        if (this.hasPipelineSupersessionSchema()) this.db.prepare('UPDATE pipeline_entries SET hold_witness = NULL WHERE id = ?').run(jobId);
+        this.appendEvent({ kind: 'pipeline.hold-cleared', payload: { entry_id: jobId, reason: 'the plan was archived', by: null } });
+      }
+      this.appendEvent({ kind: 'plan.conflict-released', jobId, payload: { planId, jobId, reason: 'the plan was archived' } });
+      for (const debt of active) {
+        this.settleObligation({ obligationId: debt.id, settlement: { kind: 'cancelled', reason: 'the plan was archived, so this conflict can no longer be decided' } });
+      }
+      if (this.getJob(jobId)?.status === 'blocked') {
+        this.setJobStatus(jobId, 'binned');
+        this.noteJob(jobId, 'the plan was archived while this heist was held for its conflict');
+      }
+    }
   }
 
   /**
@@ -14807,7 +15026,13 @@ export class LedgerApi {
       const current = plan.blueprintRevision === 0 ? null : selectBlueprint(this.db, id, plan.blueprintRevision);
       let document: BlueprintDocument;
       try {
-        document = parseBlueprintDocument(raw, { previous: current?.format === 2 ? current.document : null, cards: selectQuestions(this.db, id) });
+        document = parseBlueprintDocument(raw, {
+          previous: current?.format === 2 ? current.document : null,
+          cards: selectQuestions(this.db, id),
+          openNotes: this.planNotes(id).filter((note) => note.status === 'sent').map((note) => note.id),
+          setUpFirst: this.planSetUp(id).needed,
+          pinPictures: (listed) => pinFigure(listed, this.planPictures(id)),
+        });
       } catch (error) {
         if (error instanceof BlueprintDocumentError) throw new PlanError('plan_invalid', error.message, error.problems);
         throw error;
@@ -14833,6 +15058,925 @@ export class LedgerApi {
       }
       return selectBlueprint(this.db, id, revision) as PlanBlueprint;
     });
+  }
+
+  /**
+   * The version a build hand-off captures (#693 phase 3,
+   * src/plans/build-slice.ts): the plan, the document, and the answers that
+   * version was drawn from (what its writer knew), each with its card's
+   * face. An answer given after it is not the version's decision.
+   */
+  planBuildSource(id: string, revision: number): PlanBuildSource {
+    const plan = this.requirePlan(id);
+    const blueprint = this.getPlanBlueprint(id, revision);
+    if (blueprint.format !== 2) throw new PlanError('blueprint_not_found', `version ${revision} of plan "${plan.name}" is phase 1's Markdown, which has no build plan`);
+    const knew = this.blueprintKnowledge(id, revision);
+    const decisions = selectQuestions(this.db, id).flatMap((question) => {
+      const known = knew.answers[question.key];
+      return known === undefined ? [] : [{ key: question.key, status: 'answered' as const, card: question.card, answer: known.answer, note: known.note }];
+    });
+    const setUp = this.planSetUp(id);
+    return { planId: id, planName: plan.name, revision, document: blueprint.document, decisions, pictures: this.planPictures(id).map(pictureWords), setUp: setUp.needed, ...(setUp.before === null ? {} : { setUpBefore: setUp.before }) };
+  }
+
+  /**
+   * Whether the plan's next version starts by setting its repository up
+   * (#693 phase 3, docs/PLAN-ROOM.md, "A plan without a repository"): while
+   * it has none, and while the one GC made for it has no merged set-up
+   * heist. Each approved hand-over's set-up heist is the one first heist of
+   * the version it handed over; once one is merged the plan is an ordinary
+   * plan. Otherwise `before` says what became of the last one handed over,
+   * when it can't set the repository up any more. Only a job marked
+   * `merged` ends it; a job marked `done` (closed without a merge) counts
+   * with dropped.
+   */
+  planSetUp(id: string): PlanSetUp {
+    const plan = this.requirePlan(id);
+    if (plan.repo === null) return { needed: true, before: null };
+    if (this.planRepoCreation(id) === null) return { needed: false, before: null };
+    let before: PlanSetUpBefore | null = null;
+    // Oldest first: the last set-up handed over says why it still stands.
+    const rows = this.db.prepare(
+      "SELECT ts, payload FROM events WHERE kind = 'plan.build-approved' AND json_extract(payload, '$.planId') = ? ORDER BY seq",
+    ).all(id) as Row[];
+    for (const row of rows) {
+      const payload = JSON.parse(str(row.payload)) as unknown;
+      const approval = planBuildApprovalOf(payload, str(row.ts));
+      const blueprint = this.getPlanBlueprint(id, approval.revision);
+      if (blueprint.format !== 2) continue;
+      const key = setUpHeistKey({ setUp: true, document: blueprint.document });
+      if (key === null) continue;
+      const entry = planHandOversOf(payload).find((item) => item.key === key && item.approvalId === approval.approvalId);
+      if (entry === undefined) continue;
+      const entryRow = this.getPipelineEntry(entry.entryId);
+      if (entryRow === null) continue;
+      const job = entryRow.jobId === null ? null : this.getJob(entryRow.jobId);
+      // Only an observed merge ends it: `done` is a decision (closed without
+      // a merge), so the rule stands and says the set-up did not happen.
+      if (job?.status === 'merged') return { needed: false, before: null };
+      before = entryRow.state === 'failed' ? 'failed' : entryRow.state === 'cancelled' || job?.status === 'binned' || job?.status === 'done' ? 'dropped' : null;
+    }
+    return { needed: true, before };
+  }
+
+  /**
+   * GC created the plan's repository, inside the owner's approval
+   * `approvalId` (#693 phase 3): `plans.repo` and the `plan.repo-created`
+   * event together. The same name again is the record already made; a plan
+   * tied to another repository is refused.
+   */
+  recordPlanRepoCreated(input: Omit<PlanRepoCreated, 'createdAt'>, now = nowIso()): PlanRepoCreated {
+    return this.transaction(() => {
+      const plan = this.requireOpenPlan(input.planId);
+      const before = this.planRepoCreation(input.planId);
+      if (plan.repo !== null) {
+        if (plan.repo === input.name && before !== null && before.name === input.name) return before;
+        throw new PlanError('plan_invalid', `plan "${plan.name}" is built in ${plan.repo} already`);
+      }
+      this.db.prepare('UPDATE plans SET repo = ?, updated_at = ? WHERE id = ?').run(input.name, now, input.planId);
+      const payload = {
+        planId: input.planId, approvalId: input.approvalId, name: input.name, host: input.host, account: input.account,
+        url: input.url, commit: input.commit, backup: input.backup, ci: input.ci,
+      };
+      const event = this.appendEvent({ kind: 'plan.repo-created', payload });
+      return planRepoCreatedOf(payload, event.ts);
+    });
+  }
+
+  /** The plan GC created repository `name` for, while that plan's set-up
+   * heist is not merged (#693): onboarding starts no second set-up beside
+   * it. Null for any other repository. */
+  planSettingUp(name: string): { readonly planId: string; readonly planName: string } | null {
+    const row = this.db.prepare(
+      "SELECT payload FROM events WHERE kind = 'plan.repo-created' AND json_extract(payload, '$.name') = ? ORDER BY seq DESC LIMIT 1",
+    ).get(name) as Row | undefined;
+    if (row === undefined) return null;
+    const planId = (JSON.parse(str(row.payload)) as { readonly planId?: unknown }).planId;
+    if (typeof planId !== 'string') return null;
+    const plan = selectPlan(this.db, planId);
+    if (plan === null || plan.repo !== name || !this.planSetUp(planId).needed) return null;
+    return { planId, planName: plan.name };
+  }
+
+  /** The repository GC created for a plan, or null. */
+  planRepoCreation(id: string): PlanRepoCreated | null {
+    const row = this.db.prepare(
+      "SELECT ts, payload FROM events WHERE kind = 'plan.repo-created' AND json_extract(payload, '$.planId') = ? ORDER BY seq DESC LIMIT 1",
+    ).get(id) as Row | undefined;
+    return row === undefined ? null : planRepoCreatedOf(JSON.parse(str(row.payload)) as unknown, str(row.ts));
+  }
+
+  /** Each named plan's created repository, in one read: absent for a plan GC
+   * created none for. */
+  planRepoCreationsOf(ids: readonly string[]): ReadonlyMap<string, PlanRepoCreated> {
+    const wanted = new Set(ids);
+    const out = new Map<string, PlanRepoCreated>();
+    if (wanted.size === 0) return out;
+    const rows = this.db.prepare(
+      `SELECT e.ts, e.payload FROM events e JOIN (SELECT MAX(seq) AS seq FROM events WHERE kind = 'plan.repo-created'
+        GROUP BY json_extract(payload, '$.planId')) newest ON newest.seq = e.seq`,
+    ).all() as Row[];
+    for (const row of rows) {
+      const payload = JSON.parse(str(row.payload)) as unknown;
+      const created = planRepoCreatedOf(payload, str(row.ts));
+      if (wanted.has(created.planId)) out.set(created.planId, created);
+    }
+    return out;
+  }
+
+  /** GC could not create a plan's repository: nothing was handed over. */
+  recordPlanRepoFailed(input: Omit<PlanRepoFailed, 'failedAt' | 'stays'> & { readonly stays?: string | null }): PlanRepoFailed {
+    return this.transaction(() => {
+      this.requirePlan(input.planId);
+      const payload = { planId: input.planId, approvalId: input.approvalId, name: input.name, host: input.host, step: input.step, words: input.words, stays: input.stays ?? null };
+      const event = this.appendEvent({ kind: 'plan.repo-failed', payload });
+      return planRepoFailedOf(payload, event.ts);
+    });
+  }
+
+  /** The newest failure to create a plan's repository, while the plan has
+   * none; null once one is created. */
+  latestPlanRepoFailure(id: string): PlanRepoFailed | null {
+    const plan = this.requirePlan(id);
+    if (plan.repo !== null) return null;
+    const row = this.db.prepare(
+      "SELECT ts, payload FROM events WHERE kind = 'plan.repo-failed' AND json_extract(payload, '$.planId') = ? ORDER BY seq DESC LIMIT 1",
+    ).get(id) as Row | undefined;
+    return row === undefined ? null : planRepoFailedOf(JSON.parse(str(row.payload)) as unknown, str(row.ts));
+  }
+
+  /** Each named plan's newest repository-creation failure, in one read:
+   * absent for a plan that has a repository or no failure. */
+  latestPlanRepoFailuresOf(ids: readonly string[]): ReadonlyMap<string, PlanRepoFailed> {
+    const wanted = new Set(ids);
+    const out = new Map<string, PlanRepoFailed>();
+    if (wanted.size === 0) return out;
+    const rows = this.db.prepare(
+      `SELECT e.ts, e.payload FROM events e
+       JOIN (SELECT MAX(seq) AS seq FROM events WHERE kind = 'plan.repo-failed'
+         GROUP BY json_extract(payload, '$.planId')) newest ON newest.seq = e.seq
+       JOIN plans p ON p.id = json_extract(e.payload, '$.planId') AND p.repo IS NULL`,
+    ).all() as Row[];
+    for (const row of rows) {
+      const failure = planRepoFailedOf(JSON.parse(str(row.payload)) as unknown, str(row.ts));
+      if (wanted.has(failure.planId)) out.set(failure.planId, failure);
+    }
+    return out;
+  }
+
+  /**
+   * A heist's report that its plan can't be built as written (#693 phase 6,
+   * src/plans/plan-conflict.ts), from its minion or from Gru for it. Checked
+   * against the job's frozen slice: the part must be one it was handed, with
+   * the bytes it was handed, and `says` a verbatim run of that part. One
+   * card per contradiction: a report on an open card's key joins it; a new
+   * one gets a card while fewer than PLAN_CONFLICT_OPEN_MAX are open, and
+   * otherwise waits in order for a place. The same report again is the one
+   * recorded.
+   */
+  reportPlanConflict(input: { readonly jobId: string; readonly by: PlanConflictReporter; readonly body: unknown }, now = nowIso()): PlanConflictOutcome {
+    return this.transaction(() => {
+      const job = this.getJobWithBriefing(input.jobId);
+      if (job === null) throw new PlanConflictError('plan_conflict_job', `there is no job "${input.jobId}"`);
+      if (isJobTerminal(job.status)) {
+        throw new PlanConflictError('plan_conflict_ended', `job "${job.id}" is ${job.status}: its work is over, so it reports nothing more about its plan`);
+      }
+      const slice = jobPlanSlice(job.briefing);
+      if (slice === null) {
+        throw new PlanConflictError('plan_conflict_not_plan',
+          `job "${job.id}" is not a heist of a plan: a conflict with its briefing goes in its completion report, for Gru`);
+      }
+      const report = parsePlanConflictReport(input.body);
+      const plan = this.requireOpenPlan(slice.planId);
+      // A job amended in place is judged against the version its amendment
+      // carries (#693 phase 6): its frozen briefing is the original bytes,
+      // while its contract and slice now read as the approved version.
+      const amendment = this.listPlanBuildAmendments(plan.id).filter((candidate) => candidate.entryId === job.id).at(-1);
+      const revision = amendment === undefined ? slice.revision : amendment.revision;
+      const parts = amendment === undefined ? slice.parts : planHeistPartHashes(this.planBuildSource(slice.planId, revision), slice.heist);
+      if (amendment !== undefined && parts === null) {
+        throw new Error(`version ${revision} of plan "${plan.name}" has no heist "${slice.heist}" for the amendment of job "${job.id}"`);
+      }
+      const given = parts!.get(report.part);
+      if (given === undefined || report.part === 'blueprint') {
+        const names = [...parts!.keys()].filter((part) => part !== 'blueprint');
+        throw new PlanConflictError('plan_conflict_part', `"${report.part}" is not a part of the plan this heist was handed; name one of: ${names.join(', ')}`);
+      }
+      const snapshot = planBuildCapture(this.planBuildSource(slice.planId, revision)).snapshots.find((part) => part.id === report.part);
+      if (snapshot === undefined || snapshot.sha256 !== given) {
+        throw new Error(`version ${revision} of plan "${plan.name}" no longer gives the part "${report.part}" job "${job.id}" was handed: a stored version changed`);
+      }
+      if (!partSays(snapshot, report.says)) {
+        throw new PlanConflictError('plan_conflict_quote',
+          `"says" is not in ${partLabel(snapshot)} as this heist's briefing gives it: quote the plan's own words exactly (line breaks may differ), so the owner reads what it says`);
+      }
+      const key = planConflictKey(report.part, report.says);
+      const reports = this.listPlanConflictReports(plan.id);
+      const mine = reports.filter((earlier) => earlier.jobId === job.id);
+      const same = mine.find((earlier) => earlier.key === key && earlier.by === input.by && earlier.instead === report.instead &&
+        earlier.proof === report.proof && earlier.proposal === report.proposal);
+      if (same !== undefined) {
+        return { planId: plan.id, key, reportId: same.reportId, ...this.conflictState(plan.id, key), reportsLeft: PLAN_CONFLICT_REPORTS_PER_JOB - mine.length, again: true };
+      }
+      const card = selectQuestion(this.db, plan.id, key);
+      if (card !== null && card.status === 'answered' && card.answer !== null) {
+        throw new PlanConflictError('plan_conflict_decided',
+          `the owner decided this conflict already: ${describePlanAnswer(card.card, card.answer)}.${card.note === null ? '' : ` Their note, for this work only: ${card.note}`} Build from that decision`);
+      }
+      if (mine.length >= PLAN_CONFLICT_REPORTS_PER_JOB) {
+        throw new PlanConflictError('plan_conflict_limit',
+          `"${slice.title}" reported ${mine.length} conflicts with its plan already, the most one heist may: stop its work and end the turn saying so; the owner talks the plan over with Margo`);
+      }
+      const reportId = `report-${randomUUID().replaceAll('-', '').slice(0, 12)}`;
+      this.appendEvent({
+        kind: 'plan.conflict-reported',
+        payload: {
+          reportId, planId: plan.id, key, jobId: job.id, heist: slice.heist, title: slice.title, by: input.by,
+          part: report.part, revision, says: report.says, instead: report.instead, proof: report.proof, proposal: report.proposal,
+        },
+      });
+      if (reports.some((earlier) => earlier.key === key)) {
+        this.appendEvent({ kind: 'plan.conflict-joined', payload: { planId: plan.id, key, reportId, jobId: job.id, heist: slice.heist, title: slice.title, by: input.by } });
+        this.updateConflictCardJoin(plan.id, key, now);
+      }
+      // A new conflict gets a card if there is room; one that joins changes nothing.
+      this.promotePlanConflicts(plan.id, now);
+      touchPlan(this.db, plan.id, now);
+      return { planId: plan.id, key, reportId, ...this.conflictState(plan.id, key), reportsLeft: PLAN_CONFLICT_REPORTS_PER_JOB - mine.length - 1, again: false };
+    });
+  }
+
+  /** A plan's conflict reports, oldest first. */
+  listPlanConflictReports(planId: string): readonly PlanConflictReport[] {
+    const rows = this.db.prepare(
+      "SELECT seq, ts, payload FROM events WHERE kind = 'plan.conflict-reported' AND json_extract(payload, '$.planId') = ? ORDER BY seq",
+    ).all(planId) as Row[];
+    return rows.map((row) => planConflictReportOf(JSON.parse(str(row.payload)) as unknown, str(row.ts), Number(row.seq)));
+  }
+
+  /** Margo's answers from the plan to a plan's conflicts, oldest first. */
+  listPlanConflictAnswers(planId: string): readonly PlanConflictAnswer[] {
+    const rows = this.db.prepare(
+      "SELECT seq, payload FROM events WHERE kind = 'plan.conflict-answered' AND json_extract(payload, '$.planId') = ? ORDER BY seq",
+    ).all(planId) as Row[];
+    return rows.map((row) => {
+      const payload = JSON.parse(str(row.payload)) as Record<string, unknown>;
+      const text = (key: string): string => {
+        const value = payload[key];
+        if (typeof value !== 'string' || value === '') throw new Error(`a plan.conflict-answered event has no ${key}`);
+        return value;
+      };
+      return { key: text('key'), reportId: text('reportId'), part: text('part'), quote: text('quote'), words: text('words'), seq: Number(row.seq) };
+    });
+  }
+
+  /** The reports of a plan Margo has read, or tried to. */
+  private readPlanConflictReportIds(planId: string): ReadonlySet<string> {
+    const rows = this.db.prepare(
+      "SELECT json_extract(payload, '$.reportId') AS id FROM events WHERE kind = 'plan.conflict-read' AND json_extract(payload, '$.planId') = ?",
+    ).all(planId) as Row[];
+    return new Set(rows.map((row) => str(row.id)));
+  }
+
+  /** The oldest report of a plan Margo has not read whose card waits for the
+   * owner: what her next report turn reads. Null when there is none. */
+  nextUnreadPlanConflictReport(planId: string): { readonly report: PlanConflictReport; readonly question: PlanQuestion } | null {
+    const read = this.readPlanConflictReportIds(planId);
+    for (const report of this.listPlanConflictReports(planId)) {
+      if (read.has(report.reportId)) continue;
+      const question = selectQuestion(this.db, planId, report.key);
+      if (question !== null && question.status === 'open') return { report, question };
+    }
+    return null;
+  }
+
+  /** The plans with a report Margo has not read whose card is open: where
+   * report turns are owed (after a restart too). */
+  plansWithUnreadConflictReports(): readonly string[] {
+    const rows = this.db.prepare(
+      "SELECT DISTINCT json_extract(payload, '$.planId') AS id FROM events WHERE kind = 'plan.conflict-reported' ORDER BY seq",
+    ).all() as Row[];
+    return rows.map((row) => str(row.id)).filter((id) => this.nextUnreadPlanConflictReport(id) !== null);
+  }
+
+  /** Record that a report turn ended without a reading: it is not read again
+   * by itself, and the card stays as it was. */
+  markPlanConflictReportRead(planId: string, reportId: string, outcome: Exclude<PlanConflictReadOutcome, 'worded' | 'answered'>): void {
+    this.transaction(() => {
+      const report = this.listPlanConflictReports(planId).find((candidate) => candidate.reportId === reportId);
+      if (report === undefined) throw new PlanError('question_not_found', `plan "${planId}" has no report "${reportId}"`);
+      if (this.readPlanConflictReportIds(planId).has(reportId)) return;
+      this.appendEvent({ kind: 'plan.conflict-read', payload: { planId, key: report.key, reportId, outcome } });
+    });
+  }
+
+  /**
+   * Margo's reading of one report (#693 phase 6), from her report turn's
+   * reply (`parsePlanConflictReading`): the conflict card in her words, or
+   * the plan's own answer, quoted from the version the heist was built
+   * from, which closes the card without asking the owner. She answers a
+   * conflict from the plan once: when a heist reports it again, it goes to
+   * the owner. A refused reading changes nothing.
+   */
+  readPlanConflictReport(planId: string, reportId: string, value: unknown, now = nowIso()): { readonly outcome: 'worded' | 'answered' | 'skipped'; readonly question: PlanQuestion } {
+    return this.transaction(() => {
+      this.requireOpenPlan(planId);
+      const report = this.listPlanConflictReports(planId).find((candidate) => candidate.reportId === reportId);
+      if (report === undefined) throw new PlanError('question_not_found', `plan "${planId}" has no report "${reportId}"`);
+      if (this.readPlanConflictReportIds(planId).has(reportId)) throw new PlanError('conflict_card', `the report "${reportId}" was read already`);
+      const question = this.requirePlanQuestion(planId, report.key);
+      const read = (outcome: PlanConflictReadOutcome): void => {
+        this.appendEvent({ kind: 'plan.conflict-read', payload: { planId, key: report.key, reportId, outcome } });
+      };
+      if (question.status !== 'open') {
+        read('skipped');
+        return { outcome: 'skipped', question };
+      }
+      const reading = parsePlanConflictReading(question.card, value);
+      if (reading.kind === 'card') {
+        rewordQuestion(this.db, planId, report.key, reading.card);
+        this.appendEvent({ kind: 'plan.question.revised', payload: { planId, key: report.key, kind: 'conflict', cardRevision: question.cardRevision + 1 } });
+        read('worded');
+        touchPlan(this.db, planId, now);
+        return { outcome: 'worded', question: this.requirePlanQuestion(planId, report.key) };
+      }
+      if (this.listPlanConflictAnswers(planId).some((answer) => answer.key === report.key)) {
+        throw new PlanError('conflict_card',
+          'you answered this conflict from the plan once, and a heist reported it again: the owner decides it now, so word the card instead');
+      }
+      const snapshot = planBuildCapture(this.planBuildSource(planId, report.revision)).snapshots.find((part) => part.id === reading.part);
+      if (snapshot === undefined || reading.part === 'blueprint') {
+        throw new PlanError('plan_invalid', `answer.part "${reading.part}" is not a part of version ${report.revision} of the plan, the one the heist was built from`);
+      }
+      if (!partSays(snapshot, reading.quote)) {
+        throw new PlanError('plan_invalid', `answer.quote is not in ${partLabel(snapshot)}: quote the plan's exact words, so the minion and the owner read what it says`);
+      }
+      updateQuestionWithdrawn(this.db, planId, report.key);
+      this.appendEvent({ kind: 'plan.conflict-answered', payload: { planId, key: report.key, reportId, part: reading.part, quote: reading.quote, words: reading.words } });
+      read('answered');
+      touchPlan(this.db, planId, now);
+      return { outcome: 'answered', question: this.requirePlanQuestion(planId, report.key) };
+    });
+  }
+
+  /**
+   * Hold a plan heist whose minion's turn ended after it reported a conflict
+   * (#693 phase 6): GC holds the job rather than offer it for review, since
+   * Perkins would not pass a slice with the disputed part missing. The job
+   * is blocked with a `plan-conflict` obligation (the owner decides it on
+   * the Plan page; Gru is not woken to guess), and its pipeline entry says
+   * who holds it and why. Null when the job is not a plan heist or reported
+   * no conflict. Idempotent while the same hold stands.
+   */
+  holdPlanConflictJob(jobId: string): PlanConflictHold | null {
+    return this.transaction(() => {
+      const job = this.getJobWithBriefing(jobId);
+      if (job === null || isJobTerminal(job.status)) return null;
+      const slice = jobPlanSlice(job.briefing);
+      if (slice === null) return null;
+      const plan = this.requirePlan(slice.planId);
+      if (plan.status === 'archived') return null;
+      const reports = this.listPlanConflictReports(plan.id).filter((report) => report.jobId === jobId);
+      if (reports.length === 0) return null;
+      type Ranked = { readonly report: PlanConflictReport; readonly rank: number; readonly state: 'waiting' | 'open' | 'leave' | 'answered' | 'plan-answer' | 'withdrawn' };
+      const ranked: Ranked[] = reports.map((report) => {
+        const card = selectQuestion(this.db, plan.id, report.key);
+        if (card === null) return { report, rank: 0, state: 'waiting' };
+        if (card.status === 'open') return { report, rank: 0, state: 'open' };
+        if (card.status === 'answered') return { report, rank: 1, state: conflictLeftAsIs(card.card, card.answer) ? 'leave' : 'answered' };
+        const answer = this.listPlanConflictAnswers(plan.id).filter((candidate) => candidate.key === report.key).at(-1);
+        return { report, rank: answer === undefined ? 3 : 2, state: answer === undefined ? 'withdrawn' : 'plan-answer' };
+      });
+      ranked.sort((left, right) => left.rank - right.rank || left.report.seq - right.report.seq);
+      const chosen = ranked[0]!;
+      // A conflict already carried out as an amendment is not held again:
+      // the approved change and its directive own the job now.
+      if (this.listPlanBuildAmendments(plan.id).some((item) => item.entryId === jobId && item.conflictKey === chosen.report.key && item.revision >= chosen.report.revision)) return null;
+      const snapshot = planBuildCapture(this.planBuildSource(plan.id, chosen.report.revision)).snapshots.find((part) => part.id === chosen.report.part);
+      if (snapshot === undefined) throw new Error(`version ${chosen.report.revision} of plan "${plan.name}" has no part "${chosen.report.part}" for this conflict`);
+      const label = partLabel(snapshot);
+      const heldBy = chosen.state === 'open' ? 'owner' : 'gc';
+      const reason = chosen.state === 'open'
+        ? `the plan and the code disagree about ${label}: decide on the Plan page`
+        : chosen.state === 'waiting'
+          ? `the conflict about ${label} waits for a place among the conflicts the owner is shown`
+          : chosen.state === 'leave'
+            ? `GC is carrying out your answer about ${label}`
+            : chosen.state === 'answered'
+              ? `GC is waiting for Margo to write your answer about ${label} into the plan`
+              : chosen.state === 'plan-answer'
+                ? `GC is carrying out Margo's answer about ${label}`
+                : `GC is carrying out the conflict about ${label}`;
+      const entry = this.getPipelineEntry(jobId);
+      const alreadyHeld = job.status === 'blocked' && entry !== null && entry.holdReason === reason;
+      if (!alreadyHeld) {
+        if (job.status !== 'blocked') {
+          const event = this.writeJobStatus(jobId, job.status, 'blocked');
+          this.applyBlockedObservation(jobId, {
+            logicalStep: 'operation', incidentKey: `plan-conflict:${chosen.report.key}`,
+            category: { kind: 'known', category: 'plan-conflict' }, observedAtSeq: event.seq, description: reason,
+          });
+        } else {
+          this.applyBlockedObservation(jobId, {
+            logicalStep: 'operation', incidentKey: `plan-conflict:${chosen.report.key}`,
+            category: { kind: 'known', category: 'plan-conflict' }, observedAtSeq: this.latestEventSeq(), description: reason,
+          });
+        }
+        if (entry !== null && entry.state === 'admitted') {
+          const ts = nowIso();
+          this.db.prepare('UPDATE pipeline_entries SET hold_reason = ?, updated_at = ? WHERE id = ?').run(reason, ts, jobId);
+          if (this.hasPipelineSupersessionSchema()) this.db.prepare('UPDATE pipeline_entries SET hold_witness = ? WHERE id = ?').run(randomUUID(), jobId);
+          this.appendEvent({ kind: 'pipeline.held', payload: { entry_id: jobId, reason, by: heldBy === 'gc' ? 'gc' : null } });
+        }
+        this.appendEvent({
+          kind: 'plan.conflict-held', jobId,
+          payload: { planId: plan.id, key: chosen.report.key, heist: slice.heist, title: slice.title, part: chosen.report.part, label, reason, heldBy },
+        });
+      }
+      return { planId: plan.id, key: chosen.report.key, jobId, heist: slice.heist, title: slice.title, part: chosen.report.part, label, reason, heldBy };
+    });
+  }
+
+  /** Whether this job is held for a plan conflict now (blocked, with a live
+   * `plan-conflict` obligation). */
+  planConflictHeld(jobId: string): boolean {
+    const job = this.getJob(jobId);
+    if (job === null || job.status !== 'blocked') return false;
+    return this.listObligations({ jobId, states: ['open', 'waiting', 'suspended'], limit: 200 })
+      .some((debt) => debt.category.kind === 'known' && debt.category.category === 'plan-conflict');
+  }
+
+  /**
+   * Resume a held plan-conflict job: the decision is being carried out (the
+   * owner's leave answer, Margo's answer from the plan, or an approved
+   * change). Clears the entry's conflict hold, moves the job back to working
+   * and settles its `plan-conflict` obligation in one transaction; returns
+   * null when the job is not held for a conflict. The caller then sends the
+   * directive that continues the minion in its worktree.
+   */
+  resumePlanConflictJob(jobId: string, key?: string): { readonly planId: string; readonly key: string; readonly jobId: string } | null {
+    return this.transaction(() => {
+      const job = this.getJobWithBriefing(jobId);
+      if (job === null || isJobTerminal(job.status)) return null;
+      const slice = jobPlanSlice(job.briefing);
+      if (slice === null) return null;
+      const active = this.listObligations({ jobId, states: ['open', 'waiting', 'suspended'], limit: 200 })
+        .filter((debt) => debt.category.kind === 'known' && debt.category.category === 'plan-conflict');
+      if (active.length === 0) return null;
+      const reports = this.listPlanConflictReports(slice.planId).filter((report) => report.jobId === jobId);
+      if (reports.length === 0) return null;
+      const report = key === undefined ? reports.at(-1)! : reports.filter((candidate) => candidate.key === key).at(-1);
+      if (report === undefined) return null;
+      const entry = this.getPipelineEntry(jobId);
+      if (entry !== null && entry.holdReason !== null) {
+        this.db.prepare('UPDATE pipeline_entries SET hold_reason = NULL, updated_at = ? WHERE id = ?').run(nowIso(), jobId);
+        if (this.hasPipelineSupersessionSchema()) this.db.prepare('UPDATE pipeline_entries SET hold_witness = NULL WHERE id = ?').run(jobId);
+        this.appendEvent({ kind: 'pipeline.hold-cleared', payload: { entry_id: jobId, reason: 'the plan conflict is decided', by: null } });
+      }
+      const resumed = this.appendEvent({
+        kind: 'plan.conflict-resumed', jobId,
+        payload: { planId: slice.planId, key: report.key, jobId, heist: slice.heist, title: slice.title },
+      });
+      if (job.status === 'blocked') this.setJobStatus(jobId, 'working');
+      for (const debt of active) {
+        this.settleObligation({
+          obligationId: debt.id,
+          settlement: { kind: 'executed-action', action: 'the plan conflict is decided and the minion resumes', evidenceEventSeq: resumed.seq, evidenceEventKind: 'plan.conflict-resumed' },
+        });
+      }
+      return { planId: slice.planId, key: report.key, jobId };
+    });
+  }
+
+  /** A plan's conflicts, in the order they were first reported, each with
+   * its card: null while it waits for a place in the deck. */
+  listPlanConflicts(planId: string): readonly { readonly conflict: PlanConflict; readonly card: PlanQuestion | null }[] {
+    this.requirePlan(planId);
+    return foldPlanConflicts(this.listPlanConflictReports(planId)).map((conflict) => ({ conflict, card: selectQuestion(this.db, planId, conflict.key) }));
+  }
+
+  /** Conflicts that have no open card yet (a fifth waits for a place; a
+   * plan answer reopened goes back to waiting), with the label the owner
+   * reads. */
+  private waitingPlanConflicts(planId: string): readonly PlanConflictSummary[] {
+    const out: PlanConflictSummary[] = [];
+    for (const { conflict, card } of this.listPlanConflicts(planId)) {
+      if (card !== null && !(card.status === 'withdrawn' && this.reopens(planId, conflict.key))) continue;
+      const first = conflict.reports[0];
+      if (first === undefined) continue;
+      const snapshot = planBuildCapture(this.planBuildSource(planId, first.revision)).snapshots.find((part) => part.id === first.part);
+      out.push({ key: conflict.key, part: first.part, label: snapshot === undefined ? first.part : partLabel(snapshot), askedAt: conflict.firstAt });
+    }
+    return out;
+  }
+
+  private conflictState(planId: string, key: string): Pick<PlanConflictOutcome, 'state' | 'planAnswer' | 'decision'> {
+    const card = selectQuestion(this.db, planId, key);
+    if (card === null) return { state: 'waiting', planAnswer: null, decision: null };
+    if (card.status === 'withdrawn') {
+      const answer = this.listPlanConflictAnswers(planId).filter((candidate) => candidate.key === key).at(-1);
+      if (answer === undefined) throw new Error(`the conflict card "${key}" of plan "${planId}" is closed with no answer from the plan`);
+      return this.reopens(planId, key) ? { state: 'waiting', planAnswer: null, decision: null } : { state: 'answered', planAnswer: { part: answer.part, quote: answer.quote, words: answer.words }, decision: null };
+    }
+    if (card.status === 'answered' && card.answer !== null) {
+      return {
+        state: 'decided', planAnswer: null,
+        decision: { says: describePlanAnswer(card.card, card.answer), note: card.note, leave: conflictLeftAsIs(card.card, card.answer) },
+      };
+    }
+    return { state: card.status === 'answered' ? 'decided' : 'carded', planAnswer: null, decision: null };
+  }
+
+  /** Whether a heist reported a conflict again after Margo answered it from
+   * the plan: then it goes to the owner. */
+  private reopens(planId: string, key: string): boolean {
+    const answered = this.listPlanConflictAnswers(planId).filter((answer) => answer.key === key).at(-1);
+    return answered !== undefined && this.listPlanConflictReports(planId).some((report) => report.key === key && report.seq > answered.seq);
+  }
+
+  /** The heists that ran into a conflict (one entry per heist, oldest
+   * report first) and every heist whose slice holds its part. */
+  private conflictHeistRefs(planId: string, revision: number, part: string, reports: readonly PlanConflictReport[]): { readonly ranInto: readonly { readonly key: string; readonly title: string }[]; readonly holds: readonly { readonly key: string; readonly title: string }[] } {
+    const ranInto: { key: string; title: string }[] = [];
+    for (const report of reports) {
+      if (!ranInto.some((item) => item.key === report.heist)) ranInto.push({ key: report.heist, title: report.title });
+    }
+    const doc = this.planBuildSource(planId, revision).document;
+    const titles = new Map((doc.build?.heists ?? []).map((heist) => [heist.key, heist.title]));
+    const holds = conflictPartHeists(doc, part).map((key) => ({ key, title: titles.get(key) ?? key }));
+    return { ranInto, holds };
+  }
+
+  /** A second heist ran into an open conflict card: its facts name every
+   * heist that ran into it and every slice that holds the part, and its
+   * context says how many heists ran into it. */
+  private updateConflictCardJoin(planId: string, key: string, now: string): void {
+    const question = selectQuestion(this.db, planId, key);
+    if (question === null || question.status !== 'open' || question.card.kind !== 'conflict' || question.card.conflict === undefined) return;
+    const facts = question.card.conflict;
+    const reports = this.listPlanConflictReports(planId).filter((report) => report.key === key);
+    const refs = this.conflictHeistRefs(planId, facts.revision, facts.part, reports);
+    if (refs.ranInto.length <= 1) return;
+    const base = question.card.context.replace(/ \d+ heists? ran into this\.$/u, '');
+    const joined = `${base} ${refs.ranInto.length} heists ran into this.`;
+    const context = joined.length <= 600 ? joined : `${joined.slice(0, 599)}…`;
+    const first = reports[0]!;
+    const proof = facts.proof ?? { by: first.by, title: first.title, text: first.proof };
+    const card: PlanCard = { ...question.card, context, conflict: { ...facts, ranInto: refs.ranInto, holds: refs.holds, proof } };
+    rewordQuestion(this.db, planId, key, card);
+    this.appendEvent({ kind: 'plan.question.revised', payload: { planId, key, kind: 'conflict', cardRevision: question.cardRevision + 1 } });
+    touchPlan(this.db, planId, now);
+  }
+
+  /** Give waiting conflicts a card, oldest first, while fewer than
+   * PLAN_CONFLICT_OPEN_MAX are open. The card is GC's, from the first
+   * report's facts alone, until the planner reads it. */
+  private promotePlanConflicts(planId: string, now: string): void {
+    const waiting = foldPlanConflicts(this.listPlanConflictReports(planId)).filter((conflict) => {
+      const card = selectQuestion(this.db, planId, conflict.key);
+      return card === null || (card.status === 'withdrawn' && this.reopens(planId, conflict.key));
+    });
+    for (const conflict of waiting) {
+      if (countOpenConflictCards(this.db, planId) >= PLAN_CONFLICT_OPEN_MAX) return;
+      const first = conflict.reports[0]!;
+      const snapshot = planBuildCapture(this.planBuildSource(planId, first.revision)).snapshots.find((part) => part.id === first.part);
+      if (snapshot === undefined) throw new Error(`version ${first.revision} of plan "${planId}" has no part "${first.part}" for the conflict "${conflict.key}"`);
+      const title = first.title;
+      const answered = this.listPlanConflictAnswers(planId).filter((answer) => answer.key === conflict.key).at(-1);
+      const latest = conflict.reports.at(-1)!;
+      const refs = this.conflictHeistRefs(planId, first.revision, first.part, conflict.reports);
+      const input = {
+        key: conflict.key,
+        card: {
+          kind: 'conflict' as const,
+          question: `The plan and the work disagree about ${partLabel(snapshot)}`,
+          context: answered === undefined
+            ? `${reportedBy(first)} found that the plan can't be built as it says here. Margo has not read this yet.`
+            : `Margo said the plan answers this (“${answered.quote}”), but ${reportedBy(latest)} reported it again. Margo has not read the new report yet.`,
+          tag: null,
+          options: [{
+            id: CONFLICT_LEAVE_OPTION, label: 'Leave the plan as it is',
+            consequence: `If it can't be built as written, ${title} stops and is not merged. Otherwise its minion builds the plan as it says.`,
+          }],
+          recommendedOption: null,
+          recommendation: null,
+          keep: null,
+          conflict: {
+            part: first.part, label: partLabel(snapshot), revision: first.revision, planSays: planSaysOf(snapshot),
+            ifNothing: `${title} stays stopped at this point, and the heists that wait on it wait. The rest of the build goes on.`,
+            turnedOut: null, buildable: null, ranInto: refs.ranInto, holds: refs.holds,
+            proof: { by: first.by, title: first.title, text: first.proof },
+          },
+        },
+      };
+      const card = selectQuestion(this.db, planId, conflict.key);
+      if (card === null) insertQuestion(this.db, planId, input, now);
+      else reaskQuestion(this.db, planId, input, now);
+      this.appendEvent({ kind: 'plan.question.asked', payload: { planId, key: conflict.key, kind: 'conflict', cardRevision: card === null ? 1 : card.cardRevision + 1 } });
+    }
+  }
+
+  /** The conflict key that holds this job now, or null: the job is blocked
+   * with a live `plan-conflict` obligation whose incident key names it. */
+  heldPlanConflictKey(jobId: string): string | null {
+    const job = this.getJobWithBriefing(jobId);
+    if (job === null || job.status !== 'blocked') return null;
+    const slice = jobPlanSlice(job.briefing);
+    if (slice === null) return null;
+    const reports = this.listPlanConflictReports(slice.planId).filter((report) => report.jobId === jobId);
+    if (reports.length === 0) return null;
+    const debts = this.listObligations({ jobId, states: ['open', 'waiting', 'suspended'], limit: 200 })
+      .filter((debt) => debt.category.kind === 'known' && debt.category.category === 'plan-conflict');
+    for (const debt of debts) {
+      const prefix = 'plan-conflict:';
+      if (!debt.incidentKey.startsWith(prefix)) continue;
+      const key = debt.incidentKey.slice(prefix.length);
+      if (reports.some((report) => report.key === key)) return key;
+    }
+    return reports.at(-1)?.key ?? null;
+  }
+
+  /** The heists that raised the conflict answers the newest Blueprint is
+   * drawn from: answered with a change (not "Leave the plan as it is"), its
+   * key named in a step's decidedBy, and the version knows the answer. */
+  planConflictRaisers(planId: string): readonly { readonly conflictKey: string; readonly heistKey: string; readonly heistTitle: string; readonly jobId: string; readonly report: PlanConflictReport }[] {
+    const plan = this.requirePlan(planId);
+    if (plan.status === 'archived' || plan.blueprintRevision === 0) return [];
+    const blueprint = selectBlueprint(this.db, planId, plan.blueprintRevision);
+    if (blueprint === null || blueprint.format !== 2) return [];
+    const decided = new Set((blueprint.document.flow?.steps ?? []).flatMap((step) => step.decidedBy));
+    if (decided.size === 0) return [];
+    const knew = this.blueprintKnowledge(planId, plan.blueprintRevision);
+    const reports = this.listPlanConflictReports(planId);
+    const out: { conflictKey: string; heistKey: string; heistTitle: string; jobId: string; report: PlanConflictReport }[] = [];
+    for (const question of selectQuestions(this.db, planId)) {
+      if (question.card.kind !== 'conflict' || question.status !== 'answered' || question.answer === null || conflictLeftAsIs(question.card, question.answer)) continue;
+      if (!decided.has(question.key) || !sameKnownAnswer(knew.answers[question.key], question)) continue;
+      for (const report of reports.filter((candidate) => candidate.key === question.key)) {
+        if (out.some((item) => item.conflictKey === question.key && item.heistKey === report.heist && item.jobId === report.jobId)) continue;
+        out.push({ conflictKey: question.key, heistKey: report.heist, heistTitle: report.title, jobId: report.jobId, report });
+      }
+    }
+    return out;
+  }
+
+  /** The change a conflict answer just wrote into the newest Blueprint, for
+   * FOR YOU's "Version N is ready: approve <heist>'s change" (#693 phase 6):
+   * the heist that raised the conflict card, when the newest version's steps
+   * name that card in `decidedBy` and the version knows its answer, and the
+   * raising heist has not yet been handed over this version (amended or
+   * otherwise). */
+  planConflictChange(planId: string): { readonly revision: number; readonly key: string; readonly heistKey: string; readonly heistTitle: string } | null {
+    const plan = this.requirePlan(planId);
+    const raisers = this.planConflictRaisers(planId);
+    if (raisers.length === 0) return null;
+    const amendments = this.listPlanBuildAmendments(planId);
+    const state = this.planBuildState(planId);
+    const identities = planVersionIdentities(this.planBuildSource(planId, plan.blueprintRevision));
+    for (const raiser of raisers) {
+      if (amendments.some((item) => item.revision === plan.blueprintRevision && (item.key === raiser.heistKey || item.conflictKey === raiser.conflictKey))) continue;
+      const hand = state?.handOvers.filter((item) => item.key === raiser.heistKey).at(-1);
+      const identity = identities.get(raiser.heistKey);
+      if (hand !== undefined && identity !== undefined && hand.identity === identity) continue;
+      return { revision: plan.blueprintRevision, key: raiser.conflictKey, heistKey: raiser.heistKey, heistTitle: raiser.heistTitle };
+    }
+    return null;
+  }
+
+  /** Plans with a conflict card the owner answered (not "Leave the plan as
+   * it is") whose answer the newest Blueprint is not drawn from yet: report
+   * turns a restart left owed. */
+  plansWithPendingConflictTurns(): readonly string[] {
+    const rows = this.db.prepare(
+      "SELECT DISTINCT q.plan_id AS id FROM plan_questions q JOIN plans p ON p.id = q.plan_id WHERE p.status = 'planning' AND q.status = 'answered' AND json_extract(q.card, '$.kind') = 'conflict'",
+    ).all() as Row[];
+    return rows.map((row) => str(row.id)).filter((id) => {
+      const view = this.getPlanView(id);
+      return view.questions.some((question) => question.card.kind === 'conflict' && question.status === 'answered'
+        && question.answer !== null && !conflictLeftAsIs(question.card, question.answer) && question.changedSinceBlueprint);
+    });
+  }
+
+  /** Record that an accepted approval carried a held conflict job's change as
+   * an amendment (#693 phase 6): the job's entry keeps its id and its
+   * briefing, and this event records the new heist identity so the build
+   * reads `handed-over`. */
+  recordPlanBuildAmended(input: { readonly planId: string; readonly key: string; readonly conflictKey: string; readonly title: string; readonly entryId: string; readonly revision: number; readonly identity: string; readonly approvalId: string }): void {
+    this.transaction(() => {
+      this.requirePlan(input.planId);
+      if (input.key.trim() === '' || input.conflictKey.trim() === '' || input.entryId.trim() === '' || input.identity.trim() === '' || input.approvalId.trim() === '') {
+        throw new Error('a plan.build-amended event needs the heist key, conflict key, entry id, identity and approval id');
+      }
+      if (!Number.isSafeInteger(input.revision) || input.revision < 1) throw new Error('a plan.build-amended event needs a Blueprint revision from 1');
+      this.appendEvent({ kind: 'plan.build-amended', payload: { ...input } });
+    });
+  }
+
+  /** A plan's build amendments, oldest first. */
+  listPlanBuildAmendments(planId: string): readonly { readonly planId: string; readonly key: string; readonly conflictKey: string; readonly title: string; readonly entryId: string; readonly revision: number; readonly identity: string; readonly approvalId: string; readonly at: string }[] {
+    const rows = this.db.prepare(
+      "SELECT ts, payload FROM events WHERE kind = 'plan.build-amended' AND json_extract(payload, '$.planId') = ? ORDER BY seq",
+    ).all(planId) as Row[];
+    return rows.map((row) => {
+      const payload = JSON.parse(str(row.payload)) as Record<string, unknown>;
+      const textValue = (key: string): string => {
+        const value = payload[key];
+        if (typeof value !== 'string' || value === '') throw new Error(`a plan.build-amended event has no ${key}`);
+        return value;
+      };
+      const revision = payload['revision'];
+      if (typeof revision !== 'number' || !Number.isSafeInteger(revision)) throw new Error('a plan.build-amended event is malformed');
+      return { planId: textValue('planId'), key: textValue('key'), conflictKey: textValue('conflictKey'), title: textValue('title'), entryId: textValue('entryId'), revision, identity: textValue('identity'), approvalId: textValue('approvalId'), at: str(row.ts) };
+    });
+  }
+
+  private applyPlanBuildAmendments(handOvers: readonly PlanHandOver[], amendments: readonly { readonly key: string; readonly entryId: string; readonly identity: string }[]): readonly PlanHandOver[] {
+    if (amendments.length === 0) return handOvers;
+    const latest = new Map<string, string>();
+    for (const amendment of amendments) latest.set(`${amendment.key}\u0000${amendment.entryId}`, amendment.identity);
+    return handOvers.map((item) => {
+      const identity = latest.get(`${item.key}\u0000${item.entryId}`);
+      return identity === undefined ? item : { ...item, identity };
+    });
+  }
+
+  /** Record an approval of a plan's build with the hand-overs it leaves
+   * (#693). It follows the newest approval (`after`), or it is refused: two
+   * approvals never both build on the same one. The same approval again is
+   * returned as recorded. */
+  recordPlanBuildApproval(input: Omit<PlanBuildApproval, 'approvedAt'> & { readonly handOvers: readonly PlanHandOver[] }): PlanBuildApproval {
+    return this.transaction(() => {
+      this.requirePlan(input.planId);
+      const newest = this.planBuildState(input.planId)?.approval ?? null;
+      if (newest?.approvalId === input.approvalId) return newest;
+      if ((newest?.approvalId ?? null) !== input.after) {
+        throw new PlanError('build_approved_since', 'Another approval of this plan went through a moment ago: read the plan again, then approve what is left.');
+      }
+      const payload = {
+        approvalId: input.approvalId, planId: input.planId, revision: input.revision, sha256: input.sha256,
+        selected: [...input.selected], moved: [...input.moved], cancelled: [...input.cancelled], blueprintFile: input.blueprintFile, repo: input.repo, after: input.after,
+        handOvers: input.handOvers.map((item) => ({ key: item.key, title: item.title, entryId: item.entryId, identity: item.identity, prerequisites: [...item.prerequisites], ...(item.takeOut === true ? { takeOut: true } : {}), approvalId: item.approvalId })),
+      };
+      planHandOversOf(payload);
+      const event = this.appendEvent({ kind: 'plan.build-approved', payload });
+      return planBuildApprovalOf(payload, event.ts);
+    });
+  }
+
+  /** Whether an id names a plan, archived or not: intake's own routes
+   * refuse such an intake id, and one under it (`<planId>.<approvalId>`),
+   * since a plan's build is the owner's to approve on the Plan page (#693
+   * phase 3). */
+  planExists(id: string): boolean {
+    return selectPlan(this.db, id) !== null;
+  }
+
+  /** The newest approvals of a plan's build, at most `limit`, oldest first. */
+  listPlanBuildApprovals(id: string, limit = 20): readonly PlanBuildApproval[] {
+    this.requirePlan(id);
+    const rows = this.db.prepare(
+      "SELECT ts, payload FROM events WHERE kind = 'plan.build-approved' AND json_extract(payload, '$.planId') = ? ORDER BY seq DESC LIMIT ?",
+    ).all(id, limit) as Row[];
+    return rows.reverse().map((row) => planBuildApprovalOf(JSON.parse(str(row.payload)) as unknown, str(row.ts)));
+  }
+
+  /** A plan's build as its newest approval left it, or null before the
+   * first: one event, however many approvals came before (#693). */
+  planBuildState(id: string): PlanBuildState | null {
+    this.requirePlan(id);
+    const row = this.db.prepare(
+      "SELECT ts, payload FROM events WHERE kind = 'plan.build-approved' AND json_extract(payload, '$.planId') = ? ORDER BY seq DESC LIMIT 1",
+    ).get(id) as Row | undefined;
+    if (row === undefined) return null;
+    const payload = JSON.parse(str(row.payload)) as unknown;
+    return { approval: planBuildApprovalOf(payload, str(row.ts)), handOvers: this.applyPlanBuildAmendments(planHandOversOf(payload), this.listPlanBuildAmendments(id)) };
+  }
+
+  /** Each named plan's build as its newest approval left it
+   * (`planBuildState`), in one read for all of them (the build status of the
+   * PLANS band and of `GET /api/plans`). A plan with no approval is absent. */
+  planBuildStatesOf(ids: readonly string[]): ReadonlyMap<string, PlanBuildState> {
+    const wanted = new Set(ids);
+    const byPlan = new Map<string, PlanBuildState>();
+    if (wanted.size === 0) return byPlan;
+    const rows = this.db.prepare(
+      `SELECT e.ts, e.payload FROM events e JOIN (SELECT MAX(seq) AS seq FROM events WHERE kind = 'plan.build-approved'
+        GROUP BY json_extract(payload, '$.planId')) newest ON newest.seq = e.seq`,
+    ).all() as Row[];
+    const amendments = new Map<string, { readonly key: string; readonly entryId: string; readonly identity: string }[]>();
+    const wantedIds = [...wanted];
+    for (const chunk of idChunks(wantedIds)) {
+      const rows = this.db.prepare(
+        `SELECT payload FROM events WHERE kind = 'plan.build-amended' AND json_extract(payload, '$.planId') IN (${chunk.map(() => '?').join(', ')}) ORDER BY seq`,
+      ).all(...chunk) as Row[];
+      for (const row of rows) {
+        const payload = JSON.parse(str(row.payload)) as { planId?: unknown; key?: unknown; entryId?: unknown; identity?: unknown };
+        if (typeof payload.planId !== 'string' || typeof payload.key !== 'string' || typeof payload.entryId !== 'string' || typeof payload.identity !== 'string') continue;
+        const list = amendments.get(payload.planId) ?? [];
+        list.push({ key: payload.key, entryId: payload.entryId, identity: payload.identity });
+        amendments.set(payload.planId, list);
+      }
+    }
+    for (const row of rows) {
+      const payload = JSON.parse(str(row.payload)) as unknown;
+      const approval = planBuildApprovalOf(payload, str(row.ts));
+      if (wanted.has(approval.planId)) byPlan.set(approval.planId, { approval, handOvers: this.applyPlanBuildAmendments(planHandOversOf(payload), amendments.get(approval.planId) ?? []) });
+    }
+    return byPlan;
+  }
+
+  /** The cards a plan's build holds on, in asking order: each card's key,
+   * status and whether its answer is newer than the current Blueprint
+   * version (`BuildCardRef`), in one read for all the plans asked about. A
+   * plan with no cards is absent. */
+  planBuildCardsOf(ids: readonly string[]): ReadonlyMap<string, readonly { readonly key: string; readonly status: 'open' | 'answered' | 'withdrawn'; readonly changedSinceBlueprint: boolean; readonly card: { readonly kind: string; readonly conflict?: { readonly part: string } } }[]> {
+    const byPlan = new Map<string, { readonly key: string; readonly status: 'open' | 'answered' | 'withdrawn'; readonly changedSinceBlueprint: boolean; readonly card: { readonly kind: string; readonly conflict?: { readonly part: string } } }[]>();
+    for (const chunk of idChunks(ids)) {
+      const rows = this.db.prepare(`
+        SELECT q.plan_id, q.key, q.status, q.answer, q.note, q.card, b.knew
+        FROM plan_questions q
+        JOIN plans p ON p.id = q.plan_id
+        LEFT JOIN plan_blueprints b ON b.plan_id = p.id AND b.revision = p.blueprint_revision
+        WHERE q.plan_id IN (${chunk.map(() => '?').join(', ')})
+        ORDER BY q.plan_id, q.seq`).all(...chunk) as Row[];
+      for (const row of rows) {
+        const planId = str(row.plan_id);
+        const key = str(row.key);
+        const status = str(row.status);
+        if (status !== 'open' && status !== 'answered' && status !== 'withdrawn') throw new Error(`plan_questions row has unknown status "${status}"`);
+        const fullCard = JSON.parse(str(row.card)) as PlanCard;
+        const answer = row.answer === null || row.answer === undefined ? null : JSON.parse(str(row.answer)) as PlanAnswer;
+        const knewRaw = row.knew;
+        const answerRaw = row.answer;
+        const note = nstr(row.note);
+        let changedSinceBlueprint = false;
+        if (status === 'answered' && knewRaw !== null && knewRaw !== undefined && !conflictLeftAsIs(fullCard, answer)) {
+          if (answerRaw === null || answerRaw === undefined) {
+            changedSinceBlueprint = true;
+          } else {
+            const knew = JSON.parse(str(knewRaw)) as { readonly answers?: Readonly<Record<string, { readonly answer?: unknown; readonly note?: unknown } | undefined>> };
+            const known = knew.answers?.[key];
+            changedSinceBlueprint = known === undefined || JSON.stringify(known.answer) !== JSON.stringify(JSON.parse(str(answerRaw)) as unknown) || known.note !== note;
+          }
+        }
+        const card = {
+          key, status: status as 'open' | 'answered' | 'withdrawn', changedSinceBlueprint,
+          card: { kind: fullCard.kind, ...(fullCard.conflict === undefined ? {} : { conflict: { part: fullCard.conflict.part } }) },
+        };
+        const list = byPlan.get(planId);
+        if (list === undefined) byPlan.set(planId, [card]);
+        else list.push(card);
+      }
+    }
+    return byPlan;
+  }
+
+  /** Pipeline entries by id, without their briefings: a status read of many
+   * entries in one statement per 500 ids. An unknown id is absent. */
+  pipelineEntryStatuses(ids: readonly string[]): ReadonlyMap<string, PipelineEntryStatus> {
+    const byId = new Map<string, PipelineEntryStatus>();
+    for (const chunk of idChunks(ids)) {
+      const rows = this.db.prepare(
+        `SELECT id, state, hold_reason, failure_reason, defer_reason, prerequisites, job_id FROM pipeline_entries WHERE id IN (${chunk.map(() => '?').join(', ')})`,
+      ).all(...chunk) as Row[];
+      for (const row of rows) {
+        const state = str(row.state);
+        if (!isPipelineState(state)) throw new Error(`pipeline_entries row "${str(row.id)}" has unknown state "${state}"`);
+        byId.set(str(row.id), {
+          id: str(row.id), state, holdReason: nstr(row.hold_reason), failureReason: nstr(row.failure_reason),
+          deferReason: nstr(row.defer_reason), prerequisites: parsePipelinePrerequisites(str(row.prerequisites)), jobId: nstr(row.job_id),
+        });
+      }
+    }
+    return byId;
+  }
+
+  /** Jobs by id, without their briefings, one statement per 500 ids. An
+   * unknown id is absent. */
+  jobsByIds(ids: readonly string[]): ReadonlyMap<string, JobSummary> {
+    const byId = new Map<string, JobSummary>();
+    for (const chunk of idChunks(ids)) {
+      const rows = this.db.prepare(`SELECT ${this.sharedJobProjection()} FROM jobs WHERE id IN (${chunk.map(() => '?').join(', ')})`).all(...chunk) as Row[];
+      for (const row of rows) {
+        const job = this.jobSummaryFromRow(row);
+        byId.set(job.id, job);
+      }
+    }
+    return byId;
+  }
+
+  /** Each job's newest event seq, by job id, through the job index: what a
+   * cache of a job's derived state checks before it reads the job again. A
+   * job with no event is absent. */
+  latestJobEventSeqs(ids: readonly string[]): ReadonlyMap<string, number> {
+    const bySeq = new Map<string, number>();
+    for (const chunk of idChunks(ids)) {
+      const rows = this.db.prepare(
+        `SELECT job_id, MAX(seq) AS seq FROM events WHERE job_id IN (${chunk.map(() => '?').join(', ')}) GROUP BY job_id`,
+      ).all(...chunk) as Row[];
+      for (const row of rows) bySeq.set(str(row.job_id), Number(row.seq));
+    }
+    return bySeq;
   }
 
   /** Every revision of a plan's Blueprint, oldest first, without content. */
@@ -14922,7 +16066,7 @@ export class LedgerApi {
   askPlanQuestions(id: string, value: unknown, now = nowIso()): readonly PlanQuestion[] {
     return this.transaction(() => {
       const plan = this.requireOpenPlan(id);
-      const inputs = parsePlanQuestions(value);
+      const inputs = this.pinCardPictures(id, parsePlanQuestions(value));
       const document = this.currentPlanDocument(plan);
       for (const input of inputs) {
         if (document?.assumptions.some((assumption) => assumption.key === input.key)) {
@@ -14970,6 +16114,35 @@ export class LedgerApi {
     });
   }
 
+  /** The owner's decision about a conflict changes what a still-held job
+   * waits for: it no longer says "decide on the Plan page" but what the
+   * decision leaves to do ("approve the change..." or "GC is carrying out
+   * your answer"). Only a job held for this conflict key is touched. */
+  private updatePlanConflictHoldReason(planId: string, key: string, card: PlanCard, input: { readonly answer: PlanAnswer; readonly note: string | null }): void {
+    const label = card.conflict?.label ?? key;
+    const leave = conflictLeftAsIs(card, input.answer);
+    const reason = leave
+      ? `GC is carrying out your answer about ${label}`
+      : `the owner answered the conflict about ${label}: the change waits for your approval on the Plan page`;
+    const heldBy = leave ? 'gc' : null;
+    const rows = this.db.prepare(
+      "SELECT DISTINCT job_id AS id FROM events WHERE kind = 'plan.conflict-held' AND json_extract(payload, '$.planId') = ? AND json_extract(payload, '$.key') = ?",
+    ).all(planId, key) as Row[];
+    for (const row of rows) {
+      const jobId = str(row.id);
+      if (!this.planConflictHeld(jobId)) continue;
+      const debts = this.listObligations({ jobId, states: ['open', 'waiting', 'suspended'], limit: 200 })
+        .filter((debt) => debt.category.kind === 'known' && debt.category.category === 'plan-conflict' && debt.incidentKey === `plan-conflict:${key}`);
+      if (debts.length === 0) continue;
+      const entry = this.getPipelineEntry(jobId);
+      if (entry === null || entry.holdReason === null || entry.holdReason === reason) continue;
+      const ts = nowIso();
+      this.db.prepare('UPDATE pipeline_entries SET hold_reason = ?, updated_at = ? WHERE id = ?').run(reason, ts, jobId);
+      if (this.hasPipelineSupersessionSchema()) this.db.prepare('UPDATE pipeline_entries SET hold_witness = ? WHERE id = ?').run(randomUUID(), jobId);
+      this.appendEvent({ kind: 'pipeline.held', payload: { entry_id: jobId, reason, by: heldBy } });
+    }
+  }
+
   /**
    * Record an answer (`{answer, note?, cardRevision}`), or a changed answer,
    * to one card. `cardRevision` is the wording that was shown: if the planner
@@ -14996,6 +16169,10 @@ export class LedgerApi {
           `question "${key}" is not the card that was shown (it is at revision ${question.cardRevision}, not ${shown}): show the card as it is now and answer that`);
       }
       const input = parsePlanAnswer(question.card, value);
+      if (by === 'planner' && question.card.kind === 'conflict') {
+        throw new PlanError('conflict_card',
+          `"${key}" is a heist's conflict with the plan: the owner answers it on the card, so what they choose is what they read there`);
+      }
       if (by === 'planner') {
         if (question.answeredBy === 'owner' && question.answer !== null) {
           throw new PlanError('question_answered',
@@ -15023,6 +16200,20 @@ export class LedgerApi {
           says: describePlanAnswer(question.card, input.answer), changed: question.status === 'answered',
         },
       });
+      // An answered conflict leaves a place in the deck for one that waits,
+      // and records the owner's decision for the heist that reported it.
+      if (question.card.kind === 'conflict') {
+        const jobs = [...new Set(this.listPlanConflictReports(id).filter((report) => report.key === key).map((report) => report.jobId))];
+        this.appendEvent({
+          kind: 'plan.conflict-decided',
+          payload: {
+            planId: id, key, cardRevision: input.cardRevision, answer: input.answer, note: input.note,
+            says: describePlanAnswer(question.card, input.answer), leave: conflictLeftAsIs(question.card, input.answer), jobs,
+          },
+        });
+        this.updatePlanConflictHoldReason(id, key, question.card, input);
+        this.promotePlanConflicts(id, now);
+      }
       return this.requirePlanQuestion(id, key);
     });
   }
@@ -15049,6 +16240,10 @@ export class LedgerApi {
       this.requireOpenPlan(id);
       const question = this.requirePlanQuestion(id, key);
       if (question.status === 'withdrawn') return question;
+      if (question.card.kind === 'conflict') {
+        throw new PlanError('conflict_card',
+          `"${key}" is a heist's conflict with the plan: it stays until the owner answers it; if the plan already answers the report, say so on the card`);
+      }
       if (question.status === 'answered') {
         throw new PlanError('question_answered', `question "${key}" is already answered; work from the answer`);
       }
@@ -15071,37 +16266,366 @@ export class LedgerApi {
    * questionKey?}`). The message is owed to the planner until a turn that
    * read it replies (`recordPlannerReply`), across a restart too.
    */
-  addPlanOwnerMessage(id: string, value: unknown, now = nowIso()): PlanMessage {
+  addPlanOwnerMessage(
+    id: string,
+    value: unknown,
+    now = nowIso(),
+    writeMedia?: (extension: string, bytes: Buffer) => { readonly file: string; readonly sha256: string; readonly remove?: () => void },
+  ): PlanMessage {
     return this.transaction(() => {
       this.requireOpenPlan(id);
       const input = parsePlanMessage(value);
       if (input.questionKey !== null) this.requirePlanQuestion(id, input.questionKey);
       const about = input.about ?? null;
       if (about !== null) {
-        // It names something the owner was shown: a step or an assumption of
-        // that revision, whatever the newest one says.
+        // It names something the owner was shown: a step, an assumption or a
+        // heist of that revision, whatever the newest one says.
         const seen = selectBlueprint(this.db, id, about.revision);
         const doc = seen?.format === 2 ? seen.document : null;
         if (doc === null) throw new PlanError('plan_invalid', `message about.revision ${about.revision} is not a Blueprint document of this plan`);
-        const found = about.kind === 'step' ? (doc.flow?.steps ?? []).some((step) => step.id === about.key) : doc.assumptions.some((assumption) => assumption.key === about.key);
+        const found = about.kind === 'step' ? (doc.flow?.steps ?? []).some((step) => step.id === about.key)
+          : about.kind === 'heist' ? (doc.build?.heists ?? []).some((heist) => heist.key === about.key)
+            : doc.assumptions.some((assumption) => assumption.key === about.key);
         if (!found) throw new PlanError('plan_invalid', `revision ${about.revision} of the Blueprint has no ${about.kind} "${about.key}"`);
       }
-      const message = insertMessage(this.db, id, 'owner', input, now);
+      const media = input.media ?? null;
+      if (media !== null) {
+        const stored = selectMessageMediaEvents(this.db, id).flatMap((event) => {
+          const read = foldMessageMedia([event]);
+          return [...read.values()];
+        });
+        if (stored.length >= OWNER_MEDIA_PER_PLAN_MAX) {
+          throw new PlanError('media_full', `this plan holds ${stored.length} pictures and clips from you, as many as it holds: reuse one in a new plan, or ask Margo to draw it`);
+        }
+        const total = stored.reduce((sum, one) => sum + one.bytes, 0);
+        if (total + media.bytes.length > OWNER_MEDIA_BYTES_MAX) {
+          throw new PlanError('media_full', `this plan's pictures and clips from you hold ${total.toLocaleString('en')} bytes, and this one would take them past 100 MB: send a smaller file`);
+        }
+        if (writeMedia === undefined) {
+          throw new Error('plan attachment has no writer: the plan route stores owner files in GC\'s data dir');
+        }
+      }
+      let written: { readonly file: string; readonly sha256: string; readonly remove?: () => void } | null = null;
+      try {
+        const message = insertMessage(this.db, id, 'owner', input, now);
+        let mediaView;
+        if (media !== null) {
+          written = writeMedia!(media.extension, media.bytes);
+          const stored: StoredPlanMessageMedia = {
+            kind: media.kind, mediaType: media.mediaType, bytes: media.bytes.length, name: media.name,
+            width: null, height: null, addedBy: 'owner', at: now, sha256: written.sha256, file: written.file,
+          };
+          mediaView = messageMediaView(stored);
+          this.appendEvent({
+            kind: PLAN_MESSAGE_MEDIA_ADDED,
+            payload: { planId: id, messageId: message.id, media: { ...stored } },
+          });
+        }
+        touchPlan(this.db, id, now);
+        this.appendEvent({ kind: 'plan.message', payload: { planId: id, messageId: message.id, author: 'owner', questionKey: input.questionKey, about } });
+        return mediaView === undefined ? message : { ...message, media: mediaView };
+      } catch (error) {
+        if (written !== null) written.remove?.();
+        throw error;
+      }
+    });
+  }
+
+  /**
+   * The owner adds a note to the tray (`{text, on}`, src/plans/notes.ts): on
+   * words of one part of the latest version, or on the part as a whole. The
+   * words must show in that part as the page shows it, at least as many
+   * times as `on.occurrence` says. The tray holds `PLAN_NOTES_TRAY_MAX`
+   * notes, and a plan `PLAN_NOTES_OPEN_MAX` open ones (`notes_full`).
+   */
+  addPlanNote(id: string, value: unknown, now = nowIso()): PlanNote {
+    return this.transaction(() => {
+      const plan = this.requireOpenPlan(id);
+      const { text, on } = parseNoteAdd(value);
+      if (on.part === 'picture' && on.picture !== undefined) {
+        if (on.revision !== plan.blueprintRevision) {
+          throw new PlanError('blueprint_changed', on.revision < plan.blueprintRevision
+            ? `version ${plan.blueprintRevision} of the Blueprint came after version ${on.revision}: a note goes on the latest version, so read it again`
+            : `the Blueprint has no version ${on.revision}; the latest is ${plan.blueprintRevision}`);
+        }
+        const pictures = this.planPictures(id);
+        const picture = pictures.find((candidate) => candidate.key === on.key && candidate.version === on.picture!.version);
+        if (picture === undefined) {
+          throw new PlanError('plan_invalid', `version ${on.picture.version} of the picture "${on.key}" is not in this plan: read the plan again`);
+        }
+        const latestPicture = pictures.filter((candidate) => candidate.key === on.key).reduce((latest, candidate) => Math.max(latest, candidate.version), 0);
+        if (on.picture.version !== latestPicture) {
+          throw new PlanError('plan_invalid', `version ${on.picture.version} of the picture "${on.key}" is not the latest (version ${latestPicture} is): react on the latest version`);
+        }
+        const input = on.picture;
+        const spot = input.spot === null ? null : {
+          x: input.spot.x, y: input.spot.y,
+          number: nextPictureSpotNumber(this.db, id, on.key, input.version),
+        };
+        const onNote: PlanNoteOn = {
+          part: 'picture', key: on.key, quote: null, occurrence: null, revision: on.revision,
+          picture: { version: input.version, reaction: input.reaction, spot },
+        };
+        this.roomForANote(id, this.planNotes(id));
+        const note = `N${countNotesAdded(this.db, id) + 1}`;
+        touchPlan(this.db, id, now);
+        this.appendEvent({ kind: 'plan.note.added', payload: { planId: id, note, at: now, from: 'owner', text, on: onNote } });
+        return { id: note, from: 'owner', finding: null, research: null, text, on: onNote, status: 'draft', addedAt: now, sent: null, closing: null, earlier: [] };
+      }
+      const document = this.currentPlanDocument(plan);
+      if (document === null) {
+        throw new PlanError('plan_invalid', plan.blueprintRevision === 0
+          ? 'this plan has no Blueprint yet: a note goes on words of one'
+          : `version ${plan.blueprintRevision} of the Blueprint is phase 1's Markdown, which takes no notes: say it in the conversation instead`);
+      }
+      if (on.revision !== plan.blueprintRevision) {
+        throw new PlanError('blueprint_changed', on.revision < plan.blueprintRevision
+          ? `version ${plan.blueprintRevision} of the Blueprint came after version ${on.revision}: a note goes on the latest version, so read it again`
+          : `the Blueprint has no version ${on.revision}; the latest is ${plan.blueprintRevision}`);
+      }
+      const where = notePartName(on.part, on.key);
+      const shown = notePartText(document, on.part, on.key);
+      if (shown === undefined) throw new PlanError('plan_invalid', `version ${on.revision} of the Blueprint does not have ${where}`);
+      if (shown === null) throw new PlanError('plan_invalid', `${where} is empty in version ${on.revision} of the Blueprint`);
+      if (on.quote !== null) {
+        const times = quoteStarts(shown, on.quote).length;
+        if (times === 0) throw new PlanError('plan_invalid', `the words "${echo(on.quote)}" are not in ${where} as the page shows it`);
+        if ((on.occurrence ?? 1) > times) throw new PlanError('plan_invalid', `the words "${echo(on.quote)}" show ${times === 1 ? 'once' : `${times} times`} in ${where}, not ${on.occurrence} times`);
+      }
+      const onNote: PlanNoteOn = { part: on.part, key: on.key, quote: on.quote, occurrence: on.occurrence, revision: on.revision };
+      this.roomForANote(id, this.planNotes(id));
+      const note = `N${countNotesAdded(this.db, id) + 1}`;
       touchPlan(this.db, id, now);
-      this.appendEvent({ kind: 'plan.message', payload: { planId: id, messageId: message.id, author: 'owner', questionKey: input.questionKey, about } });
-      return message;
+      this.appendEvent({ kind: 'plan.note.added', payload: { planId: id, note, at: now, from: 'owner', text, on: onNote } });
+      // What the fold makes of the event, without folding the plan's notes again.
+      return { id: note, from: 'owner', finding: null, research: null, text, on: onNote, status: 'draft', addedAt: now, sent: null, closing: null, earlier: [] };
+    });
+  }
+
+  /** The owner rewrites a note still in the tray (`{text}`). The same words
+   * again are a no-op. */
+  changePlanNote(id: string, noteId: string, value: unknown, now = nowIso()): PlanNote {
+    return this.transaction(() => {
+      this.requireOpenPlan(id);
+      const text = parseNoteChange(value);
+      const note = inTray(this.requirePlanNote(id, noteId), 'changed');
+      if (note.finding !== null) {
+        throw new PlanError('note_from_challenge', `note ${note.id} is what a Challenge reader found, in their words: take it back, or add a note of your own`);
+      }
+      if (note.on.part === 'picture' && note.on.picture !== undefined && note.on.picture.reaction !== 'change' && text !== note.text) {
+        throw new PlanError('plan_invalid', `note ${note.id} is a "${note.on.picture.reaction}" reaction, whose line stays "${note.text}": take it back, or add a change note with your own words`);
+      }
+      if (note.research !== null) {
+        throw new PlanError('note_from_research', `note ${note.id} is what Research found, in the researcher's words: take it back, or add a note of your own`);
+      }
+      if (note.text === text) return note;
+      touchPlan(this.db, id, now);
+      this.appendEvent({ kind: 'plan.note.changed', payload: { planId: id, note: note.id, at: now, text } });
+      return { ...note, text };
+    });
+  }
+
+  /** The owner takes a note back out of the tray, before it is sent. */
+  withdrawPlanNote(id: string, noteId: string, value: unknown, now = nowIso(), herTurn: 'running' | 'not running' = 'not running'): void {
+    this.transaction(() => {
+      this.requireOpenPlan(id);
+      parseNoteEmpty(value, 'withdraw');
+      // A note with Margo comes back too while no turn of hers runs: nothing
+      // she has not closed then keeps the plan from "agreed", or the tray full.
+      const found = this.requirePlanNote(id, noteId);
+      if (found.status === 'sent' && herTurn === 'running') {
+        throw new PlanError('note_sent', `Margo is working with note ${found.id} now: take it back once her turn ends`);
+      }
+      const note = found.status === 'sent' ? found : inTray(found, 'taken back');
+      touchPlan(this.db, id, now);
+      this.appendEvent({ kind: 'plan.note.withdrawn', payload: { planId: id, note: note.id, at: now } });
+    });
+  }
+
+  /**
+   * The owner sends every note in the tray to the planner (`{text?}`: what
+   * they say with them). One owner message carries them, owed to her like
+   * any other, so a turn follows (src/plans/planner.ts); each of her turns
+   * lists the notes until she closes them. An empty tray is `no_notes`.
+   */
+  sendPlanNotes(id: string, value: unknown, now = nowIso()): { readonly message: PlanMessage; readonly notes: readonly PlanNote[] } {
+    return this.transaction(() => {
+      const plan = this.requireOpenPlan(id);
+      const said = parseNoteSend(value);
+      const drafts = this.planNotes(id).filter((note) => note.status === 'draft');
+      const tray = drafts.map((note) => note.id);
+      if (tray.length === 0) throw new PlanError('no_notes', 'the tray has no notes to send: add a note first');
+      const about = { kind: 'notes' as const, notes: tray, revision: plan.blueprintRevision };
+      const text = said ?? (tray.length === 1 ? 'Here is a note on the Blueprint.' : `Here are ${tray.length} notes on the Blueprint.`);
+      const message = insertMessage(this.db, id, 'owner', { text, questionKey: null, about }, now);
+      touchPlan(this.db, id, now);
+      this.appendEvent({ kind: 'plan.message', payload: { planId: id, messageId: message.id, author: 'owner', questionKey: null, about } });
+      this.appendEvent({ kind: 'plan.note.sent', payload: { planId: id, notes: tray, at: now, messageId: message.id, revision: plan.blueprintRevision } });
+      const sent = { at: now, messageId: message.id, revision: plan.blueprintRevision };
+      return { message, notes: drafts.map((note) => ({ ...note, status: 'sent' as const, sent })) };
+    });
+  }
+
+  /**
+   * The planner closes a note the owner sent (`{how, key?, reply}`), during
+   * her turn (the route's check). `version`: a version written after the
+   * note was sent changes its part. `card`: a card of the plan, not taken
+   * back. `assumption` or `idea`: one in the latest version. `reply`: only
+   * her line, which the owner reads as answered, not done, and may reopen.
+   * A note in the tray is not hers to see: it is not found.
+   */
+  resolvePlanNote(id: string, noteId: string, value: unknown, now = nowIso()): PlanNote {
+    return this.transaction(() => {
+      const plan = this.requireOpenPlan(id);
+      const { how, key, reply } = parseNoteResolve(value);
+      const notes = this.planNotes(id);
+      const note = this.requirePlanNote(id, noteId, notes);
+      if (note.status === 'draft') throw new PlanError('note_not_found', `plan "${id}" has no sent note "${note.id}"`);
+      if (note.status !== 'sent') {
+        throw new PlanError('note_closed', `note ${note.id} is closed already; only the owner can open it again, by reopening it`);
+      }
+      const revision = how === 'reply' ? plan.blueprintRevision : this.closingHolds(plan, note, how, key!);
+      touchPlan(this.db, id, now);
+      this.appendEvent({ kind: 'plan.note.resolved', payload: { planId: id, note: note.id, at: now, how, key, revision, reply } });
+      const closing = { how, key, revision, reply, at: now };
+      return { ...note, status: how === 'reply' ? 'replied' : 'done', closing };
+    });
+  }
+
+  /**
+   * The one rule for closing something the owner sent (a note now; a
+   * Challenge's or Research's finding, which reach Margo as notes): what
+   * the closing claims must have happened after it was sent.
+   * - `version`: a version written since changes the part as the owner
+   *   reads it (`notePartChanged`); the closing names the newest version
+   *   that changed it.
+   * - `card`: the card was asked, asked anew or reworded after the send.
+   * - `assumption`, `idea`: the latest version has it, and its words, as
+   *   the owner reads them, were in no assumption (no idea) of the version
+   *   the owner sent the note on, under any key (`partWordsIn`). Whether
+   *   it fits the note GC cannot tell: the page names it, and the owner
+   *   judges.
+   * Returns the version the closing names; refuses with what to do instead.
+   */
+  private closingHolds(plan: PlanRecord, note: PlanNote, how: 'version' | 'card' | 'assumption' | 'idea', key: string): number {
+    const id = plan.id;
+    const latest = plan.blueprintRevision;
+    const sentAt = note.sent!.revision;
+    const where = notePartName(note.on.part, note.on.key, note.on.part === 'card' ? note.on.quote : note.on.picture?.version);
+    if (how === 'version' && note.on.part === 'picture' && note.on.picture !== undefined) {
+      const pinned = note.on.picture.version;
+      const sent = this.db.prepare(`SELECT MAX(e.seq) AS seq FROM events e WHERE e.kind = 'plan.note.sent' AND json_extract(e.payload, '$.planId') = ?
+        AND EXISTS (SELECT 1 FROM json_each(e.payload, '$.notes') AS n WHERE n.value = ?)`).get(id, note.id) as { seq: number | null };
+      const newer = sent.seq === null ? undefined : this.db.prepare(`SELECT CAST(json_extract(payload, '$.version') AS INTEGER) AS version FROM events
+        WHERE kind = ? AND seq > ? AND json_extract(payload, '$.planId') = ? AND json_extract(payload, '$.key') = ?
+        AND CAST(json_extract(payload, '$.version') AS INTEGER) > ? ORDER BY CAST(json_extract(payload, '$.version') AS INTEGER) DESC LIMIT 1`)
+        .get(PLAN_PICTURE_ADDED, sent.seq, id, note.on.key, pinned) as { version: number } | undefined;
+      if (newer === undefined) {
+        throw new PlanError('note_unchanged', `the picture "${note.on.key}" has no version after version ${pinned} since the owner sent note ${note.id}: draw a new version of the picture first, or close the note another way`);
+      }
+      return Number(newer.version);
+    }
+    const documentAt = (revision: number): BlueprintDocument | null => {
+      const found = selectBlueprint(this.db, id, revision);
+      return found?.format === 2 ? found.document : null;
+    };
+    const before = documentAt(sentAt);
+    const current = this.currentPlanDocument(plan);
+    if (how === 'version') {
+      if (note.on.part === 'card') {
+        throw new PlanError('plan_invalid', `note ${note.id} is on a card, not a part of the Blueprint: close it with a card, an assumption, an idea or a reply`);
+      }
+      if (latest <= sentAt) {
+        throw new PlanError('note_unchanged', `the Blueprint is at version ${latest}, as it was when the owner sent note ${note.id}: write a version that changes ${where} first, or close the note another way`);
+      }
+      if (before === null || current === null || !notePartChanged(before, current, note.on.part, note.on.key)) {
+        throw new PlanError('note_unchanged', `version ${latest} has ${where} as version ${sentAt} had it when the owner sent note ${note.id}, as the owner reads it: change its words in a new version first, or close the note another way`);
+      }
+      // The newest version that changed it, as the owner reads it.
+      for (let revision = latest; revision > sentAt; revision -= 1) {
+        const after = revision === latest ? current : documentAt(revision);
+        const prior = documentAt(revision - 1);
+        if (after !== null && prior !== null && notePartChanged(prior, after, note.on.part, note.on.key)) return revision;
+      }
+      return latest;
+    }
+    if (how === 'card') {
+      const card = this.requirePlanQuestion(id, key);
+      if (card.status === 'withdrawn') throw new PlanError('question_withdrawn', `the card "${card.key}" was taken back: ask it again before you close note ${note.id} with it`);
+      if (!this.cardAskedSince(id, card.key, note.id)) {
+        throw new PlanError('note_unchanged', `the card "${card.key}" was asked before the owner sent note ${note.id}, and not reworded since: ask a card about it, or close the note another way`);
+      }
+      return latest;
+    }
+    const kind = how === 'assumption' ? 'assumption' : 'idea for later';
+    const now = current === null ? undefined : notePartText(current, how, key);
+    if (now === undefined || now === null) {
+      throw new PlanError('plan_invalid', `version ${latest} of the Blueprint has no ${kind} "${key}": write it into the Blueprint first, then close note ${note.id} with it`);
+    }
+    if (before !== null && partWordsIn(before, how, now)) {
+      throw new PlanError('note_unchanged', `the words of the ${kind} "${key}" were in version ${sentAt} already, which the owner sent note ${note.id} on: add or reword it in a new version first, or close the note another way`);
+    }
+    return latest;
+  }
+
+  /** Whether a card was asked, asked anew or reworded after the owner last
+   * sent this note. */
+  private cardAskedSince(id: string, key: string, noteId: string): boolean {
+    const sent = this.db.prepare(`SELECT MAX(e.seq) AS seq FROM events e WHERE e.kind = 'plan.note.sent' AND json_extract(e.payload, '$.planId') = ?
+      AND EXISTS (SELECT 1 FROM json_each(e.payload, '$.notes') AS n WHERE n.value = ?)`).get(id, noteId) as { seq: number | null };
+    if (sent.seq === null) return false;
+    const asked = this.db.prepare(`SELECT 1 AS found FROM events WHERE kind IN ('plan.question.asked', 'plan.question.revised') AND seq > ?
+      AND json_extract(payload, '$.planId') = ? AND json_extract(payload, '$.key') = ? LIMIT 1`).get(sent.seq, id, key);
+    return asked !== undefined;
+  }
+
+  /** The owner reopens a note the planner closed: it goes back into the
+   * tray, her line kept as an earlier closing, to be changed and sent
+   * again. */
+  reopenPlanNote(id: string, noteId: string, value: unknown, now = nowIso()): PlanNote {
+    return this.transaction(() => {
+      this.requireOpenPlan(id);
+      parseNoteEmpty(value, 'reopen');
+      const notes = this.planNotes(id);
+      const note = this.requirePlanNote(id, noteId, notes);
+      if (note.status === 'draft' || note.status === 'sent') {
+        throw new PlanError('note_not_closed', `note ${note.id} is ${note.status === 'draft' ? 'in the tray, not sent yet' : 'with Margo, who has not closed it yet'}: only a closed note is reopened`);
+      }
+      this.roomForANote(id, notes);
+      touchPlan(this.db, id, now);
+      this.appendEvent({ kind: 'plan.note.reopened', payload: { planId: id, note: note.id, at: now } });
+      return { ...note, status: 'draft', sent: null, closing: null, earlier: [...note.earlier, note.closing!] };
     });
   }
 
   /** A plan's conversation in order; `afterId` reads only the newer messages. */
   listPlanMessages(id: string, afterId = 0): readonly PlanMessage[] {
     this.requirePlan(id);
-    return selectMessages(this.db, id, afterId);
+    const messages = selectMessages(this.db, id, afterId);
+    if (messages.length === 0) return messages;
+    const shown = foldShownPictures(selectPictureEvents(this.db, id));
+    const media = foldMessageMedia(selectMessageMediaEvents(this.db, id));
+    return messages.map((message) => {
+      const pictures = shown.get(message.id);
+      const attached = media.get(message.id);
+      if (pictures === undefined && attached === undefined) return message;
+      return {
+        ...message,
+        ...(pictures === undefined ? {} : { pictures }),
+        ...(attached === undefined ? {} : { media: messageMediaView(attached) }),
+      };
+    });
   }
 
   /** The owner messages no planner turn has replied to yet, oldest first. */
   pendingPlanMessages(id: string): readonly PlanMessage[] {
-    return selectUndeliveredMessages(this.db, id);
+    const messages = selectUndeliveredMessages(this.db, id);
+    if (messages.length === 0) return messages;
+    const media = foldMessageMedia(selectMessageMediaEvents(this.db, id));
+    return messages.map((message) => {
+      const attached = media.get(message.id);
+      return attached === undefined ? message : { ...message, media: messageMediaView(attached) };
+    });
   }
 
   /**
@@ -15118,6 +16642,8 @@ export class LedgerApi {
     return this.transaction(() => {
       this.requirePlan(id);
       markMessagesDelivered(this.db, id, input.throughMessageId, now);
+      const { read } = selectPlannerReads(this.db, id);
+      const showing = read?.running === true ? pendingShow(selectPictureEvents(this.db, id), read.turn) : [];
       // The turn ended well, even with nothing to say: what it read is what
       // she has dealt with, and it runs no more.
       updatePlannerDealt(this.db, id);
@@ -15128,8 +16654,10 @@ export class LedgerApi {
       const questionKey = input.questionKey ?? null;
       const message = insertMessage(this.db, id, 'planner', { text, questionKey }, now);
       touchPlan(this.db, id, now);
+      // The pictures she asked to show go under her reply, as they were then.
+      if (showing.length > 0) this.appendEvent({ kind: PLAN_PICTURE_SHOWN, payload: { planId: id, messageId: message.id, pictures: showing } });
       this.appendEvent({ kind: 'plan.message', payload: { planId: id, messageId: message.id, author: 'planner', questionKey } });
-      return message;
+      return showing.length > 0 ? { ...message, pictures: showing } : message;
     });
   }
 
@@ -15142,6 +16670,129 @@ export class LedgerApi {
       this.appendEvent({ kind: 'plan.message', payload: { planId: id, messageId: message.id, author: 'notice', questionKey: null } });
       return message;
     });
+  }
+
+  /**
+   * Margo adds a picture during her turn (#693 phase 5, docs/PLAN-ROOM.md
+   * "Pictures"): a drawing GC read (src/plans/drawing.ts), or a picture or
+   * clip from a file. Drawing or posting a key again makes its next
+   * version; nothing is replaced. A plan holds `PLAN_PICTURES_MAX` versions
+   * and `PLAN_PICTURE_BYTES_MAX` bytes, and a turn adds at most
+   * `PICTURES_PER_TURN_MAX` (`pictures_full`). `write` stores the bytes and
+   * names the file; it runs only once every limit holds, inside the
+   * transaction, so a refusal writes nothing.
+   */
+  addPlanPicture(id: string, key: string, input: PlanPictureInput, write: () => { readonly file: string; readonly sha256: string }, now = nowIso()): PlanPicture {
+    return this.transaction(() => {
+      this.requireOpenPlan(id);
+      const keyProblem = pictureKeyProblem(key);
+      if (keyProblem !== null) throw new PlanError('picture_invalid', keyProblem);
+      const { read } = selectPlannerReads(this.db, id);
+      if (read?.running !== true) {
+        throw new PlanError('not_your_turn', 'pictures are added only during a turn of this plan: draw them once the owner\'s message has started one');
+      }
+      const stored = this.planPictures(id);
+      if (stored.length >= PLAN_PICTURES_MAX) {
+        throw new PlanError('pictures_full', `this plan holds ${stored.length} pictures, every version counted, as many as a plan holds: show the ones you have`);
+      }
+      const total = stored.reduce((sum, picture) => sum + picture.bytes, 0);
+      if (total + input.bytes > PLAN_PICTURE_BYTES_MAX) {
+        throw new PlanError('pictures_full', `this plan's pictures hold ${total} bytes, and this one would take them past ${PLAN_PICTURE_BYTES_MAX}: show the ones you have, or a smaller file`);
+      }
+      const turn = read.turn;
+      if (stored.filter((picture) => picture.turn === turn).length >= PICTURES_PER_TURN_MAX) {
+        throw new PlanError('pictures_full', `this turn has added ${PICTURES_PER_TURN_MAX} pictures, as many as one turn adds: show those, and draw more in a later turn`);
+      }
+      const version = stored.filter((picture) => picture.key === key).reduce((latest, picture) => Math.max(latest, picture.version), 0) + 1;
+      const { file, sha256 } = write();
+      const picture: StoredPlanPicture = { key, version, ...input, sha256, file, turn, addedAt: now };
+      this.appendEvent({
+        kind: PLAN_PICTURE_ADDED,
+        payload: {
+          planId: id, key, version, kind: input.kind, mediaType: input.mediaType, title: input.title, description: input.description, reads: input.reads,
+          width: input.width, height: input.height, bytes: input.bytes, sha256, file, turn, at: now,
+        },
+      });
+      touchPlan(this.db, id, now);
+      return pictureView(picture);
+    });
+  }
+
+  /**
+   * Margo names pictures to show under her reply (`{pictures: [...]}`),
+   * during her turn: each pinned to its version now. Several calls add up,
+   * to at most `PICTURES_PER_FIGURE_MAX`, a clip only alone. Returns what
+   * the reply will show so far.
+   */
+  showPlanPictures(id: string, value: unknown): readonly string[] {
+    return this.transaction(() => {
+      this.requireOpenPlan(id);
+      const listed = parseShowBody(value);
+      const { read } = selectPlannerReads(this.db, id);
+      if (read?.running !== true) throw new PlanError('not_your_turn', 'pictures go with a reply, so they are shown only during a turn of this plan');
+      const pictures = this.planPictures(id);
+      const pinned = pinFigure(listed, pictures);
+      if ('no' in pinned) throw new PlanError('picture_invalid', `pictures ${pinned.no}`);
+      const before = pendingShow(selectPictureEvents(this.db, id), read.turn);
+      const after = [...before, ...pinned.ok.filter((ref) => !before.includes(ref))];
+      const whole = pinFigure(after, pictures);
+      if (after.length > PICTURES_PER_FIGURE_MAX) throw new PlanError('picture_invalid', `a reply shows at most ${PICTURES_PER_FIGURE_MAX} pictures, and this turn has named ${after.length}`);
+      if ('no' in whole) throw new PlanError('picture_invalid', `with what this turn showed already, the reply ${whole.no}`);
+      this.appendEvent({ kind: PLAN_PICTURE_SHOW, payload: { planId: id, turn: read.turn, pictures: pinned.ok } });
+      return whole.ok;
+    });
+  }
+
+  /** One version of one picture, with where its file is. */
+  getPlanPicture(id: string, key: string, version: number): StoredPlanPicture {
+    this.requirePlan(id);
+    const picture = this.planPictures(id).find((candidate) => candidate.key === key && candidate.version === version);
+    if (picture === undefined) throw new PlanError('picture_not_found', `plan "${id}" has no picture "${echo(key)}" at version ${version}`);
+    return picture;
+  }
+
+  /** Every picture file an event names, by plan id: the picture store
+   * sweeps files no event names at GC's start (sweepPlanPictureFiles). */
+  listPlanPictureFiles(): readonly { readonly planId: string; readonly file: string }[] {
+    return selectPictureAddedFiles(this.db);
+  }
+
+  /** One owner attachment as stored (with its file and hash), or null when
+   * the message carried none. */
+  getPlanMessageMedia(id: string, messageId: number): StoredPlanMessageMedia | null {
+    this.requirePlan(id);
+    return foldMessageMedia(selectMessageMediaEvents(this.db, id)).get(messageId) ?? null;
+  }
+
+  /** Every owner attachment file an event names, by plan id: the sweep at
+   * GC's start removes files no event names. */
+  listPlanMessageMediaFiles(): readonly { readonly planId: string; readonly file: string }[] {
+    return selectMessageMediaAddedFiles(this.db);
+  }
+
+  /** A plan's pictures, every version, folded from their events. */
+  private planPictures(id: string): readonly StoredPlanPicture[] {
+    return foldPlanPictures(selectPictureEvents(this.db, id));
+  }
+
+  /** Each card's and option's pictures pinned to their versions now: a
+   * card re-asked after a redraw reads as new wording. */
+  private pinCardPictures(id: string, inputs: readonly { readonly key: string; readonly card: PlanCard }[]): readonly { readonly key: string; readonly card: PlanCard }[] {
+    if (!inputs.some((input) => input.card.pictures !== undefined || input.card.options.some((option) => option.pictures !== undefined))) return inputs;
+    const pictures = this.planPictures(id);
+    const pin = (listed: readonly string[], what: string): readonly string[] => {
+      const pinned = pinFigure(listed, pictures);
+      if ('no' in pinned) throw new PlanError('plan_invalid', `${what} ${pinned.no}`);
+      return pinned.ok;
+    };
+    return inputs.map(({ key, card }) => ({
+      key,
+      card: {
+        ...card,
+        ...(card.pictures === undefined ? {} : { pictures: pin(card.pictures, `question "${key}" pictures`) }),
+        options: card.options.map((option) => (option.pictures === undefined ? option : { ...option, pictures: pin(option.pictures, `question "${key}" option "${option.id}" pictures`) })),
+      },
+    }));
   }
 
   private requirePlan(id: string): PlanRecord {
@@ -15203,6 +16854,408 @@ export class LedgerApi {
     const plan = this.requirePlan(id);
     if (plan.status === 'archived') throw new PlanError('plan_archived', `plan "${plan.name}" is archived and takes no more changes`);
     return plan;
+  }
+
+  /** A plan's notes, folded from their events (src/plans/notes.ts). */
+  private planNotes(id: string): readonly PlanNote[] {
+    return this.readNotes(id).notes;
+  }
+
+  /** A plan's notes, and how many an event GC could not read cost: each
+   * such event is named in the log, once. */
+  private readNotes(id: string): { readonly notes: readonly PlanNote[]; readonly unreadable: number } {
+    const read = readPlanNotes(selectNoteEvents(this.db, id));
+    for (const { seq, note, error } of read.unreadable) {
+      if (this.loggedNoteEvents.has(seq)) continue;
+      this.loggedNoteEvents.add(seq);
+      this.log('warn', 'plan note event unreadable: its note is left out', { plan_id: id, seq, note, error: error.message });
+    }
+    return { notes: read.notes, unreadable: new Set(read.unreadable.map(({ seq, note }) => note ?? `#${seq}`)).size };
+  }
+
+  private requirePlanNote(id: string, noteId: string, notes = this.planNotes(id)): PlanNote {
+    const note = isPlanNoteId(noteId) ? notes.find((candidate) => candidate.id === noteId) : undefined;
+    if (note === undefined) throw new PlanError('note_not_found', `plan "${id}" has no note ${isPlanNoteId(noteId) ? `"${noteId}"` : 'by that id'}`);
+    return note;
+  }
+
+  /**
+   * The owner asks readers to challenge the latest version (src/plans/challenge.ts):
+   * as many as the plan's stakes card says (`challengeReaders`). Only a plan
+   * still being planned, with a Blueprint document, and with no Challenge
+   * still reading (`helper_busy`). The run waits for its readers' review
+   * turns; GC's helper runner reads and records them.
+   */
+  startPlanChallenge(id: string, now = nowIso()): PlanHelperRun {
+    return this.transaction(() => {
+      const plan = this.requireOpenPlan(id);
+      if (this.currentPlanDocument(plan) === null) {
+        throw new PlanError('plan_invalid', plan.blueprintRevision === 0
+          ? 'this plan has no Blueprint yet: Challenge reads one'
+          : `version ${plan.blueprintRevision} of the Blueprint is phase 1's Markdown, which Challenge does not read`);
+      }
+      const runs = this.planHelpers(id);
+      const busy = runs.find((run) => run.kind === 'challenge' && run.running);
+      if (busy !== undefined) throw new PlanError('helper_busy', `Challenge ${busy.id} is still reading version ${busy.revision}: stop it, or wait for its findings`);
+      const stakes = selectQuestion(this.db, id, PLAN_STAKES_KEY);
+      const answer = stakes?.status === 'answered' ? stakes.answer : null;
+      const readers = challengeReaders(answer?.kind === 'option' ? answer.optionId : null);
+      const run = `H${countHelperRunsStarted(this.db, id) + 1}`;
+      this.appendEvent({ kind: 'plan.helper.started', payload: { planId: id, run, at: now, kind: 'challenge', revision: plan.blueprintRevision, readers } });
+      return this.requirePlanHelper(id, run);
+    });
+  }
+
+  /** A reader of a run has to wait: for a free place for its session, or
+   * for a review turn (`HelperWait`). Said once each time what it waits
+   * for changes. */
+  recordPlanHelperWaiting(id: string, runId: string, reader: ChallengeReader, waits: HelperWait, now = nowIso()): void {
+    this.transaction(() => {
+      this.requirePlan(id);
+      const run = this.requirePlanHelper(id, runId);
+      const found = run.readers.find((candidate) => candidate.reader === reader);
+      if (found?.state !== 'waiting') throw new PlanError('helper_ended', `the reader ${reader} of ${run.id} is ${found?.state ?? 'not in it'}, not waiting`);
+      if (found.waits === waits) return;
+      this.appendEvent({ kind: 'plan.helper.waiting', payload: { planId: id, run: run.id, at: now, reader, for: waits } });
+    });
+  }
+
+  /** A reader of a run has its place and its review turn, and is reading. */
+  recordPlanHelperReading(id: string, runId: string, reader: ChallengeReader, now = nowIso()): void {
+    this.transaction(() => {
+      this.requirePlan(id);
+      const run = this.requirePlanHelper(id, runId);
+      const state = run.readers.find((candidate) => candidate.reader === reader)?.state;
+      if (state !== 'waiting') throw new PlanError('helper_ended', `the reader ${reader} of ${run.id} is ${state ?? 'not in it'}, not waiting to read`);
+      this.appendEvent({ kind: 'plan.helper.reading', payload: { planId: id, run: run.id, at: now, reader } });
+    });
+  }
+
+  /**
+   * A reader ended: its outcome, what it found (numbered for the plan, from
+   * the findings it was ever given), and why when there is something to say.
+   * An archived plan still takes the end of a reader that was reading.
+   */
+  endPlanHelperReader(
+    id: string,
+    runId: string,
+    reader: ChallengeReader,
+    input: { readonly outcome: HelperOutcome; readonly detail: string | null; readonly findings: readonly FindingDraft[] },
+    now = nowIso(),
+  ): PlanHelperRun {
+    return this.transaction(() => {
+      this.requirePlan(id);
+      const runs = this.planHelpers(id);
+      const run = this.requirePlanHelper(id, runId, runs);
+      const state = run.readers.find((candidate) => candidate.reader === reader)?.state;
+      if (state !== 'waiting' && state !== 'reading') throw new PlanError('helper_ended', `the reader ${reader} of ${run.id} is ${state ?? 'not in it'} already`);
+      let next = countFindingsGiven(this.db, id);
+      const findings = input.findings.map((finding) => ({ id: `F${(next += 1)}`, weight: finding.weight, says: finding.says, on: finding.on }));
+      this.appendEvent({ kind: 'plan.helper.ended', payload: { planId: id, run: run.id, at: now, reader, outcome: input.outcome, detail: input.detail, findings } });
+      return this.requirePlanHelper(id, run.id);
+    });
+  }
+
+  /**
+   * GC started: a reader still waiting or reading when it stopped is ended
+   * as stopped, its run with it. Nothing starts again by itself; the owner
+   * asks again. Returns how many readers it ended.
+   */
+  closeUnfinishedPlanHelpers(now = nowIso()): number {
+    return this.transaction(() => {
+      let closed = 0;
+      for (const planId of selectPlansWithHelperRuns(this.db)) {
+        for (const run of this.planHelpers(planId)) {
+          for (const reader of run.readers) {
+            if (reader.endedAt !== null) continue;
+            const detail = reader.state === 'reading' ? 'GC restarted while they were reading' : 'GC restarted before they could start';
+            this.appendEvent({
+              kind: 'plan.helper.ended',
+              payload: { planId, run: run.id, at: now, reader: reader.reader, outcome: 'stopped', detail, findings: [] },
+            });
+            closed += 1;
+          }
+        }
+      }
+      return closed;
+    });
+  }
+
+  /**
+   * The owner sorts a finding (`{how}`). `note`: it goes into the tray as a
+   * note from the Challenge, on the latest version: on its words where they
+   * still show, on the part as a whole where only the part does, refused as
+   * `finding_part_gone` when the latest version has no such part. `dropped`:
+   * not a problem. A finding is sorted once (`finding_sorted`).
+   */
+  sortPlanFinding(id: string, findingId: string, value: unknown, now = nowIso()): { readonly run: PlanHelperRun; readonly note: PlanNote | null } {
+    return this.transaction(() => {
+      const plan = this.requireOpenPlan(id);
+      const how = parseFindingSort(value);
+      const runs = this.planHelpers(id);
+      const run = PLAN_FINDING_ID.test(findingId) ? runs.find((candidate) => candidate.findings.some((finding) => finding.id === findingId)) : undefined;
+      const finding = run?.findings.find((candidate) => candidate.id === findingId);
+      if (run === undefined || finding === undefined) throw new PlanError('finding_not_found', `plan "${id}" has no finding ${PLAN_FINDING_ID.test(findingId) ? `"${findingId}"` : 'by that id'}`);
+      if (finding.sorted !== null) {
+        throw new PlanError('finding_sorted', `finding ${finding.id} is sorted already: ${finding.sorted.how === 'note' ? `it is note ${finding.sorted.note ?? ''}` : 'it was not a problem'}`);
+      }
+      let note: string | null = null;
+      if (how === 'note') {
+        const document = this.currentPlanDocument(plan);
+        const where = notePartName(finding.on.part, finding.on.key);
+        const shown = document === null ? undefined : notePartText(document, finding.on.part, finding.on.key);
+        if (shown === undefined || shown === null) {
+          throw new PlanError('finding_part_gone', `version ${plan.blueprintRevision} of the Blueprint ${shown === null ? `has ${where} empty` : `no longer has ${where}`}: say it in the conversation, or call it not a problem`);
+        }
+        const times = finding.on.quote === null ? 0 : quoteStarts(shown, finding.on.quote).length;
+        const on = times === 0
+          ? { part: finding.on.part, key: finding.on.key, quote: null, occurrence: null, revision: plan.blueprintRevision }
+          : { ...finding.on, occurrence: Math.min(finding.on.occurrence ?? 1, times), revision: plan.blueprintRevision };
+        const notes = this.planNotes(id);
+        this.roomForANote(id, notes);
+        note = `N${countNotesAdded(this.db, id) + 1}`;
+        this.appendEvent({
+          kind: 'plan.note.added',
+          payload: { planId: id, note, at: now, from: 'challenge', finding: { run: run.id, id: finding.id, reader: finding.reader }, text: finding.says, on },
+        });
+      }
+      touchPlan(this.db, id, now);
+      this.appendEvent({ kind: 'plan.helper.sorted', payload: { planId: id, run: run.id, at: now, finding: finding.id, how, note } });
+      return { run: this.requirePlanHelper(id, run.id), note: note === null ? null : this.requirePlanNote(id, note) };
+    });
+  }
+
+  /**
+   * The owner asks Research about a card, an assumption or words of the
+   * latest version (src/plans/research.ts). The question goes out as it is;
+   * the researcher sees it and nothing else of the plan. Two Research runs
+   * read at once on one plan (`research_busy`), never on an archived plan.
+   */
+  startPlanResearch(id: string, value: unknown, search = false, now = nowIso()): PlanResearchRun {
+    return this.transaction(() => {
+      const plan = this.requireOpenPlan(id);
+      const input = parseResearchStart(value);
+      if (plan.blueprintRevision === 0) {
+        throw new PlanError('plan_invalid', 'this plan has no Blueprint yet: Research asks about a waiting card, an assumption or words of one');
+      }
+      if (input.about.kind === 'part') {
+        const revision = selectBlueprint(this.db, id, plan.blueprintRevision);
+        if (revision?.format !== 2) {
+          throw new PlanError('plan_invalid', `version ${plan.blueprintRevision} of the Blueprint is phase 1's Markdown, which Research does not read`);
+        }
+        const doc = revision.document;
+        if (input.about.revision !== plan.blueprintRevision) {
+          throw new PlanError('blueprint_changed', input.about.revision < plan.blueprintRevision
+            ? `version ${plan.blueprintRevision} of the Blueprint came after version ${input.about.revision}: Research asks about the latest version, so read it again`
+            : `the Blueprint has no version ${input.about.revision}; the latest is ${plan.blueprintRevision}`);
+        }
+        const where = notePartName(input.about.part, input.about.key);
+        const shown = notePartText(doc, input.about.part, input.about.key);
+        if (shown === undefined) throw new PlanError('plan_invalid', `version ${plan.blueprintRevision} of the Blueprint does not have ${where}`);
+        if (shown === null) throw new PlanError('plan_invalid', `${where} is empty in version ${plan.blueprintRevision} of the Blueprint`);
+        if (input.about.quote !== null) {
+          const times = quoteStarts(shown, input.about.quote).length;
+          if (times === 0) throw new PlanError('plan_invalid', `the words "${echo(input.about.quote)}" are not in ${where} as the page shows it`);
+          if ((input.about.occurrence ?? 1) > times) {
+            throw new PlanError('plan_invalid', `the words "${echo(input.about.quote)}" show ${times === 1 ? 'once' : `${times} times`} in ${where}, not ${input.about.occurrence} times`);
+          }
+        }
+      } else {
+        const card = selectQuestion(this.db, id, input.about.key);
+        if (card === null) throw new PlanError('question_not_found', `plan "${id}" has no question "${input.about.key}"`);
+        if (card.status === 'withdrawn') throw new PlanError('question_withdrawn', `question "${card.key}" was withdrawn: there is nothing left to research on it`);
+        if (card.status === 'answered') throw new PlanError('question_answered', `question "${card.key}" is already answered: change the answer on the card instead of researching it`);
+        if (card.card.question !== input.about.question) {
+          throw new PlanError('question_changed', `the card "${card.key}" changed since you read it: read the plan and ask Research again`);
+        }
+      }
+      const active = this.planResearch(id).filter((run) => run.running).length;
+      if (active >= RESEARCH_AT_ONCE) {
+        throw new PlanError('research_busy', `this plan has ${RESEARCH_AT_ONCE} Research runs reading already: stop one, or wait for its result`);
+      }
+      const run = `Q${countResearchRunsStarted(this.db, id) + 1}`;
+      this.appendEvent({
+        kind: 'plan.research.started',
+        payload: { planId: id, run, at: now, revision: plan.blueprintRevision, question: input.question, about: input.about, search },
+      });
+      return this.requirePlanResearch(id, run);
+    });
+  }
+
+  /** A Research run got its review turn and is reading. */
+  recordPlanResearchReading(id: string, runId: string, now = nowIso()): void {
+    this.transaction(() => {
+      this.requirePlan(id);
+      const run = this.requirePlanResearch(id, runId);
+      if (run.state !== 'waiting') throw new PlanError('helper_ended', `Research ${run.id} is ${run.state}, not waiting for its turn`);
+      this.appendEvent({ kind: 'plan.research.reading', payload: { planId: id, run: run.id, at: now } });
+    });
+  }
+
+  /** A page GC read for a Research run: what its facts stand on. */
+  recordPlanResearchPage(id: string, runId: string, page: ResearchSource, now = nowIso()): void {
+    this.transaction(() => {
+      this.requirePlan(id);
+      const run = this.requirePlanResearch(id, runId);
+      if (run.state !== 'reading') throw new PlanError('helper_ended', `Research ${run.id} is ${run.state}, not reading`);
+      this.appendEvent({
+        kind: 'plan.research.page',
+        payload: { planId: id, run: run.id, at: now, page: { url: page.url, site: page.site, title: page.title } },
+      });
+    });
+  }
+
+  /** A Research run ended: how, what it found (only when `done`), what it
+   * searched the web for, and why when there is something to say. An
+   * archived plan still takes the end of a run that was reading. */
+  endPlanResearch(
+    id: string,
+    runId: string,
+    input: { readonly outcome: HelperOutcome; readonly detail: string | null; readonly queries: readonly string[]; readonly result: ResearchResult | null },
+    now = nowIso(),
+  ): PlanResearchRun {
+    return this.transaction(() => {
+      this.requirePlan(id);
+      const run = this.requirePlanResearch(id, runId);
+      if (!run.running) throw new PlanError('helper_ended', `Research ${run.id} has ended already`);
+      if ((input.outcome === 'done') !== (input.result !== null)) {
+        throw new PlanError('plan_invalid', `Research ${run.id} ends done with a result, and any other way without one`);
+      }
+      this.appendEvent({
+        kind: 'plan.research.ended',
+        payload: { planId: id, run: run.id, at: now, outcome: input.outcome, detail: input.detail, result: input.result, queries: input.queries },
+      });
+      return this.requirePlanResearch(id, run.id);
+    });
+  }
+
+  /** GC started: a Research run still waiting or reading when it stopped is
+   * ended as stopped, saying GC restarted. Nothing starts again by itself.
+   * Returns how many runs it ended. */
+  closeUnfinishedPlanResearch(now = nowIso()): number {
+    return this.transaction(() => {
+      let closed = 0;
+      for (const planId of selectPlansWithResearchRuns(this.db)) {
+        for (const run of this.planResearch(planId)) {
+          if (!run.running) continue;
+          this.appendEvent({
+            kind: 'plan.research.ended',
+            payload: { planId, run: run.id, at: now, outcome: 'stopped', detail: 'GC restarted while it was reading', result: null, queries: [] },
+          });
+          closed += 1;
+        }
+      }
+      return closed;
+    });
+  }
+
+  /**
+   * The owner sorts a Research result (`{how}`). `note`: it goes into the
+   * tray as a note from Research, on the card or part the question was
+   * about. A card answered, taken back or reworded since asks nothing new:
+   * the note keeps the question as it was asked. A part the latest version
+   * no longer has is `research_part_gone`. `dropped`: put away. A result is
+   * sorted once (`research_sorted`).
+   */
+  sortPlanResearch(id: string, runId: string, value: unknown, now = nowIso()): { readonly run: PlanResearchRun; readonly note: PlanNote | null } {
+    return this.transaction(() => {
+      const plan = this.requireOpenPlan(id);
+      const how = parseFindingSort(value);
+      const run = this.requirePlanResearch(id, runId);
+      if (run.result === null) throw new PlanError('plan_invalid', `Research ${run.id} has no result to sort: it did not finish`);
+      if (run.sorted !== null) {
+        throw new PlanError('research_sorted', `Research ${run.id} is sorted already: ${run.sorted.how === 'note' ? `it is note ${run.sorted.note ?? ''}` : 'it was dropped'}`);
+      }
+      let note: string | null = null;
+      if (how === 'note') {
+        const about = run.about;
+        let on: PlanNote['on'];
+        if (about.kind === 'card') {
+          on = { part: 'card', key: about.key, quote: about.question, occurrence: null, revision: plan.blueprintRevision };
+        } else {
+          const document = this.currentPlanDocument(plan);
+          const where = notePartName(about.part, about.key);
+          const shown = document === null ? undefined : notePartText(document, about.part, about.key);
+          if (shown === undefined || shown === null) {
+            throw new PlanError('research_part_gone', `version ${plan.blueprintRevision} of the Blueprint ${shown === null ? `has ${where} empty` : `no longer has ${where}`}: say it in the conversation, or drop it`);
+          }
+          const times = about.quote === null ? 0 : quoteStarts(shown, about.quote).length;
+          on = times === 0
+            ? { part: about.part, key: about.key, quote: null, occurrence: null, revision: plan.blueprintRevision }
+            : { part: about.part, key: about.key, quote: about.quote, occurrence: Math.min(about.occurrence ?? 1, times), revision: plan.blueprintRevision };
+        }
+        this.roomForANote(id, this.planNotes(id));
+        note = `N${countNotesAdded(this.db, id) + 1}`;
+        this.appendEvent({
+          kind: 'plan.note.added',
+          payload: { planId: id, note, at: now, from: 'research', research: { run: run.id }, text: run.result.answer, on },
+        });
+      }
+      touchPlan(this.db, id, now);
+      this.appendEvent({ kind: 'plan.research.sorted', payload: { planId: id, run: run.id, at: now, how, note } });
+      return { run: this.requirePlanResearch(id, run.id), note: note === null ? null : this.requirePlanNote(id, note) };
+    });
+  }
+
+  /** A plan's Research runs, folded from their events (src/plans/research.ts). */
+  private planResearch(id: string): readonly PlanResearchRun[] {
+    return this.readResearch(id).runs;
+  }
+
+  /** A plan's Research runs, and how many an event GC could not read cost:
+   * each such event is named in the log, once. */
+  private readResearch(id: string): { readonly runs: readonly PlanResearchRun[]; readonly unreadable: number } {
+    const read = readPlanResearch(selectResearchEvents(this.db, id));
+    for (const { seq, run, error } of read.unreadable) {
+      if (this.loggedResearchEvents.has(seq)) continue;
+      this.loggedResearchEvents.add(seq);
+      this.log('warn', 'plan research event unreadable: its run is left out', { plan_id: id, seq, run, error: error.message });
+    }
+    return { runs: read.runs, unreadable: new Set(read.unreadable.map(({ seq, run }) => run ?? `#${seq}`)).size };
+  }
+
+  private requirePlanResearch(id: string, runId: string, runs = this.planResearch(id)): PlanResearchRun {
+    const run = PLAN_RESEARCH_ID.test(runId) ? runs.find((candidate) => candidate.id === runId) : undefined;
+    if (run === undefined) {
+      throw new PlanError('research_not_found', `plan "${id}" has no Research ${PLAN_RESEARCH_ID.test(runId) ? `"${runId}"` : 'by that id'}`);
+    }
+    return run;
+  }
+
+  /** A plan's helper runs, folded from their events (src/plans/challenge.ts). */
+  private planHelpers(id: string): readonly PlanHelperRun[] {
+    return this.readHelpers(id).runs;
+  }
+
+  /** A plan's helper runs, and how many an event GC could not read cost:
+   * each such event is named in the log, once. */
+  private readHelpers(id: string): { readonly runs: readonly PlanHelperRun[]; readonly unreadable: number } {
+    const read = readPlanHelpers(selectHelperEvents(this.db, id));
+    for (const { seq, run, error } of read.unreadable) {
+      if (this.loggedHelperEvents.has(seq)) continue;
+      this.loggedHelperEvents.add(seq);
+      this.log('warn', 'plan helper event unreadable: its run is left out', { plan_id: id, seq, run, error: error.message });
+    }
+    return { runs: read.runs, unreadable: new Set(read.unreadable.map(({ seq, run }) => run ?? `#${seq}`)).size };
+  }
+
+  private requirePlanHelper(id: string, runId: string, runs = this.planHelpers(id)): PlanHelperRun {
+    const run = PLAN_HELPER_ID.test(runId) ? runs.find((candidate) => candidate.id === runId) : undefined;
+    if (run === undefined) throw new PlanError('helper_not_found', `plan "${id}" has no helper run ${PLAN_HELPER_ID.test(runId) ? `"${runId}"` : 'by that id'}`);
+    return run;
+  }
+
+  /** Refuses one more open note when the tray or the plan is full. */
+  private roomForANote(id: string, notes: readonly PlanNote[]): void {
+    // The plan's limit first: when both are reached, sending would not help.
+    const open = notes.filter((note) => note.status === 'draft' || note.status === 'sent').length;
+    if (open >= PLAN_NOTES_OPEN_MAX) {
+      throw new PlanError('notes_full', `plan "${id}" has ${open} open notes, as many as a plan holds at once: there is room again once Margo closes some`);
+    }
+    const tray = notes.filter((note) => note.status === 'draft').length;
+    if (tray >= PLAN_NOTES_TRAY_MAX) {
+      throw new PlanError('notes_full', `${tray} notes wait in the tray, as many as it holds: send them to Margo first`);
+    }
   }
 
   private requirePlanQuestion(id: string, key: string): PlanQuestion {

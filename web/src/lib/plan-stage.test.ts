@@ -2,7 +2,9 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { planIdFromPath } from '../ui/plan-room.js';
 import {
+  cardAsked,
   deckAsked,
+  planConflictHref,
   planDisplayName,
   planNameInText,
   planRoomHref,
@@ -55,7 +57,11 @@ describe('plan stage', () => {
       'Shape:done:done:agreed', 'Decide:done:done:none waiting', 'Build plan:now:work:next up',
     ]);
     // Exactly one step is the stage, and it is the stage planStage reads.
+    const started = { total: 8, merged: 2, ready: 1, failed: 0, held: 0, started: true, unreadable: false };
     for (const facts of [
+      { shape: 'drafting', openQuestions: 2, blueprintRevision: 5, build: started },
+      { shape: 'agreed', openQuestions: 0, blueprintRevision: 5, build: started },
+      { shape: 'agreed', openQuestions: 3, blueprintRevision: 5 },
       { shape: null, openQuestions: 0, blueprintRevision: 0 },
       { shape: 'drafting', openQuestions: 5, blueprintRevision: 1 },
       { shape: 'agreed', openQuestions: 0, blueprintRevision: 1 },
@@ -99,6 +105,22 @@ describe('plan stage', () => {
     }
   });
 
+  it('says ready for you only when approvable says there is something to approve, and otherwise counts what merged', () => {
+    const table = (build: Record<string, unknown> | undefined): string => {
+      const step = planStepTable({ planning: true, shape: 'agreed', openQuestions: 0, blueprintRevision: 3, build } as never).find((item) => item.id === 'build')!;
+      return `${step.state}:${step.tone}:${step.word}`;
+    };
+    const done = { total: 5, merged: 1, ready: 0, failed: 0, held: 0, started: true, unreadable: false };
+    expect(table({ ...done, started: false, merged: 0, approvable: true })).toBe('now:work:ready for you');
+    expect(table({ ...done, started: false, merged: 0, approvable: false })).toBe('now:work:next up');
+    expect(table({ ...done, started: false, merged: 0 })).toBe('now:work:next up');
+    // One answer: while the build goes, a new or changed heist to approve
+    // says ready too; nothing to approve counts what merged.
+    expect(table({ ...done, approvable: true })).toBe('now:work:ready for you');
+    expect(table({ ...done, approvable: false })).toBe('now:work:1 of 5 merged');
+    expect(table({ ...done, approvable: false, merged: 5 })).toBe('done:done:all 5 merged');
+  });
+
   it('loads none of the board protocol at run time, so the Plan room page does not download the snapshot validator', () => {
     const source = readFileSync(new URL('./plan-stage.ts', import.meta.url), 'utf8');
     const imports = [...source.matchAll(/^import\s+(type\s+)?[^;]*?from\s+'([^']+)';/gmu)].map((match) => `${match[1] === undefined ? 'value' : 'type'}:${match[2]}`);
@@ -138,6 +160,9 @@ describe('plan stage', () => {
     expect(deckAsked('?deck=0')).toBe(false);
     expect(deckAsked('?other=1&deck=1')).toBe(true);
     expect(deckAsked('')).toBe(false);
+    expect(planConflictHref('plan-1', 'conflict-requirement-r3-abc')).toBe('/plan/plan-1?card=conflict-requirement-r3-abc');
+    expect(cardAsked('?card=conflict-requirement-r3-abc')).toBe('conflict-requirement-r3-abc');
+    expect(cardAsked('?deck=1')).toBeNull();
   });
 
   it('counts questions in plain words', () => {

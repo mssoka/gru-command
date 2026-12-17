@@ -10,6 +10,7 @@
 
 import {
   PlanClientError,
+  type PlanBuildJson,
   type PlanClient,
   type PlanConversationJson,
   type PlanMessageJson,
@@ -23,10 +24,21 @@ import {
 import { renderMarkdown } from '../lib/markdown.js';
 // The planner's working name lives in one place, the deck's state module.
 import { PLANNER_NAME, describeAnswer } from '../lib/plan-deck.js';
+import { traySummary } from '../lib/plan-notes.js';
+import { findingsToSort, toSortWords } from '../lib/plan-challenge.js';
+import { assumptionResearchQuestion, cardResearchQuestion, selectionResearchQuestion } from '../lib/plan-research.js';
 import { el } from './dom.js';
-import { BLUEPRINT_SHOWN_EVENT, blueprintPaneTitle, blueprintSections, mountPlanBlueprint, type BlueprintActions, type PlanBlueprintHost, type PlanBlueprintParts } from './plan-blueprint.js';
+import { BLUEPRINT_SHOWN_EVENT, blueprintPaneTitle, blueprintSections, mountPlanBlueprint, type BlueprintActions, type BlueprintResearchTarget, type PlanBlueprintHost, type PlanBlueprintParts } from './plan-blueprint.js';
+import { ChallengePanel, type ChallengeActions } from './plan-challenge.js';
+import { ResearchPanel, type ResearchActions } from './plan-research.js';
 import { flowPart } from './plan-flow.js';
+import { wavesPart } from './plan-waves.js';
+import { jobHref } from '../lib/plan-waves.js';
+import type { BlueprintDocument, BuildPlan } from '../../../src/plans/blueprint-doc.js';
+import { PICTURE_FILE_MAX_BYTES, type OwnerMediaKind, type OwnerMediaType } from '../../../src/plans/pictures.js';
+import type { BuildSummary } from '../../../src/plans/build-status-types.js';
 import { isComposing, type PlanDeckHandle, type PlanDeckOptions } from './plan-deck.js';
+import { PlanPictureShelf } from './plan-pictures.js';
 import { mountPlanStageStrip, type PlanStageStrip } from './plan-stage-strip.js';
 
 /** How the page puts the question deck up: `mountPlanDeck` from
@@ -37,8 +49,15 @@ export type PlanDeckMount = (root: HTMLElement, options: PlanDeckOptions) => Pla
 export type PlanRoomClient = Pick<
   PlanClient,
   | 'list' | 'create' | 'view' | 'answer' | 'park' | 'messages' | 'say' | 'sayAbout' | 'keep' | 'star' | 'revisions' | 'blueprint'
-  | 'retry' | 'repositories' | 'stream'
->;
+  | 'addNote' | 'changeNote' | 'withdrawNote' | 'sendNotes' | 'reopenNote'
+  | 'challenge' | 'stopChallenge' | 'sortFinding'
+  | 'research' | 'stopResearch' | 'sortResearch'
+  | 'retry' | 'repositories' | 'stream' | 'build' | 'approveBuild'
+> & Partial<Pick<PlanClient, 'checkRepository' | 'picture' | 'sayWithMedia' | 'mediaMessage'>>;
+
+/** How often the build view is read while GC creates a plan's repository,
+ * so the page shows the step it is on. */
+const CREATION_READ_MS = 1_000;
 
 /**
  * What draws the Blueprint's two mounts (web/src/ui/plan-blueprint.ts). Left
@@ -51,6 +70,9 @@ export const BLUEPRINT_PARTS: PlanBlueprintParts = {
   // How it works, the flow diagram (#693 phase 2, step 3): one page with the
   // sections, showing the version they show.
   flow: flowPart,
+  // The build plan as waves, with Approve (#693 phase 3): above How it
+  // works, showing the version the sections show.
+  build: wavesPart,
 };
 
 /** Where the shown plan lives in the address bar: `/plan/<id>`. */
@@ -101,6 +123,9 @@ export interface PlanRoomOptions {
    * deck"): it opens after the first read of the plan the address names,
    * when a card of it waits. */
   readonly deckAsked?: boolean;
+  /** The card the address asked to open at (`?card=<key>`, FOR YOU's
+   * conflict row): the deck opens at it after the first read. */
+  readonly cardAsked?: string | null;
 }
 
 const RECONNECT_DELAYS_MS: readonly number[] = [1_000, 2_000, 5_000, 10_000, 15_000];
@@ -118,9 +143,60 @@ interface LiveTurn {
 function failureWords(error: unknown): string {
   if (error instanceof PlanClientError) {
     if (error.code === 'plan_unreachable') return 'GC did not answer. Check the connection and try again.';
+    if (error.code === 'plan_failed' || (error.status !== null && error.status >= 500)) return 'GC had a problem. Try again.';
     return error.message;
   }
   return error instanceof Error ? error.message : String(error);
+}
+
+/** A file's size in the owner's words: "1.2 MB", "340 KB", "512 bytes". */
+function mediaSize(bytes: number): string {
+  if (bytes >= 1_000_000) return `${(bytes / 1_000_000).toFixed(1).replace(/\.0$/u, '')} MB`;
+  if (bytes >= 1_000) return `${Math.round(bytes / 1_000)} KB`;
+  return `${bytes} ${bytes === 1 ? 'byte' : 'bytes'}`;
+}
+
+/** The owner-media type from a file's first bytes, as GC sniffs it: the
+ * browser's declared MIME can be empty or wrong. */
+function sniffOwnerMediaType(bytes: Uint8Array): OwnerMediaType | null {
+  const ascii = (from: number, to: number): string => String.fromCharCode(...bytes.slice(from, Math.min(to, bytes.length)));
+  if (bytes.length >= 8 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47 &&
+    bytes[4] === 0x0d && bytes[5] === 0x0a && bytes[6] === 0x1a && bytes[7] === 0x0a) return 'image/png';
+  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return 'image/jpeg';
+  if (bytes.length >= 6 && (ascii(0, 6) === 'GIF87a' || ascii(0, 6) === 'GIF89a')) return 'image/gif';
+  if (bytes.length >= 12 && ascii(0, 4) === 'RIFF' && ascii(8, 12) === 'WEBP') return 'image/webp';
+  if (bytes.length >= 4 && bytes[0] === 0x1a && bytes[1] === 0x45 && bytes[2] === 0xdf && bytes[3] === 0xa3 && ascii(4, 64).includes('webm')) return 'video/webm';
+  const brands = new Set(['isom', 'iso2', 'iso3', 'iso4', 'iso5', 'iso6', 'mp41', 'mp42', 'avc1', 'M4V ', 'dash']);
+  if (bytes.length >= 12 && ascii(4, 8) === 'ftyp' && brands.has(ascii(8, 12))) return 'video/mp4';
+  return null;
+}
+
+/** A File as base64, in chunks so a 10 MB clip does not overflow one call. */
+async function fileBase64(file: File): Promise<string> {
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  let binary = '';
+  const chunk = 0x8000;
+  for (let at = 0; at < bytes.length; at += chunk) {
+    binary += String.fromCharCode(...bytes.subarray(at, Math.min(bytes.length, at + chunk)));
+  }
+  return btoa(binary);
+}
+
+/** Why an owner's picture or clip could not be shown, in plain words. */
+function ownerMediaFailure(error: unknown): string {
+  if (error instanceof PlanClientError) {
+    if (error.code === 'media_gone') return 'This file is gone from the plan.';
+    if (error.code === 'plan_unreachable') return 'GC did not answer. Check the connection and try again.';
+  }
+  return 'This file could not be shown.';
+}
+
+/** Why a read of the build view failed, in the owner's words; null for a
+ * GC that has no build view (it hands nothing over, and says nothing). */
+function buildReadFailure(error: unknown): string | null {
+  if (error instanceof PlanClientError && error.code === 'not_found') return null;
+  if (error instanceof PlanClientError && /^The request failed \(\d+\)\.$/u.test(error.message)) return 'GC did not answer. Check the connection and try again.';
+  return failureWords(error);
 }
 
 /** The cards still waiting, in deck order: the unparked ones as asked, then
@@ -168,8 +244,16 @@ export class PlanRoomView {
   private readonly retryButton: HTMLButtonElement;
   private readonly composeForm: HTMLFormElement;
   private readonly composeInput: HTMLTextAreaElement;
+  private readonly composeAttach: HTMLButtonElement;
+  private readonly composeFile: HTMLInputElement;
+  private readonly composePending: HTMLElement;
   private readonly composeSend: HTMLButtonElement;
   private readonly composeStatus: HTMLElement;
+  /** A picture or clip chosen for the next message, not sent yet. */
+  private pendingMedia: { readonly file: File; readonly kind: OwnerMediaKind; readonly name: string; readonly preview: string | null } | null = null;
+  /** Owner attachments already shown in the conversation, by message id:
+   * each object URL is revoked when the page moves on. */
+  private readonly ownerMediaUrls = new Map<number, string>();
   private readonly scope: HTMLElement;
   private readonly docTitle: HTMLElement;
   private readonly docBody: HTMLElement;
@@ -182,8 +266,18 @@ export class PlanRoomView {
   private readonly stageStrip: PlanStageStrip;
   /** The plan whose deck the address asked for, until its first read. */
   private deckFor: string | null;
+  private readonly cardFor: string | null;
   private readonly waitList: HTMLElement;
   private readonly deckButton: HTMLButtonElement;
+  /** "2 notes to send", under Waiting on you while notes wait in the tray:
+   * it leads to them. */
+  private readonly notesRow: HTMLButtonElement;
+  /** "Challenge · 3 to sort", while a Challenge's findings wait: it leads to the card. */
+  private readonly challengeRow: HTMLButtonElement;
+  /** Challenge it, its readers at work, and its findings one at a time (look B). */
+  private readonly challenge: ChallengePanel;
+  /** Research: the ask, runs at work, and their results one at a time. */
+  private readonly research: ResearchPanel;
   private readonly deckStatus: HTMLElement;
   private readonly decidedHead: HTMLElement;
   private readonly decidedList: HTMLElement;
@@ -191,7 +285,38 @@ export class PlanRoomView {
 
   private plans: readonly PlanSummaryJson[] = [];
   private planId: string | null = null;
+  /** Margo's pictures, for the plan shown (web/src/ui/plan-pictures.ts). */
+  private readonly pictures = new PlanPictureShelf({
+    pictures: (planId) => (this.view?.plan.id === planId ? this.view.pictures ?? [] : []),
+    load: (planId, key, version, theme) => {
+      if (this.client.picture === undefined) return Promise.reject(new Error('This page cannot fetch pictures.'));
+      return this.client.picture(planId, key, version, theme);
+    },
+    notes: (planId) => (this.view?.plan.id === planId ? this.view.notes : []),
+    addPictureNote: (planId, text, on) => this.cardWrite(planId, async () => {
+      if (this.client.addNote === undefined) throw new Error('This page cannot add notes.');
+      await this.client.addNote(planId, text, on);
+    }),
+    canReact: (planId, place) => this.view?.plan.id === planId && this.view.plan.status === 'planning' && this.shownRevision === null &&
+      !place.startsWith('card:') && !place.startsWith('option:'),
+    revision: (planId) => (this.view?.plan.id === planId ? this.view.blueprint?.revision ?? 0 : 0),
+    showNote: (planId, noteId) => { if (planId === this.planId) this.blueprint.showNote(noteId); },
+    reactOffWords: (planId, _place, picture) => {
+      if (this.view?.plan.id !== planId) return 'Reactions are off on this picture now.';
+      if (this.view.plan.status === 'archived') return 'This plan is archived: reactions are read only.';
+      if (this.shownRevision !== null) return 'Reactions are for the latest version of a plan being planned.';
+      const latest = (this.view.pictures ?? []).filter((candidate) => candidate.key === picture.key).reduce((most, candidate) => Math.max(most, candidate.version), 0);
+      if (picture.version < latest) return 'This is an older version of the picture. React on the latest version.';
+      return 'Reactions are off on this picture now.';
+    },
+  });
   private view: PlanViewJson | null = null;
+  /** The shown plan's build view (`GET /api/plans/:id/build`): kept when a
+   * read of it fails, so Approve and the cards do not blink away. */
+  private build: PlanBuildJson | null = null;
+  /** Why the last read of the build view failed, in the owner's words; null
+   * once one is read. The page says it, with Try again. */
+  private buildError: string | null = null;
   private messages: PlanMessageJson[] = [];
   /** The newest message id a read brought: the next read asks for what came
    * after it. A message added from a write's answer never moves it, so one
@@ -227,6 +352,10 @@ export class PlanRoomView {
   private refreshAgain = false;
   /** A read failed: it is tried again after the next of the reconnect waits. */
   private rereadTimer: ReturnType<typeof setTimeout> | null = null;
+  /** The next read of the build view while GC creates a repository. */
+  private creationTimer: ReturnType<typeof setTimeout> | null = null;
+  /** The plan whose approval, creating its repository, this page awaits. */
+  private creatingFor: string | null = null;
   private readFailures = 0;
   private readFailedNotice: string | null = null;
   /** The first read of the plan list or of the shown plan failed: tried
@@ -244,7 +373,8 @@ export class PlanRoomView {
     this.mountDeck = options.mountDeck;
     this.onUnauthorized = options.onUnauthorized;
     this.reconnectDelays = options.reconnectDelaysMs ?? RECONNECT_DELAYS_MS;
-    this.deckFor = options.deckAsked === true ? this.router.current() : null;
+    this.cardFor = options.cardAsked ?? null;
+    this.deckFor = options.deckAsked === true || this.cardFor !== null ? this.router.current() : null;
 
     // ── Top bar: the picker and "New plan".
     this.pickerSelect = el('select', 'pp-input plan-picker__select');
@@ -346,13 +476,61 @@ export class PlanRoomView {
         this.composeForm.requestSubmit();
       }
     });
-    this.composeSend = el('button', 'pp-btn', 'Send');
+    this.composeAttach = el('button', 'pp-btn pp-btn--secondary plan-talk__attach', 'Attach');
+    this.composeAttach.type = 'button';
+    this.composeAttach.id = 'plan-attach';
+    this.composeAttach.setAttribute('aria-label', 'Attach a picture or clip');
+    this.composeAttach.addEventListener('click', () => { this.composeFile.click(); });
+    this.composeFile = el('input', 'plan-talk__file');
+    this.composeFile.type = 'file';
+    this.composeFile.id = 'plan-file';
+    this.composeFile.hidden = true;
+    this.composeFile.accept = 'image/png,image/jpeg,image/gif,image/webp,video/webm,video/mp4';
+    this.composeFile.addEventListener('change', () => {
+      const file = this.composeFile.files?.[0];
+      if (file !== undefined) this.takeMedia(file);
+      this.composeFile.value = '';
+    });
+    this.composeSend = el('button', 'pp-btn plan-talk__send', 'Send');
     this.composeSend.type = 'submit';
     this.composeSend.id = 'plan-send';
-    this.composeForm.append(this.composeInput, this.composeSend);
+    const composeRow = el('div', 'plan-talk__compose-row');
+    composeRow.append(this.composeAttach, this.composeInput, this.composeSend);
+    this.composePending = el('div', 'plan-talk__pending');
+    this.composePending.id = 'plan-pending';
+    this.composePending.setAttribute('role', 'status');
+    this.composePending.setAttribute('aria-live', 'polite');
+    this.composePending.hidden = true;
+    this.composeForm.append(composeRow, this.composePending, this.composeFile);
     this.composeForm.addEventListener('submit', (event) => {
       event.preventDefault();
       void this.send();
+    });
+    // A picture or clip can be dropped anywhere on the composer. The
+    // browser's own file handler never gets the drop, even on an archived plan.
+    this.composeForm.addEventListener('dragover', (event) => {
+      event.preventDefault();
+      if (this.view?.plan.status !== 'planning') return;
+      this.composeForm.classList.add('plan-talk__compose--drag');
+    });
+    this.composeForm.addEventListener('dragleave', (event) => {
+      if (event.relatedTarget instanceof Node && this.composeForm.contains(event.relatedTarget)) return;
+      this.composeForm.classList.remove('plan-talk__compose--drag');
+    });
+    this.composeForm.addEventListener('drop', (event) => {
+      event.preventDefault();
+      this.composeForm.classList.remove('plan-talk__compose--drag');
+      if (this.view?.plan.status !== 'planning') return;
+      const file = event.dataTransfer?.files?.[0];
+      if (file === undefined) return;
+      this.takeMedia(file);
+    });
+    this.composeInput.addEventListener('paste', (event) => {
+      if (this.view?.plan.status !== 'planning') return;
+      const file = [...(event.clipboardData?.files ?? [])][0];
+      if (file === undefined) return;
+      event.preventDefault();
+      this.takeMedia(file);
     });
     this.composeStatus = el('div', 'plan-talk__status');
     this.composeStatus.setAttribute('role', 'status');
@@ -367,10 +545,16 @@ export class PlanRoomView {
     const docHead = el('div', 'plan-pane__head');
     this.docTitle = el('span', 'lbl', 'Blueprint');
     this.docTitle.id = 'plan-doc-title';
-    docHead.append(this.docTitle);
+    this.challenge = new ChallengePanel();
+    this.research = new ResearchPanel();
+    docHead.append(this.docTitle, this.challenge.head, this.research.head);
     this.docBody = el('div', 'plan-doc__body');
     this.docBody.id = 'plan-doc-body';
-    doc.append(docHead, this.docBody);
+    // What the pointer or finger is on in the Blueprint stays where it is
+    // when Challenge's or Research's stage above it changes (keep-in-place.ts).
+    this.docBody.dataset['anchor'] = 'blueprint';
+    doc.append(docHead, this.challenge.stage, this.research.stage, this.docBody);
+    this.challenge.keepInPlace(doc);
     this.blueprint = mountPlanBlueprint(this.docBody, options.blueprintParts ?? BLUEPRINT_PARTS);
     // The pane's heading names an earlier revision while the page shows one.
     this.docBody.addEventListener(BLUEPRINT_SHOWN_EVENT, (event) => {
@@ -396,6 +580,16 @@ export class PlanRoomView {
     this.deckButton.id = 'plan-deck-open';
     this.deckButton.hidden = true;
     this.deckButton.addEventListener('click', () => this.openDeck());
+    this.notesRow = el('button', 'plan-side__notes');
+    this.notesRow.type = 'button';
+    this.notesRow.id = 'plan-notes-waiting';
+    this.notesRow.hidden = true;
+    this.notesRow.addEventListener('click', () => { this.blueprint.showNotes(); });
+    this.challengeRow = el('button', 'plan-side__notes plan-side__challenge');
+    this.challengeRow.type = 'button';
+    this.challengeRow.id = 'plan-challenge-waiting';
+    this.challengeRow.hidden = true;
+    this.challengeRow.addEventListener('click', () => { this.challenge.focusCard(); });
     this.deckStatus = el('div', 'plan-side__status');
     this.deckStatus.setAttribute('role', 'status');
     this.decidedHead = el('span', 'lbl plan-side__decided-head', 'Decided');
@@ -403,7 +597,7 @@ export class PlanRoomView {
     this.decidedList = el('div', 'plan-side__list plan-side__decided');
     this.decidedList.id = 'plan-decided';
     this.stageStrip = mountPlanStageStrip();
-    side.append(this.stageStrip.root, sideHead, this.waitList, this.deckButton, this.deckStatus, this.decidedHead, this.decidedList);
+    side.append(this.stageStrip.root, sideHead, this.waitList, this.deckButton, this.notesRow, this.challengeRow, this.deckStatus, this.decidedHead, this.decidedList);
 
     this.panes = el('div', 'plan-room__panes');
     this.panes.hidden = true;
@@ -469,11 +663,16 @@ export class PlanRoomView {
    * page is going away). */
   stop(): void {
     this.stopped = true;
+    this.pictures.dispose();
     this.generation += 1;
     this.endStream();
     this.stopReread();
+    if (this.creationTimer !== null) clearTimeout(this.creationTimer);
+    this.creationTimer = null;
     this.closeDeck();
     this.blueprint.showEmpty();
+    this.challenge.update(null);
+    this.research.update(null);
   }
 
   /** The tab woke or came back online: a stream a sleep cut off may end
@@ -519,10 +718,14 @@ export class PlanRoomView {
     this.closeDeck();
     this.planId = planId;
     this.view = null;
+    this.build = null;
+    this.buildError = null;
     this.paintedRead = 0;
     this.messages = [];
     this.readCursor = 0;
     this.messageNodes.clear();
+    this.clearOwnerMedia();
+    this.clearPendingMedia();
     this.log.replaceChildren();
     this.turn = { state: 'idle', partial: '' };
     this.owed = 0;
@@ -543,8 +746,17 @@ export class PlanRoomView {
     const read = ++this.readsStarted;
     let view: PlanViewJson;
     let conversation: PlanConversationJson;
+    let build: PlanBuildJson | null;
+    let buildFailed: string | null = null;
     try {
-      [view, conversation] = await Promise.all([this.client.view(planId), this.client.messages(planId)]);
+      [view, conversation, build] = await Promise.all([
+        this.client.view(planId),
+        this.client.messages(planId),
+        this.client.build(planId).catch((error: unknown): PlanBuildJson | null => {
+          buildFailed = buildReadFailure(error);
+          return null;
+        }),
+      ]);
     } catch (error) {
       if (generation !== this.generation || this.refused(error)) return;
       // A read that began after this one has the plan on screen: it stays,
@@ -569,6 +781,8 @@ export class PlanRoomView {
     if (read > this.paintedRead) {
       this.paintedRead = read;
       this.view = view;
+      if (build !== null) this.build = build;
+      this.buildError = buildFailed;
       this.mergeConversation(conversation);
     }
     this.opened(planId, generation);
@@ -576,6 +790,7 @@ export class PlanRoomView {
 
   /** The shown plan is on screen: what its first read opens. */
   private opened(planId: string, generation: number): void {
+    this.pictures.keepOnly(planId);
     this.stopReread();
     this.clearNotice();
     this.storage.setItem(LAST_PLAN_KEY, planId);
@@ -584,7 +799,11 @@ export class PlanRoomView {
     if (this.streamAbort === null && this.reconnectTimer === null) this.openStream(generation);
     if (this.deckFor === planId) {
       this.deckFor = null;
-      if (this.view !== null && waitingQuestions(this.view.questions).length > 0) this.openDeck();
+      const at = this.cardFor;
+      if (at !== null) {
+        if (this.view !== null && this.view.questions.some((question) => question.key === at && question.status !== 'withdrawn')) this.openDeck(at);
+        else this.say('That card is not here on this plan.');
+      } else if (this.view !== null && waitingQuestions(this.view.questions).length > 0) this.openDeck();
     }
   }
 
@@ -620,11 +839,18 @@ export class PlanRoomView {
     const read = ++this.readsStarted;
     const after = this.readCursor;
     const settled = this.liveTurn.settling;
+    let buildFailed: string | null = null;
     try {
-      const [view, conversation, plans] = await Promise.all([
+      const [view, conversation, plans, build] = await Promise.all([
         this.client.view(planId),
         this.client.messages(planId, after),
         this.client.list(),
+        // A read of the build view that fails leaves it as it was and says
+        // why: the plan itself still reads.
+        this.client.build(planId).catch((error: unknown): PlanBuildJson | null => {
+          buildFailed = buildReadFailure(error);
+          return null;
+        }),
       ]);
       if (generation !== this.generation) return;
       // A read of this plan that began after this one painted it already (a
@@ -635,6 +861,8 @@ export class PlanRoomView {
       this.paintedRead = read;
       this.view = view;
       this.plans = plans;
+      if (build !== null) this.build = build;
+      this.buildError = buildFailed;
       this.readFailures = 0;
       if (this.readFailedNotice !== null && this.notice.textContent === this.readFailedNotice) this.clearNotice();
       this.readFailedNotice = null;
@@ -725,7 +953,9 @@ export class PlanRoomView {
           opened = true;
           this.streamLive = true;
           this.reconnectAttempt = 0;
-          this.clearNotice();
+          // Only the connection notice goes when the stream speaks: a
+          // notice the first read left (an unknown ?card=, say) stays.
+          if (reconnecting && this.notice.textContent === 'Lost the live connection to GC. Reconnecting…') this.clearNotice();
           // Nothing is replayed: what happened while the stream was down
           // is read from the plan and the conversation.
           if (reconnecting) void this.refresh();
@@ -802,17 +1032,121 @@ export class PlanRoomView {
   // Actions
   // ------------------------------------------------------------------
 
+  /** Choose or drop a picture or clip for the next message: sniffed from
+   * its first bytes (the browser's MIME can be empty), checked against the
+   * same 10 MB cap GC holds it to, with plain words when it cannot go. */
+  private takeMedia(file: File): void {
+    if (this.view?.plan.status !== 'planning') return;
+    this.composeStatus.textContent = '';
+    if (file.size > PICTURE_FILE_MAX_BYTES) {
+      this.composeStatus.textContent = 'That file is over 10 MB; a picture or clip is at most 10 MB. Shorten the clip or lower its resolution.';
+      return;
+    }
+    if (file.size === 0) {
+      this.composeStatus.textContent = 'That file is empty: choose a picture or a short clip.';
+      return;
+    }
+    const planId = this.planId;
+    void this.sniffAndTakeMedia(file, planId);
+  }
+
+  private async sniffAndTakeMedia(file: File, planId: string | null): Promise<void> {
+    let mediaType: OwnerMediaType | null = null;
+    try {
+      const head = new Uint8Array(await file.slice(0, 64).arrayBuffer());
+      mediaType = sniffOwnerMediaType(head);
+    } catch {
+      mediaType = null;
+    }
+    if (planId !== this.planId || this.view?.plan.status !== 'planning') return;
+    if (mediaType === null) {
+      this.composeStatus.textContent = 'That file is not a picture or clip GC can use: send a PNG, JPEG, GIF or WebP picture, or a WebM or MP4 clip.';
+      return;
+    }
+    this.clearPendingMedia();
+    const kind: OwnerMediaKind = mediaType.startsWith('video/') ? 'clip' : 'picture';
+    const name = file.name === '' ? (kind === 'picture' ? 'picture' : 'clip') : file.name;
+    const preview = kind === 'picture' && typeof URL.createObjectURL === 'function' ? URL.createObjectURL(file) : null;
+    this.pendingMedia = { file, kind, name, preview };
+    this.renderPendingMedia();
+    this.revealPending();
+    this.composeInput.focus();
+  }
+
+  /** Bring the pending attachment into view on a phone, where the composer
+   * sits near the bottom of the screen. */
+  private revealPending(): void {
+    const scroll = (): void => { this.composePending.scrollIntoView?.({ block: 'nearest' }); };
+    scroll();
+    const view = this.composePending.ownerDocument.defaultView;
+    view?.requestAnimationFrame?.(() => scroll());
+  }
+
+  /** Take the pending picture or clip back out of the composer. */
+  private clearPendingMedia(): void {
+    if (this.pendingMedia?.preview !== null && this.pendingMedia?.preview !== undefined) {
+      URL.revokeObjectURL(this.pendingMedia.preview);
+    }
+    this.pendingMedia = null;
+    if (this.composePending !== undefined) this.renderPendingMedia();
+  }
+
+  private renderPendingMedia(): void {
+    const pending = this.pendingMedia;
+    this.composePending.hidden = pending === null;
+    this.composePending.replaceChildren();
+    if (pending === null) return;
+    const chip = el('div', 'plan-talk__chip');
+    if (pending.preview !== null) {
+      const image = el('img', 'plan-talk__chip-thumb');
+      image.src = pending.preview;
+      image.alt = '';
+      chip.append(image);
+    }
+    const words = el('span', 'plan-talk__chip-words');
+    words.append(
+      el('b', '', pending.kind === 'picture' ? 'Picture' : 'Clip'),
+      ` ${pending.name} · ${mediaSize(pending.file.size)}`,
+    );
+    const remove = el('button', 'pp-btn pp-btn--secondary plan-talk__chip-remove', 'Remove');
+    remove.type = 'button';
+    remove.setAttribute('aria-label', `Remove ${pending.kind === 'picture' ? 'picture' : 'clip'} ${pending.name}`);
+    remove.addEventListener('click', () => {
+      this.clearPendingMedia();
+      this.composeAttach.focus();
+    });
+    chip.append(words, remove);
+    const line = el('div', 'plan-talk__pending-line');
+    line.append(chip);
+    const note = el('span', 'plan-talk__pending-kind', pending.kind === 'picture'
+      ? `${PLANNER_NAME} sees this picture.`
+      : `${PLANNER_NAME} is told a clip was sent; she does not see its frames.`);
+    line.append(note);
+    this.composePending.append(line);
+  }
+
+  private clearOwnerMedia(): void {
+    for (const url of this.ownerMediaUrls.values()) URL.revokeObjectURL(url);
+    this.ownerMediaUrls.clear();
+  }
+
   private async send(): Promise<void> {
     const planId = this.planId;
     const text = this.composeInput.value.trim();
-    if (planId === null || text === '' || this.sending || this.view?.plan.status !== 'planning') return;
+    const pending = this.pendingMedia;
+    if (planId === null || (text === '' && pending === null) || this.sending || this.view?.plan.status !== 'planning') return;
     this.sending = true;
     this.composeSend.disabled = true;
+    this.composeAttach.disabled = true;
+    this.composeFile.disabled = true;
     this.composeStatus.textContent = '';
     try {
-      const sent = await this.client.say(planId, text);
+      const sent = pending === null
+        ? await this.client.say(planId, text)
+        : await this.sendWithMedia(planId, text, pending);
       if (planId !== this.planId) return;
       this.composeInput.value = '';
+      if (pending !== null && this.pendingMedia === pending) this.clearPendingMedia();
       this.addMessages([sent.message]);
       this.owed = Math.max(this.owed, 1);
       this.applyTurn(sent.turn);
@@ -821,8 +1155,22 @@ export class PlanRoomView {
       if (planId === this.planId) this.composeStatus.textContent = `Not sent: ${failureWords(error)}`;
     } finally {
       this.sending = false;
-      this.composeSend.disabled = false;
+      const withheld: string | undefined = this.view?.plan.status;
+      const archived = withheld === 'archived';
+      this.composeSend.disabled = archived;
+      this.composeAttach.disabled = archived;
+      this.composeFile.disabled = archived;
     }
+  }
+
+  private async sendWithMedia(
+    planId: string,
+    text: string,
+    pending: NonNullable<PlanRoomView['pendingMedia']>,
+  ): Promise<Awaited<ReturnType<PlanClient['say']>>> {
+    if (this.client.sayWithMedia === undefined) throw new Error('This page cannot attach pictures.');
+    const content_base64 = await fileBase64(pending.file);
+    return this.client.sayWithMedia(planId, { text, name: pending.name, content_base64 });
   }
 
   /** A write's answer says what the turn is doing; the stream, while it
@@ -942,6 +1290,8 @@ export class PlanRoomView {
       notices: this.closedDecks.get(planId)?.notices() ?? {},
       ...(startAt === null ? {} : { startAt }),
       hasFlow: this.blueprint.drawsFlow(view.blueprint),
+      figure: this.figureFor(planId),
+      tile: (place, refs, label) => this.pictures.tile({ planId, place, refs, label }),
       onShowFlow: () => this.showFlow(),
       onAnswer: async (question, answer, note) => {
         await this.cardWrite(planId, () => this.client.answer(planId, question.key, { answer, note, cardRevision: question.cardRevision }));
@@ -960,6 +1310,16 @@ export class PlanRoomView {
         this.addMessages([sent.message]);
         this.owed = Math.max(this.owed, 1);
         this.applyTurn(sent.turn);
+      },
+      partLinks: (part) => this.partLinks(view, part),
+      onResearch: (question) => {
+        this.closeDeck();
+        if (planId !== this.planId) return;
+        this.research.openAsk({
+          question: cardResearchQuestion(question.card.question),
+          about: { kind: 'card', key: question.key, question: question.card.question },
+          returnFocus: () => { (this.deckButton.hidden ? this.sidePane : this.deckButton).focus({ preventScroll: true }); },
+        });
       },
       onClose: () => this.closeDeck(),
     });
@@ -997,6 +1357,40 @@ export class PlanRoomView {
       throw error;
     }
     if (planId === this.planId) await this.refresh();
+  }
+
+  /** The place a conflict part has on the Plan page (#693 phase 6): the
+   * requirement in the Blueprint's sections, the step in How it works (and
+   * the requirements it names), an assumption under What Margo assumed, a
+   * heist in the build plan. */
+  private partLinks(view: PlanViewJson, part: string): readonly { readonly label: string; readonly open: () => void }[] {
+    const doc = view.blueprint?.format === 2 ? view.blueprint.document : null;
+    if (doc === null) return [];
+    const links: { readonly label: string; readonly open: () => void }[] = [];
+    const requirement = (id: string): void => {
+      if (!doc.requirements.some((candidate) => candidate.id === id)) return;
+      links.push({ label: `See ${id} on the Blueprint`, open: () => { this.closeDeck(); this.blueprint.showRequirement(id); } });
+    };
+    if (part.startsWith('requirement-')) requirement(part.slice('requirement-'.length));
+    else if (part.startsWith('step-')) {
+      const id = part.slice('step-'.length);
+      const step = doc.flow?.steps.find((candidate) => candidate.id === id);
+      if (step !== undefined) {
+        for (const requirementId of step.requirements) requirement(requirementId);
+        links.push({ label: `See the step “${step.title}” in How it works`, open: () => { this.closeDeck(); this.blueprint.showStep(id); } });
+      }
+    } else if (part.startsWith('assumption-')) {
+      const key = part.slice('assumption-'.length);
+      if (doc.assumptions.some((candidate) => candidate.key === key)) {
+        links.push({ label: 'See what Margo assumed on the Blueprint', open: () => { this.closeDeck(); this.blueprint.showAssumption(key); } });
+      }
+    } else if (part.startsWith('heist-')) {
+      const key = part.slice('heist-'.length);
+      if (doc.build?.heists.some((candidate) => candidate.key === key)) {
+        links.push({ label: 'See the heist in the build plan', open: () => { this.closeDeck(); this.blueprint.showHeist(key); } });
+      }
+    }
+    return links;
   }
 
   /** The deck's way to the diagram: close it and open "How it works" in
@@ -1039,6 +1433,7 @@ export class PlanRoomView {
     this.renderTurn();
     this.renderBlueprint();
     this.renderWaiting();
+    this.pictures.refreshAll();
   }
 
   private renderPicker(): void {
@@ -1075,6 +1470,8 @@ export class PlanRoomView {
     const archived = view.plan.status === 'archived';
     this.scope.textContent = `This is ${PLANNER_NAME}'s conversation about ${view.plan.name} only. Factory alerts and the Gru chat stay in BUILD.`;
     this.composeInput.disabled = archived;
+    this.composeAttach.disabled = archived || this.sending;
+    this.composeFile.disabled = archived || this.sending;
     this.composeSend.disabled = archived || this.sending;
     if (archived) this.say('This plan is archived: it is kept as it was and takes no more changes.');
     document.title = `${view.plan.name} · Plan room`;
@@ -1118,36 +1515,118 @@ export class PlanRoomView {
 
   private messageNode(message: PlanMessageJson, question: PlanQuestionJson | undefined): HTMLElement {
     const node = el('div', `plan-msg plan-msg--${message.author}`);
+    if (message.pictures !== undefined && message.pictures.length > 0) node.classList.add('plan-msg--pictured');
+    if (message.media !== undefined) node.classList.add('plan-msg--media');
     node.dataset['messageId'] = String(message.id);
     node.title = new Date(message.createdAt).toLocaleString();
     if (question !== undefined) node.append(el('div', 'plan-msg__about', `About: ${question.card.question}`));
+    else if (message.about?.kind === 'notes') {
+      const count = message.about.notes.length;
+      node.append(el('div', 'plan-msg__about', `With ${count === 1 ? 'your note' : `your ${count} notes`} on version ${message.about.revision} of the Blueprint`));
+    }
     if (message.author === 'planner') {
       node.append(renderMarkdown(message.body, el('div', 'plan-msg__body')));
+      // The pictures she showed with it, as they were then.
+      if (message.pictures !== undefined && message.pictures.length > 0) {
+        node.append(this.figureFor(message.planId)(`reply:${message.id}`, message.pictures, `${PLANNER_NAME}'s reply`));
+      }
     } else {
-      node.append(el('div', 'plan-msg__body', message.body));
+      if (message.body !== '') node.append(el('div', 'plan-msg__body', message.body));
+      if (message.media !== undefined) {
+        node.append(this.ownerMediaNode(message));
+        void this.fillOwnerMedia(message, node);
+      }
     }
     return node;
   }
 
+  /** The frame an owner's own picture or clip shows in: loaded from GC's
+   * copy into a Blob URL, shown as an `<img>` or muted `<video>`, never
+   * autoplayed. */
+  private ownerMediaNode(message: PlanMessageJson): HTMLElement {
+    const media = message.media!;
+    const figure = el('figure', `plan-msg__media plan-msg__media--${media.kind}`);
+    figure.dataset['mediaMessage'] = String(message.id);
+    const box = el('div', 'plan-msg__media-box', media.kind === 'picture' ? 'Loading the picture…' : 'Loading the clip…');
+    box.setAttribute('role', 'status');
+    const caption = el('figcaption', 'plan-msg__media-cap', media.kind === 'picture' ? 'Picture you sent' : 'Clip you sent');
+    if (media.name !== null) caption.append(` · ${media.name}`);
+    figure.append(box, caption);
+    return figure;
+  }
+
+  private async fillOwnerMedia(message: PlanMessageJson, node: HTMLElement): Promise<void> {
+    const media = message.media;
+    if (media === undefined) return;
+    const box = node.querySelector<HTMLElement>('.plan-msg__media-box');
+    if (box === null) return;
+    try {
+      let url = this.ownerMediaUrls.get(message.id);
+      if (url === undefined) {
+        if (this.client.mediaMessage === undefined) throw new Error('This page cannot fetch files.');
+        const blob = await this.client.mediaMessage(message.planId, message.id);
+        url = URL.createObjectURL(blob);
+        this.ownerMediaUrls.set(message.id, url);
+      }
+      if (!box.isConnected) return;
+      if (media.kind === 'picture') {
+        const image = el('img', 'plan-msg__media-img');
+        image.alt = media.name === null ? 'The picture you sent' : `The picture you sent: ${media.name}`;
+        image.decoding = 'async';
+        image.addEventListener('error', () => {
+          box.replaceChildren(el('span', 'plan-msg__media-gone', 'This picture could not be shown.'));
+        });
+        image.src = url;
+        box.replaceChildren(image);
+      } else {
+        const video = el('video', 'plan-msg__media-video');
+        video.controls = true;
+        video.muted = true;
+        video.autoplay = false;
+        video.playsInline = true;
+        video.preload = 'metadata';
+        video.setAttribute('aria-label', media.name === null ? 'The clip you sent' : `The clip you sent: ${media.name}`);
+        video.addEventListener('error', () => {
+          box.replaceChildren(el('span', 'plan-msg__media-gone', 'This clip could not be shown.'));
+        });
+        video.src = url;
+        box.replaceChildren(video);
+      }
+      box.removeAttribute('role');
+    } catch (error) {
+      if (box.isConnected) {
+        box.removeAttribute('role');
+        box.replaceChildren(el('span', 'plan-msg__media-gone', ownerMediaFailure(error)));
+      }
+    }
+  }
+
   private renderTurn(): void {
     const { state } = this.turn;
+    // Approve waits while she works on the plan.
+    if (this.view !== null) this.blueprint.setTurn(state);
     const live = this.liveTurn;
     // An archived plan takes no more messages: she is not "ready" for one.
     const archived = this.view?.plan.status === 'archived';
     this.turnChip.dataset['state'] = archived && state === 'idle' ? 'archived' : state;
     this.turnChip.textContent = state === 'thinking' ? 'thinking' : state === 'queued' ? 'waiting her turn' : archived ? 'archived' : 'ready';
-    const showLive = state !== 'idle' || live.settling;
+    const writingConflict = this.view !== null && this.view.plan.status === 'planning'
+      && this.view.questions.some((question) => question.card.kind === 'conflict' && question.status === 'answered' && question.answer !== null && question.changedSinceBlueprint);
+    const writingWords = writingConflict && this.view !== null
+      ? `Margo is writing version ${(this.view.blueprint?.revision ?? 0) + 1} from your answer.` : null;
+    const showLive = state !== 'idle' || live.settling || writingWords !== null;
     const stick = this.nearBottom();
     this.live.hidden = !showLive;
     if (showLive) {
       const parts: HTMLElement[] = [];
-      if (state === 'queued') {
+      if (writingWords !== null) parts.push(el('div', 'plan-msg__working plan-msg__writing', writingWords));
+      if (state === 'queued' && writingWords === null) {
         parts.push(el('div', 'plan-msg__working', `${PLANNER_NAME} answers as soon as she is free.`));
-      } else if (live.partial === '') {
+      } else if (live.partial === '' && !writingConflict) {
         const working = el('div', 'plan-msg__working', live.working === null ? `${PLANNER_NAME} is thinking…` : `${PLANNER_NAME} is working…`);
         if (live.working !== null && live.working !== '') working.append(' ', el('span', 'pp-chip plan-msg__tool', live.working));
         parts.push(working);
-      } else {
+      } else if (live.partial !== '') {
         parts.push(renderMarkdown(live.partial, el('div', 'plan-msg__body'), { streaming: !live.settling }));
         if (!live.settling) parts.push(el('div', 'plan-msg__working', live.working === null ? 'still thinking…' : 'working…'));
       }
@@ -1167,19 +1646,139 @@ export class PlanRoomView {
     const view = this.view;
     const blueprint = view?.blueprint ?? null;
     this.docTitle.textContent = blueprintPaneTitle(blueprint?.revision ?? null, this.shownRevision);
-    if (view === null) this.blueprint.showEmpty();
-    else this.blueprint.render({ plan: view.plan, blueprint, questions: view.questions, marks: view.marks, actions: this.blueprintActions(view.plan.id) });
+    if (view === null) {
+      this.blueprint.showEmpty();
+      this.challenge.update(null);
+      this.research.update(null);
+    } else {
+      this.blueprint.render({
+        plan: view.plan, blueprint, questions: view.questions, marks: view.marks, notes: view.notes, unreadableNotes: view.unreadableNotes, actions: this.blueprintActions(view.plan.id),
+        figure: this.figureFor(view.plan.id), pictures: view.pictures ?? [],
+        build: this.build?.planId === view.plan.id ? this.build : null, buildError: this.buildError, turn: this.turn.state,
+      });
+      this.challenge.update({
+        plan: view.plan, blueprint, questions: view.questions, helpers: view.helpers, unreadableHelpers: view.unreadableHelpers, notes: view.notes, actions: this.challengeActions(view.plan.id),
+      });
+      this.research.update({
+        plan: view.plan, blueprint, questions: view.questions, research: view.research, unreadableResearch: view.unreadableResearch,
+        researchSearch: view.researchSearch, notes: view.notes, actions: this.researchActions(view.plan.id),
+      });
+      if (this.build?.planId === view.plan.id && (this.build.newRepository?.creating ?? null) !== null) this.watchCreation(view.plan.id);
+    }
   }
 
-  /** What the Blueprint's parts can do, for the plan shown. Keeping and
-   * starring start no turn; writing about a step or an assumption does.
-   * Each write reads the plan again after it, refused or not. */
+  /** While GC creates the plan's repository (this page's press, or one made
+   * before the page was opened), its build view is read every second so the
+   * page shows the step it is on. When it ends, the plan is read again. */
+  private watchCreation(planId: string): void {
+    if (this.creationTimer !== null || this.stopped) return;
+    this.creationTimer = setTimeout(() => {
+      this.creationTimer = null;
+      if (planId !== this.planId || this.stopped) return;
+      void this.client.build(planId).then((build) => {
+        if (planId !== this.planId || this.stopped) return;
+        const was = this.build?.newRepository?.creating ?? null;
+        this.build = build;
+        const now = build.newRepository?.creating ?? null;
+        if (was !== null && now === null && this.creatingFor !== planId) void this.refresh();
+        else this.renderBlueprint();
+        // A creation shown keeps the reads going (renderBlueprint); the page's own press does too.
+        if (this.creatingFor === planId) this.watchCreation(planId);
+      }, () => {
+        if (planId === this.planId && !this.stopped) this.watchCreation(planId);
+      });
+    }, CREATION_READ_MS);
+  }
+
+  /** What Research can do, for the plan shown: each write reads the plan
+   * again after it, refused or not. Starting sends only the question. */
+  private researchActions(planId: string): ResearchActions {
+    return {
+      start: (question, about) => this.cardWrite(planId, () => this.client.research(planId, question, about)),
+      stop: (run) => this.cardWrite(planId, () => this.client.stopResearch(planId, run)),
+      sort: (run, how) => this.cardWrite(planId, () => this.client.sortResearch(planId, run, how)),
+      showNotes: () => { if (planId === this.planId) this.blueprint.showNotes(); },
+    };
+  }
+
+  /** Open Research's ask for an assumption or selected words, as the
+   * Blueprint's parts ask; only the question and nothing else of the plan
+   * goes out when the owner presses Start. */
+  private openResearchAbout(target: BlueprintResearchTarget): void {
+    if (target.quote === null) {
+      this.research.openAsk({
+        question: assumptionResearchQuestion(target.subject),
+        about: { kind: 'part', part: target.part, key: target.key, quote: null, occurrence: null, revision: target.revision },
+        returnFocus: () => { this.blueprint.sectionsMount.querySelector<HTMLElement>(`[data-focus="research:${CSS.escape(target.key)}"]`)?.focus({ preventScroll: true }); },
+      });
+      return;
+    }
+    const block = target.part === 'section' ? target.key : target.part === 'requirement' ? 'requirements' : target.part === 'assumption' ? 'assumed' : target.part === 'idea' ? 'parked' : 'build';
+    this.research.openAsk({
+      question: selectionResearchQuestion(target.subject),
+      about: { kind: 'part', part: target.part, key: target.key, quote: target.quote, occurrence: target.occurrence, revision: target.revision },
+      returnFocus: () => { this.blueprint.sectionsMount.querySelector<HTMLElement>(`.plan-bp__block[data-block="${CSS.escape(block)}"] .plan-note-add`)?.focus({ preventScroll: true }); },
+    });
+  }
+
+  /** A figure of Margo's pictures in the plan `planId`, at `place`. */
+  private figureFor(planId: string): (place: string, refs: readonly string[], label?: string) => HTMLElement {
+    return (place, refs, label) => this.pictures.figure({ planId, place, refs, ...(label === undefined ? {} : { label }) });
+  }
+
+  /** What Challenge can do, for the plan shown: none starts a turn of
+   * Margo's. Each reads the plan again after it, refused or not. */
+  private challengeActions(planId: string): ChallengeActions {
+    return {
+      start: () => this.cardWrite(planId, () => this.client.challenge(planId)),
+      stop: (run) => this.cardWrite(planId, () => this.client.stopChallenge(planId, run)),
+      sort: (finding, how) => this.cardWrite(planId, () => this.client.sortFinding(planId, finding, how)),
+      showNotes: () => { if (planId === this.planId) this.blueprint.showNotes(); },
+    };
+  }
+
+  /** What the Blueprint's parts can do, for the plan shown. Keeping,
+   * starring and the notes in the tray start no turn; writing about a step
+   * or an assumption, and sending the notes, do. Each write reads the plan
+   * again after it, refused or not. */
   private blueprintActions(planId: string): BlueprintActions {
     return {
       keep: (key, revision) => this.cardWrite(planId, () => this.client.keep(planId, key, revision)),
       star: (key, starred) => this.cardWrite(planId, () => this.client.star(planId, key, starred)),
       say: (text, about) => this.cardWrite(planId, async () => {
         const sent = await this.client.sayAbout(planId, text, about);
+        if (planId !== this.planId) return;
+        this.addMessages([sent.message]);
+        this.owed = Math.max(this.owed, 1);
+        this.applyTurn(sent.turn);
+      }),
+      approveBuild: async (input) => {
+        let approved: Awaited<ReturnType<PlanRoomClient['approveBuild']>> | null = null;
+        // Creating the repository first can take a while: the page reads
+        // which step GC is on until the approval answers.
+        if (input.repository !== undefined) {
+          this.creatingFor = planId;
+          this.watchCreation(planId);
+        }
+        try {
+          await this.cardWrite(planId, async () => { approved = await this.client.approveBuild(planId, input); });
+        } finally {
+          if (this.creatingFor === planId) this.creatingFor = null;
+        }
+        return approved!;
+      },
+      ...(this.client.checkRepository === undefined ? {} : {
+        checkRepository: (name: string, host: string | null) => this.client.checkRepository!(planId, name, host),
+      }),
+      readBuildAgain: () => {
+        if (planId === this.planId) void this.refresh();
+      },
+      addNote: (text, on) => this.cardWrite(planId, () => this.client.addNote(planId, text, on)),
+      changeNote: (note, text) => this.cardWrite(planId, () => this.client.changeNote(planId, note, text)),
+      withdrawNote: (note) => this.cardWrite(planId, () => this.client.withdrawNote(planId, note)),
+      reopenNote: (note) => this.cardWrite(planId, () => this.client.reopenNote(planId, note)),
+      sendNotes: () => this.cardWrite(planId, async () => {
+        const sent = await this.client.sendNotes(planId);
         if (planId !== this.planId) return;
         this.addMessages([sent.message]);
         this.owed = Math.max(this.owed, 1);
@@ -1194,6 +1793,10 @@ export class PlanRoomView {
         }
         this.openDeck(cardKey);
       },
+      research: (target) => {
+        if (planId !== this.planId) return;
+        this.openResearchAbout(target);
+      },
     };
   }
 
@@ -1202,22 +1805,97 @@ export class PlanRoomView {
     if (view === null) return;
     const waiting = waitingQuestions(view.questions);
     const planning = view.plan.status === 'planning';
-    // Coral says "a question for you": an archived plan takes no answer, so
-    // its open cards are only listed, in no alarm colour.
-    this.waitCount.textContent = waiting.length === 0 ? 'nothing' : planning ? `${waiting.length} for you` : `${waiting.length} left open`;
-    this.waitCount.dataset['count'] = String(waiting.length);
-    this.waitCount.dataset['tone'] = planning && waiting.length > 0 ? 'alert' : 'quiet';
-    this.stageStrip.update(view);
+    // The build's part, as the cards below say it: Approve, a pull request
+    // to merge, a heist that stopped.
+    const build = this.buildStanding(view);
+    const buildRows = planning && build !== null ? this.buildRows(view, build) : [];
+    // Notes in the tray wait on the owner too: a row leads to them.
+    const toSend = planning ? view.notes.filter((note) => note.status === 'draft').length : 0;
+    // So do a Challenge's findings, until each is sorted.
+    const toSort = planning ? findingsToSort(view.helpers).length : 0;
+    // The count is of what stands under it: each card, and the row for
+    // the notes and for the Challenge. Coral says "a question for you": an
+    // archived plan takes no answer, so its open cards are only listed, in
+    // no alarm colour.
+    const rows = waiting.length + buildRows.length + (toSend > 0 ? 1 : 0) + (toSort > 0 ? 1 : 0);
+    this.waitCount.textContent = rows === 0 ? 'nothing' : planning ? `${rows} for you` : `${rows} left open`;
+    this.waitCount.dataset['count'] = String(rows);
+    this.waitCount.dataset['tone'] = planning && rows > 0 ? 'alert' : 'quiet';
+    this.stageStrip.update(view, build?.summary ?? null);
+    this.notesRow.hidden = toSend === 0;
+    this.notesRow.replaceChildren(el('b', 'plan-side__notes-count', traySummary(toSend)), el('span', 'plan-side__notes-where', 'In Your notes, under the Blueprint'));
+    this.challengeRow.hidden = toSort === 0;
+    this.challengeRow.replaceChildren(el('b', 'plan-side__notes-count', toSortWords(toSort)), el('span', 'plan-side__notes-where', 'One at a time, over the Blueprint'));
+    const conflictQueue = planning && (view.waitingConflicts?.length ?? 0) > 0
+      ? [el('p', 'plan-side__conflicts-waiting', `${view.waitingConflicts!.length} ${view.waitingConflicts!.length === 1 ? 'report waits' : 'reports wait'} for a free place in the order reported.`)]
+      : [];
     this.waitList.replaceChildren(
-      ...(waiting.length === 0
-        ? [el('p', 'plan-side__empty', 'Nothing is waiting on you.')]
-        : waiting.map((question) => this.waitingRow(question, planning))),
+      ...(waiting.length + buildRows.length === 0
+        ? [...conflictQueue, ...(toSend === 0 && toSort === 0 && conflictQueue.length === 0 ? [el('p', 'plan-side__empty', 'Nothing is waiting on you.')] : [])]
+        : [...buildRows, ...waiting.map((question) => this.waitingRow(question, planning)), ...conflictQueue]),
     );
     this.deckButton.hidden = waiting.length === 0 || !planning;
     this.deck?.update(view.questions, this.blueprint.drawsFlow(view.blueprint));
     const decided = view.questions.filter((question) => question.status === 'answered').sort((a, b) => a.seq - b.seq);
     this.decidedHead.hidden = decided.length === 0;
     this.decidedList.replaceChildren(...decided.map((question) => this.decidedRow(question)));
+  }
+
+  /** The shown plan's build as the cards read it: its view, and its
+   * numbers with `approvable` by the same rules; null with no build plan,
+   * or before GC's build view of this plan is read. */
+  private buildStanding(view: PlanViewJson): { readonly build: PlanBuildJson; readonly doc: BlueprintDocument & { readonly build: BuildPlan }; readonly summary: BuildSummary | null } | null {
+    const build = this.build?.planId === view.plan.id ? this.build : null;
+    const doc = view.blueprint?.format === 2 ? view.blueprint.document : null;
+    if (build === null || doc === null || doc.build === null || build.revision !== view.blueprint?.revision) return null;
+    const summary = build.status === undefined || build.status === null ? null : build.status.summary;
+    return { build, doc: doc as BlueprintDocument & { readonly build: BuildPlan }, summary };
+  }
+
+  /** "Waiting on you" for the build: Approve when there is something to
+   * approve, each pull request ready for the owner's merge, each heist
+   * that stopped or is held; each row leads to it. */
+  private buildRows(view: PlanViewJson, standing: NonNullable<ReturnType<PlanRoomView['buildStanding']>>): readonly HTMLElement[] {
+    const { build, doc } = standing;
+    const title = (key: string): string => doc.build.heists.find((heist) => heist.key === key)?.title ?? build.dropped.find((heist) => heist.key === key)?.title ?? key;
+    const inPlan = (key: string): boolean => doc.build.heists.some((heist) => heist.key === key);
+    const rows: HTMLElement[] = [];
+    const row = (key: string, words: string, way: HTMLElement, tone: 'ready' | 'stopped'): HTMLElement => {
+      const item = el('div', `plan-q plan-q--${tone} plan-q--build`);
+      item.dataset['build'] = key;
+      item.append(el('b', 'plan-q__question', words), way);
+      return item;
+    };
+    if (standing.summary?.approvable === true) {
+      const go = el('button', 'plan-flow__btn plan-flow__btn--2 plan-flow__btn--sm plan-q__go', 'Go to Approve');
+      go.type = 'button';
+      go.addEventListener('click', () => this.blueprint.showApprove());
+      rows.push(row('approve', `The build plan of version ${build.revision} is ready for you to approve.`, go, 'ready'));
+    }
+    for (const heist of build.status?.heists ?? []) {
+      if (heist.state === 'ready-to-merge' && heist.prUrl !== null) {
+        const pr = el('a', 'plan-q__go', 'Its pull request ↗');
+        pr.href = heist.prUrl;
+        pr.target = '_blank';
+        pr.rel = 'noopener noreferrer';
+        pr.setAttribute('aria-label', `The pull request for ${title(heist.key)}`);
+        rows.push(row(heist.key, `Merge ${title(heist.key)}.`, pr, 'ready'));
+      } else if (heist.state === 'failed' || heist.state === 'held') {
+        const words = heist.state === 'failed' ? `${title(heist.key)} stopped.` : `${title(heist.key)} is held.`;
+        if (inPlan(heist.key)) {
+          const look = el('button', 'plan-flow__btn plan-flow__btn--2 plan-flow__btn--sm plan-q__go', 'Look at it');
+          look.type = 'button';
+          look.setAttribute('aria-label', `Look at ${title(heist.key)}`);
+          look.addEventListener('click', () => this.blueprint.showHeist(heist.key));
+          rows.push(row(heist.key, words, look, 'stopped'));
+        } else if (heist.jobId !== null) {
+          const job = el('a', 'plan-q__go', 'See it on BUILD');
+          job.href = jobHref(heist.jobId);
+          rows.push(row(heist.key, words, job, 'stopped'));
+        }
+      }
+    }
+    return rows;
   }
 
   private waitingRow(question: PlanQuestionJson, answerable: boolean): HTMLElement {
@@ -1235,10 +1913,25 @@ export class PlanRoomView {
       line = `${PLANNER_NAME}'s pick: ${pick?.label ?? 'none yet'}`;
     } else if (card.kind === 'keep') {
       line = `${PLANNER_NAME} assumed: ${card.keep ?? ''}`;
+    } else if (card.kind === 'conflict') {
+      line = card.conflict === undefined ? 'The plan and the code disagree' : `The plan and the code disagree about ${card.conflict.label}`;
     } else {
       line = 'In your own words';
     }
     row.append(el('span', 'plan-q__line', line));
+    if (card.kind === 'conflict' && card.conflict !== undefined && this.view !== null) {
+      const links = this.partLinks(this.view, card.conflict.part);
+      if (links.length > 0) {
+        const where = el('div', 'plan-q__where');
+        for (const link of links) {
+          const go = el('button', 'plan-q__part-link', link.label);
+          go.type = 'button';
+          go.addEventListener('click', () => link.open());
+          where.append(go);
+        }
+        row.append(where);
+      }
+    }
     return row;
   }
 

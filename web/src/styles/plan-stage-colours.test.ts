@@ -115,6 +115,11 @@ describe('plan stage colours', () => {
     expect(declared(COMPONENTS_CSS, '.board-plan__name--unnamed', 'color')).toBe('var(--muted)');
   });
 
+  it("draws FOR YOU's build plan row green, one step from the owner as a pull request ready to merge is; a plan's questions coral", () => {
+    expect(declared(COMPONENTS_CSS, '.board-owner__row--plan-build .board-owner__plan-strip', 'background')).toBe('var(--done)');
+    expect(declared(COMPONENTS_CSS, '.board-owner__plan-strip', 'background')).toBe('var(--alert)');
+  });
+
   it("keeps the band's screen-reader words off the screen", () => {
     expect(declared(COMPONENTS_CSS, '.board-plan__sr', 'position')).toBe('absolute');
     expect(declared(COMPONENTS_CSS, '.board-plan__sr', 'width')).toBe('1px');

@@ -266,6 +266,97 @@ export const PANTRY_BUILD: Readonly<Record<string, unknown>> = {
   ],
 };
 
+/** Pantry Pal with no repository yet (#693, docs/PLAN-ROOM.md, "A plan
+ * without a repository"): GC creates pantry-pal when the owner approves, and
+ * the first heist sets it up; every other heist waits on it. */
+export const PANTRY_NEW_REPO_BUILD: Readonly<Record<string, unknown>> = {
+  heists: [
+    {
+      key: 'set-up',
+      title: 'Set up the repository',
+      goal: 'The new repository gets its test runner, a first test, and CI that runs the tests on every pull request, so each heist after it can be checked.',
+      verify: 'CI runs the first test on this pull request, and it passes.',
+      covers: [],
+    },
+    ...(PANTRY_BUILD['heists'] as readonly Record<string, unknown>[]).map((heist) => (heist['after'] === undefined
+      ? { ...heist, after: ['set-up'], because: 'it needs the repository set up, with its tests and CI' }
+      : heist)),
+  ],
+};
+
+/** Pantry Pal's build plan in one heist: the smallest the waves view draws. */
+export const PANTRY_ONE_HEIST_BUILD: Readonly<Record<string, unknown>> = {
+  heists: [{
+    key: 'whole-app',
+    title: 'The whole app',
+    goal: 'One shared list both phones open, with scanning, live updates and ticks that work with no signal.',
+    verify: 'Two people on two phones add by scanning, see each other\'s changes within a minute, and tick things off in a shop with no signal.',
+    covers: ['R1', 'R2', 'R3', 'R4'],
+  }],
+};
+
+/** Each wave of a 30-heist Pantry Pal: title, requirement, and the index in
+ * the wave before of what it waits for, with why. */
+const WIDE_WAVES: readonly (readonly (readonly [string, string, readonly number[], string | null])[])[] = [
+  [
+    ['Accounts', 'R1', [], null],
+    ['Shared list', 'R1', [], null],
+    ['Barcode scanning', 'R3', [], null],
+    ['Product names', 'R3', [], null],
+    ['Home screen', 'R1', [], null],
+    ['Settings', 'R1', [], null],
+  ],
+  [
+    ['Sign-in link', 'R1', [0], 'it signs you in to your account'],
+    ['Invite your partner', 'R1', [0, 1], 'your partner joins your list through your account'],
+    ['Quick add', 'R3', [1, 2], 'it puts what you scan on the shared list'],
+    ['Typed suggestions', 'R3', [3], 'it suggests from the product names'],
+    ['Live updates', 'R2', [1], 'it sends each change to the list both phones share'],
+    ['Item photos', 'R3', [2], 'a photo comes from the scan'],
+    ['Categories', 'R1', [1], 'it sorts what is on the list'],
+    ['Search', 'R1', [4], 'it starts from the home screen'],
+  ],
+  [
+    ['Offline ticks', 'R4', [4], 'a tick made with no signal catches up through the same updates'],
+    ['Undo', 'R2', [4], 'an undo travels like any change'],
+    ['Sort by aisle', 'R1', [6], 'aisles come from the categories'],
+    ['Quantities', 'R3', [2], 'you set how many as you add'],
+    ['Notes on items', 'R2', [4], 'a note reaches the other phone with the item'],
+    ['Dark mode', 'R1', [7], 'it changes every screen, search too'],
+    ['Price memory', 'R3', [3], 'a price is kept with the suggested name'],
+  ],
+  [
+    ['Shopping trips', 'R4', [0, 2], 'a trip collects the ticks you made in the shop'],
+    ['Recipe ideas', 'R3', [3], 'ideas come from what you have'],
+    ['Expiry reminders', 'R2', [4], 'a reminder rides on the notes'],
+    ['Weekly summary', 'R1', [6], 'it adds up the week by price'],
+    ['Shared history', 'R2', [1], 'history keeps every undo'],
+  ],
+  [
+    ['Export the list', 'R1', [3], 'it writes out the week'],
+    ['Widgets', 'R1', [0], 'a widget shows the next trip'],
+    ['Push alerts', 'R2', [2], 'an alert carries the reminder'],
+    ['Archive old items', 'R1', [4], 'it moves what the history no longer needs'],
+  ],
+];
+
+const slug = (title: string): string => title.toLowerCase().replaceAll(/[^a-z0-9]+/gu, '-').replaceAll(/^-|-$/gu, '');
+
+/** Pantry Pal's build plan in 30 heists over five waves, the most a build
+ * plan holds (`BUILD_MAX_HEISTS`): the waves view at its fullest. */
+export function pantryWideBuild(): Readonly<Record<string, unknown>> {
+  const heists = WIDE_WAVES.flatMap((wave, index) => wave.map(([title, covers, after, because]) => ({
+    key: slug(title),
+    title,
+    goal: `${title} in Pantry Pal, on both phones.`,
+    verify: `Someone uses ${title.toLowerCase()} on their phone and it works as it says.`,
+    covers: [covers],
+    ...(after.length === 0 ? {} : { after: after.map((at) => slug(WIDE_WAVES[index - 1]![at]![0])), because }),
+  })));
+  if (heists.length !== BUILD_MAX_HEISTS) throw new Error(`pantryWideBuild: ${heists.length} heists, not ${BUILD_MAX_HEISTS}`);
+  return { heists };
+}
+
 /** Pantry Pal settled: the owner answered both cards, so its dashed steps
  * are drawn as decided by them; the owner agreed to the requirements and
  * to how it is built; and it carries its build plan. */
@@ -278,13 +369,22 @@ export function pantryPalAgreedDocument(): Record<string, unknown> {
     flow: {
       ...flow,
       steps: flow.steps.map((step) => {
-        if (typeof step['unsure'] !== 'string') return step;
+        // Signing in decides the shared list too: both of you sign in to
+        // open it. An answer is named on every step it decides.
+        const also = step['id'] === 'save' ? ['sign-in'] : [];
+        if (typeof step['unsure'] !== 'string') return also.length === 0 ? step : { ...step, decidedBy: [...((step['decidedBy'] as readonly string[] | undefined) ?? []), ...also] };
         const { unsure, ...rest } = step;
-        return { ...rest, decidedBy: [...((rest['decidedBy'] as readonly string[] | undefined) ?? []), unsure] };
+        return { ...rest, decidedBy: [...((rest['decidedBy'] as readonly string[] | undefined) ?? []), unsure, ...also] };
       }),
     },
     build: PANTRY_BUILD,
   };
+}
+
+/** Pantry Pal agreed, with no repository yet: its build starts by setting
+ * one up. */
+export function pantryPalNewRepoDocument(): Record<string, unknown> {
+  return { ...pantryPalAgreedDocument(), build: PANTRY_NEW_REPO_BUILD };
 }
 
 export const PANTRY_AGREED: PlanExample = {

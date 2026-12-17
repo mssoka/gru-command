@@ -7,6 +7,7 @@ import {
   openSync,
   readSync,
   realpathSync,
+  statSync,
 } from 'node:fs';
 import { access, lstat, open, realpath } from 'node:fs/promises';
 import { userInfo } from 'node:os';
@@ -480,6 +481,48 @@ export function managedRepoPathsForIntake(
   return paths;
 }
 
+/** A managed repository's path by its name, through the same checks as the
+ * intake guard below (a configured name, a real directory right under the
+ * workspace, a git root); null when the name is not one of them now. */
+export function managedRepoPathByName(workspaceRoot: string, names: readonly string[], name: string): string | null {
+  let workspace: string;
+  try { workspace = realpathSync(workspaceRoot); } catch { return null; }
+  return createManagedRepoIntakeResolver(workspaceRoot, names)(join(workspace, name))[0] ?? null;
+}
+
+/**
+ * `lookUp(name)` once per repository, kept while the repository's place
+ * reads the same: the workspace root, the directory `<workspace>/<name>` and
+ * its `.git` marker (device, inode and kind, read with `stat`/`lstat`; no
+ * git, no fixed time). A repository moved, removed, replaced or made a git
+ * repository again is resolved anew on the next call. GC's config changes
+ * only with a restart, which makes a new one.
+ */
+export function placeCachedRepoPath(workspaceRoot: string, lookUp: (name: string) => string | null): (name: string) => string | null {
+  const known = new Map<string, { readonly place: string; readonly path: string | null }>();
+  return (name: string): string | null => {
+    const place = repoPlace(workspaceRoot, name);
+    const hit = known.get(name);
+    if (hit !== undefined && hit.place === place) return hit.path;
+    const path = lookUp(name);
+    known.set(name, { place, path });
+    return path;
+  };
+}
+
+function repoPlace(workspaceRoot: string, name: string): string {
+  const mark = (path: string, follow: boolean): string => {
+    try {
+      const info = follow ? statSync(path) : lstatSync(path);
+      return `${info.dev}:${info.ino}:${info.mode}`;
+    } catch {
+      return '-';
+    }
+  };
+  const directory = join(workspaceRoot, name);
+  return `${mark(workspaceRoot, true)}|${mark(directory, false)}|${mark(join(directory, '.git'), false)}`;
+}
+
 /** Build a bounded per-request intake guard once. It does an O(1) configured
  * name lookup and at most one bounded Git probe, rather than blocking the
  * event loop once per configured repository on every intake request. */
@@ -488,6 +531,20 @@ export function createManagedRepoIntakeResolver(
   names: readonly string[],
 ): (requestedPath: string) => readonly string[] {
   const managedNames = new Set(names);
+  return intakeResolver(workspaceRoot, (name) => managedNames.has(name));
+}
+
+/** The same guard over the running process's registry
+ * (src/repos/registry.ts), asked on every request: a repository GC adds
+ * while it runs (one it created for a plan, #693) is accepted at once. */
+export function createLiveManagedRepoIntakeResolver(
+  workspaceRoot: string,
+  registry: { readonly has: (name: string) => boolean },
+): (requestedPath: string) => readonly string[] {
+  return intakeResolver(workspaceRoot, (name) => registry.has(name));
+}
+
+function intakeResolver(workspaceRoot: string, managed: (name: string) => boolean): (requestedPath: string) => readonly string[] {
   return (requestedPath: string): readonly string[] => {
     try {
       const workspace = realpathSync(workspaceRoot);
@@ -499,7 +556,7 @@ export function createManagedRepoIntakeResolver(
         name.startsWith(`..${sep}`) ||
         name.includes(sep) ||
         join(workspace, name) !== requestedPath ||
-        !managedNames.has(name)
+        !managed(name)
       ) {
         return [];
       }

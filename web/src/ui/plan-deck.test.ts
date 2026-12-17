@@ -233,6 +233,17 @@ describe('keys', () => {
     expect(q('.plan-deck__toggle').getAttribute('aria-expanded')).toBe('true');
   });
 
+  it('says under the note box who reads the note and that it stays out of the repository; an open card\'s box only asks and says nothing of it', () => {
+    mount([DATA]);
+    press('C');
+    const who = q('.plan-deck__talk .plan-deck__note-who');
+    expect(who.textContent).toBe('Margo and the minions read your note. It stays out of the repository.');
+    expect(q('.plan-deck__box').getAttribute('aria-describedby')).toBe(who.id);
+    document.body.replaceChildren();
+    mount([NEVER]);
+    expect(document.querySelectorAll('.plan-deck__note-who')).toHaveLength(0);
+  });
+
   it('typing in a field is typing: numbers and letters stay in it', () => {
     const { onAnswer } = mount([DATA]);
     press('c');
@@ -372,6 +383,62 @@ describe('card kinds', () => {
     expect(onAnswer).toHaveBeenCalledWith(NEVER, { kind: 'text', text: 'never share our list' }, null);
     await settle();
     expect(q('.plan-deck__stamp').textContent).toBe('Noted');
+  });
+
+  it('with pictures the picture is the choice: one tile an option, its picture inside, Larger beside', async () => {
+    const card: PlanCardJson = {
+      ...OPTIONS_CARD,
+      options: [
+        { id: 'shared', label: 'A shared account', consequence: 'Both phones always agree.', pictures: ['one-list@1'] },
+        { id: 'local', label: 'On each phone', consequence: 'No server.', pictures: ['two-lists@2'] },
+        { id: 'paper', label: 'On the fridge', consequence: 'No phone at all.' },
+      ],
+    };
+    const larger: string[] = [];
+    const tile: NonNullable<PlanDeckOptions['tile']> = (place, refs, label) => {
+      const picture = document.createElement('span');
+      picture.className = 'plan-fig plan-fig--tile';
+      picture.dataset['place'] = place;
+      picture.append(Object.assign(document.createElement('img'), { alt: refs.join(',') }));
+      const words = Object.assign(document.createElement('span'), { id: `${place}-desc`, hidden: true, textContent: `${refs[0]}: what it shows.` });
+      picture.append(words);
+      const button = Object.assign(document.createElement('button'), { type: 'button', textContent: 'Larger' });
+      button.setAttribute('aria-label', `Larger: ${label}`);
+      button.addEventListener('click', () => larger.push(label));
+      return { picture, larger: button, describedBy: words.id };
+    };
+    const { onAnswer } = mount([question('where', 1, card)], { tile });
+    const group = q('.plan-deck__tiles');
+    expect([group.className, group.dataset['count'], group.getAttribute('role')]).toEqual(['plan-deck__tiles plan-deck__tiles--pictures', '3', 'radiogroup']);
+    const holders = [...document.querySelectorAll<HTMLElement>('.plan-deck__ptile')];
+    expect(holders.map((holder) => holder.dataset['choice'])).toEqual(['shared', 'local', 'paper']);
+    // The picture inside the option's own button, described by its words;
+    // Larger beside it, never inside a button.
+    const local = q<HTMLButtonElement>('.plan-deck__tile[data-choice="local"]');
+    expect(local.querySelector('.plan-fig--tile')?.getAttribute('data-place')).toBe('option:where:local');
+    expect(document.getElementById(local.getAttribute('aria-describedby')!)?.textContent).toBe('two-lists@2: what it shows.');
+    expect([...document.querySelectorAll('button button')]).toEqual([]);
+    expect(holders.map((holder) => holder.querySelector(':scope > button[aria-label^="Larger"]')?.getAttribute('aria-label') ?? null))
+      .toEqual(['Larger: A shared account', 'Larger: On each phone', null]);
+    // An option without a picture is the same tile without one.
+    expect(q('.plan-deck__tile[data-choice="paper"]').querySelector('.plan-fig')).toBeNull();
+    // Margo's pick is picked; a tap on another's picture picks it; Larger picks nothing.
+    expect(selectedTile()).toBe('shared');
+    local.querySelector('img')!.click();
+    expect(selectedTile()).toBe('local');
+    holders[0]!.querySelector<HTMLButtonElement>(':scope > button[aria-label^="Larger"]')!.click();
+    expect([selectedTile(), larger]).toEqual(['local', ['A shared account']]);
+    press('3');
+    expect(selectedTile()).toBe('paper');
+    buttonNamed('Lock it in').click();
+    expect(onAnswer).toHaveBeenCalledWith(expect.objectContaining({ key: 'where' }), { kind: 'option', optionId: 'paper' }, null);
+  });
+
+  it('shows no option\'s picture without a way to show one', () => {
+    const card: PlanCardJson = { ...OPTIONS_CARD, options: OPTIONS_CARD.options.map((option) => ({ ...option, pictures: ['one-list@1'] })) };
+    mount([question('where', 1, card)]);
+    expect(q('.plan-deck__tiles').className).toBe('plan-deck__tiles');
+    expect(document.querySelectorAll('.plan-deck__ptile, .plan-fig').length).toBe(0);
   });
 });
 
@@ -662,5 +729,91 @@ describe('mount and destroy', () => {
     const { onClose } = mount([DATA]);
     buttonNamed('Close').click();
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+});
+
+
+const CONFLICT_CARD: PlanCardJson = {
+  kind: 'conflict',
+  question: 'The plan and the work disagree about R3',
+  context: "Quick add's minion found that the plan can't be built as it says here.",
+  tag: null,
+  options: [{ id: 'leave', label: 'Leave the plan as it is', consequence: "If it can't be built as written, Quick add stops and is not merged. Otherwise its minion builds the plan as it says." }],
+  recommendedOption: null,
+  recommendation: 'Scanning cannot be built with this library.',
+  keep: null,
+  conflict: {
+    part: 'requirement-R3', label: 'R3', revision: 1,
+    planSays: 'R3: Adding something takes one scan or a few typed letters.',
+    ifNothing: 'Quick add stays stopped at this point.',
+    turnedOut: 'The barcode library reads QR codes only.', buildable: true,
+  },
+};
+
+describe('a conflict card on screen', () => {
+  it('folds the report\'s proof under the options, never in the question or choices', () => {
+    const withProof: PlanCardJson = {
+      ...CONFLICT_CARD,
+      conflict: { ...CONFLICT_CARD.conflict!, proof: { by: 'minion' as const, title: 'Quick add', text: 'package.json:14: qr-only-reader' } },
+    };
+    mount([question('conflict-proof', 1, withProof)]);
+    const details = q<HTMLDetailsElement>('.plan-deck__proof');
+    expect(details.open).toBe(false);
+    expect(details.querySelector('summary')?.textContent).toBe("From Quick add's minion");
+    expect(details.querySelector('.plan-deck__proof-text')?.textContent).toBe('package.json:14: qr-only-reader');
+    expect(q('.plan-deck__question').textContent).not.toContain('qr-only-reader');
+    expect([...document.querySelectorAll('.plan-deck__tile')].map((tile) => tile.textContent ?? '').join(' ')).not.toContain('qr-only-reader');
+  });
+
+  it('keeps Leave last, ignores M on a fallback card, describes its facts and keeps Tab inside the deck', () => {
+    const { onAnswer } = mount([question('conflict-requirement-r3-abc', 1, CONFLICT_CARD)]);
+    const tiles = [...document.querySelectorAll<HTMLElement>('.plan-deck__tile')];
+    expect(tiles.map((tile) => tile.dataset['choice'])).toEqual(['change', 'leave']);
+    expect(tiles.at(-1)?.getAttribute('aria-checked')).toBe('true');
+    // Fallback: no pick, so M does nothing and the keys line does not offer it.
+    expect(q('.plan-deck__keys').textContent).not.toContain('M leaves it to Margo');
+    press('m');
+    expect(onAnswer).not.toHaveBeenCalled();
+    // The facts are part of the card's description, not only its context.
+    const card = q('.plan-deck__card');
+    const described = (card.getAttribute('aria-describedby') ?? '').split(' ').map((id) => document.getElementById(id)?.textContent ?? '').join(' | ');
+    expect(described).toContain('What is so: The barcode library reads QR codes only.');
+    expect(described).toContain('The plan says: R3: Adding something takes one scan or a few typed letters.');
+    expect(described).toContain('If nothing changes: Quick add stays stopped at this point.');
+    expect(described).toContain('Margo recommends: Scanning cannot be built with this library.');
+    // The talk box grows under the actions, not above them.
+    expect((card.querySelector('.plan-deck__acts')!.compareDocumentPosition(card.querySelector('.plan-deck__talk')!) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0).toBe(true);
+    q('.plan-deck__toggle').click();
+    expect((card.querySelector('.plan-deck__acts')!.compareDocumentPosition(card.querySelector('.plan-deck__talk')!) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0).toBe(true);
+    // Tab past the last control wraps to the first inside the deck, never body.
+    const focusable = [...q('.plan-deck').querySelectorAll<HTMLElement>('button, [href], input, select, textarea')]
+      .filter((node) => !node.hidden && node.closest('[hidden]') === null && !node.hasAttribute('disabled'));
+    const last = focusable.at(-1)!;
+    const first = focusable[0]!;
+    last.focus();
+    press('Tab', last);
+    expect(document.activeElement).toBe(first);
+    first.focus();
+    press('Tab', first, { shiftKey: true });
+    expect(document.activeElement).toBe(last);
+  });
+
+  it('shows what is so and what the plan says, links the part in its place, and answers in the owner\'s words', async () => {
+    let clicked = 0;
+    const mounted = mount([question('conflict-requirement-r3-abc', 1, CONFLICT_CARD)], {
+      partLinks: () => [{ label: 'See R3 on the Blueprint', open: () => { clicked += 1; } }],
+    });
+    expect(q('.plan-deck__says').textContent).toContain('The barcode library reads QR codes only.');
+    expect(q('.plan-deck__plan-says').textContent).toContain('R3: Adding something takes one scan or a few typed letters.');
+    buttonNamed('See R3 on the Blueprint').click();
+    expect(clicked).toBe(1);
+    // No Margo pick yet: no "Your call, Margo".
+    expect([...document.querySelectorAll('.plan-deck button')].some((node) => node.textContent?.includes('Your call'))).toBe(false);
+    // The owner's own change: pick the change tile, type, lock it in.
+    [...document.querySelectorAll<HTMLButtonElement>('.plan-deck__tile')].find((node) => node.textContent?.includes('Change the plan'))!.click();
+    type(q<HTMLTextAreaElement>('.plan-deck__words .plan-deck__field'), 'Type it instead; scanning can wait.');
+    buttonNamed('Lock it in').click();
+    await expect.poll(() => mounted.onAnswer.mock.calls.length).toBe(1);
+    expect(mounted.onAnswer.mock.calls[0]![1]).toEqual({ kind: 'change', text: 'Type it instead; scanning can wait.' });
   });
 });

@@ -83,6 +83,9 @@ export const FLOW_MAX_REFS = 12;
  * are a short name, a paragraph of what it delivers, and how it is checked. */
 export const BUILD_MAX_HEISTS = 30;
 export const BUILD_HEIST_TITLE_MAX_CHARS = 60;
+/** GC's name for the heist that sets a new repository up, whatever the
+ * repository is called (docs/PLAN-ROOM.md, "A plan without a repository"). */
+export const SET_UP_TITLE = 'Set up the repository';
 export const BUILD_HEIST_GOAL_MAX_CHARS = 1_000;
 export const BUILD_HEIST_VERIFY_MAX_CHARS = 1_000;
 export const BUILD_HEIST_BECAUSE_MAX_CHARS = 200;
@@ -216,7 +219,14 @@ export interface BlueprintDocument {
   /** The build plan; null until the planner writes one. A revision stored
    * before the build plan existed reads as null (src/ledger/plans.ts). */
   readonly build: BuildPlan | null;
+  /** Pictures shown under a section's words, by section, each list pinned
+   * (`home@2`, src/plans/pictures.ts). Left out when there are none, so a
+   * document written before pictures reads the same. */
+  readonly pictures?: BlueprintPictures;
 }
+
+/** A section's pictures: one, or a flip-through of two to six. */
+export type BlueprintPictures = Readonly<Partial<Record<BlueprintSectionKey, readonly string[]>>>;
 
 interface BlueprintRevisionBase {
   readonly planId: string;
@@ -251,14 +261,14 @@ export interface PlanMark {
   readonly markedAt: string;
 }
 
-export const PLAN_ABOUT_KINDS = ['step', 'assumption'] as const;
+export const PLAN_ABOUT_KINDS = ['step', 'assumption', 'heist'] as const;
 export const PLAN_ABOUT_INTENTS = ['change', 'ask'] as const;
 
-/** What an owner message is about, when it was sent from a step or an
- * assumption of the Blueprint rather than from a card. */
-export interface PlanMessageAbout {
+/** What an owner message is about, when it was sent from a step, an
+ * assumption or a heist of the build plan rather than from a card. */
+export interface PlanPartAbout {
   readonly kind: (typeof PLAN_ABOUT_KINDS)[number];
-  /** The step's id or the assumption's key. */
+  /** The step's id, the assumption's key or the heist's key. */
   readonly key: string;
   /** `change`: the owner wants it different. `ask`: a question about it. */
   readonly intent: (typeof PLAN_ABOUT_INTENTS)[number];
@@ -266,10 +276,26 @@ export interface PlanMessageAbout {
   readonly revision: number;
 }
 
+/** The owner message that sent the tray's notes to the planner
+ * (src/plans/notes.ts). Only GC writes it: the message route takes a part. */
+export interface PlanNotesAbout {
+  readonly kind: 'notes';
+  /** The notes it carried, by id, in order. */
+  readonly notes: readonly string[];
+  /** The latest revision when they were sent. */
+  readonly revision: number;
+}
+
+export type PlanMessageAbout = PlanPartAbout | PlanNotesAbout;
+
 /** What a parse needs to know about the plan's cards. */
 export interface BlueprintCardRef {
   readonly key: string;
   readonly status: 'open' | 'answered' | 'withdrawn';
+  /** The card's kind, where the caller has it: an open `conflict` card
+   * (#693 phase 6) holds only the heists whose part it is about, never the
+   * version's agreement. */
+  readonly card?: { readonly kind?: string; readonly conflict?: { readonly part?: string } };
 }
 
 export interface BlueprintParseContext {
@@ -277,6 +303,19 @@ export interface BlueprintParseContext {
    * requirement id in it must still be there. */
   readonly previous: BlueprintDocument | null;
   readonly cards: readonly BlueprintCardRef[];
+  /** The plan's repository is one GC creates for it (it has none yet) or
+   * created: its first heist sets the repository up and may build no
+   * requirement (docs/PLAN-ROOM.md, "A plan without a repository").
+   * Absent: false, as for every reader that checks a document on its own
+   * (the page, the mock). */
+  readonly setUpFirst?: boolean;
+  /** The notes the owner sent that the planner has not closed, by id
+   * (src/plans/notes.ts): while one waits, the Blueprint is not agreed. */
+  readonly openNotes?: readonly string[];
+  /** Pins one section's pictures against the plan's (`pinFigure`, in
+   * src/plans/pictures.ts), or says what is wrong. Without it a document
+   * naming pictures is refused. */
+  readonly pinPictures?: (value: unknown) => { readonly ok: readonly string[] } | { readonly no: string };
 }
 
 export interface BlueprintProblem {
@@ -634,7 +673,6 @@ function parseHeist(p: Problems, value: unknown, path: string): BuildHeist | und
   const goal = text(p, raw['goal'], `${path}.goal`, { max: BUILD_HEIST_GOAL_MAX_CHARS, multiline: true, tidy: true });
   const verify = text(p, raw['verify'], `${path}.verify`, { max: BUILD_HEIST_VERIFY_MAX_CHARS, multiline: true });
   const covers = names(p, raw['covers'], `${path}.covers`, BUILD_MAX_COVERS);
-  if (covers !== undefined && covers.length === 0) p.add(`${path}.covers`, 'names no requirement: every heist builds at least one (R1, R2, …)');
   const after = names(p, raw['after'], `${path}.after`, BUILD_MAX_AFTER);
   const because = optionalText(p, raw['because'], `${path}.because`, { max: BUILD_HEIST_BECAUSE_MAX_CHARS, tidy: true });
   if (typeof because === 'string' && /^because\b/iu.test(because)) {
@@ -689,6 +727,32 @@ export function blueprintShownBlock(doc: BlueprintDocument, on: string): string 
   return (BLUEPRINT_SECTION_KEYS as readonly string[]).includes(on) ? blueprintShownText(block) : shownInline(block);
 }
 
+/** `pictures`: by section key, a list of picture keys, each section one the
+ * document writes; pinned by the context. Absent, null or empty: none. */
+function parsePictures(p: Problems, value: unknown, sections: BlueprintSections | undefined, context: BlueprintParseContext): BlueprintPictures | null {
+  if (value === undefined || value === null) return null;
+  const raw = object(p, value, 'document.pictures', BLUEPRINT_SECTION_KEYS);
+  if (raw === undefined) return null;
+  const pictures: Partial<Record<BlueprintSectionKey, readonly string[]>> = {};
+  for (const key of BLUEPRINT_SECTION_KEYS) {
+    const listed = raw[key];
+    if (listed === undefined || listed === null || (Array.isArray(listed) && listed.length === 0)) continue;
+    const path = `document.pictures.${key}`;
+    if (sections !== undefined && sections[key] === null) {
+      p.add(path, `names pictures for “${BLUEPRINT_SECTION_TITLES[key]}”, which this document leaves out: write the section, or show them in another`);
+      continue;
+    }
+    if (context.pinPictures === undefined) {
+      p.add(path, 'names pictures, which this plan cannot show');
+      continue;
+    }
+    const pinned = context.pinPictures(listed);
+    if ('no' in pinned) p.add(path, pinned.no);
+    else pictures[key] = pinned.ok;
+  }
+  return Object.keys(pictures).length === 0 ? null : pictures;
+}
+
 function checkReferences(p: Problems, doc: BlueprintDocument, context: BlueprintParseContext): void {
   const ids = new Set(doc.requirements.map((requirement) => requirement.id));
   for (const earlier of context.previous?.requirements ?? []) {
@@ -713,9 +777,16 @@ function checkReferences(p: Problems, doc: BlueprintDocument, context: Blueprint
     }
   });
   if (doc.shape === 'agreed') {
-    const open = context.cards.filter((card) => card.status === 'open').map((card) => card.key);
+    // A heist's conflict with the plan holds only the heists whose part it
+    // is about (#693 phase 6): with two open, the answer to the first must
+    // still reach a version that can be agreed and approved.
+    const open = context.cards.filter((card) => card.status === 'open' && card.card?.kind !== 'conflict').map((card) => card.key);
     if (open.length > 0) {
       p.add('document.shape', `cannot be "agreed" while cards wait for the owner (${open.join(', ')}); a Blueprint is settled only when no card is waiting`);
+    }
+    const notes = context.openNotes ?? [];
+    if (notes.length > 0) {
+      p.add('document.shape', `cannot be "agreed" while notes the owner sent wait for you to close them (${notes.join(', ')}); close each one first`);
     }
     if (doc.build === null) {
       const live = doc.requirements.some((requirement) => !requirement.dropped);
@@ -870,9 +941,12 @@ function checkFlow(p: Problems, doc: BlueprintDocument, flow: BlueprintFlow, con
 /** The build plan against the document: what it covers is there and still
  * applies, every requirement that still applies is built, the waits name
  * heists and say why, and no heists wait on each other in a circle. */
-function checkBuild(p: Problems, doc: BlueprintDocument, build: BuildPlan): void {
+function checkBuild(p: Problems, doc: BlueprintDocument, build: BuildPlan, context: BlueprintParseContext): void {
   const requirements = new Map(doc.requirements.map((requirement) => [requirement.id, requirement]));
   const keys = build.heists.map((heist) => heist.key);
+  // A new repository's set-up heist: the one heist that waits on nothing.
+  const firsts = build.heists.filter((heist) => heist.after.length === 0);
+  const setUp = context.setUpFirst === true && firsts.length === 1 ? firsts[0]!.key : null;
   const covered = new Set<string>();
   const firstKey = new Map<string, number>();
   const firstTitle = new Map<string, number>();
@@ -887,6 +961,14 @@ function checkBuild(p: Problems, doc: BlueprintDocument, build: BuildPlan): void
     const sameTitle = firstTitle.get(title);
     if (sameTitle !== undefined) p.add(`${path}.title`, `"${echo(heist.title)}" is the title of heists[${sameTitle}] too: every heist has its own name, so the order can say which waits for which`);
     else firstTitle.set(title, index);
+    if (heist.key === setUp && heist.covers.length === 0 && heist.title !== SET_UP_TITLE) {
+      p.add(`${path}.title`, `is the heist that sets up the new repository: its title is GC's, "${SET_UP_TITLE}", whatever the repository is called`);
+    }
+    if (heist.covers.length === 0 && heist.key !== setUp) {
+      p.add(`${path}.covers`, context.setUpFirst === true
+        ? 'names no requirement: every heist builds at least one (R1, R2, …), except the one heist that sets up the new repository, which every other heist waits on'
+        : 'names no requirement: every heist builds at least one (R1, R2, …)');
+    }
     heist.covers.forEach((id, at) => {
       const requirement = requirements.get(id);
       if (requirement === undefined) p.add(`${path}.covers[${at}]`, `${echo(id)} is not a requirement in this document`);
@@ -1145,7 +1227,7 @@ export function blueprintShownText(markdown: string): string {
  */
 export function parseBlueprintDocument(value: unknown, context: BlueprintParseContext): BlueprintDocument {
   const p = new Problems();
-  const raw = object(p, value, 'document', ['shape', 'sections', 'requirements', 'assumptions', 'ideas', 'flow', 'build']);
+  const raw = object(p, value, 'document', ['shape', 'sections', 'requirements', 'assumptions', 'ideas', 'flow', 'build', 'pictures']);
   if (raw === undefined) p.throwIfAny();
   const shape = absent(raw!['shape']) ? 'drafting' : raw!['shape'];
   if (typeof shape !== 'string' || !(BLUEPRINT_SHAPES as readonly string[]).includes(shape)) {
@@ -1157,9 +1239,11 @@ export function parseBlueprintDocument(value: unknown, context: BlueprintParseCo
   const ideas = parseIdeas(p, raw!['ideas']);
   const flow = parseFlow(p, raw!['flow']);
   const build = parseBuild(p, raw!['build']);
+  const pictures = parsePictures(p, raw!['pictures'], sections, context);
   p.throwIfAny();
   const doc: BlueprintDocument = {
     shape: shape as BlueprintShape, sections: sections!, requirements: requirements!, assumptions: assumptions!, ideas: ideas!, flow: flow!, build: build!,
+    ...(pictures === null ? {} : { pictures }),
   };
   const chars = documentChars(doc);
   if (chars > BLUEPRINT_DOCUMENT_MAX_CHARS) {
@@ -1167,7 +1251,7 @@ export function parseBlueprintDocument(value: unknown, context: BlueprintParseCo
   }
   checkReferences(p, doc, context);
   if (doc.flow !== null) checkFlow(p, doc, doc.flow, context);
-  if (doc.build !== null) checkBuild(p, doc, doc.build);
+  if (doc.build !== null) checkBuild(p, doc, doc.build, context);
   p.throwIfAny();
   return doc;
 }
@@ -1186,10 +1270,13 @@ export type BlueprintCardAnswer =
 
 /** The face of a card, as far as saying its answer needs it. */
 export interface BlueprintCardFace {
+  readonly kind?: string;
   readonly question: string;
-  readonly options: readonly { readonly id: string; readonly label: string }[];
+  readonly options: readonly { readonly id: string; readonly label: string; readonly pictures?: readonly string[] }[];
   readonly recommendedOption: string | null;
   readonly keep: string | null;
+  /** Pictures for the whole card, pinned (`home@2`), when it has any. */
+  readonly pictures?: readonly string[];
 }
 
 /** A card as `blueprintMarkdown` reads it: the plan's `PlanQuestion` (or the
@@ -1227,6 +1314,29 @@ export interface BlueprintMarkdownOptions {
   readonly flow?: boolean;
   /** The owner's marks: kept assumptions and starred ideas say so. */
   readonly marks?: readonly Pick<PlanMark, 'kind' | 'key' | 'text'>[];
+  /** The copy GC puts in the plan's repository, which anyone who can see
+   * the repository reads: no notes on answers, no parked ideas, no dropped
+   * requirements and no "today". The answers stay. */
+  readonly repositoryCopy?: boolean;
+  /** A picture's words by its pinned ref (`home@2`), or null when the plan
+   * has none. When given, a section's pictures and the chosen option's
+   * pictures (and the card's own) are written under them as
+   * `Picture: **title**: description`, title and description escaped as
+   * Markdown literal text so neither Markdown nor HTML in them runs. */
+  readonly pictures?: (ref: string) => { readonly title: string; readonly description: string } | null;
+}
+
+/** A picture's words as Markdown literal text: hostile Markdown and HTML
+ * stay what was written, never a link, a tag or code. */
+function pictureLiterals(refs: readonly string[] | undefined, pictures: BlueprintMarkdownOptions['pictures']): readonly string[] {
+  if (pictures === undefined) return [];
+  return (refs ?? []).flatMap((ref) => {
+    const picture = pictures(ref);
+    if (picture === null) return [];
+    const title = markdownLiteral(picture.title.replace(/[\r\n]+/gu, ' '));
+    const description = markdownLiteral(picture.description.replace(/[\r\n]+/gu, ' '));
+    return [`Picture: **${title}**: ${description}`];
+  });
 }
 
 /** Ends a phrase with a full stop unless it already ends a sentence. */
@@ -1285,21 +1395,31 @@ export function blueprintMarkdown(doc: BlueprintDocument, cards: readonly Bluepr
     const people = doc.flow.lanes.map((lane) => (lane.app ? `${lane.name} (the app)` : lane.name)).join(', ');
     section('How it works', [`Who takes part: ${people}.`, '', ...doc.flow.steps.map((step, index) => `${index + 1}. ${stepLine(step, doc.flow!, cards)}`)].join('\n'));
   }
+  const copy = options.repositoryCopy === true;
   for (const key of ['what', 'who', 'done', 'scope', 'today'] as const) {
     const body = doc.sections[key];
-    if (body !== null) section(BLUEPRINT_SECTION_TITLES[key], body);
+    if (body === null || (copy && key === 'today')) continue;
+    const lines = pictureLiterals(doc.pictures?.[key], options.pictures);
+    section(BLUEPRINT_SECTION_TITLES[key], lines.length === 0 ? body : `${body}\n\n${lines.join('\n')}`);
   }
-  if (doc.requirements.length > 0) {
-    section('Requirements', doc.requirements.map((requirement) => (requirement.dropped
+  const requirements = copy ? doc.requirements.filter((requirement) => !requirement.dropped) : doc.requirements;
+  if (requirements.length > 0) {
+    section('Requirements', requirements.map((requirement) => (requirement.dropped
       ? `- ~~**${requirement.id}** ${requirement.text}~~ (dropped)`
       : `- **${requirement.id}** ${requirement.text}`)).join('\n'));
   }
   if (doc.sections.how !== null) section(BLUEPRINT_SECTION_TITLES.how, doc.sections.how);
   const decided = cards.filter((card) => card.status === 'answered' && card.answer !== null);
   if (decided.length > 0) {
-    section('Decisions', decided.map((card) => {
-      const note = card.note === null ? '' : ` Note: ${card.note.replaceAll('\n', ' ')}`;
-      return `- **${card.card.question}** ${sentence(describeCardAnswer(card.card, card.answer!))}${note}`;
+    section('Decisions', decided.flatMap((card) => {
+      const note = card.note === null || copy ? '' : ` Note: ${card.note.replaceAll('\n', ' ')}`;
+      const answer = card.answer!;
+      const chosen = answer.kind === 'option' ? card.card.options.find((option) => option.id === answer.optionId) : undefined;
+      const refs = [...new Set([...(card.card.pictures ?? []), ...(chosen?.pictures ?? [])])];
+      return [
+        `- **${card.card.question}** ${sentence(describeCardAnswer(card.card, answer))}${note}`,
+        ...pictureLiterals(refs, options.pictures).map((line) => `  ${line}`),
+      ];
     }).join('\n'));
   }
   const marked = (kind: PlanMarkKind, key: string, said: string): boolean =>
@@ -1307,7 +1427,7 @@ export function blueprintMarkdown(doc: BlueprintDocument, cards: readonly Bluepr
   if (doc.assumptions.length > 0) {
     section('Assumed', doc.assumptions.map((assumption) => `- ${assumption.says}${marked('kept', assumption.key, assumption.says) ? ' (kept by you)' : ''}`).join('\n'));
   }
-  if (doc.ideas.length > 0) {
+  if (doc.ideas.length > 0 && !copy) {
     section('Parked', doc.ideas.map((idea) => `- ${idea.text}${marked('starred', idea.key, idea.text) ? ' ★ (starred: it stays)' : ''}`).join('\n'));
   }
   if (doc.build !== null) section(BUILD_PLAN_TITLE, buildPlanMarkdown(doc.build));

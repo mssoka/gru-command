@@ -36,6 +36,9 @@ function mountBoardDom(): void {
 }
 
 const minutesAgo = (minutes: number): string => new Date(Date.now() - minutes * 60_000).toISOString();
+/** One fixed observation time for the PR cards: equal timestamps make the
+ * owner band's tie-break (actionId) deterministic. */
+const CHECKED_AT = '2026-01-01T00:00:00.000Z';
 
 function plan(id: string, overrides: Partial<PlanBoardView> = {}): PlanBoardView {
   return {
@@ -79,6 +82,13 @@ const band = (): HTMLElement => document.getElementById('board-plans')!;
 const rows = (): HTMLElement[] => [...band().querySelectorAll<HTMLElement>('.board-plan')];
 const stages = (row: HTMLElement): string[] =>
   [...row.querySelectorAll<HTMLElement>('.board-plan__stage')].map((chip) => `${chip.dataset.step}:${chip.dataset.state}:${chip.dataset.tone}:${chip.textContent}`);
+/** What a screen reader hears of an element: its text, without what is
+ * hidden from it. */
+const heard = (node: Node): string => {
+  if (node instanceof HTMLElement && node.getAttribute('aria-hidden') === 'true') return '';
+  if (node.nodeType === Node.TEXT_NODE) return node.textContent ?? '';
+  return [...node.childNodes].map(heard).join('');
+};
 const navIds = (): string[] => [...document.querySelectorAll<HTMLElement>('#board-nav .board-nav__link')].map((link) => link.dataset.nav ?? '');
 
 describe('the PLANS band', () => {
@@ -98,7 +108,7 @@ describe('the PLANS band', () => {
     expect(band().previousElementSibling?.id).toBe('board-owner');
     expect(band().hidden).toBe(false);
     expect(band().getAttribute('aria-labelledby')).toBe('board-plans-head');
-    expect(document.getElementById('board-plans-head')?.textContent).toBe('PLANS7 in planning');
+    expect(document.getElementById('board-plans-head')?.textContent).toBe('PLANS7 plans');
     expect(rows().map((row) => row.dataset.planId)).toEqual(['pantry', 'quiet-1', 'agreed', 'phase-one', 'quiet-2']);
     const [pantry, garden, invoice, notes] = rows();
     // Decide: Margo drafts on beside the cards that wait, in coral with
@@ -128,6 +138,79 @@ describe('the PLANS band', () => {
     expect(all?.textContent).toBe('All plans');
     expect(all?.getAttribute('href')).toBe('/plan');
     expect(band().querySelector('.board-plans__more')?.textContent).toBe('+2 more');
+  });
+
+  it('says how far the build is: "Build plan · 2 of 8 merged", a green "1 ready for you to merge", a tick once all are merged (#693 phase 3)', () => {
+    const view = new BoardView(() => {});
+    const agreed = { shape: 'agreed', openQuestions: 0 } as const;
+    const build = (overrides: Partial<NonNullable<PlanBoardView['build']>>): NonNullable<PlanBoardView['build']> => ({ total: 8, merged: 2, ready: 0, failed: 0, held: 0, started: true, unreadable: false, ...overrides });
+    view.render(snapshot([
+      plan('building', { name: 'Pantry Pal', ...agreed, build: build({ ready: 1 }), updatedAt: minutesAgo(1) }),
+      plan('quiet', { name: 'Bakery', ...agreed, build: build({ merged: 3 }), updatedAt: minutesAgo(2) }),
+      plan('done', { name: 'Physio', ...agreed, build: build({ merged: 8 }), updatedAt: minutesAgo(3) }),
+      plan('approvable', { name: 'Garden', ...agreed, build: build({ merged: 0, started: false, approvable: true }), updatedAt: minutesAgo(4) }),
+      plan('no-build', { name: 'Invoices', ...agreed, build: null, updatedAt: minutesAgo(5) }),
+    ]));
+    const row = (id: string): HTMLElement => rows().find((candidate) => candidate.dataset.planId === id)!;
+    const buildChip = (id: string): string => stages(row(id)).find((chip) => chip.startsWith('build:'))!;
+    expect(buildChip('building')).toBe('build:now:work:Build plan · 2 of 8 merged, 2 of 8 merged');
+    // The mark is for the eye; a screen reader hears the words once.
+    expect(heard(row('building').querySelector<HTMLElement>('[data-step="build"]')!)).toBe('Build plan, 2 of 8 merged');
+    expect(row('building').querySelector('[data-step="build"] .board-plan__mark')?.getAttribute('aria-hidden')).toBe('true');
+    expect(heard(row('building').querySelector<HTMLElement>('[data-step="decide"]')!)).toBe('Decide, none waiting');
+    expect(row('building').querySelector('.board-plan__ready')?.textContent).toBe('1 ready for you to merge');
+    expect(buildChip('quiet')).toBe('build:now:work:Build plan · 3 of 8 merged, 3 of 8 merged');
+    expect(row('quiet').querySelector('.board-plan__ready')).toBeNull();
+    expect(buildChip('done')).toBe('build:done:done:Build plan ✓, all 8 merged');
+    expect(buildChip('approvable')).toBe('build:now:work:Build plan, ready for you');
+    expect(buildChip('no-build')).toBe('build:now:work:Build plan, next up');
+    expect(band().querySelectorAll('[title]')).toHaveLength(0);
+    // The plans are counted as plans, built or not.
+    expect(document.getElementById('board-plans-head')?.textContent).toBe('PLANS5 plans');
+    // Heists that stopped or are held say so in coral beside the ready
+    // count, seen and heard alike; a build with none says nothing.
+    view.render(snapshot([
+      plan('stuck', { name: 'Pantry Pal', ...agreed, build: build({ merged: 0, ready: 1, failed: 1, held: 2 }), updatedAt: minutesAgo(1) }),
+      plan('held', { name: 'Bakery', ...agreed, build: build({ held: 1 }), updatedAt: minutesAgo(2) }),
+      plan('fine', { name: 'Physio', ...agreed, build: build({}), updatedAt: minutesAgo(3) }),
+    ]));
+    const notes = (id: string): string[] => [...row(id).querySelectorAll('.board-plan__notes > .pp-chip')].map((chip) => `${chip.className.replace('pp-chip board-plan__', '')}:${heard(chip as HTMLElement)}`);
+    expect(notes('stuck')).toEqual(['ready:1 ready for you to merge', 'stopped:1 stopped, 2 held']);
+    expect(notes('held')).toEqual(['stopped:1 held']);
+    expect(notes('fine')).toEqual([]);
+    expect(document.getElementById('board-plans-head')?.textContent).toBe('PLANS3 plans');
+    // A build GC can't read says so, seen and heard, and offers nothing.
+    view.render(snapshot([plan('unreadable', { name: 'Ledger', ...agreed, build: build({ total: 0, merged: 0, started: false, unreadable: true }), updatedAt: minutesAgo(1) })]));
+    expect(heard(row('unreadable').querySelector<HTMLElement>('[data-step="build"]')!)).toBe('Build plan, GC can\'t tell how it stands');
+    expect(row('unreadable').querySelector('[data-step="build"] .board-plan__mark')?.textContent).toBe(' · GC can\'t tell how it stands');
+    expect(row('unreadable').querySelector('.board-plan__ready')).toBeNull();
+    expect(row('unreadable').querySelector('.board-plan__stopped')).toBeNull();
+    expect(document.getElementById('board-plans-head')?.textContent).toBe('PLANS1 plan');
+    expect(band().querySelectorAll('[title]')).toHaveLength(0);
+  });
+
+  it('names the plan on FOR YOU\'s pull request card, as the job row does, so two heists of one name are told apart (#693 phase 3)', () => {
+    const view = new BoardView(() => {});
+    const pr = (jobId: string, plan?: { readonly id: string; readonly name: string } | null): NonNullable<BoardSnapshot['ownerPrs']>[number] => ({
+      id: `owner-pr:${jobId}`, jobId, jobTitle: 'Live updates', repo: 'pantry', prUrl: `https://github.com/acme/pantry/pull/${jobId.length}`,
+      sha: 'aaaa1111bbbb2222', checkedAt: CHECKED_AT, provider: 'github', ...(plan === undefined ? {} : { plan }),
+    });
+    const prs = [pr('job-a-home', { id: 'plan-home', name: 'Pantry Pal' }), pr('job-b-work', { id: 'plan-work', name: 'Pantry Pal at work' }), pr('job-c-bare'), pr('job-d-null', null)];
+    const sent = { ...snapshot([plan('plan-home', { name: 'Pantry Pal' }), plan('plan-work', { name: 'Pantry Pal at work' })]), ownerPrs: prs };
+    expect(isValidSnapshot(sent)).toBe(true);
+    view.render(sent);
+    const cards = [...document.querySelectorAll<HTMLElement>('#board-owner .board-owner__row--pr')];
+    expect(cards.map((card) => card.querySelector('.board-owner__title')?.textContent)).toEqual(Array(4).fill('🔀 Live updates'));
+    const links = cards.map((card) => card.querySelector<HTMLAnchorElement>('.board-owner__plan'));
+    expect(links.map((link) => link?.textContent ?? null)).toEqual(['📐 Pantry Pal', '📐 Pantry Pal at work', null, null]);
+    expect(links.slice(0, 2).map((link) => link?.getAttribute('href'))).toEqual(['/plan/plan-home', '/plan/plan-work']);
+    expect(links[0]?.title).toBe('A heist of Pantry Pal: open the plan');
+    // The link keeps the focus across a push.
+    links[1]!.focus();
+    view.render(sent);
+    expect(document.activeElement?.textContent).toBe('📐 Pantry Pal at work');
+    // A plan with no id is refused, as on a job row.
+    expect(isValidSnapshot({ ...sent, ownerPrs: [pr('job-bad', { id: ' ', name: 'Pantry Pal' })] })).toBe(false);
   });
 
   it('says "not started" until Margo draws a Blueprint', () => {
@@ -179,7 +262,7 @@ describe('the PLANS band', () => {
     // Every plan in planning counts, not only the five the band shows.
     view.render(snapshot(['a', 'b', 'c', 'd', 'e', 'f', 'g'].map((id) => plan(id))));
     expect(document.querySelector('#board-nav .board-nav__link[data-nav="plans"]')?.textContent).toBe('Plans7');
-    expect(document.getElementById('board-plans-head')?.textContent).toBe('PLANS7 in planning');
+    expect(document.getElementById('board-plans-head')?.textContent).toBe('PLANS7 plans');
   });
 
   it('is hidden with no plan and when the server sends no plans block, and says so when it could not read them', () => {
@@ -272,6 +355,23 @@ describe('the PLANS band', () => {
 describe('FOR YOU plan rows', () => {
   beforeEach(mountBoardDom);
 
+  it('says in GC\'s one line why it could not create a plan\'s repository, and opens the plan', () => {
+    const view = new BoardView(() => {});
+    const failed = plan('plan-pantry', {
+      name: 'Pantry Pal', shape: 'agreed',
+      repoFailure: { name: 'pantry-pal', words: 'gh is signed out of github.com: run `gh auth login --hostname github.com`, then try again.', failedAt: minutesAgo(3) },
+    });
+    view.render(snapshot([failed]));
+    const row = document.querySelector<HTMLElement>('#board-owner .board-owner__row--plan')!;
+    expect(row.classList.contains('board-owner__row--plan-repository')).toBe(true);
+    expect(row.dataset.reason).toBe('repository');
+    expect(row.querySelector('.board-owner__plan-headline')?.textContent).toBe('GC couldn\'t create pantry-pal for Pantry Pal');
+    expect(row.querySelector('.board-owner__plan-when')?.textContent).toBe('failed 3m');
+    expect(row.querySelector('.board-owner__plan-consequence')?.textContent).toBe('gh is signed out of github.com: run the line on the Plan page, then try again. Nothing was handed over.');
+    const open = row.querySelector<HTMLAnchorElement>('a.board-owner__plan-open');
+    expect([open?.textContent, open?.getAttribute('href'), open?.dataset.actionId]).toEqual(['Open the build plan', '/plan/plan-pantry', 'owner-plan-repository:plan-pantry']);
+  });
+
   it('raises one row per plan whose cards wait — never one per card — that opens its deck, counts once, and rings no bell', () => {
     const view = new BoardView(() => {});
     const toast = vi.fn();
@@ -320,6 +420,37 @@ describe('FOR YOU plan rows', () => {
     expect(rows()[0]?.dataset.stage).toBe('shape');
   });
 
+  it('says on FOR YOU that an agreed plan\'s build plan is ready, in yellow, as good news, only while approvable says there is something to approve', () => {
+    const view = new BoardView(() => {});
+    const summary = { total: 5, merged: 0, ready: 0, failed: 0, held: 0, started: false, unreadable: false, approvable: true };
+    const pantry = plan('plan-pantry', { name: 'Pantry Pal', shape: 'agreed', blueprintRevision: 3, updatedAt: minutesAgo(4), build: summary });
+    view.render(snapshot([pantry]));
+    const owner = document.getElementById('board-owner')!;
+    const row = owner.querySelector<HTMLElement>('.board-owner__row--plan')!;
+    expect([row.dataset.reason, row.classList.contains('board-owner__row--plan-build')]).toEqual(['build', true]);
+    expect(row.querySelector('.board-owner__plan-headline')?.textContent).toBe('The build plan for Pantry Pal is ready');
+    expect(row.querySelector('.board-owner__plan-when')?.textContent).toBe('ready 4m');
+    expect(row.querySelector('.board-owner__plan-consequence')?.textContent).toBe('Nothing is built until you approve it. Read it, untick what should wait, then approve.');
+    const open = row.querySelector<HTMLAnchorElement>('a.board-owner__plan-open')!;
+    expect([open.textContent, open.getAttribute('href'), open.title, open.dataset.actionId]).toEqual([
+      'Open the build plan', '/plan/plan-pantry', 'Opens Pantry Pal in the Plan room at its build plan', 'owner-plan-build:plan-pantry',
+    ]);
+    expect([owner.querySelector('.board-band__count-num')?.textContent, owner.dataset.attention]).toEqual(['1', 'ready']);
+    expect(document.querySelectorAll('#notification-list .board-owner__row--plan-build')).toHaveLength(1);
+    // A card waiting asks first; the build plan's row comes back after.
+    view.render(snapshot([{ ...pantry, openQuestions: 1, oldestWaitingAt: minutesAgo(1) }]));
+    expect([...owner.querySelectorAll<HTMLElement>('.board-owner__row--plan')].map((node) => node.dataset.reason)).toEqual(['questions']);
+    // Handed over with nothing left to approve: no row on FOR YOU.
+    view.render(snapshot([{ ...pantry, build: { ...summary, started: true, approvable: false } }]));
+    expect(owner.querySelectorAll('.board-owner__row--plan')).toHaveLength(0);
+    // Something new or changed to approve on a build that started: the row is back.
+    view.render(snapshot([{ ...pantry, build: { ...summary, started: true } }]));
+    expect(owner.querySelectorAll('.board-owner__row--plan-build')).toHaveLength(1);
+    // The server does not say (an older one): never yes.
+    view.render(snapshot([{ ...pantry, build: { total: 5, merged: 0, ready: 0, failed: 0, held: 0, started: false, unreadable: false } }]));
+    expect(owner.querySelectorAll('.board-owner__row--plan-build')).toHaveLength(0);
+  });
+
   it('raises a row for each plan with cards waiting, the newest wait first', () => {
     const view = new BoardView(() => {});
     view.render(snapshot([
@@ -364,6 +495,8 @@ function roomView(facts: { readonly revision: number; readonly shape: 'drafting'
     blueprint,
     questions,
     marks: [],
+    notes: [],
+    unreadableNotes: 0, helpers: [], unreadableHelpers: 0, research: [], unreadableResearch: 0, researchSearch: true,
   } as PlanViewJson;
 }
 

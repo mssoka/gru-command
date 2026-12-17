@@ -103,11 +103,26 @@ export function isRefusedReasonCharacter(code: number): boolean {
 }
 
 /** True when the value carries at least one visible character: zero-width
- * and format controls (Unicode Cf), controls (Cc), and combining marks
- * (M) do not count — a name made only of them renders an empty card. */
+ * and format controls (Unicode Cf), controls (Cc), combining marks (M),
+ * white space, and the characters that draw as nothing (the Hangul fillers
+ * U+115F, U+1160, U+3164 and U+FFA0, the blank Braille pattern U+2800, the
+ * combining grapheme joiner U+034F) do not count — a name made only of
+ * them renders an empty card. */
 export function hasVisibleCharacters(value: string): boolean {
-  return value.replace(/[\p{Cf}\p{Cc}\p{M}\s]/gu, '') !== '';
+  return value.replace(/[\p{Cf}\p{Cc}\p{M}\s\u034f\u115f\u1160\u2800\u3164\uffa0]/gu, '') !== '';
 }
+
+/** The characters that draw as nothing though they are neither controls nor
+ * ordinary combining marks (U+034F is a mark, named here too): refused
+ * wherever they appear, inside words included. */
+const DRAWN_AS_NOTHING: ReadonlyMap<number, string> = new Map([
+  [0x034f, 'a combining grapheme joiner'],
+  [0x115f, 'a Hangul filler'],
+  [0x1160, 'a Hangul filler'],
+  [0x2800, 'a blank Braille pattern'],
+  [0x3164, 'a Hangul filler'],
+  [0xffa0, 'a Hangul filler'],
+]);
 
 /** The names an invisible character is refused by. */
 const INVISIBLE_NAMES: ReadonlyMap<number, string> = new Map([
@@ -144,19 +159,23 @@ function inFlag(codes: readonly number[], at: number): boolean {
  * The first invisible or text-direction character in `value`, named for a
  * refusal ("a zero-width space (U+200B)"), or null. That is every format
  * character (Unicode Cf: zero-width spaces, direction marks, embeddings,
- * overrides and isolates, the tag characters that can hide text) but those
- * real text needs: the zero-width joiner and non-joiner (U+200D, U+200C)
- * of emoji and some scripts, the Arabic number signs (U+0600 to U+0605,
- * U+06DD), which show, the tag characters of a flag, and the soft hyphen,
- * which the caller takes out (`SOFT_HYPHEN`). Two texts that read the same
- * then are the same, and one that reads empty is blank. The rule for text
- * the planner writes.
+ * overrides and isolates, the tag characters that can hide text), and the
+ * characters that draw as nothing (the Hangul fillers, the combining
+ * grapheme joiner, the blank Braille pattern), but those real text needs:
+ * the zero-width joiner and non-joiner (U+200D, U+200C) of emoji and some
+ * scripts, the Arabic number signs (U+0600 to U+0605, U+06DD), which show,
+ * the tag characters of a flag, and the soft hyphen, which the caller takes
+ * out (`SOFT_HYPHEN`). Two texts that read the same then are the same, and
+ * one that reads empty is blank. The rule for text the planner writes.
  */
 export function invisibleCharacterIn(value: string): string | null {
   const codes = [...value].map((char) => char.codePointAt(0) ?? 0);
   for (const [at, code] of codes.entries()) {
     const char = String.fromCodePoint(code);
-    if (code === 0x200c || code === 0x200d || code === 0x00ad || !/\p{Cf}/u.test(char)) continue;
+    if (code === 0x200c || code === 0x200d || code === 0x00ad) continue;
+    const drawn = DRAWN_AS_NOTHING.get(code);
+    if (drawn !== undefined) return `${drawn} (U+${code.toString(16).toUpperCase().padStart(4, '0')})`;
+    if (!/\p{Cf}/u.test(char)) continue;
     if ((code >= 0x0600 && code <= 0x0605) || code === 0x06dd) continue;
     if (isTag(code) && inFlag(codes, at)) continue;
     const name = INVISIBLE_NAMES.get(code) ??

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { lstatSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -9,10 +9,12 @@ import { EventBus } from '../src/events/bus.js';
 import { createJobTokenAuthority, jobTokenRouteGate } from '../src/job-token.js';
 import { LedgerApi } from '../src/ledger/api.js';
 import { LedgerDb } from '../src/ledger/db.js';
-import { PLAN_BLUEPRINT_MAX_CHARS } from '../src/ledger/plans.js';
+import { PLAN_BLUEPRINT_MAX_CHARS, PlanError } from '../src/ledger/plans.js';
 import { BLUEPRINT_SECTION_MAX_CHARS } from '../src/plans/blueprint-doc.js';
 import { createPlanner } from '../src/plans/planner.js';
-import { createPlanServer, PLAN_MAX_BODY_BYTES, PLAN_STREAM_PING_MS, type PlanServerLedger } from '../src/plans/server.js';
+import { createPlanServer, PLAN_MAX_BODY_BYTES, PLAN_MESSAGE_BODY_MAX_BYTES, PLAN_STREAM_PING_MS, type PlanServerLedger } from '../src/plans/server.js';
+import { planKey, planOwnerMediaDir } from '../src/plans/picture-store.js';
+import { minimalPng, minimalWebm } from './helpers/images.js';
 import type { AgentHandle, PromptTurnVerdict, RuntimeEventListener } from '../src/runtime/types.js';
 
 /**
@@ -126,19 +128,55 @@ async function fixture(options: { token?: string; ledger?: (real: LedgerApi) => 
   const planner = createPlanner({
     ledger: real, bus, slot: { ensure: async () => session as unknown as AgentHandle },
     ops: () => ({ baseUrl: 'http://127.0.0.1:7665', configPath: '/srv/gru/config.toml' }),
+    dataDir: dir,
   });
   let pages = 0;
+  const stopped: string[] = [];
   const plans = createPlanServer({
-    config: { auth: { token }, managedRepos: ['pantry'] },
+    config: { auth: { token }, managedRepos: ['pantry'], dataDir: dir },
     ledger: options.ledger === undefined ? real : options.ledger(real),
     planner: {
-      say: (id, value) => planner.say(id, value),
+      say: (id, value, writeMedia) => planner.say(id, value, writeMedia),
+      sendNotes: (id, value) => planner.sendNotes(id, value),
       retry: (id) => { planner.retry(id); },
       turnOf: (id) => (options.fenced === true ? planner.turnOf(id) : { state: 'thinking', partial: '' }),
       subscribe: (id, listener) => {
         pages += 1;
         const stop = planner.subscribe(id, listener);
         return () => { pages -= 1; stop(); };
+      },
+    },
+    // The readers themselves are src/plans/helpers.ts's (test/plans-helpers.test.ts):
+    // here a run starts in the ledger, and Stop ends its readers there.
+    helpers: {
+      searchAvailable: true,
+      challenge: (id) => real.startPlanChallenge(id),
+      research: (id, value) => real.startPlanResearch(id, value, true),
+      stop: (id, runId) => {
+        stopped.push(runId);
+        if (/^Q[0-9]{1,6}$/.test(runId)) {
+          const run = real.getPlanView(id).research.find((candidate) => candidate.id === runId);
+          if (run === undefined) throw new PlanError('helper_not_found', `this plan has no Research ${runId}`);
+          real.endPlanResearch(id, runId, { outcome: 'stopped', detail: null, queries: [], result: null });
+          return real.getPlanView(id).research.find((candidate) => candidate.id === runId)!;
+        }
+        const run = real.getPlanView(id).helpers.find((candidate) => candidate.id === runId);
+        if (run === undefined) throw new PlanError('helper_not_found', `this plan has no Challenge ${runId}`);
+        for (const reader of run.readers.filter((candidate) => candidate.endedAt === null)) {
+          real.endPlanHelperReader(id, runId, reader.reader, { outcome: 'stopped', detail: null, findings: [] });
+        }
+        return run;
+      },
+      archived: (id) => {
+        stopped.push(`archived ${id}`);
+        for (const run of real.getPlanView(id).helpers.filter((candidate) => candidate.running)) {
+          for (const reader of run.readers.filter((candidate) => candidate.endedAt === null)) {
+            real.endPlanHelperReader(id, run.id, reader.reader, { outcome: 'stopped', detail: 'the plan was archived', findings: [] });
+          }
+        }
+        for (const run of real.getPlanView(id).research.filter((candidate) => candidate.running)) {
+          real.endPlanResearch(id, run.id, { outcome: 'stopped', detail: 'the plan was archived', queries: [], result: null });
+        }
       },
     },
     streamPingMs: 20,
@@ -206,7 +244,7 @@ async function fixture(options: { token?: string; ledger?: (real: LedgerApi) => 
     };
     return { response, events, until, raw: () => text, done, stop: () => { abort.abort(); return done; } };
   };
-  return { call, newPlan, listen, unclaimed, logs, contentTypes, ledger: real, planner, session, plans, pages: () => pages };
+  return { call, newPlan, listen, unclaimed, logs, contentTypes, ledger: real, planner, session, plans, pages: () => pages, stopped, dir, base };
 }
 
 const dataCard = {
@@ -484,6 +522,90 @@ describe('plan routes', () => {
     expect(((await call('GET', `/api/plans/${id}`)).body['plan'] as { blueprintRevision: number }).blueprintRevision).toBe(1);
   });
 
+  it('stores an owner picture or clip safely on a message, serves it back with locks, and refuses bad, oversized, full or archived uploads', async () => {
+    const { call, newPlan, dir, base, ledger } = await fixture();
+    expect(PLAN_MESSAGE_BODY_MAX_BYTES).toBe(14 * 1024 * 1024);
+    const id = await newPlan();
+    const png = minimalPng();
+    const sent = await call('POST', `/api/plans/${id}/messages`, { text: '', media: { content_base64: png.toString('base64'), name: 'shelf.png' } });
+    expect(sent.status).toBe(202);
+    const message = sent.body['message'] as { id: number; body: string; media: Record<string, unknown> };
+    expect(message).toMatchObject({
+      body: '', media: { kind: 'picture', mediaType: 'image/png', bytes: png.length, name: 'shelf.png', addedBy: 'owner', at: expect.any(String) },
+    });
+    expect(Object.keys(message.media).sort()).toEqual(['addedBy', 'at', 'bytes', 'height', 'kind', 'mediaType', 'name', 'width']);
+    const listed = await call('GET', `/api/plans/${id}/messages`);
+    expect((listed.body['messages'] as { media?: unknown }[])[0]?.media).toEqual(message.media);
+    const served = await fetch(`${base}/api/plans/${id}/messages/${message.id}/media`, { headers: { authorization: `Bearer ${TOKEN}` } });
+    expect([served.status, served.headers.get('content-type'), served.headers.get('x-content-type-options'), served.headers.get('content-security-policy')]).toEqual([
+      200, 'image/png', 'nosniff', "default-src 'none'; sandbox",
+    ]);
+    expect(Buffer.from(await served.arrayBuffer()).equals(png)).toBe(true);
+    const folder = planOwnerMediaDir(dir, id);
+    expect(folder).toBe(join(dir, 'plans', planKey(id), 'owner-media'));
+    for (const path of [join(dir, 'plans'), join(dir, 'plans', planKey(id)), folder]) expect(lstatSync(path).mode & 0o777).toBe(0o700);
+    const files = readdirSync(folder);
+    expect(files).toHaveLength(1);
+    expect(files[0]).toMatch(/^o-[0-9a-f-]{36}\.png$/u);
+    expect(lstatSync(join(folder, files[0]!)).mode & 0o777).toBe(0o600);
+    // A clip is stored and served the same way; the planner is told of it later.
+    const webm = minimalWebm();
+    const clip = await call('POST', `/api/plans/${id}/messages`, { media: { content_base64: webm.toString('base64'), name: 'walk.webm' } });
+    expect(clip.status).toBe(202);
+    expect((clip.body['message'] as { media: Record<string, unknown> }).media).toMatchObject({ kind: 'clip', mediaType: 'video/webm', bytes: webm.length, name: 'walk.webm' });
+    const clipServed = await fetch(`${base}/api/plans/${id}/messages/${(clip.body['message'] as { id: number }).id}/media`, { headers: { authorization: `Bearer ${TOKEN}` } });
+    expect([clipServed.status, clipServed.headers.get('content-type')]).toEqual([200, 'video/webm']);
+    expect(Buffer.from(await clipServed.arrayBuffer()).equals(webm)).toBe(true);
+    // Altered same-size bytes are caught by the stored hash, and a link is
+    // refused without following it (O_NOFOLLOW).
+    const beforeTamper = readdirSync(folder);
+    const tamperId = (await call('POST', `/api/plans/${id}/messages`, { media: { content_base64: png.toString('base64'), name: 'tamper.png' } })).body['message'] as { id: number };
+    const tamperFile = readdirSync(folder).find((file) => !beforeTamper.includes(file))!;
+    const altered = Buffer.from(png);
+    altered[altered.length - 1] = altered[altered.length - 1]! ^ 0xff;
+    expect(altered.length).toBe(png.length);
+    writeFileSync(join(folder, tamperFile), altered);
+    expect((await fetch(`${base}/api/plans/${id}/messages/${tamperId.id}/media`, { headers: { authorization: `Bearer ${TOKEN}` } })).status).toBe(410);
+    unlinkSync(join(folder, tamperFile));
+    symlinkSync(join(folder, files[0]!), join(folder, tamperFile));
+    expect((await fetch(`${base}/api/plans/${id}/messages/${tamperId.id}/media`, { headers: { authorization: `Bearer ${TOKEN}` } })).status).toBe(410);
+    // A changed or missing file is never served.
+    unlinkSync(join(folder, files[0]!));
+    expect((await fetch(`${base}/api/plans/${id}/messages/${message.id}/media`, { headers: { authorization: `Bearer ${TOKEN}` } })).status).toBe(410);
+    const remaining = readdirSync(folder).sort();
+    // Refusals are plain and named, nothing written for them.
+    expect((await call('POST', `/api/plans/${id}/messages`, { text: 'x', media: { content_base64: Buffer.from('<svg/>').toString('base64') } })).body)
+      .toMatchObject({ error: 'media_unsupported', detail: 'that file is not a picture or clip GC can use: send a PNG, JPEG, GIF or WebP picture, or a WebM or MP4 clip' });
+    expect((await call('POST', `/api/plans/${id}/messages`, { text: 'x', media: { content_base64: 'not base64' } })).body)
+      .toMatchObject({ error: 'plan_invalid', detail: 'message media.content_base64 is not base64' });
+    expect((await call('POST', `/api/plans/${id}/messages`, { text: 'x', media: { content_base64: Buffer.alloc(10_000_001).toString('base64') } })).body)
+      .toMatchObject({ error: 'media_too_large' });
+    expect((await call('POST', `/api/plans/${id}/messages`, { text: 'x', extra: 1 })).body).toMatchObject({ error: 'plan_invalid' });
+    expect((await call('GET', `/api/plans/${id}/messages/0/media`)).body).toMatchObject({ error: 'plan_invalid' });
+    expect((await call('POST', `/api/plans/${id}/messages`, { text: [], media: { content_base64: png.toString('base64') } })).body)
+      .toMatchObject({ error: 'plan_invalid', detail: 'message text must be a string' });
+    expect(readdirSync(folder).sort()).toEqual(remaining);
+    // The plan holds 40 owner attachments; the 41st is refused by name.
+    const capPlan = await newPlan();
+    const write = (extension: string) => ({ file: `o-00000000-0000-4000-8000-${String(capPlan.length).padStart(12, '0')}.${extension}`, sha256: 'a'.repeat(64) });
+    for (let at = 0; at < 40; at += 1) {
+      ledger.addPlanOwnerMessage(capPlan, { text: `File ${at}.`, media: { content_base64: png.toString('base64') } }, undefined, write);
+    }
+    const full = (() => {
+      try {
+        ledger.addPlanOwnerMessage(capPlan, { text: 'One more.', media: { content_base64: png.toString('base64') } }, undefined, write);
+      } catch (error) {
+        return error as PlanError;
+      }
+      throw new Error('expected a refusal');
+    })();
+    expect([full.code, full.message]).toEqual(['media_full', `this plan holds 40 pictures and clips from you, as many as it holds: reuse one in a new plan, or ask Margo to draw it`]);
+    // An archived plan takes no uploads.
+    const archived = await newPlan();
+    await call('POST', `/api/plans/${archived}/archive`);
+    expect((await call('POST', `/api/plans/${archived}/messages`, { text: 'x', media: { content_base64: png.toString('base64') } })).body).toMatchObject({ error: 'plan_archived' });
+  });
+
   it('claims only its own prefix', async () => {
     const { call, unclaimed } = await fixture();
     for (const path of ['/api/plansx', '/api/plan', '/api/board', '/health']) {
@@ -626,8 +748,9 @@ describe('plan routes', () => {
       { id: 'keep', lane: 'you', kind: 'step', title: 'Keep it', next: 'end', decidedBy: ['data'] },
       { id: 'end', lane: 'you', kind: 'end', title: 'Done' },
     ] } });
-    // Outside her turn it only reads; another reader is refused.
-    expect((await call('GET', `/api/plans/${a}?for=planner`)).body).toEqual((await call('GET', `/api/plans/${a}`)).body);
+    // Outside her turn it only reads, without the Challenge or Research runs; another reader is refused.
+    const { helpers, research, ...page } = (await call('GET', `/api/plans/${a}`)).body;
+    expect([helpers, research, (await call('GET', `/api/plans/${a}?for=planner`)).body]).toEqual([[], [], page]);
     const other = await call('GET', `/api/plans/${a}?for=page`);
     expect([other.status, other.body['error'], other.body['detail']]).toEqual([400, 'plan_invalid', '"for" names who reads the plan, and only "planner" is one: the planner\'s turn sends it']);
     expect(reads).toEqual([]);
@@ -644,6 +767,120 @@ describe('plan routes', () => {
     await planner.idle();
     expect(reads).toEqual([a]);
     expect((await call('GET', `/api/plans/${a}`)).body['questions']).toMatchObject([{ key: 'data', changedSinceBlueprint: false }]);
+  });
+
+  it('carries Research: the owner starts one, stops it, sorts its result into the tray or away, and the runtime says whether it can search', async () => {
+    const { call, newPlan, ledger, stopped } = await fixture({ fenced: true });
+    const id = await newPlan();
+    ledger.recordPlanBlueprint(id, { document: doc('A list that syncs within a minute.') });
+    const about = { kind: 'part', part: 'section', key: 'what', quote: null, occurrence: null, revision: 1 };
+    const started = await call('POST', `/api/plans/${id}/research`, { question: 'What do shared list apps cost?', about });
+    expect([started.status, started.body['run']]).toMatchObject([202, { id: 'Q1', revision: 1, question: 'What do shared list apps cost?', about, search: true, state: 'waiting', running: true }]);
+    const page = (await call('GET', `/api/plans/${id}`)).body;
+    expect([page['researchSearch'], (page['research'] as { id: string }[]).map((run) => run.id)]).toEqual([true, ['Q1']]);
+    const planner = (await call('GET', `/api/plans/${id}?for=planner`)).body;
+    expect(['research' in planner, 'helpers' in planner]).toEqual([false, false]);
+    const bad = await call('POST', `/api/plans/${id}/research`, { question: 'Q?', about, extra: true });
+    expect([bad.status, bad.body['error']]).toEqual([400, 'plan_invalid']);
+
+    ledger.recordPlanResearchReading(id, 'Q1');
+    ledger.recordPlanResearchPage(id, 'Q1', { url: 'https://site.test/pricing', site: 'site.test', title: 'Pricing' });
+    ledger.endPlanResearch(id, 'Q1', {
+      outcome: 'done', detail: null, queries: ['shared list pricing'],
+      result: { found: 'enough', answer: 'About five dollars a month.', facts: [{ says: 'It costs five dollars.', quote: 'costs five dollars a month', source: { url: 'https://site.test/pricing', site: 'site.test', title: 'Pricing' } }], options: [] },
+    });
+    const kept = await call('POST', `/api/plans/${id}/research/Q1/sort`, { how: 'note' });
+    expect([kept.status, kept.body['note']]).toMatchObject([200, { id: 'N1', from: 'research', research: { run: 'Q1' }, text: 'About five dollars a month.', status: 'draft' }]);
+    const twice = await call('POST', `/api/plans/${id}/research/Q1/sort`, { how: 'dropped' });
+    expect([twice.status, twice.body['error']]).toEqual([409, 'research_sorted']);
+    const unknown = await call('POST', `/api/plans/${id}/research/Q9/sort`, { how: 'dropped' });
+    expect([unknown.status, unknown.body['error']]).toEqual([404, 'research_not_found']);
+
+    expect((await call('POST', `/api/plans/${id}/research`, { question: 'Another question?', about })).status).toBe(202);
+    const fields = await call('POST', `/api/plans/${id}/helpers/Q2/stop`, { now: true });
+    expect([fields.status, fields.body['detail']]).toEqual([400, 'Stop takes no fields, and the body has "now"']);
+    expect((await call('POST', `/api/plans/${id}/helpers/Q2/stop`)).status).toBe(200);
+    expect(stopped).toEqual(['Q2']);
+  });
+
+  it('carries notes: the owner fills the tray and sends it, she closes each one only during her turn, and her read leaves out the tray', async () => {
+    const { call, newPlan, planner, session, ledger } = await fixture({ fenced: true });
+    const id = await newPlan();
+    ledger.recordPlanBlueprint(id, { document: doc('A list that syncs in a few minutes.') });
+    const on = { part: 'section', key: 'what', quote: 'a few minutes', occurrence: 1, revision: 1 };
+    const added = await call('POST', `/api/plans/${id}/notes`, { text: 'Seconds.', on });
+    expect([added.status, added.body['note']]).toMatchObject([201, { id: 'N1', status: 'draft', on }]);
+    expect((await call('POST', `/api/plans/${id}/notes`, { text: 'Who else?', on: { part: 'section', key: 'who', revision: 1 } })).body['note']).toMatchObject({ id: 'N2' });
+    expect((await call('POST', `/api/plans/${id}/notes/N1/change`, { text: 'Seconds, please.' })).body['note']).toMatchObject({ text: 'Seconds, please.' });
+    expect((await call('POST', `/api/plans/${id}/notes/N2/withdraw`)).body).toEqual({ withdrawn: 'N2' });
+    const unknown = await call('POST', `/api/plans/${id}/notes/N9/change`, { text: 'x' });
+    expect([unknown.status, unknown.body['error']]).toEqual([404, 'note_not_found']);
+    const outside = await call('POST', `/api/plans/${id}/notes/N1/resolve`, { how: 'reply', reply: 'Seen.' });
+    expect([outside.status, outside.body['error']]).toEqual([409, 'not_your_turn']);
+
+    const inTurn: unknown[] = [];
+    session.script = async (stub) => {
+      // The owner adds another note while she works: it stays in the tray, out of her read.
+      await call('POST', `/api/plans/${id}/notes`, { text: 'Later.', on: { part: 'section', key: 'who', revision: 1 } });
+      inTurn.push(((await call('GET', `/api/plans/${id}?for=planner`)).body['notes'] as { id: string; status: string }[]).map((note) => [note.id, note.status]));
+      // A note with her comes back only once her turn ends.
+      const back = await call('POST', `/api/plans/${id}/notes/N1/withdraw`);
+      inTurn.push([back.status, back.body['error']]);
+      const closed = await call('POST', `/api/plans/${id}/notes/N1/resolve`, { how: 'reply', reply: 'Minutes is what the phones can do.' });
+      inTurn.push([closed.status, (closed.body['note'] as { status: string }).status]);
+      stub.say('Done.');
+      return { ok: true, error: null };
+    };
+    const sent = await call('POST', `/api/plans/${id}/notes/send`, {});
+    expect([sent.status, (sent.body['message'] as { body: string }).body, (sent.body['notes'] as { id: string }[]).map((note) => note.id)]).toEqual([202, 'Here is a note on the Blueprint.', ['N1']]);
+    await planner.idle();
+    expect(inTurn).toEqual([[['N1', 'sent']], [409, 'note_sent'], [200, 'replied']]);
+    expect(session.prompts[0]).toContain('- N1, on the section "What this is" as version 1 has it, where these words show the first time:\n> a few minutes\n  The owner\'s note:\n> Seconds, please.');
+    expect((await call('POST', `/api/plans/${id}/notes/N1/reopen`)).body['note']).toMatchObject({ id: 'N1', status: 'draft', earlier: [{ reply: 'Minutes is what the phones can do.' }] });
+    expect(((await call('GET', `/api/plans/${id}`)).body['notes'] as { id: string; status: string }[]).map((note) => [note.id, note.status])).toEqual([['N1', 'draft'], ['N3', 'draft']]);
+    const empty = await call('POST', `/api/plans/${id}/notes/send`, { words: 'x' });
+    expect([empty.status, empty.body['error']]).toEqual([400, 'plan_invalid']);
+  });
+
+  it('carries a Challenge: the owner starts one and stops it, sorts each finding into the tray or away, and her read leaves the runs out', async () => {
+    const { call, newPlan, ledger, stopped } = await fixture({ fenced: true });
+    const id = await newPlan();
+    const none = await call('POST', `/api/plans/${id}/challenge`);
+    expect([none.status, none.body['error'], none.body['detail']]).toEqual([400, 'plan_invalid', 'this plan has no Blueprint yet: Challenge reads one']);
+    ledger.recordPlanBlueprint(id, { document: doc('A list that syncs within a minute.') });
+    const started = await call('POST', `/api/plans/${id}/challenge`);
+    expect([started.status, started.body['run']]).toMatchObject([202, { id: 'H1', revision: 1, running: true, readers: [{ reader: 'skeptic', state: 'waiting' }] }]);
+    const busy = await call('POST', `/api/plans/${id}/challenge`);
+    expect([busy.status, busy.body['error']]).toEqual([409, 'helper_busy']);
+    const fields = await call('POST', `/api/plans/${id}/helpers/H1/stop`, { now: true });
+    expect([fields.status, fields.body['detail']]).toEqual([400, 'Stop takes no fields, and the body has "now"']);
+    expect((await call('POST', `/api/plans/${id}/helpers/H1/stop`)).status).toBe(200);
+    expect(stopped).toEqual(['H1']);
+    expect(((await call('GET', `/api/plans/${id}`)).body['helpers'] as { running: boolean }[])[0]?.running).toBe(false);
+
+    expect((await call('POST', `/api/plans/${id}/challenge`)).status).toBe(202);
+    ledger.endPlanHelperReader(id, 'H2', 'skeptic', { outcome: 'done', detail: null, findings: [
+      { weight: 'sink', says: 'Within a minute needs signal.', on: { part: 'section', key: 'what', quote: 'within a minute', occurrence: 1 } },
+      { weight: 'look', says: 'Two people, or more?', on: { part: 'section', key: 'who', quote: null, occurrence: null } },
+    ] });
+    const kept = await call('POST', `/api/plans/${id}/findings/F1/sort`, { how: 'note' });
+    expect([kept.status, kept.body['note'], (kept.body['run'] as { findings: unknown[] }).findings[0]]).toMatchObject([
+      200, { id: 'N1', from: 'challenge', finding: { run: 'H2', id: 'F1', reader: 'skeptic' }, status: 'draft', text: 'Within a minute needs signal.' }, { sorted: { how: 'note', note: 'N1' } },
+    ]);
+    expect((await call('POST', `/api/plans/${id}/findings/F2/sort`, { how: 'dropped' })).body['note']).toBeNull();
+    const twice = await call('POST', `/api/plans/${id}/findings/F2/sort`, { how: 'note' });
+    expect([twice.status, twice.body['error']]).toEqual([409, 'finding_sorted']);
+    const unknown = await call('POST', `/api/plans/${id}/findings/F9/sort`, { how: 'note' });
+    expect([unknown.status, unknown.body['error']]).toEqual([404, 'finding_not_found']);
+    const extra = await call('POST', `/api/plans/${id}/findings/F2/sort`, { how: 'note', note: 'N9' });
+    expect([extra.status, extra.body['error']]).toEqual([400, 'plan_invalid']);
+    const planner = (await call('GET', `/api/plans/${id}?for=planner`)).body;
+    expect(['helpers' in planner, ((await call('GET', `/api/plans/${id}`)).body['helpers'] as unknown[]).length]).toEqual([false, 2]);
+    // Archiving ends a Challenge still reading as Stop does, and says why.
+    expect((await call('POST', `/api/plans/${id}/challenge`)).status).toBe(202);
+    expect((await call('POST', `/api/plans/${id}/archive`)).status).toBe(200);
+    const runs = (await call('GET', `/api/plans/${id}`)).body['helpers'] as { running: boolean; readers: { state: string; detail: string | null }[] }[];
+    expect([stopped.at(-1), runs[2]?.running, runs[2]?.readers[0]]).toEqual([`archived ${id}`, false, expect.objectContaining({ state: 'stopped', detail: 'the plan was archived' })]);
   });
 
   it('refuses her writes to a plan whose turn is only queued behind the running one', async () => {
@@ -793,6 +1030,49 @@ describe('plan routes', () => {
     // Comments are taken out first: a commented-out statement is not wiring.
     const main = withoutComments(readFileSync(join(import.meta.dirname, '..', 'src', 'main.ts'), 'utf8'));
     expect(main).toMatch(/const plannerSlot = supervisorLive\.declareSlot\(\{\s*id: 'margo-planner',\s*role: 'margo',\s*spawn: \(spawnOptions\) => registry\.spawn\('margo', spawnOptions \?\? \{\}\),/u);
+    // The hand-off is made as soon as intake's approval exists; an approval
+    // is one transaction, so nothing is left to finish at start (#693).
+    expect(main).toContain([
+      '',
+      '  let plannerBusy: () => string | null = () => null;',
+      '  const buildHandoff = createBuildHandoff({',
+      '    ledger,',
+      '    intake,',
+      '    approval: intakeApproval,',
+      '    pipeline,',
+      '    repoPath: live.repoPath,',
+      '    busy: () => plannerBusy(),',
+      "    notify: (row) => { notifications.post({ id: row.id, kind: 'plan-build-approved', routing: 'fyi', severity: 'info', title: row.title }); },",
+      '    newRepo,',
+      // Two comment lines, taken out, leave their indentation.
+      '    ',
+      '    ',
+      '    mergedBy: (name) => {',
+      "      if (autoMerger === undefined) return 'owner';",
+      '      const row = repoOverview.view()?.rows.find((candidate) => candidate.key === name) ?? { key: name, host: null, fullName: null };',
+      "      return autoMerger.repositoryLabel(row)?.state === 'reviewed' ? 'gc' : 'owner';",
+      '    },',
+      '  });',
+      '',
+    ].join('\n'));
+    expect(main).not.toContain('finishInterrupted');
+    // GC creates a plan's repository with the real CLIs and git, writes
+    // config.toml as the defaults step does, and manages it at once.
+    expect(main).toContain([
+      '',
+      '  const newRepo = createNewRepoService({',
+      '    workspaceRoot: config.workspaceRoot,',
+      '    managedRepos: live.names,',
+      '    gh: defaultGhRunner(),',
+      "    glab: defaultGhRunner('glab'),",
+      '    git: defaultGitRunner(),',
+      '    configProblem: (name) => managedRepoAddProblem(configPathFor(config.instanceDir), name),',
+      '    addToConfig: (name) => addManagedRepo(configPathFor(config.instanceDir), name, {',
+      '      guard: (next) => assertWorktreeListenPort({ checkoutRoot: defaultPackageRoot(), port: next.server.port, env: process.env }),',
+      '    }),',
+      '    manage: live.add,',
+      '  });',
+    ].join('\n'));
     // The whole statement at its own indentation: a commented-out or nested line does not match.
     expect(main).toContain([
       '',
@@ -804,8 +1084,12 @@ describe('plan routes', () => {
       "      if (state.handle === undefined) throw new Error('the service is not listening yet');",
       '      return { baseUrl: `http://${dialHost(state.handle.host)}:${state.handle.port}`, configPath: configPathFor(config.instanceDir) };',
       '    },',
+      '    buildLimits: (planId) => buildHandoff.limits(planId),',
+      '    pendingConflictPlans: () => ledger.plansWithPendingConflictTurns(),',
+      '    dataDir: config.dataDir,',
       '    log: (level, msg, fields) => logger.log(level, msg, fields),',
       '  });',
+      '  plannerBusy = () => planner.busy();',
       '',
     ].join('\n'));
     // Every option, so one more (a different stream ping, say) does not match.
@@ -813,13 +1097,75 @@ describe('plan routes', () => {
       '',
       '  const planServer = createPlanServer({',
       '    config,',
+      '    isManagedRepo: live.has,',
       '    ledger,',
       '    planner,',
+      '    helpers: planHelpers,',
+      '    build: buildHandoff,',
+      '    status: buildStatus,',
+      '    jobTokens,',
       '    log: (level, msg, fields) => logger.log(level, msg, fields),',
       '  });',
       '',
     ].join('\n'));
-    expect(main).toContain('\n  state.planRoom = { dispose: () => { planServer.dispose(); planner.dispose(); } };\n');
+    expect(main.match(/plannerBusy = /gu)).toHaveLength(1);
+    // Margo reads a heist's report in a session with no tools at all (#693 phase 6).
+    expect(main).toContain([
+      '',
+      '  const conflictReader = createConflictReader({',
+      '    ledger,',
+      '    bus,',
+      "    session: () => registry.spawn('margo', { roleTools: [] }),",
+      '    log: (level, msg, fields) => logger.log(level, msg, fields),',
+      '  });',
+      '',
+    ].join('\n'));
+    // Challenge's readers: isolated sessions on Margo's runtime and model,
+    // each on a place under the cap on sessions (waited for, or taken only
+    // when free), review turns from the pacing gate, readers a restart left
+    // open closed before the routes serve.
+    expect(main).toContain([
+      '',
+      '  const closedReaders = ledger.closeUnfinishedPlanHelpers();',
+      "  if (closedReaders > 0) logger.log('info', 'challenge readers closed after a restart', { readers: closedReaders });",
+      '  const closedResearch = ledger.closeUnfinishedPlanResearch();',
+      "  if (closedResearch > 0) logger.log('info', 'research runs closed after a restart', { runs: closedResearch });",
+      '  const planHelpers = createPlanHelpers({',
+      '    ledger,',
+      '    workspaceRoot: config.workspaceRoot,',
+      "    emptyDir: join(config.dataDir, 'plans', 'challenge-empty'),",
+      '    reservePlace: (signal) => registry.reserveResident(signal),',
+      '    tryPlace: () => registry.tryReserveResident(),',
+      "    searchAvailable: registry.runtimeIdFor('margo') === 'claude-code',",
+      '    fetchOptions: { ownPorts: () => (state.handle === undefined ? [] : [state.handle.port]) },',
+      '    spawnReader: async ({ kind, policy, cwd, signal, place }) => {',
+      "      const handle = await registry.spawnWithResident('margo', { cwd, signal, isolatedReview: policy }, place);",
+      "      ledger.registerAgent({ id: handle.id, role: 'margo', label: kind, sessionFile: handle.sessionFile, parentage: 'top-level' });",
+      '      return handle;',
+      '    },',
+      '    disposeReader: (handle) => registry.disposeHandle(handle),',
+      '    acquireTurn: (input) => pacing.gate.acquireReviewTurn(input),',
+      '    limitPatterns: compileRateLimitPatterns(config.pacing),',
+      '    log: (level, msg, fields) => logger.log(level, msg, fields),',
+      '  });',
+      '',
+    ].join('\n'));
+    expect(main.match(/createConflictReader\(/gu)).toHaveLength(1);
+    expect(main.match(/createConflictResumer\(/gu)).toHaveLength(1);
+    expect(main).toContain('  planner.wakePendingConflicts();\n');
+    expect(main).toContain([
+      '  state.planRoom = {',
+      '    dispose: () => {',
+      '      planServer.dispose();',
+      '      planner.dispose();',
+      '      conflictReader.dispose();',
+      '      conflictResumer.dispose();',
+      '      for (const controller of conflictResumeControllers) controller.abort();',
+      '      buildStatus.dispose();',
+      "      void planHelpers.dispose().catch((error: unknown) => logger.log('error', 'helper readers shutdown failed', { error: String(error) }));",
+      '    },',
+      '  };',
+    ].join('\n'));
     expect(main.match(/state\.planRoom/gu)).toHaveLength(1);
     // Each line of the chain is one hook call and nothing else, so a
     // commented-out or reordered line does not match.
@@ -856,5 +1202,17 @@ function plansOf(ledger: LedgerApi): PlanServerLedger {
     withdrawPlanQuestion: (id, key) => ledger.withdrawPlanQuestion(id, key),
     listPlanMessages: (id, afterId) => ledger.listPlanMessages(id, afterId),
     pendingPlanMessages: (id) => ledger.pendingPlanMessages(id),
+    reportPlanConflict: (input) => ledger.reportPlanConflict(input),
+    addPlanNote: (id, value) => ledger.addPlanNote(id, value),
+    changePlanNote: (id, note, value) => ledger.changePlanNote(id, note, value),
+    withdrawPlanNote: (id, note, value) => { ledger.withdrawPlanNote(id, note, value); },
+    resolvePlanNote: (id, note, value) => ledger.resolvePlanNote(id, note, value),
+    reopenPlanNote: (id, note, value) => ledger.reopenPlanNote(id, note, value),
+    sortPlanFinding: (id, finding, value) => ledger.sortPlanFinding(id, finding, value),
+    sortPlanResearch: (id, run, value) => ledger.sortPlanResearch(id, run, value),
+    addPlanPicture: (id, key, input, write) => ledger.addPlanPicture(id, key, input, write),
+    getPlanPicture: (id, key, version) => ledger.getPlanPicture(id, key, version),
+    getPlanMessageMedia: (id, messageId) => ledger.getPlanMessageMedia(id, messageId),
+    showPlanPictures: (id, value) => ledger.showPlanPictures(id, value),
   };
 }

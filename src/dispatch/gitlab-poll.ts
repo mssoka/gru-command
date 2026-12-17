@@ -179,7 +179,7 @@ function observationTuple(observation: {
   readonly iid: number;
   readonly state: string;
   readonly headSha: string;
-  readonly pipeline: { readonly id: number; readonly status: string } | null;
+  readonly pipeline: { readonly id: number; readonly status: string; readonly failureReason?: string | null; readonly failureReasons?: readonly string[] } | null;
   readonly mergeCommitSha: string | null;
   readonly mergeable: string;
   readonly conflictProof: string;
@@ -197,6 +197,8 @@ function observationTuple(observation: {
     observation.headSha,
     observation.pipeline?.id ?? null,
     observation.pipeline?.status ?? null,
+    observation.pipeline?.failureReason ?? null,
+    JSON.stringify(observation.pipeline?.failureReasons ?? []),
     observation.mergeCommitSha,
     observation.mergeable,
     observation.conflictProof,
@@ -219,7 +221,12 @@ function recordedTuple(event: EventRecord): readonly unknown[] | null {
     headSha: observation.headSha,
     pipeline: observation.headPipeline === null
       ? null
-      : { id: observation.headPipeline.id, status: observation.headPipeline.status },
+      : {
+          id: observation.headPipeline.id,
+          status: observation.headPipeline.status,
+          ...(observation.headPipeline.failureReason === undefined ? {} : { failureReason: observation.headPipeline.failureReason }),
+          ...(observation.headPipeline.failureReasons === undefined ? {} : { failureReasons: observation.headPipeline.failureReasons }),
+        },
     mergeCommitSha: observation.mergeCommitSha,
     mergeable: observation.mergeable,
     conflictProof: observation.conflictProof,
@@ -240,7 +247,12 @@ function readTuple(observed: GitLabMrObservedFacts): readonly unknown[] {
     headSha: observed.head_sha,
     pipeline: observed.head_pipeline === null
       ? null
-      : { id: observed.head_pipeline.id, status: observed.head_pipeline.status },
+      : {
+          id: observed.head_pipeline.id,
+          status: observed.head_pipeline.status,
+          ...(observed.head_pipeline.failure_reason == null ? {} : { failureReason: observed.head_pipeline.failure_reason }),
+          ...(observed.head_pipeline.failure_reasons === undefined ? {} : { failureReasons: observed.head_pipeline.failure_reasons }),
+        },
     mergeCommitSha: observed.merge_commit_sha,
     mergeable: observed.mergeable,
     conflictProof: observed.conflict_proof,
@@ -315,12 +327,21 @@ export class GitLabSignalPoll {
         facts: null,
       };
       reads += 1;
+      const previousObserved = this.ledger.latestJobEvent(lane.jobId, GITLAB_MR_OBSERVED_EVENT);
+      const priorPipeline = previousObserved === null ? null : readGitLabMrObservation(previousObserved.payload)?.headPipeline ?? null;
+      const priorReasons = priorPipeline !== null && priorPipeline.failureReasons !== undefined && priorPipeline.failureReasons.length > 0
+        ? { id: priorPipeline.id, status: priorPipeline.status, failureReasons: priorPipeline.failureReasons }
+        : null;
       const recorded = await recordGitLabMrRead({
         ledger: this.ledger,
         jobId: lane.jobId,
         roundId: null,
         prUrl: lane.url,
-        ...(this.deps !== undefined ? { deps: this.deps } : {}),
+        deps: {
+          ...(this.deps ?? {}),
+          pipelineFailureReasons: true,
+          ...(priorReasons === null ? {} : { previousPipelineFailureReasons: priorReasons }),
+        },
         origin: () => lane.origin,
         recordObservation: (facts) => {
           read.facts = facts;

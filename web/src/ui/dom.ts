@@ -16,3 +16,11 @@ export function mustGet<T extends HTMLElement>(id: string): T {
   if (node === null) throw new Error(`missing element #${id}`);
   return node as T;
 }
+
+/** A button that cannot be pressed now keeps the focus: it says so with
+ * `aria-disabled` (never `disabled`, which drops the focus to the page),
+ * and whoever runs it ignores a press while it is held. */
+export function holdButton(button: HTMLButtonElement, held: boolean): void {
+  if (held) button.setAttribute('aria-disabled', 'true');
+  else button.removeAttribute('aria-disabled');
+}

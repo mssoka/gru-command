@@ -9,6 +9,7 @@ import {
   evaluatePipelineEntry,
   pipelineBlockingReason,
   pipelineCorrectionVersion,
+  prerequisiteCyclePath,
   type PipelineCapacityView,
   type PipelineEntryRecord,
 } from '../src/ledger/pipeline.js';
@@ -112,6 +113,8 @@ describe('pipeline ledger — enqueue identity and immutability', () => {
     enqueue(ledger, 'pipe-a', { prerequisites: [{ id: 'pipe-c', milestone: 'admitted' }] });
     enqueue(ledger, 'pipe-b', { prerequisites: [{ id: 'pipe-a', milestone: 'admitted' }] });
     // pipe-c waiting for pipe-b would close a cycle (a → c, b → a, c → b).
+    // The check reads what the prerequisites reach, by id, not the queue.
+    const lists = vi.spyOn(ledger, 'listPipelineEntries');
     expect(() =>
       ledger.enqueuePipelineEntry({
         id: 'pipe-c',
@@ -130,6 +133,29 @@ describe('pipeline ledger — enqueue identity and immutability', () => {
         prerequisites: [{ id: 'pipe-self', milestone: 'admitted' }],
       }),
     ).toThrow(/cannot depend on itself/);
+    expect(lists).not.toHaveBeenCalled();
+    db.close();
+  });
+
+  it('walks each prerequisite once when it looks for a cycle, so a ladder of waits (a big plan\'s build order) is checked at once', () => {
+    const { db, ledger } = boot();
+    // Each rung waits on the 8 before it: the paths down the ladder grow
+    // about twofold per rung, its entries by one.
+    const rungs = 22;
+    for (let rung = 0; rung < rungs; rung += 1) {
+      const below = Array.from({ length: Math.min(rung, 8) }, (_, back) => ({ id: `rung-${rung - 1 - back}`, milestone: 'admitted' }));
+      enqueue(ledger, `rung-${rung}`, { prerequisites: below });
+    }
+    const byId = new Map(ledger.listPipelineEntries().map((entry) => [entry.id, entry] as const));
+    let reads = 0;
+    const counted = { get: (id: string): PipelineEntryRecord | undefined => ((reads += 1), byId.get(id)) };
+    const top = byId.get(`rung-${rungs - 1}`)!;
+    expect([prerequisiteCyclePath(top, counted), reads <= rungs]).toEqual([null, true]);
+    // A loop through the whole ladder is still found, with its path.
+    const looped = new Map(byId).set('rung-0', { ...byId.get('rung-0')!, prerequisites: [{ id: top.id, milestone: 'admitted' }] });
+    reads = 0;
+    const path = prerequisiteCyclePath(top, { get: (id) => ((reads += 1), looped.get(id)) });
+    expect([path?.[0], path?.at(-2), path?.at(-1), reads <= rungs]).toEqual([top.id, 'rung-0', top.id, true]);
     db.close();
   });
 });
@@ -352,6 +378,44 @@ describe('pipeline ledger — evaluation, order and projection', () => {
     expect(reasonOf('pipe-unmet')).toBe('waiting for pipe-dep to be delivered (now waiting)');
     expect(reasonOf('pipe-cyc-a')).toContain('dependency cycle');
     expect(reasonOf('pipe-cyc-a')).toContain('pipe-cyc-a');
+    db.close();
+  });
+
+  it('says in the owner\'s words what an entry waits on: the heist by its title, its id only where no title is known, while Gru keeps the ids', () => {
+    const { db, ledger } = boot();
+    const admitted = (id: string, title: string, path: readonly ('working' | 'in-review')[]): void => {
+      enqueue(ledger, id, { title });
+      ledger.claimPipelineEntry({ id, holder: 'silas' });
+      ledger.addJob({ id, repo: 'demo', title, briefing: `Briefing for ${id}` });
+      ledger.markPipelineAdmitted({ id, jobId: id });
+      for (const status of path) ledger.setJobStatus(id, status);
+    };
+    admitted('intake-b09a0551980e', 'Live updates', ['working']);
+    admitted('intake-e4cf9ef86fa2', 'Shared list', ['working', 'in-review']);
+    enqueue(ledger, 'pipe-offline', { title: 'Offline ticks', prerequisites: [{ id: 'intake-b09a0551980e', milestone: 'merged' }] });
+    enqueue(ledger, 'pipe-quick', { title: 'Quick add', prerequisites: [{ id: 'intake-e4cf9ef86fa2', milestone: 'merged' }] });
+    enqueue(ledger, 'pipe-ghostly', { title: 'Ghostly', prerequisites: [{ id: 'pipe-ghost', milestone: 'merged' }] });
+    enqueue(ledger, 'pipe-dead', { title: 'Dead end' });
+    ledger.cancelPipelineEntry({ id: 'pipe-dead', reason: 'withdrawn' });
+    enqueue(ledger, 'pipe-after-dead', { title: 'After the dead end', prerequisites: [{ id: 'pipe-dead', milestone: 'merged' }] });
+    enqueue(ledger, 'pipe-first', { title: 'First' });
+    enqueue(ledger, 'pipe-second', { title: 'Second', prerequisites: [{ id: 'pipe-first', milestone: 'admitted' }] });
+    enqueue(ledger, 'pipe-hold', { title: 'Held one', holdReason: 'owner deciding' });
+    const view = ledger.pipelineBoardView({ ...FULL_CAPACITY, available: 0 });
+    const said = (id: string): readonly [string | null, string | null | undefined] => {
+      const entry = view.entries.find((row) => row.id === id);
+      return [entry?.reason ?? null, entry?.words];
+    };
+    // The board says the heist; Gru's reason keeps the id it acts on.
+    expect(said('pipe-offline')).toEqual(['waiting for intake-b09a0551980e to be merged (now working)', 'waiting for Live updates to be merged (being built now)']);
+    expect(said('pipe-quick')).toEqual(['waiting for intake-e4cf9ef86fa2 to be merged (now in-review)', 'waiting for Shared list to be merged (in review now)']);
+    expect(said('pipe-ghostly')).toEqual(['waiting for pipe-ghost — not enqueued', 'waiting for pipe-ghost, which is not queued']);
+    expect(said('pipe-after-dead')).toEqual(['prerequisite pipe-dead cancelled', 'waiting for Dead end, which was cancelled']);
+    expect(said('pipe-second')).toEqual(['waiting for pipe-first to be admitted (now waiting)', 'waiting for First to start (queued)']);
+    // A hold may be Gru's or Silas's as well as the owner's: the board says
+    // "on hold". What names no entry reads the same in both.
+    expect(said('pipe-hold')).toEqual(['owner hold: owner deciding', 'on hold: owner deciding']);
+    expect(said('pipe-first')).toEqual(['waiting for a resident worker slot (0/4 busy)', 'waiting for a resident worker slot (0/4 busy)']);
     db.close();
   });
 

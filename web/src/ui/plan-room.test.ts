@@ -4,9 +4,16 @@ import {
   PlanClientError,
   type PlanAnswerJson,
   type PlanBlueprintJson,
+  type PlanBuildApprovedJson,
+  type PlanBuildJson,
   type PlanConversationJson,
   type PlanMessageAboutJson,
   type PlanMessageJson,
+  type PlanHelperRunJson,
+  type PlanNoteJson,
+  type PlanResearchRunJson,
+  type ResearchAboutJson,
+  type PlanNoteOnJson,
   type PlanQuestionJson,
   type PlanStreamEventJson,
   type PlanSummaryJson,
@@ -15,6 +22,11 @@ import {
   PLAN_STREAM_QUIET_MS,
   PlanClient,
 } from '../lib/plan-client.js';
+import type { BuildSummary, HeistState } from '../../../src/plans/build-status-types.js';
+import type { PlanBoardView } from '../lib/board-protocol.js';
+import { ownerPlanRows } from '../lib/owner-band.js';
+import { approvableNow } from '../lib/plan-waves.js';
+import { PANTRY_AGREED, exampleDocument } from '../../mock/plan-examples.js';
 import { PLANNER_NAME } from '../lib/plan-deck.js';
 import { BLUEPRINT_EMPTY_TEXT, type BlueprintView, type PlanBlueprintParts } from './plan-blueprint.js';
 import { mountPlanDeck, type PlanDeckOptions } from './plan-deck.js';
@@ -123,7 +135,7 @@ interface OpenStream {
   readonly fail: (error: unknown) => void;
 }
 
-function harness(options: { path?: string | null; mountDeck?: PlanDeckMount; stored?: string; reconnectDelaysMs?: readonly number[]; blueprintParts?: PlanBlueprintParts } = {}) {
+function harness(options: { path?: string | null; mountDeck?: PlanDeckMount; stored?: string; reconnectDelaysMs?: readonly number[]; blueprintParts?: PlanBlueprintParts; cardAsked?: string | null; deckAsked?: boolean } = {}) {
   const views = new Map<string, PlanViewJson>([
     [PLAN, {
       plan: { ...summary(PLAN, 'Pantry Pal'), blueprintRevision: 3 },
@@ -136,8 +148,10 @@ function harness(options: { path?: string | null; mountDeck?: PlanDeckMount; sto
         card('gone', 5, { status: 'withdrawn' }),
       ],
       marks: [],
+      notes: [],
+      unreadableNotes: 0, helpers: [], unreadableHelpers: 0, research: [], unreadableResearch: 0, researchSearch: true,
     }],
-    [OTHER, { plan: summary(OTHER, 'Invoice export'), blueprint: null, questions: [], marks: [] }],
+    [OTHER, { plan: summary(OTHER, 'Invoice export'), blueprint: null, questions: [], marks: [], notes: [], unreadableNotes: 0, helpers: [], unreadableHelpers: 0, research: [], unreadableResearch: 0, researchSearch: true }],
   ]);
   const conversations = new Map<string, PlanMessageJson[]>([
     [PLAN, [msg(1, 'owner', 'A pantry app <b>for us</b>'), msg(2, 'planner', 'Got it. **Two** questions.'), msg(3, 'notice', 'Margo stopped before she finished.')]],
@@ -159,7 +173,7 @@ function harness(options: { path?: string | null; mountDeck?: PlanDeckMount; sto
     list: vi.fn(async () => [summary(PLAN, 'Pantry Pal', 2), summary(OTHER, 'Invoice export')]),
     create: vi.fn(async (input: { name: string; repo?: string | null }) => {
       const id = 'plan-0000000000c3';
-      views.set(id, { plan: { ...summary(id, input.name), repo: input.repo ?? null }, blueprint: null, questions: [], marks: [] });
+      views.set(id, { plan: { ...summary(id, input.name), repo: input.repo ?? null }, blueprint: null, questions: [], marks: [], notes: [], unreadableNotes: 0, helpers: [], unreadableHelpers: 0, research: [], unreadableResearch: 0, researchSearch: true });
       conversations.set(id, []);
       return views.get(id)!.plan;
     }),
@@ -179,6 +193,13 @@ function harness(options: { path?: string | null; mountDeck?: PlanDeckMount; sto
       return { message, turn: { state: 'thinking' as const, partial: '' } };
     }),
     retry: vi.fn(async () => ({ state: 'queued' as const, partial: '' })),
+    mediaMessage: vi.fn(async (): Promise<Blob> => new Blob([new Uint8Array([1])], { type: 'image/png' })),
+    // The build view as a GC with no build plan to hand over sends it.
+    build: vi.fn(async (planId: string): Promise<PlanBuildJson> => ({
+      planId, revision: views.get(planId)?.blueprint?.revision ?? 0, shape: null, sha256: null, repo: null, holds: [], limits: [], heists: [], dropped: [],
+      blueprintFile: { path: '.gru-command/plans/plan.md', current: false }, approvals: [], mergedBy: 'owner', notesWaiting: [],
+    })),
+    approveBuild: vi.fn(async (): Promise<PlanBuildApprovedJson> => { throw new PlanClientError('build_not_ready', 'nothing to approve', 409); }),
     // Both record on the plan as the routes do, so a read after them sees it.
     answer: vi.fn(async (planId: string, key: string, input: { answer: PlanAnswerJson; note?: string | null; cardRevision: number }) =>
       record(planId, key, (question) => ({ ...question, status: 'answered', answer: input.answer, note: input.note ?? null, answeredBy: 'owner', answeredAt: 't' }))),
@@ -202,6 +223,70 @@ function harness(options: { path?: string | null; mountDeck?: PlanDeckMount; sto
       turnState = 'thinking';
       owed = 1;
       return { message, turn: { state: 'thinking' as const, partial: '' } };
+    }),
+    // Notes record on the plan as the routes do; only sending starts a turn.
+    addNote: vi.fn(async (planId: string, text: string, on: PlanNoteOnJson) => {
+      const view = views.get(planId)!;
+      const note: PlanNoteJson = { id: `N${view.notes.length + 1}`, from: 'owner', finding: null, research: null, text, on, status: 'draft', addedAt: 't', sent: null, closing: null, earlier: [] };
+      views.set(planId, { ...view, notes: [...view.notes, note] });
+      return note;
+    }),
+    changeNote: vi.fn(async (planId: string, id: string, text: string) => {
+      const view = views.get(planId)!;
+      views.set(planId, { ...view, notes: view.notes.map((note) => (note.id === id ? { ...note, text } : note)) });
+      return views.get(planId)!.notes.find((note) => note.id === id)!;
+    }),
+    withdrawNote: vi.fn(async (planId: string, id: string) => {
+      const view = views.get(planId)!;
+      views.set(planId, { ...view, notes: view.notes.filter((note) => note.id !== id) });
+    }),
+    reopenNote: vi.fn(async (planId: string, id: string) => {
+      const view = views.get(planId)!;
+      views.set(planId, { ...view, notes: view.notes.map((note) => (note.id === id && note.closing !== null ? { ...note, status: 'draft', closing: null, sent: null, earlier: [note.closing] } : note)) });
+      return views.get(planId)!.notes.find((note) => note.id === id)!;
+    }),
+    research: vi.fn(async (planId: string, question: string, about: ResearchAboutJson): Promise<PlanResearchRunJson> => {
+      const view = views.get(planId)!;
+      const run: PlanResearchRunJson = {
+        id: `Q${view.research.length + 1}`, revision: view.blueprint?.revision ?? 1, startedAt: 't', question, about,
+        search: view.researchSearch, state: 'waiting', detail: null, endedAt: null, pages: [], queries: [], result: null, sorted: null, running: true,
+      };
+      views.set(planId, { ...view, research: [...view.research, run] });
+      return run;
+    }),
+    stopResearch: vi.fn(async (planId: string, runId: string): Promise<PlanResearchRunJson> => {
+      const view = views.get(planId)!;
+      views.set(planId, { ...view, research: view.research.map((run) => (run.id === runId ? { ...run, state: 'stopped' as const, detail: null, endedAt: 't', running: false } : run)) });
+      return views.get(planId)!.research.find((run) => run.id === runId)!;
+    }),
+    sortResearch: vi.fn(async (planId: string, runId: string, how: 'note' | 'dropped') => {
+      const view = views.get(planId)!;
+      let note: PlanNoteJson | null = null;
+      const updated = view.research.map((run) => {
+        if (run.id !== runId) return run;
+        return { ...run, sorted: { how, note: how === 'note' ? `N${view.notes.length + 1}` : null, at: 't' } };
+      });
+      const run = updated.find((candidate) => candidate.id === runId)!;
+      if (how === 'note') {
+        note = {
+          id: `N${view.notes.length + 1}`, from: 'research', finding: null, research: { run: runId }, text: run.result?.answer ?? '',
+          on: { part: 'card', key: 'data-storage', quote: 'Question data-storage?', occurrence: null, revision: view.blueprint?.revision ?? 1 },
+          status: 'draft', addedAt: 't', sent: null, closing: null, earlier: [],
+        };
+        views.set(planId, { ...view, research: updated, notes: [...view.notes, note] });
+      } else views.set(planId, { ...view, research: updated });
+      return { run, note };
+    }),
+    sendNotes: vi.fn(async (planId: string) => {
+      const view = views.get(planId)!;
+      const tray = view.notes.filter((note) => note.status === 'draft');
+      const message: PlanMessageJson = { ...msg(nextId++, 'owner', tray.length === 1 ? 'Here is a note on the Blueprint.' : `Here are ${tray.length} notes on the Blueprint.`), planId, about: { kind: 'notes', notes: tray.map((note) => note.id), revision: 3 } };
+      conversations.get(planId)!.push(message);
+      const sent = { at: 't', messageId: message.id, revision: 3 };
+      views.set(planId, { ...view, notes: view.notes.map((note) => (note.status === 'draft' ? { ...note, status: 'sent', sent } : note)) });
+      turnState = 'thinking';
+      owed = 1;
+      return { message, notes: views.get(planId)!.notes.filter((note) => note.sent === sent), turn: { state: 'thinking' as const, partial: '' } };
     }),
     revisions: vi.fn(async (_planId: string) => [{ planId: PLAN, revision: 3, createdAt: 't', format: 1 as const, shape: null, chars: 60 }]),
     blueprint: vi.fn(async (planId: string, revision: number) => ({ ...views.get(planId)!.blueprint!, revision })),
@@ -242,6 +327,8 @@ function harness(options: { path?: string | null; mountDeck?: PlanDeckMount; sto
     onUnauthorized,
     reconnectDelaysMs: options.reconnectDelaysMs ?? [0],
     ...(options.blueprintParts === undefined ? {} : { blueprintParts: options.blueprintParts }),
+    ...(options.cardAsked === undefined ? {} : { cardAsked: options.cardAsked }),
+    ...(options.deckAsked === undefined ? {} : { deckAsked: options.deckAsked }),
   });
   const $ = <T extends HTMLElement = HTMLElement>(selector: string): T => root.querySelector<T>(selector) ?? pickerRoot.querySelector<T>(selector)!;
   const text = (selector: string): string => $(selector).textContent ?? '';
@@ -466,6 +553,30 @@ describe('the Plan room page', () => {
     await h.settle();
     expect(input.value).toBe('One more thing');
     expect(h.text('.plan-talk__status')).toBe('Not sent: this plan is archived');
+    // A non-JSON 502 is said in plain words, never its HTTP status.
+    h.client.say.mockRejectedValueOnce(new PlanClientError('plan_failed', 'The request failed (502).', 502));
+    h.$<HTMLFormElement>('#plan-compose').requestSubmit();
+    await h.settle();
+    expect(input.value).toBe('One more thing');
+    expect(h.text('.plan-talk__status')).toBe('Not sent: GC had a problem. Try again.');
+  });
+
+  it('shows the owner\'s picture bubble from GC\'s copy and says plainly when it cannot be shown', async () => {
+    vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:test/media');
+    vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined);
+    const h = harness();
+    h.conversations.get(PLAN)!.push({
+      ...msg(4, 'owner', 'Here it is.'),
+      media: { kind: 'picture', mediaType: 'image/png', bytes: 1, name: 'shelf.png', width: null, height: null, addedBy: 'owner', at: 't' },
+    });
+    await h.view.start();
+    await h.settle();
+    const bubble = [...h.root.querySelectorAll<HTMLElement>('#plan-log .plan-msg--owner')].at(-1)!;
+    const image = bubble.querySelector<HTMLImageElement>('.plan-msg__media img')!;
+    expect([image.alt, image.getAttribute('src')]).toEqual(['The picture you sent: shelf.png', 'blob:test/media']);
+    expect(h.client.mediaMessage).toHaveBeenCalledWith(PLAN, 4);
+    image.dispatchEvent(new Event('error'));
+    expect(bubble.querySelector('.plan-msg__media-gone')!.textContent).toBe('This picture could not be shown.');
   });
 
   it('leaves the Enter that confirms an input method\'s word to the input method', async () => {
@@ -1043,7 +1154,7 @@ describe('the page follows the plan shown, and only it', () => {
         }
         if (path.endsWith('/messages')) return json({ messages: [], turn: { state: 'idle', partial: '' }, owed: 0 });
         if (path === '/api/plans') return json({ plans: [summary(PLAN, 'Pantry Pal')] });
-        return json({ plan: summary(PLAN, 'Pantry Pal'), blueprint: null, questions: [], marks: [] });
+        return json({ plan: summary(PLAN, 'Pantry Pal'), blueprint: null, questions: [], marks: [], notes: [], unreadableNotes: 0, helpers: [], unreadableHelpers: 0, research: [], unreadableResearch: 0, researchSearch: true });
       }) as typeof fetch;
       const root = document.createElement('div');
       const pickerRoot = document.createElement('div');
@@ -1234,6 +1345,164 @@ describe('the deck on the Plan room page', () => {
     await h.view.show(OTHER);
     expect(h.text('#plan-sections')).toBe(BLUEPRINT_EMPTY_TEXT);
     expect(h.$('#plan-flow').hidden).toBe(true);
+  });
+
+  it('gives the Blueprint the build view it read, approves through the route and reads the plan again, refused or not, and keeps the last build view when a read of it fails', async () => {
+    const drawn: BlueprintView[] = [];
+    const sections = (mount: HTMLElement) => {
+      mount.append(document.createElement('p'));
+      return { update: (view: BlueprintView) => { drawn.push(view); }, dispose: vi.fn() };
+    };
+    const h = harness({ blueprintParts: { sections } });
+    const read: PlanBuildJson = {
+      planId: PLAN, revision: 3, shape: 'agreed', sha256: 'b'.repeat(64), repo: 'pantry-pal', holds: [], limits: [], heists: [], dropped: [],
+      blueprintFile: { path: '.gru-command/plans/pantry-pal-00000000.md', current: false }, approvals: [], mergedBy: 'owner', notesWaiting: [],
+    };
+    h.client.build.mockResolvedValue(read);
+    await h.view.start();
+    expect(h.client.build).toHaveBeenCalledWith(PLAN);
+    expect([drawn.at(-1)!.build, drawn.at(-1)!.turn]).toEqual([read, 'idle']);
+    const approved: PlanBuildApprovedJson = {
+      approval: { approvalId: 'v3-1', planId: PLAN, revision: 3, sha256: 'b'.repeat(64), selected: ['shared-list'], moved: [], cancelled: [], blueprintFile: true, repo: 'pantry-pal', after: null, approvedAt: 't' },
+      handedOver: [{ key: 'shared-list', title: 'Shared list', entryId: 'e1', state: 'queued' }],
+      cancelled: [], again: false, words: 'The build plan for Pantry Pal was approved on the Plan page: GC started 1 heist, 0 wait.',
+    };
+    h.client.approveBuild.mockResolvedValueOnce(approved);
+    let reads = h.client.view.mock.calls.length;
+    const input = { revision: 3, sha256: 'b'.repeat(64), selected: ['shared-list'], blueprintFile: true };
+    await expect(drawn.at(-1)!.actions.approveBuild!(input)).resolves.toEqual(approved);
+    expect(h.client.approveBuild).toHaveBeenCalledWith(PLAN, input);
+    expect(h.client.view.mock.calls.length).toBe(reads + 1);
+    reads = h.client.view.mock.calls.length;
+    h.client.approveBuild.mockRejectedValueOnce(new PlanClientError('build_stale', 'Margo wrote version 4 after version 3.', 409, { revision: 4, changes: [] }));
+    await expect(drawn.at(-1)!.actions.approveBuild!(input)).rejects.toMatchObject({ code: 'build_stale', details: { revision: 4 } });
+    expect(h.client.view.mock.calls.length).toBe(reads + 1);
+    // A read of the build view that fails leaves the last one on show.
+    h.client.build.mockRejectedValueOnce(new PlanClientError('plan_unreachable', 'GC did not answer'));
+    await drawn.at(-1)!.actions.keep('speed', 3);
+    expect(drawn.at(-1)!.build).toEqual(read);
+  });
+
+  it('gives the Blueprint\'s parts the owner\'s notes and their actions: the tray\'s writes read the plan again with no turn; sending the notes starts one, and its message says it carries them', async () => {
+    const drawn: BlueprintView[] = [];
+    const sections = vi.fn((mount: HTMLElement) => {
+      const line = Object.assign(document.createElement('p'), { className: 'part' });
+      mount.append(line);
+      return {
+        update: (view: BlueprintView) => {
+          drawn.push(view);
+          line.textContent = view.notes.map((note) => `${note.id} ${note.status}`).join(', ');
+        },
+        dispose: vi.fn(),
+      };
+    });
+    const h = harness({ blueprintParts: { sections } });
+    await h.view.start();
+    const { actions } = drawn.at(-1)!;
+    const on = { part: 'section', key: 'what', quote: null, occurrence: null, revision: 3 } as const;
+    let reads = h.client.view.mock.calls.length;
+    await actions.addNote('Make it two lists.', on);
+    await actions.addNote('Say who it is for.', { ...on, key: 'who' });
+    expect(h.client.addNote.mock.calls).toEqual([[PLAN, 'Make it two lists.', on], [PLAN, 'Say who it is for.', { ...on, key: 'who' }]]);
+    expect([h.client.view.mock.calls.length, h.text('#plan-sections')]).toEqual([reads + 2, 'N1 draft, N2 draft']);
+    await actions.changeNote('N1', 'Make it one list per shop.');
+    await actions.withdrawNote('N2');
+    expect([h.client.changeNote.mock.calls, h.client.withdrawNote.mock.calls]).toEqual([[[PLAN, 'N1', 'Make it one list per shop.']], [[PLAN, 'N2']]]);
+    expect([h.text('#plan-sections'), h.text('#plan-turn')]).toEqual(['N1 draft', 'ready']);
+    // Sending: the message shows with what it carries, and her turn is under way.
+    // The route's answer shows at once, before the plan is read again.
+    reads = h.client.view.mock.calls.length;
+    const reread = gate<PlanViewJson>();
+    h.client.view.mockImplementationOnce(() => reread.promise);
+    const sending = actions.sendNotes();
+    await h.settle();
+    expect(h.client.sendNotes).toHaveBeenCalledWith(PLAN);
+    expect([h.text('#plan-turn'), h.text('#plan-live'), h.client.view.mock.calls.length]).toEqual(['thinking', `${PLANNER_NAME} is thinking…`, reads + 1]);
+    expect(h.said().at(-1)).toBe('With your note on version 3 of the BlueprintHere is a note on the Blueprint.');
+    reread.open(h.views.get(PLAN)!);
+    await sending;
+    expect([h.text('#plan-sections'), h.text('#plan-turn')]).toEqual(['N1 sent', 'thinking']);
+    expect(h.said().filter((bubble) => bubble.includes('Here is a note'))).toHaveLength(1);
+    // A refused write rejects with its code after reading the plan again.
+    h.client.reopenNote.mockRejectedValueOnce(new PlanClientError('note_not_closed', 'note N1 is not closed', 409));
+    reads = h.client.view.mock.calls.length;
+    await expect(actions.reopenNote('N1')).rejects.toMatchObject({ code: 'note_not_closed' });
+    expect(h.client.view.mock.calls.length).toBe(reads + 1);
+    expect(h.client.say).not.toHaveBeenCalled();
+  });
+
+  it('says under Waiting on you how many notes wait to be sent, and leads to them; a sent note, an archived plan or none leaves it out', async () => {
+    const showNotes = vi.fn(() => true);
+    const sections = (mount: HTMLElement) => {
+      mount.append(Object.assign(document.createElement('p'), { textContent: 'sections' }));
+      return { update: vi.fn(), showNotes, dispose: vi.fn() };
+    };
+    const h = harness({ blueprintParts: { sections } });
+    const note = (id: string, status: 'draft' | 'sent'): PlanNoteJson => ({
+      id, from: 'owner', finding: null, research: null, text: 'Make it two lists.', on: { part: 'section', key: 'what', quote: null, occurrence: null, revision: 3 }, status, addedAt: 't',
+      sent: status === 'sent' ? { at: 't', messageId: 1, revision: 3 } : null, closing: null, earlier: [],
+    });
+    const notes = async (planId: string, list: readonly PlanNoteJson[], status: 'planning' | 'archived' = 'planning'): Promise<void> => {
+      const view = h.views.get(planId)!;
+      h.views.set(planId, { ...view, plan: { ...view.plan, status }, notes: [...list] });
+      h.stream().onEvent({ type: 'plan' });
+      await h.settle();
+    };
+    const row = () => h.$<HTMLButtonElement>('#plan-notes-waiting');
+    const side = () => [...h.$('#plan-side').children].filter((child) => !(child as HTMLElement).hidden).map((child) => child.id || child.className);
+    await h.view.start();
+    expect(row().hidden).toBe(true);
+    await notes(PLAN, [note('N1', 'draft'), note('N2', 'sent'), note('N3', 'draft')]);
+    expect([row().hidden, row().textContent]).toEqual([false, '2 notes to send' + 'In Your notes, under the Blueprint']);
+    // Under the cards that wait, the deck's button with them; the count is of what stands under it: three cards and the notes.
+    expect(side().slice(1, 5)).toEqual(['plan-pane__head', 'plan-waiting', 'plan-deck-open', 'plan-notes-waiting']);
+    expect(h.text('#plan-waiting-count')).toBe('4 for you');
+    row().click();
+    expect(showNotes).toHaveBeenCalledTimes(1);
+    await notes(PLAN, [note('N1', 'draft'), note('N2', 'sent')]);
+    expect(row().textContent).toBe('1 note to send' + 'In Your notes, under the Blueprint');
+    await notes(PLAN, [note('N2', 'sent')]);
+    expect(row().hidden).toBe(true);
+    // An archived plan sends nothing.
+    await notes(PLAN, [note('N1', 'draft')], 'archived');
+    expect(row().hidden).toBe(true);
+    // With no card waiting, the notes are what waits: "nothing is waiting" would say otherwise.
+    await h.view.show(OTHER);
+    expect(h.text('#plan-waiting')).toBe('Nothing is waiting on you.');
+    await notes(OTHER, [note('N1', 'draft')]);
+    expect([h.text('#plan-waiting'), row().hidden, row().textContent, h.text('#plan-waiting-count')]).toEqual(['', false, '1 note to send' + 'In Your notes, under the Blueprint', '1 for you']);
+  });
+
+  it('says under Waiting on you how many of a Challenge\'s findings wait to be sorted, and leads to the card; sorted, or on an archived plan, it goes', async () => {
+    const h = harness();
+    const finding = (id: string, sorted: boolean): PlanHelperRunJson['findings'][number] => ({
+      id, reader: 'skeptic', weight: 'look', says: `Finding ${id}.`, on: { part: 'section', key: 'what', quote: null, occurrence: null },
+      sorted: sorted ? { how: 'dropped', note: null, at: 't' } : null,
+    });
+    const helpers = async (list: readonly PlanHelperRunJson['findings'][number][], status: 'planning' | 'archived' = 'planning'): Promise<void> => {
+      const view = h.views.get(PLAN)!;
+      h.views.set(PLAN, {
+        ...view, plan: { ...view.plan, status },
+        helpers: [{ id: 'H1', kind: 'challenge', revision: 3, startedAt: 't', readers: [{ reader: 'skeptic', state: 'done', waits: null, detail: null, endedAt: 't' }], findings: [...list], running: false }],
+      });
+      h.stream().onEvent({ type: 'plan' });
+      await h.settle();
+    };
+    const row = () => h.$<HTMLButtonElement>('#plan-challenge-waiting');
+    const side = () => [...h.$('#plan-side').children].filter((child) => !(child as HTMLElement).hidden).map((child) => child.id || child.className);
+    await h.view.start();
+    expect(row().hidden).toBe(true);
+    await helpers([finding('F1', true), finding('F2', false), finding('F3', false), finding('F4', false)]);
+    expect([row().hidden, row().textContent]).toEqual([false, 'Challenge · 3 to sort' + 'One at a time, over the Blueprint']);
+    expect(side().slice(1, 5)).toEqual(['plan-pane__head', 'plan-waiting', 'plan-deck-open', 'plan-challenge-waiting']);
+    // Three cards and the Challenge's row: the count is of the rows, not of the findings.
+    expect(h.text('#plan-waiting-count')).toBe('4 for you');
+    row().click();
+    expect((document.activeElement as HTMLElement | null)?.dataset['finding']).toBe('F2');
+    await helpers([finding('F1', true)]);
+    expect([row().hidden, h.text('#plan-waiting-count')]).toEqual([true, '3 for you']);
+    await helpers([finding('F1', false)], 'archived');
+    expect(row().hidden).toBe(true);
   });
 
   it('keeps a Blueprint part\'s elements while its plan is shown: the focus and what the owner typed survive a read the plan\'s stream asks for', async () => {
@@ -1768,6 +2037,29 @@ describe('Plan room helpers', () => {
     expect(planIdFromPath(planPath('plan a/b'))).toBe('plan a/b');
   });
 
+  it('opens Research from a waiting card in the deck, shows the exact words and hints, and starts it with only the question', async () => {
+    const h = harness({ mountDeck: mountPlanDeck });
+    await h.view.start();
+    h.$<HTMLButtonElement>('#plan-deck-open').click();
+    const layer = h.$('#plan-deck-layer');
+    const research = [...layer.querySelectorAll<HTMLButtonElement>('button')].find((button) => button.textContent === 'Research this');
+    expect(research).toBeDefined();
+    research!.click();
+    await h.settle();
+    expect(layer.hidden).toBe(true);
+    expect(h.$('.plan-research__ask')).not.toBeNull();
+    const input = h.$<HTMLInputElement>('.plan-research__input');
+    expect(input.value).toBe('Question data-storage?');
+    input.value = 'What does Pantry Pal cost for priya@example.com?';
+    input.dispatchEvent(new Event('input'));
+    expect(h.text('.plan-research__hints')).toContain('Pantry Pal');
+    expect(h.text('.plan-research__hints')).toContain('priya@example.com');
+    [...h.root.querySelectorAll<HTMLButtonElement>('button')].find((button) => button.textContent === 'Start')!.click();
+    await h.settle();
+    expect(h.client.research).toHaveBeenCalledWith(PLAN, 'What does Pantry Pal cost for priya@example.com?', { kind: 'card', key: 'data-storage', question: 'Question data-storage?' });
+    expect(h.text('.plan-research__chip')).toBe('Research waits for its turn behind Perkins\'s reviews');
+  });
+
   it('orders the waiting cards: unparked as asked, then parked, the longest parked first', () => {
     const cards = [
       card('c', 3, { parkedAt: '2026-12-15T12:00:00.000Z' }),
@@ -1777,5 +2069,332 @@ describe('Plan room helpers', () => {
       card('e', 5, { status: 'answered' }),
     ];
     expect(waitingQuestions(cards).map((question) => question.key)).toEqual(['a', 'b', 'd', 'c']);
+  });
+});
+
+describe('the build in the Plan room', () => {
+  const agreed = exampleDocument(PANTRY_AGREED);
+  const KEYS = agreed.build!.heists.map((heist) => heist.key);
+  /** GC's build view of version 3 of Pantry Pal, every heist handed over,
+   * standing as `states` says (queued otherwise). */
+  const buildRead = (states: Readonly<Record<string, HeistState>> = {}, planId = PLAN, approvable: boolean | undefined = false): PlanBuildJson => {
+    const heists = KEYS.map((key) => {
+      const state = states[key] ?? 'queued';
+      return {
+        key, state, requirements: [], steps: [], words: state, waitingOn: [], reason: state === 'failed' ? 'it ended without a pull request to merge' : null,
+        heldBy: null, jobId: `job-${key}`, prUrl: state === 'ready-to-merge' ? `https://example.com/pantry-pal/pull/${key}` : null, revision: 3, changed: null,
+      };
+    });
+    const count = (state: HeistState): number => heists.filter((heist) => heist.state === state).length;
+    return {
+      planId, revision: 3, shape: 'agreed', sha256: 'b'.repeat(64), repo: 'pantry-pal', holds: [], limits: [],
+      heists: KEYS.map((key) => ({ key, title: agreed.build!.heists.find((heist) => heist.key === key)!.title, handover: states[key] === 'failed' ? 'failed' as const : 'handed-over' as const, entry: { id: `e-${key}`, state: 'admitted', job: states[key] === 'merged' ? 'merged' : null }, base: null, changes: [], moves: [] })),
+      dropped: [], blueprintFile: { path: '.gru-command/plans/pantry-pal-00000000.md', current: true },
+      approvals: [{ approvalId: 'v3-1', planId, revision: 3, sha256: 'b'.repeat(64), selected: KEYS, moved: [], cancelled: [], blueprintFile: true, repo: 'pantry-pal', after: null, approvedAt: 't' }],
+      status: { heists, requirements: [], steps: [], summary: { total: 5, merged: count('merged'), ready: count('ready-to-merge'), failed: count('failed'), held: count('held'), started: true, unreadable: false, ...(approvable === undefined ? {} : { approvable }) }, lines: [] },
+      mergedBy: 'owner', notesWaiting: [],
+    };
+  };
+  const withAgreed = (h: ReturnType<typeof harness>): void => {
+    const view = h.views.get(PLAN)!;
+    h.views.set(PLAN, { ...view, plan: { ...view.plan, blueprintRevision: 3, repo: 'pantry-pal' }, blueprint: { planId: PLAN, revision: 3, createdAt: 't', format: 2, document: agreed } });
+  };
+  const drawing = () => {
+    const drawn: BlueprintView[] = [];
+    const sections = (mount: HTMLElement) => {
+      mount.append(document.createElement('p'));
+      return { update: (view: BlueprintView) => { drawn.push(view); }, dispose: vi.fn() };
+    };
+    return { drawn, parts: { sections } };
+  };
+
+  it('puts what the build waits on under "Waiting on you", each row leading to it, and says where it stands as the cards do', async () => {
+    const h = harness();
+    withAgreed(h);
+    const states = { 'shared-list': 'merged', 'barcode-scanning': 'ready-to-merge', 'live-updates': 'failed' } as const;
+    h.client.build.mockResolvedValue(buildRead(states, PLAN, true));
+    await h.view.start();
+    const rows = [...h.root.querySelectorAll<HTMLElement>('#plan-waiting .plan-q--build')];
+    expect(rows.map((row) => row.textContent)).toEqual([
+      'The build plan of version 3 is ready for you to approve.Go to Approve',
+      'Merge Barcode scanning.Its pull request ↗',
+      'Live updates stopped.Look at it',
+    ]);
+    expect(rows[1]!.querySelector<HTMLAnchorElement>('a')!.href).toBe('https://example.com/pantry-pal/pull/barcode-scanning');
+    expect(h.text('#plan-waiting-count')).toBe('6 for you');
+    // A ready row is green, as on the heist's card; coral is for stopped.
+    expect(rows.map((row) => row.className.split(' ').filter((name) => name.startsWith('plan-q--')).sort())).toEqual([
+      ['plan-q--build', 'plan-q--ready'],
+      ['plan-q--build', 'plan-q--ready'],
+      ['plan-q--build', 'plan-q--stopped'],
+    ]);
+    // Each row leads to its place in the build plan.
+    rows[0]!.querySelector<HTMLElement>('button')!.click();
+    expect((document.activeElement as HTMLElement).textContent).toBe('Approve');
+    rows[2]!.querySelector<HTMLElement>('button')!.click();
+    expect(h.text('#plan-waves-panel .plan-waves__p-title')).toBe('Live updates');
+    // The server says there is nothing to approve (a stopped heist asks for
+    // no approval): no Approve row, and the strip says how the build goes.
+    for (const approvable of [false, undefined] as const) {
+      h.client.build.mockResolvedValue(buildRead(states, PLAN, approvable));
+      h.stream().onEvent({ type: 'plan' });
+      await h.settle();
+      expect([...h.root.querySelectorAll<HTMLElement>('#plan-waiting .plan-q--build')].map((row) => row.textContent), String(approvable)).toEqual([
+        'Merge Barcode scanning.Its pull request ↗',
+        'Live updates stopped.Look at it',
+      ]);
+      expect(h.text('#plan-waiting-count')).toBe('5 for you');
+      const step = h.$('#plan-stage [data-step="build"]');
+      expect([step.dataset['state'], step.querySelector('.plan-stage__chip')?.textContent]).toEqual(['going', '1 of 5 merged']);
+    }
+    // All merged: nothing waits, and the strip says so.
+    h.client.build.mockResolvedValue(buildRead(Object.fromEntries(KEYS.map((key) => [key, 'merged' as const]))));
+    h.stream().onEvent({ type: 'plan' });
+    await h.settle();
+    expect(h.root.querySelectorAll('#plan-waiting .plan-q--build')).toHaveLength(0);
+    expect(h.$('#plan-stage [data-step="build"] .plan-stage__chip').textContent).toBe('all 5 merged');
+  });
+
+  it('says ready in Waiting on you, Where this stands and FOR YOU by one shared answer over the states of a build', async () => {
+    const h = harness();
+    withAgreed(h);
+    const base = h.views.get(PLAN)!;
+    h.views.set(PLAN, { ...base, questions: [] });
+    const view = h.views.get(PLAN)!;
+    if (view.blueprint?.format !== 2) throw new Error('expected an agreed document');
+    const doc = view.blueprint.document as typeof agreed;
+    await h.view.start();
+    const handoverWords = ['new', 'handed-over', 'changed', 'started', 'failed'] as const;
+    const attempt = async (handovers: Readonly<Record<string, typeof handoverWords[number]>>, options: {
+      readonly repo?: string | null; readonly holds?: readonly { readonly key: string; readonly reason: 'waiting' | 'newer'; readonly steps: readonly { readonly id: string; readonly title: string }[]; readonly wholePlan: boolean; readonly heists: readonly string[] }[];
+      readonly limits?: readonly { readonly kind: 'answers' | 'plan' | 'heist' | 'blueprint' | 'approval'; readonly heists: readonly string[]; readonly words: string }[];
+      readonly dropped?: readonly { readonly key: string; readonly title: string; readonly entryId: string; readonly started: boolean; readonly moves: readonly string[]; readonly sameWork: readonly string[]; readonly takeOut: boolean }[];
+    } = {}): Promise<void> => {
+      const repo = options.repo === undefined ? 'pantry-pal' : options.repo;
+      const holds = options.holds ?? [];
+      const limits = options.limits ?? [];
+      const dropped = options.dropped ?? [];
+      const heists = doc.build!.heists.map((heist) => {
+        const handover = handovers[heist.key] ?? 'handed-over';
+        return { key: heist.key, title: heist.title, handover, entry: handover === 'new' ? null : { id: `e-${heist.key}`, state: 'admitted' as const, job: null }, base: null, changes: [], moves: [] };
+      });
+      const approvals = [{ approvalId: 'v3-1', planId: PLAN, revision: 3, sha256: 'b'.repeat(64), selected: KEYS, moved: [], cancelled: [], blueprintFile: true, repo: 'pantry-pal', after: null, approvedAt: 't' }];
+      const viewFacts = { heists, dropped, holds, limits, approvals };
+      const expected = approvableNow(doc, { ...viewFacts, repo });
+      const read = buildRead({}, PLAN, expected);
+      const summary: BuildSummary = { ...read.status!.summary, started: true, approvable: expected };
+      const build: PlanBuildJson = {
+        ...read, repo, holds, limits, dropped,
+        heists: heists.map((heist) => ({ key: heist.key, title: heist.title, handover: heist.handover as never, entry: heist.entry, base: null, changes: [], moves: [] })),
+        approvals, status: { ...read.status!, summary },
+      };
+      h.client.build.mockResolvedValue(build);
+      h.stream().onEvent({ type: 'plan' });
+      await h.settle();
+      const readyRow = h.root.querySelector('#plan-waiting .plan-q--build[data-build="approve"]') !== null;
+      const stage = h.$('#plan-stage [data-step="build"] .plan-stage__chip').textContent;
+      const boardPlan: PlanBoardView = { id: PLAN, name: 'Pantry Pal', blueprintRevision: 3, shape: 'agreed', openQuestions: 0, oldestWaitingAt: null, updatedAt: 't', build: summary };
+      const boardRow = ownerPlanRows([boardPlan]).some((row) => row.reason === 'build');
+      const where = JSON.stringify({ handovers, repo, holds, limits, dropped, expected });
+      expect([readyRow, boardRow, stage === 'ready for you'], where).toEqual([expected, expected, expected]);
+    };
+    // Every pair of handovers for two heists, with and without a repository.
+    for (const first of handoverWords) {
+      for (const second of handoverWords) {
+        for (const repo of ['pantry-pal', null] as const) {
+          await attempt({ 'shared-list': first, 'barcode-scanning': second }, { repo });
+        }
+      }
+    }
+    const allDone = Object.fromEntries(KEYS.map((key) => [key, 'handed-over' as const]));
+    await attempt(allDone); // nothing left to approve
+    await attempt({ ...allDone, 'shared-list': 'failed' }); // one heist stopped
+    await attempt({ ...allDone, 'shared-list': 'failed' }, { repo: null }); // no repository
+    const held = { key: 'data-storage', reason: 'waiting' as const, steps: [], wholePlan: true, heists: KEYS };
+    await attempt(allDone, { holds: [held] }); // the whole plan held
+    await attempt({}, { holds: [held] });
+    await attempt({}, { limits: [{ kind: 'plan', heists: KEYS, words: 'The plan is too long.' }] });
+    await attempt(allDone, { dropped: [{ key: 'sync', title: 'Sync', entryId: 'e9', started: false, moves: [], sameWork: [], takeOut: false }] });
+    await attempt(allDone, { dropped: [{ key: 'sync', title: 'Sync', entryId: 'e9', started: true, moves: [], sameWork: [], takeOut: false }] });
+  });
+
+  it('calls no one to the copy of the Blueprint when it is all that is left: the build plan offers it quietly', async () => {
+    const h = harness();
+    withAgreed(h);
+    const read = buildRead();
+    h.client.build.mockResolvedValue({ ...read, blueprintFile: { ...read.blueprintFile, current: false } });
+    await h.view.start();
+    expect(h.root.querySelectorAll('#plan-waiting .plan-q--build')).toHaveLength(0);
+    expect(h.$('#plan-stage [data-step="build"] .plan-stage__chip').textContent).toBe('0 of 5 merged');
+  });
+
+  it('draws only the shown plan\'s build, never one kept from another plan', async () => {
+    const { drawn, parts } = drawing();
+    const h = harness({ blueprintParts: parts });
+    withAgreed(h);
+    // A build view that is not the shown plan's is not drawn.
+    h.client.build.mockResolvedValueOnce(buildRead({}, OTHER));
+    await h.view.start();
+    expect(drawn.at(-1)!.build).toBeNull();
+    expect(h.root.querySelectorAll('#plan-waiting .plan-q--build')).toHaveLength(0);
+    // Read, then away and back with a read of it that fails: not the one from before.
+    h.client.build.mockResolvedValueOnce(buildRead());
+    h.stream().onEvent({ type: 'plan' });
+    await h.settle();
+    expect(drawn.at(-1)!.build?.planId).toBe(PLAN);
+    h.client.build.mockRejectedValueOnce(new PlanClientError('plan_unreachable', 'GC did not answer'));
+    await h.view.show(OTHER);
+    h.client.build.mockRejectedValueOnce(new PlanClientError('plan_unreachable', 'GC did not answer'));
+    await h.view.show(PLAN);
+    expect([drawn.at(-1)!.build, drawn.at(-1)!.buildError]).toEqual([null, 'GC did not answer. Check the connection and try again.']);
+  });
+
+  it('says a 500 fallback for GET /build in plain words, with no status code', async () => {
+    const { drawn, parts } = drawing();
+    const h = harness({ blueprintParts: parts });
+    withAgreed(h);
+    h.client.build.mockRejectedValueOnce(new PlanClientError('plan_failed', 'The request failed (500).', 500));
+    await h.view.start();
+    expect(drawn.at(-1)!.buildError).toBe('GC did not answer. Check the connection and try again.');
+  });
+
+  it('shows the plan when only its build could not be read, says so, and reads it again on Try again', async () => {
+    const { drawn, parts } = drawing();
+    const h = harness({ blueprintParts: parts });
+    withAgreed(h);
+    h.client.build.mockRejectedValueOnce(new PlanClientError('plan_failed', 'GC could not read the build ledger.', 500));
+    await h.view.start();
+    expect([h.text('#plan-turn'), drawn.at(-1)!.blueprint?.revision, drawn.at(-1)!.buildError]).toEqual(['ready', 3, 'GC had a problem. Try again.']);
+    h.client.build.mockResolvedValueOnce(buildRead());
+    const reads = h.client.build.mock.calls.length;
+    drawn.at(-1)!.actions.readBuildAgain!();
+    await h.settle();
+    expect(h.client.build.mock.calls.length).toBe(reads + 1);
+    expect([drawn.at(-1)!.build?.planId, drawn.at(-1)!.buildError]).toEqual([PLAN, null]);
+  });
+
+  it('tells the build plan when Margo is working, so Approve waits for her', async () => {
+    const { drawn, parts } = drawing();
+    const h = harness({ blueprintParts: parts });
+    h.client.messages.mockResolvedValueOnce({ messages: [], turn: { state: 'thinking', partial: '' }, owed: 0 });
+    await h.view.start();
+    expect(drawn.at(-1)!.turn).toBe('thinking');
+  });
+});
+
+describe('the Plan room page: a conflict answer is being written', () => {
+  it('says Margo is writing version N+1 from the owner\'s answer until the version lands', async () => {
+    const h = harness();
+    const view = h.views.get(PLAN)!;
+    const conflict: PlanViewQuestionJson = {
+      ...card('conflict-requirement-r3-abc', 6, {
+        status: 'answered', answeredBy: 'owner', answeredAt: 't',
+        answer: { kind: 'change', text: 'Type it instead; scanning can wait.' }, note: 'Keep it simple.',
+        changedSinceBlueprint: true,
+      }),
+      card: {
+        kind: 'conflict',
+        question: 'The plan and the work disagree about R3',
+        context: "Quick add's minion found that the plan can't be built as it says here.",
+        tag: null,
+        options: [{ id: 'leave', label: 'Leave the plan as it is', consequence: "If it can't be built as written, Quick add stops and is not merged." }],
+        recommendedOption: null,
+        recommendation: null,
+        keep: null,
+        conflict: { part: 'requirement-R3', label: 'R3', revision: 3, planSays: 'R3: Adding takes a scan.', ifNothing: 'Quick add stays stopped.', turnedOut: null, buildable: null },
+      },
+    };
+    h.views.set(PLAN, { ...view, questions: [...view.questions, conflict] });
+    await h.view.start();
+    expect(h.text('#plan-live')).toContain('Margo is writing version 4 from your answer.');
+    // Once the new version knows the answer, the line goes.
+    h.views.set(PLAN, { ...view, blueprint: { ...view.blueprint!, revision: 4 }, questions: [...view.questions, { ...conflict, changedSinceBlueprint: false }] });
+    h.stream().onEvent({ type: 'plan' });
+    await h.settle();
+    expect(h.$('#plan-live').hidden).toBe(true);
+  });
+});
+
+
+describe('the Plan page: conflicts waiting for a place, and an unknown ?card=', () => {
+  it('says how many reports wait for a free place in the order reported', async () => {
+    const h = harness();
+    const view = h.views.get(PLAN)!;
+    h.views.set(PLAN, { ...view, waitingConflicts: [
+      { key: 'conflict-r5', part: 'requirement-R5', label: 'R5', askedAt: 't1' },
+      { key: 'conflict-r6', part: 'requirement-R6', label: 'R6', askedAt: 't2' },
+    ] });
+    await h.view.start();
+    expect(h.text('.plan-side__conflicts-waiting')).toBe('2 reports wait for a free place in the order reported.');
+  });
+
+  it('leaves the deck closed and says plainly when ?card= names no card here', async () => {
+    const deck = deckDouble();
+    const h = harness({ mountDeck: deck.mount, cardAsked: 'no-such-key' });
+    await h.view.start();
+    expect(deck.mounts).toHaveLength(0);
+    expect(h.text('.plan-room__notice')).toContain('That card is not here on this plan.');
+    expect(h.$('#plan-deck-layer').hidden).toBe(true);
+    // The stream's first event does not wipe the line the first read left.
+    h.stream().onEvent({ type: 'turn', state: 'idle', partial: '' });
+    await h.settle();
+    expect(h.text('.plan-room__notice')).toContain('That card is not here on this plan.');
+    expect(h.$('.plan-room__notice').hidden).toBe(false);
+  });
+});
+
+
+describe('the Plan page card: the part in its place', () => {
+  it('links a conflict card to its requirement on the Blueprint and to its step in How it works', async () => {
+    const shown: string[] = [];
+    const sections = (mount: HTMLElement) => ({
+      update: () => { mount.textContent = 'sections'; },
+      showRequirement: (id: string) => { shown.push(`requirement:${id}`); return true; },
+      dispose: () => undefined,
+    });
+    const flow = (mount: HTMLElement) => ({
+      update: () => { mount.textContent = 'flow'; },
+      showStep: (id: string) => { shown.push(`step:${id}`); return true; },
+      dispose: () => undefined,
+    });
+    const h = harness({ blueprintParts: { sections, flow } });
+    const doc = {
+      shape: 'drafting', sections: { what: 'What', who: 'Who', done: 'Done', scope: 'Scope' },
+      requirements: [{ id: 'R3', text: 'Adding takes a scan or a few typed letters.', dropped: false }],
+      assumptions: [], ideas: [],
+      flow: {
+        lanes: [{ id: 'you', name: 'You' }],
+        steps: [
+          { id: 'start', lane: 'you', kind: 'start', title: 'Start', what: null, icon: null, next: 'add', branches: [], behind: false, unsure: null, decidedBy: [], requirements: [] },
+          { id: 'add', lane: 'you', kind: 'step', title: 'You add oat milk', sub: null, what: 'You add it.', icon: 'barcode', next: 'end', branches: [], behind: false, unsure: null, decidedBy: [], requirements: ['R3'] },
+          { id: 'end', lane: 'you', kind: 'end', title: 'Done', what: null, icon: 'done', next: null, branches: [], behind: false, unsure: null, decidedBy: [], requirements: [] },
+        ],
+      },
+      build: null,
+    };
+    const conflictCard: PlanViewQuestionJson = {
+      ...card('conflict-step-add', 6, { changedSinceBlueprint: false }),
+      card: {
+        kind: 'conflict',
+        question: 'The plan and the work disagree about the step “You add oat milk”',
+        context: "Quick add's minion found that the plan can't be built as it says here.",
+        tag: null,
+        options: [{ id: 'leave', label: 'Leave the plan as it is', consequence: "If it can't be built as written, Quick add stops and is not merged." }],
+        recommendedOption: null, recommendation: null, keep: null,
+        conflict: { part: 'step-add', label: 'the step “You add oat milk”', revision: 3, planSays: 'You add it.', ifNothing: 'Quick add stays stopped.', turnedOut: null, buildable: null },
+      },
+    };
+    const view = h.views.get(PLAN)!;
+    h.views.set(PLAN, {
+      ...view,
+      blueprint: { planId: PLAN, revision: 3, createdAt: 't', format: 2, document: doc as never },
+      questions: [conflictCard],
+    });
+    await h.view.start();
+    const links = [...h.root.querySelectorAll<HTMLButtonElement>('.plan-q__part-link')];
+    expect(links.map((link) => link.textContent)).toEqual(['See R3 on the Blueprint', 'See the step “You add oat milk” in How it works']);
+    links[0]!.click();
+    links[1]!.click();
+    expect(shown).toEqual(['requirement:R3', 'step:add']);
   });
 });

@@ -131,17 +131,41 @@ describe('prune-stale-dist', () => {
     // dist/plans/server.js, #693), then the planner's turns
     // (dist/plans/planner.js), then the Blueprint document
     // (dist/plans/blueprint-doc.js). Then what the machine was doing around
-    // an event-loop stall (dist/supervision/stall-context.js, #705), and a
-    // lane's wait for its reviews and CI (dist/dispatch/review-wait.js, #704).
-    // Automatic merging of low-risk pull requests (dist/dispatch/auto-merge.js
-    // and its classifier dist/dispatch/low-risk.js, #702). Then merging code
-    // Perkins passed in a "reviewed" repository: its classifier
+    // an event-loop stall (dist/supervision/stall-context.js, #705), a
+    // lane's wait for its reviews and CI (dist/dispatch/review-wait.js, #704),
+    // and the build plan's waves, words and holds (dist/plans/build-plan.js,
+    // #693), then the owner's approval of a build: each heist's slice of the
+    // plan and the hand-off to intake (dist/plans/build-slice.js,
+    // dist/plans/build-handoff.js, #693), and the shape of a heist's status
+    // the build view gives (dist/plans/build-status-types.js, #693); the
+    // rules the route and the Plan page share (dist/plans/build-rules.js,
+    // #693); and that status read from the records
+    // (dist/plans/build-status.js, dist/plans/build-status-reader.js, #693).
+    // Then the owner's notes on the Blueprint (dist/plans/notes.js, #693),
+    // the running process's managed repositories (dist/repos/registry.js,
+    // #693), GC's one write to managed_repos
+    // (dist/config-managed-repos.js, #693), a plan's new repository
+    // (dist/plans/new-repo.js, #693), and a heist's report that its plan
+    // can't be built as written (dist/plans/plan-conflict.js, #693 phase 6),
+    // Margo's reading of it (dist/plans/conflict-reader.js) and the resume
+    // directive (dist/plans/conflict-resume.js). And automatic merging of
+    // low-risk pull requests (dist/dispatch/auto-merge.js and its classifier
+    // dist/dispatch/low-risk.js, #702). Then merging code Perkins passed in
+    // a "reviewed" repository: its classifier
     // (dist/dispatch/reviewed-change.js) and its stops, Undo and main-branch
-    // watch (dist/dispatch/reviewed-merge.js, #712).
+    // watch (dist/dispatch/reviewed-merge.js, #712). Then Challenge's runs
+    // and findings (dist/plans/challenge.js) and its readers
+    // (dist/plans/helpers.js, #693); and the Plan room's pictures: Margo's
+    // drawings, read and written by GC (dist/plans/drawing.js, its type
+    // widths dist/plans/drawing-type.js), what a plan holds
+    // (dist/plans/pictures.js) and where its files are kept
+    // (dist/plans/picture-store.js, #693). Then Research's page reader
+    // (dist/plans/fetch-page.js) and Research's rules and checks
+    // (dist/plans/research.js, #693).
     expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.has('dist/dispatch/gitlab-delivered-pr.js')).toBe(true);
-    expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.size).toBe(5342);
+    expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.size).toBe(5364);
     expect(createHash('sha256').update(`${[...PUBLIC_REVIEW_EXECUTABLE_PATHS].sort().join('\n')}\n`).digest('hex'))
-      .toBe('c28432ef1decbfdbeeefc4927a27e847aa141148c8ff15202050e83f990d5291');
+      .toBe('a55d73501689ab3215eb875a3de26fc699ceae5a82f720416d1a8eeeaa943616');
     const root = fixtureRoot();
     touch(root, 'src/worktrees/handoff.ts'); touch(root, 'dist/worktrees/handoff.js');
     touch(root, 'src/dispatch/gitlab-conflict.ts'); touch(root, 'dist/dispatch/gitlab-conflict.js');

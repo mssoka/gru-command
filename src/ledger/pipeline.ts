@@ -130,6 +130,10 @@ export interface PipelineEntryRecord {
   readonly updatedAt: string;
 }
 
+/** What a status projection reads of an entry, many at a time: its state
+ * and why it waits, never its briefing (src/plans/build-status.ts). */
+export type PipelineEntryStatus = Pick<PipelineEntryRecord, 'id' | 'state' | 'holdReason' | 'failureReason' | 'deferReason' | 'prerequisites' | 'jobId'>;
+
 /** The board projection of one active entry (no briefing — list
  * projections never leak private briefings). */
 export interface PipelineEntryBoardView {
@@ -139,7 +143,12 @@ export interface PipelineEntryBoardView {
   readonly priority: number;
   readonly enqueueSeq: number;
   readonly state: 'waiting' | 'ready' | 'admitting' | 'failed';
+  /** Why it waits, with ids: what Gru reads and acts on. */
   readonly reason: string | null;
+  /** The same in the owner's words, for the board: the heist it waits on by
+   * its title, never a machine id where a title is known
+   * (`pipelineWaitWords`); `reason` itself where it names no entry. */
+  readonly words: string | null;
   /** The attached dispatch correction (#640): hash, size and approval only. */
   readonly correction: PipelineCorrectionSummary | null;
   readonly queuedAt: string;
@@ -362,43 +371,114 @@ export interface PipelineEvaluation {
   readonly reason: string | null;
 }
 
-/** An entry's wait reason that is INDEPENDENT of capacity: hold, a recorded
+/** Why an entry waits, INDEPENDENT of capacity, as facts: hold, a recorded
  * briefing-review deferral, cycle, prerequisite state/milestone, exclusive
- * scope — in that order. Null = executable now (capacity permitting). */
+ * scope — in that order. Said in two ways from the same facts: with ids
+ * for Gru and the dispatcher (`pipelineBlockingReason`), and with the
+ * heists' titles for the owner (`pipelineWaitWords`). */
+type BlockingCause =
+  | { readonly kind: 'hold' | 'defer'; readonly reason: string }
+  | { readonly kind: 'cycle'; readonly path: readonly string[] }
+  | { readonly kind: 'missing'; readonly id: string }
+  | { readonly kind: 'cancelled' | 'failed'; readonly dependency: PipelineEntryRecord }
+  | { readonly kind: 'unmet'; readonly prerequisite: PipelinePrerequisite; readonly dependency: PipelineEntryRecord; readonly status: JobStatus | null }
+  | { readonly kind: 'scope'; readonly scope: string; readonly holderId: string; readonly holder: PipelineEntryRecord | undefined };
+
+function blockingCause(entry: PipelineEntryRecord, ctx: PipelineEvaluationContext): BlockingCause | null {
+  if (entry.holdReason !== null && entry.holdReason !== '') return { kind: 'hold', reason: entry.holdReason };
+  if (entry.deferReason !== null && entry.deferReason !== '') return { kind: 'defer', reason: entry.deferReason };
+  const byId = new Map(ctx.entries.map((candidate) => [candidate.id, candidate] as const));
+  const cycle = prerequisiteCyclePath(entry, byId);
+  if (cycle !== null) return { kind: 'cycle', path: cycle };
+  for (const prerequisite of entry.prerequisites) {
+    const dependency = byId.get(prerequisite.id);
+    if (dependency === undefined) return { kind: 'missing', id: prerequisite.id };
+    if (dependency.state === 'cancelled' || dependency.state === 'failed') return { kind: dependency.state, dependency };
+    if (!milestoneReached(prerequisite, dependency, ctx)) return { kind: 'unmet', prerequisite, dependency, status: jobStatusOf(dependency, ctx) };
+  }
+  const scopeHold = conflictingScopeHolder(entry, ctx.entries, ctx.jobStatusOf);
+  if (scopeHold !== null) return { kind: 'scope', scope: scopeHold.scope, holderId: scopeHold.id, holder: byId.get(scopeHold.id) };
+  return null;
+}
+
+/** An entry's wait reason that is INDEPENDENT of capacity, with ids (Gru
+ * and the dispatcher act on them). Null = executable now (capacity
+ * permitting). */
 export function pipelineBlockingReason(
   entry: PipelineEntryRecord,
   ctx: PipelineEvaluationContext,
 ): string | null {
-  if (entry.holdReason !== null && entry.holdReason !== '') {
-    return `owner hold: ${entry.holdReason}`;
+  const cause = blockingCause(entry, ctx);
+  if (cause === null) return null;
+  switch (cause.kind) {
+    case 'hold': return `owner hold: ${cause.reason}`;
+    case 'defer': return cause.reason;
+    case 'cycle': return `dependency cycle: ${cause.path.join(' → ')}`;
+    case 'missing': return `waiting for ${cause.id} — not enqueued`;
+    case 'cancelled':
+    case 'failed': return `prerequisite ${cause.dependency.id} ${cause.kind}`;
+    case 'unmet': return describeUnmetMilestone(cause.prerequisite, cause.dependency, cause.status);
+    case 'scope': return `exclusive scope "${cause.scope}" held by ${cause.holderId}`;
   }
-  if (entry.deferReason !== null && entry.deferReason !== '') {
-    return entry.deferReason;
-  }
-  const byId = new Map(ctx.entries.map((candidate) => [candidate.id, candidate] as const));
-  const cycle = prerequisiteCyclePath(entry, byId);
-  if (cycle !== null) return `dependency cycle: ${cycle.join(' → ')}`;
-  for (const prerequisite of entry.prerequisites) {
-    const dependency = byId.get(prerequisite.id);
-    if (dependency === undefined) {
-      return `waiting for ${prerequisite.id} — not enqueued`;
-    }
-    if (dependency.state === 'cancelled') {
-      return `prerequisite ${prerequisite.id} cancelled`;
-    }
-    if (dependency.state === 'failed') {
-      return `prerequisite ${prerequisite.id} failed`;
-    }
-    if (!milestoneReached(prerequisite, dependency, ctx)) {
-      return describeUnmetMilestone(prerequisite, dependency, ctx);
-    }
-  }
-  const scopeHold = conflictingScopeHolder(entry, ctx.entries, ctx.jobStatusOf);
-  if (scopeHold !== null) {
-    return `exclusive scope "${scopeHold.scope}" held by ${scopeHold.id}`;
-  }
-  return null;
 }
+
+/** The same wait in the owner's words, for the board: the heist it waits
+ * on by its title ("waiting for Live updates to be merged (being built
+ * now)"), its id only where no title is known. Null when nothing blocks. */
+export function pipelineWaitWords(
+  entry: PipelineEntryRecord,
+  ctx: PipelineEvaluationContext,
+): string | null {
+  const cause = blockingCause(entry, ctx);
+  if (cause === null) return null;
+  const byId = new Map(ctx.entries.map((candidate) => [candidate.id, candidate] as const));
+  const name = (id: string, record = byId.get(id)): string => (record !== undefined && record.title.trim() !== '' ? record.title.trim() : id);
+  switch (cause.kind) {
+    // Gru, Silas or the owner may hold an entry, and only the hold's event
+    // says which: "on hold" names none of them.
+    case 'hold': return `on hold: ${cause.reason}`;
+    case 'defer': return cause.reason;
+    case 'cycle': return `it waits on itself: ${cause.path.map((id) => name(id)).join(' → ')}`;
+    case 'missing': return `waiting for ${cause.id}, which is not queued`;
+    case 'cancelled': return `waiting for ${name(cause.dependency.id, cause.dependency)}, which was cancelled`;
+    case 'failed': return `waiting for ${name(cause.dependency.id, cause.dependency)}, which failed`;
+    case 'unmet': {
+      const goal = UNMET_GOALS[cause.prerequisite.milestone];
+      const now = cause.prerequisite.milestone === 'admitted' || cause.status === null ? ENTRY_NOW[cause.dependency.state] : JOB_NOW[cause.status];
+      return `waiting for ${name(cause.dependency.id, cause.dependency)} ${goal} (${now})`;
+    }
+    case 'scope': return `waiting for ${name(cause.holderId, cause.holder)} to finish: both need "${cause.scope}"`;
+  }
+}
+
+const UNMET_GOALS: Readonly<Record<PipelineMilestone, string>> = {
+  admitted: 'to start',
+  delivered: 'to be delivered',
+  merged: 'to be merged',
+  done: 'to finish',
+};
+
+/** Where the work it waits on stands, in plain words. */
+const ENTRY_NOW: Readonly<Record<PipelineState, string>> = {
+  waiting: 'queued',
+  ready: 'queued',
+  admitting: 'starting now',
+  admitted: 'started',
+  failed: 'failed',
+  cancelled: 'cancelled',
+};
+
+const JOB_NOW: Readonly<Record<JobStatus, string>> = {
+  dispatched: 'starting now',
+  working: 'being built now',
+  delivered: 'delivered, not reviewed yet',
+  'in-review': 'in review now',
+  blocked: 'blocked now',
+  parked: 'parked now',
+  merged: 'merged',
+  done: 'ended without a merge',
+  binned: 'binned',
+};
 
 /** The full evaluation: a blocking reason wins; otherwise the entry is
  * ready (with a concrete shared-capacity wait when the budget is full or
@@ -474,14 +554,13 @@ function jobStatusOf(dependency: PipelineEntryRecord, ctx: PipelineEvaluationCon
 function describeUnmetMilestone(
   prerequisite: PipelinePrerequisite,
   dependency: PipelineEntryRecord,
-  ctx: PipelineEvaluationContext,
+  status: JobStatus | null,
 ): string {
   if (prerequisite.milestone === 'admitted') {
     return `waiting for ${prerequisite.id} to be admitted (now ${dependency.state})`;
   }
   // No job yet: the dependency's own queue state is the honest position
   // ("not started" would read as if no row existed).
-  const status = jobStatusOf(dependency, ctx)?.toString() ?? null;
   return `waiting for ${prerequisite.id} to be ${prerequisite.milestone} (now ${status ?? dependency.state})`;
 }
 
@@ -520,18 +599,22 @@ function conflictingScopeHolder(
  * when the graph is acyclic for this entry. Only live/waiting edges walk:
  * admitted/failed/cancelled dependencies cannot form a forward cycle that
  * blocks anyone new, and their own prerequisite history is not a gate. */
-function prerequisiteCyclePath(
+export function prerequisiteCyclePath(
   entry: PipelineEntryRecord,
-  byId: ReadonlyMap<string, PipelineEntryRecord>,
+  byId: Pick<ReadonlyMap<string, PipelineEntryRecord>, 'get'>,
 ): readonly string[] | null {
   const path: string[] = [entry.id];
   const onPath = new Set<string>([entry.id]);
+  // An entry walked to the end without reaching `entry` never reaches it by
+  // another path either: each is walked once, so a ladder of waits (each
+  // entry waiting on the several before it) costs its edges, not its paths.
+  const cleared = new Set<string>();
   const walk = (id: string): boolean => {
     if (id === entry.id) {
       path.push(id);
       return true;
     }
-    if (onPath.has(id)) return false; // an unrelated loop, not through entry
+    if (onPath.has(id) || cleared.has(id)) return false; // an unrelated loop, or walked already
     const current = byId.get(id);
     if (current === undefined) return false;
     if (current.state === 'admitted' || current.state === 'failed' || current.state === 'cancelled') return false;
@@ -542,6 +625,7 @@ function prerequisiteCyclePath(
     }
     path.pop();
     onPath.delete(id);
+    cleared.add(id);
     return false;
   };
   for (const prerequisite of entry.prerequisites) {
@@ -553,20 +637,21 @@ function prerequisiteCyclePath(
 /** Whether an accepted enqueue would create a dependency cycle: walk the
  * prerequisite graph of every planned prerequisite; reaching the entry id
  * from one of its own prerequisites is a cycle. Forward references to
- * not-yet-enqueued ids terminate (missing, not cyclic). */
+ * not-yet-enqueued ids terminate (missing, not cyclic). It reads each
+ * entry it reaches by id (`entryOf`) and nothing else, so its cost follows
+ * the prerequisites, not the size of the queue. */
 export function wouldCreatePipelineCycle(
   entryId: string,
   prerequisites: readonly PipelinePrerequisite[],
-  existing: readonly PipelineEntryRecord[],
+  entryOf: (id: string) => Pick<PipelineEntryRecord, 'prerequisites'> | null,
 ): boolean {
-  const byId = new Map(existing.map((candidate) => [candidate.id, candidate] as const));
   const visiting = new Set<string>();
   const walk = (id: string): boolean => {
     if (id === entryId) return true;
     if (visiting.has(id)) return false;
-    const current = byId.get(id);
-    if (current === undefined) return false;
     visiting.add(id);
+    const current = entryOf(id);
+    if (current === null) return false;
     for (const prerequisite of current.prerequisites) {
       if (walk(prerequisite.id)) return true;
     }

@@ -39,6 +39,7 @@ const scanView = (scan: RepoScan) => ({
 const REFUSAL_STATUS: Readonly<Record<OnboardingRefusal['code'], number>> = {
   onboarding_off: 409,
   not_managed: 422,
+  plan_setting_up: 409,
 };
 
 class BadRequest extends Error {

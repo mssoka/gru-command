@@ -69,7 +69,7 @@ function rig(older: Readonly<Record<number, PlanBlueprintJson>> = {}): Rig {
   return {
     mount,
     part: blueprintSections(mount),
-    view: (input = {}) => ({ plan, blueprint: revision(2, agreed), questions: [whereItLives('answered'), signIn('answered')], marks: [], ...input, actions: actions as unknown as BlueprintActions }),
+    view: (input = {}) => ({ plan, blueprint: revision(2, agreed), questions: [whereItLives('answered'), signIn('answered')], marks: [], notes: [], ...input, actions: actions as unknown as BlueprintActions }),
     $$: (selector: string) => [...mount.querySelectorAll<HTMLElement>(selector)],
   };
 }
@@ -104,6 +104,13 @@ describe('the Blueprint page: the build plan', () => {
     // No build plan, no block.
     r.part.update(r.view({ blueprint: revision(3, exampleDocument(PLAN_EXAMPLES[0]!)), plan: { ...plan, blueprintRevision: 3 } }));
     expect(r.$$('[data-block="build"]')).toEqual([]);
+  });
+
+  it('leaves the build plan out of the sections when the waves view draws it above How it works', () => {
+    const r = rig();
+    r.part.update(r.view({ buildDrawn: true }));
+    expect(r.$$('[data-block="build"]')).toEqual([]);
+    expect(r.$$('.plan-bp__block').length).toBeGreaterThan(0);
   });
 
   it('says which questions hold which heists back and why, marks those heists, and calls a drafting build plan a draft', () => {

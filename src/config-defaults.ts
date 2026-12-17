@@ -327,15 +327,15 @@ export function assertDefaultUpgrades(upgrades: readonly DefaultUpgrade[]): void
 // whatever it gets wrong.
 // ---------------------------------------------------------------------------
 
-interface LexState {
+export interface LexState {
   readonly multiline: '"""' | "'''" | null;
   readonly depth: number;
 }
 
-const CLEAN: LexState = { multiline: null, depth: 0 };
+export const CLEAN: LexState = { multiline: null, depth: 0 };
 
 /** Walk one line from `from`: where its comment starts, and what stays open. */
-function scanToml(line: string, from: number, state: LexState): LexState & { readonly commentAt: number | null } {
+export function scanToml(line: string, from: number, state: LexState): LexState & { readonly commentAt: number | null } {
   let { multiline, depth } = state;
   let at = from;
   while (at < line.length) {
@@ -399,22 +399,25 @@ function keyPath(source: string): readonly string[] {
   return path;
 }
 
-interface ValueSpan {
+export interface ValueSpan {
   readonly line: number;
   readonly start: number;
   /** null when the value runs over several lines. */
   readonly end: number | null;
 }
 
-interface TomlLayout {
+export interface TomlLayout {
   readonly values: ReadonlyMap<string, ValueSpan>;
   /** The last line of the last top-level `key = value`; -1 when none. */
   readonly lastRootLine: number;
 }
 
-const pathId = (path: readonly string[]): string => JSON.stringify(path);
+export const pathId = (path: readonly string[]): string => JSON.stringify(path);
 
-function layoutOf(lines: readonly string[]): TomlLayout {
+/** Where each plain `key = value` sits in a file split into lines (line
+ * ends kept), keyed by {@link pathId}. Shared with the managed_repos writer
+ * (src/config-managed-repos.ts). */
+export function layoutOf(lines: readonly string[]): TomlLayout {
   const values = new Map<string, ValueSpan>();
   let table: readonly string[] | null = []; // null: inside an [[array]] table
   let state: LexState = CLEAN;
@@ -990,7 +993,8 @@ export interface ConfigFileOps {
   readonly rename: (from: string, to: string) => void;
 }
 
-const FILE_OPS: ConfigFileOps = {
+/** The real file operations; the managed_repos writer uses them too. */
+export const FILE_OPS: ConfigFileOps = {
   writeNewFile: (path, data, mode) => {
     // Created owner-only, so a secret is never readable by others for a moment.
     writeFileSync(path, data, { mode: 0o600, flag: 'wx' });

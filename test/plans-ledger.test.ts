@@ -113,7 +113,7 @@ describe('plans: the plan and its Blueprint', () => {
     const plan = ledger.createPlan({ name: '  Pantry Pal  ', repo: 'pantry' }, managed, at(0));
     expect(plan).toEqual({ id: plan.id, name: 'Pantry Pal', repo: 'pantry', status: 'planning', blueprintRevision: 0, createdAt: at(0), updatedAt: at(0) });
     expect(plan.id).toMatch(/^plan-[0-9a-f]{12}$/);
-    expect(ledger.getPlanView(plan.id)).toEqual({ plan, blueprint: null, questions: [], marks: [] });
+    expect(ledger.getPlanView(plan.id)).toEqual({ plan, blueprint: null, questions: [], marks: [], notes: [], unreadableNotes: 0, helpers: [], unreadableHelpers: 0, research: [], unreadableResearch: 0, pictures: [] });
     expect(ledger.listPlans()).toEqual([{ ...plan, openQuestions: 0, oldestWaitingAt: null, shape: null }]);
     expect(events.map((event) => [event.kind, event.payload])).toEqual([
       ['plan.created', { planId: plan.id, name: 'Pantry Pal', repo: 'pantry' }],
@@ -173,6 +173,9 @@ describe('plans: the plan and its Blueprint', () => {
       ['must not contain control or text-direction characters', `del${String.fromCharCode(0x7f)}`],
       ['must not contain control or text-direction characters', 'bare\rreturn'],
       ['has a text-direction control (U+202E): invisible and text-direction characters change what the owner reads, so leave it out', `flipped${String.fromCodePoint(0x202e)}text`],
+      ['has a combining grapheme joiner (U+034F): invisible and text-direction characters change what the owner reads, so leave it out', 'word\u034fword'],
+      ['has a Hangul filler (U+3164): invisible and text-direction characters change what the owner reads, so leave it out', 'word\u3164word'],
+      ['has a blank Braille pattern (U+2800): invisible and text-direction characters change what the owner reads, so leave it out', 'word\u2800word'],
     ];
     for (const [detail, what] of sections) {
       expect(problems(() => ledger.recordPlanBlueprint(id, { document: doc(what as string) }))).toEqual([{ path: 'document.sections.what', detail }]);
@@ -613,7 +616,7 @@ describe('plans: the conversation and who recorded an answer', () => {
       ['plan_invalid', 'message text must be at most 20000 characters', { text: 'x'.repeat(20_001) }],
       ['plan_invalid', 'message text must not contain control or text-direction characters', { text: `a${String.fromCodePoint(0x202e)}b` }],
       ['plan_invalid', 'message questionKey must be the key of one of the plan\'s questions', { text: 'Hi.', questionKey: 'Not A Key' }],
-      ['plan_invalid', 'message has an unknown field "author" (allowed: text, questionKey, about)', { text: 'Hi.', author: 'planner' }],
+      ['plan_invalid', 'message has an unknown field "author" (allowed: text, questionKey, about, media)', { text: 'Hi.', author: 'planner' }],
       ['question_not_found', `plan "${a}" has no question "missing"`, { text: 'Hi.', questionKey: 'missing' }],
     ];
     for (const [code, message, value] of bad) {
@@ -730,7 +733,7 @@ describe('plans: what the write boundary accepts', () => {
       ['question "k" has 5 options; a card shows at most 4', { key: 'k', ...base, kind: 'options', options: ['a', 'b', 'c', 'd', 'e'].map(option), recommendedOption: 'a', recommendation: 'A.' }],
       ['question "k" option id "a" is used twice', { key: 'k', ...base, kind: 'options', options: [option('a'), option('a')], recommendedOption: 'a', recommendation: 'A.' }],
       ['question "k" option 2 id must be a lowercase slug (a-z, 0-9, hyphen), at most 64 characters', { key: 'k', ...base, kind: 'options', options: [option('a'), option('Not A Slug')], recommendedOption: 'a', recommendation: 'A.' }],
-      ['question "k" option 1 has an unknown field "picture" (allowed: id, label, consequence)', { key: 'k', ...base, kind: 'options', options: [{ ...option('a'), picture: 'a.png' }, option('b')], recommendedOption: 'a', recommendation: 'A.' }],
+      ['question "k" option 1 has an unknown field "picture" (allowed: id, label, consequence, pictures)', { key: 'k', ...base, kind: 'options', options: [{ ...option('a'), picture: 'a.png' }, option('b')], recommendedOption: 'a', recommendation: 'A.' }],
       ['question "k" option 2 must be an object', { key: 'k', ...base, kind: 'options', options: [option('a'), 'b'], recommendedOption: 'a', recommendation: 'A.' }],
       ['question "k" option "b" consequence must be a string', { key: 'k', ...base, kind: 'options', options: [option('a'), { id: 'b', label: 'B' }], recommendedOption: 'a', recommendation: 'A.' }],
       ['question "k" recommendedOption must name one of its options: every options card carries your pick, so agreeing is one tap', { key: 'k', ...base, kind: 'options', options: two, recommendation: 'A.' }],
@@ -741,7 +744,7 @@ describe('plans: what the write boundary accepts', () => {
       ['question "k": only an options card carries "options" and "recommendedOption"', { key: 'k', ...base, kind: 'keep', keep: 'x', options: two }],
       ['question "k": only an options card carries "options" and "recommendedOption"', { key: 'k', ...base, kind: 'open', recommendedOption: 'a' }],
       ['question "k": only a keep card carries "keep"', { key: 'k', ...base, kind: 'open', keep: 'x' }],
-      ['question has an unknown field "by" (allowed: key, kind, question, context, tag, options, recommendedOption, recommendation, keep)', { key: 'k', ...base, kind: 'open', by: 'planner' }],
+      ['question has an unknown field "by" (allowed: key, kind, question, context, tag, options, recommendedOption, recommendation, keep, pictures)', { key: 'k', ...base, kind: 'open', by: 'planner' }],
       ['question key "Data Storage" must be a lowercase slug (a-z, 0-9, hyphen), at most 64 characters', { key: 'Data Storage', ...base, kind: 'open' }],
       ['question key "-lead" must be a lowercase slug (a-z, 0-9, hyphen), at most 64 characters', { key: '-lead', ...base, kind: 'open' }],
       ['question key "" must be a lowercase slug (a-z, 0-9, hyphen), at most 64 characters', { ...base, kind: 'open' }],
@@ -908,7 +911,7 @@ describe('plans: the Blueprint document', () => {
       extra: true,
     };
     expect(problems(() => ledger.recordPlanBlueprint(id, { document: broken }))).toEqual([
-      { path: 'document.extra', detail: 'is not a field here (allowed: shape, sections, requirements, assumptions, ideas, flow, build)' },
+      { path: 'document.extra', detail: 'is not a field here (allowed: shape, sections, requirements, assumptions, ideas, flow, build, pictures)' },
       { path: 'document.shape', detail: 'must be one of drafting, agreed' },
       { path: 'document.sections.notes', detail: 'is not a field here (allowed: what, who, done, scope, today, how)' },
       { path: 'document.sections.who', detail: 'must not be blank' },
@@ -1180,7 +1183,7 @@ describe('plans: the Blueprint document', () => {
     ]);
   });
 
-  it('takes an owner message about a step or an assumption of the revision it names', () => {
+  it('takes an owner message about a step, an assumption or a heist of the revision it names', () => {
     const { db, ledger, events, start } = fixture();
     const id = start();
     ledger.recordPlanBlueprint(id, { document: withFlow(steps(), { assumptions: [{ key: 'speed', says: 'A minute.' }] }) });
@@ -1190,16 +1193,23 @@ describe('plans: the Blueprint document', () => {
     expect(message).toMatchObject({ author: 'owner', questionKey: null, about, body: 'Scan it instead.' });
     expect(ledger.listPlanMessages(id).at(-1)?.about).toEqual(about);
     expect(ledger.addPlanOwnerMessage(id, { text: 'Why?', about: { kind: 'assumption', key: 'speed', intent: 'ask', revision: 1 } }).about).toMatchObject({ kind: 'assumption' });
+    // A heist of the build plan the owner was shown (the waves view's Ask
+    // Margo): one the revision has, and no other.
+    const built = start('Built');
+    ledger.recordPlanBlueprint(built, { document: withFlow(steps(), { requirements: [{ id: 'R1', text: 'One list.' }], build: { heists: [{ key: 'shared-list', title: 'Shared list', goal: 'One list.', verify: 'Both see it.', covers: ['R1'] }] } }) });
+    expect(ledger.addPlanOwnerMessage(built, { text: 'Why first?', about: { kind: 'heist', key: 'shared-list', intent: 'ask', revision: 1 } }).about).toEqual({ kind: 'heist', key: 'shared-list', intent: 'ask', revision: 1 });
+    expect(refusal(() => ledger.addPlanOwnerMessage(built, { text: 'Hi.', about: { kind: 'heist', key: 'add', intent: 'ask', revision: 1 } })).message).toBe('revision 1 of the Blueprint has no heist "add"');
     expect(events.filter((event) => event.kind === 'plan.message').at(0)?.payload).toEqual({ planId: id, messageId: message.id, author: 'owner', questionKey: null, about });
     ledger.askPlanQuestions(id, [openCard('q')]);
     const bad: [unknown, string][] = [
       [{ ...about, revision: 2 }, 'revision 2 of the Blueprint has no step "add"'],
       [{ ...about, revision: 3 }, 'message about.revision 3 is not a Blueprint document of this plan'],
       [{ ...about, kind: 'assumption' }, 'revision 1 of the Blueprint has no assumption "add"'],
-      [{ ...about, kind: 'card' }, 'message about.kind must be one of step, assumption'],
+      [{ ...about, kind: 'card' }, 'message about.kind must be one of step, assumption, heist'],
+      [{ ...about, kind: 'heist' }, 'revision 1 of the Blueprint has no heist "add"'],
       [{ ...about, intent: 'drop' }, 'message about.intent must be one of change, ask'],
       [{ ...about, revision: 0 }, 'message about.revision must be the Blueprint revision that was shown'],
-      [{ ...about, key: 'Add' }, 'message about.key must be the id of a step or the key of an assumption'],
+      [{ ...about, key: 'Add' }, 'message about.key must be the id of a step or the key of an assumption or a heist'],
       [{ ...about, extra: 1 }, 'message about has an unknown field "extra" (allowed: kind, key, intent, revision)'],
     ];
     for (const [value, detail] of bad) {
@@ -1516,7 +1526,7 @@ describe('plans: the Blueprint document', () => {
     const role = readFileSync(join(import.meta.dirname, '..', 'roles', 'margo.md'), 'utf-8');
     const example = /```json\n([\s\S]*?)\n```/u.exec(role)?.[1];
     expect(example).toBeDefined();
-    const parsed = parseBlueprintDocument(JSON.parse(example!), { previous: null, cards: [{ key: 'data-storage', status: 'open' }, { key: 'sign-in', status: 'answered' }] });
+    const parsed = parseBlueprintDocument(JSON.parse(example!), { previous: null, cards: [{ key: 'data-storage', status: 'open' }, { key: 'sign-in', status: 'answered' }], setUpFirst: false });
     expect(parsed.flow?.steps.map((step) => step.kind)).toEqual(['start', 'step', 'step', 'decision', 'step', 'step', 'end']);
     expect(parsed.requirements.map((requirement) => requirement.id)).toEqual(['R1', 'R2', 'R3']);
   });

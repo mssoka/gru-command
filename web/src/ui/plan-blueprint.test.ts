@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { blueprintShownText } from '../../../src/plans/blueprint-doc.js';
 import { renderMarkdown } from '../lib/markdown.js';
 import type { PlanBlueprintJson, PlanRecordJson, PlanViewQuestionJson } from '../lib/plan-client.js';
-import { exampleDocument, PLAN_EXAMPLES } from '../../mock/plan-examples.js';
+import { exampleDocument, PANTRY_AGREED, PLAN_EXAMPLES } from '../../mock/plan-examples.js';
 import {
   BLUEPRINT_EMPTY_TEXT,
   BLUEPRINT_READING_EVENT,
@@ -35,7 +35,7 @@ const questions: PlanViewQuestionJson[] = pantry.cards.map((card, index) => ({
   card: { kind: 'open', question: `Question ${card.key}?`, context: 'c', tag: null, options: [], recommendedOption: null, recommendation: null, keep: null },
   answer: null, note: null, answeredBy: null, askedAt: 't', answeredAt: null, parkedAt: null, changedSinceBlueprint: false,
 }));
-const actions: BlueprintActions = { keep: vi.fn(), star: vi.fn(), say: vi.fn(), revisions: vi.fn(), revision: vi.fn(), openDeckAt: vi.fn() };
+const actions: BlueprintActions = { keep: vi.fn(), star: vi.fn(), say: vi.fn(), addNote: vi.fn(), changeNote: vi.fn(), withdrawNote: vi.fn(), sendNotes: vi.fn(), reopenNote: vi.fn(), revisions: vi.fn(), revision: vi.fn(), openDeckAt: vi.fn() };
 
 /** A part that records what the host asked of it. */
 function recordingPart(name: string, log: string[]): BlueprintPart {
@@ -62,33 +62,34 @@ function host(parts?: Parameters<typeof mountPlanBlueprint>[1]) {
 }
 
 describe('the Blueprint host', () => {
-  it('replaces the pane with its two mounts, the flow first and hidden, and shows the empty Blueprint', () => {
+  it('replaces the pane with its mounts, the build plan first, then the flow, both hidden, and shows the empty Blueprint', () => {
     const { root, host: h } = host();
-    expect([...root.children].map((child) => `${child.tagName.toLowerCase()}#${child.id}`)).toEqual(['section#plan-flow', 'div#plan-flow-left', 'div#plan-sections']);
+    expect([...root.children].map((child) => `${child.tagName.toLowerCase()}#${child.id}`)).toEqual(['section#plan-build', 'section#plan-flow', 'div#plan-flow-left', 'div#plan-sections']);
+    expect([h.buildMount.hidden, h.buildMount.getAttribute('aria-label')]).toEqual([true, 'Build plan']);
     expect([h.flowMount.hidden, h.flowMount.getAttribute('aria-label')]).toEqual([true, 'How it works']);
     expect(h.sectionsMount.textContent).toBe(BLUEPRINT_EMPTY_TEXT);
   });
 
   it('writes a document as Markdown without its flow, with the plan name, the decisions and the owner\'s marks; a phase-1 revision as it was written', () => {
     const { host: h } = host();
-    h.render({ plan, blueprint: document2, questions, marks: [{ kind: 'starred', key: 'recipes', text: 'Suggest a recipe from what is in the pantry.', markedAt: 't' }], actions });
+    h.render({ plan, blueprint: document2, questions, marks: [{ kind: 'starred', key: 'recipes', text: 'Suggest a recipe from what is in the pantry.', markedAt: 't' }], notes: [], actions });
     const headings = [...h.sectionsMount.querySelectorAll('.md-h1, .md-h2')].map((node) => node.textContent);
     expect(headings).toEqual(['Pantry Pal', 'What this is', 'Who it is for', 'What done looks like', 'In and out', 'Requirements', 'How it is built', 'Assumed', 'Parked']);
     expect(h.sectionsMount.querySelector('li')?.textContent).toBe('R1 Both people see the same list on their own phone.');
     expect(h.sectionsMount.textContent).toContain('Suggest a recipe from what is in the pantry. ★ (starred: it stays)');
     expect([h.flowMount.hidden, h.flowMount.childElementCount]).toEqual([true, 0]);
-    h.render({ plan, blueprint: markdown1, questions, marks: [], actions });
+    h.render({ plan, blueprint: markdown1, questions, marks: [], notes: [], actions });
     expect(h.sectionsMount.querySelector('li')?.textContent).toBe('R1 Old words.');
-    h.render({ plan, blueprint: null, questions, marks: [], actions });
+    h.render({ plan, blueprint: null, questions, marks: [], notes: [], actions });
     expect(h.sectionsMount.textContent).toBe(BLUEPRINT_EMPTY_TEXT);
   });
 
   it('makes each part once per plan and keeps its elements, updates it on every read, and lets it go for another plan, a revision without a flow, and the empty Blueprint', () => {
     const log: string[] = [];
     const { host: h } = host({ flow: recordingPart('flow', log), sections: recordingPart('sections', log) });
-    h.render({ plan, blueprint: document2, questions, marks: [], actions });
+    h.render({ plan, blueprint: document2, questions, marks: [], notes: [], actions });
     const drawn = h.sectionsMount.firstElementChild;
-    h.render({ plan, blueprint: document2, questions, marks: [], actions });
+    h.render({ plan, blueprint: document2, questions, marks: [], notes: [], actions });
     expect(h.sectionsMount.firstElementChild).toBe(drawn);
     expect([h.flowMount.hidden, h.flowMount.childElementCount, h.sectionsMount.childElementCount]).toEqual([false, 1, 1]);
     expect(log.splice(0)).toEqual([
@@ -96,13 +97,13 @@ describe('the Blueprint host', () => {
       'flow update plan-0123456789ab r2', 'sections update plan-0123456789ab r2',
     ]);
     // A revision with no flow, then phase 1's Markdown: the flow part goes, the sections stay.
-    h.render({ plan, blueprint: noFlow, questions, marks: [], actions });
-    h.render({ plan, blueprint: markdown1, questions, marks: [], actions });
+    h.render({ plan, blueprint: noFlow, questions, marks: [], notes: [], actions });
+    h.render({ plan, blueprint: markdown1, questions, marks: [], notes: [], actions });
     expect([h.flowMount.hidden, h.flowMount.childElementCount, h.sectionsMount.firstElementChild]).toEqual([true, 0, drawn]);
     expect(log.splice(0)).toEqual(['flow dispose', 'sections update plan-0123456789ab r2', 'sections update plan-0123456789ab r1']);
     // Another plan: both are let go and made again for it.
     const other = { ...plan, id: 'plan-ba9876543210' };
-    h.render({ plan: other, blueprint: { ...document2, planId: other.id }, questions, marks: [], actions });
+    h.render({ plan: other, blueprint: { ...document2, planId: other.id }, questions, marks: [], notes: [], actions });
     expect(h.sectionsMount.firstElementChild).not.toBe(drawn);
     expect(log.splice(0)).toEqual([
       'sections dispose', 'sections made', 'flow made', 'flow update plan-ba9876543210 r2', 'sections update plan-ba9876543210 r2',
@@ -180,7 +181,7 @@ describe('one page: How it works shows what the sections show', () => {
       sectionsMount!.dispatchEvent(new CustomEvent<BlueprintReading>(BLUEPRINT_READING_EVENT, { bubbles: true, detail: reading }));
     };
     const made = host({ flow, sections });
-    made.host.render({ plan, blueprint: latest3, questions, marks: [], actions });
+    made.host.render({ plan, blueprint: latest3, questions, marks: [], notes: [], actions });
     const leave = (given: BlueprintLeftovers): void => { left = given; };
     return { ...made, flowViews, log, say, opened, leave };
   }
@@ -196,7 +197,7 @@ describe('one page: How it works shows what the sections show', () => {
     expect([h.flowMount.hidden, h.flowMount.classList.contains('is-waiting')]).toEqual([false, false]);
     expect(flowViews.splice(0).map((view) => [view.blueprint.revision, view.latest, view.blueprint.format === 2 && view.blueprint.document.flow?.lanes[0]?.name])).toEqual([[1, 3, earlier1.format === 2 && earlier1.document.flow?.lanes[0]?.name]]);
     // A read meanwhile (her version 4) keeps version 1 drawn, and names the latest.
-    h.render({ plan, blueprint: { ...latest3, revision: 4 }, questions, marks: [], actions });
+    h.render({ plan, blueprint: { ...latest3, revision: 4 }, questions, marks: [], notes: [], actions });
     expect(flowViews.splice(0).map((view) => [view.blueprint.revision, view.latest])).toEqual([[1, 4]]);
     say({ kind: 'latest' });
     expect([h.flowMount.hidden, ...flowViews.splice(0).map((view) => [view.blueprint.revision, view.latest])]).toEqual([false, [4, undefined]]);
@@ -209,7 +210,7 @@ describe('one page: How it works shows what the sections show', () => {
     const { host: h, flowViews, log, say } = onePage();
     flowViews.splice(0);
     say({ kind: 'compare' });
-    h.render({ plan, blueprint: { ...latest3, revision: 4 }, questions, marks: [], actions });
+    h.render({ plan, blueprint: { ...latest3, revision: 4 }, questions, marks: [], notes: [], actions });
     expect([h.flowMount.hidden, flowViews.length, log]).toEqual([true, 0, []]);
     say({ kind: 'latest' });
     expect([h.flowMount.hidden, flowViews.map((view) => view.blueprint.revision)]).toEqual([false, [4]]);
@@ -228,14 +229,14 @@ describe('one page: How it works shows what the sections show', () => {
     say({ kind: 'earlier', revision: 1, blueprint: earlier1 });
     flowViews.splice(0);
     const other: PlanRecordJson = { ...plan, id: 'plan-ba9876543210', name: 'Bakery' };
-    h.render({ plan: other, blueprint: { ...latest3, planId: other.id }, questions, marks: [], actions });
+    h.render({ plan: other, blueprint: { ...latest3, planId: other.id }, questions, marks: [], notes: [], actions });
     expect(flowViews.map((view) => [view.plan.id, view.blueprint.revision, view.latest])).toEqual([[other.id, 3, undefined]]);
   });
 
   it('a latest version with no flow takes the diagram away and keeps on show what was typed in it and not sent, with the focus if it was there', () => {
     const { host: h, root, leave } = onePage();
     leave({ notes: [{ lead: 'What you typed about “Their phone buzzes”:', words: 'Make it louder' }], hadFocus: true });
-    h.render({ plan, blueprint: { ...noFlow, revision: 4 }, questions, marks: [], actions });
+    h.render({ plan, blueprint: { ...noFlow, revision: 4 }, questions, marks: [], notes: [], actions });
     const left = root.querySelector<HTMLElement>('#plan-flow-left')!;
     expect([h.flowMount.hidden, left.hidden, left.textContent]).toEqual([true, false, 'Version 4 has no drawing of How it works. What you had there and did not send:What you typed about “Their phone buzzes”:Make it louderPut away']);
     expect(document.activeElement).toBe(left.querySelector('.plan-flow__note'));
@@ -245,15 +246,15 @@ describe('one page: How it works shows what the sections show', () => {
     // Nothing typed, the focus in the large view: a line says why it went, with the focus.
     const held = onePage();
     held.leave({ notes: [], hadFocus: true });
-    held.host.render({ plan, blueprint: { ...noFlow, revision: 4 }, questions, marks: [], actions });
+    held.host.render({ plan, blueprint: { ...noFlow, revision: 4 }, questions, marks: [], notes: [], actions });
     const heldLeft = held.root.querySelector<HTMLElement>('#plan-flow-left')!;
     expect([heldLeft.textContent, document.activeElement]).toEqual(['Version 4 has no drawing of How it works.Put away', heldLeft.querySelector('.plan-flow__note')]);
     // Another plan: it was this plan's, so it goes.
-    held.host.render({ plan: { ...plan, id: 'plan-ba9876543210' }, blueprint: { ...latest3, planId: 'plan-ba9876543210' }, questions, marks: [], actions });
+    held.host.render({ plan: { ...plan, id: 'plan-ba9876543210' }, blueprint: { ...latest3, planId: 'plan-ba9876543210' }, questions, marks: [], notes: [], actions });
     expect([heldLeft.hidden, heldLeft.childElementCount]).toEqual([true, 0]);
     // Nothing typed, the focus elsewhere: it just goes.
     const quiet = onePage();
-    quiet.host.render({ plan, blueprint: { ...noFlow, revision: 4 }, questions, marks: [], actions });
+    quiet.host.render({ plan, blueprint: { ...noFlow, revision: 4 }, questions, marks: [], notes: [], actions });
     expect([quiet.host.flowMount.hidden, quiet.root.querySelector<HTMLElement>('#plan-flow-left')!.hidden]).toEqual([true, true]);
   });
 
@@ -266,7 +267,64 @@ describe('one page: How it works shows what the sections show', () => {
     const log: string[] = [];
     const views: BlueprintView[] = [];
     const { host: plain } = host({ flow: () => ({ update: (one) => { views.push(one); }, dispose: () => log.push('dispose') }) });
-    plain.render({ plan, blueprint: latest3, questions, marks: [], actions });
+    plain.render({ plan, blueprint: latest3, questions, marks: [], notes: [], actions });
     expect(views.map((one) => one.showAssumption)).toEqual([undefined]);
+  });
+});
+
+describe('one page: the build plan shows what the sections show', () => {
+  const agreed: PlanBlueprintJson = { planId: plan.id, revision: 3, createdAt: 't', format: 2, document: exampleDocument(PANTRY_AGREED) };
+  const earlier: PlanBlueprintJson = { ...agreed, revision: 2 };
+
+  function page() {
+    const views: BlueprintView[] = [];
+    const sectionViews: BlueprintView[] = [];
+    const log: string[] = [];
+    let sectionsMount: HTMLElement | null = null;
+    const build: BlueprintPart = () => ({ update: (view) => { views.push(view); }, dispose: () => { log.push('build dispose'); } });
+    const flow: BlueprintPart = () => ({ update: () => undefined, dispose: () => undefined, showStep: (id) => { log.push(`step ${id}`); return true; } });
+    const sections: BlueprintPart = (mount) => {
+      sectionsMount = mount;
+      return { update: (view) => { sectionViews.push(view); }, dispose: () => undefined, showNote: (id) => { log.push(`note ${id}`); return id === 'N1'; } };
+    };
+    const made = host({ build, flow, sections });
+    const say = (reading: BlueprintReading): void => {
+      sectionsMount!.dispatchEvent(new CustomEvent<BlueprintReading>(BLUEPRINT_READING_EVENT, { bubbles: true, detail: reading }));
+    };
+    return { ...made, views, sectionViews, log, say };
+  }
+
+  it('draws the build plan above How it works, tells the sections to leave its block out, and leads its steps into the diagram', () => {
+    const { host: h, views, sectionViews, log } = page();
+    h.render({ plan, blueprint: agreed, questions, marks: [], notes: [], actions, turn: 'idle' });
+    expect([h.buildMount.hidden, views.map((view) => [view.blueprint.revision, view.latest, view.turn])]).toEqual([false, [[3, undefined, 'idle']]]);
+    expect(sectionViews.map((view) => view.buildDrawn)).toEqual([true]);
+    expect(views[0]!.showStep?.('add')).toBe(true);
+    // A note Approve waits for: the build plan leads to it in the sections.
+    expect([views[0]!.showNote?.('N1'), views[0]!.showNote?.('N9')]).toEqual([true, false]);
+    expect(log).toEqual(['step add', 'note N1', 'note N9']);
+    // Her turn starts: only the build plan hears it.
+    h.setTurn('thinking');
+    expect([views.at(-1)!.turn, sectionViews.length]).toEqual(['thinking', 1]);
+    h.setTurn('thinking');
+    expect(views).toHaveLength(2);
+  });
+
+  it('follows the version read: earlier, read only; kept unseen while it is read; away during What changed?; gone with a latest version that has none', () => {
+    const { host: h, views, log, say } = page();
+    h.render({ plan, blueprint: agreed, questions, marks: [], notes: [], actions });
+    views.splice(0);
+    say({ kind: 'earlier', revision: 2, blueprint: null });
+    expect([h.buildMount.hidden, h.buildMount.classList.contains('is-waiting'), views.length]).toEqual([false, true, 0]);
+    say({ kind: 'earlier', revision: 2, blueprint: earlier });
+    expect(views.splice(0).map((view) => [view.blueprint.revision, view.latest])).toEqual([[2, 3]]);
+    say({ kind: 'earlier', revision: 1, blueprint: markdown1 });
+    expect([h.buildMount.hidden, views.length, log]).toEqual([true, 0, []]);
+    say({ kind: 'compare' });
+    expect([h.buildMount.hidden, views.length]).toEqual([true, 0]);
+    say({ kind: 'latest' });
+    expect([h.buildMount.hidden, views.splice(0).map((view) => view.blueprint.revision)]).toEqual([false, [3]]);
+    h.render({ plan, blueprint: { ...document2, revision: 4 }, questions, marks: [], notes: [], actions });
+    expect([h.buildMount.hidden, log]).toEqual([true, ['build dispose']]);
   });
 });

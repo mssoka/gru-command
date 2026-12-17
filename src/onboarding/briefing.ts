@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { lineSafeLiteral } from '../dispatch/line-safe.js';
-import { MANIFEST_PATH } from '../worktrees/manifest.js';
+import { MANIFEST_PATH } from '../worktrees/manifest-path.js';
 
 /**
  * The onboarding heist (#427): an ordinary heist whose minion investigates
@@ -43,6 +43,13 @@ export function onboardingKeyOfJob(jobId: string): string | null {
 
 export const onboardingTitle = (repo: string): string => `Onboard ${repo} to GC`;
 
+/** What every [[setup]] command is, whoever writes the manifest: this
+ * heist, and the heist that sets up a repository GC created for a plan
+ * (SET_UP_SCOPE, src/plans/build-slice.ts). One place, so they never part. */
+export const MANIFEST_SETUP_RULE = 'Each must run without any prompt or input, and must be idempotent: running it again on a tree that is already set up succeeds and changes nothing. Never write a setup command that needs a secret (a token, key or password only CI has); name the secret in the PR body instead.';
+/** What reclaim lists, for the same two heists. */
+export const MANIFEST_RECLAIM_RULE = 'reclaim: the repo-relative folders that setup or builds create and that git already ignores, so GC can delete and recreate them. List only folders the repository\'s ignore rules ignore today; never tracked files, source, configuration or data. When unsure about a folder, leave it out; an empty list is fine.';
+
 export function renderOnboardingBriefing(input: {
   readonly repo: string;
   /** The exact PR title the dispatch uses. The caller computes it once;
@@ -58,9 +65,9 @@ export function renderOnboardingBriefing(input: {
       : `Origin's default branch ${lineSafeLiteral(input.origin.defaultBranch)} at ${input.origin.headSha} has no ${MANIFEST_PATH}. Your lane starts from that commit.`,
     'Investigate the repository itself before writing anything: its CI configuration, its build and dependency files, and its README and contributing docs. Derive every command from what the project already runs or documents. Never guess a command, and never add one the repository does not already use.',
     `Write ${MANIFEST_PATH} with three things:`,
-    '- [[setup]] entries: the commands a fresh clone needs before it can build and test. Each must run without any prompt or input, and must be idempotent: running it again on a tree that is already set up succeeds and changes nothing. Never write a setup command that needs a secret (a token, key or password only CI has); name the secret in the PR body instead.',
+    `- [[setup]] entries: the commands a fresh clone needs before it can build and test. ${MANIFEST_SETUP_RULE}`,
     '- [verify]: full = the command the project\'s own CI runs to check a change, tests included. Add quick = a faster subset only when the project has one. When the repository has no CI and no test command, leave [verify] out and say so in the PR body.',
-    '- reclaim: the repo-relative folders that setup or builds create and that git already ignores, so GC can delete and recreate them. List only folders the repository\'s ignore rules ignore today; never tracked files, source, configuration or data. When unsure about a folder, leave it out; an empty list is fine.',
+    `- ${MANIFEST_RECLAIM_RULE}`,
     'Shape (reclaim is a top-level key, so it goes before the first table):',
     '  reclaim = ["<git-ignored folder that setup or builds create>"]',
     '  [[setup]]',

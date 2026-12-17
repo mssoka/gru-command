@@ -4,6 +4,13 @@ import type { GruCommandConfig } from '../config.js';
 import type { LedgerApi } from '../ledger/api.js';
 import { PlanError } from '../ledger/plans.js';
 import type { LogLevel } from '../logger.js';
+import { isJobTokenShaped, type JobTokenAuthority } from '../job-token.js';
+import { BuildHandoffError, type BuildHandoff } from './build-handoff.js';
+import type { BuildStatusReader } from './build-status-reader.js';
+import { PlanConflictError, type PlanConflictOutcome, type PlanConflictReporter } from './plan-conflict.js';
+import type { PlanHelpers } from './helpers.js';
+import { readOwnerMediaFile, readPictureBody, removeOwnerMediaFile, serveOwnerMedia, servePicture, storePicture, writeOwnerMediaFile } from './picture-store.js';
+import { PICTURE_KEY_RESERVED_MESSAGE } from './pictures.js';
 import type { Planner, PlanStreamEvent } from './planner.js';
 
 type Log = (level: LogLevel, msg: string, fields?: Record<string, unknown>) => void;
@@ -32,7 +39,32 @@ type Log = (level: LogLevel, msg: string, fields?: Record<string, unknown>) => v
  *   GET  /api/plans/:id/messages?after=<id>      the conversation, and the turn's state
  *   POST /api/plans/:id/messages                 the owner says something {text, questionKey?, about?}
  *   POST /api/plans/:id/messages/retry           run a turn for messages a failed turn left owed
+ *   POST /api/plans/:id/notes                    the owner adds a note to the tray {text, on}
+ *   POST /api/plans/:id/notes/send               the owner sends the tray to the planner {text?}
+ *   POST /api/plans/:id/notes/:note/change       the owner rewrites a note in the tray {text}
+ *   POST /api/plans/:id/notes/:note/withdraw     the owner takes a note back out of the tray
+ *   POST /api/plans/:id/notes/:note/reopen       the owner reopens a note the planner closed
+ *   POST /api/plans/:id/notes/:note/resolve      the planner closes a sent note {how, key?, reply}
+ *   POST /api/plans/:id/challenge                the owner asks readers to challenge the latest version
+ *   POST /api/plans/:id/research                 the owner asks Research a question about a card, an assumption or words {question, about}
+ *   POST /api/plans/:id/helpers/:run/stop        the owner stops a Challenge's or Research's run still reading
+ *   POST /api/plans/:id/findings/:finding/sort   the owner sorts a finding {how: note | dropped}
+ *   POST /api/plans/:id/research/:run/sort       the owner sorts a Research result {how: note | dropped}
+ *   POST /api/plans/:id/pictures/:key            the planner draws (image/svg+xml) or posts a picture or clip (JSON)
+ *   POST /api/plans/:id/pictures/show            the planner names pictures to show under her reply {pictures}
+ *   GET  /api/plans/:id/pictures/:key/:version   one version, GC's SVG for a drawing (?theme=light|dark)
  *   GET  /api/plans/:id/stream                   live events while a page is open (text/event-stream)
+ *   GET  /api/plans/:id/build                    the build plan: version, sha256, holds, limits, each heist's hand-over, dropped heists, the copy's path, approvals, and each heist's status
+ *   GET  /api/plans/:id/build/repository?name=&host=   only reads: whether GC can create a plan's repository under that name
+ *   POST /api/plans/:id/build/approve            the owner approves heists of the build on the Plan page {surface, revision, sha256, selected, blueprintFile, repository?}
+ *   POST /api/jobs/:id/plan-conflict             a heist's plan can't be built as written {part, says, instead, proof, proposal?} (#693 phase 6)
+ *
+ * The approval is meant for the owner alone (src/plans/build-handoff.ts):
+ * a job token is refused before any route here sees it (src/job-token.ts),
+ * a body without `surface: "plan-room"` is refused, and so is any approval
+ * while a planner turn runs, since Margo holds this token. GC can't tell
+ * the Plan page from another holder of the instance token; the roles
+ * forbid the others to call it, and each approval is shown on the FEED.
  */
 
 export type PlanServerLedger = Pick<
@@ -53,16 +85,43 @@ export type PlanServerLedger = Pick<
   | 'withdrawPlanQuestion'
   | 'listPlanMessages'
   | 'pendingPlanMessages'
+  | 'reportPlanConflict'
+  | 'addPlanNote'
+  | 'changePlanNote'
+  | 'withdrawPlanNote'
+  | 'resolvePlanNote'
+  | 'reopenPlanNote'
+  | 'sortPlanFinding'
+  | 'sortPlanResearch'
+  | 'addPlanPicture'
+  | 'getPlanPicture'
+  | 'getPlanMessageMedia'
+  | 'showPlanPictures'
 >;
 
 export interface PlanServerOptions {
-  readonly config: Pick<GruCommandConfig, 'auth' | 'managedRepos'>;
+  readonly config: Pick<GruCommandConfig, 'auth' | 'dataDir'> & { readonly managedRepos?: readonly string[] };
+  /** Whether a name is a managed repository now (src/repos/registry.ts):
+   * asked per request, so one GC created for a plan counts at once. Falls
+   * back to the boot list when a caller has no live registry. */
+  readonly isManagedRepo?: (name: string) => boolean;
   readonly ledger: PlanServerLedger;
   /** The planner's conversation turns and their live events. */
-  readonly planner: Pick<Planner, 'say' | 'retry' | 'turnOf' | 'subscribe'>;
+  readonly planner: Pick<Planner, 'say' | 'sendNotes' | 'retry' | 'turnOf' | 'subscribe'>;
+  /** The readers of a Challenge and Research (src/plans/helpers.ts). */
+  readonly helpers: Pick<PlanHelpers, 'searchAvailable' | 'challenge' | 'research' | 'stop' | 'archived'>;
   readonly log?: Log;
   /** How often an open stream is sent a keep-alive comment. */
   readonly streamPingMs?: number;
+  /** The build hand-off (#693 phase 3); its routes answer 503 without it. */
+  readonly build?: Pick<BuildHandoff, 'view' | 'approve' | 'limits' | 'repository'>;
+  /** How each plan's build stands (src/plans/build-status-reader.ts): the
+   * plan list's `build`, the build view's `status`, and the stream's nudge
+   * when a heist changes state. Without it both read null. */
+  readonly status?: Pick<BuildStatusReader, 'status' | 'summaries' | 'watch'>;
+  /** The job tokens of this boot (#678): a heist's minion reports a
+   * conflict with its plan with its own (`POST /api/jobs/:id/plan-conflict`). */
+  readonly jobTokens?: Pick<JobTokenAuthority, 'jobOf'>;
 }
 
 export interface PlanServer {
@@ -77,12 +136,40 @@ export interface PlanServer {
  * and punctuation at its largest (40 steps, 200 requirements, 100
  * assumptions and ideas) stay well under the rest. */
 export const PLAN_MAX_BODY_BYTES = 1024 * 1024;
+/** A message with a picture or clip carries it as base64: 10 MB of bytes
+ * plus the JSON words, with headroom. Only `POST /messages` takes this. */
+export const PLAN_MESSAGE_BODY_MAX_BYTES = 14 * 1024 * 1024;
 
 /** How often an open stream is sent a comment line, so nothing between the
  * page and GC closes it for being idle. */
 export const PLAN_STREAM_PING_MS = 25_000;
 
 const PREFIX = '/api/plans';
+/** A heist's report about its plan: under the job it is about, like the
+ * other routes a heist calls for its own job. */
+const CONFLICT_ROUTE = /^\/api\/jobs\/([^/]+)\/plan-conflict$/u;
+
+/** What the reporter is told to do next, in the words its role expects. */
+export function planConflictWords(outcome: PlanConflictOutcome): string {
+  const rest = 'Leave that part as it is, build the rest of this heist, and end your turn saying what you left and why; the owner\'s answer comes to this heist.';
+  const last = outcome.reportsLeft === 0
+    ? ' That was this heist\'s last report for this approval: if more of the plan can\'t be built, stop its work and end your turn saying so; the owner talks the plan over with Margo.'
+    : '';
+  if (outcome.state === 'decided') {
+    const decision = outcome.decision;
+    if (decision !== null) {
+      return `The owner decided this conflict already: ${decision.says}.${decision.note === null ? '' : ` Their note, for this work only: ${decision.note}`} Build from that decision.`;
+    }
+    return 'The owner decided this conflict already: build from their decision.';
+  }
+  if (outcome.state === 'answered' && outcome.planAnswer !== null) {
+    return `Margo found that the plan answers this: "${outcome.planAnswer.quote}" (${outcome.planAnswer.part}). ${outcome.planAnswer.words}`;
+  }
+  if (outcome.state === 'waiting') {
+    return `Reported. It waits for a place among the conflicts the owner is shown at once, in the order reported. ${rest}${last}`;
+  }
+  return `Reported: the owner sees it on the Plan page. ${rest}${last}`;
+}
 
 export function createPlanServer(options: PlanServerOptions): PlanServer {
   const log = options.log ?? (() => {});
@@ -93,7 +180,7 @@ export function createPlanServer(options: PlanServerOptions): PlanServer {
   const streamPingMs = options.streamPingMs ?? PLAN_STREAM_PING_MS;
   const streams = new Set<() => void>();
   let closing = false;
-  const isManagedRepo = (name: string): boolean => options.config.managedRepos.includes(name);
+  const isManagedRepo = options.isManagedRepo ?? ((name: string): boolean => (options.config.managedRepos ?? []).includes(name));
 
   function json(res: ServerResponse, status: number, body: unknown): void {
     const text = JSON.stringify(body);
@@ -116,7 +203,7 @@ export function createPlanServer(options: PlanServerOptions): PlanServer {
     return true;
   }
 
-  function readBody(req: IncomingMessage): Promise<Record<string, unknown>> {
+  function readBody(req: IncomingMessage, maxBytes = PLAN_MAX_BODY_BYTES): Promise<Record<string, unknown>> {
     return new Promise((resolveBody, rejectBody) => {
       let seen = 0;
       const chunks: Buffer[] = [];
@@ -124,12 +211,12 @@ export function createPlanServer(options: PlanServerOptions): PlanServer {
       req.on('data', (chunk: Buffer) => {
         if (rejected) return;
         seen += chunk.length;
-        if (seen > PLAN_MAX_BODY_BYTES) {
+        if (seen > maxBytes) {
           rejected = true;
           chunks.length = 0;
           // Keep draining: destroying the request races the response write,
           // and the caller would see a reset instead of the 413.
-          rejectBody(new BodyError(413, `request body exceeds ${PLAN_MAX_BODY_BYTES} bytes`));
+          rejectBody(new BodyError(413, `request body exceeds ${maxBytes} bytes`));
           return;
         }
         chunks.push(chunk);
@@ -161,7 +248,7 @@ export function createPlanServer(options: PlanServerOptions): PlanServer {
    * every event as it happens, until the page goes away. The page reads the
    * plan and the conversation again after `plan`, so nothing is replayed. */
   function stream(res: ServerResponse, planId: string): void {
-    ledger.getPlanView(planId);
+    const view = ledger.getPlanView(planId);
     if (closing) {
       json(res, 503, { error: 'shutting_down', detail: 'the service is stopping; open the stream again once it is back' });
       return;
@@ -176,11 +263,15 @@ export function createPlanServer(options: PlanServerOptions): PlanServer {
     };
     send({ type: 'turn', ...planner.turnOf(planId) });
     const unsubscribe = planner.subscribe(planId, send);
+    // A heist of the plan changed state: the page reads the plan again,
+    // its build included.
+    const unwatch = options.status?.watch(view.plan, () => send({ type: 'plan' })) ?? (() => {});
     const ping = setInterval(() => { res.write(': keep-alive\n\n'); }, streamPingMs);
     const end = (): void => {
       if (!streams.delete(end)) return;
       clearInterval(ping);
       unsubscribe();
+      unwatch();
       res.end();
     };
     streams.add(end);
@@ -204,7 +295,57 @@ export function createPlanServer(options: PlanServerOptions): PlanServer {
       'this route is the planner\'s, and it takes a write only during the turn of the plan it names; no turn of this plan is running');
   }
 
+  function hostedBuild(): Pick<BuildHandoff, 'view' | 'approve' | 'repository'> {
+    if (options.build === undefined) throw new BuildHandoffError('build_refused', 'this service does not hand plans to the minions', {}, 503);
+    return options.build;
+  }
+
+  /** Who files a report: the heist's own minion, with its job token (and
+   * only for its own job), or Gru, with the instance token, for a heist
+   * whose report came another way (its last words, a chat). */
+  function reporter(req: IncomingMessage, res: ServerResponse, jobId: string): PlanConflictReporter | null {
+    const header = req.headers.authorization;
+    const bearer = typeof header === 'string' ? /^Bearer (.+)$/u.exec(header.trim())?.[1] ?? null : null;
+    if (bearer === null || !isJobTokenShaped(bearer) || (configured && tokenMatches(bearer, tokenHash))) return authed(req, res) ? 'gru' : null;
+    const owner = options.jobTokens?.jobOf(bearer) ?? null;
+    if (owner === null) {
+      log('warn', 'job token refused', { code: 'job_token_invalid', job: jobId });
+      json(res, 401, {
+        error: 'job_token_invalid',
+        detail: 'This job token is not current: GC mints new job tokens when the service restarts, and the next turn of your lane carries the current one in GRU_JOB_TOKEN.',
+      });
+      return null;
+    }
+    if (owner !== jobId) {
+      log('warn', 'job token refused', { code: 'job_token_scope_refused', job: owner, path: jobId });
+      json(res, 403, { error: 'job_token_scope_refused', job_id: owner, detail: 'A job token reports only its own heist\'s conflicts with its plan.', retry_authorized: false });
+      return null;
+    }
+    return 'minion';
+  }
+
+  async function reportConflict(req: IncomingMessage, res: ServerResponse, rawJob: string): Promise<void> {
+    if (req.method !== 'POST') {
+      json(res, 405, { error: 'method_not_allowed', detail: 'report a conflict with POST' });
+      return;
+    }
+    let jobId: string;
+    try { jobId = decodeURIComponent(rawJob); } catch { jobId = rawJob; }
+    const by = reporter(req, res, jobId);
+    if (by === null) return;
+    const body = await readBody(req);
+    const outcome = ledger.reportPlanConflict({ jobId, by, body });
+    // Ids only: what a report says is the reporter's, not the log's.
+    log('info', 'plan conflict reported', { job: jobId, by, plan: outcome.planId, key: outcome.key, state: outcome.state, again: outcome.again });
+    json(res, outcome.again ? 200 : 201, { ...outcome, detail: planConflictWords(outcome) });
+  }
+
   async function handle(req: IncomingMessage, res: ServerResponse, path: string): Promise<void> {
+    const report = CONFLICT_ROUTE.exec(path);
+    if (report !== null) {
+      await reportConflict(req, res, report[1]!);
+      return;
+    }
     const segments = path.slice(PREFIX.length).split('/').filter((segment) => segment !== '');
     const method = req.method ?? 'GET';
     if (!authed(req, res)) return;
@@ -214,11 +355,32 @@ export function createPlanServer(options: PlanServerOptions): PlanServer {
     }
     // The body listener is attached before anything else runs: the service
     // has already resumed the request, so a later listener would miss it.
-    const body = method === 'POST' ? await readBody(req) : {};
+    // A picture's body is the drawing or the file, larger than a JSON one.
+    if (method === 'POST' && segments.length === 3 && segments[1] === 'pictures' && segments[2] !== 'show') {
+      const raw = await readPictureBody(req);
+      const planId = segments[0] ?? '';
+      duringItsTurn(planId);
+      const stored = storePicture(options.config.dataDir, ledger, planId, segments[2] ?? '', req.headers['content-type'], raw);
+      log('info', 'plan picture added', { plan_id: planId, key: stored.picture.key, version: stored.picture.version, kind: stored.picture.kind, bytes: stored.picture.bytes });
+      json(res, 201, stored);
+      return;
+    }
+    // `/pictures/show` is the show route: a drawing sent to that key is
+    // refused by name rather than read as a show request's bad JSON.
+    if (method === 'POST' && segments.length === 3 && segments[1] === 'pictures' && segments[2] === 'show' &&
+      (req.headers['content-type'] ?? '').split(';')[0]?.trim().toLowerCase() === 'image/svg+xml') {
+      await readPictureBody(req);
+      duringItsTurn(segments[0] ?? '');
+      throw new PlanError('picture_invalid', PICTURE_KEY_RESERVED_MESSAGE);
+    }
+    const messagePost = method === 'POST' && segments.length === 2 && segments[1] === 'messages';
+    const body = method === 'POST' ? await readBody(req, messagePost ? PLAN_MESSAGE_BODY_MAX_BYTES : PLAN_MAX_BODY_BYTES) : {};
 
     if (segments.length === 0) {
       if (method === 'GET') {
-        json(res, 200, { plans: ledger.listPlans() });
+        const plans = ledger.listPlans();
+        const builds = options.status?.summaries(plans);
+        json(res, 200, { plans: plans.map((plan) => ({ ...plan, build: builds?.get(plan.id) ?? null })) });
         return;
       }
       const plan = ledger.createPlan(body, isManagedRepo);
@@ -234,7 +396,14 @@ export function createPlanServer(options: PlanServerOptions): PlanServer {
       // turn, what it shows is what she draws from.
       const reader = new URL(req.url ?? '/', 'http://localhost').searchParams.get('for');
       if (reader !== null && reader !== 'planner') throw new PlanError('plan_invalid', '"for" names who reads the plan, and only "planner" is one: the planner\'s turn sends it');
-      json(res, 200, reader === 'planner' && planner.turnOf(planId).state === 'thinking' ? ledger.plannerReadsPlan(planId) : ledger.getPlanView(planId));
+      if (reader === null) {
+        json(res, 200, { ...ledger.getPlanView(planId), researchSearch: options.helpers.searchAvailable });
+        return;
+      }
+      // The tray and Research are the owner's until they send a note about
+      // them: her read leaves them out.
+      const { helpers: _helpers, research: _research, ...view } = planner.turnOf(planId).state === 'thinking' ? ledger.plannerReadsPlan(planId) : ledger.getPlanView(planId);
+      json(res, 200, { ...view, researchSearch: options.helpers.searchAvailable, notes: view.notes.filter((note) => note.status !== 'draft') });
       return;
     }
     if (segments.length === 2 && segments[1] === 'messages' && method === 'GET') {
@@ -251,6 +420,18 @@ export function createPlanServer(options: PlanServerOptions): PlanServer {
       stream(res, planId);
       return;
     }
+    if (segments.length === 2 && segments[1] === 'build' && method === 'GET') {
+      const build = hostedBuild().view(planId);
+      json(res, 200, { build: { ...build, status: options.status?.status(ledger.getPlanView(planId).plan) ?? null } });
+      return;
+    }
+    if (segments.length === 3 && segments[1] === 'build' && segments[2] === 'repository' && method === 'GET') {
+      const query = new URL(req.url ?? '/', 'http://localhost').searchParams;
+      const name = query.get('name');
+      if (name === null || name.length > 200) throw new PlanError('plan_invalid', 'name is the repository name to check');
+      json(res, 200, { check: await hostedBuild().repository(planId, name, query.get('host')) });
+      return;
+    }
     if (segments.length === 3 && segments[1] === 'blueprint' && method === 'GET') {
       if (segments[2] === 'revisions') {
         json(res, 200, { revisions: ledger.listPlanBlueprints(planId) });
@@ -261,12 +442,38 @@ export function createPlanServer(options: PlanServerOptions): PlanServer {
       json(res, 200, { blueprint: ledger.getPlanBlueprint(planId, Number(revision)) });
       return;
     }
+    if (segments.length === 4 && segments[1] === 'messages' && segments[3] === 'media' && method === 'GET') {
+      const messageText = segments[2] ?? '';
+      if (!/^[1-9][0-9]{0,15}$/.test(messageText)) throw new PlanError('plan_invalid', 'a message id is a whole number from 1');
+      const media = ledger.getPlanMessageMedia(planId, Number(messageText));
+      if (media === null) throw new PlanError('media_gone', 'This file is gone from the plan.');
+      const bytes = readOwnerMediaFile(options.config.dataDir, planId, media);
+      serveOwnerMedia(res, media, bytes);
+      return;
+    }
+    if (segments.length === 4 && segments[1] === 'pictures' && method === 'GET') {
+      const theme = new URL(req.url ?? '/', 'http://localhost').searchParams.get('theme');
+      servePicture(options.config.dataDir, ledger, res, planId, segments[2] ?? '', segments[3] ?? '', theme, (message, fields) => log('warn', message, fields));
+      return;
+    }
     if (method !== 'POST') {
       json(res, 404, { error: 'not_found', path });
       return;
     }
+    if (segments.length === 3 && segments[1] === 'pictures' && segments[2] === 'show') {
+      duringItsTurn(planId);
+      if (Object.hasOwn(body, 'content_base64') || Object.hasOwn(body, 'title') || Object.hasOwn(body, 'description')) {
+        throw new PlanError('picture_invalid', PICTURE_KEY_RESERVED_MESSAGE);
+      }
+      json(res, 200, { pictures: ledger.showPlanPictures(planId, body) });
+      return;
+    }
     if (segments.length === 2 && segments[1] === 'messages') {
-      json(res, 202, { message: planner.say(planId, body), turn: planner.turnOf(planId) });
+      const message = planner.say(planId, body, (extension, bytes) => {
+        const stored = writeOwnerMediaFile(options.config.dataDir, planId, extension, bytes);
+        return { ...stored, remove: () => removeOwnerMediaFile(options.config.dataDir, planId, stored.file) };
+      });
+      json(res, 202, { message, turn: planner.turnOf(planId) });
       return;
     }
     if (segments.length === 3 && segments[1] === 'messages' && segments[2] === 'retry') {
@@ -274,13 +481,76 @@ export function createPlanServer(options: PlanServerOptions): PlanServer {
       json(res, 202, { turn: planner.turnOf(planId) });
       return;
     }
+    if (segments.length === 3 && segments[1] === 'build' && segments[2] === 'approve') {
+      const approved = await hostedBuild().approve(planId, body);
+      log('info', 'plan build approved', { plan_id: planId, approval: approved.approval.approvalId, heists: approved.handedOver.length });
+      json(res, 200, approved);
+      return;
+    }
+    if (segments.length === 2 && segments[1] === 'notes') {
+      json(res, 201, { note: ledger.addPlanNote(planId, body) });
+      return;
+    }
+    if (segments.length === 3 && segments[1] === 'notes' && segments[2] === 'send') {
+      json(res, 202, { ...planner.sendNotes(planId, body), turn: planner.turnOf(planId) });
+      return;
+    }
+    if (segments.length === 4 && segments[1] === 'notes') {
+      const note = segments[2] ?? '';
+      if (segments[3] === 'change') {
+        json(res, 200, { note: ledger.changePlanNote(planId, note, body) });
+        return;
+      }
+      if (segments[3] === 'withdraw') {
+        // One she has not closed comes back too, but not while her turn runs.
+        ledger.withdrawPlanNote(planId, note, body, undefined, planner.turnOf(planId).state === 'thinking' ? 'running' : 'not running');
+        json(res, 200, { withdrawn: note });
+        return;
+      }
+      if (segments[3] === 'reopen') {
+        json(res, 200, { note: ledger.reopenPlanNote(planId, note, body) });
+        return;
+      }
+      if (segments[3] === 'resolve') {
+        duringItsTurn(planId);
+        json(res, 200, { note: ledger.resolvePlanNote(planId, note, body) });
+        return;
+      }
+    }
+    if (segments.length === 2 && segments[1] === 'challenge') {
+      noFields(body, 'Challenge');
+      json(res, 202, { run: options.helpers.challenge(planId) });
+      return;
+    }
+    if (segments.length === 2 && segments[1] === 'research') {
+      json(res, 202, { run: options.helpers.research(planId, body) });
+      return;
+    }
+    if (segments.length === 4 && segments[1] === 'helpers' && segments[3] === 'stop') {
+      noFields(body, 'Stop');
+      json(res, 200, { run: options.helpers.stop(planId, segments[2] ?? '') });
+      return;
+    }
+    if (segments.length === 4 && segments[1] === 'findings' && segments[3] === 'sort') {
+      json(res, 200, ledger.sortPlanFinding(planId, segments[2] ?? '', body));
+      return;
+    }
+    if (segments.length === 4 && segments[1] === 'research' && segments[3] === 'sort') {
+      json(res, 200, ledger.sortPlanResearch(planId, segments[2] ?? '', body));
+      return;
+    }
     if (segments.length === 2 && segments[1] === 'archive') {
-      json(res, 200, { plan: ledger.archivePlan(planId) });
+      const archived = ledger.archivePlan(planId);
+      // A Challenge or Research still reading ends as Stop ends it.
+      options.helpers.archived(planId);
+      json(res, 200, { plan: archived });
       return;
     }
     if (segments.length === 2 && segments[1] === 'blueprint') {
       duringItsTurn(planId);
-      json(res, 200, { blueprint: ledger.recordPlanBlueprint(planId, body) });
+      const blueprint = ledger.recordPlanBlueprint(planId, body);
+      // What GC can't hand to the minions as written, so she fixes it now.
+      json(res, 200, { blueprint, ...(options.build === undefined ? {} : { buildLimits: options.build.limits(planId) }) });
       return;
     }
     if (segments.length === 2 && segments[1] === 'questions') {
@@ -324,9 +594,19 @@ export function createPlanServer(options: PlanServerOptions): PlanServer {
 
   return {
     requestHook(req, res, path): boolean {
-      if (path !== PREFIX && !path.startsWith(`${PREFIX}/`)) return false;
+      if (path !== PREFIX && !path.startsWith(`${PREFIX}/`) && !CONFLICT_ROUTE.test(path)) return false;
       handle(req, res, path).catch((error: unknown) => {
         const message = String(error instanceof Error ? error.message : error);
+        if (error instanceof PlanConflictError) {
+          log('info', 'plan conflict refused', { method: req.method, path, status: error.status, error: error.code });
+          if (!res.headersSent) json(res, error.status, { error: error.code, detail: message });
+          return;
+        }
+        if (error instanceof BuildHandoffError) {
+          log('info', 'plan api request refused', { method: req.method, path, status: error.status, error: error.code });
+          if (!res.headersSent) json(res, error.status, { error: error.code, detail: message, ...error.details });
+          return;
+        }
         if (error instanceof PlanError || error instanceof BodyError) {
           const code = error instanceof PlanError ? error.code : error.status === 413 ? 'body_too_large' : 'plan_invalid';
           // The refusal's words go to the caller only: one of them quotes the
@@ -347,6 +627,12 @@ export function createPlanServer(options: PlanServerOptions): PlanServer {
       for (const end of [...streams]) end();
     },
   };
+}
+
+/** A route that takes no fields refuses any. */
+function noFields(body: Record<string, unknown>, what: string): void {
+  const unknown = Object.keys(body)[0];
+  if (unknown !== undefined) throw new PlanError('plan_invalid', `${what} takes no fields, and the body has "${unknown}"`);
 }
 
 class BodyError extends Error {

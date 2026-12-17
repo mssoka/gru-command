@@ -1821,8 +1821,8 @@ inside a size and off a full disk ([CONFIG.md](./CONFIG.md)).
 **The view.** `GET /api/disk`, and the board's disk pair next to the verify
 queue, show GC's usage under `data_dir` by category: each live lane (job,
 review or child, slim or not), review artifacts (`reviews/`), preserve copies
-(`preserve_root`), onboarding probes, the ledger database (`ledger/`), logs, and
-everything else under `data_dir`. They also show the free space and total
+(`preserve_root`), onboarding probes, the ledger database (`ledger/`), logs,
+the Plan room's pictures (`plans/`), and everything else under `data_dir`. They also show the free space and total
 (`fs.statfs`) of each disk the floor watches: the one lanes are created on
 (`[worktrees] root`) and `data_dir`'s, one entry when they share a disk. The
 budget and the floor are shown too. Usage is the walk of

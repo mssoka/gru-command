@@ -167,6 +167,7 @@
   position: relative;
   display: grid;
   gap: 2px;
+  min-width: 0;
   padding: 11px 40px 11px 13px;
   font: inherit;
   text-align: left;
@@ -179,11 +180,29 @@
   transition: transform 0.18s var(--ease-pop), box-shadow 0.15s;
 }
 
+.plan-deck__tile > * { min-width: 0; }
 .plan-deck__tile:hover { transform: translate(-1px, -2px); box-shadow: var(--shadow-btn); }
 .plan-deck__tile:active { transform: translate(1px, 2px) scale(0.985); box-shadow: none; }
 .plan-deck__tile:focus-visible { outline: 3px solid var(--work); outline-offset: 3px; }
 
-.plan-deck__tile-name { font-size: 15px; }
+/* A card whose options carry pictures: the picture is the choice. Each
+   option is one tile (its name, what it means, its picture) and the whole
+   tile picks it; the picked one is yellow around its picture. Larger sits
+   on the tile but outside its button: a button never holds another. Two
+   side by side, on a phone too; three in a row on a wide screen; four two
+   by two. */
+.plan-deck__tiles--pictures { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+@media (min-width: 900px) {
+  .plan-deck__tiles--pictures[data-count="3"] { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+.plan-deck__ptile { position: relative; display: grid; min-width: 0; transition: transform 0.18s var(--ease-pop); }
+.plan-deck__ptile:hover { transform: translate(-1px, -2px); }
+.plan-deck__tile--pic { align-content: start; padding-bottom: 54px; }
+.plan-deck__tile--pic:hover,
+.plan-deck__tile--pic:active { transform: none; }
+.plan-deck__ptile > .plan-fig__btn--large { position: absolute; left: 13px; bottom: 11px; }
+
+.plan-deck__tile-name { font-size: 15px; overflow-wrap: anywhere; }
 
 .plan-deck__cons { font-size: 12.5px; color: var(--muted); }
 
@@ -230,6 +249,11 @@
   border-radius: 999px;
 }
 
+@media (max-width: 400px) {
+  .plan-deck__pick { margin-left: 4px; letter-spacing: 0.08em; }
+  .plan-deck__pick-who { display: none; }
+}
+
 /* ── Owner's words ── */
 
 .plan-deck__words,
@@ -266,6 +290,7 @@
 }
 
 .plan-deck__hint { font-size: 13px; color: var(--muted); }
+.plan-deck__note-who { margin: 0; font-size: 12.5px; color: var(--muted); }
 
 .plan-deck__notice {
   padding: 8px 12px;
@@ -429,6 +454,77 @@
   border: 0;
 }
 
+/* ── A conflict card's facts and its part on the Blueprint ── */
+
+.plan-deck__plan-says {
+  margin: 0;
+  padding: 10px 12px;
+  border-left: 3px solid var(--work);
+  border-radius: var(--radius-sm);
+  background: var(--card);
+}
+
+.plan-deck__if-nothing { color: var(--muted); font-size: 12.5px; }
+
+.plan-deck__part-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.plan-deck__part-link,
+.plan-q__part-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: 34px;
+  padding: 4px 11px;
+  border: var(--outline-thin);
+  border-radius: 999px;
+  background: var(--card);
+  color: var(--ink);
+  font: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+
+.plan-deck__part-link:hover,
+.plan-q__part-link:hover { background: var(--soft); }
+.plan-deck__part-link:focus-visible,
+.plan-q__part-link:focus-visible { outline: 3px solid var(--work); outline-offset: 2px; }
+
+/* ── The report's proof, folded under the options ── */
+
+.plan-deck__proof {
+  margin: 0;
+  font-size: 13px;
+  color: var(--ink);
+}
+
+.plan-deck__proof summary {
+  cursor: pointer;
+  font-weight: 700;
+  min-height: 32px;
+  display: flex;
+  align-items: center;
+}
+
+.plan-deck__proof summary:focus-visible { outline: 3px solid var(--work); outline-offset: 2px; }
+
+.plan-deck__proof-text {
+  margin: 6px 0 0;
+  padding: 8px 10px;
+  max-height: 14em;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font: inherit;
+  font-size: 12.5px;
+  line-height: 1.45;
+  background: var(--soft);
+  border: var(--outline-thin);
+  border-radius: var(--radius-sm);
+}
+
 /* ── Phone width ── */
 
 @media (max-width: 560px) {
@@ -440,12 +536,17 @@
   .plan-deck__question { font-size: 18px; }
   .plan-deck__acts > .plan-deck__btn { flex: 1 1 auto; }
   .plan-deck__keys { display: none; }
+  .plan-deck__part-link,
+  .plan-q__part-link { min-height: 44px; }
+  .plan-deck__btn--quiet { min-height: 44px; }
+  .plan-deck__proof summary { min-height: 44px; }
 }
 
 /* ── Motion off when the system asks ── */
 
 @media (prefers-reduced-motion: reduce) {
   .plan-deck__card,
+  .plan-deck__ptile,
   .plan-deck__tile,
   .plan-deck__btn,
   .plan-deck__stamp,
@@ -456,6 +557,7 @@
     animation: none !important;
     transition: none !important;
   }
+  .plan-deck__ptile:hover,
   .plan-deck__tile:hover,
   .plan-deck__tile:active,
   .plan-deck__btn:hover,

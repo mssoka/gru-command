@@ -1041,6 +1041,17 @@ describe('PiRuntime over the stub model (offline SDK round-trip)', () => {
     }
   });
 
+  it('refuses a policy that asks for web search loudly: Pi has none', async () => {
+    const fx = await fixture();
+    try {
+      await expect(fx.runtime.spawn('perkins', {
+        isolatedReview: { systemPrompt: 'isolated policy', tools: [], webSearch: true },
+      })).rejects.toThrowError(/pi has no web search/u);
+    } finally {
+      await fx.runtime.dispose();
+    }
+  });
+
   it('runs a whole-PR Perkins lead through the production registry and real Pi adapter', async () => {
     let leadTurns = 0;
     const harvested: Array<{
@@ -4284,6 +4295,15 @@ describe('spawn cwd (SPEC ruling 17 — dispatch roots in the project)', () => {
       expect(child.id).toBe('child-owned-id');
     } finally {
       await child.dispose();
+    }
+    // #693 phase 6: Margo's report turn has no tools at all.
+    const reader = await fx.runtime.spawn('margo', { roleTools: [] });
+    try {
+      const options = twinGate.lastOptions as { tools?: string[]; customTools?: unknown[] };
+      expect(options.tools).toEqual([]);
+      expect(options.customTools).toBeUndefined();
+    } finally {
+      await reader.dispose();
     }
     // An override can only NARROW: an undeclared tool refuses loud.
     await expect(

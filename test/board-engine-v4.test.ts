@@ -308,11 +308,17 @@ describe('board engine — v4 snapshot blocks', () => {
     api.askPlanQuestions(archived, [card('stakes')], at(10));
     api.archivePlan(archived, at(11));
 
+    // GC could not create the repository of a plan that has none: the newest try, in one line.
+    api.recordPlanRepoFailed({ planId: fresh1, approvalId: 'v1-0123456789abcdef', name: 'fresh-idea', host: 'github.com', step: 'remote', words: 'GitHub refused to create fresh-idea: your account may not create repositories there.' });
+
     const snapshot = engine.snapshot();
     expect(snapshot.plans).toEqual([
-      { id: agreed, name: 'Invoice export', blueprintRevision: 1, shape: 'agreed', openQuestions: 0, oldestWaitingAt: null, updatedAt: at(8) },
-      { id: deciding, name: 'Pantry Pal', blueprintRevision: 1, shape: 'drafting', openQuestions: 2, oldestWaitingAt: at(4), updatedAt: at(6) },
-      { id: fresh1, name: 'Fresh idea', blueprintRevision: 0, shape: null, openQuestions: 0, oldestWaitingAt: null, updatedAt: at(1) },
+      { id: agreed, name: 'Invoice export', blueprintRevision: 1, shape: 'agreed', openQuestions: 0, oldestWaitingAt: null, updatedAt: at(8), build: null, repoFailure: null },
+      { id: deciding, name: 'Pantry Pal', blueprintRevision: 1, shape: 'drafting', openQuestions: 2, oldestWaitingAt: at(4), updatedAt: at(6), build: null, repoFailure: null },
+      {
+        id: fresh1, name: 'Fresh idea', blueprintRevision: 0, shape: null, openQuestions: 0, oldestWaitingAt: null, updatedAt: at(1), build: null,
+        repoFailure: { name: 'fresh-idea', words: 'GitHub refused to create fresh-idea: your account may not create repositories there.', failedAt: expect.any(String) },
+      },
     ]);
     // What the server sends is what the board takes.
     expect(isValidSnapshot(JSON.parse(JSON.stringify(snapshot)) as unknown)).toBe(true);
@@ -373,7 +379,7 @@ describe('board engine — v4 snapshot blocks', () => {
 
   it('refuses a plan name with nothing visible, and a stored one still reaches the board as it is (#693)', () => {
     const { api, engine, db } = fresh();
-    for (const name of ['\u200b', '\u2060', '\u0301', '\u200d\u200b']) {
+    for (const name of ['\u200b', '\u2060', '\u0301', '\u200d\u200b', '\u3164', '\u115f\u1160', '\uffa0 \u2800', '\u034f']) {
       expect(() => api.createPlan({ name }, () => false), JSON.stringify(name)).toThrow(
         expect.objectContaining({ code: 'plan_invalid', message: 'plan name must carry a visible character; give the plan a name the owner can read' }),
       );

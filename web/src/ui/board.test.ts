@@ -138,6 +138,7 @@ function snapshot(
     repoOverview?: NonNullable<BoardSnapshot['repoOverview']>;
     pipeline?: NonNullable<BoardSnapshot['pipeline']>;
     children?: BoardSnapshot['children'];
+    plans?: BoardSnapshot['plans'];
   } = {},
 ): BoardSnapshot {
   return withMailboxFixture({
@@ -168,6 +169,7 @@ function snapshot(
     pipeline: options.pipeline,
     children: options.children,
     repoOverview: options.repoOverview,
+    plans: options.plans,
   });
 }
 
@@ -201,6 +203,28 @@ function mountBoardDom(): void {
     <div id="notification-panel" hidden><div id="notification-list"></div></div>
   `;
 }
+
+describe('FOR YOU conflict rows', () => {
+  beforeEach(mountBoardDom);
+
+  it('names each card\'s link with its part and plan, so screen readers can tell them apart', () => {
+    const view = new BoardView(() => {});
+    view.render(snapshot({
+      plans: [{
+        id: 'plan-pantry', name: 'Pantry Pal', blueprintRevision: 3, shape: 'agreed', openQuestions: 0, oldestWaitingAt: null, updatedAt: 't',
+        conflicts: [
+          { key: 'conflict-r3', part: 'requirement-R3', label: 'R3', askedAt: '2026-12-15T10:00:00.000Z' },
+          { key: 'conflict-r4', part: 'requirement-R4', label: 'R4', askedAt: '2026-12-15T10:01:00.000Z' },
+        ],
+      }],
+    }));
+    const links = [...document.querySelectorAll<HTMLAnchorElement>('#board-owner .board-owner__row--plan[data-reason="conflict"] a.board-owner__plan-open')];
+    expect(links.map((link) => link.getAttribute('aria-label'))).toEqual([
+      'Open the card: R4 on Pantry Pal',
+      'Open the card: R3 on Pantry Pal',
+    ]);
+  });
+});
 
 describe('minion heist identity in the crew rail', () => {
   beforeEach(mountBoardDom);
@@ -1279,6 +1303,23 @@ describe('board — cockpit health pill and KPI cards (cockpit rework)', () => {
 
 describe('board v6 — dense job rows', () => {
   beforeEach(mountBoardDom);
+
+  it('names the plan a heist builds, and the name opens the plan without opening the row (#693 phase 3)', () => {
+    const view = new BoardView(() => {});
+    view.render(snapshot({ jobs: [
+      baseJob({ id: 'job-plan', title: 'Shared list', status: 'working', plan: { id: 'plan-pantry', name: 'Pantry Pal' } }),
+      baseJob({ id: 'job-loose', title: 'Something else', status: 'working', plan: null }),
+    ] }));
+    const row = (id: string): HTMLElement => document.querySelector<HTMLElement>(`.board-job[data-job-id="${id}"]`)!;
+    const link = row('job-plan').querySelector<HTMLAnchorElement>('.board-job__meta a.board-job__plan');
+    expect(link?.textContent).toBe('📐 Pantry Pal');
+    expect(link?.getAttribute('href')).toBe('/plan/plan-pantry');
+    expect(link?.title).toBe('A heist of Pantry Pal: open the plan');
+    expect(row('job-loose').querySelector('.board-job__plan')).toBeNull();
+    link!.addEventListener('click', (event) => event.preventDefault());
+    link!.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+    expect(row('job-plan').dataset.expanded).toBe('false');
+  });
 
   it('renders one row pair: line 1 dot/title/status, line 2 branch/ages/PR link', () => {
     const view = new BoardView(() => {});
@@ -5438,7 +5479,7 @@ describe('board — compact owner-first presentation (j-1064)', () => {
     const entries = [
       pipeEntry('p1', { priority: 0, enqueueSeq: 1, state: 'ready', reason: null }),
       pipeEntry('p2', { priority: 0, enqueueSeq: 2, reason: 'owner hold: deciding' }),
-      pipeEntry('p3', { priority: 1, enqueueSeq: 3, reason: 'prerequisite p-dead cancelled' }),
+      pipeEntry('p3', { priority: 1, enqueueSeq: 3, reason: 'waiting for intake-b09a0551980e to be merged (now working)', words: 'waiting for Live updates to be merged (being built now)' }),
       pipeEntry('p4', { priority: 2, enqueueSeq: 4, reason: 'dependency cycle: p4 → p5 → p4' }),
       pipeEntry('p5', { priority: 3, enqueueSeq: 5, reason: 'exclusive scope "repo:demo" held by p1' }),
       pipeEntry('p6', { priority: 4, enqueueSeq: 6, reason: 'waiting for p-ghost — not enqueued' }),
@@ -5461,6 +5502,10 @@ describe('board — compact owner-first presentation (j-1064)', () => {
     const held = section.querySelectorAll<HTMLElement>('.board-pipeline')[1]!;
     expect(held.querySelector('.board-pipeline__state')?.textContent).toBe('waiting');
     expect(held.querySelector('.board-pipeline__reason')?.textContent).toBe('owner hold: deciding');
+    // The owner reads the heist it waits on by its title, never the id
+    // Gru's reason carries.
+    const behind = section.querySelectorAll<HTMLElement>('.board-pipeline')[2]!;
+    expect(behind.querySelector('.board-pipeline__reason')?.textContent).toBe('waiting for Live updates to be merged (being built now)');
     expect(held.querySelector('.board-pipeline__priority')?.textContent).toBe('P0');
     expect(held.querySelector('.board-pipeline__seq')?.textContent).toBe('#2');
 
@@ -6745,5 +6790,43 @@ describe('#712: Undo on a merge GC made, and why a ready pull request waits', ()
       .toBe('Waits for its branch to be updated: the main branch moved on since Perkins passed it.');
     view.render(snapshot({ ownerPrs: [ready] }));
     expect(document.getElementById('board-owner')!.querySelector('.board-owner__auto-merge-note')).toBeNull();
+  });
+});
+
+describe('#693: the Plan page links a heist to its job here', () => {
+  beforeEach(mountBoardDom);
+
+  it('opens the job the address names (?job=) once, with its row in view and focused, in a band that was shut', () => {
+    history.replaceState(null, '', '/?job=merged-one');
+    try {
+      const view = new BoardView(() => {});
+      const jobs = [baseJob({ id: 'merged-one', title: 'Shared list', status: 'merged' }), baseJob({ id: 'other', title: 'Other' })];
+      view.render(snapshot({ jobs }));
+      const row = document.querySelector<HTMLElement>('.board-job[data-job-id="merged-one"]');
+      expect(row).not.toBeNull();
+      expect(document.activeElement).toBe(row!.querySelector(':scope > .board-job__head .board-job__toggle'));
+      // Once: the next snapshot leaves the focus where the owner put it.
+      const focusedJob = (): string | null => document.activeElement?.closest<HTMLElement>('.board-job')?.dataset['jobId'] ?? null;
+      expect(focusedJob()).toBe('merged-one');
+      document.querySelector<HTMLElement>('.board-job[data-job-id="other"] .board-job__toggle')!.focus();
+      view.render(snapshot({ jobs }));
+      expect(focusedJob()).toBe('other');
+    } finally {
+      history.replaceState(null, '', '/');
+    }
+  });
+
+  it('says in words when the address names a job the board does not hold, with the focus on the words', () => {
+    history.replaceState(null, '', '/?job=gone-heist');
+    try {
+      const view = new BoardView(() => {});
+      view.render(snapshot({ jobs: [baseJob({ id: 'other', title: 'Other' })] }));
+      const notice = document.getElementById('board-job-missing');
+      expect(notice?.textContent).toBe('That heist is no longer on the board.');
+      expect(notice?.getAttribute('role')).toBe('status');
+      expect(document.activeElement).toBe(notice);
+    } finally {
+      history.replaceState(null, '', '/');
+    }
   });
 });

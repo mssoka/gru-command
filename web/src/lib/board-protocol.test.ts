@@ -540,6 +540,91 @@ describe('board server-frame validator', () => {
     expect(isValidSnapshot({ ...snapshot(), plans: 'none' } as unknown)).toBe(false);
   });
 
+  it('conflict cards and the version a conflict answer wrote (#693 phase 6): optional, whole, and refused malformed', () => {
+    const plan = {
+      id: 'plan-0123456789ab', name: 'Pantry Pal', blueprintRevision: 4, shape: 'agreed', openQuestions: 0, oldestWaitingAt: null,
+      updatedAt: '2026-12-16T10:00:00.000Z',
+      conflicts: [{ key: 'conflict-requirement-r3-abc', part: 'requirement-R3', label: 'R3', askedAt: '2026-12-16T09:00:00.000Z' }],
+      conflictChange: { revision: 4, key: 'conflict-requirement-r3-abc', heistKey: 'shared-list', heistTitle: 'Shared list' },
+    };
+    expect(isValidSnapshot({ ...snapshot(), plans: [plan] } as unknown)).toBe(true);
+    for (const broken of [
+      { ...plan, conflicts: [{ key: '', part: 'requirement-R3', label: 'R3', askedAt: '2026-12-16T09:00:00.000Z' }] },
+      { ...plan, conflicts: [{ key: 'k', part: 'requirement-R3', label: '', askedAt: '2026-12-16T09:00:00.000Z' }] },
+      { ...plan, conflicts: [{ key: 'k', part: 'requirement-R3', label: 'R3', askedAt: 'yesterday' }] },
+      { ...plan, conflicts: 'none' },
+      { ...plan, conflictChange: { revision: 0, key: 'k', heistKey: 'shared-list', heistTitle: 'Shared list' } },
+      { ...plan, conflictChange: { revision: 4, key: 'k', heistKey: '', heistTitle: 'Shared list' } },
+      { ...plan, conflictChange: { revision: 4, key: 'k', heistKey: 'shared-list' } },
+    ]) {
+      expect(isValidSnapshot({ ...snapshot(), plans: [broken] } as unknown), JSON.stringify(broken)).toBe(false);
+    }
+  });
+
+  it('why GC could not create a plan\'s repository (#693 phase 3): absent from an older server, null, or a name and one line with its time', () => {
+    const plan = {
+      id: 'plan-0123456789ab', name: 'Pantry Pal', blueprintRevision: 3, shape: 'agreed', openQuestions: 0, oldestWaitingAt: null, updatedAt: '2026-12-16T09:00:00.000Z',
+    };
+    const failure = { name: 'pantry-pal', words: 'GitHub couldn\'t be reached: check the connection, then try again.', failedAt: '2026-12-16T09:05:00.000Z' };
+    for (const fine of [plan, { ...plan, repoFailure: null }, { ...plan, repoFailure: failure }]) {
+      expect(isValidSnapshot({ ...snapshot(), plans: [fine] } as unknown), JSON.stringify(fine)).toBe(true);
+    }
+    for (const repoFailure of [{ ...failure, name: '' }, { ...failure, words: ' ' }, { ...failure, failedAt: 'yesterday' }, { ...failure, words: undefined }, 'pantry-pal']) {
+      expect(isValidSnapshot({ ...snapshot(), plans: [{ ...plan, repoFailure }] } as unknown), JSON.stringify(repoFailure)).toBe(false);
+    }
+  });
+
+  it('the build numbers of a plan (#693 phase 3): absent from an older server, null without a build plan, otherwise whole counts that fit the total', () => {
+    const plan = {
+      id: 'plan-0123456789ab', name: 'Pantry Pal', blueprintRevision: 3, shape: 'agreed', openQuestions: 0, oldestWaitingAt: null,
+      updatedAt: '2026-12-16T10:00:00.000Z',
+    };
+    const build = { total: 8, merged: 2, ready: 1, failed: 0, held: 1, started: true, unreadable: false };
+    const unreadable = { total: 0, merged: 0, ready: 0, failed: 0, held: 0, started: false, unreadable: true };
+    for (const accepted of [plan, { ...plan, build: null }, { ...plan, build }, { ...plan, build: { total: 8, merged: 0, ready: 0, failed: 0, held: 0, started: false, unreadable: false } }, { ...plan, build: { ...build, merged: 8, ready: 0, held: 0 } }, { ...plan, build: unreadable },
+      // Every pull request ready for the owner counts, a dropped heist's too:
+      // all 8 heists merged and one more ready.
+      { ...plan, build: { ...build, merged: 8, ready: 1, held: 0 } }]) {
+      expect(isValidSnapshot({ ...snapshot(), plans: [accepted] } as unknown), JSON.stringify(accepted)).toBe(true);
+    }
+    for (const broken of [
+      { ...build, total: -1 },
+      { ...build, merged: 1.5 },
+      { ...build, ready: '1' },
+      { ...build, failed: undefined },
+      { ...build, held: null },
+      { ...build, started: 'yes' },
+      // Every build says whether GC can read it; one it can't has no counts.
+      { ...build, unreadable: undefined },
+      { ...unreadable, total: 8 },
+      { ...unreadable, started: true },
+      // More heists merged, failed or held than the plan has.
+      { ...build, merged: 6, failed: 1, held: 2 },
+      { ...unreadable, ready: 1 },
+      // Nothing handed over, yet a heist is merged.
+      { ...build, started: false },
+      [],
+      'two of eight',
+    ]) {
+      expect(isValidSnapshot({ ...snapshot(), plans: [{ ...plan, build: broken }] } as unknown), JSON.stringify(broken)).toBe(false);
+    }
+  });
+
+  it('the plan a job builds a heist of (#693 phase 3): absent from an older server, null for none, otherwise its id and name', () => {
+    const withPlan = (plan: unknown): unknown => {
+      const base = snapshot();
+      const [repo] = base.repos;
+      return { ...base, repos: [{ ...repo!, jobs: [{ ...repo!.jobs[0]!, plan }] }] };
+    };
+    expect(isValidSnapshot(snapshot())).toBe(true);
+    for (const accepted of [null, { id: 'plan-0123456789ab', name: 'Pantry Pal' }, { id: 'plan-0123456789ab', name: '' }]) {
+      expect(isValidSnapshot(withPlan(accepted)), JSON.stringify(accepted)).toBe(true);
+    }
+    for (const broken of [{ id: '', name: 'Pantry Pal' }, { id: ' ', name: 'Pantry Pal' }, { id: 'plan-1' }, { name: 'Pantry Pal' }, { id: 7, name: 'x' }, 'Pantry Pal', []]) {
+      expect(isValidSnapshot(withPlan(broken)), JSON.stringify(broken)).toBe(false);
+    }
+  });
+
   it('FOR YOU ownerPrs media: absent/null tolerated, head-bound captures accepted, anything stale or guessed rejected', () => {
     const sha = 'a'.repeat(40);
     const ready = {

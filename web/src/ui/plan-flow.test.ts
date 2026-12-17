@@ -56,7 +56,7 @@ let part: BlueprintPartHandle;
 
 function view(doc: BlueprintDocument, questions: readonly PlanViewQuestionJson[], over: Partial<BlueprintView> = {}): BlueprintView {
   const blueprint: PlanBlueprintJson = { planId: plan.id, revision: 2, createdAt: 't', format: 2, document: doc };
-  return { plan, blueprint, questions, marks: [], actions, ...over };
+  return { plan, blueprint, questions, marks: [], notes: [], actions, ...over };
 }
 
 // The large view lives outside the mount: look in the whole page.
@@ -123,7 +123,7 @@ function at(element: Element): readonly [number, number] {
 beforeEach(() => {
   // Reduced motion: every redraw and every move of Play lands at once.
   vi.stubGlobal('matchMedia', (query: string) => ({ matches: query.includes('reduce'), media: query, addEventListener: () => undefined, removeEventListener: () => undefined }));
-  actions = { keep: vi.fn(), star: vi.fn(), say: vi.fn(async () => undefined), revisions: vi.fn(), revision: vi.fn(), openDeckAt: vi.fn() };
+  actions = { keep: vi.fn(), star: vi.fn(), say: vi.fn(async () => undefined), addNote: vi.fn(), changeNote: vi.fn(), withdrawNote: vi.fn(), sendNotes: vi.fn(), reopenNote: vi.fn(), revisions: vi.fn(), revision: vi.fn(), openDeckAt: vi.fn() };
   outside = document.createElement('button');
   outside.textContent = 'Answer the deck';
   host = document.createElement('section');
@@ -138,6 +138,23 @@ afterEach(() => {
   vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+});
+
+describe('a step opened from the build plan', () => {
+  it('opens the large view at the step, its panel open with the focus in it, and closing it gives the focus back to what asked', () => {
+    part.update(view(base, WAITING()));
+    expect(part.showStep?.('nowhere')).toBe(false);
+    expect(document.querySelector('.plan-flow-layer')).toBeNull();
+    outside.focus();
+    expect(part.showStep?.('add')).toBe(true);
+    expect(document.querySelector('.plan-flow-layer')).not.toBeNull();
+    expect($('.plan-flow__p-title').textContent).toBe('You add oat milk');
+    expect(document.activeElement).toBe($('.plan-flow__p-title'));
+    document.querySelector('.plan-flow-layer')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    document.querySelector('.plan-flow-layer')?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    expect(document.querySelector('.plan-flow-layer')).toBeNull();
+    expect(document.activeElement).toBe(outside);
+  });
 });
 
 describe('in the Blueprint: the whole road as a picture', () => {

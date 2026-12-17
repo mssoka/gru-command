@@ -15,6 +15,9 @@ export interface SourcePorts {
   readonly uploadsDir: string;
   readonly ghRunner?: GhCommandRunner;
   readonly remote?: (repoPath: string) => RepoRemote | null;
+  /** A plan version's capture (#693 phase 3, src/plans/build-slice.ts):
+   * hosted where the Plan room hands a build to intake. */
+  readonly plans?: (planId: string, revision: number) => Capture;
 }
 function fail(code: string, message: string): never { throw new IntakeError(code, message); }
 function contained(root: string, path: string): boolean {
@@ -259,6 +262,13 @@ function gap(error: unknown, locator: string): Gap {
 export async function captureSources(repo: string, source: IntakeSource, ports: SourcePorts): Promise<Capture> {
   const snapshots: Snapshot[] = [];
   const gaps: Gap[] = [];
+  if (source.kind === 'plan') {
+    // The plan's stored version is the whole source: its parts are captured
+    // as exact JSON bytes, one snapshot each, and its requirement ids are
+    // the inventory, so nothing here reads the repository or the network.
+    if (ports.plans === undefined) throw new IntakeError('intake_plan_not_hosted', 'this service does not hand plans to intake', 503);
+    return ports.plans(source.planId, source.revision);
+  }
   const gapIdentities = new Set<string>();
   const addGap = (value: Gap): void => {
     const identity = JSON.stringify([value.code, value.locator, value.question]);

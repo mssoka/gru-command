@@ -19,7 +19,7 @@ import { WebSocket, WebSocketServer } from 'ws';
 import { assertSafeTestServicePort } from '../../test/helpers/real-service.mjs';
 import { DEFAULT_MOCK_TOKEN, resolveMockExposure } from './safety.js';
 import { mockCaptureBytes, mockCaptures } from './captures.js';
-import { handlePlanRequest, listPlanSummaries, planControl, resetPlans } from './plans.js';
+import { MockBuildStateError, handleMockJobPlanConflict, handlePlanRequest, listPlanJobs, listPlanSummaries, planControl, planRepoFailure, resetPlans } from './plans.js';
 import {
   parseClientFrame,
   type AttachmentChip,
@@ -248,12 +248,16 @@ function mergedReceiptStamp(): string {
 
 function sampleSnapshot(): unknown {
   const snapshot = defaultSampleSnapshot() as BoardSnapshot;
-  const source = (
+  const base = (
     boardMode === 'clear-needs-you' ? clearNeedsYouVariant(snapshot)
       : boardMode === 'captures' ? capturesVariant(snapshot)
         : snapshot
   ) as BoardSnapshot;
-  const jobs = source.repos.flatMap((repo) => repo.jobs);
+  // The plans' heists' jobs, in the first repo, so "See it on BUILD" finds them.
+  const repo = base.repos[0]?.name ?? 'demo-api';
+  const planJobs = listPlanJobs(repo);
+  const source = (planJobs.length === 0 ? base : { ...base, repos: base.repos.map((row, index) => (index === 0 ? { ...row, jobs: [...row.jobs, ...planJobs] } : row)) }) as BoardSnapshot;
+  const jobs = source.repos.flatMap((entry) => entry.jobs);
   const descriptors = boardMode === 'clear-needs-you' ? [] : [
     { id: 'demo-api-payment-fix', labels: ['lens failed', 'action-required'] },
     { id: 'demo-api-conflict-probe', labels: ['PR conflicting'] },
@@ -283,7 +287,8 @@ function sampleSnapshot(): unknown {
 function boardPlans(): readonly PlanBoardView[] {
   return listPlanSummaries()
     .filter((plan) => plan.status !== 'archived')
-    .map(({ id, name, blueprintRevision, shape, openQuestions, oldestWaitingAt, updatedAt }) => ({
+    .map(({ id, name, blueprintRevision, shape, openQuestions, oldestWaitingAt, updatedAt, build, conflicts, conflictChange }) => ({
+      repoFailure: planRepoFailure(id),
       id,
       name,
       blueprintRevision,
@@ -291,6 +296,9 @@ function boardPlans(): readonly PlanBoardView[] {
       openQuestions,
       oldestWaitingAt,
       updatedAt,
+      build: build ?? null,
+      ...(conflicts === undefined ? {} : { conflicts }),
+      ...(conflictChange === undefined ? {} : { conflictChange }),
     }));
 }
 
@@ -829,6 +837,8 @@ function mockRollRecord(): unknown {
 const httpServer = createServer((req: IncomingMessage, res: ServerResponse) => {
   // Board API (dev-only, generic sample data; token matches the chat token).
   const url = new URL(req.url ?? '/', 'http://localhost');
+  // The mock's dev-only job conflict report route (#693 phase 6).
+  if (handleMockJobPlanConflict(req, res, url, TOKEN)) return;
   // Plan room routes and the scripted planner (#693): web/mock/plans.ts.
   if (handlePlanRequest(req, res, url, TOKEN)) return;
   if (req.method === 'POST' && url.pathname.startsWith('/__plan-')) {
@@ -838,7 +848,15 @@ const httpServer = createServer((req: IncomingMessage, res: ServerResponse) => {
       res.end('{"error":"unauthorized"}\n');
       return;
     }
-    const known = planControl(url.pathname);
+    let known: boolean;
+    try {
+      known = planControl(url.pathname, url.searchParams);
+    } catch (error) {
+      if (!(error instanceof MockBuildStateError)) throw error;
+      res.writeHead(409, { 'content-type': 'application/json' });
+      res.end(`${JSON.stringify({ error: error.message })}\n`);
+      return;
+    }
     res.writeHead(known ? 200 : 404, { 'content-type': 'application/json' });
     res.end(known ? '{"ok":true}\n' : '{"error":"unknown plan control"}\n');
     return;
