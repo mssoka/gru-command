@@ -1347,8 +1347,8 @@ interrupted while handing the heists over, and nothing changed: approve
 again." (`build_interrupted`, 503). A preview that takes more than a
 minute is given up the same way: "GC took too long to read Pantry Pal's
 plan for the hand-over, and nothing changed: approve again." The same
-approval sent again then goes through once; nothing is left for GC to
-finish at its next start. Sending the same approval again after some of
+approval sent again then goes through once; nothing is left for GC to do
+later. Sending the same approval again after some of
 its heists failed hands those over again, says so ("Shared list goes
 again: the earlier hand-over failed or was cancelled."), and moves what
 waited on them. What happens to a heist after its minion has started stays
