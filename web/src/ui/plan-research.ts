@@ -254,7 +254,7 @@ export class ResearchPanel {
     const nodes: HTMLElement[] = [];
     const lost = unreadableResearchWords(view.unreadableResearch);
     if (lost !== null) nodes.push(el('p', 'plan-research__unreadable', lost));
-    const asked = this.asking !== null && planning && (view.blueprint?.revision ?? 0) >= 1;
+    const asked = this.asking !== null && planning;
     if (asked) nodes.push(this.drawAsk(view, this.asking!));
     if (next !== undefined) nodes.push(this.drawResult(view, next));
     else {

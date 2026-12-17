@@ -412,7 +412,7 @@ export function researchSubmitTool(pages: readonly ResearchPage[], onResult: (re
     inputSchema: {
       type: 'object',
       additionalProperties: false,
-      required: ['found', 'answer', 'facts', 'options'],
+      required: ['found', 'answer'],
       properties: {
         found: { type: 'string', enum: ['enough', 'little', 'nothing'] },
         answer: { type: 'string', maxLength: RESEARCH_ANSWER_MAX_CHARS },
