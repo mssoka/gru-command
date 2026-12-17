@@ -138,6 +138,8 @@ export interface PlanViewJson {
   readonly plan: PlanRecordJson;
   readonly blueprint: PlanBlueprintJson | null;
   readonly questions: readonly PlanViewQuestionJson[];
+  /** Conflicts waiting for a place in the deck, oldest first (#693 phase 6). */
+  readonly waitingConflicts?: readonly PlanConflictSummaryJson[];
   /** What the owner marked and still stands: starred ideas, and kept
    * assumptions whose words have not changed since. */
   readonly marks: readonly PlanMarkJson[];

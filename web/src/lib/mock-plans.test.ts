@@ -22,7 +22,7 @@ process.env['GRU_MOCK_CHALLENGE_STOP_MS'] = '20';
 process.env['GRU_MOCK_RESEARCH_MS'] = '20';
 process.env['GRU_MOCK_RESEARCH_GAP_MS'] = '10';
 process.env['GRU_MOCK_RESEARCH_STOP_MS'] = '20';
-const { MockBuildStateError, handlePlanRequest, listPlanSummaries, pausePlanTurn, planControl, resetPlans } = await import('../../mock/plans.js');
+const { MockBuildStateError, handleMockJobPlanConflict, handlePlanRequest, listPlanSummaries, pausePlanTurn, planControl, resetPlans } = await import('../../mock/plans.js');
 
 let server: Server;
 let base = '';
@@ -31,6 +31,7 @@ beforeAll(async () => {
   server = createServer((req, res) => {
     const url = new URL(req.url ?? '/', 'http://localhost');
     try {
+      if (handleMockJobPlanConflict(req, res, url, TOKEN)) return;
       if (req.method === 'POST' && planControl(url.pathname, url.searchParams)) {
         req.resume();
         res.end('{}');
@@ -75,6 +76,34 @@ async function call<T>(method: 'GET' | 'POST', path: string, body?: unknown): Pr
 async function startPlan(): Promise<string> {
   const { plan } = await call<{ plan: { id: string } }>('POST', '/api/plans', { name: 'Pantry Pal' });
   return plan.id;
+}
+
+async function agreedPlan(): Promise<string> {
+  const planId = await startPlan();
+  const read = async (): Promise<{ blueprint: { revision: number } | null }> => call('GET', `/api/plans/${planId}`);
+  const settle = async (): Promise<void> => {
+    await expect.poll(async () => (await call<Conversation>('GET', `/api/plans/${planId}/messages`)).turn.state, { timeout: 5_000 }).toBe('idle');
+  };
+  const turn = async (text: string, revision: number): Promise<void> => {
+    await call('POST', `/api/plans/${planId}/messages`, { text });
+    await expect.poll(async () => (await read()).blueprint?.revision, { timeout: 5_000 }).toBe(revision);
+    await settle();
+  };
+  await turn('A household app.', 1);
+  await turn('Go on.', 2);
+  for (const key of ['data-storage', 'sign-in']) await call('POST', `/api/plans/${planId}/questions/${key}/answer`, { answer: { kind: 'your-call' }, cardRevision: 1 });
+  await turn('Yes, I agree.', 3);
+  await call('POST', '/__plan-build-repo?name=pantry-pal');
+  return planId;
+}
+
+async function approveAll(planId: string): Promise<void> {
+  type Build = { revision: number; sha256: string };
+  const build = await call<{ build: Build }>('GET', `/api/plans/${planId}/build`);
+  await call('POST', `/api/plans/${planId}/build/approve`, {
+    surface: 'plan-room', revision: build.build.revision, sha256: build.build.sha256,
+    selected: ['shared-list', 'barcode-scanning', 'quick-add', 'live-updates', 'offline-ticks'], blueprintFile: true,
+  });
 }
 
 interface Conversation {
@@ -281,7 +310,7 @@ describe('the mock planner (#693)', () => {
     const view = await read();
     const card = view.questions.find((question) => question.key === 'conflict-r3')!;
     expect(card.card).toMatchObject({
-      kind: 'conflict', conflict: { part: 'requirement-R3', label: 'R3', turnedOut: 'The library reads QR codes only.', buildable: null },
+      kind: 'conflict', conflict: { part: 'requirement-R3', label: 'R3', turnedOut: 'The library reads QR codes only.', buildable: true },
       question: 'The plan and the work disagree about R3',
     });
     const listed = (await call<{ plans: readonly { id: string; openQuestions: number; shape: string; conflicts?: readonly { key: string; label: string }[]; conflictChange?: unknown }[] }>('GET', '/api/plans')).plans.find((plan) => plan.id === planId)!;
@@ -375,6 +404,108 @@ describe('the mock planner (#693)', () => {
     expect(await approve({ ...body, revision: stopped.revision, sha256: stopped.sha256, selected: ['live-updates'], blueprintFile: false })).toEqual({ status: 409, body: {
       error: 'build_not_ready', detail: BUILD_REFUSAL_WORDS.notesWaiting(waiting), notes: ['N1'],
     } });
+  });
+
+  it('caps open conflict cards at four, says what waits, refuses withdrawing a conflict, and takes a conflict report from a job', async () => {
+    type View = {
+      blueprint: { revision: number } | null;
+      questions: readonly { key: string; status: string; card: { kind: string; context: string; options: readonly unknown[]; recommendedOption: string | null; recommendation: string | null; conflict?: { proof?: { by: string; title: string; text: string }; turnedOut: string | null; buildable: boolean | null } } }[];
+      waitingConflicts?: readonly { key: string; part: string; label: string }[];
+    };
+    const planId = await agreedPlan();
+    // The default control card is GC's real fallback: unread, no pick, only Leave, with proof.
+    await call('POST', `/__plan-conflict?plan=${planId}&key=conflict-fallback&part=requirement-R3&label=R3&heistKey=quick-add&heistTitle=Quick%20add`);
+    const view = await call<View>('GET', `/api/plans/${planId}`);
+    const fallback = view.questions.find((question) => question.key === 'conflict-fallback')!;
+    expect(fallback.card.context).toContain('Margo has not read this yet.');
+    expect([fallback.card.recommendedOption, fallback.card.recommendation, fallback.card.conflict?.turnedOut, fallback.card.conflict?.buildable]).toEqual([null, null, null, null]);
+    expect(fallback.card.options).toHaveLength(1);
+    expect(fallback.card.conflict?.proof).toEqual({ by: 'minion', title: 'Quick add', text: 'src/pantry.ts:12 · the library reads QR codes only' });
+    // Withdrawing a conflict is refused as the real route does.
+    const withdraw = await fetch(`${base}/api/plans/${planId}/questions/conflict-fallback/withdraw`, {
+      method: 'POST', headers: { authorization: `Bearer ${TOKEN}` },
+    });
+    expect([withdraw.status, ((await withdraw.json()) as { error: string }).error]).toEqual([409, 'conflict_card']);
+    // A job reports a conflict through the report route (mock token: the dev-only difference).
+    const reported = await call<{ key: string; state: string; again: boolean }>('POST', '/api/jobs/job-quick/plan-conflict?plan=' + planId, {
+      part: 'requirement-R3', says: 'Adding something takes one scan or a few typed letters.',
+      instead: 'The library only reads QR codes.', proof: 'package.json:14',
+    });
+    expect(reported).toMatchObject({ state: 'carded', again: false });
+    expect(await call<{ key: string; state: string; again: boolean }>('POST', '/api/jobs/job-quick/plan-conflict?plan=' + planId, {
+      part: 'requirement-R3', says: 'Adding something takes one scan or a few typed letters.',
+      instead: 'The library only reads QR codes.', proof: 'package.json:14',
+    })).toMatchObject({ key: reported.key, again: true });
+    // Four open cards fit; the fifth waits and the view names it in order.
+    await call('POST', `/__plan-conflict?plan=${planId}&key=conflict-r4a&part=requirement-R4&label=R4`);
+    await call('POST', `/__plan-conflict?plan=${planId}&key=conflict-r4b&part=requirement-R4&label=R4`);
+    await call('POST', `/__plan-conflict?plan=${planId}&key=conflict-r5&part=requirement-R5&label=R5`);
+    const capped = await call<View>('GET', `/api/plans/${planId}`);
+    expect(capped.waitingConflicts).toMatchObject([{ key: 'conflict-r5', part: 'requirement-R5', label: 'R5' }]);
+    const listed = (await call<{ plans: readonly { id: string; conflicts?: readonly { key: string }[] }[] }>('GET', '/api/plans')).plans.find((plan) => plan.id === planId)!;
+    expect(listed.conflicts).toHaveLength(4);
+    expect(listed.conflicts?.some((conflict) => conflict.key === 'conflict-r5')).toBe(false);
+    // Answering one leaves a place: the waiting conflict is promoted.
+    await call('POST', `/api/plans/${planId}/questions/conflict-fallback/answer`, { answer: { kind: 'option', optionId: 'leave' }, cardRevision: 1 });
+    const promoted = await call<View>('GET', `/api/plans/${planId}`);
+    expect(promoted.waitingConflicts).toBeUndefined();
+    expect(promoted.questions.some((question) => question.key === 'conflict-r5' && question.status === 'open')).toBe(true);
+  });
+
+  it('runs the full change loop on the mock: a change answer amends the started raising heist, clears the hold, and FOR YOU stops naming it', async () => {
+    type View = { blueprint: { revision: number } | null; questions: readonly { key: string; status: string; changedSinceBlueprint: boolean }[] };
+    const planId = await agreedPlan();
+    await approveAll(planId);
+    await call('POST', '/__plan-build-state?key=shared-list&state=merged');
+    await call('POST', '/__plan-build-state?key=barcode-scanning&state=merged');
+    await call('POST', '/__plan-build-state?key=quick-add&state=working');
+    await call('POST', `/__plan-conflict?plan=${planId}&key=conflict-r3&part=requirement-R3&label=R3&heistKey=quick-add&heistTitle=Quick%20add&turnedOut=The%20library%20reads%20QR%20codes%20only.&recommendation=Scanning%20cannot%20be%20built.`);
+    await call('POST', `/__plan-conflict-held?plan=${planId}&key=quick-add&reason=${encodeURIComponent('the plan and the code disagree about R3: decide on the Plan page')}`);
+    await call('POST', `/api/plans/${planId}/questions/conflict-r3/answer`, { answer: { kind: 'change', text: 'Typing is enough for now.' }, cardRevision: 1 });
+    await expect.poll(async () => (await call<View>('GET', `/api/plans/${planId}`)).blueprint?.revision, { timeout: 5_000 }).toBe(4);
+    await expect.poll(async () => (await call<Conversation>('GET', `/api/plans/${planId}/messages`)).turn.state, { timeout: 5_000 }).toBe('idle');
+    const afterAnswer = await call<View>('GET', `/api/plans/${planId}`);
+    expect(afterAnswer.questions.find((question) => question.key === 'conflict-r3')).toMatchObject({ status: 'answered', changedSinceBlueprint: false });
+    type Build = { revision: number; sha256: string; heists: readonly { key: string; handover: string; amend?: boolean; changes: readonly { what: string; now: string | null; before: string | null }[] }[]; status?: { heists: readonly { key: string; state: string; changed: string | null; words: string }[] } };
+    const build4 = (await call<{ build: Build }>('GET', `/api/plans/${planId}/build`)).build;
+    const quick4 = build4.heists.find((heist) => heist.key === 'quick-add')!;
+    expect(quick4).toMatchObject({ handover: 'started', amend: true });
+    expect(quick4.changes).toContainEqual({ what: 'R3 now says', now: 'Typing is enough for now.', before: 'Adding something takes one scan or a few typed letters.' });
+    expect(build4.status?.heists.find((heist) => heist.key === 'quick-add')?.changed).toContain('approving sends the change to its held minion now');
+    expect(build4.status?.heists.find((heist) => heist.key === 'quick-add')?.words).not.toContain('decide on the Plan page');
+    const listed4 = (await call<{ plans: readonly { id: string; conflictChange?: { revision: number; heistKey: string } }[] }>('GET', '/api/plans')).plans.find((plan) => plan.id === planId)!;
+    expect(listed4.conflictChange).toMatchObject({ revision: 4, heistKey: 'quick-add' });
+    await call('POST', `/api/plans/${planId}/build/approve`, { surface: 'plan-room', revision: build4.revision, sha256: build4.sha256, selected: ['quick-add', 'barcode-scanning'], blueprintFile: false });
+    const afterApproval = await call<{ build: Build }>('GET', `/api/plans/${planId}/build`);
+    expect(afterApproval.build.heists.find((heist) => heist.key === 'quick-add')).toMatchObject({ handover: 'handed-over' });
+    expect(afterApproval.build.status?.heists.find((heist) => heist.key === 'quick-add')).toMatchObject({ state: 'working', words: 'A minion is building it' });
+    const listedAfter = (await call<{ plans: readonly { id: string; conflictChange?: unknown }[] }>('GET', '/api/plans')).plans.find((plan) => plan.id === planId)!;
+    expect(listedAfter.conflictChange).toBeUndefined();
+    // A later ordinary version does not carry the old "approve Quick add's change" headline.
+    await call('POST', `/api/plans/${planId}/messages`, { text: 'One note on the logo.' });
+    await expect.poll(async () => (await call<Conversation>('GET', `/api/plans/${planId}/messages`)).turn.state, { timeout: 5_000 }).toBe('idle');
+    expect((await call<{ plans: readonly { id: string; conflictChange?: unknown }[] }>('GET', '/api/plans')).plans.find((plan) => plan.id === planId)!.conflictChange).toBeUndefined();
+  });
+
+  it('leaves the plan as it is on the mock: the hold clears, the heist works again, and no version is written', async () => {
+    type View = { blueprint: { revision: number } | null; questions: readonly { key: string; status: string; changedSinceBlueprint: boolean }[] };
+    const planId = await agreedPlan();
+    await approveAll(planId);
+    await call('POST', '/__plan-build-state?key=shared-list&state=merged');
+    await call('POST', '/__plan-build-state?key=barcode-scanning&state=merged');
+    await call('POST', '/__plan-build-state?key=quick-add&state=working');
+    await call('POST', `/__plan-conflict?plan=${planId}&key=conflict-r3&part=requirement-R3&label=R3&heistKey=quick-add&heistTitle=Quick%20add`);
+    await call('POST', `/__plan-conflict-held?plan=${planId}&key=quick-add&reason=${encodeURIComponent('the plan and the code disagree about R3: decide on the Plan page')}`);
+    await call('POST', `/api/plans/${planId}/questions/conflict-r3/answer`, { answer: { kind: 'option', optionId: 'leave' }, note: 'Keep it as written.', cardRevision: 1 });
+    await expect.poll(async () => (await call<View>('GET', `/api/plans/${planId}`)).questions.find((question) => question.key === 'conflict-r3')?.status).toBe('answered');
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect((await call<View>('GET', `/api/plans/${planId}`)).blueprint?.revision).toBe(3);
+    const build = await call<{ build: { heists: readonly { key: string; handover: string }[]; status: { heists: readonly { key: string; state: string; words: string; changed: string | null }[]; summary: { approvable: boolean; held: number } } } }>('GET', `/api/plans/${planId}/build`);
+    const quick = build.build.status.heists.find((heist) => heist.key === 'quick-add')!;
+    expect(quick).toMatchObject({ state: 'working', words: 'A minion is building it', changed: null });
+    expect(build.build.status.summary.held).toBe(0);
+    const listed = (await call<{ plans: readonly { id: string; conflicts?: unknown; conflictChange?: unknown }[] }>('GET', '/api/plans')).plans.find((plan) => plan.id === planId)!;
+    expect([listed.conflicts, listed.conflictChange]).toEqual([undefined, undefined]);
   });
 
   it('refuses a state no build can be in, saying why, so its pictures are ones a build can be in', async () => {

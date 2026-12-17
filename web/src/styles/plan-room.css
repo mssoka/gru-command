@@ -464,3 +464,5 @@ body.plan-deck-open { overflow: hidden; }
   color: var(--muted);
   box-shadow: none;
 }
+
+.plan-side__conflicts-waiting { margin: 8px 0 0; font-size: 13px; line-height: 1.4; color: var(--muted); }

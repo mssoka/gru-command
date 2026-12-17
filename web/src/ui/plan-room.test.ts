@@ -135,7 +135,7 @@ interface OpenStream {
   readonly fail: (error: unknown) => void;
 }
 
-function harness(options: { path?: string | null; mountDeck?: PlanDeckMount; stored?: string; reconnectDelaysMs?: readonly number[]; blueprintParts?: PlanBlueprintParts } = {}) {
+function harness(options: { path?: string | null; mountDeck?: PlanDeckMount; stored?: string; reconnectDelaysMs?: readonly number[]; blueprintParts?: PlanBlueprintParts; cardAsked?: string | null; deckAsked?: boolean } = {}) {
   const views = new Map<string, PlanViewJson>([
     [PLAN, {
       plan: { ...summary(PLAN, 'Pantry Pal'), blueprintRevision: 3 },
@@ -326,6 +326,8 @@ function harness(options: { path?: string | null; mountDeck?: PlanDeckMount; sto
     onUnauthorized,
     reconnectDelaysMs: options.reconnectDelaysMs ?? [0],
     ...(options.blueprintParts === undefined ? {} : { blueprintParts: options.blueprintParts }),
+    ...(options.cardAsked === undefined ? {} : { cardAsked: options.cardAsked }),
+    ...(options.deckAsked === undefined ? {} : { deckAsked: options.deckAsked }),
   });
   const $ = <T extends HTMLElement = HTMLElement>(selector: string): T => root.querySelector<T>(selector) ?? pickerRoot.querySelector<T>(selector)!;
   const text = (selector: string): string => $(selector).textContent ?? '';
@@ -2285,6 +2287,29 @@ describe('the Plan room page: a conflict answer is being written', () => {
     h.stream().onEvent({ type: 'plan' });
     await h.settle();
     expect(h.$('#plan-live').hidden).toBe(true);
+  });
+});
+
+
+describe('the Plan page: conflicts waiting for a place, and an unknown ?card=', () => {
+  it('says how many reports wait for a free place in the order reported', async () => {
+    const h = harness();
+    const view = h.views.get(PLAN)!;
+    h.views.set(PLAN, { ...view, waitingConflicts: [
+      { key: 'conflict-r5', part: 'requirement-R5', label: 'R5', askedAt: 't1' },
+      { key: 'conflict-r6', part: 'requirement-R6', label: 'R6', askedAt: 't2' },
+    ] });
+    await h.view.start();
+    expect(h.text('.plan-side__conflicts-waiting')).toBe('2 reports wait for a free place in the order reported.');
+  });
+
+  it('leaves the deck closed and says plainly when ?card= names no card here', async () => {
+    const deck = deckDouble();
+    const h = harness({ mountDeck: deck.mount, cardAsked: 'no-such-key' });
+    await h.view.start();
+    expect(deck.mounts).toHaveLength(0);
+    expect(h.text('.plan-room__notice')).toContain('That card is not here on this plan.');
+    expect(h.$('#plan-deck-layer').hidden).toBe(true);
   });
 });
 

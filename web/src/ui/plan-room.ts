@@ -671,8 +671,10 @@ export class PlanRoomView {
     if (this.deckFor === planId) {
       this.deckFor = null;
       const at = this.cardFor;
-      if (this.view !== null && at !== null && this.view.questions.some((question) => question.key === at && question.status !== 'withdrawn')) this.openDeck(at);
-      else if (this.view !== null && waitingQuestions(this.view.questions).length > 0) this.openDeck();
+      if (at !== null) {
+        if (this.view !== null && this.view.questions.some((question) => question.key === at && question.status !== 'withdrawn')) this.openDeck(at);
+        else this.say('That card is not here on this plan.');
+      } else if (this.view !== null && waitingQuestions(this.view.questions).length > 0) this.openDeck();
     }
   }
 
@@ -1469,10 +1471,13 @@ export class PlanRoomView {
     this.notesRow.replaceChildren(el('b', 'plan-side__notes-count', traySummary(toSend)), el('span', 'plan-side__notes-where', 'In Your notes, under the Blueprint'));
     this.challengeRow.hidden = toSort === 0;
     this.challengeRow.replaceChildren(el('b', 'plan-side__notes-count', toSortWords(toSort)), el('span', 'plan-side__notes-where', 'One at a time, over the Blueprint'));
+    const conflictQueue = planning && (view.waitingConflicts?.length ?? 0) > 0
+      ? [el('p', 'plan-side__conflicts-waiting', `${view.waitingConflicts!.length} ${view.waitingConflicts!.length === 1 ? 'report waits' : 'reports wait'} for a free place in the order reported.`)]
+      : [];
     this.waitList.replaceChildren(
       ...(waiting.length + buildRows.length === 0
-        ? (toSend === 0 && toSort === 0 ? [el('p', 'plan-side__empty', 'Nothing is waiting on you.')] : [])
-        : [...buildRows, ...waiting.map((question) => this.waitingRow(question, planning))]),
+        ? [...conflictQueue, ...(toSend === 0 && toSort === 0 && conflictQueue.length === 0 ? [el('p', 'plan-side__empty', 'Nothing is waiting on you.')] : [])]
+        : [...buildRows, ...waiting.map((question) => this.waitingRow(question, planning)), ...conflictQueue]),
     );
     this.deckButton.hidden = waiting.length === 0 || !planning;
     this.deck?.update(view.questions, this.blueprint.drawsFlow(view.blueprint));

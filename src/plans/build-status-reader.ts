@@ -54,7 +54,7 @@ import { BLUEPRINT_FILE_HEIST, planEntryIdentity, planIntakeId, planVersionIdent
  */
 
 export type BuildStatusLedger = Pick<LedgerApi,
-  | 'planBuildStatesOf' | 'planBuildCardsOf' | 'listApprovedIntakeReviews' | 'listPlanBuildApprovals' | 'getPlanBlueprint' | 'planBuildSource'
+  | 'planBuildStatesOf' | 'planBuildCardsOf' | 'planConflictRaisers' | 'listApprovedIntakeReviews' | 'listPlanBuildApprovals' | 'getPlanBlueprint' | 'planBuildSource'
   | 'pipelineEntryStatuses' | 'jobsByIds' | 'latestJobEventSeqs' | 'latestEventByPayloadField'
   | 'listRounds' | 'latestRoundEvent' | 'workRevisionState' | 'latestJobEvent' | 'listPlans'>;
 
@@ -627,9 +627,10 @@ export function createBuildStatusReader(options: BuildStatusReaderOptions): Buil
         const cards = cardsByPlan.get(plan.id) ?? [];
         const newest = version(plan, answersOf(cards));
         const approvable = approvableOf(plan, states.get(plan.id) ?? null, heists, newest, cards, entries, jobs);
+        const amend = new Set(ledger.planConflictRaisers(plan.id).map((raiser) => raiser.heistKey));
         const status = buildStatus({
           revision: newest.revision, document: newest.document, identities: newest.identities, handedOver: heists,
-          entries, jobs, holds: held, review: review.answers, approvable,
+          entries, jobs, holds: held, review: review.answers, approvable, amend,
         });
         let expires = Number.POSITIVE_INFINITY;
         for (const heist of status?.heists ?? []) if (heist.jobId !== null) expires = Math.min(expires, review.expiry.get(heist.jobId) ?? Number.POSITIVE_INFINITY);

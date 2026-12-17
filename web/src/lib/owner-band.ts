@@ -143,6 +143,8 @@ export interface OwnerPlanRow {
   /** "Margo has 4 questions on Pantry Pal"; "The build plan for Pantry Pal
    * is ready". */
   readonly headline: string;
+  /** The conflict card's part label ("R3"), for its link's name. */
+  readonly conflictLabel?: string;
   /** The plan's page, with its deck open for questions (`/plan/<id>?deck=1`). */
   readonly href: string;
 }
@@ -194,6 +196,7 @@ export function ownerPlanRows(plans: readonly PlanBoardView[] | null | undefined
         ts: conflict.askedAt,
         plan,
         headline: `${planNameInText(plan.name)}: the plan and the code disagree about ${conflict.label}`,
+        conflictLabel: conflict.label,
         href: planConflictHref(plan.id, conflict.key),
       });
     }

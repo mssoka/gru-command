@@ -138,6 +138,7 @@ function snapshot(
     repoOverview?: NonNullable<BoardSnapshot['repoOverview']>;
     pipeline?: NonNullable<BoardSnapshot['pipeline']>;
     children?: BoardSnapshot['children'];
+    plans?: BoardSnapshot['plans'];
   } = {},
 ): BoardSnapshot {
   return withMailboxFixture({
@@ -168,6 +169,7 @@ function snapshot(
     pipeline: options.pipeline,
     children: options.children,
     repoOverview: options.repoOverview,
+    plans: options.plans,
   });
 }
 
@@ -201,6 +203,28 @@ function mountBoardDom(): void {
     <div id="notification-panel" hidden><div id="notification-list"></div></div>
   `;
 }
+
+describe('FOR YOU conflict rows', () => {
+  beforeEach(mountBoardDom);
+
+  it('names each card\'s link with its part and plan, so screen readers can tell them apart', () => {
+    const view = new BoardView(() => {});
+    view.render(snapshot({
+      plans: [{
+        id: 'plan-pantry', name: 'Pantry Pal', blueprintRevision: 3, shape: 'agreed', openQuestions: 0, oldestWaitingAt: null, updatedAt: 't',
+        conflicts: [
+          { key: 'conflict-r3', part: 'requirement-R3', label: 'R3', askedAt: '2026-12-15T10:00:00.000Z' },
+          { key: 'conflict-r4', part: 'requirement-R4', label: 'R4', askedAt: '2026-12-15T10:01:00.000Z' },
+        ],
+      }],
+    }));
+    const links = [...document.querySelectorAll<HTMLAnchorElement>('#board-owner .board-owner__row--plan[data-reason="conflict"] a.board-owner__plan-open')];
+    expect(links.map((link) => link.getAttribute('aria-label'))).toEqual([
+      'Open the card: R4 on Pantry Pal',
+      'Open the card: R3 on Pantry Pal',
+    ]);
+  });
+});
 
 describe('minion heist identity in the crew rail', () => {
   beforeEach(mountBoardDom);

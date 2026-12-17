@@ -1,7 +1,10 @@
 import { createServer, type Server } from 'node:http';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { join } from 'node:path';
 import { createBuildStatusReader } from '../src/plans/build-status-reader.js';
-import { entriesByHeist, handoffFixture, REPO, writeVersion } from './helpers/plans-handoff-fixture.js';
+import { createConflictResumer } from '../src/plans/conflict-resume.js';
+import { managedRepoPathByName } from '../src/repos/managed-names.js';
+import { ALL, entriesByHeist, handoffFixture, REPO, writeVersion } from './helpers/plans-handoff-fixture.js';
 
 /**
  * The mock's build routes against the real route's shape (#693 phase 3):
@@ -187,5 +190,133 @@ describe('the mock build view against the route (parity)', () => {
       realStatusHeist.state, norm(realStatusHeist.words), norm(realStatusHeist.changed ?? ''),
     ]);
     expect(mockAfter.build.status.summary.merged).toBe(realStatus.summary.merged);
+  });
+
+  it('keeps the mock\'s conflict change and leave loops matching the real routes', async () => {
+    const REPORT = {
+      part: 'requirement-R3',
+      says: 'Adding something takes one scan or a few typed letters.',
+      instead: 'The library reads QR codes only.',
+      proof: 'package.json:14',
+    };
+    const CHANGE = 'Typing is enough for now; scanning can wait.';
+    const turn = async (planId: string, text: string, revision?: number): Promise<void> => {
+      await call('POST', `/api/plans/${planId}/messages`, { text });
+      if (revision !== undefined) {
+        await expect.poll(async () => (await call<{ blueprint: { revision: number } | null }>('GET', `/api/plans/${planId}`)).blueprint?.revision, { timeout: 5_000 }).toBe(revision);
+      }
+      await expect.poll(async () => (await call<Conversation>('GET', `/api/plans/${planId}/messages`)).turn.state, { timeout: 5_000 }).toBe('idle');
+    };
+    const mockAgreed = async (): Promise<string> => {
+      const { plan } = await call<{ plan: { id: string } }>('POST', '/api/plans', { name: 'Pantry Pal' });
+      const planId = plan.id;
+      await turn(planId, 'A household app.', 1);
+      await turn(planId, 'Go on.', 2);
+      for (const key of ['data-storage', 'sign-in']) await call('POST', `/api/plans/${planId}/questions/${key}/answer`, { answer: { kind: 'your-call' }, cardRevision: 1 });
+      await turn(planId, 'Yes, I agree.', 3);
+      await call('POST', '/__plan-build-repo?name=pantry-pal');
+      const first = await call<{ build: Record<string, unknown> }>('GET', `/api/plans/${planId}/build`);
+      await call('POST', `/api/plans/${planId}/build/approve`, { surface: 'plan-room', revision: first.build['revision'], sha256: first.build['sha256'], selected: ALL, blueprintFile: true });
+      await call('POST', '/__plan-build-state?key=shared-list&state=merged');
+      await call('POST', '/__plan-build-state?key=barcode-scanning&state=merged');
+      await call('POST', '/__plan-build-state?key=quick-add&state=working');
+      return planId;
+    };
+    const norm = (words: string | null): string | null => words === null ? null : words.replace(/version \d+/gu, 'version N');
+    // ---- Change loop: the mock, then the real route with the same steps.
+    const mockId = await mockAgreed();
+    await call('POST', `/__plan-conflict?plan=${mockId}&key=conflict-r3&part=requirement-R3&label=R3&heistKey=quick-add&heistTitle=Quick%20add`);
+    await call('POST', `/__plan-conflict-held?plan=${mockId}&key=quick-add&reason=${encodeURIComponent('the plan and the code disagree about R3: decide on the Plan page')}`);
+    await call('POST', `/api/plans/${mockId}/questions/conflict-r3/answer`, { answer: { kind: 'change', text: CHANGE }, cardRevision: 1 });
+    await expect.poll(async () => (await call<{ blueprint: { revision: number } | null }>('GET', `/api/plans/${mockId}`)).blueprint?.revision, { timeout: 5_000 }).toBe(4);
+    await expect.poll(async () => (await call<Conversation>('GET', `/api/plans/${mockId}/messages`)).turn.state, { timeout: 5_000 }).toBe('idle');
+    type Build = { revision: number; sha256: string; heists: readonly { key: string; handover: string; amend?: boolean; changes: readonly unknown[] }[]; status: { heists: readonly { key: string; state: string; words: string; changed: string | null }[] } };
+    const mockBefore = await call<{ build: Build }>('GET', `/api/plans/${mockId}/build`);
+    const mockQuickBefore = mockBefore.build.heists.find((heist) => heist.key === 'quick-add')!;
+    const mockStatusBefore = mockBefore.build.status.heists.find((heist) => heist.key === 'quick-add')!;
+    await call('POST', `/api/plans/${mockId}/build/approve`, { surface: 'plan-room', revision: mockBefore.build.revision, sha256: mockBefore.build.sha256, selected: ['quick-add', 'barcode-scanning'], blueprintFile: false });
+    const mockAfter = await call<{ build: Build }>('GET', `/api/plans/${mockId}/build`);
+    const mockQuickAfter = mockAfter.build.heists.find((heist) => heist.key === 'quick-add')!;
+    const mockStatusAfter = mockAfter.build.status.heists.find((heist) => heist.key === 'quick-add')!;
+    const mockListedAfter = (await call<{ plans: readonly { id: string; conflictChange?: unknown }[] }>('GET', '/api/plans')).plans.find((plan) => plan.id === mockId)!;
+
+    const h = await handoffFixture();
+    const realId = h.agreedPlan();
+    expect((await h.approve(realId, ALL)).status).toBe(200);
+    const quick = entriesByHeist(h).get('quick-add')!;
+    h.ledger.claimPipelineEntry({ id: quick.id, holder: 'test' });
+    h.ledger.addJob({ id: quick.id, repo: REPO, title: 'Quick add', briefing: quick.briefing });
+    h.ledger.markPipelineAdmitted({ id: quick.id, jobId: quick.id });
+    h.ledger.setJobStatus(quick.id, 'working');
+    const outcome = h.ledger.reportPlanConflict({ jobId: quick.id, by: 'minion', body: REPORT });
+    h.ledger.holdPlanConflictJob(quick.id);
+    const card = h.ledger.getPlanView(realId).questions.find((question) => question.key === outcome.key)!;
+    h.ledger.answerPlanQuestion(realId, outcome.key, { answer: { kind: 'change', text: CHANGE }, cardRevision: card.cardRevision });
+    writeVersion(h, realId, (doc) => {
+      const typed = doc as { requirements: Record<string, unknown>[]; flow: { steps: (Record<string, unknown> & { decidedBy: string[] })[] } | null };
+      typed.requirements = typed.requirements.map((requirement) => requirement['id'] === 'R3' ? { ...requirement, text: CHANGE } : requirement);
+      typed.flow!.steps = typed.flow!.steps.map((step) => step['id'] === 'add' ? { ...step, decidedBy: [...step.decidedBy, outcome.key] } : step);
+      return typed;
+    });
+    const runner = createConflictResumer({ ledger: h.ledger, bus: h.bus, run: async () => {} });
+    const realReader = createBuildStatusReader({
+      ledger: h.ledger, bus: h.bus, repoPath: (name) => managedRepoPathByName(join(h.root, 'workspace'), [REPO], name),
+      workflow: () => h.intake.workflow(),
+    });
+    const realBefore = await h.buildView(realId);
+    const realStatusBefore = realReader.status(h.ledger.listPlansInPlanning().find((plan) => plan.id === realId)!);
+    const realQuickBefore = realBefore.heists.find((heist) => heist.key === 'quick-add')!;
+    const realStatusQuickBefore = realStatusBefore!.heists.find((heist) => heist.key === 'quick-add')!;
+    expect([mockQuickBefore.handover, mockQuickBefore.amend ?? false, mockQuickBefore.changes]).toEqual([realQuickBefore.handover, realQuickBefore.amend ?? false, realQuickBefore.changes]);
+    expect([mockStatusBefore.state, mockStatusBefore.words, norm(mockStatusBefore.changed)]).toEqual([
+      realStatusQuickBefore.state, realStatusQuickBefore.words, norm(realStatusQuickBefore.changed),
+    ]);
+    expect((await h.approve(realId, ['quick-add', 'barcode-scanning'])).status).toBe(200);
+    await runner.idle();
+    const realAfter = await h.buildView(realId);
+    const realStatusAfter = realReader.status(h.ledger.listPlansInPlanning().find((plan) => plan.id === realId)!);
+    const realQuickAfter = realAfter.heists.find((heist) => heist.key === 'quick-add')!;
+    const realStatusQuickAfter = realStatusAfter!.heists.find((heist) => heist.key === 'quick-add')!;
+    runner.dispose();
+    realReader.dispose();
+    expect([mockQuickAfter.handover, mockStatusAfter.state, mockStatusAfter.words, norm(mockStatusAfter.changed)]).toEqual([
+      realQuickAfter.handover, realStatusQuickAfter.state, realStatusQuickAfter.words, norm(realStatusQuickAfter.changed),
+    ]);
+    expect(h.ledger.planConflictChange(realId)).toBeNull();
+    expect(mockListedAfter.conflictChange).toBeUndefined();
+    // ---- Leave loop: no new version, hold cleared, heist working again.
+    const mockLeaveId = await mockAgreed();
+    await call('POST', `/__plan-conflict?plan=${mockLeaveId}&key=conflict-r3&part=requirement-R3&label=R3&heistKey=quick-add&heistTitle=Quick%20add`);
+    await call('POST', `/__plan-conflict-held?plan=${mockLeaveId}&key=quick-add&reason=${encodeURIComponent('the plan and the code disagree about R3: decide on the Plan page')}`);
+    await call('POST', `/api/plans/${mockLeaveId}/questions/conflict-r3/answer`, { answer: { kind: 'option', optionId: 'leave' }, note: 'Keep it as written.', cardRevision: 1 });
+    await expect.poll(async () => (await call<{ questions: readonly { key: string; status: string }[] }>('GET', `/api/plans/${mockLeaveId}`)).questions.find((question) => question.key === 'conflict-r3')?.status).toBe('answered');
+    const mockLeave = await call<{ build: { revision: number; heists: readonly { key: string; handover: string }[]; status: { heists: readonly { key: string; state: string; words: string }[] } } }>('GET', `/api/plans/${mockLeaveId}/build`);
+    const mockLeaveQuick = mockLeave.build.status.heists.find((heist) => heist.key === 'quick-add')!;
+
+    const hLeave = await handoffFixture();
+    const realLeaveId = hLeave.agreedPlan();
+    expect((await hLeave.approve(realLeaveId, ALL)).status).toBe(200);
+    const leaveEntry = entriesByHeist(hLeave).get('quick-add')!;
+    hLeave.ledger.claimPipelineEntry({ id: leaveEntry.id, holder: 'test' });
+    hLeave.ledger.addJob({ id: leaveEntry.id, repo: REPO, title: 'Quick add', briefing: leaveEntry.briefing });
+    hLeave.ledger.markPipelineAdmitted({ id: leaveEntry.id, jobId: leaveEntry.id });
+    hLeave.ledger.setJobStatus(leaveEntry.id, 'working');
+    const leaveOutcome = hLeave.ledger.reportPlanConflict({ jobId: leaveEntry.id, by: 'minion', body: REPORT });
+    hLeave.ledger.holdPlanConflictJob(leaveEntry.id);
+    const leaveRunner = createConflictResumer({ ledger: hLeave.ledger, bus: hLeave.bus, run: async () => {} });
+    hLeave.ledger.answerPlanQuestion(realLeaveId, leaveOutcome.key, { answer: { kind: 'option', optionId: 'leave' }, note: 'Keep it as written.', cardRevision: 1 });
+    await leaveRunner.idle();
+    const leaveReader = createBuildStatusReader({
+      ledger: hLeave.ledger, bus: hLeave.bus, repoPath: (name) => managedRepoPathByName(join(hLeave.root, 'workspace'), [REPO], name),
+      workflow: () => hLeave.intake.workflow(),
+    });
+    const realLeaveStatus = leaveReader.status(hLeave.ledger.listPlansInPlanning().find((plan) => plan.id === realLeaveId)!);
+    const realLeaveQuick = realLeaveStatus!.heists.find((heist) => heist.key === 'quick-add')!;
+    leaveRunner.dispose();
+    leaveReader.dispose();
+    expect([mockLeaveQuick.state, mockLeaveQuick.words]).toEqual([realLeaveQuick.state, realLeaveQuick.words]);
+    expect(hLeave.ledger.getPlanView(realLeaveId).plan.blueprintRevision).toBe(1);
+    expect(hLeave.ledger.planConflictChange(realLeaveId)).toBeNull();
+    expect(mockLeave.build.revision).toBe(3);
   });
 });

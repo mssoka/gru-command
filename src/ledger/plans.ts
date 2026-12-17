@@ -405,6 +405,16 @@ export interface PlanConflictHeistRef {
   readonly title: string;
 }
 
+/** The report's proof, as the card keeps it for the owner: which heist's
+ * minion (or Gru for it) said it, and the lines they showed. Never the
+ * report's words of what is so: Margo words that. */
+export interface PlanConflictProof {
+  readonly by: 'minion' | 'gru';
+  /** The heist's title, for "From Quick add's minion". */
+  readonly title: string;
+  readonly text: string;
+}
+
 /** What a conflict card stands on. GC writes all but the planner's two. */
 export interface PlanConflictFacts {
   /** The part of the plan, by its id in the heist's briefing. */
@@ -429,6 +439,9 @@ export interface PlanConflictFacts {
   /** Every heist whose slice of the plan holds the part (the heists a
    * conflict about it holds). Absent on cards written before. */
   readonly holds?: readonly PlanConflictHeistRef[];
+  /** The first report's proof and whose it was, folded under the options
+   * as "From <heist>'s minion". Absent on cards written before. */
+  readonly proof?: PlanConflictProof;
 }
 
 /** The option GC adds to every conflict card, in fixed words. */
@@ -523,6 +536,9 @@ export interface PlanView {
   readonly plan: PlanRecord;
   readonly blueprint: PlanBlueprint | null;
   readonly questions: readonly PlanViewQuestion[];
+  /** Conflicts waiting for a place in the deck, in the order they were
+   * first reported; left out when there are none (#693 phase 6). */
+  readonly waitingConflicts?: readonly PlanConflictSummary[];
   /** What the owner marked and still stands: starred ideas, and kept
    * assumptions whose words have not changed since. */
   readonly marks: readonly PlanMark[];
@@ -848,8 +864,13 @@ export function parsePlanAnswer(card: PlanCard, value: unknown): PlanAnswerInput
   const allowed = card.kind === 'options' ? ['option', 'your-call'] : card.kind === 'keep' ? ['keep', 'change', 'your-call']
     : card.kind === 'conflict' ? ['option', 'change', ...(card.recommendedOption === null ? [] : ['your-call'])] : ['text', 'your-call'];
   if (typeof kind !== 'string' || !allowed.includes(kind)) {
-    const name = card.kind === 'options' ? 'an options' : card.kind === 'keep' ? 'a keep' : card.kind === 'conflict' ? 'a conflict' : 'an open';
-    refuse(`${name} card is answered with kind ${allowed.map((option) => `"${option}"`).join(' or ')}${card.kind === 'conflict' && card.recommendedOption === null ? ' (Margo has not picked yet, so there is no call to hand back)' : ''}`);
+    if (card.kind === 'conflict') {
+      refuse(card.recommendedOption === null
+        ? 'This conflict card takes one of its options, or your own words of how the plan should change. Margo has not picked yet, so there is no "Your call, Margo".'
+        : 'This conflict card takes one of its options, "Your call, Margo", or your own words of how the plan should change.');
+    }
+    const name = card.kind === 'options' ? 'an options' : card.kind === 'keep' ? 'a keep' : 'an open';
+    refuse(`${name} card is answered with kind ${allowed.map((option) => `"${option}"`).join(' or ')}`);
   }
   if (kind === 'option') {
     onlyKeys(answer, ['kind', 'optionId'], 'answer');

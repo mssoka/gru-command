@@ -685,7 +685,9 @@ describe('a conflict card (#693 phase 6)', () => {
   const CARD = question('conflict-requirement-r3-abc', 3, CONFLICT);
 
   it('offers its options and the owner\'s own change, and answers either', () => {
-    expect(choicesOf(CONFLICT)).toEqual(['leave', 'change']);
+    // "Change the plan" comes before "Leave the plan as it is": Leave stays last.
+    expect(choicesOf(CONFLICT)).toEqual(['change', 'leave']);
+    expect(choicesOf({ ...CONFLICT, options: [{ id: 'scan-later', label: 'Scan later', consequence: 'Typing now.' }, ...CONFLICT.options] })).toEqual(['scan-later', 'change', 'leave']);
     const deck = createDeck([CARD]);
     expect(selectedChoice(CARD, draftFor(deck, CARD))).toBe('leave');
     expect(pendingAnswer(deck)).toEqual({ ok: true, answer: { kind: 'option', optionId: 'leave' }, note: null });
@@ -693,6 +695,9 @@ describe('a conflict card (#693 phase 6)', () => {
     expect(pendingAnswer(changed)).toEqual({ ok: true, answer: { kind: 'change', text: 'Type it instead.' }, note: null });
     expect(describeAnswer(CONFLICT, { kind: 'option', optionId: 'leave' })).toBe('Leave the plan as it is');
     expect(stampFor(CONFLICT, { kind: 'option', optionId: 'leave' })).toEqual({ text: 'Locked in', tone: 'done', fly: 'right' });
+    // A fallback conflict card has no pick to leave to Margo: M does nothing.
+    expect(deckKeyCommand(deck, 'm')).toBeNull();
+    expect(deckKeyCommand(createDeck([question('conflict-requirement-r3-pick', 4, { ...CONFLICT, recommendedOption: 'leave' })]), 'm')).toEqual({ kind: 'your-call' });
   });
 });
 

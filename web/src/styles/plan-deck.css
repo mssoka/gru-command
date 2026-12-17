@@ -492,6 +492,39 @@
 .plan-deck__part-link:focus-visible,
 .plan-q__part-link:focus-visible { outline: 3px solid var(--work); outline-offset: 2px; }
 
+/* ── The report's proof, folded under the options ── */
+
+.plan-deck__proof {
+  margin: 0;
+  font-size: 13px;
+  color: var(--ink);
+}
+
+.plan-deck__proof summary {
+  cursor: pointer;
+  font-weight: 700;
+  min-height: 32px;
+  display: flex;
+  align-items: center;
+}
+
+.plan-deck__proof summary:focus-visible { outline: 3px solid var(--work); outline-offset: 2px; }
+
+.plan-deck__proof-text {
+  margin: 6px 0 0;
+  padding: 8px 10px;
+  max-height: 14em;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font: inherit;
+  font-size: 12.5px;
+  line-height: 1.45;
+  background: var(--soft);
+  border: var(--outline-thin);
+  border-radius: var(--radius-sm);
+}
+
 /* ── Phone width ── */
 
 @media (max-width: 560px) {
@@ -505,6 +538,7 @@
   .plan-deck__keys { display: none; }
   .plan-deck__part-link,
   .plan-q__part-link { min-height: 44px; }
+  .plan-deck__btn--quiet { min-height: 44px; }
 }
 
 /* ── Motion off when the system asks ── */

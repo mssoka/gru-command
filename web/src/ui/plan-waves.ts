@@ -178,7 +178,11 @@ const TICK_WORDS: Readonly<Record<TickKind, { readonly label: string; readonly a
 function tickWords(facts: BuildFacts, key: string, title: string): { readonly label: string; readonly aria: string } {
   const kind = tickKind(facts, key);
   if (kind === null) throw new Error(`no tick for ${key}`);
-  if (kind === 'change' && facts.standing.get(key)?.baseMerged === true) return { label: 'Make the change', aria: `Make the change to ${title}` };
+  const standing = facts.standing.get(key);
+  if (kind === 'change' && standing?.amend === true && standing.baseMerged !== true) {
+    return { label: 'Send the change now', aria: `Send the change to ${title} to its held minion now` };
+  }
+  if (kind === 'change' && standing?.baseMerged === true) return { label: 'Make the change', aria: `Make the change to ${title}` };
   if (kind === 'again' && facts.standing.get(key)?.hasBase === true) return { label: 'Try it again', aria: `Try ${title} again: a new minion changes that work` };
   const words = TICK_WORDS[kind];
   return { label: words.label, aria: words.aria(title) };
@@ -222,6 +226,9 @@ class WavesView implements BlueprintPartHandle {
    * the page could not scroll up by as much: what the pointer or finger is
    * on stays where it was. */
   private gap = 0;
+  /** Room kept above the approve box when what is above it shrank and the
+   * page could not scroll up: the approve box stays on the pointer. */
+  private above = 0;
   /** Room kept under the large view's box where something above the waves
    * grew and the view had nothing to scroll: it can scroll down by as much,
    * so what the pointer is on stays where it was. */
@@ -405,13 +412,14 @@ class WavesView implements BlueprintPartHandle {
     if (this.note?.on === null && this.live()) nodes.push(this.note.form.root);
     if (view.buildError !== undefined && view.buildError !== null && this.live()) nodes.push(this.drawReadFailed(view.buildError));
     if (facts.unreadable) nodes.push(this.drawStatusUnreadable(facts.statusLines));
-    if (facts.ticking && copyOnly(build, facts)) nodes.push(this.drawCopyOnly(view.build!, doc, facts));
-    else if (facts.ticking) nodes.push(this.drawApprove(doc, facts));
-    else if (this.approved !== null) nodes.push(this.drawApproved());
+    if (facts.ticking && copyOnly(build, facts)) nodes.push(this.drawAboveGap(), this.drawCopyOnly(view.build!, doc, facts));
+    else if (facts.ticking) nodes.push(this.drawAboveGap(), this.drawApprove(doc, facts));
+    else if (this.approved !== null) nodes.push(this.drawAboveGap(), this.drawApproved());
     nodes.push(this.drawGap(), this.drawWaves(doc, facts));
     if (this.live() && (view.build?.dropped.length ?? 0) > 0) nodes.push(this.drawDropped(view.build!, doc, facts));
     nodes.push(el('p', 'plan-waves__note', WAVES_TOGETHER_NOTE));
     if (kept.open !== null) nodes.push(this.drawPanel(doc, kept.open, facts));
+    nodes.push(this.drawTail());
     this.root.replaceChildren(...nodes);
 
     if (this.frame !== null) this.frame.scrollLeft = scrollLeft;
@@ -439,11 +447,16 @@ class WavesView implements BlueprintPartHandle {
    * under the large view holds the place open. */
   private keepAnchor(anchor: { readonly key: string; readonly top: number } | null): void {
     const gapNode = this.root.querySelector<HTMLElement>('.plan-waves__approved-gap');
+    const aboveNode = this.root.querySelector<HTMLElement>('.plan-waves__above-gap');
+    const tailNode = this.root.querySelector<HTMLElement>('.plan-waves__tail');
     const boxNode = this.layer?.querySelector<HTMLElement>('.plan-waves-layer__box') ?? null;
     if (anchor === null) {
       this.gap = 0;
+      this.above = 0;
       this.tail = 0;
       if (gapNode !== null) gapNode.style.height = '0px';
+      if (aboveNode !== null) aboveNode.style.height = '0px';
+      if (tailNode !== null) tailNode.style.height = '0px';
       if (boxNode !== null) boxNode.style.marginBottom = '0px';
       return;
     }
@@ -453,13 +466,22 @@ class WavesView implements BlueprintPartHandle {
     if (Math.abs(moved) < 0.5) return;
     const scroller = this.layer ?? scrollerOf(this.root);
     const before = scroller.scrollTop;
-    scroller.scrollTop = before + moved;
+    const maxScroll = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
+    scroller.scrollTop = Math.min(maxScroll, Math.max(0, before + moved));
     let rest = moved - (scroller.scrollTop - before);
     // Moved up by more than the scroller could follow: hold the place open
-    // over the waves.
-    if (rest < -0.5 && gapNode !== null && gapNode.compareDocumentPosition(node) & Node.DOCUMENT_POSITION_FOLLOWING) {
-      this.gap = Math.max(0, this.gap - rest);
-      gapNode.style.height = `${this.gap}px`;
+    // above the approve box, or over the waves.
+    if (rest < -0.5) {
+      if ((anchor.key === 'approve' || anchor.key === 'approve-go') && aboveNode !== null && (aboveNode.compareDocumentPosition(node) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0) {
+        this.above = Math.max(0, this.above - rest);
+        aboveNode.style.height = `${this.above}px`;
+        return;
+      }
+      if (gapNode !== null && (gapNode.compareDocumentPosition(node) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0) {
+        this.gap = Math.max(0, this.gap - rest);
+        gapNode.style.height = `${this.gap}px`;
+        return;
+      }
       return;
     }
     if (rest <= 0.5) return;
@@ -490,6 +512,27 @@ class WavesView implements BlueprintPartHandle {
         layer.scrollTop = Math.min(layer.scrollTop + rest, Math.max(0, room));
       };
       // The room under the box counts in the scroll range once laid out.
+      if (typeof requestAnimationFrame === 'function') requestAnimationFrame(scroll);
+      else scroll();
+      return;
+    }
+    // The page had nothing below to scroll into: hold room at its end and
+    // scroll back down, so what grew above does not move the anchor.
+    if (tailNode !== null) {
+      this.tail += rest;
+      tailNode.style.height = `${this.tail}px`;
+      const amount = rest;
+      let tries = 0;
+      const scroll = (): void => {
+        if (this.disposed) return;
+        const room = scroller.scrollHeight - scroller.clientHeight;
+        if (room <= 0 && tries < 5 && typeof requestAnimationFrame === 'function') {
+          tries += 1;
+          requestAnimationFrame(scroll);
+          return;
+        }
+        scroller.scrollTop = Math.min(scroller.scrollTop + amount, Math.max(0, room));
+      };
       if (typeof requestAnimationFrame === 'function') requestAnimationFrame(scroll);
       else scroll();
     }
@@ -612,6 +655,7 @@ class WavesView implements BlueprintPartHandle {
     const openCount = open.length + takeOutOpen;
     const label = this.approving ? 'Approving…' : f.ticked.size === 0 || f.ticked.size === openCount ? 'Approve' : `Approve ${f.ticked.size} of ${openCount}`;
     const go = button('plan-flow__btn plan-waves__go', label, 'approve');
+    go.dataset['anchor'] = 'approve-go';
     const why = el('p', 'plan-waves__why-wait', wait ?? '');
     why.id = 'plan-waves-wait';
     go.setAttribute('aria-describedby', wait === null ? 'plan-waves-sentence' : 'plan-waves-wait');
@@ -675,6 +719,7 @@ class WavesView implements BlueprintPartHandle {
     );
     const wait = this.waitWords(doc, { ...f, copy: true, effect: approvalEffect(f.rules, new Set(), true) });
     const go = button('plan-flow__btn plan-flow__btn--2 plan-flow__btn--sm plan-waves__copy-go', this.approving ? 'Approving…' : before ? `Update the copy in ${repo}` : `Put the Blueprint in ${repo}`, 'approve');
+    go.dataset['anchor'] = 'approve-go';
     const why = el('span', 'plan-waves__why-wait', wait ?? '');
     why.id = 'plan-waves-wait';
     go.setAttribute('aria-describedby', wait === null ? line.id : `${line.id} ${why.id}`);
@@ -866,6 +911,23 @@ class WavesView implements BlueprintPartHandle {
     gap.setAttribute('aria-hidden', 'true');
     gap.style.height = `${this.gap}px`;
     return gap;
+  }
+
+  /** The place kept above the approve box when what is above it shrank. */
+  private drawAboveGap(): HTMLElement {
+    const gap = el('div', 'plan-waves__above-gap');
+    gap.setAttribute('aria-hidden', 'true');
+    gap.style.height = `${this.above}px`;
+    return gap;
+  }
+
+  /** Room held at the end of the waves so the page can scroll back down
+   * when what is above the anchor grew. */
+  private drawTail(): HTMLElement {
+    const tail = el('div', 'plan-waves__tail');
+    tail.setAttribute('aria-hidden', 'true');
+    tail.style.height = `${this.tail}px`;
+    return tail;
   }
 
   private drawApproved(): HTMLElement {

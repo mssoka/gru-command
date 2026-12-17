@@ -47,6 +47,12 @@ export interface PlanConflictCardFactsJson {
   readonly ifNothing: string;
   readonly turnedOut: string | null;
   readonly buildable: boolean | null;
+  /** The first report's proof and whose it was, folded under the options. */
+  readonly proof?: {
+    readonly by: 'minion' | 'gru';
+    readonly title: string;
+    readonly text: string;
+  };
 }
 
 export interface PlanCardJson {
@@ -348,17 +354,25 @@ export function selectedChoice(question: PlanQuestionJson, draft: CardDraft): st
     const choices = choicesOf(card);
     const chosen = draft.kind === card.kind && draft.choice !== null && choices.includes(draft.choice) ? draft.choice : null;
     const pick = card.recommendedOption !== null && choices.includes(card.recommendedOption) ? card.recommendedOption : null;
-    return chosen ?? pick ?? choices[0] ?? null;
+    // On a conflict card the first option (GC's "Leave the plan as it is"
+    // when Margo has not picked) is the default, never "Change the plan".
+    const first = card.kind === 'conflict' ? (card.options[0]?.id ?? choices[0] ?? null) : (choices[0] ?? null);
+    return chosen ?? pick ?? first;
   }
   if (card.kind === 'keep') return draft.kind === card.kind && draft.choice === 'change' ? 'change' : 'keep';
   return null;
 }
 
 /** The choices keys 1, 2, … pick, in the order shown. A conflict card also
- * lets the owner say how the plan should change, unlike an options card. */
+ * lets the owner say how the plan should change, unlike an options card;
+ * "Leave the plan as it is" stays the last choice shown. */
 export function choicesOf(card: PlanCardJson): readonly string[] {
   if (card.kind === 'options') return card.options.map((option) => option.id);
-  if (card.kind === 'conflict') return [...card.options.map((option) => option.id), 'change'];
+  if (card.kind === 'conflict') {
+    const others = card.options.filter((option) => option.id !== 'leave').map((option) => option.id);
+    const leave = card.options.find((option) => option.id === 'leave');
+    return leave === undefined ? [...others, 'change'] : [...others, 'change', leave.id];
+  }
   if (card.kind === 'keep') return ['keep', 'change'];
   return [];
 }
@@ -751,7 +765,11 @@ export function deckKeyCommand(state: PlanDeckState, key: string): DeckCommand |
   }
   if (key === 'Enter') return { kind: 'lock' };
   if (lower === 'c') return { kind: 'box' };
-  if (lower === 'm') return { kind: 'your-call' };
+  if (lower === 'm') {
+    // A fallback conflict card has no pick to leave to Margo; M does nothing.
+    if (screen.question.card.kind === 'conflict' && screen.question.card.recommendedOption === null) return null;
+    return { kind: 'your-call' };
+  }
   return null;
 }
 

@@ -2980,6 +2980,8 @@ body {
   .board-owner__nolink {
     justify-self: start;
   }
+
+  .board-owner__plan-open { min-height: 44px; }
 }
 
 /* ── A plan's waiting cards on FOR YOU (#693 phase 2) ─────────────────

@@ -751,6 +751,53 @@ const CONFLICT_CARD: PlanCardJson = {
 };
 
 describe('a conflict card on screen', () => {
+  it('folds the report\'s proof under the options, never in the question or choices', () => {
+    const withProof: PlanCardJson = {
+      ...CONFLICT_CARD,
+      conflict: { ...CONFLICT_CARD.conflict!, proof: { by: 'minion' as const, title: 'Quick add', text: 'package.json:14: qr-only-reader' } },
+    };
+    mount([question('conflict-proof', 1, withProof)]);
+    const details = q<HTMLDetailsElement>('.plan-deck__proof');
+    expect(details.open).toBe(false);
+    expect(details.querySelector('summary')?.textContent).toBe("From Quick add's minion");
+    expect(details.querySelector('.plan-deck__proof-text')?.textContent).toBe('package.json:14: qr-only-reader');
+    expect(q('.plan-deck__question').textContent).not.toContain('qr-only-reader');
+    expect([...document.querySelectorAll('.plan-deck__tile')].map((tile) => tile.textContent ?? '').join(' ')).not.toContain('qr-only-reader');
+  });
+
+  it('keeps Leave last, ignores M on a fallback card, describes its facts and keeps Tab inside the deck', () => {
+    const { onAnswer } = mount([question('conflict-requirement-r3-abc', 1, CONFLICT_CARD)]);
+    const tiles = [...document.querySelectorAll<HTMLElement>('.plan-deck__tile')];
+    expect(tiles.map((tile) => tile.dataset['choice'])).toEqual(['change', 'leave']);
+    expect(tiles.at(-1)?.getAttribute('aria-checked')).toBe('true');
+    // Fallback: no pick, so M does nothing and the keys line does not offer it.
+    expect(q('.plan-deck__keys').textContent).not.toContain('M leaves it to Margo');
+    press('m');
+    expect(onAnswer).not.toHaveBeenCalled();
+    // The facts are part of the card's description, not only its context.
+    const card = q('.plan-deck__card');
+    const described = (card.getAttribute('aria-describedby') ?? '').split(' ').map((id) => document.getElementById(id)?.textContent ?? '').join(' | ');
+    expect(described).toContain('What is so: The barcode library reads QR codes only.');
+    expect(described).toContain('The plan says: R3: Adding something takes one scan or a few typed letters.');
+    expect(described).toContain('If nothing changes: Quick add stays stopped at this point.');
+    expect(described).toContain('Margo recommends: Scanning cannot be built with this library.');
+    // The talk box grows under the actions, not above them.
+    expect((card.querySelector('.plan-deck__acts')!.compareDocumentPosition(card.querySelector('.plan-deck__talk')!) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0).toBe(true);
+    q('.plan-deck__toggle').click();
+    expect((card.querySelector('.plan-deck__acts')!.compareDocumentPosition(card.querySelector('.plan-deck__talk')!) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0).toBe(true);
+    // Tab past the last control wraps to the first inside the deck, never body.
+    const focusable = [...q('.plan-deck').querySelectorAll<HTMLElement>('button, [href], input, select, textarea')]
+      .filter((node) => !node.hidden && node.closest('[hidden]') === null && !node.hasAttribute('disabled'));
+    const last = focusable.at(-1)!;
+    const first = focusable[0]!;
+    last.focus();
+    press('Tab', last);
+    expect(document.activeElement).toBe(first);
+    first.focus();
+    press('Tab', first, { shiftKey: true });
+    expect(document.activeElement).toBe(last);
+  });
+
   it('shows what is so and what the plan says, links the part in its place, and answers in the owner\'s words', async () => {
     let clicked = 0;
     const mounted = mount([question('conflict-requirement-r3-abc', 1, CONFLICT_CARD)], {

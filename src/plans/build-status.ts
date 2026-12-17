@@ -122,6 +122,9 @@ export interface BuildStatusInput {
   /** Whether the owner has something to approve of the newest version now
    * (`canApprove`, src/plans/build-rules.ts); false when not given. */
   readonly approvable?: boolean;
+  /** Heists whose held minion is amended in place when the change is
+   * approved (#693 phase 6): the change goes to its running job now. */
+  readonly amend?: ReadonlySet<string>;
 }
 
 /** An entry's status before it is a heist's: the state and its facts. */
@@ -295,7 +298,9 @@ export function buildStatus(input: BuildStatusInput): BuildStatus | null {
     // the hand-off's), so nothing is promised for it.
     const now = input.identities.get(key);
     if (newest.identity !== null && now !== undefined && now !== newest.identity) {
-      const changes = `version ${input.revision} changes it: ticking it queues the change`;
+      const changes = input.amend?.has(key) === true
+        ? `version ${input.revision} changes it: approving sends the change to its held minion now`
+        : `version ${input.revision} changes it: ticking it queues the change`;
       moved.push(moved.length > 0 ? changes : `${movedWords(shown.entry, shown.record.revision)}; ${changes}`);
     }
     return { ...base, ...shown.entry, revision: shown.record.revision, changed: moved.length === 0 ? null : moved.join('; ') };

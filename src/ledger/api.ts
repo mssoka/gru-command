@@ -332,6 +332,7 @@ import {
   type PlanNote,
   type PlannerRead,
   type PlanQuestion,
+  type PlanConflictSummary,
   type PlanRecord,
   type PlanSummary,
   type PlanView,
@@ -14881,6 +14882,7 @@ export class LedgerApi {
     const notes = this.readNotes(id);
     const helpers = this.readHelpers(id);
     const research = this.readResearch(id);
+    const waitingConflicts = plan.status === 'archived' ? [] : this.waitingPlanConflicts(id);
     return {
       plan,
       blueprint,
@@ -14888,6 +14890,7 @@ export class LedgerApi {
         ...question,
         changedSinceBlueprint: knew !== null && question.status === 'answered' && !conflictLeftAsIs(question.card, question.answer) && !sameKnownAnswer(knew.answers[question.key], question),
       })),
+      ...(waitingConflicts.length === 0 ? {} : { waitingConflicts }),
       marks: selectMarks(this.db, id),
       notes: notes.notes,
       unreadableNotes: notes.unreadable,
@@ -15391,6 +15394,21 @@ export class LedgerApi {
     return foldPlanConflicts(this.listPlanConflictReports(planId)).map((conflict) => ({ conflict, card: selectQuestion(this.db, planId, conflict.key) }));
   }
 
+  /** Conflicts that have no open card yet (a fifth waits for a place; a
+   * plan answer reopened goes back to waiting), with the label the owner
+   * reads. */
+  private waitingPlanConflicts(planId: string): readonly PlanConflictSummary[] {
+    const out: PlanConflictSummary[] = [];
+    for (const { conflict, card } of this.listPlanConflicts(planId)) {
+      if (card !== null && !(card.status === 'withdrawn' && this.reopens(planId, conflict.key))) continue;
+      const first = conflict.reports[0];
+      if (first === undefined) continue;
+      const snapshot = planBuildCapture(this.planBuildSource(planId, first.revision)).snapshots.find((part) => part.id === first.part);
+      out.push({ key: conflict.key, part: first.part, label: snapshot === undefined ? first.part : partLabel(snapshot), askedAt: conflict.firstAt });
+    }
+    return out;
+  }
+
   private conflictState(planId: string, key: string): Pick<PlanConflictOutcome, 'state' | 'planAnswer' | 'decision'> {
     const card = selectQuestion(this.db, planId, key);
     if (card === null) return { state: 'waiting', planAnswer: null, decision: null };
@@ -15441,7 +15459,9 @@ export class LedgerApi {
     const base = question.card.context.replace(/ \d+ heists? ran into this\.$/u, '');
     const joined = `${base} ${refs.ranInto.length} heists ran into this.`;
     const context = joined.length <= 600 ? joined : `${joined.slice(0, 599)}…`;
-    const card: PlanCard = { ...question.card, context, conflict: { ...facts, ranInto: refs.ranInto, holds: refs.holds } };
+    const first = reports[0]!;
+    const proof = facts.proof ?? { by: first.by, title: first.title, text: first.proof };
+    const card: PlanCard = { ...question.card, context, conflict: { ...facts, ranInto: refs.ranInto, holds: refs.holds, proof } };
     rewordQuestion(this.db, planId, key, card);
     this.appendEvent({ kind: 'plan.question.revised', payload: { planId, key, kind: 'conflict', cardRevision: question.cardRevision + 1 } });
     touchPlan(this.db, planId, now);
@@ -15484,6 +15504,7 @@ export class LedgerApi {
             part: first.part, label: partLabel(snapshot), revision: first.revision, planSays: planSaysOf(snapshot),
             ifNothing: `${title} stays stopped at this point, and the heists that wait on it wait. The rest of the build goes on.`,
             turnedOut: null, buildable: null, ranInto: refs.ranInto, holds: refs.holds,
+            proof: { by: first.by, title: first.title, text: first.proof },
           },
         },
       };
@@ -15932,6 +15953,35 @@ export class LedgerApi {
     });
   }
 
+  /** The owner's decision about a conflict changes what a still-held job
+   * waits for: it no longer says "decide on the Plan page" but what the
+   * decision leaves to do ("approve the change..." or "GC is carrying out
+   * your answer"). Only a job held for this conflict key is touched. */
+  private updatePlanConflictHoldReason(planId: string, key: string, card: PlanCard, input: { readonly answer: PlanAnswer; readonly note: string | null }): void {
+    const label = card.conflict?.label ?? key;
+    const leave = conflictLeftAsIs(card, input.answer);
+    const reason = leave
+      ? `GC is carrying out your answer about ${label}`
+      : `the owner answered the conflict about ${label}: the change waits for your approval on the Plan page`;
+    const heldBy = leave ? 'gc' : null;
+    const rows = this.db.prepare(
+      "SELECT DISTINCT job_id AS id FROM events WHERE kind = 'plan.conflict-held' AND json_extract(payload, '$.planId') = ? AND json_extract(payload, '$.key') = ?",
+    ).all(planId, key) as Row[];
+    for (const row of rows) {
+      const jobId = str(row.id);
+      if (!this.planConflictHeld(jobId)) continue;
+      const debts = this.listObligations({ jobId, states: ['open', 'waiting', 'suspended'], limit: 200 })
+        .filter((debt) => debt.category.kind === 'known' && debt.category.category === 'plan-conflict' && debt.incidentKey === `plan-conflict:${key}`);
+      if (debts.length === 0) continue;
+      const entry = this.getPipelineEntry(jobId);
+      if (entry === null || entry.holdReason === null || entry.holdReason === reason) continue;
+      const ts = nowIso();
+      this.db.prepare('UPDATE pipeline_entries SET hold_reason = ?, updated_at = ? WHERE id = ?').run(reason, ts, jobId);
+      if (this.hasPipelineSupersessionSchema()) this.db.prepare('UPDATE pipeline_entries SET hold_witness = ? WHERE id = ?').run(randomUUID(), jobId);
+      this.appendEvent({ kind: 'pipeline.held', payload: { entry_id: jobId, reason, by: heldBy } });
+    }
+  }
+
   /**
    * Record an answer (`{answer, note?, cardRevision}`), or a changed answer,
    * to one card. `cardRevision` is the wording that was shown: if the planner
@@ -16000,6 +16050,7 @@ export class LedgerApi {
             says: describePlanAnswer(question.card, input.answer), leave: conflictLeftAsIs(question.card, input.answer), jobs,
           },
         });
+        this.updatePlanConflictHoldReason(id, key, question.card, input);
         this.promotePlanConflicts(id, now);
       }
       return this.requirePlanQuestion(id, key);

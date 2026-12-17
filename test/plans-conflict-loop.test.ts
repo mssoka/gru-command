@@ -273,6 +273,10 @@ describe('plan conflicts: the hold on the build and the held job', () => {
     const summary = ledger.listPlansInPlanning().find((plan) => plan.id === planId)!;
     expect(summary.conflicts).toHaveLength(4);
     expect(summary.conflicts?.some((conflict) => conflict.key === waiting.conflict.key)).toBe(false);
+    // The view says which reports wait, in reported order, so the Plan page
+    // can say how many.
+    const view = ledger.getPlanView(planId);
+    expect(view.waitingConflicts).toMatchObject([{ key: waiting.conflict.key, part: 'requirement-R3', label: 'R3' }]);
   });
 
   it('archiving a plan releases every conflict hold on its heists', () => {
@@ -328,6 +332,12 @@ describe('plan conflicts: the answer turn and the amendment', () => {
     // The other heists' entries are unaffected; blocked is not terminal, so
     // its lane stays (sweep-ack releases terminal lanes only).
     expect(h.ledger.getPipelineEntry(shared.id)?.holdReason).toBe('the plan and the code disagree about R1: decide on the Plan page');
+    // Once the owner decides, the hold words no longer say to decide.
+    const card = h.ledger.getPlanView(planId).questions.find((question) => question.key === outcome.key)!;
+    h.ledger.answerPlanQuestion(planId, outcome.key, { answer: { kind: 'change', text: 'Both people see one list, on both phones.' }, cardRevision: card.cardRevision });
+    expect(h.ledger.getPipelineEntry(shared.id)?.holdReason).toBe('the owner answered the conflict about R1: the change waits for your approval on the Plan page');
+    expect(statusReader.status(h.ledger.listPlansInPlanning().find((plan) => plan.id === planId)!)?.heists.find((heist) => heist.key === 'shared-list')?.words)
+      .toBe('Held by you: the owner answered the conflict about R1: the change waits for your approval on the Plan page');
   });
 
   it('the owner\'s answer starts a Margo turn that writes version N+1, and FOR YOU names the version and the heist', async () => {
@@ -398,6 +408,14 @@ describe('plan conflicts: the answer turn and the amendment', () => {
     const view = await h.buildView(planId);
     const quickView = view.heists.find((heist) => heist.key === 'quick-add')!;
     expect(quickView).toMatchObject({ handover: 'started', amend: true, base: { id: quick.id, job: 'blocked' } });
+    const beforeReader = createBuildStatusReader({
+      ledger: h.ledger, bus: h.bus, repoPath: (name) => managedRepoPathByName(join(h.root, 'workspace'), [REPO], name),
+      workflow: () => h.intake.workflow(),
+    });
+    closes.push(() => beforeReader.dispose());
+    const beforeStatus = beforeReader.status(h.ledger.listPlansInPlanning().find((plan) => plan.id === planId)!);
+    expect(beforeStatus?.heists.find((heist) => heist.key === 'quick-add')?.changed).toContain('approving sends the change to its held minion now');
+    expect(beforeStatus?.heists.find((heist) => heist.key === 'quick-add')?.changed).not.toContain('ticking it queues the change');
     // The change is ticked already on the page (first ticks).
     const blueprint2 = h.ledger.getPlanBlueprint(planId, 2);
     if (blueprint2.format !== 2 || blueprint2.document.build === null) throw new Error('expected version 2 with a build plan');

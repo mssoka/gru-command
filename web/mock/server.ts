@@ -19,7 +19,7 @@ import { WebSocket, WebSocketServer } from 'ws';
 import { assertSafeTestServicePort } from '../../test/helpers/real-service.mjs';
 import { DEFAULT_MOCK_TOKEN, resolveMockExposure } from './safety.js';
 import { mockCaptureBytes, mockCaptures } from './captures.js';
-import { MockBuildStateError, handlePlanRequest, listPlanJobs, listPlanSummaries, planControl, resetPlans } from './plans.js';
+import { MockBuildStateError, handleMockJobPlanConflict, handlePlanRequest, listPlanJobs, listPlanSummaries, planControl, resetPlans } from './plans.js';
 import {
   parseClientFrame,
   type AttachmentChip,
@@ -836,6 +836,8 @@ function mockRollRecord(): unknown {
 const httpServer = createServer((req: IncomingMessage, res: ServerResponse) => {
   // Board API (dev-only, generic sample data; token matches the chat token).
   const url = new URL(req.url ?? '/', 'http://localhost');
+  // The mock's dev-only job conflict report route (#693 phase 6).
+  if (handleMockJobPlanConflict(req, res, url, TOKEN)) return;
   // Plan room routes and the scripted planner (#693): web/mock/plans.ts.
   if (handlePlanRequest(req, res, url, TOKEN)) return;
   if (req.method === 'POST' && url.pathname.startsWith('/__plan-')) {

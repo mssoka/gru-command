@@ -499,6 +499,7 @@ describe('FOR YOU plan rows (#693 phase 2)', () => {
       ['conflict', 'Pantry Pal: the plan and the code disagree about R3', '/plan/plan-pantry?card=conflict-requirement-r3-abc', 'owner-plan-conflict:plan-pantry:conflict-requirement-r3-abc'],
       ['conflict', 'Pantry Pal: the plan and the code disagree about R4', '/plan/plan-pantry?card=conflict-requirement-r4-def', 'owner-plan-conflict:plan-pantry:conflict-requirement-r4-def'],
     ]);
+    expect(rows.map((row) => (row.kind === 'plan' ? row.conflictLabel : null))).toEqual(['R3', 'R4']);
     expect(ownerAttention(rows)).toBe('question');
     expect(PLAN_CONFLICT_ROW_CONSEQUENCE).toBe('The heist is held until you decide it on the Plan page. The rest of the build goes on.');
     // A version written from the conflict answer names the version and the heist's change.

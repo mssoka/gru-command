@@ -1228,6 +1228,36 @@ describe('status and dropped rows after review', () => {
     expect(r.text('.plan-waves__sentence')).toEqual(['GC takes Run out of pantry-pal.']);
   });
 
+  it('reads a held rising heist\'s change as sent now, not queued until merge', () => {
+    const r = rig();
+    const changes = [
+      { what: 'R3 now says', now: 'Adding takes one scan.', before: 'Adding takes typing.' },
+      { what: 'A new step: “Scan it”', now: 'You scan it.', before: null },
+    ];
+    const base = buildView({
+      approvals: [approval(KEYS)],
+      blueprintFile: { path: COPY, current: true },
+      status: status({ 'quick-add': 'held' }),
+    }, { ...handedAll, 'quick-add': 'started' }, {}, { 'quick-add': changes });
+    const view: PlanBuildJson = {
+      ...base,
+      heists: base.heists.map((heist) => (heist.key === 'quick-add' ? { ...heist, amend: true } : heist)),
+      status: {
+        ...base.status!,
+        heists: base.status!.heists.map((heist) => (heist.key === 'quick-add'
+          ? { ...heist, changed: 'Being built as version 3 read it; version 4 changes it: approving sends the change to its held minion now' }
+          : heist)),
+      },
+    };
+    r.draw({ build: view });
+    const box = r.$<HTMLInputElement>('.plan-waves__card[data-key="quick-add"] .plan-waves__tick-box');
+    expect(box.getAttribute('aria-label')).toBe('Send the change to Quick add to its held minion now');
+    expect(r.text('.plan-waves__card[data-key="quick-add"] .plan-waves__tick')).toEqual(['Send the change now']);
+    expect(r.text('.plan-waves__card[data-key="quick-add"] .plan-waves__handover')).toEqual([
+      'Changed since you approved it: 2 things Being built as version 3 read it; version 4 changes it: approving sends the change to its held minion now.',
+    ]);
+  });
+
   it('adds status.changed beside a started heist\'s changes note on the card', () => {
     const r = rig();
     const base = status({ 'shared-list': 'working' });
@@ -1247,5 +1277,41 @@ describe('status and dropped rows after review', () => {
     expect(r.text('.plan-waves__card[data-key="shared-list"] .plan-waves__handover')).toEqual([
       'Changed since you approved it: 1 thing Being built as version 3 read it; version 4 changes it: ticking it queues the change.',
     ]);
+  });
+});
+
+describe('keeping Approve under the pointer', () => {
+  it('holds room above the Approve button when a hold goes and scrolls or pads for one that arrives', () => {
+    const originalRect = HTMLElement.prototype.getBoundingClientRect;
+    const originalPoint = Object.defineProperty(document, 'elementFromPoint', { configurable: true, value: document.elementFromPoint });
+    const goTop = (): number => (document.querySelector('.plan-waves__holds') !== null ? 526 : 411);
+    HTMLElement.prototype.getBoundingClientRect = function rect(): DOMRect {
+      const top = this instanceof HTMLElement && this.classList.contains('plan-waves__go') ? goTop() : 0;
+      return { top, bottom: top + 24, left: 0, right: 100, width: 100, height: 24, x: 0, y: top, toJSON: () => ({}) } as DOMRect;
+    };
+    try {
+      const answered = [card('data-storage', 'Where does the list live?', 'answered'), card('sign-in', 'How do you two sign in?', 'answered')];
+      const open = [...answered, card('extra', 'A new question?', 'open')];
+      const view = buildView({ approvals: [approval(KEYS)], blueprintFile: { path: COPY, current: true }, status: status({}) }, { ...handedAll, 'offline-ticks': 'failed' });
+      // A hold goes (526 -> 411): the button stays put by holding room above it.
+      const r = rig();
+      r.draw({ questions: open, build: view });
+      const go = r.mount.querySelector<HTMLButtonElement>('.plan-waves__go')!;
+      Object.defineProperty(document, 'elementFromPoint', { configurable: true, value: () => go });
+      go.dispatchEvent(new MouseEvent('pointermove', { bubbles: true, clientX: 50, clientY: 420 }));
+      r.draw({ questions: answered, build: view });
+      expect(r.mount.querySelector<HTMLElement>('.plan-waves__above-gap')!.style.height).toBe('115px');
+      // A hold arrives (411 -> 526): the page gains room to scroll back down.
+      const r2 = rig();
+      r2.draw({ questions: answered, build: view });
+      const go2 = r2.mount.querySelector<HTMLButtonElement>('.plan-waves__go')!;
+      Object.defineProperty(document, 'elementFromPoint', { configurable: true, value: () => go2 });
+      go2.dispatchEvent(new MouseEvent('pointermove', { bubbles: true, clientX: 50, clientY: 420 }));
+      r2.draw({ questions: open, build: view });
+      expect(r2.mount.querySelector<HTMLElement>('.plan-waves__tail')?.style.height).toBe('115px');
+    } finally {
+      HTMLElement.prototype.getBoundingClientRect = originalRect;
+      Object.defineProperty(document, 'elementFromPoint', originalPoint);
+    }
   });
 });

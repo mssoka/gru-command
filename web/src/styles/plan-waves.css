@@ -154,7 +154,9 @@ body.plan-waves-open { overflow: hidden; }
 }
 /* The room a box that came and went leaves, so the cards under it never
    move while the owner points at them. */
-.plan-waves__approved-gap { flex: none; }
+.plan-waves__approved-gap,
+.plan-waves__above-gap,
+.plan-waves__tail { flex: none; }
 /* A choice that could not hold, said beside Approve. */
 .plan-waves__regained { margin: 0; padding: 8px 12px; list-style: none; display: grid; gap: 4px; border-radius: var(--radius-md); background: var(--alert); color: var(--on-state); font-size: 13.5px; font-weight: 700; }
 .plan-waves__account { margin: 0; font-size: 12.5px; color: var(--muted); }

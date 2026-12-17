@@ -1779,6 +1779,7 @@ export class BoardView {
       : conflict
         ? `Opens ${planNameInText(row.plan.name)} in the Plan room at the conflict card`
         : `Opens ${planNameInText(row.plan.name)} in the Plan room with ${questionCount(row.plan.openQuestions)} ready, one at a time`;
+    if (conflict) open.setAttribute('aria-label', `Open the card: ${row.conflictLabel ?? 'conflict'} on ${planDisplayName(row.plan.name)}`);
     if (surface === 'band') open.dataset.actionId = row.actionId;
     else open.dataset.focusKey = `bell:${row.actionId}`;
     body.append(el('p', 'board-owner__plan-consequence', build ? PLAN_BUILD_ROW_CONSEQUENCE : conflict ? PLAN_CONFLICT_ROW_CONSEQUENCE : PLAN_ROW_CONSEQUENCE), open);

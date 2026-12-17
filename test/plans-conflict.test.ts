@@ -171,9 +171,13 @@ describe('plan conflicts: one card per contradiction', () => {
         turnedOut: null, buildable: null,
         ranInto: [{ key: 'quick-add', title: 'Quick add' }],
         holds: [{ key: 'barcode-scanning', title: 'Barcode scanning' }, { key: 'quick-add', title: 'Quick add' }],
+        proof: { by: 'minion', title: 'Quick add', text: 'package.json:14 "qr-only-reader": "^2.0.0"' },
       },
     });
-    expect(JSON.stringify(card.card)).not.toContain('qr-only-reader');
+    expect(JSON.stringify(card.card)).not.toContain(REPORT.instead);
+    // The proof is folded under the options, never in the question or options.
+    expect(JSON.stringify(card.card.question)).not.toContain('qr-only-reader');
+    expect(JSON.stringify(card.card.options)).not.toContain('qr-only-reader');
   });
 
   it('joins a second report of the same words to the open card, from another heist or the same one, and records the same report once', () => {
