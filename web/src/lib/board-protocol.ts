@@ -72,6 +72,10 @@ export interface JobView {
   /** The commissioning job when this one is a megaminion; null for a
    * top-level heist. Absent on older servers (treated as top-level). */
   readonly parentJobId?: string | null;
+  /** The plan whose heist this job builds (#693 phase 3); null for a job no
+   * plan made. Absent on older servers. The name is any text a plan name
+   * reads back as (`planDisplayName` draws it). */
+  readonly plan?: { readonly id: string; readonly name: string } | null;
 }
 
 /** Issue #161: one tracked child worker (sub-minion). */
@@ -476,6 +480,9 @@ export interface OwnerPrView {
   readonly media?: OwnerPrMediaView | null;
   /** Where GC merges code by itself (#712), why it did not merge this head. */
   readonly autoMergeNote?: string | null;
+  /** The plan whose heist it builds (#693 phase 3), as the job row names
+   * it; absent for a job no plan made and on older servers. */
+  readonly plan?: { readonly id: string; readonly name: string } | null;
 }
 
 /** One capture on the FOR YOU card; its bytes come from
@@ -677,7 +684,12 @@ export interface PipelineEntryView {
   readonly priority: number;
   readonly enqueueSeq: number;
   readonly state: 'waiting' | 'ready' | 'admitting' | 'failed';
+  /** Why it waits, with ids (what Gru reads). */
   readonly reason: string | null;
+  /** The same in the owner's words, the heist it waits on by its title:
+   * what the board shows. Absent on older servers (the board shows
+   * `reason`). */
+  readonly words?: string | null;
   readonly queuedAt: string;
 }
 
@@ -1417,6 +1429,7 @@ function isPipelineEntryView(value: unknown): value is PipelineEntryView {
     typeof value.enqueueSeq === 'number' && Number.isSafeInteger(value.enqueueSeq) && value.enqueueSeq >= 1 &&
     (value.state === 'waiting' || value.state === 'ready' || value.state === 'admitting' || value.state === 'failed') &&
     (value.reason === null || typeof value.reason === 'string') &&
+    (value.words === undefined || value.words === null || typeof value.words === 'string') &&
     typeof value.queuedAt === 'string'
   );
 }
@@ -1428,6 +1441,13 @@ function isPipelineView(value: unknown): value is PipelineView {
     value.entries.every(isPipelineEntryView) &&
     typeof value.pending === 'number' && Number.isSafeInteger(value.pending) && value.pending >= 0
   );
+}
+
+/** The plan a job's heist belongs to, on its row and its FOR YOU card:
+ * absent or null for a job no plan made. */
+function isPlanLink(value: unknown): boolean {
+  return value === undefined || value === null ||
+    (isRecord(value) && typeof value.id === 'string' && value.id.trim() !== '' && typeof value.name === 'string');
 }
 
 function isOwnerPrView(value: unknown): value is OwnerPrView {
@@ -1442,7 +1462,8 @@ function isOwnerPrView(value: unknown): value is OwnerPrView {
     typeof value.checkedAt !== 'string' ||
     !(value.provider === undefined || isRepoProvider(value.provider)) ||
     !(value.media === undefined || value.media === null || isOwnerPrMediaView(value.media, value.sha)) ||
-    !(value.autoMergeNote === undefined || value.autoMergeNote === null || (typeof value.autoMergeNote === 'string' && hasVisibleCharacters(value.autoMergeNote)))
+    !(value.autoMergeNote === undefined || value.autoMergeNote === null || (typeof value.autoMergeNote === 'string' && hasVisibleCharacters(value.autoMergeNote))) ||
+    !isPlanLink(value.plan)
   ) {
     return false;
   }
@@ -1691,18 +1712,22 @@ export function isPlanBoardView(value: unknown): value is PlanBoardView {
   return !(shape === 'agreed' && openQuestions > 0);
 }
 
-/** A plan's build numbers: whole counts, none past the total, and a build
- * with a heist merged, ready, failed or held has started. */
+/** A plan's build numbers: whole counts, the heists merged, failed or held
+ * none past the total, and a build with any of them, or a pull request
+ * ready, has started. `ready` counts every pull request of the plan ready
+ * for the owner (a dropped heist's and a change's too), so it may pass the
+ * total. One GC can't read (`unreadable`) has no counts and has not
+ * started. */
 export function isBuildSummary(value: unknown): value is BuildSummary {
   if (!isRecord(value)) return false;
-  const { total, merged, ready, failed, held, started } = value;
-  const counts = [total, merged, ready, failed, held];
+  const { total, merged, ready, failed, held, started, unreadable } = value;
+  const counts = [total, merged, failed, held, ready];
   if (!counts.every((count) => typeof count === 'number' && Number.isSafeInteger(count) && count >= 0)) return false;
-  if (typeof started !== 'boolean') return false;
-  if (value.unreadable !== undefined && typeof value.unreadable !== 'boolean') return false;
+  if (typeof started !== 'boolean' || typeof unreadable !== 'boolean') return false;
   if (value.approvable !== undefined && typeof value.approvable !== 'boolean') return false;
   const [all, ...parts] = counts as number[];
-  if (parts.reduce((sum, count) => sum + count, 0) > all!) return false;
+  if (unreadable) return !started && all === 0 && parts.every((count) => count === 0);
+  if ((merged as number) + (failed as number) + (held as number) > all!) return false;
   return started || parts.every((count) => count === 0);
 }
 
@@ -1840,6 +1865,7 @@ export function isValidSnapshot(value: unknown): value is BoardSnapshot {
           (job.lastAgentActivity === null || typeof job.lastAgentActivity === 'string') &&
           (job.parentJobId === undefined || job.parentJobId === null ||
             (typeof job.parentJobId === 'string' && job.parentJobId.trim() !== '' && job.parentJobId !== job.id)) &&
+          isPlanLink(job.plan) &&
           Array.isArray(job.rounds) &&
           job.rounds.every(
             (round) =>

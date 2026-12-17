@@ -12,6 +12,11 @@ import {
 import { REPORT_COMMISSIONER_GRACE_MS } from '../src/ledger/obligations.js';
 import { ROLE_DEFINITIONS } from '../src/roles.js';
 import { OWNER_MESSAGE_LABEL, OWNER_MESSAGE_MID_TURN_LABEL } from '../src/chat/server.js';
+import { HEIST_STATES, type HeistStatus } from '../src/plans/build-status-types.js';
+
+/** Every field of a heist's status, as the type has it: a field the role
+ * names and the type lost fails here. */
+const HEIST_STATUS_FIELDS: readonly (keyof HeistStatus)[] = ['key', 'state', 'requirements', 'steps', 'words', 'waitingOn', 'reason', 'heldBy', 'jobId', 'prUrl', 'revision', 'changed'];
 
 /**
  * The Gru role definition (EPICS E4 story 2): product-native and
@@ -465,6 +470,37 @@ describe('gru role definition', () => {
     expect(flat).toContain('reply to that message before anything else');
     expect(flat).toContain('before you act on any alert, digest item or unfinished step');
     expect(flat).toContain('A question from the owner never waits behind machine attention.');
+  });
+
+  it('reads plans and their builds, quotes GC\'s lines, never writes to a plan route and sends planning to the Plan room (#693)', () => {
+    const flat = (text: string): string => text.replace(/\s+/g, ' ');
+    const prompt = flat(ROLE_DEFINITIONS.gru.systemPrompt);
+    const section = prompt.slice(prompt.indexOf('## Plans and their builds (#693)'), prompt.indexOf('## Intake slicing and architecture'));
+    expect(section.length).toBeGreaterThan(0);
+    for (const clause of [
+      'Planning happens in the Plan room, with Margo, never in this chat',
+      'send them to the Plan room: `/plan` for every plan, `/plan/<planId>` for one',
+      '`GET /api/plans` lists every plan, each with `build`',
+      '`GET /api/plans/<planId>/build` gives `status`',
+      'each heist\'s `state` and `words`, who holds a held one (`heldBy`), its `requirements`, `steps`, `jobId` and `prUrl`, `changed` when a newer version reads it differently',
+      '`unreadable` means GC can\'t tell how that build stands, and the owner is told to ask you: look in GC\'s service log',
+      'say which line of `managed_repos` in GC\'s config to put back, and that restarting GC afterwards is theirs to do',
+      'GC refuses an approval without the Plan page\'s `surface` (`403 build_owner_only`), so never send `surface`',
+      'is answered by quoting `status.lines`',
+      'named with its pull request\'s link',
+      'A heist GC merges by itself is `merging`, never one for the owner.',
+      'Every `POST` under `/api/plans` is the owner\'s or Margo\'s',
+      'If the owner asks you to approve a build, send them to the plan\'s page.',
+      'adds `plan=`, `heist=` and `requirements=`',
+      'never edit the plan',
+    ]) expect(section).toContain(clause);
+    // GC does refuse an approval without the page's surface (#721).
+    expect(section).not.toContain('GC cannot refuse you');
+    // The fields it names are the status the route sends.
+    for (const field of ['state', 'words', 'heldBy', 'requirements', 'steps', 'jobId', 'prUrl', 'changed']) {
+      expect(HEIST_STATUS_FIELDS).toContain(field);
+    }
+    expect(HEIST_STATES).toContain('merging');
   });
 
   it('the persona is generic: no personal paths, no instance or runtime specifics (hygiene ruling)', () => {

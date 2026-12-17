@@ -410,12 +410,26 @@ export function autoMergeHasHead(
   head: string,
   now: number,
 ): boolean {
+  return autoMergeHeadUntil(ledger, jobId, head, now) !== null;
+}
+
+/** Until when `autoMergeHasHead` stays true for this head: Infinity once
+ * GC merged it, the end of the 5 minutes while its request is unanswered;
+ * null when it is false now. A page that shows the answer (the build
+ * status, #693) is told again at that moment. */
+export function autoMergeHeadUntil(
+  ledger: Pick<LedgerApi, 'latestJobEvent' | 'latestJobEventByPayloadField'>,
+  jobId: string,
+  head: string,
+  now: number,
+): number | null {
   const normalized = head.toLowerCase();
-  if (ledger.latestJobEventByPayloadField(jobId, AUTO_MERGE_MERGED_EVENT, 'head', normalized) !== null) return true;
+  if (ledger.latestJobEventByPayloadField(jobId, AUTO_MERGE_MERGED_EVENT, 'head', normalized) !== null) return Number.POSITIVE_INFINITY;
   const pending = pendingAutoMerge(ledger, jobId);
-  if (pending === null || pending.head !== normalized) return false;
+  if (pending === null || pending.head !== normalized) return null;
   const asked = Date.parse(pending.ts);
-  return Number.isFinite(asked) && now - asked < AUTO_MERGE_ROW_HIDE_MS;
+  if (!Number.isFinite(asked) || now - asked >= AUTO_MERGE_ROW_HIDE_MS) return null;
+  return asked + AUTO_MERGE_ROW_HIDE_MS;
 }
 
 function payloadOf(event: EventRecord | null): Readonly<Record<string, unknown>> | null {

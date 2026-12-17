@@ -5,6 +5,7 @@ import type { LedgerApi } from '../ledger/api.js';
 import { PlanError } from '../ledger/plans.js';
 import type { LogLevel } from '../logger.js';
 import { BuildHandoffError, type BuildHandoff } from './build-handoff.js';
+import type { BuildStatusReader } from './build-status-reader.js';
 import type { PlanHelpers } from './helpers.js';
 import type { Planner, PlanStreamEvent } from './planner.js';
 
@@ -46,7 +47,7 @@ type Log = (level: LogLevel, msg: string, fields?: Record<string, unknown>) => v
  *   POST /api/plans/:id/findings/:finding/sort   the owner sorts a finding {how: note | dropped}
  *   POST /api/plans/:id/research/:run/sort       the owner sorts a Research result {how: note | dropped}
  *   GET  /api/plans/:id/stream                   live events while a page is open (text/event-stream)
- *   GET  /api/plans/:id/build                    the build plan: version, sha256, holds, limits, each heist's hand-over, dropped heists, the copy's path, approvals
+ *   GET  /api/plans/:id/build                    the build plan: version, sha256, holds, limits, each heist's hand-over, dropped heists, the copy's path, approvals, and each heist's status
  *   POST /api/plans/:id/build/approve            the owner approves heists of the build on the Plan page {surface, revision, sha256, selected, blueprintFile}
  *
  * The approval is meant for the owner alone (src/plans/build-handoff.ts):
@@ -96,6 +97,10 @@ export interface PlanServerOptions {
   readonly streamPingMs?: number;
   /** The build hand-off (#693 phase 3); its routes answer 503 without it. */
   readonly build?: Pick<BuildHandoff, 'view' | 'approve' | 'limits'>;
+  /** How each plan's build stands (src/plans/build-status-reader.ts): the
+   * plan list's `build`, the build view's `status`, and the stream's nudge
+   * when a heist changes state. Without it both read null. */
+  readonly status?: Pick<BuildStatusReader, 'status' | 'summaries' | 'watch'>;
 }
 
 export interface PlanServer {
@@ -194,7 +199,7 @@ export function createPlanServer(options: PlanServerOptions): PlanServer {
    * every event as it happens, until the page goes away. The page reads the
    * plan and the conversation again after `plan`, so nothing is replayed. */
   function stream(res: ServerResponse, planId: string): void {
-    ledger.getPlanView(planId);
+    const view = ledger.getPlanView(planId);
     if (closing) {
       json(res, 503, { error: 'shutting_down', detail: 'the service is stopping; open the stream again once it is back' });
       return;
@@ -209,11 +214,15 @@ export function createPlanServer(options: PlanServerOptions): PlanServer {
     };
     send({ type: 'turn', ...planner.turnOf(planId) });
     const unsubscribe = planner.subscribe(planId, send);
+    // A heist of the plan changed state: the page reads the plan again,
+    // its build included.
+    const unwatch = options.status?.watch(view.plan, () => send({ type: 'plan' })) ?? (() => {});
     const ping = setInterval(() => { res.write(': keep-alive\n\n'); }, streamPingMs);
     const end = (): void => {
       if (!streams.delete(end)) return;
       clearInterval(ping);
       unsubscribe();
+      unwatch();
       res.end();
     };
     streams.add(end);
@@ -256,7 +265,9 @@ export function createPlanServer(options: PlanServerOptions): PlanServer {
 
     if (segments.length === 0) {
       if (method === 'GET') {
-        json(res, 200, { plans: ledger.listPlans() });
+        const plans = ledger.listPlans();
+        const builds = options.status?.summaries(plans);
+        json(res, 200, { plans: plans.map((plan) => ({ ...plan, build: builds?.get(plan.id) ?? null })) });
         return;
       }
       const plan = ledger.createPlan(body, isManagedRepo);
@@ -297,7 +308,8 @@ export function createPlanServer(options: PlanServerOptions): PlanServer {
       return;
     }
     if (segments.length === 2 && segments[1] === 'build' && method === 'GET') {
-      json(res, 200, { build: hostedBuild().view(planId) });
+      const build = hostedBuild().view(planId);
+      json(res, 200, { build: { ...build, status: options.status?.status(ledger.getPlanView(planId).plan) ?? null } });
       return;
     }
     if (segments.length === 3 && segments[1] === 'blueprint' && method === 'GET') {
