@@ -8,7 +8,8 @@ import type { LedgerApi } from '../ledger/api.js';
 import type { PipelineEntryRecord } from '../ledger/pipeline.js';
 import { PlanError, type PlanBuildApproval, type PlanHandOver, type PlanView, type PlanViewQuestion } from '../ledger/plans.js';
 import type { BlueprintDocument, BuildPlan } from './blueprint-doc.js';
-import type { BuildStatus } from './build-status-types.js';
+import type { BuildApproved, BuildDropped, BuildHeistView, BuildLimit, BuildView, HandedOver } from './build-status-types.js';
+
 import { notePartName, type PlanNote } from './notes.js';
 import { buildHolds, type BuildHold } from './build-plan.js';
 import {
@@ -132,89 +133,9 @@ export interface BuildHandoffOptions {
   readonly previewTimeoutMs?: number;
 }
 
-export interface BuildHeistView {
-  readonly key: string;
-  readonly title: string;
-  readonly handover: BuildHandover;
-  /** Its current pipeline entry, or null. */
-  readonly entry: { readonly id: string; readonly state: PipelineEntryRecord['state']; readonly job: string | null } | null;
-  /** Heists whose not-started entries wait on that entry: ticking a
-   * `changed` or `failed` heist moves them onto its new one. */
-  readonly moves: readonly string[];
-}
-
-/** A heist handed over before that the newest version no longer has. */
-export interface BuildDropped {
-  readonly key: string;
-  readonly title: string;
-  readonly entryId: string;
-  /** Not started: the next approval cancels it. Started: it finishes. */
-  readonly started: boolean;
-  /** Heists whose not-started entries wait on its entry: cancelling it
-   * moves them onto new ones. */
-  readonly moves: readonly string[];
-}
-
-export type BuildLimitKind = 'answers' | 'heist' | 'blueprint' | 'plan' | 'approval';
-
-/** Something too large to hand over, in words the owner and Margo read.
- * The approval refuses a ticked heist a limit names; `approval` holds
- * nothing and asks for an approval in parts. */
-export interface BuildLimit {
-  readonly kind: BuildLimitKind;
-  readonly heists: readonly string[];
-  readonly words: string;
-}
-
-/** What the build view says of a plan (`GET /api/plans/:id/build`). */
-export interface BuildView {
-  readonly planId: string;
-  /** The newest Blueprint version; 0 when there is none. */
-  readonly revision: number;
-  readonly shape: 'drafting' | 'agreed' | null;
-  /** The sha256 an approval of this version sends; null with no build plan. */
-  readonly sha256: string | null;
-  readonly repo: string | null;
-  /** What holds heists back now. */
-  readonly holds: readonly BuildHold[];
-  readonly limits: readonly BuildLimit[];
-  readonly heists: readonly BuildHeistView[];
-  readonly dropped: readonly BuildDropped[];
-  /** Where GC puts the copy of the plan in the repository, and whether the
-   * copy handed over already reads as this version. */
-  readonly blueprintFile: { readonly path: string; readonly current: boolean };
-  readonly approvals: readonly PlanBuildApproval[];
-  /** Who merges each heist's pull request: the owner, or GC once Perkins
-   * passed it. The page says it before the owner approves. */
-  readonly mergedBy: 'owner' | 'gc';
-  /** The notes the owner sent that Margo has not closed, with what each is
-   * on: while one waits, nothing of the plan is approved. */
-  readonly notesWaiting: readonly { readonly id: string; readonly on: string }[];
-  /** What each heist is now and its numbers, when the server reads them
-   * (src/plans/build-status.ts); absent from a GC that does not send it. */
-  readonly status?: BuildStatus | null;
-}
-
-/** A heist the approval handed over, with its pipeline entry. */
-export interface HandedOver {
-  readonly key: string;
-  readonly title: string;
-  readonly entryId: string;
-  /** The pipeline entry's state once the pipeline has looked at it
-   * (`ready`: it can start now; `waiting`: on others). */
-  readonly state: string | null;
-}
-
-export interface BuildApproved {
-  readonly approval: PlanBuildApproval;
-  readonly handedOver: readonly HandedOver[];
-  /** Entries this approval cancelled before they started. */
-  readonly cancelled: readonly { readonly key: string; readonly title: string; readonly entryId: string }[];
-  /** True when this was the same approval sent again. */
-  readonly again: boolean;
-  /** What the FEED row and the plan's conversation say. */
-  readonly words: string;
-}
+export type {
+  BuildApproved, BuildDropped, BuildHeistView, BuildLimit, BuildLimitKind, BuildView, HandedOver,
+} from './build-status-types.js';
 
 export interface BuildHandoff {
   view(planId: string): BuildView;

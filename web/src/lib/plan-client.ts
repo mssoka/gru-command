@@ -25,8 +25,7 @@ import type {
   PlanMessageAbout,
   PlanPartAbout,
 } from '../../../src/plans/blueprint-doc.js';
-import type { BuildApproved, BuildDropped, BuildHeistView, BuildLimit, BuildView, HandedOver } from '../../../src/plans/build-handoff.js';
-import type { BuildSummary } from '../../../src/plans/build-status-types.js';
+import type { BuildApprovalView, BuildApproved, BuildDropped, BuildHeistView, BuildLimit, BuildSummary, BuildView, HandedOver } from '../../../src/plans/build-status-types.js';
 import type { PlanNote, PlanNotePart } from '../../../src/plans/notes.js';
 import type { PlanAnswerJson, PlanQuestionJson } from './plan-deck.js';
 
@@ -154,7 +153,7 @@ export type PlanStreamEventJson =
   | { readonly type: 'plan' };
 
 /** An approval of a plan's build, as GC recorded it (`plan.build-approved`). */
-export type PlanBuildApprovalJson = BuildView['approvals'][number];
+export type PlanBuildApprovalJson = BuildApprovalView;
 
 /** How a heist of the newest version stands against what was handed over. */
 export type PlanHandover = BuildHeistView['handover'];
