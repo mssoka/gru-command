@@ -1,25 +1,18 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
-import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
-import { createServer, type Server } from 'node:http';
-import type { AddressInfo } from 'node:net';
+import { describe, expect, it, vi } from 'vitest';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { PipelineService } from '../src/dispatch/pipeline.js';
 import { freezeReviewInputs, FROZEN_SPEC_MAX_BYTES } from '../src/dispatch/perkins-review/artifacts.js';
-import { EventBus } from '../src/events/bus.js';
-import { NotificationCenter } from '../src/notifications/center.js';
-import { freezeDecision, IntakeApprovalService } from '../src/intake/approval.js';
+import { freezeDecision } from '../src/intake/approval.js';
 import { validatePlan } from '../src/intake/planner.js';
-import { IntakeService } from '../src/intake/service.js';
 import { IntakeSlicingService } from '../src/intake/slicing.js';
 import { IntakeError } from '../src/intake/types.js';
 import type { Heist } from '../src/intake/types.js';
-import { createJobTokenAuthority, jobTokenRouteGate } from '../src/job-token.js';
+import { createJobTokenAuthority } from '../src/job-token.js';
 import { LedgerApi } from '../src/ledger/api.js';
 import { LedgerDb } from '../src/ledger/db.js';
 import { blueprintMarkdown, BLUEPRINT_SECTION_MAX_CHARS, parseBlueprintDocument, type BlueprintDocument } from '../src/plans/blueprint-doc.js';
-import { buildPlanSha256, createBuildHandoff, type BuildView } from '../src/plans/build-handoff.js';
+import { buildPlanSha256 } from '../src/plans/build-handoff.js';
 import {
   BLUEPRINT_FILE_HEIST,
   BLUEPRINT_FILE_TITLE,
@@ -34,9 +27,20 @@ import {
   type PlanBuildSource,
   withoutOwnerNotes,
 } from '../src/plans/build-slice.js';
-import { createPlanServer } from '../src/plans/server.js';
-import { createManagedRepoIntakeResolver, managedRepoPathByName } from '../src/repos/managed-names.js';
 import { resolvedIntakePlan } from './helpers/intake-plan.js';
+import {
+  ALL,
+  cleanups,
+  entriesByHeist,
+  git,
+  handoffFixture as fixture,
+  heistsWith,
+  liveEntries,
+  REPO,
+  setState,
+  writeVersion,
+  type HandoffFixture as Fixture,
+} from './helpers/plans-handoff-fixture.js';
 import { largestBuildDocument, PANTRY_BUILD, pantryPalAgreedDocument, pantryPalDocument } from '../web/mock/plan-examples.js';
 
 /**
@@ -44,143 +48,9 @@ import { largestBuildDocument, PANTRY_BUILD, pantryPalAgreedDocument, pantryPalD
  * "From the plan to the build"): the owner approves heists of an agreed
  * build plan over HTTP, and the real intake and pipeline take them, each
  * heist with only its slice of the plan, each waiting for the heists it
- * needs to be merged.
+ * needs to be merged. The fixture is ./helpers/plans-handoff-fixture.ts.
  */
 
-const TOKEN = 'handoff-test-token';
-const REPO = 'pantry';
-const cleanups: (() => void)[] = [];
-afterEach(() => { for (const cleanup of cleanups.splice(0)) cleanup(); });
-
-interface Reply {
-  readonly status: number;
-  readonly body: Record<string, unknown>;
-}
-
-function git(cwd: string, ...args: string[]): string {
-  return execFileSync('git', ['-c', 'user.name=GC test', '-c', 'user.email=gc-test@example.invalid', ...args], { cwd, encoding: 'utf8' }).trim();
-}
-
-async function fixture(options: { readonly previewTimeoutMs?: number } = {}) {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), 'gc-handoff-')));
-  const workspace = join(root, 'workspace');
-  const repoPath = join(workspace, REPO);
-  mkdirSync(repoPath, { recursive: true });
-  git(repoPath, 'init', '-q');
-  writeFileSync(join(repoPath, 'README.md'), 'Pantry Pal\n');
-  git(repoPath, 'add', '.');
-  git(repoPath, 'commit', '-q', '-m', 'start');
-  const dataDir = join(root, 'data');
-  const db = new LedgerDb(dataDir);
-  const bus = new EventBus();
-  const ledger = new LedgerApi(db.handle, { bus });
-  // As GC's dispatch does: the job row, and its minion started.
-  const dispatch = vi.fn(async (input: { jobId: string; title: string; briefing: string }) => {
-    ledger.addJob({ id: input.jobId, repo: REPO, title: input.title, briefing: input.briefing });
-    ledger.appendCustomEvent({ kind: 'job.minion-spawned', jobId: input.jobId, payload: {} });
-    return { settled: Promise.resolve() };
-  });
-  // No free minion unless a test frees one: what the approval queues stays
-  // queued, in order.
-  const room = { free: 0 };
-  const pipeline = new PipelineService({ ledger, dispatch: { dispatch }, capacity: () => ({ capacity: 1, occupied: 1 - room.free, available: room.free, queued: 0 }) });
-  const intake = new IntakeService({
-    dataDir, workspaceRoot: workspace, uploadsDir: join(dataDir, 'uploads'),
-    managedRepos: createManagedRepoIntakeResolver(workspace, [REPO]),
-    plans: (planId, revision) => planBuildCapture(ledger.planBuildSource(planId, revision)),
-  });
-  const approval = new IntakeApprovalService({ intake, ledger, pipeline });
-  const turn = { busy: null as string | null, thinking: null as string | null };
-  // The FEED as main.ts posts to it: a row in the ledger, heard on the bus.
-  const notifications = new NotificationCenter({ ledger, bus });
-  const feed = (): readonly { id: string; title: string }[] =>
-    ledger.listNotifications({}).filter((row) => row.kind === 'plan-build-approved').map((row) => ({ id: row.id, title: row.title }));
-  const failures = { feed: false };
-  // GC's managed repositories, as a config reload may change them.
-  const repos = { pathOf: (name: string): string | null => managedRepoPathByName(workspace, [REPO], name) };
-  const build = createBuildHandoff({
-    ledger, intake, approval, pipeline,
-    repoPath: (name) => repos.pathOf(name),
-    busy: () => turn.busy,
-    notify: (row) => {
-      if (failures.feed) throw new Error('the FEED row could not be written');
-      notifications.post({ id: row.id, kind: 'plan-build-approved', routing: 'fyi', severity: 'info', title: row.title });
-    },
-    previewTimeoutMs: options.previewTimeoutMs ?? 30_000,
-  });
-  const plans = createPlanServer({
-    config: { auth: { token: TOKEN }, managedRepos: [REPO] },
-    ledger,
-    planner: {
-      say: () => { throw new Error('no planner in this test'); },
-      retry: () => { throw new Error('no planner in this test'); },
-      sendNotes: () => { throw new Error('no planner in this test'); },
-      turnOf: (planId: string) => ({ state: turn.thinking === planId ? 'thinking' : 'idle', partial: '' }),
-      subscribe: () => () => {},
-    },
-    build,
-    helpers: {
-      searchAvailable: false,
-      challenge: () => { throw new Error('no Challenge in this test'); },
-      research: () => { throw new Error('no Research in this test'); },
-      stop: () => { throw new Error('no helper run in this test'); },
-      archived: () => {},
-    },
-  });
-  const gate = jobTokenRouteGate({ instanceToken: TOKEN, log: () => {} });
-  const server: Server = createServer((req, res) => {
-    const path = new URL(req.url ?? '/', 'http://localhost').pathname;
-    req.resume();
-    if (gate(req, res, path) || plans.requestHook(req, res, path)) return;
-    res.writeHead(404);
-    res.end('{}');
-  });
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-  cleanups.push(() => { plans.dispose(); server.close(); pipeline.dispose(); db.close(); rmSync(root, { recursive: true, force: true }); });
-  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-  const call = async (method: string, path: string, body?: unknown, auth: string | null = TOKEN): Promise<Reply> => {
-    const response = await fetch(`${base}${path}`, {
-      method,
-      headers: { ...(auth === null ? {} : { authorization: `Bearer ${auth}` }), 'content-type': 'application/json' },
-      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-    });
-    return { status: response.status, body: (await response.json()) as Record<string, unknown> };
-  };
-  /** Pantry Pal, agreed with its build plan: both cards answered, then the
-   * agreed document written as version 1. */
-  const agreedPlan = (repo: string | null = REPO, document: Record<string, unknown> = pantryPalAgreedDocument(), more: readonly string[] = []): string => {
-    const plan = ledger.createPlan({ name: 'Pantry Pal', ...(repo === null ? {} : { repo }) }, (name) => name === REPO || name === 'gone');
-    ledger.askPlanQuestions(plan.id, [
-      { key: 'data-storage', kind: 'open', question: 'Where should the list live?', context: 'One line is enough.' },
-      { key: 'sign-in', kind: 'open', question: 'How should you sign in?', context: 'One line is enough.' },
-      ...more.map((key) => ({ key, kind: 'open', question: `What about ${key}?`, context: 'One line is enough.' })),
-    ]);
-    for (const key of more) ledger.answerPlanQuestion(plan.id, key, { answer: { kind: 'text', text: `As you think best for ${key}` }, cardRevision: 1 });
-    ledger.answerPlanQuestion(plan.id, 'data-storage', { answer: { kind: 'text', text: 'On a small server we rent' }, cardRevision: 1 });
-    ledger.answerPlanQuestion(plan.id, 'sign-in', { answer: { kind: 'text', text: 'An emailed link, no password' }, cardRevision: 1 });
-    ledger.recordPlanBlueprint(plan.id, { document });
-    return plan.id;
-  };
-  const buildView = async (planId: string): Promise<BuildView> => {
-    const reply = await call('GET', `/api/plans/${planId}/build`);
-    expect(reply.status).toBe(200);
-    return reply.body['build'] as never;
-  };
-  const approve = async (planId: string, selected: readonly string[], overrides: Record<string, unknown> = {}, auth: string | null = TOKEN): Promise<Reply> => {
-    const view = await buildView(planId);
-    return call('POST', `/api/plans/${planId}/build/approve`, { surface: 'plan-room', revision: view.revision, sha256: view.sha256, selected, blueprintFile: true, ...overrides }, auth);
-  };
-  return { root, repoPath, db, bus, ledger, pipeline, room, intake, approval, dispatch, turn, repos, get feed() { return feed(); }, failures, build, call, agreedPlan, buildView, approve };
-}
-
-type Fixture = Awaited<ReturnType<typeof fixture>>;
-const ALL = ['shared-list', 'barcode-scanning', 'quick-add', 'live-updates', 'offline-ticks'];
-
-/** The pipeline's entries by the heist each was approved as, from intake's
- * frozen briefings. */
-function entriesByHeist(h: Fixture): ReadonlyMap<string, { readonly id: string; readonly state: string; readonly briefing: string; readonly prerequisites: readonly { readonly id: string; readonly milestone: string }[] }> {
-  return new Map(h.ledger.listPipelineEntries().map((entry) => [(JSON.parse(entry.briefing) as { heist: Heist }).heist.id, entry]));
-}
 function briefingOf(h: Fixture, key: string): Record<string, unknown> & { plan: Record<string, unknown>; heist: Heist; provenance: { snapshots: Record<string, unknown>[] } } {
   return JSON.parse(entriesByHeist(h).get(key)!.briefing) as never;
 }
@@ -608,7 +478,7 @@ describe('the owner approves the build, and intake and the pipeline take it', ()
       h.pipeline.cancel(shared.id, 'Cancelled on the board.', { by: 'owner' });
       return proposal;
     });
-    expect(await h.approve(planId, ['quick-add'])).toMatchObject({ status: 409, body: { error: 'build_stale', detail: 'The queue changed a moment ago: read the plan again, then approve.' } });
+    expect(await h.approve(planId, ['quick-add'])).toMatchObject({ status: 409, body: { error: 'build_stale', detail: 'Shared list changed in the queue a moment ago: read the plan again, then approve.', heists: ['shared-list'] } });
     expect([h.ledger.listPipelineEntries().length, planEvents(h)]).toEqual([queued, approvals]);
     // Read again, the plan asks for Shared list too.
     expect(await h.approve(planId, ['quick-add'])).toMatchObject({ status: 409, body: { error: 'build_selection', heists: ['shared-list'] } });
@@ -748,7 +618,7 @@ describe('the owner approves the build, and intake and the pipeline take it', ()
     expect((await h.buildView(planId) as unknown as { blueprintFile: { current: boolean } }).blueprintFile.current).toBe(true);
   });
 
-  it('leaves a changed heist that has started to finish as approved, and queues the change as a follow-up', async () => {
+  it('leaves a changed heist that has started to finish as approved, refuses its tick by name, and keeps its entry for a follow-up', async () => {
     const h = await fixture();
     const planId = h.agreedPlan();
     expect((await h.approve(planId, ['shared-list'])).status).toBe(200);
@@ -762,11 +632,18 @@ describe('the owner approves the build, and intake and the pipeline take it', ()
     h.ledger.recordPlanBlueprint(planId, { document: { ...pantryPalAgreedDocument(), build: { heists } } });
     const view = await h.buildView(planId) as unknown as { heists: { key: string; handover: string; entry: { id: string; state: string } | null }[] };
     expect(view.heists[0]).toMatchObject({ key: 'shared-list', handover: 'started', entry: { id: shared.id, state: 'admitted' } });
-    const next = await h.approve(planId, ['shared-list']);
+    // Its tick is refused by name, with nothing changed: a change to work
+    // under way comes later (#693 step 6).
+    const before = written(h, planId);
+    expect(await h.approve(planId, ['shared-list'])).toMatchObject({
+      status: 409, body: { error: 'build_selection', detail: 'Shared list has started, so it is built as the version you approved: untick it.', heists: ['shared-list'] },
+    });
+    expect(written(h, planId)).toEqual(before);
+    const next = await h.approve(planId, []);
     // Only the copy's earlier entry, not started, is replaced.
     expect([next.status, (next.body['cancelled'] as { key: string }[]).map((item) => item.key)]).toEqual([200, [BLUEPRINT_FILE_HEIST]]);
     expect(h.pipeline.entry(shared.id)?.state).toBe('admitted');
-    expect(h.ledger.listPipelineEntries().filter((entry) => entry.title === 'Shared list')).toHaveLength(2);
+    expect(h.ledger.listPipelineEntries().filter((entry) => entry.title === 'Shared list')).toHaveLength(1);
     // The started entry is still the one a follow-up changes, as intake froze it.
     expect(h.build.handedOverEntry(planId, 'shared-list', shared.id)).toMatchObject({ entry: { id: shared.id, briefing: shared.briefing }, row: { state: 'admitted' } });
     expect([h.build.handedOverEntry(planId, 'barcode-scanning', shared.id), h.build.handedOverEntry(planId, 'shared-list', 'intake-0')]).toEqual([null, null]);
@@ -1137,23 +1014,6 @@ describe('a plan version as intake reads it', () => {
   });
 });
 
-/** Version 2 of Pantry Pal's agreed Blueprint, with `change` applied. */
-function writeVersion(h: Fixture, planId: string, change: (doc: Record<string, unknown>) => Record<string, unknown>): void {
-  h.ledger.recordPlanBlueprint(planId, { document: change(pantryPalAgreedDocument()) });
-}
-/** The build plan with heist `key` changed by `change`. */
-function heistsWith(key: string, change: (heist: Record<string, unknown>) => Record<string, unknown>): Record<string, unknown> {
-  return { heists: (PANTRY_BUILD['heists'] as Record<string, unknown>[]).map((heist) => (heist['key'] === key ? change(heist) : heist)) };
-}
-function liveEntries(h: Fixture): ReadonlyMap<string, { readonly id: string; readonly state: string; readonly prerequisites: readonly { readonly id: string }[] }> {
-  const live = h.ledger.listPipelineEntries().filter((entry) => entry.state !== 'cancelled' && entry.state !== 'failed');
-  const keys = live.map((entry) => (JSON.parse(entry.briefing) as { heist: Heist }).heist.id);
-  expect(new Set(keys).size).toBe(keys.length);
-  return new Map(live.map((entry, at) => [keys[at]!, entry]));
-}
-const setState = (h: Fixture, entryId: string, state: string): void => {
-  h.db.handle.prepare('UPDATE pipeline_entries SET state = ? WHERE id = ?').run(state, entryId);
-};
 
 describe('who approved, and that everyone sees it', () => {
   it('takes an approval only from the Plan page, and shows each one as a FEED row and a line in the plan\'s conversation', async () => {
@@ -1374,7 +1234,7 @@ describe('what the owner approved last is what GC builds, each heist once', () =
     writeVersion(h, planId, (doc) => ({ ...doc, build: { heists: (heistsWith('quick-add', (heist) => ({ ...heist, goal: 'One scan adds it to the shared list.' }))['heists'] as Record<string, unknown>[]).map((heist) => (heist['key'] === 'offline-ticks' ? { ...heist, key: 'offline' } : heist)) } }));
     const view = await h.buildView(planId) as unknown as { heists: { key: string; handover: string }[]; dropped: unknown[] };
     expect(view.heists.map((heist) => heist.handover)).toEqual(['handed-over', 'handed-over', 'changed', 'handed-over', 'new']);
-    expect(view.dropped).toEqual([{ key: 'offline-ticks', title: 'Offline ticks', entryId: first.get('offline-ticks')!.id, started: false }]);
+    expect(view.dropped).toEqual([{ key: 'offline-ticks', title: 'Offline ticks', entryId: first.get('offline-ticks')!.id, started: false, moves: [] }]);
     const reply = await h.approve(planId, ['offline']);
     expect([reply.status, reply.body['words']]).toEqual([200,
       'The build plan for Pantry Pal was approved. GC queued 1 heist: it waits for others. A copy of the plan goes into the repository. Offline ticks is no longer in the plan and was cancelled before it started.']);

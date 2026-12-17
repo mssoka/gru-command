@@ -1,5 +1,7 @@
 import { canonical, digest, IntakeError, type Capture, type Heist, type Plan, type Proposal, type Snapshot, type Statement, type Trace } from '../intake/types.js';
 import { blueprintMarkdown, describeCardAnswer, type BlueprintCard, type BlueprintDocument, type BuildHeist } from './blueprint-doc.js';
+import { BLUEPRINT_FILE_HEIST, BLUEPRINT_FILE_TITLE } from './build-status-types.js';
+export { BLUEPRINT_FILE_HEIST, BLUEPRINT_FILE_TITLE } from './build-status-types.js';
 
 /**
  * A plan's build handed to intake (#693 phase 3, docs/PLAN-ROOM.md, "From
@@ -25,11 +27,6 @@ import { blueprintMarkdown, describeCardAnswer, type BlueprintCard, type Bluepri
  * evidence it adds. The largest plan the Blueprint's limits allow fits
  * (test/plans-handoff.test.ts). */
 export const PLAN_BRIEFING_MAX_BYTES = 160 * 1024;
-
-/** GC's own heist in every approval: the Blueprint, as Markdown, in the
- * repository. A dot keeps it apart from every build heist's key (a slug). */
-export const BLUEPRINT_FILE_HEIST = 'plan.blueprint';
-export const BLUEPRINT_FILE_TITLE = 'Put the Blueprint in the repository';
 
 /** The intake id of one approval of a plan's build (#693): each approval
  * has its own, so no history of approvals fills intake's bound on one id. */

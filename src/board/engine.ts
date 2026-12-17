@@ -39,6 +39,7 @@ import type { NotificationDecision } from '../ledger/notification-decision.js';
 import { isJobTerminal, type JobStatus } from '../ledger/states.js';
 import type { EventRecord } from '../ledger/api.js';
 import type { BlueprintShape } from '../plans/blueprint-doc.js';
+import type { BuildSummary } from '../plans/build-status-types.js';
 
 /** Newest closed receipts kept in every snapshot (D3): older ones are
  * served by the paged `GET /api/notifications/receipts` route. */
@@ -301,6 +302,10 @@ export interface PlanBoardView {
   /** When the card that has waited longest was asked; null when none waits. */
   readonly oldestWaitingAt: string | null;
   readonly updatedAt: string;
+  /** Its build in a few numbers (src/plans/build-status.ts); null while the
+   * newest Blueprint has no build plan, and when the build status is not
+   * wired. */
+  readonly build: BuildSummary | null;
 }
 
 export interface BoardSnapshot {
@@ -568,11 +573,16 @@ export interface BoardEngineOptions {
    * signal poll). False shows "off" with the reason instead of a "posting"
    * that would never happen. Absent = running. */
   readonly prMediaPublishing?: () => boolean;
+  /** #693 phase 3: each plan's build in a few numbers, by plan id, read in
+   * one pass for every plan on the band (late-bound build status). Absent =
+   * no build numbers on the band. */
+  readonly planBuilds?: (planIds: readonly string[]) => ReadonlyMap<string, BuildSummary | null>;
 }
 
 export class BoardEngine {
   readonly mailbox: GruMailbox;
   private readonly prMedia: (() => PrMediaConfig) | null;
+  private readonly planBuilds: ((planIds: readonly string[]) => ReadonlyMap<string, BuildSummary | null>) | null;
   private readonly prMediaPublishing: () => boolean;
   private readonly ledger: LedgerApi;
   private readonly bus: EventBus;
@@ -585,6 +595,7 @@ export class BoardEngine {
   constructor(opts: BoardEngineOptions) {
     this.ledger = opts.ledger;
     this.prMedia = opts.prMedia ?? null;
+    this.planBuilds = opts.planBuilds ?? null;
     this.prMediaPublishing = opts.prMediaPublishing ?? (() => true);
     this.mailbox = new GruMailbox(opts.ledger, opts.now);
     this.bus = opts.bus;
@@ -974,7 +985,9 @@ export class BoardEngine {
   private plansView(): readonly PlanBoardView[] | null {
     let plans: readonly PlanBoardView[];
     try {
-      plans = this.ledger.listPlansInPlanning().map((plan) => ({
+      const listed = this.ledger.listPlansInPlanning();
+      const builds = this.planBuilds?.(listed.map((plan) => plan.id)) ?? null;
+      plans = listed.map((plan) => ({
         id: plan.id,
         name: plan.name,
         blueprintRevision: plan.blueprintRevision,
@@ -982,6 +995,7 @@ export class BoardEngine {
         openQuestions: plan.openQuestions,
         oldestWaitingAt: plan.oldestWaitingAt,
         updatedAt: plan.updatedAt,
+        build: builds?.get(plan.id) ?? null,
       }));
     } catch (error) {
       if (!this.plansReadFailing) {

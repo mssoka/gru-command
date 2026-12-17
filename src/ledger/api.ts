@@ -15237,12 +15237,14 @@ export class LedgerApi {
       if (input.questionKey !== null) this.requirePlanQuestion(id, input.questionKey);
       const about = input.about ?? null;
       if (about !== null) {
-        // It names something the owner was shown: a step or an assumption of
-        // that revision, whatever the newest one says.
+        // It names something the owner was shown: a step, an assumption or a
+        // heist of that revision, whatever the newest one says.
         const seen = selectBlueprint(this.db, id, about.revision);
         const doc = seen?.format === 2 ? seen.document : null;
         if (doc === null) throw new PlanError('plan_invalid', `message about.revision ${about.revision} is not a Blueprint document of this plan`);
-        const found = about.kind === 'step' ? (doc.flow?.steps ?? []).some((step) => step.id === about.key) : doc.assumptions.some((assumption) => assumption.key === about.key);
+        const found = about.kind === 'step' ? (doc.flow?.steps ?? []).some((step) => step.id === about.key)
+          : about.kind === 'heist' ? (doc.build?.heists ?? []).some((heist) => heist.key === about.key)
+            : doc.assumptions.some((assumption) => assumption.key === about.key);
         if (!found) throw new PlanError('plan_invalid', `revision ${about.revision} of the Blueprint has no ${about.kind} "${about.key}"`);
       }
       const message = insertMessage(this.db, id, 'owner', input, now);

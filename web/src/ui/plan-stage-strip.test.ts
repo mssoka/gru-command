@@ -7,7 +7,7 @@
  */
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { PlanBlueprintJson, PlanStreamEventJson, PlanSummaryJson, PlanViewJson, PlanViewQuestionJson } from '../lib/plan-client.js';
+import { PlanClientError, type PlanBlueprintJson, type PlanStreamEventJson, type PlanSummaryJson, type PlanViewJson, type PlanViewQuestionJson } from '../lib/plan-client.js';
 import type { PlanDeckOptions } from './plan-deck.js';
 import { PlanRoomView, type PlanDeckMount, type PlanRoomClient } from './plan-room.js';
 import { planStageRows } from './plan-stage-strip.js';
@@ -121,6 +121,8 @@ function room(options: { deckAsked?: boolean; path?: string | null; views?: Map<
     list: vi.fn(async () => [...views.values()].map((entry) => entry.plan)),
     view: view$,
     messages: vi.fn(async () => ({ messages: [], turn: { state: 'idle' as const, partial: '' }, owed: 0 })),
+    // A GC with no build plan to show answers as the route does.
+    build: vi.fn(async () => { throw new PlanClientError('not_found', 'no build view', 404); }),
     stream: vi.fn((_planId: string, _onEvent: (event: PlanStreamEventJson) => void, _signal: AbortSignal) => new Promise<void>(() => undefined)),
   };
   let path: string | null = options.path === undefined ? PLAN : options.path;

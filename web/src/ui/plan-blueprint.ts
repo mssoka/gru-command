@@ -52,6 +52,9 @@ import {
   PlanClientError,
   type PlanBlueprintJson,
   type PlanBlueprintRevisionJson,
+  type PlanBuildApprovedJson,
+  type PlanBuildApproveInput,
+  type PlanBuildJson,
   type PlanMarkJson,
   type PlanNoteJson,
   type PlanNoteOnJson,
@@ -60,10 +63,10 @@ import {
   type PlanViewQuestionJson,
 } from '../lib/plan-client.js';
 import { PLANNER_NAME, describeAnswer } from '../lib/plan-deck.js';
-import { formPlace, noteOnVersion, PLAN_NOTE_BUILD_KEY, type PlanNotePart } from '../lib/plan-notes.js';
+import { formPlace, PLAN_NOTE_BUILD_KEY, type PlanNotePart } from '../lib/plan-notes.js';
 import { isComposing } from './plan-deck.js';
 import { drawBuildPlan } from './plan-build.js';
-import { markNoteWords, NoteForm, NotesTray, SelectionBar, type NotablePart, type NoNote, type NoteChoice, type NoteFormEnd, type NoteFormKept, type NoteTarget, type NoteWhere } from './plan-notes.js';
+import { addNoteAt, buildNoteChoices, holdNoteForm, markNoteWords, noteOnLatest, NoteForm, NotesTray, SelectionBar, type NotablePart, type NoNote, type NoteChoice, type NoteFormEnd, type NoteFormKept, type NoteTarget, type NoteWhere } from './plan-notes.js';
 import { el } from './dom.js';
 
 /** What the Blueprint asks Research about: an assumption's panel or words
@@ -112,7 +115,18 @@ export interface BlueprintActions {
   /** Open Research's ask form for an assumption or selected words; the page
    * shows it above the Blueprint. */
   research?(target: BlueprintResearchTarget): void;
+  /** Approve heists of the build plan the owner read (`revision`, `sha256`):
+   * GC hands them to the minions. The plan and its build view are read
+   * again after it, approved or refused; a refusal rejects with the route's
+   * `PlanClientError`. A page that hands nothing over leaves it out. */
+  approveBuild?(input: PlanBuildApproveInput): Promise<PlanBuildApprovedJson>;
+  /** Read the plan and its build view again, after a read of the build view
+   * failed. */
+  readBuildAgain?(): void;
 }
+
+/** Margo's turn of the plan shown, as the page knows it. */
+export type BlueprintTurn = 'idle' | 'queued' | 'thinking';
 
 /** What a part draws from: the shown plan and its current revision. */
 export interface BlueprintView {
@@ -143,6 +157,26 @@ export interface BlueprintView {
   /** Set by the host for the sections when a part draws How it works over
    * them: What changed? says its drawing steps aside while it is up. */
   readonly flowDrawn?: boolean;
+  /** Set by the host for the sections when a part draws the build plan
+   * (the waves view): the sections leave its block out. */
+  readonly buildDrawn?: boolean;
+  /** The newest version's build plan as GC would hand it over, and what
+   * each heist is now (`GET /api/plans/:id/build`); null while it is not
+   * read, or could not be. */
+  readonly build?: PlanBuildJson | null;
+  /** Why the last read of the build view failed, in the owner's words; null
+   * or absent when it was read. What was read before stays in `build`. */
+  readonly buildError?: string | null;
+  /** Margo's turn of this plan: Approve waits while she works. */
+  readonly turn?: BlueprintTurn;
+  /** Set by the host for the build part when How it works is drawn: it
+   * opens this step's panel in the diagram, puts it in view with the focus
+   * in it, and says whether it could. */
+  readonly showStep?: (id: string) => boolean;
+  /** Set by the host for the build part when the sections are drawn: back
+   * to the latest version, this note in view in the owner's notes, with
+   * the focus on it; false when the notes hold no such note. */
+  readonly showNote?: (id: string) => boolean;
 }
 
 /** Words a part held when it went: each with a line that says what they are. */
@@ -164,13 +198,25 @@ export interface BlueprintPartHandle {
   /** The sections: back to the latest version from an earlier one or What
    * changed?, as Back to the latest does, leaving the focus where it is. */
   showLatest?(): void;
+  /** The flow part: open this step's panel, in view, with the focus in it;
+   * false when the drawing shown has no such step. */
+  showStep?(id: string): boolean;
   /** The sections: open this assumption's panel at its row under What Margo
    * assumed, with the focus in it; false when the version shown has no such
    * assumption, or What changed? is up. */
   showAssumption?(key: string): boolean;
+  /** The build part: Approve in view, with the focus on it; false when it
+   * is not drawn (nothing to approve, or an earlier version shown). */
+  showApprove?(): boolean;
+  /** The build part: open this heist's panel, in view, with the focus in
+   * it; false when the build plan shown has no such heist. */
+  showHeist?(key: string): boolean;
   /** The sections: back to the latest version, the owner's notes in view,
    * the focus on the first one to send; false when none waits to be sent. */
   showNotes?(): boolean;
+  /** The sections: back to the latest version, this note in view in the
+   * owner's notes, the focus on it; false when they hold no such note. */
+  showNote?(id: string): boolean;
   /** The flow part only, before it goes because the latest version has no
    * flow: what the owner typed in it and did not send, and the notes on
    * show, for the page to keep on show; and whether the focus was in it. */
@@ -186,12 +232,16 @@ export type BlueprintPart = (mount: HTMLElement) => BlueprintPartHandle;
 export interface PlanBlueprintParts {
   /** Draws "How it works" (the flow diagram), while the revision has a flow. */
   readonly flow?: BlueprintPart;
+  /** Draws the build plan (the waves view, with Approve), while the
+   * revision has one. */
+  readonly build?: BlueprintPart;
   /** Draws the sections in place of the Markdown. */
   readonly sections?: BlueprintPart;
 }
 
 export interface PlanBlueprintHost {
   readonly flowMount: HTMLElement;
+  readonly buildMount: HTMLElement;
   readonly sectionsMount: HTMLElement;
   /** Show this revision, or the empty Blueprint when there is none yet. A
    * plan other than the one shown before lets go of the parts first. */
@@ -205,6 +255,14 @@ export interface PlanBlueprintHost {
    * version: an earlier one or What changed? goes back to the latest
    * first. False when no diagram is drawn, or its part has no full view. */
   showFlow(): boolean;
+  /** Margo's turn changed: the build part says whether Approve waits. */
+  setTurn(turn: BlueprintTurn): void;
+  /** "Waiting on you"'s way to Approve, at the latest version: false when
+   * there is nothing to approve. */
+  showApprove(): boolean;
+  /** "Waiting on you"'s way to a heist that stopped, at the latest version:
+   * false when the build plan has no such heist. */
+  showHeist(key: string): boolean;
   /** The owner's notes to send in view, at the latest version, the focus on
    * the first (Waiting on you's "2 notes to send"). False when none waits,
    * or the sections' part keeps no notes. */
@@ -240,6 +298,10 @@ export const markdownSections: BlueprintPart = (mount) => ({
 
 /** Put the host in `root` (the Blueprint pane's body), replacing what is there. */
 export function mountPlanBlueprint(root: HTMLElement, parts: PlanBlueprintParts = {}): PlanBlueprintHost {
+  const buildMount = el('section', 'plan-doc__build');
+  buildMount.id = 'plan-build';
+  buildMount.setAttribute('aria-label', BLUEPRINT_BLOCK_TITLES.build);
+  buildMount.hidden = true;
   const flowMount = el('section', 'plan-doc__flow');
   flowMount.id = 'plan-flow';
   flowMount.setAttribute('aria-label', 'How it works');
@@ -250,11 +312,14 @@ export function mountPlanBlueprint(root: HTMLElement, parts: PlanBlueprintParts 
   const leftBox = el('div', 'plan-flow__notes plan-doc__left');
   leftBox.id = 'plan-flow-left';
   leftBox.hidden = true;
-  root.replaceChildren(flowMount, leftBox, sectionsMount);
+  // The build plan first: once the Blueprint is agreed, approving it is
+  // what the owner does next, and after that it says how the build goes.
+  root.replaceChildren(buildMount, flowMount, leftBox, sectionsMount);
 
   // The parts made for the plan shown, and which plan that is.
   let shownPlan: string | null = null;
   let flowPart: BlueprintPartHandle | null = null;
+  let buildPart: BlueprintPartHandle | null = null;
   let sectionsPart: BlueprintPartHandle | null = null;
   // What the sections show, and the last read of the plan: How it works
   // draws the same version, read only when it is an earlier one, and steps
@@ -268,6 +333,13 @@ export function mountPlanBlueprint(root: HTMLElement, parts: PlanBlueprintParts 
     flowMount.replaceChildren();
     flowMount.hidden = true;
     flowMount.classList.remove('is-waiting');
+  };
+  const dropBuild = (): void => {
+    buildPart?.dispose();
+    buildPart = null;
+    buildMount.replaceChildren();
+    buildMount.hidden = true;
+    buildMount.classList.remove('is-waiting');
   };
   const dropLeft = (): void => {
     leftBox.replaceChildren();
@@ -307,6 +379,7 @@ export function mountPlanBlueprint(root: HTMLElement, parts: PlanBlueprintParts 
   };
   const showEmpty = (): void => {
     dropFlow();
+    dropBuild();
     dropLeft();
     dropSections();
     shownPlan = null;
@@ -341,13 +414,40 @@ export function mountPlanBlueprint(root: HTMLElement, parts: PlanBlueprintParts 
     const hook = sectionsPart?.showAssumption === undefined ? {} : { showAssumption };
     flowPart.update(shown === view.blueprint ? { ...view, ...hook } : { ...view, ...hook, blueprint: shown!, latest: view.blueprint.revision });
   };
+  const drawsBuild = (blueprint: PlanBlueprintJson | null): boolean =>
+    parts.build !== undefined && blueprint?.format === 2 && blueprint.document.build !== null;
+  const showStep = (id: string): boolean => flowPart?.showStep?.(id) ?? false;
+  const showNote = (id: string): boolean => sectionsPart?.showNote?.(id) ?? false;
+  /** The build plan of the version the sections show, as How it works
+   * follows it: read only on an earlier one, away during What changed?. */
+  const drawBuild = (): void => {
+    const view = last;
+    if (view === null) return;
+    const shown = reading.kind === 'latest' ? view.blueprint : reading.kind === 'earlier' ? reading.blueprint : null;
+    buildMount.classList.toggle('is-waiting', reading.kind === 'earlier' && reading.blueprint === null && buildPart !== null);
+    if (buildMount.classList.contains('is-waiting')) return;
+    if (!drawsBuild(shown)) {
+      if (reading.kind === 'latest') dropBuild();
+      else buildMount.hidden = true;
+      return;
+    }
+    buildMount.hidden = false;
+    buildPart ??= parts.build!(buildMount);
+    const hook = {
+      ...(flowPart?.showStep === undefined || flowMount.hidden ? {} : { showStep }),
+      ...(sectionsPart?.showNote === undefined ? {} : { showNote }),
+    };
+    buildPart.update(shown === view.blueprint ? { ...view, ...hook } : { ...view, ...hook, blueprint: shown!, latest: view.blueprint.revision });
+  };
   sectionsMount.addEventListener(BLUEPRINT_READING_EVENT, (event) => {
     reading = (event as CustomEvent<BlueprintReading>).detail;
     drawFlow();
+    drawBuild();
   });
 
   return {
     flowMount,
+    buildMount,
     sectionsMount,
     showEmpty,
     drawsFlow,
@@ -369,18 +469,38 @@ export function mountPlanBlueprint(root: HTMLElement, parts: PlanBlueprintParts 
       }
       if (shownPlan !== input.plan.id) {
         dropFlow();
+        dropBuild();
         dropLeft();
         dropSections();
         shownPlan = input.plan.id;
       }
-      const view: BlueprintView = { ...input, blueprint, ...(parts.flow === undefined ? {} : { flowDrawn: true }) };
+      const view: BlueprintView = {
+        ...input,
+        blueprint,
+        ...(parts.flow === undefined ? {} : { flowDrawn: true }),
+        ...(parts.build === undefined ? {} : { buildDrawn: true }),
+      };
       last = view;
       // Made first, so the diagram knows whether the sections open an
       // assumption; drawn after it. A read that changes what the sections
       // show tells it, and the diagram follows.
       sectionsPart ??= (parts.sections ?? markdownSections)(sectionsMount);
       drawFlow();
+      drawBuild();
       sectionsPart.update(view);
+    },
+    showApprove(): boolean {
+      if (reading.kind !== 'latest') sectionsPart?.showLatest?.();
+      return buildPart?.showApprove?.() ?? false;
+    },
+    showHeist(key): boolean {
+      if (reading.kind !== 'latest') sectionsPart?.showLatest?.();
+      return buildPart?.showHeist?.(key) ?? false;
+    },
+    setTurn(turn): void {
+      if (last === null || last.turn === turn) return;
+      last = { ...last, turn };
+      drawBuild();
     },
   };
 }
@@ -473,12 +593,6 @@ interface NoteDraft {
 
 const noteDrafts = new Map<string, Map<string, NoteDraft>>();
 
-/** Words ending a sentence: a full stop after them, unless they end in one
- * already (inside a closing quote, too). */
-function sentence(words: string): string {
-  return /[.!?][”’"')]*$/u.test(words) ? words : `${words}.`;
-}
-
 /** Where a note is begun, as its draft is named. */
 function draftKey(where: NoteWhere, block: BlueprintBlockKey): string {
   if (!('target' in where)) return `block:${block}`;
@@ -497,10 +611,7 @@ function blockChoices(doc: BlueprintDocument, block: BlueprintBlockKey): readonl
     case 'parked':
       return doc.ideas.map((idea) => ({ part: 'idea', key: idea.key, label: shortLine(idea.text) }));
     case 'build':
-      return doc.build === null ? [] : [
-        { part: 'build', key: PLAN_NOTE_BUILD_KEY, label: 'The whole build plan' },
-        ...doc.build.heists.map((heist): NoteChoice => ({ part: 'heist', key: heist.key, label: heist.title })),
-      ];
+      return buildNoteChoices(doc);
     case 'decisions':
       return [];
     default:
@@ -834,6 +945,12 @@ class SectionsPart implements BlueprintPartHandle {
     if (this.disposed) return false;
     this.showLatest();
     return this.tray.focusToSend();
+  }
+
+  showNote(id: string): boolean {
+    if (this.disposed) return false;
+    this.showLatest();
+    return this.tray.showNote(id);
   }
 
   showAssumption(key: string): boolean {
@@ -1364,6 +1481,16 @@ class SectionsPart implements BlueprintPartHandle {
     this.openNote({ choices: blockChoices(doc, key), title: BLUEPRINT_BLOCK_TITLES[key] }, key, null);
   }
 
+  /** A form opened elsewhere on the page (the build plan's waves): this
+   * one is kept as a draft. */
+  private letGoNote(form: NoteForm): void {
+    const open = this.noteForm;
+    if (open?.form !== form || this.disposed) return;
+    this.leaveNote(open);
+    this.noteForm = null;
+    this.draw();
+  }
+
   /** Open the form for one note, on the latest version, in place of the one
    * open, which is kept as a draft. A draft begun at `key` opens again with
    * its words, and follows Margo to her latest version. */
@@ -1386,6 +1513,7 @@ class SectionsPart implements BlueprintPartHandle {
       draft?.kept ?? null,
     );
     this.noteForm = { form, block, item: draft?.item ?? item, key };
+    holdNoteForm(form, () => { this.letGoNote(form); });
     this.follow(this.noteForm);
     this.draw();
     form.focus();
@@ -1401,39 +1529,9 @@ class SectionsPart implements BlueprintPartHandle {
     const latest = this.view?.blueprint;
     if (latest?.format !== 2 || open.form.revision >= latest.revision) return;
     const doc = latest.document;
-    const moved = `${PLANNER_NAME} wrote version ${latest.revision} while you were writing.`;
-    const where = open.form.where;
-    const title = BLUEPRINT_BLOCK_TITLES[open.block];
-    if ('target' in where) {
-      const place = formPlace(doc, where.target.part, where.target.key);
-      switch (noteOnVersion(doc, where.target)) {
-        case 'same':
-          open.form.moveTo(latest.revision, { target: where.target, place }, `${moved} Your note now goes on that version.`);
-          return;
-        case 'whole':
-          open.form.moveTo(latest.revision, { target: { ...where.target, quote: null, occurrence: null }, place }, `${moved} The words you selected are no longer in ${place}, so your note now goes on the whole of it.`);
-          return;
-        case 'gone': {
-          const was = where.place;
-          const choices = blockChoices(doc, open.block);
-          open.form.moveTo(latest.revision, { choices, title }, choices.length === 0
-            ? `${moved} It no longer has ${was}, and nothing under ${title} can take your note. Copy your words if you want them, then Cancel.`
-            : `${moved} ${sentence(`It no longer has ${was}`)} Your note can go on another one: choose which.`);
-          this.noteForm = { ...open, item: null };
-          return;
-        }
-      }
-    }
-    // The one the owner chose stays chosen while the new version has it;
-    // gone, nothing is chosen for them, and the form says so.
-    const chosen = open.form.chosen;
-    const choices = blockChoices(doc, open.block);
-    const gone = chosen !== null && !choices.some((choice) => choice.part === chosen.part && choice.key === chosen.key);
-    open.form.moveTo(latest.revision, { choices, title }, choices.length === 0
-      ? `${moved} Nothing under ${title} can take your note now. Copy your words if you want them, then Cancel.`
-      : gone
-        ? `${moved} ${sentence(`It no longer has “${chosen.label}”`)} Your note can go on another one: choose which.`
-        : `${moved} Your note now goes on that version.`);
+    const next = noteOnLatest(open.form, doc, latest.revision, BLUEPRINT_BLOCK_TITLES[open.block], blockChoices(doc, open.block));
+    open.form.moveTo(latest.revision, next.where, next.notice);
+    if (next.lost) this.noteForm = { ...open, item: null };
   }
 
   /** The form closes (added, or cancelled): its words go with it, and the
@@ -1454,14 +1552,7 @@ class SectionsPart implements BlueprintPartHandle {
   private async addNote(text: string, target: NoteTarget, revision: number): Promise<void> {
     const view = this.view;
     if (view === null || view.plan.status !== 'planning') throw new Error('This plan is archived: it takes no more notes.');
-    try {
-      await view.actions.addNote(text, { ...target, revision });
-    } catch (error) {
-      if (error instanceof PlanClientError && error.code === 'blueprint_changed') {
-        throw new Error(`${PLANNER_NAME} wrote a new version just as you added this. Your words are kept: press Add to your notes again.`, { cause: error });
-      }
-      throw error;
-    }
+    await addNoteAt((words, on) => view.actions.addNote(words, on), text, target, revision);
   }
 
   /** A write about the notes, through the shown plan's actions. */
@@ -1690,6 +1781,8 @@ class SectionsPart implements BlueprintPartHandle {
     };
     const blocks: HTMLElement[] = [];
     for (const key of blueprintBlocks(doc, view.questions)) {
+      // The waves view draws it above How it works.
+      if (key === 'build' && view.buildDrawn === true) continue;
       const block = el('section', 'plan-bp__block');
       block.dataset['block'] = key;
       const title = el('h3', 'plan-bp__title', BLUEPRINT_BLOCK_TITLES[key]);

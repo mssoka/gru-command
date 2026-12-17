@@ -136,20 +136,24 @@ describe('prune-stale-dist', () => {
     // and the build plan's waves, words and holds (dist/plans/build-plan.js,
     // #693), then the owner's approval of a build: each heist's slice of the
     // plan and the hand-off to intake (dist/plans/build-slice.js,
-    // dist/plans/build-handoff.js, #693). Then the owner's notes on the
-    // Blueprint (dist/plans/notes.js, #693), and automatic merging of
-    // low-risk pull requests (dist/dispatch/auto-merge.js and its classifier
+    // dist/plans/build-handoff.js, #693), and the shape of a heist's status
+    // the build view gives (dist/plans/build-status-types.js, #693); the
+    // rules the route and the Plan page share (dist/plans/build-rules.js,
+    // #693). Then the owner's notes on the Blueprint (dist/plans/notes.js,
+    // #693), and automatic merging of low-risk pull requests
+    // (dist/dispatch/auto-merge.js and its classifier
     // dist/dispatch/low-risk.js, #702). Then merging code Perkins passed in
     // a "reviewed" repository: its classifier
     // (dist/dispatch/reviewed-change.js) and its stops, Undo and main-branch
     // watch (dist/dispatch/reviewed-merge.js, #712). Then Challenge's runs
     // and findings (dist/plans/challenge.js) and its readers
     // (dist/plans/helpers.js, #693). Then Research's page reader
-    // (dist/plans/fetch-page.js, #693).
+    // (dist/plans/fetch-page.js) and Research's rules and checks
+    // (dist/plans/research.js, #693).
     expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.has('dist/dispatch/gitlab-delivered-pr.js')).toBe(true);
-    expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.size).toBe(5349);
+    expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.size).toBe(5351);
     expect(createHash('sha256').update(`${[...PUBLIC_REVIEW_EXECUTABLE_PATHS].sort().join('\n')}\n`).digest('hex'))
-      .toBe('dd33fecb82a137bf431588361f104a4b057d2e63fcce2867a1af60f6d29a9017');
+      .toBe('326d218d41a66bb346636b265972b3a397381ad2a9a6afc4c203c41f18b40341');
     const root = fixtureRoot();
     touch(root, 'src/worktrees/handoff.ts'); touch(root, 'dist/worktrees/handoff.js');
     touch(root, 'src/dispatch/gitlab-conflict.ts'); touch(root, 'dist/dispatch/gitlab-conflict.js');
