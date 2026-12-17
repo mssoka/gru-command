@@ -14997,6 +14997,47 @@ export class LedgerApi {
     return byPlan;
   }
 
+  /** The cards a plan's build holds on, in asking order: each card's key,
+   * status and whether its answer is newer than the current Blueprint
+   * version (`BuildCardRef`), in one read for all the plans asked about. A
+   * plan with no cards is absent. */
+  planBuildCardsOf(ids: readonly string[]): ReadonlyMap<string, readonly { readonly key: string; readonly status: 'open' | 'answered' | 'withdrawn'; readonly changedSinceBlueprint: boolean }[]> {
+    const byPlan = new Map<string, { readonly key: string; readonly status: 'open' | 'answered' | 'withdrawn'; readonly changedSinceBlueprint: boolean }[]>();
+    for (const chunk of idChunks(ids)) {
+      const rows = this.db.prepare(`
+        SELECT q.plan_id, q.key, q.status, q.answer, q.note, b.knew
+        FROM plan_questions q
+        JOIN plans p ON p.id = q.plan_id
+        LEFT JOIN plan_blueprints b ON b.plan_id = p.id AND b.revision = p.blueprint_revision
+        WHERE q.plan_id IN (${chunk.map(() => '?').join(', ')})
+        ORDER BY q.plan_id, q.seq`).all(...chunk) as Row[];
+      for (const row of rows) {
+        const planId = str(row.plan_id);
+        const key = str(row.key);
+        const status = str(row.status);
+        if (status !== 'open' && status !== 'answered' && status !== 'withdrawn') throw new Error(`plan_questions row has unknown status "${status}"`);
+        const knewRaw = row.knew;
+        const answerRaw = row.answer;
+        const note = nstr(row.note);
+        let changedSinceBlueprint = false;
+        if (status === 'answered' && knewRaw !== null && knewRaw !== undefined) {
+          if (answerRaw === null || answerRaw === undefined) {
+            changedSinceBlueprint = true;
+          } else {
+            const knew = JSON.parse(str(knewRaw)) as { readonly answers?: Readonly<Record<string, { readonly answer?: unknown; readonly note?: unknown } | undefined>> };
+            const known = knew.answers?.[key];
+            changedSinceBlueprint = known === undefined || JSON.stringify(known.answer) !== JSON.stringify(JSON.parse(str(answerRaw)) as unknown) || known.note !== note;
+          }
+        }
+        const card = { key, status: status as 'open' | 'answered' | 'withdrawn', changedSinceBlueprint };
+        const list = byPlan.get(planId);
+        if (list === undefined) byPlan.set(planId, [card]);
+        else list.push(card);
+      }
+    }
+    return byPlan;
+  }
+
   /** Pipeline entries by id, without their briefings: a status read of many
    * entries in one statement per 500 ids. An unknown id is absent. */
   pipelineEntryStatuses(ids: readonly string[]): ReadonlyMap<string, PipelineEntryStatus> {

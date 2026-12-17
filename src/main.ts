@@ -700,6 +700,7 @@ async function main(): Promise<number> {
     repoPath: placeCachedRepoPath(config.workspaceRoot, (name) => managedRepoPathByName(config.workspaceRoot, config.managedRepos, name)),
     recordsPath: placeCachedRepoPath(config.workspaceRoot, (name) => managedRepoPathByName(config.workspaceRoot, [name], name)),
     mergesItself: (jobId, sha, now) => autoMergeHeadUntil(ledger, jobId, sha, now),
+    workflow: () => intake.workflow(),
     log: (level, msg, fields) => logger.log(level, msg, fields),
   });
   const engine = new BoardEngine({

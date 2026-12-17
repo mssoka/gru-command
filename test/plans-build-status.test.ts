@@ -62,6 +62,17 @@ function independentDocument(): Record<string, unknown> {
   return { ...pantryPalAgreedDocument(), build: { heists } };
 }
 
+/** Pantry Pal with a question deciding a step that names no requirement:
+ * an answer changed after the version holds every heist. */
+function holdingDocument(): Record<string, unknown> {
+  const doc = pantryPalAgreedDocument();
+  const flow = doc['flow'] as { readonly steps: readonly Record<string, unknown>[] };
+  return {
+    ...doc,
+    flow: { ...flow, steps: flow.steps.map((step) => (step['id'] === 'server' ? { ...step, decidedBy: ['data-storage'] } : step)) },
+  };
+}
+
 async function fixture() {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'gc-build-status-')));
   const workspace = join(root, 'workspace');
@@ -105,7 +116,7 @@ async function fixture() {
   const repoPathOf = (name: string): string | null => managedRepoPathByName(workspace, [REPO], name);
   const build = createBuildHandoff({ ledger, intake, approval, pipeline, repoPath: repoPathOf, busy: () => null, notify: () => {} });
   // As the service wires it: a head GC merges by itself (#709) is GC's.
-  const status = createBuildStatusReader({ ledger, bus, repoPath: repoPathOf, mergesItself: (jobId, sha, now) => autoMergeHeadUntil(ledger, jobId, sha, now) });
+  const status = createBuildStatusReader({ ledger, bus, repoPath: repoPathOf, mergesItself: (jobId, sha, now) => autoMergeHeadUntil(ledger, jobId, sha, now), workflow: () => intake.workflow() });
   const plans = createPlanServer({
     config: { auth: { token: TOKEN }, managedRepos: [REPO] },
     ledger,
@@ -202,7 +213,7 @@ async function fixture() {
       },
     });
   };
-  return { root, repoPath, db, bus, ledger, pipeline, status, repoPathOf, gate, refuse, call, agreedPlan, approve, read, settle, jobOf, prUrl, openPr, pass, base };
+  return { root, repoPath, db, bus, ledger, intake, approval, build, pipeline, status, repoPathOf, gate, refuse, call, agreedPlan, approve, read, settle, jobOf, prUrl, openPr, pass, base };
 }
 
 type Fixture = Awaited<ReturnType<typeof fixture>>;
@@ -222,7 +233,7 @@ describe('how a plan\'s build stands, from the records a heist leaves as it goes
     const planId = h.agreedPlan();
     const before = await h.read(planId);
     expect(before.heists.map((item) => [item.key, item.state, item.words])).toEqual(ALL.map((key) => [key, 'planned', 'Not approved yet']));
-    expect(before.summary).toEqual({ total: 5, merged: 0, ready: 0, failed: 0, held: 0, started: false, unreadable: false, approvable: false });
+    expect(before.summary).toEqual({ total: 5, merged: 0, ready: 0, failed: 0, held: 0, started: false, unreadable: false, approvable: true });
     expect(before.lines).toEqual(['No heist is approved yet: the build plan has 5 heists.']);
 
     expect(await h.approve(planId, ALL)).toBe(200);
@@ -640,7 +651,7 @@ describe('when the plan, the pull request or the repository moves on', () => {
       'offline-ticks': `held: ${gone}`,
     });
     expect(heist(status, 'quick-add')).toMatchObject({ heldBy: 'gc', jobId: quick });
-    expect(status.summary).toMatchObject({ total: 5, merged: 1, ready: 1, held: 3 });
+    expect(status.summary).toMatchObject({ total: 5, merged: 1, ready: 1, held: 3, approvable: false });
     // FOR YOU offers the same pull request; the job rows keep their plan.
     const snapshot = new BoardEngine({ ledger: h.ledger, bus: h.bus, planBuilds: (plans) => reader.board(plans) }).snapshot();
     expect(snapshot.ownerPrs?.map((row) => row.jobId)).toEqual([scanning]);
@@ -1178,6 +1189,95 @@ describe('where the build\'s status is read', () => {
   });
 });
 
+describe('the owner\'s approvable answer, from the shared rule', () => {
+  it('says on the status, the plan list, the board and the build route whether there is something to approve', async () => {
+    const h = await fixture();
+    const planId = h.agreedPlan(holdingDocument());
+    expect((await h.read(planId)).summary).toMatchObject({ started: false, approvable: true });
+    const plan = h.ledger.getPlanView(planId).plan;
+    expect(h.status.status(plan)?.summary.approvable).toBe(true);
+    const listed = new Map(((await h.call('GET', '/api/plans')).body['plans'] as { id: string; build: BuildSummary | null }[]).map((item) => [item.id, item.build]));
+    expect(listed.get(planId)?.approvable).toBe(true);
+    const snapshot = new BoardEngine({ ledger: h.ledger, bus: h.bus, planBuilds: (plans) => h.status.board(plans) }).snapshot();
+    expect(snapshot.plans?.find((item) => item.id === planId)?.build?.approvable).toBe(true);
+    const route = (await h.call('GET', `/api/plans/${planId}/build`)).body['build'] as { status: BuildStatus };
+    expect(route.status.summary.approvable).toBe(true);
+    // An answer newer than the version, on a step naming no requirement:
+    // it holds the whole plan, so there is nothing to approve.
+    h.ledger.answerPlanQuestion(planId, 'data-storage', { answer: { kind: 'text', text: 'On a different server elsewhere' }, cardRevision: 1 });
+    expect((await h.read(planId)).summary.approvable).toBe(false);
+
+    const bare = await fixture();
+    const noRepo = bare.ledger.createPlan({ name: 'No repo' }, () => false).id;
+    bare.ledger.askPlanQuestions(noRepo, [
+      { key: 'data-storage', kind: 'open', question: 'Where should the list live?', context: 'One line is enough.' },
+      { key: 'sign-in', kind: 'open', question: 'How should you sign in?', context: 'One line is enough.' },
+    ]);
+    bare.ledger.answerPlanQuestion(noRepo, 'data-storage', { answer: { kind: 'text', text: 'On a small server we rent' }, cardRevision: 1 });
+    bare.ledger.answerPlanQuestion(noRepo, 'sign-in', { answer: { kind: 'text', text: 'An emailed link, no password' }, cardRevision: 1 });
+    bare.ledger.recordPlanBlueprint(noRepo, { document: pantryPalAgreedDocument() });
+    expect((await bare.read(noRepo)).summary.approvable).toBe(false);
+
+    const done = await fixture();
+    const doneId = done.agreedPlan(independentDocument());
+    expect(await done.approve(doneId, ALL)).toBe(200);
+    expect((await done.read(doneId)).summary.approvable).toBe(false); // every heist handed over as it reads
+    done.pipeline.cancel(done.jobOf('shared-list'), 'not needed');
+    expect((await done.read(doneId)).summary.approvable).toBe(false); // a stopped heist asks for no approval
+
+    const dropped = await fixture();
+    const baseHeists = (independentDocument()['build'] as { heists: Record<string, unknown>[] }).heists
+      .map((item) => (item['key'] === 'barcode-scanning' ? { ...item, covers: ['R1', 'R3'] } : item));
+    const droppedId = dropped.agreedPlan({ ...pantryPalAgreedDocument(), build: { heists: baseHeists } });
+    expect(await dropped.approve(droppedId, ALL)).toBe(200);
+    const droppedHeists = baseHeists.filter((item) => item['key'] !== 'shared-list');
+    dropped.ledger.recordPlanBlueprint(droppedId, { document: { ...pantryPalAgreedDocument(), build: { heists: droppedHeists } } });
+    expect((await dropped.read(droppedId)).summary.approvable).toBe(true); // a dropped heist not started can be cancelled
+    await dropped.settle(5);
+    expect((await dropped.read(droppedId)).summary.approvable).toBe(false); // started work finishes, no approval needed
+
+    const changed = await fixture();
+    const changedId = changed.agreedPlan(independentDocument());
+    expect(await changed.approve(changedId, ALL)).toBe(200);
+    const changedHeists = (independentDocument()['build'] as { heists: Record<string, unknown>[] }).heists
+      .map((item) => (item['key'] === 'shared-list' ? { ...item, verify: 'Both phones show the same items.' } : item));
+    changed.ledger.recordPlanBlueprint(changedId, { document: { ...pantryPalAgreedDocument(), build: { heists: changedHeists } } });
+    expect((await changed.read(changedId)).summary.approvable).toBe(true); // a changed heist not started can be ticked
+    await changed.settle(5);
+    expect((await changed.read(changedId)).summary.approvable).toBe(false); // a changed heist a minion started cannot
+  });
+
+  it('keeps the shared rule\'s holds and limits per version and answers, not on every read', async () => {
+    const h = await fixture();
+    const planId = h.agreedPlan(holdingDocument());
+    const calls = countCalls(h, ['planBuildCardsOf', 'getPlanBlueprint', 'planBuildSource']);
+    const reader = createBuildStatusReader({ ledger: h.ledger, repoPath: h.repoPathOf, workflow: () => h.intake.workflow() });
+    const plan = h.ledger.getPlanView(planId).plan;
+    expect(reader.status(plan)?.summary.approvable).toBe(true);
+    expect(calls()).toEqual({ planBuildCardsOf: 1, getPlanBlueprint: 2, planBuildSource: 1 });
+    expect(reader.status(plan)?.summary.approvable).toBe(true);
+    expect(calls()).toEqual({ planBuildCardsOf: 2, getPlanBlueprint: 2, planBuildSource: 1 });
+    h.ledger.answerPlanQuestion(planId, 'data-storage', { answer: { kind: 'text', text: 'On a different server elsewhere' }, cardRevision: 1 });
+    expect(reader.status(plan)?.summary.approvable).toBe(false);
+    expect(calls()).toEqual({ planBuildCardsOf: 3, getPlanBlueprint: 4, planBuildSource: 2 });
+  });
+
+  it('nudges an open page when a card changes whether anything can be approved', async () => {
+    const h = await fixture();
+    const planId = h.agreedPlan(holdingDocument());
+    const plan = h.ledger.getPlanView(planId).plan;
+    const nudges = vi.fn();
+    const stop = h.status.watch(plan, nudges);
+    const flushed = (): Promise<void> => new Promise((resolve) => setImmediate(() => setImmediate(resolve)));
+    expect(h.status.status(plan)?.summary.approvable).toBe(true);
+    h.ledger.answerPlanQuestion(planId, 'data-storage', { answer: { kind: 'text', text: 'On a different server elsewhere' }, cardRevision: 1 });
+    await flushed();
+    expect(nudges).toHaveBeenCalledTimes(1);
+    expect(h.status.status(plan)?.summary.approvable).toBe(false);
+    stop();
+  });
+});
+
 describe('what reading the build costs', () => {
   it('reads twenty plans, one of thirty heists, with one query per kind of record, and nothing per heist on a second read', async () => {
     const h = await fixture();
@@ -1197,7 +1297,7 @@ describe('what reading the build costs', () => {
     }
     const plans = h.ledger.listPlansInPlanning();
     expect(plans).toHaveLength(20);
-    const calls = countCalls(h, ['planBuildStatesOf', 'listApprovedIntakeReviews', 'getIntakeReview', 'getPlanBlueprint', 'planBuildSource', 'pipelineEntryStatuses', 'jobsByIds', 'latestJobEventSeqs', 'listRounds']);
+    const calls = countCalls(h, ['planBuildStatesOf', 'planBuildCardsOf', 'listApprovedIntakeReviews', 'getIntakeReview', 'getPlanBlueprint', 'planBuildSource', 'pipelineEntryStatuses', 'jobsByIds', 'latestJobEventSeqs', 'listRounds']);
     // A reader that has read nothing yet, as after a restart.
     const reader = createBuildStatusReader({ ledger: h.ledger, repoPath: h.repoPathOf });
     const first = reader.summaries(plans);
@@ -1205,11 +1305,11 @@ describe('what reading the build costs', () => {
     // The first read learns each plan's approvals and versions once.
     // Each version once, and again inside planBuildSource for its answers.
     const once = { listApprovedIntakeReviews: 20, getIntakeReview: 20, getPlanBlueprint: 40, planBuildSource: 20 };
-    expect(calls()).toEqual({ planBuildStatesOf: 1, ...once, pipelineEntryStatuses: 1, jobsByIds: 1, latestJobEventSeqs: 1, listRounds: 3 });
+    expect(calls()).toEqual({ planBuildStatesOf: 1, planBuildCardsOf: 1, ...once, pipelineEntryStatuses: 1, jobsByIds: 1, latestJobEventSeqs: 1, listRounds: 3 });
     const again = reader.summaries(plans);
     expect(again).toEqual(first);
     // Every later read is one query per kind of record, whatever the size.
-    expect(calls()).toEqual({ planBuildStatesOf: 2, ...once, pipelineEntryStatuses: 2, jobsByIds: 2, latestJobEventSeqs: 2, listRounds: 3 });
+    expect(calls()).toEqual({ planBuildStatesOf: 2, planBuildCardsOf: 2, ...once, pipelineEntryStatuses: 2, jobsByIds: 2, latestJobEventSeqs: 2, listRounds: 3 });
   }, 90_000); // twenty real approvals through intake take a few seconds
 });
 

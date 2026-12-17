@@ -3,11 +3,16 @@ import { GITLAB_EVIDENCE_MAX_AGE_MS } from '../dispatch/gitlab-poll.js';
 import type { BusEvent, EventBus } from '../events/bus.js';
 import type { IntakeReviewRecord } from '../intake/types.js';
 import type { JobSummary, LedgerApi } from '../ledger/api.js';
-import type { PlanBuildState, PlanRecord } from '../ledger/plans.js';
-import type { BlueprintDocument } from './blueprint-doc.js';
+import type { PipelineEntryStatus } from '../ledger/pipeline.js';
+import type { PlanBuildState, PlanHandOver, PlanRecord } from '../ledger/plans.js';
+import { loadBundledWorkflowRuntime } from '../workflows/runtime.js';
+import type { BlueprintDocument, BuildPlan } from './blueprint-doc.js';
+import { approvalLimits } from './build-handoff.js';
+import { buildHolds, type BuildCardRef, type BuildHold } from './build-plan.js';
+import { buildFactsOf, canApprove, type BuildViewFacts } from './build-rules.js';
 import { buildStatus, UNREADABLE_STATUS, UNMANAGED_REMEDY, type HandedOverHeist, type HoldActor, type JobReview } from './build-status.js';
-import type { BuildStatus, BuildSummary } from './build-status-types.js';
-import { BLUEPRINT_FILE_HEIST, planEntryIdentity, planIntakeId, planVersionIdentities } from './build-slice.js';
+import type { BuildLimit, BuildStatus, BuildSummary } from './build-status-types.js';
+import { BLUEPRINT_FILE_HEIST, planEntryIdentity, planIntakeId, planVersionIdentities, type PlanBuildSource } from './build-slice.js';
 
 /**
  * Reads the records a plan's build status is computed from
@@ -20,9 +25,14 @@ import { BLUEPRINT_FILE_HEIST, planEntryIdentity, planIntakeId, planVersionIdent
  *   `<planId>.<approvalId>`) read once, then kept (an approval never
  *   changes), so a new approval reads only itself;
  * - the newest Blueprint version's document and its heists' identities
- *   (`planVersionIdentities`): read once per new version, then kept;
+ *   (`planVersionIdentities`): read once per new version and its answers,
+ *   then kept (the answers are the cards' status and whether an answer is
+ *   newer than the version);
  * - the pipeline entries and their jobs: one statement each for every plan
  *   asked about;
+ * - the owner's approvable answer (`canApprove` of the shared rules): its
+ *   cards, holds and limits are kept per version and answers, and its
+ *   standing is read from the entries and jobs above;
  * - the owner-ready gate and the pull request's state for each job in
  *   review: kept per job until the job records a newer event (one statement
  *   checks every job's newest seq) or its GitLab evidence ages out.
@@ -44,12 +54,12 @@ import { BLUEPRINT_FILE_HEIST, planEntryIdentity, planIntakeId, planVersionIdent
  */
 
 export type BuildStatusLedger = Pick<LedgerApi,
-  | 'planBuildStatesOf' | 'listApprovedIntakeReviews' | 'listPlanBuildApprovals' | 'getPlanBlueprint' | 'planBuildSource'
+  | 'planBuildStatesOf' | 'planBuildCardsOf' | 'listApprovedIntakeReviews' | 'listPlanBuildApprovals' | 'getPlanBlueprint' | 'planBuildSource'
   | 'pipelineEntryStatuses' | 'jobsByIds' | 'latestJobEventSeqs' | 'latestEventByPayloadField'
   | 'listRounds' | 'latestRoundEvent' | 'workRevisionState' | 'latestJobEvent' | 'listPlans'>;
 
 /** A plan as the reader needs it. */
-export type BuildStatusPlan = Pick<PlanRecord, 'id' | 'name' | 'blueprintRevision'>;
+export type BuildStatusPlan = Pick<PlanRecord, 'id' | 'name' | 'repo' | 'blueprintRevision'>;
 
 export interface BuildStatusReaderOptions {
   readonly ledger: BuildStatusLedger;
@@ -66,6 +76,9 @@ export interface BuildStatusReaderOptions {
    * `autoMergeHasHead` gives; absent, GC merges nothing by itself.
    */
   readonly mergesItself?: (jobId: string, sha: string, now: number) => number | null;
+  /** The workflow every proposal names, as intake reads it (`IntakeService.workflow`),
+   * for the plan's limits: absent, GC's bundled workflow is used. */
+  readonly workflow?: () => { readonly id: string; readonly sha256: string };
   readonly now?: () => number;
   /** The ledger's events: with it, `watch` hears a heist change state. */
   readonly bus?: Pick<EventBus, 'subscribe'>;
@@ -114,9 +127,22 @@ interface Handed {
 
 interface Version {
   readonly revision: number;
+  /** The cards' status and whether each answer is newer than the version. */
+  readonly answers: string;
   readonly document: BlueprintDocument | null;
   readonly identities: ReadonlyMap<string, string>;
+  readonly source: PlanBuildSource | null;
 }
+
+/** What the shared rules need that only changes with the version and the
+ * answers: the cards that hold heists back, and the version's limits. */
+interface Rules {
+  readonly signature: string;
+  readonly holds: readonly BuildHold[];
+  readonly limits: readonly BuildLimit[];
+}
+
+type Workflow = { readonly id: string; readonly sha256: string };
 
 interface Gate {
   readonly seq: number;
@@ -185,6 +211,78 @@ function reviewHeists(planId: string, approvalId: string, reviews: readonly Inta
   return out;
 }
 
+/** The answers the rules read: each card's status, and whether its answer
+ * is newer than the version. */
+function answersOf(cards: readonly BuildCardRef[]): string {
+  return cards.map((card) => `${card.key}\u0000${card.status}\u0000${card.changedSinceBlueprint ? '1' : '0'}`).join('\u0001');
+}
+
+/** The build view's facts as the shared rules read them (`BuildViewFacts`),
+ * from the plan's kept hand-overs, entries and jobs, the same way the
+ * hand-off's view builds them. Null when an entry the plan keeps is gone:
+ * GC can't vouch for an answer then. */
+function viewFactsOf(
+  state: PlanBuildState | null,
+  build: BuildPlan,
+  identities: ReadonlyMap<string, string>,
+  entries: ReadonlyMap<string, PipelineEntryStatus>,
+  jobs: ReadonlyMap<string, JobSummary>,
+  holds: readonly BuildHold[],
+  limits: readonly BuildLimit[],
+): BuildViewFacts | null {
+  interface Standing {
+    readonly item: PlanHandOver;
+    readonly row: PipelineEntryStatus;
+    readonly dead: boolean;
+    readonly started: boolean;
+  }
+  const handed: Standing[] = [];
+  for (const item of state?.handOvers ?? []) {
+    if (item.key === BLUEPRINT_FILE_HEIST) continue;
+    const row = entries.get(item.entryId);
+    if (row === undefined) return null;
+    const job = row.jobId === null ? undefined : jobs.get(row.jobId);
+    const dead = row.state === 'failed' || row.state === 'cancelled' || job?.status === 'binned';
+    const started = !dead && (row.state === 'admitting' || row.state === 'admitted');
+    handed.push({ item, row, dead, started });
+  }
+  const current = new Map<string, Standing>();
+  for (const standing of handed) current.set(standing.item.key, standing);
+  const waitingOn = (entryId: string): Standing[] => {
+    const found: Standing[] = [];
+    const reached = new Set([entryId]);
+    for (let grew = true; grew;) {
+      grew = false;
+      for (const standing of handed) {
+        if (standing.dead || standing.started || reached.has(standing.item.entryId) || !standing.item.prerequisites.some((id) => reached.has(id))) continue;
+        reached.add(standing.item.entryId);
+        found.push(standing);
+        grew = true;
+      }
+    }
+    return found;
+  };
+  const movesOf = (standing: Standing | undefined, key: string): readonly string[] =>
+    standing === undefined || standing.started ? [] : [...new Set(waitingOn(standing.item.entryId).map((other) => other.item.key))].filter((other) => other !== key);
+  const inPlan = new Set(build.heists.map((heist) => heist.key));
+  const heists = build.heists.map((heist) => {
+    const standing = current.get(heist.key);
+    const handover = standing === undefined ? 'new'
+      : standing.dead ? 'failed'
+        : standing.item.identity === identities.get(heist.key) ? 'handed-over'
+          : standing.started ? 'started' : 'changed';
+    return {
+      key: heist.key, handover,
+      entry: standing === undefined ? null : { job: standing.row.jobId === null ? null : jobs.get(standing.row.jobId)?.status ?? null },
+      moves: movesOf(standing, heist.key),
+    };
+  });
+  const dropped = [...current.values()]
+    .filter((standing) => !inPlan.has(standing.item.key) && !standing.dead)
+    .map((standing) => ({ key: standing.item.key, title: standing.item.title, started: standing.started, moves: movesOf(standing, standing.item.key) }));
+  return { heists, dropped, holds, limits, approvals: state === null ? [] : [state.approval] };
+}
+
 function summariesOf(plans: readonly BuildStatusPlan[], statuses: ReadonlyMap<string, { readonly status: BuildStatus | null }>): ReadonlyMap<string, BuildSummary | null> {
   return new Map(plans.map((plan) => [plan.id, statuses.get(plan.id)?.status?.summary ?? null] as const));
 }
@@ -197,6 +295,18 @@ export function createBuildStatusReader(options: BuildStatusReaderOptions): Buil
   /** Each approval's intake records read, by repository path and intake id. */
   const reviewCache = new Map<string, ReadonlyMap<string, HandedOverHeist>>();
   const versionCache = new Map<string, Version>();
+  const rulesCache = new Map<string, Rules>();
+  let workflowCache: Workflow | null = null;
+  const workflow = (): Workflow => {
+    if (workflowCache !== null) return workflowCache;
+    if (options.workflow !== undefined) {
+      workflowCache = options.workflow();
+      return workflowCache;
+    }
+    const runtime = loadBundledWorkflowRuntime();
+    workflowCache = { id: runtime.id, sha256: runtime.contentSha256 };
+    return workflowCache;
+  };
   const gateCache = new Map<string, Gate>();
   const holdCache = new Map<string, { readonly reason: string; readonly by: HoldActor }>();
   /** The error each plan GC can't read last logged, so a poll logs it once. */
@@ -258,26 +368,72 @@ export function createBuildStatusReader(options: BuildStatusReaderOptions): Buil
     return heists;
   }
 
-  /** The newest version's document, and its heists' identities. */
-  function version(plan: BuildStatusPlan): Version {
+  /** The newest version's document, its heists' identities, and its source
+   * for the limits: kept per revision and answers, since the writer's known
+   * answers (`knew`) can change without a new revision. */
+  function version(plan: BuildStatusPlan, answers: string): Version {
     const cached = versionCache.get(plan.id);
-    if (cached?.revision === plan.blueprintRevision) return cached;
+    if (cached?.revision === plan.blueprintRevision && cached.answers === answers) return cached;
     let document: BlueprintDocument | null = null;
     if (plan.blueprintRevision > 0) {
       const blueprint = ledger.getPlanBlueprint(plan.id, plan.blueprintRevision);
       document = blueprint.format === 2 ? blueprint.document : null;
     }
     const identities = new Map<string, string>();
+    let source: PlanBuildSource | null = null;
     if (document?.build != null) {
       // The same identities the hand-off compares: a heist reads the same
       // exactly when a minion would get the same heist and slice.
-      for (const [key, identity] of planVersionIdentities(ledger.planBuildSource(plan.id, plan.blueprintRevision))) {
+      source = ledger.planBuildSource(plan.id, plan.blueprintRevision);
+      for (const [key, identity] of planVersionIdentities(source)) {
         if (key !== BLUEPRINT_FILE_HEIST) identities.set(key, identity);
       }
     }
-    const read = { revision: plan.blueprintRevision, document, identities };
+    const read = { revision: plan.blueprintRevision, answers, document, identities, source };
     versionCache.set(plan.id, read);
     return read;
+  }
+
+  /** What the shared rules need that changes only with the version and the
+   * answers: the cards' holds and the version's limits, kept per plan. */
+  function rulesFor(plan: BuildStatusPlan, newest: Version, path: string, cards: readonly BuildCardRef[]): Rules {
+    const signature = `${newest.revision}\u0000${newest.answers}\u0000${path}`;
+    const cached = rulesCache.get(plan.id);
+    if (cached?.signature === signature) return cached;
+    const document = newest.document;
+    if (document === null || newest.source === null) throw new Error(`build status: plan "${plan.id}" has no build plan to measure`);
+    const read = {
+      signature,
+      holds: buildHolds(document, cards),
+      limits: approvalLimits(newest.source, { workflow: workflow(), repoPath: path }),
+    };
+    rulesCache.set(plan.id, read);
+    return read;
+  }
+
+  /** Whether the owner has something to approve of the plan's build now, by
+   * the one shared rule (`canApprove`, src/plans/build-rules.ts). */
+  function approvableOf(
+    plan: BuildStatusPlan,
+    state: PlanBuildState | null,
+    newest: Version,
+    cards: readonly BuildCardRef[],
+    entries: ReadonlyMap<string, PipelineEntryStatus>,
+    jobs: ReadonlyMap<string, JobSummary>,
+  ): boolean {
+    const document = newest.document;
+    const build = document?.build ?? null;
+    if (document === null || build === null) return false;
+    const agreed = document.shape === 'agreed';
+    const path = plan.repo === null ? null : options.repoPath(plan.repo);
+    const repo = path !== null;
+    // canApprove says no without an agreed Blueprint or a repository; do not
+    // measure the plan's limits when they cannot change the answer.
+    if (!agreed || !repo || path === null) return false;
+    const rules = rulesFor(plan, newest, path, cards);
+    const view = viewFactsOf(state, build, newest.identities, entries, jobs, rules.holds, rules.limits);
+    if (view === null) return false;
+    return canApprove(buildFactsOf(build, view, true), { agreed, repo });
   }
 
   /** The owner-ready gate's answer and the pull request's state for each
@@ -340,6 +496,7 @@ export function createBuildStatusReader(options: BuildStatusReaderOptions): Buil
    * can't read is told so, logged with its name, and leaves the others be. */
   function read(plans: readonly BuildStatusPlan[]): ReadonlyMap<string, PlanRead> {
     const states = ledger.planBuildStatesOf(plans.map((plan) => plan.id));
+    const cardsByPlan: ReadonlyMap<string, readonly BuildCardRef[]> = plans.length === 0 ? new Map() : ledger.planBuildCardsOf(plans.map((plan) => plan.id));
     const handed = new Map<string, readonly HandedOverHeist[] | Error>();
     for (const plan of plans) {
       try { handed.set(plan.id, handedOver(plan, states.get(plan.id) ?? null)); } catch (error) { handed.set(plan.id, error instanceof Error ? error : new Error(String(error))); }
@@ -366,10 +523,12 @@ export function createBuildStatusReader(options: BuildStatusReaderOptions): Buil
       try {
         if (mine instanceof Error) throw mine;
         const heists = mine ?? [];
-        const newest = version(plan);
+        const cards = cardsByPlan.get(plan.id) ?? [];
+        const newest = version(plan, answersOf(cards));
+        const approvable = approvableOf(plan, states.get(plan.id) ?? null, newest, cards, entries, jobs);
         const status = buildStatus({
           revision: newest.revision, document: newest.document, identities: newest.identities, handedOver: heists,
-          entries, jobs, holds: held, review: review.answers,
+          entries, jobs, holds: held, review: review.answers, approvable,
         });
         let expires = Number.POSITIVE_INFINITY;
         for (const heist of status?.heists ?? []) if (heist.jobId !== null) expires = Math.min(expires, review.expiry.get(heist.jobId) ?? Number.POSITIVE_INFINITY);
@@ -406,7 +565,7 @@ export function createBuildStatusReader(options: BuildStatusReaderOptions): Buil
   let timer: NodeJS.Timeout | null = null;
 
   function fingerprint(status: BuildStatus | null): string {
-    return status === null ? '' : `${status.summary.unreadable}\u0001${status.heists.map((heist) => `${heist.key}\u0000${heist.state}\u0000${heist.words}\u0000${heist.changed ?? ''}`).join('\u0001')}`;
+    return status === null ? '' : `${status.summary.unreadable}\u0001${status.summary.approvable === true ? '1' : '0'}\u0001${status.heists.map((heist) => `${heist.key}\u0000${heist.state}\u0000${heist.words}\u0000${heist.changed ?? ''}`).join('\u0001')}`;
   }
   /** One timer, at the earliest moment any watched answer can expire; none
    * when nothing can. Set anew after each read of a watched plan. */

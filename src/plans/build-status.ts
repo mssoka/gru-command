@@ -113,6 +113,9 @@ export interface BuildStatusInput {
   readonly holds: ReadonlyMap<string, HoldActor>;
   /** By job id, for jobs in review. */
   readonly review: ReadonlyMap<string, JobReview>;
+  /** Whether the owner has something to approve of the newest version now
+   * (`canApprove`, src/plans/build-rules.ts); false when not given. */
+  readonly approvable?: boolean;
 }
 
 /** An entry's status before it is a heist's: the state and its facts. */
@@ -287,7 +290,7 @@ export function buildStatus(input: BuildStatusInput): BuildStatus | null {
   };
   const requirements = (input.document?.requirements ?? []).filter((requirement) => !requirement.dropped).map((requirement) => part(requirement.id, [requirement.id]));
   const stepParts = steps.map((step) => part(step.id, step.requirements));
-  const summary = summaryOf(ours, input.handedOver.length > 0, ready);
+  const summary = summaryOf(ours, input.handedOver.length > 0, ready, input.approvable ?? false);
   return { heists, requirements, steps: stepParts, summary, lines: buildLines(ours, dropped, summary, title) };
 }
 
