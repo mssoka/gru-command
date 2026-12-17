@@ -10,8 +10,10 @@ import {
 } from './config.js';
 import { BUILD_HEIST_PROFILES, type BuildHeistProfileName } from './plans/profile-names.js';
 import type { EventRecord, LedgerApi } from './ledger/api.js';
+import type { ResolvedTaskProfile, TaskProfileChoice } from './task-profiles.js';
 
 export type { RepoMode } from './config.js';
+export type { ResolvedTaskProfile, TaskProfileChoice } from './task-profiles.js';
 
 /** The configured game repositories as a set, cached per loaded config
  * object: board and plan reads ask this on every pass without rebuilding it
@@ -37,15 +39,6 @@ export function repoModeOf(config: Pick<GruCommandConfig, 'gameDev'> | { readonl
 export function isGameRepo(config: Pick<GruCommandConfig, 'gameDev'> | { readonly gameDev?: GameDevConfig }, repo: string | null | undefined): boolean {
   return repoModeOf(config, repo) === 'game';
 }
-
-export interface ResolvedTaskProfile {
-  readonly profile: string;
-  readonly runtime: RuntimeId;
-  readonly model: string;
-  readonly thinkingLevel: string;
-}
-
-export type TaskProfileChoice = ResolvedTaskProfile;
 
 /** A task profile cannot be resolved or spawned; always names the profile. */
 export class TaskProfileError extends Error {

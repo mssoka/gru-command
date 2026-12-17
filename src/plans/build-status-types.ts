@@ -25,7 +25,7 @@
 import type { BuildHeistProfileName } from './profile-names.js';
 import type { BuildHold } from './build-plan.js';
 import type { BuildHandover } from './build-rules.js';
-import type { TaskProfileChoice } from '../game-dev.js';
+import type { TaskProfileChoice } from '../task-profiles.js';
 
 /** GC's own heist in every approval: the Blueprint, as Markdown, in the
  * repository. A dot keeps it apart from every build heist's key (a slug).

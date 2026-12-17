@@ -42,7 +42,7 @@ import type { EventRecord } from '../ledger/api.js';
 import type { BlueprintShape } from '../plans/blueprint-doc.js';
 import type { BuildSummary } from '../plans/build-status-types.js';
 import type { BuildStatusPlan, PlanBuildsView } from '../plans/build-status-reader.js';
-import type { ResolvedTaskProfile } from '../game-dev.js';
+import type { ResolvedTaskProfile } from '../task-profiles.js';
 
 /** Newest closed receipts kept in every snapshot (D3): older ones are
  * served by the paged `GET /api/notifications/receipts` route. */

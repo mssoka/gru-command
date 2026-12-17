@@ -8,7 +8,7 @@ import type { LedgerApi } from '../ledger/api.js';
 import type { PipelineEntryRecord } from '../ledger/pipeline.js';
 import type { LogLevel } from '../logger.js';
 import { conflictLeftAsIs, PlanError, type PlanBuildApproval, type PlanHandOver, type PlanView, type PlanViewQuestion } from '../ledger/plans.js';
-import type { TaskProfileChoice } from '../game-dev.js';
+import type { TaskProfileChoice } from '../task-profiles.js';
 import type { BlueprintDocument, BuildHeistProfileName, BuildPlan } from './blueprint-doc.js';
 import { BUILD_HEIST_PROFILES } from './profile-names.js';
 import { takeOutHeistId, takenOutKey, type BuildApproved, type BuildDropped, type BuildHeistChange, type BuildHeistView, type BuildLimit, type BuildView, type HandedOver, type NewRepositoryView, type RepoCreating } from './build-status-types.js';

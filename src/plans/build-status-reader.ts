@@ -10,7 +10,8 @@ import type { PlanBuildState, PlanHandOver, PlanRecord, PlanRepoCreated } from '
 import { loadBundledWorkflowRuntime } from '../workflows/runtime.js';
 import type { BlueprintDocument, BuildHeistProfileName, BuildPlan } from './blueprint-doc.js';
 import { BUILD_HEIST_PROFILES } from './profile-names.js';
-import { JOB_TASK_PROFILE_EVENT, parseTaskProfileEvent, type ResolvedTaskProfile } from '../game-dev.js';
+import { JOB_TASK_PROFILE_EVENT, parseTaskProfileEvent } from '../game-dev.js';
+import type { ResolvedTaskProfile } from '../task-profiles.js';
 import { approvalLimits, type LimitContext } from './build-handoff.js';
 import { buildHolds, type BuildCardRef, type BuildHold } from './build-plan.js';
 import { buildFactsOf, canApprove, type BuildViewFacts } from './build-rules.js';
