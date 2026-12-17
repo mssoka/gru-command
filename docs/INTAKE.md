@@ -348,9 +348,15 @@ has no job/lane or repository-document side effects. Ordinary intake previews
 stay immutable and readable. A Plan room approval's request folder
 (`intakes/<planId>.<approvalId>/operational/requests/<approvalId>`) is
 temporary: once its approval is recorded or its press is refused (marked by a
-sibling `.refused` file), the disk lifecycle removes it when no ledger record
-mentions the folder, a file path inside it or an exact file hash; the ledger
-keeps the approval, its hand-overs and briefings whole. Colliding repository
+sibling `.refused` file), the disk lifecycle removes it only when its real,
+unsymlinked intake tree and repository ownership match the plan, and no ledger
+record in any free-text ledger column mentions the folder, any of its path
+forms (absolute, data-directory or operational-relative) or an exact file
+hash, including JSON-escaped spellings. A timed-out press keeps its in-memory
+guard until the preview settles and marks the final folder refused, so a late
+write cannot recreate an unmarked folder; a stale `.refused` marker without a
+folder is cleaned too. The ledger keeps the approval, its hand-overs and
+briefings whole, and intake's GET routes refuse a plan's intake id. Colliding repository
 basenames are isolated by canonical-root hashes. Receipts bind exact content,
 workflow and source provenance; concurrent identical publication and
 receipt-before-payload recovery reuse the existing immutable artifact primitive.

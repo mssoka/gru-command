@@ -1840,9 +1840,10 @@ outside `data_dir` still counts as GC's.
 default) GC releases a finished job's lane itself, about ten minutes after the
 job ends, whether or not the disk is over its budget. A check (at start, every
 five minutes and after each lane is created) that finds GC under its budget and
-every watched disk at or above the floor reclaims the settled plan preview
-folders (step 1 below) and runs the release step below and nothing else: the
-same release, under the same conditions, but the longest finished first. At
+every watched disk at or above the floor first reclaims the settled plan
+preview folders (step 1 below) and then runs the release step below and
+nothing else: the same release, under the same conditions, but the longest
+finished first. At
 most three releases run a pass, and while more could be released the next pass
 comes 15 seconds later. Only the lanes it releases are sized. It posts no card
 and no row, and changes nothing of the budget's or the floor's. Its steps and
@@ -1869,10 +1870,13 @@ again, so a lane made right after a reclaim does not start another.
 1. **Delete settled plan preview folders** (#727): a Plan room approval
    press writes its preview under intake's operational store; once its
    approval is recorded or the press is refused (a `.refused` marker beside
-   the folder), and only while no ledger record mentions the folder's path, a
-   file path in it or an exact file hash, the folder and marker go. An
-   in-flight press is guarded in memory and never reclaimed. The ledger keeps
-   the approval, its hand-overs and briefings whole.
+   the folder), and only while the real, unsymlinked intake tree and the
+   plan's repository ownership match and no ledger record in any free-text
+   column mentions the folder's path, any of its file path forms or an exact
+   file hash, the folder and marker go; a stale marker with no folder is
+   cleaned too. An in-flight press, including a timed-out preview whose work
+   has not settled, is guarded in memory and never reclaimed. The ledger
+   keeps the approval, its hand-overs and briefings whole.
 2. **Release the lanes of finished jobs** (merged, done or binned) that have
    settled, largest first. This is the existing release of
    [§3](#3-preserve-first-ordered-sweep-18c), unattended as the autopilot's
@@ -1935,7 +1939,10 @@ is a switch of its own). Over the budget or under the floor, it
 posts one FOR YOU card
 (kind `disk.reclaim-proposal`, a typed owner decision) listing exactly the steps
 it would take, each with the space it would free, stopping the list once the
-estimates reach 90% of the budget and the floor. The card lists at most three
+estimates reach 90% of the budget and the floor. A proposed preview step
+records its plan, intake and request identity (not the folder path), and
+Accept revalidates its real intake tree, ownership and ledger mentions before
+removing it. The card lists at most three
 releases, and no slim that `slim()` would refuse for good: a lane with no
 bootstrap record, one whose restore came back incomplete, or a reclaim folder
 a `[[link]]` or `[[copy]]` destination lies under. The list is recorded first

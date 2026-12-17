@@ -77,6 +77,18 @@ describe('intake slicing HTTP routes (#429)', () => {
     for (const path of ['/api/intake/preview', '/api/intake/revision', '/api/intake/review', '/api/intake/reject', '/api/intake/approve', '/api/intake/slice', '/api/intake/slice/result']) {
       for (const intakeId of ids) expect(await h.api('POST', path, { ...h.request, intakeId })).toMatchObject({ status: 409, body: { error: 'intake_plan_source' } });
     }
+    // GET read, review and diff routes refuse a plan's intake id too, before
+    // touching storage (no dangling receipt 500 after a preview is reclaimed).
+    for (const intakeId of ids) {
+      const encoded = encodeURIComponent(intakeId);
+      for (const path of [
+        `/api/intake/${encoded}/requests/rid?${query(h.repo)}`,
+        `/api/intake/${encoded}/review?${query(h.repo)}`,
+        `/api/intake/${encoded}/diff?${query(h.repo)}&from=r1&to=r2`,
+      ]) {
+        expect(await h.api('GET', path)).toMatchObject({ status: 409, body: { error: 'intake_plan_source' } });
+      }
+    }
     // Another intake id still goes through.
     expect((await h.api('POST', '/api/intake/preview', h.request)).status).toBe(200);
     expect(h.ledger.listPipelineEntries()).toEqual([]);

@@ -195,7 +195,7 @@ export class IntakeService {
     return previewRequestDirectory({ dataDir: this.options.dataDir, repoPath, intakeId, requestId });
   }
   holdPreview(folder: string): () => void { return holdPreviewRequest(folder); }
-  markPreviewRefused(folder: string): void { markPreviewRequestRefused(folder); }
+  markPreviewRefused(folder: string): boolean { return markPreviewRequestRefused(folder); }
 
   private async previewCaptured(
     value: unknown,

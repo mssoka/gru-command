@@ -1998,6 +1998,7 @@ async function main(): Promise<number> {
     repoPath: live.repoPath,
     busy: () => plannerBusy(),
     notify: (row) => { notifications.post({ id: row.id, kind: 'plan-build-approved', routing: 'fyi', severity: 'info', title: row.title }); },
+    log: (level, msg, fields) => logger.log(level, msg, fields),
     newRepo,
     // GC merges by itself only where the repository's own line says
     // "reviewed" and it has not stopped there (#712): as its board row says.

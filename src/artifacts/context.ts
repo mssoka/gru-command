@@ -601,16 +601,23 @@ export function previewRequestInUse(folder: string): boolean {
 }
 
 /** Mark a press refused once its preview request namespace exists; the disk
- * lifecycle removes the folder and this marker together. */
-export function markPreviewRefused(folder: string): void {
+ * lifecycle removes the folder and this marker together. Returns false when
+ * no request namespace was ever created (nothing to reclaim), and throws on
+ * an unsafe or unwritable namespace instead of hiding the outcome. */
+export function markPreviewRefused(folder: string): boolean {
   const marker = previewRefusedMarker(folder);
-  const parent = maybeStat(dirname(marker));
-  if (parent === null || !parent.isDirectory() || parent.isSymbolicLink()) return;
+  const parentPath = dirname(marker);
+  const parent = maybeStat(parentPath);
+  if (parent === null) return false;
+  if (!parent.isDirectory() || parent.isSymbolicLink()) {
+    throw new ArtifactContextError(`preview refusal marker requires a real requests directory without symlinks: ${parentPath}`);
+  }
   try {
     writeFileSync(marker, '', { mode: 0o600, flag: 'wx' });
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
   }
+  return true;
 }
 export function previewRequestRefused(folder: string): boolean {
   const info = maybeStat(previewRefusedMarker(folder));

@@ -138,6 +138,12 @@ export interface PipelineReconcileReport {
   readonly requeued: number;
 }
 
+/** A terminal prerequisite is weighed only as a row (state, job id): its
+ * own prerequisites no longer take part in any evaluation or cycle walk. */
+function weighsPrerequisites(entry: PipelineEntryRecord): boolean {
+  return entry.state !== 'admitted' && entry.state !== 'failed' && entry.state !== 'cancelled';
+}
+
 const ADMISSION_HOLDER = 'silas-pipeline';
 const DEFAULT_MAX_ADMISSION_FAILURES = 3;
 const DEFAULT_RETRY_BACKOFF_MS = 5_000;
@@ -562,7 +568,7 @@ export class PipelineService {
       const entry = ledger.getPipelineEntry(id);
       if (entry === null) continue;
       found.set(id, entry);
-      next.push(...entry.prerequisites.map((prerequisite) => prerequisite.id));
+      if (weighsPrerequisites(entry)) next.push(...entry.prerequisites.map((prerequisite) => prerequisite.id));
     }
     this.includeScopeHolders(found);
     return [...found.values()].sort((left, right) => left.enqueueSeq - right.enqueueSeq);
@@ -590,6 +596,7 @@ export class PipelineService {
       const entry = this.opts.ledger.getPipelineEntry(id);
       if (entry === null) continue;
       if (!found.has(id)) found.set(id, entry);
+      if (!weighsPrerequisites(entry)) continue;
       for (const prerequisite of entry.prerequisites) {
         if (!found.has(prerequisite.id)) next.push(prerequisite.id);
       }

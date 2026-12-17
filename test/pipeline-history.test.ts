@@ -24,10 +24,16 @@ import { spyOnSql } from './helpers/sql-spy.js';
 
 /**
  * A reconsider pass weighs only the live queue, what its prerequisites reach
- * by id, and the entries that hold an exclusive scope (#727): it makes the
- * same decisions as the old full-queue pass over generated queues, and its
- * reads do not grow with the cancelled and finished entries of earlier
- * approvals.
+ * by id (stopping at terminal entries), and the current scope holders
+ * (#727): it makes the same decisions as the old full-queue pass over
+ * generated queues, and its reads do not grow with the cancelled and
+ * finished entries of earlier approvals.
+ *
+ * The parity reference mirrors the old full-queue pass over the generated
+ * queues. Its fixtures intentionally omit protected correction supersession,
+ * in-flight admissions (the service runs only after the fixture settles), and
+ * the interrupted-startup notification card (recovering fixtures carry a
+ * worker start); those paths are covered by dispatch-correction.test.ts.
  */
 
 const cleanupDirs: string[] = [];
@@ -283,7 +289,10 @@ function deferralCodeOf(reason: string): string {
 }
 
 /** The full-queue reconsider pass as it ran before #727, over the same
- * ledger writes and dispatch port. */
+ * ledger writes and dispatch port. The generated fixtures do not exercise
+ * protected correction supersession, in-flight admission skips or the
+ * interrupted-startup notification card; those paths keep their own tests in
+ * dispatch-correction.test.ts. */
 function oldFullQueuePass(
   ledger: LedgerApi,
   gate: (jobId: string) => BriefingReviewGateResult | null,
@@ -416,6 +425,10 @@ describe('the pipeline pass reads live work and scope holders, not queue history
       ledger.markPipelineAdmitted({ id: 'missing-job', jobId: 'missing-job' });
       db.handle.prepare("UPDATE pipeline_entries SET job_id = 'gone' WHERE id = 'missing-job'").run();
       expect(ledger.listPipelineScopeHolders().map((entry) => entry.id)).toEqual(['admitting', 'live-job']);
+      // The admission contract binds entry and job under one id so the
+      // indexed holder lookup cannot miss a live admitted holder.
+      expect(() => ledger.markPipelineAdmitted({ id: 'admitting', jobId: 'other-job' }))
+        .toThrow(/must use the entry id as the job id/u);
     } finally {
       db.close();
     }
@@ -508,7 +521,7 @@ describe('the pipeline pass reads live work and scope holders, not queue history
   });
 
   it('costs the same rows and statements in a pass after 5 earlier approvals as after 500', async () => {
-    const cost = async (approvals: number): Promise<{ readonly rows: number; readonly statements: number }> => {
+    const cost = async (approvals: number): Promise<{ readonly rows: number; readonly statements: number; readonly plan: readonly string[] }> => {
       const { db, ledger } = boot();
       try {
         const dbHandle = db.handle;
@@ -561,7 +574,13 @@ describe('the pipeline pass reads live work and scope holders, not queue history
           sql.clear();
           service.schedule();
           await service.whenIdle();
-          return { rows: counted.rows(), statements: sql.statements.length };
+          const holderSql = sql.statements.map((statement) => statement.sql)
+            .find((sqlText) => sqlText.includes('UNION ALL') && sqlText.includes('FROM pipeline_entries e'));
+          if (holderSql === undefined) throw new Error('the pass did not issue the scope-holder query');
+          const liveStatuses = JOB_STATUSES.filter((status) => !isJobTerminal(status));
+          const plan = (dbHandle.prepare(`EXPLAIN QUERY PLAN ${holderSql}`).all(...liveStatuses) as { readonly detail?: unknown }[])
+            .map((row) => String(row.detail ?? row));
+          return { rows: counted.rows(), statements: sql.statements.length, plan };
         } finally {
           counted.restore();
           sql.restore();
@@ -576,5 +595,72 @@ describe('the pipeline pass reads live work and scope holders, not queue history
     expect(few.rows).toBeGreaterThan(0);
     expect(few.statements).toBeGreaterThan(0);
     expect(many).toEqual(few);
+    // The plan touches no finished admitted row: admitting via the state
+    // index, admitted through live jobs' status index and the entry PK.
+    expect(few.plan.some((line) => /SEARCH e USING (?:COVERING )?INDEX idx_pipeline_entries_state/u.test(line))).toBe(true);
+    expect(few.plan.some((line) => /SEARCH j USING (?:COVERING )?INDEX idx_jobs_status/u.test(line))).toBe(true);
+    expect(few.plan.some((line) => /SEARCH e USING INDEX sqlite_autoindex_pipeline_entries_1/u.test(line))).toBe(true);
+    expect(few.plan.filter((line) => /\bSCAN\b/u.test(line))).toEqual([]);
+    expect(few.plan.some((line) => /TEMP B-TREE|MULTI-INDEX OR/u.test(line))).toBe(false);
+  });
+
+  it('stops prerequisite reads at a terminal entry, so a live entry waits on a long terminal chain without reading it', async () => {
+    const cost = async (chain: number): Promise<{ readonly rows: number; readonly statements: number; readonly reads: readonly string[] }> => {
+      const { db, ledger } = boot();
+      try {
+        const dbHandle = db.handle;
+        const now = '2026-01-01T00:00:00.000Z';
+        const insert = dbHandle.prepare(
+          `INSERT INTO pipeline_entries
+             (id, repo_path, repo, title, briefing, briefing_hash, priority, enqueue_seq, state,
+              hold_reason, prerequisites, exclusive_scopes, request_id, payload_hash, failure_count,
+              job_id, failure_reason, queued_at, updated_at)
+           VALUES (?, '/tmp/demo', 'demo', ?, 'brief', 'hash', 5, ?, 'cancelled', NULL, ?, '[]', ?, 'payload', 0, NULL, 'stop', ?, ?)`,
+        );
+        dbHandle.exec('BEGIN');
+        for (let index = 0; index < chain; index += 1) {
+          const id = `chain-${index}`;
+          const prerequisites = index === 0 ? [] : [{ id: `chain-${index - 1}`, milestone: 'merged' }];
+          insert.run(id, `Chain ${index}`, index + 1, JSON.stringify(prerequisites), `req-${id}`, now, now);
+        }
+        dbHandle.exec('COMMIT');
+        ledger.enqueuePipelineEntry({
+          id: 'live', repoPath: '/tmp/demo', title: 'Live', briefing: 'Live work',
+          prerequisites: [{ id: `chain-${chain - 1}`, milestone: 'merged' }],
+        });
+        const calls: string[] = [];
+        const service = new PipelineService({
+          ledger,
+          dispatch: makeDispatch(ledger, calls),
+          capacity: () => ({ capacity: 4, occupied: 4, available: 0, queued: 0 }),
+        });
+        const reads = vi.spyOn(ledger, 'getPipelineEntry');
+        const sql = spyOnSql();
+        const counted = rowsRead(dbHandle);
+        try {
+          sql.clear();
+          reads.mockClear();
+          service.schedule();
+          await service.whenIdle();
+          return {
+            rows: counted.rows(), statements: sql.statements.length,
+            reads: reads.mock.calls.map(([id]) => id),
+          };
+        } finally {
+          reads.mockRestore();
+          counted.restore();
+          sql.restore();
+          service.dispose();
+        }
+      } finally {
+        db.close();
+      }
+    };
+    const short = await cost(1);
+    const long = await cost(500);
+    expect(long.rows).toBe(short.rows);
+    expect(long.statements).toBe(short.statements);
+    expect(long.reads).toHaveLength(short.reads.length);
+    expect(new Set(long.reads)).toEqual(new Set(['chain-499']));
   });
 });

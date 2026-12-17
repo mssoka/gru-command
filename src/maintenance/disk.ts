@@ -1,9 +1,8 @@
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import type { Dirent } from 'node:fs';
-import { statfs as fsStatfs, lstat, readdir, readFile, rm, stat, unlink } from 'node:fs/promises';
+import { statfs as fsStatfs, lstat, readdir, readFile, realpath, rm, stat, unlink } from 'node:fs/promises';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { previewRefusedMarker, previewRequestInUse, previewRequestRefused } from '../artifacts/context.js';
 import { hashToken, tokenConfigured, tokenMatches } from '../auth.js';
 import type { ReclaimMode, WorktreesConfig } from '../config.js';
@@ -15,7 +14,7 @@ import { isJobTerminal, jobTerminalSince } from '../ledger/states.js';
 import type { LogLevel } from '../logger.js';
 import type { NotificationCenter } from '../notifications/center.js';
 import { onboardingProbesDir } from '../onboarding/proof.js';
-import { planIdOfIntakeId } from '../plans/build-slice.js';
+import { planIdOfIntakeId, planIntakeId } from '../plans/build-slice.js';
 import { oneLineErrorText } from '../property/error-text.js';
 import type { JobWorkerTurns } from '../runtime/pacing.js';
 import { normalizedManifestPath, processTableAsync, type ProcessTable, type WorktreeManager } from '../worktrees/manager.js';
@@ -904,7 +903,7 @@ export type ReclaimStep =
   | { readonly step: 'release'; readonly lane: string; readonly jobId: string; readonly bytes: number | null; readonly detail: string }
   | { readonly step: 'expire-reviews'; readonly jobId: string; readonly rounds: readonly string[]; readonly fallbackGates: readonly string[]; readonly bytes: number | null; readonly detail: string }
   | { readonly step: 'slim'; readonly lane: string; readonly jobId: string; readonly entries: readonly string[] | null; readonly bytes: number | null; readonly detail: string }
-  | { readonly step: 'reclaim-preview'; readonly planId: string; readonly intakeId: string; readonly requestId: string; readonly folder: string; readonly bytes: number | null; readonly detail: string };
+  | { readonly step: 'reclaim-preview'; readonly planId: string; readonly intakeId: string; readonly requestId: string; readonly projectKey: string; readonly folder: string; readonly bytes: number | null; readonly detail: string };
 
 /** What a step did. */
 export interface StepOutcome {
@@ -919,7 +918,7 @@ export interface DiskServiceOptions {
     'getJob' | 'getRound' | 'getWorktree' | 'listJobEventsByKinds' | 'openProviderWaitForJob' | 'appendCustomEvent' | 'listOpenNotificationsByKinds' |
     'resolveNotificationById' | 'resolveOwnerDecision' | 'withdrawOwnerProposal' | 'latestEventByPayloadField' | 'listEventsAfter' |
     'listChildWorkers' | 'coveringDecision' | 'listRounds' | 'hasUnsettledVerificationRun' |
-    'planExists' | 'hasPlanBuildApproval' | 'ledgerMentions'> & Parameters<typeof laneIsBusy>[0];
+    'planExists' | 'planRepoName' | 'hasPlanBuildApproval' | 'ledgerMentions'> & Parameters<typeof laneIsBusy>[0];
   readonly bus: EventBus;
   readonly notifications: Pick<NotificationCenter, 'post'>;
   readonly worktrees: Pick<WorktreeManager, 'listWorktrees' | 'isSlim' | 'release' | 'slim' | 'slimRecordRefusal'>;
@@ -966,7 +965,9 @@ interface PreviewCandidate {
   readonly planId: string;
   readonly intakeId: string;
   readonly requestId: string;
+  readonly projectKey: string;
   readonly folder: string;
+  readonly markerOnly: boolean;
 }
 
 /** What one pass reads once and shares across its steps. */
@@ -1407,13 +1408,25 @@ export class DiskService {
     }
   }
 
+  /** Forget remembered preview skips whose folders are no longer candidates. */
+  private prunePreviewSkips(folders: ReadonlySet<string>): void {
+    for (const key of [...this.skips.keys()]) {
+      if (!key.startsWith('reclaim-preview:')) continue;
+      const folder = key.slice('reclaim-preview:'.length);
+      if (!folders.has(folder)) this.skips.delete(key);
+    }
+    if (this.skips.size > 500) {
+      for (const key of [...this.skips.keys()].slice(0, this.skips.size - 500)) this.skips.delete(key);
+    }
+  }
+
   private async pass(trigger: string): Promise<void> {
     const ctx = this.passContext();
     this.prune(ctx);
     // No limit to hold, so nothing to measure: only `automatic` checks here.
     if (!this.limited) {
+      await this.reclaimPreviews(`housekeeping:${trigger}`, null, ctx);
       await this.releaseFinishedLanes(null, trigger, ctx);
-      await this.reclaimPreviews(trigger, null, ctx);
       return;
     }
     // An Accept carried out is this pass's work: no new card until one
@@ -1443,8 +1456,8 @@ export class DiskService {
     if (!over && !under) {
       this.conditionCleared();
       if (this.opts.mode === 'automatic') {
+        await this.reclaimPreviews(`housekeeping:${trigger}`, usage?.totalBytes ?? null, ctx);
         await this.releaseFinishedLanes(usage?.totalBytes ?? null, trigger, ctx);
-        await this.reclaimPreviews(trigger, usage?.totalBytes ?? null, ctx);
       }
       return;
     }
@@ -1665,6 +1678,10 @@ export class DiskService {
       const kind = skipReasonKind(outcome.reason ?? '');
       if (this.skips.get(key) === kind) return false;
       this.skips.set(key, kind);
+      if (this.skips.size > 500) {
+        const oldest = this.skips.keys().next().value;
+        if (oldest !== undefined) this.skips.delete(oldest);
+      }
     } else {
       this.skips.delete(key);
     }
@@ -1758,15 +1775,22 @@ export class DiskService {
       }
       if (step.step === 'reclaim-preview') {
         if (previewRequestInUse(step.folder)) return skip('a press is reading this preview folder now');
+        const ownership = await this.previewOwnership(step);
+        if (ownership !== null) return skip(ownership);
+        const marker = previewRefusedMarker(step.folder);
         let info: Awaited<ReturnType<typeof lstat>>;
         try {
           info = await lstat(step.folder);
         } catch (error) {
           if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
-            try { await unlink(previewRefusedMarker(step.folder)); } catch (unlinkError) {
-              if ((unlinkError as NodeJS.ErrnoException).code !== 'ENOENT') throw unlinkError;
-            }
-            return skip('the preview folder is gone');
+            const markerInfo = await lstat(marker).catch((markerError: NodeJS.ErrnoException) => {
+              if (markerError.code === 'ENOENT') return null;
+              throw markerError;
+            });
+            if (markerInfo === null) return skip('the preview folder is gone');
+            if (!markerInfo.isFile() || markerInfo.isSymbolicLink()) return skip('the refusal marker is not a regular file');
+            await unlink(marker);
+            return done(0);
           }
           throw error;
         }
@@ -1783,8 +1807,10 @@ export class DiskService {
         const before = (await this.usage(step.folder)).bytes;
         if (this.stopped) return skip('the service is stopping');
         if (previewRequestInUse(step.folder)) return skip('a press is reading this preview folder now');
+        const recheck = await this.previewOwnership(step);
+        if (recheck !== null) return skip(recheck);
         await rm(step.folder, { recursive: true, force: true });
-        try { await unlink(previewRefusedMarker(step.folder)); } catch (unlinkError) {
+        try { await unlink(marker); } catch (unlinkError) {
           if ((unlinkError as NodeJS.ErrnoException).code !== 'ENOENT') throw unlinkError;
         }
         const after = await this.usage(step.folder).then((walked) => walked.bytes).catch(() => 0);
@@ -1811,57 +1837,156 @@ export class DiskService {
   // Plan previews (#727)
   // ------------------------------------------------------------------
 
-  /** Plan approval preview request folders whose press recorded an approval
-   * or left a refusal marker, and that no press holds now. */
-  private async previewCandidates(): Promise<readonly PreviewCandidate[]> {
-    const projects = join(this.opts.paths.dataDir, 'projects');
-    let projectEntries: Dirent[];
-    try {
-      projectEntries = await readdir(projects, { withFileTypes: true });
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
+  private async realDirectory(path: string): Promise<boolean> {
+    const info = await lstat(path).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === 'ENOENT') return null;
       throw error;
+    });
+    return info !== null && info.isDirectory() && !info.isSymbolicLink();
+  }
+
+  /** Validate the intake tree and ownership of a preview request folder
+   * before listing or removing it: real ancestors without symlinks, the exact
+   * `<planId>.<approvalId>` intake name and request id, the context binding,
+   * and the plan's own canonical repository hash and name. */
+  private async previewOwnership(candidate: Pick<PreviewCandidate, 'planId' | 'intakeId' | 'requestId' | 'folder' | 'projectKey'>): Promise<string | null> {
+    const base = resolve(this.opts.paths.dataDir);
+    const folder = resolve(candidate.folder);
+    const rel = relative(base, folder);
+    if (rel === '' || isAbsolute(rel)) return 'the preview folder is outside the configured data directory';
+    const parts = rel.split(sep);
+    if (parts.length !== 7 || parts[0] !== 'projects' || parts[2] !== 'intakes' || parts[4] !== 'operational' || parts[5] !== 'requests') {
+      return 'the preview folder is not an intake operational request folder';
     }
+    if (parts[1] !== candidate.projectKey || parts[3] !== candidate.intakeId || parts[6] !== candidate.requestId) {
+      return 'the preview folder identity does not match its project, intake and request';
+    }
+    if (candidate.intakeId !== planIntakeId(candidate.planId, candidate.requestId)) return 'the preview intake id is not this plan approval';
+    const planRepo = this.opts.ledger.planRepoName(candidate.planId);
+    if (planRepo === null) return 'the preview plan has no managed repository';
+    let cursor = base;
+    for (const segment of ['projects', parts[1]!, 'intakes', parts[3]!, 'operational', 'requests']) {
+      cursor = join(cursor, segment);
+      const info = await lstat(cursor).catch((error: NodeJS.ErrnoException) => {
+        if (error.code === 'ENOENT') return null;
+        throw error;
+      });
+      if (info === null) return `the preview folder ancestor is missing: ${segment}`;
+      if (!info.isDirectory() || info.isSymbolicLink()) return `the preview folder ancestor is not a real directory: ${segment}`;
+    }
+    const bindingPath = join(base, 'projects', parts[1]!, 'intakes', parts[3]!, 'context.json');
+    const bindingInfo = await lstat(bindingPath).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === 'ENOENT') return null;
+      throw error;
+    });
+    if (bindingInfo === null) return 'the preview context binding is missing';
+    if (!bindingInfo.isFile() || bindingInfo.isSymbolicLink()) return 'the preview context binding is not a regular file';
+    let binding: Record<string, unknown>;
+    try {
+      const parsed: unknown = JSON.parse(await readFile(bindingPath, 'utf8'));
+      if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return 'the preview context binding is not an object';
+      binding = parsed as Record<string, unknown>;
+    } catch {
+      return 'the preview context binding is not valid JSON';
+    }
+    if (binding['schemaVersion'] !== 1 || binding['kind'] !== 'intake-preview' || binding['projectKey'] !== parts[1] ||
+        binding['intakeId'] !== parts[3] || typeof binding['repoPath'] !== 'string') {
+      return 'the preview context binding does not match its folder';
+    }
+    const repoPath = binding['repoPath'];
+    if (!isAbsolute(repoPath) || resolve(repoPath) !== repoPath) return 'the preview repository path is not canonical';
+    let real: string;
+    try { real = await realpath(repoPath); } catch { return 'the preview repository path cannot be resolved'; }
+    if (real !== repoPath) return 'the preview repository path is not canonical';
+    if (createHash('sha256').update(repoPath).digest('hex') !== parts[1]) return 'the preview project is not this repository';
+    if (basename(repoPath) !== planRepo) return 'the preview repository is not the plan repository';
+    return null;
+  }
+
+  /** Plan approval preview request folders whose press recorded an approval
+   * or left a refusal marker, and that no press holds now; stale `.refused`
+   * markers with no folder are candidates too. */
+  private async previewCandidates(): Promise<readonly PreviewCandidate[]> {
+    const base = resolve(this.opts.paths.dataDir);
+    const projects = join(base, 'projects');
+    if (!(await this.realDirectory(projects))) {
+      this.prunePreviewSkips(new Set());
+      return [];
+    }
+    const projectEntries = await readdir(projects, { withFileTypes: true });
     const candidates: PreviewCandidate[] = [];
     for (const project of projectEntries) {
       if (!project.isDirectory()) continue;
-      const intakes = join(projects, project.name, 'intakes');
-      let intakeEntries: Dirent[];
-      try { intakeEntries = await readdir(intakes, { withFileTypes: true }); } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
-        throw error;
-      }
+      const projectPath = join(projects, project.name);
+      if (!(await this.realDirectory(projectPath))) continue;
+      const intakes = join(projectPath, 'intakes');
+      if (!(await this.realDirectory(intakes))) continue;
+      const intakeEntries = await readdir(intakes, { withFileTypes: true });
       for (const intake of intakeEntries) {
         if (!intake.isDirectory()) continue;
+        const intakePath = join(intakes, intake.name);
+        if (!(await this.realDirectory(intakePath))) continue;
         const planId = planIdOfIntakeId(intake.name);
         if (!this.opts.ledger.planExists(planId)) continue;
-        const requestsRoot = join(intakes, intake.name, 'operational', 'requests');
-        let requests: Dirent[];
-        try { requests = await readdir(requestsRoot, { withFileTypes: true }); } catch (error) {
-          if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
-          throw error;
-        }
+        const operational = join(intakePath, 'operational');
+        if (!(await this.realDirectory(operational))) continue;
+        const requestsRoot = join(operational, 'requests');
+        if (!(await this.realDirectory(requestsRoot))) continue;
+        const requests = await readdir(requestsRoot, { withFileTypes: true });
+        const directories = new Set<string>();
+        const markers = new Map<string, string>();
         for (const request of requests) {
-          if (!request.isDirectory()) continue;
-          if (!/^[a-z0-9][a-z0-9._-]{0,127}$/u.test(request.name)) continue;
-          const folder = join(requestsRoot, request.name);
+          if (request.isDirectory() && /^[a-z0-9][a-z0-9._-]{0,127}$/u.test(request.name)) {
+            directories.add(request.name);
+            continue;
+          }
+          if (!request.isFile()) continue;
+          const marker = /^([a-z0-9][a-z0-9._-]{0,127})\.refused$/u.exec(request.name);
+          if (marker === null || marker[1] === undefined) continue;
+          const markerPath = join(requestsRoot, request.name);
+          const markerInfo = await lstat(markerPath).catch((error: NodeJS.ErrnoException) => {
+            if (error.code === 'ENOENT') return null;
+            throw error;
+          });
+          if (markerInfo !== null && markerInfo.isFile() && !markerInfo.isSymbolicLink()) markers.set(marker[1], request.name);
+        }
+        for (const requestId of [...directories].sort()) {
+          const folder = join(requestsRoot, requestId);
           if (previewRequestInUse(folder)) continue;
-          if (!this.opts.ledger.hasPlanBuildApproval(planId, request.name) && !previewRequestRefused(folder)) continue;
-          candidates.push({ planId, intakeId: intake.name, requestId: request.name, folder });
+          if (!this.opts.ledger.hasPlanBuildApproval(planId, requestId) && !previewRequestRefused(folder)) continue;
+          const candidate: PreviewCandidate = { planId, intakeId: intake.name, requestId, projectKey: project.name, folder, markerOnly: false };
+          if (await this.previewOwnership(candidate) !== null) continue;
+          candidates.push(candidate);
+        }
+        for (const requestId of [...markers.keys()].filter((id) => !directories.has(id)).sort()) {
+          const folder = join(requestsRoot, requestId);
+          if (previewRequestInUse(folder)) continue;
+          const candidate: PreviewCandidate = { planId, intakeId: intake.name, requestId, projectKey: project.name, folder, markerOnly: true };
+          if (await this.previewOwnership(candidate) !== null) continue;
+          candidates.push(candidate);
         }
       }
     }
+    candidates.sort((left, right) =>
+      left.planId.localeCompare(right.planId) ||
+      left.intakeId.localeCompare(right.intakeId) ||
+      left.requestId.localeCompare(right.requestId) ||
+      Number(left.markerOnly) - Number(right.markerOnly));
+    this.prunePreviewSkips(new Set(candidates.map((candidate) => candidate.folder)));
     return candidates;
   }
 
-  /** Steps for every settled plan preview folder, named in order. */
+  /** Steps for every settled plan preview folder, in sorted order. */
   private async previewSteps(estimate: boolean): Promise<readonly ReclaimStep[]> {
     const steps: ReclaimStep[] = [];
     for (const candidate of await this.previewCandidates()) {
-      const bytes = estimate ? (await this.usage(candidate.folder)).bytes : null;
+      const bytes = estimate && !candidate.markerOnly ? (await this.usage(candidate.folder)).bytes : null;
       steps.push({
-        step: 'reclaim-preview', ...candidate, bytes,
-        detail: `Delete the plan preview request folder of approval ${candidate.requestId} (${candidate.intakeId})`,
+        step: 'reclaim-preview', planId: candidate.planId, intakeId: candidate.intakeId,
+        requestId: candidate.requestId, projectKey: candidate.projectKey, folder: candidate.folder, bytes,
+        detail: candidate.markerOnly
+          ? `Delete the stale refusal marker of plan preview ${candidate.requestId} (${candidate.intakeId})`
+          : `Delete the plan preview request folder of approval ${candidate.requestId} (${candidate.intakeId})`,
       });
     }
     return steps;
@@ -1917,11 +2042,15 @@ export class DiskService {
     add(folder);
     add(relative(dataDir, folder));
     add(`intakes/${intakeId}/operational/requests/${requestId}`);
+    add(`operational/requests/${requestId}`);
+    add(`requests/${requestId}`);
     for (const file of files) {
       const inner = relative(folder, file);
       add(file);
       add(relative(dataDir, file));
       add(`intakes/${intakeId}/operational/requests/${requestId}/${inner}`);
+      add(`operational/requests/${requestId}/${inner}`);
+      add(`requests/${requestId}/${inner}`);
       try {
         add(createHash('sha256').update(await readFile(file)).digest('hex'));
       } catch (error) {
@@ -2188,7 +2317,11 @@ export class DiskService {
       free_bytes: reads.some((read) => read.space !== null) ? Math.min(...reads.flatMap((read) => (read.space === null ? [] : [read.space.freeBytes]))) : null,
       floor_bytes: this.floorBytes,
       below_floor: this.opts.floor.belowFloor(reads).length > 0,
-      steps,
+      steps: steps.map((step) => {
+        if (step.step !== 'reclaim-preview') return step;
+        const { folder: _folder, ...stored } = step;
+        return stored;
+      }),
     });
     this.opts.notifications.post(this.card(id, usage, reads, steps));
     this.opts.floor.setReclaimState('proposed');
@@ -2265,9 +2398,15 @@ export class DiskService {
     if (payload === null || !Array.isArray(payload['steps'])) return null;
     // What a recorded step does not list is not run: no review folder, no
     // reclaim entry.
-    const steps = (payload['steps'] as ReclaimStep[]).map((step): ReclaimStep => {
+    const steps = (payload['steps'] as (ReclaimStep | (Omit<Extract<ReclaimStep, { step: 'reclaim-preview' }>, 'folder'> & { readonly folder?: string }))[]).map((step): ReclaimStep => {
       if (step.step === 'expire-reviews') return { ...step, rounds: Array.isArray(step.rounds) ? step.rounds : [], fallbackGates: Array.isArray(step.fallbackGates) ? step.fallbackGates : [] };
       if (step.step === 'slim') return { ...step, entries: Array.isArray(step.entries) ? step.entries : [] };
+      if (step.step === 'reclaim-preview') {
+        const folder = typeof step.folder === 'string' && step.folder !== ''
+          ? step.folder
+          : join(resolve(this.opts.paths.dataDir), 'projects', String(step.projectKey ?? ''), 'intakes', step.intakeId, 'operational', 'requests', step.requestId);
+        return { ...step, folder };
+      }
       return step;
     });
     return { usageBytes: typeof payload['usage_bytes'] === 'number' ? payload['usage_bytes'] : Number.NaN, steps };

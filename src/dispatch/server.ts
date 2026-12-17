@@ -807,19 +807,22 @@ export function createDispatchServer(options: DispatchServerOptions): DispatchSe
         return true;
       }
       try {
+        // Each approval of a plan's build has the intake id
+        // `<planId>.<approvalId>`, and a plan's build is the owner's to
+        // approve on the Plan page (#693 phase 3): no intake route makes,
+        // refines, reads, diffs, decides or slices a request under a plan's id.
+        const refusePlanIntakeId = (intakeId: string): void => {
+          if (options.ledger.planExists(planIdOfIntakeId(intakeId))) {
+            throw new IntakeError('intake_plan_source', 'This intake id is a plan\'s: its build is the owner\'s to approve on the Plan page, never through intake\'s routes', 409);
+          }
+        };
         if (req.method === 'POST' && ['/api/intake/preview', '/api/intake/revision', '/api/intake/review', '/api/intake/reject', '/api/intake/approve', '/api/intake/slice', '/api/intake/slice/result'].includes(path)) {
           let body: Record<string, unknown>;
           try { body = await readBody(req, false); } catch (error) {
             const message = error instanceof Error ? error.message : String(error);
             throw new IntakeError('intake_invalid_request', message, message.includes('exceeds 512 KiB') ? 413 : 400);
           }
-          // Each approval of a plan's build has the intake id
-          // `<planId>.<approvalId>`, and a plan's build is the owner's to
-          // approve on the Plan page (#693 phase 3): no intake route makes,
-          // refines, decides or slices a request under a plan's id.
-          if (typeof body['intakeId'] === 'string' && options.ledger.planExists(planIdOfIntakeId(body['intakeId']))) {
-            throw new IntakeError('intake_plan_source', 'This intake id is a plan\'s: its build is the owner\'s to approve on the Plan page, never through intake\'s routes', 409);
-          }
+          if (typeof body['intakeId'] === 'string') refusePlanIntakeId(body['intakeId']);
           if (path === '/api/intake/preview' || path === '/api/intake/revision') {
             json(res, 200, await (path.endsWith('/preview') ? intake.preview(body) : intake.revise(body)) as unknown as Record<string, unknown>);
           } else if (path === '/api/intake/slice' || path === '/api/intake/slice/result') {
@@ -843,8 +846,10 @@ export function createDispatchServer(options: DispatchServerOptions): DispatchSe
           const params = new URL(req.url ?? '/', 'http://localhost').searchParams;
           for (const key of params.keys()) if (!['repoPath', 'token'].includes(key) || params.getAll(key).length !== 1) throw new IntakeError('intake_invalid_request', 'unsupported or duplicated review query parameter');
           if (!params.get('repoPath')) throw new IntakeError('intake_invalid_request', 'missing repoPath');
+          const reviewIntakeId = decodeURIComponent(reviewRead[1]!);
+          refusePlanIntakeId(reviewIntakeId);
           if (options.intakeApproval === undefined) throw new IntakeError('intake_approval_not_hosted', 'Explicit intake approval is not hosted on this service', 503);
-          json(res, 200, options.intakeApproval.read(params.get('repoPath')!, decodeURIComponent(reviewRead[1]!), params.get('token') ?? undefined) as unknown as Record<string, unknown>);
+          json(res, 200, options.intakeApproval.read(params.get('repoPath')!, reviewIntakeId, params.get('token') ?? undefined) as unknown as Record<string, unknown>);
           return true;
         }
         const read = /^\/api\/intake\/([^/]+)\/requests\/([^/]+)$/u.exec(path);
@@ -857,9 +862,11 @@ export function createDispatchServer(options: DispatchServerOptions): DispatchSe
             if (!keys.includes(key) || params.getAll(key).length !== 1) throw new IntakeError('intake_invalid_request', 'unsupported or duplicated intake query parameter');
           }
           for (const key of keys) if (!params.get(key)) throw new IntakeError('intake_invalid_request', `missing intake query parameter ${key}`);
+          const readIntakeId = read !== null ? decodeURIComponent(read[1]!) : decodeURIComponent(diff![1]!);
+          refusePlanIntakeId(readIntakeId);
           const result = read !== null
-            ? intake.read(params.get('repoPath')!, decodeURIComponent(read[1]!), decodeURIComponent(read[2]!))
-            : intake.diff(params.get('repoPath')!, decodeURIComponent(diff![1]!), params.get('from')!, params.get('to')!);
+            ? intake.read(params.get('repoPath')!, readIntakeId, decodeURIComponent(read[2]!))
+            : intake.diff(params.get('repoPath')!, readIntakeId, params.get('from')!, params.get('to')!);
           json(res, 200, result as unknown as Record<string, unknown>);
           return true;
         }

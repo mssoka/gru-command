@@ -76,14 +76,28 @@ function planEvents(h: Fixture): number {
   return h.ledger.listEvents({ limit: 1000 }).filter((event) => event.kind === 'plan.build-approved').length;
 }
 /** The queue as `approvals` earlier approvals leave it: three heists each,
- * one waiting on the next, replaced and cancelled since. */
+ * two admitted and finished with recorded jobs (admitted history), one
+ * replaced and cancelled since. */
 function history(h: Fixture, approvals: number): void {
   for (let index = 0; index < approvals; index += 1) {
     const ids = ['a', 'b', 'c'].map((part) => `old-${index}-${part}`);
     ids.forEach((id, at) => {
-      h.ledger.enqueuePipelineEntry({ id, repoPath: h.repoPath, title: `Earlier heist ${id}`, briefing: 'Work an earlier approval queued.', prerequisites: at === 0 ? [] : [{ id: ids[at - 1]!, milestone: 'merged' }] });
+      h.ledger.enqueuePipelineEntry({
+        id, repoPath: h.repoPath, title: `Earlier heist ${id}`, briefing: 'Work an earlier approval queued.',
+        prerequisites: at === 0 ? [] : [{ id: ids[at - 1]!, milestone: 'merged' }],
+        exclusiveScopes: ['history-scope'],
+      });
     });
-    for (const id of ids) h.ledger.cancelPipelineEntry({ id, reason: 'replaced by a newer approval' });
+    for (const id of [ids[0]!, ids[1]!]) {
+      const entry = h.ledger.getPipelineEntry(id)!;
+      h.ledger.claimPipelineEntry({ id, holder: 'history' });
+      h.ledger.addJob({ id, repo: REPO, title: entry.title, briefing: entry.briefing });
+      h.ledger.appendCustomEvent({ kind: 'job.minion-spawned', jobId: id, payload: {} });
+      h.ledger.markPipelineAdmitted({ id, jobId: id });
+      h.ledger.setJobStatus(id, 'working');
+      h.ledger.setJobStatus(id, 'done');
+    }
+    h.ledger.cancelPipelineEntry({ id: ids[2]!, reason: 'replaced by a newer approval' });
   }
 }
 /** The rows SQLite hands the ledger while `counting` is on, and those of
