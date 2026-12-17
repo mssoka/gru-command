@@ -269,6 +269,7 @@ import {
   parsePlanCreate,
   parsePlanMessage,
   parsePlanQuestions,
+  parseFindingSort,
   parseStarBody,
   PlanError,
   quotesWords,
@@ -282,8 +283,12 @@ import {
   selectMarks,
   selectMessages,
   selectNewestDeliveredOwnerMessageAt,
+  selectHelperEvents,
+  countHelperRunsStarted,
+  countFindingsGiven,
   selectNoteEvents,
   selectPlan,
+  selectPlansWithHelperRuns,
   selectPlannerReads,
   selectPlanSummaries,
   selectQuestion,
@@ -307,6 +312,7 @@ import {
   type PlanBuildApproval,
   type PlanBuildState,
   type PlanHandOver,
+  type PlanHelperRun,
   type PlanMark,
   type PlanMessage,
   type PlanNote,
@@ -320,6 +326,17 @@ import {
 } from './plans.js';
 import type { PlanBuildSource } from '../plans/build-slice.js';
 import { BlueprintDocumentError, echo, parseBlueprintDocument, type BlueprintDocument } from '../plans/blueprint-doc.js';
+import {
+  challengeReaders,
+  readPlanHelpers,
+  PLAN_FINDING_ID,
+  PLAN_HELPER_ID,
+  PLAN_STAKES_KEY,
+  type ChallengeReader,
+  type FindingDraft,
+  type HelperOutcome,
+  type HelperWait,
+} from '../plans/challenge.js';
 import {
   readPlanNotes,
   notePartChanged,
@@ -1607,6 +1624,7 @@ export class LedgerApi {
   private readonly log: (level: 'warn', msg: string, fields: Record<string, unknown>) => void;
   /** Unreadable note events already named in the log, once each. */
   private readonly loggedNoteEvents = new Set<number>();
+  private readonly loggedHelperEvents = new Set<number>();
 
   constructor(db: DatabaseSync, opts: { bus?: EventBus; log?: (level: 'warn', msg: string, fields: Record<string, unknown>) => void } = {}) {
     this.db = db;
@@ -14784,6 +14802,7 @@ export class LedgerApi {
     const blueprint = plan.blueprintRevision === 0 ? null : selectBlueprint(this.db, id, plan.blueprintRevision);
     const knew = blueprint?.format === 2 ? this.blueprintKnowledge(id, blueprint.revision) : null;
     const notes = this.readNotes(id);
+    const helpers = this.readHelpers(id);
     return {
       plan,
       blueprint,
@@ -14794,6 +14813,8 @@ export class LedgerApi {
       marks: selectMarks(this.db, id),
       notes: notes.notes,
       unreadableNotes: notes.unreadable,
+      helpers: helpers.runs,
+      unreadableHelpers: helpers.unreadable,
     };
   }
 
@@ -15382,7 +15403,7 @@ export class LedgerApi {
       touchPlan(this.db, id, now);
       this.appendEvent({ kind: 'plan.note.added', payload: { planId: id, note, at: now, from: 'owner', text, on } });
       // What the fold makes of the event, without folding the plan's notes again.
-      return { id: note, from: 'owner', text, on, status: 'draft', addedAt: now, sent: null, closing: null, earlier: [] };
+      return { id: note, from: 'owner', finding: null, text, on, status: 'draft', addedAt: now, sent: null, closing: null, earlier: [] };
     });
   }
 
@@ -15393,6 +15414,9 @@ export class LedgerApi {
       this.requireOpenPlan(id);
       const text = parseNoteChange(value);
       const note = inTray(this.requirePlanNote(id, noteId), 'changed');
+      if (note.finding !== null) {
+        throw new PlanError('note_from_challenge', `note ${note.id} is what a Challenge reader found, in their words: take it back, or add a note of your own`);
+      }
       if (note.text === text) return note;
       touchPlan(this.db, id, now);
       this.appendEvent({ kind: 'plan.note.changed', payload: { planId: id, note: note.id, at: now, text } });
@@ -15690,6 +15714,175 @@ export class LedgerApi {
     const note = isPlanNoteId(noteId) ? notes.find((candidate) => candidate.id === noteId) : undefined;
     if (note === undefined) throw new PlanError('note_not_found', `plan "${id}" has no note ${isPlanNoteId(noteId) ? `"${noteId}"` : 'by that id'}`);
     return note;
+  }
+
+  /**
+   * The owner asks readers to challenge the latest version (src/plans/challenge.ts):
+   * as many as the plan's stakes card says (`challengeReaders`). Only a plan
+   * still being planned, with a Blueprint document, and with no Challenge
+   * still reading (`helper_busy`). The run waits for its readers' review
+   * turns; GC's helper runner reads and records them.
+   */
+  startPlanChallenge(id: string, now = nowIso()): PlanHelperRun {
+    return this.transaction(() => {
+      const plan = this.requireOpenPlan(id);
+      if (this.currentPlanDocument(plan) === null) {
+        throw new PlanError('plan_invalid', plan.blueprintRevision === 0
+          ? 'this plan has no Blueprint yet: Challenge reads one'
+          : `version ${plan.blueprintRevision} of the Blueprint is phase 1's Markdown, which Challenge does not read`);
+      }
+      const runs = this.planHelpers(id);
+      const busy = runs.find((run) => run.kind === 'challenge' && run.running);
+      if (busy !== undefined) throw new PlanError('helper_busy', `Challenge ${busy.id} is still reading version ${busy.revision}: stop it, or wait for its findings`);
+      const stakes = selectQuestion(this.db, id, PLAN_STAKES_KEY);
+      const answer = stakes?.status === 'answered' ? stakes.answer : null;
+      const readers = challengeReaders(answer?.kind === 'option' ? answer.optionId : null);
+      const run = `H${countHelperRunsStarted(this.db, id) + 1}`;
+      this.appendEvent({ kind: 'plan.helper.started', payload: { planId: id, run, at: now, kind: 'challenge', revision: plan.blueprintRevision, readers } });
+      return this.requirePlanHelper(id, run);
+    });
+  }
+
+  /** A reader of a run has to wait: for a free place for its session, or
+   * for a review turn (`HelperWait`). Said once each time what it waits
+   * for changes. */
+  recordPlanHelperWaiting(id: string, runId: string, reader: ChallengeReader, waits: HelperWait, now = nowIso()): void {
+    this.transaction(() => {
+      this.requirePlan(id);
+      const run = this.requirePlanHelper(id, runId);
+      const found = run.readers.find((candidate) => candidate.reader === reader);
+      if (found?.state !== 'waiting') throw new PlanError('helper_ended', `the reader ${reader} of ${run.id} is ${found?.state ?? 'not in it'}, not waiting`);
+      if (found.waits === waits) return;
+      this.appendEvent({ kind: 'plan.helper.waiting', payload: { planId: id, run: run.id, at: now, reader, for: waits } });
+    });
+  }
+
+  /** A reader of a run has its place and its review turn, and is reading. */
+  recordPlanHelperReading(id: string, runId: string, reader: ChallengeReader, now = nowIso()): void {
+    this.transaction(() => {
+      this.requirePlan(id);
+      const run = this.requirePlanHelper(id, runId);
+      const state = run.readers.find((candidate) => candidate.reader === reader)?.state;
+      if (state !== 'waiting') throw new PlanError('helper_ended', `the reader ${reader} of ${run.id} is ${state ?? 'not in it'}, not waiting to read`);
+      this.appendEvent({ kind: 'plan.helper.reading', payload: { planId: id, run: run.id, at: now, reader } });
+    });
+  }
+
+  /**
+   * A reader ended: its outcome, what it found (numbered for the plan, from
+   * the findings it was ever given), and why when there is something to say.
+   * An archived plan still takes the end of a reader that was reading.
+   */
+  endPlanHelperReader(
+    id: string,
+    runId: string,
+    reader: ChallengeReader,
+    input: { readonly outcome: HelperOutcome; readonly detail: string | null; readonly findings: readonly FindingDraft[] },
+    now = nowIso(),
+  ): PlanHelperRun {
+    return this.transaction(() => {
+      this.requirePlan(id);
+      const runs = this.planHelpers(id);
+      const run = this.requirePlanHelper(id, runId, runs);
+      const state = run.readers.find((candidate) => candidate.reader === reader)?.state;
+      if (state !== 'waiting' && state !== 'reading') throw new PlanError('helper_ended', `the reader ${reader} of ${run.id} is ${state ?? 'not in it'} already`);
+      let next = countFindingsGiven(this.db, id);
+      const findings = input.findings.map((finding) => ({ id: `F${(next += 1)}`, weight: finding.weight, says: finding.says, on: finding.on }));
+      this.appendEvent({ kind: 'plan.helper.ended', payload: { planId: id, run: run.id, at: now, reader, outcome: input.outcome, detail: input.detail, findings } });
+      return this.requirePlanHelper(id, run.id);
+    });
+  }
+
+  /**
+   * GC started: a reader still waiting or reading when it stopped is ended
+   * as stopped, its run with it. Nothing starts again by itself; the owner
+   * asks again. Returns how many readers it ended.
+   */
+  closeUnfinishedPlanHelpers(now = nowIso()): number {
+    return this.transaction(() => {
+      let closed = 0;
+      for (const planId of selectPlansWithHelperRuns(this.db)) {
+        for (const run of this.planHelpers(planId)) {
+          for (const reader of run.readers) {
+            if (reader.endedAt !== null) continue;
+            const detail = reader.state === 'reading' ? 'GC restarted while they were reading' : 'GC restarted before they could start';
+            this.appendEvent({
+              kind: 'plan.helper.ended',
+              payload: { planId, run: run.id, at: now, reader: reader.reader, outcome: 'stopped', detail, findings: [] },
+            });
+            closed += 1;
+          }
+        }
+      }
+      return closed;
+    });
+  }
+
+  /**
+   * The owner sorts a finding (`{how}`). `note`: it goes into the tray as a
+   * note from the Challenge, on the latest version: on its words where they
+   * still show, on the part as a whole where only the part does, refused as
+   * `finding_part_gone` when the latest version has no such part. `dropped`:
+   * not a problem. A finding is sorted once (`finding_sorted`).
+   */
+  sortPlanFinding(id: string, findingId: string, value: unknown, now = nowIso()): { readonly run: PlanHelperRun; readonly note: PlanNote | null } {
+    return this.transaction(() => {
+      const plan = this.requireOpenPlan(id);
+      const how = parseFindingSort(value);
+      const runs = this.planHelpers(id);
+      const run = PLAN_FINDING_ID.test(findingId) ? runs.find((candidate) => candidate.findings.some((finding) => finding.id === findingId)) : undefined;
+      const finding = run?.findings.find((candidate) => candidate.id === findingId);
+      if (run === undefined || finding === undefined) throw new PlanError('finding_not_found', `plan "${id}" has no finding ${PLAN_FINDING_ID.test(findingId) ? `"${findingId}"` : 'by that id'}`);
+      if (finding.sorted !== null) {
+        throw new PlanError('finding_sorted', `finding ${finding.id} is sorted already: ${finding.sorted.how === 'note' ? `it is note ${finding.sorted.note ?? ''}` : 'it was not a problem'}`);
+      }
+      let note: string | null = null;
+      if (how === 'note') {
+        const document = this.currentPlanDocument(plan);
+        const where = notePartName(finding.on.part, finding.on.key);
+        const shown = document === null ? undefined : notePartText(document, finding.on.part, finding.on.key);
+        if (shown === undefined || shown === null) {
+          throw new PlanError('finding_part_gone', `version ${plan.blueprintRevision} of the Blueprint ${shown === null ? `has ${where} empty` : `no longer has ${where}`}: say it in the conversation, or call it not a problem`);
+        }
+        const times = finding.on.quote === null ? 0 : quoteStarts(shown, finding.on.quote).length;
+        const on = times === 0
+          ? { part: finding.on.part, key: finding.on.key, quote: null, occurrence: null, revision: plan.blueprintRevision }
+          : { ...finding.on, occurrence: Math.min(finding.on.occurrence ?? 1, times), revision: plan.blueprintRevision };
+        const notes = this.planNotes(id);
+        this.roomForANote(id, notes);
+        note = `N${countNotesAdded(this.db, id) + 1}`;
+        this.appendEvent({
+          kind: 'plan.note.added',
+          payload: { planId: id, note, at: now, from: 'challenge', finding: { run: run.id, id: finding.id, reader: finding.reader }, text: finding.says, on },
+        });
+      }
+      touchPlan(this.db, id, now);
+      this.appendEvent({ kind: 'plan.helper.sorted', payload: { planId: id, run: run.id, at: now, finding: finding.id, how, note } });
+      return { run: this.requirePlanHelper(id, run.id), note: note === null ? null : this.requirePlanNote(id, note) };
+    });
+  }
+
+  /** A plan's helper runs, folded from their events (src/plans/challenge.ts). */
+  private planHelpers(id: string): readonly PlanHelperRun[] {
+    return this.readHelpers(id).runs;
+  }
+
+  /** A plan's helper runs, and how many an event GC could not read cost:
+   * each such event is named in the log, once. */
+  private readHelpers(id: string): { readonly runs: readonly PlanHelperRun[]; readonly unreadable: number } {
+    const read = readPlanHelpers(selectHelperEvents(this.db, id));
+    for (const { seq, run, error } of read.unreadable) {
+      if (this.loggedHelperEvents.has(seq)) continue;
+      this.loggedHelperEvents.add(seq);
+      this.log('warn', 'plan helper event unreadable: its run is left out', { plan_id: id, seq, run, error: error.message });
+    }
+    return { runs: read.runs, unreadable: new Set(read.unreadable.map(({ seq, run }) => run ?? `#${seq}`)).size };
+  }
+
+  private requirePlanHelper(id: string, runId: string, runs = this.planHelpers(id)): PlanHelperRun {
+    const run = PLAN_HELPER_ID.test(runId) ? runs.find((candidate) => candidate.id === runId) : undefined;
+    if (run === undefined) throw new PlanError('helper_not_found', `plan "${id}" has no helper run ${PLAN_HELPER_ID.test(runId) ? `"${runId}"` : 'by that id'}`);
+    return run;
   }
 
   /** Refuses one more open note when the tray or the plan is full. */

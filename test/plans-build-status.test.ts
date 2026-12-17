@@ -127,6 +127,11 @@ async function fixture() {
       turnOf: () => ({ state: 'idle', partial: '' }),
       subscribe: () => () => {},
     },
+    helpers: {
+      challenge: () => { throw new Error('no challenge in this test'); },
+      stop: () => { throw new Error('no challenge in this test'); },
+      archived: () => {},
+    },
     build,
     status,
     streamPingMs: 60_000,

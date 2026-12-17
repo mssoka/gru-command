@@ -9,6 +9,7 @@ import {
   type PlanConversationJson,
   type PlanMessageAboutJson,
   type PlanMessageJson,
+  type PlanHelperRunJson,
   type PlanNoteJson,
   type PlanNoteOnJson,
   type PlanQuestionJson,
@@ -146,9 +147,9 @@ function harness(options: { path?: string | null; mountDeck?: PlanDeckMount; sto
       ],
       marks: [],
       notes: [],
-      unreadableNotes: 0,
+      unreadableNotes: 0, helpers: [], unreadableHelpers: 0,
     }],
-    [OTHER, { plan: summary(OTHER, 'Invoice export'), blueprint: null, questions: [], marks: [], notes: [], unreadableNotes: 0 }],
+    [OTHER, { plan: summary(OTHER, 'Invoice export'), blueprint: null, questions: [], marks: [], notes: [], unreadableNotes: 0, helpers: [], unreadableHelpers: 0 }],
   ]);
   const conversations = new Map<string, PlanMessageJson[]>([
     [PLAN, [msg(1, 'owner', 'A pantry app <b>for us</b>'), msg(2, 'planner', 'Got it. **Two** questions.'), msg(3, 'notice', 'Margo stopped before she finished.')]],
@@ -170,7 +171,7 @@ function harness(options: { path?: string | null; mountDeck?: PlanDeckMount; sto
     list: vi.fn(async () => [summary(PLAN, 'Pantry Pal', 2), summary(OTHER, 'Invoice export')]),
     create: vi.fn(async (input: { name: string; repo?: string | null }) => {
       const id = 'plan-0000000000c3';
-      views.set(id, { plan: { ...summary(id, input.name), repo: input.repo ?? null }, blueprint: null, questions: [], marks: [], notes: [], unreadableNotes: 0 });
+      views.set(id, { plan: { ...summary(id, input.name), repo: input.repo ?? null }, blueprint: null, questions: [], marks: [], notes: [], unreadableNotes: 0, helpers: [], unreadableHelpers: 0 });
       conversations.set(id, []);
       return views.get(id)!.plan;
     }),
@@ -223,7 +224,7 @@ function harness(options: { path?: string | null; mountDeck?: PlanDeckMount; sto
     // Notes record on the plan as the routes do; only sending starts a turn.
     addNote: vi.fn(async (planId: string, text: string, on: PlanNoteOnJson) => {
       const view = views.get(planId)!;
-      const note: PlanNoteJson = { id: `N${view.notes.length + 1}`, from: 'owner', text, on, status: 'draft', addedAt: 't', sent: null, closing: null, earlier: [] };
+      const note: PlanNoteJson = { id: `N${view.notes.length + 1}`, from: 'owner', finding: null, text, on, status: 'draft', addedAt: 't', sent: null, closing: null, earlier: [] };
       views.set(planId, { ...view, notes: [...view.notes, note] });
       return note;
     }),
@@ -1092,7 +1093,7 @@ describe('the page follows the plan shown, and only it', () => {
         }
         if (path.endsWith('/messages')) return json({ messages: [], turn: { state: 'idle', partial: '' }, owed: 0 });
         if (path === '/api/plans') return json({ plans: [summary(PLAN, 'Pantry Pal')] });
-        return json({ plan: summary(PLAN, 'Pantry Pal'), blueprint: null, questions: [], marks: [], notes: [], unreadableNotes: 0 });
+        return json({ plan: summary(PLAN, 'Pantry Pal'), blueprint: null, questions: [], marks: [], notes: [], unreadableNotes: 0, helpers: [], unreadableHelpers: 0 });
       }) as typeof fetch;
       const root = document.createElement('div');
       const pickerRoot = document.createElement('div');
@@ -1377,7 +1378,7 @@ describe('the deck on the Plan room page', () => {
     };
     const h = harness({ blueprintParts: { sections } });
     const note = (id: string, status: 'draft' | 'sent'): PlanNoteJson => ({
-      id, from: 'owner', text: 'Make it two lists.', on: { part: 'section', key: 'what', quote: null, occurrence: null, revision: 3 }, status, addedAt: 't',
+      id, from: 'owner', finding: null, text: 'Make it two lists.', on: { part: 'section', key: 'what', quote: null, occurrence: null, revision: 3 }, status, addedAt: 't',
       sent: status === 'sent' ? { at: 't', messageId: 1, revision: 3 } : null, closing: null, earlier: [],
     });
     const notes = async (planId: string, list: readonly PlanNoteJson[], status: 'planning' | 'archived' = 'planning'): Promise<void> => {
@@ -1392,9 +1393,9 @@ describe('the deck on the Plan room page', () => {
     expect(row().hidden).toBe(true);
     await notes(PLAN, [note('N1', 'draft'), note('N2', 'sent'), note('N3', 'draft')]);
     expect([row().hidden, row().textContent]).toEqual([false, '2 notes to send' + 'In Your notes, under the Blueprint']);
-    // Under the cards that wait, the deck's button with them; the count of cards is the cards' alone.
+    // Under the cards that wait, the deck's button with them; the count is of what stands under it: three cards and the notes.
     expect(side().slice(1, 5)).toEqual(['plan-pane__head', 'plan-waiting', 'plan-deck-open', 'plan-notes-waiting']);
-    expect(h.text('#plan-waiting-count')).toBe('3 for you');
+    expect(h.text('#plan-waiting-count')).toBe('4 for you');
     row().click();
     expect(showNotes).toHaveBeenCalledTimes(1);
     await notes(PLAN, [note('N1', 'draft'), note('N2', 'sent')]);
@@ -1408,7 +1409,39 @@ describe('the deck on the Plan room page', () => {
     await h.view.show(OTHER);
     expect(h.text('#plan-waiting')).toBe('Nothing is waiting on you.');
     await notes(OTHER, [note('N1', 'draft')]);
-    expect([h.text('#plan-waiting'), row().hidden, row().textContent]).toEqual(['', false, '1 note to send' + 'In Your notes, under the Blueprint']);
+    expect([h.text('#plan-waiting'), row().hidden, row().textContent, h.text('#plan-waiting-count')]).toEqual(['', false, '1 note to send' + 'In Your notes, under the Blueprint', '1 for you']);
+  });
+
+  it('says under Waiting on you how many of a Challenge\'s findings wait to be sorted, and leads to the card; sorted, or on an archived plan, it goes', async () => {
+    const h = harness();
+    const finding = (id: string, sorted: boolean): PlanHelperRunJson['findings'][number] => ({
+      id, reader: 'skeptic', weight: 'look', says: `Finding ${id}.`, on: { part: 'section', key: 'what', quote: null, occurrence: null },
+      sorted: sorted ? { how: 'dropped', note: null, at: 't' } : null,
+    });
+    const helpers = async (list: readonly PlanHelperRunJson['findings'][number][], status: 'planning' | 'archived' = 'planning'): Promise<void> => {
+      const view = h.views.get(PLAN)!;
+      h.views.set(PLAN, {
+        ...view, plan: { ...view.plan, status },
+        helpers: [{ id: 'H1', kind: 'challenge', revision: 3, startedAt: 't', readers: [{ reader: 'skeptic', state: 'done', waits: null, detail: null, endedAt: 't' }], findings: [...list], running: false }],
+      });
+      h.stream().onEvent({ type: 'plan' });
+      await h.settle();
+    };
+    const row = () => h.$<HTMLButtonElement>('#plan-challenge-waiting');
+    const side = () => [...h.$('#plan-side').children].filter((child) => !(child as HTMLElement).hidden).map((child) => child.id || child.className);
+    await h.view.start();
+    expect(row().hidden).toBe(true);
+    await helpers([finding('F1', true), finding('F2', false), finding('F3', false), finding('F4', false)]);
+    expect([row().hidden, row().textContent]).toEqual([false, 'Challenge · 3 to sort' + 'One at a time, over the Blueprint']);
+    expect(side().slice(1, 5)).toEqual(['plan-pane__head', 'plan-waiting', 'plan-deck-open', 'plan-challenge-waiting']);
+    // Three cards and the Challenge's row: the count is of the rows, not of the findings.
+    expect(h.text('#plan-waiting-count')).toBe('4 for you');
+    row().click();
+    expect((document.activeElement as HTMLElement | null)?.dataset['finding']).toBe('F2');
+    await helpers([finding('F1', true)]);
+    expect([row().hidden, h.text('#plan-waiting-count')]).toEqual([true, '3 for you']);
+    await helpers([finding('F1', false)], 'archived');
+    expect(row().hidden).toBe(true);
   });
 
   it('keeps a Blueprint part\'s elements while its plan is shown: the focus and what the owner typed survive a read the plan\'s stream asks for', async () => {

@@ -9,7 +9,7 @@ import { registerFatalExitHandlers, reportUnfinishedPredecessorShutdown, startSe
 import { Logger } from './logger.js';
 import { RuntimeRegistry, ledgerReviewOwnerCessation, serviceRegistryOptions } from './runtime/registry.js';
 import { thisProcessIdentity } from './runtime/review-host-exit.js';
-import { resolvePacingPolicy } from './runtime/pacing.js';
+import { compileRateLimitPatterns, resolvePacingPolicy } from './runtime/pacing.js';
 import { SessionStore } from './sessions/store.js';
 import { LedgerDb } from './ledger/db.js';
 import { LedgerMigrationCopyError, LedgerMigrationError } from './ledger/migration-copy.js';
@@ -78,6 +78,7 @@ import { GitLabRepoOverviewApi } from './repos/gitlab-overview.js';
 import { GhRepoOverviewApi } from './repos/overview.js';
 import { DefaultBranchCiWatch } from './repos/default-branch-ci.js';
 import { createManagedRepoOverviewTracker } from './repos/runtime.js';
+import { createPlanHelpers } from './plans/helpers.js';
 import { createPlanner } from './plans/planner.js';
 import { createPlanServer } from './plans/server.js';
 import { createBuildHandoff } from './plans/build-handoff.js';
@@ -2210,15 +2211,48 @@ async function main(): Promise<number> {
     log: (level, msg, fields) => logger.log(level, msg, fields),
   });
   plannerBusy = () => planner.busy();
+  // Challenge (#693 phase 4): readers on Margo's runtime and model, each an
+  // isolated read-only session as Perkins's specialists and Vector are,
+  // on review turns from the pacing gate. Only the owner starts one; a
+  // restart closes any left open. Margo's own session is exempt from the
+  // cap on sessions; her readers are not: each waits for a place, as
+  // Vector and Perkins's specialists do, and never holds a place while it
+  // waits for its turn, or a turn while it waits for a place.
+  const closedReaders = ledger.closeUnfinishedPlanHelpers();
+  if (closedReaders > 0) logger.log('info', 'challenge readers closed after a restart', { readers: closedReaders });
+  const planHelpers = createPlanHelpers({
+    ledger,
+    workspaceRoot: config.workspaceRoot,
+    emptyDir: join(config.dataDir, 'plans', 'challenge-empty'),
+    reservePlace: (signal) => registry.reserveResident(signal),
+    tryPlace: () => registry.tryReserveResident(),
+    spawnReader: async ({ policy, cwd, signal, place }) => {
+      const handle = await registry.spawnWithResident('margo', { cwd, signal, isolatedReview: policy }, place);
+      ledger.registerAgent({ id: handle.id, role: 'margo', label: 'challenge', sessionFile: handle.sessionFile, parentage: 'top-level' });
+      return handle;
+    },
+    disposeReader: (handle) => registry.disposeHandle(handle),
+    acquireTurn: (input) => pacing.gate.acquireReviewTurn(input),
+    limitPatterns: compileRateLimitPatterns(config.pacing),
+    log: (level, msg, fields) => logger.log(level, msg, fields),
+  });
   const planServer = createPlanServer({
     config,
     ledger,
     planner,
+    helpers: planHelpers,
     build: buildHandoff,
     status: buildStatus,
     log: (level, msg, fields) => logger.log(level, msg, fields),
   });
-  state.planRoom = { dispose: () => { planServer.dispose(); planner.dispose(); buildStatus.dispose(); } };
+  state.planRoom = {
+    dispose: () => {
+      planServer.dispose();
+      planner.dispose();
+      buildStatus.dispose();
+      void planHelpers.dispose().catch((error: unknown) => logger.log('error', 'challenge readers shutdown failed', { error: String(error) }));
+    },
+  };
   // PR media (owner rulings 2026-11-15, docs/PR-MEDIA.md): minions submit
   // captures of their lane's committed head; the board reads the bytes back
   // for the FOR YOU previews.

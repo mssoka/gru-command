@@ -147,11 +147,13 @@ describe('prune-stale-dist', () => {
     // dist/dispatch/low-risk.js, #702). Then merging code Perkins passed in
     // a "reviewed" repository: its classifier
     // (dist/dispatch/reviewed-change.js) and its stops, Undo and main-branch
-    // watch (dist/dispatch/reviewed-merge.js, #712).
+    // watch (dist/dispatch/reviewed-merge.js, #712). Then Challenge's runs
+    // and findings (dist/plans/challenge.js) and its readers
+    // (dist/plans/helpers.js, #693).
     expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.has('dist/dispatch/gitlab-delivered-pr.js')).toBe(true);
-    expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.size).toBe(5349);
+    expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.size).toBe(5351);
     expect(createHash('sha256').update(`${[...PUBLIC_REVIEW_EXECUTABLE_PATHS].sort().join('\n')}\n`).digest('hex'))
-      .toBe('2d93eccbc07e70969292aefdaf5b623baf65dfb6344dd0b020834982c5fe6485');
+      .toBe('b1a14041b2ccceb82c9037bb0637629faf50cdd2906ecc0856509f16a610cf85');
     const root = fixtureRoot();
     touch(root, 'src/worktrees/handoff.ts'); touch(root, 'dist/worktrees/handoff.js');
     touch(root, 'src/dispatch/gitlab-conflict.ts'); touch(root, 'dist/dispatch/gitlab-conflict.js');

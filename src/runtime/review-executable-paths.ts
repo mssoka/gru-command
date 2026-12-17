@@ -2597,6 +2597,8 @@ export const PUBLIC_REVIEW_EXECUTABLE_PATHS: ReadonlySet<string> = new Set([
   "dist/plans/build-status-reader.js",
   "dist/plans/build-status-types.js",
   "dist/plans/build-status.js",
+  "dist/plans/challenge.js",
+  "dist/plans/helpers.js",
   "dist/plans/notes.js",
   "dist/plans/planner.js",
   "dist/plans/server.js",
