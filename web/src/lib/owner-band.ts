@@ -398,3 +398,17 @@ export function safePrUrl(url: string): string | null {
     return null;
   }
 }
+
+/** Question-card links follow the same https-only rule as ownerPrs, plus no
+ * credentials and no alternate port (mirrors isHttpsUrlOrNull). A payload
+ * that breaks it renders no link. */
+export function safeOwnerLinkUrl(url: string): string | null {
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === 'https:' && parsed.username === '' && parsed.password === '' && parsed.port === ''
+      ? url
+      : null;
+  } catch {
+    return null;
+  }
+}

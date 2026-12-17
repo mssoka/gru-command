@@ -632,14 +632,15 @@ function defaultSampleSnapshot(): unknown {
       { id: 'mock-n2', ts: new Date(Date.now() - 120_000).toISOString(), kind: 'round.verdict', routing: 'fyi', severity: 'info', title: 'Round r1 verdict', detail: 'approved', agentId: null, shownAt: new Date().toISOString(), ackedAt: new Date().toISOString(), resolvedAt: null, resolvedBy: null },
       // A typed owner decision rings the FOR YOU band / bell: the shipped
       // decision card (question, recommendation, options with consequences,
-      // Details evidence) and a recorded choice — never a generic Ack.
+      // Details evidence) and a recorded choice — never a generic Ack. This
+      // merge question carries the optional OPEN PR action (#691).
       {
         id: 'mock-n3',
         ts: new Date(Date.now() - 240_000).toISOString(),
         kind: 'gru.owner-escalation',
         routing: 'needs-owner',
         severity: 'error',
-        title: 'Approve the payment retry fix?',
+        title: 'Merge the payment retry fix?',
         detail: 'The fix changes the shared retry path; full evidence is retained behind Details.',
         agentId: null,
         shownAt: new Date().toISOString(),
@@ -647,16 +648,17 @@ function defaultSampleSnapshot(): unknown {
         resolvedAt: null,
         resolvedBy: null,
         decision: {
-          question: 'Approve the payment retry fix and re-arm the lane?',
-          context: 'The retry loop fix is ready but touches a shared payment path.',
-          recommendation: 'Approve it; keep the unrelated ledger work separate.',
+          question: 'Merge the payment retry fix pull request?',
+          context: 'The retry loop fix is ready; merging it on the provider page stays your call.',
+          recommendation: 'Merge the pull request; keep the unrelated ledger work separate.',
           recommendedOption: 'approve',
-          reservedClass: 'scope-design',
-          whyNotDelegable: 'It changes a shared, owner-visible payment behavior.',
+          reservedClass: 'merge',
+          whyNotDelegable: 'All merges remain owner-performed.',
           options: [
-            { id: 'approve', label: 'Approve the fix', consequence: 'Gru re-arms the lane and reports the outcome.' },
-            { id: 'keep', label: 'Keep the current approach', consequence: 'The lane stays parked; nothing is re-armed.' },
+            { id: 'approve', label: 'Merge the pull request', consequence: 'You merge it on the provider page; Gru records the answer and checks the outcome.' },
+            { id: 'keep', label: 'Keep it open for now', consequence: 'The pull request stays open; nothing is merged.' },
           ],
+          link: { url: 'https://example.invalid/pr/41', label: 'Open the payment retry pull request' },
           discussion: false,
         },
       },

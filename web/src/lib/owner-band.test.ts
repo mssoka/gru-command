@@ -21,6 +21,7 @@ import {
   ownerRows,
   ownerWindow,
   recommendedOptionId,
+  safeOwnerLinkUrl,
   safePrUrl,
 } from './owner-band.js';
 
@@ -309,6 +310,19 @@ describe('owner-notice guidance — honest scope per kind, never parsed prose', 
 
   it('an unregistered kind has no guidance at all — never a fabricated generic line', () => {
     expect(ownerNoticeGuidance('something.brand.new')).toBeNull();
+  });
+});
+
+describe('safeOwnerLinkUrl', () => {
+  it('keeps only https URLs with no credentials and no alternate port; everything else renders no link', () => {
+    expect(safeOwnerLinkUrl('https://github.com/x/y/pull/7')).toBe('https://github.com/x/y/pull/7');
+    expect(safeOwnerLinkUrl('http://github.com/x/y/pull/7')).toBeNull();
+    expect(safeOwnerLinkUrl('javascript:alert(1)')).toBeNull();
+    expect(safeOwnerLinkUrl('https://user:pass@github.com/x/y/pull/7')).toBeNull();
+    expect(safeOwnerLinkUrl('https://user@github.com/x/y/pull/7')).toBeNull();
+    expect(safeOwnerLinkUrl('https://github.com:8443/x/y/pull/7')).toBeNull();
+    expect(safeOwnerLinkUrl('https://')).toBeNull();
+    expect(safeOwnerLinkUrl('')).toBeNull();
   });
 });
 

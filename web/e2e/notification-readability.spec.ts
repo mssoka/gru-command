@@ -134,6 +134,7 @@ function decisionNotification(): NotificationView {
           consequence: 'The lane stays parked; no worker is re-armed and no merge is prepared.',
         },
       ],
+      link: { url: 'https://example.invalid/pr/256', label: 'Open the re-commission pull request' },
       discussion: false,
     },
     decidedAt: null,
@@ -1424,6 +1425,20 @@ test.describe('notification readability — fixed long-content fixtures', () => 
       const card = page.locator('#board-owner [data-notification-id="decision-1"]');
       await card.locator('.board-notification__details summary').click();
       await card.locator('.board-notification__question').click();
+      await page.context().route('https://example.invalid/**', (route) =>
+        route.fulfill({ status: 200, contentType: 'text/html', body: '<title>provider</title>provider page' }),
+      );
+      // #691: opening the provider page from the card records nothing — a
+      // link click is never a merge or a decision.
+      const providerLink = card.locator('a.board-notification__open');
+      await expect(providerLink).toHaveText('OPEN PR ↗');
+      await expect(providerLink).toHaveAttribute('href', 'https://example.invalid/pr/256');
+      await expect(providerLink).toHaveAttribute('target', '_blank');
+      await expect(providerLink).toHaveAttribute('rel', 'noopener noreferrer');
+      await providerLink.scrollIntoViewIfNeeded();
+      const [providerPage] = await Promise.all([page.waitForEvent('popup'), providerLink.click()]);
+      await expect(providerPage).toHaveURL('https://example.invalid/pr/256');
+      await providerPage.close();
       await page.locator('#theme-toggle').click();
       await page.locator('#theme-toggle').click();
       await clickBell(page);
@@ -1800,6 +1815,20 @@ test.describe('notification readability — fixed long-content fixtures', () => 
       decidedBy: 'web',
       decidedOption: 'approve',
     };
+    const mergeAsk: NotificationView = {
+      ...base,
+      id: 'merge-ask',
+      severity: 'info',
+      title: 'Merge the staging promotion pull request?',
+      decision: {
+        ...base.decision!,
+        reservedClass: 'merge',
+        question: 'Merge the staging promotion pull request into main?',
+        context: 'The staging promotion is ready; merging it on the provider page stays your call.',
+        recommendation: 'Merge the staging promotion pull request.',
+        link: { url: 'https://example.invalid/pr/601', label: 'Open the staging promotion pull request' },
+      },
+    };
     const ready = {
       id: 'owner-pr:job-ready',
       jobId: 'job-ready',
@@ -1811,12 +1840,13 @@ test.describe('notification readability — fixed long-content fixtures', () => 
     };
     const errorCard = '#board-owner [data-notification-id="error-ask"]';
     const answeredCard = '#board-owner [data-notification-id="answered-ask"]';
+    const mergeCard = '#board-owner [data-notification-id="merge-ask"]';
     const readyRow = '#board-owner .board-owner__row--pr';
     for (const theme of ['light', 'dark'] as const) {
       for (const width of [1280, 390] as const) {
         const page = await browser.newPage({ viewport: { width, height: 900 } });
         try {
-          const seed = await seedBoard(page, fixtureSnapshot({ notifications: [errorAsk, answeredAsk], ownerPrs: [ready], unackedNeedsOwner: 2 }));
+          const seed = await seedBoard(page, fixtureSnapshot({ notifications: [errorAsk, answeredAsk, mergeAsk], ownerPrs: [ready], unackedNeedsOwner: 3 }));
           await pairAndOpenBoard(page);
           if (theme === 'dark') {
             await page.locator('#theme-toggle').click();
@@ -1824,6 +1854,11 @@ test.describe('notification readability — fixed long-content fixtures', () => 
           }
           await expect(page.locator(errorCard)).toHaveClass(/board-notification--owner/);
           await expect(page.locator(errorCard)).toHaveClass(/board-notification--destructive/);
+          // #691: the merge question's OPEN PR action, and the answered card
+          // keeping its action on the face outside the folded recap.
+          await expect(page.locator(`${mergeCard} .board-notification__open`)).toHaveText('OPEN PR ↗');
+          await expect(page.locator(`${mergeCard} .board-notification__open`)).toHaveAttribute('href', 'https://example.invalid/pr/601');
+          await expect(page.locator(`${answeredCard} .board-notification__decided-action .board-notification__open`)).toHaveText('OPEN PR ↗');
           await page.locator(`${answeredCard} .board-notification__recap > summary`).click();
           await settled(page);
           expect(seed.pageErrors).toEqual([]);
@@ -1837,6 +1872,7 @@ test.describe('notification readability — fixed long-content fixtures', () => 
             [`${errorCard} .board-notification__why`, 'error question: why this needs you'],
             [`${errorCard} .board-notification__if-nothing`, 'error question: if you do nothing'],
             [`${errorCard} .board-notification__question`, 'error question: question'],
+            [`${errorCard} .board-notification__open`, 'error question: open link'],
             [`${errorCard} .board-notification__gru-bubble`, 'error question: Gru bubble'],
             [`${errorCard} .board-notification__option-button`, 'error question: choice button'],
             [`${errorCard} .board-notification__option-consequence`, 'error question: consequence'],
@@ -1847,6 +1883,9 @@ test.describe('notification readability — fixed long-content fixtures', () => 
             [`${answeredCard} .board-notification__recap > summary`, 'answered: recap summary'],
             [`${answeredCard} .board-notification__recap .board-notification__question`, 'answered: recap question'],
             [`${answeredCard} .board-notification__recap .board-notification__option-label`, 'answered: recap option'],
+            [`${answeredCard} .board-notification__decided-action .board-notification__open`, 'answered: open link'],
+            [`${mergeCard} .board-notification__question`, 'merge question: question'],
+            [`${mergeCard} .board-notification__open`, 'merge question: open link'],
             [`${readyRow} .board-owner__title`, 'ready row: title on the green strip'],
             [`${readyRow} .board-owner__ready`, 'ready row: ready chip'],
             [`${readyRow} .board-owner__checked`, 'ready row: checked label'],
@@ -1874,7 +1913,7 @@ test.describe('notification readability — fixed long-content fixtures', () => 
           // The cards clip (rounded strip), so a clipped line would still
           // report no scroll overflow: every painted descendant must END
           // inside its card.
-          for (const card of [errorCard, answeredCard, readyRow]) {
+          for (const card of [errorCard, answeredCard, mergeCard, readyRow]) {
             const overflow = await overflows(page, card);
             expect(overflow.scrollWidth, `${card} ${theme} @${width}`).toBeLessThanOrEqual(overflow.clientWidth + 1);
             const outside = await page.locator(card).evaluate((root) => {
@@ -1890,7 +1929,7 @@ test.describe('notification readability — fixed long-content fixtures', () => 
             expect(outside, `${card} ${theme} @${width}: lines outside the card`).toEqual([]);
           }
           expect(await bodyOverflow(page)).toBeLessThanOrEqual(0);
-          await captureViewport(page, `${theme}-${width}-owner-look`, `${theme} @${width}: error question, answered card and ready row`);
+          await captureViewport(page, `${theme}-${width}-owner-look`, `${theme} @${width}: error question, answered card, merge question and ready row`);
         } finally {
           await page.close();
         }

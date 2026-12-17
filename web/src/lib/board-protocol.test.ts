@@ -1215,6 +1215,32 @@ describe('owner decision view: the recommended option', () => {
       expect(isNotificationDecisionView({ ...decision, recommendedOption: bad }), JSON.stringify(bad)).toBe(false);
     }
   });
+
+  it('accepts an optional https-only decision link with a short plain label and refuses anything else', () => {
+    const link = { url: 'https://github.com/example/demo/pull/7', label: 'Open the payment pull request' };
+    expect(isNotificationDecisionView(decision)).toBe(true);
+    expect(isNotificationDecisionView({ ...decision, link })).toBe(true);
+    expect(isNotificationDecisionView({ ...decision, link: null })).toBe(true);
+    for (const bad of [
+      { ...link, url: 'http://github.com/example/demo/pull/7' },
+      { ...link, url: 'javascript:alert(1)' },
+      { ...link, url: 'https://user:pass@github.com/example/demo/pull/7' },
+      { ...link, url: 'https://github.com:8443/example/demo/pull/7' },
+      { ...link, url: null },
+      { ...link, label: '' },
+      { ...link, label: '   ' },
+      { ...link, label: 'Open\nPR' },
+      { ...link, label: 'Open\u0007PR' },
+      { ...link, label: 'x'.repeat(121) },
+      { ...link, label: 7 },
+      { url: link.url },
+      { label: link.label },
+      7,
+      'https://github.com/example/demo/pull/7',
+    ]) {
+      expect(isNotificationDecisionView({ ...decision, link: bad }), JSON.stringify(bad)).toBe(false);
+    }
+  });
 });
 
 describe('#712: merging code Perkins passed', () => {

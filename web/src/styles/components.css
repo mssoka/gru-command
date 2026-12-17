@@ -5346,6 +5346,33 @@ a.repo-row__name:hover {
   overflow-wrap: anywhere;
 }
 
+.board-notification__question-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px 12px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.board-notification__question-row .board-notification__question {
+  flex: 1 1 220px;
+  min-width: 0;
+}
+
+.board-notification__open {
+  flex: none;
+  justify-self: start;
+  font-size: 13px;
+  padding: 8px 16px;
+  border-radius: var(--radius-sm);
+}
+
+.board-notification__decided-action {
+  display: flex;
+  justify-content: flex-start;
+}
+
 .board-notification__recommendation,
 .board-notification__why,
 .board-notification__decided,
@@ -5761,6 +5788,7 @@ a.repo-row__name:hover {
 /* The lines under the body keep the strip's gutter. */
 .board-notification--owner > .board-notification__submission,
 .board-notification--owner > .board-notification__decided,
+.board-notification--owner > .board-notification__decided-action,
 .board-notification--owner > .board-notification__result,
 .board-notification--owner > .board-notification__recap,
 .board-notification--owner > .board-notification__details {
