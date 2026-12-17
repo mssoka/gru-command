@@ -110,6 +110,7 @@ import {
   messageMediaView, pictureKeyProblem, pinFigure, type OwnerMediaKind, type OwnerMediaType, type PictureMediaType, type PlanPicture, type StoredPlanMessageMedia,
 } from '../../src/plans/pictures.js';
 import { EXTREME_DRAWINGS, hostileDrawing, MOCK_CLIP_BASE64, MOCK_DRAWINGS, MOCK_STILL_BASE64 } from './plan-pictures.js';
+import { filmLabel, filmPictureDescription, filmPictures, parseFilmStart, type FilmKind, type PlanFilmRun } from '../../src/plans/film.js';
 
 const PREFIX = '/api/plans';
 const DELTA_MS = Number(process.env.GRU_MOCK_PLAN_DELTA_MS ?? 40);
@@ -121,6 +122,8 @@ const CHALLENGE_STOP_MS = Number(process.env.GRU_MOCK_CHALLENGE_STOP_MS ?? 600);
 const RESEARCH_MS = Number(process.env.GRU_MOCK_RESEARCH_MS ?? 700);
 const RESEARCH_GAP_MS = Number(process.env.GRU_MOCK_RESEARCH_GAP_MS ?? 450);
 const RESEARCH_STOP_MS = Number(process.env.GRU_MOCK_RESEARCH_STOP_MS ?? 600);
+const FILM_GAP_MS = Number(process.env.GRU_MOCK_FILM_MS ?? 400);
+const FILM_STOP_MS = Number(process.env.GRU_MOCK_FILM_STOP_MS ?? 600);
 const INITIAL_RESEARCH_SEARCH = process.env.GRU_MOCK_RESEARCH_SEARCH !== '0';
 const PING_MS = Number(process.env.GRU_MOCK_PLAN_PING_MS ?? 25_000);
 /** The mock manages no repository: a plan starts without one. */
@@ -144,6 +147,8 @@ interface MockPlan {
   unreadableHelpers?: number;
   /** Research runs, oldest first. */
   research: PlanResearchRun[];
+  /** Films GC's camera ran for Research answers, oldest first (#722). */
+  films: PlanFilmRun[];
   /** Research runs an event GC cannot read left out: only an example sets it. */
   unreadableResearch?: number;
   questions: PlanQuestionJson[];
@@ -295,6 +300,13 @@ let researchHold: { readonly promise: Promise<void>; readonly release: () => voi
 let researchSearch = INITIAL_RESEARCH_SEARCH;
 /** How the next Research ends. */
 let nextResearchEnd: 'found' | 'nothing' | 'little' | 'limit' | 'fail' = 'found';
+/** While set, a film keeps filming until it is released. */
+let filmHold: { readonly promise: Promise<void>; readonly release: () => void } | null = null;
+/** How the next film ends (a named failure, or done with pictures). */
+type MockFilmEnd = 'done' | 'time' | 'size' | 'pages' | 'step' | 'tool';
+let nextFilmEnd: MockFilmEnd = 'done';
+/** Films whose Stop has answered and whose end waits a moment. */
+const stoppingFilms = new Set<string>();
 /** The next new plan gets a stakes card answered for everyone. */
 let stakesNext = false;
 /** Steps asked for while no held reader waited, and the one that waits. */
@@ -1125,6 +1137,14 @@ const MOCK_RESEARCH_RESULT: ResearchResult = {
     { label: 'Keep one shared list, free', why: 'Matches what most apps offer a household.' },
     { label: 'Use a paid plan', why: 'Costs a few dollars a month for faster sync and more lists.' },
   ],
+  shotList: {
+    url: MOCK_RESEARCH_PAGES[0]!.url,
+    steps: [
+      { action: 'open' },
+      { action: 'scroll', direction: 'down', pixels: 600 },
+      { action: 'press', name: 'Shared list pricing' },
+    ],
+  },
 };
 
 function stillResearching(entry: MockPlan, runId: string): boolean {
@@ -1199,6 +1219,112 @@ async function stopResearchRun(entry: MockPlan, runId: string): Promise<void> {
   emit(entry, { type: 'plan' });
 }
 
+function stillFilming(entry: MockPlan, filmId: string): boolean {
+  return entry.films.some((film) => film.id === filmId && film.running);
+}
+
+function updateFilm(entry: MockPlan, filmId: string, change: (film: PlanFilmRun) => PlanFilmRun): PlanFilmRun | null {
+  let next: PlanFilmRun | null = null;
+  entry.films = entry.films.map((film) => {
+    if (film.id !== filmId) return film;
+    next = change(film);
+    return next;
+  });
+  return next;
+}
+
+const MOCK_FILM_END_DETAIL: Readonly<Record<Exclude<MockFilmEnd, 'done'>, string>> = {
+  time: 'it ran past 2 minutes',
+  size: 'the pictures would hold more than 50 MB',
+  pages: 'the page loaded more than 12 times',
+  step: 'shot "F1" step 2 (press link "Shared list pricing") failed at desktop: element not found',
+  tool: 'agent-browser is not installed on the Gru Command host',
+};
+
+/** One film runs in the mock: it waits, then stores two stills or one clip
+ * (or ends with the named failure the test chose). */
+async function readFilmRun(entry: MockPlan, filmId: string, end: MockFilmEnd): Promise<void> {
+  const mine = generation;
+  const key = `${entry.record.id}/${filmId}`;
+  await wait(FILM_GAP_MS);
+  if (mine !== generation || !stillFilming(entry, filmId) || stoppingFilms.has(key)) return;
+  if (filmHold !== null) await filmHold.promise;
+  if (mine !== generation || !stillFilming(entry, filmId) || stoppingFilms.has(key)) return;
+  if (end === 'done') {
+    const film = entry.films.find((candidate) => candidate.id === filmId)!;
+    const at = now();
+    const refs: string[] = [];
+    for (const spec of filmPictures(film.id, film.kind)) {
+      const bytes = Buffer.from(spec.kind === 'clip' ? MOCK_CLIP_BASE64 : MOCK_STILL_BASE64, 'base64');
+      const mediaType: PictureMediaType = spec.kind === 'clip' ? 'video/webm' : 'image/png';
+      const pictureKey = spec.key;
+      const version = nextPictureVersion(entry, pictureKey);
+      const title = filmLabel(film.site, at);
+      const description = filmPictureDescription({ url: film.url, at, kind: spec.kind, viewport: spec.viewport, local: film.local });
+      const picture: PlanPicture = {
+        key: pictureKey, version, kind: spec.kind, mediaType, title, description, reads: [], width: null, height: null,
+        bytes: bytes.length, addedAt: at, filmed: { film: film.id, url: film.url, site: film.site, at },
+      };
+      entry.pictures.push({ picture, drawing: null, raw: null, bytes });
+      refs.push(`${pictureKey}@${version}`);
+    }
+    updateFilm(entry, filmId, (filmRun) => ({ ...filmRun, state: 'done', detail: null, endedAt: at, pictures: refs, running: false }));
+  } else {
+    updateFilm(entry, filmId, (filmRun) => ({ ...filmRun, state: end, detail: MOCK_FILM_END_DETAIL[end], endedAt: now(), pictures: [], running: false }));
+  }
+  touch(entry);
+  emit(entry, { type: 'plan' });
+}
+
+/** GC's Stop for a film: answers at once, then the run ends stopped. */
+async function stopFilmRun(entry: MockPlan, filmId: string): Promise<void> {
+  const mine = generation;
+  const key = `${entry.record.id}/${filmId}`;
+  await wait(FILM_STOP_MS);
+  stoppingFilms.delete(key);
+  if (mine !== generation || !stillFilming(entry, filmId)) return;
+  updateFilm(entry, filmId, (film) => ({ ...film, state: 'stopped', detail: null, endedAt: now(), pictures: [], running: false }));
+  touch(entry);
+  emit(entry, { type: 'plan' });
+}
+
+/** The owner pressed Start for a Research answer's page (#722). */
+function filmStartRoute(entry: MockPlan, res: ServerResponse, runId: string, body: Record<string, unknown>): void {
+  planning(entry);
+  const parsed = parseFilmStart(body);
+  if (!parsed.ok) throw new Refusal(400, 'plan_invalid', `film ${parsed.problem}`);
+  const run = entry.research.find((candidate) => candidate.id === runId);
+  if (run === undefined) throw new Refusal(404, 'research_not_found', `plan "${entry.record.id}" has no Research "${runId}"`);
+  if (run.result === null) throw new Refusal(409, 'film_no_shot_list', `Research ${run.id} has no answer to film yet`);
+  const shotList = run.result.shotList;
+  if (shotList === undefined) throw new Refusal(409, 'film_no_shot_list', `Research ${run.id} proposed no shot list to film: research again, or leave the pictures out`);
+  if (entry.films.some((film) => film.running)) throw new Refusal(409, 'film_busy', 'GC is filming for this plan already: stop it, or wait for it to end');
+  const film: PlanFilmRun = {
+    id: `F${entry.films.length + 1}`, run: run.id, url: parsed.input.url, site: parsed.input.site, kind: parsed.input.kind as FilmKind,
+    steps: shotList.steps, local: parsed.input.local, state: 'filming', detail: null, startedAt: now(), endedAt: null, pictures: [], running: true,
+  };
+  entry.films.push(film);
+  touch(entry);
+  emit(entry, { type: 'plan' });
+  json(res, 202, { film });
+  const next = nextFilmEnd;
+  nextFilmEnd = 'done';
+  void readFilmRun(entry, film.id, next);
+}
+
+/** The owner pressed Stop for a film still going (#722). */
+function filmStopRoute(entry: MockPlan, res: ServerResponse, filmId: string, body: Record<string, unknown>): void {
+  planning(entry);
+  const extra = Object.keys(body)[0];
+  if (extra !== undefined) throw new Refusal(400, 'plan_invalid', `Stop takes no fields, and the body has "${extra}"`);
+  const film = entry.films.find((candidate) => candidate.id === filmId);
+  if (film === undefined) throw new Refusal(404, 'film_not_found', `plan "${entry.record.id}" has no film "${filmId}"`);
+  if (!film.running) throw new Refusal(409, 'film_ended', `film ${film.id} is not filming any more`);
+  stoppingFilms.add(`${entry.record.id}/${film.id}`);
+  json(res, 200, { film });
+  void stopFilmRun(entry, film.id);
+}
+
 /** Research's routes, as GC's: start (the question as it is, about a waiting
  * card, an assumption or words), stop, and sort a result into the tray or
  * away. */
@@ -1210,6 +1336,10 @@ function onlyKeys(raw: Record<string, unknown>, allowed: readonly string[], what
 function researchRoute(entry: MockPlan, res: ServerResponse, part: string, key: string | undefined, action: string | undefined, body: Record<string, unknown>): void {
   planning(entry);
   const latest = entry.blueprint;
+  if (part === 'research' && key !== undefined && action === 'film') {
+    filmStartRoute(entry, res, key, body);
+    return;
+  }
   if (part === 'helpers' && key !== undefined) {
     if (action !== 'stop') throw new Refusal(404, 'not_found', `no Research route "${action ?? ''}"`);
     const extra = Object.keys(body)[0];
@@ -1744,7 +1874,7 @@ async function handle(req: IncomingMessage, res: ServerResponse, url: URL): Prom
     const at = now();
     const id = `plan-${planSeq.toString(16).padStart(12, '0')}`;
     const record: PlanRecordJson = { id, name, repo: typeof repo === 'string' ? repo : null, status: 'planning', blueprintRevision: 0, createdAt: at, updatedAt: at };
-    plans.set(id, { record, blueprint: null, revisions: [], marks: [], notes: [], notesAdded: 0, helpers: [], research: [], pictures: [], ownerMedia: new Map(), spotSeq: new Map(), sentPictureOrder: new Map(), questions: [], messages: [], partial: '', turnRead: null, knew: {}, streams: new Set(), approvals: [], handed: new Map(), bases: new Map(), copyFor: null, handedBy: new Map(), conflicts: new Map(), conflictHeld: new Map(), waitingConflicts: [] });
+    plans.set(id, { record, blueprint: null, revisions: [], marks: [], notes: [], notesAdded: 0, helpers: [], research: [], films: [], pictures: [], ownerMedia: new Map(), spotSeq: new Map(), sentPictureOrder: new Map(), questions: [], messages: [], partial: '', turnRead: null, knew: {}, streams: new Set(), approvals: [], handed: new Map(), bases: new Map(), copyFor: null, handedBy: new Map(), conflicts: new Map(), conflictHeld: new Map(), waitingConflicts: [] });
     json(res, 201, { plan: record });
     return;
   }
@@ -1762,7 +1892,7 @@ async function handle(req: IncomingMessage, res: ServerResponse, url: URL): Prom
       unreadableResearch: entry.unreadableResearch ?? 0, researchSearch,
       pictures: entry.pictures.map((stored) => stored.picture),
     };
-    json(res, 200, reader === 'planner' ? base : { ...base, helpers: entry.helpers, research: entry.research });
+    json(res, 200, reader === 'planner' ? base : { ...base, helpers: entry.helpers, research: entry.research, ...(entry.films.length === 0 ? {} : { films: entry.films }) });
     return;
   }
   if (method === 'GET' && part === 'pictures' && key !== undefined && action !== undefined) {
@@ -1899,6 +2029,9 @@ async function handle(req: IncomingMessage, res: ServerResponse, url: URL): Prom
         ...candidate, state: 'stopped', detail: 'the plan was archived', queries: candidate.search ? ['shared list app pricing'] : [], endedAt: now(), running: false,
       }));
     }
+    for (const film of entry.films.filter((candidate) => candidate.running)) {
+      updateFilm(entry, film.id, (candidate) => ({ ...candidate, state: 'stopped', detail: 'the plan was archived', endedAt: now(), pictures: [], running: false }));
+    }
     for (const run of entry.helpers.filter((candidate) => candidate.running)) {
       for (const reader of run.readers) {
         if (reader.endedAt !== null) continue;
@@ -1930,6 +2063,10 @@ async function handle(req: IncomingMessage, res: ServerResponse, url: URL): Prom
   }
   if (part === 'research') {
     researchRoute(entry, res, part, key, action, body);
+    return;
+  }
+  if (part === 'films' && key !== undefined && action === 'stop') {
+    filmStopRoute(entry, res, key, body);
     return;
   }
   if (part === 'helpers' && key !== undefined && /^Q[0-9]{1,6}$/.test(key)) {
@@ -3443,6 +3580,39 @@ export function planControl(path: string, query: URLSearchParams = new URLSearch
     researchSearch = query.get('search') !== '0';
     return true;
   }
+  if (path === '/__plan-film-hold') {
+    let release: () => void = () => undefined;
+    const promise = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    filmHold = { promise, release };
+    return true;
+  }
+  if (path === '/__plan-film-release') {
+    filmHold?.release();
+    filmHold = null;
+    return true;
+  }
+  if (path === '/__plan-film-time') {
+    nextFilmEnd = 'time';
+    return true;
+  }
+  if (path === '/__plan-film-size') {
+    nextFilmEnd = 'size';
+    return true;
+  }
+  if (path === '/__plan-film-pages') {
+    nextFilmEnd = 'pages';
+    return true;
+  }
+  if (path === '/__plan-film-step') {
+    nextFilmEnd = 'step';
+    return true;
+  }
+  if (path === '/__plan-film-tool') {
+    nextFilmEnd = 'tool';
+    return true;
+  }
   if (path === '/__plan-research-restart') {
     for (const entry of plans.values()) {
       for (const run of entry.research.filter((candidate) => candidate.running)) {
@@ -3651,6 +3821,10 @@ export function resetPlans(): void {
   researchHold = null;
   researchSearch = INITIAL_RESEARCH_SEARCH;
   nextResearchEnd = 'found';
+  filmHold?.release();
+  filmHold = null;
+  nextFilmEnd = 'done';
+  stoppingFilms.clear();
   nextEnd = 'found';
   manyNext = false;
   waitsNext = null;

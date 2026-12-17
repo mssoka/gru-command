@@ -51,7 +51,7 @@ export type PlanRoomClient = Pick<
   | 'list' | 'create' | 'view' | 'answer' | 'park' | 'messages' | 'say' | 'sayAbout' | 'keep' | 'star' | 'revisions' | 'blueprint'
   | 'addNote' | 'changeNote' | 'withdrawNote' | 'sendNotes' | 'reopenNote'
   | 'challenge' | 'stopChallenge' | 'sortFinding'
-  | 'research' | 'stopResearch' | 'sortResearch'
+  | 'research' | 'stopResearch' | 'sortResearch' | 'film' | 'stopFilm'
   | 'retry' | 'repositories' | 'stream' | 'build' | 'approveBuild'
 > & Partial<Pick<PlanClient, 'checkRepository' | 'picture' | 'sayWithMedia' | 'mediaMessage'>>;
 
@@ -1661,6 +1661,7 @@ export class PlanRoomView {
       });
       this.research.update({
         plan: view.plan, blueprint, questions: view.questions, research: view.research, unreadableResearch: view.unreadableResearch,
+        films: view.films ?? [], unreadableFilms: view.unreadableFilms ?? 0, figure: this.figureFor(view.plan.id),
         researchSearch: view.researchSearch, notes: view.notes, actions: this.researchActions(view.plan.id),
       });
       if (this.build?.planId === view.plan.id && (this.build.newRepository?.creating ?? null) !== null) this.watchCreation(view.plan.id);
@@ -1697,6 +1698,8 @@ export class PlanRoomView {
       start: (question, about) => this.cardWrite(planId, () => this.client.research(planId, question, about)),
       stop: (run) => this.cardWrite(planId, () => this.client.stopResearch(planId, run)),
       sort: (run, how) => this.cardWrite(planId, () => this.client.sortResearch(planId, run, how)),
+      film: (run, url, kind) => this.cardWrite(planId, () => this.client.film(planId, run, url, kind)),
+      stopFilm: (film) => this.cardWrite(planId, () => this.client.stopFilm(planId, film)),
       showNotes: () => { if (planId === this.planId) this.blueprint.showNotes(); },
     };
   }
