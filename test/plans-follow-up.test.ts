@@ -310,6 +310,56 @@ describe('what changed, heist by heist', () => {
     ]);
   });
 
+  it('says a step whose requirements changed, and a difference in the section or answer pictures, even when the words stay', () => {
+    const h = fixture();
+    const planId = h.plan();
+    // A step's words stay the same while the requirements it builds change.
+    const v2 = h.write(planId, (doc) => {
+      const steps = (doc['flow'] as { steps: Record<string, unknown>[] }).steps;
+      steps.find((step) => step['id'] === 'save')!['requirements'] = ['R1', 'R3'];
+    });
+    const before = render(h.ledger.planBuildSource(planId, 1), 'shared-list');
+    const after = render(h.ledger.planBuildSource(planId, v2), 'shared-list');
+    expect(planEntryIdentity(before)).not.toBe(planEntryIdentity(after));
+    expect(planChanges(before, after)).toEqual([
+      { what: 'The step “It goes on the shared list” now builds', now: 'R1, R3', before: 'R1' },
+      { what: 'It now shares part of its work with “Barcode scanning”', now: '“It goes on the shared list”', before: null },
+      { what: 'It now shares part of its work with “Quick add”', now: '“It goes on the shared list”', before: null },
+    ]);
+    // A section's pictures are part of the slice too: added, then redrawn.
+    h.ledger.beginPlannerTurn(planId);
+    const writePicture = (at: number) => ({ file: `p-00000000-0000-4000-8000-${String(at).padStart(12, '0')}.png`, sha256: String(at).repeat(64) });
+    const picture = (description: string) => ({ kind: 'picture' as const, mediaType: 'image/png' as const, title: 'The list', description, reads: [], width: null, height: null, bytes: 10 });
+    h.ledger.addPlanPicture(planId, 'front', picture('A list on a phone.'), () => writePicture(1));
+    const v3 = h.write(planId, (doc) => { doc['pictures'] = { what: ['front'] }; });
+    const withPicture = render(h.ledger.planBuildSource(planId, v3), 'shared-list');
+    expect(planEntryIdentity(after)).not.toBe(planEntryIdentity(withPicture));
+    expect(planChanges(after, withPicture)).toEqual([
+      { what: 'The pictures on the Blueprint now say', now: 'what: The list (version 1): A list on a phone.', before: null },
+    ]);
+    h.ledger.addPlanPicture(planId, 'front', picture('A list on a phone, with pictures.'), () => writePicture(2));
+    const v4 = h.write(planId, (doc) => { doc['pictures'] = { what: ['front'] }; });
+    const redrawn = render(h.ledger.planBuildSource(planId, v4), 'shared-list');
+    expect(planChanges(withPicture, redrawn)).toEqual([
+      { what: 'The pictures on the Blueprint now say', now: 'what: The list (version 2): A list on a phone, with pictures.', before: 'what: The list (version 1): A list on a phone.' },
+    ]);
+    // An answer's pictures, compared as words.
+    const briefing = (pictures: readonly { readonly key: string; readonly version: number; readonly title: string; readonly description: string }[]): string => JSON.stringify({
+      heist: { id: 'shared-list', title: 'Shared list', goal: { text: 'g' }, acceptance: [{ text: 'v' }] },
+      plan: {
+        name: 'Pantry Pal', version: 1, requirements: [], architecture: null, steps: [],
+        decisions: [{ question: 'How should the list look?', answer: 'A list', note: null, pictures }],
+        sharedWith: [], waitsFor: [], blueprintFile: '.gru-command/plans/pantry.md',
+      },
+    });
+    expect(planChanges(
+      briefing([{ key: 'front', version: 1, title: 'The list', description: 'A list on a phone.' }]),
+      briefing([{ key: 'front', version: 1, title: 'The list', description: 'A list on a phone, with pictures.' }]),
+    )).toEqual([
+      { what: 'The pictures on the answer to “How should the list look?” now say', now: 'The list (version 1): A list on a phone, with pictures.', before: 'The list (version 1): A list on a phone.' },
+    ]);
+  });
+
   it('says an answer changed in its words, and only that the owner\'s note changed, never the note', () => {
     const h = fixture();
     const planId = h.plan();

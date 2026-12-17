@@ -511,8 +511,16 @@ function sliceChanges(before: BriefingParts, after: BriefingParts): readonly Pla
   changes.push(...listChanges(steps(before), steps(after), {
     changed: (title) => `The step “${title}” now says`, added: (title) => `A new step: “${title}”`, gone: (title) => `The step “${title}” is no longer part of it`,
   }));
+  // A step's words can stay the same while the requirements it builds change.
+  const stepRequirements = (parts: BriefingParts): ReadonlyMap<string, string> => new Map(parts.plan.steps.map((step) => [step.title, step.requirements.join(', ')]));
+  const requirementsBefore = stepRequirements(before);
+  for (const step of after.plan.steps) {
+    const was = requirementsBefore.get(step.title);
+    const now = step.requirements.join(', ');
+    if (was !== undefined && was !== now) changes.push({ what: `The step “${step.title}” now builds`, now: now === '' ? null : now, before: was === '' ? null : was });
+  }
   // Answers by question; an owner's note is never quoted, only that it changed.
-  type Answer = { readonly question: string; readonly answer: string; readonly note: string | null };
+  type Answer = { readonly question: string; readonly answer: string; readonly note: string | null; readonly pictures?: readonly PlanPictureWords[] };
   const answers = (parts: BriefingParts): ReadonlyMap<string, Answer> => new Map(parts.plan.decisions.flatMap((decision) => ('question' in decision ? [[decision.question, decision] as const] : [])));
   const was = answers(before);
   const now = answers(after);
@@ -522,6 +530,22 @@ function sliceChanges(before: BriefingParts, after: BriefingParts): readonly Pla
   for (const [question, answer] of now) {
     const earlier = was.get(question);
     if (earlier !== undefined && earlier.note !== answer.note) changes.push({ what: `The owner's note on the answer to “${question}” changed: read it in this plan`, now: null, before: null });
+  }
+  // Pictures the owner sees in the slice: a section's and an answer's.
+  const pictureText = (pictures: readonly PlanPictureWords[] | undefined): string =>
+    (pictures ?? []).map((picture) => `${picture.title} (version ${picture.version}): ${picture.description}`).join('; ');
+  const sectionPictures = (parts: BriefingParts): string =>
+    (parts.plan.pictures ?? []).map((picture) => `${picture.section}: ${picture.title} (version ${picture.version}): ${picture.description}`).join('; ');
+  const sectionBefore = sectionPictures(before);
+  const sectionAfter = sectionPictures(after);
+  if (sectionBefore !== sectionAfter) changes.push({ what: 'The pictures on the Blueprint now say', now: sectionAfter === '' ? null : sectionAfter, before: sectionBefore === '' ? null : sectionBefore });
+  for (const [question, answer] of now) {
+    const earlier = was.get(question);
+    const answerBefore = earlier === undefined ? '' : pictureText(earlier.pictures);
+    const answerAfter = pictureText(answer.pictures);
+    if (answerBefore !== answerAfter) {
+      changes.push({ what: `The pictures on the answer to “${question}” now say`, now: answerAfter === '' ? null : answerAfter, before: answerBefore === '' ? null : answerBefore });
+    }
   }
   const assumed = (parts: BriefingParts): ReadonlySet<string> => new Set(parts.plan.decisions.flatMap((decision) => ('assumed' in decision ? [decision.assumed] : [])));
   const assumedBefore = assumed(before);
