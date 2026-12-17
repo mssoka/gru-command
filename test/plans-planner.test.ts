@@ -1160,6 +1160,10 @@ describe('the planner\'s turn message', () => {
     const spaced = buildPlannerPrompt({ plan, ops: { baseUrl: 'http://[::1]:7665', configPath: "/srv/my gru/it's/config.toml" }, owed, recap: [], answered: [], questions: [] });
     expect(spaced).toContain(`".*/\\1/p' '/srv/my gru/it'\\''s/config.toml')\n`);
     expect(spaced).toContain('GC is at http://[::1]:7665. ');
+    // Asked from a heist's card in the waves view: the heist, by key.
+    const aboutHeist = [{ ...owed[0]!, questionKey: null, about: { kind: 'heist' as const, key: 'shared-list', intent: 'ask' as const, revision: 4 }, body: 'Why does it go first?' }];
+    expect(buildPlannerPrompt({ plan, ops: OPS, owed: aboutHeist, recap: [], answered: [], questions: [] })).toContain(
+      '\nThe owner asks about the heist "shared-list" of the build plan, as revision 4 of the Blueprint has it:\n> Why does it go first?');
   });
 
   it('reads the token from a config GC wrote, with the very command her turn message carries', () => {

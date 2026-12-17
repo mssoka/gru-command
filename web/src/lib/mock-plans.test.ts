@@ -1,6 +1,7 @@
 import { createServer, type Server } from 'node:http';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { parseBlueprintDocument, type BlueprintCardRef, type BlueprintDocument } from '../../../src/plans/blueprint-doc.js';
+import { BUILD_REFUSAL_WORDS } from '../../../src/plans/build-rules.js';
 import { PlanStreamParser, type PlanHelperRunJson, type PlanStreamEventJson } from './plan-client.js';
 
 /**
@@ -17,7 +18,7 @@ process.env['GRU_MOCK_PLAN_DELTA_MS'] = '1';
 process.env['GRU_MOCK_CHALLENGE_MS'] = '20';
 process.env['GRU_MOCK_CHALLENGE_GAP_MS'] = '20';
 process.env['GRU_MOCK_CHALLENGE_STOP_MS'] = '20';
-const { handlePlanRequest, listPlanSummaries, pausePlanTurn, planControl, resetPlans } = await import('../../mock/plans.js');
+const { MockBuildStateError, handlePlanRequest, listPlanSummaries, pausePlanTurn, planControl, resetPlans } = await import('../../mock/plans.js');
 
 let server: Server;
 let base = '';
@@ -25,9 +26,17 @@ let base = '';
 beforeAll(async () => {
   server = createServer((req, res) => {
     const url = new URL(req.url ?? '/', 'http://localhost');
-    if (req.method === 'POST' && planControl(url.pathname, url.searchParams)) {
-      req.resume();
-      res.end('{}');
+    try {
+      if (req.method === 'POST' && planControl(url.pathname, url.searchParams)) {
+        req.resume();
+        res.end('{}');
+        return;
+      }
+    } catch (error) {
+      // As the mock server answers it.
+      if (!(error instanceof MockBuildStateError)) throw error;
+      res.statusCode = 409;
+      res.end(JSON.stringify({ error: error.message }));
       return;
     }
     if (!handlePlanRequest(req, res, url, TOKEN)) {
@@ -221,9 +230,15 @@ describe('the mock planner (#693)', () => {
       await expect.poll(async () => (await call<Conversation>('GET', `/api/plans/${planId}/messages`)).turn.state, { timeout: 5_000 }).toBe('idle');
       return (await read()).blueprint.document;
     };
+    type Summary = { id: string; build: { total: number; started: boolean } | null };
+    const summary = async (): Promise<Summary['build'] | undefined> =>
+      (await call<{ plans: readonly Summary[] }>('GET', '/api/plans')).plans.find((plan) => plan.id === planId)?.build;
     const planId = await startPlan();
     expect((await turn('A household app.', 1)).build).toBeNull();
+    // The plans list says how its build goes, as GC does: null with no build plan.
+    expect(await summary()).toBeNull();
     const second = await turn('I agree with all of it.', 2);
+    expect(await summary()).toEqual({ total: 5, merged: 0, ready: 0, failed: 0, held: 0, started: false, unreadable: false, approvable: false });
     // Cards still wait: a draft, whatever the owner says.
     expect([second.shape, second.build?.heists.map((heist) => heist.key)]).toEqual(['drafting', ['shared-list', 'barcode-scanning', 'quick-add', 'live-updates', 'offline-ticks']]);
     for (const key of ['data-storage', 'sign-in']) await call('POST', `/api/plans/${planId}/questions/${key}/answer`, { answer: { kind: 'your-call' }, cardRevision: 1 });
@@ -232,6 +247,114 @@ describe('the mock planner (#693)', () => {
     expect(agreed.shape).toBe('agreed');
     const view = await read();
     expect(parseBlueprintDocument(agreed, { previous: null, cards: view.questions })).toEqual(agreed);
+    // Approved: started, on the plans list and so on the board.
+    await call('POST', '/__plan-build-repo?name=pantry-pal');
+    const build = await call<{ build: { revision: number; sha256: string } }>('GET', `/api/plans/${planId}/build`);
+    await call('POST', `/api/plans/${planId}/build/approve`, { surface: 'plan-room', revision: build.build.revision, sha256: build.build.sha256, selected: ['shared-list'], blueprintFile: true });
+    expect(await summary()).toMatchObject({ total: 5, started: true });
+    expect(listPlanSummaries().find((plan) => plan.id === planId)?.build).toMatchObject({ started: true });
+  });
+
+  it('approves as GC\'s route does: only from the Plan page, the body exact, each heist once, the copy once, and says how each heist stands after', async () => {
+    type Build = { revision: number; sha256: string; heists: readonly { key: string; handover: string }[]; blueprintFile: { path: string; current: boolean }; mergedBy: string; status?: { heists: readonly { words: string }[]; summary: { approvable: boolean } } };
+    const read = async (): Promise<Build> => (await call<{ build: Build }>('GET', `/api/plans/${planId}/build`)).build;
+    const approve = async (body: Record<string, unknown>): Promise<{ status: number; body: Record<string, unknown> }> => {
+      const response = await fetch(`${base}/api/plans/${planId}/build/approve`, {
+        method: 'POST', headers: { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' }, body: JSON.stringify(body),
+      });
+      return { status: response.status, body: (await response.json()) as Record<string, unknown> };
+    };
+    const turn = async (text: string): Promise<void> => {
+      await call('POST', `/api/plans/${planId}/messages`, { text });
+      await expect.poll(async () => (await call<Conversation>('GET', `/api/plans/${planId}/messages`)).turn.state, { timeout: 5_000 }).toBe('idle');
+    };
+    const planId = await startPlan();
+    await turn('A household app.');
+    await turn('Go on.');
+    for (const key of ['data-storage', 'sign-in']) await call('POST', `/api/plans/${planId}/questions/${key}/answer`, { answer: { kind: 'your-call' }, cardRevision: 1 });
+    await turn('Yes, I agree.');
+    await call('POST', '/__plan-build-repo?name=pantry-pal');
+    const first = await read();
+    expect([first.heists.map((heist) => heist.handover), first.blueprintFile]).toEqual([['new', 'new', 'new', 'new', 'new'], { path: '.gru-command/plans/pantry-pal-00000000.md', current: false }]);
+    const body = { surface: 'plan-room', revision: first.revision, sha256: first.sha256, selected: ['shared-list'], blueprintFile: true };
+    expect(await approve({ ...body, surface: undefined })).toMatchObject({ status: 403, body: { error: 'build_owner_only' } });
+    expect(await approve({ ...body, extra: 1 })).toMatchObject({ status: 400, body: { error: 'plan_invalid' } });
+    expect(await approve({ ...body, selected: ['quick-add'] })).toMatchObject({ status: 409, body: { error: 'build_selection', detail: 'Quick add waits on Shared list and Barcode scanning: tick Shared list and Barcode scanning too, or approve them first.' } });
+    // The route's words, and the copy among what it handed over.
+    expect(await approve(body)).toMatchObject({ status: 200, body: {
+      again: false,
+      handedOver: [
+        { key: 'plan.blueprint', title: 'Put the Blueprint in the repository', entryId: 'entry-blueprint-1', state: 'ready' },
+        { key: 'shared-list', title: 'Shared list', entryId: 'entry-shared-list-1', state: 'ready' },
+      ],
+      approval: { moved: [], cancelled: [] },
+      words: 'The build plan for Pantry Pal was approved. GC queued 1 heist: it can start now. A copy of the plan goes into the repository.',
+    } });
+    // Sent again: the same entries, nothing handed over twice.
+    expect(await approve(body)).toMatchObject({ status: 200, body: {
+      again: true,
+      handedOver: [{ key: 'plan.blueprint', entryId: 'entry-blueprint-1' }, { key: 'shared-list', entryId: 'entry-shared-list-1' }],
+      words: 'This approval of Pantry Pal went through already: nothing is handed over twice.',
+    } });
+    const after = await read();
+    expect([after.heists.map((heist) => heist.handover), after.blueprintFile.current]).toEqual([['handed-over', 'new', 'new', 'new', 'new'], true]);
+    // GC's words for each state, and "ready for you" only with something to approve.
+    expect([after.status?.heists[0]?.words, after.status?.summary.approvable, after.mergedBy]).toEqual(['Queued for the next free minion', true, 'owner']);
+    await call('POST', '/__plan-build-merged-by?who=gc');
+    expect((await read()).mergedBy).toBe('gc');
+    await call('POST', '/__plan-build-merged-by?who=owner');
+    expect(await approve({ ...body, selected: ['shared-list'], blueprintFile: false })).toMatchObject({ status: 409, body: { error: 'build_selection', detail: 'Shared list is already handed over as it reads in this version: untick it.' } });
+    expect(await approve({ ...body, selected: [] })).toMatchObject({ status: 409, body: { error: 'build_selection', detail: 'There is nothing to approve: every heist is handed over as it reads in this version, and the repository\'s copy is current.' } });
+    // A heist that stopped is handed over again, and what waits on its entry moves with it.
+    await call('POST', `/api/plans/${planId}/build/approve`, { ...body, selected: ['barcode-scanning', 'quick-add'], blueprintFile: false });
+    await call('POST', '/__plan-build-state?key=shared-list&state=failed');
+    expect((await read()).heists.find((heist) => heist.key === 'shared-list')).toMatchObject({ handover: 'failed', moves: ['quick-add'] });
+    expect(await approve({ ...body, selected: ['shared-list'], blueprintFile: false })).toMatchObject({ status: 200, body: { handedOver: [{ key: 'quick-add' }, { key: 'shared-list' }], approval: { moved: ['quick-add'], cancelled: ['quick-add'] } } });
+    // The same ticks again after one of them stopped: a new approval, handing it over again.
+    await call('POST', '/__plan-build-state?key=shared-list&state=failed');
+    expect(await approve({ ...body, selected: ['shared-list'], blueprintFile: false })).toMatchObject({ status: 200, body: { again: false, handedOver: [{ key: 'quick-add' }, { key: 'shared-list' }] } });
+    // A note sent while Margo's turn stopped waits for her: the view names
+    // it, and the approval is refused in the route's words.
+    const latest = (await call<{ blueprint: { revision: number } }>('GET', `/api/plans/${planId}`)).blueprint.revision;
+    await call('POST', `/api/plans/${planId}/notes`, { text: 'Scan the barcode twice?', on: { part: 'heist', key: 'quick-add', quote: null, revision: latest } });
+    await call('POST', '/__plan-turn-fail');
+    await call('POST', `/api/plans/${planId}/notes/send`, {});
+    await expect.poll(async () => (await call<Conversation>('GET', `/api/plans/${planId}/messages`)).turn.state, { timeout: 5_000 }).toBe('idle');
+    const waiting = (await read() as unknown as { notesWaiting: readonly { id: string; on: string }[] }).notesWaiting;
+    expect(waiting).toEqual([{ id: 'N1', on: 'the heist "quick-add" of the build plan' }]);
+    const stopped = await read();
+    expect(await approve({ ...body, revision: stopped.revision, sha256: stopped.sha256, selected: ['live-updates'], blueprintFile: false })).toEqual({ status: 409, body: {
+      error: 'build_not_ready', detail: BUILD_REFUSAL_WORDS.notesWaiting(waiting), notes: ['N1'],
+    } });
+  });
+
+  it('refuses a state no build can be in, saying why, so its pictures are ones a build can be in', async () => {
+    const planId = await startPlan();
+    const turn = async (text: string): Promise<void> => {
+      await call('POST', `/api/plans/${planId}/messages`, { text });
+      await expect.poll(async () => (await call<Conversation>('GET', `/api/plans/${planId}/messages`)).turn.state, { timeout: 5_000 }).toBe('idle');
+    };
+    await turn('A household app.');
+    await turn('Go on.');
+    for (const key of ['data-storage', 'sign-in']) await call('POST', `/api/plans/${planId}/questions/${key}/answer`, { answer: { kind: 'your-call' }, cardRevision: 1 });
+    await turn('Yes, I agree.');
+    await call('POST', '/__plan-build-repo?name=pantry-pal');
+    const { build } = await call<{ build: { revision: number; sha256: string } }>('GET', `/api/plans/${planId}/build`);
+    await call('POST', `/api/plans/${planId}/build/approve`, {
+      surface: 'plan-room', revision: build.revision, sha256: build.sha256, selected: ['shared-list', 'barcode-scanning', 'quick-add', 'live-updates', 'offline-ticks'], blueprintFile: true,
+    });
+    const state = async (key: string, to: string): Promise<{ status: number; error: string | undefined }> => {
+      const response = await fetch(`${base}/__plan-build-state?key=${key}&state=${to}`, { method: 'POST', headers: { authorization: `Bearer ${TOKEN}` } });
+      const text = await response.text();
+      return { status: response.status, error: text === '{}' ? undefined : (JSON.parse(text) as { error: string }).error };
+    };
+    expect(await state('quick-add', 'with-perkins')).toEqual({ status: 409, error: 'Quick add can\'t be with-perkins: it waits for Shared list and Barcode scanning, not merged yet' });
+    expect(await state('live-updates', 'merged')).toEqual({ status: 409, error: 'Live updates can\'t be merged: it waits for Shared list, not merged yet' });
+    expect(await state('quick-add', 'queued')).toEqual({ status: 409, error: 'Quick add can\'t be queued: it waits for Shared list and Barcode scanning, not merged yet' });
+    expect(await state('shared-list', 'merged')).toEqual({ status: 200, error: undefined });
+    expect(await state('live-updates', 'with-perkins')).toEqual({ status: 200, error: undefined });
+    expect(await state('live-updates', 'waiting')).toEqual({ status: 409, error: 'Live updates can\'t be waiting: all it waits for is merged' });
+    expect(await state('shared-list', 'failed')).toEqual({ status: 409, error: 'Shared list is merged: it stays merged' });
   });
 
   it('answers a message sent while she replies in a turn of its own, as the real planner does', async () => {
