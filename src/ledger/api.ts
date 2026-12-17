@@ -15134,6 +15134,25 @@ export class LedgerApi {
     return row === undefined ? null : planRepoFailedOf(JSON.parse(str(row.payload)) as unknown, str(row.ts));
   }
 
+  /** Each named plan's newest repository-creation failure, in one read:
+   * absent for a plan that has a repository or no failure. */
+  latestPlanRepoFailuresOf(ids: readonly string[]): ReadonlyMap<string, PlanRepoFailed> {
+    const wanted = new Set(ids);
+    const out = new Map<string, PlanRepoFailed>();
+    if (wanted.size === 0) return out;
+    const rows = this.db.prepare(
+      `SELECT e.ts, e.payload FROM events e
+       JOIN (SELECT MAX(seq) AS seq FROM events WHERE kind = 'plan.repo-failed'
+         GROUP BY json_extract(payload, '$.planId')) newest ON newest.seq = e.seq
+       JOIN plans p ON p.id = json_extract(e.payload, '$.planId') AND p.repo IS NULL`,
+    ).all() as Row[];
+    for (const row of rows) {
+      const failure = planRepoFailedOf(JSON.parse(str(row.payload)) as unknown, str(row.ts));
+      if (wanted.has(failure.planId)) out.set(failure.planId, failure);
+    }
+    return out;
+  }
+
   /** Record an approval of a plan's build with the hand-overs it leaves
    * (#693). It follows the newest approval (`after`), or it is refused: two
    * approvals never both build on the same one. The same approval again is

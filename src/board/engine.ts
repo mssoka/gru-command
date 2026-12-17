@@ -1002,6 +1002,7 @@ export class BoardEngine {
       const listed = this.ledger.listPlansInPlanning();
       const builds = this.planBuilds?.(listed) ?? null;
       jobs = builds?.jobs ?? jobs;
+      const repoFailures = this.ledger.latestPlanRepoFailuresOf(listed.map((plan) => plan.id));
       plans = listed.map((plan) => ({
         id: plan.id,
         name: plan.name,
@@ -1011,7 +1012,7 @@ export class BoardEngine {
         oldestWaitingAt: plan.oldestWaitingAt,
         updatedAt: plan.updatedAt,
         build: builds?.summaries.get(plan.id) ?? null,
-        repoFailure: repoFailureOf(this.ledger.latestPlanRepoFailure(plan.id)),
+        repoFailure: repoFailureOf(repoFailures.get(plan.id) ?? null),
       }));
     } catch (error) {
       if (!this.plansReadFailing) {

@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { delimiter, dirname, join } from 'node:path';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -253,6 +253,24 @@ describe('GC creates a plan\'s repository on the owner\'s approval', () => {
     expect(suggestRepoName('Pantry Pal')).toBe('pantry-pal');
     expect(suggestRepoName('Café — Crème brûlée!')).toBe('cafe-creme-brulee');
     expect(suggestRepoName('???')).toBe('new-project');
+  });
+
+  it('proves the stand-ins win without forbidding real CLIs in later PATH dirs', () => {
+    const box = sandbox();
+    const real = join(box.root, 'real-bin');
+    mkdirSync(real);
+    for (const cli of ['gh', 'glab']) {
+      const file = join(real, cli);
+      writeFileSync(file, '#!/bin/sh\nexit 0\n');
+      chmodSync(file, 0o755);
+    }
+    const path = box.host.env['PATH'] ?? '';
+    // A real gh/glab in a later system dir cannot shadow the stand-ins.
+    box.host.env['PATH'] = [path, real].join(delimiter);
+    expect(() => assertNoRealHost(box.host)).not.toThrow();
+    // One before the stand-ins can: the guard refuses it.
+    box.host.env['PATH'] = [real, path].join(delimiter);
+    expect(() => assertNoRealHost(box.host)).toThrow(/real gh/u);
   });
 
   it('says before the press, only reading, where it creates it and whether the name is free', async () => {

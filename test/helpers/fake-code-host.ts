@@ -110,16 +110,23 @@ export function fakeCodeHost(root: string, hosts: Record<string, FakeSite> = { '
   };
 }
 
-/** The guard: on this host's PATH, `gh` and `glab` are the stand-ins and
- * nothing else is; git may use the local transport only. */
+/** The guard: on this host's PATH, `gh` and `glab` are the stand-ins first,
+ * no entry before them can shadow them, and git may use the local transport
+ * only. Real CLIs in later system dirs are allowed: they never win. */
 export function assertNoRealHost(host: FakeCodeHost): void {
+  const entries = (host.env['PATH'] ?? '').split(delimiter);
+  const binIndex = entries.indexOf(host.bin);
+  if (binIndex === -1) throw new Error(`the stand-ins folder ${host.bin} is not on the test PATH`);
   for (const cli of ['gh', 'glab']) {
     const found = execFileSync('/bin/sh', ['-c', `command -v ${cli}`], { env: host.env, encoding: 'utf8' }).trim();
-    if (found !== join(host.bin, cli)) throw new Error(`a real ${cli} is reachable in the test environment: ${found}`);
-    for (const dir of (host.env['PATH'] ?? '').split(delimiter).filter((entry) => entry !== host.bin)) {
+    if (found !== join(host.bin, cli)) {
+      throw new Error(`the ${cli} stand-in must win on the test PATH: a real ${cli} or another file is first (${found || 'nothing'})`);
+    }
+    for (const dir of entries.slice(0, binIndex)) {
+      if (dir === '') continue;
       let present = true;
       try { accessSync(join(dir, cli), constants.X_OK); } catch { present = false; }
-      if (present) throw new Error(`a real ${cli} is on the test PATH, in ${dir}`);
+      if (present) throw new Error(`a real ${cli} is on the test PATH before the stand-ins, in ${dir}`);
     }
   }
   if (host.env['GIT_ALLOW_PROTOCOL'] !== 'file') throw new Error('git may leave the machine in this test environment');
