@@ -992,15 +992,16 @@ it takes longer, and the cap is 8 minutes. Readers run on Margo's runtime and mo
 or Pi), isolated as Perkins's specialists and Vector are, and take their
 turns from the pacing gate's review turns, so they wait behind the
 factory's limits like every reviewer. Margo's own session is exempt from
-the cap on sessions; her readers are not: each waits for a place, as
-Vector and Perkins's specialists do. A reader may read for 8 minutes.
-Nothing starts by itself: only the owner's Start does, and GC never
-starts a run again after a restart.
+the cap on sessions; her readers are not: each waits for a place for
+their session before a review turn, as Vector and Perkins's specialists
+do, and never holds either while waiting for the other. A reader may
+read for 8 minutes. Nothing starts by itself: only the owner's Start
+does, and GC never starts a run again after a restart.
 
 A reader starts in the plan's repository. A plan with none starts its
 readers in an empty folder, and so does a plan whose repository's folder
 is not in the workspace: that prompt says the folder is missing, never
-"no repository yet". What a reader needs (its folder, the version) is
+"no repository yet". What a reader needs (their folder, the version) is
 made ready before the run is recorded, so a start that fails there
 leaves no run behind; an error after the run is recorded ends its
 readers as `failed` ("GC could not start it: …"), and a new Challenge
@@ -1023,11 +1024,13 @@ most four findings (`src/plans/challenge.ts`, `checkFindings`), each
 with:
 
 - `weight`: `sink` ("could sink it", coral) or `look` ("worth a look");
-- `says`: its words, plain text, at most 600 characters, held to the rule
+- `says`: their words, plain text, at most 600 characters, held to the rule
   Margo's own text keeps: no invisible or text-direction character
   (named), no control character or line separator (U+2028, U+0085…),
-  soft hyphens taken out, something the owner can see. Each problem is
-  named, and the reader sends again;
+  soft hyphens taken out, something the owner can see (characters that
+  draw as nothing, the Hangul fillers and the blank Braille pattern
+  included, count as nothing). Each problem is named, and the reader
+  sends again;
 - `on`: the part of the version it read, as for a note (`part`, `key`), with
   `quote`, words of one line of that part as the page shows it (at most
   300 characters), and `occurrence`, or null quote for the part as a
@@ -1037,12 +1040,12 @@ GC checks each finding against the version the reader read and refuses
 the whole submission with every problem listed, so the reader can submit
 again. A reader that finds nothing submits an empty list.
 
-Before it sends anything, every reader is told to look for an answer in
-every part, in the assumptions and in what the owner decided before it
-says that something is missing (`CHALLENGE_CHECK_FIRST` in
+Before they send anything, every reader is told to look for an answer in
+every part, in the assumptions and in what the owner decided before they
+say that something is missing (`CHALLENGE_CHECK_FIRST` in
 `src/plans/helpers.ts`): a finding the plan already answers is the worst
-first impression a reader can give. When it thinks the plan's answer is
-wrong, it says so and quotes it. The mock's findings follow the same
+first impression a reader can give. When they think the plan's answer is
+wrong, they say so and quote it. The mock's findings follow the same
 rule: each is one a good reader could make on Pantry Pal.
 
 A Challenge that finds nothing says so plainly, by reader, and no more:
@@ -1050,11 +1053,11 @@ A Challenge that finds nothing says so plainly, by reader, and no more:
 reading did not earn.
 
 **How a run ends.** Each reader ends `done` (submitted), `stopped` (the
-owner pressed Stop, the plan was archived, or GC restarted while it
-read), `failed` (it ended
-without submitting, or its session failed), `limit` (a usage limit
-stopped it) or `timeout`. A reader that ended keeps its findings. The
-page says what a reader that did not finish ran into, in plain words: a
+owner pressed Stop, the plan was archived, or GC restarted or shut down
+before they finished), `failed` (they ended without submitting, or their
+session failed), `limit` (a usage limit stopped them) or `timeout`. A
+reader that ended keeps their findings. The page says what a reader that
+did not finish ran into, in plain words: a
 usage limit says when it resets, in the limit's own words, and that the
 owner can Challenge it again once it has ("The skeptic stopped at a
 usage limit (the limit resets in about two hours). Challenge it again
@@ -1064,12 +1067,18 @@ once the limit resets.").
 
 - **Challenge it** shows only on the latest version of a plan still being
   planned. It opens the ask: who reads, what they read, what it costs,
-  **Start** and **Not now**; Escape closes it as Not now does. While
-  readers read, a chip beside the title says who reads ("The skeptic is
-  reading", or "The skeptic waits for its turn behind Perkins's reviews"
-  until its turn comes) with **Stop**. Stop takes a moment, as readers
-  end their sessions: the button says "Stopping…" and is held until GC
-  records the run's end.
+  **Start** and **Not now**; Escape closes it as Not now does. With Start
+  the ask turns into the reading card in the pile's place: who reads,
+  what each looks for, where each is ("Reading", "Starting", "Waits for
+  a free place", "Waits for their turn", or "behind Perkins's reviews"
+  only when a review really is in front), with **Stop** on it; a chip
+  beside the title says the same of who reads. A reader waits for a free
+  place for their session before a review turn, never holding one while
+  waiting for the other, and is called reading with their time running
+  only once they have both; Stop, archiving the plan and GC shutting down
+  end a reader waiting there too. Stop takes a moment, as readers end their
+  sessions: the button says "Stopping…" and is held until GC records the
+  run's end.
 - **One finding at a time**, over the Blueprint: its card's head says
   how many are left ("Challenge · 5 to sort"), then who found it, how much
   it weighs and its words; a long finding is set as a paragraph, not in
@@ -1089,14 +1098,24 @@ once the limit resets.").
   40 open notes, the card says so ("Your notes hold 20, as many as they
   can: send them to Margo first.") and **Go to your notes** takes Send's
   place.
-- **One pile.** Readers end one after the other, as their turns come. A
-  reader that ends puts its findings at the end of the pile, never in
-  front of the card that is open, and nothing on the screen moves under
-  the pointer or the finger: a card drawn again when the plan is read
-  does not come in again. With every finding sorted and a reader still
-  at work the line says "Sorted so far. Someone new is still reading."
-  and there is nothing to put away; a card that comes after it is held a
-  moment, so a press meant for the line does not sort it unseen.
+- **One pile.** Readers end one after the other, as their turns come. The
+  pile's place is there from Start, about as high as a finding: the
+  reading card holds it until the first finding comes, and that finding
+  takes it, as do "Sorted so far", the end and a run that found nothing;
+  trouble goes under the card or line. A reader that ends puts their
+  findings at the end of the pile, never in front of the card that is
+  open, and nothing on the screen moves under the pointer or the finger:
+  what the pointer or finger is on (in the Blueprint or the pile) stays
+  where it is (`web/src/ui/keep-in-place.ts`, which the waves page uses
+  too), the browser's own scroll anchoring is off for the Blueprint, and
+  a card drawn again when the plan is read does not come in again. With
+  every finding sorted and a reader still at work the line says "Sorted
+  so far. Someone new is still reading." and there is nothing to put
+  away. Any card that comes without the owner's own press here (the
+  first one too, the one after "Sorted so far" and the one after another
+  window's sort) holds its buttons for 600 ms, so a press meant for what
+  was there does not sort it unseen; the hold lets go on the card as it
+  is.
 - **The end.** When the last reader has ended and the last finding is
   sorted, the end screen says how they went ("1 with your notes, not sent
   yet · 2 not a problem") and leads to them with **Go to your notes**, so
@@ -1107,7 +1126,7 @@ once the limit resets.").
   starts clean. What a reader ran into is said under it.
 - **Another window.** A card sorted in another window says so for a
   moment, stamped with how it went and "sorted in another window", its
-  buttons held; then the next one comes, held a moment more, so the first
+  buttons held; then the next one comes, held 600 ms more, so the first
   press after that never counts for a card the owner has not seen.
 - **Waiting on you** says "Challenge · 3 to sort", "One at a time, over
   the Blueprint", and leads to the card. Its count is of what stands under
@@ -1134,7 +1153,8 @@ is still reading: wait for what it finds, or stop it." A reader that
 failed says what to do ("The person it is for could not finish.
 Challenge it again; if it fails again, GC's log says why."), and one
 that a restart of GC ended says so ("The skeptic stopped: GC restarted
-while it was reading. Challenge it again when you are ready."). On a
+while they were reading. Challenge it again when you are ready.", or
+that GC restarted before they could start). On a
 phone every Challenge control is at least 44px tall, and **Waiting on
 you** brings the card up with its head clear of the bar on top; cards
 move by transform only, and not at all under reduced motion.
@@ -1164,15 +1184,18 @@ move by transform only, and not at all under reduced motion.
   Challenge can't be read by this version of Gru Command", and the
   service log names each event once. A run whose start cannot be read is
   one run, however many of its events follow.
-- Archiving a plan ends a Challenge still reading as Stop does, each
-  reader `stopped` with "the plan was archived"; a reader whose turn
-  comes after the plan was archived never starts.
+- Archiving a plan ends a Challenge still waiting or reading as Stop
+  does, each reader `stopped` with "the plan was archived"; a reader
+  waiting for a place is let go there too, and one whose turn comes after
+  the plan was archived never starts.
 - Stop while a reader's session starts sends it no prompt.
 - Every line of text a prompt quotes starts with `> `, however it breaks
   (`promptQuote`, src/plans/planner.ts): line feeds, carriage returns,
   U+2028 and the rest.
 - A restart closes the readers a crash or a shutdown left open, each
-  `stopped` with "GC restarted while it was reading".
+  `stopped`: "GC restarted while they were reading" or "GC restarted
+  before they could start"; a shutdown says "GC stopped while they were
+  reading" or "GC stopped before they could start".
 
 ## The question deck
 
@@ -1523,7 +1546,7 @@ objects of at most 1 MiB.
 | `POST /api/plans/:id/notes/:note/withdraw` | page | | `{withdrawn}`; `note_sent` or `note_closed` once it has left the tray |
 | `POST /api/plans/:id/notes/:note/reopen` | page | | `{note}`, back in the tray; `note_not_closed` unless she closed it; `notes_full` |
 | `POST /api/plans/:id/notes/:note/resolve` | planner | `{how, key?, reply}` | `{note}`; `note_unchanged` when no later version changed the part; `note_closed`; `note_not_found` for one in the tray |
-| `POST /api/plans/:id/challenge` | page | | `202 {run}`; its readers wait for their review turns; `helper_busy` while another Challenge reads |
+| `POST /api/plans/:id/challenge` | page | | `202 {run}`; its readers wait for a place for their session, then a review turn; `helper_busy` while another Challenge reads |
 | `POST /api/plans/:id/helpers/:run/stop` | page | | `{run}`; ends the readers still waiting or reading; `helper_not_found` |
 | `POST /api/plans/:id/findings/:finding/sort` | page | `{how}` (`note` or `dropped`) | `{run, note}`: `note` is the note in the tray, null when dropped; `finding_not_found`, `finding_sorted`, `finding_part_gone`, `notes_full` |
 | `GET /api/plans/:id/stream` | page | | live events, see below |

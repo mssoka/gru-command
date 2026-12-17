@@ -992,9 +992,9 @@ describe('plan routes', () => {
     ].join('\n'));
     expect(main.match(/plannerBusy = /gu)).toHaveLength(1);
     // Challenge's readers: isolated sessions on Margo's runtime and model,
-    // each on a place under the cap on sessions, review turns from the
-    // pacing gate, readers a restart left open closed before the routes
-    // serve.
+    // each on a place under the cap on sessions (waited for, or taken only
+    // when free), review turns from the pacing gate, readers a restart left
+    // open closed before the routes serve.
     expect(main).toContain([
       '',
       '  const closedReaders = ledger.closeUnfinishedPlanHelpers();',
@@ -1005,10 +1005,11 @@ describe('plan routes', () => {
       '    ledger,',
       '    workspaceRoot: config.workspaceRoot,',
       "    emptyDir: join(config.dataDir, 'plans', 'challenge-empty'),",
+      '    reservePlace: (signal) => registry.reserveResident(signal),',
+      '    tryPlace: () => registry.tryReserveResident(),',
       "    searchAvailable: registry.runtimeIdFor('margo') === 'claude-code',",
       '    fetchOptions: { ownPorts: () => (state.handle === undefined ? [] : [state.handle.port]) },',
-      '    spawnReader: async ({ kind, policy, cwd, signal }) => {',
-      '      const place = await registry.reserveResident(signal);',
+      '    spawnReader: async ({ kind, policy, cwd, signal, place }) => {',
       "      const handle = await registry.spawnWithResident('margo', { cwd, signal, isolatedReview: policy }, place);",
       "      ledger.registerAgent({ id: handle.id, role: 'margo', label: kind, sessionFile: handle.sessionFile, parentage: 'top-level' });",
       '      return handle;',

@@ -25,7 +25,7 @@ let base = '';
 beforeAll(async () => {
   server = createServer((req, res) => {
     const url = new URL(req.url ?? '/', 'http://localhost');
-    if (req.method === 'POST' && planControl(url.pathname)) {
+    if (req.method === 'POST' && planControl(url.pathname, url.searchParams)) {
       req.resume();
       res.end('{}');
       return;
@@ -333,7 +333,13 @@ describe('the mock planner (#693)', () => {
     await call('POST', `/api/plans/${planId}/challenge`, {});
     await expect.poll(() => states(1)).toEqual(['reading', 'reading', 'reading']);
     await call('POST', '/__plan-challenge-restart');
-    expect((await view()).helpers[1]?.readers.map((reader) => [reader.state, reader.detail])).toEqual(Array.from({ length: 3 }, () => ['stopped', 'GC restarted while it was reading']));
+    expect((await view()).helpers[1]?.readers.map((reader) => [reader.state, reader.detail])).toEqual(Array.from({ length: 3 }, () => ['stopped', 'GC restarted while they were reading']));
+    // Readers that wait for a place say so, and one a restart catches there never started.
+    await call('POST', '/__plan-challenge-wait?for=place');
+    await call('POST', `/api/plans/${planId}/challenge`, {});
+    await expect.poll(async () => (await view()).helpers[2]?.readers.map((reader) => [reader.state, reader.waits])).toEqual(Array.from({ length: 3 }, () => ['waiting', 'place']));
+    await call('POST', '/__plan-challenge-restart');
+    expect((await view()).helpers[2]?.readers.map((reader) => reader.detail)).toEqual(Array.from({ length: 3 }, () => 'GC restarted before they could start'));
     await call('POST', '/__plan-challenge-release');
     // GC's limits on notes, in its words: 20 in the tray, then 40 open in the plan.
     const add = (): Promise<Response> => fetch(`${base}/api/plans/${planId}/notes`, {
@@ -361,7 +367,7 @@ describe('the mock planner (#693)', () => {
   });
 
   it('refuses a plan name with nothing visible, as GC does', async () => {
-    for (const name of ['\u200b', '\u2060', '\u0301', '\u200d\u200b']) {
+    for (const name of ['\u200b', '\u2060', '\u0301', '\u200d\u200b', '\u3164', '\u115f\u1160', '\uffa0 \u2800', '\u034f']) {
       const response = await fetch(`${base}/api/plans`, {
         method: 'POST',
         headers: { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' },

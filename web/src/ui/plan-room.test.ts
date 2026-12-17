@@ -1373,7 +1373,7 @@ describe('the deck on the Plan room page', () => {
       const view = h.views.get(PLAN)!;
       h.views.set(PLAN, {
         ...view, plan: { ...view.plan, status },
-        helpers: [{ id: 'H1', kind: 'challenge', revision: 3, startedAt: 't', readers: [{ reader: 'skeptic', state: 'done', detail: null, endedAt: 't' }], findings: [...list], running: false }],
+        helpers: [{ id: 'H1', kind: 'challenge', revision: 3, startedAt: 't', readers: [{ reader: 'skeptic', state: 'done', waits: null, detail: null, endedAt: 't' }], findings: [...list], running: false }],
       });
       h.stream().onEvent({ type: 'plan' });
       await h.settle();

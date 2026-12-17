@@ -2188,7 +2188,8 @@ async function main(): Promise<number> {
   // on review turns from the pacing gate. Only the owner starts one; a
   // restart closes any left open. Margo's own session is exempt from the
   // cap on sessions; her readers are not: each waits for a place, as
-  // Vector and Perkins's specialists do.
+  // Vector and Perkins's specialists do, and never holds a place while it
+  // waits for its turn, or a turn while it waits for a place.
   const closedReaders = ledger.closeUnfinishedPlanHelpers();
   if (closedReaders > 0) logger.log('info', 'challenge readers closed after a restart', { readers: closedReaders });
   const closedResearch = ledger.closeUnfinishedPlanResearch();
@@ -2197,10 +2198,11 @@ async function main(): Promise<number> {
     ledger,
     workspaceRoot: config.workspaceRoot,
     emptyDir: join(config.dataDir, 'plans', 'challenge-empty'),
+    reservePlace: (signal) => registry.reserveResident(signal),
+    tryPlace: () => registry.tryReserveResident(),
     searchAvailable: registry.runtimeIdFor('margo') === 'claude-code',
     fetchOptions: { ownPorts: () => (state.handle === undefined ? [] : [state.handle.port]) },
-    spawnReader: async ({ kind, policy, cwd, signal }) => {
-      const place = await registry.reserveResident(signal);
+    spawnReader: async ({ kind, policy, cwd, signal, place }) => {
       const handle = await registry.spawnWithResident('margo', { cwd, signal, isolatedReview: policy }, place);
       ledger.registerAgent({ id: handle.id, role: 'margo', label: kind, sessionFile: handle.sessionFile, parentage: 'top-level' });
       return handle;

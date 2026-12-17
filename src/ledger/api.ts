@@ -338,6 +338,7 @@ import {
   type ChallengeReader,
   type FindingDraft,
   type HelperOutcome,
+  type HelperWait,
 } from '../plans/challenge.js';
 import {
   readPlanNotes,
@@ -15633,13 +15634,27 @@ export class LedgerApi {
     });
   }
 
-  /** A reader of a run got its review turn and is reading. */
+  /** A reader of a run has to wait: for a free place for its session, or
+   * for a review turn (`HelperWait`). Said once each time what it waits
+   * for changes. */
+  recordPlanHelperWaiting(id: string, runId: string, reader: ChallengeReader, waits: HelperWait, now = nowIso()): void {
+    this.transaction(() => {
+      this.requirePlan(id);
+      const run = this.requirePlanHelper(id, runId);
+      const found = run.readers.find((candidate) => candidate.reader === reader);
+      if (found?.state !== 'waiting') throw new PlanError('helper_ended', `the reader ${reader} of ${run.id} is ${found?.state ?? 'not in it'}, not waiting`);
+      if (found.waits === waits) return;
+      this.appendEvent({ kind: 'plan.helper.waiting', payload: { planId: id, run: run.id, at: now, reader, for: waits } });
+    });
+  }
+
+  /** A reader of a run has its place and its review turn, and is reading. */
   recordPlanHelperReading(id: string, runId: string, reader: ChallengeReader, now = nowIso()): void {
     this.transaction(() => {
       this.requirePlan(id);
       const run = this.requirePlanHelper(id, runId);
       const state = run.readers.find((candidate) => candidate.reader === reader)?.state;
-      if (state !== 'waiting') throw new PlanError('helper_ended', `the reader ${reader} of ${run.id} is ${state ?? 'not in it'}, not waiting for its turn`);
+      if (state !== 'waiting') throw new PlanError('helper_ended', `the reader ${reader} of ${run.id} is ${state ?? 'not in it'}, not waiting to read`);
       this.appendEvent({ kind: 'plan.helper.reading', payload: { planId: id, run: run.id, at: now, reader } });
     });
   }
@@ -15681,9 +15696,10 @@ export class LedgerApi {
         for (const run of this.planHelpers(planId)) {
           for (const reader of run.readers) {
             if (reader.endedAt !== null) continue;
+            const detail = reader.state === 'reading' ? 'GC restarted while they were reading' : 'GC restarted before they could start';
             this.appendEvent({
               kind: 'plan.helper.ended',
-              payload: { planId, run: run.id, at: now, reader: reader.reader, outcome: 'stopped', detail: 'GC restarted while it was reading', findings: [] },
+              payload: { planId, run: run.id, at: now, reader: reader.reader, outcome: 'stopped', detail, findings: [] },
             });
             closed += 1;
           }

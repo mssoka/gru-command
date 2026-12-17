@@ -443,6 +443,8 @@ describe('Research runner (#693)', () => {
         return handle as unknown as AgentHandle;
       },
       disposeReader: async (handle) => { disposed.push(handle.id); },
+      reservePlace: async () => () => undefined,
+      tryPlace: () => () => undefined,
       acquireTurn: async ({ id }) => { turns.push(id); return { release: () => undefined, waitedMs: 0 }; },
       fetchPage: async (address) => {
         fetched.push(address);

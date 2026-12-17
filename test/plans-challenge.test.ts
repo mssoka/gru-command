@@ -154,6 +154,9 @@ describe('challenge: who reads', () => {
       problem('a\u0085b'), problem('a\u009bb'), problem('a\u007fb'),
       problem('safe ‮etirw ot gnirts'), problem('a⁦b'), problem('a​b'), problem('a﻿b'), problem('a\u{E0041}b'),
       problem('́́'),
+      // The second look's L1: letters that draw as nothing, alone or inside words.
+      problem('\u3164'), problem('\u115f\u1160'), problem('\u1160'), problem('\uffa0 \u2800'), problem('\u2800\u034f'),
+      problem('a\u034fb'), problem('a\u3164b'), problem('a\u2800b'),
     ]).toEqual([
       separators, separators, separators, separators,
       'finding 1: says has a text-direction control (U+202E): invisible and text-direction characters change what the owner reads, so leave it out',
@@ -162,6 +165,14 @@ describe('challenge: who reads', () => {
       'finding 1: says has a zero-width no-break space (U+FEFF): invisible and text-direction characters change what the owner reads, so leave it out',
       'finding 1: says has an invisible character (U+E0041): invisible and text-direction characters change what the owner reads, so leave it out',
       'finding 1: says must have words the owner can see',
+      'finding 1: says has a Hangul filler (U+3164): invisible and text-direction characters change what the owner reads, so leave it out',
+      'finding 1: says has a Hangul filler (U+115F): invisible and text-direction characters change what the owner reads, so leave it out',
+      'finding 1: says has a Hangul filler (U+1160): invisible and text-direction characters change what the owner reads, so leave it out',
+      'finding 1: says has a Hangul filler (U+FFA0): invisible and text-direction characters change what the owner reads, so leave it out',
+      'finding 1: says has a blank Braille pattern (U+2800): invisible and text-direction characters change what the owner reads, so leave it out',
+      'finding 1: says has a combining grapheme joiner (U+034F): invisible and text-direction characters change what the owner reads, so leave it out',
+      'finding 1: says has a Hangul filler (U+3164): invisible and text-direction characters change what the owner reads, so leave it out',
+      'finding 1: says has a blank Braille pattern (U+2800): invisible and text-direction characters change what the owner reads, so leave it out',
     ]);
     // As for Margo: a soft hyphen is taken out, CRLF is a line break, a joiner in an emoji stays.
     expect(says('Two­ lists?\r\nOr one.\u{1F469}‍\u{1F373}')).toEqual({ ok: true, findings: [finding(onWords(null, 'section', 'who'), 'Two lists?\nOr one.\u{1F469}‍\u{1F373}', 'look')] });
@@ -184,16 +195,25 @@ describe('challenge: a run', () => {
     const run = f.ledger.startPlanChallenge(f.id, at(1));
     expect(run).toEqual({
       id: 'H1', kind: 'challenge', revision: 1, startedAt: at(1), running: true, findings: [],
-      readers: [{ reader: 'skeptic', state: 'waiting', detail: null, endedAt: null }],
+      readers: [{ reader: 'skeptic', state: 'waiting', waits: null, detail: null, endedAt: null }],
     });
     const busy = refusal(() => f.ledger.startPlanChallenge(f.id));
     expect([busy.code, busy.status, busy.message]).toEqual(['helper_busy', 409, 'Challenge H1 is still reading version 1: stop it, or wait for its findings']);
+    // What it waits for, each time that changes, once.
+    f.ledger.recordPlanHelperWaiting(f.id, 'H1', 'skeptic', 'place', at(2));
+    f.ledger.recordPlanHelperWaiting(f.id, 'H1', 'skeptic', 'place', at(2));
+    expect(f.helpers()[0]?.readers[0]).toMatchObject({ state: 'waiting', waits: 'place' });
+    f.ledger.recordPlanHelperWaiting(f.id, 'H1', 'skeptic', 'reviews', at(2));
+    expect(f.helpers()[0]?.readers[0]).toMatchObject({ state: 'waiting', waits: 'reviews' });
     f.ledger.recordPlanHelperReading(f.id, 'H1', 'skeptic', at(2));
-    expect(f.helpers()[0]?.readers[0]?.state).toBe('reading');
+    expect(f.helpers()[0]?.readers[0]).toMatchObject({ state: 'reading', waits: null });
+    expect(refusal(() => f.ledger.recordPlanHelperWaiting(f.id, 'H1', 'skeptic', 'turn')).message).toBe('the reader skeptic of H1 is reading, not waiting');
     f.ledger.endPlanHelperReader(f.id, 'H1', 'skeptic', { outcome: 'limit', detail: 'resets 3pm', findings: [] }, at(3));
     expect(f.helpers()[0]).toMatchObject({ running: false, readers: [{ reader: 'skeptic', state: 'limit', detail: 'resets 3pm', endedAt: at(3) }] });
     expect(f.ledger.startPlanChallenge(f.id, at(4)).id).toBe('H2');
-    expect(f.events.map((event) => event.kind)).toEqual(['plan.helper.started', 'plan.helper.reading', 'plan.helper.ended', 'plan.helper.started']);
+    expect(f.events.map((event) => event.kind)).toEqual([
+      'plan.helper.started', 'plan.helper.waiting', 'plan.helper.waiting', 'plan.helper.reading', 'plan.helper.ended', 'plan.helper.started',
+    ]);
     f.ledger.archivePlan(f.id);
     expect(refusal(() => f.ledger.startPlanChallenge(f.id)).code).toBe('plan_archived');
   });
@@ -221,20 +241,21 @@ describe('challenge: a run', () => {
     expect(refusal(() => f.ledger.endPlanHelperReader(f.id, 'H9', 'skeptic', { outcome: 'done', detail: null, findings: [] })).code).toBe('helper_not_found');
   });
 
-  it('closes the readers a restart left waiting or reading, and no others', () => {
+  it('closes the readers a restart left waiting or reading, and no others, saying which they were doing', () => {
     const f = fixture();
     f.write();
     f.stakes('launch');
     f.ledger.startPlanChallenge(f.id, at(1));
     f.ledger.recordPlanHelperReading(f.id, 'H1', 'skeptic', at(2));
+    f.ledger.recordPlanHelperWaiting(f.id, 'H1', 'audience', 'place', at(2));
     f.ledger.endPlanHelperReader(f.id, 'H1', 'newcomer', { outcome: 'done', detail: null, findings: [finding(onWords(null))] }, at(3));
     expect(f.ledger.closeUnfinishedPlanHelpers(at(4))).toBe(2);
     expect(f.helpers()[0]).toMatchObject({
       running: false,
       readers: [
-        { reader: 'skeptic', state: 'stopped', detail: 'GC restarted while it was reading', endedAt: at(4) },
+        { reader: 'skeptic', state: 'stopped', waits: null, detail: 'GC restarted while they were reading', endedAt: at(4) },
         { reader: 'newcomer', state: 'done', detail: null, endedAt: at(3) },
-        { reader: 'audience', state: 'stopped', detail: 'GC restarted while it was reading', endedAt: at(4) },
+        { reader: 'audience', state: 'stopped', waits: null, detail: 'GC restarted before they could start', endedAt: at(4) },
       ],
     });
     expect(f.helpers()[0]?.findings.map((found) => found.id)).toEqual(['F1']);
@@ -414,6 +435,13 @@ describe('challenge: the events GC writes', () => {
     const twice = readPlanHelpers([started, reading(2), reading(3)]);
     expect([twice.runs, twice.unreadable.map(({ error }) => error.message)]).toEqual([
       [], ['plan helper event 3 names the reader skeptic of run H1, which is reading; the events table holds a helper run GC did not write'],
+    ]);
+    // A wait is for a reader still waiting, and for what GC knows.
+    const waiting = (seq: number, waits: string) => ({ seq, kind: 'plan.helper.waiting', payload: { planId: 'p', run: 'H1', at: at(2), reader: 'skeptic', for: waits } });
+    expect(readPlanHelpers([started, waiting(2, 'place'), waiting(3, 'turn')]).runs[0]?.readers[0]).toMatchObject({ state: 'waiting', waits: 'turn' });
+    expect([readPlanHelpers([started, waiting(2, 'lunch')]), readPlanHelpers([started, reading(2), waiting(3, 'place')])].map((read) => read.unreadable.map(({ error }) => error.message))).toEqual([
+      ['plan helper event 2 has "for" "lunch"; the events table holds a helper run GC did not write'],
+      ['plan helper event 3 names the reader skeptic of run H1, which is reading; the events table holds a helper run GC did not write'],
     ]);
   });
 
