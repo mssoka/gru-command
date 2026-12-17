@@ -233,6 +233,29 @@ describe('gitlab signal poll tick', () => {
     expect(count(api, 'job-quota', GITLAB_MR_OBSERVED_EVENT)).toBe(2);
     const second = api.latestJobEvent('job-quota', GITLAB_MR_OBSERVED_EVENT);
     expect((second?.payload as { head_pipeline?: { failure_reasons?: readonly string[] } }).head_pipeline?.failure_reasons).toEqual(['ci_quota_exceeded']);
+    // Now the failure reasons are recorded for this pipeline: one GET only.
+    const jobsBefore = calls.filter((call) => call.url === jobsUrl).length;
+    await poll.pollOnce();
+    expect(calls.filter((call) => call.url === jobsUrl)).toHaveLength(jobsBefore);
+    expect(count(api, 'job-quota', GITLAB_MR_OBSERVED_EVENT)).toBe(2);
+  });
+
+  it('A2: skips reading a failed pipeline\'s jobs when the latest observation already carries their reasons', async () => {
+    const api = makeLedger();
+    addLane(api, 'job-quota-known');
+    const failed = mrBody({ head_pipeline: { id: 4242, sha: TARGET, status: 'failed', source: 'merge_request_event', web_url: null } });
+    const jobsUrl = `https://${HOST}/api/v4/projects/acme%2Fplatform%2Fapp/pipelines/4242/jobs?per_page=100`;
+    const { calls, fetch } = fetchDouble((call) => call.url === jobsUrl ? json([{ failure_reason: 'ci_quota_exceeded' }]) : json(failed));
+    const poll = makePoll({ ledger: api, fetch });
+    await poll.pollOnce();
+    expect(calls.filter((call) => call.url === jobsUrl)).toHaveLength(1);
+    expect(count(api, 'job-quota-known', GITLAB_MR_OBSERVED_EVENT)).toBe(1);
+    const second = await poll.pollOnce();
+    expect(second.observed).toBe(0);
+    expect(calls.filter((call) => call.url === jobsUrl)).toHaveLength(1);
+    expect(count(api, 'job-quota-known', GITLAB_MR_OBSERVED_EVENT)).toBe(1);
+    const observed = api.latestJobEvent('job-quota-known', GITLAB_MR_OBSERVED_EVENT);
+    expect((observed?.payload as { head_pipeline?: { failure_reasons?: readonly string[] } }).head_pipeline?.failure_reasons).toEqual(['ci_quota_exceeded']);
   });
 
   it('A2: a merged MR applies once — a second tick and a fresh poller add neither event nor status change', async () => {

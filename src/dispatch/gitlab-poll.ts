@@ -327,12 +327,21 @@ export class GitLabSignalPoll {
         facts: null,
       };
       reads += 1;
+      const previousObserved = this.ledger.latestJobEvent(lane.jobId, GITLAB_MR_OBSERVED_EVENT);
+      const priorPipeline = previousObserved === null ? null : readGitLabMrObservation(previousObserved.payload)?.headPipeline ?? null;
+      const priorReasons = priorPipeline !== null && priorPipeline.failureReasons !== undefined && priorPipeline.failureReasons.length > 0
+        ? { id: priorPipeline.id, status: priorPipeline.status, failureReasons: priorPipeline.failureReasons }
+        : null;
       const recorded = await recordGitLabMrRead({
         ledger: this.ledger,
         jobId: lane.jobId,
         roundId: null,
         prUrl: lane.url,
-        deps: { ...(this.deps ?? {}), pipelineFailureReasons: true },
+        deps: {
+          ...(this.deps ?? {}),
+          pipelineFailureReasons: true,
+          ...(priorReasons === null ? {} : { previousPipelineFailureReasons: priorReasons }),
+        },
         origin: () => lane.origin,
         recordObservation: (facts) => {
           read.facts = facts;

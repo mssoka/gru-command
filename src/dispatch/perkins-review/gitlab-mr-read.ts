@@ -116,6 +116,14 @@ export interface GitLabMrReadDeps {
   /** Read the failed pipeline's jobs once for their failure_reason (the CI
    * poll uses it for the set-up card); false by default. */
   readonly pipelineFailureReasons?: boolean;
+  /** The failed pipeline's job reasons already recorded for this same
+   * pipeline id and status, if any: the poll skips reading jobs again and
+   * keeps those reasons on the observation. */
+  readonly previousPipelineFailureReasons?: {
+    readonly id: number;
+    readonly status: string;
+    readonly failureReasons: readonly string[];
+  };
 }
 
 /** Every spelling of the token a response or an error message could echo. */
@@ -248,7 +256,7 @@ function parseMergeRequest(body: string, request: GitLabMrReadRequest): { readon
   const sourceBranch = nonEmpty(parsed['source_branch']);
   const fields = [
     state, headSha, webUrl, mergeCommitSha, sourceBranch,
-    headPipeline?.sha, headPipeline?.status, headPipeline?.source, headPipeline?.web_url,
+    headPipeline?.sha, headPipeline?.status, headPipeline?.source, headPipeline?.web_url, headPipeline?.failure_reason,
   ];
   if (fields.some((field) => typeof field === 'string' && field.length > MAX_FIELD_CHARS)) {
     return { problem: `a merge request response field is longer than ${MAX_FIELD_CHARS} characters` };
@@ -312,14 +320,24 @@ export async function readGitLabMr(request: GitLabMrReadRequest, deps: GitLabMrR
   if (!ok) return failure(statusKind(status), `GitLab answered HTTP ${status}: ${body.slice(0, 1024)}`, token);
   const parsed = parseMergeRequest(body, request);
   if ('problem' in parsed) return failure('other', parsed.problem, token);
-  if (deps.pipelineFailureReasons === true && parsed.observed.head_pipeline !== null
-    && ['failed', 'canceled', 'skipped'].includes(parsed.observed.head_pipeline.status)) {
-    const reasons = await readPipelineFailureReasons(request, parsed.observed.head_pipeline.id, token, fetchImpl, deps);
+  let observed = parsed.observed;
+  const rawHeadPipeline = observed.head_pipeline;
+  if (rawHeadPipeline !== null && rawHeadPipeline.failure_reason !== undefined && rawHeadPipeline.failure_reason !== null) {
+    observed = { ...observed, head_pipeline: { ...rawHeadPipeline, failure_reason: safeDetail(rawHeadPipeline.failure_reason, token) } };
+  }
+  const headPipeline = observed.head_pipeline;
+  if (deps.pipelineFailureReasons === true && headPipeline !== null
+    && ['failed', 'canceled', 'skipped'].includes(headPipeline.status)) {
+    const prior = deps.previousPipelineFailureReasons;
+    if (prior !== undefined && prior.id === headPipeline.id && prior.status === headPipeline.status && prior.failureReasons.length > 0) {
+      return { ok: true, observed: { ...observed, head_pipeline: { ...headPipeline, failure_reasons: prior.failureReasons } } };
+    }
+    const reasons = await readPipelineFailureReasons(request, headPipeline.id, token, fetchImpl, deps);
     if (reasons.length > 0) {
-      return { ok: true, observed: { ...parsed.observed, head_pipeline: { ...parsed.observed.head_pipeline, failure_reasons: reasons } } };
+      return { ok: true, observed: { ...observed, head_pipeline: { ...headPipeline, failure_reasons: reasons } } };
     }
   }
-  return { ok: true, observed: parsed.observed };
+  return { ok: true, observed };
 }
 
 /** The failed pipeline's jobs' failure_reason codes; [] when the read says

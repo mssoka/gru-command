@@ -330,6 +330,28 @@ describe('readGitLabMr', () => {
     const { calls: badCalls, fetch: badFetch } = double(({ url }) => url === jobsUrl ? new Response('nope', { status: 503 }) : json(failed));
     expect(await readGitLabMr(REQUEST, { fetch: badFetch, env: ENV, pipelineFailureReasons: true })).toMatchObject({ ok: true, observed: { head_pipeline: { status: 'failed', failure_reason: 'user_not_verified' } } });
     expect(badCalls).toHaveLength(2);
+    // A green or running pipeline never reads jobs, even when asked.
+    const running = mrBody({ head_pipeline: { id: 5, sha: TARGET, status: 'running', source: 'merge_request_event', web_url: null } });
+    const { calls: runningCalls, fetch: runningFetch } = double(() => json(running));
+    expect(await readGitLabMr(REQUEST, { fetch: runningFetch, env: ENV, pipelineFailureReasons: true })).toMatchObject({ ok: true, observed: { head_pipeline: { status: 'running' } } });
+    expect(runningCalls).toHaveLength(1);
+    // The poll's recorded reasons for the same pipeline id and status are
+    // carried without reading jobs again.
+    const { calls: priorCalls, fetch: priorFetch } = double(() => json(failed));
+    expect(await readGitLabMr(REQUEST, { fetch: priorFetch, env: ENV, pipelineFailureReasons: true, previousPipelineFailureReasons: { id: 4242, status: 'failed', failureReasons: ['ci_quota_exceeded'] } }))
+      .toMatchObject({ ok: true, observed: { head_pipeline: { status: 'failed', failure_reason: 'user_not_verified', failure_reasons: ['ci_quota_exceeded'] } } });
+    expect(priorCalls).toHaveLength(1);
+  });
+
+  it('bounds and redacts the pipeline\'s own failure_reason', async () => {
+    const echoed = mrBody({ head_pipeline: { id: 5, sha: TARGET, status: 'failed', failure_reason: `user_not_verified ${SENTINEL}` } });
+    const { fetch: fetchDouble } = double(() => json(echoed));
+    const outcome = await readGitLabMr(REQUEST, { fetch: fetchDouble, env: ENV });
+    expect(outcome).toMatchObject({ ok: true, observed: { head_pipeline: { failure_reason: 'user_not_verified [redacted]' } } });
+    expect(JSON.stringify(outcome)).not.toContain(SENTINEL);
+    const long = mrBody({ head_pipeline: { id: 5, sha: TARGET, status: 'failed', failure_reason: 'x'.repeat(3000) } });
+    const { fetch: longFetch } = double(() => json(long));
+    expect(await readGitLabMr(REQUEST, { fetch: longFetch, env: ENV })).toMatchObject({ ok: false, failure: { error_kind: 'other' } });
   });
 
   it('records the merge commit GitLab created when the request merged, and null otherwise (#568)', async () => {
