@@ -147,6 +147,8 @@ interface Run {
   readonly last: 'approved' | 'refused' | 'nothing' | 'probe';
   /** What the route's view said waits on a dropped heist, by key. */
   readonly droppedMoves: Readonly<Record<string, readonly string[]>>;
+  /** The dropped heists that started, which no approval cancels. */
+  readonly droppedStarted: readonly string[];
   readonly ticked: readonly string[];
   /** Why Approve waits, in the rules' words, when it does. */
   readonly refusal: string | null;
@@ -191,6 +193,7 @@ async function runSeed(seed: number, extras: boolean): Promise<Run> {
   const blocked = blockedTicks(facts);
   const titles = new Map(build.heists.map((heist) => [heist.key, heist.title]));
   const droppedMoves = Object.fromEntries(view.dropped.map((heist) => [heist.key, heist.moves]));
+  const droppedStarted = view.dropped.filter((heist) => heist.started).map((heist) => heist.key);
   const where = `plan ${JSON.stringify(v2.map((heist) => [heist.key, heist.after]))}; heists ${JSON.stringify(view.heists.map((heist) => [heist.key, heist.handover, heist.entry?.state ?? null, heist.entry?.job ?? null, heist.moves]))}; dropped ${JSON.stringify(view.dropped)}; holds ${JSON.stringify(view.holds)}; limits ${JSON.stringify(view.limits)}`;
 
   // Why Approve waits never asks for a tick the page can't give.
@@ -215,7 +218,7 @@ async function runSeed(seed: number, extras: boolean): Promise<Run> {
       for (const key of more) selected.add(key);
     }
     expect(taken, at(`the page holds ${target} back ("${blocked.get(target)}") but the route took ${JSON.stringify(taken)}. ${where}`)).toBeNull();
-    return { last: 'probe', droppedMoves, ticked: [], refusal: null };
+    return { last: 'probe', droppedMoves, droppedStarted, ticked: [], refusal: null };
   }
 
   const copyCurrent = view.blueprintFile.current;
@@ -223,7 +226,7 @@ async function runSeed(seed: number, extras: boolean): Promise<Run> {
   const copy = !copyCurrent && !copyLimit && r() < 0.7;
   const effect = approvalEffect(facts, ticks, copy);
   // What the page says the approval cancels: the rules' word for it.
-  if (effect.ticked.length === 0 && !copy && effect.cancels.length === 0) return { last: 'nothing', droppedMoves, ticked: [], refusal: null };
+  if (effect.ticked.length === 0 && !copy && effect.cancels.length === 0) return { last: 'nothing', droppedMoves, droppedStarted, ticked: [], refusal: null };
   const also = approvedBeforeWords(facts, effect);
   const before = new Map(h.ledger.listPipelineEntries().map((entry) => [entry.id, entry.state]));
   const reply = await h.call('POST', `/api/plans/${planId}/build/approve`, { surface: 'plan-room', revision: view.revision, sha256: view.sha256, selected: effect.ticked, blueprintFile: copyCurrent || copy });
@@ -233,7 +236,7 @@ async function runSeed(seed: number, extras: boolean): Promise<Run> {
     // Approve is off with the rules' words under it: the route refuses too.
     expect(reply.status, at(`the rules refuse ("${effect.refusal.words}") but the route took it: ${said}`)).toBe(409);
     if (reply.body['error'] === 'build_selection') expect(reply.body['detail'], at(`the words differ: ${said}`)).toBe(effect.refusal.words);
-    return { last: 'refused', droppedMoves, ticked: effect.ticked, refusal: effect.refusal.words };
+    return { last: 'refused', droppedMoves, droppedStarted, ticked: effect.ticked, refusal: effect.refusal.words };
   }
   expect(reply.status, at(`the page lets it be pressed, the route refuses: ${said}`)).toBe(200);
 
@@ -263,7 +266,7 @@ async function runSeed(seed: number, extras: boolean): Promise<Run> {
   for (const item of reply.body['handedOver'] as { key: string; entryId: string; state: string | null }[]) {
     expect(item.state, at(`the route says ${item.key} is ${String(item.state)}: ${said}`)).toBe(stateNow.get(item.entryId));
   }
-  return { last: 'approved', droppedMoves, ticked: effect.ticked, refusal: null };
+  return { last: 'approved', droppedMoves, droppedStarted, ticked: effect.ticked, refusal: null };
 }
 
 /** Five fixed seeds from `first` on, each a plan of its own. */
@@ -283,13 +286,21 @@ describe('the shared build rules against the approval route (#693)', () => {
   it('seed 104: a dropped heist\'s cancel moves a changed heist that waits on a started one: Approve waits, saying why, and the route refuses alike', async () => {
     const run = await runSeed(104, false);
     expect(run).toEqual({
-      last: 'refused', droppedMoves: { h1: ['h2', 'h3'] }, ticked: ['h5'],
+      last: 'refused', droppedMoves: { h1: ['h2', 'h3'] }, droppedStarted: [], ticked: ['h5'],
       refusal: 'Charlie part waits on Bravo part, which this approval cancels, so Charlie part has to go again too, and it can\'t yet. Charlie part: Waits for Alpha part, which is built as version 1 reads it.',
     });
   });
 
   it('seed 1149: a changed heist the owner leaves unticked waits on one this version dropped: Approve asks for its tick, and the route refuses alike', async () => {
     const run = await runSeed(1149, false);
-    expect(run).toEqual({ last: 'refused', droppedMoves: { h2: ['h3'] }, ticked: [], refusal: 'Delta part waits on Charlie part, which this approval cancels: tick Delta part too, so it waits on what the plan says now.' });
+    expect(run).toEqual({
+      last: 'refused', droppedMoves: { h2: ['h3'] }, droppedStarted: [], ticked: [],
+      refusal: 'Delta part waits on Charlie part, which this approval cancels: tick Delta part too, so it waits on what the plan says now.',
+    });
+  });
+
+  it('seed 59: a heist this version dropped after its minion started is not cancelled, and the page does not say it is', async () => {
+    const run = await runSeed(59, true);
+    expect(run).toEqual({ last: 'approved', droppedMoves: { h1: [] }, droppedStarted: ['h1'], ticked: ['h0', 'h2'], refusal: null });
   });
 });
