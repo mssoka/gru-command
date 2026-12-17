@@ -1332,8 +1332,8 @@ export class PlanRoomView {
     const title = (key: string): string => doc.build.heists.find((heist) => heist.key === key)?.title ?? build.dropped.find((heist) => heist.key === key)?.title ?? key;
     const inPlan = (key: string): boolean => doc.build.heists.some((heist) => heist.key === key);
     const rows: HTMLElement[] = [];
-    const row = (key: string, words: string, way: HTMLElement): HTMLElement => {
-      const item = el('div', 'plan-q plan-q--waiting plan-q--build');
+    const row = (key: string, words: string, way: HTMLElement, tone: 'ready' | 'stopped'): HTMLElement => {
+      const item = el('div', `plan-q plan-q--${tone} plan-q--build`);
       item.dataset['build'] = key;
       item.append(el('b', 'plan-q__question', words), way);
       return item;
@@ -1342,7 +1342,7 @@ export class PlanRoomView {
       const go = el('button', 'plan-flow__btn plan-flow__btn--2 plan-flow__btn--sm plan-q__go', 'Go to Approve');
       go.type = 'button';
       go.addEventListener('click', () => this.blueprint.showApprove());
-      rows.push(row('approve', `The build plan of version ${build.revision} is ready for you to approve.`, go));
+      rows.push(row('approve', `The build plan of version ${build.revision} is ready for you to approve.`, go, 'ready'));
     }
     for (const heist of build.status?.heists ?? []) {
       if (heist.state === 'ready-to-merge' && heist.prUrl !== null) {
@@ -1351,7 +1351,7 @@ export class PlanRoomView {
         pr.target = '_blank';
         pr.rel = 'noopener noreferrer';
         pr.setAttribute('aria-label', `The pull request for ${title(heist.key)}`);
-        rows.push(row(heist.key, `Merge ${title(heist.key)}.`, pr));
+        rows.push(row(heist.key, `Merge ${title(heist.key)}.`, pr, 'ready'));
       } else if (heist.state === 'failed' || heist.state === 'held') {
         const words = heist.state === 'failed' ? `${title(heist.key)} stopped.` : `${title(heist.key)} is held.`;
         if (inPlan(heist.key)) {
@@ -1359,11 +1359,11 @@ export class PlanRoomView {
           look.type = 'button';
           look.setAttribute('aria-label', `Look at ${title(heist.key)}`);
           look.addEventListener('click', () => this.blueprint.showHeist(heist.key));
-          rows.push(row(heist.key, words, look));
+          rows.push(row(heist.key, words, look, 'stopped'));
         } else if (heist.jobId !== null) {
           const job = el('a', 'plan-q__go', 'See it on BUILD');
           job.href = jobHref(heist.jobId);
-          rows.push(row(heist.key, words, job));
+          rows.push(row(heist.key, words, job, 'stopped'));
         }
       }
     }

@@ -44,8 +44,7 @@ import {
   versionChanges,
   type ApproveBody,
 } from '../../src/plans/build-rules.js';
-import { BLUEPRINT_FILE_TITLE } from '../../src/plans/build-slice.js';
-import { HEIST_STATES, attentionState, type BuildStatus, type BuildSummary, type HeistState, type HeistStatus } from '../../src/plans/build-status-types.js';
+import { BLUEPRINT_FILE_TITLE, HEIST_STATES, attentionState, type BuildStatus, type BuildSummary, type HeistState, type HeistStatus } from '../../src/plans/build-status-types.js';
 import type {
   PlanBuildApprovalJson,
   PlanHandedOverJson,
@@ -1217,6 +1216,35 @@ function approveBuild(entry: MockPlan, body: Record<string, unknown>): PlanBuild
     again: false,
     words: approvalWords(name, handedOver, effect.copy, cancelled, failedAgain),
   };
+}
+
+/** The jobs the mock board holds for the plans' heists, so a heist's link
+ * to its job on BUILD opens a row there. */
+export function listPlanJobs(repo: string): readonly {
+  readonly id: string; readonly repo: string; readonly title: string; readonly status: string; readonly updatedAt: string;
+  readonly prUrl: string | null; readonly prState: string | null; readonly baseBranch: string | null; readonly note: string | null;
+  readonly rounds: readonly never[]; readonly lane: null; readonly lastAgentActivity: null;
+}[] {
+  const jobs = new Map<string, ReturnType<typeof listPlanJobs>[number]>();
+  for (const entry of plans.values()) {
+    if (entry.record.status === 'archived') continue;
+    const doc = currentDocument(entry);
+    if (doc === null || doc.build === null) continue;
+    const full = doc as Doc;
+    const status = buildStatus(entry, full);
+    for (const heist of status.heists) {
+      if (heist.jobId === null || jobs.has(heist.jobId)) continue;
+      const title = full.build.heists.find((item) => item.key === heist.key)?.title ?? entry.handed.get(heist.key)?.title ?? buildDropped.find((item) => item.key === heist.key)?.title ?? heist.key;
+      const jobStatus = heist.state === 'merged' ? 'merged' : heist.state === 'failed' ? 'done'
+        : heist.state === 'with-perkins' || heist.state === 'ready-to-merge' || heist.state === 'merging' ? 'in-review' : 'working';
+      jobs.set(heist.jobId, {
+        id: heist.jobId, repo, title, status: jobStatus, updatedAt: entry.record.updatedAt,
+        prUrl: heist.prUrl, prState: heist.prUrl === null ? null : heist.state === 'merged' ? 'merged' : 'open',
+        baseBranch: 'main', note: heist.words, rounds: [], lane: null, lastAgentActivity: null,
+      });
+    }
+  }
+  return [...jobs.values()];
 }
 
 /** Every plan as `GET /api/plans` lists it, newest change first: the

@@ -2005,6 +2005,12 @@ describe('the build in the Plan room', () => {
     ]);
     expect(rows[1]!.querySelector<HTMLAnchorElement>('a')!.href).toBe('https://example.com/pantry-pal/pull/barcode-scanning');
     expect(h.text('#plan-waiting-count')).toBe('6 for you');
+    // A ready row is green, as on the heist's card; coral is for stopped.
+    expect(rows.map((row) => row.className.split(' ').filter((name) => name.startsWith('plan-q--')).sort())).toEqual([
+      ['plan-q--build', 'plan-q--ready'],
+      ['plan-q--build', 'plan-q--ready'],
+      ['plan-q--build', 'plan-q--stopped'],
+    ]);
     // Each row leads to its place in the build plan.
     rows[0]!.querySelector<HTMLElement>('button')!.click();
     expect((document.activeElement as HTMLElement).textContent).toBe('Approve');
