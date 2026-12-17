@@ -294,12 +294,15 @@ export interface DigestLedger {
     kinds: readonly string[],
   ): readonly EventRecord[];
   /** Exact multi-payload identity query (retirement fences): found however
-   * much newer same-kind traffic carries other identities. */
+   * much newer same-kind traffic carries other identities. With
+   * `ignoreLaneMoved`, a `verification.completed` record carrying
+   * `lane_moved: true` does not match (#717). */
   hasJobEventWithPayloadValues(
     jobId: string,
     kinds: readonly string[],
     values: readonly { readonly key: string; readonly value: string }[],
     sinceSeq: number,
+    ignoreLaneMoved?: boolean,
   ): boolean;
   latestJobEvent(jobId: string, kind: string): EventRecord | null;
   latestCandidateDelivery(jobId: string): EventRecord | null;
@@ -2031,6 +2034,7 @@ export async function computeSilasDigest(input: ComputeDigestInput): Promise<Sil
                   { key: 'sha', value: head },
                 ],
                 timeout.seq,
+                true,
               );
         if (resubmitted || completedSameHead) continue;
         digest.verificationWaits.push({

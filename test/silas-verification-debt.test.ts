@@ -379,6 +379,16 @@ describe('Silas corrective verification after exact failure dismissals (GH-302)'
       payload: { ok: false, exit_code: 1, scope: 'full', run_id: 'moved-only', sha: HEAD, tracked_dirty: false, lane_moved: true } });
     const only = await digest(ledger);
     expect(only.verificationFailures.filter((row) => row.jobId === 'job-moved-only')).toEqual([]);
+
+    // A moved completion does not answer a timed-out wait on the same head.
+    ledger.addJob({ id: 'job-moved-wait', repo: 'fixture-app', title: 'moved wait', briefing: 'b' });
+    ledger.setJobStatus('job-moved-wait', 'working');
+    ledger.appendCustomEvent({ kind: 'verification.lock-timeout', jobId: 'job-moved-wait',
+      payload: { scope: 'full', request_id: 'req-wait', head: HEAD, wait_ms: 1_000 } });
+    ledger.appendCustomEvent({ kind: 'verification.completed', jobId: 'job-moved-wait',
+      payload: { ok: true, exit_code: 0, scope: 'full', run_id: 'moved-answer', sha: HEAD, tracked_dirty: false, lane_moved: true } });
+    const waiting = await digest(ledger);
+    expect(waiting.verificationWaits.filter((row) => row.jobId === 'job-moved-wait').map((row) => row.requestId)).toEqual(['req-wait']);
   });
 
   it('a passing run whose lane moved does not pay a corrective delivery debt (#717)', async () => {

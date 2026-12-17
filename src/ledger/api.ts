@@ -3022,12 +3022,16 @@ export class LedgerApi {
   /** Does a job event of one of these kinds exist after `sinceSeq` with
    * EXACT payload key/value matches for every pair? The identity check for
    * retirement fences: a matching fingerprint/head/scope/request is found
-   * no matter how much newer same-kind traffic carries other identities. */
+   * no matter how much newer same-kind traffic carries other identities.
+   * With `ignoreLaneMoved`, a `verification.completed` record carrying
+   * `lane_moved: true` proves no commit and does not match (#717); an old
+   * record without the field still matches. */
   hasJobEventWithPayloadValues(
     jobId: string,
     kinds: readonly string[],
     values: readonly { readonly key: string; readonly value: string }[],
     sinceSeq: number,
+    ignoreLaneMoved = false,
   ): boolean {
     if (kinds.length === 0) throw new Error('hasJobEventWithPayloadValues requires at least one kind');
     if (values.length === 0) throw new Error('hasJobEventWithPayloadValues requires at least one payload match');
@@ -3035,10 +3039,13 @@ export class LedgerApi {
     const matches = values.map(() => `json_extract(payload, '$.' || ?) = ?`).join(' AND ');
     const params: unknown[] = [jobId, ...(kinds as string[]), sinceSeq];
     for (const { key, value } of values) params.push(key, value);
+    const laneMovedClause = ignoreLaneMoved
+      ? " AND NOT (kind = 'verification.completed' AND json_extract(payload, '$.lane_moved') IS 1)"
+      : '';
     const row = this.db
       .prepare(
         `SELECT 1 AS found FROM events
-          WHERE job_id = ? AND kind IN (${placeholders}) AND seq > ? AND ${matches}
+          WHERE job_id = ? AND kind IN (${placeholders}) AND seq > ? AND ${matches}${laneMovedClause}
           LIMIT 1`,
       )
       .get(...(params as never[])) as Row | undefined;
