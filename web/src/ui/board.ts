@@ -117,6 +117,7 @@ import {
 } from '../lib/owner-band.js';
 import {
   PLAN_ROOM_HREF,
+  jobAsked,
   planDisplayName,
   planNameInText,
   planRoomHref,
@@ -411,6 +412,9 @@ export class BoardView {
    * by the shortcut strip and the section bodies — computed from the SAME
    * stopped/live-worker inputs so they can never disagree). */
   private currentSections: ReturnType<typeof boardSections> | null = null;
+  /** The job the page's address asks to open (`/?job=<id>`), until the
+   * first snapshot has opened it. */
+  private jobToOpen: string | null = typeof location === 'undefined' ? null : jobAsked(location.search);
   /** The per-render signal maps a nested megaminion row reads (the same
    * maps its parent's section passed to the parent row). */
   private jobSignals: {
@@ -691,6 +695,13 @@ export class BoardView {
     this.renderNotifications(effective);
     restoreOwnerFocusKey(ownerFocus, this.ownerMount);
     this.surfaceNewNotifications(previous, effective.notifications);
+    // A link to one job (`/?job=<id>`, the Plan page's link to a heist
+    // that stopped): the first snapshot opens it, if the board has it.
+    if (this.jobToOpen !== null) {
+      const jobId = this.jobToOpen;
+      this.jobToOpen = null;
+      this.revealJob(jobId);
+    }
   }
 
   /** Apply decision overrides until the next authoritative snapshot

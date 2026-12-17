@@ -110,6 +110,7 @@ async function fixture() {
     planner: {
       say: () => { throw new Error('no planner in this test'); },
       retry: () => { throw new Error('no planner in this test'); },
+      sendNotes: () => { throw new Error('no planner in this test'); },
       turnOf: () => ({ state: 'idle', partial: '' }),
       subscribe: () => () => {},
     },

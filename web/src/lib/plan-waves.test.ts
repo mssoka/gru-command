@@ -3,29 +3,47 @@ import { parseBlueprintDocument, type BlueprintDocument, type BuildPlan } from '
 import { HEIST_STATES, type HeistState } from '../../../src/plans/build-status-types.js';
 import { PANTRY_AGREED, exampleDocument, largestBuildDocument } from '../../mock/plan-examples.js';
 import {
+  BUILD_REFUSAL_WORDS,
+  approvalEffect,
+  firstTicks,
+  tickKind,
+  untickHeist,
+  type BuildFacts,
+  type BuildHandover,
+  type DroppedStanding,
+  type HeistStanding,
+  type HeldBy,
+} from '../../../src/plans/build-rules.js';
+import {
+  ACCOUNT_NOTE,
+  UNKNOWN_WORDS,
   WAVE_TONES,
   WavesError,
+  approvableNow,
   approveSentence,
-  approvedStill,
-  pressOf,
-  approveWait,
   approvedBeforeWords,
-  blockedTicks,
-  firstTicks,
+  approvedStill,
+  approveWait,
+  buildFactsOf,
+  choiceOf,
+  handoverIn,
   heistSteps,
-  heldHeists,
+  jobHref,
+  keptChoice,
   leftOutWords,
   linesBottom,
+  pressOf,
+  readingsOf,
   roundedPath,
-  tick,
-  untick,
+  sentenceOf,
+  statusLook,
+  unknownHandovers,
   waitLines,
   waveColumns,
   whyItWaits,
   type ApproveWhat,
+  type BuildViewFacts,
   type CardBox,
-  type Handover,
-  type Handovers,
   type WaitLine,
 } from './plan-waves.js';
 
@@ -86,127 +104,214 @@ describe('the waves as columns', () => {
   });
 });
 
-describe('ticks', () => {
+type Stand = Partial<HeistStanding> & { readonly handover: BuildHandover };
+
+function factsOf(standing: Readonly<Record<string, Stand>> = {}, held: ReadonlyMap<string, HeldBy> = new Map(), dropped: readonly DroppedStanding[] = [], plan: BuildPlan = build(pantry())): BuildFacts {
+  return {
+    build: plan,
+    standing: new Map(Object.entries(standing).map(([key, value]) => [key, { merged: false, moves: [], builtAs: null, ...value }])),
+    dropped,
+    held,
+  };
+}
+
+const ALL = ['shared-list', 'barcode-scanning', 'quick-add', 'live-updates', 'offline-ticks'];
+
+/** A build view as GC sends it, of the heists given; the rest new. */
+function viewOf(heists: Readonly<Record<string, { readonly handover: string; readonly job?: string | null; readonly version?: number; readonly moves?: readonly string[] }>>, extra: Partial<BuildViewFacts> = {}): BuildViewFacts {
+  return {
+    heists: Object.entries(heists).map(([key, value]) => ({
+      key,
+      handover: value.handover,
+      entry: value.handover === 'new' ? null : { job: value.job ?? null, ...(value.version === undefined ? {} : { version: value.version }) },
+      moves: value.moves ?? [],
+    })),
+    dropped: [],
+    holds: [],
+    limits: [],
+    approvals: [],
+    ...extra,
+  };
+}
+
+describe('GC\'s facts for the shared rules', () => {
   const plan = build(pantry());
-  const all = new Set(plan.heists.map((heist) => heist.key));
-  const none: Handovers = new Map();
-  const nothing = new Map<string, string>();
 
-  it('leaves out what waits for a heist left out, near or far', () => {
-    expect(keys(untick(plan, all, 'shared-list', none))).toEqual(['barcode-scanning']);
-    expect(keys(untick(plan, all, 'live-updates', none))).toEqual(['barcode-scanning', 'quick-add', 'shared-list']);
-    expect(keys(untick(plan, all, 'offline-ticks', none))).toEqual(['barcode-scanning', 'live-updates', 'quick-add', 'shared-list']);
+  it('reads how each heist stands, whether its work is merged and which version it is built as', () => {
+    const facts = buildFactsOf(plan, viewOf(
+      { 'shared-list': { handover: 'handed-over', job: 'merged', version: 1 }, 'live-updates': { handover: 'started' } },
+      { approvals: [{ revision: 1, selected: ['live-updates'], moved: [] }, { revision: 2, selected: ['shared-list'], moved: [] }] },
+    ), true);
+    expect(facts.standing.get('shared-list')).toEqual({ handover: 'handed-over', merged: true, moves: [], builtAs: 1 });
+    // No version on the entry: the newest approval that handed it over says it.
+    expect(facts.standing.get('live-updates')).toEqual({ handover: 'started', merged: false, moves: [], builtAs: 1 });
+    expect(buildFactsOf(plan, null, true).standing.size).toBe(0);
   });
 
-  it('leaves out what waits on a heist left out even when it was approved before: it would wait on what the plan no longer says', () => {
-    const live = (handover: Handover): Handovers => new Map([['shared-list', 'handed-over'], ['live-updates', handover]]);
-    const ticked = new Set(['live-updates', 'offline-ticks']);
-    for (const handover of ['changed', 'started', 'failed'] as const) expect(keys(untick(plan, ticked, 'live-updates', live(handover))), handover).toEqual([]);
-    // Handed over as it reads now: what waits on it waits on that.
-    expect(keys(untick(plan, new Set(['offline-ticks', 'live-updates']), 'offline-ticks', new Map([['shared-list', 'handed-over']])))).toEqual(['live-updates']);
+  it('counts holds and limits only on the version GC builds from', () => {
+    const view = viewOf({}, { holds: [{ reason: 'waiting', heists: ['shared-list'] }], limits: [{ kind: 'heist', heists: ['quick-add'] }] });
+    expect([...buildFactsOf(plan, view, true).held]).toEqual([['shared-list', 'answer'], ['quick-add', 'too-large']]);
+    expect(buildFactsOf(plan, view, false).held.size).toBe(0);
   });
 
-  it('brings along what a ticked heist waits for, unless it is handed over as it reads now, and never what can\'t be ticked', () => {
-    expect(keys(tick(plan, new Set(), 'offline-ticks', none, nothing))).toEqual(['live-updates', 'offline-ticks', 'shared-list']);
-    expect(keys(tick(plan, new Set(), 'offline-ticks', new Map([['shared-list', 'handed-over']]), nothing))).toEqual(['live-updates', 'offline-ticks']);
-    expect(keys(tick(plan, new Set(['barcode-scanning']), 'quick-add', none, nothing))).toEqual(['barcode-scanning', 'quick-add', 'shared-list']);
-    // Changed, being built as it read before, or stopped: it comes along too.
-    for (const handover of ['changed', 'started', 'failed'] as const) {
-      expect(keys(tick(plan, new Set(), 'offline-ticks', new Map([['shared-list', 'handed-over'], ['live-updates', handover]]), nothing)), handover).toEqual(['live-updates', 'offline-ticks']);
-    }
-    // A heist handed over as it reads now can't be ticked.
-    expect(keys(tick(plan, new Set(), 'shared-list', new Map([['shared-list', 'handed-over']]), nothing))).toEqual([]);
-    // What it waits for is held back: it stays unticked.
-    expect(keys(tick(plan, new Set(), 'offline-ticks', none, new Map([['shared-list', 'Waits on your answer.']])))).toEqual([]);
+  it('takes a handover this page doesn\'t know as one that started: no tick, and what waits on it held back', () => {
+    const view = viewOf({ 'shared-list': { handover: 'paused' } });
+    expect([...unknownHandovers(view)]).toEqual(['shared-list']);
+    const facts = buildFactsOf(plan, view, true);
+    expect(handoverIn(facts, 'shared-list')).toBe('started');
+    expect(tickKind(facts, 'shared-list')).toBeNull();
+    expect(keys(firstTicks(facts))).toEqual(['barcode-scanning']);
   });
+
+  it('says whether there is something to approve, by the same rules as the route', () => {
+    const doc = pantry();
+    const open = { repo: 'pantry', blueprintFile: { current: true } };
+    expect(approvableNow(doc, { ...viewOf({}), ...open })).toBe(true);
+    expect(approvableNow({ ...doc, shape: 'drafting' }, { ...viewOf({}), ...open })).toBe(false);
+    expect(approvableNow(doc, { ...viewOf({}), ...open, repo: null })).toBe(false);
+    const done = viewOf(Object.fromEntries(ALL.map((key) => [key, { handover: 'handed-over' }])));
+    expect(approvableNow(doc, { ...done, ...open })).toBe(false);
+    // The copy alone is offered quietly: it calls no one.
+    expect(approvableNow(doc, { ...done, ...open, blueprintFile: { current: false } })).toBe(false);
+    // A heist this version dropped, not started, is cancelled by an approval: that waits on the owner.
+    expect(approvableNow(doc, { ...done, dropped: [{ key: 'sync', title: 'Sync', started: false }], ...open })).toBe(true);
+    // GC said what this page doesn't know: nothing is offered.
+    expect(approvableNow(doc, { ...viewOf({ 'shared-list': { handover: 'paused' } }), ...open })).toBe(false);
+  });
+});
+
+describe('the owner\'s choice', () => {
+  const doc = pantry();
+  const plan = build(doc);
+  const facts = factsOf();
+  const readings = readingsOf({ ...doc, build: plan }, facts);
+  const changed = (key: string): BlueprintDocument & { readonly build: BuildPlan } =>
+    ({ ...doc, build: { ...plan, heists: plan.heists.map((heist) => (heist.key === key ? { ...heist, goal: `${heist.goal} Faster.` } : heist)) } });
+
+  it('starts with the first ticks, and keeps what the owner unticked while each heist reads the same', () => {
+    expect(keptChoice(facts, null, readings)).toEqual({ ticks: firstTicks(facts), lines: [] });
+    const unticked = untickHeist(facts, firstTicks(facts), 'barcode-scanning');
+    expect(keys(unticked)).toEqual(['live-updates', 'offline-ticks', 'shared-list']);
+    const choice = choiceOf(facts, unticked, readings);
+    // Read again, nothing changed: the owner's choice stands, with no word.
+    expect(keptChoice(facts, choice, readingsOf({ ...doc, build: plan }, facts))).toEqual({ ticks: unticked, lines: [] });
+  });
+
+  it('ticks a heist Margo changed again, and says so beside Approve; never a silent tick', () => {
+    const unticked = untickHeist(facts, firstTicks(facts), 'live-updates');
+    const choice = choiceOf(facts, unticked, readings);
+    const next = changed('live-updates');
+    const nextFacts = factsOf({}, new Map(), [], next.build);
+    const kept = keptChoice(nextFacts, choice, readingsOf(next, nextFacts));
+    expect(keys(kept.ticks)).toEqual(['barcode-scanning', 'live-updates', 'quick-add', 'shared-list']);
+    expect(kept.lines).toEqual(['Margo changed Live updates: it is ticked again, look before you approve.']);
+    // A heist that reads the same keeps the owner's choice: Offline ticks stays unticked.
+    expect(kept.ticks.has('offline-ticks')).toBe(false);
+  });
+
+  it('says a heist Margo added is ticked; one that now reads as handed over loses its tick without a word', () => {
+    const choice = choiceOf(facts, untickHeist(facts, firstTicks(facts), 'barcode-scanning'), readings);
+    const added: BuildPlan = { ...plan, heists: [...plan.heists, { ...plan.heists[1]!, key: 'sync', title: 'Sync' }] };
+    const addedFacts = factsOf({}, new Map(), [], added);
+    expect(keptChoice(addedFacts, choice, readingsOf({ ...doc, build: added }, addedFacts)).lines).toEqual(['Margo added Sync: it is ticked, look before you approve.']);
+    const handed = factsOf({ 'shared-list': { handover: 'handed-over' } });
+    const kept = keptChoice(handed, choice, readingsOf({ ...doc, build: plan }, handed));
+    expect([kept.ticks.has('shared-list'), kept.lines]).toEqual([false, []]);
+  });
+});
+
+describe('the owner\'s choice and what holds a heist back', () => {
+  it('drops a tick a hold now stands on, and what goes with it, without a line: the card says why', () => {
+    const doc = pantry();
+    const facts = factsOf();
+    const readings = readingsOf({ ...doc, build: build(doc) }, facts);
+    const choice = choiceOf(facts, firstTicks(facts), readings);
+    const held = factsOf({}, new Map([['shared-list', 'answer']]));
+    const kept = keptChoice(held, choice, readingsOf({ ...doc, build: build(doc) }, held));
+    expect([keys(kept.ticks), kept.lines]).toEqual([['barcode-scanning'], []]);
+  });
+});
+
+describe('what is left out', () => {
+  const plan = build(pantry());
+  const all = new Set(ALL);
+  const none = factsOf();
 
   it('says what waits for a later approval before the owner presses, each heist left out on its own with what goes with it', () => {
-    expect(leftOutWords(plan, all, new Set())).toEqual([]);
-    expect(leftOutWords(plan, untick(plan, all, 'shared-list', none), new Set())).toEqual([
+    expect(leftOutWords(none, all, new Set())).toEqual([]);
+    expect(leftOutWords(none, untickHeist(none, all, 'shared-list'), new Set())).toEqual([
       'Shared list waits for a later approval, and so do Quick add, Live updates and Offline ticks: they wait for it.',
     ]);
-    expect(leftOutWords(plan, untick(plan, all, 'offline-ticks', none), new Set())).toEqual(['Offline ticks waits for a later approval.']);
-    expect(leftOutWords(plan, untick(plan, untick(plan, all, 'live-updates', none), 'barcode-scanning', none), new Set())).toEqual([
+    expect(leftOutWords(none, untickHeist(none, all, 'offline-ticks'), new Set())).toEqual(['Offline ticks waits for a later approval.']);
+    expect(leftOutWords(none, untickHeist(none, untickHeist(none, all, 'live-updates'), 'barcode-scanning'), new Set())).toEqual([
       'Barcode scanning waits for a later approval, and so does Quick add: it waits for it.',
       'Live updates waits for a later approval, and so does Offline ticks: it waits for it.',
     ]);
     // Heists said elsewhere are not left out.
-    expect(leftOutWords(plan, new Set(['quick-add']), new Set(['shared-list', 'barcode-scanning']))).toEqual([
+    expect(leftOutWords(none, new Set(['quick-add']), new Set(['shared-list', 'barcode-scanning']))).toEqual([
       'Live updates waits for a later approval, and so does Offline ticks: it waits for it.',
     ]);
+    expect(plan.heists.length).toBe(5);
   });
 
-  it('says what an approval means for heists approved before: a changed one left unticked, and what moves onto one handed over again', () => {
-    const handovers: Handovers = new Map([['shared-list', 'handed-over'], ['barcode-scanning', 'failed'], ['quick-add', 'changed'], ['live-updates', 'changed'], ['offline-ticks', 'handed-over']]);
-    const moves = new Map([['barcode-scanning', ['quick-add']], ['live-updates', ['offline-ticks']]]);
-    expect(approvedBeforeWords(plan, new Set(['barcode-scanning', 'live-updates']), handovers, moves, nothing)).toEqual([
-      'GC hands Quick add over again too: it waits on Barcode scanning.',
-      'GC hands Offline ticks over again too: it waits on Live updates.',
+  it('says why a heist waits when what it waits for was approved before and is not ticked, and what to tick', () => {
+    const stopped = factsOf({ 'shared-list': { handover: 'failed' } });
+    expect(leftOutWords(stopped, firstTicks(stopped), new Set(['shared-list']))).toEqual([
+      'Quick add waits for Shared list, which stopped: tick Shared list to approve Quick add too.',
+      'Live updates waits for Shared list, which stopped: tick Shared list to approve Live updates too, and so does Offline ticks: it waits for it.',
     ]);
-    expect(approvedBeforeWords(plan, new Set(['barcode-scanning', 'quick-add']), handovers, moves, nothing)).toEqual([
-      'Live updates changed since you approved it: left unticked, it is built as you approved it.',
+    const changedSince = factsOf({ 'barcode-scanning': { handover: 'changed' }, 'shared-list': { handover: 'handed-over' } });
+    expect(leftOutWords(changedSince, new Set(['live-updates', 'offline-ticks']), new Set(['shared-list', 'barcode-scanning']))).toEqual([
+      'Quick add waits for Barcode scanning, which changed since you approved it: tick Barcode scanning to approve Quick add too.',
     ]);
-    // Held back, it says why on its card instead.
-    expect(approvedBeforeWords(plan, new Set(), handovers, moves, new Map([['live-updates', 'Waits on your answer.'], ['quick-add', 'Waits on your answer.']]))).toEqual([]);
   });
 });
 
-describe('what can be ticked', () => {
-  const plan = build(pantry());
-  const none: Handovers = new Map();
+describe('what an approval means for heists approved before', () => {
+  const stand = { 'shared-list': { handover: 'handed-over' as const }, 'barcode-scanning': { handover: 'failed' as const, moves: ['quick-add'] }, 'quick-add': { handover: 'changed' as const }, 'live-updates': { handover: 'changed' as const, moves: ['offline-ticks'] }, 'offline-ticks': { handover: 'handed-over' as const } };
+  const facts = factsOf(stand);
 
-  it('holds back a heist a question holds, and what waits on it near or far, each saying why on its card', () => {
-    const held = heldHeists([{ reason: 'waiting', heists: ['shared-list'] }, { reason: 'newer', heists: ['barcode-scanning', 'shared-list'] }]);
-    expect([...held]).toEqual([['shared-list', 'answer'], ['barcode-scanning', 'redraw']]);
-    const blocked = blockedTicks(plan, held, none);
-    expect([...blocked]).toEqual([
-      ['shared-list', 'Waits on your answer.'],
-      ['barcode-scanning', 'Waits for Margo to redraw it with your answer.'],
-      ['quick-add', 'Waits for Shared list, which waits on your answer.'],
-      ['live-updates', 'Waits for Shared list, which waits on your answer.'],
-      ['offline-ticks', 'Waits for Shared list, which waits on your answer.'],
+  it('says what moves onto a heist handed over again, and a changed one left unticked', () => {
+    expect(approvedBeforeWords(facts, approvalEffect(facts, new Set(['barcode-scanning', 'quick-add', 'live-updates']), false))).toEqual([
+      'GC hands Offline ticks over again too: it waits on Live updates.',
     ]);
-    // Handed over as it reads now: neither it nor what waits on it is held back by it.
-    expect([...blockedTicks(plan, new Map([['shared-list', 'answer']]), new Map([['shared-list', 'handed-over']]))]).toEqual([]);
-    // Changed: what waits on it would wait on its new version, so it is held back too.
-    expect([...blockedTicks(plan, new Map([['shared-list', 'answer']]), new Map([['shared-list', 'changed']]))].map(([key]) => key)).toEqual(['shared-list', 'quick-add', 'live-updates', 'offline-ticks']);
-    expect(keys(firstTicks(plan, blockedTicks(plan, new Map([['live-updates', 'answer']]), new Map([['shared-list', 'handed-over']])), new Map([['shared-list', 'handed-over']])))).toEqual(['barcode-scanning', 'quick-add']);
-  });
-
-  it('holds back what GC says is too large: one heist, or every heist when the answers are too long', () => {
-    const held = heldHeists([{ reason: 'waiting', heists: ['quick-add'] }], [
-      { kind: 'heist', heists: ['quick-add', 'live-updates'] },
-      { kind: 'blueprint', heists: [] },
-      { kind: 'approval', heists: [] },
+    expect(approvedBeforeWords(facts, approvalEffect(facts, new Set(['barcode-scanning', 'quick-add']), false))).toEqual([
+      'Live updates changed since you approved it: left unticked, it is built as you approved it.',
     ]);
-    expect([...held]).toEqual([['quick-add', 'answer'], ['live-updates', 'too-large']]);
-    expect([...blockedTicks(plan, held, none)].slice(2)).toEqual([['offline-ticks', 'Waits for Live updates, which is too much for one minion.']]);
-    expect([...blockedTicks(plan, held, none)][1]).toEqual(['live-updates', 'Too much for one minion: ask Margo to split it.']);
-    const answers = heldHeists([], [{ kind: 'answers', heists: plan.heists.map((heist) => heist.key) }]);
-    expect(new Set(blockedTicks(plan, answers, none).values())).toEqual(new Set(['Waits until the answers are folded into the Blueprint.']));
-    const whole = heldHeists([], [{ kind: 'plan', heists: plan.heists.map((heist) => heist.key) }]);
-    expect(new Set(blockedTicks(plan, whole, none).values())).toEqual(new Set(['Waits until the Blueprint is shorter.']));
+    // Held back, it says why on its card instead.
+    const held = factsOf(stand, new Map([['live-updates', 'answer']]));
+    expect(approvedBeforeWords(held, approvalEffect(held, new Set(['barcode-scanning', 'quick-add']), false))).toEqual([]);
   });
 
-  it('starts with every heist never approved or changed since ticked; one that stopped or is being built waits for the owner to tick it', () => {
-    const handovers: Handovers = new Map([['shared-list', 'handed-over'], ['barcode-scanning', 'failed'], ['live-updates', 'changed'], ['offline-ticks', 'started']]);
-    // Quick add waits on Barcode scanning, which stopped and is not ticked: it can't go alone.
-    expect(keys(firstTicks(plan, new Map(), handovers))).toEqual(['live-updates']);
-    expect(keys(firstTicks(plan, new Map(), new Map([['shared-list', 'handed-over'], ['barcode-scanning', 'handed-over'], ['live-updates', 'changed']])))).toEqual(['live-updates', 'offline-ticks', 'quick-add']);
+  it('says what moves because a heist this version dropped is cancelled', () => {
+    const dropped = factsOf(Object.fromEntries(ALL.map((key) => [key, { handover: 'handed-over' as const }])), new Map(), [{ key: 'sync', title: 'Sync', started: false, moves: ['offline-ticks'] }]);
+    expect(approvedBeforeWords(dropped, approvalEffect(dropped, new Set(), false))).toEqual([
+      'GC hands Offline ticks over again too: it waited on Sync, which this version no longer has.',
+    ]);
   });
+});
 
+describe('why Approve waits', () => {
   it('says why Approve waits, in the order GC refuses, and nothing once it can be pressed', () => {
-    const ready = { planName: 'Pantry Pal', turn: 'idle', agreed: true, repo: 'pantry-pal', sameVersion: true, ticked: 5, tickable: 5, alsoDoes: true } as const;
+    const ready = { planName: 'Pantry Pal', turn: 'idle', agreed: true, repo: 'pantry-pal', sameVersion: true, notesWaiting: [], unknown: false, ticked: 5, tickable: 5, alsoDoes: true, refusal: null } as const;
     expect(approveWait(ready)).toBeNull();
+    expect(approveWait({ ...ready, unknown: true, turn: 'thinking' })).toBe(UNKNOWN_WORDS);
     expect(approveWait({ ...ready, turn: 'thinking', repo: null })).toBe('Margo is working on the plan. Approve once she has finished, so what you approve is what you read.');
     expect(approveWait({ ...ready, turn: 'queued' })).toBe('Margo is about to work on the plan. Approve once she has finished, so what you approve is what you read.');
     expect(approveWait({ ...ready, repo: null, agreed: false })).toBe("Pantry Pal has no repository yet, so its build can't start.");
     expect(approveWait({ ...ready, sameVersion: false, agreed: false })).toBe('Reading the newest version…');
     expect(approveWait({ ...ready, agreed: false, ticked: 0 })).toBe('This is a draft: agree the Blueprint with Margo first, then approve its build plan.');
+    // A note the owner sent waits for Margo: GC's own words, before the press.
+    const note = { id: 'N1', on: 'the heist "shared-list" of the build plan' };
+    expect(approveWait({ ...ready, agreed: false, notesWaiting: [note] })).toBe('This is a draft: agree the Blueprint with Margo first, then approve its build plan.');
+    expect(approveWait({ ...ready, ticked: 0, alsoDoes: false, notesWaiting: [note] })).toBe(BUILD_REFUSAL_WORDS.notesWaiting([note]));
+    expect(approveWait({ ...ready, notesWaiting: [note, { id: 'N2', on: 'What it is' }] })).toBe('Margo has not closed your notes N1 and N2 yet: approve once she has, so the plan you approve takes them in.');
     // Nothing ticked: Approve still puts the copy in, or cancels what was dropped.
     expect(approveWait({ ...ready, ticked: 0 })).toBeNull();
     expect(approveWait({ ...ready, ticked: 0, alsoDoes: false })).toBe('Tick at least one heist to approve it.');
     expect(approveWait({ ...ready, ticked: 0, tickable: 0, alsoDoes: false })).toBe('Nothing can be approved yet: what holds it back is said above.');
+    // What the route would refuse is said before the press.
+    expect(approveWait({ ...ready, refusal: 'Quick add waits on Shared list: tick Shared list too, or approve it first.' })).toBe('Quick add waits on Shared list: tick Shared list too, or approve it first.');
   });
 
   it('finds the steps of How it works that build what a heist covers', () => {
@@ -219,36 +324,46 @@ describe('what can be ticked', () => {
 
 describe('the sentence over Approve', () => {
   const plan = build(pantry());
-  const all = new Set(plan.heists.map((heist) => heist.key));
-  const what = (ticked: ReadonlySet<string>, extra: Partial<ApproveWhat> = {}): string =>
-    approveSentence({ build: plan, ticked, handovers: new Map(), merged: new Set(), repo: 'pantry-pal', copy: false, cancels: [], ...extra });
+  const what = (facts: BuildFacts, ticked: readonly string[], extra: Partial<ApproveWhat> = {}, copy = false): string =>
+    approveSentence({ build: plan, effect: approvalEffect(facts, new Set(ticked), copy), repo: 'pantry-pal', mergedBy: 'owner', cancels: [], ...extra });
+  const none = factsOf();
+  const merged = factsOf({ 'shared-list': { handover: 'handed-over', merged: true } });
+  const unmerged = factsOf({ 'shared-list': { handover: 'handed-over' } });
 
-  it('says how many start now, how many as they become free to start, and where, naming a heist that is alone', () => {
-    expect(what(all)).toBe('GC starts 2 heists now and the other 3 as they become free to start, in pantry-pal.');
-    expect(what(new Set(['shared-list']))).toBe('GC starts Shared list now, in pantry-pal.');
-    expect(what(new Set(['shared-list', 'barcode-scanning']))).toBe('GC starts 2 heists now, in pantry-pal.');
-    expect(what(new Set(['shared-list', 'live-updates']))).toBe('GC starts Shared list now and Live updates as it becomes free to start, in pantry-pal.');
-    expect(what(new Set(['shared-list', 'barcode-scanning', 'quick-add']))).toBe('GC starts 2 heists now and Quick add as it becomes free to start, in pantry-pal.');
-    expect(what(new Set(['shared-list', 'live-updates', 'offline-ticks']))).toBe('GC starts Shared list now and the other 2 as they become free to start, in pantry-pal.');
-    expect(what(new Set(['live-updates']))).toBe('GC starts Live updates as it becomes free to start, in pantry-pal.');
-    // What it waits for is merged: it starts now too.
-    expect(what(new Set(['live-updates']), { merged: new Set(['shared-list']) })).toBe('GC starts Live updates now, in pantry-pal.');
-    expect(what(new Set(['live-updates', 'offline-ticks']))).toBe('GC starts 2 heists as they become free to start, in pantry-pal.');
-    expect(what(new Set())).toBe('');
+  it('says what goes to the minions now, that each comes back as a pull request for the owner to merge, then what goes once what it waits for is merged', () => {
+    expect(what(none, ALL)).toBe('GC hands Shared list and Barcode scanning to the minions now. Each comes back as a pull request for you to merge. Quick add and 2 more go to the minions once what they wait for is merged.');
+    expect(what(none, ['shared-list'])).toBe('GC hands Shared list to the minions now. It comes back as a pull request for you to merge.');
+    expect(what(none, ['shared-list', 'live-updates'])).toBe('GC hands Shared list to the minions now. Each comes back as a pull request for you to merge. Live updates goes to the minions once what it waits for is merged.');
+    // What it waits for is merged: the minions can take it now.
+    expect(what(merged, ['live-updates'])).toBe('GC hands Live updates to the minions now. It comes back as a pull request for you to merge.');
+    expect(what(unmerged, ['live-updates', 'offline-ticks'])).toBe('GC hands Live updates and Offline ticks over: they go to the minions once what they wait for is merged. Each comes back as a pull request for you to merge.');
+    expect(what(none, [])).toBe('');
   });
 
-  it('says too what it builds again after the version being built, the copy it puts in the repository, and what it cancels', () => {
-    const handovers: Handovers = new Map([['shared-list', 'started'], ['barcode-scanning', 'started']]);
-    expect(what(new Set(['shared-list', 'live-updates']), { handovers: new Map([['shared-list', 'started']]) }))
-      .toBe('GC starts Live updates as it becomes free to start, in pantry-pal. GC also builds Shared list again as it reads now, once the version being built finishes.');
-    expect(what(new Set(['shared-list', 'barcode-scanning']), { handovers }))
-      .toBe('GC builds Shared list and Barcode scanning again as they read now, once the versions being built finish.');
-    expect(what(new Set(), { copy: true, cancels: ['Sync'] }))
+  it('says GC merges each once Perkins has passed it, where the repository merges by itself', () => {
+    expect(what(none, ['shared-list'], { mergedBy: 'gc' })).toBe('GC hands Shared list to the minions now. It comes back as a pull request, and GC merges it once Perkins has passed it.');
+  });
+
+  it('never says a heist starts: one the minions can take may still wait for a free one', () => {
+    for (const ticked of [ALL, ['shared-list'], ['shared-list', 'live-updates']]) expect(what(none, ticked)).not.toMatch(/\bstart/u);
+  });
+
+  it('says too the copy it puts in the repository, and what it cancels', () => {
+    expect(what(factsOf(Object.fromEntries(ALL.map((key) => [key, { handover: 'handed-over' as const }]))), [], { cancels: ['Sync'] }, true))
       .toBe('GC puts this version of the Blueprint in pantry-pal. GC also cancels Sync, which this version no longer has.');
-    expect(what(new Set(['shared-list']), { copy: true })).toBe('GC starts Shared list now, in pantry-pal. GC also puts this version of the Blueprint in pantry-pal.');
+    expect(what(none, ['shared-list'], {}, true)).toBe('GC hands Shared list to the minions now. It comes back as a pull request for you to merge. GC also puts this version of the Blueprint in pantry-pal.');
+    expect(ACCOUNT_NOTE).toBe('Building uses your own Claude or Pi account, as every heist does.');
   });
 });
 
+describe('links and GC\'s clauses', () => {
+  it('links a heist\'s job on the BUILD page, and makes GC\'s clause a sentence', () => {
+    expect(jobHref('job 7')).toBe('/?job=job%207');
+    expect(sentenceOf('merged as version 1 read it; version 2\'s change is being built')).toBe('Merged as version 1 read it; version 2\'s change is being built.');
+    expect(sentenceOf('It stopped.')).toBe('It stopped.');
+    expect([sentenceOf(null), sentenceOf('  ')]).toEqual([null, null]);
+  });
+});
 
 describe('the lines', () => {
   it('joins each heist to the heists that wait for it, from its right side to their left side, through the gap between', () => {
@@ -349,10 +464,16 @@ describe('the lines', () => {
 });
 
 describe('status colours', () => {
-  it('gives a pull request waiting for the owner\'s merge its own tone (green, a chip to it), a failed or held heist coral, work under way yellow, merged green', () => {
+  it('gives a pull request waiting for the owner\'s merge its own tone (green, a chip to it), a failed or held heist coral, work under way yellow (GC merging it too), merged green', () => {
     expect(Object.keys(WAVE_TONES).sort()).toEqual([...HEIST_STATES].sort());
     expect([WAVE_TONES['ready-to-merge'], WAVE_TONES.failed, WAVE_TONES.held, WAVE_TONES.working, WAVE_TONES['with-perkins'], WAVE_TONES.merged, WAVE_TONES.merging, WAVE_TONES.planned])
-      .toEqual(['you', 'stopped', 'stopped', 'work', 'perkins', 'done', 'done', 'quiet']);
+      .toEqual(['you', 'stopped', 'stopped', 'work', 'perkins', 'done', 'work', 'quiet']);
+  });
+
+  it('shows a state this page doesn\'t know, or no words, as GC saying something it can\'t show: quiet, never green', () => {
+    expect(statusLook({ state: 'merged', words: 'Merged' })).toEqual({ words: 'Merged', tone: 'done', known: true });
+    expect(statusLook({ state: 'paused', words: 'Paused' })).toEqual({ words: UNKNOWN_WORDS, tone: 'quiet', known: false });
+    expect(statusLook({ state: 'merged', words: ' ' })).toEqual({ words: UNKNOWN_WORDS, tone: 'quiet', known: false });
   });
 });
 
@@ -362,23 +483,28 @@ describe('how long "Approved" stays', () => {
   const now = (entries: readonly (readonly [string, HeistState])[]): ReadonlyMap<string, HeistState> => new Map([...before, ...entries]);
 
   it('holds while what it handed over waits or is queued, or still reads as at the press', () => {
-    expect(approvedStill(press, now([]))).not.toBeNull();
-    const settled = approvedStill(press, now([['a', 'queued'], ['b', 'waiting']]));
+    expect(approvedStill(press, now([]), true)).not.toBeNull();
+    const settled = approvedStill(press, now([['a', 'queued'], ['b', 'waiting']]), false);
     expect([...settled!.settled].sort()).toEqual(['a', 'b']);
     // Another heist moving on, or one that had stopped before, changes nothing it said.
-    expect(approvedStill(settled!, now([['a', 'queued'], ['b', 'waiting'], ['d', 'merged']]))).not.toBeNull();
+    expect(approvedStill(settled!, now([['a', 'queued'], ['b', 'waiting'], ['d', 'merged']]), false)).not.toBeNull();
   });
 
   it('goes once a heist it handed over moves on, once one settled goes back to how it read, or once another heist stops', () => {
-    expect(approvedStill(press, now([['a', 'working']]))).toBeNull();
-    const settled = approvedStill(press, now([['a', 'queued']]))!;
-    expect(approvedStill(settled, now([['a', 'planned']]))).toBeNull();
-    expect(approvedStill(press, now([['d', 'failed']]))).toBeNull();
-    expect(approvedStill(press, now([['d', 'held']]))).toBeNull();
+    expect(approvedStill(press, now([['a', 'working']]), true)).toBeNull();
+    const settled = approvedStill(press, now([['a', 'queued']]), true)!;
+    expect(approvedStill(settled, now([['a', 'planned']]), true)).toBeNull();
+    expect(approvedStill(press, now([['d', 'failed']]), true)).toBeNull();
+    expect(approvedStill(press, now([['d', 'held']]), true)).toBeNull();
     // A heist handed over again after it stopped: failed until the status hears of it, then queued, then failed again.
     const retry = pressOf(['c'], before);
-    const queued = approvedStill(retry, now([]))!;
+    const queued = approvedStill(retry, now([]), true)!;
     expect(queued).not.toBeNull();
-    expect(approvedStill(approvedStill(queued, now([['c', 'queued']]))!, now([['c', 'failed']]))).toBeNull();
+    expect(approvedStill(approvedStill(queued, now([['c', 'queued']]), true)!, now([['c', 'failed']]), true)).toBeNull();
+  });
+
+  it('with no status to read, holds only until GC\'s build view is read again: never an "Approved" that stays for ever', () => {
+    expect(approvedStill(press, null, true)).toBe(press);
+    expect(approvedStill(press, null, false)).toBeNull();
   });
 });

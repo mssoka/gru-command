@@ -1,8 +1,11 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { BlueprintDocument } from '../../../src/plans/blueprint-doc.js';
-import { exampleDocument, PLAN_EXAMPLES } from '../../mock/plan-examples.js';
-import { PlanClientError, type PlanBlueprintJson, type PlanMarkJson, type PlanRecordJson, type PlanViewQuestionJson } from '../lib/plan-client.js';
+import { notePartText } from '../../../src/plans/notes.js';
+import { exampleDocument, PANTRY_AGREED, PLAN_EXAMPLES } from '../../mock/plan-examples.js';
+import { shownWalk } from '../lib/plan-notes.js';
+import { holdNoteForm, type NoteForm } from './plan-notes.js';
+import { PlanClientError, type PlanBlueprintJson, type PlanMarkJson, type PlanNoteJson, type PlanRecordJson, type PlanViewQuestionJson } from '../lib/plan-client.js';
 import {
   BLUEPRINT_READING_EVENT,
   BLUEPRINT_SHOWN_EVENT,
@@ -74,6 +77,11 @@ function rig(older: Readonly<Record<number, PlanBlueprintJson>> = {}): Rig {
     keep: vi.fn(async () => undefined),
     star: vi.fn(async () => undefined),
     say: vi.fn(async () => undefined),
+    addNote: vi.fn(async () => undefined),
+    changeNote: vi.fn(async () => undefined),
+    withdrawNote: vi.fn(async () => undefined),
+    sendNotes: vi.fn(async () => undefined),
+    reopenNote: vi.fn(async () => undefined),
     revisions: vi.fn(async () => []),
     revision: vi.fn(async (n: number) => {
       const found = older[n];
@@ -89,7 +97,7 @@ function rig(older: Readonly<Record<number, PlanBlueprintJson>> = {}): Rig {
     actions,
     shown,
     reading,
-    view: (input = {}) => ({ plan, blueprint: revision(2), questions: [], marks: [], ...input, actions: actions as unknown as BlueprintActions }),
+    view: (input = {}) => ({ plan, blueprint: revision(2), questions: [], marks: [], notes: [], ...input, actions: actions as unknown as BlueprintActions }),
     $: <T extends Element = HTMLElement>(selector: string) => {
       const found = mount.querySelector<T>(selector);
       if (found === null) throw new Error(`nothing matches ${selector}`);
@@ -675,7 +683,8 @@ describe('the Blueprint page: names, keys and focus', () => {
     const descriptions = r.$('.plan-bp__descs');
     expect([descriptions.hidden, descriptions.closest('.plan-bp__block')]).toEqual([true, null]);
     expect(r.$$('.plan-bp__descs mark')).toEqual([]);
-    expect(r.$('[data-block="who"]').textContent).toBe('Who it is forThe two people who share a kitchen, each on their own phone.');
+    // Its title, its own Add a note, then its words: nothing else.
+    expect(r.$('[data-block="who"]').textContent).toBe('Who it is forAdd a noteThe two people who share a kitchen, each on their own phone.');
     household.click();
     expect(r.$('mark[data-assume="household"]').getAttribute('aria-expanded')).toBe('true');
     expect(r.$('.plan-bp__idea[data-key="recipes"]').getAttribute('aria-label')).toBe('Star: Suggest a recipe from what is in the pantry.');
@@ -1322,3 +1331,573 @@ describe('the Blueprint page: one page with How it works', () => {
     expect([plain.mount.querySelector('.plan-bp__aside'), none.mount.querySelector('.plan-bp__aside'), gone.mount.querySelector('.plan-bp__aside')]).toEqual([null, null, null]);
   });
 });
+
+describe('the Blueprint page: notes', () => {
+  const note = (id: string, more: Partial<PlanNoteJson> = {}): PlanNoteJson => ({
+    id, from: 'owner', text: `Note ${id}.`, status: 'draft', addedAt: 't', sent: null, closing: null, earlier: [],
+    on: { part: 'section', key: 'done', quote: 'it', occurrence: 2, revision: 2 }, ...more,
+  });
+  const blocksWithAdd = (r: Rig): string[] => r.$$('.plan-note-add').map((add) => add.closest<HTMLElement>('[data-block]')!.dataset['block']!);
+  const submit = (form: HTMLElement): void => { form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })); };
+  const frame = (): Promise<void> => new Promise((resolve) => { requestAnimationFrame(() => resolve()); });
+  /** Select `length` characters of `text` from `at`, as the owner would, and let the bar read it. */
+  /** Select `length` characters of `text` from `at`, or up to `endAt` in
+   * `end` (words across a bold title), and let the bar read it. */
+  const selectWords = async (text: Text, at: number, length: number, end?: { readonly node: Text; readonly at: number }): Promise<void> => {
+    const range = document.createRange();
+    range.setStart(text, at);
+    if (end === undefined) range.setEnd(text, at + length);
+    else range.setEnd(end.node, end.at);
+    const selection = document.getSelection()!;
+    selection.removeAllRanges();
+    selection.addRange(range);
+    document.dispatchEvent(new Event('selectionchange'));
+    await frame();
+  };
+
+  it('gives every block but the decisions its own Add a note on the latest version of a plan being planned; none on an earlier version or an archived plan', async () => {
+    const r = rig({ 1: revision(1) });
+    r.part.update(r.view({ questions: [answered] }));
+    expect(blocksWithAdd(r)).toEqual(['what', 'who', 'done', 'scope', 'requirements', 'how', 'assumed', 'parked']);
+    expect(r.$('[data-block="who"] .plan-note-add').getAttribute('aria-label')).toBe('Add a note on Who it is for');
+    pickVersion(r, '#plan-bp-revision', '1');
+    await settle();
+    expect(blocksWithAdd(r)).toEqual([]);
+    pickVersion(r, '#plan-bp-revision', '2');
+    expect(blocksWithAdd(r)).toHaveLength(8);
+    r.part.update(r.view({ plan: { ...plan, status: 'archived' } }));
+    expect(blocksWithAdd(r)).toEqual([]);
+  });
+
+  it('takes a note on a whole section from its Add a note by keyboard: Ctrl+Enter adds it on the version shown and the focus goes back; Escape cancels', async () => {
+    const r = rig();
+    r.part.update(r.view());
+    r.$<HTMLButtonElement>('[data-block="who"] .plan-note-add').click();
+    const form = r.$('[data-block="who"] .plan-note-form');
+    expect(form.querySelector('.plan-note-form__on')?.textContent).toBe('On Who it is for, the whole part');
+    expect(r.$('[data-block="who"] .plan-note-add').getAttribute('aria-expanded')).toBe('true');
+    const input = form.querySelector('textarea')!;
+    expect(document.activeElement).toBe(input);
+    input.value = 'Add a third person: our lodger.';
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, bubbles: true }));
+    await settle();
+    expect(r.actions.addNote).toHaveBeenCalledWith('Add a third person: our lodger.', { part: 'section', key: 'who', quote: null, occurrence: null, revision: 2 });
+    expect(r.$$('.plan-note-form')).toEqual([]);
+    expect(document.activeElement).toBe(r.$('[data-block="who"] .plan-note-add'));
+    r.$<HTMLButtonElement>('[data-block="done"] .plan-note-add').click();
+    r.$('.plan-note-form textarea').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    expect([r.$$('.plan-note-form').length, r.actions.addNote.mock.calls.length]).toEqual([0, 1]);
+    expect(document.activeElement).toBe(r.$('[data-block="done"] .plan-note-add'));
+  });
+
+  it('is the one note form open on the page: a form opened elsewhere (the build plan\'s waves) leaves this one as a draft, and opening it leaves that one', () => {
+    const r = rig();
+    r.part.update(r.view());
+    const elsewhere = vi.fn();
+    holdNoteForm({} as NoteForm, elsewhere);
+    r.$<HTMLButtonElement>('[data-block="who"] .plan-note-add').click();
+    expect(elsewhere).toHaveBeenCalledOnce();
+    r.$<HTMLTextAreaElement>('[data-block="who"] .plan-note-form textarea').value = 'Our lodger too.';
+    holdNoteForm({} as NoteForm, vi.fn());
+    expect(r.$$('.plan-note-form')).toEqual([]);
+    r.$<HTMLButtonElement>('[data-block="who"] .plan-note-add').click();
+    expect(r.$<HTMLTextAreaElement>('[data-block="who"] .plan-note-form textarea').value).toBe('Our lodger too.');
+  });
+
+  it('asks which requirement, assumption or idea a list\'s Add a note is on, one form at a time', async () => {
+    const r = rig();
+    r.part.update(r.view());
+    r.$<HTMLButtonElement>('[data-block="requirements"] .plan-note-add').click();
+    const pick = r.$<HTMLSelectElement>('[data-block="requirements"] .plan-note-form select');
+    expect([...pick.options].map((option) => option.value)).toEqual(['', 'requirement:R1', 'requirement:R2', 'requirement:R3', 'requirement:R4']);
+    // A choice to make: the focus starts on it, none made for the owner.
+    expect([pick.value, document.activeElement]).toEqual(['', pick]);
+    expect(pick.options[2]!.textContent).toBe('R2: A change made by one shows for the other within a minute.');
+    pick.value = 'requirement:R2';
+    r.$<HTMLTextAreaElement>('.plan-note-form textarea').value = 'Within ten seconds.';
+    submit(r.$('.plan-note-form'));
+    await settle();
+    expect(r.actions.addNote).toHaveBeenCalledWith('Within ten seconds.', { part: 'requirement', key: 'R2', quote: null, occurrence: null, revision: 2 });
+    r.$<HTMLButtonElement>('[data-block="assumed"] .plan-note-add').click();
+    expect(r.$<HTMLSelectElement>('[data-block="assumed"] .plan-note-form select').options[1]!.value).toBe('assumption:household');
+    r.$<HTMLButtonElement>('[data-block="parked"] .plan-note-add').click();
+    expect(r.$$('.plan-note-form')).toHaveLength(1);
+    expect(r.$<HTMLSelectElement>('[data-block="parked"] .plan-note-form select').options[1]!.value).toBe(`idea:${pantry.ideas[0]!.key}`);
+    // Pressed again, it closes.
+    r.$<HTMLButtonElement>('[data-block="parked"] .plan-note-add').click();
+    expect(r.$$('.plan-note-form')).toEqual([]);
+    // In the tray, a note on one of them says which, in the latest version's words.
+    const whole = { quote: null, occurrence: null, revision: 2 };
+    const notes = [
+      note('N1', { on: { part: 'idea', key: pantry.ideas[0]!.key, ...whole } }),
+      note('N2', { on: { part: 'assumption', key: 'household', ...whole } }),
+      note('N3', { on: { part: 'section', key: 'who', ...whole } }),
+    ];
+    r.part.update(r.view({ notes }));
+    const heads = (): string[] => r.$$('.plan-notes .plan-note__head').map((head) => head.textContent ?? '');
+    expect(heads()).toEqual([
+      `To sendIdeas for later${pantry.ideas[0]!.text}`,
+      `To sendWhat Margo assumed${pantry.assumptions[0]!.says}`,
+      'To sendWho it is forthe whole part',
+    ]);
+    r.part.update(r.view({ blueprint: revision(3, { ...pantry, assumptions: pantry.assumptions.filter((assumption) => assumption.key !== 'household') }), notes }));
+    expect(heads()[1]).toBe('To sendWhat Margo assumedno longer in the latest version');
+  });
+
+  it('marks the open notes\' words in blue at the time each names, never a closed one\'s or on an earlier version, and a mark leads to its note in the tray under the Blueprint', async () => {
+    const r = rig({ 1: revision(1) });
+    const closed = { how: 'reply', key: null, revision: 2, reply: 'Kept.', at: 't' } as const;
+    r.part.update(r.view({
+      notes: [
+        note('N1'),
+        note('N2', { status: 'sent', on: { part: 'requirement', key: 'R2', quote: 'within a minute', occurrence: 1, revision: 2 } }),
+        note('N3', { status: 'replied', closing: closed, on: { part: 'section', key: 'who', quote: 'two people', occurrence: 1, revision: 1 } }),
+        note('N4', { on: { part: 'section', key: 'what', quote: null, occurrence: null, revision: 2 } }),
+      ],
+    }));
+    const marks = r.$$('mark[data-note]');
+    // N2's words are in her yellow, which is a control already: no button in it.
+    expect(marks.map((mark) => [mark.dataset['note'], mark.textContent, mark.getAttribute('role'), mark.tabIndex])).toEqual([['N1', 'it', 'button', 0], ['N2', 'within a minute', null, -1]]);
+    // The second time "it" shows; the text itself is unchanged.
+    expect(marks[0]!.previousSibling?.textContent).toBe('You open it and ');
+    expect(r.$('[data-block="done"] .plan-bp__md').textContent).toBe(pantry.sections.done);
+    // Her yellow words keep their mark; the note's sits in them, and the one
+    // control says both, by name and description.
+    const yellow = marks[1]!.parentElement!;
+    expect(yellow.dataset['assume']).toBe('sync-speed');
+    expect(r.$$('[role="button"] [role="button"]')).toEqual([]);
+    expect([yellow.getAttribute('role'), yellow.getAttribute('aria-label')]).toEqual(['button', 'within a minute: what Margo assumed, with your note on it']);
+    expect(yellow.getAttribute('aria-describedby')!.split(' ').map((id) => document.getElementById(id)?.textContent)).toEqual([
+      `Margo assumed: ${pantry.assumptions.find((assumption) => assumption.key === 'sync-speed')!.says}`, 'Your note, with Margo: Note N2.',
+    ]);
+    expect(document.getElementById(marks[0]!.getAttribute('aria-describedby')!)?.textContent).toBe('Your note, to send: Note N1.');
+    const tray = r.$('.plan-notes');
+    expect([tray.previousElementSibling?.className, r.$$('.plan-notes .plan-note').map((item) => item.dataset['note'])]).toEqual(['plan-bp__descs', ['N1', 'N2', 'N3', 'N4']]);
+    marks[1]!.click();
+    expect([document.activeElement, r.$$('#plan-bp-panel')]).toEqual([tray.querySelector('[data-note="N2"]'), []]);
+    marks[0]!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    expect(document.activeElement).toBe(tray.querySelector('[data-note="N1"]'));
+    // From the tray back to the words, lit for a moment.
+    r.$<HTMLButtonElement>('.plan-notes [data-note="N1"] .plan-note__words').click();
+    expect([document.activeElement, r.$('mark[data-note="N1"]').classList.contains('plan-note__mark--lit')]).toEqual([r.$('mark[data-note="N1"]'), true]);
+    // A closed note's words are only quoted in the tray, with nothing to press.
+    expect([r.$$('.plan-notes [data-note="N3"] .plan-note__words'), r.$('.plan-notes [data-note="N3"] .plan-note__head mark').textContent]).toEqual([[], 'two people']);
+    pickVersion(r, '#plan-bp-revision', '1');
+    await settle();
+    expect([r.$$('mark[data-note]'), r.$$('.plan-notes')]).toEqual([[], []]);
+  });
+
+  it('makes a note around her yellow words one control, named for all its words: her yellow keeps its own button, and no button is named for one piece', () => {
+    const r = rig();
+    r.part.update(r.view({ notes: [note('N1', { on: { part: 'section', key: 'who', quote: 'The two people who', occurrence: 1, revision: 2 } })] }));
+    const pieces = r.$$('mark[data-note="N1"]');
+    expect(pieces.map((piece) => [piece.textContent, piece.getAttribute('role'), piece.getAttribute('aria-label')])).toEqual([
+      ['The ', 'button', 'The two people who'], ['two people', null, null], [' who', null, null],
+    ]);
+    const yellow = r.$('[data-block="who"] mark[data-assume]');
+    expect([yellow.getAttribute('role'), yellow.getAttribute('aria-label'), yellow.textContent]).toEqual(['button', null, 'two people']);
+  });
+
+  it('brings the first note to send into view with the focus for Waiting on you, at the latest version, from an earlier one or What changed?; none to send, nothing', async () => {
+    const r = rig({ 1: revision(1) });
+    const notes = [note('N1', { status: 'sent' }), note('N2'), note('N3')];
+    r.part.update(r.view({ notes }));
+    expect(r.part.showNotes!()).toBe(true);
+    expect(document.activeElement).toBe(r.$('.plan-notes [data-note="N2"]'));
+    pickVersion(r, '#plan-bp-revision', '1');
+    await settle();
+    expect(r.$$('.plan-notes')).toEqual([]);
+    expect(r.part.showNotes!()).toBe(true);
+    expect([r.reading.at(-1), r.$<HTMLSelectElement>('#plan-bp-revision').value, document.activeElement]).toEqual(['latest', '2', r.$('.plan-notes [data-note="N2"]')]);
+    r.$('.plan-bp__comparebtn').click();
+    await settle();
+    expect(r.part.showNotes!()).toBe(true);
+    expect([r.mount.querySelector('.plan-bp__compare'), r.reading.at(-1), document.activeElement]).toEqual([null, 'latest', r.$('.plan-notes [data-note="N2"]')]);
+    r.part.update(r.view({ notes: [note('N1', { status: 'sent' })] }));
+    const away = document.body.appendChild(document.createElement('button'));
+    away.focus();
+    expect([r.part.showNotes!(), document.activeElement]).toEqual([false, away]);
+  });
+
+  it('leads from what Margo closed a note with to it: the deck at the card, the assumption or the idea in the latest version, focused and lit; a card taken back is only named as gone', () => {
+    const r = rig();
+    const assumption = pantry.assumptions[0]!;
+    const idea = pantry.ideas[0]!;
+    const done = (id: string, how: 'card' | 'assumption' | 'idea', key: string): PlanNoteJson =>
+      note(id, { status: 'done', sent: { at: 't', messageId: 1, revision: 2 }, closing: { how, key, revision: 2, reply: 'Seen to.', at: 't' } });
+    const withdrawn: PlanViewQuestionJson = { ...answered, key: 'gone', status: 'withdrawn' };
+    r.part.update(r.view({ questions: [answered, withdrawn], notes: [done('N1', 'card', answered.key), done('N2', 'assumption', assumption.key), done('N3', 'idea', idea.key), done('N4', 'card', 'gone')] }));
+    const by = (id: string): HTMLElement => r.$(`.plan-notes [data-note="${id}"] .plan-note__by`);
+    expect(['N1', 'N2', 'N3', 'N4'].map((id) => by(id).textContent)).toEqual([
+      'The card: Where does the list live?', `The assumption: ${assumption.says}`, `The idea: ${idea.text}`, 'The card was taken back.',
+    ]);
+    by('N1').querySelector('button')!.click();
+    expect(r.actions.openDeckAt.mock.calls).toEqual([[answered.key]]);
+    by('N2').querySelector('button')!.click();
+    const row = r.$(`.plan-bp__abtn[data-key="${assumption.key}"]`);
+    expect([document.activeElement, row.classList.contains('plan-note__lit')]).toEqual([row, true]);
+    by('N3').querySelector('button')!.click();
+    const chip = r.$(`.plan-bp__idea[data-key="${idea.key}"]`);
+    expect([document.activeElement, chip.classList.contains('plan-note__lit')]).toEqual([chip, true]);
+    // Archived, the idea's star is disabled: its row takes the focus, as the assumption does.
+    r.part.update(r.view({ plan: { ...plan, status: 'archived' }, questions: [answered, withdrawn], notes: [done('N2', 'assumption', assumption.key), done('N3', 'idea', idea.key)] }));
+    r.$<HTMLElement>('#plan-notes-title').focus();
+    by('N3').querySelector('button')!.click();
+    const archived = r.$<HTMLButtonElement>(`.plan-bp__idea[data-key="${idea.key}"]`);
+    expect([archived.disabled, document.activeElement, archived.classList.contains('plan-note__lit')]).toEqual([true, archived.closest('li'), true]);
+  });
+
+  it('offers Add a note for words selected in a section or a requirement, adds it on them at the time they show, and a click that ends a selection opens nothing', async () => {
+    const r = rig();
+    r.part.update(r.view());
+    const done = r.$('[data-block="done"] .plan-bp__md p').firstChild as Text;
+    await selectWords(done, done.data.indexOf('it already'), 2);
+    const bar = document.querySelector<HTMLElement>('.plan-note-bar')!;
+    expect(bar.hidden).toBe(false);
+    bar.querySelector<HTMLButtonElement>('.plan-note-bar__add')!.click();
+    const form = r.$('[data-block="done"] .plan-note-form');
+    expect(form.querySelector('.plan-note-form__on')?.textContent).toBe('On What done looks like: it');
+    form.querySelector('textarea')!.value = 'Say what "it" is.';
+    submit(form);
+    await settle();
+    expect(r.actions.addNote).toHaveBeenLastCalledWith('Say what "it" is.', { part: 'section', key: 'done', quote: 'it', occurrence: 2, revision: 2 });
+    // In a requirement, inside her yellow words: the form opens on that requirement.
+    const yellow = r.$('mark[data-assume="sync-speed"]');
+    await selectWords(yellow.firstChild as Text, 0, 6);
+    yellow.click();
+    expect(r.$$('#plan-bp-panel')).toEqual([]);
+    bar.querySelector<HTMLButtonElement>('.plan-note-bar__add')!.click();
+    expect(r.$('li[data-id="R2"] .plan-note-form .plan-note-form__on').textContent).toBe('On Requirement R2: within');
+    // No bar on an archived plan.
+    r.part.update(r.view({ plan: { ...plan, status: 'archived' } }));
+    await selectWords(r.$('[data-block="done"] .plan-bp__md p').firstChild as Text, 0, 3);
+    expect(bar.hidden).toBe(true);
+    // The part let go (another plan, or the page): the bar goes with it.
+    r.part.dispose();
+    expect(document.querySelector('.plan-note-bar')).toBeNull();
+  });
+
+  it('takes notes on the build plan like the rest: the whole of it or one heist, and words in its order or a heist, never GC\'s words beside them', async () => {
+    const built = exampleDocument(PANTRY_AGREED);
+    const r = rig();
+    // An answer newer than this version holds Shared list: it wears "Waits on you".
+    r.part.update(r.view({ blueprint: revision(2, built), questions: [{ ...answered, changedSinceBlueprint: true }] }));
+    expect(r.$$('.plan-build__heist .plan-build__waits').map((chip) => chip.closest<HTMLElement>('.plan-build__heist')!.dataset['key'])).toEqual(['shared-list']);
+    // The page's text is GC's (with the line break that ends a block), so
+    // words found on one are found on the other, at the same time.
+    expect(shownWalk(r.$('.plan-build__order')).text).toBe(`${notePartText(built, 'build', 'build')}\n`);
+    for (const heist of r.$$('.plan-build__heist')) expect(shownWalk(heist).text).toBe(`${notePartText(built, 'heist', heist.dataset['key']!)}\n`);
+    // Its own Add a note: the whole build plan, or which heist.
+    r.$<HTMLButtonElement>('[data-block="build"] .plan-note-add').click();
+    const pick = r.$<HTMLSelectElement>('[data-block="build"] .plan-note-form select');
+    expect([...pick.options].map((option) => [option.value, option.textContent])).toEqual([
+      ['', 'Choose one'],
+      ['build:build', 'The whole build plan'],
+      ...built.build!.heists.map((heist) => [`heist:${heist.key}`, heist.title]),
+    ]);
+    pick.value = 'heist:quick-add';
+    r.$<HTMLTextAreaElement>('.plan-note-form textarea').value = 'Typing first.';
+    submit(r.$('.plan-note-form'));
+    await settle();
+    expect(r.actions.addNote).toHaveBeenLastCalledWith('Typing first.', { part: 'heist', key: 'quick-add', quote: null, occurrence: null, revision: 2 });
+    // Words in a heist: the form opens in that heist.
+    const goal = r.$('.plan-build__heist[data-key="quick-add"] .plan-build__goal p').firstChild as Text;
+    await selectWords(goal, goal.data.indexOf('one scan'), 'one scan'.length);
+    const bar = document.querySelector<HTMLElement>('.plan-note-bar')!;
+    bar.querySelector<HTMLButtonElement>('.plan-note-bar__add')!.click();
+    const inHeist = r.$('.plan-build__heist[data-key="quick-add"] .plan-note-form');
+    expect(inHeist.querySelector('.plan-note-form__on')?.textContent).toBe('On Build plan, “Quick add”: one scan');
+    // The form inside the heist is not the heist's text.
+    expect(shownWalk(r.$('.plan-build__heist[data-key="quick-add"]')).text).toBe(`${notePartText(built, 'heist', 'quick-add')}\n`);
+    inHeist.querySelector('textarea')!.value = 'Or a photo.';
+    submit(inHeist);
+    await settle();
+    expect(r.actions.addNote).toHaveBeenLastCalledWith('Or a photo.', { part: 'heist', key: 'quick-add', quote: 'one scan', occurrence: 1, revision: 2 });
+    // Words in the order are the build plan's, and the form opens under it.
+    // "once Live updates is merged": a title in bold between two runs of words.
+    const last = [...r.$('.plan-build__order .plan-build__line[data-lead="Last"]').childNodes].filter((node): node is Text => node instanceof Text);
+    const before = last.find((node) => node.data.endsWith('once '))!;
+    const after = last.find((node) => node.data.startsWith(' is merged'))!;
+    await selectWords(before, before.data.indexOf('once'), 0, { node: after, at: ' is merged'.length });
+    bar.querySelector<HTMLButtonElement>('.plan-note-bar__add')!.click();
+    expect(r.$('.plan-build__note + .plan-note-form .plan-note-form__on').textContent).toBe('On Build plan: once Live updates is merged');
+    // GC's words beside a heist's are not its: no note on them, and the bar says so.
+    r.$<HTMLButtonElement>('.plan-note-form__cancel').click();
+    const covers = r.$('.plan-build__heist[data-key="quick-add"] .plan-build__covers').firstChild as Text;
+    await selectWords(covers, 0, covers.data.length);
+    expect([bar.hidden, bar.querySelector<HTMLElement>('.plan-note-bar__add')!.hidden, bar.querySelector('.plan-note-bar__reason')?.textContent]).toEqual([
+      false, true, 'These are the page\'s own words, not Margo\'s. Select her words, or press Add a note by Build plan.',
+    ]);
+    // Its notes' words in blue, and the tray says which heist.
+    const on = (part: string, key: string, quote: string | null): PlanNoteJson['on'] => ({ part: part as PlanNoteJson['on']['part'], key, quote, occurrence: quote === null ? null : 1, revision: 2 });
+    r.part.update(r.view({ blueprint: revision(2, built), notes: [
+      note('N1', { on: on('heist', 'quick-add', 'one scan') }),
+      note('N2', { on: on('build', 'build', 'once Live updates is merged') }),
+      note('N3', { on: on('heist', 'shared-list', null) }),
+      note('N4', { on: on('build', 'build', null) }),
+    ] }));
+    // Words across a bold title are marked a piece at a time.
+    const blue = new Map<string, string[]>();
+    for (const mark of r.$$('mark[data-note]')) {
+      const key = `${mark.dataset['note']} ${mark.closest<HTMLElement>('[data-note-part]')!.dataset['notePart']}`;
+      blue.set(key, [...(blue.get(key) ?? []), mark.textContent ?? '']);
+    }
+    expect([...blue].map(([key, pieces]) => [key, pieces.join('')])).toEqual([
+      ['N2 build', 'once Live updates is merged'],
+      ['N1 heist', 'one scan'],
+    ]);
+    expect(r.$$('.plan-notes .plan-note__head').map((head) => head.textContent)).toEqual([
+      'To sendBuild planQuick addone scan',
+      'To sendBuild planonce Live updates is merged',
+      'To sendBuild planShared list',
+      'To sendBuild planthe whole part',
+    ]);
+  });
+
+  it('keeps the note being written, its words and the focus, through a read that draws the page again', async () => {
+    const r = rig();
+    r.part.update(r.view());
+    r.$<HTMLButtonElement>('[data-block="what"] .plan-note-add').click();
+    const input = r.$<HTMLTextAreaElement>('.plan-note-form textarea');
+    input.value = 'Two lists, one per shop.';
+    r.part.update(r.view({ notes: [note('N1')] }));
+    expect([r.$('.plan-note-form textarea'), input.value, document.activeElement]).toEqual([input, 'Two lists, one per shop.', input]);
+    // That read brought a note's words in blue.
+    expect(r.$$('mark[data-note="N1"]')).toHaveLength(1);
+    r.$<HTMLButtonElement>('.plan-note-form__cancel').click();
+  });
+
+  it('moves a note being written to Margo\'s new version: as it was, on the whole part once its words are gone, or to another part once its part is gone; pressing again adds it', async () => {
+    const r = rig();
+    r.part.update(r.view());
+    // What the form says once it shows; null while it is hidden.
+    const moved = (): string | null => { const line = r.$('.plan-note-form [role="status"]'); return line.hidden ? null : line.textContent; };
+    // A whole section: still there.
+    r.$<HTMLButtonElement>('[data-block="what"] .plan-note-add').click();
+    const input = r.$<HTMLTextAreaElement>('.plan-note-form textarea');
+    input.value = 'Two lists, one per shop.';
+    r.part.update(r.view({ blueprint: revision(3) }));
+    expect([moved(), input.value, document.activeElement]).toEqual(['Margo wrote version 3 while you were writing. Your note now goes on that version.', 'Two lists, one per shop.', input]);
+    submit(r.$('.plan-note-form'));
+    await settle();
+    expect(r.actions.addNote).toHaveBeenLastCalledWith('Two lists, one per shop.', { part: 'section', key: 'what', quote: null, occurrence: null, revision: 3 });
+    // A version written as the note is added: GC refuses it, the words stay,
+    // and once the page reads it, pressing again adds it there.
+    r.$<HTMLButtonElement>('[data-block="what"] .plan-note-add').click();
+    r.$<HTMLTextAreaElement>('.plan-note-form textarea').value = 'One list.';
+    r.actions.addNote.mockRejectedValueOnce(new PlanClientError('blueprint_changed', 'version 3 is not the latest version any more', 409));
+    submit(r.$('.plan-note-form'));
+    await settle();
+    expect(r.$('.plan-note-form [role="alert"]').textContent).toBe('Margo wrote a new version just as you added this. Your words are kept: press Add to your notes again.');
+    r.part.update(r.view({ blueprint: revision(4) }));
+    submit(r.$('.plan-note-form'));
+    await settle();
+    expect(r.actions.addNote).toHaveBeenLastCalledWith('One list.', { part: 'section', key: 'what', quote: null, occurrence: null, revision: 4 });
+    // Words in a requirement that the new version rewords: the whole requirement.
+    const yellow = r.$('mark[data-assume="sync-speed"]');
+    await selectWords(yellow.firstChild as Text, 0, 6);
+    document.querySelector<HTMLButtonElement>('.plan-note-bar__add')!.click();
+    r.$<HTMLTextAreaElement>('.plan-note-form textarea').value = 'Seconds.';
+    const reworded = { ...pantry, requirements: pantry.requirements.map((requirement) => (requirement.id === 'R2' ? { ...requirement, text: 'A change made by one shows for the other at once.' } : requirement)) };
+    r.part.update(r.view({ blueprint: revision(5, reworded) }));
+    expect([moved(), r.$('li[data-id="R2"] .plan-note-form .plan-note-form__on').textContent]).toEqual([
+      'Margo wrote version 5 while you were writing. The words you selected are no longer in Requirement R2, so your note now goes on the whole of it.',
+      'On Requirement R2, the whole part',
+    ]);
+    submit(r.$('.plan-note-form'));
+    await settle();
+    expect(r.actions.addNote).toHaveBeenLastCalledWith('Seconds.', { part: 'requirement', key: 'R2', quote: null, occurrence: null, revision: 5 });
+    // An assumption the new version takes out: choose another, none chosen for the owner.
+    r.$<HTMLButtonElement>('[data-block="assumed"] .plan-note-add').click();
+    const pick = r.$<HTMLSelectElement>('[data-block="assumed"] .plan-note-form select');
+    pick.value = 'assumption:household';
+    r.$<HTMLTextAreaElement>('.plan-note-form textarea').value = 'Three of us.';
+    r.part.update(r.view({ blueprint: revision(6, { ...reworded, assumptions: reworded.assumptions.filter((assumption) => assumption.key !== 'household') }) }));
+    expect([r.$<HTMLSelectElement>('[data-block="assumed"] .plan-note-form select').value, r.$<HTMLTextAreaElement>('.plan-note-form textarea').value]).toEqual(['', 'Three of us.']);
+    submit(r.$('.plan-note-form'));
+    await settle();
+    expect(r.$('.plan-note-form [role="alert"]').textContent).toBe('Choose which one your note is on first.');
+    r.$<HTMLButtonElement>('.plan-note-form__cancel').click();
+  });
+
+  it('never chooses for the owner after a new version: the idea they chose, taken out, leaves nothing chosen even with one left, and the form names it', async () => {
+    const r = rig();
+    r.part.update(r.view());
+    const [first, second] = [pantry.ideas[0]!, pantry.ideas[1]!];
+    // What the form says once it shows; null while it is hidden.
+    const moved = (): string | null => { const line = r.$('.plan-note-form [role="status"]'); return line.hidden ? null : line.textContent; };
+    const pick = (): HTMLSelectElement => r.$<HTMLSelectElement>('[data-block="parked"] .plan-note-form select');
+    r.$<HTMLButtonElement>('[data-block="parked"] .plan-note-add').click();
+    r.$<HTMLTextAreaElement>('.plan-note-form textarea').value = 'Not yet.';
+    // Nothing chosen: one left is still not chosen for them.
+    r.part.update(r.view({ blueprint: revision(3, { ...pantry, ideas: [first] }) }));
+    expect([moved(), pick().value]).toEqual(['Margo wrote version 3 while you were writing. Your note now goes on that version.', '']);
+    // Chosen and kept: it stays chosen.
+    r.part.update(r.view({ blueprint: revision(4) }));
+    pick().value = `idea:${second.key}`;
+    r.part.update(r.view({ blueprint: revision(5, { ...pantry, ideas: [{ ...second, text: `${second.text} Or two.` }, first] }) }));
+    expect(pick().value).toBe(`idea:${second.key}`);
+    // Chosen and taken out, one left: nothing chosen, and the form names it.
+    r.part.update(r.view({ blueprint: revision(6, { ...pantry, ideas: [first] }) }));
+    expect([moved(), pick().value, r.$<HTMLTextAreaElement>('.plan-note-form textarea').value]).toEqual([
+      `Margo wrote version 6 while you were writing. It no longer has “${second.text} Or two.” Your note can go on another one: choose which.`, '', 'Not yet.',
+    ]);
+    submit(r.$('.plan-note-form'));
+    await settle();
+    expect([r.actions.addNote.mock.calls, r.$('.plan-note-form [role="alert"]').textContent]).toEqual([[], 'Choose which one your note is on first.']);
+    r.$<HTMLButtonElement>('.plan-note-form__cancel').click();
+  });
+
+  it('opens a draft again as the owner left it: nothing chosen stays nothing chosen with its notice, and the one they chose comes back', async () => {
+    const r = rig();
+    r.part.update(r.view());
+    const [first, second] = [pantry.ideas[0]!, pantry.ideas[1]!];
+    const form = (block: string): HTMLElement => r.$(`[data-block="${block}"] .plan-note-form`);
+    const add = (block: string): HTMLButtonElement => r.$<HTMLButtonElement>(`[data-block="${block}"] .plan-note-add`);
+    const notice = (block: string): string | null => {
+      const line = form(block).querySelector<HTMLElement>('[role="status"]')!;
+      return line.hidden ? null : line.textContent;
+    };
+    const pick = (block: string): HTMLSelectElement => form(block).querySelector('select')!;
+    // The reviewer's steps: the idea the owner chose is taken out with the form open.
+    add('parked').click();
+    pick('parked').value = `idea:${second.key}`;
+    form('parked').querySelector('textarea')!.value = 'Not yet.';
+    r.part.update(r.view({ blueprint: revision(3, { ...pantry, ideas: [first] }) }));
+    const said = `Margo wrote version 3 while you were writing. It no longer has “${second.text}” Your note can go on another one: choose which.`;
+    expect([notice('parked'), pick('parked').value]).toEqual([said, '']);
+    // 1. The draft is left for another form.
+    add('who').click();
+    expect(r.$$('[data-block="parked"] .plan-note-form')).toEqual([]);
+    // 2. Finish your note.
+    expect(add('parked').textContent).toBe('Finish your note');
+    add('parked').click();
+    // 3. Still nothing chosen, the only idea left not chosen for them, and the notice as it was.
+    expect([pick('parked').value, notice('parked'), form('parked').querySelector('textarea')!.value, document.activeElement === pick('parked')]).toEqual(['', said, 'Not yet.', true]);
+    submit(form('parked'));
+    await settle();
+    expect([r.actions.addNote.mock.calls, form('parked').querySelector('[role="alert"]')!.textContent]).toEqual([[], 'Choose which one your note is on first.']);
+    // The choice that was lost: R2, left and opened again, is still R2.
+    add('requirements').click();
+    pick('requirements').value = 'requirement:R2';
+    form('requirements').querySelector('textarea')!.value = 'Even on a plane?';
+    add('who').click();
+    add('requirements').click();
+    expect([pick('requirements').value, notice('requirements'), form('requirements').querySelector('textarea')!.value]).toEqual(['requirement:R2', null, 'Even on a plane?']);
+    submit(form('requirements'));
+    await settle();
+    expect(r.actions.addNote).toHaveBeenLastCalledWith('Even on a plane?', { part: 'requirement', key: 'R2', quote: null, occurrence: null, revision: 3 });
+    // Drafts are kept for the page: the one left in the ideas goes with Cancel.
+    add('parked').click();
+    r.$<HTMLButtonElement>('[data-block="parked"] .plan-note-form__cancel').click();
+    expect(add('parked').textContent).toBe('Add a note');
+  });
+
+  it('moves a note on one part that is gone under its title, with the words kept, and says what it no longer has', async () => {
+    const built = exampleDocument(PANTRY_AGREED);
+    const r = rig();
+    r.part.update(r.view({ blueprint: revision(2, built) }));
+    const goal = r.$('.plan-build__heist[data-key="quick-add"] .plan-build__goal p').firstChild as Text;
+    await selectWords(goal, goal.data.indexOf('one scan'), 'one scan'.length);
+    document.querySelector<HTMLButtonElement>('.plan-note-bar__add')!.click();
+    r.$<HTMLTextAreaElement>('.plan-note-form textarea').value = 'Or a photo.';
+    r.part.update(r.view({ blueprint: revision(3, { ...built, build: { ...built.build!, heists: built.build!.heists.filter((heist) => heist.key !== 'quick-add').map((heist) => ({ ...heist, after: heist.after.filter((key) => key !== 'quick-add') })) } }) }));
+    const form = r.$('[data-block="build"] > .plan-note-form');
+    expect([form.querySelector('[role="status"]')?.textContent, form.querySelector('select')?.value, form.querySelector('textarea')?.value]).toEqual([
+      'Margo wrote version 3 while you were writing. It no longer has Build plan, “Quick add”. Your note can go on another one: choose which.', '', 'Or a photo.',
+    ]);
+    form.querySelector('select')!.value = 'build:build';
+    submit(form);
+    await settle();
+    expect(r.actions.addNote).toHaveBeenLastCalledWith('Or a photo.', { part: 'build', key: 'build', quote: null, occurrence: null, revision: 3 });
+  });
+
+  it('draws no form on an earlier version or What changed?, and brings it back with its words on the latest', async () => {
+    const r = rig({ 1: revision(1) });
+    r.part.update(r.view());
+    r.$<HTMLButtonElement>('[data-block="who"] .plan-note-add').click();
+    r.$<HTMLTextAreaElement>('.plan-note-form textarea').value = 'Our lodger too.';
+    pickVersion(r, '#plan-bp-revision', '1');
+    await settle();
+    expect(r.$$('.plan-note-form')).toEqual([]);
+    pickVersion(r, '#plan-bp-revision', '2');
+    expect(r.$<HTMLTextAreaElement>('[data-block="who"] .plan-note-form textarea').value).toBe('Our lodger too.');
+    r.$<HTMLButtonElement>('.plan-note-form__cancel').click();
+  });
+
+  it('keeps a note being written when another form opens, per plan and part while the page is open: its Add a note reads Finish your note and brings the words back, after another plan too, on the same page or a new one', async () => {
+    const r = rig();
+    r.part.update(r.view());
+    r.$<HTMLButtonElement>('[data-block="who"] .plan-note-add').click();
+    r.$<HTMLTextAreaElement>('.plan-note-form textarea').value = 'Our lodger too.';
+    // Another form: the first is left as it is.
+    const done = r.$('[data-block="done"] .plan-bp__md p').firstChild as Text;
+    await selectWords(done, done.data.indexOf('it already'), 2);
+    document.querySelector<HTMLButtonElement>('.plan-note-bar__add')!.click();
+    expect([r.$$('.plan-note-form').length, r.$('[data-block="who"] .plan-note-add').textContent, r.$('[data-block="who"] .plan-note-add').getAttribute('aria-label')]).toEqual([
+      1, 'Finish your note', 'Finish your note on Who it is for',
+    ]);
+    r.$<HTMLTextAreaElement>('.plan-note-form textarea').value = 'Say what it is.';
+    r.$<HTMLButtonElement>('[data-block="who"] .plan-note-add').click();
+    expect([r.$<HTMLTextAreaElement>('[data-block="who"] .plan-note-form textarea').value, document.activeElement]).toEqual(['Our lodger too.', r.$('[data-block="who"] .plan-note-form textarea')]);
+    // The words on "it" were left in turn, and come back with the same words selected.
+    await selectWords(r.$('[data-block="done"] .plan-bp__md p').firstChild as Text, done.data.indexOf('it already'), 2);
+    document.querySelector<HTMLButtonElement>('.plan-note-bar__add')!.click();
+    expect(r.$<HTMLTextAreaElement>('[data-block="done"] .plan-note-form textarea').value).toBe('Say what it is.');
+    // Another plan on the same page: no form of this one shows on it, and
+    // back on this one the note waits as a draft.
+    r.part.update(r.view({ plan: { ...plan, id: 'plan-ba9876543210' } }));
+    expect([r.$$('.plan-note-form').length, r.$('[data-block="done"] .plan-note-add').textContent]).toEqual([0, 'Add a note']);
+    r.part.update(r.view());
+    expect([r.$$('.plan-note-form').length, r.$('[data-block="done"] .plan-note-add').textContent]).toEqual([0, 'Finish your note']);
+    // Another plan, then this one again: still there.
+    r.part.dispose();
+    const other = rig();
+    other.part.update(other.view({ plan: { ...plan, id: 'plan-ba9876543210' } }));
+    expect(other.$('[data-block="who"] .plan-note-add').textContent).toBe('Add a note');
+    other.part.dispose();
+    const again = rig();
+    again.part.update(again.view());
+    expect(again.$('[data-block="who"] .plan-note-add').textContent).toBe('Finish your note');
+    again.$<HTMLButtonElement>('[data-block="who"] .plan-note-add').click();
+    expect(again.$<HTMLTextAreaElement>('[data-block="who"] .plan-note-form textarea').value).toBe('Our lodger too.');
+    // Cancel drops a note's words; an added note is no draft.
+    again.$<HTMLButtonElement>('.plan-note-form__cancel').click();
+    again.$<HTMLButtonElement>('[data-block="done"] .plan-note-add').click();
+    expect(again.$<HTMLTextAreaElement>('.plan-note-form textarea').value).toBe('Say what it is.');
+    submit(again.$('.plan-note-form'));
+    await settle();
+    expect(again.$$('.plan-note-add').map((add) => add.textContent)).not.toContain('Finish your note');
+  });
+
+  it('says in the bar why words in a list, the decisions or across two parts take no note', async () => {
+    const r = rig();
+    r.part.update(r.view({ questions: [answered] }));
+    const bar = (): [boolean, string | null | undefined] => [document.querySelector<HTMLElement>('.plan-note-bar__add')!.hidden, document.querySelector('.plan-note-bar__reason')?.textContent];
+    const walker = document.createTreeWalker(r.$('[data-block="assumed"] ul'), NodeFilter.SHOW_TEXT);
+    let words = walker.nextNode() as Text;
+    while (words.data.trim().length < 4) words = walker.nextNode() as Text;
+    await selectWords(words, 0, 4);
+    expect(bar()).toEqual([true, 'Words here take a note through Add a note by What Margo assumed: choose the assumption there.']);
+    const who = r.$('[data-block="who"] .plan-bp__md p').firstChild as Text;
+    const done = r.$('[data-block="done"] .plan-bp__md p').firstChild as Text;
+    await selectWords(who, 0, 2, { node: done, at: 3 });
+    expect(bar()).toEqual([true, 'These words are in two parts. Select words in one part, or press its Add a note.']);
+  });
+
+  it('sends the tray, changes, takes back and reopens notes through the page\'s actions', async () => {
+    const r = rig();
+    const closed = { how: 'version', key: null, revision: 2, reply: 'Seconds now.', at: 't' } as const;
+    r.part.update(r.view({ notes: [note('N1'), note('N2', { status: 'done', closing: closed })] }));
+    const button = (label: string): HTMLButtonElement => [...r.$$('.plan-notes button')].find((candidate) => candidate.textContent === label) as HTMLButtonElement;
+    button('Send your note to Margo').click();
+    await settle();
+    button('Take back').click();
+    await settle();
+    button('Reopen').click();
+    await settle();
+    expect([r.actions.sendNotes.mock.calls, r.actions.withdrawNote.mock.calls, r.actions.reopenNote.mock.calls]).toEqual([[[]], [['N1']], [['N2']]]);
+    expect(r.$('.plan-notes [data-note="N2"] .plan-note__closing').textContent).toBe('Changed in version 2: Seconds now.');
+  });
+});
+

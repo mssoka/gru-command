@@ -550,7 +550,7 @@ async function main(): Promise<number> {
   const bus = new EventBus({
     onListenerError: (message) => logger.log('error', 'event bus listener failed', { detail: message }),
   });
-  const ledger = new LedgerApi(ledgerDb.handle, { bus });
+  const ledger = new LedgerApi(ledgerDb.handle, { bus, log: (level, msg, fields) => logger.log(level, msg, fields) });
   // Restart forensics: a previous process whose shutdown began and never
   // reached a terminal record left its session lock behind and died without a
   // trace. Say so once — one log line and one durable service event naming the
@@ -1952,9 +1952,8 @@ async function main(): Promise<number> {
   });
   const intakeApproval = new IntakeApprovalService({ intake, ledger, pipeline });
   // The owner's approval of a plan's build hands its heists to intake and
-  // the pipeline (#693 phase 3), never while a planner turn runs. An
-  // approval an interruption cut off after intake recorded it is finished
-  // here, before the queue goes on: only the newest approval of each plan.
+  // the pipeline (#693 phase 3), never while a planner turn runs, in one
+  // transaction: an interruption leaves nothing to finish.
   let plannerBusy: () => string | null = () => null;
   const buildHandoff = createBuildHandoff({
     ledger,
@@ -1964,11 +1963,14 @@ async function main(): Promise<number> {
     repoPath: (name) => managedRepoPathByName(config.workspaceRoot, config.managedRepos, name),
     busy: () => plannerBusy(),
     notify: (row) => { notifications.post({ id: row.id, kind: 'plan-build-approved', routing: 'fyi', severity: 'info', title: row.title }); },
+    // GC merges by itself only where the repository's own line says
+    // "reviewed" and it has not stopped there (#712): as its board row says.
+    mergedBy: (name) => {
+      if (autoMerger === undefined) return 'owner';
+      const row = repoOverview.view()?.rows.find((candidate) => candidate.key === name) ?? { key: name, host: null, fullName: null };
+      return autoMerger.repositoryLabel(row)?.state === 'reviewed' ? 'gc' : 'owner';
+    },
   });
-  for (const finished of buildHandoff.finishInterrupted()) {
-    if (finished.error === null) logger.info('plan build approval finished after an interruption', { plan_id: finished.planId, approval: finished.approvalId });
-    else logger.warn('plan build approval could not be finished after an interruption', { plan_id: finished.planId, approval: finished.approvalId, error: finished.error });
-  }
   // GC's cleanup gets the first go at a finished job's lane: every Silas
   // digest offers only what it left (see {@link silasReleaseBound}).
   const silasRelease = silasReleaseBound(config.worktrees);

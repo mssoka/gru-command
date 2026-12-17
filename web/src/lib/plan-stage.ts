@@ -118,7 +118,9 @@ function buildStep(facts: PlanStepFacts, agreed: boolean, current: boolean): Ste
   if (!agreed) return { state: 'next', tone: 'dash', word: 'not yet' };
   // A card that waits on an agreed plan is the stage: the build is next.
   if (!current) return { state: 'next', tone: 'dash', word: 'next up' };
-  if (build !== null) return { state: 'now', tone: 'work', word: 'ready for you' };
+  // "ready for you" only when Approve can hand something over: the same
+  // rules as the route's (src/plans/build-rules.ts, `approvable`).
+  if (build !== null && build.approvable) return { state: 'now', tone: 'work', word: 'ready for you' };
   return { state: 'now', tone: 'work', word: 'next up' };
 }
 
@@ -201,6 +203,16 @@ export const PLAN_DECK_PARAM = 'deck';
 export function planRoomHref(planId: string, deck = false): string {
   const path = `${PLAN_ROOM_HREF}/${encodeURIComponent(planId)}`;
   return deck ? `${path}?${PLAN_DECK_PARAM}=1` : path;
+}
+
+/** The query a link to the BUILD page adds to open one job there
+ * (`/?job=<id>`): the Plan page links a heist that stopped to its job. */
+export const BOARD_JOB_PARAM = 'job';
+
+/** The job an address asks the BUILD page to open, or null. */
+export function jobAsked(search: string): string | null {
+  const id = new URLSearchParams(search).get(BOARD_JOB_PARAM);
+  return id === null || id === '' ? null : id;
 }
 
 /** True when an address's query asks for the deck (`?deck=1`). */

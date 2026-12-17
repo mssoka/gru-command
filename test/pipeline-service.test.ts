@@ -256,6 +256,35 @@ describe('pipeline service — admission and ordering', () => {
     } finally { h.service.dispose(); h.db.close(); }
   });
 
+  it('runs no pass inside atomically: work it cancels and queues is claimed only after the commit, and nothing after a rollback (#693)', async () => {
+    const bus = new EventBus({});
+    const h = boot({ capacity: 4, occupied: 4, queued: 0, available: 0 }, { bus });
+    h.service.enqueue({ id: 'pipe-old', repoPath: '/tmp/demo', title: 'Old', briefing: 'Do the old version' });
+    await h.service.whenIdle();
+    h.capacity = { capacity: 4, occupied: 3, queued: 0, available: 1 };
+    const inside = h.service.atomically(() => {
+      h.service.enqueue({ id: 'pipe-new', repoPath: '/tmp/demo', title: 'New', briefing: 'Do the new version' });
+      h.service.cancel('pipe-old', 'replaced by the new version');
+      return [h.calls.length, h.service.entry('pipe-new')?.state];
+    });
+    expect(inside).toEqual([0, 'waiting']);
+    await h.service.whenIdle();
+    expect(h.calls.map((call) => call.jobId)).toEqual(['pipe-new']);
+    expect(h.service.entry('pipe-old')?.state).toBe('cancelled');
+    // A rollback leaves no row, publishes nothing and runs no pass.
+    const run = vi.spyOn(h.service as unknown as { run: () => Promise<void> }, 'run');
+    const published: string[] = [];
+    bus.subscribe((event) => { published.push(event.kind); });
+    expect(() => h.service.atomically(() => {
+      h.service.enqueue({ id: 'pipe-gone', repoPath: '/tmp/demo', title: 'Gone', briefing: 'Never queued' });
+      h.service.hold('pipe-gone', 'asks for a pass');
+      throw new Error('the last write failed');
+    })).toThrow('the last write failed');
+    await h.service.whenIdle();
+    expect([h.service.entry('pipe-gone'), h.service.entry('pipe-new')?.state, run.mock.calls.length, published]).toEqual([null, 'admitted', 0, []]);
+    h.db.close();
+  });
+
   it('enqueues durably without a minion while capacity is full, then admits exactly once on release', async () => {
     const h = boot({ capacity: 4, occupied: 4, queued: 0, available: 0 });
     const receipt = h.service.enqueue({ id: 'pipe-a', repoPath: '/tmp/demo', title: 'Alpha', briefing: 'Do alpha' });

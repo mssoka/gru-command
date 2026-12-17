@@ -245,6 +245,7 @@ import {
 } from './owner-approvals.js';
 import {
   blueprintWriteDocument,
+  countNotesAdded,
   countOpenQuestions,
   deleteMark,
   endPlannerRead,
@@ -257,7 +258,13 @@ import {
   markMessagesDelivered,
   MAX_OPEN_PLAN_QUESTIONS,
   newPlanId,
+  isPlanNoteId,
   parseKeepBody,
+  parseNoteAdd,
+  parseNoteChange,
+  parseNoteEmpty,
+  parseNoteResolve,
+  parseNoteSend,
   parsePlanAnswer,
   parsePlanCreate,
   parsePlanMessage,
@@ -275,6 +282,7 @@ import {
   selectMarks,
   selectMessages,
   selectNewestDeliveredOwnerMessageAt,
+  selectNoteEvents,
   selectPlan,
   selectPlannerReads,
   selectPlanSummaries,
@@ -297,19 +305,40 @@ import {
   type PlanAnswerer,
   type PlanBlueprint,
   type PlanBuildApproval,
+  type PlanBuildState,
+  type PlanHandOver,
   type PlanMark,
   type PlanMessage,
+  type PlanNote,
   type PlannerRead,
   type PlanQuestion,
   type PlanRecord,
   type PlanSummary,
   type PlanView,
   planBuildApprovalOf,
+  planHandOversOf,
 } from './plans.js';
 import type { PlanBuildSource } from '../plans/build-slice.js';
-import { BlueprintDocumentError, parseBlueprintDocument, type BlueprintDocument } from '../plans/blueprint-doc.js';
+import { BlueprintDocumentError, echo, parseBlueprintDocument, type BlueprintDocument } from '../plans/blueprint-doc.js';
+import {
+  readPlanNotes,
+  notePartChanged,
+  notePartName,
+  notePartText,
+  partWordsIn,
+  PLAN_NOTES_OPEN_MAX,
+  PLAN_NOTES_TRAY_MAX,
+  quoteStarts,
+} from '../plans/notes.js';
 
 const VERIFICATION_KIND = 'verification.completed';
+
+/** A note the owner may still change or take back: one in the tray. */
+function inTray(note: PlanNote, what: string): PlanNote {
+  if (note.status === 'sent') throw new PlanError('note_sent', `note ${note.id} is with Margo already, so it cannot be ${what}: add a new note instead`);
+  if (note.status !== 'draft') throw new PlanError('note_closed', `Margo closed note ${note.id}, so it cannot be ${what}: reopen it first`);
+  return note;
+}
 const MAX_REBRIEF_RECEIPT_EVIDENCE_EVENTS = 4_096;
 const MAX_REBRIEF_RECEIPT_EVIDENCE_BYTES = 8 * 1024 * 1024;
 // Native process readback retains the same complete-receipt inspection bounds.
@@ -1574,9 +1603,15 @@ export class LedgerApi {
    * permanent blocker after their runtime attempt settles or crashes. */
   private readonly activeJobAdmissions = new Set<{ readonly jobId: string; readonly kind: string }>();
 
-  constructor(db: DatabaseSync, opts: { bus?: EventBus } = {}) {
+  /** Where the ledger says what it read and could not use (the service log). */
+  private readonly log: (level: 'warn', msg: string, fields: Record<string, unknown>) => void;
+  /** Unreadable note events already named in the log, once each. */
+  private readonly loggedNoteEvents = new Set<number>();
+
+  constructor(db: DatabaseSync, opts: { bus?: EventBus; log?: (level: 'warn', msg: string, fields: Record<string, unknown>) => void } = {}) {
     this.db = db;
     this.bus = opts.bus ?? null;
+    this.log = opts.log ?? (() => undefined);
   }
 
   // ------------------------------------------------------------------
@@ -1607,6 +1642,13 @@ export class LedgerApi {
     const events = this.pendingEvents.splice(0);
     for (const event of events) this.bus?.publish(event);
     return result;
+  }
+
+  /** Run several writes as one: all of them commit, or none does, and
+   * their events are published after the commit. The Plan page's approval
+   * (#693) cancels, queues and records its hand-over this way. */
+  atomically<T>(write: () => T): T {
+    return this.transaction(write);
   }
 
   private appendEvent(fields: {
@@ -14741,6 +14783,7 @@ export class LedgerApi {
     const plan = this.requirePlan(id);
     const blueprint = plan.blueprintRevision === 0 ? null : selectBlueprint(this.db, id, plan.blueprintRevision);
     const knew = blueprint?.format === 2 ? this.blueprintKnowledge(id, blueprint.revision) : null;
+    const notes = this.readNotes(id);
     return {
       plan,
       blueprint,
@@ -14749,6 +14792,8 @@ export class LedgerApi {
         changedSinceBlueprint: knew !== null && question.status === 'answered' && !sameKnownAnswer(knew.answers[question.key], question),
       })),
       marks: selectMarks(this.db, id),
+      notes: notes.notes,
+      unreadableNotes: notes.unreadable,
     };
   }
 
@@ -14831,7 +14876,11 @@ export class LedgerApi {
       const current = plan.blueprintRevision === 0 ? null : selectBlueprint(this.db, id, plan.blueprintRevision);
       let document: BlueprintDocument;
       try {
-        document = parseBlueprintDocument(raw, { previous: current?.format === 2 ? current.document : null, cards: selectQuestions(this.db, id) });
+        document = parseBlueprintDocument(raw, {
+          previous: current?.format === 2 ? current.document : null,
+          cards: selectQuestions(this.db, id),
+          openNotes: this.planNotes(id).filter((note) => note.status === 'sent').map((note) => note.id),
+        });
       } catch (error) {
         if (error instanceof BlueprintDocumentError) throw new PlanError('plan_invalid', error.message, error.problems);
         throw error;
@@ -14877,40 +14926,56 @@ export class LedgerApi {
     return { planId: id, planName: plan.name, revision, document: blueprint.document, decisions };
   }
 
-  /**
-   * Record that the owner approved a plan's build (`plan.build-approved`),
-   * once intake holds the approval (src/plans/build-handoff.ts checked the
-   * version before handing it over). The same approval again (same
-   * `approvalId`) is the one already recorded.
-   */
-  recordPlanBuildApproval(input: Omit<PlanBuildApproval, 'approvedAt'>): PlanBuildApproval {
+  /** Record an approval of a plan's build with the hand-overs it leaves
+   * (#693). It follows the newest approval (`after`), or it is refused: two
+   * approvals never both build on the same one. The same approval again is
+   * returned as recorded. */
+  recordPlanBuildApproval(input: Omit<PlanBuildApproval, 'approvedAt'> & { readonly handOvers: readonly PlanHandOver[] }): PlanBuildApproval {
     return this.transaction(() => {
       this.requirePlan(input.planId);
-      const recorded = this.listPlanBuildApprovals(input.planId).find((approval) => approval.approvalId === input.approvalId);
-      if (recorded !== undefined) return recorded;
+      const newest = this.planBuildState(input.planId)?.approval ?? null;
+      if (newest?.approvalId === input.approvalId) return newest;
+      if ((newest?.approvalId ?? null) !== input.after) {
+        throw new PlanError('build_approved_since', 'Another approval of this plan went through a moment ago: read the plan again, then approve what is left.');
+      }
       const payload = {
         approvalId: input.approvalId, planId: input.planId, revision: input.revision, sha256: input.sha256,
-        selected: [...input.selected], moved: [...input.moved], cancelled: [...input.cancelled], blueprintFile: input.blueprintFile, repo: input.repo,
+        selected: [...input.selected], moved: [...input.moved], cancelled: [...input.cancelled], blueprintFile: input.blueprintFile, repo: input.repo, after: input.after,
+        handOvers: input.handOvers.map((item) => ({ key: item.key, title: item.title, entryId: item.entryId, identity: item.identity, prerequisites: [...item.prerequisites], approvalId: item.approvalId })),
       };
+      planHandOversOf(payload);
       const event = this.appendEvent({ kind: 'plan.build-approved', payload });
       return planBuildApprovalOf(payload, event.ts);
     });
   }
 
   /** Whether an id names a plan, archived or not: intake's own routes
-   * refuse such an intake id, since a plan's build is the owner's to
-   * approve on the Plan page (#693 phase 3). */
+   * refuse such an intake id, and one under it (`<planId>.<approvalId>`),
+   * since a plan's build is the owner's to approve on the Plan page (#693
+   * phase 3). */
   planExists(id: string): boolean {
     return selectPlan(this.db, id) !== null;
   }
 
-  /** Every build approval of a plan, oldest first. */
-  listPlanBuildApprovals(id: string): readonly PlanBuildApproval[] {
+  /** The newest approvals of a plan's build, at most `limit`, oldest first. */
+  listPlanBuildApprovals(id: string, limit = 20): readonly PlanBuildApproval[] {
     this.requirePlan(id);
     const rows = this.db.prepare(
-      "SELECT ts, payload FROM events WHERE kind = 'plan.build-approved' AND json_extract(payload, '$.planId') = ? ORDER BY seq",
-    ).all(id) as Row[];
-    return rows.map((row) => planBuildApprovalOf(JSON.parse(str(row.payload)) as unknown, str(row.ts)));
+      "SELECT ts, payload FROM events WHERE kind = 'plan.build-approved' AND json_extract(payload, '$.planId') = ? ORDER BY seq DESC LIMIT ?",
+    ).all(id, limit) as Row[];
+    return rows.reverse().map((row) => planBuildApprovalOf(JSON.parse(str(row.payload)) as unknown, str(row.ts)));
+  }
+
+  /** A plan's build as its newest approval left it, or null before the
+   * first: one event, however many approvals came before (#693). */
+  planBuildState(id: string): PlanBuildState | null {
+    this.requirePlan(id);
+    const row = this.db.prepare(
+      "SELECT ts, payload FROM events WHERE kind = 'plan.build-approved' AND json_extract(payload, '$.planId') = ? ORDER BY seq DESC LIMIT 1",
+    ).get(id) as Row | undefined;
+    if (row === undefined) return null;
+    const payload = JSON.parse(str(row.payload)) as unknown;
+    return { approval: planBuildApprovalOf(payload, str(row.ts)), handOvers: planHandOversOf(payload) };
   }
 
   /** The build approvals of the plans named, each plan's oldest first, in
@@ -15239,6 +15304,217 @@ export class LedgerApi {
     });
   }
 
+  /**
+   * The owner adds a note to the tray (`{text, on}`, src/plans/notes.ts): on
+   * words of one part of the latest version, or on the part as a whole. The
+   * words must show in that part as the page shows it, at least as many
+   * times as `on.occurrence` says. The tray holds `PLAN_NOTES_TRAY_MAX`
+   * notes, and a plan `PLAN_NOTES_OPEN_MAX` open ones (`notes_full`).
+   */
+  addPlanNote(id: string, value: unknown, now = nowIso()): PlanNote {
+    return this.transaction(() => {
+      const plan = this.requireOpenPlan(id);
+      const { text, on } = parseNoteAdd(value);
+      const document = this.currentPlanDocument(plan);
+      if (document === null) {
+        throw new PlanError('plan_invalid', plan.blueprintRevision === 0
+          ? 'this plan has no Blueprint yet: a note goes on words of one'
+          : `version ${plan.blueprintRevision} of the Blueprint is phase 1's Markdown, which takes no notes: say it in the conversation instead`);
+      }
+      if (on.revision !== plan.blueprintRevision) {
+        throw new PlanError('blueprint_changed', on.revision < plan.blueprintRevision
+          ? `version ${plan.blueprintRevision} of the Blueprint came after version ${on.revision}: a note goes on the latest version, so read it again`
+          : `the Blueprint has no version ${on.revision}; the latest is ${plan.blueprintRevision}`);
+      }
+      const where = notePartName(on.part, on.key);
+      const shown = notePartText(document, on.part, on.key);
+      if (shown === undefined) throw new PlanError('plan_invalid', `version ${on.revision} of the Blueprint does not have ${where}`);
+      if (shown === null) throw new PlanError('plan_invalid', `${where} is empty in version ${on.revision} of the Blueprint`);
+      if (on.quote !== null) {
+        const times = quoteStarts(shown, on.quote).length;
+        if (times === 0) throw new PlanError('plan_invalid', `the words "${echo(on.quote)}" are not in ${where} as the page shows it`);
+        if ((on.occurrence ?? 1) > times) throw new PlanError('plan_invalid', `the words "${echo(on.quote)}" show ${times === 1 ? 'once' : `${times} times`} in ${where}, not ${on.occurrence} times`);
+      }
+      this.roomForANote(id, this.planNotes(id));
+      const note = `N${countNotesAdded(this.db, id) + 1}`;
+      touchPlan(this.db, id, now);
+      this.appendEvent({ kind: 'plan.note.added', payload: { planId: id, note, at: now, from: 'owner', text, on } });
+      // What the fold makes of the event, without folding the plan's notes again.
+      return { id: note, from: 'owner', text, on, status: 'draft', addedAt: now, sent: null, closing: null, earlier: [] };
+    });
+  }
+
+  /** The owner rewrites a note still in the tray (`{text}`). The same words
+   * again are a no-op. */
+  changePlanNote(id: string, noteId: string, value: unknown, now = nowIso()): PlanNote {
+    return this.transaction(() => {
+      this.requireOpenPlan(id);
+      const text = parseNoteChange(value);
+      const note = inTray(this.requirePlanNote(id, noteId), 'changed');
+      if (note.text === text) return note;
+      touchPlan(this.db, id, now);
+      this.appendEvent({ kind: 'plan.note.changed', payload: { planId: id, note: note.id, at: now, text } });
+      return { ...note, text };
+    });
+  }
+
+  /** The owner takes a note back out of the tray, before it is sent. */
+  withdrawPlanNote(id: string, noteId: string, value: unknown, now = nowIso(), herTurn: 'running' | 'not running' = 'not running'): void {
+    this.transaction(() => {
+      this.requireOpenPlan(id);
+      parseNoteEmpty(value, 'withdraw');
+      // A note with Margo comes back too while no turn of hers runs: nothing
+      // she has not closed then keeps the plan from "agreed", or the tray full.
+      const found = this.requirePlanNote(id, noteId);
+      if (found.status === 'sent' && herTurn === 'running') {
+        throw new PlanError('note_sent', `Margo is working with note ${found.id} now: take it back once her turn ends`);
+      }
+      const note = found.status === 'sent' ? found : inTray(found, 'taken back');
+      touchPlan(this.db, id, now);
+      this.appendEvent({ kind: 'plan.note.withdrawn', payload: { planId: id, note: note.id, at: now } });
+    });
+  }
+
+  /**
+   * The owner sends every note in the tray to the planner (`{text?}`: what
+   * they say with them). One owner message carries them, owed to her like
+   * any other, so a turn follows (src/plans/planner.ts); each of her turns
+   * lists the notes until she closes them. An empty tray is `no_notes`.
+   */
+  sendPlanNotes(id: string, value: unknown, now = nowIso()): { readonly message: PlanMessage; readonly notes: readonly PlanNote[] } {
+    return this.transaction(() => {
+      const plan = this.requireOpenPlan(id);
+      const said = parseNoteSend(value);
+      const drafts = this.planNotes(id).filter((note) => note.status === 'draft');
+      const tray = drafts.map((note) => note.id);
+      if (tray.length === 0) throw new PlanError('no_notes', 'the tray has no notes to send: add a note first');
+      const about = { kind: 'notes' as const, notes: tray, revision: plan.blueprintRevision };
+      const text = said ?? (tray.length === 1 ? 'Here is a note on the Blueprint.' : `Here are ${tray.length} notes on the Blueprint.`);
+      const message = insertMessage(this.db, id, 'owner', { text, questionKey: null, about }, now);
+      touchPlan(this.db, id, now);
+      this.appendEvent({ kind: 'plan.message', payload: { planId: id, messageId: message.id, author: 'owner', questionKey: null, about } });
+      this.appendEvent({ kind: 'plan.note.sent', payload: { planId: id, notes: tray, at: now, messageId: message.id, revision: plan.blueprintRevision } });
+      const sent = { at: now, messageId: message.id, revision: plan.blueprintRevision };
+      return { message, notes: drafts.map((note) => ({ ...note, status: 'sent' as const, sent })) };
+    });
+  }
+
+  /**
+   * The planner closes a note the owner sent (`{how, key?, reply}`), during
+   * her turn (the route's check). `version`: a version written after the
+   * note was sent changes its part. `card`: a card of the plan, not taken
+   * back. `assumption` or `idea`: one in the latest version. `reply`: only
+   * her line, which the owner reads as answered, not done, and may reopen.
+   * A note in the tray is not hers to see: it is not found.
+   */
+  resolvePlanNote(id: string, noteId: string, value: unknown, now = nowIso()): PlanNote {
+    return this.transaction(() => {
+      const plan = this.requireOpenPlan(id);
+      const { how, key, reply } = parseNoteResolve(value);
+      const notes = this.planNotes(id);
+      const note = this.requirePlanNote(id, noteId, notes);
+      if (note.status === 'draft') throw new PlanError('note_not_found', `plan "${id}" has no sent note "${note.id}"`);
+      if (note.status !== 'sent') {
+        throw new PlanError('note_closed', `note ${note.id} is closed already; only the owner can open it again, by reopening it`);
+      }
+      const revision = how === 'reply' ? plan.blueprintRevision : this.closingHolds(plan, note, how, key!);
+      touchPlan(this.db, id, now);
+      this.appendEvent({ kind: 'plan.note.resolved', payload: { planId: id, note: note.id, at: now, how, key, revision, reply } });
+      const closing = { how, key, revision, reply, at: now };
+      return { ...note, status: how === 'reply' ? 'replied' : 'done', closing };
+    });
+  }
+
+  /**
+   * The one rule for closing something the owner sent (a note now; a
+   * Challenge's or Research's finding, which reach Margo as notes): what
+   * the closing claims must have happened after it was sent.
+   * - `version`: a version written since changes the part as the owner
+   *   reads it (`notePartChanged`); the closing names the newest version
+   *   that changed it.
+   * - `card`: the card was asked, asked anew or reworded after the send.
+   * - `assumption`, `idea`: the latest version has it, and its words, as
+   *   the owner reads them, were in no assumption (no idea) of the version
+   *   the owner sent the note on, under any key (`partWordsIn`). Whether
+   *   it fits the note GC cannot tell: the page names it, and the owner
+   *   judges.
+   * Returns the version the closing names; refuses with what to do instead.
+   */
+  private closingHolds(plan: PlanRecord, note: PlanNote, how: 'version' | 'card' | 'assumption' | 'idea', key: string): number {
+    const id = plan.id;
+    const latest = plan.blueprintRevision;
+    const sentAt = note.sent!.revision;
+    const where = notePartName(note.on.part, note.on.key);
+    const documentAt = (revision: number): BlueprintDocument | null => {
+      const found = selectBlueprint(this.db, id, revision);
+      return found?.format === 2 ? found.document : null;
+    };
+    const before = documentAt(sentAt);
+    const current = this.currentPlanDocument(plan);
+    if (how === 'version') {
+      if (latest <= sentAt) {
+        throw new PlanError('note_unchanged', `the Blueprint is at version ${latest}, as it was when the owner sent note ${note.id}: write a version that changes ${where} first, or close the note another way`);
+      }
+      if (before === null || current === null || !notePartChanged(before, current, note.on.part, note.on.key)) {
+        throw new PlanError('note_unchanged', `version ${latest} has ${where} as version ${sentAt} had it when the owner sent note ${note.id}, as the owner reads it: change its words in a new version first, or close the note another way`);
+      }
+      // The newest version that changed it, as the owner reads it.
+      for (let revision = latest; revision > sentAt; revision -= 1) {
+        const after = revision === latest ? current : documentAt(revision);
+        const prior = documentAt(revision - 1);
+        if (after !== null && prior !== null && notePartChanged(prior, after, note.on.part, note.on.key)) return revision;
+      }
+      return latest;
+    }
+    if (how === 'card') {
+      const card = this.requirePlanQuestion(id, key);
+      if (card.status === 'withdrawn') throw new PlanError('question_withdrawn', `the card "${card.key}" was taken back: ask it again before you close note ${note.id} with it`);
+      if (!this.cardAskedSince(id, card.key, note.id)) {
+        throw new PlanError('note_unchanged', `the card "${card.key}" was asked before the owner sent note ${note.id}, and not reworded since: ask a card about it, or close the note another way`);
+      }
+      return latest;
+    }
+    const kind = how === 'assumption' ? 'assumption' : 'idea for later';
+    const now = current === null ? undefined : notePartText(current, how, key);
+    if (now === undefined || now === null) {
+      throw new PlanError('plan_invalid', `version ${latest} of the Blueprint has no ${kind} "${key}": write it into the Blueprint first, then close note ${note.id} with it`);
+    }
+    if (before !== null && partWordsIn(before, how, now)) {
+      throw new PlanError('note_unchanged', `the words of the ${kind} "${key}" were in version ${sentAt} already, which the owner sent note ${note.id} on: add or reword it in a new version first, or close the note another way`);
+    }
+    return latest;
+  }
+
+  /** Whether a card was asked, asked anew or reworded after the owner last
+   * sent this note. */
+  private cardAskedSince(id: string, key: string, noteId: string): boolean {
+    const sent = this.db.prepare(`SELECT MAX(e.seq) AS seq FROM events e WHERE e.kind = 'plan.note.sent' AND json_extract(e.payload, '$.planId') = ?
+      AND EXISTS (SELECT 1 FROM json_each(e.payload, '$.notes') AS n WHERE n.value = ?)`).get(id, noteId) as { seq: number | null };
+    if (sent.seq === null) return false;
+    const asked = this.db.prepare(`SELECT 1 AS found FROM events WHERE kind IN ('plan.question.asked', 'plan.question.revised') AND seq > ?
+      AND json_extract(payload, '$.planId') = ? AND json_extract(payload, '$.key') = ? LIMIT 1`).get(sent.seq, id, key);
+    return asked !== undefined;
+  }
+
+  /** The owner reopens a note the planner closed: it goes back into the
+   * tray, her line kept as an earlier closing, to be changed and sent
+   * again. */
+  reopenPlanNote(id: string, noteId: string, value: unknown, now = nowIso()): PlanNote {
+    return this.transaction(() => {
+      this.requireOpenPlan(id);
+      parseNoteEmpty(value, 'reopen');
+      const notes = this.planNotes(id);
+      const note = this.requirePlanNote(id, noteId, notes);
+      if (note.status === 'draft' || note.status === 'sent') {
+        throw new PlanError('note_not_closed', `note ${note.id} is ${note.status === 'draft' ? 'in the tray, not sent yet' : 'with Margo, who has not closed it yet'}: only a closed note is reopened`);
+      }
+      this.roomForANote(id, notes);
+      touchPlan(this.db, id, now);
+      this.appendEvent({ kind: 'plan.note.reopened', payload: { planId: id, note: note.id, at: now } });
+      return { ...note, status: 'draft', sent: null, closing: null, earlier: [...note.earlier, note.closing!] };
+    });
+  }
+
   /** A plan's conversation in order; `afterId` reads only the newer messages. */
   listPlanMessages(id: string, afterId = 0): readonly PlanMessage[] {
     this.requirePlan(id);
@@ -15349,6 +15625,42 @@ export class LedgerApi {
     const plan = this.requirePlan(id);
     if (plan.status === 'archived') throw new PlanError('plan_archived', `plan "${plan.name}" is archived and takes no more changes`);
     return plan;
+  }
+
+  /** A plan's notes, folded from their events (src/plans/notes.ts). */
+  private planNotes(id: string): readonly PlanNote[] {
+    return this.readNotes(id).notes;
+  }
+
+  /** A plan's notes, and how many an event GC could not read cost: each
+   * such event is named in the log, once. */
+  private readNotes(id: string): { readonly notes: readonly PlanNote[]; readonly unreadable: number } {
+    const read = readPlanNotes(selectNoteEvents(this.db, id));
+    for (const { seq, note, error } of read.unreadable) {
+      if (this.loggedNoteEvents.has(seq)) continue;
+      this.loggedNoteEvents.add(seq);
+      this.log('warn', 'plan note event unreadable: its note is left out', { plan_id: id, seq, note, error: error.message });
+    }
+    return { notes: read.notes, unreadable: new Set(read.unreadable.map(({ seq, note }) => note ?? `#${seq}`)).size };
+  }
+
+  private requirePlanNote(id: string, noteId: string, notes = this.planNotes(id)): PlanNote {
+    const note = isPlanNoteId(noteId) ? notes.find((candidate) => candidate.id === noteId) : undefined;
+    if (note === undefined) throw new PlanError('note_not_found', `plan "${id}" has no note ${isPlanNoteId(noteId) ? `"${noteId}"` : 'by that id'}`);
+    return note;
+  }
+
+  /** Refuses one more open note when the tray or the plan is full. */
+  private roomForANote(id: string, notes: readonly PlanNote[]): void {
+    // The plan's limit first: when both are reached, sending would not help.
+    const open = notes.filter((note) => note.status === 'draft' || note.status === 'sent').length;
+    if (open >= PLAN_NOTES_OPEN_MAX) {
+      throw new PlanError('notes_full', `plan "${id}" has ${open} open notes, as many as a plan holds at once: there is room again once Margo closes some`);
+    }
+    const tray = notes.filter((note) => note.status === 'draft').length;
+    if (tray >= PLAN_NOTES_TRAY_MAX) {
+      throw new PlanError('notes_full', `${tray} notes wait in the tray, as many as it holds: send them to Margo first`);
+    }
   }
 
   private requirePlanQuestion(id: string, key: string): PlanQuestion {

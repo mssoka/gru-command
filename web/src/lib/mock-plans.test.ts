@@ -1,6 +1,7 @@
 import { createServer, type Server } from 'node:http';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { parseBlueprintDocument, type BlueprintCardRef, type BlueprintDocument } from '../../../src/plans/blueprint-doc.js';
+import { BUILD_REFUSAL_WORDS } from '../../../src/plans/build-rules.js';
 import { PlanStreamParser, type PlanStreamEventJson } from './plan-client.js';
 
 /**
@@ -233,7 +234,7 @@ describe('the mock planner (#693)', () => {
     // The plans list says how its build goes, as GC does: null with no build plan.
     expect(await summary()).toBeNull();
     const second = await turn('I agree with all of it.', 2);
-    expect(await summary()).toEqual({ total: 5, merged: 0, ready: 0, failed: 0, held: 0, started: false, unreadable: false });
+    expect(await summary()).toEqual({ total: 5, merged: 0, ready: 0, failed: 0, held: 0, started: false, unreadable: false, approvable: false });
     // Cards still wait: a draft, whatever the owner says.
     expect([second.shape, second.build?.heists.map((heist) => heist.key)]).toEqual(['drafting', ['shared-list', 'barcode-scanning', 'quick-add', 'live-updates', 'offline-ticks']]);
     for (const key of ['data-storage', 'sign-in']) await call('POST', `/api/plans/${planId}/questions/${key}/answer`, { answer: { kind: 'your-call' }, cardRevision: 1 });
@@ -251,7 +252,7 @@ describe('the mock planner (#693)', () => {
   });
 
   it('approves as GC\'s route does: only from the Plan page, the body exact, each heist once, the copy once, and says how each heist stands after', async () => {
-    type Build = { revision: number; sha256: string; heists: readonly { key: string; handover: string }[]; blueprintFile: { path: string; current: boolean } };
+    type Build = { revision: number; sha256: string; heists: readonly { key: string; handover: string }[]; blueprintFile: { path: string; current: boolean }; mergedBy: string; status?: { heists: readonly { words: string }[]; summary: { approvable: boolean } } };
     const read = async (): Promise<Build> => (await call<{ build: Build }>('GET', `/api/plans/${planId}/build`)).build;
     const approve = async (body: Record<string, unknown>): Promise<{ status: number; body: Record<string, unknown> }> => {
       const response = await fetch(`${base}/api/plans/${planId}/build/approve`, {
@@ -275,10 +276,29 @@ describe('the mock planner (#693)', () => {
     expect(await approve({ ...body, surface: undefined })).toMatchObject({ status: 403, body: { error: 'build_owner_only' } });
     expect(await approve({ ...body, extra: 1 })).toMatchObject({ status: 400, body: { error: 'plan_invalid' } });
     expect(await approve({ ...body, selected: ['quick-add'] })).toMatchObject({ status: 409, body: { error: 'build_selection', detail: 'Quick add waits on Shared list and Barcode scanning: tick Shared list and Barcode scanning too, or approve them first.' } });
-    expect(await approve(body)).toMatchObject({ status: 200, body: { again: false, handedOver: [{ key: 'shared-list' }], approval: { moved: [], cancelled: [] } } });
-    expect(await approve(body)).toMatchObject({ status: 200, body: { again: true, handedOver: [] } });
+    // The route's words, and the copy among what it handed over.
+    expect(await approve(body)).toMatchObject({ status: 200, body: {
+      again: false,
+      handedOver: [
+        { key: 'shared-list', title: 'Shared list', entryId: 'entry-shared-list-1', state: 'ready' },
+        { key: 'plan.blueprint', title: 'The Blueprint in the repository', entryId: 'entry-blueprint-1', state: 'ready' },
+      ],
+      approval: { moved: [], cancelled: [] },
+      words: 'The build plan for Pantry Pal was approved. GC queued 1 heist: it can start now. A copy of the plan goes into the repository.',
+    } });
+    // Sent again: the same entries, nothing handed over twice.
+    expect(await approve(body)).toMatchObject({ status: 200, body: {
+      again: true,
+      handedOver: [{ key: 'shared-list', entryId: 'entry-shared-list-1' }, { key: 'plan.blueprint', entryId: 'entry-blueprint-1' }],
+      words: 'This approval of Pantry Pal went through already: nothing is handed over twice.',
+    } });
     const after = await read();
     expect([after.heists.map((heist) => heist.handover), after.blueprintFile.current]).toEqual([['handed-over', 'new', 'new', 'new', 'new'], true]);
+    // GC's words for each state, and "ready for you" only with something to approve.
+    expect([after.status?.heists[0]?.words, after.status?.summary.approvable, after.mergedBy]).toEqual(['Queued for the next free minion', true, 'owner']);
+    await call('POST', '/__plan-build-merged-by?who=gc');
+    expect((await read()).mergedBy).toBe('gc');
+    await call('POST', '/__plan-build-merged-by?who=owner');
     expect(await approve({ ...body, selected: ['shared-list'], blueprintFile: false })).toMatchObject({ status: 409, body: { error: 'build_selection', detail: 'Shared list is already handed over as it reads in this version: untick it.' } });
     expect(await approve({ ...body, selected: [] })).toMatchObject({ status: 409, body: { error: 'build_selection', detail: 'There is nothing to approve: every heist is handed over as it reads in this version, and the repository\'s copy is current.' } });
     // A heist that stopped is handed over again, and what waits on its entry moves with it.
@@ -289,6 +309,19 @@ describe('the mock planner (#693)', () => {
     // The same ticks again after one of them stopped: a new approval, handing it over again.
     await call('POST', '/__plan-build-state?key=shared-list&state=failed');
     expect(await approve({ ...body, selected: ['shared-list'], blueprintFile: false })).toMatchObject({ status: 200, body: { again: false, handedOver: [{ key: 'shared-list' }, { key: 'quick-add' }] } });
+    // A note sent while Margo's turn stopped waits for her: the view names
+    // it, and the approval is refused in the route's words.
+    const latest = (await call<{ blueprint: { revision: number } }>('GET', `/api/plans/${planId}`)).blueprint.revision;
+    await call('POST', `/api/plans/${planId}/notes`, { text: 'Scan the barcode twice?', on: { part: 'heist', key: 'quick-add', quote: null, revision: latest } });
+    await call('POST', '/__plan-turn-fail');
+    await call('POST', `/api/plans/${planId}/notes/send`, {});
+    await expect.poll(async () => (await call<Conversation>('GET', `/api/plans/${planId}/messages`)).turn.state, { timeout: 5_000 }).toBe('idle');
+    const waiting = (await read() as unknown as { notesWaiting: readonly { id: string; on: string }[] }).notesWaiting;
+    expect(waiting).toEqual([{ id: 'N1', on: 'the heist "quick-add" of the build plan' }]);
+    const stopped = await read();
+    expect(await approve({ ...body, revision: stopped.revision, sha256: stopped.sha256, selected: ['live-updates'], blueprintFile: false })).toEqual({ status: 409, body: {
+      error: 'build_not_ready', detail: BUILD_REFUSAL_WORDS.notesWaiting(waiting), notes: ['N1'],
+    } });
   });
 
   it('refuses a state no build can be in, saying why, so its pictures are ones a build can be in', async () => {

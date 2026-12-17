@@ -23,9 +23,11 @@ import type {
   BlueprintShape,
   PlanMark,
   PlanMessageAbout,
+  PlanPartAbout,
 } from '../../../src/plans/blueprint-doc.js';
 import type { BuildHold } from '../../../src/plans/build-plan.js';
 import type { BuildStatus, BuildSummary } from '../../../src/plans/build-status-types.js';
+import type { PlanNote, PlanNotePart } from '../../../src/plans/notes.js';
 import type { PlanAnswerJson, PlanQuestionJson } from './plan-deck.js';
 
 export type {
@@ -74,8 +76,23 @@ export type PlanBlueprintRevisionJson = BlueprintRevisionInfo;
 /** Something the owner marked outside the revisions: a kept assumption or a
  * starred idea. */
 export type PlanMarkJson = PlanMark;
-/** The step or assumption an owner message was sent from. */
+/** What an owner message is about: a step or an assumption of the
+ * Blueprint it was sent from, or the notes it was sent with. */
 export type PlanMessageAboutJson = PlanMessageAbout;
+/** The step or assumption a message is sent from (`sayAbout`): notes go
+ * through `sendNotes`. */
+export type PlanPartAboutJson = PlanPartAbout;
+/** One of the owner's notes on the Blueprint (docs/PLAN-ROOM.md "Notes"). */
+export type PlanNoteJson = PlanNote;
+/** Where a new note goes: a part of the latest version, the words in it
+ * (and which time they show) or the part as a whole, and that version. */
+export interface PlanNoteOnJson {
+  readonly part: PlanNotePart;
+  readonly key: string;
+  readonly quote: string | null;
+  readonly occurrence: number | null;
+  readonly revision: number;
+}
 
 /** The cards: the question deck's own types (web/src/lib/plan-deck.ts),
  * which mirror `PlanQuestion` in src/ledger/plans.ts. */
@@ -96,6 +113,11 @@ export interface PlanViewJson {
   /** What the owner marked and still stands: starred ideas, and kept
    * assumptions whose words have not changed since. */
   readonly marks: readonly PlanMarkJson[];
+  /** The owner's notes, oldest first: in the tray (`draft`), with the
+   * planner (`sent`), and closed (`done` or `replied`). */
+  readonly notes: readonly PlanNoteJson[];
+  /** Notes left out because this version of GC cannot read an event of theirs. */
+  readonly unreadableNotes: number;
 }
 
 export interface PlanMessageJson {
@@ -103,7 +125,8 @@ export interface PlanMessageJson {
   readonly planId: string;
   readonly author: 'owner' | 'planner' | 'notice';
   readonly questionKey: string | null;
-  /** An owner message sent from a step or an assumption of the Blueprint. */
+  /** An owner message sent from a step or an assumption of the Blueprint,
+   * or with the owner's notes. */
   readonly about: PlanMessageAboutJson | null;
   readonly createdAt: string;
   readonly deliveredAt: string | null;
@@ -165,8 +188,9 @@ export interface PlanBuildHeistJson {
   readonly key: string;
   readonly title: string;
   readonly handover: PlanHandover;
-  /** Its current pipeline entry, or null. */
-  readonly entry: { readonly id: string; readonly state: string; readonly job: string | null } | null;
+  /** Its current pipeline entry, or null; `version`, the Blueprint
+   * version it was handed over on, where GC says it. */
+  readonly entry: { readonly id: string; readonly state: string; readonly job: string | null; readonly version?: number } | null;
   /** Heists whose not-started entries wait on this one's entry, near or
    * far: ticking a `changed` or `failed` heist moves them onto its new one. */
   readonly moves: readonly string[];
@@ -189,6 +213,10 @@ export interface PlanBuildDroppedJson {
   readonly title: string;
   readonly entryId: string;
   readonly started: boolean;
+  /** Heists whose not-started entries wait on its entry, near or far: any
+   * approval that cancels it moves them; absent from a GC that does not
+   * say. */
+  readonly moves?: readonly string[];
 }
 
 /** `GET /api/plans/:id/build`: the newest version's build plan as GC would
@@ -214,6 +242,14 @@ export interface PlanBuildJson {
   readonly blueprintFile: { readonly path: string; readonly current: boolean };
   /** Oldest first. */
   readonly approvals: readonly PlanBuildApprovalJson[];
+  /** Who merges each heist's pull request: the owner, or GC once Perkins
+   * passed it (the repository is set to merge by itself and GC has not
+   * stopped doing so there). Absent from a GC that does not say: the owner. */
+  readonly mergedBy?: 'owner' | 'gc';
+  /** The notes the owner sent that Margo has not closed, with what each is
+   * on: while one waits, GC refuses an approval (`build_not_ready`, with
+   * `notes`). Absent from a GC that does not say: none known. */
+  readonly notesWaiting?: readonly { readonly id: string; readonly on: string }[];
   readonly status?: BuildStatus;
 }
 
@@ -339,7 +375,7 @@ export class PlanClient {
   /** Say something about a step or an assumption of the Blueprint: `about`
    * names it, with what the owner wants (`change` or `ask`) and the
    * revision they were looking at. Her turn follows, as with `say`. */
-  sayAbout(planId: string, text: string, about: PlanMessageAboutJson): Promise<{ readonly message: PlanMessageJson; readonly turn: PlanTurnJson }> {
+  sayAbout(planId: string, text: string, about: PlanPartAboutJson): Promise<{ readonly message: PlanMessageJson; readonly turn: PlanTurnJson }> {
     return this.request('POST', `/${encodeURIComponent(planId)}/messages`, { text, about });
   }
 
@@ -363,6 +399,35 @@ export class PlanClient {
    * no turn. Resolves with the mark, or null once it is off. */
   async star(planId: string, key: string, starred: boolean): Promise<PlanMarkJson | null> {
     return (await this.request<{ mark: PlanMarkJson | null }>('POST', `/${encodeURIComponent(planId)}/ideas/${encodeURIComponent(key)}/star`, { starred })).mark;
+  }
+
+  /** Put a note in the tray, with no turn. Refused with `blueprint_changed`
+   * when `on.revision` is no longer the latest, and with `notes_full` when
+   * the tray (or the plan) holds as many as it may. */
+  async addNote(planId: string, text: string, on: PlanNoteOnJson): Promise<PlanNoteJson> {
+    return (await this.request<{ note: PlanNoteJson }>('POST', `/${encodeURIComponent(planId)}/notes`, { text, on })).note;
+  }
+
+  /** Rewrite a note still in the tray (`note_sent` once it went). */
+  async changeNote(planId: string, note: string, text: string): Promise<PlanNoteJson> {
+    return (await this.request<{ note: PlanNoteJson }>('POST', `${this.note(planId, note)}/change`, { text })).note;
+  }
+
+  /** Take a note back out of the tray: it is gone, never sent. */
+  async withdrawNote(planId: string, note: string): Promise<void> {
+    await this.request<{ withdrawn: string }>('POST', `${this.note(planId, note)}/withdraw`, {});
+  }
+
+  /** Send every note in the tray to the planner, as one message (`no_notes`
+   * when the tray is empty); her turn follows, as with `say`. */
+  sendNotes(planId: string): Promise<{ readonly message: PlanMessageJson; readonly notes: readonly PlanNoteJson[]; readonly turn: PlanTurnJson }> {
+    return this.request('POST', `/${encodeURIComponent(planId)}/notes/send`, {});
+  }
+
+  /** Open a note the planner closed again: back in the tray, to change and
+   * send, with what she said kept (`note_not_closed` when it is open). */
+  async reopenNote(planId: string, note: string): Promise<PlanNoteJson> {
+    return (await this.request<{ note: PlanNoteJson }>('POST', `${this.note(planId, note)}/reopen`, {})).note;
   }
 
   /** Run a turn for every message still owed (`nothing_owed` if none is). */
@@ -470,6 +535,10 @@ export class PlanClient {
       clearTimeout(timer);
       signal.removeEventListener('abort', forward);
     }
+  }
+
+  private note(planId: string, note: string): string {
+    return `/${encodeURIComponent(planId)}/notes/${encodeURIComponent(note)}`;
   }
 
   private card(planId: string, key: string): string {

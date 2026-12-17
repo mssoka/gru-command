@@ -233,6 +233,17 @@ describe('keys', () => {
     expect(q('.plan-deck__toggle').getAttribute('aria-expanded')).toBe('true');
   });
 
+  it('says under the note box who reads the note and that it stays out of the repository; an open card\'s box only asks and says nothing of it', () => {
+    mount([DATA]);
+    press('C');
+    const who = q('.plan-deck__talk .plan-deck__note-who');
+    expect(who.textContent).toBe('Margo and the minions read your note. It stays out of the repository.');
+    expect(q('.plan-deck__box').getAttribute('aria-describedby')).toBe(who.id);
+    document.body.replaceChildren();
+    mount([NEVER]);
+    expect(document.querySelectorAll('.plan-deck__note-who')).toHaveLength(0);
+  });
+
   it('typing in a field is typing: numbers and letters stay in it', () => {
     const { onAnswer } = mount([DATA]);
     press('c');
