@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { closeSync, constants as fsConstants, fstatSync, lstatSync, mkdirSync, openSync, readSync, rmSync, writeFileSync } from 'node:fs';
+import { closeSync, constants as fsConstants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readSync, rmSync, writeFileSync } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { join } from 'node:path';
 import type { LedgerApi, PlanPictureInput } from '../ledger/api.js';
@@ -57,6 +57,52 @@ export function writePictureFile(dataDir: string, planId: string, extension: str
   const file = `p-${randomUUID()}.${extension}`;
   writeFileSync(join(planPicturesDir(dataDir, planId), file), bytes, { flag: 'wx', mode: 0o600 });
   return { file, sha256: createHash('sha256').update(bytes).digest('hex') };
+}
+
+/**
+ * Remove every picture file no `plan.picture.added` event names: a crash
+ * between a file's write and its event's commit leaves one behind, and
+ * nothing else sweeps `plans/`. The plan folder is never followed as a
+ * link; a link inside a picture folder is removed as itself. Returns the
+ * paths removed.
+ */
+export function sweepPlanPictureFiles(dataDir: string, ledger: Pick<LedgerApi, 'listPlanPictureFiles'>): readonly string[] {
+  const root = plansRoot(dataDir);
+  let keys: string[];
+  try {
+    const stat = lstatSync(root);
+    if (!stat.isDirectory() || stat.isSymbolicLink()) throw new Error(`plan picture store ${root} is not a plain folder`);
+    keys = readdirSync(root);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
+    throw error;
+  }
+  const named = new Set(ledger.listPlanPictureFiles().map(({ planId, file }) => `${planKey(planId)}/${file}`));
+  const removed: string[] = [];
+  for (const key of keys) {
+    const keyDir = join(root, key);
+    const pictures = join(keyDir, 'pictures');
+    try {
+      if (!lstatSync(keyDir).isDirectory() || lstatSync(keyDir).isSymbolicLink()) continue;
+      if (!lstatSync(pictures).isDirectory() || lstatSync(pictures).isSymbolicLink()) continue;
+    } catch {
+      continue;
+    }
+    for (const name of readdirSync(pictures)) {
+      if (named.has(`${key}/${name}`)) continue;
+      const path = join(pictures, name);
+      let stat;
+      try {
+        stat = lstatSync(path);
+      } catch {
+        continue;
+      }
+      if (stat.isDirectory()) continue;
+      rmSync(path, { force: true });
+      removed.push(path);
+    }
+  }
+  return removed;
 }
 
 /** Read a version's file back, its size and hash checked; anything else is

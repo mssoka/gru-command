@@ -37,6 +37,7 @@ import {
 import {
   PICTURE_REF,
   PICTURES_PER_FIGURE_MAX,
+  PLAN_PICTURE_ADDED,
   PLAN_PICTURE_EVENT_KINDS,
   type PlanPicture,
   type PlanPictureEvent,
@@ -1120,6 +1121,20 @@ export function selectPictureEvents(db: DatabaseSync, planId: string): readonly 
   return (db.prepare(`SELECT seq, kind, payload, ts FROM events WHERE kind IN (${kinds}) AND json_extract(payload, '$.planId') = ? ORDER BY seq`)
     .all(...PLAN_PICTURE_EVENT_KINDS, planId) as Row[])
     .map((row) => ({ seq: Number(row['seq']), kind: text(row['kind'], 'events.kind'), payload: parsedOrNull(text(row['payload'], 'events.payload')), ts: text(row['ts'], 'events.ts') }));
+}
+
+/** Every picture file a `plan.picture.added` event names, by plan id: what
+ * the picture store keeps; a file no event names is GC's to sweep. */
+export function selectPictureAddedFiles(db: DatabaseSync): readonly { readonly planId: string; readonly file: string }[] {
+  const rows = db.prepare('SELECT payload FROM events WHERE kind = ? ORDER BY seq').all(PLAN_PICTURE_ADDED) as Row[];
+  const files: { readonly planId: string; readonly file: string }[] = [];
+  for (const row of rows) {
+    const payload = parsedOrNull(text(row['payload'], 'events.payload'));
+    if (typeof payload !== 'object' || payload === null || Array.isArray(payload)) continue;
+    const { planId, file } = payload as Record<string, unknown>;
+    if (typeof planId === 'string' && typeof file === 'string') files.push({ planId, file });
+  }
+  return files;
 }
 
 /** An event's payload, or null when it is not JSON: the fold then names

@@ -282,6 +282,7 @@ import {
   selectMessages,
   selectNewestDeliveredOwnerMessageAt,
   selectNoteEvents,
+  selectPictureAddedFiles,
   selectPictureEvents,
   selectPlan,
   selectPlannerReads,
@@ -15518,6 +15519,12 @@ export class LedgerApi {
     const picture = this.planPictures(id).find((candidate) => candidate.key === key && candidate.version === version);
     if (picture === undefined) throw new PlanError('picture_not_found', `plan "${id}" has no picture "${echo(key)}" at version ${version}`);
     return picture;
+  }
+
+  /** Every picture file an event names, by plan id: the picture store
+   * sweeps files no event names at GC's start (sweepPlanPictureFiles). */
+  listPlanPictureFiles(): readonly { readonly planId: string; readonly file: string }[] {
+    return selectPictureAddedFiles(this.db);
   }
 
   /** A plan's pictures, every version, folded from their events. */

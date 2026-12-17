@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -9,7 +9,7 @@ import { LedgerApi } from '../src/ledger/api.js';
 import { LedgerDb } from '../src/ledger/db.js';
 import { PlanError } from '../src/ledger/plans.js';
 import { diskPaths } from '../src/maintenance/disk.js';
-import { planKey, planPicturesDir, plansRoot } from '../src/plans/picture-store.js';
+import { planKey, planPicturesDir, plansRoot, sweepPlanPictureFiles } from '../src/plans/picture-store.js';
 import { PICTURES_PER_TURN_MAX, PLAN_PICTURE_BYTES_MAX, PLAN_PICTURES_MAX } from '../src/plans/pictures.js';
 import { createPlanServer } from '../src/plans/server.js';
 import { minimalPng, minimalWebm } from './helpers/images.js';
@@ -238,6 +238,34 @@ describe('the store', () => {
     expect((await get(`/api/plans/${id}/pictures/shelf/1`)).status).toBe(410);
     unlinkSync(join(folder, still!));
     expect((await get(`/api/plans/${id}/pictures/shelf/1`)).status).toBe(410);
+  });
+
+  it('sweeps picture files no event names at GC start, and leaves every named file (review L5)', async () => {
+    const { draw, file, data, id, ledger } = await fixture();
+    await draw('front');
+    await file('shelf', minimalPng());
+    const folder = planPicturesDir(data, id);
+    const named = readdirSync(folder).sort();
+    // A crash between the file's write and its event's commit leaves a file
+    // no event names, and an unknown plan folder is nobody's either.
+    const loose = join(folder, 'p-11111111-1111-4111-8111-111111111111.json');
+    writeFileSync(loose, '{}');
+    const strayDir = join(plansRoot(data), '0'.repeat(32), 'pictures');
+    mkdirSync(strayDir, { recursive: true });
+    const stray = join(strayDir, 'p-22222222-2222-4222-8222-222222222222.png');
+    writeFileSync(stray, 'x');
+    // A link inside the folder is removed as itself, never followed.
+    const outside = join(data, 'outside.txt');
+    writeFileSync(outside, 'keep me');
+    const linked = join(folder, 'p-33333333-3333-4333-8333-333333333333.png');
+    symlinkSync(outside, linked);
+    expect(sweepPlanPictureFiles(data, ledger).sort()).toEqual([linked, loose, stray].sort());
+    expect(readdirSync(folder).sort()).toEqual(named);
+    expect(existsSync(stray)).toBe(false);
+    expect(readFileSync(outside, 'utf-8')).toBe('keep me');
+    // Running again removes nothing, and every named file is still served.
+    expect(sweepPlanPictureFiles(data, ledger)).toEqual([]);
+    expect(readdirSync(folder).sort()).toEqual(named);
   });
 
   it('holds a plan to its limits: versions, bytes, and pictures a turn', async () => {
