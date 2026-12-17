@@ -63,6 +63,7 @@ import {
   type Stamp,
 } from '../lib/plan-deck.js';
 import { el } from './dom.js';
+import type { PictureTile } from './plan-pictures.js';
 
 export type { CardDraft, CardNotice, PlanAnswerJson, PlanQuestionJson } from '../lib/plan-deck.js';
 
@@ -85,6 +86,14 @@ export interface PlanDeckOptions {
   readonly hasFlow: boolean;
   /** Close the deck and put the flow diagram in view. */
   onShowFlow(): void;
+  /** Margo's pictures (web/src/ui/plan-pictures.ts): the figure for a
+   * card's pinned refs. Without it no picture is shown. */
+  readonly figure?: (place: string, refs: readonly string[], label?: string) => HTMLElement;
+  /** An option's picture, as one part of its tile: on a card whose options
+   * carry pictures each option is one tile, its name, what it means and its
+   * picture, and the whole tile picks it. Without it no option's picture is
+   * shown. */
+  readonly tile?: (place: string, refs: readonly string[], label: string) => PictureTile;
   /** Record the answer: the page POSTs `/answer` with the card's
    * `cardRevision`. Reject with an Error carrying `code` to refuse. */
   onAnswer(question: PlanQuestionJson, answer: PlanAnswerJson, note: string | null): Promise<void>;
@@ -369,6 +378,10 @@ class PlanDeck implements PlanDeckHandle {
     const context = el('p', 'plan-deck__context', content.context);
     context.id = `${id}-context`;
     card.append(head, heading, context);
+    const figure = this.options.figure;
+    if (figure !== undefined && content.pictures !== undefined && content.pictures.length > 0) {
+      card.append(figure(`card:${question.key}`, content.pictures, content.question));
+    }
 
     const notice = el('p', 'plan-deck__notice');
     notice.id = `${id}-notice`;
@@ -393,13 +406,20 @@ class PlanDeck implements PlanDeckHandle {
     } else {
       if (content.kind === 'options') {
         if (content.recommendation !== null && content.recommendation !== '') card.append(this.recommends(content.recommendation));
+        // With pictures the picture is the choice: each option's tile holds
+        // its picture, side by side, so the owner compares them and picks one.
+        const tile = this.options.tile;
+        const pictured = tile !== undefined && content.options.some((option) => option.pictures !== undefined && option.pictures.length > 0);
         card.append(this.tileGroup(heading.id, tiles, content.options.map((option, index) => ({
           choice: option.id,
           label: option.label,
           detail: option.consequence,
           pick: option.id === content.recommendedOption,
           number: index + 1,
-        }))));
+          ...(pictured && option.pictures !== undefined && option.pictures.length > 0
+            ? { picture: tile(`option:${question.key}:${option.id}`, option.pictures, option.label) }
+            : {}),
+        })), pictured));
       } else if (content.kind === 'keep') {
         const assumed = el('div', 'plan-deck__says');
         assumed.append(el('b', '', `${PLANNER_NAME} assumed: `), content.keep ?? '');
@@ -490,13 +510,15 @@ class PlanDeck implements PlanDeckHandle {
   private tileGroup(
     labelledBy: string,
     tiles: Map<string, HTMLButtonElement>,
-    entries: readonly { readonly choice: string; readonly label: string; readonly detail: string; readonly pick: boolean; readonly number: number; readonly glyph?: string }[],
+    entries: readonly { readonly choice: string; readonly label: string; readonly detail: string; readonly pick: boolean; readonly number: number; readonly glyph?: string; readonly picture?: PictureTile }[],
+    pictured = false,
   ): HTMLElement {
-    const group = el('div', 'plan-deck__tiles');
+    const group = el('div', pictured ? 'plan-deck__tiles plan-deck__tiles--pictures' : 'plan-deck__tiles');
     group.setAttribute('role', 'radiogroup');
     group.setAttribute('aria-labelledby', labelledBy);
+    if (pictured) group.dataset['count'] = String(entries.length);
     for (const entry of entries) {
-      const tile = el('button', 'plan-deck__tile');
+      const tile = el('button', pictured ? 'plan-deck__tile plan-deck__tile--pic' : 'plan-deck__tile');
       tile.type = 'button';
       tile.setAttribute('role', 'radio');
       tile.dataset['choice'] = entry.choice;
@@ -507,7 +529,11 @@ class PlanDeck implements PlanDeckHandle {
         name.append(glyph);
       }
       name.append(entry.label);
-      if (entry.pick) name.append(' ', el('span', 'plan-deck__pick', `${PLANNER_NAME}'s pick`));
+      if (entry.pick) {
+        const pick = el('span', 'plan-deck__pick');
+        pick.append(el('span', 'plan-deck__pick-who', `${PLANNER_NAME}'s `), 'pick');
+        name.append(' ', pick);
+      }
       tile.append(name);
       if (entry.detail !== '') tile.append(el('span', 'plan-deck__cons', entry.detail));
       const key = el('span', 'plan-deck__key', String(entry.number));
@@ -515,7 +541,22 @@ class PlanDeck implements PlanDeckHandle {
       tile.append(key);
       tile.addEventListener('click', () => this.pick(entry.choice, true));
       tiles.set(entry.choice, tile);
-      group.append(tile);
+      if (!pictured) {
+        group.append(tile);
+        continue;
+      }
+      // The picture inside the option's own button, so a tap anywhere on it
+      // picks; Larger beside it. An option without a picture is the same
+      // tile without one.
+      const holder = el('div', 'plan-deck__ptile');
+      holder.dataset['choice'] = entry.choice;
+      holder.append(tile);
+      if (entry.picture !== undefined) {
+        tile.insertBefore(entry.picture.picture, key);
+        tile.setAttribute('aria-describedby', entry.picture.describedBy);
+        holder.append(entry.picture.larger);
+      }
+      group.append(holder);
     }
     return group;
   }

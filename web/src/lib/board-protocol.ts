@@ -324,7 +324,7 @@ export interface DiskView {
   readonly usedBytes: number | null;
   /** Bytes of files also hard-linked from outside their walk (not in `usedBytes`). */
   readonly sharedBytes: number | null;
-  readonly categories: Readonly<Record<'lanes' | 'reviews' | 'preserves' | 'probes' | 'ledger' | 'logs' | 'other', number>> | null;
+  readonly categories: Readonly<Record<'lanes' | 'reviews' | 'preserves' | 'probes' | 'ledger' | 'logs' | 'plans' | 'other', number>> | null;
   /** The watched disk with the least free space. */
   readonly freeBytes: number | null;
   readonly totalBytes: number | null;
@@ -1275,7 +1275,7 @@ function isVerifyQueueView(value: unknown): value is VerifyQueueView {
   );
 }
 
-const DISK_CATEGORY_KEYS = ['lanes', 'reviews', 'preserves', 'probes', 'ledger', 'logs', 'other'] as const;
+const DISK_CATEGORY_KEYS = ['lanes', 'reviews', 'preserves', 'probes', 'ledger', 'logs', 'plans', 'other'] as const;
 
 function isByteCount(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;

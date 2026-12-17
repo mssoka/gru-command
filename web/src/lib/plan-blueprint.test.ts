@@ -219,6 +219,27 @@ describe('the Blueprint page: Compare', () => {
     expect(comparisonSummary(same)).toBe('Nothing changed between them.');
   });
 
+  it('says a picture changed when the words did not: redrawn, put in, taken out', () => {
+    const pictures = [
+      { key: 'front', version: 1, title: 'Pantry Pal: the shared list' },
+      { key: 'front', version: 2, title: 'Pantry Pal: the shared list, scan first' },
+      { key: 'empty', version: 1, title: 'An empty pantry' },
+    ];
+    const at = (refs: Record<string, readonly string[]>): BlueprintDocument => ({ ...pantry, pictures: refs });
+    const redrawn = compareBlueprints(doc(1, at({ what: ['front@1'] })), doc(2, at({ what: ['front@2'] })), []);
+    expect(redrawn.sections.every((section) => section.change === 'same')).toBe(true);
+    expect([redrawn.same, redrawn.pictures]).toEqual([false, [{ section: 'what', key: 'front', change: 'changed', from: 1, to: 2 }]]);
+    expect(comparisonSummary(redrawn, pictures)).toBe('A picture changed: Pantry Pal: the shared list, scan first, version 1 to 2.');
+    const moved = compareBlueprints(doc(2, at({ what: ['front@2'] })), doc(3, at({ who: ['empty@1'] })), []);
+    expect(comparisonSummary(moved, pictures)).toBe('A picture was taken out of What this is: Pantry Pal: the shared list, scan first. A picture was added to Who it is for: An empty pantry.');
+    // A version this page does not hold is named by its key.
+    expect(comparisonSummary(redrawn)).toBe('A picture changed: "front", version 1 to 2.');
+    // Words and a picture both: both are said.
+    const both = compareBlueprints(doc(1, at({ what: ['front@1'] })), doc(2, { ...at({ what: ['front@2'] }), sections: { ...pantry.sections, done: 'Every phone in the house shows a different picture, live.' } }), []);
+    expect(comparisonSummary(both, pictures)).toBe('1 section changed. A picture changed: Pantry Pal: the shared list, scan first, version 1 to 2.');
+    expect(compareBlueprints(doc(1, at({ what: ['front@1'] })), doc(2, at({ what: ['front@1'] })), []).same).toBe(true);
+  });
+
   it('compares phase 1\'s Markdown with a document through the Markdown, section by heading, with no ids to compare', () => {
     const phase1 = text(1, '# Pantry Pal\n\nA first draft.\n\n## Who it is for\n\nThe **two people** who share a kitchen.\n\n## Requirements\n\n- **R1** Both phones agree.\n\n## Risks\n\nNone yet.');
     const comparison = compareBlueprints(phase1, doc(2, pantry), []);

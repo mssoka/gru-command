@@ -813,7 +813,7 @@ async function approvalFixture(document: Record<string, unknown> = pantryPalNewR
     now: () => new Date('2026-12-16T12:00:00.000Z'),
   });
   const plans = createPlanServer({
-    config: { auth: { token: TOKEN } },
+    config: { auth: { token: TOKEN }, dataDir },
     isManagedRepo: (name) => registry.has(name),
     ledger,
     helpers: { challenge: unused, stop: unused, archived: unused },

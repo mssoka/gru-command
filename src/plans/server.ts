@@ -7,6 +7,8 @@ import type { LogLevel } from '../logger.js';
 import { BuildHandoffError, type BuildHandoff } from './build-handoff.js';
 import type { BuildStatusReader } from './build-status-reader.js';
 import type { PlanHelpers } from './helpers.js';
+import { readPictureBody, servePicture, storePicture } from './picture-store.js';
+import { PICTURE_KEY_RESERVED_MESSAGE } from './pictures.js';
 import type { Planner, PlanStreamEvent } from './planner.js';
 
 type Log = (level: LogLevel, msg: string, fields?: Record<string, unknown>) => void;
@@ -44,6 +46,9 @@ type Log = (level: LogLevel, msg: string, fields?: Record<string, unknown>) => v
  *   POST /api/plans/:id/challenge                the owner asks readers to challenge the latest version
  *   POST /api/plans/:id/helpers/:run/stop        the owner stops a Challenge's readers still reading
  *   POST /api/plans/:id/findings/:finding/sort   the owner sorts a finding {how: note | dropped}
+ *   POST /api/plans/:id/pictures/:key            the planner draws (image/svg+xml) or posts a picture or clip (JSON)
+ *   POST /api/plans/:id/pictures/show            the planner names pictures to show under her reply {pictures}
+ *   GET  /api/plans/:id/pictures/:key/:version   one version, GC's SVG for a drawing (?theme=light|dark)
  *   GET  /api/plans/:id/stream                   live events while a page is open (text/event-stream)
  *   GET  /api/plans/:id/build                    the build plan: version, sha256, holds, limits, each heist's hand-over, dropped heists, the copy's path, approvals, and each heist's status
  *   GET  /api/plans/:id/build/repository?name=&host=   only reads: whether GC can create a plan's repository under that name
@@ -81,10 +86,13 @@ export type PlanServerLedger = Pick<
   | 'resolvePlanNote'
   | 'reopenPlanNote'
   | 'sortPlanFinding'
+  | 'addPlanPicture'
+  | 'getPlanPicture'
+  | 'showPlanPictures'
 >;
 
 export interface PlanServerOptions {
-  readonly config: Pick<GruCommandConfig, 'auth'> & { readonly managedRepos?: readonly string[] };
+  readonly config: Pick<GruCommandConfig, 'auth' | 'dataDir'> & { readonly managedRepos?: readonly string[] };
   /** Whether a name is a managed repository now (src/repos/registry.ts):
    * asked per request, so one GC created for a plan counts at once. Falls
    * back to the boot list when a caller has no live registry. */
@@ -263,6 +271,24 @@ export function createPlanServer(options: PlanServerOptions): PlanServer {
     }
     // The body listener is attached before anything else runs: the service
     // has already resumed the request, so a later listener would miss it.
+    // A picture's body is the drawing or the file, larger than a JSON one.
+    if (method === 'POST' && segments.length === 3 && segments[1] === 'pictures' && segments[2] !== 'show') {
+      const raw = await readPictureBody(req);
+      const planId = segments[0] ?? '';
+      duringItsTurn(planId);
+      const stored = storePicture(options.config.dataDir, ledger, planId, segments[2] ?? '', req.headers['content-type'], raw);
+      log('info', 'plan picture added', { plan_id: planId, key: stored.picture.key, version: stored.picture.version, kind: stored.picture.kind, bytes: stored.picture.bytes });
+      json(res, 201, stored);
+      return;
+    }
+    // `/pictures/show` is the show route: a drawing sent to that key is
+    // refused by name rather than read as a show request's bad JSON.
+    if (method === 'POST' && segments.length === 3 && segments[1] === 'pictures' && segments[2] === 'show' &&
+      (req.headers['content-type'] ?? '').split(';')[0]?.trim().toLowerCase() === 'image/svg+xml') {
+      await readPictureBody(req);
+      duringItsTurn(segments[0] ?? '');
+      throw new PlanError('picture_invalid', PICTURE_KEY_RESERVED_MESSAGE);
+    }
     const body = method === 'POST' ? await readBody(req) : {};
 
     if (segments.length === 0) {
@@ -331,8 +357,21 @@ export function createPlanServer(options: PlanServerOptions): PlanServer {
       json(res, 200, { blueprint: ledger.getPlanBlueprint(planId, Number(revision)) });
       return;
     }
+    if (segments.length === 4 && segments[1] === 'pictures' && method === 'GET') {
+      const theme = new URL(req.url ?? '/', 'http://localhost').searchParams.get('theme');
+      servePicture(options.config.dataDir, ledger, res, planId, segments[2] ?? '', segments[3] ?? '', theme, (message, fields) => log('warn', message, fields));
+      return;
+    }
     if (method !== 'POST') {
       json(res, 404, { error: 'not_found', path });
+      return;
+    }
+    if (segments.length === 3 && segments[1] === 'pictures' && segments[2] === 'show') {
+      duringItsTurn(planId);
+      if (Object.hasOwn(body, 'content_base64') || Object.hasOwn(body, 'title') || Object.hasOwn(body, 'description')) {
+        throw new PlanError('picture_invalid', PICTURE_KEY_RESERVED_MESSAGE);
+      }
+      json(res, 200, { pictures: ledger.showPlanPictures(planId, body) });
       return;
     }
     if (segments.length === 2 && segments[1] === 'messages') {

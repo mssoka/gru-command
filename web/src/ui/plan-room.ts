@@ -35,6 +35,7 @@ import { jobHref } from '../lib/plan-waves.js';
 import type { BlueprintDocument, BuildPlan } from '../../../src/plans/blueprint-doc.js';
 import type { BuildSummary } from '../../../src/plans/build-status-types.js';
 import { isComposing, type PlanDeckHandle, type PlanDeckOptions } from './plan-deck.js';
+import { PlanPictureShelf } from './plan-pictures.js';
 import { mountPlanStageStrip, type PlanStageStrip } from './plan-stage-strip.js';
 
 /** How the page puts the question deck up: `mountPlanDeck` from
@@ -48,7 +49,7 @@ export type PlanRoomClient = Pick<
   | 'addNote' | 'changeNote' | 'withdrawNote' | 'sendNotes' | 'reopenNote'
   | 'challenge' | 'stopChallenge' | 'sortFinding'
   | 'retry' | 'repositories' | 'stream' | 'build' | 'approveBuild'
-> & Partial<Pick<PlanClient, 'checkRepository'>>;
+> & Partial<Pick<PlanClient, 'checkRepository' | 'picture'>>;
 
 /** How often the build view is read while GC creates a plan's repository,
  * so the page shows the step it is on. */
@@ -222,6 +223,14 @@ export class PlanRoomView {
 
   private plans: readonly PlanSummaryJson[] = [];
   private planId: string | null = null;
+  /** Margo's pictures, for the plan shown (web/src/ui/plan-pictures.ts). */
+  private readonly pictures = new PlanPictureShelf({
+    pictures: (planId) => (this.view?.plan.id === planId ? this.view.pictures ?? [] : []),
+    load: (planId, key, version, theme) => {
+      if (this.client.picture === undefined) return Promise.reject(new Error('This page cannot fetch pictures.'));
+      return this.client.picture(planId, key, version, theme);
+    },
+  });
   private view: PlanViewJson | null = null;
   /** The shown plan's build view (`GET /api/plans/:id/build`): kept when a
    * read of it fails, so Approve and the cards do not blink away. */
@@ -525,6 +534,7 @@ export class PlanRoomView {
    * page is going away). */
   stop(): void {
     this.stopped = true;
+    this.pictures.dispose();
     this.generation += 1;
     this.endStream();
     this.stopReread();
@@ -648,6 +658,7 @@ export class PlanRoomView {
 
   /** The shown plan is on screen: what its first read opens. */
   private opened(planId: string, generation: number): void {
+    this.pictures.keepOnly(planId);
     this.stopReread();
     this.clearNotice();
     this.storage.setItem(LAST_PLAN_KEY, planId);
@@ -1023,6 +1034,8 @@ export class PlanRoomView {
       notices: this.closedDecks.get(planId)?.notices() ?? {},
       ...(startAt === null ? {} : { startAt }),
       hasFlow: this.blueprint.drawsFlow(view.blueprint),
+      figure: this.figureFor(planId),
+      tile: (place, refs, label) => this.pictures.tile({ planId, place, refs, label }),
       onShowFlow: () => this.showFlow(),
       onAnswer: async (question, answer, note) => {
         await this.cardWrite(planId, () => this.client.answer(planId, question.key, { answer, note, cardRevision: question.cardRevision }));
@@ -1199,6 +1212,7 @@ export class PlanRoomView {
 
   private messageNode(message: PlanMessageJson, question: PlanQuestionJson | undefined): HTMLElement {
     const node = el('div', `plan-msg plan-msg--${message.author}`);
+    if (message.pictures !== undefined && message.pictures.length > 0) node.classList.add('plan-msg--pictured');
     node.dataset['messageId'] = String(message.id);
     node.title = new Date(message.createdAt).toLocaleString();
     if (question !== undefined) node.append(el('div', 'plan-msg__about', `About: ${question.card.question}`));
@@ -1208,6 +1222,10 @@ export class PlanRoomView {
     }
     if (message.author === 'planner') {
       node.append(renderMarkdown(message.body, el('div', 'plan-msg__body')));
+      // The pictures she showed with it, as they were then.
+      if (message.pictures !== undefined && message.pictures.length > 0) {
+        node.append(this.figureFor(message.planId)(`reply:${message.id}`, message.pictures, `${PLANNER_NAME}'s reply`));
+      }
     } else {
       node.append(el('div', 'plan-msg__body', message.body));
     }
@@ -1260,6 +1278,7 @@ export class PlanRoomView {
     } else {
       this.blueprint.render({
         plan: view.plan, blueprint, questions: view.questions, marks: view.marks, notes: view.notes, unreadableNotes: view.unreadableNotes, actions: this.blueprintActions(view.plan.id),
+        figure: this.figureFor(view.plan.id), pictures: view.pictures ?? [],
         build: this.build?.planId === view.plan.id ? this.build : null, buildError: this.buildError, turn: this.turn.state,
       });
       this.challenge.update({
@@ -1290,6 +1309,11 @@ export class PlanRoomView {
         if (planId === this.planId && !this.stopped) this.watchCreation(planId);
       });
     }, CREATION_READ_MS);
+  }
+
+  /** A figure of Margo's pictures in the plan `planId`, at `place`. */
+  private figureFor(planId: string): (place: string, refs: readonly string[], label?: string) => HTMLElement {
+    return (place, refs, label) => this.pictures.figure({ planId, place, refs, ...(label === undefined ? {} : { label }) });
   }
 
   /** What Challenge can do, for the plan shown: none starts a turn of
