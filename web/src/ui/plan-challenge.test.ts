@@ -359,6 +359,32 @@ describe('plan challenge: one finding at a time', () => {
     expect([document.querySelector('.plan-challenge__end'), document.querySelector('#plan-challenge')?.hasAttribute('hidden')]).toEqual([null, true]);
   });
 
+  it('draws no end on another plan whose run has the same name when a sort on this one comes back there', async () => {
+    const act = actions();
+    const panel = mount(viewOf(act, [run([reader('done')], [found('F1')])]));
+    pressed('Send to Margo').click();
+    // Bakery's own first run is H1 too, sorted in another window: nobody sorted it here.
+    const bakery = { ...record(), id: 'plan-ba0e00000000', name: 'Bakery' };
+    panel.update(viewOf(act, [run([reader('done')], [sortedAs(found('F1'), 'dropped')])], { plan: bakery, blueprint: { ...blueprint, planId: bakery.id } }));
+    act.finish();
+    await vi.runAllTimersAsync();
+    expect([document.querySelector('.plan-challenge__end'), document.querySelector('.plan-challenge__stamp')]).toEqual([null, null]);
+  });
+
+  it('keeps the end to the run it was sorted in: a new Challenge sorted in another window draws no end here', async () => {
+    const act = actions();
+    const panel = mount(viewOf(act, [run([reader('done')], [found('F1')])]));
+    pressed('Not a problem').click();
+    const first = run([reader('done')], [sortedAs(found('F1'), 'dropped')]);
+    panel.update(viewOf(act, [first]));
+    act.finish();
+    await vi.runAllTimersAsync();
+    expect(document.querySelector('.plan-challenge__end b')?.textContent).toBe('Challenge: all sorted');
+    // H2 was started, read and sorted in another window.
+    panel.update(viewOf(act, [first, { ...run([reader('done')], [sortedAs(found('F2'), 'note')]), id: 'H2' }]));
+    expect(document.querySelector('.plan-challenge__end')).toBe(null);
+  });
+
   it('sorts each once however often it is pressed, by key too, holds its buttons meanwhile, puts the focus on the next card, and ends with how they were sorted', async () => {
     const act = actions();
     const readers = [reader('done'), reader('done', 'newcomer')];
