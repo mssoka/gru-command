@@ -4285,6 +4285,15 @@ describe('spawn cwd (SPEC ruling 17 — dispatch roots in the project)', () => {
     } finally {
       await child.dispose();
     }
+    // #693 phase 6: Margo's report turn has no tools at all.
+    const reader = await fx.runtime.spawn('margo', { roleTools: [] });
+    try {
+      const options = twinGate.lastOptions as { tools?: string[]; customTools?: unknown[] };
+      expect(options.tools).toEqual([]);
+      expect(options.customTools).toBeUndefined();
+    } finally {
+      await reader.dispose();
+    }
     // An override can only NARROW: an undeclared tool refuses loud.
     await expect(
       fx.runtime.spawn('minion', { cwd: project, roleTools: ['read', 'undeclared-tool'] }),

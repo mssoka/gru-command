@@ -118,6 +118,9 @@ export function planConflictWords(outcome: PlanConflictOutcome): string {
     ? ' That was this heist\'s last report for this approval: if more of the plan can\'t be built, stop its work and end your turn saying so; the owner talks the plan over with Margo.'
     : '';
   if (outcome.state === 'decided') return 'The owner decided this conflict already: build from their decision.';
+  if (outcome.state === 'answered' && outcome.planAnswer !== null) {
+    return `Margo found that the plan answers this: "${outcome.planAnswer.quote}" (${outcome.planAnswer.part}). ${outcome.planAnswer.words}`;
+  }
   if (outcome.state === 'waiting') {
     return `Reported. It waits for a place among the conflicts the owner is shown at once, in the order reported. ${rest}${last}`;
   }

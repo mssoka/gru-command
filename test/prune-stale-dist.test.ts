@@ -141,6 +141,7 @@ describe('prune-stale-dist', () => {
     // that status read from the records (dist/plans/build-status.js,
     // dist/plans/build-status-reader.js, #693), and a heist's report that
     // its plan can't be built as written (dist/plans/plan-conflict.js,
+    // #693 phase 6) and Margo's reading of it (dist/plans/conflict-reader.js,
     // #693 phase 6). Automatic merging of
     // low-risk pull requests (dist/dispatch/auto-merge.js and its
     // classifier dist/dispatch/low-risk.js, #702). Then merging code
@@ -148,9 +149,9 @@ describe('prune-stale-dist', () => {
     // (dist/dispatch/reviewed-change.js) and its stops, Undo and main-branch
     // watch (dist/dispatch/reviewed-merge.js, #712).
     expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.has('dist/dispatch/gitlab-delivered-pr.js')).toBe(true);
-    expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.size).toBe(5348);
+    expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.size).toBe(5349);
     expect(createHash('sha256').update(`${[...PUBLIC_REVIEW_EXECUTABLE_PATHS].sort().join('\n')}\n`).digest('hex'))
-      .toBe('c36cfa03343979834c9207929e34a356df9ffe2e89eeff35fb83ef46d104c9b2');
+      .toBe('869ecd56107d0cb2eda77e9ca8350f7d1bacec9e854fe23c682553abb76e3e83');
     const root = fixtureRoot();
     touch(root, 'src/worktrees/handoff.ts'); touch(root, 'dist/worktrees/handoff.js');
     touch(root, 'src/dispatch/gitlab-conflict.ts'); touch(root, 'dist/dispatch/gitlab-conflict.js');

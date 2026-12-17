@@ -841,7 +841,19 @@ describe('plan routes', () => {
       '',
     ].join('\n'));
     expect(main.match(/plannerBusy = /gu)).toHaveLength(1);
-    expect(main).toContain('\n  state.planRoom = { dispose: () => { planServer.dispose(); planner.dispose(); buildStatus.dispose(); } };\n');
+    // Margo reads a heist's report in a session with no tools at all (#693 phase 6).
+    expect(main).toContain([
+      '',
+      '  const conflictReader = createConflictReader({',
+      '    ledger,',
+      '    bus,',
+      "    session: () => registry.spawn('margo', { roleTools: [] }),",
+      '    log: (level, msg, fields) => logger.log(level, msg, fields),',
+      '  });',
+      '',
+    ].join('\n'));
+    expect(main.match(/createConflictReader\(/gu)).toHaveLength(1);
+    expect(main).toContain('\n  state.planRoom = { dispose: () => { planServer.dispose(); planner.dispose(); conflictReader.dispose(); buildStatus.dispose(); } };\n');
     expect(main.match(/state\.planRoom/gu)).toHaveLength(1);
     // Each line of the chain is one hook call and nothing else, so a
     // commented-out or reordered line does not match.

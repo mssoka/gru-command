@@ -22,12 +22,34 @@ export interface PlanConflictOutcome {
   readonly key: string;
   readonly reportId: string;
   /** `carded`: its card is in the deck; `waiting`: for a place in it;
-   * `decided`: the owner answered it. */
-  readonly state: 'carded' | 'waiting' | 'decided';
+   * `decided`: the owner answered it; `answered`: Margo found the plan
+   * answers it, and the card is closed. */
+  readonly state: 'carded' | 'waiting' | 'decided' | 'answered';
+  /** Margo's answer from the plan, when `state` is `answered`. */
+  readonly planAnswer: Pick<PlanConflictAnswer, 'part' | 'quote' | 'words'> | null;
   /** Reports this heist may still make for this approval of it. */
   readonly reportsLeft: number;
   /** True when this same report was recorded before. */
   readonly again: boolean;
+}
+
+/** Who reported it, as the owner reads it: the heist's minion, or Gru for it. */
+export function reportedBy(report: Pick<PlanConflictReport, 'by' | 'title'>): string {
+  return report.by === 'gru' ? `Gru (for ${report.title})` : `${report.title}'s minion`;
+}
+
+/** How a report turn ended: Margo worded the card or answered from the
+ * plan, or her reading failed, was refused, or had nothing left to read. */
+export type PlanConflictReadOutcome = 'worded' | 'answered' | 'failed' | 'refused' | 'skipped';
+
+/** Margo's answer from the plan to a conflict (`plan.conflict-answered`). */
+export interface PlanConflictAnswer {
+  readonly key: string;
+  readonly reportId: string;
+  readonly part: string;
+  readonly quote: string;
+  readonly words: string;
+  readonly seq: number;
 }
 
 /** Text a report carries, each field: a quote, what is so, a proposal. */
@@ -255,10 +277,12 @@ export interface PlanConflictReport {
   readonly proof: string;
   readonly proposal: string | null;
   readonly at: string;
+  /** Its place in the ledger's events: what came before and after it. */
+  readonly seq: number;
 }
 
 /** A stored report event's payload, every field checked. */
-export function planConflictReportOf(payload: unknown, ts: string): PlanConflictReport {
+export function planConflictReportOf(payload: unknown, ts: string, seq: number): PlanConflictReport {
   const raw = (typeof payload === 'object' && payload !== null && !Array.isArray(payload) ? payload : {}) as Record<string, unknown>;
   const text = (key: string): string => {
     const value = raw[key];
@@ -273,7 +297,7 @@ export function planConflictReportOf(payload: unknown, ts: string): PlanConflict
   }
   return {
     reportId: text('reportId'), planId: text('planId'), key: text('key'), jobId: text('jobId'), heist: text('heist'), title: text('title'), by,
-    part: text('part'), revision, says: text('says'), instead: text('instead'), proof: text('proof'), proposal, at: ts,
+    part: text('part'), revision, says: text('says'), instead: text('instead'), proof: text('proof'), proposal, at: ts, seq,
   };
 }
 

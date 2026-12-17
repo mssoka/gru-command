@@ -1292,6 +1292,14 @@ describe('ClaudeCodeRuntime over the stubbed CLI double', () => {
     await child.dispose();
     const childInvocation = doubleInvocations(fx).at(-1)!;
     expect(childInvocation.argv[childInvocation.argv.indexOf('--tools') + 1]).toBe('Read,Grep,Glob');
+    // #693 phase 6: Margo's report turn has no tools at all, so the CLI gets
+    // an empty --tools (none: no shell, no files, no web) and no MCP servers.
+    const reader = await fx.runtime.spawn('margo', { roleTools: [] });
+    await reader.prompt('read this report');
+    await reader.dispose();
+    const readerInvocation = doubleInvocations(fx).at(-1)!;
+    expect(readerInvocation.argv[readerInvocation.argv.indexOf('--tools') + 1]).toBe('');
+    expect(readerInvocation.argv).not.toContain('--mcp-config');
     // An override can only NARROW: an undeclared tool refuses loud.
     await expect(
       fx.runtime.spawn('perkins', { roleTools: ['undeclared-tool'] }),

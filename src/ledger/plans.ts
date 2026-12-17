@@ -480,6 +480,75 @@ function parseCardOptions(value: unknown, what: string): readonly PlanCardOption
   });
 }
 
+/** What the planner made of a heist's report (#693 phase 6), from her
+ * report turn's reply: the card in her words, or the plan's own answer. */
+export type PlanConflictReading =
+  | { readonly kind: 'card'; readonly card: PlanCard }
+  | { readonly kind: 'answer'; readonly part: string; readonly quote: string; readonly words: string };
+
+/** At most this many options of the planner's own on a conflict card; GC
+ * adds "Leave the plan as it is" to them. */
+export const CONFLICT_OPTIONS_MAX = 3;
+
+/** Strict parse of a report turn's reply against the conflict card it is
+ * about: `{"card": {...}}` or `{"answer": {...}}`, nothing else. A reply
+ * that asks for anything more (a Blueprint, a settled answer) is refused
+ * whole. The card keeps GC's facts and its "Leave" option; when the
+ * planner's own words say the plan can't be built as written, leaving it
+ * is never her pick. */
+export function parsePlanConflictReading(card: PlanCard, value: unknown): PlanConflictReading {
+  if (card.kind !== 'conflict' || card.conflict === undefined) refuse('only a conflict card is read from a report');
+  const raw = record(value, 'reply');
+  const keys = Object.keys(raw);
+  if (keys.length !== 1 || (keys[0] !== 'card' && keys[0] !== 'answer')) {
+    refuse(`the reply must be one object with exactly one field, "card" or "answer"; it has ${keys.length === 0 ? 'none' : keys.map((key) => `"${echo(key)}"`).join(', ')}`);
+  }
+  if (keys[0] === 'answer') {
+    const answer = record(raw['answer'], 'answer');
+    onlyKeys(answer, ['part', 'quote', 'words'], 'answer');
+    const part = answer['part'];
+    if (typeof part !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,159}$/u.test(part)) refuse('answer.part must be the id of the part of the plan that answers it');
+    return {
+      kind: 'answer', part,
+      quote: plannerText(answer['quote'], 'answer.quote', 2_000, true),
+      words: plannerText(answer['words'], 'answer.words', 600, true),
+    };
+  }
+  const reading = record(raw['card'], 'card');
+  onlyKeys(reading, ['turnedOut', 'buildable', 'question', 'context', 'options', 'recommendedOption', 'recommendation'], 'card');
+  const buildable = reading['buildable'];
+  if (typeof buildable !== 'boolean') refuse('card.buildable must be true or false: whether the plan can be built as written at all');
+  const leave = card.options.find((option) => option.id === CONFLICT_LEAVE_OPTION);
+  if (leave === undefined) throw new Error('a conflict card has no "Leave the plan as it is" option');
+  const options = reading['options'];
+  if (!Array.isArray(options) || options.length < 1 || options.length > CONFLICT_OPTIONS_MAX) {
+    refuse(`card.options must hold 1 to ${CONFLICT_OPTIONS_MAX} options of your own; GC adds "${leave.label}"`);
+  }
+  if (options.some((option: unknown) => typeof option === 'object' && option !== null && (option as { id?: unknown }).id === CONFLICT_LEAVE_OPTION)) {
+    refuse(`card.options must not hold "${CONFLICT_LEAVE_OPTION}": GC adds "${leave.label}" in its own words`);
+  }
+  const own = parseCardOptions([...options, { ...leave }], 'card').slice(0, -1);
+  const pick = reading['recommendedOption'];
+  if (typeof pick !== 'string' || (pick !== CONFLICT_LEAVE_OPTION && !own.some((option) => option.id === pick))) {
+    refuse(`card.recommendedOption must name one of your options or "${CONFLICT_LEAVE_OPTION}": every conflict card carries your pick`);
+  }
+  if (pick === CONFLICT_LEAVE_OPTION && !buildable) {
+    refuse('card.recommendedOption can\'t be "leave": your own words say the plan can\'t be built as written, so leaving it is never your pick');
+  }
+  return {
+    kind: 'card',
+    card: {
+      ...card,
+      question: absent(reading['question']) ? card.question : plannerText(reading['question'], 'card.question', 300),
+      context: absent(reading['context']) ? card.context.replace(/ Margo has not read (?:this|the new report) yet\.$/u, '') : plannerText(reading['context'], 'card.context', 600, true),
+      options: [...own, leave],
+      recommendedOption: pick,
+      recommendation: plannerText(reading['recommendation'], 'card.recommendation', 300),
+      conflict: { ...card.conflict, turnedOut: plannerText(reading['turnedOut'], 'card.turnedOut', 600, true), buildable },
+    },
+  };
+}
+
 export interface PlanQuestionInput {
   readonly key: string;
   readonly card: PlanCard;

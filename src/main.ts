@@ -78,6 +78,7 @@ import { GitLabRepoOverviewApi } from './repos/gitlab-overview.js';
 import { GhRepoOverviewApi } from './repos/overview.js';
 import { DefaultBranchCiWatch } from './repos/default-branch-ci.js';
 import { createManagedRepoOverviewTracker } from './repos/runtime.js';
+import { createConflictReader } from './plans/conflict-reader.js';
 import { createPlanner } from './plans/planner.js';
 import { createPlanServer } from './plans/server.js';
 import { createBuildHandoff } from './plans/build-handoff.js';
@@ -2207,6 +2208,15 @@ async function main(): Promise<number> {
     log: (level, msg, fields) => logger.log(level, msg, fields),
   });
   plannerBusy = () => planner.busy();
+
+  // Margo reads each heist's conflict report in a session of her own with
+  // no tools at all, one report at a time (#693 phase 6, docs/PLAN-ROOM.md).
+  const conflictReader = createConflictReader({
+    ledger,
+    bus,
+    session: () => registry.spawn('margo', { roleTools: [] }),
+    log: (level, msg, fields) => logger.log(level, msg, fields),
+  });
   const planServer = createPlanServer({
     config,
     ledger,
@@ -2216,7 +2226,7 @@ async function main(): Promise<number> {
     jobTokens,
     log: (level, msg, fields) => logger.log(level, msg, fields),
   });
-  state.planRoom = { dispose: () => { planServer.dispose(); planner.dispose(); buildStatus.dispose(); } };
+  state.planRoom = { dispose: () => { planServer.dispose(); planner.dispose(); conflictReader.dispose(); buildStatus.dispose(); } };
   // PR media (owner rulings 2026-11-15, docs/PR-MEDIA.md): minions submit
   // captures of their lane's committed head; the board reads the bytes back
   // for the FOR YOU previews.
