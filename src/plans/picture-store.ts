@@ -108,7 +108,7 @@ export function sweepPlanPictureFiles(dataDir: string, ledger: Pick<LedgerApi, '
 /** Read a version's file back, its size and hash checked; anything else is
  * `picture_gone`, never served. */
 export function readPictureFile(dataDir: string, planId: string, picture: Pick<StoredPlanPicture, 'key' | 'version' | 'file' | 'sha256'> & { readonly size: number }): Buffer {
-  const gone = (why: string): PlanError => new PlanError('picture_gone', `picture "${picture.key}" version ${picture.version} ${why}`);
+  const gone = (_why: string): PlanError => new PlanError('picture_gone', 'This picture is gone from the plan.');
   const root = plansRoot(dataDir);
   for (const path of [root, join(root, planKey(planId)), planPicturesDir(dataDir, planId)]) {
     try {
@@ -273,7 +273,7 @@ export function servePicture(
     } catch (error) {
       if (!(error instanceof StoredDrawingError) && !(error instanceof SyntaxError)) throw error;
       log('a stored drawing did not read as GC writes them', { plan_id: planId, key, version: picture.version, error: error.message });
-      throw new PlanError('picture_gone', `picture "${key}" version ${picture.version} is not one GC can show`);
+      throw new PlanError('picture_gone', 'This picture is gone from the plan.');
     }
     type = 'image/svg+xml; charset=utf-8';
   }
