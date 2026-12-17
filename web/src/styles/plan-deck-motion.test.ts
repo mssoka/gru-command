@@ -228,6 +228,7 @@ describe('phone touch targets (#693 phase 6)', () => {
     .flatMap((rule) => [...rule.body.matchAll(new RegExp(`(?:^|;)\\s*${property}\\s*:\\s*([^;]+);`, 'gu'))].map((match) => match[1]!.trim()));
   it('makes the deck\'s quiet buttons and FOR YOU\'s plan links 44px tall on phones', () => {
     expect(phoneRewrite(DECK, '.plan-deck__btn--quiet', 'min-height')).toContain('44px');
+    expect(phoneRewrite(DECK, '.plan-deck__proof summary', 'min-height')).toContain('44px');
     expect(phoneRewrite(SHARED, '.board-owner__plan-open', 'min-height')).toContain('44px');
   });
 });

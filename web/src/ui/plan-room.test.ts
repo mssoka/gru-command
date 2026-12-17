@@ -2335,6 +2335,11 @@ describe('the Plan page: conflicts waiting for a place, and an unknown ?card=', 
     expect(deck.mounts).toHaveLength(0);
     expect(h.text('.plan-room__notice')).toContain('That card is not here on this plan.');
     expect(h.$('#plan-deck-layer').hidden).toBe(true);
+    // The stream's first event does not wipe the line the first read left.
+    h.stream().onEvent({ type: 'turn', state: 'idle', partial: '' });
+    await h.settle();
+    expect(h.text('.plan-room__notice')).toContain('That card is not here on this plan.');
+    expect(h.$('.plan-room__notice').hidden).toBe(false);
   });
 });
 

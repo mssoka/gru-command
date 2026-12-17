@@ -631,7 +631,8 @@ class WavesView implements BlueprintPartHandle {
     const repo = buildView.repo ?? newRepo?.choice()?.name ?? null;
     if (repo !== null && doc.shape === 'agreed' && f.effect.refusal === null) {
       const changes = [...f.effect.ticked].filter((key) => tickKind(f.rules, key) === 'change');
-      for (const part of approveSentenceParts({ build, effect: f.effect, repo, mergedBy: buildView.mergedBy ?? 'owner', cancels: f.cancels, takeOuts: f.takeOuts, changes })) {
+      const amended = changes.filter((key) => f.rules.standing.get(key)?.amend === true);
+      for (const part of approveSentenceParts({ build, effect: f.effect, repo, mergedBy: buildView.mergedBy ?? 'owner', cancels: f.cancels, takeOuts: f.takeOuts, changes, amended })) {
         sentence.append(part.title ? el('b', 'plan-waves__name', part.text) : part.text);
       }
     }

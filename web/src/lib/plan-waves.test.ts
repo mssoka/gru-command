@@ -380,6 +380,15 @@ describe('the sentence over Approve', () => {
     expect(what(running, ['shared-list'], { changes: ['shared-list'] })).toBe('GC changes Shared list once its first version is merged. It comes back as a pull request for you to merge.');
     const mergedBase = factsOf({ ...Object.fromEntries(ALL.map((key) => [key, { handover: 'handed-over' as const }])), 'shared-list': { handover: 'started', hasBase: true, baseMerged: true } });
     expect(what(mergedBase, ['shared-list'], { changes: ['shared-list'] })).toBe('GC changes Shared list now. It comes back as a pull request for you to merge.');
+    // An amended conflict's change goes to its held minion now, whatever it waits for.
+    const amended = factsOf({
+      ...Object.fromEntries(ALL.map((key) => [key, { handover: 'handed-over' as const }])),
+      'quick-add': { handover: 'started', hasBase: true, amend: true },
+    });
+    expect(what(amended, ['quick-add'], { changes: ['quick-add'], amended: ['quick-add'] }))
+      .toBe('GC changes Quick add now. It comes back as a pull request for you to merge.');
+    expect(what(amended, ['quick-add'], { changes: ['quick-add'] }))
+      .toBe('GC changes Quick add once what it waits for is merged. It comes back as a pull request for you to merge.');
   });
 
   it('says in its own sentence that GC takes a dropped heist out of the repository, with the title set apart', () => {

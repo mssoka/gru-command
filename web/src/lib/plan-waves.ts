@@ -349,6 +349,9 @@ export interface ApproveWhat {
   readonly takeOuts?: readonly string[];
   /** Keys of the ticked heists whose started work it changes (follow-ups). */
   readonly changes?: readonly string[];
+  /** Keys of the ticked heists amended in place (#693 phase 6): their
+   * change goes to the held minion now, whatever waits they have. */
+  readonly amended?: readonly string[];
 }
 
 /** A piece of the sentence over Approve; a title is set apart, bold. */
@@ -379,6 +382,7 @@ function titleListParts(titles: readonly string[]): readonly SentencePart[] {
 export function approveSentenceParts(what: ApproveWhat): readonly SentencePart[] {
   const titles = new Map(what.build.heists.map((heist) => [heist.key, heist.title]));
   const changeKeys = new Set(what.changes ?? []);
+  const amendedKeys = new Set(what.amended ?? []);
   const waits = (key: string): readonly string[] => what.effect.waits.get(key) ?? [];
   const changedKeys = what.effect.ticked.filter((key) => changeKeys.has(key));
   const others = what.effect.ticked.filter((key) => !changeKeys.has(key));
@@ -405,10 +409,11 @@ export function approveSentenceParts(what: ApproveWhat): readonly SentencePart[]
       const own = waits(key);
       const self = own.includes(key);
       const after = own.filter((other) => other !== key);
-      const phrase = self && after.length === 0 ? 'once its first version is merged'
-        : self ? 'once its first version is merged and what it waits for is merged'
-          : after.length === 0 ? 'now'
-            : 'once what it waits for is merged';
+      const phrase = amendedKeys.has(key) ? 'now'
+        : self && after.length === 0 ? 'once its first version is merged'
+          : self ? 'once its first version is merged and what it waits for is merged'
+            : after.length === 0 ? 'now'
+              : 'once what it waits for is merged';
       groups.set(phrase, [...(groups.get(phrase) ?? []), titles.get(key)!]);
     }
     for (const [phrase, names] of groups) {

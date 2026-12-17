@@ -1446,19 +1446,28 @@ export function selectPlanSummaries(db: DatabaseSync, scope: 'all' | 'in-plannin
       (SELECT CASE WHEN b.format = 2 THEN json_extract(b.body, '$.shape') END
         FROM plan_blueprints b WHERE b.plan_id = p.id AND b.revision = p.blueprint_revision) AS shape
     FROM plans p ${where} ORDER BY p.updated_at DESC, p.id`).all() as Row[];
+  // One batched read of every open conflict card, keyed by plan: one
+  // statement for the whole pass, never one per plan (ledger-shared-reads).
   const conflictRows = db.prepare(
-    "SELECT plan_id, key, card, asked_at FROM plan_questions WHERE plan_id = ? AND status = 'open' AND json_extract(card, '$.kind') = 'conflict' ORDER BY seq",
-  );
+    `SELECT q.plan_id, q.key, q.card, q.asked_at FROM plan_questions q JOIN plans p ON p.id = q.plan_id
+      ${scope === 'in-planning' ? "WHERE p.status <> 'archived' AND" : 'WHERE'} q.status = 'open' AND json_extract(q.card, '$.kind') = 'conflict'
+      ORDER BY q.seq`,
+  ).all() as Row[];
+  const conflictsByPlan = new Map<string, PlanConflictSummary[]>();
+  for (const conflict of conflictRows) {
+    const raw = JSON.parse(text(conflict['card'], 'plan_questions.card')) as unknown;
+    const card = record(raw, 'plan_questions.card');
+    const facts = card['conflict'];
+    const part = typeof facts === 'object' && facts !== null && typeof (facts as Record<string, unknown>)['part'] === 'string'
+      ? (facts as Record<string, unknown>)['part'] as string : '';
+    const planId = text(conflict['plan_id'], 'plan_questions.plan_id');
+    const list = conflictsByPlan.get(planId) ?? [];
+    list.push({ key: text(conflict['key'], 'plan_questions.key'), part, label: conflictLabelOf(raw, part), askedAt: text(conflict['asked_at'], 'plan_questions.asked_at') });
+    conflictsByPlan.set(planId, list);
+  }
   return rows.map((row) => {
     const base = planFromRow(row);
-    const conflicts: PlanConflictSummary[] = base.status === 'archived' ? [] : (conflictRows.all(base.id) as Row[]).map((conflict) => {
-      const raw = JSON.parse(text(conflict['card'], 'plan_questions.card')) as unknown;
-      const card = record(raw, 'plan_questions.card');
-      const facts = card['conflict'];
-      const part = typeof facts === 'object' && facts !== null && typeof (facts as Record<string, unknown>)['part'] === 'string'
-        ? (facts as Record<string, unknown>)['part'] as string : '';
-      return { key: text(conflict['key'], 'plan_questions.key'), part, label: conflictLabelOf(raw, part), askedAt: text(conflict['asked_at'], 'plan_questions.asked_at') };
-    });
+    const conflicts: PlanConflictSummary[] = base.status === 'archived' ? [] : conflictsByPlan.get(base.id) ?? [];
     return {
       ...base,
       openQuestions: Number(row['open_questions']),

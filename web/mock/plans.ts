@@ -202,6 +202,12 @@ interface MockConflictMeta {
   readonly label: string;
   readonly heistKey: string;
   readonly heistTitle: string;
+  /** The quote and report details the conflict was made from, for the
+   * report route's same-report check (keyed by part and words, not heist). */
+  readonly says?: string;
+  readonly instead?: string;
+  readonly proof?: string;
+  readonly jobId?: string;
 }
 
 interface MockHanded {
@@ -3033,18 +3039,27 @@ export function handleMockJobPlanConflict(req: IncomingMessage, res: ServerRespo
       if (heist === undefined) throw new Refusal(409, 'plan_conflict_part', 'no heist of this plan holds that part');
       const requirement = part.startsWith('requirement-') ? doc.requirements.find((candidate) => candidate.id === part.slice('requirement-'.length)) : undefined;
       const label = part.startsWith('requirement-') ? part.slice('requirement-'.length) : part.replace(/^(?:step|assumption|heist|decision)-/u, '');
-      const existing = [...entry.conflicts.values()].find((meta) => meta.part === part && meta.heistKey === heist.key && entry.questions.some((question) => question.key === meta.key && question.card.conflict?.planSays === `${label}: ${requirement?.text ?? says}`));
-      if (existing !== undefined) {
-        const question = entry.questions.find((candidate) => candidate.key === existing.key);
-        json(res, 200, { planId: entry.record.id, key: existing.key, reportId: `${jobId}:${existing.key}`, state: question?.status === 'answered' ? 'decided' : question === undefined ? 'waiting' : 'carded', again: true, detail: 'This report is already recorded.' });
+      const normalWords = (text: string): string => text.replace(/\s+/gu, ' ').trim();
+      // The quote must be the plan part's own words when the part names a requirement:
+      // checked before any same-report shortcut.
+      if (requirement !== undefined && !normalWords(requirement.text).includes(normalWords(says))) {
+        throw new Refusal(400, 'plan_conflict_quote', `"says" is not in ${label} as this heist's briefing gives it: quote the plan's own words exactly (line breaks may differ), so the owner reads what it says`);
+      }
+      // One card per contradiction: keyed by part and words, never by heist.
+      const sameConflict = [...entry.conflicts.values()].find((meta) => meta.part === part && meta.says !== undefined && normalWords(meta.says) === normalWords(says));
+      if (sameConflict !== undefined) {
+        const question = entry.questions.find((candidate) => candidate.key === sameConflict.key);
+        const sameReport = sameConflict.jobId === jobId && sameConflict.heistKey === heist.key && sameConflict.instead === instead && sameConflict.proof === proof;
+        json(res, sameReport ? 200 : 201, {
+          planId: entry.record.id, key: sameConflict.key, reportId: `${jobId}:${sameConflict.key}`,
+          state: question?.status === 'answered' ? 'decided' : question === undefined ? 'waiting' : 'carded',
+          again: sameReport, reportsLeft: sameReport ? 2 : 1,
+          detail: sameReport ? 'This report is already recorded.' : 'This report joins the card already on the Plan page for the same words.',
+        });
         return;
       }
-      // The quote must be the plan part's own words when the part names a requirement.
-      if (requirement !== undefined && !requirement.text.includes(says)) {
-        throw new Refusal(400, 'plan_conflict_quote', 'says is not a verbatim run of the plan part\'s words');
-      }
-      const key = `conflict-${part.toLowerCase().replace(/[^a-z0-9]+/gu, '-')}-${entry.conflicts.size + 1}`;
-      const meta: MockConflictMeta = { key, part, label, heistKey: heist.key, heistTitle: heist.title };
+      const key = `conflict-${part.toLowerCase().replace(/[^a-z0-9]+/gu, '-')}-${createHash('sha256').update(`${part}\u0000${normalWords(says)}`).digest('hex').slice(0, 8)}`;
+      const meta: MockConflictMeta = { key, part, label, heistKey: heist.key, heistTitle: heist.title, says, instead, proof, jobId };
       const card: PlanCardJson = {
         kind: 'conflict', question: `The plan and the work disagree about ${label}`,
         context: `${heist.title}'s minion found that the plan can't be built as it says here. Margo has not read this yet.`,
@@ -3139,7 +3154,7 @@ export function planControl(path: string, query: URLSearchParams = new URLSearch
       : `${heistTitle}'s minion found that the plan can't be built as it says here. Margo has not read this yet.`);
     const proofText = query.get('proof') ?? 'src/pantry.ts:12 · the library reads QR codes only';
     const by = query.get('by') === 'gru' ? 'gru' as const : 'minion' as const;
-    const meta: MockConflictMeta = { key, part, label, heistKey, heistTitle };
+    const meta: MockConflictMeta = { key, part, label, heistKey, heistTitle, says };
     const card: PlanCardJson = {
       kind: 'conflict',
       question: query.get('question') ?? `The plan and the work disagree about ${label}`,

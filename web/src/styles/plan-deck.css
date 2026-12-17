@@ -539,6 +539,7 @@
   .plan-deck__part-link,
   .plan-q__part-link { min-height: 44px; }
   .plan-deck__btn--quiet { min-height: 44px; }
+  .plan-deck__proof summary { min-height: 44px; }
 }
 
 /* ── Motion off when the system asks ── */

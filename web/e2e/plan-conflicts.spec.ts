@@ -147,3 +147,30 @@ test('a conflict card on FOR YOU and the Plan page; the answer writes version 4 
   await shot('board-version-390-light');
   await page.setViewportSize({ width: 1440, height: 900 });
 });
+
+
+test('the sentence over Approve sends an amended conflict change now, not once its waits merge', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await pair(page);
+  const planId = await agreePlan(page);
+  await control(page, '/__plan-build-repo?name=pantry-pal');
+  type Build = { revision: number; sha256: string };
+  const first = await api<{ build: Build }>(page, 'GET', `/api/plans/${planId}/build`);
+  await api(page, 'POST', `/api/plans/${planId}/build/approve`, {
+    surface: 'plan-room', revision: first.build.revision, sha256: first.build.sha256,
+    selected: ['shared-list', 'barcode-scanning', 'quick-add', 'live-updates', 'offline-ticks'], blueprintFile: true,
+  });
+  await control(page, '/__plan-build-state?key=shared-list&state=merged');
+  await control(page, '/__plan-build-state?key=barcode-scanning&state=merged');
+  await control(page, '/__plan-build-state?key=quick-add&state=working');
+  await control(page, `/__plan-conflict?plan=${planId}&key=conflict-r3&part=requirement-R3&label=R3&heistKey=quick-add&heistTitle=Quick%20add`);
+  await control(page, `/__plan-conflict-held?plan=${planId}&key=quick-add&reason=${encodeURIComponent('the plan and the code disagree about R3: decide on the Plan page')}`);
+  await api(page, 'POST', `/api/plans/${planId}/questions/conflict-r3/answer`, { answer: { kind: 'change', text: 'Typing is enough for now.' }, cardRevision: 1 });
+  await expect.poll(async () => (await api<{ blueprint: { revision: number } | null }>(page, 'GET', `/api/plans/${planId}`)).blueprint?.revision, { timeout: 5_000 }).toBe(4);
+  await expect.poll(async () => (await api<{ turn: { state: string } }>(page, 'GET', `/api/plans/${planId}/messages`)).turn.state, { timeout: 5_000 }).toBe('idle');
+  await page.goto(`/plan/${planId}`);
+  const sentence = page.locator('.plan-waves__sentence');
+  await expect(sentence).toContainText('GC changes');
+  await expect(sentence).toContainText('Quick add now');
+  await expect(sentence).not.toContainText('Quick add once what it waits for is merged');
+});

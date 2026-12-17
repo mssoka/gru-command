@@ -953,7 +953,9 @@ export class PlanRoomView {
           opened = true;
           this.streamLive = true;
           this.reconnectAttempt = 0;
-          this.clearNotice();
+          // Only the connection notice goes when the stream speaks: a
+          // notice the first read left (an unknown ?card=, say) stays.
+          if (reconnecting && this.notice.textContent === 'Lost the live connection to GC. Reconnecting…') this.clearNotice();
           // Nothing is replayed: what happened while the stream was down
           // is read from the plan and the conversation.
           if (reconnecting) void this.refresh();

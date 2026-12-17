@@ -458,12 +458,12 @@ describe('the mock planner (#693)', () => {
     expect([withdraw.status, ((await withdraw.json()) as { error: string }).error]).toEqual([409, 'conflict_card']);
     // A job reports a conflict through the report route (mock token: the dev-only difference).
     const reported = await call<{ key: string; state: string; again: boolean }>('POST', '/api/jobs/job-quick/plan-conflict?plan=' + planId, {
-      part: 'requirement-R3', says: 'Adding something takes one scan or a few typed letters.',
+      part: 'requirement-R3', says: 'Adding something takes one scan',
       instead: 'The library only reads QR codes.', proof: 'package.json:14',
     });
     expect(reported).toMatchObject({ state: 'carded', again: false });
     expect(await call<{ key: string; state: string; again: boolean }>('POST', '/api/jobs/job-quick/plan-conflict?plan=' + planId, {
-      part: 'requirement-R3', says: 'Adding something takes one scan or a few typed letters.',
+      part: 'requirement-R3', says: 'Adding something takes one scan',
       instead: 'The library only reads QR codes.', proof: 'package.json:14',
     })).toMatchObject({ key: reported.key, again: true });
     // Four open cards fit; the fifth waits and the view names it in order.
@@ -480,6 +480,21 @@ describe('the mock planner (#693)', () => {
     const promoted = await call<View>('GET', `/api/plans/${planId}`);
     expect(promoted.waitingConflicts).toBeUndefined();
     expect(promoted.questions.some((question) => question.key === 'conflict-r5' && question.status === 'open')).toBe(true);
+    // A wrong quote on an existing part+heist is refused, and a different
+    // valid quote makes a new card keyed by part+words — never "already recorded".
+    const wrong = await fetch(`${base}/api/jobs/job-quick/plan-conflict?plan=${planId}`, {
+      method: 'POST', headers: { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ part: 'requirement-R3', says: 'words the plan never had', instead: 'x', proof: 'p' }),
+    });
+    expect([wrong.status, ((await wrong.json()) as { error: string }).error]).toEqual([400, 'plan_conflict_quote']);
+    const other = await call<{ key: string; state: string; again: boolean }>('POST', `/api/jobs/job-quick/plan-conflict?plan=${planId}`, {
+      part: 'requirement-R3', says: 'one scan or a few typed letters',
+      instead: 'Typing only.', proof: 'src/add.ts:12',
+    });
+    expect(other).toMatchObject({ state: 'waiting', again: false });
+    expect(other.key).not.toBe(reported.key);
+    const afterOther = await call<View>('GET', `/api/plans/${planId}`);
+    expect(afterOther.waitingConflicts).toMatchObject([{ key: other.key }]);
   });
 
   it('runs the full change loop on the mock: a change answer amends the started raising heist, clears the hold, and FOR YOU stops naming it', async () => {
