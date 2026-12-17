@@ -429,7 +429,6 @@ test('a failed picture says so in plain words, tries again on Try again and when
   let walkFails = true;
   await page.route('**/pictures/shelf/1*', async (route) => {
     if (shelfFails) {
-      shelfFails = false;
       await route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'plan_failed', detail: 'the request failed inside GC' }) });
     } else await route.continue();
   });
@@ -442,6 +441,7 @@ test('a failed picture says so in plain words, tries again on Try again and when
   const shelfFigure = shelfReply.locator('.plan-fig');
   await expect(shelfFigure.locator('.plan-fig__gone')).toHaveText('This picture could not be shown.');
   expect(await shelfReply.textContent()).not.toMatch(/500|picture_|plan_failed/u);
+  shelfFails = false;
   await shelfFigure.getByRole('button', { name: 'Try again' }).click();
   await expect(shelfFigure.locator('img')).toHaveJSProperty('complete', true);
   const walkReply = page.locator('#plan-log .plan-msg--planner').filter({ hasText: 'Here is the walk clip.' });
