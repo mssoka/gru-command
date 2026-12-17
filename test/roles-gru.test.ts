@@ -493,7 +493,11 @@ describe('gru role definition', () => {
       'If the owner asks you to approve a build, send them to the plan\'s page.',
       'adds `plan=`, `heist=` and `requirements=`',
       'never edit the plan',
+      // #693 phase 6: the old way ends in the same card.
+      'file it with `POST /api/jobs/<job id>/plan-conflict`',
+      'puts one card in the plan\'s deck for the owner, however many heists run into it',
     ]) expect(section).toContain(clause);
+    expect(section).not.toContain('Post it to `needs-owner` as a `scope-design` decision quoting both sides, say that Margo can change the plan');
     // GC does refuse an approval without the page's surface (#721).
     expect(section).not.toContain('GC cannot refuse you');
     // The fields it names are the status the route sends.

@@ -1085,6 +1085,7 @@ describe('plan routes', () => {
       '      return { baseUrl: `http://${dialHost(state.handle.host)}:${state.handle.port}`, configPath: configPathFor(config.instanceDir) };',
       '    },',
       '    buildLimits: (planId) => buildHandoff.limits(planId),',
+      '    pendingConflictPlans: () => ledger.plansWithPendingConflictTurns(),',
       '    dataDir: config.dataDir,',
       '    log: (level, msg, fields) => logger.log(level, msg, fields),',
       '  });',
@@ -1102,11 +1103,23 @@ describe('plan routes', () => {
       '    helpers: planHelpers,',
       '    build: buildHandoff,',
       '    status: buildStatus,',
+      '    jobTokens,',
       '    log: (level, msg, fields) => logger.log(level, msg, fields),',
       '  });',
       '',
     ].join('\n'));
     expect(main.match(/plannerBusy = /gu)).toHaveLength(1);
+    // Margo reads a heist's report in a session with no tools at all (#693 phase 6).
+    expect(main).toContain([
+      '',
+      '  const conflictReader = createConflictReader({',
+      '    ledger,',
+      '    bus,',
+      "    session: () => registry.spawn('margo', { roleTools: [] }),",
+      '    log: (level, msg, fields) => logger.log(level, msg, fields),',
+      '  });',
+      '',
+    ].join('\n'));
     // Challenge's readers: isolated sessions on Margo's runtime and model,
     // each on a place under the cap on sessions (waited for, or taken only
     // when free), review turns from the pacing gate, readers a restart left
@@ -1137,11 +1150,17 @@ describe('plan routes', () => {
       '  });',
       '',
     ].join('\n'));
+    expect(main.match(/createConflictReader\(/gu)).toHaveLength(1);
+    expect(main.match(/createConflictResumer\(/gu)).toHaveLength(1);
+    expect(main).toContain('  planner.wakePendingConflicts();\n');
     expect(main).toContain([
       '  state.planRoom = {',
       '    dispose: () => {',
       '      planServer.dispose();',
       '      planner.dispose();',
+      '      conflictReader.dispose();',
+      '      conflictResumer.dispose();',
+      '      for (const controller of conflictResumeControllers) controller.abort();',
       '      buildStatus.dispose();',
       "      void planHelpers.dispose().catch((error: unknown) => logger.log('error', 'helper readers shutdown failed', { error: String(error) }));",
       '    },',
@@ -1183,6 +1202,7 @@ function plansOf(ledger: LedgerApi): PlanServerLedger {
     withdrawPlanQuestion: (id, key) => ledger.withdrawPlanQuestion(id, key),
     listPlanMessages: (id, afterId) => ledger.listPlanMessages(id, afterId),
     pendingPlanMessages: (id) => ledger.pendingPlanMessages(id),
+    reportPlanConflict: (input) => ledger.reportPlanConflict(input),
     addPlanNote: (id, value) => ledger.addPlanNote(id, value),
     changePlanNote: (id, note, value) => ledger.changePlanNote(id, note, value),
     withdrawPlanNote: (id, note, value) => { ledger.withdrawPlanNote(id, note, value); },

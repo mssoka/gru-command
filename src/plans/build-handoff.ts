@@ -6,7 +6,7 @@ import { canonical, digest, IntakeError, type FrozenIntakeEntry, type Proposal, 
 import type { PipelineService } from '../dispatch/pipeline.js';
 import type { LedgerApi } from '../ledger/api.js';
 import type { PipelineEntryRecord } from '../ledger/pipeline.js';
-import { PlanError, type PlanBuildApproval, type PlanHandOver, type PlanView, type PlanViewQuestion } from '../ledger/plans.js';
+import { conflictLeftAsIs, PlanError, type PlanBuildApproval, type PlanHandOver, type PlanView, type PlanViewQuestion } from '../ledger/plans.js';
 import type { BlueprintDocument, BuildPlan } from './blueprint-doc.js';
 import { takeOutHeistId, takenOutKey, type BuildApproved, type BuildDropped, type BuildHeistChange, type BuildHeistView, type BuildLimit, type BuildView, type HandedOver, type NewRepositoryView, type RepoCreating } from './build-status-types.js';
 import { NewRepoError, suggestRepoName, type NewRepoCheck, type NewRepoService, type NewRepoStep } from './new-repo.js';
@@ -37,6 +37,7 @@ import {
   planBuildCapture,
   planBuildIntakePlan,
   planChanges,
+  planChangeLines,
   planEntryIdentity,
   planHeistTooLargeWords,
   planIntakeId,
@@ -118,7 +119,7 @@ export class BuildHandoffError extends Error {
 export interface BuildHandoffOptions {
   readonly ledger: Pick<LedgerApi,
     | 'getPlanView' | 'getPlanBlueprint' | 'planBuildSource' | 'recordPlanBuildApproval' | 'listPlanBuildApprovals' | 'planBuildState' | 'recordPlanNotice'
-    | 'listApprovedIntakeReviews' | 'getJob'
+    | 'listApprovedIntakeReviews' | 'getJob' | 'planConflictHeld' | 'heldPlanConflictKey' | 'planConflictRaisers' | 'addJobAmendment' | 'effectiveContract' | 'recordPlanBuildAmended'
     | 'recordPlanRepoCreated' | 'recordPlanRepoFailed' | 'latestPlanRepoFailure' | 'planRepoCreation'>;
   readonly intake: Pick<IntakeService, 'previewPlan' | 'workflow'>;
   readonly approval: Pick<IntakeApprovalService, 'preparePlan' | 'commitPlan'>;
@@ -203,7 +204,10 @@ function approvalIdOf(input: ApproveBody, after: string | null): string {
 }
 
 function cardsOf(questions: readonly PlanViewQuestion[]): Parameters<typeof buildHolds>[1] {
-  return questions.map((question) => ({ key: question.key, status: question.status, changedSinceBlueprint: question.changedSinceBlueprint }));
+  return questions.map((question) => ({
+    key: question.key, status: question.status, changedSinceBlueprint: question.changedSinceBlueprint,
+    card: { kind: question.card.kind, ...(question.card.conflict === undefined ? {} : { conflict: { part: question.card.conflict.part } }) },
+  }));
 }
 
 /** Refuses heists going now that a card holds (an open question, or an
@@ -472,18 +476,26 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
 
   /** Each heist of the build plan against what was handed over: the view's
    * heists, which the rules read too. */
-  function heistsOf(state: BuildState, build: BuildPlan, identities: ReadonlyMap<string, string>, changes: ReadonlyMap<string, readonly BuildHeistChange[]> = new Map()): readonly BuildHeistView[] {
+  function heistsOf(state: BuildState, build: BuildPlan, identities: ReadonlyMap<string, string>, changes: ReadonlyMap<string, readonly BuildHeistChange[]> = new Map(), raising: ReadonlySet<string> = new Set()): readonly BuildHeistView[] {
     return build.heists.map((heist): BuildHeistView => {
       const current = state.current.get(heist.key);
       const base = baseOf(state, heist.key);
+      const handover = handoverOf(state, identities, heist.key);
       return {
-        key: heist.key, title: heist.title, handover: handoverOf(state, identities, heist.key),
+        key: heist.key, title: heist.title, handover,
         entry: current === undefined ? null : { id: current.entryId, state: current.row.state, job: jobOf(current) },
         base: base === undefined ? null : { id: base.entryId, job: jobOf(base) },
         changes: changes.get(heist.key) ?? [],
         moves: movesOf(state, heist.key),
+        ...((handover === 'started' || handover === 'changed') && base !== undefined && raising.has(heist.key) ? { amend: true as const } : {}),
       };
     });
+  }
+
+  /** The heists whose newest version is drawn from an answered conflict
+   * card, whether their job is still working or already held. */
+  function raisingKeys(planId: string): ReadonlySet<string> {
+    return new Set(ledger.planConflictRaisers(planId).map((raiser) => raiser.heistKey));
   }
 
   /** The dropped heists that started, with the live started work a take-out
@@ -596,7 +608,7 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
   /** The rules' facts of a plan's build now, read from what its view says
    * (`buildFactsOf`), as the page reads them. */
   function factsOf(planId: string, state: BuildState, build: BuildPlan, identities: ReadonlyMap<string, string>, holds: readonly BuildHold[], limits: readonly BuildLimit[]): BuildFacts {
-    const read: BuildViewFacts = { heists: heistsOf(state, build, identities), dropped: droppedOf(state, build), holds, limits, approvals: ledger.listPlanBuildApprovals(planId) };
+    const read: BuildViewFacts = { heists: heistsOf(state, build, identities, new Map(), raisingKeys(planId)), dropped: droppedOf(state, build), holds, limits, approvals: ledger.listPlanBuildApprovals(planId) };
     return buildFactsOf(build, read, true);
   }
 
@@ -702,7 +714,7 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
     const state = stateOf(planId);
     return {
       ...base, limits: approvalLimits(source, measureOf(planId), limitContext(planId, state, doc.build)),
-      heists: heistsOf(state, doc.build, identities, changesOf(planId, state, source, doc.build, identities)),
+      heists: heistsOf(state, doc.build, identities, changesOf(planId, state, source, doc.build, identities), raisingKeys(planId)),
       dropped: droppedOf(state, doc.build, sameWorkOf(planId, state, doc.build)),
       blueprintFile: { path, current: handoverOf(state, identities, BLUEPRINT_FILE_HEIST) === 'handed-over' },
     };
@@ -927,11 +939,46 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
       refuseHeld(doc, view.questions, limits, going, refuseTitles, planned.copy);
     }
 
+    // The raising heist is amended in place instead of getting a follow-up
+    // (#693 phase 6): its change goes to the held job as an amendment, and a
+    // directive resumes it. A follow-up would wait on its own blocked base.
+    const amended = new Map<string, { readonly base: Handed; readonly reportKey: string; readonly identity: string; readonly body: string }>();
+    const raisers = ledger.planConflictRaisers(planId);
+    for (const key of planned.ticked) {
+      if (key === BLUEPRINT_FILE_HEIST || takenOutKey(key) !== null) continue;
+      const base = baseOf(state, key);
+      if (base === undefined) continue;
+      const now = handover(key);
+      if (now !== 'started' && now !== 'changed') continue;
+      const raiser = raisers.find((candidate) => candidate.heistKey === key && (candidate.jobId === base.entryId || candidate.heistKey === key));
+      if (raiser === undefined) continue;
+      const reportKey = raiser.conflictKey;
+      const card = view.questions.find((question) => question.key === reportKey);
+      if (card === undefined || card.status !== 'answered' || card.answer === null || conflictLeftAsIs(card.card, card.answer)) continue;
+      const identity = identities.get(key);
+      if (identity === undefined) continue;
+      const before = briefingOf(planId, base);
+      if (before === null) throw new BuildHandoffError('build_refused', BUILD_REFUSAL_WORDS.entryMissing(base.entryId), {}, 500);
+      const capture = planBuildCapture(source);
+      const intakePlan = planBuildIntakePlan(source, capture);
+      const intakeHeist = intakePlan.heists.find((candidate) => candidate.id === key);
+      if (intakeHeist === undefined) throw new Error(`the build plan has no heist "${key}"`);
+      const after = renderPlanHeistBriefing({
+        proposal: { snapshots: capture.snapshots, workflow: options.intake.workflow() }, heist: intakeHeist, sourcePolicy: INTAKE_SOURCE_POLICY,
+        approval: { intakeId: planIntakeId(planId, approvalId), requestId: approvalId, revisionId: '0'.repeat(64), selected: [key] },
+      });
+      amended.set(key, { base, reportKey, identity, body: planChangeLines(planChanges(before, after)) });
+    }
+    const queueSelection = planned.selection.filter((selected) => !amended.has(takenOutKey(selected) ?? selected));
+    const acceptedForIntake = new Map<string, { readonly entryId: string; readonly identity: string }>(accepted);
+    for (const [key, item] of amended) acceptedForIntake.set(key, { entryId: item.base.entryId, identity: item.identity });
+
+
     // Read, render and measure first: intake's preview, its records of the
     // approval with every briefing, and what the plan keeps of each.
     let records: PlanApprovalRecords | null = null;
     let added: readonly PlanHandOver[] = [];
-    if (planned.selection.length > 0) {
+    if (queueSelection.length > 0) {
       await breathe();
       const intakeId = planIntakeId(planId, approvalId);
       const capture = planBuildCapture(source);
@@ -946,7 +993,7 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
       }
       await breathe();
       const builtOn = new Map<string, string>();
-      for (const selected of planned.selection) {
+      for (const selected of queueSelection) {
         const subject = takenOutKey(selected);
         if (subject !== null) {
           const base = baseOf(state, subject);
@@ -957,7 +1004,7 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
         }
       }
       try {
-        records = options.approval.preparePlan({ repoPath: repo.path, intakeId, requestId: approvalId, revisionId: proposal.revisionId, expectedToken: null, selected: planned.selection }, accepted, builtOn);
+        records = options.approval.preparePlan({ repoPath: repo.path, intakeId, requestId: approvalId, revisionId: proposal.revisionId, expectedToken: null, selected: queueSelection }, acceptedForIntake, builtOn);
       } catch (error) {
         if (error instanceof IntakeError && error.code === 'intake_output_bounds') {
           throw new BuildHandoffError('build_too_large', APPROVAL_TOO_LARGE);
@@ -1026,7 +1073,20 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
           cancelled: [...new Set(cancelled.map((item) => item.key))], blueprintFile: planned.copy, repo: repo.name, after: newest?.approvalId ?? null,
           handOvers: keptAfter(now, new Set(cancelled.map((item) => item.entryId)), added, inPlan),
         });
-        const handed = handedOver(added, titles);
+        for (const [key, item] of amended) {
+          const contract = ledger.effectiveContract(item.base.entryId);
+          if (contract === null) throw new BuildHandoffError('build_refused', `job "${item.base.entryId}" has no contract to amend`, {}, 409);
+          const result = ledger.addJobAmendment({
+            jobId: item.base.entryId, body: item.body, approval: { by: 'owner', reference: approvalId },
+            expectedContractSha256: contract.contractSha256, idempotencyKey: `plan-conflict:${approvalId}:${item.base.entryId}`, effect: 'material',
+          });
+          if (result.status !== 'accepted') throw new BuildHandoffError('build_refused', `GC could not amend ${titles.get(key) ?? item.base.title}: ${result.reason}`, { intake: result.code }, 409);
+          ledger.recordPlanBuildAmended({
+            planId, key, conflictKey: item.reportKey, title: titles.get(key) ?? item.base.title, entryId: item.base.entryId, revision: latest, identity: item.identity, approvalId,
+          });
+        }
+        const handedEntries = [...added, ...[...amended].map(([key, item]) => ({ key, title: titles.get(key) ?? item.base.title, entryId: item.base.entryId }))];
+        const handed = handedOver(handedEntries, titles);
         const words = wordsOf(plan.name, handed, cancelled.map((item) => ({ key: item.key, title: titles.get(item.key) ?? item.title, ...(startedDropped.has(item.key) ? { change: true } : {}) })), failedAgain);
         ledger.recordPlanNotice(planId, words);
         options.notify({ id: `plan-build-approved-${planId}-${approvalId}`, title: words });

@@ -57,7 +57,7 @@ import { SET_UP_CI_SILENT_MS, setUpCiNotRunWords, setUpCiReason, setUpCiWords } 
  */
 
 export type BuildStatusLedger = Pick<LedgerApi,
-  | 'planBuildStatesOf' | 'planBuildCardsOf' | 'listApprovedIntakeReviews' | 'listPlanBuildApprovals' | 'getPlanBlueprint' | 'planBuildSource'
+  | 'planBuildStatesOf' | 'planBuildCardsOf' | 'planConflictRaisers' | 'listApprovedIntakeReviews' | 'listPlanBuildApprovals' | 'getPlanBlueprint' | 'planBuildSource'
   | 'pipelineEntryStatuses' | 'jobsByIds' | 'latestJobEventSeqs' | 'latestEventByPayloadField'
   | 'listRounds' | 'latestRoundEvent' | 'workRevisionState' | 'latestJobEvent' | 'listPlans' | 'planRepoCreationsOf'>;
 
@@ -371,7 +371,7 @@ export function createBuildStatusReader(options: BuildStatusReaderOptions): Buil
     const repo = state.approval.repo;
     const managed = options.repoPath(repo);
     const path = managed ?? options.recordsPath?.(repo) ?? null;
-    const signature = `${state.approval.approvalId}@${path ?? ''}:${managed === null ? 'unmanaged' : 'managed'}`;
+    const signature = `${state.approval.approvalId}@${path ?? ''}:${managed === null ? 'unmanaged' : 'managed'}:${state.handOvers.map((item) => `${item.key}=${item.identity}`).join('|')}`;
     const cached = handedCache.get(plan.id);
     if (cached?.signature === signature) return cached.heists;
     const kept = state.handOvers.filter((item) => item.key !== BLUEPRINT_FILE_HEIST);
@@ -402,7 +402,10 @@ export function createBuildStatusReader(options: BuildStatusReaderOptions): Buil
       const found = approvalReads?.get(item.entryId);
       if (found !== undefined) {
         if (found.key !== item.key) throw new Error(`build status: intake holds plan "${plan.id}"'s approval ${item.approvalId} entry ${item.entryId} as "${found.key}", not "${item.key}"`);
-        return managed === null ? { ...found, unmanaged: repo } : found;
+        // The amendment's identity overlay (plan.build-amended) on the kept
+        // hand-over is what the newest version compares against.
+        const current = { ...found, identity: item.identity };
+        return managed === null ? { ...current, unmanaged: repo } : current;
       }
       if (managed !== null || (approvalReads !== undefined && approvalReads.size > 0)) throw new Error(`build status: intake holds no record of plan "${plan.id}"'s approval ${item.approvalId} for ${item.key}`);
       // Its records are kept under the repository's path, which GC can't
@@ -683,10 +686,11 @@ export function createBuildStatusReader(options: BuildStatusReaderOptions): Buil
         const cards = cardsByPlan.get(plan.id) ?? [];
         const newest = version(plan, answersOf(cards));
         const approvable = approvableOf(plan, states.get(plan.id) ?? null, heists, newest, cards, entries, jobs);
+        const amend = new Set(ledger.planConflictRaisers(plan.id).map((raiser) => raiser.heistKey));
         const setUp = setUpCiOf(creations.get(plan.id), newest.document, heists, entries, jobs);
         const status = buildStatus({
           revision: newest.revision, document: newest.document, identities: newest.identities, handedOver: heists,
-          entries, jobs, holds: held, review: review.answers, approvable, ...(setUp === null ? {} : { setUp }),
+          entries, jobs, holds: held, review: review.answers, approvable, amend, ...(setUp === null ? {} : { setUp }),
         });
         let expires = Number.POSITIVE_INFINITY;
         for (const heist of status?.heists ?? []) if (heist.jobId !== null) expires = Math.min(expires, review.expiry.get(heist.jobId) ?? Number.POSITIVE_INFINITY);

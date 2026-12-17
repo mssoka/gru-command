@@ -180,6 +180,10 @@ export interface BuildHeistView {
    * this version, in the owner's words; empty when nothing did or no
    * entry was handed over. */
   readonly changes: readonly BuildHeistChange[];
+  /** True when the heist's held minion is amended in place instead of
+   * getting a follow-up (#693 phase 6): the change goes to its running job
+   * and a directive resumes it. */
+  readonly amend?: true;
   /** Heists whose not-started entries wait on its work: ticking it (or a
    * take-out of it) moves them onto its new entry. */
   readonly moves: readonly string[];

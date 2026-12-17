@@ -1,6 +1,7 @@
 import type { BusEvent, EventBus } from '../events/bus.js';
 import type { LedgerApi } from '../ledger/api.js';
 import {
+  conflictLeftAsIs,
   describePlanAnswer,
   PLAN_MESSAGE_MAX_CHARS,
   PlanError,
@@ -92,6 +93,9 @@ export type PlannerLedger = Pick<
 
 export interface PlannerOptions {
   readonly ledger: PlannerLedger;
+  /** Plans whose conflict card was answered before a restart and whose answer
+   * the newest Blueprint is not drawn from: their turns start again. */
+  readonly pendingConflictPlans?: () => readonly string[];
   readonly bus: EventBus;
   /** The supervised planner slot: the live session, or a new one. */
   readonly slot: { ensure(options?: { readonly intent?: 'user' | 'autonomous' }): Promise<AgentHandle> };
@@ -113,6 +117,8 @@ export interface Planner {
   sendNotes(planId: string, value: unknown): { readonly message: PlanMessage; readonly notes: readonly PlanNote[] };
   /** Run a turn for messages an earlier turn left owed. */
   retry(planId: string): void;
+  /** Start the turns owed by conflict cards answered before a restart. */
+  wakePendingConflicts(): void;
   turnOf(planId: string): PlanTurnView;
   /** The plan whose turn is running now, or null: one turn runs at a time.
    * The owner's routes that only the owner may call (a build approval)
@@ -195,12 +201,23 @@ export interface PlannerPromptInput {
   /** The notes the owner sent that she has not closed (`openNotes`):
    * listed on every turn until she closes each one. */
   readonly notes?: readonly OpenPlanNote[];
+  /** Conflict cards the owner answered whose answer the newest Blueprint is
+   * not drawn from yet: she writes version N+1 from them. */
+  readonly conflicts?: readonly PlanQuestion[];
   /** The running model explicitly cannot take pictures: a picture is
    * named in words instead of sent to her as an image. */
   readonly imagesUnavailable?: boolean;
   /** Per owed message, why a picture attached to it was not sent: GC's
    * stored copy is gone, or this turn's pictures passed the 20 MB cap. */
   readonly mediaIssues?: Readonly<Record<number, 'gone' | 'over-budget'>>;
+}
+
+/** Conflict cards the owner answered with a change (not "Leave the plan as
+ * it is") whose answer the newest Blueprint is not drawn from: the new
+ * version GC asks Margo to write (#693 phase 6). */
+export function pendingConflictAnswers(view: PlanView): readonly PlanQuestion[] {
+  return view.questions.filter((question) => question.card.kind === 'conflict' && question.status === 'answered'
+    && question.answer !== null && !conflictLeftAsIs(question.card, question.answer) && question.changedSinceBlueprint);
 }
 
 /** A note the owner sent that the planner has not closed, and whether the
@@ -469,6 +486,18 @@ export function buildPlannerPrompt(input: PlannerPromptInput): string {
     }
     lines.push('Writing the Blueprint records the answers you read as the ones it is drawn from, changed or sent again as it is. A step is dashed only while its card waits: GC refuses a dashed step whose card is answered, so draw those as decided before you send it.');
   }
+  const conflicts = input.conflicts ?? [];
+  if (conflicts.length > 0) {
+    lines.push('', `A heist found the plan could not be built as it was written, and the owner answered the conflict card. Write version ${plan.blueprintRevision + 1} of the Blueprint so it says what the owner decided:`,);
+    for (const question of conflicts) {
+      if (question.answer === null) continue;
+      lines.push(`- ${question.card.question} (card key \`${question.key}\`):`, `  The owner answered:`, `  > ${describePlanAnswer(question.card, question.answer)}`);
+      if (question.note !== null) lines.push('  With the note:', quoted(question.note));
+      if (question.card.conflict !== undefined) lines.push(`  What the plan said in ${question.card.conflict.label} at version ${question.card.conflict.revision}:`, quoted(clipped(question.card.conflict.planSays, 1_500)));
+      lines.push(`  Name \`${question.key}\` in "decidedBy" on every step this answer decides, and redraw what the old words said.`);
+    }
+    lines.push('The held heist stays held until the owner approves this version: a version that still says the old thing does not carry the owner\'s answer.');
+  }
   // Only she can fix these; approving in parts is the owner's.
   const limits = (input.limits ?? []).filter((limit) => limit.kind !== 'approval');
   if (limits.length > 0) {
@@ -559,8 +588,15 @@ export function createPlanner(options: PlannerOptions): Planner {
 
   const unsubscribeBus = options.bus.subscribe((event: BusEvent) => {
     if (!event.kind.startsWith('plan.')) return;
-    const planId = (event.payload as { planId?: unknown } | null)?.planId;
-    if (typeof planId === 'string') emit(planId, { type: 'plan' });
+    const payload = event.payload as { planId?: unknown; leave?: unknown } | null;
+    const planId = payload?.planId;
+    if (typeof planId === 'string') {
+      emit(planId, { type: 'plan' });
+      if (event.kind === 'plan.conflict-decided' && payload?.leave === false) {
+        followUps.delete(planId);
+        schedule(planId);
+      }
+    }
   });
 
   function schedule(planId: string): void {
@@ -611,11 +647,11 @@ export function createPlanner(options: PlannerOptions): Planner {
   /** One turn. Returns true when the owner said more while it ran. */
   async function runTurn(planId: string): Promise<boolean> {
     const owed = ledger.pendingPlanMessages(planId);
-    if (owed.length === 0) return false;
     const view = ledger.getPlanView(planId);
+    if (owed.length === 0 && pendingConflictAnswers(view).length === 0) return false;
     // An archived plan takes no more turns; what was owed stays on record.
     if (view.plan.status === 'archived') return false;
-    const through = owed[owed.length - 1]!.id;
+    const through = owed.at(-1)?.id ?? 0;
     announce(planId);
 
     let handle: AgentHandle;
@@ -637,7 +673,7 @@ export function createPlanner(options: PlannerOptions): Planner {
     let endedWell = false;
     try {
       endedWell = await serveTurn(planId, read, { owed, history, owedIds, through, handle });
-      return endedWell && ledger.pendingPlanMessages(planId).length > 0;
+      return endedWell && (ledger.pendingPlanMessages(planId).length > 0 || pendingConflictAnswers(ledger.getPlanView(planId)).length > 0);
     } finally {
       // A turn that did not end with a reply dealt with nothing, and what is
       // written after it is outside any turn.
@@ -716,11 +752,12 @@ export function createPlanner(options: PlannerOptions): Planner {
       stale: staleAnswers(read.view),
       limits: buildLimitsOf(planId),
       notes: openNotes(read.view),
+      conflicts: pendingConflictAnswers(read.view),
       ...(imagesUnavailable ? { imagesUnavailable: true } : {}),
       ...(Object.keys(mediaIssues).length > 0 ? { mediaIssues } : {}),
     });
     // One card's question gets its answer on that card.
-    const about = owed.every((message) => message.questionKey === owed[0]!.questionKey) ? owed[0]!.questionKey : null;
+    const about = owed.length > 0 && owed.every((message) => message.questionKey === owed[0]!.questionKey) ? owed[0]!.questionKey : null;
 
     const turn = running!;
     let compacted = false;
@@ -778,10 +815,16 @@ export function createPlanner(options: PlannerOptions): Planner {
       schedule(planId);
       return sent;
     },
+    wakePendingConflicts(): void {
+      for (const planId of options.pendingConflictPlans?.() ?? []) {
+        followUps.delete(planId);
+        schedule(planId);
+      }
+    },
     retry(planId): void {
       const view = ledger.getPlanView(planId);
       if (view.plan.status === 'archived') throw new PlanError('plan_archived', `plan "${view.plan.name}" is archived and takes no more changes`);
-      if (ledger.pendingPlanMessages(planId).length === 0) {
+      if (ledger.pendingPlanMessages(planId).length === 0 && pendingConflictAnswers(view).length === 0) {
         throw new PlanError('nothing_owed', 'Margo has replied to everything you said in this plan; send a new message instead');
       }
       followUps.delete(planId);

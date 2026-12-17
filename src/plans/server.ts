@@ -4,8 +4,10 @@ import type { GruCommandConfig } from '../config.js';
 import type { LedgerApi } from '../ledger/api.js';
 import { PlanError } from '../ledger/plans.js';
 import type { LogLevel } from '../logger.js';
+import { isJobTokenShaped, type JobTokenAuthority } from '../job-token.js';
 import { BuildHandoffError, type BuildHandoff } from './build-handoff.js';
 import type { BuildStatusReader } from './build-status-reader.js';
+import { PlanConflictError, type PlanConflictOutcome, type PlanConflictReporter } from './plan-conflict.js';
 import type { PlanHelpers } from './helpers.js';
 import { readOwnerMediaFile, readPictureBody, removeOwnerMediaFile, serveOwnerMedia, servePicture, storePicture, writeOwnerMediaFile } from './picture-store.js';
 import { PICTURE_KEY_RESERVED_MESSAGE } from './pictures.js';
@@ -55,6 +57,7 @@ type Log = (level: LogLevel, msg: string, fields?: Record<string, unknown>) => v
  *   GET  /api/plans/:id/build                    the build plan: version, sha256, holds, limits, each heist's hand-over, dropped heists, the copy's path, approvals, and each heist's status
  *   GET  /api/plans/:id/build/repository?name=&host=   only reads: whether GC can create a plan's repository under that name
  *   POST /api/plans/:id/build/approve            the owner approves heists of the build on the Plan page {surface, revision, sha256, selected, blueprintFile, repository?}
+ *   POST /api/jobs/:id/plan-conflict             a heist's plan can't be built as written {part, says, instead, proof, proposal?} (#693 phase 6)
  *
  * The approval is meant for the owner alone (src/plans/build-handoff.ts):
  * a job token is refused before any route here sees it (src/job-token.ts),
@@ -82,6 +85,7 @@ export type PlanServerLedger = Pick<
   | 'withdrawPlanQuestion'
   | 'listPlanMessages'
   | 'pendingPlanMessages'
+  | 'reportPlanConflict'
   | 'addPlanNote'
   | 'changePlanNote'
   | 'withdrawPlanNote'
@@ -115,6 +119,9 @@ export interface PlanServerOptions {
    * plan list's `build`, the build view's `status`, and the stream's nudge
    * when a heist changes state. Without it both read null. */
   readonly status?: Pick<BuildStatusReader, 'status' | 'summaries' | 'watch'>;
+  /** The job tokens of this boot (#678): a heist's minion reports a
+   * conflict with its plan with its own (`POST /api/jobs/:id/plan-conflict`). */
+  readonly jobTokens?: Pick<JobTokenAuthority, 'jobOf'>;
 }
 
 export interface PlanServer {
@@ -138,6 +145,31 @@ export const PLAN_MESSAGE_BODY_MAX_BYTES = 14 * 1024 * 1024;
 export const PLAN_STREAM_PING_MS = 25_000;
 
 const PREFIX = '/api/plans';
+/** A heist's report about its plan: under the job it is about, like the
+ * other routes a heist calls for its own job. */
+const CONFLICT_ROUTE = /^\/api\/jobs\/([^/]+)\/plan-conflict$/u;
+
+/** What the reporter is told to do next, in the words its role expects. */
+export function planConflictWords(outcome: PlanConflictOutcome): string {
+  const rest = 'Leave that part as it is, build the rest of this heist, and end your turn saying what you left and why; the owner\'s answer comes to this heist.';
+  const last = outcome.reportsLeft === 0
+    ? ' That was this heist\'s last report for this approval: if more of the plan can\'t be built, stop its work and end your turn saying so; the owner talks the plan over with Margo.'
+    : '';
+  if (outcome.state === 'decided') {
+    const decision = outcome.decision;
+    if (decision !== null) {
+      return `The owner decided this conflict already: ${decision.says}.${decision.note === null ? '' : ` Their note, for this work only: ${decision.note}`} Build from that decision.`;
+    }
+    return 'The owner decided this conflict already: build from their decision.';
+  }
+  if (outcome.state === 'answered' && outcome.planAnswer !== null) {
+    return `Margo found that the plan answers this: "${outcome.planAnswer.quote}" (${outcome.planAnswer.part}). ${outcome.planAnswer.words}`;
+  }
+  if (outcome.state === 'waiting') {
+    return `Reported. It waits for a place among the conflicts the owner is shown at once, in the order reported. ${rest}${last}`;
+  }
+  return `Reported: the owner sees it on the Plan page. ${rest}${last}`;
+}
 
 export function createPlanServer(options: PlanServerOptions): PlanServer {
   const log = options.log ?? (() => {});
@@ -268,7 +300,52 @@ export function createPlanServer(options: PlanServerOptions): PlanServer {
     return options.build;
   }
 
+  /** Who files a report: the heist's own minion, with its job token (and
+   * only for its own job), or Gru, with the instance token, for a heist
+   * whose report came another way (its last words, a chat). */
+  function reporter(req: IncomingMessage, res: ServerResponse, jobId: string): PlanConflictReporter | null {
+    const header = req.headers.authorization;
+    const bearer = typeof header === 'string' ? /^Bearer (.+)$/u.exec(header.trim())?.[1] ?? null : null;
+    if (bearer === null || !isJobTokenShaped(bearer) || (configured && tokenMatches(bearer, tokenHash))) return authed(req, res) ? 'gru' : null;
+    const owner = options.jobTokens?.jobOf(bearer) ?? null;
+    if (owner === null) {
+      log('warn', 'job token refused', { code: 'job_token_invalid', job: jobId });
+      json(res, 401, {
+        error: 'job_token_invalid',
+        detail: 'This job token is not current: GC mints new job tokens when the service restarts, and the next turn of your lane carries the current one in GRU_JOB_TOKEN.',
+      });
+      return null;
+    }
+    if (owner !== jobId) {
+      log('warn', 'job token refused', { code: 'job_token_scope_refused', job: owner, path: jobId });
+      json(res, 403, { error: 'job_token_scope_refused', job_id: owner, detail: 'A job token reports only its own heist\'s conflicts with its plan.', retry_authorized: false });
+      return null;
+    }
+    return 'minion';
+  }
+
+  async function reportConflict(req: IncomingMessage, res: ServerResponse, rawJob: string): Promise<void> {
+    if (req.method !== 'POST') {
+      json(res, 405, { error: 'method_not_allowed', detail: 'report a conflict with POST' });
+      return;
+    }
+    let jobId: string;
+    try { jobId = decodeURIComponent(rawJob); } catch { jobId = rawJob; }
+    const by = reporter(req, res, jobId);
+    if (by === null) return;
+    const body = await readBody(req);
+    const outcome = ledger.reportPlanConflict({ jobId, by, body });
+    // Ids only: what a report says is the reporter's, not the log's.
+    log('info', 'plan conflict reported', { job: jobId, by, plan: outcome.planId, key: outcome.key, state: outcome.state, again: outcome.again });
+    json(res, outcome.again ? 200 : 201, { ...outcome, detail: planConflictWords(outcome) });
+  }
+
   async function handle(req: IncomingMessage, res: ServerResponse, path: string): Promise<void> {
+    const report = CONFLICT_ROUTE.exec(path);
+    if (report !== null) {
+      await reportConflict(req, res, report[1]!);
+      return;
+    }
     const segments = path.slice(PREFIX.length).split('/').filter((segment) => segment !== '');
     const method = req.method ?? 'GET';
     if (!authed(req, res)) return;
@@ -517,9 +594,14 @@ export function createPlanServer(options: PlanServerOptions): PlanServer {
 
   return {
     requestHook(req, res, path): boolean {
-      if (path !== PREFIX && !path.startsWith(`${PREFIX}/`)) return false;
+      if (path !== PREFIX && !path.startsWith(`${PREFIX}/`) && !CONFLICT_ROUTE.test(path)) return false;
       handle(req, res, path).catch((error: unknown) => {
         const message = String(error instanceof Error ? error.message : error);
+        if (error instanceof PlanConflictError) {
+          log('info', 'plan conflict refused', { method: req.method, path, status: error.status, error: error.code });
+          if (!res.headersSent) json(res, error.status, { error: error.code, detail: message });
+          return;
+        }
         if (error instanceof BuildHandoffError) {
           log('info', 'plan api request refused', { method: req.method, path, status: error.status, error: error.code });
           if (!res.headersSent) json(res, error.status, { error: error.code, detail: message, ...error.details });

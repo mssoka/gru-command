@@ -32,7 +32,7 @@ import { OWNER_NO_RECOMMENDATION_PREFIX, ownerNoticeGuidance, type OwnerNoticeGu
 import { LESSONS_PROPOSAL_KIND, type BoardSnapshot, type NotificationDecisionView, type NotificationView, type OwnerPrView, type PlanBoardView } from './board-protocol.js';
 // The planner's working name lives in one place, the deck's state module.
 import { PLANNER_NAME } from './plan-deck.js';
-import { planNameInText, planRoomHref, questionCount } from './plan-stage.js';
+import { planConflictHref, planNameInText, planRoomHref, questionCount } from './plan-stage.js';
 
 /** What the owner must actually do for a notice-only kind — structured copy,
  * never parsed out of notification prose (prose is display data, not
@@ -130,10 +130,12 @@ export interface OwnerProposalRow {
 export interface OwnerPlanRow {
   readonly kind: 'plan';
   readonly actionId: string;
-  /** `questions`: cards wait for answers. `build`: the Blueprint is agreed
-   * and nothing of its build plan is approved yet. `repository`: GC could
-   * not create the plan's repository when the owner approved. */
-  readonly reason: 'questions' | 'build' | 'repository';
+  /** `questions`: cards wait for answers. `conflict`: a heist's conflict
+   * with the plan waits for the owner's decision (one row per card).
+   * `build`: the Blueprint is agreed and something of its build plan waits
+   * to be approved. `repository`: GC could not create the plan's repository
+   * when the owner approved. */
+  readonly reason: 'questions' | 'conflict' | 'build' | 'repository';
   /** When the plan's oldest waiting card was asked, or when the plan last
    * changed for a ready build plan: the row's place in the band's
    * newest-first order. */
@@ -142,6 +144,8 @@ export interface OwnerPlanRow {
   /** "Margo has 4 questions on Pantry Pal"; "The build plan for Pantry Pal
    * is ready". */
   readonly headline: string;
+  /** The conflict card's part label ("R3"), for its link's name. */
+  readonly conflictLabel?: string;
   /** The plan's page, with its deck open for questions (`/plan/<id>?deck=1`). */
   readonly href: string;
   /** What it means for the owner, when GC says it in the row's own words. */
@@ -154,6 +158,10 @@ export const PLAN_ROW_CONSEQUENCE = `Planning carries on with ${PLANNER_NAME}'s 
 /** What a ready build plan means for the owner. */
 export const PLAN_BUILD_ROW_CONSEQUENCE = 'Nothing is built until you approve it. Read it, untick what should wait, then approve.';
 
+/** What a conflict card waiting means for the owner: the heist is held, not
+ * merged, until they decide it. */
+export const PLAN_CONFLICT_ROW_CONSEQUENCE = 'The heist is held until you decide it on the Plan page. The rest of the build goes on.';
+
 export type OwnerRow = OwnerDecisionRow | OwnerNoticeRow | OwnerPrRow | OwnerProposalRow | OwnerPlanRow;
 
 /** A plan's build plan has something for the owner to approve now: the
@@ -165,13 +173,17 @@ export function buildPlanReady(plan: PlanBoardView): boolean {
     && !plan.build.unreadable && plan.build.total > 0 && plan.build.approvable === true;
 }
 
-/** The plan rows of a snapshot: one per plan with a card waiting, or with
- * a build plan ready to approve. A server that sends no plans (or could not
- * read them) gives none. */
+/** The plan rows of a snapshot: one per plan with a card waiting, one per
+ * open conflict card (#693 phase 6), and one with a build plan ready to
+ * approve. A server that sends no plans (or could not read them) gives
+ * none. */
 export function ownerPlanRows(plans: readonly PlanBoardView[] | null | undefined): readonly OwnerPlanRow[] {
   return (plans ?? []).flatMap((plan): OwnerPlanRow[] => {
+    const rows: OwnerPlanRow[] = [];
+    let hasQuestions = false;
     if (plan.openQuestions > 0 && plan.oldestWaitingAt !== null) {
-      return [{
+      hasQuestions = true;
+      rows.push({
         kind: 'plan',
         actionId: `owner-plan:${plan.id}`,
         reason: 'questions',
@@ -179,8 +191,23 @@ export function ownerPlanRows(plans: readonly PlanBoardView[] | null | undefined
         plan,
         headline: `${PLANNER_NAME} has ${questionCount(plan.openQuestions)} on ${planNameInText(plan.name)}`,
         href: planRoomHref(plan.id, true),
-      }];
+      });
     }
+    for (const conflict of plan.conflicts ?? []) {
+      rows.push({
+        kind: 'plan',
+        actionId: `owner-plan-conflict:${plan.id}:${conflict.key}`,
+        reason: 'conflict',
+        ts: conflict.askedAt,
+        plan,
+        headline: `${planNameInText(plan.name)}: the plan and the code disagree about ${conflict.label}`,
+        conflictLabel: conflict.label,
+        href: planConflictHref(plan.id, conflict.key),
+      });
+    }
+    // Cards waiting stand for the plan: the repository failure and the
+    // build row wait until they are answered.
+    if (hasQuestions) return rows;
     // Approved, and GC could not create its repository: nothing was handed
     // over, and the page offers Try again and another name.
     if (plan.repoFailure !== undefined && plan.repoFailure !== null) {
@@ -197,17 +224,20 @@ export function ownerPlanRows(plans: readonly PlanBoardView[] | null | undefined
       }];
     }
     if (buildPlanReady(plan)) {
-      return [{
+      const change = plan.conflictChange?.revision === plan.blueprintRevision ? plan.conflictChange : null;
+      rows.push({
         kind: 'plan',
         actionId: `owner-plan-build:${plan.id}`,
         reason: 'build',
         ts: plan.updatedAt,
         plan,
-        headline: `The build plan for ${planNameInText(plan.name)} is ready`,
+        headline: change === null
+          ? `The build plan for ${planNameInText(plan.name)} is ready`
+          : `Version ${change.revision} is ready: approve ${change.heistTitle}'s change`,
         href: planRoomHref(plan.id),
-      }];
+      });
     }
-    return [];
+    return rows;
   });
 }
 

@@ -95,10 +95,14 @@ export type { PlanResearchRun } from '../plans/research.js';
 export const PLAN_STATUSES = ['planning', 'archived'] as const;
 export type PlanStatus = (typeof PLAN_STATUSES)[number];
 
-export const PLAN_CARD_KINDS = ['options', 'keep', 'open'] as const;
+export const PLAN_CARD_KINDS = ['options', 'keep', 'open', 'conflict'] as const;
 /** `options`: pick one of 2-4. `keep`: the planner assumed something; keep
- * it or change it. `open`: the owner's own words. */
+ * it or change it. `open`: the owner's own words. `conflict`: a heist found
+ * the plan can't be built as it says (#693 phase 6); GC puts it in the deck
+ * from the report, never the planner's ask. */
 export type PlanCardKind = (typeof PLAN_CARD_KINDS)[number];
+/** The kinds the planner asks. */
+export const PLAN_ASKED_CARD_KINDS = ['options', 'keep', 'open'] as const;
 
 export const PLAN_QUESTION_STATUSES = ['open', 'answered', 'withdrawn'] as const;
 export type PlanQuestionStatus = (typeof PLAN_QUESTION_STATUSES)[number];
@@ -145,6 +149,7 @@ export type PlanErrorCode =
   | 'blueprint_changed'
   | 'blueprint_agreed'
   | 'card_in_blueprint'
+  | 'conflict_card'
   | 'build_approved_since'
   | 'note_not_found'
   | 'note_sent'
@@ -191,6 +196,7 @@ const PLAN_ERROR_STATUS: Readonly<Record<PlanErrorCode, number>> = {
   blueprint_changed: 409,
   blueprint_agreed: 409,
   card_in_blueprint: 409,
+  conflict_card: 409,
   build_approved_since: 409,
   note_not_found: 404,
   note_sent: 409,
@@ -434,12 +440,24 @@ export function planHandOversOf(payload: unknown): readonly PlanHandOver[] {
   });
 }
 
+/** An open conflict card of a plan, for FOR YOU's one row per card (#693
+ * phase 6): the card's key, its part and the label the owner reads ("R3"). */
+export interface PlanConflictSummary {
+  readonly key: string;
+  readonly part: string;
+  readonly label: string;
+  readonly askedAt: string;
+}
+
 export interface PlanSummary extends PlanRecord {
-  /** Cards waiting for the owner; 0 for an archived plan, which takes no answers. */
+  /** Cards waiting for the owner, outside conflict cards; 0 for an archived
+   * plan, which takes no answers. */
   readonly openQuestions: number;
   /** When the card that has waited longest was asked; null when none waits,
    * and for an archived plan. */
   readonly oldestWaitingAt: string | null;
+  /** Open conflict cards, in asking order; left out when there are none. */
+  readonly conflicts?: readonly PlanConflictSummary[];
   /** The current Blueprint's shape; null while there is none, or while it is
    * phase 1's Markdown, which has no shape. */
   readonly shape: BlueprintShape | null;
@@ -473,9 +491,61 @@ export interface PlanCard {
   readonly recommendation: string | null;
   /** `keep` cards only: the thing the planner assumed. */
   readonly keep: string | null;
+  /** `conflict` cards only: the facts GC took from the plan and the report.
+   * A card's JSON is read back as stored, so a field later phases add (the
+   * `pictures` of phase 5) needs no change here. */
+  readonly conflict?: PlanConflictFacts;
   /** Pictures for the whole card, pinned; left out when there are none. */
   readonly pictures?: readonly string[];
 }
+
+/** A heist named by key and title on a conflict card's facts. */
+export interface PlanConflictHeistRef {
+  readonly key: string;
+  readonly title: string;
+}
+
+/** The report's proof, as the card keeps it for the owner: which heist's
+ * minion (or Gru for it) said it, and the lines they showed. Never the
+ * report's words of what is so: Margo words that. */
+export interface PlanConflictProof {
+  readonly by: 'minion' | 'gru';
+  /** The heist's title, for "From Quick add's minion". */
+  readonly title: string;
+  readonly text: string;
+}
+
+/** What a conflict card stands on. GC writes all but the planner's two. */
+export interface PlanConflictFacts {
+  /** The part of the plan, by its id in the heist's briefing. */
+  readonly part: string;
+  /** The part as the owner names it on the card: "R3", "the step “…”". */
+  readonly label: string;
+  /** The Blueprint version the first heist that ran into it was built from. */
+  readonly revision: number;
+  /** GC's own quote of that part in that version, never the report's. */
+  readonly planSays: string;
+  /** What happens while nobody answers, in GC's words. */
+  readonly ifNothing: string;
+  /** The planner's words of what is so; null until she read the report. */
+  readonly turnedOut: string | null;
+  /** The planner's judgement of whether the plan can be built as written;
+   * null until she read the report. When false, "Leave the plan as it is"
+   * is never her pick. */
+  readonly buildable: boolean | null;
+  /** The heists that ran into this conflict, oldest report first (one entry
+   * per heist). Absent on cards written before joins were recorded. */
+  readonly ranInto?: readonly PlanConflictHeistRef[];
+  /** Every heist whose slice of the plan holds the part (the heists a
+   * conflict about it holds). Absent on cards written before. */
+  readonly holds?: readonly PlanConflictHeistRef[];
+  /** The first report's proof and whose it was, folded under the options
+   * as "From <heist>'s minion". Absent on cards written before. */
+  readonly proof?: PlanConflictProof;
+}
+
+/** The option GC adds to every conflict card, in fixed words. */
+export const CONFLICT_LEAVE_OPTION = 'leave';
 
 export type PlanAnswer =
   | { readonly kind: 'option'; readonly optionId: string }
@@ -486,6 +556,12 @@ export type PlanAnswer =
   | { readonly kind: 'keep' }
   | { readonly kind: 'change'; readonly text: string }
   | { readonly kind: 'text'; readonly text: string };
+
+/** Whether a conflict card was answered "Leave the plan as it is": then
+ * there is no new version and no redraw, and the plan stays as written. */
+export function conflictLeftAsIs(card: PlanCard, answer: PlanAnswer | null | undefined): boolean {
+  return card.kind === 'conflict' && answer !== null && answer !== undefined && answer.kind === 'option' && answer.optionId === CONFLICT_LEAVE_OPTION;
+}
 
 export interface PlanQuestion {
   readonly planId: string;
@@ -560,6 +636,9 @@ export interface PlanView {
   readonly plan: PlanRecord;
   readonly blueprint: PlanBlueprint | null;
   readonly questions: readonly PlanViewQuestion[];
+  /** Conflicts waiting for a place in the deck, in the order they were
+   * first reported; left out when there are none (#693 phase 6). */
+  readonly waitingConflicts?: readonly PlanConflictSummary[];
   /** What the owner marked and still stands: starred ideas, and kept
    * assumptions whose words have not changed since. */
   readonly marks: readonly PlanMark[];
@@ -719,6 +798,75 @@ function parseCardOptions(value: unknown, what: string): readonly PlanCardOption
   });
 }
 
+/** What the planner made of a heist's report (#693 phase 6), from her
+ * report turn's reply: the card in her words, or the plan's own answer. */
+export type PlanConflictReading =
+  | { readonly kind: 'card'; readonly card: PlanCard }
+  | { readonly kind: 'answer'; readonly part: string; readonly quote: string; readonly words: string };
+
+/** At most this many options of the planner's own on a conflict card; GC
+ * adds "Leave the plan as it is" to them. */
+export const CONFLICT_OPTIONS_MAX = 3;
+
+/** Strict parse of a report turn's reply against the conflict card it is
+ * about: `{"card": {...}}` or `{"answer": {...}}`, nothing else. A reply
+ * that asks for anything more (a Blueprint, a settled answer) is refused
+ * whole. The card keeps GC's facts and its "Leave" option; when the
+ * planner's own words say the plan can't be built as written, leaving it
+ * is never her pick. */
+export function parsePlanConflictReading(card: PlanCard, value: unknown): PlanConflictReading {
+  if (card.kind !== 'conflict' || card.conflict === undefined) refuse('only a conflict card is read from a report');
+  const raw = record(value, 'reply');
+  const keys = Object.keys(raw);
+  if (keys.length !== 1 || (keys[0] !== 'card' && keys[0] !== 'answer')) {
+    refuse(`the reply must be one object with exactly one field, "card" or "answer"; it has ${keys.length === 0 ? 'none' : keys.map((key) => `"${echo(key)}"`).join(', ')}`);
+  }
+  if (keys[0] === 'answer') {
+    const answer = record(raw['answer'], 'answer');
+    onlyKeys(answer, ['part', 'quote', 'words'], 'answer');
+    const part = answer['part'];
+    if (typeof part !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,159}$/u.test(part)) refuse('answer.part must be the id of the part of the plan that answers it');
+    return {
+      kind: 'answer', part,
+      quote: plannerText(answer['quote'], 'answer.quote', 2_000, true),
+      words: plannerText(answer['words'], 'answer.words', 600, true),
+    };
+  }
+  const reading = record(raw['card'], 'card');
+  onlyKeys(reading, ['turnedOut', 'buildable', 'question', 'context', 'options', 'recommendedOption', 'recommendation'], 'card');
+  const buildable = reading['buildable'];
+  if (typeof buildable !== 'boolean') refuse('card.buildable must be true or false: whether the plan can be built as written at all');
+  const leave = card.options.find((option) => option.id === CONFLICT_LEAVE_OPTION);
+  if (leave === undefined) throw new Error('a conflict card has no "Leave the plan as it is" option');
+  const options = reading['options'];
+  if (!Array.isArray(options) || options.length < 1 || options.length > CONFLICT_OPTIONS_MAX) {
+    refuse(`card.options must hold 1 to ${CONFLICT_OPTIONS_MAX} options of your own; GC adds "${leave.label}"`);
+  }
+  if (options.some((option: unknown) => typeof option === 'object' && option !== null && (option as { id?: unknown }).id === CONFLICT_LEAVE_OPTION)) {
+    refuse(`card.options must not hold "${CONFLICT_LEAVE_OPTION}": GC adds "${leave.label}" in its own words`);
+  }
+  const own = parseCardOptions([...options, { ...leave }], 'card').slice(0, -1);
+  const pick = reading['recommendedOption'];
+  if (typeof pick !== 'string' || (pick !== CONFLICT_LEAVE_OPTION && !own.some((option) => option.id === pick))) {
+    refuse(`card.recommendedOption must name one of your options or "${CONFLICT_LEAVE_OPTION}": every conflict card carries your pick`);
+  }
+  if (pick === CONFLICT_LEAVE_OPTION && !buildable) {
+    refuse('card.recommendedOption can\'t be "leave": your own words say the plan can\'t be built as written, so leaving it is never your pick');
+  }
+  return {
+    kind: 'card',
+    card: {
+      ...card,
+      question: absent(reading['question']) ? card.question : plannerText(reading['question'], 'card.question', 300),
+      context: absent(reading['context']) ? card.context.replace(/ Margo has not read (?:this|the new report) yet\.$/u, '') : plannerText(reading['context'], 'card.context', 600, true),
+      options: [...own, leave],
+      recommendedOption: pick,
+      recommendation: plannerText(reading['recommendation'], 'card.recommendation', 300),
+      conflict: { ...card.conflict, turnedOut: plannerText(reading['turnedOut'], 'card.turnedOut', 600, true), buildable },
+    },
+  };
+}
+
 /** A figure's references as written: a list of 1 to 6 picture keys, each
  * `key` or `key@version`. The ledger pins them against the plan's pictures
  * (`pinFigure`). Absent, null or empty: none. */
@@ -744,7 +892,8 @@ export function parsePlanQuestion(value: unknown): PlanQuestionInput {
   if (!SLUG.test(key)) refuse(`question key "${key}" must be a lowercase slug (a-z, 0-9, hyphen), at most 64 characters`);
   const what = `question "${key}"`;
   const kind = raw['kind'];
-  if (kind !== 'options' && kind !== 'keep' && kind !== 'open') refuse(`${what} kind must be one of ${PLAN_CARD_KINDS.join(', ')}`);
+  if (kind === 'conflict') refuse(`${what}: a conflict card comes only from a heist's report, which GC puts in the deck; ask with kind ${PLAN_ASKED_CARD_KINDS.join(', ')}`);
+  if (kind !== 'options' && kind !== 'keep' && kind !== 'open') refuse(`${what} kind must be one of ${PLAN_ASKED_CARD_KINDS.join(', ')}`);
   const base = {
     question: plannerText(raw['question'], `${what} question`, 300),
     context: plannerText(raw['context'], `${what} context`, 600, true),
@@ -813,9 +962,18 @@ export function parsePlanAnswer(card: PlanCard, value: unknown): PlanAnswerInput
   const note = optionalText(raw['note'], 'note', PLAN_NOTE_MAX_CHARS, true);
   const answer = record(raw['answer'], 'answer');
   const kind = answer['kind'];
-  const allowed = card.kind === 'options' ? ['option', 'your-call'] : card.kind === 'keep' ? ['keep', 'change', 'your-call'] : ['text', 'your-call'];
+  // A conflict card: one of its options, or the owner's own words of how
+  // the plan changes; handing it back needs the planner's pick to stand.
+  const allowed = card.kind === 'options' ? ['option', 'your-call'] : card.kind === 'keep' ? ['keep', 'change', 'your-call']
+    : card.kind === 'conflict' ? ['option', 'change', ...(card.recommendedOption === null ? [] : ['your-call'])] : ['text', 'your-call'];
   if (typeof kind !== 'string' || !allowed.includes(kind)) {
-    refuse(`${card.kind === 'options' ? 'an options' : card.kind === 'keep' ? 'a keep' : 'an open'} card is answered with kind ${allowed.map((name) => `"${name}"`).join(' or ')}`);
+    if (card.kind === 'conflict') {
+      refuse(card.recommendedOption === null
+        ? 'This conflict card takes one of its options, or your own words of how the plan should change. Margo has not picked yet, so there is no "Your call, Margo".'
+        : 'This conflict card takes one of its options, "Your call, Margo", or your own words of how the plan should change.');
+    }
+    const name = card.kind === 'options' ? 'an options' : card.kind === 'keep' ? 'a keep' : 'an open';
+    refuse(`${name} card is answered with kind ${allowed.map((option) => `"${option}"`).join(' or ')}`);
   }
   if (kind === 'option') {
     onlyKeys(answer, ['kind', 'optionId'], 'answer');
@@ -1263,23 +1421,61 @@ function shapeFromRow(value: unknown): BlueprintShape | null {
  * board's read: archived plans are left out in SQL), newest change first.
  * The shape is read only from a document revision: phase 1's Markdown is
  * not JSON. */
+/** The label a conflict card carries, or one read from its part and question
+ * for a card written before labels were stored. */
+function conflictLabelOf(card: unknown, part: string): string {
+  const raw = record(card, 'plan_questions.card');
+  const conflict = raw['conflict'];
+  if (typeof conflict === 'object' && conflict !== null) {
+    const label = (conflict as Record<string, unknown>)['label'];
+    if (typeof label === 'string' && label.trim() !== '') return label;
+  }
+  const question = raw['question'];
+  if (typeof question === 'string' && question.startsWith('The plan and the work disagree about ')) return question.slice('The plan and the work disagree about '.length);
+  return part.startsWith('requirement-') ? part.slice('requirement-'.length) : part;
+}
+
 export function selectPlanSummaries(db: DatabaseSync, scope: 'all' | 'in-planning'): readonly PlanSummary[] {
   const where = scope === 'in-planning' ? "WHERE p.status <> 'archived'" : '';
   const rows = db.prepare(`
     SELECT p.*,
       CASE WHEN p.status = 'archived' THEN 0 ELSE
-        (SELECT COUNT(*) FROM plan_questions q WHERE q.plan_id = p.id AND q.status = 'open') END AS open_questions,
+        (SELECT COUNT(*) FROM plan_questions q WHERE q.plan_id = p.id AND q.status = 'open' AND COALESCE(json_extract(q.card, '$.kind'), '') <> 'conflict') END AS open_questions,
       CASE WHEN p.status = 'archived' THEN NULL ELSE
-        (SELECT MIN(q.asked_at) FROM plan_questions q WHERE q.plan_id = p.id AND q.status = 'open') END AS oldest_waiting_at,
+        (SELECT MIN(q.asked_at) FROM plan_questions q WHERE q.plan_id = p.id AND q.status = 'open' AND COALESCE(json_extract(q.card, '$.kind'), '') <> 'conflict') END AS oldest_waiting_at,
       (SELECT CASE WHEN b.format = 2 THEN json_extract(b.body, '$.shape') END
         FROM plan_blueprints b WHERE b.plan_id = p.id AND b.revision = p.blueprint_revision) AS shape
     FROM plans p ${where} ORDER BY p.updated_at DESC, p.id`).all() as Row[];
-  return rows.map((row) => ({
-    ...planFromRow(row),
-    openQuestions: Number(row['open_questions']),
-    oldestWaitingAt: nullableText(row['oldest_waiting_at'], 'plan_questions.asked_at'),
-    shape: shapeFromRow(row['shape']),
-  }));
+  // One batched read of every open conflict card, keyed by plan: one
+  // statement for the whole pass, never one per plan (ledger-shared-reads).
+  const conflictRows = db.prepare(
+    `SELECT q.plan_id, q.key, q.card, q.asked_at FROM plan_questions q JOIN plans p ON p.id = q.plan_id
+      ${scope === 'in-planning' ? "WHERE p.status <> 'archived' AND" : 'WHERE'} q.status = 'open' AND json_extract(q.card, '$.kind') = 'conflict'
+      ORDER BY q.seq`,
+  ).all() as Row[];
+  const conflictsByPlan = new Map<string, PlanConflictSummary[]>();
+  for (const conflict of conflictRows) {
+    const raw = JSON.parse(text(conflict['card'], 'plan_questions.card')) as unknown;
+    const card = record(raw, 'plan_questions.card');
+    const facts = card['conflict'];
+    const part = typeof facts === 'object' && facts !== null && typeof (facts as Record<string, unknown>)['part'] === 'string'
+      ? (facts as Record<string, unknown>)['part'] as string : '';
+    const planId = text(conflict['plan_id'], 'plan_questions.plan_id');
+    const list = conflictsByPlan.get(planId) ?? [];
+    list.push({ key: text(conflict['key'], 'plan_questions.key'), part, label: conflictLabelOf(raw, part), askedAt: text(conflict['asked_at'], 'plan_questions.asked_at') });
+    conflictsByPlan.set(planId, list);
+  }
+  return rows.map((row) => {
+    const base = planFromRow(row);
+    const conflicts: PlanConflictSummary[] = base.status === 'archived' ? [] : conflictsByPlan.get(base.id) ?? [];
+    return {
+      ...base,
+      openQuestions: Number(row['open_questions']),
+      oldestWaitingAt: nullableText(row['oldest_waiting_at'], 'plan_questions.asked_at'),
+      ...(conflicts.length === 0 ? {} : { conflicts }),
+      shape: shapeFromRow(row['shape']),
+    };
+  });
 }
 
 export function insertPlan(db: DatabaseSync, plan: PlanRecord): void {
@@ -1454,8 +1650,16 @@ export function selectQuestions(db: DatabaseSync, planId: string): readonly Plan
   return (db.prepare('SELECT * FROM plan_questions WHERE plan_id = ? ORDER BY seq').all(planId) as Row[]).map(questionFromRow);
 }
 
+/** The deck's unanswered cards, against its eight: conflict cards are
+ * counted apart (`countOpenConflictCards`), so a conflict never waits
+ * behind parked questions and never fills the planner's deck. */
 export function countOpenQuestions(db: DatabaseSync, planId: string): number {
-  const row = db.prepare(`SELECT COUNT(*) AS n FROM plan_questions WHERE plan_id = ? AND status = 'open'`).get(planId) as Row;
+  const row = db.prepare(`SELECT COUNT(*) AS n FROM plan_questions WHERE plan_id = ? AND status = 'open' AND json_extract(card, '$.kind') <> 'conflict'`).get(planId) as Row;
+  return Number(row['n']);
+}
+
+export function countOpenConflictCards(db: DatabaseSync, planId: string): number {
+  const row = db.prepare(`SELECT COUNT(*) AS n FROM plan_questions WHERE plan_id = ? AND status = 'open' AND json_extract(card, '$.kind') = 'conflict'`).get(planId) as Row;
   return Number(row['n']);
 }
 

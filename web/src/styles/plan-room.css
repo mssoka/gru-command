@@ -410,6 +410,7 @@
 .plan-q__line { color: var(--muted); }
 .plan-q__by,
 .plan-q__note { color: var(--muted); font-size: 12px; font-style: italic; }
+.plan-q__where { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 2px; }
 
 /* ── The deck's layer: over the whole page; a phone gets all of it. ── */
 .plan-deck-layer {
@@ -464,6 +465,7 @@ body.plan-deck-open { overflow: hidden; }
   box-shadow: none;
 }
 
+.plan-side__conflicts-waiting { margin: 8px 0 0; font-size: 13px; line-height: 1.4; color: var(--muted); }
 /* The owner's own picture or clip in the composer and in the conversation
    (#693 phase 5 part 2). */
 .plan-talk__compose {
@@ -544,3 +546,4 @@ body.plan-deck-open { overflow: hidden; }
   .plan-talk__send,
   .plan-talk__chip-remove { min-height: 44px; }
 }
+

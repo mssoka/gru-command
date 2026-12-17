@@ -1408,7 +1408,7 @@ the same token. A restart draws a new key: every older token then answers
 Once the job is terminal (`merged`, `done`, `binned`) its token answers
 `403 job_token_expired`.
 
-**What it may call.** Only a lane's review workflow, and only for its own job:
+**What it may call.** Only a lane's review workflow and its plan report, and only for its own job:
 
 | Route | Accepted when |
 | --- | --- |
@@ -1421,6 +1421,7 @@ Once the job is terminal (`merged`, `done`, `binned`) its token answers
 | `POST /api/dispatch/jobs/<job>/coverage-carry` | the same |
 | `POST /api/dispatch/jobs/<job>/wait` | the same, and every review it names is one the token's job commissioned (§12) |
 | `GET /api/dispatch/jobs/<job>/review-rounds` | the same (#703: the lane reads it to confirm final-head coverage) |
+| `POST /api/jobs/<job>/plan-conflict` | the job is the token's job: a heist's report that its plan can't be built as written (#693 phase 6, [PLAN-ROOM.md](PLAN-ROOM.md#when-the-work-and-the-plan-disagree)) |
 
 Any other job is refused `403 job_token_scope_refused` (with `job_id`, `detail`
 and `retry_authorized: false`) before anything is written. A review-request

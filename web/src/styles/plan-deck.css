@@ -454,6 +454,77 @@
   border: 0;
 }
 
+/* ── A conflict card's facts and its part on the Blueprint ── */
+
+.plan-deck__plan-says {
+  margin: 0;
+  padding: 10px 12px;
+  border-left: 3px solid var(--work);
+  border-radius: var(--radius-sm);
+  background: var(--card);
+}
+
+.plan-deck__if-nothing { color: var(--muted); font-size: 12.5px; }
+
+.plan-deck__part-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.plan-deck__part-link,
+.plan-q__part-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: 34px;
+  padding: 4px 11px;
+  border: var(--outline-thin);
+  border-radius: 999px;
+  background: var(--card);
+  color: var(--ink);
+  font: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+
+.plan-deck__part-link:hover,
+.plan-q__part-link:hover { background: var(--soft); }
+.plan-deck__part-link:focus-visible,
+.plan-q__part-link:focus-visible { outline: 3px solid var(--work); outline-offset: 2px; }
+
+/* ── The report's proof, folded under the options ── */
+
+.plan-deck__proof {
+  margin: 0;
+  font-size: 13px;
+  color: var(--ink);
+}
+
+.plan-deck__proof summary {
+  cursor: pointer;
+  font-weight: 700;
+  min-height: 32px;
+  display: flex;
+  align-items: center;
+}
+
+.plan-deck__proof summary:focus-visible { outline: 3px solid var(--work); outline-offset: 2px; }
+
+.plan-deck__proof-text {
+  margin: 6px 0 0;
+  padding: 8px 10px;
+  max-height: 14em;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font: inherit;
+  font-size: 12.5px;
+  line-height: 1.45;
+  background: var(--soft);
+  border: var(--outline-thin);
+  border-radius: var(--radius-sm);
+}
+
 /* ── Phone width ── */
 
 @media (max-width: 560px) {
@@ -465,6 +536,10 @@
   .plan-deck__question { font-size: 18px; }
   .plan-deck__acts > .plan-deck__btn { flex: 1 1 auto; }
   .plan-deck__keys { display: none; }
+  .plan-deck__part-link,
+  .plan-q__part-link { min-height: 44px; }
+  .plan-deck__btn--quiet { min-height: 44px; }
+  .plan-deck__proof summary { min-height: 44px; }
 }
 
 /* ── Motion off when the system asks ── */

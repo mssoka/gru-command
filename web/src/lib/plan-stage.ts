@@ -199,11 +199,24 @@ export const PLAN_ROOM_HREF = '/plan';
 
 /** The query a link to the Plan room adds to open the question deck. */
 export const PLAN_DECK_PARAM = 'deck';
+/** The query that opens the deck at one card (`?card=<key>`). */
+export const PLAN_CARD_PARAM = 'card';
 
 /** A plan's page in the Plan room, with the deck asked for when `deck`. */
 export function planRoomHref(planId: string, deck = false): string {
   const path = `${PLAN_ROOM_HREF}/${encodeURIComponent(planId)}`;
   return deck ? `${path}?${PLAN_DECK_PARAM}=1` : path;
+}
+
+/** A plan's page in the Plan room opened at one card (FOR YOU's conflict row). */
+export function planConflictHref(planId: string, key: string): string {
+  return `${planRoomHref(planId)}?${PLAN_CARD_PARAM}=${encodeURIComponent(key)}`;
+}
+
+/** The card an address asks the deck to open at, or null. */
+export function cardAsked(search: string): string | null {
+  const key = new URLSearchParams(search).get(PLAN_CARD_PARAM);
+  return key === null || key === '' ? null : key;
 }
 
 /** The query a link to the BUILD page adds to open one job there

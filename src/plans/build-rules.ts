@@ -58,6 +58,10 @@ export interface HeistStanding {
   /** A handover this page doesn't know: no tick, and what waits on it held
    * back. */
   readonly unknown: boolean;
+  /** A held conflict heist changed in place (#693 phase 6): its change is
+   * an amendment to the running job, so no follow-up waits on its base and
+   * what waits on it does not move. */
+  readonly amend?: boolean;
 }
 
 /** A heist handed over before that the plan no longer has, and whose work
@@ -128,6 +132,7 @@ export interface BuildViewFacts {
     readonly handover: string;
     readonly entry: { readonly job: string | null } | null;
     readonly base?: { readonly job: string | null } | null;
+    readonly amend?: boolean;
     readonly changes?: readonly BuildHeistChange[];
     readonly moves: readonly string[];
   }[];
@@ -160,6 +165,7 @@ export function buildFactsOf(build: BuildPlan, view: BuildViewFacts | null, live
     baseMerged: heist.base?.job === 'merged',
     changes: heist.changes ?? [],
     unknown: !knownHandover(heist.handover),
+    ...(heist.amend === true ? { amend: true } : {}),
   }]));
   return {
     build,
@@ -406,7 +412,7 @@ export function approvalEffect(facts: BuildFacts, ticked: ReadonlySet<string>, c
     const going = new Set([...tickedBuild, ...moved]);
     const waits = new Map(inOrder(going).map((key) => {
       const after = byKey.get(key)!.after.filter((before) => going.has(before) || facts.standing.get(before)?.merged !== true);
-      const own = tickKind(facts, key) === 'change' && facts.standing.get(key)?.baseMerged !== true ? [key] : [];
+      const own = tickKind(facts, key) === 'change' && facts.standing.get(key)?.baseMerged !== true && facts.standing.get(key)?.amend !== true ? [key] : [];
       return [key, [...own, ...after]];
     }));
     return { ticked: tickedBuild, moved: inOrder(moved), going: inOrder(going), cancels, takeOuts, copy, refusal, waits };
@@ -430,7 +436,7 @@ export function approvalEffect(facts: BuildFacts, ticked: ReadonlySet<string>, c
   // out, or on a dropped heist's work this approval cancels, near or far.
   const moved = new Set<string>();
   const gone: { readonly key: string; readonly verb: string }[] = [
-    ...inOrder(new Set(tickedBuild)).filter((key) => tickKind(facts, key) !== 'build').map((key) => ({ key, verb: 'hands over again' })),
+    ...inOrder(new Set(tickedBuild)).filter((key) => tickKind(facts, key) !== 'build' && facts.standing.get(key)?.amend !== true).map((key) => ({ key, verb: 'hands over again' })),
     ...facts.dropped.filter((heist) => !heist.started).map((heist) => ({ key: heist.key, verb: 'cancels' })),
     ...facts.dropped.filter((heist) => heist.started && takeOuts.includes(heist.key)).map((heist) => ({ key: heist.key, verb: 'takes out' })),
   ];

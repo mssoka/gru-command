@@ -292,6 +292,10 @@ export type PlanMessageAbout = PlanPartAbout | PlanNotesAbout;
 export interface BlueprintCardRef {
   readonly key: string;
   readonly status: 'open' | 'answered' | 'withdrawn';
+  /** The card's kind, where the caller has it: an open `conflict` card
+   * (#693 phase 6) holds only the heists whose part it is about, never the
+   * version's agreement. */
+  readonly card?: { readonly kind?: string; readonly conflict?: { readonly part?: string } };
 }
 
 export interface BlueprintParseContext {
@@ -773,7 +777,10 @@ function checkReferences(p: Problems, doc: BlueprintDocument, context: Blueprint
     }
   });
   if (doc.shape === 'agreed') {
-    const open = context.cards.filter((card) => card.status === 'open').map((card) => card.key);
+    // A heist's conflict with the plan holds only the heists whose part it
+    // is about (#693 phase 6): with two open, the answer to the first must
+    // still reach a version that can be agreed and approved.
+    const open = context.cards.filter((card) => card.status === 'open' && card.card?.kind !== 'conflict').map((card) => card.key);
     if (open.length > 0) {
       p.add('document.shape', `cannot be "agreed" while cards wait for the owner (${open.join(', ')}); a Blueprint is settled only when no card is waiting`);
     }
@@ -1263,6 +1270,7 @@ export type BlueprintCardAnswer =
 
 /** The face of a card, as far as saying its answer needs it. */
 export interface BlueprintCardFace {
+  readonly kind?: string;
   readonly question: string;
   readonly options: readonly { readonly id: string; readonly label: string; readonly pictures?: readonly string[] }[];
   readonly recommendedOption: string | null;

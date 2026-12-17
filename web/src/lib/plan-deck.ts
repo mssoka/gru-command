@@ -24,7 +24,7 @@ export const PLAN_NOTE_MAX_CHARS = 1_000;
 export const PLAN_ANSWER_TEXT_MAX_CHARS = 2_000;
 export const PLAN_MESSAGE_MAX_CHARS = 20_000;
 
-export type PlanCardKindJson = 'options' | 'keep' | 'open';
+export type PlanCardKindJson = 'options' | 'keep' | 'open' | 'conflict';
 export type PlanQuestionStatusJson = 'open' | 'answered' | 'withdrawn';
 export type PlanAnswererJson = 'owner' | 'planner';
 
@@ -37,19 +37,39 @@ export interface PlanCardOptionJson {
   readonly pictures?: readonly string[];
 }
 
+/** A conflict card's facts (#693 phase 6): GC quotes the plan, Margo writes
+ * what is so; the card's own options carry "Leave the plan as it is" last. */
+export interface PlanConflictCardFactsJson {
+  readonly part: string;
+  readonly label: string;
+  readonly revision: number;
+  readonly planSays: string;
+  readonly ifNothing: string;
+  readonly turnedOut: string | null;
+  readonly buildable: boolean | null;
+  /** The first report's proof and whose it was, folded under the options. */
+  readonly proof?: {
+    readonly by: 'minion' | 'gru';
+    readonly title: string;
+    readonly text: string;
+  };
+}
+
 export interface PlanCardJson {
   readonly kind: PlanCardKindJson;
   readonly question: string;
   readonly context: string;
   readonly tag: string | null;
-  /** `options` cards only; empty otherwise. */
+  /** `options` and `conflict` cards; empty otherwise. */
   readonly options: readonly PlanCardOptionJson[];
-  /** `options` cards only: the planner's pick, one of `options`. */
+  /** `options` and `conflict` cards: the planner's pick, one of `options`. */
   readonly recommendedOption: string | null;
   /** Why the planner picks or assumed it. */
   readonly recommendation: string | null;
   /** `keep` cards only: the thing the planner assumed. */
   readonly keep: string | null;
+  /** `conflict` cards only: the facts GC took from the plan and the report. */
+  readonly conflict?: PlanConflictCardFactsJson;
   /** Margo's pictures for the whole card, pinned (`key@version`). */
   readonly pictures?: readonly string[];
 }
@@ -330,17 +350,29 @@ export function draftFor(state: PlanDeckState, question: PlanQuestionJson): Card
  * a keep card); null on an open card. */
 export function selectedChoice(question: PlanQuestionJson, draft: CardDraft): string | null {
   const { card } = question;
-  if (card.kind === 'options') {
-    const chosen = draft.kind === card.kind && card.options.some((option) => option.id === draft.choice) ? draft.choice : null;
-    return chosen ?? card.recommendedOption ?? card.options[0]?.id ?? null;
+  if (card.kind === 'options' || card.kind === 'conflict') {
+    const choices = choicesOf(card);
+    const chosen = draft.kind === card.kind && draft.choice !== null && choices.includes(draft.choice) ? draft.choice : null;
+    const pick = card.recommendedOption !== null && choices.includes(card.recommendedOption) ? card.recommendedOption : null;
+    // On a conflict card the first option (GC's "Leave the plan as it is"
+    // when Margo has not picked) is the default, never "Change the plan".
+    const first = card.kind === 'conflict' ? (card.options[0]?.id ?? choices[0] ?? null) : (choices[0] ?? null);
+    return chosen ?? pick ?? first;
   }
   if (card.kind === 'keep') return draft.kind === card.kind && draft.choice === 'change' ? 'change' : 'keep';
   return null;
 }
 
-/** The choices keys 1, 2, … pick, in the order shown. */
+/** The choices keys 1, 2, … pick, in the order shown. A conflict card also
+ * lets the owner say how the plan should change, unlike an options card;
+ * "Leave the plan as it is" stays the last choice shown. */
 export function choicesOf(card: PlanCardJson): readonly string[] {
   if (card.kind === 'options') return card.options.map((option) => option.id);
+  if (card.kind === 'conflict') {
+    const others = card.options.filter((option) => option.id !== 'leave').map((option) => option.id);
+    const leave = card.options.find((option) => option.id === 'leave');
+    return leave === undefined ? [...others, 'change'] : [...others, 'change', leave.id];
+  }
   if (card.kind === 'keep') return ['keep', 'change'];
   return [];
 }
@@ -407,6 +439,15 @@ export function pendingAnswer(state: PlanDeckState): PendingAnswer {
     const optionId = selectedChoice(question, draft);
     if (optionId === null) return { ok: false, problem: 'Choose one of the options first.' };
     return { ok: true, answer: { kind: 'option', optionId }, note };
+  }
+  if (card.kind === 'conflict') {
+    const choice = selectedChoice(question, draft);
+    if (choice === 'change') {
+      if (words === '') return { ok: false, problem: 'Say how the plan should change, in your own words.' };
+      return { ok: true, answer: { kind: 'change', text: words }, note };
+    }
+    if (choice === null) return { ok: false, problem: 'Choose one of the options first.' };
+    return { ok: true, answer: { kind: 'option', optionId: choice }, note };
   }
   if (card.kind === 'keep') {
     if (selectedChoice(question, draft) === 'keep') return { ok: true, answer: { kind: 'keep' }, note };
@@ -724,7 +765,11 @@ export function deckKeyCommand(state: PlanDeckState, key: string): DeckCommand |
   }
   if (key === 'Enter') return { kind: 'lock' };
   if (lower === 'c') return { kind: 'box' };
-  if (lower === 'm') return { kind: 'your-call' };
+  if (lower === 'm') {
+    // A fallback conflict card has no pick to leave to Margo; M does nothing.
+    if (screen.question.card.kind === 'conflict' && screen.question.card.recommendedOption === null) return null;
+    return { kind: 'your-call' };
+  }
   return null;
 }
 

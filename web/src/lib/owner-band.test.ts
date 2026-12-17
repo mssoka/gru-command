@@ -4,6 +4,7 @@ import {
   LESSONS_PROPOSAL_CONSEQUENCE,
   OWNER_WINDOW_SIZE,
   PLAN_BUILD_ROW_CONSEQUENCE,
+  PLAN_CONFLICT_ROW_CONSEQUENCE,
   PLAN_ROW_CONSEQUENCE,
   decidedOptionLabel,
   isDestructiveAsk,
@@ -483,6 +484,33 @@ describe('FOR YOU plan rows (#693 phase 2)', () => {
     // A plan id is put in the address as one segment.
     expect(ownerPlanRows([plan('a b/c', { openQuestions: 2, oldestWaitingAt: '2026-09-28T00:03:00.000Z' })])[0]?.href).toBe('/plan/a%20b%2Fc?deck=1');
     expect(PLAN_ROW_CONSEQUENCE).toBe('Planning carries on with Margo\'s picks. The build plan waits for your answers.');
+  });
+
+  it('raises one row per open conflict card, linking to the card, and a conflict version ready names the heist', () => {
+    const conflict = {
+      key: 'conflict-requirement-r3-abc', part: 'requirement-R3', label: 'R3', askedAt: '2026-09-28T00:06:00.000Z',
+    };
+    const waited = plan('plan-pantry', {
+      name: 'Pantry Pal', shape: 'agreed', blueprintRevision: 3, updatedAt: '2026-09-28T00:06:00.000Z',
+      conflicts: [conflict, { ...conflict, key: 'conflict-requirement-r4-def', part: 'requirement-R4', label: 'R4', askedAt: '2026-09-28T00:07:00.000Z' }],
+    });
+    const rows = ownerPlanRows([waited]);
+    expect(rows.map((row) => [row.reason, row.headline, row.href, row.actionId])).toEqual([
+      ['conflict', 'Pantry Pal: the plan and the code disagree about R3', '/plan/plan-pantry?card=conflict-requirement-r3-abc', 'owner-plan-conflict:plan-pantry:conflict-requirement-r3-abc'],
+      ['conflict', 'Pantry Pal: the plan and the code disagree about R4', '/plan/plan-pantry?card=conflict-requirement-r4-def', 'owner-plan-conflict:plan-pantry:conflict-requirement-r4-def'],
+    ]);
+    expect(rows.map((row) => (row.kind === 'plan' ? row.conflictLabel : null))).toEqual(['R3', 'R4']);
+    expect(ownerAttention(rows)).toBe('question');
+    expect(PLAN_CONFLICT_ROW_CONSEQUENCE).toBe('The heist is held until you decide it on the Plan page. The rest of the build goes on.');
+    // A version written from the conflict answer names the version and the heist's change.
+    const summary = { total: 5, merged: 1, ready: 0, failed: 0, held: 1, started: true, unreadable: false, approvable: true };
+    const changed = plan('plan-pantry', {
+      name: 'Pantry Pal', shape: 'agreed', blueprintRevision: 4, updatedAt: '2026-09-28T00:10:00.000Z', build: summary,
+      conflictChange: { revision: 4, key: 'conflict-requirement-r3-abc', heistKey: 'shared-list', heistTitle: 'Shared list' },
+    });
+    expect(ownerPlanRows([changed])[0]).toMatchObject({
+      reason: 'build', headline: 'Version 4 is ready: approve Shared list\'s change', href: '/plan/plan-pantry',
+    });
   });
 
   it('raises a row only when the one shared answer says there is something to approve (approvable), agreed, no card waiting and a readable build', () => {

@@ -103,6 +103,10 @@ export interface PlanDeckOptions {
   /** Ask Research about this waiting card: the page puts the question
    * before the owner and sends only words they pressed for. */
   onResearch?(question: PlanQuestionJson): void;
+  /** Links a conflict card shows to the part it is about, in its place on
+   * the Plan page (#693 phase 6): a requirement on the Blueprint, a step in
+   * How it works. The page decides which parts of the plan have a place. */
+  partLinks?(part: string): readonly { readonly label: string; readonly open: () => void }[];
   onClose(): void;
 }
 
@@ -203,6 +207,7 @@ class PlanDeck implements PlanDeckHandle {
   private readonly dots = el('div', 'plan-deck__dots');
   private readonly stage = el('div', 'plan-deck__stage');
   private readonly live = el('p', 'plan-deck__live');
+  private readonly keys = el('p', 'plan-deck__keys');
   private readonly timers = new Set<ReturnType<typeof setTimeout>>();
   private parts: CardParts | null = null;
   private shownId = '';
@@ -235,11 +240,12 @@ class PlanDeck implements PlanDeckHandle {
     const heading = el('div', 'plan-deck__heading');
     heading.append(this.title, this.dots);
     top.append(heading, close);
-    const keys = el('p', 'plan-deck__keys', 'Keys: number keys choose · Enter locks it in · C adds context or asks · M leaves it to ' + PLANNER_NAME);
-    this.host.append(top, this.stage, keys, this.live);
+    this.host.append(top, this.stage, this.keys, this.live);
     this.host.addEventListener('pointerdown', () => this.touch(), true);
+    this.host.addEventListener('keydown', (event) => this.onTab(event), true);
     this.host.addEventListener('keydown', (event) => this.onKey(event));
     root.append(this.host);
+    this.paintKeys();
     this.render(false);
   }
 
@@ -304,6 +310,49 @@ class PlanDeck implements PlanDeckHandle {
     this.live.textContent = text;
   }
 
+  /** The keys line names only the keys this card has: M does nothing on a
+   * fallback conflict card. */
+  private paintKeys(): void {
+    const screen = deckScreen(this.state);
+    const noCall = screen.kind === 'card' && screen.question.card.kind === 'conflict' && screen.question.card.recommendedOption === null;
+    this.keys.textContent = noCall
+      ? 'Keys: number keys choose · Enter locks it in · C adds context or asks'
+      : `Keys: number keys choose · Enter locks it in · C adds context or asks · M leaves it to ${PLANNER_NAME}`;
+  }
+
+  /** Keep Tab inside the deck: the page behind is inert, and focus lands
+   * nowhere outside the dialog. */
+  private onTab(event: KeyboardEvent): void {
+    if (this.destroyed || event.key !== 'Tab' || isComposing(event)) return;
+    const nodes = [...this.host.querySelectorAll<HTMLElement>('button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])')]
+      .filter((node) => !node.hidden && node.closest('[hidden]') === null && node.closest('[inert]') === null
+        && !node.hasAttribute('disabled') && node.tabIndex >= 0);
+    if (nodes.length === 0) {
+      event.preventDefault();
+      return;
+    }
+    const first = nodes[0]!;
+    const last = nodes[nodes.length - 1]!;
+    const active = document.activeElement;
+    if (!(active instanceof HTMLElement) || !this.host.contains(active)) {
+      event.preventDefault();
+      (event.shiftKey ? last : first).focus();
+      return;
+    }
+    if (!nodes.includes(active)) {
+      event.preventDefault();
+      (event.shiftKey ? last : first).focus();
+      return;
+    }
+    if (!event.shiftKey && active === last) {
+      event.preventDefault();
+      first.focus();
+    } else if (event.shiftKey && active === first) {
+      event.preventDefault();
+      last.focus();
+    }
+  }
+
   private blocked(): boolean {
     return this.destroyed || this.animating || this.state.busy !== null;
   }
@@ -324,6 +373,7 @@ class PlanDeck implements PlanDeckHandle {
     const field = hadFocus && sameCard ? active.dataset['deckField'] ?? null : null;
     this.shownId = screenId(screen);
     this.paintTop();
+    this.paintKeys();
     // More cards wait behind this one: their edges show under it.
     this.stage.classList.toggle('plan-deck__stage--stacked', screen.kind === 'card' && !screen.last);
     if (screen.kind === 'end') {
@@ -369,7 +419,7 @@ class PlanDeck implements PlanDeckHandle {
     card.tabIndex = -1;
     card.dataset['key'] = question.key;
     card.setAttribute('aria-labelledby', `${id}-place ${id}-q`);
-    card.setAttribute('aria-describedby', `${id}-context`);
+    const described: string[] = [`${id}-context`];
 
     const head = el('div', 'plan-deck__head');
     const place = el('span', 'lbl', mode === 'change' ? 'Changing your answer' : `Question ${screen.position} of ${screen.total}`);
@@ -400,9 +450,9 @@ class PlanDeck implements PlanDeckHandle {
           ? `${PLANNER_NAME} recorded your answer from the conversation: ${gone.says}.`
           : `This card was answered somewhere else: ${gone.says}.`;
       const line = el('p', 'plan-deck__gone', says);
-      card.append(line);
-      card.setAttribute('aria-describedby', `${id}-context ${id}-gone`);
       line.id = `${id}-gone`;
+      described.push(line.id);
+      card.append(line);
       const next = button('plan-deck__btn', 'Next card');
       next.addEventListener('click', () => this.next());
       actions.push(next);
@@ -423,6 +473,76 @@ class PlanDeck implements PlanDeckHandle {
             ? { picture: tile(`option:${question.key}:${option.id}`, option.pictures, option.label) }
             : {}),
         })), pictured));
+      } else if (content.kind === 'conflict') {
+        const conflict = content.conflict;
+        if (conflict !== undefined) {
+          if (conflict.turnedOut !== null && conflict.turnedOut !== '') {
+            const says = el('div', 'plan-deck__says');
+            says.id = `${id}-says`;
+            says.append(el('b', '', 'What is so: '), conflict.turnedOut);
+            described.push(says.id);
+            card.append(says);
+          }
+          const plan = el('blockquote', 'plan-deck__plan-says');
+          plan.id = `${id}-plan`;
+          plan.append(el('b', '', `The plan says: `), el('span', '', conflict.planSays));
+          described.push(plan.id);
+          card.append(plan);
+          const links = this.options.partLinks?.(conflict.part) ?? [];
+          if (links.length > 0) {
+            const row = el('div', 'plan-deck__part-links');
+            for (const link of links) {
+              const go = button('plan-deck__part-link', link.label);
+              go.addEventListener('click', () => link.open());
+              row.append(go);
+            }
+            card.append(row);
+          }
+          const ifNothing = el('p', 'plan-deck__if-nothing', `If nothing changes: ${conflict.ifNothing}`);
+          ifNothing.id = `${id}-if`;
+          described.push(ifNothing.id);
+          card.append(ifNothing);
+        }
+        if (content.recommendation !== null && content.recommendation !== '') {
+          const rec = this.recommends(content.recommendation);
+          rec.id = `${id}-rec`;
+          described.push(rec.id);
+          card.append(rec);
+        }
+        const tile = this.options.tile;
+        const pictured = tile !== undefined && content.options.some((option) => option.pictures !== undefined && option.pictures.length > 0);
+        const optionById = new Map(content.options.map((option) => [option.id, option]));
+        card.append(this.tileGroup(heading.id, tiles, choicesOf(content).map((choice, index) => {
+          if (choice === 'change') {
+            return { choice, label: 'Change the plan', detail: 'Say how the plan should change, in your own words.', pick: false, number: index + 1, glyph: '✍️' };
+          }
+          const option = optionById.get(choice)!;
+          return {
+            choice: option.id, label: option.label, detail: option.consequence,
+            pick: option.id === content.recommendedOption, number: index + 1,
+            ...(pictured && option.pictures !== undefined && option.pictures.length > 0
+              ? { picture: tile(`option:${question.key}:${option.id}`, option.pictures, option.label) }
+              : {}),
+          };
+        }), pictured));
+        if (conflict?.proof !== undefined) {
+          const proof = el('details', 'plan-deck__proof');
+          const summary = el('summary', '', conflict.proof.by === 'minion' ? `From ${conflict.proof.title}'s minion` : `From Gru, for ${conflict.proof.title}`);
+          const text = el('pre', 'plan-deck__proof-text', conflict.proof.text);
+          proof.append(summary, text);
+          card.append(proof);
+        }
+        wordsWrap = el('div', 'plan-deck__words');
+        const label = el('label', 'lbl', 'How should the plan change?');
+        const area = el('textarea', 'plan-deck__field');
+        area.id = `${id}-words`;
+        label.htmlFor = area.id;
+        area.rows = 2;
+        area.maxLength = PLAN_ANSWER_TEXT_MAX_CHARS;
+        area.placeholder = 'In your own words';
+        wordsWrap.append(label, area);
+        card.append(wordsWrap);
+        words = area;
       } else if (content.kind === 'keep') {
         const assumed = el('div', 'plan-deck__says');
         assumed.append(el('b', '', `${PLANNER_NAME} assumed: `), content.keep ?? '');
@@ -467,9 +587,12 @@ class PlanDeck implements PlanDeckHandle {
       }
       const lock = button('plan-deck__btn plan-deck__btn--lock', 'Lock it in');
       lock.addEventListener('click', () => void this.lock());
-      const call = button('plan-deck__btn plan-deck__btn--quiet', `Your call, ${PLANNER_NAME}`);
-      call.addEventListener('click', () => void this.yourCall());
-      actions.push(lock, call);
+      actions.push(lock);
+      if (content.kind !== 'conflict' || content.recommendedOption !== null) {
+        const call = button('plan-deck__btn plan-deck__btn--quiet', `Your call, ${PLANNER_NAME}`);
+        call.addEventListener('click', () => void this.yourCall());
+        actions.push(call);
+      }
       if (mode === 'change') {
         const keep = button('plan-deck__btn plan-deck__btn--quiet', 'Keep my answer');
         keep.addEventListener('click', () => this.keepAnswer());
@@ -492,7 +615,6 @@ class PlanDeck implements PlanDeckHandle {
     card.append(notice);
     const isNote = gone === null && boxIsNote(content);
     const talk = this.talkBox(id, isNote, draftFor(this.state, question).note);
-    card.append(talk.wrap);
     const toggle = button('plan-deck__btn plan-deck__btn--quiet plan-deck__toggle', isNote ? 'Add context or ask' : `Ask ${PLANNER_NAME}`, '💬');
     toggle.setAttribute('aria-controls', talk.wrap.id);
     toggle.addEventListener('click', () => {
@@ -507,8 +629,10 @@ class PlanDeck implements PlanDeckHandle {
     actions.push(toggle);
     const row = el('div', 'plan-deck__acts');
     row.append(...actions);
-    card.append(row);
-    const describedBy = card.getAttribute('aria-describedby') ?? `${id}-context`;
+    // The actions stay put when the talk box opens: it grows under them.
+    card.append(row, talk.wrap);
+    const describedBy = described.join(' ');
+    card.setAttribute('aria-describedby', describedBy);
     return { card, tiles, words, wordsWrap, notice, describedBy, talk: talk.wrap, box: talk.box, toggle, isNote, actions: [...actions, talk.ask] };
   }
 
