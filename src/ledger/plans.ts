@@ -399,6 +399,12 @@ export interface PlanCard {
   readonly pictures?: readonly string[];
 }
 
+/** A heist named by key and title on a conflict card's facts. */
+export interface PlanConflictHeistRef {
+  readonly key: string;
+  readonly title: string;
+}
+
 /** What a conflict card stands on. GC writes all but the planner's two. */
 export interface PlanConflictFacts {
   /** The part of the plan, by its id in the heist's briefing. */
@@ -417,6 +423,12 @@ export interface PlanConflictFacts {
    * null until she read the report. When false, "Leave the plan as it is"
    * is never her pick. */
   readonly buildable: boolean | null;
+  /** The heists that ran into this conflict, oldest report first (one entry
+   * per heist). Absent on cards written before joins were recorded. */
+  readonly ranInto?: readonly PlanConflictHeistRef[];
+  /** Every heist whose slice of the plan holds the part (the heists a
+   * conflict about it holds). Absent on cards written before. */
+  readonly holds?: readonly PlanConflictHeistRef[];
 }
 
 /** The option GC adds to every conflict card, in fixed words. */

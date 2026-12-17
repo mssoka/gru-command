@@ -416,8 +416,10 @@ A plan has a name, a status and an optional repository.
   a project that has no repository yet.
 - `status` is `planning` or `archived`. Archiving closes a plan for good:
   every later change to it is refused with `plan_archived`, and its
-  unanswered cards stay as they were. Archiving an archived plan again
-  changes nothing.
+  unanswered cards stay as they were. Archiving also releases conflict
+  holds on its heists: holds are cleared, plan-conflict obligations
+  cancelled, and blocked held jobs binned. Archiving an archived plan
+  again changes nothing.
 - Ids are assigned by GC (`plan-` and twelve hex characters).
 - `GET /api/plans` lists every plan, the most recently changed first. A
   change is a new Blueprint revision, a card asked, reworded, answered,
@@ -1821,21 +1823,25 @@ name:
 **One card per contradiction.** The same part and the same words are one
 conflict, whichever heist runs into it. The first report puts a card of
 kind `conflict` in the plan's deck; a later one joins it. The same report
-again is the one recorded (`200`, `again: true`).
+again is the one recorded (`200`, `again: true`); on a conflict the owner
+already decided the reply carries `decision` (what the answer says, their
+note, whether it leaves the plan) and the route's message quotes both.
 
 - **Conflict cards are counted apart.** At most four are open at once,
   outside the deck's eight, so a conflict never waits behind parked
   questions and never fills the planner's deck. A fifth waits, in the order
-  reported, and takes the place the next answer leaves. The answer says
-  which: `state` is `carded`, `waiting`, `decided`, or `answered` when
-  Margo found the plan answers it (then `planAnswer` holds her quote and
-  what to build, and the reply says so).
+  reported, and takes the place the next answer leaves. A waiting
+  conflict has no card yet, so it is not in FOR YOU or the deck until it
+  takes a place. The answer says which: `state` is `carded`, `waiting`,
+  `decided`, or `answered` when Margo found the plan answers it (then
+  `planAnswer` holds her quote and what to build, and the reply says so).
 - **Three reports per heist** for one approval of it, its minion's and
   Gru's together: a heist that disagrees with its plan in more places stops
   its work, and the owner talks the plan over with Margo (`409
   plan_conflict_limit`).
-- **Decided once.** A report on a conflict the owner answered is refused
-  with the answer (`409 plan_conflict_decided`).
+- **Decided once.** The same report again is `decided` with `decision`;
+  different words on a conflict the owner answered are refused with the
+  answer and note (`409 plan_conflict_decided`).
 
 **The card** is GC's, from the facts alone: "The plan and the work disagree
 about R3", that the heist's minion found it (or Gru, for that heist), and
@@ -1849,7 +1855,10 @@ should change. Its `conflict` field holds the facts:
   `planSays`;
 - `ifNothing`;
 - `turnedOut` and `buildable`: Margo's words and judgement, null until she
-  reads it.
+  reads it;
+- `ranInto` and `holds`: the heists whose reports joined this conflict and
+  the heists whose slice holds the part, `{key, title}` each. A join
+  updates the card's words ("2 heists ran into this.") and its facts.
 
 A card's JSON is stored as written, so a field a later phase adds (the
 pictures of phase 5) needs no change to storage.
@@ -1904,11 +1913,12 @@ the heists whose slice holds the part it is about (`conflictPartHeists` in
 `src/plans/build-plan.ts`): a requirement holds the heists that build it, a
 step or an answer holds the heists its requirements name, a heist holds
 itself, and How it is built or an answer no step names holds all of them.
-Other heists go on and may be approved while the card waits. The card
-shows the part in its place on the Plan page: a link to the requirement on
-the Blueprint and, when the step is in How it works, to it there too.
-FOR YOU gets one row per open conflict card, linking to it: "Pantry Pal:
-the plan and the code disagree about R3".
+A dropped requirement holds none through its step or its assumption. Other
+heists go on and may be approved while the card waits. The card shows the
+part in its place on the Plan page: a link to the requirement on the
+Blueprint and, when the step is in How it works, to it there too. FOR YOU
+gets one row per open conflict card, linking to it: "Pantry Pal: the plan
+and the code disagree about R3".
 
 When the minion's turn ends after it reported a conflict, GC holds the
 job rather than offer it for review (Perkins would not pass a slice with
@@ -1916,10 +1926,14 @@ the disputed part missing): the job is blocked with a `plan-conflict`
 obligation owed to the owner, not an `unknown` one owed to Gru, and its
 pipeline entry carries the hold. The heist reads "Held by you: the plan
 and the code disagree about R3: decide on the Plan page"; heists that wait
-on it say waiting on it (blocked now) in PIPELINE. The held job's
-worktree is kept, since the sweep releases only terminal lanes. No
-process stays open and no quota is spent while the owner is away; the
-rest of the build goes on.
+on it say waiting on it (blocked now) in PIPELINE. A conflict still
+waiting for a place holds its job with GC's words ("the conflict about R3
+waits for a place among the conflicts the owner is shown"), not "decide on
+the Plan page". The held job's worktree is kept, since the sweep releases
+only terminal lanes. No process stays open and no quota is spent while
+the owner is away; the rest of the build goes on. Archiving the plan
+releases every conflict hold on its heists: the hold is cleared, the
+plan-conflict obligation is cancelled, and a blocked held job is binned.
 
 **"Leave the plan as it is".** That answer writes no new version and asks
 for no approval. The held minion resumes in its worktree with one
@@ -1927,7 +1941,8 @@ directive in GC's words ("The owner keeps the plan as it is: build R3 as
 the plan says."), followed by Margo's reason quoted and the owner's note
 (for this work only). The option says this up front: "If it can't be
 built as written, Shared list stops and is not merged." A conflict is
-asked once: a new report on the same key for that job and version is
+asked once: the same report again returns `state: "decided"` with
+`decision`, and a new report on the same key for that job and version is
 refused with `plan_conflict_decided`, carrying the owner's answer and
 note. If it truly can't be built as the plan says, the minion says so and
 Perkins blocks the merge.
@@ -1951,6 +1966,14 @@ its `planChanges(base, new)` lines go to the running job as an amendment
 approved `{by: "owner", reference: <approval id>}`), a
 `plan.build-amended` event records the new identity so the heist reads
 `handed-over`, and a directive turn resumes the minion in its worktree.
+The amendment is the same whether the owner approves while the minion is
+still working or after its turn ended: approving first records the
+amendment, and the turn end then leaves the job running with no hold to
+wait on. A report after the amendment is checked against the amended
+version's words and slice, and records that revision. Once the raising
+heist's new identity is this version's, FOR YOU stops naming the version
+even if another heist's change is still unapproved. A restart resumes an
+approved amendment from `plan.build-amended` without a live event.
 Events: `plan.conflict-reported`, `-joined`, `-decided`, `-answered`,
 `-held`, `-resumed`, and `plan.build-amended`; no migration.
 

@@ -27,6 +27,9 @@ export interface PlanConflictOutcome {
   readonly state: 'carded' | 'waiting' | 'decided' | 'answered';
   /** Margo's answer from the plan, when `state` is `answered`. */
   readonly planAnswer: Pick<PlanConflictAnswer, 'part' | 'quote' | 'words'> | null;
+  /** The owner's decision, when `state` is `decided`: what they chose, their
+   * note, and whether they kept the plan as it is. */
+  readonly decision: { readonly says: string; readonly note: string | null; readonly leave: boolean } | null;
   /** Reports this heist may still make for this approval of it. */
   readonly reportsLeft: number;
   /** True when this same report was recorded before. */
@@ -248,20 +251,24 @@ export function partLabel(snapshot: Pick<Snapshot, 'id' | 'raw'>): string {
 /** Every text a part carries, as its briefing gave it: a step's title, sub
  * and what; an answer's question, answer and note; a heist's goal, verify
  * and reasons. A quote must lie within one of them. */
-export function partTexts(snapshot: Pick<Snapshot, 'raw' | 'text'>): readonly string[] {
-  const out: string[] = [snapshot.text];
-  const walk = (value: unknown): void => {
-    if (typeof value === 'string') out.push(value);
-    else if (Array.isArray(value)) value.forEach(walk);
-    else if (typeof value === 'object' && value !== null) Object.values(value).forEach(walk);
-  };
-  walk(JSON.parse(snapshot.raw) as unknown);
-  return out;
+export function partTexts(snapshot: Pick<Snapshot, 'id' | 'raw' | 'text'>): readonly string[] {
+  const raw = JSON.parse(snapshot.raw) as unknown;
+  const record = typeof raw === 'object' && raw !== null && !Array.isArray(raw) ? raw as Record<string, unknown> : {};
+  const strings = (...keys: readonly string[]): string[] => keys.flatMap((key) => (typeof record[key] === 'string' ? [record[key] as string] : []));
+  const out = ((): string[] => {
+    if (snapshot.id.startsWith('requirement-')) return strings('text');
+    if (snapshot.id.startsWith('step-')) return strings('title', 'sub', 'what');
+    if (snapshot.id.startsWith('decision-')) return strings('question', 'answer', 'note');
+    if (snapshot.id.startsWith('assumption-')) return strings('says');
+    if (snapshot.id.startsWith('heist-')) return strings('title', 'goal', 'verify', 'because');
+    return [snapshot.text];
+  })();
+  return out.filter((text) => text.trim() !== '');
 }
 
 /** Whether `says` is a verbatim run of the part's words, line breaks and
  * runs of spaces aside. */
-export function partSays(snapshot: Pick<Snapshot, 'raw' | 'text'>, says: string): boolean {
+export function partSays(snapshot: Pick<Snapshot, 'id' | 'raw' | 'text'>, says: string): boolean {
   const quote = quoteWords(says);
   return quote !== '' && partTexts(snapshot).some((text) => quoteWords(text).includes(quote));
 }

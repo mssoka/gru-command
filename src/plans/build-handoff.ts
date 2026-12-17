@@ -116,7 +116,7 @@ export class BuildHandoffError extends Error {
 export interface BuildHandoffOptions {
   readonly ledger: Pick<LedgerApi,
     | 'getPlanView' | 'getPlanBlueprint' | 'planBuildSource' | 'recordPlanBuildApproval' | 'listPlanBuildApprovals' | 'planBuildState' | 'recordPlanNotice'
-    | 'listApprovedIntakeReviews' | 'getJob' | 'planConflictHeld' | 'heldPlanConflictKey' | 'addJobAmendment' | 'effectiveContract' | 'recordPlanBuildAmended'>;
+    | 'listApprovedIntakeReviews' | 'getJob' | 'planConflictHeld' | 'heldPlanConflictKey' | 'planConflictRaisers' | 'addJobAmendment' | 'effectiveContract' | 'recordPlanBuildAmended'>;
   readonly intake: Pick<IntakeService, 'previewPlan' | 'workflow'>;
   readonly approval: Pick<IntakeApprovalService, 'preparePlan' | 'commitPlan'>;
   readonly pipeline: Pick<PipelineService, 'entry' | 'cancel' | 'assess' | 'atomically'>;
@@ -424,7 +424,7 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
 
   /** Each heist of the build plan against what was handed over: the view's
    * heists, which the rules read too. */
-  function heistsOf(state: BuildState, build: BuildPlan, identities: ReadonlyMap<string, string>, changes: ReadonlyMap<string, readonly BuildHeistChange[]> = new Map()): readonly BuildHeistView[] {
+  function heistsOf(state: BuildState, build: BuildPlan, identities: ReadonlyMap<string, string>, changes: ReadonlyMap<string, readonly BuildHeistChange[]> = new Map(), raising: ReadonlySet<string> = new Set()): readonly BuildHeistView[] {
     return build.heists.map((heist): BuildHeistView => {
       const current = state.current.get(heist.key);
       const base = baseOf(state, heist.key);
@@ -435,9 +435,15 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
         base: base === undefined ? null : { id: base.entryId, job: jobOf(base) },
         changes: changes.get(heist.key) ?? [],
         moves: movesOf(state, heist.key),
-        ...((handover === 'started' || handover === 'changed') && base !== undefined && ledger.planConflictHeld(base.entryId) ? { amend: true as const } : {}),
+        ...((handover === 'started' || handover === 'changed') && base !== undefined && raising.has(heist.key) ? { amend: true as const } : {}),
       };
     });
+  }
+
+  /** The heists whose newest version is drawn from an answered conflict
+   * card, whether their job is still working or already held. */
+  function raisingKeys(planId: string): ReadonlySet<string> {
+    return new Set(ledger.planConflictRaisers(planId).map((raiser) => raiser.heistKey));
   }
 
   /** The dropped heists that started, with the live started work a take-out
@@ -550,7 +556,7 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
   /** The rules' facts of a plan's build now, read from what its view says
    * (`buildFactsOf`), as the page reads them. */
   function factsOf(planId: string, state: BuildState, build: BuildPlan, identities: ReadonlyMap<string, string>, holds: readonly BuildHold[], limits: readonly BuildLimit[]): BuildFacts {
-    const read: BuildViewFacts = { heists: heistsOf(state, build, identities), dropped: droppedOf(state, build), holds, limits, approvals: ledger.listPlanBuildApprovals(planId) };
+    const read: BuildViewFacts = { heists: heistsOf(state, build, identities, new Map(), raisingKeys(planId)), dropped: droppedOf(state, build), holds, limits, approvals: ledger.listPlanBuildApprovals(planId) };
     return buildFactsOf(build, read, true);
   }
 
@@ -655,7 +661,7 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
     const state = stateOf(planId);
     return {
       ...base, limits: approvalLimits(source, measureOf(planId), limitContext(planId, state, doc.build)),
-      heists: heistsOf(state, doc.build, identities, changesOf(planId, state, source, doc.build, identities)),
+      heists: heistsOf(state, doc.build, identities, changesOf(planId, state, source, doc.build, identities), raisingKeys(planId)),
       dropped: droppedOf(state, doc.build, sameWorkOf(planId, state, doc.build)),
       blueprintFile: { path, current: handoverOf(state, identities, BLUEPRINT_FILE_HEIST) === 'handed-over' },
     };
@@ -823,14 +829,16 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
     // (#693 phase 6): its change goes to the held job as an amendment, and a
     // directive resumes it. A follow-up would wait on its own blocked base.
     const amended = new Map<string, { readonly base: Handed; readonly reportKey: string; readonly identity: string; readonly body: string }>();
+    const raisers = ledger.planConflictRaisers(planId);
     for (const key of planned.ticked) {
       if (key === BLUEPRINT_FILE_HEIST || takenOutKey(key) !== null) continue;
       const base = baseOf(state, key);
-      if (base === undefined || !ledger.planConflictHeld(base.entryId)) continue;
+      if (base === undefined) continue;
       const now = handover(key);
       if (now !== 'started' && now !== 'changed') continue;
-      const reportKey = ledger.heldPlanConflictKey(base.entryId);
-      if (reportKey === null) continue;
+      const raiser = raisers.find((candidate) => candidate.heistKey === key && (candidate.jobId === base.entryId || candidate.heistKey === key));
+      if (raiser === undefined) continue;
+      const reportKey = raiser.conflictKey;
       const card = view.questions.find((question) => question.key === reportKey);
       if (card === undefined || card.status !== 'answered' || card.answer === null || conflictLeftAsIs(card.card, card.answer)) continue;
       const identity = identities.get(key);

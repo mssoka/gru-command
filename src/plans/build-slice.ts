@@ -410,6 +410,20 @@ function sliceOf(proposal: Pick<Proposal, 'snapshots'>, heistId: string): { read
   return { slice: { ...slice }, used: [...used] };
 }
 
+/** The parts one heist's slice holds in a version: each part's id and the
+ * sha256 of the bytes the minion gets. Null when the version has no such
+ * heist. Pure. */
+export function planHeistPartHashes(source: PlanBuildSource, heistKey: string): ReadonlyMap<string, string> | null {
+  const capture = planBuildCapture(source);
+  let used: readonly Snapshot[];
+  try {
+    used = sliceOf({ snapshots: capture.snapshots }, heistKey).used;
+  } catch {
+    return null;
+  }
+  return new Map(used.map((snapshot) => [snapshot.id, snapshot.sha256]));
+}
+
 /** What makes two hand-overs of a heist the same: the heist and its slice
  * of the plan, without the version number, GC's policy, and how it was
  * handed over (a follow-up of a version built before is the same heist and

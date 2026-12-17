@@ -357,16 +357,14 @@ export function conflictPartHeists(doc: BlueprintDocument, part: string): readon
   if (part.startsWith('decision-')) {
     const key = part.slice('decision-'.length);
     const resting = steps.filter((step) => step.decidedBy.includes(key) || step.unsure === key);
-    if (resting.length === 0) return all;
     const held = byRequirements([...new Set(resting.flatMap((step) => step.requirements))]);
-    return resting.some((step) => step.requirements.length === 0) || held.length === 0 ? all : held;
+    return resting.length === 0 || resting.some((step) => step.requirements.length === 0) ? all : held;
   }
   if (part.startsWith('assumption-')) {
     const key = part.slice('assumption-'.length);
     const resting = steps.filter((step) => step.decidedBy.includes(key));
-    if (resting.length === 0) return all;
     const held = byRequirements([...new Set(resting.flatMap((step) => step.requirements))]);
-    return resting.some((step) => step.requirements.length === 0) || held.length === 0 ? all : held;
+    return resting.length === 0 || resting.some((step) => step.requirements.length === 0) ? all : held;
   }
   return all;
 }

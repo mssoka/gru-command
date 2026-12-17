@@ -17,6 +17,7 @@ import { createPlanServer, planConflictWords } from '../src/plans/server.js';
 import {
   jobPlanSlice,
   parsePlanConflictReport,
+  partSays,
   planConflictKey,
   PLAN_CONFLICT_OPEN_MAX,
   PLAN_CONFLICT_REPORTS_PER_JOB,
@@ -119,6 +120,25 @@ describe('plan conflicts: the report', () => {
     expect(ledger.listPlanConflictReports(ledger.listPlans()[0]!.id)).toEqual([]);
   });
 
+  it('accepts only the plan\'s visible words in a part, never the identifiers its capture carries', () => {
+    const { ledger, planId } = pantry(['quick-add']);
+    const capture = planBuildCapture(ledger.planBuildSource(planId, 1));
+    const requirement = capture.snapshots.find((snapshot) => snapshot.id === 'requirement-R3')!;
+    const step = capture.snapshots.find((snapshot) => snapshot.id === 'step-add')!;
+    const heist = capture.snapshots.find((snapshot) => snapshot.id === 'heist-quick-add')!;
+    for (const meta of ['R3', 'requirement', 'requirement-R3', 'step', 'step-add', 'quick-add', 'barcode-scanning']) {
+      expect(partSays(requirement, meta), `requirement ${meta}`).toBe(false);
+      expect(partSays(step, meta), `step ${meta}`).toBe(false);
+      expect(partSays(heist, meta), `heist ${meta}`).toBe(false);
+    }
+    // "add" is the step's own word ("You add oat milk"), not its capture id.
+    expect(partSays(step, 'You add oat milk')).toBe(true);
+    expect(partSays(requirement, 'Adding something takes one scan or a few typed letters.')).toBe(true);
+    expect(partSays(step, 'You signed in once with an emailed link, so there is no password.')).toBe(true);
+    expect(partSays(step, 'You add oat milk')).toBe(true);
+    expect(partSays(heist, 'Quick add')).toBe(true);
+  });
+
   it('matches the quote as the owner reads it, wherever the part keeps it: a step\'s words beyond its title, line breaks aside', () => {
     const { ledger, planId } = pantry(['quick-add']);
     const outcome = ledger.reportPlanConflict({
@@ -149,21 +169,33 @@ describe('plan conflicts: one card per contradiction', () => {
         part: 'requirement-R3', label: 'R3', revision: 1, planSays: 'R3: Adding something takes one scan or a few typed letters.',
         ifNothing: 'Quick add stays stopped at this point, and the heists that wait on it wait. The rest of the build goes on.',
         turnedOut: null, buildable: null,
+        ranInto: [{ key: 'quick-add', title: 'Quick add' }],
+        holds: [{ key: 'barcode-scanning', title: 'Barcode scanning' }, { key: 'quick-add', title: 'Quick add' }],
       },
     });
     expect(JSON.stringify(card.card)).not.toContain('qr-only-reader');
   });
 
   it('joins a second report of the same words to the open card, from another heist or the same one, and records the same report once', () => {
-    const { ledger, planId } = pantry(['quick-add', 'shared-list']);
+    const { ledger, planId } = pantry(['quick-add', 'barcode-scanning', 'shared-list']);
     const first = ledger.reportPlanConflict({ jobId: 'job-quick-add', by: 'minion', body: REPORT });
     expect(ledger.reportPlanConflict({ jobId: 'job-quick-add', by: 'minion', body: REPORT })).toEqual({ ...first, again: true });
     // Gru files the same contradiction for the same heist, from its last words.
     const gru = ledger.reportPlanConflict({ jobId: 'job-quick-add', by: 'gru', body: { ...REPORT, says: 'Adding something takes\none scan or a few typed letters.' } });
     expect(gru).toMatchObject({ key: first.key, state: 'carded', again: false, reportsLeft: PLAN_CONFLICT_REPORTS_PER_JOB - 2 });
+    // Another heist runs into the same contradiction: the card says how many,
+    // and its facts name the heists that ran into it and whose slice holds R3.
+    const joined = ledger.reportPlanConflict({ jobId: 'job-barcode-scanning', by: 'minion', body: REPORT });
+    expect(joined).toMatchObject({ key: first.key, state: 'carded', again: false });
+    const card = ledger.getPlanView(planId).questions.find((question) => question.key === first.key)!;
+    expect(card.card.conflict).toMatchObject({
+      ranInto: [{ key: 'quick-add', title: 'Quick add' }, { key: 'barcode-scanning', title: 'Barcode scanning' }],
+      holds: [{ key: 'barcode-scanning', title: 'Barcode scanning' }, { key: 'quick-add', title: 'Quick add' }],
+    });
+    expect(card.card.context).toContain('2 heists ran into this.');
     const conflicts = ledger.listPlanConflicts(planId);
     expect(conflicts).toHaveLength(1);
-    expect(conflicts[0]!.conflict.reports.map((report) => [report.jobId, report.by])).toEqual([['job-quick-add', 'minion'], ['job-quick-add', 'gru']]);
+    expect(conflicts[0]!.conflict.reports.map((report) => [report.jobId, report.by])).toEqual([['job-quick-add', 'minion'], ['job-quick-add', 'gru'], ['job-barcode-scanning', 'minion']]);
     expect(ledger.getPlanView(planId).questions.filter((question) => question.card.kind === 'conflict')).toHaveLength(1);
   });
 
@@ -200,9 +232,11 @@ describe('plan conflicts: one card per contradiction', () => {
     };
     const first = report('Adding something takes one scan') as ReturnType<LedgerApi['reportPlanConflict']>;
     report('a few typed letters');
-    ledger.answerPlanQuestion(planId, first.key, { answer: { kind: 'option', optionId: 'leave' }, cardRevision: 1 });
-    // The same report again is the one recorded; new words about it are refused.
-    expect(report('Adding something takes one scan')).toMatchObject({ key: first.key, state: 'decided', again: true });
+    ledger.answerPlanQuestion(planId, first.key, { answer: { kind: 'option', optionId: 'leave' }, cardRevision: 1, note: 'Keep it simple.' });
+    // The same report again is the one recorded, and carries the owner's decision.
+    const again = report('Adding something takes one scan') as ReturnType<LedgerApi['reportPlanConflict']>;
+    expect(again).toMatchObject({ key: first.key, state: 'decided', again: true, decision: { says: 'Leave the plan as it is', note: 'Keep it simple.', leave: true } });
+    expect(planConflictWords(again)).toBe('The owner decided this conflict already: Leave the plan as it is. Their note, for this work only: Keep it simple. Build from that decision.');
     expect(refusal(() => ledger.reportPlanConflict({ jobId: 'job-quick-add', by: 'minion', body: { ...REPORT, says: 'Adding something takes one scan', instead: 'Still only QR codes.' } }))).toBe('plan_conflict_decided');
     const decided = (() => {
       try {
@@ -213,7 +247,7 @@ describe('plan conflicts: one card per contradiction', () => {
       }
     })();
     expect(decided).toBe(
-      'plan_conflict_decided: the owner decided this conflict already: Leave the plan as it is. Build from that decision');
+      'plan_conflict_decided: the owner decided this conflict already: Leave the plan as it is. Their note, for this work only: Keep it simple. Build from that decision');
     // Gru's reports for the heist count toward its three.
     ledger.reportPlanConflict({ jobId: 'job-quick-add', by: 'gru', body: { ...REPORT, says: 'one scan or a few typed letters' } });
     expect(report('takes one scan or a few')).toBe(

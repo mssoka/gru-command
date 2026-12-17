@@ -146,7 +146,13 @@ export function planConflictWords(outcome: PlanConflictOutcome): string {
   const last = outcome.reportsLeft === 0
     ? ' That was this heist\'s last report for this approval: if more of the plan can\'t be built, stop its work and end your turn saying so; the owner talks the plan over with Margo.'
     : '';
-  if (outcome.state === 'decided') return 'The owner decided this conflict already: build from their decision.';
+  if (outcome.state === 'decided') {
+    const decision = outcome.decision;
+    if (decision !== null) {
+      return `The owner decided this conflict already: ${decision.says}.${decision.note === null ? '' : ` Their note, for this work only: ${decision.note}`} Build from that decision.`;
+    }
+    return 'The owner decided this conflict already: build from their decision.';
+  }
   if (outcome.state === 'answered' && outcome.planAnswer !== null) {
     return `Margo found that the plan answers this: "${outcome.planAnswer.quote}" (${outcome.planAnswer.part}). ${outcome.planAnswer.words}`;
   }
