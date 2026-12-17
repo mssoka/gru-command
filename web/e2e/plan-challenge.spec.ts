@@ -411,6 +411,24 @@ test('the reading card holds the pile\'s place from Start, the first finding tak
   const box = (await target.boundingBox())!;
   const point = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
   expect(await mineAt(page, point)).toBe(true);
+  // A press on the new card at once (r2b: a click meant for what was there)
+  // counts for nothing. The press is made by an observer the instant the card
+  // enters the page, so a slow CI runner cannot let the 600 ms hold run out
+  // between the assertion and the click.
+  await page.evaluate(() => {
+    const w = window as unknown as { __firstPress?: { aria: string | null; finding: string | null } };
+    const root = document.querySelector('#plan-challenge');
+    if (root === null) throw new Error('no challenge root');
+    const observer = new MutationObserver(() => {
+      const card = root.querySelector<HTMLElement>('.plan-challenge__pile .plan-challenge__card[data-finding="F1"]:not([data-gone])');
+      const send = card?.querySelector<HTMLButtonElement>('.plan-challenge__send');
+      if (card == null || send == null) return;
+      w.__firstPress = { aria: send.getAttribute('aria-disabled'), finding: card.dataset['finding'] ?? null };
+      observer.disconnect();
+      send.click();
+    });
+    observer.observe(root, { childList: true, subtree: true });
+  });
   await control(page, '/__plan-challenge-step');
   await expect(pile.locator('.plan-challenge__card .lbl')).toHaveText('Challenge · 4 to sort');
   // The first finding took the reading card's place, about as high, and the button is still under the pointer.
@@ -418,8 +436,7 @@ test('the reading card holds the pile\'s place from Start, the first finding tak
   const after = (await pile.boundingBox())!;
   expect([Math.round(after.x - before.x), Math.abs(after.height - before.height) < 60]).toEqual([0, true]);
   // A press on the new card at once (r2b: a click meant for what was there) counts for nothing.
-  await expect(page.locator('.plan-challenge__send')).toHaveAttribute('aria-disabled', 'true');
-  await page.locator('.plan-challenge__send').click();
+  expect(await page.evaluate(() => (window as unknown as { __firstPress?: unknown }).__firstPress ?? null)).toEqual({ aria: 'true', finding: 'F1' });
   await expect(page.locator('#plan-notes-waiting')).toBeHidden();
   await expect(pile.locator('.plan-challenge__card')).toHaveAttribute('data-finding', 'F1');
   // Once it has been seen, a press counts.
