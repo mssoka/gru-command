@@ -1,6 +1,7 @@
 import { createServer, type Server } from 'node:http';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { parseBlueprintDocument, type BlueprintCardRef, type BlueprintDocument } from '../../../src/plans/blueprint-doc.js';
+import { BUILD_REFUSAL_WORDS } from '../../../src/plans/build-rules.js';
 import { PlanStreamParser, type PlanStreamEventJson } from './plan-client.js';
 
 /**
@@ -308,6 +309,19 @@ describe('the mock planner (#693)', () => {
     // The same ticks again after one of them stopped: a new approval, handing it over again.
     await call('POST', '/__plan-build-state?key=shared-list&state=failed');
     expect(await approve({ ...body, selected: ['shared-list'], blueprintFile: false })).toMatchObject({ status: 200, body: { again: false, handedOver: [{ key: 'shared-list' }, { key: 'quick-add' }] } });
+    // A note sent while Margo's turn stopped waits for her: the view names
+    // it, and the approval is refused in the route's words.
+    const latest = (await call<{ blueprint: { revision: number } }>('GET', `/api/plans/${planId}`)).blueprint.revision;
+    await call('POST', `/api/plans/${planId}/notes`, { text: 'Scan the barcode twice?', on: { part: 'heist', key: 'quick-add', quote: null, revision: latest } });
+    await call('POST', '/__plan-turn-fail');
+    await call('POST', `/api/plans/${planId}/notes/send`, {});
+    await expect.poll(async () => (await call<Conversation>('GET', `/api/plans/${planId}/messages`)).turn.state, { timeout: 5_000 }).toBe('idle');
+    const waiting = (await read() as unknown as { notesWaiting: readonly { id: string; on: string }[] }).notesWaiting;
+    expect(waiting).toEqual([{ id: 'N1', on: 'the heist "quick-add" of the build plan' }]);
+    const stopped = await read();
+    expect(await approve({ ...body, revision: stopped.revision, sha256: stopped.sha256, selected: ['live-updates'], blueprintFile: false })).toEqual({ status: 409, body: {
+      error: 'build_not_ready', detail: BUILD_REFUSAL_WORDS.notesWaiting(waiting), notes: ['N1'],
+    } });
   });
 
   it('refuses a state no build can be in, saying why, so its pictures are ones a build can be in', async () => {

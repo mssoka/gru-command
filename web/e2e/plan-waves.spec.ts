@@ -160,7 +160,7 @@ test('every refusal is shown in its own words beside Approve, with the next step
   await expect(page.locator('#plan-build .plan-waves__refusal')).toHaveCount(0);
 });
 
-test('Approve says why it waits: no repository, then while Margo works', async ({ page }) => {
+test('Approve says why it waits: no repository, then while Margo works, then while a note sent waits for her, with a way to it', async ({ page }) => {
   await agreedPlan(page);
   const approve = page.locator('#plan-build .plan-waves__approve');
   const go = approve.locator('.plan-waves__go');
@@ -179,6 +179,28 @@ test('Approve says why it waits: no repository, then while Margo works', async (
   await expect(approve.locator('.plan-waves__approved, .plan-waves__refusal')).toHaveCount(0);
   await control(page, '/__plan-turn-release');
   await expect(page.locator('#plan-turn')).toHaveText('ready');
+  await expect(go).not.toHaveAttribute('aria-disabled', 'true');
+
+  // A note sent whose turn stopped waits for Margo: Approve says so before
+  // the press, in GC's words, with a way to the note.
+  await card(page, 'quick-add').locator('.plan-waves__open').click();
+  await page.locator('#plan-build [data-focus="addnote:heist:quick-add"]').click();
+  await page.keyboard.type('Scan the barcode twice?');
+  await page.keyboard.press('Control+Enter');
+  await expect(page.locator('#plan-build .plan-note-form')).toHaveCount(0);
+  await control(page, '/__plan-turn-fail');
+  await page.locator('#plan-sections .plan-notes__sendbtn').click();
+  await expect(page.locator('#plan-turn')).toHaveText('ready');
+  await expect(approve.locator('.plan-waves__why-wait')).toHaveText('Margo has not closed your note N1 on the heist "quick-add" of the build plan yet: approve once she has, so the plan you approve takes it in.');
+  await expect(go).toHaveAttribute('aria-disabled', 'true');
+  await approve.getByRole('button', { name: 'Go to your note' }).click();
+  await expect(page.locator('#plan-sections .plan-notes [data-note="N1"]')).toBeFocused();
+  await expect(page.locator('#plan-sections .plan-notes [data-note="N1"]')).toBeInViewport();
+  // She closes it in her next turn, and Approve goes again.
+  await page.locator('#plan-input').fill('Go on with my note.');
+  await page.locator('#plan-send').click();
+  await expect(page.locator('#plan-sections .plan-notes [data-note="N1"] .pp-chip')).toHaveText(/Done|Replied/u);
+  await expect(approve.getByRole('button', { name: 'Go to your note' })).toHaveCount(0);
   await expect(go).not.toHaveAttribute('aria-disabled', 'true');
 });
 

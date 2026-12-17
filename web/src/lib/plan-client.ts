@@ -246,6 +246,10 @@ export interface PlanBuildJson {
    * passed it (the repository is set to merge by itself and GC has not
    * stopped doing so there). Absent from a GC that does not say: the owner. */
   readonly mergedBy?: 'owner' | 'gc';
+  /** The notes the owner sent that Margo has not closed, with what each is
+   * on: while one waits, GC refuses an approval (`build_not_ready`, with
+   * `notes`). Absent from a GC that does not say: none known. */
+  readonly notesWaiting?: readonly { readonly id: string; readonly on: string }[];
   readonly status?: BuildStatus;
 }
 

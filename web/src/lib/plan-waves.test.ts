@@ -3,6 +3,7 @@ import { parseBlueprintDocument, type BlueprintDocument, type BuildPlan } from '
 import { HEIST_STATES, type HeistState } from '../../../src/plans/build-status-types.js';
 import { PANTRY_AGREED, exampleDocument, largestBuildDocument } from '../../mock/plan-examples.js';
 import {
+  BUILD_REFUSAL_WORDS,
   approvalEffect,
   firstTicks,
   tickKind,
@@ -292,7 +293,7 @@ describe('what an approval means for heists approved before', () => {
 
 describe('why Approve waits', () => {
   it('says why Approve waits, in the order GC refuses, and nothing once it can be pressed', () => {
-    const ready = { planName: 'Pantry Pal', turn: 'idle', agreed: true, repo: 'pantry-pal', sameVersion: true, unknown: false, ticked: 5, tickable: 5, alsoDoes: true, refusal: null } as const;
+    const ready = { planName: 'Pantry Pal', turn: 'idle', agreed: true, repo: 'pantry-pal', sameVersion: true, notesWaiting: [], unknown: false, ticked: 5, tickable: 5, alsoDoes: true, refusal: null } as const;
     expect(approveWait(ready)).toBeNull();
     expect(approveWait({ ...ready, unknown: true, turn: 'thinking' })).toBe(UNKNOWN_WORDS);
     expect(approveWait({ ...ready, turn: 'thinking', repo: null })).toBe('Margo is working on the plan. Approve once she has finished, so what you approve is what you read.');
@@ -300,6 +301,11 @@ describe('why Approve waits', () => {
     expect(approveWait({ ...ready, repo: null, agreed: false })).toBe("Pantry Pal has no repository yet, so its build can't start.");
     expect(approveWait({ ...ready, sameVersion: false, agreed: false })).toBe('Reading the newest version…');
     expect(approveWait({ ...ready, agreed: false, ticked: 0 })).toBe('This is a draft: agree the Blueprint with Margo first, then approve its build plan.');
+    // A note the owner sent waits for Margo: GC's own words, before the press.
+    const note = { id: 'N1', on: 'the heist "shared-list" of the build plan' };
+    expect(approveWait({ ...ready, agreed: false, notesWaiting: [note] })).toBe('This is a draft: agree the Blueprint with Margo first, then approve its build plan.');
+    expect(approveWait({ ...ready, ticked: 0, alsoDoes: false, notesWaiting: [note] })).toBe(BUILD_REFUSAL_WORDS.notesWaiting([note]));
+    expect(approveWait({ ...ready, notesWaiting: [note, { id: 'N2', on: 'What it is' }] })).toBe('Margo has not closed your notes N1 and N2 yet: approve once she has, so the plan you approve takes them in.');
     // Nothing ticked: Approve still puts the copy in, or cancels what was dropped.
     expect(approveWait({ ...ready, ticked: 0 })).toBeNull();
     expect(approveWait({ ...ready, ticked: 0, alsoDoes: false })).toBe('Tick at least one heist to approve it.');

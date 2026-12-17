@@ -285,7 +285,7 @@ describe('one page: the build plan shows what the sections show', () => {
     const flow: BlueprintPart = () => ({ update: () => undefined, dispose: () => undefined, showStep: (id) => { log.push(`step ${id}`); return true; } });
     const sections: BlueprintPart = (mount) => {
       sectionsMount = mount;
-      return { update: (view) => { sectionViews.push(view); }, dispose: () => undefined };
+      return { update: (view) => { sectionViews.push(view); }, dispose: () => undefined, showNote: (id) => { log.push(`note ${id}`); return id === 'N1'; } };
     };
     const made = host({ build, flow, sections });
     const say = (reading: BlueprintReading): void => {
@@ -300,7 +300,9 @@ describe('one page: the build plan shows what the sections show', () => {
     expect([h.buildMount.hidden, views.map((view) => [view.blueprint.revision, view.latest, view.turn])]).toEqual([false, [[3, undefined, 'idle']]]);
     expect(sectionViews.map((view) => view.buildDrawn)).toEqual([true]);
     expect(views[0]!.showStep?.('add')).toBe(true);
-    expect(log).toEqual(['step add']);
+    // A note Approve waits for: the build plan leads to it in the sections.
+    expect([views[0]!.showNote?.('N1'), views[0]!.showNote?.('N9')]).toEqual([true, false]);
+    expect(log).toEqual(['step add', 'note N1', 'note N9']);
     // Her turn starts: only the build plan hears it.
     h.setTurn('thinking');
     expect([views.at(-1)!.turn, sectionViews.length]).toEqual(['thinking', 1]);

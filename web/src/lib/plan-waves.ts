@@ -20,6 +20,7 @@
 import type { BlueprintDocument, BuildHeist, BuildPlan } from '../../../src/plans/blueprint-doc.js';
 import { buildOrderLines, joinNames } from '../../../src/plans/build-plan.js';
 import {
+  BUILD_REFUSAL_WORDS,
   blockedTicks,
   buildFactsOf,
   canApprove,
@@ -436,6 +437,9 @@ export interface ApproveFacts {
   readonly repo: string | null;
   /** The build view GC sent is of the version on screen. */
   readonly sameVersion: boolean;
+  /** The notes the owner sent that Margo has not closed: GC refuses an
+   * approval while one waits. */
+  readonly notesWaiting: readonly { readonly id: string; readonly on: string }[];
   /** GC said something this page doesn't know. */
   readonly unknown: boolean;
   readonly ticked: number;
@@ -459,6 +463,7 @@ export function approveWait(facts: ApproveFacts): string | null {
   if (facts.repo === null) return `${facts.planName} has no repository yet, so its build can't start.`;
   if (!facts.sameVersion) return 'Reading the newest version…';
   if (!facts.agreed) return `This is a draft: agree the Blueprint with ${PLANNER_NAME} first, then approve its build plan.`;
+  if (facts.notesWaiting.length > 0) return BUILD_REFUSAL_WORDS.notesWaiting(facts.notesWaiting);
   if (facts.ticked === 0 && !facts.alsoDoes) return facts.tickable === 0 ? 'Nothing can be approved yet: what holds it back is said above.' : 'Tick at least one heist to approve it.';
   return facts.refusal;
 }

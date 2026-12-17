@@ -566,6 +566,14 @@ export class NotesTray {
     return true;
   }
 
+  /** Bring this note into view and give it focus; false when the tray
+   * holds no such note. */
+  showNote(id: string): boolean {
+    if (!this.notes.some((note) => note.id === id)) return false;
+    this.focusNote(id);
+    return true;
+  }
+
   focusNote(id: string): void {
     const item = this.list.querySelector<HTMLElement>(`[data-note="${CSS.escape(id)}"]`);
     item?.scrollIntoView({ block: 'nearest' });

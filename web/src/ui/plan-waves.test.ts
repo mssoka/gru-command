@@ -274,6 +274,28 @@ describe('Approve', () => {
     expect(r.actions.approveBuild).not.toHaveBeenCalled();
   });
 
+  it('waits while a note the owner sent waits for Margo, in GC\'s words, with a way to the note, and sends nothing', () => {
+    const r = rig();
+    const showNote = vi.fn(() => true);
+    const notes = [{ id: 'N2', on: 'the heist "quick-add" of the build plan' }];
+    r.draw({ build: buildView({ notesWaiting: notes }), showNote });
+    expect([r.$('.plan-waves__go').getAttribute('aria-disabled'), r.$('.plan-waves__why-wait').textContent]).toEqual(['true', 'Margo has not closed your note N2 on the heist "quick-add" of the build plan yet: approve once she has, so the plan you approve takes it in.']);
+    r.$('.plan-waves__go').click();
+    expect(r.actions.approveBuild).not.toHaveBeenCalled();
+    r.$('[data-focus="to-notes"]').click();
+    expect([r.$('[data-focus="to-notes"]').textContent, showNote.mock.calls]).toEqual(['Go to your note', [['N2']]]);
+    r.draw({ build: buildView({ notesWaiting: [...notes, { id: 'N3', on: 'What it is' }] }) });
+    expect(r.$('[data-focus="to-notes"]').textContent).toBe('Go to your notes');
+    // Margo's turn comes first, as GC refuses it first: no way to the notes then.
+    r.draw({ turn: 'thinking' });
+    expect(r.$$('[data-focus="to-notes"]')).toEqual([]);
+    // Closed, Approve goes again; from a GC that does not say, none wait.
+    r.draw({ turn: 'idle', build: buildView({ notesWaiting: [] }) });
+    expect([r.$('.plan-waves__go').getAttribute('aria-disabled'), r.$$('[data-focus="to-notes"]')]).toEqual([null, []]);
+    r.draw({ build: buildView() });
+    expect(r.$('.plan-waves__go').getAttribute('aria-disabled')).toBeNull();
+  });
+
   it('holds back what an open question holds, says why on its card and above, and leads to the card in the deck', () => {
     const r = rig();
     const drafting = parseBlueprintDocument({ ...pantryPalDocument(), build: PANTRY_BUILD }, { previous: null, cards: [{ key: 'data-storage', status: 'open' }, { key: 'sign-in', status: 'open' }] });

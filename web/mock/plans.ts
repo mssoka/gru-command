@@ -1035,6 +1035,12 @@ function buildSummary(entry: MockPlan): BuildSummary | null {
   return buildStatus(entry, doc as Doc).summary;
 }
 
+/** The notes the owner sent that Margo has not closed, as the route names
+ * them: while one waits, nothing of the plan is approved. */
+function notesWaiting(entry: MockPlan): readonly { readonly id: string; readonly on: string }[] {
+  return entry.notes.filter((note) => note.status === 'sent').map((note) => ({ id: note.id, on: notePartName(note.on.part, note.on.key) }));
+}
+
 function buildView(entry: MockPlan): PlanBuildJson {
   const doc = currentDocument(entry);
   const build = doc?.build ?? null;
@@ -1050,6 +1056,7 @@ function buildView(entry: MockPlan): PlanBuildJson {
     heists: full === null ? [] : heistViews(entry, full),
     dropped: full === null ? [] : droppedOf(entry, full).map((heist) => ({ ...heist, moves: droppedMoves(entry, full, heist.key) })),
     mergedBy: buildMergedBy,
+    notesWaiting: notesWaiting(entry),
     blueprintFile: { path: copyPath(entry), current: build !== null && entry.copyFor === sha256(build) },
     approvals: entry.approvals,
     ...(full === null ? {} : { status: buildStatus(entry, full) }),
@@ -1147,6 +1154,8 @@ function approveBuild(entry: MockPlan, body: Record<string, unknown>): PlanBuild
     throw new BuildRefusal(409, 'build_stale', BUILD_REFUSAL_WORDS.stale(read.revision, latest, changed.words), { revision: latest, changes: changed.changes });
   }
   if (doc?.shape !== 'agreed' || doc.build === null) throw new BuildRefusal(409, 'build_not_ready', BUILD_REFUSAL_WORDS.draft(name, latest));
+  const waiting = notesWaiting(entry);
+  if (waiting.length > 0) throw new BuildRefusal(409, 'build_not_ready', BUILD_REFUSAL_WORDS.notesWaiting(waiting), { notes: waiting.map((note) => note.id) });
   const sha = sha256(full.build);
   if (read.sha256 !== sha) throw new BuildRefusal(409, 'build_changed', BUILD_REFUSAL_WORDS.changed(latest));
   const byKey = new Map(full.build.heists.map((heist) => [heist.key, heist]));

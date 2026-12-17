@@ -158,6 +158,10 @@ export interface BlueprintView {
    * opens this step's panel in the diagram, puts it in view with the focus
    * in it, and says whether it could. */
   readonly showStep?: (id: string) => boolean;
+  /** Set by the host for the build part when the sections are drawn: back
+   * to the latest version, this note in view in the owner's notes, with
+   * the focus on it; false when the notes hold no such note. */
+  readonly showNote?: (id: string) => boolean;
 }
 
 /** Words a part held when it went: each with a line that says what they are. */
@@ -195,6 +199,9 @@ export interface BlueprintPartHandle {
   /** The sections: back to the latest version, the owner's notes in view,
    * the focus on the first one to send; false when none waits to be sent. */
   showNotes?(): boolean;
+  /** The sections: back to the latest version, this note in view in the
+   * owner's notes, the focus on it; false when they hold no such note. */
+  showNote?(id: string): boolean;
   /** The flow part only, before it goes because the latest version has no
    * flow: what the owner typed in it and did not send, and the notes on
    * show, for the page to keep on show; and whether the focus was in it. */
@@ -395,6 +402,7 @@ export function mountPlanBlueprint(root: HTMLElement, parts: PlanBlueprintParts 
   const drawsBuild = (blueprint: PlanBlueprintJson | null): boolean =>
     parts.build !== undefined && blueprint?.format === 2 && blueprint.document.build !== null;
   const showStep = (id: string): boolean => flowPart?.showStep?.(id) ?? false;
+  const showNote = (id: string): boolean => sectionsPart?.showNote?.(id) ?? false;
   /** The build plan of the version the sections show, as How it works
    * follows it: read only on an earlier one, away during What changed?. */
   const drawBuild = (): void => {
@@ -410,7 +418,10 @@ export function mountPlanBlueprint(root: HTMLElement, parts: PlanBlueprintParts 
     }
     buildMount.hidden = false;
     buildPart ??= parts.build!(buildMount);
-    const hook = flowPart?.showStep === undefined || flowMount.hidden ? {} : { showStep };
+    const hook = {
+      ...(flowPart?.showStep === undefined || flowMount.hidden ? {} : { showStep }),
+      ...(sectionsPart?.showNote === undefined ? {} : { showNote }),
+    };
     buildPart.update(shown === view.blueprint ? { ...view, ...hook } : { ...view, ...hook, blueprint: shown!, latest: view.blueprint.revision });
   };
   sectionsMount.addEventListener(BLUEPRINT_READING_EVENT, (event) => {
@@ -911,6 +922,12 @@ class SectionsPart implements BlueprintPartHandle {
     if (this.disposed) return false;
     this.showLatest();
     return this.tray.focusToSend();
+  }
+
+  showNote(id: string): boolean {
+    if (this.disposed) return false;
+    this.showLatest();
+    return this.tray.showNote(id);
   }
 
   showAssumption(key: string): boolean {

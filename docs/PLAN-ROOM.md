@@ -840,7 +840,12 @@ moment ago: read the plan again, then approve." The page, the mock and
   says why under it: "Margo is working on the plan. Approve once she has
   finished, so what you approve is what you read.", "Pantry Pal has no
   repository yet, so its build can't start.", "Tick at least one heist to
-  approve it."
+  approve it." While a note the owner sent waits for Margo (GC's build
+  view lists it in `notesWaiting`), it says GC's own refusal before the
+  press, "Margo has not closed your note N1 on the heist "quick-add" of
+  the build plan yet: approve once she has, so the plan you approve takes
+  it in.", with **Go to your note** (or **Go to your notes**), which puts
+  the first one in view in the owner's notes with the focus on it.
 - **Refusals.** Every refusal of the route is shown beside the button in
   its own words, with the next step where there is one: "The build plan
   below is the newest version now: read it, then approve it." for a newer

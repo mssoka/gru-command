@@ -34,7 +34,7 @@ import '../styles/plan-flow.css';
 import '../styles/plan-waves.css';
 import type { BlueprintDocument, BuildHeist, BuildPlan } from '../../../src/plans/blueprint-doc.js';
 import { buildHolds, holdWords, markdownWithoutHeadings, type BuildHold } from '../../../src/plans/build-plan.js';
-import { approvalEffect, blockedTicks, startedWords, tickHeist, tickKind, untickHeist, type ApprovalEffect, type BuildFacts, type TickKind } from '../../../src/plans/build-rules.js';
+import { BUILD_REFUSAL_WORDS, approvalEffect, blockedTicks, startedWords, tickHeist, tickKind, untickHeist, type ApprovalEffect, type BuildFacts, type TickKind } from '../../../src/plans/build-rules.js';
 import type { HeistState, HeistStatus } from '../../../src/plans/build-status-types.js';
 import { renderMarkdown } from '../lib/markdown.js';
 import { PlanClientError, type PlanBuildJson, type PlanBuildLimitJson } from '../lib/plan-client.js';
@@ -544,6 +544,14 @@ class WavesView implements BlueprintPartHandle {
       void this.approve();
     });
     row.append(go, why);
+    // Approve waits for a note the owner sent: a way to it.
+    const notes = buildView.notesWaiting ?? [];
+    if (wait !== null && notes.length > 0 && wait === BUILD_REFUSAL_WORDS.notesWaiting(notes) && view.showNote !== undefined) {
+      const to = button('plan-flow__btn plan-flow__btn--2 plan-flow__btn--sm plan-waves__to-notes', notes.length === 1 ? 'Go to your note' : 'Go to your notes', 'to-notes');
+      const first = notes[0]!.id;
+      to.addEventListener('click', () => view.showNote?.(first));
+      row.append(to);
+    }
     box.append(row);
     if (this.refusal !== null) box.append(this.drawRefusal(this.refusal, wait !== null));
     return box;
@@ -560,6 +568,7 @@ class WavesView implements BlueprintPartHandle {
       agreed: doc.shape === 'agreed',
       repo: buildView.repo,
       sameVersion: buildView.revision === view.blueprint.revision,
+      notesWaiting: buildView.notesWaiting ?? [],
       unknown: f.unknown.size > 0,
       ticked: f.ticked.size,
       tickable,
