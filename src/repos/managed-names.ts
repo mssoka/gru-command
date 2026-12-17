@@ -7,6 +7,7 @@ import {
   openSync,
   readSync,
   realpathSync,
+  statSync,
 } from 'node:fs';
 import { access, lstat, open, realpath } from 'node:fs/promises';
 import { userInfo } from 'node:os';
@@ -487,6 +488,39 @@ export function managedRepoPathByName(workspaceRoot: string, names: readonly str
   let workspace: string;
   try { workspace = realpathSync(workspaceRoot); } catch { return null; }
   return createManagedRepoIntakeResolver(workspaceRoot, names)(join(workspace, name))[0] ?? null;
+}
+
+/**
+ * `lookUp(name)` once per repository, kept while the repository's place
+ * reads the same: the workspace root, the directory `<workspace>/<name>` and
+ * its `.git` marker (device, inode and kind, read with `stat`/`lstat`; no
+ * git, no fixed time). A repository moved, removed, replaced or made a git
+ * repository again is resolved anew on the next call. GC's config changes
+ * only with a restart, which makes a new one.
+ */
+export function placeCachedRepoPath(workspaceRoot: string, lookUp: (name: string) => string | null): (name: string) => string | null {
+  const known = new Map<string, { readonly place: string; readonly path: string | null }>();
+  return (name: string): string | null => {
+    const place = repoPlace(workspaceRoot, name);
+    const hit = known.get(name);
+    if (hit !== undefined && hit.place === place) return hit.path;
+    const path = lookUp(name);
+    known.set(name, { place, path });
+    return path;
+  };
+}
+
+function repoPlace(workspaceRoot: string, name: string): string {
+  const mark = (path: string, follow: boolean): string => {
+    try {
+      const info = follow ? statSync(path) : lstatSync(path);
+      return `${info.dev}:${info.ino}:${info.mode}`;
+    } catch {
+      return '-';
+    }
+  };
+  const directory = join(workspaceRoot, name);
+  return `${mark(workspaceRoot, true)}|${mark(directory, false)}|${mark(join(directory, '.git'), false)}`;
 }
 
 /** Build a bounded per-request intake guard once. It does an O(1) configured

@@ -18,9 +18,24 @@
  */
 
 import type { BlueprintDocument, BuildHeist, BuildPlan } from '../../../src/plans/blueprint-doc.js';
-import { buildOrderLines, joinNames, type BuildHold } from '../../../src/plans/build-plan.js';
+import { buildOrderLines, joinNames } from '../../../src/plans/build-plan.js';
+import {
+  BUILD_REFUSAL_WORDS,
+  blockedTicks,
+  buildFactsOf,
+  canApprove,
+  firstTicks,
+  knownHandover,
+  settleTicks,
+  tickKind,
+  type ApprovalEffect,
+  type BuildFacts,
+  type BuildHandover,
+  type BuildViewFacts,
+} from '../../../src/plans/build-rules.js';
 import type { HeistState } from '../../../src/plans/build-status-types.js';
 import { PLANNER_NAME } from './plan-deck.js';
+import { BOARD_JOB_PARAM } from './plan-stage.js';
 
 /** A page bug: a rule was given something a parsed build plan never has. */
 export class WavesError extends Error {
@@ -101,50 +116,40 @@ export function waitingFor(build: BuildPlan, key: string): readonly BuildHeist[]
 }
 
 // ---------------------------------------------------------------------
-// Ticks
+// GC's facts, and the owner's ticks
 // ---------------------------------------------------------------------
 
-/** How a heist stands against what was handed over, as GC's build view
- * says it (`new`, `handed-over`, `changed`, `started`, `failed`). */
-export type Handover = 'new' | 'handed-over' | 'changed' | 'started' | 'failed';
+/** What GC's build view says that the shared rules read, and the facts
+ * the rules read from it: the route reads its own view the same way. */
+export { buildFactsOf, knownHandover, type BuildViewFacts } from '../../../src/plans/build-rules.js';
 
-/** Each heist's handover, by key; a heist GC names none for is new. */
-export type Handovers = ReadonlyMap<string, Handover>;
+/** On a card, and over Approve, when GC says what this page doesn't know. */
+export const UNKNOWN_WORDS = 'GC says something this page doesn\'t know: reload it.';
 
-const handoverOf = (handovers: Handovers, key: string): Handover => handovers.get(key) ?? 'new';
-
-/** A heist the owner can tick: any but one handed over as it reads now. */
-export function canTick(handovers: Handovers, key: string): boolean {
-  return handoverOf(handovers, key) !== 'handed-over';
+/** Whether the owner has something to approve of this version now, by the
+ * shared rules (`canApprove`): what the plans list's `approvable` says,
+ * worked out the same way. The copy of the Blueprint alone waits on no
+ * one: the page offers it in one quiet line, and nothing calls the owner
+ * to it. */
+export function approvableNow(
+  doc: { readonly shape: string; readonly build: BuildPlan | null },
+  view: BuildViewFacts & { readonly repo: string | null },
+): boolean {
+  if (doc.build === null || unknownHandovers(view).size > 0) return false;
+  return canApprove(buildFactsOf(doc.build, view, true), {
+    agreed: doc.shape === 'agreed',
+    repo: view.repo !== null,
+  });
 }
 
-/** A heist another can wait on unticked: one handed over as it reads now.
- * Any other has to be ticked with it, or the heist ticked would wait on
- * what the plan no longer says. */
-export function standsApproved(handovers: Handovers, key: string): boolean {
-  return handoverOf(handovers, key) === 'handed-over';
+/** The heists whose handover this page doesn't know. */
+export function unknownHandovers(view: BuildViewFacts | null): ReadonlySet<string> {
+  return new Set((view?.heists ?? []).filter((heist) => !knownHandover(heist.handover)).map((heist) => heist.key));
 }
 
-/** The ticks GC takes: each ticked heist's prerequisites are ticked or
- * stand approved. Any that are not are dropped, near or far. */
-function settle(build: BuildPlan, ticked: Set<string>, handovers: Handovers): ReadonlySet<string> {
-  let dropped = true;
-  while (dropped) {
-    dropped = false;
-    for (const heist of build.heists) {
-      if (!ticked.has(heist.key)) continue;
-      if (heist.after.every((key) => ticked.has(key) || standsApproved(handovers, key))) continue;
-      ticked.delete(heist.key);
-      dropped = true;
-    }
-  }
-  return ticked;
-}
-
-/** The owner's ticks, kept where they still can be: one that can't be
- * ticked now goes, and so does what can no longer go without it. */
-export function keptTicks(build: BuildPlan, ticked: ReadonlySet<string>, handovers: Handovers, blocked: ReadonlyMap<string, string>): ReadonlySet<string> {
-  return settle(build, new Set([...ticked].filter((key) => canTick(handovers, key) && !blocked.has(key))), handovers);
+/** The handover of a heist, as the rules see it. */
+export function handoverIn(facts: BuildFacts, key: string): BuildHandover {
+  return facts.standing.get(key)?.handover ?? 'new';
 }
 
 /** Every heist that waits for one of `keys`, near or far. */
@@ -164,39 +169,86 @@ function dependentsOf(build: BuildPlan, keys: ReadonlySet<string>): ReadonlySet<
   return found;
 }
 
-/** The ticks after the owner leaves `key` out: what waits on it and can't
- * wait on what was approved before goes too. */
-export function untick(build: BuildPlan, ticked: ReadonlySet<string>, key: string, handovers: Handovers): ReadonlySet<string> {
-  const next = new Set(ticked);
-  next.delete(key);
-  return settle(build, next, handovers);
+/** What the owner chose: the ticks they saw, which heists had a tick, and
+ * what each heist read then. */
+export interface OwnerChoice {
+  readonly ticks: ReadonlySet<string>;
+  readonly tickable: ReadonlySet<string>;
+  readonly readings: ReadonlyMap<string, string>;
 }
 
-/** The ticks after the owner ticks `key`: what it waits for comes too, near
- * or far, unless it stands approved. A prerequisite that can't be ticked
- * (`blocked`) leaves `key` out. */
-export function tick(build: BuildPlan, ticked: ReadonlySet<string>, key: string, handovers: Handovers, blocked: ReadonlyMap<string, string>): ReadonlySet<string> {
-  const byKey = new Map(build.heists.map((heist) => [heist.key, heist]));
-  const next = new Set(ticked);
-  const stack = [key];
-  while (stack.length > 0) {
-    const at = stack.pop()!;
-    if (next.has(at) && at !== key) continue;
-    if (!canTick(handovers, at) || blocked.has(at)) continue;
-    next.add(at);
-    for (const before of byKey.get(at)?.after ?? []) if (!standsApproved(handovers, before) && !next.has(before)) stack.push(before);
+/** A heist as the owner reads it on its card and in its panel, with how it
+ * stands: their choice on it holds while this stays the same. */
+export function heistReading(doc: Pick<BlueprintDocument, 'requirements' | 'flow'>, heist: BuildHeist, handover: string): string {
+  const words = new Map(doc.requirements.map((requirement) => [requirement.id, requirement.text]));
+  return JSON.stringify([
+    heist.title, heist.goal, heist.verify, heist.covers.map((id) => [id, words.get(id) ?? null]), heist.after, heist.because,
+    heistSteps(doc, heist).map((step) => step.title), handover,
+  ]);
+}
+
+/** Every heist's reading, by key. */
+export function readingsOf(doc: Pick<BlueprintDocument, 'requirements' | 'flow'> & { readonly build: BuildPlan }, facts: BuildFacts, unknown: ReadonlySet<string> = new Set()): ReadonlyMap<string, string> {
+  return new Map(doc.build.heists.map((heist) => [heist.key, heistReading(doc, heist, unknown.has(heist.key) ? 'unknown' : handoverIn(facts, heist.key))]));
+}
+
+/** The owner's choice as made on what is drawn now. */
+export function choiceOf(facts: BuildFacts, ticks: ReadonlySet<string>, readings: ReadonlyMap<string, string>): OwnerChoice {
+  const blocked = blockedTicks(facts);
+  return {
+    ticks,
+    tickable: new Set(facts.build.heists.map((heist) => heist.key).filter((key) => tickKind(facts, key) !== null && !blocked.has(key))),
+    readings,
+  };
+}
+
+/**
+ * The ticks shown: the owner's choice on each heist that reads as it did
+ * when they chose, the first ticks on the rest, less what can't go now.
+ * GC never ticks a heist without a word: each heist ticked now that the
+ * owner did not see ticked gets a line beside Approve. "Margo changed Live
+ * updates: it is ticked again, look before you approve."
+ */
+export function keptChoice(facts: BuildFacts, choice: OwnerChoice | null, readings: ReadonlyMap<string, string>): { readonly ticks: ReadonlySet<string>; readonly lines: readonly string[] } {
+  const first = firstTicks(facts);
+  if (choice === null) return { ticks: first, lines: [] };
+  const wanted = new Set<string>();
+  for (const heist of facts.build.heists) {
+    const holds = choice.readings.get(heist.key) === readings.get(heist.key);
+    if (holds ? choice.ticks.has(heist.key) : first.has(heist.key)) wanted.add(heist.key);
   }
-  return settle(build, next, handovers);
+  const ticks = settleTicks(facts, wanted);
+  const lines = facts.build.heists
+    .filter((heist) => ticks.has(heist.key) && !choice.ticks.has(heist.key))
+    .map((heist) => {
+      // Only a heist whose choice can't hold is ticked anew: Margo added
+      // it, or changed it.
+      if (!choice.readings.has(heist.key)) return `${PLANNER_NAME} added ${heist.title}: it is ticked, look before you approve.`;
+      return `${PLANNER_NAME} changed ${heist.title}: it is ${choice.tickable.has(heist.key) ? 'ticked again' : 'ticked'}, look before you approve.`;
+    });
+  return { ticks, lines };
 }
 
 /** What is left for later, said before the owner presses: one sentence per
- * heist never approved and left out on its own, naming what waits on it
- * and goes with it. `skip`: heists said elsewhere (approved before, or
- * held back, which their cards say). "Shared list waits for a later
- * approval, and so do Quick add and Live updates: they wait for it." */
-export function leftOutWords(build: BuildPlan, ticked: ReadonlySet<string>, skip: ReadonlySet<string>): readonly string[] {
+ * heist never approved and left out, naming what waits on it and goes with
+ * it. `skip`: heists said elsewhere (approved before, or held back, which
+ * their cards say). "Shared list waits for a later approval, and so do
+ * Quick add and Live updates: they wait for it." One left out because it
+ * waits for a heist approved before that is not ticked (it stopped, or
+ * changed) says so, and what to tick: "Quick add waits for Shared list,
+ * which stopped: tick Shared list to approve Quick add too." */
+export function leftOutWords(facts: BuildFacts, ticked: ReadonlySet<string>, skip: ReadonlySet<string>): readonly string[] {
+  const build = facts.build;
+  const titles = new Map(build.heists.map((heist) => [heist.key, heist.title]));
   const open = build.heists.filter((heist) => !skip.has(heist.key));
   const out = new Set(open.filter((heist) => !ticked.has(heist.key)).map((heist) => heist.key));
+  const blocked = blockedTicks(facts);
+  // Approved before, not ticked, and tickable: what the owner can tick.
+  const behind = (key: string): boolean => {
+    const kind = tickKind(facts, key);
+    return skip.has(key) && !ticked.has(key) && !blocked.has(key) && (kind === 'new-version' || kind === 'again');
+  };
+  const whyBehind = (key: string): string => (tickKind(facts, key) === 'again' ? 'which stopped' : 'which changed since you approved it');
   // A heist left out because something it waits for is left out is said
   // with that one; the others are each a sentence of their own.
   const said = new Set<string>();
@@ -207,40 +259,56 @@ export function leftOutWords(build: BuildPlan, ticked: ReadonlySet<string>, skip
     said.add(heist.key);
     const along = build.heists.filter((other) => out.has(other.key) && !said.has(other.key) && dependentsOf(build, new Set([heist.key])).has(other.key));
     along.forEach((other) => said.add(other.key));
-    if (along.length === 0) lines.push(`${heist.title} waits for a later approval.`);
+    const first = heist.after.find(behind);
+    const lead = first === undefined
+      ? `${heist.title} waits for a later approval`
+      : `${heist.title} waits for ${titles.get(first)!}, ${whyBehind(first)}: tick ${titles.get(first)!} to approve ${heist.title} too`;
+    if (along.length === 0) lines.push(`${lead}.`);
     else {
       const names = along.map((other) => other.title);
-      lines.push(`${heist.title} waits for a later approval, and so ${along.length === 1 ? 'does' : 'do'} ${joinNames(names)}: ${along.length === 1 ? 'it waits' : 'they wait'} for it.`);
+      lines.push(`${lead}, and so ${along.length === 1 ? 'does' : 'do'} ${joinNames(names)}: ${along.length === 1 ? 'it waits' : 'they wait'} for it.`);
     }
   }
   return lines;
 }
 
+/** Its job on the BUILD page: the board opens it there. */
+export function jobHref(jobId: string): string {
+  return `/?${BOARD_JOB_PARAM}=${encodeURIComponent(jobId)}`;
+}
+
 /**
- * What else an approval of `ticked` means for heists approved before, said
- * before the owner presses:
+ * What else an approval means for heists approved before, said before the
+ * owner presses:
  *  - a changed heist left unticked is built as approved before;
- *  - a heist ticked again takes along, onto its new version, the heists
- *    whose waiting entries wait on its old one (`moves`), and GC hands
- *    those over again too.
+ *  - a heist that moves (its queued work waits on work that goes again, or
+ *    that this approval cancels) is handed over again too.
  */
-export function approvedBeforeWords(build: BuildPlan, ticked: ReadonlySet<string>, handovers: Handovers, moves: ReadonlyMap<string, readonly string[]>, blocked: ReadonlyMap<string, string>): readonly string[] {
+export function approvedBeforeWords(facts: BuildFacts, effect: ApprovalEffect): readonly string[] {
+  const build = facts.build;
   const titles = new Map(build.heists.map((heist) => [heist.key, heist.title]));
-  const again = (key: string): boolean => ticked.has(key) && (handoverOf(handovers, key) === 'changed' || handoverOf(handovers, key) === 'failed');
-  // What moves along with a heist handed over again goes over again too.
-  const moved = new Set(build.heists.filter((heist) => again(heist.key)).flatMap((heist) => moves.get(heist.key) ?? []));
+  const ticked = new Set(effect.ticked);
+  const moved = new Set(effect.moved);
+  const blocked = blockedTicks(facts);
   const lines: string[] = [];
+  const said = new Set<string>();
   for (const heist of build.heists) {
-    const handover = handoverOf(handovers, heist.key);
-    if (handover === 'changed' && !ticked.has(heist.key) && !moved.has(heist.key) && !blocked.has(heist.key)) {
+    if (handoverIn(facts, heist.key) === 'changed' && !ticked.has(heist.key) && !moved.has(heist.key) && !blocked.has(heist.key)) {
       lines.push(`${heist.title} changed since you approved it: left unticked, it is built as you approved it.`);
     }
-    if (again(heist.key)) {
-      const along = (moves.get(heist.key) ?? []).filter((key) => !ticked.has(key) && titles.has(key));
-      if (along.length === 0) continue;
-      const names = joinNames(along.map((key) => titles.get(key)!));
-      lines.push(`GC hands ${names} over again too: ${along.length === 1 ? 'it waits' : 'they wait'} on ${heist.title}.`);
-    }
+    if (!ticked.has(heist.key) || tickKind(facts, heist.key) === 'build') continue;
+    const along = (facts.standing.get(heist.key)?.moves ?? []).filter((key) => moved.has(key) && !said.has(key));
+    if (along.length === 0) continue;
+    along.forEach((key) => said.add(key));
+    const names = joinNames(build.heists.filter((other) => along.includes(other.key)).map((other) => other.title));
+    lines.push(`GC hands ${names} over again too: ${along.length === 1 ? 'it waits' : 'they wait'} on ${heist.title}.`);
+  }
+  for (const dropped of facts.dropped.filter((heist) => !heist.started)) {
+    const along = dropped.moves.filter((key) => moved.has(key) && !said.has(key) && titles.has(key));
+    if (along.length === 0) continue;
+    along.forEach((key) => said.add(key));
+    const names = joinNames(build.heists.filter((other) => along.includes(other.key)).map((other) => other.title));
+    lines.push(`GC hands ${names} over again too: ${along.length === 1 ? 'it waited' : 'they waited'} on ${dropped.title}, which this version no longer has.`);
   }
   return lines;
 }
@@ -249,139 +317,134 @@ export function approvedBeforeWords(build: BuildPlan, ticked: ReadonlySet<string
 // The sentence over Approve
 // ---------------------------------------------------------------------
 
-const count = (n: number, one: string, many: string): string => `${n} ${n === 1 ? one : many}`;
+/** A title inside a sentence: "The whole app" reads "the whole app" after
+ * its first word; any other title keeps its own letters. */
+export function inSentence(title: string): string {
+  return /^(The|A|An) /u.test(title) ? `${title[0]!.toLowerCase()}${title.slice(1)}` : title;
+}
 
 /** What one approval does, for the sentence over Approve. */
 export interface ApproveWhat {
   readonly build: BuildPlan;
-  readonly ticked: ReadonlySet<string>;
-  readonly handovers: Handovers;
-  /** Heists merged: one that waits only on these starts now. */
-  readonly merged: ReadonlySet<string>;
+  readonly effect: ApprovalEffect;
   readonly repo: string;
-  /** The Blueprint's copy goes into the repository with this approval
-   * (where is said by its tick). */
-  readonly copy: boolean;
-  /** Heists this version no longer has, not started: this approval cancels them. */
+  /** Who merges the pull requests: the owner, or GC once Perkins passed
+   * one (the repository is set to merge by itself). */
+  readonly mergedBy: 'owner' | 'gc';
+  /** Titles of the heists this version dropped that the approval cancels. */
   readonly cancels: readonly string[];
 }
 
-/** The start of the sentence: "starts 2 heists now and the other 3 as they
- * become free to start, in pantry-pal". */
-function startsWords(now: number, later: number, repo: string): string {
-  const all = now + later;
-  if (later === 0) return `starts ${all === 1 ? 'it' : count(now, 'heist', 'heists')} now, in ${repo}`;
-  if (now === 0) return `starts ${later === 1 ? 'it as it becomes' : `${count(later, 'heist', 'heists')} as they become`} free to start, in ${repo}`;
-  return `starts ${count(now, 'heist', 'heists')} now and the other ${later === 1 ? 'one as it becomes' : `${later} as they become`} free to start, in ${repo}`;
+/** A piece of the sentence over Approve; a title is set apart, bold. */
+export interface SentencePart {
+  readonly text: string;
+  readonly title: boolean;
+}
+
+const plainPart = (text: string): SentencePart => ({ text, title: false });
+const namePart = (text: string): SentencePart => ({ text, title: true });
+
+/** Names joined, each title marked; or the first and how many more. */
+function fewNameParts(titles: readonly string[]): readonly SentencePart[] {
+  const names = titles.map(inSentence);
+  if (names.length > 2) return [namePart(names[0]!), plainPart(` and ${names.length - 1} more`)];
+  return names.flatMap((name, index) => [...(index === 0 ? [] : [plainPart(' and ')]), namePart(name)]);
+}
+
+/** Names joined with commas, each title marked, as `joinNames` joins them. */
+function titleListParts(titles: readonly string[]): readonly SentencePart[] {
+  return titles.flatMap((title, index) => [
+    ...(index === 0 ? [] : [plainPart(index === titles.length - 1 ? ' and ' : ', ')]),
+    namePart(inSentence(title)),
+  ]);
+}
+
+/** What one approval does, as pieces with each heist's title set apart. */
+export function approveSentenceParts(what: ApproveWhat): readonly SentencePart[] {
+  const titles = new Map(what.build.heists.map((heist) => [heist.key, heist.title]));
+  const now = what.effect.ticked.filter((key) => (what.effect.waits.get(key) ?? []).length === 0).map((key) => titles.get(key)!);
+  const later = what.effect.ticked.filter((key) => (what.effect.waits.get(key) ?? []).length > 0).map((key) => titles.get(key)!);
+  const all = now.length + later.length;
+  const sentences: SentencePart[][] = [];
+  const back = all === 0 ? null : `${all === 1 ? 'It' : 'Each'} comes back as a pull request${what.mergedBy === 'gc' ? ', and GC merges it once Perkins has passed it' : ' for you to merge'}.`;
+  const once = (titles: readonly string[]): string => `${titles.length === 1 ? 'goes' : 'go'} to the minions once what ${titles.length === 1 ? 'it waits' : 'they wait'} for is merged`;
+  if (now.length > 0) {
+    sentences.push([plainPart('GC hands '), ...fewNameParts(now), plainPart(' to the minions now.')]);
+    sentences.push([plainPart(back!)]);
+    if (later.length > 0) {
+      const laterParts = fewNameParts(later).map((part, index) => (index === 0 ? { ...part, text: part.text.replace(/^./u, (first) => first.toUpperCase()) } : part));
+      sentences.push([...laterParts, plainPart(` ${once(later)}.`)]);
+    }
+  } else if (later.length > 0) {
+    sentences.push([plainPart('GC hands '), ...fewNameParts(later), plainPart(` over: ${later.length === 1 ? 'it' : 'they'} ${once(later)}.`)]);
+    sentences.push([plainPart(back!)]);
+  }
+  const also = sentences.length > 0 ? 'also ' : '';
+  if (what.effect.copy) sentences.push([plainPart(`GC ${also}puts this version of the Blueprint in ${what.repo}.`)]);
+  if (what.cancels.length > 0) sentences.push([plainPart(`GC ${sentences.length > 0 ? 'also ' : ''}cancels `), ...titleListParts(what.cancels), plainPart(', which this version no longer has.')]);
+  return sentences.flatMap((sentence, index) => [...(index === 0 ? [] : [plainPart(' ')]), ...sentence]);
+}
+
+/** The sentence as one string, as the plain words are said. */
+export function approveSentence(what: ApproveWhat): string {
+  return approveSentenceParts(what).map((part) => part.text).join('');
+}
+
+/** GC's clause as a sentence of its own: "Merged as version 1 read it;
+ * version 2's change is being built." Null for none. */
+export function sentenceOf(clause: string | null): string | null {
+  const text = clause?.trim() ?? '';
+  if (text === '') return null;
+  return `${text.charAt(0).toUpperCase()}${text.slice(1)}${/[.!?]$/u.test(text) ? '' : '.'}`;
+}
+
+/** The quiet line under the sentence. */
+export const ACCOUNT_NOTE = 'Building uses your own Claude or Pi account, as every heist does.';
+
+// ---------------------------------------------------------------------
+// How long "Approved: …" stays
+// ---------------------------------------------------------------------
+
+/** What the owner pressed: the heists it handed over, how every heist stood
+ * then, and which handed-over heists the status has since shown waiting or
+ * queued. */
+export interface ApprovedPress {
+  readonly handed: ReadonlySet<string>;
+  readonly before: ReadonlyMap<string, HeistState>;
+  readonly settled: ReadonlySet<string>;
+}
+
+export function pressOf(handed: readonly string[], before: ReadonlyMap<string, HeistState>): ApprovedPress {
+  return { handed: new Set(handed), before, settled: new Set() };
 }
 
 /**
- * What GC does when the owner approves, in one sentence, or a few when the
- * approval does more than start heists: "GC starts 2 heists now and the
- * other 3 as they become free to start, in pantry-pal. GC also puts this
- * version of the Blueprint in pantry-pal.""
- * Empty when it would do nothing. A heist starts now when everything it
- * waits for is merged; one being built is built again after it finishes.
+ * What GC said of the approval is for the moment after the press, and
+ * never says what is no longer true. It holds while each heist it handed
+ * over waits or is queued (or the status has not heard of the approval
+ * yet: it still reads as at the press) and no other heist has stopped
+ * since. With no status at all (`now` null: GC can't read the build), it
+ * holds only until GC's build view is read again (`sameRead` false). The
+ * press, with what has settled, while it holds; null once it does not.
  */
-export function approveSentence(what: ApproveWhat): string {
-  const chosen = what.build.heists.filter((heist) => what.ticked.has(heist.key));
-  const fresh = chosen.filter((heist) => handoverOf(what.handovers, heist.key) !== 'started');
-  const again = chosen.filter((heist) => handoverOf(what.handovers, heist.key) === 'started');
-  const now = fresh.filter((heist) => heist.after.every((key) => what.merged.has(key))).length;
-  const parts: string[] = [];
-  if (fresh.length > 0) parts.push(startsWords(now, fresh.length - now, what.repo));
-  if (again.length > 0) {
-    const one = again.length === 1;
-    parts.push(`builds ${joinNames(again.map((heist) => heist.title))} again as ${one ? 'it reads' : 'they read'} now, once the ${one ? 'version' : 'versions'} being built ${one ? 'finishes' : 'finish'}`);
+export function approvedStill(press: ApprovedPress, now: ReadonlyMap<string, HeistState> | null, sameRead: boolean): ApprovedPress | null {
+  if (now === null) return sameRead ? press : null;
+  const settled = new Set(press.settled);
+  for (const [key, state] of now) {
+    if (press.handed.has(key)) {
+      if (state === 'queued' || state === 'waiting') settled.add(key);
+      else if (settled.has(key) || state !== press.before.get(key)) return null;
+    } else if ((state === 'failed' || state === 'held') && press.before.get(key) !== state) return null;
   }
-  if (what.copy) parts.push(`puts this version of the Blueprint in ${what.repo}`);
-  if (what.cancels.length > 0) parts.push(`cancels ${joinNames(what.cancels)}, which this version no longer has`);
-  return parts.map((part, index) => `GC ${index === 0 ? '' : 'also '}${part}.`).join(' ');
+  return { ...press, settled };
 }
 
 // ---------------------------------------------------------------------
-// What can be ticked, and why Approve waits
+// Why Approve waits
 // ---------------------------------------------------------------------
 
 /** Under the waves, what a column means. */
 export const WAVES_TOGETHER_NOTE = 'Heists in one column may run at the same time; how many run at once depends on how many minions are free.';
-
-/** What holds a heist back: an answer the owner owes, Margo redrawing it
- * with one, the answers too long for a minion, the heist too large, or the
- * whole plan too long to hand over in one piece. */
-export type HeldBy = 'answer' | 'redraw' | 'answers' | 'too-large' | 'plan' | 'setup';
-
-/** On its own card, and after "which" on a card that waits for it. */
-const HELD_WORDS: Readonly<Record<HeldBy, { readonly own: string; readonly which: string }>> = {
-  answer: { own: 'Waits on your answer.', which: 'waits on your answer' },
-  redraw: { own: `Waits for ${PLANNER_NAME} to redraw it with your answer.`, which: `waits for ${PLANNER_NAME} to redraw it with your answer` },
-  answers: { own: 'Waits until the answers are folded into the Blueprint.', which: 'waits until the answers are folded into the Blueprint' },
-  'too-large': { own: `Too much for one minion: ask ${PLANNER_NAME} to split it.`, which: 'is too much for one minion' },
-  plan: { own: 'Waits until the Blueprint is shorter.', which: 'waits until the Blueprint is shorter' },
-  setup: { own: `Waits for ${PLANNER_NAME} to start the plan with one heist that sets the new repository up.`, which: `waits for ${PLANNER_NAME} to start the plan with one heist that sets the new repository up` },
-};
-
-/**
- * The heists that can't be ticked now, each with why, on its card: held
- * back itself ("Waits on your answer."), or waiting, near or far, on one
- * that is held back and doesn't stand approved ("Waits for Shared list,
- * which waits on your answer."). GC refuses either (`build_held`,
- * `build_selection`).
- */
-export function blockedTicks(build: BuildPlan, held: ReadonlyMap<string, HeldBy>, handovers: Handovers): ReadonlyMap<string, string> {
-  const byKey = new Map(build.heists.map((heist) => [heist.key, heist]));
-  const out = new Map<string, string>();
-  for (const heist of build.heists) {
-    if (!canTick(handovers, heist.key)) continue;
-    const by = held.get(heist.key);
-    if (by !== undefined) {
-      out.set(heist.key, HELD_WORDS[by].own);
-      continue;
-    }
-    // What it waits for, near or far, through heists that have to be ticked with it.
-    const needs = new Set<string>();
-    const stack = [...heist.after];
-    while (stack.length > 0) {
-      const key = stack.pop()!;
-      if (needs.has(key) || standsApproved(handovers, key)) continue;
-      needs.add(key);
-      stack.push(...(byKey.get(key)?.after ?? []));
-    }
-    const blocker = build.heists.find((other) => needs.has(other.key) && held.has(other.key));
-    if (blocker !== undefined) out.set(heist.key, `Waits for ${blocker.title}, which ${HELD_WORDS[held.get(blocker.key)!].which}.`);
-  }
-  return out;
-}
-
-const HELD_RANK: Readonly<Record<HeldBy, number>> = { answer: 0, 'too-large': 1, answers: 2, plan: 3, redraw: 4, setup: 5 };
-
-/** Which heists are held back, and by what: the cards' holds and GC's
- * limits. One the owner can act on says so first. */
-export function heldHeists(holds: readonly Pick<BuildHold, 'reason' | 'heists'>[], limits: readonly { readonly kind: string; readonly heists: readonly string[] }[] = []): ReadonlyMap<string, HeldBy> {
-  const out = new Map<string, HeldBy>();
-  const hold = (key: string, by: HeldBy): void => {
-    const was = out.get(key);
-    if (was === undefined || HELD_RANK[by] < HELD_RANK[was]) out.set(key, by);
-  };
-  for (const entry of holds) for (const key of entry.heists) hold(key, entry.reason === 'waiting' ? 'answer' : 'redraw');
-  for (const limit of limits) {
-    if (limit.kind === 'heist') for (const key of limit.heists) hold(key, 'too-large');
-    if (limit.kind === 'answers') for (const key of limit.heists) hold(key, 'answers');
-    if (limit.kind === 'plan') for (const key of limit.heists) hold(key, 'plan');
-    if (limit.kind === 'setup') for (const key of limit.heists) hold(key, 'setup');
-  }
-  return out;
-}
-
-/** The ticks the page starts with: every heist never approved, or changed
- * since, that can be ticked. One that stopped, or is being built as it
- * read before, waits for the owner to tick it. */
-export function firstTicks(build: BuildPlan, blocked: ReadonlyMap<string, string>, handovers: Handovers): ReadonlySet<string> {
-  const start = build.heists
-    .map((heist) => heist.key)
-    .filter((key) => !blocked.has(key) && (handoverOf(handovers, key) === 'new' || handoverOf(handovers, key) === 'changed'));
-  return settle(build, new Set(start), handovers);
-}
 
 /** What the page knows before the owner presses Approve. */
 export interface ApproveFacts {
@@ -395,12 +458,19 @@ export interface ApproveFacts {
   readonly newRepo?: string | null;
   /** The build view GC sent is of the version on screen. */
   readonly sameVersion: boolean;
+  /** The notes the owner sent that Margo has not closed: GC refuses an
+   * approval while one waits. */
+  readonly notesWaiting: readonly { readonly id: string; readonly on: string }[];
+  /** GC said something this page doesn't know. */
+  readonly unknown: boolean;
   readonly ticked: number;
   /** Heists that can be ticked now. */
   readonly tickable: number;
   /** The approval does something with no heist ticked: puts the copy in,
    * or cancels a heist this version no longer has. */
   readonly alsoDoes: boolean;
+  /** Why the route would refuse these ticks (the shared rules), or null. */
+  readonly refusal: string | null;
 }
 
 /**
@@ -408,14 +478,16 @@ export interface ApproveFacts {
  * The first that applies, in the order GC checks them.
  */
 export function approveWait(facts: ApproveFacts): string | null {
+  if (facts.unknown) return UNKNOWN_WORDS;
   if (facts.turn === 'thinking') return `${PLANNER_NAME} is working on the plan. Approve once she has finished, so what you approve is what you read.`;
   if (facts.turn === 'queued') return `${PLANNER_NAME} is about to work on the plan. Approve once she has finished, so what you approve is what you read.`;
   if (facts.repo === null && facts.newRepo === undefined) return `${facts.planName} has no repository yet, so its build can't start.`;
   if (!facts.sameVersion) return 'Reading the newest version…';
   if (!facts.agreed) return `This is a draft: agree the Blueprint with ${PLANNER_NAME} first, then approve its build plan.`;
   if (facts.repo === null && facts.newRepo !== undefined && facts.newRepo !== null) return facts.newRepo;
+  if (facts.notesWaiting.length > 0) return BUILD_REFUSAL_WORDS.notesWaiting(facts.notesWaiting);
   if (facts.ticked === 0 && !facts.alsoDoes) return facts.tickable === 0 ? 'Nothing can be approved yet: what holds it back is said above.' : 'Tick at least one heist to approve it.';
-  return null;
+  return facts.refusal;
 }
 
 /** The steps of How it works that build what a heist covers, in the flow's order. */
@@ -429,9 +501,10 @@ export function heistSteps(doc: Pick<BlueprintDocument, 'flow'>, heist: Pick<Bui
 // Status
 // ---------------------------------------------------------------------
 
-/** A state's colour on the card: what needs the owner in coral, work under
- * way in the board's yellow, Perkins's purple, merged green, the rest
- * quiet. */
+/** A state's colour on the card: ready for the owner to merge green with a
+ * chip to the pull request (`you`), stopped or held coral, work under way
+ * (GC merging it too) in the board's yellow, Perkins's purple, merged
+ * green, the rest quiet. */
 export type WaveTone = 'quiet' | 'work' | 'perkins' | 'you' | 'done' | 'stopped';
 
 export const WAVE_TONES: Readonly<Record<HeistState, WaveTone>> = {
@@ -441,11 +514,23 @@ export const WAVE_TONES: Readonly<Record<HeistState, WaveTone>> = {
   working: 'work',
   'with-perkins': 'perkins',
   'ready-to-merge': 'you',
-  merging: 'done',
+  merging: 'work',
   merged: 'done',
   failed: 'stopped',
   held: 'stopped',
 };
+
+export function knownState(state: string): state is HeistState {
+  return Object.hasOwn(WAVE_TONES, state);
+}
+
+/** What a heist's row says and in which colour: GC's words, or, for a
+ * state this page doesn't know or no words at all, that GC said something
+ * it can't show (quiet, never green). */
+export function statusLook(status: { readonly state: string; readonly words: string }): { readonly words: string; readonly tone: WaveTone; readonly known: boolean } {
+  if (!knownState(status.state) || status.words.trim() === '') return { words: UNKNOWN_WORDS, tone: 'quiet', known: false };
+  return { words: status.words, tone: WAVE_TONES[status.state], known: true };
+}
 
 // ---------------------------------------------------------------------
 // The lines

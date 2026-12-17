@@ -22,6 +22,15 @@
  * - `failed`: it stopped and will not finish by itself (`reason`).
  * - `held`: held by the owner, GC or its minion (`heldBy`, `reason`).
  */
+import type { BuildHold } from './build-plan.js';
+import type { BuildHandover } from './build-rules.js';
+
+/** GC's own heist in every approval: the Blueprint, as Markdown, in the
+ * repository. A dot keeps it apart from every build heist's key (a slug).
+ * Defined here, pure, and re-exported by build-slice for the server. */
+export const BLUEPRINT_FILE_HEIST = 'plan.blueprint';
+export const BLUEPRINT_FILE_TITLE = 'Put the Blueprint in the repository';
+
 export const HEIST_STATES = ['planned', 'waiting', 'queued', 'working', 'with-perkins', 'ready-to-merge', 'merging', 'merged', 'failed', 'held'] as const;
 export type HeistState = (typeof HEIST_STATES)[number];
 
@@ -59,8 +68,9 @@ export interface HeistStatus {
   readonly waitingOn: readonly HeistWait[];
   /** `failed` and `held`: why, in plain words; null otherwise. */
   readonly reason: string | null;
-  /** `held`: who holds it; null otherwise. */
-  readonly heldBy: 'owner' | 'gc' | 'minion' | null;
+  /** `held`: who holds it, a hold by Gru or Silas named as theirs; null
+   * otherwise. */
+  readonly heldBy: 'owner' | 'gru' | 'silas' | 'gc' | 'minion' | null;
   /** Its job, once one is dispatched. */
   readonly jobId: string | null;
   /** Its pull or merge request, once one is on record; always set for
@@ -68,6 +78,12 @@ export interface HeistStatus {
   readonly prUrl: string | null;
   /** The Blueprint version it was handed over on; null while `planned`. */
   readonly revision: number | null;
+  /** A heist handed over keeps its state, words, job and pull request
+   * whatever a newer version says. When the newest version reads it
+   * differently, this says so beside them: "Being built as version 1 read
+   * it; version 2 changes it", "Merged as …", "Approved as …"; null
+   * otherwise. So `planned` means only never handed over. */
+  readonly changed: string | null;
 }
 
 /** A requirement (`R3`) or a step (its id): one state for its heists
@@ -89,11 +105,24 @@ export interface BuildSummary {
   readonly held: number;
   /** At least one heist was handed over. */
   readonly started: boolean;
+  /** GC can't read this plan's build: the page says "GC can't tell how this
+   * build stands", `heists` is [] and the lines say so; other plans are
+   * untouched. */
+  readonly unreadable: boolean;
+  /** The owner has something to approve of the newest version as the page
+   * opens it: a heist the page opens ticked, or a dropped heist to cancel
+   * (`canApprove`, src/plans/build-rules.ts). FOR YOU and "Where this
+   * stands" offer the build plan only when this is true. Absent (an older
+   * server, or before the status fills it): no, never yes. */
+  readonly approvable?: boolean;
 }
 
 /** `GET /api/plans/:id/build`'s `build.status`. */
 export interface BuildStatus {
-  /** Every heist of the newest version's build plan, in its order. */
+  /** Every heist of the newest version's build plan, in its order; then the
+   * heists the newest version dropped while their work goes on (they leave
+   * once merged or stopped). The summary counts only the newest version's
+   * heists. */
   readonly heists: readonly HeistStatus[];
   readonly requirements: readonly PartStatus[];
   readonly steps: readonly PartStatus[];
@@ -101,4 +130,157 @@ export interface BuildStatus {
   /** Lines GC wrote that Gru may quote: "3 of 8 heists merged; Saved lists
    * is with Perkins; Sharing waits on Saved lists." */
   readonly lines: readonly string[];
+}
+
+// ---------------------------------------------------------------------
+// The build view's wire shape (`GET /api/plans/:id/build` and the
+// approval's answer), type-only so the server, the page and the mock all
+// read the one shape the server exports.
+// ---------------------------------------------------------------------
+
+/** A heist of the newest version, as GC would hand it over. */
+export interface BuildHeistView {
+  readonly key: string;
+  readonly title: string;
+  readonly handover: BuildHandover;
+  /** Its current pipeline entry, or null. */
+  readonly entry: { readonly id: string; readonly state: 'waiting' | 'ready' | 'admitting' | 'admitted' | 'failed' | 'cancelled'; readonly job: string | null } | null;
+  /** Heists whose not-started entries wait on that entry: ticking a
+   * `changed` or `failed` heist moves them onto its new one. */
+  readonly moves: readonly string[];
+}
+
+/** A heist handed over before that the newest version no longer has. */
+export interface BuildDropped {
+  readonly key: string;
+  readonly title: string;
+  readonly entryId: string;
+  /** Not started: the next approval cancels it. Started: it finishes. */
+  readonly started: boolean;
+  /** Heists whose not-started entries wait on its entry: cancelling it
+   * moves them onto new ones. */
+  readonly moves: readonly string[];
+}
+
+export type BuildLimitKind = 'answers' | 'heist' | 'blueprint' | 'plan' | 'approval' | 'setup';
+
+/** Something too large to hand over, in words the owner and Margo read.
+ * The approval refuses a ticked heist a limit names; `approval` holds
+ * nothing and asks for an approval in parts. */
+export interface BuildLimit {
+  readonly kind: BuildLimitKind;
+  readonly heists: readonly string[];
+  readonly words: string;
+}
+
+/** An approval of a plan's build, as GC recorded it. */
+export interface BuildApprovalView {
+  readonly approvalId: string;
+  readonly planId: string;
+  readonly revision: number;
+  readonly sha256: string;
+  readonly selected: readonly string[];
+  readonly moved: readonly string[];
+  readonly cancelled: readonly string[];
+  readonly blueprintFile: boolean;
+  readonly repo: string;
+  readonly after: string | null;
+  readonly approvedAt: string;
+}
+
+/** A repository GC is creating for a plan now: the step it is on. Held in
+ * memory: the ledger records how it ended. */
+export type RepoCreatingStep = 'check' | 'folder' | 'commit' | 'remote' | 'private' | 'push' | 'config' | 'manage';
+
+export interface RepoCreating {
+  readonly approvalId: string;
+  readonly name: string;
+  readonly host: string;
+  readonly step: RepoCreatingStep;
+  readonly startedAt: string;
+}
+
+/** Why GC could not create a plan's repository, as the view shows it. */
+export interface NewRepositoryFailure {
+  readonly approvalId: string;
+  readonly name: string;
+  readonly host: string;
+  readonly step: string;
+  readonly words: string;
+  readonly stays: string | null;
+  readonly failedAt: string;
+}
+
+/** The repository GC created for a plan, as the view shows it. */
+export interface NewRepositoryCreated {
+  readonly approvalId: string;
+  readonly name: string;
+  readonly host: string;
+  readonly account: string;
+  readonly url: string;
+  readonly createdAt: string;
+  readonly ci: string | null;
+}
+
+/** A plan that has no repository, or got one from GC: what the page shows
+ * about it. */
+export interface NewRepositoryView {
+  /** A name from the plan's, for the page's field. */
+  readonly suggested: string;
+  readonly creating: RepoCreating | null;
+  /** How the newest try ended, while the plan has no repository. */
+  readonly failure: NewRepositoryFailure | null;
+  readonly created: NewRepositoryCreated | null;
+}
+
+/** What the build view says of a plan (`GET /api/plans/:id/build`). */
+export interface BuildView {
+  readonly planId: string;
+  /** The newest Blueprint version; 0 when there is none. */
+  readonly revision: number;
+  readonly shape: 'drafting' | 'agreed' | null;
+  /** The sha256 an approval of this version sends; null with no build plan. */
+  readonly sha256: string | null;
+  readonly repo: string | null;
+  /** What holds heists back now. */
+  readonly holds: readonly BuildHold[];
+  readonly limits: readonly BuildLimit[];
+  readonly heists: readonly BuildHeistView[];
+  readonly dropped: readonly BuildDropped[];
+  /** Where GC puts the copy of the plan in the repository, and whether the
+   * copy handed over already reads as this version. */
+  readonly blueprintFile: { readonly path: string; readonly current: boolean };
+  readonly approvals: readonly BuildApprovalView[];
+  /** Who merges each heist's pull request: the owner, or GC once Perkins
+   * passed it. The page says it before the owner approves. */
+  readonly mergedBy: 'owner' | 'gc';
+  /** The notes the owner sent that Margo has not closed, with what each is
+   * on: while one waits, nothing of the plan is approved. */
+  readonly notesWaiting: readonly { readonly id: string; readonly on: string }[];
+  /** What each heist is now and its numbers, when the server reads them
+   * (src/plans/build-status.ts); absent from a GC that does not send it. */
+  readonly status?: BuildStatus | null;
+  /** Null for a plan built in a repository GC did not create for it. */
+  readonly newRepository: NewRepositoryView | null;
+}
+
+/** A heist an approval handed over, with its pipeline entry. */
+export interface HandedOver {
+  readonly key: string;
+  readonly title: string;
+  readonly entryId: string;
+  /** The pipeline entry's state once the pipeline has looked at it
+   * (`ready`: it can start now; `waiting`: on others). */
+  readonly state: string | null;
+}
+
+export interface BuildApproved {
+  readonly approval: BuildApprovalView;
+  readonly handedOver: readonly HandedOver[];
+  /** Entries this approval cancelled before they started. */
+  readonly cancelled: readonly { readonly key: string; readonly title: string; readonly entryId: string }[];
+  /** True when this was the same approval sent again. */
+  readonly again: boolean;
+  /** What the FEED row and the plan's conversation say. */
+  readonly words: string;
 }

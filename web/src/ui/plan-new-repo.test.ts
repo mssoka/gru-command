@@ -2,7 +2,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { parseBlueprintDocument, type BlueprintDocument } from '../../../src/plans/blueprint-doc.js';
 import { PANTRY_AGREED, pantryPalNewRepoDocument } from '../../mock/plan-examples.js';
-import { approveWait, blockedTicks, heldHeists } from '../lib/plan-waves.js';
+import { approveWait } from '../lib/plan-waves.js';
+import { blockedTicks, buildFactsOf, heldHeists } from '../../../src/plans/build-rules.js';
 import { hostLabel, newRepoWait, repoChoice, stepStates } from '../lib/plan-new-repo.js';
 import {
   PlanClientError,
@@ -48,7 +49,7 @@ function buildView(repository: PlanNewRepositoryJson = fresh): PlanBuildJson {
   return {
     planId: plan.id, revision: 3, shape: 'agreed', sha256: 'a'.repeat(64), repo: null, holds: [], limits: [],
     heists: doc.build!.heists.map((heist) => ({ key: heist.key, title: heist.title, handover: 'new', entry: null, moves: [] })),
-    dropped: [], blueprintFile: { path: '.gru-command/plans/pantry-pal-01234567.md', current: false }, approvals: [], newRepository: repository,
+    dropped: [], blueprintFile: { path: '.gru-command/plans/pantry-pal-01234567.md', current: false }, approvals: [], mergedBy: 'owner', notesWaiting: [], newRepository: repository,
   };
 }
 
@@ -61,9 +62,11 @@ function rig(checks: (name: string, host: string | null) => Promise<PlanRepoChec
   document.body.append(mount);
   const actions = {
     keep: vi.fn(async () => undefined), star: vi.fn(async () => undefined), say: vi.fn(async () => undefined),
+    addNote: vi.fn(async () => undefined), changeNote: vi.fn(async () => undefined), withdrawNote: vi.fn(async () => undefined),
+    sendNotes: vi.fn(async () => undefined), reopenNote: vi.fn(async () => undefined),
     revisions: vi.fn(async () => []), revision: vi.fn(async () => { throw new Error('not read here'); }), openDeckAt: vi.fn(),
     approveBuild: vi.fn(async (input: PlanBuildApproveInput): Promise<PlanBuildApprovedJson> => ({
-      approval: { approvalId: 'v3-1', planId: plan.id, revision: 3, sha256: input.sha256, selected: input.selected, moved: [], cancelled: [], blueprintFile: true, repo: input.repository?.name ?? 'pantry-pal', approvedAt: 't' },
+      approval: { approvalId: 'v3-1', planId: plan.id, revision: 3, sha256: input.sha256, selected: input.selected, moved: [], cancelled: [], blueprintFile: true, repo: input.repository?.name ?? 'pantry-pal', after: null, approvedAt: 't' },
       handedOver: input.selected.map((key, index) => ({ key, title: key, entryId: `e${index}`, state: 'queued' })),
       cancelled: [], again: false, words: 'Approved.',
     })),
@@ -72,7 +75,7 @@ function rig(checks: (name: string, host: string | null) => Promise<PlanRepoChec
   const part = wavesPart(mount);
   let last: BlueprintView = {
     plan, blueprint: { planId: plan.id, revision: 3, createdAt: 't', format: 2, document: doc }, questions: [card('data-storage'), card('sign-in')],
-    marks: [], actions, build: buildView(), turn: 'idle', showStep: vi.fn(() => true),
+    marks: [], notes: [], actions, build: buildView(), turn: 'idle', showStep: vi.fn(() => true),
   };
   return {
     mount, actions,
@@ -222,8 +225,8 @@ describe('the repository GC creates, after the press', () => {
     const view = (state: 'queued' | 'merged'): PlanBuildJson => ({
       ...buildView({ ...fresh, created }), repo: 'pantry-pal',
       status: {
-        heists: KEYS.map((key) => ({ key, state: key === 'set-up' ? state : 'waiting', requirements: [], steps: [], words: 'w', waitingOn: [], reason: null, heldBy: null, jobId: null, prUrl: null, revision: 3 })),
-        requirements: [], steps: [], summary: { total: KEYS.length, merged: state === 'merged' ? 1 : 0, ready: 0, failed: 0, held: 0, started: true }, lines: [],
+        heists: KEYS.map((key) => ({ key, state: key === 'set-up' ? state : 'waiting', requirements: [], steps: [], words: 'w', waitingOn: [], reason: null, heldBy: null, jobId: null, prUrl: null, revision: 3, changed: null })),
+        requirements: [], steps: [], summary: { total: KEYS.length, merged: state === 'merged' ? 1 : 0, ready: 0, failed: 0, held: 0, started: true, unreadable: false }, lines: [],
       },
     });
     r.draw({ plan: { ...plan, repo: 'pantry-pal' }, build: view('queued') });
@@ -307,9 +310,11 @@ describe('the words around it', () => {
     const limits = [{ kind: 'setup', heists: KEYS, words: 'w' }];
     const held = heldHeists([], limits);
     expect([...new Set(held.values())]).toEqual(['setup']);
-    expect(blockedTicks(doc.build!, held, new Map()).get('set-up')).toBe('Waits for Margo to start the plan with one heist that sets the new repository up.');
-    expect(approveWait({ planName: 'Pantry Pal', turn: 'idle', agreed: true, repo: null, sameVersion: true, ticked: 1, tickable: 1, alsoDoes: true, newRepo: 'Waiting for GC to check the name.' })).toBe('Waiting for GC to check the name.');
-    expect(approveWait({ planName: 'Pantry Pal', turn: 'idle', agreed: true, repo: null, sameVersion: true, ticked: 1, tickable: 1, alsoDoes: true, newRepo: null })).toBeNull();
-    expect(approveWait({ planName: 'Pantry Pal', turn: 'idle', agreed: false, repo: null, sameVersion: true, ticked: 1, tickable: 1, alsoDoes: true, newRepo: 'Waiting for GC to check the name.' })).toBe('This is a draft: agree the Blueprint with Margo first, then approve its build plan.');
+    const facts = buildFactsOf(doc.build!, { heists: [], dropped: [], holds: [], limits, approvals: [] }, true);
+    expect(blockedTicks(facts).get('set-up')).toBe('Waits for Margo to start the plan with one heist that sets the new repository up.');
+    const wait = { planName: 'Pantry Pal', turn: 'idle' as const, agreed: true, repo: null, sameVersion: true, ticked: 1, tickable: 1, alsoDoes: true, notesWaiting: [], unknown: false, refusal: null };
+    expect(approveWait({ ...wait, newRepo: 'Waiting for GC to check the name.' })).toBe('Waiting for GC to check the name.');
+    expect(approveWait({ ...wait, newRepo: null })).toBeNull();
+    expect(approveWait({ ...wait, agreed: false, newRepo: 'Waiting for GC to check the name.' })).toBe('This is a draft: agree the Blueprint with Margo first, then approve its build plan.');
   });
 });

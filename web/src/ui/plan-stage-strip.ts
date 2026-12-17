@@ -7,6 +7,7 @@
  * facts, so the two read alike at every stage.
  */
 
+import type { BuildSummary } from '../../../src/plans/build-status-types.js';
 import type { PlanViewJson } from '../lib/plan-client.js';
 import { planStepTable, type PlanStepView } from '../lib/plan-stage.js';
 import { el } from './dom.js';
@@ -14,18 +15,21 @@ import { el } from './dom.js';
 /** The strip's steps for a plan as its page reads it: the cards that wait
  * (parked ones too), the current Blueprint's shape (a phase-1 Markdown one
  * has none) and its revision, as the plan list gives the band. */
-export function planStageRows(view: PlanViewJson): readonly PlanStepView[] {
+export function planStageRows(view: PlanViewJson, build: BuildSummary | null = null): readonly PlanStepView[] {
   return planStepTable({
     shape: view.blueprint?.format === 2 ? view.blueprint.document.shape : null,
     openQuestions: view.questions.filter((question) => question.status === 'open').length,
     blueprintRevision: view.plan.blueprintRevision,
     planning: view.plan.status === 'planning',
+    build,
   });
 }
 
 export interface PlanStageStrip {
   readonly root: HTMLElement;
-  update(view: PlanViewJson): void;
+  /** `build`: the build in a few numbers, as the cards below read it; null
+   * while there is no build plan or GC's build view is not read. */
+  update(view: PlanViewJson, build?: BuildSummary | null): void;
 }
 
 export function mountPlanStageStrip(): PlanStageStrip {
@@ -39,9 +43,9 @@ export function mountPlanStageStrip(): PlanStageStrip {
   root.append(head, steps);
   return {
     root,
-    update(view) {
+    update(view, build = null) {
       steps.replaceChildren(
-        ...planStageRows(view).map((row) => {
+        ...planStageRows(view, build).map((row) => {
           const item = el('li', 'plan-stage__step');
           item.dataset['step'] = row.id;
           item.dataset['state'] = row.state;

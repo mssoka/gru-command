@@ -196,6 +196,30 @@ describe('registry resident boundary across adapters', () => {
     } finally { h.cleanup(); }
   });
 
+  it('takes a place only when one is free and nobody waits for one, and a place so taken carries a session as a reserved one does (#693)', async () => {
+    const h = harness(2);
+    try {
+      // Free: taken, and spawned on, then given back once by its session.
+      const place = h.registry.tryReserveResident();
+      expect([place === null, h.registry.residents.occupied]).toEqual([false, 1]);
+      const reader = await h.registry.spawnWithResident('margo', {}, place!);
+      place!();
+      expect(h.registry.residents.occupied).toBe(1);
+      // Full: null, and nothing is charged.
+      const other = h.registry.tryReserveResident();
+      expect([other === null, h.registry.tryReserveResident(), h.registry.residents.occupied]).toEqual([false, null, 2]);
+      // Someone waits for a place: one freed goes to them, not to a try.
+      const waiting = h.registry.reserveResident();
+      await tick();
+      other!();
+      const theirs = await waiting;
+      expect([h.registry.tryReserveResident(), h.registry.residents.occupied]).toEqual([null, 2]);
+      theirs();
+      await reader.dispose();
+      expect(h.registry.residents.occupied).toBe(0);
+    } finally { h.cleanup(); }
+  });
+
   it('holds the queued review lead and child atomically while later minion arrivals wait', async () => {
     const h = harness(4);
     try {

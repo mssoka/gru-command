@@ -156,10 +156,13 @@ export const PLAN_BUILD_ROW_CONSEQUENCE = 'Nothing is built until you approve it
 
 export type OwnerRow = OwnerDecisionRow | OwnerNoticeRow | OwnerPrRow | OwnerProposalRow | OwnerPlanRow;
 
-/** A plan's build plan waits for the owner's approval: the Blueprint is
- * agreed, no card waits, and nothing of it is approved yet. */
+/** A plan's build plan has something for the owner to approve now: the
+ * Blueprint is agreed, no card waits, its build is readable, and the one
+ * shared rule says so (`BuildSummary.approvable`; absent means no). */
 export function buildPlanReady(plan: PlanBoardView): boolean {
-  return plan.shape === 'agreed' && plan.openQuestions === 0 && plan.build !== undefined && plan.build !== null && !plan.build.started && plan.build.total > 0;
+  // A build GC can't read says nothing true about being ready.
+  return plan.shape === 'agreed' && plan.openQuestions === 0 && plan.build !== undefined && plan.build !== null
+    && !plan.build.unreadable && plan.build.total > 0 && plan.build.approvable === true;
 }
 
 /** The plan rows of a snapshot: one per plan with a card waiting, or with

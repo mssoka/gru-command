@@ -117,11 +117,14 @@ import {
 } from '../lib/owner-band.js';
 import {
   PLAN_ROOM_HREF,
+  jobAsked,
   planDisplayName,
   planNameInText,
   planRoomHref,
   planStage,
   planStepTable,
+  buildReadyWords,
+  buildStoppedWords,
   plansBand,
   plansBandShown,
   questionCount,
@@ -409,6 +412,12 @@ export class BoardView {
    * by the shortcut strip and the section bodies — computed from the SAME
    * stopped/live-worker inputs so they can never disagree). */
   private currentSections: ReturnType<typeof boardSections> | null = null;
+  /** The job the page's address asks to open (`/?job=<id>`), until the
+   * first snapshot has opened it. */
+  private jobToOpen: string | null = typeof location === 'undefined' ? null : jobAsked(location.search);
+  /** A job the address asked for that the board does not hold: said in
+   * words under the top of the jobs list. */
+  private missingJob: string | null = null;
   /** The per-render signal maps a nested megaminion row reads (the same
    * maps its parent's section passed to the parent row). */
   private jobSignals: {
@@ -689,6 +698,13 @@ export class BoardView {
     this.renderNotifications(effective);
     restoreOwnerFocusKey(ownerFocus, this.ownerMount);
     this.surfaceNewNotifications(previous, effective.notifications);
+    // A link to one job (`/?job=<id>`, the Plan page's link to a heist
+    // that stopped): the first snapshot opens it, if the board has it.
+    if (this.jobToOpen !== null) {
+      const jobId = this.jobToOpen;
+      this.jobToOpen = null;
+      this.revealJob(jobId);
+    }
   }
 
   /** Apply decision overrides until the next authoritative snapshot
@@ -1693,6 +1709,16 @@ export class BoardView {
       el('span', 'board-owner__tick', 'Can be merged'),
     );
     const facts = el('div', 'board-owner__facts');
+    // A heist of a plan names it, as its job row does (#693 phase 3): two
+    // heists of one name in two plans are told apart.
+    const plan = pr.plan ?? null;
+    if (plan !== null) {
+      const link = el('a', 'board-owner__plan', `📐 ${planDisplayName(plan.name)}`);
+      link.href = planRoomHref(plan.id);
+      link.title = `A heist of ${planNameInText(plan.name)}: open the plan`;
+      if (surface === 'band') link.dataset.ownerFocusKey = `${row.actionId}:plan`;
+      facts.append(link);
+    }
     facts.append(
       ticks,
       el(
@@ -1790,7 +1816,9 @@ export class BoardView {
     }
     mount.dataset.state = 'listed';
     const count = el('span', 'board-band__count lbl');
-    count.append(el('span', 'num board-band__count-num', String(plans.length)), document.createTextNode(' in planning'));
+    // "4 plans": a plan being built or built stays on the band, so the
+    // count names them as plans, not as plans in planning.
+    count.append(el('span', 'num board-band__count-num', String(plans.length)), document.createTextNode(plans.length === 1 ? ' plan' : ' plans'));
     head.append(count);
     const band = plansBand(plans);
     const rows = el('ul', 'board-plans__rows');
@@ -1824,16 +1852,33 @@ export class BoardView {
       chip.dataset.state = step.state;
       chip.dataset.tone = step.tone;
       if (step.state === 'now') chip.setAttribute('aria-current', 'step');
-      const mark = step.state === 'done' ? ' ✓' : step.id === 'decide' && step.state === 'now' ? ` · ${plan.openQuestions}` : null;
+      const mark = step.state === 'done'
+        ? ' ✓'
+        : step.id === 'decide' && step.state === 'now'
+          ? ` · ${plan.openQuestions}`
+          : step.id === 'build' && (plan.build?.started === true || plan.build?.unreadable === true) ? ` · ${step.word}` : null;
       if (mark !== null) {
         const seen = el('span', 'board-plan__mark', mark);
         seen.setAttribute('aria-hidden', 'true');
         chip.append(seen);
       }
+      // The mark is for the eye; a screen reader hears the step's words
+      // once, here: "Build plan, 2 of 8 merged".
       chip.append(el('span', 'board-plan__sr', `, ${step.word}`));
       stages.append(chip);
     }
     row.append(name, stages);
+    // A heist that waits for the owner's merge (#693 phase 3): said in
+    // green, the colour of a pull request ready to merge; beside it, in
+    // coral, the heists that stopped or are held.
+    const ready = buildReadyWords(plan.build);
+    const stopped = buildStoppedWords(plan.build);
+    if (ready !== null || stopped !== null) {
+      const notes = el('div', 'board-plan__notes');
+      if (ready !== null) notes.append(el('span', 'pp-chip board-plan__ready', ready));
+      if (stopped !== null) notes.append(el('span', 'pp-chip board-plan__stopped', stopped));
+      row.append(notes);
+    }
     return row;
   }
 
@@ -2482,7 +2527,16 @@ export class BoardView {
   }
 
   private renderJobs(snapshot: BoardSnapshot): void {
+    const missingFocused = document.activeElement instanceof HTMLElement && document.activeElement.id === 'board-job-missing';
     this.mount.replaceChildren();
+    if (this.missingJob !== null) {
+      const missing = el('p', 'board-jobs__missing', 'That heist is no longer on the board.');
+      missing.id = 'board-job-missing';
+      missing.setAttribute('role', 'status');
+      missing.tabIndex = -1;
+      this.mount.append(missing);
+      if (missingFocused) missing.focus({ preventScroll: true });
+    }
     const unacked = unackedByJob(snapshot);
     // Section truth: the live needs-Gru view counts only LIVE rows. The
     // stopped-worker map carries the supervision stop (waiting-on-rearm)
@@ -2859,8 +2913,11 @@ export class BoardView {
       el('span', 'board-pipeline__seq', `#${entry.enqueueSeq}`),
       this.ageNode('board-pipeline__age', entry.queuedAt, 'queued ', ''),
     );
-    if (entry.reason !== null && entry.reason !== '') {
-      meta.append(el('span', 'board-pipeline__reason', entry.reason));
+    // The owner's words: the heist it waits on by its title (an older
+    // server sends only the reason with ids).
+    const why = entry.words ?? entry.reason;
+    if (why !== null && why !== '') {
+      meta.append(el('span', 'board-pipeline__reason', why));
     }
     row.append(head, meta);
     return row;
@@ -2967,6 +3024,16 @@ export class BoardView {
 
     const meta = el('div', 'board-job__meta lbl');
     if (!child) meta.append(el('span', 'board-job__repo', `📦 ${job.repo}`));
+    // A heist of a plan names it (#693 phase 3), and opens it in the Plan room.
+    const plan = job.plan ?? null;
+    if (plan !== null) {
+      const link = el('a', 'board-job__plan', `📐 ${planDisplayName(plan.name)}`);
+      link.href = planRoomHref(plan.id);
+      link.title = `A heist of ${planNameInText(plan.name)}: open the plan`;
+      link.dataset.focusKey = `job-plan:${job.id}`;
+      link.addEventListener('click', (event) => event.stopPropagation());
+      meta.append(link);
+    }
     if (surfacedParent !== undefined) {
       // The ↳ link jumps to the heist this specialist belongs to (opening
       // the section that holds it), like the crew rail's parent link.
@@ -3200,9 +3267,11 @@ export class BoardView {
   private revealJob(jobId: string): void {
     const sections = this.currentSections;
     if (sections === null) return;
+    let found = false;
     for (const [band, entries] of sections.bands) {
       const entry = entries.find((candidate) => candidate.job.id === jobId);
       if (entry === undefined) continue;
+      found = true;
       if (band === 'in-flight') this.inFlightExpanded = true;
       if (band === 'settled') this.settledExpanded = true;
       if (band === 'needs-you') this.forGruExpanded = true;
@@ -3212,6 +3281,13 @@ export class BoardView {
       }
       break;
     }
+    if (!found) {
+      this.missingJob = jobId;
+      this.rerender();
+      this.mount.querySelector<HTMLElement>('.board-jobs__missing')?.focus({ preventScroll: true });
+      return;
+    }
+    this.missingJob = null;
     this.rerender();
     const row = this.mount.querySelector<HTMLElement>(`.board-job[data-job-id="${CSS.escape(jobId)}"]`);
     row?.scrollIntoView?.({ block: 'nearest' });

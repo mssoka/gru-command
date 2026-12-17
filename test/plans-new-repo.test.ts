@@ -70,9 +70,9 @@ const unused = (): never => { throw new Error('not used by the build view'); };
 function viewOf(ledger: LedgerApi, planId: string) {
   return createBuildHandoff({
     ledger,
-    intake: { previewPlan: unused, read: unused },
-    approval: { review: unused, approve: unused },
-    pipeline: { entry: unused, cancel: unused },
+    intake: { previewPlan: unused, workflow: () => ({ id: 'w', sha256: 'f'.repeat(64) } as never) },
+    approval: { preparePlan: unused, commitPlan: unused },
+    pipeline: { entry: unused, cancel: unused, assess: unused, atomically: unused },
     repoPath: () => null,
     busy: () => null,
     notify: () => {},
@@ -814,8 +814,10 @@ async function approvalFixture(document: Record<string, unknown> = pantryPalNewR
     config: { auth: { token: TOKEN } },
     isManagedRepo: (name) => registry.has(name),
     ledger,
+    helpers: { challenge: unused, stop: unused, archived: unused },
     planner: {
       say: () => { throw new Error('no planner in this test'); },
+      sendNotes: () => { throw new Error('no planner in this test'); },
       retry: () => { throw new Error('no planner in this test'); },
       turnOf: () => ({ state: 'idle', partial: '' }),
       subscribe: () => () => {},

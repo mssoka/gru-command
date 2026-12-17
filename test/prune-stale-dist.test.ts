@@ -137,19 +137,26 @@ describe('prune-stale-dist', () => {
     // #693), then the owner's approval of a build: each heist's slice of the
     // plan and the hand-off to intake (dist/plans/build-slice.js,
     // dist/plans/build-handoff.js, #693), and the shape of a heist's status
-    // the build view gives (dist/plans/build-status-types.js, #693), and the
-    // running process's managed repositories (dist/repos/registry.js, #693)
-    // and GC's one write to managed_repos (dist/config-managed-repos.js, #693),
-    // and a plan's new repository (dist/plans/new-repo.js, #693).
-    // Automatic merging of low-risk pull requests (dist/dispatch/auto-merge.js
-    // and its classifier dist/dispatch/low-risk.js, #702). Then merging code
-    // Perkins passed in a "reviewed" repository: its classifier
+    // the build view gives (dist/plans/build-status-types.js, #693); the
+    // rules the route and the Plan page share (dist/plans/build-rules.js,
+    // #693); and that status read from the records
+    // (dist/plans/build-status.js, dist/plans/build-status-reader.js, #693).
+    // Then the owner's notes on the Blueprint (dist/plans/notes.js, #693),
+    // the running process's managed repositories (dist/repos/registry.js,
+    // #693), GC's one write to managed_repos
+    // (dist/config-managed-repos.js, #693), and a plan's new repository
+    // (dist/plans/new-repo.js, #693). And automatic merging of low-risk
+    // pull requests (dist/dispatch/auto-merge.js and its classifier
+    // dist/dispatch/low-risk.js, #702). Then merging code Perkins passed in
+    // a "reviewed" repository: its classifier
     // (dist/dispatch/reviewed-change.js) and its stops, Undo and main-branch
-    // watch (dist/dispatch/reviewed-merge.js, #712).
+    // watch (dist/dispatch/reviewed-merge.js, #712). Then Challenge's runs
+    // and findings (dist/plans/challenge.js) and its readers
+    // (dist/plans/helpers.js, #693).
     expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.has('dist/dispatch/gitlab-delivered-pr.js')).toBe(true);
-    expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.size).toBe(5348);
+    expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.size).toBe(5354);
     expect(createHash('sha256').update(`${[...PUBLIC_REVIEW_EXECUTABLE_PATHS].sort().join('\n')}\n`).digest('hex'))
-      .toBe('225ea69de586f9a0d345e365c3611c4943db1523ad0badbfdfb8c3c9a57fe6a1');
+      .toBe('7d1b077f63d66573e880809b210aa1bd957ec2de5336c5109e1e7b7a7a420c8a');
     const root = fixtureRoot();
     touch(root, 'src/worktrees/handoff.ts'); touch(root, 'dist/worktrees/handoff.js');
     touch(root, 'src/dispatch/gitlab-conflict.ts'); touch(root, 'dist/dispatch/gitlab-conflict.js');
