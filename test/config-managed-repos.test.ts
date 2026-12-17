@@ -172,6 +172,13 @@ describe('adding a created repository to managed_repos', () => {
     } finally {
       chmodSync(shared.dir, 0o700);
     }
+    // The link's own folder counts too: the previous file is kept beside the link.
+    chmodSync(linked, 0o500);
+    try {
+      expect(plain(join(linked, 'config.toml'), { GRU_COMMAND_HOME: linked })).toBe('GC may not write the folder it is in');
+    } finally {
+      chmodSync(linked, 0o700);
+    }
   });
 
   it('a linked config.toml keeps its link: the file it leads to gets the name, the previous file stays beside the link', () => {
