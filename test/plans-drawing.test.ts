@@ -271,6 +271,11 @@ describe('what GC can tell of how it looks', () => {
     expect(checkDrawing(svg('<text x="20" y="50" font-size="16">Sales</text><line x1="0" y1="50" x2="10" y2="50" stroke="ink" stroke-width="30"/>')).reads).toEqual(['Sales']);
     expect(problemsOf(svg('<text x="20" y="50" font-size="16">Sales</text><line x1="0" y1="50" x2="10" y2="50" stroke="ink" stroke-width="30" stroke-linecap="square"/>')).join())
       .toMatch(/is partly under line 1 <line>/);
+    // A zero-length line is a dot with a round or square cap; butt draws nothing.
+    const dot = '<text x="10" y="50" font-size="16">Covered</text><line x1="30" y1="50" x2="30" y2="50" stroke="ink" stroke-width="30" stroke-linecap="round"/>';
+    expect(problemsOf(svg(dot)).join()).toMatch(/is partly under line 1 <line>/);
+    expect(problemsOf(svg(dot.replace('round', 'square'))).join()).toMatch(/is partly under line 1 <line>/);
+    expect(checkDrawing(svg('<text x="10" y="50" font-size="16">Covered</text><line x1="30" y1="50" x2="30" y2="50" stroke="ink" stroke-width="30"/>')).reads).toEqual(['Covered']);
     // A guessed width under a shape that may hide it: a hint, and still no read.
     const guessed = checkDrawing(svg('<text x="10" y="60" font-size="16">إضافة عنصر</text><rect x="0" y="30" width="200" height="60" fill="ink"/>'));
     expect(guessed.hints.map((hint) => hint.detail).join()).toMatch(/may be wrong here: is partly under line 1 <rect>/);

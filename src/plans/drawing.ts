@@ -1242,7 +1242,17 @@ function strokeMeetsBox(x1: number, y1: number, x2: number, y2: number, half: nu
   const dx = x2 - x1;
   const dy = y2 - y1;
   const length = Math.hypot(dx, dy);
-  if (length === 0) return false;
+  if (length === 0) {
+    // A zero-length line draws nothing with a butt cap; with round or
+    // square caps it is a dot of radius half-width that can hide words.
+    if (cap === 'butt') return false;
+    if (cap === 'round') {
+      const gapX = Math.max(box.left - x1, 0, x1 - box.right);
+      const gapY = Math.max(box.top - y1, 0, y1 - box.bottom);
+      return gapX * gapX + gapY * gapY <= half * half;
+    }
+    return x1 + half > box.left && x1 - half < box.right && y1 + half > box.top && y1 - half < box.bottom;
+  }
   const ux = dx / length;
   const uy = dy / length;
   const extend = cap === 'butt' ? 0 : half;
