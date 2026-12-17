@@ -53,6 +53,10 @@ export interface GitLabMrHeadPipeline {
   readonly status: string;
   readonly source: string | null;
   readonly web_url: string | null;
+  /** The pipeline's own failure_reason, when GitLab sent one. */
+  readonly failure_reason?: string | null;
+  /** The pipeline's jobs' failure_reasons, when read. */
+  readonly failure_reasons?: readonly string[];
 }
 
 /** What GitLab said, identity taken from the response's own `web_url` (never
@@ -109,6 +113,9 @@ export interface GitLabMrReadDeps {
   readonly env?: NodeJS.ProcessEnv;
   /** Cancels the request with the caller's setup (shutdown, supersession). */
   readonly signal?: AbortSignal;
+  /** Read the failed pipeline's jobs once for their failure_reason (the CI
+   * poll uses it for the set-up card); false by default. */
+  readonly pipelineFailureReasons?: boolean;
 }
 
 /** Every spelling of the token a response or an error message could echo. */
@@ -231,7 +238,11 @@ function parseMergeRequest(body: string, request: GitLabMrReadRequest): { readon
     if (!isRecord(rawPipeline) || id === null || sha === null || status === null) {
       return { problem: 'the merge request response head_pipeline lacks id, sha or status' };
     }
-    headPipeline = { id, sha, status, source: nonEmpty(rawPipeline['source']), web_url: nonEmpty(rawPipeline['web_url']) };
+    const failureReason = nonEmpty(rawPipeline['failure_reason']);
+    headPipeline = {
+      id, sha, status, source: nonEmpty(rawPipeline['source']), web_url: nonEmpty(rawPipeline['web_url']),
+      ...(failureReason === null ? {} : { failure_reason: failureReason }),
+    };
   }
   const mergeCommitSha = nonEmpty(parsed['merge_commit_sha']);
   const sourceBranch = nonEmpty(parsed['source_branch']);
@@ -301,7 +312,53 @@ export async function readGitLabMr(request: GitLabMrReadRequest, deps: GitLabMrR
   if (!ok) return failure(statusKind(status), `GitLab answered HTTP ${status}: ${body.slice(0, 1024)}`, token);
   const parsed = parseMergeRequest(body, request);
   if ('problem' in parsed) return failure('other', parsed.problem, token);
+  if (deps.pipelineFailureReasons === true && parsed.observed.head_pipeline !== null
+    && ['failed', 'canceled', 'skipped'].includes(parsed.observed.head_pipeline.status)) {
+    const reasons = await readPipelineFailureReasons(request, parsed.observed.head_pipeline.id, token, fetchImpl, deps);
+    if (reasons.length > 0) {
+      return { ok: true, observed: { ...parsed.observed, head_pipeline: { ...parsed.observed.head_pipeline, failure_reasons: reasons } } };
+    }
+  }
   return { ok: true, observed: parsed.observed };
+}
+
+/** The failed pipeline's jobs' failure_reason codes; [] when the read says
+ * nothing usable. Best effort: the merge request observation stands without
+ * them. */
+async function readPipelineFailureReasons(
+  request: GitLabMrReadRequest,
+  pipelineId: number,
+  token: string,
+  fetchImpl: GitLabMrFetch,
+  deps: GitLabMrReadDeps,
+): Promise<readonly string[]> {
+  try {
+    const response = await fetchImpl(
+      `https://${request.host}/api/v4/projects/${encodeURIComponent(request.project)}/pipelines/${String(pipelineId)}/jobs?per_page=100`,
+      {
+        headers: { 'PRIVATE-TOKEN': token },
+        signal: deps.signal === undefined
+          ? AbortSignal.timeout(PROBE_TIMEOUT_MS)
+          : AbortSignal.any([AbortSignal.timeout(PROBE_TIMEOUT_MS), deps.signal]),
+        redirect: 'manual',
+      },
+    );
+    if (!response.ok) return [];
+    const parsed: unknown = JSON.parse((await response.text()).slice(0, MAX_RESPONSE_CHARS));
+    if (!Array.isArray(parsed)) return [];
+    const reasons: string[] = [];
+    for (const job of parsed) {
+      if (!isRecord(job)) continue;
+      const reason = nonEmpty(job['failure_reason']);
+      if (reason === null) continue;
+      const bounded = safeDetail(reason, token).slice(0, 100);
+      if (bounded !== '' && !reasons.includes(bounded)) reasons.push(bounded);
+      if (reasons.length >= 20) break;
+    }
+    return reasons;
+  } catch {
+    return [];
+  }
 }
 
 type Log = (level: 'info' | 'warn', msg: string, fields?: Record<string, unknown>) => void;
@@ -372,12 +429,13 @@ export async function recordGitLabMrRead(input: {
   if (parsed === null || parsed.kind !== 'supported') return null;
   const link: GitLabMrReadRequest = { host: parsed.host, project: parsed.project, iid: parsed.iid };
   const mismatch = originMismatch(link, input.origin());
+  const deps: GitLabMrReadDeps = { ...(input.deps ?? {}), pipelineFailureReasons: true, ...(input.signal === undefined ? {} : { signal: input.signal }) };
   const outcome: GitLabMrReadOutcome = mismatch !== null
     ? {
         ok: false,
         failure: { host: link.host, project: link.project, mr_iid: link.iid, error_kind: 'other', detail: safeDetail(mismatch, null) },
       }
-    : await readGitLabMr(link, input.signal === undefined ? input.deps : { ...input.deps, signal: input.signal });
+    : await readGitLabMr(link, deps);
   const records = outcome.ok
     ? input.recordObservation === undefined || input.recordObservation(outcome.observed)
     : input.recordFailure === undefined || input.recordFailure(outcome.failure);

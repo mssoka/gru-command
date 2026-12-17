@@ -311,6 +311,27 @@ describe('readGitLabMr', () => {
     });
   });
 
+  it('reads a failed pipeline\'s own failure_reason and its jobs\', when asked, without failing the read when the jobs read does', async () => {
+    const failed = mrBody({ head_pipeline: { id: 4242, sha: TARGET, status: 'failed', source: 'merge_request_event', web_url: null, failure_reason: 'user_not_verified' } });
+    const jobsUrl = `https://${HOST}/api/v4/projects/acme%2Fplatform%2Fapp/pipelines/4242/jobs?per_page=100`;
+    const { calls, fetch } = double(({ url }) => url === jobsUrl
+      ? json([{ name: 'test', failure_reason: 'ci_quota_exceeded' }, { name: 'other', failure_reason: 'ci_quota_exceeded' }, { name: 'plain' }])
+      : json(failed));
+    const outcome = await readGitLabMr(REQUEST, { fetch, env: ENV, pipelineFailureReasons: true });
+    expect(outcome).toMatchObject({ ok: true, observed: { head_pipeline: { status: 'failed', failure_reason: 'user_not_verified', failure_reasons: ['ci_quota_exceeded'] } } });
+    expect(calls.map((call) => call.url)).toEqual([URL_FOR_REQUEST, jobsUrl]);
+    expect(calls[1]!.init?.headers).toEqual({ 'PRIVATE-TOKEN': SENTINEL });
+    expect(calls[1]!.init?.redirect).toBe('manual');
+    // Not asked: one read only, the pipeline's own reason still parsed.
+    const { calls: plainCalls, fetch: plainFetch } = double(() => json(failed));
+    expect(await readGitLabMr(REQUEST, { fetch: plainFetch, env: ENV })).toMatchObject({ ok: true, observed: { head_pipeline: { failure_reason: 'user_not_verified' } } });
+    expect(plainCalls).toHaveLength(1);
+    // A failed jobs read leaves the observation standing.
+    const { calls: badCalls, fetch: badFetch } = double(({ url }) => url === jobsUrl ? new Response('nope', { status: 503 }) : json(failed));
+    expect(await readGitLabMr(REQUEST, { fetch: badFetch, env: ENV, pipelineFailureReasons: true })).toMatchObject({ ok: true, observed: { head_pipeline: { status: 'failed', failure_reason: 'user_not_verified' } } });
+    expect(badCalls).toHaveLength(2);
+  });
+
   it('records the merge commit GitLab created when the request merged, and null otherwise (#568)', async () => {
     const merged = '3a1f0e6c2d9b47a85311627f0a1be0c9a2d4e7f5';
     const { fetch: fetchDouble } = double(() => json(mrBody({ state: 'merged', merge_commit_sha: merged })));

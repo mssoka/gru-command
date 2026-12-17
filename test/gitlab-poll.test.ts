@@ -216,6 +216,25 @@ describe('gitlab signal poll tick', () => {
     expect(api.getJob('job-dedupe')?.status).toBe('in-review');
   });
 
+  it('A2: reads a failed pipeline\'s job failure_reason into the observation and records when it changes', async () => {
+    const api = makeLedger();
+    addLane(api, 'job-quota');
+    let reasons: readonly string[] = [];
+    const failed = mrBody({ head_pipeline: { id: 4242, sha: TARGET, status: 'failed', source: 'merge_request_event', web_url: null } });
+    const jobsUrl = `https://${HOST}/api/v4/projects/acme%2Fplatform%2Fapp/pipelines/4242/jobs?per_page=100`;
+    const { calls, fetch } = fetchDouble((call) => call.url === jobsUrl ? json(reasons.map((failure_reason) => ({ failure_reason }))) : json(failed));
+    const poll = makePoll({ ledger: api, fetch });
+    await poll.pollOnce();
+    expect(calls.map((call) => call.url)).toEqual([API_URL, jobsUrl]);
+    const first = api.latestJobEvent('job-quota', GITLAB_MR_OBSERVED_EVENT);
+    expect((first?.payload as { head_pipeline?: { failure_reasons?: readonly string[] } }).head_pipeline?.failure_reasons).toBeUndefined();
+    reasons = ['ci_quota_exceeded'];
+    await poll.pollOnce();
+    expect(count(api, 'job-quota', GITLAB_MR_OBSERVED_EVENT)).toBe(2);
+    const second = api.latestJobEvent('job-quota', GITLAB_MR_OBSERVED_EVENT);
+    expect((second?.payload as { head_pipeline?: { failure_reasons?: readonly string[] } }).head_pipeline?.failure_reasons).toEqual(['ci_quota_exceeded']);
+  });
+
   it('A2: a merged MR applies once — a second tick and a fresh poller add neither event nor status change', async () => {
     const api = makeLedger();
     addLane(api, 'job-replay');
