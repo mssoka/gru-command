@@ -371,7 +371,9 @@ license:
 
 - `verificationFailures` — the newest completed verification FAILED (the
   row carries `scope`, `head`, `run_id` and the honest `detail`: timeout,
-  signal, spawn/runner error, or exit status). Read the complete recorded
+  signal, spawn/runner error, or exit status). A completed run whose record
+  carries `lane_moved: true` proves no commit and is skipped, so the run
+  before it decides (a record without the field reads as before). Read the complete recorded
   output, repair the real cause through the normal directive path, then
   re-verify with a NEW request id at the repaired head. The repair
   directive carries `rule_id:"verification-repair"` plus the exact

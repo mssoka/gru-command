@@ -164,9 +164,10 @@ export interface VerificationOutcome {
    */
   readonly endedByShutdown?: true;
   /**
-   * #703: the lane's HEAD when the run ended is not the one read at its start
-   * (`sha`): the lane walked away to another commit while it ran, so the run
-   * binds to no one commit. False for a run that never spawned.
+   * #703/#717: the lane's HEAD when the run ended is not the one read at its
+   * start (`sha`): the lane walked away to another commit while it ran, so
+   * the run binds to no one commit and no reader takes it as proof of one.
+   * False for a run that never spawned.
    */
   readonly laneMoved: boolean;
   /**
