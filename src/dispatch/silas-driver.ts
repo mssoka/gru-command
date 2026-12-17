@@ -914,7 +914,7 @@ export function silasBriefSections(input: {
     'integrating main into its own task branch is ordinary execution you',
     'coordinate; every final PR merge belongs to the owner, in every',
     'repository — this one included (GC\'s service, never an agent, merges',
-    'a documentation-only or tests-only one, or one Perkins passed where the owner chose that, by itself) — presented only after required final',
+    'a low-risk one (documentation, tests or text people read that Perkins confirmed), or one Perkins passed where the owner chose that, by itself) — presented only after required final',
     'CI and the exact-final-head Perkins gate: development-review READY,',
     'fallback PASS, an old-head verdict and a clean textual merge are not',
     'that clearance. Preserve before remove;',

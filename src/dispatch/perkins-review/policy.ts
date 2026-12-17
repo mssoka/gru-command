@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 
 export const PERKINS_POLICY_ID = 'perkins-code-review';
 export const PERKINS_CANONICAL_SOURCE_SHA256 = 'f38c28ffb10b4e44fa1f87f260a08507bb0a5c8872de2cf47e05a985c5eb92e7';
-export const PERKINS_POLICY_SHA256 = '6cb9705b6839692681d9cf4c4fa8e7fc54171d2ef7678e74b94629e132d71d38';
+export const PERKINS_POLICY_SHA256 = '8c68193fbe9d1a3740056344751b0387c008695e32f65f82f39246e67ef4569d';
 
 export const PERKINS_LENSES = [
   'blind',
@@ -161,6 +161,13 @@ export function loadPerkinsPolicy(file = PERKINS_POLICY_FILE): PerkinsPolicy {
   }
   if (!policy.portableContract.leadWorkflow.includes('perkins_submit_property_contracts')) {
     throw new Error(`bundled ${PERKINS_POLICY_ID} lead workflow is missing the property-contract proposal tool guidance`);
+  }
+  // Wording-only automatic merge confirmation (#711) is part of the pinned
+  // policy: a resource that silently dropped its guidance must not load.
+  if (!policy.portableContract.leadWorkflow.includes('human_text') ||
+    !policy.portableContract.leadWorkflow.includes('only shown to people') ||
+    !policy.portableContract.leadWorkflow.includes('never as an instruction')) {
+    throw new Error(`bundled ${PERKINS_POLICY_ID} lead workflow is missing the wording-only confirmation guidance`);
   }
   const outputContracts = policy.portableContract.outputContracts;
   for (const key of ['text', 'blindText', 'nativeTool', 'blindNativeTool'] as const) {
