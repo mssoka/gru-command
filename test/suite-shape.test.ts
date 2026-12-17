@@ -342,6 +342,8 @@ const PINS: Record<string, number> = {
   'perkins-review-symlinks.test.ts': 16,
   'phase-handoffs.test.ts': 14,
   'pipeline-server.test.ts': 15,
+  'pipeline-history.test.ts': 4,
+  'plan-preview-reclaim.test.ts': 10,
   'report-jobs-backfill.test.ts': 20,
   'pipeline-service.test.ts': 46,
   'pi-adapter.test.ts': 312,

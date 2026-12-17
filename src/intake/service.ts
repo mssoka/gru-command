@@ -1,4 +1,11 @@
-import { ArtifactContextError, createPreviewArtifactContext, type PreviewArtifactContext } from '../artifacts/context.js';
+import {
+  ArtifactContextError,
+  createPreviewArtifactContext,
+  holdPreviewRequest,
+  markPreviewRefused as markPreviewRequestRefused,
+  previewRequestDirectory,
+  type PreviewArtifactContext,
+} from '../artifacts/context.js';
 import { loadBundledWorkflowRuntime, type BundledWorkflowRuntime } from '../workflows/runtime.js';
 import { REQUIRED_INTAKE_WORKFLOW_FILE } from '../workflows/manifest.js';
 import { isAbsolute, resolve } from 'node:path';
@@ -181,6 +188,14 @@ export class IntakeService {
   /** The Plan room's build approval previews a plan version here
    * (src/plans/build-handoff.ts); intake's own routes cannot. */
   async previewPlan(value: unknown): Promise<Proposal> { return this.previewCaptured(value, 'plan'); }
+
+  /** The request folder of one preview, present or not: what the Plan room
+   * guards while a press runs and marks refused if it fails. */
+  previewRequestFolder(repoPath: string, intakeId: string, requestId: string): string {
+    return previewRequestDirectory({ dataDir: this.options.dataDir, repoPath, intakeId, requestId });
+  }
+  holdPreview(folder: string): () => void { return holdPreviewRequest(folder); }
+  markPreviewRefused(folder: string): boolean { return markPreviewRequestRefused(folder); }
 
   private async previewCaptured(
     value: unknown,
