@@ -278,7 +278,17 @@ describe('branch state-change mapping', () => {
     expect(summarizeCheckRuns('s1', allGreen)).toMatchObject({ status: 'green', checks: ['build', 'test'] });
     // A failed run's own output and annotations travel with the failure.
     expect(summarizeCheckRuns('s1', [{ name: 'test', status: 'completed', conclusion: 'failure', url: 'u3', output: 'The job was not started.', annotations: ['recent account payments have failed'] }]))
-      .toMatchObject({ failures: [{ name: 'test', annotation: 'The job was not started.\nrecent account payments have failed' }] });
+      .toMatchObject({ failures: [{ name: 'test', annotation: 'The job was not started. recent account payments have failed' }] });
+    // Output and annotations are bounded and control-free.
+    const bounded = summarizeCheckRuns('s1', [{
+      name: 'test', status: 'completed', conclusion: 'failure', url: 'u4', id: 9, annotationCount: 50,
+      output: `${'x'.repeat(200_000)}\u0000\u0007`,
+      annotations: Array.from({ length: 50 }, (_, index) => `${String(index)}:${'y'.repeat(200_000)}\u0007`),
+    }])?.failures[0]?.annotation ?? '';
+    expect(bounded.length).toBeLessThanOrEqual(2000);
+    expect(bounded.includes('\u0000')).toBe(false);
+    expect(bounded.includes('\u0007')).toBe(false);
+    expect(bounded.length).toBeGreaterThan(0);
   });
 
   it('classifyCheck and ciFailureTier split mechanical from judgment, failing toward attention', () => {
@@ -523,6 +533,14 @@ describe('gh CLI adapter', () => {
     expect(asked).toEqual([['api', '--hostname', 'github.com', 'repos/acme/app/check-runs/9001/annotations?per_page=100']]);
     const wrong = new GhCliApi(async () => ({ status: 0, stdout: JSON.stringify({ message: 'nope' }), stderr: '' }));
     await expect(wrong.listCheckRunAnnotations({ repo: REPO, checkRunId: 9001 })).rejects.toThrow(/expected a JSON array/u);
+    const many: GhCommandRunner = async () => ({
+      status: 0,
+      stdout: JSON.stringify(Array.from({ length: 25 }, (_, index) => ({ message: `${String(index)}:${'z'.repeat(5000)}\u0000` }))),
+      stderr: '',
+    });
+    const bounded = await new GhCliApi(many).listCheckRunAnnotations({ repo: REPO, checkRunId: 9001 });
+    expect(bounded).toHaveLength(20);
+    expect(bounded.every((message) => message.length <= 1000 && !message.includes('\u0000'))).toBe(true);
   });
 
   it('listPullsForHead asks the owner-qualified head filter and returns only that head (issue #243 R2-M5)', async () => {
@@ -907,6 +925,62 @@ describe('github signal poll tick', () => {
       expect(api.calls.some((call) => call.kind === 'listCheckRunAnnotations' && call.arg === 9001)).toBe(true);
       const state = h.ledger.latestJobEvent('job-annotation', BRANCH_STATE_EVENT);
       expect((state?.payload as { ci?: { failures?: readonly { annotation?: string }[] } } | null)?.ci?.failures?.[0]?.annotation).toBe(annotation);
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it('does not read the same failed check run\'s annotation again until its count changes', async () => {
+    const h = makeLedger();
+    try {
+      addTrackedJob(h.ledger, 'job-annotation-cache', 'https://github.com/acme/app/pull/22');
+      const api = new FakeGhApi();
+      api.pulls.set('acme/app', [pull({ number: 22, headRef: 'gru/job-annotation-cache', headSha: 'sha-22' })]);
+      api.details.set('acme/app#22', pull({ number: 22, headRef: 'gru/job-annotation-cache', headSha: 'sha-22', mergeableState: 'clean' }));
+      api.checks.set('acme/app@sha-22', [{ name: 'test', status: 'completed', conclusion: 'failure', url: 'https://runs/22', id: 9002, annotationCount: 1 }]);
+      const annotation = 'The job was not started because recent account payments have failed or your spending limit needs to be increased.';
+      api.annotations.set(9002, [annotation]);
+      const poll = makePoll({ ledger: h.ledger, api });
+      await poll.pollOnce();
+      expect(api.calls.filter((call) => call.kind === 'listCheckRunAnnotations')).toHaveLength(1);
+      expect(eventCount(h.ledger, 'job-annotation-cache', BRANCH_STATE_EVENT)).toBe(1);
+      await poll.pollOnce();
+      expect(api.calls.filter((call) => call.kind === 'listCheckRunAnnotations')).toHaveLength(1);
+      expect(eventCount(h.ledger, 'job-annotation-cache', BRANCH_STATE_EVENT)).toBe(1);
+      // The host added an annotation: the count changed, so GC reads again.
+      api.checks.set('acme/app@sha-22', [{ name: 'test', status: 'completed', conclusion: 'failure', url: 'https://runs/22', id: 9002, annotationCount: 2 }]);
+      api.annotations.set(9002, [annotation, 'The job was not started because Actions minutes are exhausted.']);
+      await poll.pollOnce();
+      expect(api.calls.filter((call) => call.kind === 'listCheckRunAnnotations')).toHaveLength(2);
+      expect(eventCount(h.ledger, 'job-annotation-cache', BRANCH_STATE_EVENT)).toBe(2);
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it('records a late annotation on the same failed run and stops reading it after', async () => {
+    const h = makeLedger();
+    try {
+      addTrackedJob(h.ledger, 'job-annotation-late', 'https://github.com/acme/app/pull/23');
+      const api = new FakeGhApi();
+      api.pulls.set('acme/app', [pull({ number: 23, headRef: 'gru/job-annotation-late', headSha: 'sha-23' })]);
+      api.details.set('acme/app#23', pull({ number: 23, headRef: 'gru/job-annotation-late', headSha: 'sha-23', mergeableState: 'clean' }));
+      api.checks.set('acme/app@sha-23', [{ name: 'test', status: 'completed', conclusion: 'failure', url: 'https://runs/23', id: 9003, annotationCount: 0 }]);
+      const poll = makePoll({ ledger: h.ledger, api });
+      await poll.pollOnce();
+      expect(eventCount(h.ledger, 'job-annotation-late', BRANCH_STATE_EVENT)).toBe(1);
+      expect(api.calls.filter((call) => call.kind === 'listCheckRunAnnotations')).toHaveLength(0);
+      const annotation = 'The job was not started because recent account payments have failed or your spending limit needs to be increased.';
+      api.checks.set('acme/app@sha-23', [{ name: 'test', status: 'completed', conclusion: 'failure', url: 'https://runs/23', id: 9003, annotationCount: 1 }]);
+      api.annotations.set(9003, [annotation]);
+      await poll.pollOnce();
+      expect(api.calls.filter((call) => call.kind === 'listCheckRunAnnotations')).toHaveLength(1);
+      expect(eventCount(h.ledger, 'job-annotation-late', BRANCH_STATE_EVENT)).toBe(2);
+      const state = h.ledger.latestJobEvent('job-annotation-late', BRANCH_STATE_EVENT);
+      expect((state?.payload as { ci?: { failures?: readonly { annotation?: string }[] } } | null)?.ci?.failures?.[0]?.annotation).toBe(annotation);
+      await poll.pollOnce();
+      expect(api.calls.filter((call) => call.kind === 'listCheckRunAnnotations')).toHaveLength(1);
+      expect(eventCount(h.ledger, 'job-annotation-late', BRANCH_STATE_EVENT)).toBe(2);
     } finally {
       h.cleanup();
     }
