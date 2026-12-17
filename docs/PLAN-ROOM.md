@@ -24,7 +24,8 @@ the Plan room page below, and the build plan inside the Blueprint ("The
 build plan"). The hand-off to intake, where the owner approves the build
 plan and its heists start, is a later step of #693 and is not built yet.
 [Notes](#notes) are built on the server, in the planner's turn and on the
-Blueprint page.
+Blueprint page. [Pictures](#pictures) are built on the server, in her role
+and on the page; reacting to one is a later step.
 
 ## The Plan room page
 
@@ -951,6 +952,100 @@ On a phone or a touch screen every note control is at least 44px tall;
 the form and the bar move in by transform only, and not under reduced
 motion.
 
+## Pictures
+
+Margo can show instead of tell (#693 phase 5): a drawn screen, a picture
+or a short clip, on a card (and on each option, so the owner compares them
+side by side), under a section of the Blueprint, or under her reply. Two
+to six in one place play as a flip-through, in the order she lists them.
+Reacting to a picture is a later step.
+
+**A drawing is text GC rewrites.** Margo writes SVG by hand
+(roles/margo.md, "Show, don't tell"). GC reads it with its own strict
+reader (src/plans/drawing.ts), never a browser's: an allow list of
+elements (`svg`, `g`, `rect`, `circle`, `ellipse`, `line`, `polyline`,
+`polygon`, `path`, `text`, `tspan`, `title`, `desc`) and of attributes,
+each value checked by its own grammar; no script, event handler, style,
+class, id, link, image, foreign content, reference (`url(…)`, `use`,
+gradients, filters, masks), animation, `DOCTYPE` or entity beyond XML's
+five. A refusal (`picture_invalid`) names every problem with its line. GC
+keeps what it understood as its own tree, and every read writes the SVG
+anew from that tree for the theme asked: names in place of colours
+(`ink`, `paper`, `card`, `soft`, `line`, `muted`, `yellow`, `green`,
+`blue`, `coral`, `purple`, `grey`, `on-colour`) become that theme's
+colours, and type is GC's (`body` or `mono`). A drawing is at most 200 000
+characters, 2 000 elements, 24 deep, 4 000 wide or high; it has a `<title>`
+(one line, at most 120 characters) and a `<desc>` (at most 1 000).
+
+**Type that fits anywhere.** An SVG shown as an image cannot load the
+page's fonts, and the faces a computer has differ in width (the Mac's
+system face against Arial on a Linux runner). GC measures every line
+itself, from widths it ships (src/plans/drawing-type.ts, the widest of
+Arial, Helvetica and the Mac's face for each character), and writes each
+line's `textLength`, so the browser fits the words to that width whatever
+face it uses.
+
+**What GC can tell Margo of the look.** She cannot see what she drew, so
+GC works out what it can: words wider than their box, a shape or words
+outside the view, type under 11 px even at full size, words too faint in
+one of the two themes. Plainly wrong is a refusal; what may be meant comes
+back as `hints` in the `201`: words close to their box's edge, type that
+reads only in the large view (one hint for the whole drawing), faint small
+type. She reads them and fixes what she did not mean.
+
+**Words for a screen reader.** GC holds the tree, so it works out the
+drawing's own words in reading order (`reads`: lines that share a height
+are one row, read left to right). The page names each picture by Margo's
+title and describes it with her description, then "The screen says: …"
+with those words. Her description says what the screen is for, not what
+it spells.
+
+**Shown so nothing can run.** The page fetches each version with the
+token and shows it only from an object URL: a drawing or a still as an
+`<img>`, where an SVG runs no script and loads nothing, and a clip as a
+`<video>` with its controls, muted, fetching only its size and length until played, never
+starting by itself. The bytes route answers with `content-security-policy:
+default-src 'none'; sandbox` and `x-content-type-options: nosniff`, so the
+same bytes opened on their own run nothing either. Each lock is tested
+without the other: GC's reader against a corpus of hostile drawings, and
+the page against a drawing GC would refuse, served as it is
+(web/e2e/plan-pictures.spec.ts).
+
+**Pinned when written.** A card, an option, a section and a reply name
+pictures by key (`list-empty`); GC pins each to its version then
+(`list-empty@2`). Drawing a key again makes its next version and changes
+nothing the owner was shown: a card asked again with the same words then
+reads as reworded, and a Blueprint written again is a new version. A clip
+is shown alone. Her reply's pictures are those she named with `POST
+…/pictures/show` during the turn, as they were then.
+
+**Files.** Under `<data_dir>/plans/<plan key>/pictures/`, the plan key a
+hash of the plan's id, each file named by GC (`p-<uuid>.json` for a
+drawing's tree, `p-<uuid>.png` and so on for a file): no key, title or
+other word from outside becomes part of a path. Folders are `0700`, files
+`0600`, written once; a read opens without following a link and checks the
+size and hash recorded with the version, and a file missing or changed is
+`410 picture_gone`, never served. A picture or clip from a file is checked
+by its magic number (PNG, JPEG, GIF, WebP, WebM, MP4) and, for a still, by
+its structure; at most 10 MB. A plan holds 60 versions and 200 MB, and one
+turn adds at most 8 (`pictures_full`). An archived plan keeps its pictures,
+readable as before, and takes no new ones (`plan_archived`). The disk view
+counts them as "plan pictures" ([WORKTREES.md](./WORKTREES.md)).
+
+**On the page.** A figure shows one picture at a time, at most as wide as
+it is drawn and 560 wide, held to the screen's height; Margo's title under
+it; Back, Next and "2 of 4" for a flip-through (the arrow keys too); Play
+only when pressed, stopping at the last; Larger opens the large view, which
+shows a drawing half as large again (up to 1 280 wide) with her
+description, and scrolls when it is taller than the screen. A drawing is
+fetched again when the theme changes. Nothing fades: a flip slides in by
+transform, and not at all under reduced motion.
+
+**In the repository copy and a minion's briefing.** The hand-off's copy of
+the Blueprint (#721) and the briefings are text: a section's or an option's
+picture is there as its title and description, so a minion knows which
+was agreed. See the build report for how the drawing itself would join.
+
 ## The question deck
 
 The planner puts cards in a plan's deck and the owner answers them. A card is
@@ -1027,13 +1122,13 @@ hold for any caller, not only for the routes):
 All routes take the instance token (`Authorization: Bearer …`) and check it
 before they read the request. A job token is answered `403
 job_token_route_refused` like on any other route (#678). Bodies are JSON
-objects of at most 1 MiB.
+objects of at most 1 MiB, but for a picture's (14 MiB).
 
 | Route | Who | Body | Result |
 |---|---|---|---|
 | `GET /api/plans` | page | | `{plans}`, each with `openQuestions`, `oldestWaitingAt` (when the card that has waited longest was asked; null when none waits or the plan is archived) and `shape` (the current Blueprint's, read only from a document; null without one or for phase 1's Markdown) |
 | `POST /api/plans` | page | `{name, repo?}` | `201 {plan}`; a name is one line of at most 80 characters with a visible character (a name of only zero-width, format or combining characters is `400 plan_invalid`, as a heist's display name is) |
-| `GET /api/plans/:id` | both | | `{plan, blueprint, questions, marks, notes}`; `blueprint` is null until one is written; `questions` in asking order, each with `changedSinceBlueprint`; `notes` oldest first. The planner adds `?for=planner`: during her turn, what it shows becomes her turn's read, and it leaves out the notes in the tray; any other `for` is `400 plan_invalid` |
+| `GET /api/plans/:id` | both | | `{plan, blueprint, questions, marks, notes, pictures}`; `pictures` is every version, oldest first; `blueprint` is null until one is written; `questions` in asking order, each with `changedSinceBlueprint`; `notes` oldest first. The planner adds `?for=planner`: during her turn, what it shows becomes her turn's read, and it leaves out the notes in the tray; any other `for` is `400 plan_invalid` |
 | `POST /api/plans/:id/archive` | page | | `{plan}` |
 | `POST /api/plans/:id/blueprint` | planner | `{document}` | `{blueprint}`; a refused document answers `plan_invalid` with `problems` |
 | `GET /api/plans/:id/blueprint/revisions` | page | | `{revisions: [{revision, createdAt, format}]}`, oldest first |
@@ -1054,11 +1149,14 @@ objects of at most 1 MiB.
 | `POST /api/plans/:id/notes/:note/withdraw` | page | | `{withdrawn}`; `note_sent` or `note_closed` once it has left the tray |
 | `POST /api/plans/:id/notes/:note/reopen` | page | | `{note}`, back in the tray; `note_not_closed` unless she closed it; `notes_full` |
 | `POST /api/plans/:id/notes/:note/resolve` | planner | `{how, key?, reply}` | `{note}`; `note_unchanged` when no later version changed the part; `note_closed`; `note_not_found` for one in the tray |
+| `POST /api/plans/:id/pictures/:key` | planner | the SVG (`Content-Type: image/svg+xml`), or `{title, description, content_base64}` (`application/json`) | `201 {picture, hints}`, the key's next version; `picture_invalid` with `problems`, `picture_unsupported`, `picture_too_large`, `pictures_full` |
+| `POST /api/plans/:id/pictures/show` | planner | `{pictures}` | `{pictures}`, pinned: what her reply will show so far (at most 6, a clip alone) |
+| `GET /api/plans/:id/pictures/:key/:n?theme=light\|dark` | page | | the bytes of version `n`: GC's SVG in that theme for a drawing; `picture_not_found`, `picture_gone` |
 | `GET /api/plans/:id/stream` | page | | live events, see below |
 
 "Who" says which side each route is for. Both hold the same instance
-token. The planner's five writes (`blueprint`, `questions`, `withdraw`,
-`settle`, `resolve`) are taken only while a turn of that plan is running, and refused
+token. The planner's writes (`blueprint`, `questions`, `withdraw`,
+`settle`, `resolve` and her two picture routes) are taken only while a turn of that plan is running, and refused
 with `not_your_turn` otherwise; the page's routes are open to any holder of
 the token.
 
@@ -1086,8 +1184,13 @@ empty. Any other unknown field is refused, on the card, on an option and on
 an answer. An answer body is `{"answer": {"kind": "option", "optionId":
 "shared"}, "note": "only if it stays cheap", "cardRevision": 1}`.
 
+A card, and each of its options, may name `"pictures": ["<key>", …]`, and
+a Blueprint document `"pictures": {"<section>": ["<key>", …]}`; both come
+back pinned (`key@version`), and are left out when there are none
+([Pictures](#pictures)).
+
 A message is `{id, planId, author, questionKey, about, createdAt,
-deliveredAt, body}`. `author` is `owner`, `planner` or `notice` (GC saying
+deliveredAt, body}`, and `pictures` (pinned) on a reply that showed some. `author` is `owner`, `planner` or `notice` (GC saying
 a turn could not start or stopped). `questionKey` is the card a message is
 about. `about` is the part of the Blueprint an owner message is about:
 `{kind: "step" | "assumption", key, intent: "change" | "ask", revision}`,
@@ -1143,7 +1246,9 @@ turn's read, and whether that turn still runs) and `planner_dealt` (the
 read of the newest turn that ended well). Every write is a `LedgerApi`
 transaction that also appends a `plan.*` event, so the board and any other
 subscriber see a change only after it is committed. Notes have no table: their
-`plan.note.*` events are the record, and the view folds them.
+`plan.note.*` events are the record, and the view folds them. Pictures have
+none either: `plan.picture.*` events record each version and what each
+reply showed, and the files are under `data_dir` ([Pictures](#pictures)).
 
 ## What was kept from BMAD
 
