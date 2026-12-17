@@ -79,17 +79,21 @@ test('Research this on a waiting card shows the exact words, hints, reads pages,
   await input.fill('What does Pantry Pal charge? Email priya@example.com about it.');
   await expect(page.locator('.plan-research__hints')).toContainText('Pantry Pal');
   await expect(page.locator('.plan-research__hints')).toContainText('priya@example.com');
+  // The capital at the start of the second sentence is not a name from the plan.
+  await expect(page.locator('.plan-research__hints .plan-research__hint')).toHaveCount(2);
   await expect(page.locator('.plan-research__start')).not.toHaveAttribute('aria-disabled', 'true');
   await shot(page, testInfo, '1440-light-1-ask');
   await input.fill('What do shared list apps charge?');
   await control(page, '/__plan-research-hold');
   await page.locator('.plan-research__start').click();
   await expect(page.locator('.plan-research__chip')).toHaveText('Researching… 2 pages read');
+  await expect(page.locator('.plan-research__chip')).toBeInViewport();
   await expect(page.locator('#plan-research-head .plan-research__stop')).toHaveText('Stop');
   await shot(page, testInfo, '1440-light-2-reading');
   await control(page, '/__plan-research-release');
   const card = page.locator('.plan-research__result');
   await expect(card).toBeVisible();
+  await expect(card.locator('.plan-deck__head')).toBeInViewport();
   await expect(card.locator('.plan-research__found')).toHaveText('Enough to go on');
   await expect(card.locator('.plan-research__answer')).toHaveText('A shared list for two phones is usually free; paid plans cost a few dollars a month and sync within seconds.');
   await expect(card.locator('.plan-research__fact')).toHaveCount(2);
@@ -131,6 +135,7 @@ test('Research this sits on an assumption\'s panel and on selected words too, wi
   await page.locator('.plan-bp__researchbtn').click();
   await expect(page.locator('.plan-research__input')).toHaveValue('Is this true: Within a minute is fast enough; it need not be instant.');
   await expect(page.locator('.plan-research__goes')).toHaveText('This question goes out to the web');
+  await expect(page.locator('.plan-research__hints')).toBeHidden();
   await shot(page, testInfo, '1440-light-5-assumption');
   await page.locator('.plan-research__input').press('Escape');
   await expect(page.locator('.plan-research__ask')).toHaveCount(0);
@@ -200,6 +205,7 @@ test('in dark, the ask and the result read as in light', async ({ page }, testIn
   await control(page, '/__plan-research-release');
   await expect(page.locator('.plan-research__result')).toBeVisible();
   await expect(page.locator('.plan-research__fact')).toHaveCount(2);
+  await expect(page.locator('.plan-research__result .plan-research__answer')).toBeInViewport();
   await shot(page, testInfo, '1440-dark-2-result');
 });
 
@@ -209,12 +215,12 @@ test.describe('on a touch phone', () => {
   for (const theme of ['light', 'dark'] as const) {
     test(`the ask and the result fit the screen in ${theme}: every control 44px tall, nothing scrolls sideways`, async ({ page }, testInfo) => {
       await page.setViewportSize({ width: 390, height: 844 });
-      await planWithBlueprint(page);
       if (theme === 'dark') {
-        await page.locator('#theme-toggle').click();
         // Pi has no web search: the panel says what it can do there before the press.
         await control(page, '/__plan-research-search?search=0');
       }
+      await planWithBlueprint(page);
+      if (theme === 'dark') await page.locator('#theme-toggle').click();
       await openResearchFromCard(page);
       await expect(page.locator('.plan-research__input')).toHaveValue('Where does the list live?');
       if (theme === 'dark') {
@@ -223,7 +229,9 @@ test.describe('on a touch phone', () => {
       } else {
         await expect(page.locator('.plan-research__fine')).toContainText('It can search the web and read pages.');
       }
-      await page.locator('.plan-research__ask').scrollIntoViewIfNeeded();
+      await expect(page.locator('.plan-research__goes')).toBeInViewport();
+      await expect(page.locator('.plan-research__input')).toBeInViewport();
+      await expect(page.locator('.plan-research__start')).toBeInViewport();
       await expect.poll(() => phoneCheck(page)).toEqual({ short: [], sideways: false });
       await shot(page, testInfo, `390-${theme}-1-ask`);
       await control(page, '/__plan-research-hold');
@@ -232,7 +240,8 @@ test.describe('on a touch phone', () => {
       await control(page, '/__plan-research-release');
       const card = page.locator('.plan-research__result');
       await expect(card).toBeVisible();
-      await card.scrollIntoViewIfNeeded();
+      await expect(card.locator('.plan-research__answer')).toBeInViewport();
+      await expect(card.locator('.plan-research__send')).toBeInViewport();
       await expect.poll(() => phoneCheck(page)).toEqual({ short: [], sideways: false });
       await shot(page, testInfo, `390-${theme}-2-result`);
     });

@@ -60,6 +60,7 @@ describe('plan research: the look', () => {
       expect([selector, declared(selector, phone)]).toEqual([selector, expect.stringContaining('min-height: 44px')]);
     }
     expect(declared('.plan-research [aria-disabled=\'true\']')).toContain('opacity: 0.6');
+    expect(declared('.plan-research__ask')).toContain('scroll-margin-top: calc(var(--chrome-h, 100px) + 12px)');
     expect(declared('.plan-research__card')).toContain('scroll-margin-top: calc(var(--chrome-h, 100px) + 12px)');
     expect(declared('.plan-research .plan-research--again')).toContain('animation: none');
   });

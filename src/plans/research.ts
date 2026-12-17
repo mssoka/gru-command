@@ -353,8 +353,10 @@ function hasPhrase(text: string, phrase: string): boolean {
   return new RegExp(`(^|[^\\p{L}\\p{N}])${escaped}($|[^\\p{L}\\p{N}])`, 'iu').test(text);
 }
 
-function hasWord(text: string, word: string): boolean {
-  return hasPhrase(text, word);
+function hasExactWord(text: string, word: string): boolean {
+  const escaped = word.trim().replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
+  if (escaped === '') return false;
+  return new RegExp(`(^|[^\\p{L}\\p{N}])${escaped}($|[^\\p{L}\\p{N}])`, 'u').test(text);
 }
 
 const ADDRESS_PATTERNS: readonly { readonly pattern: RegExp; readonly street?: boolean }[] = [
@@ -387,7 +389,13 @@ export function researchQuestionHints(question: string, planName: string, source
   for (const match of rest.matchAll(/\b[\p{Lu}][\p{L}\p{M}'’-]{2,}\b/gu)) {
     const word = match[0];
     const key = word.toLocaleLowerCase();
-    if (seen.has(key) || COMMON_WORDS.has(key) || !hasWord(source.text, word)) continue;
+    const at = match.index ?? 0;
+    const before = rest.slice(0, at).trimEnd();
+    const previous = before.at(-1);
+    // A capital at the start of a sentence or after a colon is the sentence
+    // speaking, not a name: emails and "Is this true: Within…" stay quiet.
+    if (at === 0 || previous === undefined || /[.!?:;]/u.test(previous)) continue;
+    if (seen.has(key) || COMMON_WORDS.has(key) || !hasExactWord(source.text, word)) continue;
     seen.add(key);
     hints.push({ kind: 'person', found: word });
   }

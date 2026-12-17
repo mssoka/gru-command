@@ -153,7 +153,9 @@ export class ResearchPanel {
     this.status = '';
     this.draw();
     const ask = this.stage.querySelector<HTMLElement>('.plan-research__ask');
-    ask?.scrollIntoView?.({ block: 'start' });
+    // Only as far as it takes to show it: a page already at the top keeps
+    // the Blueprint's head (and the chip once it reads) in sight.
+    ask?.scrollIntoView?.({ block: 'nearest' });
     this.stage.querySelector<HTMLInputElement>('.plan-research__input')?.focus({ preventScroll: true });
   }
 

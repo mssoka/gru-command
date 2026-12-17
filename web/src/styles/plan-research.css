@@ -104,7 +104,10 @@
 /* The stack: smaller than the deck, in the pane. */
 .plan-research__stack { min-height: 0; padding: 4px 2px 26px; }
 .plan-research__stack .plan-deck__card { width: 100%; padding: 16px; gap: 10px; }
-.plan-research__card { scroll-margin-top: calc(var(--chrome-h, 100px) + 12px); }
+.plan-research__ask,
+.plan-research__card,
+.plan-research__trouble,
+.plan-research__end { scroll-margin-top: calc(var(--chrome-h, 100px) + 12px); }
 
 .plan-research__chips { display: inline-flex; flex-wrap: wrap; gap: 6px; }
 .plan-research__found { font-size: 11px; padding: 2px 10px; white-space: normal; }
