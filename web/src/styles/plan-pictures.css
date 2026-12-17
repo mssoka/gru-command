@@ -264,7 +264,7 @@
 .plan-fig__react-btn[aria-pressed='true'] { background: var(--work); color: var(--on-state); }
 .plan-fig__react-btn[aria-disabled='true'],
 .plan-fig__react-btn--add[aria-disabled='true'],
-.plan-fig__react-cancel[aria-disabled='true'] { cursor: progress; opacity: 0.6; }
+.plan-fig__react-cancel[aria-disabled='true'] { cursor: progress; color: var(--muted); }
 .plan-fig__react-btn:focus-visible,
 .plan-fig__react-pin-input:focus-visible,
 .plan-fig__react-btn--add:focus-visible,
