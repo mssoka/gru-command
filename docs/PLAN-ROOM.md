@@ -805,7 +805,17 @@ approved: untick it."); one the pipeline is starting right now is "GC is
 starting Shared list right now: look again in a moment.", and one that
 started while intake read the plan is "Shared list changed in the queue a
 moment ago: read the plan again, then approve." The page, the mock and
-"Where this stands" all read the rules, so they never disagree.
+"Where this stands" all read the rules, so they never disagree. What waits
+on a heist this version dropped moves with its cancel; when that heist
+can't be ticked now, Approve waits and says why, never asking for a tick
+the page can't give: "Charlie part waits on Bravo part, which this
+approval cancels, so Charlie part has to go again too, and it can't yet.
+Charlie part: Waits for Alpha part, which is built as version 1 reads
+it." `test/plans-build-property.test.ts` holds the page's use of the rules
+to the real route over random plans with holds and limits, seeded and
+named in each failure: what the page lets be pressed the route takes, it
+hands over, moves, starts and cancels what the page said, never a started
+heist twice, and says each entry's state as the pipeline has it.
 
 - **Ticks.** Each heist not yet handed over as it reads now has one, beside
   its status, never in its place: "Build it" (never "now": the column and
