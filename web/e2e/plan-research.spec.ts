@@ -531,6 +531,14 @@ test.describe('on a touch phone', () => {
       await page.locator('.plan-research__start').click();
       const card = page.locator('.plan-research__result');
       await expect(card).toBeVisible();
+      // Open the confirm with the page scrolled so its top lands mid-screen
+      // (a visible top with Start below the fold on some fonts): opening it
+      // must reveal the whole panel, both its opening line and Start.
+      await page.evaluate(() => {
+        const button = document.querySelector<HTMLElement>('.plan-research__filmbtn');
+        if (button === null) throw new Error('no film button');
+        window.scrollBy(0, button.getBoundingClientRect().top - 420);
+      });
       await card.locator('.plan-research__filmbtn').click();
       const confirm = page.locator('.plan-research__filmconfirm');
       await expect(confirm).toBeVisible();

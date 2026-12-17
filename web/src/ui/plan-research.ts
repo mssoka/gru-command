@@ -390,6 +390,26 @@ export class ResearchPanel {
     }
   }
 
+  /** Bring a whole panel into view below the command bar, measured rather
+   * than assumed: when it fits, align its top to the bar if it sits above
+   * it, or its bottom to the viewport if it runs past it; when it is taller
+   * than the space, align its top. */
+  private revealWhole(element: HTMLElement | null): void {
+    if (element === null || this.disposed) return;
+    const bar = document.querySelector<HTMLElement>('.command-bar') ?? document.getElementById('command-bar');
+    const clear = (bar === null ? 0 : bar.getBoundingClientRect().bottom) + 12;
+    const pad = 12;
+    const viewport = window.innerHeight;
+    const rect = element.getBoundingClientRect();
+    const available = viewport - clear - pad;
+    if (rect.height === 0) return;
+    let delta = 0;
+    if (rect.height > available || rect.top < clear) delta = rect.top - clear;
+    else if (rect.bottom > viewport - pad) delta = rect.bottom - (viewport - pad);
+    if (rect.height <= available && rect.top - delta < clear) delta = rect.top - clear;
+    if (Math.abs(delta) > 0.5 && typeof window.scrollBy === 'function') window.scrollBy(0, delta);
+  }
+
   private focusOn(focus: string): boolean {
     const target = [this.head, this.stage].map((root) => root.querySelector<HTMLElement>(`[data-focus="${CSS.escape(focus)}"]`)).find((found): found is HTMLElement => found !== null) ?? null;
     target?.focus({ preventScroll: true });
@@ -560,7 +580,7 @@ export class ResearchPanel {
             this.filmStatus = '';
             this.status = '';
             this.draw();
-            this.revealTop(this.stage.querySelector<HTMLElement>('.plan-research__filmconfirm'));
+            this.revealWhole(this.stage.querySelector<HTMLElement>('.plan-research__filmconfirm'));
             this.stage.querySelector<HTMLInputElement>('.plan-research__filmaddress')?.focus({ preventScroll: true });
           });
           item.append(filmButton);
@@ -692,6 +712,7 @@ export class ResearchPanel {
       problem.textContent = this.filmProblem !== '' ? this.filmProblem : wrong ?? '';
       problem.hidden = problem.textContent === '';
       holdButton(start, this.busy !== null || wrong !== null);
+      if (box.isConnected) this.revealWhole(box);
     };
     input.addEventListener('input', () => { this.filmProblem = ''; update(); });
     for (const radio of radios) radio.addEventListener('change', () => { update(); });
