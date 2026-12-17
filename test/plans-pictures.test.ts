@@ -156,6 +156,25 @@ describe('Margo posts pictures', () => {
     ledger.archivePlan(id);
     expect((await draw('front')).body['error']).toBe('plan_archived');
   });
+
+  it('counts a turn only while its ledger turn runs: the gap before it begins and after it ends takes nothing (review L1)', async () => {
+    const { send, ledger, id, data } = await fixture();
+    // The planner is thinking (the fixture's server stand-in), but the
+    // ledger turn has not begun: no turn is running.
+    const fresh = ledger.createPlan({ name: 'Clinic' }, () => true).id;
+    const before = await send(`/api/plans/${fresh}/pictures/front`, DRAWING(), 'image/svg+xml');
+    expect(before.status).toBe(409);
+    expect(before.body['error']).toBe('not_your_turn');
+    expect(ledger.getPlanView(fresh).pictures).toEqual([]);
+    expect(() => readdirSync(planPicturesDir(data, fresh))).toThrow();
+    // A reply ends the ledger turn while the planner still reports thinking.
+    ledger.endPlannerTurn(id);
+    const after = await send(`/api/plans/${id}/pictures/front`, DRAWING(), 'image/svg+xml');
+    expect(after.status).toBe(409);
+    expect(after.body['error']).toBe('not_your_turn');
+    expect(ledger.getPlanView(id).pictures).toEqual([]);
+    expect(() => readdirSync(planPicturesDir(data, id))).toThrow();
+  });
 });
 
 describe('the store', () => {

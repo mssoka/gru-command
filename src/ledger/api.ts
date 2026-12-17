@@ -15455,6 +15455,10 @@ export class LedgerApi {
     return this.transaction(() => {
       this.requireOpenPlan(id);
       if (!PICTURE_KEY.test(key)) throw new PlanError('picture_invalid', 'a picture key is a lowercase slug (a-z, 0-9, hyphen), at most 48 characters');
+      const { read } = selectPlannerReads(this.db, id);
+      if (read?.running !== true) {
+        throw new PlanError('not_your_turn', 'pictures are added only during a turn of this plan: draw them once the owner\'s message has started one');
+      }
       const stored = this.planPictures(id);
       if (stored.length >= PLAN_PICTURES_MAX) {
         throw new PlanError('pictures_full', `this plan holds ${stored.length} pictures, every version counted, as many as a plan holds: show the ones you have`);
@@ -15463,9 +15467,8 @@ export class LedgerApi {
       if (total + input.bytes > PLAN_PICTURE_BYTES_MAX) {
         throw new PlanError('pictures_full', `this plan's pictures hold ${total} bytes, and this one would take them past ${PLAN_PICTURE_BYTES_MAX}: show the ones you have, or a smaller file`);
       }
-      const { read } = selectPlannerReads(this.db, id);
-      const turn = read?.running === true ? read.turn : 0;
-      if (turn > 0 && stored.filter((picture) => picture.turn === turn).length >= PICTURES_PER_TURN_MAX) {
+      const turn = read.turn;
+      if (stored.filter((picture) => picture.turn === turn).length >= PICTURES_PER_TURN_MAX) {
         throw new PlanError('pictures_full', `this turn has added ${PICTURES_PER_TURN_MAX} pictures, as many as one turn adds: show those, and draw more in a later turn`);
       }
       const version = stored.filter((picture) => picture.key === key).reduce((latest, picture) => Math.max(latest, picture.version), 0) + 1;
