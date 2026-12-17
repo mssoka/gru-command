@@ -7,11 +7,11 @@ import type { PipelineEntryStatus } from '../ledger/pipeline.js';
 import type { PlanBuildState, PlanHandOver, PlanRecord } from '../ledger/plans.js';
 import { loadBundledWorkflowRuntime } from '../workflows/runtime.js';
 import type { BlueprintDocument, BuildPlan } from './blueprint-doc.js';
-import { approvalLimits } from './build-handoff.js';
+import { approvalLimits, type LimitContext } from './build-handoff.js';
 import { buildHolds, type BuildCardRef, type BuildHold } from './build-plan.js';
 import { buildFactsOf, canApprove, type BuildViewFacts } from './build-rules.js';
 import { buildStatus, UNREADABLE_STATUS, UNMANAGED_REMEDY, type HandedOverHeist, type HoldActor, type JobReview } from './build-status.js';
-import type { BuildLimit, BuildStatus, BuildSummary } from './build-status-types.js';
+import { takeOutHeistId, takenOutKey, type BuildHeistChange, type BuildLimit, type BuildStatus, type BuildSummary } from './build-status-types.js';
 import { BLUEPRINT_FILE_HEIST, planEntryIdentity, planIntakeId, planVersionIdentities, type PlanBuildSource } from './build-slice.js';
 
 /**
@@ -203,9 +203,25 @@ function reviewHeists(planId: string, approvalId: string, reviews: readonly Inta
       if (key === BLUEPRINT_FILE_HEIST) return;
       const entry = review.entries[index];
       if (entry === undefined) throw new Error(`build status: plan "${planId}"'s approval ${approvalId} has no pipeline entry for ${key}`);
+      const takenOut = takenOutKey(key);
+      const baseKey = takenOut ?? key;
       const known = out.get(entry.id);
-      if (known !== undefined && known.key !== key) throw new Error(`build status: plan "${planId}"'s approval ${approvalId} lists pipeline entry "${entry.id}" for both "${known.key}" and "${key}"`);
-      out.set(entry.id, { key, ...briefingHeist(entry.briefing, entry.id), entryId: entry.id, approvalId, unmanaged: null, unreadable: null });
+      if (known !== undefined && known.key !== baseKey) throw new Error(`build status: plan "${planId}"'s approval ${approvalId} lists pipeline entry "${entry.id}" for both "${known.key}" and "${baseKey}"`);
+      const read = briefingHeist(entry.briefing, entry.id);
+      // A take-out is a change of the dropped heist: it shows under that
+      // heist's key and name, with its take-out briefing still carrying the
+      // work it removes.
+      let title = read.title;
+      if (takenOut !== null) {
+        try {
+          const parsed = JSON.parse(entry.briefing) as { readonly plan?: { readonly takeOut?: { readonly built?: { readonly title?: unknown } } } };
+          if (typeof parsed.plan?.takeOut?.built?.title === 'string') title = parsed.plan.takeOut.built.title;
+        } catch { /* the briefing was parsed above */ }
+      }
+      out.set(entry.id, {
+        key: baseKey, ...read, title, entryId: entry.id, approvalId, unmanaged: null, unreadable: null,
+        briefing: entry.briefing, prerequisites: entry.prerequisites.map((prerequisite) => prerequisite.id), ...(takenOut === null ? {} : { takeOut: true }),
+      });
     });
   }
   return out;
@@ -246,8 +262,9 @@ function viewFactsOf(
     const started = !dead && (row.state === 'admitting' || row.state === 'admitted');
     handed.push({ item, row, dead, started });
   }
-  const current = new Map<string, Standing>();
-  for (const standing of handed) current.set(standing.item.key, standing);
+  const entriesOf = (key: string): readonly Standing[] => handed.filter((standing) => standing.item.key === key);
+  const baseOf = (key: string): Standing | undefined => [...entriesOf(key)].reverse().find((standing) => !standing.dead && standing.started);
+  const jobOf = (standing: Standing): string | null => (standing.row.jobId === null ? null : jobs.get(standing.row.jobId)?.status ?? null);
   const waitingOn = (entryId: string): Standing[] => {
     const found: Standing[] = [];
     const reached = new Set([entryId]);
@@ -262,24 +279,46 @@ function viewFactsOf(
     }
     return found;
   };
-  const movesOf = (standing: Standing | undefined, key: string): readonly string[] =>
-    standing === undefined || standing.started ? [] : [...new Set(waitingOn(standing.item.entryId).map((other) => other.item.key))].filter((other) => other !== key);
+  const movesOf = (key: string): readonly string[] => {
+    const names: string[] = [];
+    for (const standing of entriesOf(key)) {
+      for (const other of waitingOn(standing.item.entryId)) if (other.item.key !== key && !names.includes(other.item.key)) names.push(other.item.key);
+    }
+    return names;
+  };
+  const handover = (key: string): string => {
+    const own = entriesOf(key);
+    if (own.length === 0) return 'new';
+    const newest = own.at(-1)!;
+    if (newest.dead) return 'failed';
+    if (!newest.started) {
+      const base = own.slice(0, -1).reverse().find((standing) => newest.item.prerequisites.includes(standing.item.entryId));
+      if (base !== undefined && base.dead) return 'failed';
+    }
+    if (newest.item.identity === identities.get(key)) return 'handed-over';
+    return newest.started ? 'started' : 'changed';
+  };
   const inPlan = new Set(build.heists.map((heist) => heist.key));
   const heists = build.heists.map((heist) => {
-    const standing = current.get(heist.key);
-    const handover = standing === undefined ? 'new'
-      : standing.dead ? 'failed'
-        : standing.item.identity === identities.get(heist.key) ? 'handed-over'
-          : standing.started ? 'started' : 'changed';
+    const newest = entriesOf(heist.key).at(-1);
+    const base = baseOf(heist.key);
     return {
-      key: heist.key, handover,
-      entry: standing === undefined ? null : { job: standing.row.jobId === null ? null : jobs.get(standing.row.jobId)?.status ?? null },
-      moves: movesOf(standing, heist.key),
+      key: heist.key, handover: handover(heist.key),
+      entry: newest === undefined ? null : { job: jobOf(newest) },
+      base: base === undefined ? null : { job: jobOf(base) },
+      changes: [] as readonly BuildHeistChange[],
+      moves: movesOf(heist.key),
     };
   });
-  const dropped = [...current.values()]
-    .filter((standing) => !inPlan.has(standing.item.key) && !standing.dead)
-    .map((standing) => ({ key: standing.item.key, title: standing.item.title, started: standing.started, moves: movesOf(standing, standing.item.key) }));
+  const dropped = [...new Set(handed.map((standing) => standing.item.key))]
+    .filter((key) => !inPlan.has(key))
+    .flatMap((key) => {
+      const newest = entriesOf(key).filter((standing) => !standing.dead).at(-1);
+      if (newest === undefined) return [];
+      const base = baseOf(key);
+      const chosen = base ?? newest;
+      return [{ key, title: chosen.item.title, started: base !== undefined, moves: movesOf(key), sameWork: [] as readonly string[], takeOut: newest.item.takeOut === true }];
+    });
   return { heists, dropped, holds, limits, approvals: state === null ? [] : [state.approval] };
 }
 
@@ -394,10 +433,12 @@ export function createBuildStatusReader(options: BuildStatusReaderOptions): Buil
     return read;
   }
 
-  /** What the shared rules need that changes only with the version and the
-   * answers: the cards' holds and the version's limits, kept per plan. */
-  function rulesFor(plan: BuildStatusPlan, newest: Version, path: string, cards: readonly BuildCardRef[]): Rules {
-    const signature = `${newest.revision}\u0000${newest.answers}\u0000${path}`;
+  /** What the shared rules need that changes only with the version, the
+   * answers and the started work a change builds on: the cards' holds and
+   * the version's limits, kept per plan. */
+  function rulesFor(plan: BuildStatusPlan, newest: Version, path: string, cards: readonly BuildCardRef[], context: LimitContext): Rules {
+    const bases = [...context.builtBefore?.entries() ?? []].map(([key, briefing]) => `${key}=${briefing.length}`).join(',');
+    const signature = `${newest.revision}\u0000${newest.answers}\u0000${path}\u0000${context.approvalId ?? ''}\u0000${bases}\u0000${(context.takeOuts ?? []).map((item) => item.key).join(',')}`;
     const cached = rulesCache.get(plan.id);
     if (cached?.signature === signature) return cached;
     const document = newest.document;
@@ -405,10 +446,59 @@ export function createBuildStatusReader(options: BuildStatusReaderOptions): Buil
     const read = {
       signature,
       holds: buildHolds(document, cards),
-      limits: approvalLimits(newest.source, { workflow: workflow(), repoPath: path }),
+      limits: approvalLimits(newest.source, { workflow: workflow(), repoPath: path }, context),
     };
     rulesCache.set(plan.id, read);
     return read;
+  }
+
+  /** The started bases a change builds on, with their frozen briefings, for
+   * measuring a version's follow-ups and take-outs. */
+  function limitContextOf(
+    state: PlanBuildState | null,
+    handed: readonly HandedOverHeist[],
+    build: BuildPlan,
+    entries: ReadonlyMap<string, PipelineEntryStatus>,
+    jobs: ReadonlyMap<string, JobSummary>,
+  ): LimitContext {
+    if (state === null) return {};
+    interface Start {
+      readonly item: PlanHandOver;
+      readonly started: boolean;
+      readonly dead: boolean;
+      readonly newest: boolean;
+    }
+    const starts: Start[] = state.handOvers.filter((item) => item.key !== BLUEPRINT_FILE_HEIST).map((item) => {
+      const row = entries.get(item.entryId);
+      const job = row?.jobId === null || row === undefined ? undefined : jobs.get(row.jobId);
+      const dead = row === undefined || row.state === 'failed' || row.state === 'cancelled' || job?.status === 'binned';
+      return { item, dead, started: !dead && (row.state === 'admitting' || row.state === 'admitted'), newest: false };
+    });
+    const lastOf = new Map<string, string>();
+    for (const start of starts) lastOf.set(start.item.key, start.item.entryId);
+    for (const start of starts) if (lastOf.get(start.item.key) === start.item.entryId) starts[starts.indexOf(start)] = { ...start, newest: true };
+    const latestBase = (key: string): PlanHandOver | undefined => [...starts].reverse().find((start) => start.item.key === key && start.started)?.item;
+    const briefingOf = (item: PlanHandOver): string | undefined => handed.find((heist) => heist.key === item.key && heist.entryId === item.entryId)?.briefing;
+    const inPlan = new Set(build.heists.map((heist) => heist.key));
+    const builtBefore = new Map<string, string>();
+    for (const heist of build.heists) {
+      const base = latestBase(heist.key);
+      const briefing = base === undefined ? undefined : briefingOf(base);
+      if (briefing !== undefined) builtBefore.set(heist.key, briefing);
+    }
+    const takeOuts: { readonly key: string; readonly title: string }[] = [];
+    for (const key of [...new Set(starts.map((start) => start.item.key))]) {
+      if (inPlan.has(key)) continue;
+      const own = starts.filter((start) => start.item.key === key);
+      const newest = own.at(-1);
+      if (newest === undefined || newest.dead || newest.item.takeOut === true) continue;
+      const base = latestBase(key);
+      if (base === undefined) continue;
+      const briefing = briefingOf(base);
+      if (briefing !== undefined) builtBefore.set(takeOutHeistId(key), briefing);
+      takeOuts.push({ key, title: base.title });
+    }
+    return { builtBefore, takeOuts, approvalId: state.approval.approvalId };
   }
 
   /** Whether the owner has something to approve of the plan's build now, by
@@ -416,6 +506,7 @@ export function createBuildStatusReader(options: BuildStatusReaderOptions): Buil
   function approvableOf(
     plan: BuildStatusPlan,
     state: PlanBuildState | null,
+    handed: readonly HandedOverHeist[],
     newest: Version,
     cards: readonly BuildCardRef[],
     entries: ReadonlyMap<string, PipelineEntryStatus>,
@@ -430,7 +521,8 @@ export function createBuildStatusReader(options: BuildStatusReaderOptions): Buil
     // canApprove says no without an agreed Blueprint or a repository; do not
     // measure the plan's limits when they cannot change the answer.
     if (!agreed || !repo || path === null) return false;
-    const rules = rulesFor(plan, newest, path, cards);
+    const context = limitContextOf(state, handed, build, entries, jobs);
+    const rules = rulesFor(plan, newest, path, cards, context);
     const view = viewFactsOf(state, build, newest.identities, entries, jobs, rules.holds, rules.limits);
     if (view === null) return false;
     return canApprove(buildFactsOf(build, view, true), { agreed, repo });
@@ -525,7 +617,7 @@ export function createBuildStatusReader(options: BuildStatusReaderOptions): Buil
         const heists = mine ?? [];
         const cards = cardsByPlan.get(plan.id) ?? [];
         const newest = version(plan, answersOf(cards));
-        const approvable = approvableOf(plan, states.get(plan.id) ?? null, newest, cards, entries, jobs);
+        const approvable = approvableOf(plan, states.get(plan.id) ?? null, heists, newest, cards, entries, jobs);
         const status = buildStatus({
           revision: newest.revision, document: newest.document, identities: newest.identities, handedOver: heists,
           entries, jobs, holds: held, review: review.answers, approvable,

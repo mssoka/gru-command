@@ -14962,7 +14962,7 @@ export class LedgerApi {
       const payload = {
         approvalId: input.approvalId, planId: input.planId, revision: input.revision, sha256: input.sha256,
         selected: [...input.selected], moved: [...input.moved], cancelled: [...input.cancelled], blueprintFile: input.blueprintFile, repo: input.repo, after: input.after,
-        handOvers: input.handOvers.map((item) => ({ key: item.key, title: item.title, entryId: item.entryId, identity: item.identity, prerequisites: [...item.prerequisites], approvalId: item.approvalId })),
+        handOvers: input.handOvers.map((item) => ({ key: item.key, title: item.title, entryId: item.entryId, identity: item.identity, prerequisites: [...item.prerequisites], ...(item.takeOut === true ? { takeOut: true } : {}), approvalId: item.approvalId })),
       };
       planHandOversOf(payload);
       const event = this.appendEvent({ kind: 'plan.build-approved', payload });

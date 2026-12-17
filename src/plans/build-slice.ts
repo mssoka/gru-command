@@ -1,7 +1,7 @@
 import { canonical, digest, IntakeError, type Capture, type Heist, type Plan, type Proposal, type Snapshot, type Statement, type Trace } from '../intake/types.js';
 import { blueprintMarkdown, describeCardAnswer, type BlueprintCard, type BlueprintDocument, type BuildHeist } from './blueprint-doc.js';
-import { BLUEPRINT_FILE_HEIST, BLUEPRINT_FILE_TITLE } from './build-status-types.js';
-export { BLUEPRINT_FILE_HEIST, BLUEPRINT_FILE_TITLE } from './build-status-types.js';
+import { BLUEPRINT_FILE_HEIST, BLUEPRINT_FILE_TITLE, takeOutHeistId, takenOutKey, type BuildHeistChange } from './build-status-types.js';
+export { BLUEPRINT_FILE_HEIST, BLUEPRINT_FILE_TITLE, TAKE_OUT_HEIST_PREFIX, takenOutKey, takeOutHeistId } from './build-status-types.js';
 
 /**
  * A plan's build handed to intake (#693 phase 3, docs/PLAN-ROOM.md, "From
@@ -39,16 +39,6 @@ export function planIntakeId(planId: string, approvalId: string): string {
  * routes refuse an id whose plan id names a plan. */
 export function planIdOfIntakeId(intakeId: string): string {
   return intakeId.trim().toLowerCase().split('.')[0]!;
-}
-
-/** GC's own heist that takes out what a heist the plan no longer has built
- * (the owner's "Take it out"): `plan.take-out.<that heist's key>`. A dot
- * keeps it apart from every build heist's key. */
-export const TAKE_OUT_HEIST_PREFIX = 'plan.take-out.';
-
-/** The heist a take-out heist takes out, or null for any other heist. */
-export function takenOutKey(heistId: string): string | null {
-  return heistId.startsWith(TAKE_OUT_HEIST_PREFIX) ? heistId.slice(TAKE_OUT_HEIST_PREFIX.length) : null;
 }
 
 /** What a take-out heist's briefing says about the work it takes out. */
@@ -193,7 +183,7 @@ function requirementId(snapshot: Snapshot): Trace {
  * plan's order, and GC's Blueprint heist last. Requirements are all mapped
  * (the build plan covers every live one), so nothing is unmapped and no
  * question is open: what holds a heist back is the approval's to refuse. */
-export function planBuildIntakePlan(source: PlanBuildSource, capture: Capture): Plan {
+export function planBuildIntakePlan(source: PlanBuildSource, capture: Capture, takeOuts: readonly { readonly key: string; readonly title: string }[] = []): Plan {
   const build = source.document.build;
   if (build === null) throw new IntakeError('intake_invalid_plan', `version ${source.revision} of the plan has no build plan`);
   const snapshots = new Map(capture.snapshots.map((snapshot) => [snapshot.id, snapshot]));
@@ -257,7 +247,7 @@ export function planBuildIntakePlan(source: PlanBuildSource, capture: Capture): 
     unresolvedQuestions: [],
     splitMergeRationale: gc('GC\'s own heist in every approved build: the repository keeps the plan its heists are built from.'),
   };
-  return { heists: [...heists, blueprint], unmapped: [], questions: [] };
+  return { heists: [...heists, ...takeOuts.map((heist) => planTakeOutHeist(heist.key, heist.title)), blueprint], unmapped: [], questions: [] };
 }
 
 /** GC's heist that takes out the work of a heist this version no longer
@@ -267,7 +257,7 @@ export function planBuildIntakePlan(source: PlanBuildSource, capture: Capture): 
 export function planTakeOutHeist(key: string, title: string): Heist {
   const gc = (text: string): Statement => ({ text, traces: [], clarification: true });
   return {
-    id: `${TAKE_OUT_HEIST_PREFIX}${key}`,
+    id: takeOutHeistId(key),
     title: `Take out ${title}`,
     goal: gc('Take out what the heist named in plan.takeOut.built added, now that the plan no longer has it.'),
     scope: [gc('Remove the code, tests and documents that heist added, and only those.')],
@@ -419,11 +409,7 @@ function takeOutOf(proposal: Pick<Proposal, 'snapshots'>, builtBefore: string): 
  * plan's own words, whole (null where there is none: something new, or
  * something gone). An owner's note on an answer is never in one: only that
  * it changed. */
-export interface PlanChange {
-  readonly what: string;
-  readonly now: string | null;
-  readonly before: string | null;
-}
+export type PlanChange = BuildHeistChange;
 
 /** What a follow-up's briefing says about the work built before. */
 export const FOLLOW_UP_POLICY = 'A minion built this heist before, as an earlier version of the plan read it (version builtAs), and this heist starts only once that work has been merged into the default branch. First check that the earlier work is there. If it is, change it so it does what this version of the plan says: changes lists what differs from what was built, and the rest of this plan is the whole of what this version says. Do not build the heist again, and keep working what other heists built on it. Where a change says the heist no longer builds something, take out what was built only for that. If the earlier work is not there (it was undone, or it never reached the default branch), build this heist as this version of the plan says, and say so in your report.';
@@ -619,6 +605,17 @@ export function withoutOwnerNotes(spec: string): string {
   return `${canonical(shown)}${end < 0 ? '' : spec.slice(end)}`;
 }
 
+/** Why a heist's briefing is refused for length, in the owner's words: what
+ * to do about it (none, Blueprint; take-out; follow-up; first build). */
+export function planHeistTooLargeWords(input: { readonly title: string; readonly bytes: number; readonly blueprint?: boolean; readonly takeOut?: boolean; readonly followUp?: boolean }): string {
+  const kib = (count: number): string => `${Math.ceil(count / 1024)} KiB`;
+  const holds = `its briefing needs ${kib(input.bytes)}, and one heist's briefing holds at most ${kib(PLAN_BRIEFING_MAX_BYTES)}`;
+  if (input.blueprint === true) return `The Blueprint is too long to hand to one minion as a file: it needs ${kib(input.bytes)}, and one heist's briefing holds at most ${kib(PLAN_BRIEFING_MAX_BYTES)}. Ask Margo to shorten it.`;
+  if (input.takeOut === true) return `"${input.title}" is too much for one minion: ${holds}. Leave it unticked: that work stays as it was built.`;
+  if (input.followUp === true) return `"${input.title}" with what changed since it was built is too much for one minion: ${holds}. Leave its change unticked, so it stays as it was built, or ask Margo to split it into smaller heists, or to shorten what it builds on.`;
+  return `"${input.title}" carries too much of the plan for one minion: ${holds}. Ask Margo to split it into smaller heists, or to shorten what it builds on.`;
+}
+
 /** The briefing of one heist of a plan's build: the heist, its slice of the
  * plan under GC's plan policy, the approval, and the hashes of the snapshots
  * the slice drew from. Refused in plain words past PLAN_BRIEFING_MAX_BYTES;
@@ -627,16 +624,12 @@ export function planHeistBriefing(input: PlanHeistBriefingInput): string {
   const briefing = renderPlanHeistBriefing(input);
   const bytes = Buffer.byteLength(briefing);
   if (bytes > PLAN_BRIEFING_MAX_BYTES) {
-    const kib = (count: number): string => `${Math.ceil(count / 1024)} KiB`;
-    const holds = `its briefing needs ${kib(bytes)}, and one heist's briefing holds at most ${kib(PLAN_BRIEFING_MAX_BYTES)}`;
-    throw new IntakeError('intake_plan_briefing_bounds', input.heist.id === BLUEPRINT_FILE_HEIST
-      ? `The Blueprint is too long to hand to one minion as a file: it needs ${kib(bytes)}, and one heist's briefing holds at most ${kib(PLAN_BRIEFING_MAX_BYTES)}. Ask Margo to shorten it.`
-      // A change of a heist built before carries what changed, beside the plan.
-      : takenOutKey(input.heist.id) !== null
-        ? `"${input.heist.title}" is too much for one minion: ${holds}. Leave it unticked: that work stays as it was built.`
-      : input.builtBefore !== undefined
-        ? `"${input.heist.title}" with what changed since it was built is too much for one minion: ${holds}. Leave its change unticked, so it stays as it was built, or ask Margo to split it into smaller heists, or to shorten what it builds on.`
-        : `"${input.heist.title}" carries too much of the plan for one minion: ${holds}. Ask Margo to split it into smaller heists, or to shorten what it builds on.`, 413);
+    throw new IntakeError('intake_plan_briefing_bounds', planHeistTooLargeWords({
+      title: input.heist.title, bytes,
+      blueprint: input.heist.id === BLUEPRINT_FILE_HEIST,
+      takeOut: takenOutKey(input.heist.id) !== null,
+      followUp: input.builtBefore !== undefined,
+    }), 413);
   }
   return briefing;
 }

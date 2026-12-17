@@ -24,6 +24,8 @@ import {
   planIntakeId,
   planBuildIntakePlan,
   planHeistBriefing,
+  planVersionIdentities,
+  takeOutHeistId,
   type PlanBuildSource,
   withoutOwnerNotes,
 } from '../src/plans/build-slice.js';
@@ -618,7 +620,7 @@ describe('the owner approves the build, and intake and the pipeline take it', ()
     expect((await h.buildView(planId) as unknown as { blueprintFile: { current: boolean } }).blueprintFile.current).toBe(true);
   });
 
-  it('leaves a changed heist that has started to finish as approved, refuses its tick by name, and keeps its entry for a follow-up', async () => {
+  it('hands a changed heist that has started a follow-up, and keeps its entry for it', async () => {
     const h = await fixture();
     const planId = h.agreedPlan();
     expect((await h.approve(planId, ['shared-list'])).status).toBe(200);
@@ -632,18 +634,15 @@ describe('the owner approves the build, and intake and the pipeline take it', ()
     h.ledger.recordPlanBlueprint(planId, { document: { ...pantryPalAgreedDocument(), build: { heists } } });
     const view = await h.buildView(planId) as unknown as { heists: { key: string; handover: string; entry: { id: string; state: string } | null }[] };
     expect(view.heists[0]).toMatchObject({ key: 'shared-list', handover: 'started', entry: { id: shared.id, state: 'admitted' } });
-    // Its tick is refused by name, with nothing changed: a change to work
-    // under way comes later (#693 step 6).
-    const before = written(h, planId);
-    expect(await h.approve(planId, ['shared-list'])).toMatchObject({
-      status: 409, body: { error: 'build_selection', detail: 'Shared list has started, so it is built as the version you approved: untick it.', heists: ['shared-list'] },
-    });
-    expect(written(h, planId)).toEqual(before);
+    // Its tick hands over a follow-up waiting for the started entry.
+    const follow = await h.approve(planId, ['shared-list'], { blueprintFile: false });
+    expect(follow.status, JSON.stringify(follow.body)).toBe(200);
+    expect(follow.body['handedOver']).toEqual([expect.objectContaining({ key: 'shared-list', state: 'waiting' })]);
+    expect(h.ledger.listPipelineEntries().filter((entry) => entry.title === 'Shared list')).toHaveLength(2);
+    expect(h.pipeline.entry(shared.id)?.state).toBe('admitted');
     const next = await h.approve(planId, []);
     // Only the copy's earlier entry, not started, is replaced.
     expect([next.status, (next.body['cancelled'] as { key: string }[]).map((item) => item.key)]).toEqual([200, [BLUEPRINT_FILE_HEIST]]);
-    expect(h.pipeline.entry(shared.id)?.state).toBe('admitted');
-    expect(h.ledger.listPipelineEntries().filter((entry) => entry.title === 'Shared list')).toHaveLength(1);
     // The started entry is still the one a follow-up changes, as intake froze it.
     expect(h.build.handedOverEntry(planId, 'shared-list', shared.id)).toMatchObject({ entry: { id: shared.id, briefing: shared.briefing }, row: { state: 'admitted' } });
     expect([h.build.handedOverEntry(planId, 'barcode-scanning', shared.id), h.build.handedOverEntry(planId, 'shared-list', 'intake-0')]).toEqual([null, null]);
@@ -1234,7 +1233,7 @@ describe('what the owner approved last is what GC builds, each heist once', () =
     writeVersion(h, planId, (doc) => ({ ...doc, build: { heists: (heistsWith('quick-add', (heist) => ({ ...heist, goal: 'One scan adds it to the shared list.' }))['heists'] as Record<string, unknown>[]).map((heist) => (heist['key'] === 'offline-ticks' ? { ...heist, key: 'offline' } : heist)) } }));
     const view = await h.buildView(planId) as unknown as { heists: { key: string; handover: string }[]; dropped: unknown[] };
     expect(view.heists.map((heist) => heist.handover)).toEqual(['handed-over', 'handed-over', 'changed', 'handed-over', 'new']);
-    expect(view.dropped).toEqual([{ key: 'offline-ticks', title: 'Offline ticks', entryId: first.get('offline-ticks')!.id, started: false, moves: [] }]);
+    expect(view.dropped).toEqual([{ key: 'offline-ticks', title: 'Offline ticks', entryId: first.get('offline-ticks')!.id, started: false, moves: [], sameWork: [], takeOut: false }]);
     const reply = await h.approve(planId, ['offline']);
     expect([reply.status, reply.body['words']]).toEqual([200,
       'The build plan for Pantry Pal was approved. GC queued 1 heist: it waits for others. A copy of the plan goes into the repository. Offline ticks is no longer in the plan and was cancelled before it started.']);
@@ -1346,5 +1345,192 @@ describe('what is too large to hand over is said before the press', () => {
     expect(await h.approve(planId, ['shared-list'])).toMatchObject({
       status: 413, body: { error: 'build_too_large', detail: 'Pantry Pal\'s plan is too large to hand to the minions in one piece: ask Margo to shorten the Blueprint.' },
     });
+  });
+});
+
+
+describe('changes after building started (#693 step 6)', () => {
+  const entriesFor = (h: Fixture, key: string): readonly { readonly id: string; readonly state: string; readonly briefing: string; readonly prerequisites: readonly { readonly id: string; readonly milestone: string }[] }[] =>
+    h.ledger.listPipelineEntries().filter((entry) => (JSON.parse(entry.briefing) as { heist: Heist }).heist.id === key);
+  const start = (h: Fixture, entry: { readonly id: string; readonly briefing: string; readonly title: string }, status = 'working'): void => {
+    h.db.handle.prepare("UPDATE pipeline_entries SET state = 'admitting' WHERE id = ?").run(entry.id);
+    h.ledger.addJob({ id: entry.id, repo: REPO, title: entry.title, briefing: entry.briefing });
+    h.db.handle.prepare("UPDATE pipeline_entries SET state = 'admitted', job_id = id WHERE id = ?").run(entry.id);
+    if (status !== 'queued') h.db.handle.prepare('UPDATE jobs SET status = ? WHERE id = ?').run(status, entry.id);
+  };
+  const goalOf = (key: string, goal: string) => (doc: Record<string, unknown>): Record<string, unknown> => {
+    const build = doc['build'] as { heists: Record<string, unknown>[] };
+    return { ...doc, build: { heists: build.heists.map((heist) => (heist['key'] === key ? { ...heist, goal } : heist)) } };
+  };
+
+  it('hands a changed heist that started a follow-up that waits for its base, with the changes the owner and the minion each read', async () => {
+    const h = await fixture();
+    const planId = h.agreedPlan();
+    expect((await h.approve(planId, ['shared-list'], { blueprintFile: false })).status).toBe(200);
+    const base = entriesFor(h, 'shared-list')[0]!;
+    start(h, { ...base, title: 'Shared list' });
+    const v1 = briefingOf(h, 'shared-list').heist.goal.text as string;
+    const v2 = 'One list on a small server that both phones open; each phone keeps its copy.';
+    writeVersion(h, planId, goalOf('shared-list', v2));
+    const view = await h.buildView(planId) as unknown as { heists: { key: string; handover: string; entry: { id: string } | null; base: { id: string; job: string | null } | null; changes: { what: string; now: string | null; before: string | null }[] }[]; limits: unknown[] };
+    expect(view.heists[0]).toMatchObject({ key: 'shared-list', handover: 'started', entry: { id: base.id }, base: { id: base.id, job: 'working' } });
+    expect(view.heists[0]!.changes).toContainEqual({ what: 'What it builds now says', now: v2, before: v1 });
+    expect(view.limits).toEqual([]);
+    const reply = await h.approve(planId, ['shared-list'], { blueprintFile: false });
+    expect(reply.status, JSON.stringify(reply.body)).toBe(200);
+    expect(reply.body['handedOver']).toEqual([expect.objectContaining({ key: 'shared-list', state: 'waiting' })]);
+    const follow = entriesFor(h, 'shared-list').find((entry) => entry.id !== base.id)!;
+    expect(follow.state).toBe('waiting');
+    expect(follow.prerequisites).toContainEqual({ id: base.id, milestone: 'merged' });
+    const briefing = JSON.parse(follow.briefing) as { plan: { followUp?: { policy: string; builtAs: number; changes: { what: string; now: string | null; before: string | null }[] } } };
+    expect(briefing.plan.followUp).toMatchObject({ builtAs: 1 });
+    expect(briefing.plan.followUp!.changes).toContainEqual({ what: 'What it builds now says', now: v2, before: v1 });
+    const source = h.ledger.planBuildSource(planId, 2);
+    expect(h.ledger.planBuildState(planId)!.handOvers.filter((item) => item.key === 'shared-list').map((item) => item.entryId).sort()).toEqual([base.id, follow.id].sort());
+    expect(planVersionIdentities(source).get('shared-list')).toBeDefined();
+    // The base is still the live started work; the follow-up is the current entry.
+    expect((await h.buildView(planId) as unknown as { heists: { key: string; handover: string; entry: { id: string } | null; base: { id: string } | null }[] }).heists[0]).toMatchObject({ handover: 'handed-over', entry: { id: follow.id }, base: { id: base.id } });
+    expect(h.pipeline.assess([follow.id]).get(follow.id)).toBe('waiting');
+    // Once the base is merged the follow-up can go at once.
+    h.db.handle.prepare("UPDATE jobs SET status = 'merged' WHERE id = ?").run(base.id);
+    expect(h.pipeline.assess([follow.id]).get(follow.id)).toBe('ready');
+  });
+
+  it('starts a follow-up at once when the base is already merged', async () => {
+    const h = await fixture();
+    const planId = h.agreedPlan();
+    expect((await h.approve(planId, ['shared-list'], { blueprintFile: false })).status).toBe(200);
+    const base = entriesFor(h, 'shared-list')[0]!;
+    start(h, { ...base, title: 'Shared list' }, 'merged');
+    writeVersion(h, planId, goalOf('shared-list', 'One list both phones open at once.'));
+    const view = await h.buildView(planId) as unknown as { heists: { base: { job: string | null } | null }[] };
+    expect(view.heists[0]!.base?.job).toBe('merged');
+    const reply = await h.approve(planId, ['shared-list'], { blueprintFile: false });
+    expect(reply.status, JSON.stringify(reply.body)).toBe(200);
+    expect(reply.body['handedOver']).toEqual([expect.objectContaining({ key: 'shared-list', state: 'ready' })]);
+    const follow = entriesFor(h, 'shared-list').find((entry) => entry.id !== base.id)!;
+    expect(follow.state).toBe('ready');
+  });
+
+  it('reads a follow-up whose base died as failed, and hands it again fresh when ticked', async () => {
+    const h = await fixture();
+    const planId = h.agreedPlan();
+    expect((await h.approve(planId, ['shared-list'], { blueprintFile: false })).status).toBe(200);
+    const base = entriesFor(h, 'shared-list')[0]!;
+    start(h, { ...base, title: 'Shared list' });
+    writeVersion(h, planId, goalOf('shared-list', 'One list on a server.'));
+    expect((await h.approve(planId, ['shared-list'], { blueprintFile: false })).status).toBe(200);
+    const follow = entriesFor(h, 'shared-list').find((entry) => entry.id !== base.id)!;
+    // The base dies while the follow-up waits.
+    h.db.handle.prepare("UPDATE pipeline_entries SET state = 'failed' WHERE id = ?").run(base.id);
+    const view = await h.buildView(planId) as unknown as { heists: { handover: string; entry: { id: string } | null; base: unknown }[] };
+    expect(view.heists[0]).toMatchObject({ key: 'shared-list', handover: 'failed', entry: { id: follow.id }, base: null });
+    const reply = await h.approve(planId, ['shared-list'], { blueprintFile: false });
+    expect(reply.status, JSON.stringify(reply.body)).toBe(200);
+    expect(reply.body['cancelled']).toEqual([expect.objectContaining({ key: 'shared-list', entryId: follow.id })]);
+    const fresh = entriesFor(h, 'shared-list').find((entry) => entry.id !== base.id && entry.id !== follow.id)!;
+    expect(fresh.state).toBe('ready');
+    expect(fresh.prerequisites).toEqual([]);
+    const briefing = JSON.parse(fresh.briefing) as { plan: { followUp?: unknown } };
+    expect(briefing.plan.followUp).toBeUndefined();
+  });
+
+  it("replaces a waiting follow-up when the version changes it again, and the minion's list still compares with the base", async () => {
+    const h = await fixture();
+    const planId = h.agreedPlan();
+    expect((await h.approve(planId, ['shared-list'], { blueprintFile: false })).status).toBe(200);
+    const base = entriesFor(h, 'shared-list')[0]!;
+    start(h, { ...base, title: 'Shared list' });
+    const v1 = briefingOf(h, 'shared-list').heist.goal.text as string;
+    const v2 = 'One list on a server, take two.';
+    const v3 = 'One list on a server, take three.';
+    writeVersion(h, planId, goalOf('shared-list', v2));
+    expect((await h.approve(planId, ['shared-list'], { blueprintFile: false })).status).toBe(200);
+    const follow = entriesFor(h, 'shared-list').find((entry) => entry.id !== base.id)!;
+    writeVersion(h, planId, goalOf('shared-list', v3));
+    const view = await h.buildView(planId) as unknown as { heists: { handover: string; base: { id: string } | null; changes: { what: string; now: string | null; before: string | null }[] }[] };
+    // Rule 4: a change to a waiting follow-up is changed (a change of started work), and the owner sees only what changed since the follow-up.
+    expect(view.heists[0]).toMatchObject({ handover: 'changed', base: { id: base.id } });
+    expect(view.heists[0]!.changes).toContainEqual({ what: 'What it builds now says', now: v3, before: v2 });
+    const reply = await h.approve(planId, ['shared-list'], { blueprintFile: false });
+    expect(reply.status, JSON.stringify(reply.body)).toBe(200);
+    expect(reply.body['cancelled']).toEqual([expect.objectContaining({ key: 'shared-list', entryId: follow.id })]);
+    const newest = entriesFor(h, 'shared-list').find((entry) => entry.id !== base.id && entry.id !== follow.id)!;
+    expect(newest.prerequisites).toEqual([{ id: base.id, milestone: 'merged' }]);
+    const briefing = JSON.parse(newest.briefing) as { plan: { followUp?: { changes: { what: string; now: string | null; before: string | null }[] } } };
+    expect(briefing.plan.followUp!.changes).toContainEqual({ what: 'What it builds now says', now: v3, before: v1 });
+  });
+
+  it('moves the heists waiting on a started base onto its follow-up', async () => {
+    const h = await fixture();
+    const planId = h.agreedPlan();
+    expect((await h.approve(planId, ['shared-list', 'live-updates'], { blueprintFile: false })).status).toBe(200);
+    const shared = entriesFor(h, 'shared-list')[0]!;
+    const live = entriesFor(h, 'live-updates')[0]!;
+    start(h, { ...shared, title: 'Shared list' });
+    writeVersion(h, planId, goalOf('shared-list', 'One list both phones refresh.'));
+    const view = await h.buildView(planId) as unknown as { heists: { key: string; handover: string; moves: string[] }[] };
+    expect(view.heists.find((heist) => heist.key === 'shared-list')).toMatchObject({ handover: 'started', moves: ['live-updates'] });
+    const reply = await h.approve(planId, ['shared-list'], { blueprintFile: false });
+    expect(reply.status, JSON.stringify(reply.body)).toBe(200);
+    expect(reply.body['approval']).toMatchObject({ selected: ['shared-list'], moved: ['live-updates'] });
+    expect(h.pipeline.entry(live.id)?.state).toBe('cancelled');
+    const follow = entriesFor(h, 'shared-list').find((entry) => entry.id !== shared.id)!;
+    const moved = entriesFor(h, 'live-updates').find((entry) => entry.id !== live.id)!;
+    expect(moved.prerequisites).toContainEqual({ id: follow.id, milestone: 'merged' });
+  });
+
+  it('takes out a dropped heist that started, with a tick of its own that is never in the first ticks', async () => {
+    const h = await fixture();
+    const planId = h.agreedPlan();
+    expect((await h.approve(planId, ALL, { blueprintFile: false })).status).toBe(200);
+    const offline = entriesFor(h, 'offline-ticks')[0]!;
+    start(h, { ...offline, title: 'Offline ticks' }, 'merged');
+    // Version 2 renames Offline ticks to Offline; the new heist covers the same requirement.
+    writeVersion(h, planId, (doc) => {
+      const build = doc['build'] as { heists: Record<string, unknown>[] };
+      return { ...doc, build: { heists: build.heists.map((heist) => (heist['key'] === 'offline-ticks' ? { ...heist, key: 'offline' } : heist)) } };
+    });
+    const view = await h.buildView(planId) as unknown as { dropped: { key: string; title: string; entryId: string; started: boolean; moves: string[]; sameWork: string[]; takeOut: boolean }[] };
+    expect(view.dropped).toEqual([{ key: 'offline-ticks', title: 'Offline ticks', entryId: offline.id, started: true, moves: [], sameWork: ['offline'], takeOut: false }]);
+    const takeOutId = takeOutHeistId('offline-ticks');
+    const reply = await h.approve(planId, [takeOutId], { blueprintFile: false });
+    expect(reply.status, JSON.stringify(reply.body)).toBe(200);
+    expect(reply.body['approval']).toMatchObject({ selected: [takeOutId] });
+    expect(reply.body['handedOver']).toEqual([expect.objectContaining({ key: 'offline-ticks', title: 'Offline ticks', state: 'ready' })]);
+    const takeOut = h.ledger.listPipelineEntries().find((entry) => (JSON.parse(entry.briefing) as { heist: Heist }).heist.id === takeOutId)!;
+    expect(JSON.parse(takeOut.briefing)).toMatchObject({ heist: { id: takeOutId, title: 'Take out Offline ticks' }, plan: { takeOut: { builtAs: 1, built: { title: 'Offline ticks' }, keep: [{ title: 'Offline ticks', requirements: ['R4'] }] } } });
+    expect([h.pipeline.entry(offline.id)?.state, takeOut.state]).toEqual(['admitted', 'ready']);
+    expect(takeOut.prerequisites).toEqual([{ id: offline.id, milestone: 'merged' }]);
+    const after = await h.buildView(planId) as unknown as { dropped: { key: string; takeOut: boolean }[] };
+    expect(after.dropped).toEqual([expect.objectContaining({ key: 'offline-ticks', takeOut: true })]);
+    // The same approval sent again hands nothing over twice; with a new version, no second take-out tick is offered while it is under way.
+    expect(await h.approve(planId, [takeOutId], { blueprintFile: false })).toMatchObject({ status: 200, body: { again: true } });
+    expect(h.ledger.listPipelineEntries().filter((entry) => (JSON.parse(entry.briefing) as { heist: Heist }).heist.id === takeOutId)).toHaveLength(1);
+    writeVersion(h, planId, (doc) => ({
+      ...doc,
+      sections: { ...(doc['sections'] as Record<string, unknown>), what: 'A shared shopping list.' },
+      build: { heists: (doc['build'] as { heists: Record<string, unknown>[] }).heists.map((heist) => (heist['key'] === 'offline-ticks' ? { ...heist, key: 'offline' } : heist)) },
+    }));
+    expect(await h.approve(planId, [takeOutId], { blueprintFile: false })).toMatchObject({ status: 400, body: { error: 'plan_invalid' } });
+  });
+
+  it('measures a follow-up with what changed, and says what the owner can do when it passes the heist limit', async () => {
+    const h = await fixture();
+    const wide = (char: string): string => char.repeat(BLUEPRINT_SECTION_MAX_CHARS);
+    const planId = h.agreedPlan(REPO, { ...pantryPalAgreedDocument(), sections: { ...(pantryPalAgreedDocument()['sections'] as Record<string, unknown>), how: wide('中') } });
+    expect((await h.approve(planId, ['shared-list'], { blueprintFile: false })).status).toBe(200);
+    const base = entriesFor(h, 'shared-list')[0]!;
+    start(h, { ...base, title: 'Shared list' });
+    writeVersion(h, planId, (doc) => ({ ...doc, sections: { ...(doc['sections'] as Record<string, unknown>), how: wide('国') } }));
+    const view = await h.buildView(planId) as unknown as { limits: { kind: string; heists: string[]; words: string }[] };
+    expect(view.limits).toEqual([{
+      kind: 'heist', heists: ['shared-list'],
+      words: expect.stringMatching(/^"Shared list" with what changed since it was built is too much for one minion: its briefing needs \d+ KiB, and one heist's briefing holds at most 160 KiB\. Leave its change unticked, so it stays as it was built, or ask Margo to split it into smaller heists, or to shorten what it builds on\.$/u),
+    }]);
+    const refused = await h.approve(planId, ['shared-list'], { blueprintFile: false });
+    expect(refused.status).toBe(409);
+    expect(refused.body).toMatchObject({ error: 'build_held', detail: view.limits[0]!.words, limits: [view.limits[0]] });
+    expect(entriesFor(h, 'shared-list')).toHaveLength(1);
   });
 });

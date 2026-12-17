@@ -402,3 +402,66 @@ test('on a phone the waves are one column read top to bottom, nothing scrolls si
   expect((await ready.locator('a.plan-q__go').boundingBox())!.height).toBeGreaterThanOrEqual(44);
   expect(await ready.evaluate((node) => getComputedStyle(node).borderLeftColor)).toBe(await colour('--done'));
 });
+
+
+test('a change to work that started: changes are cut on the card and whole in the panel, and ticking it makes the change', async ({ page }) => {
+  await control(page, '/__plan-build-repo?name=pantry-pal');
+  await agreedPlan(page);
+  const approve = page.locator('#plan-build .plan-waves__approve');
+  await approve.locator('.plan-waves__go').click();
+  await expect(page.locator('#plan-build .plan-waves__approved')).toBeVisible();
+  await control(page, '/__plan-build-state?key=shared-list&state=working');
+  await control(page, '/__plan-build-handover?key=shared-list&handover=started');
+  const long = 'One list on a small server that both phones open, and each of you adds things by scanning a barcode or typing a few letters, so nobody buys a double for a month.';
+  await control(page, `/__plan-build-change?key=shared-list&what=${encodeURIComponent('What it builds now says')}&now=${encodeURIComponent(long)}&before=${encodeURIComponent('One list on a small server.')}`);
+  const shared = card(page, 'shared-list');
+  await expect(approve.locator('.plan-waves__lead')).toHaveText('Approve what changed');
+  await expect(shared.locator('.plan-waves__handover')).toHaveText('Changed since you approved it: 1 thing');
+  const cut = shared.locator('.plan-waves__changes li');
+  await expect(cut).toHaveCount(1);
+  await expect(cut).toContainText('…');
+  expect((await cut.innerText()).length).toBeLessThan(long.length);
+  expect(await cut.innerText()).not.toContain('fresh minion');
+  await expect(shared.locator('.plan-waves__tick')).toHaveText("Make the change once it's merged");
+  const tick = shared.getByRole('checkbox', { name: 'Make the change to Shared list once its first version is merged' });
+  await expect(tick).toBeChecked();
+  await expect(approve.locator('.plan-waves__sentence')).toHaveText("GC changes Shared list once its first version is merged. It comes back as a pull request for you to merge.");
+  // The panel lists the whole line.
+  await shared.locator('.plan-waves__open').click();
+  const panel = page.locator('#plan-waves-panel');
+  await expect(panel.locator('.plan-waves__changes--panel li')).toHaveText(`What it builds now says ${long} (before: One list on a small server.)`);
+  await expect(panel.locator('.plan-waves__changes-part .plan-waves__p-label')).toHaveText('Changed since you approved it: 1 thing');
+  await panel.locator('.plan-flow__close').click();
+  // Once the first version is merged, the change goes at once.
+  await control(page, '/__plan-build-state?key=shared-list&state=merged');
+  await expect(shared.locator('.plan-waves__tick')).toHaveText('Make the change');
+  await expect(shared.getByRole('checkbox', { name: 'Make the change to Shared list' })).toBeChecked();
+  await expect(approve.locator('.plan-waves__sentence')).toHaveText('GC changes Shared list now. It comes back as a pull request for you to merge.');
+});
+
+test('a dropped heist that started can be taken out: off by default, its waiters and same-work heists named, its own sentence over Approve', async ({ page }) => {
+  await control(page, '/__plan-build-repo?name=pantry-pal');
+  await agreedPlan(page);
+  const approve = page.locator('#plan-build .plan-waves__approve');
+  await approve.locator('.plan-waves__go').click();
+  await expect(page.locator('#plan-build .plan-waves__approved')).toBeVisible();
+  await control(page, '/__plan-build-drop?key=sync&title=Sync&started=1&covers=R4&moves=quick-add&sameWork=offline-ticks');
+  await control(page, '/__plan-build-drop?key=export&title=Export&started=1&covers=R3');
+  const dropped = (key: string) => page.locator(`#plan-build .plan-waves__dropped-item[data-key="${key}"]`);
+  const outBox = dropped('sync').getByRole('checkbox', { name: 'Take Sync out' });
+  const otherBox = dropped('export').getByRole('checkbox', { name: 'Take Export out' });
+  await expect(outBox).not.toBeChecked();
+  await expect(otherBox).not.toBeChecked();
+  await expect(dropped('sync').locator('.plan-waves__dropped-note')).toContainText([
+    'It finishes first and is taken out after. To stop it now instead, ask Gru.',
+    'Still waited on by Quick add.',
+    'Builds the same requirements: Offline ticks.',
+  ]);
+  await outBox.check();
+  await expect(approve.locator('.plan-waves__sentence')).toHaveText('GC takes Sync out of pantry-pal.');
+  await expect(approve.locator('.plan-waves__go')).toHaveText('Approve 1 of 2');
+  await approve.locator('.plan-waves__go').click();
+  await expect(page.locator('#plan-build .plan-waves__approved')).toBeVisible();
+  // The take-out is under way: no second tick for the same heist.
+  await expect(dropped('sync').locator('.plan-waves__tick')).toHaveCount(0);
+});

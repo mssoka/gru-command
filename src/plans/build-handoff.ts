@@ -8,7 +8,7 @@ import type { LedgerApi } from '../ledger/api.js';
 import type { PipelineEntryRecord } from '../ledger/pipeline.js';
 import { PlanError, type PlanBuildApproval, type PlanHandOver, type PlanView, type PlanViewQuestion } from '../ledger/plans.js';
 import type { BlueprintDocument, BuildPlan } from './blueprint-doc.js';
-import type { BuildApproved, BuildDropped, BuildHeistView, BuildLimit, BuildView, HandedOver } from './build-status-types.js';
+import { takeOutHeistId, takenOutKey, type BuildApproved, type BuildDropped, type BuildHeistChange, type BuildHeistView, type BuildLimit, type BuildView, type HandedOver } from './build-status-types.js';
 
 import { notePartName, type PlanNote } from './notes.js';
 import { buildHolds, type BuildHold } from './build-plan.js';
@@ -35,7 +35,9 @@ import {
   PLAN_BRIEFING_MAX_BYTES,
   planBuildCapture,
   planBuildIntakePlan,
+  planChanges,
   planEntryIdentity,
+  planHeistTooLargeWords,
   planIntakeId,
   planVersionIdentities,
   renderPlanHeistBriefing,
@@ -209,15 +211,25 @@ export interface Measure {
   readonly repoPath: string | null;
 }
 
-/** What is too large to hand over in a version, the answers counted. The
- * approval of every heist that fits its own bound is measured by intake's
- * own freezeDecision, on a proposal that differs from the press's only in
- * ids of the same length: the press refuses exactly what this calls too
- * large. */
-export function approvalLimits(source: PlanBuildSource, measure: Measure): readonly BuildLimit[] {
+/** What a version's limits are measured with: the workflow, the repository,
+ * and by intake heist id the frozen briefing of the work it changes (a
+ * started heist's base, or a dropped heist's, under its take-out id). */
+export interface LimitContext {
+  readonly builtBefore?: ReadonlyMap<string, string>;
+  readonly takeOuts?: readonly { readonly key: string; readonly title: string }[];
+  /** The approval that made the bases, when a reader keeps limits by it. */
+  readonly approvalId?: string;
+}
+
+/** What is too large to hand over in a version, the answers counted, a
+ * started heist measured with what changed since it was built and a
+ * dropped started one with its take-out. The approval of every heist that
+ * fits its own bound is measured by intake's own freezeDecision, on a
+ * proposal that differs from the press's only in ids of the same length:
+ * the press refuses exactly what this calls too large. */
+export function approvalLimits(source: PlanBuildSource, measure: Measure, context: LimitContext = {}): readonly BuildLimit[] {
   const capture = planBuildCapture(source);
   const keys = (source.document.build?.heists ?? []).map((heist) => heist.key);
-  const titles = new Map((source.document.build?.heists ?? []).map((heist) => [heist.key, heist.title]));
   const answers = 'The answers are too long for a minion to read whole: fold them into the Blueprint.';
   const plain = capture.snapshots.filter((snapshot) => !snapshot.id.startsWith('decision-'));
   const raw = (snapshots: readonly Snapshot[]): number => snapshots.reduce((total, snapshot) => total + Buffer.byteLength(snapshot.raw), 0);
@@ -227,26 +239,35 @@ export function approvalLimits(source: PlanBuildSource, measure: Measure): reado
       : { kind: 'plan', heists: keys, words: 'The plan is too long to hand to the minions in one piece: shorten the Blueprint.' }];
   }
   // As intake's preview reads it, with stand-ins as long as the real ids.
-  const plan = validatePlan(planBuildIntakePlan(source, capture), capture);
+  const takeOuts = context.takeOuts ?? [];
+  const plan = validatePlan(planBuildIntakePlan(source, capture, takeOuts), capture);
   const requestId = `v${source.revision}-${'0'.repeat(16)}`;
   const intakeId = planIntakeId(source.planId, requestId);
   const revisionId = '0'.repeat(64);
   const approval = { intakeId, requestId, revisionId, selected: plan.heists.map((heist) => heist.id).sort() };
-  const render = (snapshots: readonly Snapshot[], heist: (typeof plan.heists)[number]): string =>
-    renderPlanHeistBriefing({ proposal: { snapshots: [...snapshots], workflow: measure.workflow }, heist, sourcePolicy: INTAKE_SOURCE_POLICY, approval });
+  const beforeOf = (heistId: string): string | undefined => context.builtBefore?.get(heistId);
+  const render = (snapshots: readonly Snapshot[], heist: (typeof plan.heists)[number]): string => {
+    const builtBefore = beforeOf(heist.id);
+    return renderPlanHeistBriefing({ proposal: { snapshots: [...snapshots], workflow: measure.workflow }, heist, sourcePolicy: INTAKE_SOURCE_POLICY, approval, ...(builtBefore === undefined ? {} : { builtBefore }) });
+  };
   const bytes = (snapshots: readonly Snapshot[], heist: (typeof plan.heists)[number]): number => Buffer.byteLength(render(snapshots, heist));
   const limits: BuildLimit[] = [];
   const byAnswers: string[] = [];
   const fit: string[] = [];
   for (const heist of plan.heists) {
-    if (bytes(capture.snapshots, heist) <= PLAN_BRIEFING_MAX_BYTES) {
+    const size = bytes(capture.snapshots, heist);
+    if (size <= PLAN_BRIEFING_MAX_BYTES) {
       fit.push(heist.id);
     } else if (heist.id === BLUEPRINT_FILE_HEIST) {
       limits.push({ kind: 'blueprint', heists: [], words: 'The Blueprint is too long to put in the repository as one file: shorten it.' });
+    } else if (takenOutKey(heist.id) !== null) {
+      limits.push({ kind: 'heist', heists: [heist.id], words: planHeistTooLargeWords({ title: heist.title, bytes: size, takeOut: true }) });
+    } else if (beforeOf(heist.id) !== undefined) {
+      limits.push({ kind: 'heist', heists: [heist.id], words: planHeistTooLargeWords({ title: heist.title, bytes: size, followUp: true }) });
     } else if (bytes(plain, heist) <= PLAN_BRIEFING_MAX_BYTES) {
       byAnswers.push(heist.id);
     } else {
-      limits.push({ kind: 'heist', heists: [heist.id], words: `“${titles.get(heist.id) ?? heist.id}” carries too much of the plan for one minion: split it into smaller heists, or shorten what it builds on.` });
+      limits.push({ kind: 'heist', heists: [heist.id], words: `“${heist.title}” carries too much of the plan for one minion: split it into smaller heists, or shorten what it builds on.` });
     }
   }
   if (byAnswers.length > 0) limits.unshift({ kind: 'answers', heists: byAnswers, words: answers });
@@ -257,8 +278,11 @@ export function approvalLimits(source: PlanBuildSource, measure: Measure): reado
     };
     // A heist that does not fit stays out: what it waits on is accepted.
     const accepted: Accepted = new Map(plan.heists.filter((heist) => !fit.includes(heist.id)).map((heist) => [heist.id, { entryId: `intake-${revisionId}`, identity: revisionId }]));
+    const builtOn = new Map([...context.builtBefore ?? new Map<string, string>()].filter(([id]) => fit.includes(id)).map(([id, briefing]) => [id, {
+      id: `intake-${revisionId}-${id}`, requestId: `intake-${revisionId}-${id}`, repoPath: measure.repoPath!, title: id, briefing, prerequisites: [],
+    } as unknown as FrozenIntakeEntry]));
     try {
-      freezeDecision(proposal, { repoPath: measure.repoPath, intakeId, requestId, revisionId, expectedToken: revisionId, selected: fit }, 'approved', accepted);
+      freezeDecision(proposal, { repoPath: measure.repoPath, intakeId, requestId, revisionId, expectedToken: revisionId, selected: fit }, 'approved', accepted, builtOn);
     } catch (error) {
       if (!(error instanceof IntakeError && error.code === 'intake_output_bounds')) throw error;
       limits.push({ kind: 'approval', heists: [], words: APPROVAL_TOO_LARGE });
@@ -301,6 +325,8 @@ interface Effect {
   readonly copy: boolean;
   /** Not-started entries it cancels. */
   readonly replace: readonly Handed[];
+  /** Dropped started heists whose work it takes out. */
+  readonly takeOuts: readonly string[];
 }
 
 /** How long intake's preview of an approval may take before the approval
@@ -337,12 +363,32 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
     return { newest: kept.approval, handed, current: new Map(handed.map((item) => [item.key, item])) };
   }
 
+  function entriesOf(state: BuildState, key: string): readonly Handed[] {
+    return state.handed.filter((item) => item.key === key);
+  }
+
+  /** The newest live started entry of `key`: the base a change changes. */
+  function baseOf(state: BuildState, key: string): Handed | undefined {
+    return [...entriesOf(state, key)].reverse().find((item) => !item.dead && item.started);
+  }
+
+  function jobOf(item: Handed): string | null {
+    return item.row.jobId === null ? null : ledger.getJob(item.row.jobId)?.status ?? null;
+  }
+
   function handoverOf(state: BuildState, identities: ReadonlyMap<string, string>, key: string): BuildHandover {
-    const current = state.current.get(key);
-    if (current === undefined) return 'new';
-    if (current.dead) return 'failed';
-    if (current.identity === identities.get(key)) return 'handed-over';
-    return current.started ? 'started' : 'changed';
+    const own = entriesOf(state, key);
+    if (own.length === 0) return 'new';
+    const newest = own.at(-1)!;
+    if (newest.dead) return 'failed';
+    if (!newest.started) {
+      // Rule 3: a follow-up whose base died reads failed.
+      const base = own.slice(0, -1).reverse().find((item) => newest.prerequisites.includes(item.entryId));
+      if (base !== undefined && base.dead) return 'failed';
+    }
+    if (newest.identity === identities.get(key)) return 'handed-over';
+    if (newest.started) return 'started';
+    return 'changed';
   }
 
   /** The not-started entries that wait on `entryId`, directly or not. */
@@ -361,31 +407,134 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
     return found;
   }
 
-  /** Heists whose not-started entries wait on `item`'s, but `key` itself:
-   * an entry that started moves nothing. */
-  function movesOf(state: BuildState, item: Handed | undefined, key: string): readonly string[] {
-    return item === undefined || item.started ? [] : [...new Set(waitingOn(state, item.entryId).map((other) => other.key))].filter((other) => other !== key);
+  /** Heists whose not-started entries wait on any of `key`'s entries, near
+   * or far, but `key` itself: a started base's waiters move onto its
+   * follow-up (rule 7). */
+  function movesOf(state: BuildState, key: string): readonly string[] {
+    const names: string[] = [];
+    for (const item of entriesOf(state, key)) {
+      for (const other of waitingOn(state, item.entryId)) if (other.key !== key && !names.includes(other.key)) names.push(other.key);
+    }
+    return names;
   }
 
   /** Each heist of the build plan against what was handed over: the view's
    * heists, which the rules read too. */
-  function heistsOf(state: BuildState, build: BuildPlan, identities: ReadonlyMap<string, string>): readonly BuildHeistView[] {
+  function heistsOf(state: BuildState, build: BuildPlan, identities: ReadonlyMap<string, string>, changes: ReadonlyMap<string, readonly BuildHeistChange[]> = new Map()): readonly BuildHeistView[] {
     return build.heists.map((heist): BuildHeistView => {
       const current = state.current.get(heist.key);
+      const base = baseOf(state, heist.key);
       return {
         key: heist.key, title: heist.title, handover: handoverOf(state, identities, heist.key),
-        entry: current === undefined ? null : { id: current.entryId, state: current.row.state, job: current.row.jobId === null ? null : ledger.getJob(current.row.jobId)?.status ?? null },
-        moves: movesOf(state, current, heist.key),
+        entry: current === undefined ? null : { id: current.entryId, state: current.row.state, job: jobOf(current) },
+        base: base === undefined ? null : { id: base.entryId, job: jobOf(base) },
+        changes: changes.get(heist.key) ?? [],
+        moves: movesOf(state, heist.key),
       };
     });
   }
 
-  /** The heists handed over that the build plan no longer has, alive. */
-  function droppedOf(state: BuildState, build: BuildPlan): readonly BuildDropped[] {
+  /** The dropped heists that started, with the live started work a take-out
+   * takes out. */
+  function droppedStartedOf(state: BuildState, build: BuildPlan): readonly { readonly key: string; readonly title: string; readonly base: Handed; readonly newest: Handed; readonly takeOut: boolean }[] {
     const inPlan = new Set(build.heists.map((heist) => heist.key));
-    return [...state.current.values()]
-      .filter((item) => item.key !== BLUEPRINT_FILE_HEIST && !inPlan.has(item.key) && !item.dead)
-      .map((item) => ({ key: item.key, title: item.title, entryId: item.entryId, started: item.started, moves: movesOf(state, item, item.key) }));
+    const keys = [...new Set(state.handed.map((item) => item.key))];
+    return keys.flatMap((key) => {
+      if (key === BLUEPRINT_FILE_HEIST || inPlan.has(key)) return [];
+      const newest = entriesOf(state, key).filter((item) => !item.dead).at(-1);
+      if (newest === undefined) return [];
+      const base = baseOf(state, key);
+      if (base === undefined) return [];
+      return [{ key, title: base.title, base, newest, takeOut: newest.takeOut === true }];
+    });
+  }
+
+  /** The heists handed over that the build plan no longer has, alive. */
+  function droppedOf(state: BuildState, build: BuildPlan, sameWork: ReadonlyMap<string, readonly string[]> = new Map()): readonly BuildDropped[] {
+    const inPlan = new Set(build.heists.map((heist) => heist.key));
+    const keys = [...new Set(state.handed.map((item) => item.key))];
+    return keys.flatMap((key) => {
+      if (key === BLUEPRINT_FILE_HEIST || inPlan.has(key)) return [];
+      const newest = entriesOf(state, key).filter((item) => !item.dead).at(-1);
+      if (newest === undefined) return [];
+      const base = baseOf(state, key);
+      const chosen = base ?? newest;
+      return [{ key, title: chosen.title, entryId: chosen.entryId, started: base !== undefined, moves: movesOf(state, key), sameWork: sameWork.get(key) ?? [], takeOut: newest.takeOut === true }];
+    });
+  }
+
+  /** The frozen briefing of a kept hand-over entry, or null when its record
+   * can't be read. */
+  function briefingOf(planId: string, item: Handed): string | null {
+    return handedOverEntry(planId, item.key, item.entryId)?.entry.briefing ?? null;
+  }
+
+  /** What changed from each heist's current entry (what the owner approved
+   * last) to this version, in the owner's words. */
+  function changesOf(planId: string, state: BuildState, source: PlanBuildSource, build: BuildPlan, identities: ReadonlyMap<string, string>): ReadonlyMap<string, readonly BuildHeistChange[]> {
+    const capture = planBuildCapture(source);
+    const plan = planBuildIntakePlan(source, capture);
+    const workflow = options.intake.workflow();
+    const out = new Map<string, readonly BuildHeistChange[]>();
+    for (const heist of build.heists) {
+      const current = state.current.get(heist.key);
+      if (current === undefined || current.identity === identities.get(heist.key)) {
+        out.set(heist.key, []);
+        continue;
+      }
+      const before = briefingOf(planId, current);
+      const intakeHeist = plan.heists.find((entry) => entry.id === heist.key);
+      const isBuild = (briefing: string | null): boolean => {
+        if (briefing === null) return false;
+        try {
+          const parsed = JSON.parse(briefing) as { readonly plan?: { readonly requirements?: unknown } };
+          return Array.isArray(parsed.plan?.requirements);
+        } catch { return false; }
+      };
+      if (before === null || !isBuild(before) || intakeHeist === undefined) {
+        out.set(heist.key, []);
+        continue;
+      }
+      const approval = { intakeId: planIntakeId(planId, 'changes'), requestId: 'changes', revisionId: '0'.repeat(64), selected: [heist.key] };
+      const after = renderPlanHeistBriefing({ proposal: { snapshots: capture.snapshots, workflow }, heist: intakeHeist, sourcePolicy: INTAKE_SOURCE_POLICY, approval });
+      out.set(heist.key, planChanges(before, after));
+    }
+    return out;
+  }
+
+  function coversOfBriefing(briefing: string | null): readonly string[] {
+    if (briefing === null) return [];
+    try {
+      const parsed = JSON.parse(briefing) as { readonly plan?: { readonly requirements?: readonly { readonly id?: unknown }[] } };
+      const requirements = parsed.plan?.requirements ?? [];
+      return requirements.map((requirement) => requirement.id).filter((id): id is string => typeof id === 'string');
+    } catch { return []; }
+  }
+
+  function sameWorkOf(planId: string, state: BuildState, build: BuildPlan): ReadonlyMap<string, readonly string[]> {
+    const out = new Map<string, readonly string[]>();
+    for (const dropped of droppedStartedOf(state, build)) {
+      const built = new Set(coversOfBriefing(briefingOf(planId, dropped.base)));
+      out.set(dropped.key, build.heists.filter((heist) => heist.covers.some((id) => built.has(id))).map((heist) => heist.key));
+    }
+    return out;
+  }
+
+  /** What measures a version's heists with what changed since they were
+   * built, and a dropped started heist with its take-out. */
+  function limitContext(planId: string, state: BuildState, build: BuildPlan): LimitContext {
+    const builtBefore = new Map<string, string>();
+    for (const heist of build.heists) {
+      const base = baseOf(state, heist.key);
+      const briefing = base === undefined ? null : briefingOf(planId, base);
+      if (briefing !== null) builtBefore.set(heist.key, briefing);
+    }
+    const dropped = droppedStartedOf(state, build).filter((item) => !item.takeOut);
+    for (const item of dropped) {
+      const briefing = briefingOf(planId, item.base);
+      if (briefing !== null) builtBefore.set(takeOutHeistId(item.key), briefing);
+    }
+    return { builtBefore, takeOuts: dropped.map((item) => ({ key: item.key, title: item.title })) };
   }
 
   /** The rules' facts of a plan's build now, read from what its view says
@@ -407,11 +556,11 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
     if (decided.refusal !== null) {
       throw new BuildHandoffError(decided.refusal.code, decided.refusal.words, decided.refusal.heists.length === 0 ? {} : { heists: decided.refusal.heists });
     }
-    const goes = new Set([...decided.going, ...decided.cancels, ...(copy ? [BLUEPRINT_FILE_HEIST] : [])]);
+    const goes = new Set([...decided.going, ...decided.cancels, ...decided.takeOuts, ...(copy ? [BLUEPRINT_FILE_HEIST] : [])]);
     return {
       ticked: decided.ticked, moved: decided.moved,
-      selection: [...decided.going, ...(copy ? [BLUEPRINT_FILE_HEIST] : [])],
-      copy, replace: state.handed.filter((item) => waiting(item) && goes.has(item.key)),
+      selection: [...decided.going, ...decided.takeOuts.map(takeOutHeistId), ...(copy ? [BLUEPRINT_FILE_HEIST] : [])],
+      copy, replace: state.handed.filter((item) => waiting(item) && goes.has(item.key)), takeOuts: decided.takeOuts,
     };
   }
   /** What the plan keeps after an approval, oldest first: by heist, the
@@ -432,7 +581,7 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
       const base = own.slice(0, -1).reverse().find((item) => item.started && !item.dead);
       if (base !== undefined) keep.add(base.entryId);
     }
-    return all.filter((item) => keep.has(item.entryId)).map(({ key, title, entryId, identity, prerequisites, approvalId }) => ({ key, title, entryId, identity, prerequisites, approvalId }));
+    return all.filter((item) => keep.has(item.entryId)).map(({ key, title, entryId, identity, prerequisites, takeOut, approvalId }) => ({ key, title, entryId, identity, prerequisites, ...(takeOut === true ? { takeOut: true } : {}), approvalId }));
   }
 
   /** By heist, what earlier approvals handed over that still counts for
@@ -483,7 +632,9 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
     const identities = planVersionIdentities(source);
     const state = stateOf(planId);
     return {
-      ...base, limits: approvalLimits(source, measureOf(planId)), heists: heistsOf(state, doc.build, identities), dropped: droppedOf(state, doc.build),
+      ...base, limits: approvalLimits(source, measureOf(planId), limitContext(planId, state, doc.build)),
+      heists: heistsOf(state, doc.build, identities, changesOf(planId, state, source, doc.build, identities)),
+      dropped: droppedOf(state, doc.build, sameWorkOf(planId, state, doc.build)),
       blueprintFile: { path, current: handoverOf(state, identities, BLUEPRINT_FILE_HEIST) === 'handed-over' },
     };
   }
@@ -510,7 +661,9 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
   function limits(planId: string): readonly BuildLimit[] {
     const view = ledger.getPlanView(planId);
     if (view.blueprint?.format !== 2 || view.blueprint.document.build === null) return [];
-    return approvalLimits(ledger.planBuildSource(planId, view.blueprint.revision), measureOf(planId));
+    const source = ledger.planBuildSource(planId, view.blueprint.revision);
+    const state = stateOf(planId);
+    return approvalLimits(source, measureOf(planId), limitContext(planId, state, view.blueprint.document.build));
   }
 
   /** Heists an approval queued, with the pipeline's view of each. */
@@ -575,7 +728,9 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
     // The same approval again: the newest one, with the same version,
     // sha256, ticks and copy choice. While none of its heists failed, it
     // went through already (even after Margo wrote a newer version).
-    if (newest !== null && newest.approvalId === approvalIdOf(input, newest.after) && !state.handed.some((item) => item.approvalId === newest.approvalId && item.dead)) {
+    const died = (item: Handed): boolean =>
+      item.dead || state.handed.some((other) => other.key === item.key && item.prerequisites.includes(other.entryId) && other.dead);
+    if (newest !== null && newest.approvalId === approvalIdOf(input, newest.after) && !state.handed.some((item) => item.approvalId === newest.approvalId && died(item))) {
       const own = state.handed.filter((item) => item.approvalId === newest.approvalId);
       return { approval: newest, handedOver: handedOver(own), cancelled: [], again: true, words: alreadyWords(plan.name) };
     }
@@ -603,7 +758,10 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
     const build = doc.build;
     const keys = build.heists.map((heist) => heist.key);
     const titles = new Map(build.heists.map((heist) => [heist.key, heist.title]));
-    const unknown = input.selected.filter((key) => !titles.has(key));
+    const droppedStarted = droppedStartedOf(state, build);
+    const takeOutIds = new Set(droppedStarted.filter((item) => !item.takeOut).map((item) => takeOutHeistId(item.key)));
+    const refuseTitles = new Map([...titles, ...droppedStarted.map((item) => [takeOutHeistId(item.key), `Take out ${item.title}`] as const)]);
+    const unknown = input.selected.filter((key) => !titles.has(key) && !takeOutIds.has(key));
     if (unknown.length > 0) throw new PlanError('plan_invalid', BUILD_REFUSAL_WORDS.unknownHeists(latest, unknown));
 
     const source = ledger.planBuildSource(planId, latest);
@@ -611,11 +769,11 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
     const handover = (key: string): BuildHandover => handoverOf(state, identities, key);
     // The same approval sent again after some of its heists failed hands
     // those over again; the rest of it stands.
-    const ticked = new Set(same ? input.selected.filter((key) => handover(key) !== 'handed-over') : input.selected);
+    const ticked = new Set(same ? input.selected.filter((key) => takenOutKey(key) !== null || handover(key) !== 'handed-over') : input.selected);
     // What holds a heist back: an open question, or an answer given after
     // this version, that a step of the heists it holds rests on; or more of
     // the plan than a minion can read whole.
-    const limits = approvalLimits(source, { workflow: options.intake.workflow(), repoPath: repo.path });
+    const limits = approvalLimits(source, { workflow: options.intake.workflow(), repoPath: repo.path }, limitContext(planId, state, build));
     // A ticked heist the pipeline is starting right now may go back to
     // waiting: look again in a moment, before the rules call it started.
     startingNow(state, ticked, titles, latest);
@@ -624,12 +782,12 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
     // what never comes; what a heist waits for left out; nothing to do.
     const holds = buildHolds(doc, cardsOf(view.questions));
     const planned = effectOf(state, factsOf(planId, state, build, identities, holds, limits), identities, ticked, input.blueprintFile);
-    const going = new Set([...planned.ticked, ...planned.moved]);
-    refuseHeld(doc, view.questions, limits, going, titles, planned.copy);
+    const going = new Set([...planned.ticked, ...planned.moved, ...planned.takeOuts.map(takeOutHeistId)]);
+    refuseHeld(doc, view.questions, limits, going, refuseTitles, planned.copy);
     const failedAgain = planned.ticked.filter((key) => handover(key) === 'failed').map((key) => titles.get(key)!);
     // Heists GC hands over again, and the copy: one the pipeline is starting
     // right now is named, and the rest can go without it.
-    const handsOver = [...planned.ticked, ...planned.moved, ...(planned.copy ? [BLUEPRINT_FILE_HEIST] : [])];
+    const handsOver = [...planned.ticked, ...planned.moved, ...planned.takeOuts.map(takeOutHeistId), ...(planned.copy ? [BLUEPRINT_FILE_HEIST] : [])];
     startingNow(state, handsOver, titles, latest);
     const accepted = acceptedOf(state, planned.replace);
 
@@ -643,7 +801,7 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
       const capture = planBuildCapture(source);
       let proposal: Awaited<ReturnType<IntakeService['previewPlan']>>;
       try {
-        proposal = await within(options.intake.previewPlan({ repoPath: repo.path, intakeId, requestId: approvalId, source: { kind: 'plan', planId, revision: latest }, plan: planBuildIntakePlan(source, capture) }), plan.name);
+        proposal = await within(options.intake.previewPlan({ repoPath: repo.path, intakeId, requestId: approvalId, source: { kind: 'plan', planId, revision: latest }, plan: planBuildIntakePlan(source, capture, limitContext(planId, state, build).takeOuts) }), plan.name);
       } catch (error) {
         if (error instanceof IntakeError && (error.code === 'intake_output_bounds' || error.code === 'intake_aggregate_bounds')) {
           throw new BuildHandoffError('build_too_large', BUILD_REFUSAL_WORDS.planTooLarge(plan.name));
@@ -651,8 +809,19 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
         throw refused(error);
       }
       await breathe();
+      const builtOn = new Map<string, string>();
+      for (const selected of planned.selection) {
+        const subject = takenOutKey(selected);
+        if (subject !== null) {
+          const base = baseOf(state, subject);
+          if (base !== undefined) builtOn.set(selected, base.entryId);
+        } else {
+          const base = baseOf(state, selected);
+          if (base !== undefined) builtOn.set(selected, base.entryId);
+        }
+      }
       try {
-        records = options.approval.preparePlan({ repoPath: repo.path, intakeId, requestId: approvalId, revisionId: proposal.revisionId, expectedToken: null, selected: planned.selection }, accepted);
+        records = options.approval.preparePlan({ repoPath: repo.path, intakeId, requestId: approvalId, revisionId: proposal.revisionId, expectedToken: null, selected: planned.selection }, accepted, builtOn);
       } catch (error) {
         if (error instanceof IntakeError && error.code === 'intake_output_bounds') {
           throw new BuildHandoffError('build_too_large', APPROVAL_TOO_LARGE);
@@ -660,9 +829,12 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
         throw refused(error);
       }
       const { approved } = records;
-      added = approved.selected.map((key, index) => {
+      added = approved.selected.map((selected, index) => {
         const entry = approved.entries[index]!;
-        return { key, title: entry.title, entryId: entry.id, identity: planEntryIdentity(entry.briefing), prerequisites: entry.prerequisites.map((prerequisite) => prerequisite.id), approvalId };
+        const subject = takenOutKey(selected);
+        const key = subject ?? selected;
+        const title = subject === null ? entry.title : droppedStarted.find((item) => item.key === subject)?.title ?? state.handed.find((item) => item.key === subject)?.title ?? entry.title;
+        return { key, title, entryId: entry.id, identity: planEntryIdentity(entry.briefing), prerequisites: entry.prerequisites.map((prerequisite) => prerequisite.id), ...(subject === null ? {} : { takeOut: true }), approvalId };
       });
     }
     await breathe();
@@ -708,7 +880,7 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
         if (prepared !== null) options.approval.commitPlan(prepared);
         const cancelled = cancel(plan.name, planned.replace, keys);
         const approval = ledger.recordPlanBuildApproval({
-          approvalId, planId, revision: latest, sha256: input.sha256, selected: planned.ticked, moved: planned.moved,
+          approvalId, planId, revision: latest, sha256: input.sha256, selected: [...planned.ticked, ...planned.takeOuts.map(takeOutHeistId)], moved: planned.moved,
           cancelled: [...new Set(cancelled.map((item) => item.key))], blueprintFile: planned.copy, repo: repo.name, after: newest?.approvalId ?? null,
           handOvers: keptAfter(now, new Set(cancelled.map((item) => item.entryId)), added, inPlan),
         });
@@ -744,7 +916,9 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
     if (row === null) return null;
     const record = ledger.listApprovedIntakeReviews(row.repoPath, planIntakeId(planId, item.approvalId))[0];
     const index = record?.entries.findIndex((entry) => entry.id === entryId) ?? -1;
-    if (record === undefined || index < 0 || record.selected[index] !== key) return null;
+    if (record === undefined || index < 0) return null;
+    const selected = record.selected[index];
+    if (selected !== key && (selected === undefined || takenOutKey(selected) !== key)) return null;
     return { entry: record.entries[index]!, row };
   }
 

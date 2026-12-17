@@ -20,7 +20,9 @@ import { entriesByHeist, handoffFixture, REPO, setState, type HandoffFixture } f
  *   or hold back, the route refuses;
  * - it hands over what was ticked and what moves with it, and each new
  *   entry starts now or waits as the rules say;
- * - a heist that started is never handed over a second time;
+ * - a heist that started gets a follow-up waiting on its base, never
+ *   replacing the started entry, and at most one started entry and one
+ *   waiting follow-up live at once;
  * - what moves without a tick reads as the owner approved it;
  * - it cancels what this version dropped before it started, and no more;
  * - what the route says of each entry is the pipeline's state.
@@ -120,10 +122,16 @@ function pageTicks(r: () => number, build: BuildPlan, view: View): { readonly fa
 /** What the minions did since: states a build can be in. */
 function minionsWork(r: () => number, h: HandoffFixture, plan: readonly PlanHeist[], merged: Set<string>): void {
   const live = entriesByHeist(h);
+  const entries = h.ledger.listPipelineEntries();
+  const keyOfEntry = new Map(entries.map((entry) => [entry.id, heistOf(entry)] as const));
   for (const heist of plan) {
     const entry = live.get(heist.key);
     if (entry === undefined || (entry.state !== 'ready' && entry.state !== 'waiting')) continue;
     if (!heist.after.every((key) => merged.has(key))) continue;
+    // A follow-up waits for the earlier entry of its own heist to merge.
+    const row = h.pipeline.entry(entry.id);
+    const waitsForOwnBase = row?.prerequisites.some((prerequisite) => prerequisite.milestone === 'merged' && keyOfEntry.get(prerequisite.id) === heist.key) === true;
+    if (waitsForOwnBase && !merged.has(heist.key)) continue;
     const roll = r();
     if (roll < 0.2) continue;
     if (roll < 0.3) { setState(h, entry.id, 'failed'); continue; }
@@ -152,6 +160,8 @@ interface Run {
   readonly ticked: readonly string[];
   /** Why Approve waits, in the rules' words, when it does. */
   readonly refusal: string | null;
+  /** Heists whose started work this approval changes with a follow-up. */
+  readonly followUps: readonly string[];
 }
 
 /** One seed: a plan, one or two approvals, the minions' work, maybe a new
@@ -218,7 +228,7 @@ async function runSeed(seed: number, extras: boolean): Promise<Run> {
       for (const key of more) selected.add(key);
     }
     expect(taken, at(`the page holds ${target} back ("${blocked.get(target)}") but the route took ${JSON.stringify(taken)}. ${where}`)).toBeNull();
-    return { last: 'probe', droppedMoves, droppedStarted, ticked: [], refusal: null };
+    return { last: 'probe', droppedMoves, droppedStarted, ticked: [], refusal: null, followUps: [] };
   }
 
   const copyCurrent = view.blueprintFile.current;
@@ -226,8 +236,12 @@ async function runSeed(seed: number, extras: boolean): Promise<Run> {
   const copy = !copyCurrent && !copyLimit && r() < 0.7;
   const effect = approvalEffect(facts, ticks, copy);
   // What the page says the approval cancels: the rules' word for it.
-  if (effect.ticked.length === 0 && !copy && effect.cancels.length === 0) return { last: 'nothing', droppedMoves, droppedStarted, ticked: [], refusal: null };
+  if (effect.ticked.length === 0 && !copy && effect.cancels.length === 0) return { last: 'nothing', droppedMoves, droppedStarted, ticked: [], refusal: null, followUps: [] };
   const also = approvedBeforeWords(facts, effect);
+  const followUps = effect.going.filter((key) => {
+    const standing = facts.standing.get(key);
+    return standing?.handover === 'started' || (standing?.handover === 'changed' && standing.hasBase);
+  });
   const before = new Map(h.ledger.listPipelineEntries().map((entry) => [entry.id, entry.state]));
   const reply = await h.call('POST', `/api/plans/${planId}/build/approve`, { surface: 'plan-room', revision: view.revision, sha256: view.sha256, selected: effect.ticked, blueprintFile: copyCurrent || copy });
   const said = `ticks ${JSON.stringify(effect.ticked)}, copy ${copy}; the route said ${reply.status} ${JSON.stringify(reply.body)}. ${where}`;
@@ -236,7 +250,7 @@ async function runSeed(seed: number, extras: boolean): Promise<Run> {
     // Approve is off with the rules' words under it: the route refuses too.
     expect(reply.status, at(`the rules refuse ("${effect.refusal.words}") but the route took it: ${said}`)).toBe(409);
     if (reply.body['error'] === 'build_selection') expect(reply.body['detail'], at(`the words differ: ${said}`)).toBe(effect.refusal.words);
-    return { last: 'refused', droppedMoves, droppedStarted, ticked: effect.ticked, refusal: effect.refusal.words };
+    return { last: 'refused', droppedMoves, droppedStarted, ticked: effect.ticked, refusal: effect.refusal.words, followUps: [] };
   }
   expect(reply.status, at(`the page lets it be pressed, the route refuses: ${said}`)).toBe(200);
 
@@ -249,10 +263,28 @@ async function runSeed(seed: number, extras: boolean): Promise<Run> {
   // Each starts now or waits as the rules say.
   expect(new Map(freshHeists.map((entry) => [heistOf(entry), entry.state === 'ready' ? 'now' : 'waits'])), at(`what starts now: rules ${JSON.stringify([...effect.waits])}; ${said}`))
     .toEqual(new Map(effect.going.map((key) => [key, effect.waits.get(key)!.length === 0 ? 'now' : 'waits'])));
-  // A heist that started is never handed over a second time.
-  const live = after.filter((entry) => entry.state !== 'cancelled' && entry.state !== 'failed').map(heistOf);
-  expect(live.filter((key, index) => live.indexOf(key) !== index), at(`a heist has two entries live: ${said}`)).toEqual([]);
-  expect(effect.going.filter((key) => facts.standing.get(key)?.handover === 'started'), at(`a started heist goes again: ${said}`)).toEqual([]);
+  // At most one running entry and one waiting follow-up per heist; a
+  // started heist's change waits for its base instead of replacing it.
+  const live = after.filter((entry) => entry.state !== 'cancelled' && entry.state !== 'failed');
+  const liveByHeist = new Map<string, typeof live>();
+  for (const entry of live) liveByHeist.set(heistOf(entry), [...(liveByHeist.get(heistOf(entry)) ?? []), entry]);
+  for (const [key, list] of liveByHeist) {
+    expect(list.length, at(`heist ${key} has ${String(list.length)} live entries: ${said}`)).toBeLessThanOrEqual(2);
+    if (list.length < 2) continue;
+    const pair = after.filter((entry) => heistOf(entry) === key && entry.state !== 'cancelled' && entry.state !== 'failed');
+    const follow = pair.find((entry) => pair.some((other) => other.id !== entry.id && entry.prerequisites.some((prerequisite) => prerequisite.id === other.id)));
+    const base = pair.find((entry) => entry.id !== follow?.id)!;
+    expect([base.state, follow?.state], at(`heist ${key}'s two live entries: ${said}`)).toEqual([
+      expect.stringMatching(/^(?:admitting|admitted)$/u), expect.stringMatching(/^(?:waiting|ready)$/u),
+    ]);
+    expect(follow?.prerequisites, at(`heist ${key}'s follow-up waits on its base: ${said}`)).toContainEqual(expect.objectContaining({ id: base.id, milestone: 'merged' }));
+  }
+  for (const key of followUps) {
+    const baseId = view.heists.find((heist) => heist.key === key)?.base?.id;
+    const freshEntry = freshHeists.find((entry) => heistOf(entry) === key);
+    expect(freshEntry, at(`a follow-up for ${key}: ${said}`)).toBeDefined();
+    if (baseId !== undefined) expect(freshEntry!.prerequisites, at(`the follow-up of ${key} names its base: ${said}`)).toContainEqual(expect.objectContaining({ id: baseId, milestone: 'merged' }));
+  }
   // What moves without a tick reads as the owner approved it.
   expect(effect.moved.filter((key) => facts.standing.get(key)?.handover !== 'handed-over'), at(`moves what was not approved as it reads: ${said}`)).toEqual([]);
   for (const key of effect.moved) expect(also.join(' ').split(titles.get(key)!).length - 1, at(`"over again too" names ${titles.get(key)!} once: ${JSON.stringify(also)}`)).toBe(1);
@@ -266,7 +298,7 @@ async function runSeed(seed: number, extras: boolean): Promise<Run> {
   for (const item of reply.body['handedOver'] as { key: string; entryId: string; state: string | null }[]) {
     expect(item.state, at(`the route says ${item.key} is ${String(item.state)}: ${said}`)).toBe(stateNow.get(item.entryId));
   }
-  return { last: 'approved', droppedMoves, droppedStarted, ticked: effect.ticked, refusal: null };
+  return { last: 'approved', droppedMoves, droppedStarted, ticked: effect.ticked, refusal: null, followUps };
 }
 
 /** Five fixed seeds from `first` on, each a plan of its own. */
@@ -281,26 +313,26 @@ describe('the shared build rules against the approval route (#693)', () => {
   it('lets the owner press only what the route takes, and the route does what the page said: seeds 16 to 20', seeds(16));
   it('lets the owner press only what the route takes, and the route does what the page said: seeds 21 to 25', seeds(21));
 
-  // The two presses the page let through and the route refused, before the
-  // route said what waits on a dropped heist (`dropped[].moves`).
-  it('seed 104: a dropped heist\'s cancel moves a changed heist that waits on a started one: Approve waits, saying why, and the route refuses alike', async () => {
+  // Step 6's seed: the started heist that was once the dead end gets a
+  // follow-up instead, and the approval moves what waits on it.
+  it('seed 104: a started heist gets a follow-up instead of the dead end, and the route takes it', async () => {
     const run = await runSeed(104, false);
     expect(run).toEqual({
-      last: 'refused', droppedMoves: { h1: ['h2', 'h3'] }, droppedStarted: [], ticked: ['h5'],
-      refusal: 'Charlie part waits on Bravo part, which this approval cancels, so Charlie part has to go again too, and it can\'t yet. Charlie part: Waits for Alpha part, which is built as version 1 reads it.',
+      last: 'approved', droppedMoves: { h1: ['h2', 'h3'] }, droppedStarted: [], ticked: ['h0', 'h2', 'h5'], refusal: null,
+      followUps: ['h0'],
     });
   });
 
   it('seed 1149: a changed heist the owner leaves unticked waits on one this version dropped: Approve asks for its tick, and the route refuses alike', async () => {
     const run = await runSeed(1149, false);
     expect(run).toEqual({
-      last: 'refused', droppedMoves: { h2: ['h3'] }, droppedStarted: [], ticked: [],
+      last: 'refused', droppedMoves: { h2: ['h3'] }, droppedStarted: [], ticked: ['h0'], followUps: [],
       refusal: 'Delta part waits on Charlie part, which this approval cancels: tick Delta part too, so it waits on what the plan says now.',
     });
   });
 
   it('seed 59: a heist this version dropped after its minion started is not cancelled, and the page does not say it is', async () => {
     const run = await runSeed(59, true);
-    expect(run).toEqual({ last: 'approved', droppedMoves: { h1: [] }, droppedStarted: ['h1'], ticked: ['h0', 'h2'], refusal: null });
+    expect(run).toEqual({ last: 'approved', droppedMoves: { h1: [] }, droppedStarted: ['h1'], ticked: ['h0', 'h2'], refusal: null, followUps: [] });
   });
 });
