@@ -341,6 +341,7 @@ const PINS: Record<string, number> = {
   'phase-handoffs.test.ts': 14,
   'pipeline-server.test.ts': 15,
   'pipeline-history.test.ts': 3,
+  'plan-preview-reclaim.test.ts': 3,
   'report-jobs-backfill.test.ts': 20,
   'pipeline-service.test.ts': 46,
   'pi-adapter.test.ts': 312,

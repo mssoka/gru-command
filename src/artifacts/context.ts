@@ -559,6 +559,64 @@ export interface PreviewArtifactContext {
   readonly hasOperational: (path: string) => boolean;
 }
 
+/** The operational request folder of one preview, whether or not it exists.
+ * The disk lifecycle derives the same path from the intake namespace to
+ * reclaim a plan approval's preview once its press has settled. */
+export function previewRequestDirectory(input: {
+  readonly dataDir: string;
+  readonly repoPath: string;
+  readonly intakeId: string;
+  readonly requestId: string;
+}): string {
+  const dataDir = absolute(input.dataDir, 'configured data directory');
+  const repoPath = absolute(input.repoPath, 'registered repository path');
+  requireArtifactJobId(input.intakeId);
+  requireArtifactJobId(input.requestId);
+  return join(dataDir, 'projects', hash(repoPath), 'intakes', input.intakeId, 'operational', 'requests', input.requestId);
+}
+
+/** Beside a refused press's request folder: the durable outcome marker the
+ * disk lifecycle reclaims with the folder, never a preview artifact. */
+export const PREVIEW_REFUSED_SUFFIX = '.refused';
+export function previewRefusedMarker(folder: string): string {
+  return `${folder}${PREVIEW_REFUSED_SUFFIX}`;
+}
+
+/** In-flight presses in this process: a preview folder a press is reading
+ * and recording is never reclaimed, whatever its ledger state says. */
+const activePreviewRequests = new Map<string, number>();
+export function holdPreviewRequest(folder: string): () => void {
+  activePreviewRequests.set(folder, (activePreviewRequests.get(folder) ?? 0) + 1);
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    const next = (activePreviewRequests.get(folder) ?? 0) - 1;
+    if (next <= 0) activePreviewRequests.delete(folder);
+    else activePreviewRequests.set(folder, next);
+  };
+}
+export function previewRequestInUse(folder: string): boolean {
+  return (activePreviewRequests.get(folder) ?? 0) > 0;
+}
+
+/** Mark a press refused once its preview request namespace exists; the disk
+ * lifecycle removes the folder and this marker together. */
+export function markPreviewRefused(folder: string): void {
+  const marker = previewRefusedMarker(folder);
+  const parent = maybeStat(dirname(marker));
+  if (parent === null || !parent.isDirectory() || parent.isSymbolicLink()) return;
+  try {
+    writeFileSync(marker, '', { mode: 0o600, flag: 'wx' });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+  }
+}
+export function previewRequestRefused(folder: string): boolean {
+  const info = maybeStat(previewRefusedMarker(folder));
+  return info !== null && info.isFile() && !info.isSymbolicLink();
+}
+
 /** Operational-only intake namespace. No lane, job, binding migration or
  * repository document is allocated. Workflow identities belong to revisions,
  * allowing an intake to retain older previews after an owned package refresh.

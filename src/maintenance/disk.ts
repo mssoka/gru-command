@@ -1,7 +1,10 @@
 import { execFile } from 'node:child_process';
-import { statfs as fsStatfs, lstat, readdir, stat } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import type { Dirent } from 'node:fs';
+import { statfs as fsStatfs, lstat, readdir, readFile, rm, stat, unlink } from 'node:fs/promises';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { previewRefusedMarker, previewRequestInUse, previewRequestRefused } from '../artifacts/context.js';
 import { hashToken, tokenConfigured, tokenMatches } from '../auth.js';
 import type { ReclaimMode, WorktreesConfig } from '../config.js';
 import { laneIsBusy } from '../dispatch/branch-idle.js';
@@ -12,6 +15,7 @@ import { isJobTerminal, jobTerminalSince } from '../ledger/states.js';
 import type { LogLevel } from '../logger.js';
 import type { NotificationCenter } from '../notifications/center.js';
 import { onboardingProbesDir } from '../onboarding/proof.js';
+import { planIdOfIntakeId } from '../plans/build-slice.js';
 import { oneLineErrorText } from '../property/error-text.js';
 import type { JobWorkerTurns } from '../runtime/pacing.js';
 import { normalizedManifestPath, processTableAsync, type ProcessTable, type WorktreeManager } from '../worktrees/manager.js';
@@ -899,7 +903,8 @@ export interface DiskPaths {
 export type ReclaimStep =
   | { readonly step: 'release'; readonly lane: string; readonly jobId: string; readonly bytes: number | null; readonly detail: string }
   | { readonly step: 'expire-reviews'; readonly jobId: string; readonly rounds: readonly string[]; readonly fallbackGates: readonly string[]; readonly bytes: number | null; readonly detail: string }
-  | { readonly step: 'slim'; readonly lane: string; readonly jobId: string; readonly entries: readonly string[] | null; readonly bytes: number | null; readonly detail: string };
+  | { readonly step: 'slim'; readonly lane: string; readonly jobId: string; readonly entries: readonly string[] | null; readonly bytes: number | null; readonly detail: string }
+  | { readonly step: 'reclaim-preview'; readonly planId: string; readonly intakeId: string; readonly requestId: string; readonly folder: string; readonly bytes: number | null; readonly detail: string };
 
 /** What a step did. */
 export interface StepOutcome {
@@ -913,7 +918,8 @@ export interface DiskServiceOptions {
   readonly ledger: Pick<LedgerApi,
     'getJob' | 'getRound' | 'getWorktree' | 'listJobEventsByKinds' | 'openProviderWaitForJob' | 'appendCustomEvent' | 'listOpenNotificationsByKinds' |
     'resolveNotificationById' | 'resolveOwnerDecision' | 'withdrawOwnerProposal' | 'latestEventByPayloadField' | 'listEventsAfter' |
-    'listChildWorkers' | 'coveringDecision' | 'listRounds' | 'hasUnsettledVerificationRun'> & Parameters<typeof laneIsBusy>[0];
+    'listChildWorkers' | 'coveringDecision' | 'listRounds' | 'hasUnsettledVerificationRun' |
+    'planExists' | 'hasPlanBuildApproval' | 'ledgerMentions'> & Parameters<typeof laneIsBusy>[0];
   readonly bus: EventBus;
   readonly notifications: Pick<NotificationCenter, 'post'>;
   readonly worktrees: Pick<WorktreeManager, 'listWorktrees' | 'isSlim' | 'release' | 'slim' | 'slimRecordRefusal'>;
@@ -954,6 +960,14 @@ type ProcessListing = Pick<ProcessTable, 'rootedIn' | 'cwdsListed'>;
 /** Why a lane is left for a later pass when the listing could not read the
  * processes' working directories. */
 const CWDS_UNREAD = 'the processes\' working directories could not be read; trying again on a later pass';
+
+/** One plan approval's preview request folder ready for the disk lifecycle. */
+interface PreviewCandidate {
+  readonly planId: string;
+  readonly intakeId: string;
+  readonly requestId: string;
+  readonly folder: string;
+}
 
 /** What one pass reads once and shares across its steps. */
 interface PassContext {
@@ -1389,7 +1403,7 @@ export class DiskService {
     for (const id of [...this.refused.keys()]) if (!live.has(id)) this.refused.delete(id);
     for (const key of [...this.skips.keys()]) {
       const [step, id] = [key.slice(0, key.indexOf(':')), key.slice(key.indexOf(':') + 1)];
-      if (step !== 'expire-reviews' && !live.has(id)) this.skips.delete(key);
+      if (step !== 'expire-reviews' && step !== 'reclaim-preview' && !live.has(id)) this.skips.delete(key);
     }
   }
 
@@ -1399,6 +1413,7 @@ export class DiskService {
     // No limit to hold, so nothing to measure: only `automatic` checks here.
     if (!this.limited) {
       await this.releaseFinishedLanes(null, trigger, ctx);
+      await this.reclaimPreviews(trigger, null, ctx);
       return;
     }
     // An Accept carried out is this pass's work: no new card until one
@@ -1427,7 +1442,10 @@ export class DiskService {
     const over = usage !== null && this.budgetBytes > 0 && usage.totalBytes > this.budgetBytes;
     if (!over && !under) {
       this.conditionCleared();
-      if (this.opts.mode === 'automatic') await this.releaseFinishedLanes(usage?.totalBytes ?? null, trigger, ctx);
+      if (this.opts.mode === 'automatic') {
+        await this.releaseFinishedLanes(usage?.totalBytes ?? null, trigger, ctx);
+        await this.reclaimPreviews(trigger, usage?.totalBytes ?? null, ctx);
+      }
       return;
     }
     if (this.opts.mode === 'proposed') {
@@ -1512,12 +1530,12 @@ export class DiskService {
   }
 
   /**
-   * The lossless steps, in order: release the lanes of finished jobs
-   * (largest first; one whose release refused lately is not asked again),
-   * delete the review folders of finished jobs, slim idle lanes (oldest
-   * idle first). With `estimate`, each step carries what it would free, a
-   * lane GC knows it cannot release or slim is left out, at most
-   * {@link MAX_RELEASES_PER_PASS} releases are listed, and the plan stops
+   * The lossless steps, in order: delete settled plan previews, release the
+   * lanes of finished jobs (largest first; one whose release refused lately
+   * is not asked again), delete the review folders of finished jobs, slim
+   * idle lanes (oldest idle first). With `estimate`, each step carries what
+   * it would free, a lane GC knows it cannot release or slim is left out, at
+   * most {@link MAX_RELEASES_PER_PASS} releases are listed, and the plan stops
    * once the estimates reach the low-water mark and the floor (a card lists
    * that much); without, every candidate is listed, and the run stops on
    * what was really freed.
@@ -1527,6 +1545,10 @@ export class DiskService {
     let estimated = 0;
     const enough = (): boolean => opts.estimate && estimated >= need;
     const steps: ReclaimStep[] = [];
+    for (const step of await this.previewSteps(opts.estimate)) {
+      steps.push(step);
+      estimated += step.bytes ?? 0;
+    }
     let releases = 0;
     for (const lane of this.terminalLanes(ctx)) {
       if (enough()) break;
@@ -1638,7 +1660,7 @@ export class DiskService {
    * ({@link skipReasonKind}: a respawning watcher's new pid is not news). */
   private recordStep(outcome: StepOutcome, trigger: string): boolean {
     const { step } = outcome;
-    const key = `${step.step}:${step.step === 'expire-reviews' ? step.jobId : step.lane}`;
+    const key = `${step.step}:${step.step === 'expire-reviews' ? step.jobId : step.step === 'reclaim-preview' ? step.folder : step.lane}`;
     if (outcome.outcome === 'skipped') {
       const kind = skipReasonKind(outcome.reason ?? '');
       if (this.skips.get(key) === kind) return false;
@@ -1646,10 +1668,14 @@ export class DiskService {
     } else {
       this.skips.delete(key);
     }
-    this.appendEvent(DISK_EVENTS.step, step.jobId, {
+    this.appendEvent(DISK_EVENTS.step, step.step === 'reclaim-preview' ? null : step.jobId, {
       step: step.step,
-      ...(step.step === 'expire-reviews' ? { rounds: step.rounds, fallback_gates: step.fallbackGates } : { lane: step.lane }),
-      job_id: step.jobId,
+      ...(step.step === 'expire-reviews'
+        ? { rounds: step.rounds, fallback_gates: step.fallbackGates }
+        : step.step === 'reclaim-preview'
+          ? { plan_id: step.planId, intake_id: step.intakeId, request_id: step.requestId }
+          : { lane: step.lane }),
+      job_id: step.step === 'reclaim-preview' ? null : step.jobId,
       outcome: outcome.outcome,
       freed_bytes: outcome.freedBytes,
       reason: outcome.reason,
@@ -1730,6 +1756,40 @@ export class DiskService {
         }
         return done(freed);
       }
+      if (step.step === 'reclaim-preview') {
+        if (previewRequestInUse(step.folder)) return skip('a press is reading this preview folder now');
+        let info: Awaited<ReturnType<typeof lstat>>;
+        try {
+          info = await lstat(step.folder);
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+            try { await unlink(previewRefusedMarker(step.folder)); } catch (unlinkError) {
+              if ((unlinkError as NodeJS.ErrnoException).code !== 'ENOENT') throw unlinkError;
+            }
+            return skip('the preview folder is gone');
+          }
+          throw error;
+        }
+        if (!info.isDirectory() || info.isSymbolicLink()) return skip('the preview folder is not a real directory');
+        if (!this.opts.ledger.hasPlanBuildApproval(step.planId, step.requestId) && !previewRequestRefused(step.folder)) {
+          return skip('the press has not settled: no recorded approval and no refusal');
+        }
+        const inspected = await this.previewNeedles(step.folder, step.intakeId, step.requestId);
+        if (inspected.unsafe !== null) return skip(`the preview folder holds an unsafe entry: ${inspected.unsafe}`);
+        if (previewRequestInUse(step.folder)) return skip('a press is reading this preview folder now');
+        if (this.opts.ledger.ledgerMentions(inspected.needles)) {
+          return skip('a ledger record still mentions a preview path or file hash');
+        }
+        const before = (await this.usage(step.folder)).bytes;
+        if (this.stopped) return skip('the service is stopping');
+        if (previewRequestInUse(step.folder)) return skip('a press is reading this preview folder now');
+        await rm(step.folder, { recursive: true, force: true });
+        try { await unlink(previewRefusedMarker(step.folder)); } catch (unlinkError) {
+          if ((unlinkError as NodeJS.ErrnoException).code !== 'ENOENT') throw unlinkError;
+        }
+        const after = await this.usage(step.folder).then((walked) => walked.bytes).catch(() => 0);
+        return done(Math.max(0, before - after));
+      }
       const lane = this.opts.ledger.getWorktree(step.lane);
       if (lane === null || lane.status !== 'active') return skip('the lane is gone or not active');
       const before = await this.laneBytes(lane);
@@ -1745,6 +1805,131 @@ export class DiskService {
     } catch (error) {
       return skip(`it failed: ${oneLine(error)}`);
     }
+  }
+
+  // ------------------------------------------------------------------
+  // Plan previews (#727)
+  // ------------------------------------------------------------------
+
+  /** Plan approval preview request folders whose press recorded an approval
+   * or left a refusal marker, and that no press holds now. */
+  private async previewCandidates(): Promise<readonly PreviewCandidate[]> {
+    const projects = join(this.opts.paths.dataDir, 'projects');
+    let projectEntries: Dirent[];
+    try {
+      projectEntries = await readdir(projects, { withFileTypes: true });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
+      throw error;
+    }
+    const candidates: PreviewCandidate[] = [];
+    for (const project of projectEntries) {
+      if (!project.isDirectory()) continue;
+      const intakes = join(projects, project.name, 'intakes');
+      let intakeEntries: Dirent[];
+      try { intakeEntries = await readdir(intakes, { withFileTypes: true }); } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
+        throw error;
+      }
+      for (const intake of intakeEntries) {
+        if (!intake.isDirectory()) continue;
+        const planId = planIdOfIntakeId(intake.name);
+        if (!this.opts.ledger.planExists(planId)) continue;
+        const requestsRoot = join(intakes, intake.name, 'operational', 'requests');
+        let requests: Dirent[];
+        try { requests = await readdir(requestsRoot, { withFileTypes: true }); } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
+          throw error;
+        }
+        for (const request of requests) {
+          if (!request.isDirectory()) continue;
+          if (!/^[a-z0-9][a-z0-9._-]{0,127}$/u.test(request.name)) continue;
+          const folder = join(requestsRoot, request.name);
+          if (previewRequestInUse(folder)) continue;
+          if (!this.opts.ledger.hasPlanBuildApproval(planId, request.name) && !previewRequestRefused(folder)) continue;
+          candidates.push({ planId, intakeId: intake.name, requestId: request.name, folder });
+        }
+      }
+    }
+    return candidates;
+  }
+
+  /** Steps for every settled plan preview folder, named in order. */
+  private async previewSteps(estimate: boolean): Promise<readonly ReclaimStep[]> {
+    const steps: ReclaimStep[] = [];
+    for (const candidate of await this.previewCandidates()) {
+      const bytes = estimate ? (await this.usage(candidate.folder)).bytes : null;
+      steps.push({
+        step: 'reclaim-preview', ...candidate, bytes,
+        detail: `Delete the plan preview request folder of approval ${candidate.requestId} (${candidate.intakeId})`,
+      });
+    }
+    return steps;
+  }
+
+  /** Reclaim plan preview request folders in an automatic pass that has no
+   * budget or floor pressure (housekeeping). */
+  private async reclaimPreviews(trigger: string, usageBytes: number | null, ctx: PassContext): Promise<void> {
+    const steps = await this.previewSteps(false);
+    if (steps.length === 0) return;
+    const outcomes: StepOutcome[] = [];
+    let recorded = 0;
+    for (const step of steps) {
+      if (this.stopped) break;
+      const outcome = await this.runStep(step, ctx);
+      if (this.stopped && outcome.outcome === 'skipped') break;
+      outcomes.push(outcome);
+      if (this.recordStep(outcome, trigger)) recorded += 1;
+      this.opts.floor.recheck();
+    }
+    const freedBytes = outcomes.reduce((sum, outcome) => sum + outcome.freedBytes, 0);
+    if (freedBytes > 0) this.cache = null;
+    if (recorded > 0) {
+      const skipped = outcomes.filter((outcome) => outcome.outcome === 'skipped').length;
+      this.recordPass(trigger, { usageBytes, freedBytes, satisfied: true, steps: outcomes.length, skipped, deferred: 0 });
+    }
+  }
+
+  /** Every path form and exact content hash under a preview request folder,
+   * and the first unsafe entry when the folder is not plain files/dirs. */
+  private async previewNeedles(folder: string, intakeId: string, requestId: string): Promise<{ readonly needles: readonly string[]; readonly unsafe: string | null }> {
+    const files: string[] = [];
+    const walk = async (dir: string): Promise<string | null> => {
+      for (const entry of await readdir(dir, { withFileTypes: true })) {
+        const full = join(dir, entry.name);
+        const info = await lstat(full);
+        if (info.isSymbolicLink()) return full;
+        if (info.isDirectory()) {
+          const unsafe = await walk(full);
+          if (unsafe !== null) return unsafe;
+        } else if (info.isFile()) {
+          files.push(full);
+        } else {
+          return full;
+        }
+      }
+      return null;
+    };
+    const unsafe = await walk(folder);
+    const dataDir = this.opts.paths.dataDir;
+    const needles = new Set<string>();
+    const add = (value: string): void => { if (value !== '') needles.add(value); };
+    add(folder);
+    add(relative(dataDir, folder));
+    add(`intakes/${intakeId}/operational/requests/${requestId}`);
+    for (const file of files) {
+      const inner = relative(folder, file);
+      add(file);
+      add(relative(dataDir, file));
+      add(`intakes/${intakeId}/operational/requests/${requestId}/${inner}`);
+      try {
+        add(createHash('sha256').update(await readFile(file)).digest('hex'));
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { needles: [], unsafe: file };
+        throw error;
+      }
+    }
+    return { needles: [...needles], unsafe };
   }
 
   // ------------------------------------------------------------------
@@ -2277,6 +2462,7 @@ const STEP_PROMISE: Readonly<Record<ReclaimStep['step'], string>> = {
   release: 'Its uncommitted work is saved first (a snapshot ref and a preserve copy).',
   'expire-reviews': 'The ledger keeps the verdicts and findings, the PR the published review, and each round folder its consolidated.json.',
   slim: 'Only the folders its manifest says setup recreates; setup restores them before its next turn.',
+  'reclaim-preview': 'The ledger keeps the recorded approval, its hand-overs and briefings; no ledger record refers to the preview files.',
 };
 
 const NOTHING_CAUSE: Readonly<Record<NothingCause, string>> = {

@@ -121,7 +121,7 @@ export interface BuildHandoffOptions {
     | 'getPlanView' | 'getPlanBlueprint' | 'planBuildSource' | 'recordPlanBuildApproval' | 'listPlanBuildApprovals' | 'planBuildState' | 'recordPlanNotice'
     | 'listApprovedIntakeReviews' | 'getJob' | 'planConflictHeld' | 'heldPlanConflictKey' | 'planConflictRaisers' | 'addJobAmendment' | 'effectiveContract' | 'recordPlanBuildAmended'
     | 'recordPlanRepoCreated' | 'recordPlanRepoFailed' | 'latestPlanRepoFailure' | 'planRepoCreation'>;
-  readonly intake: Pick<IntakeService, 'previewPlan' | 'workflow'>;
+  readonly intake: Pick<IntakeService, 'previewPlan' | 'workflow' | 'previewRequestFolder' | 'holdPreview' | 'markPreviewRefused'>;
   readonly approval: Pick<IntakeApprovalService, 'preparePlan' | 'commitPlan'>;
   readonly pipeline: Pick<PipelineService, 'entry' | 'cancel' | 'assess' | 'atomically'>;
   /** The path of a managed repository, by its name; null when the name is
@@ -975,13 +975,20 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
 
 
     // Read, render and measure first: intake's preview, its records of the
-    // approval with every briefing, and what the plan keeps of each.
+    // approval with every briefing, and what the plan keeps of each. The
+    // folder stays guarded while the press runs; a refusal marks it so the
+    // disk lifecycle reclaims it later (#727).
     let records: PlanApprovalRecords | null = null;
     let added: readonly PlanHandOver[] = [];
+    let previewFolder: string | null = null;
+    let releasePreview: (() => void) | null = null;
+    try {
     if (queueSelection.length > 0) {
       await breathe();
       const intakeId = planIntakeId(planId, approvalId);
       const capture = planBuildCapture(source);
+      previewFolder = options.intake.previewRequestFolder(repo.path, intakeId, approvalId);
+      releasePreview = options.intake.holdPreview(previewFolder);
       let proposal: Awaited<ReturnType<IntakeService['previewPlan']>>;
       try {
         proposal = await within(options.intake.previewPlan({ repoPath: repo.path, intakeId, requestId: approvalId, source: { kind: 'plan', planId, revision: latest }, plan: planBuildIntakePlan(source, capture, limitContext(planId, state, build).takeOuts) }), plan.name);
@@ -1094,6 +1101,12 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
       });
     } catch (error) {
       throw interrupted(error, plan.name);
+    }
+    } catch (error) {
+      if (previewFolder !== null) options.intake.markPreviewRefused(previewFolder);
+      throw interrupted(error, plan.name);
+    } finally {
+      releasePreview?.();
     }
   }
 

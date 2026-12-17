@@ -344,7 +344,13 @@ Storage is only under the **configured** data home, outside all Git checkouts:
 ```
 
 Directories are 0700 and payloads/receipts 0600. The operational-only binding
-has no job/lane or repository-document side effects. Colliding repository
+has no job/lane or repository-document side effects. Ordinary intake previews
+stay immutable and readable. A Plan room approval's request folder
+(`intakes/<planId>.<approvalId>/operational/requests/<approvalId>`) is
+temporary: once its approval is recorded or its press is refused (marked by a
+sibling `.refused` file), the disk lifecycle removes it when no ledger record
+mentions the folder, a file path inside it or an exact file hash; the ledger
+keeps the approval, its hand-overs and briefings whole. Colliding repository
 basenames are isolated by canonical-root hashes. Receipts bind exact content,
 workflow and source provenance; concurrent identical publication and
 receipt-before-payload recovery reuse the existing immutable artifact primitive.

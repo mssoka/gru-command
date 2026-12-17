@@ -346,7 +346,7 @@ import {
   planRepoCreatedOf,
   planRepoFailedOf,
 } from './plans.js';
-import { planBuildCapture, planHeistPartHashes, planVersionIdentities, setUpHeistKey, type PlanBuildSource, type PlanSetUp, type PlanSetUpBefore } from '../plans/build-slice.js';
+import { planBuildCapture, planHeistPartHashes, planIntakeId, planVersionIdentities, setUpHeistKey, type PlanBuildSource, type PlanSetUp, type PlanSetUpBefore } from '../plans/build-slice.js';
 import { conflictPartHeists } from '../plans/build-plan.js';
 import {
   foldPlanConflicts,
@@ -15846,6 +15846,65 @@ export class LedgerApi {
    * phase 3). */
   planExists(id: string): boolean {
     return selectPlan(this.db, id) !== null;
+  }
+
+  /** Whether one plan approval is recorded in the ledger, by its
+   * `plan.build-approved` event or its frozen intake approval. */
+  hasPlanBuildApproval(planId: string, approvalId: string): boolean {
+    const event = this.db.prepare(
+      "SELECT 1 FROM events WHERE kind = 'plan.build-approved' AND json_valid(payload) " +
+      "AND json_extract(payload, '$.planId') = ? AND json_extract(payload, '$.approvalId') = ? LIMIT 1",
+    ).get(planId, approvalId);
+    if (event !== undefined) return true;
+    const review = this.db.prepare(
+      "SELECT 1 FROM intake_reviews WHERE intake_id = ? AND status = 'approved' AND json_valid(record) " +
+      "AND json_extract(record, '$.requestId') = ? LIMIT 1",
+    ).get(planIntakeId(planId, approvalId), approvalId);
+    return review !== undefined;
+  }
+
+  /** Whether any durable ledger record mentions one of these exact strings:
+   * a preview folder's paths or file hashes. The disk lifecycle checks this
+   * before reclaiming a plan preview request folder (#727). */
+  ledgerMentions(needles: readonly string[]): boolean {
+    const unique = [...new Set(needles.filter((needle) => needle.length > 0))];
+    if (unique.length === 0) return false;
+    const tables: readonly { readonly table: string; readonly columns: readonly string[]; readonly optional?: boolean }[] = [
+      { table: 'events', columns: ['payload'] },
+      { table: 'intake_reviews', columns: ['record'] },
+      { table: 'pipeline_entries', columns: ['briefing', 'title', 'failure_reason'], optional: true },
+      { table: 'job_briefings', columns: ['briefing'], optional: true },
+      { table: 'jobs', columns: ['title', 'note', 'briefing'], optional: true },
+      { table: 'notifications', columns: ['title', 'detail'], optional: true },
+      { table: 'plan_blueprints', columns: ['body'], optional: true },
+      { table: 'plan_questions', columns: ['card', 'answer', 'note'], optional: true },
+      { table: 'plan_messages', columns: ['body'], optional: true },
+      { table: 'job_amendments', columns: ['body'], optional: true },
+    ];
+    const tableExists = (table: string): boolean =>
+      this.db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(table) !== undefined;
+    const jobsColumns = this.jobsColumns();
+    for (const entry of tables) {
+      if (!tableExists(entry.table)) continue;
+      const columns = entry.table === 'jobs'
+        ? entry.columns.filter((column) => jobsColumns.has(column))
+        : entry.columns;
+      if (columns.length === 0) continue;
+      const chunk = Math.max(1, Math.floor(200 / columns.length));
+      for (let start = 0; start < unique.length; start += chunk) {
+        const part = unique.slice(start, start + chunk);
+        const clauses: string[] = [];
+        const params: string[] = [];
+        for (const column of columns) {
+          for (const needle of part) {
+            clauses.push(`instr(${column}, ?) > 0`);
+            params.push(needle);
+          }
+        }
+        if (this.db.prepare(`SELECT 1 FROM ${entry.table} WHERE ${clauses.join(' OR ')} LIMIT 1`).get(...params) !== undefined) return true;
+      }
+    }
+    return false;
   }
 
   /** The newest approvals of a plan's build, at most `limit`, oldest first. */

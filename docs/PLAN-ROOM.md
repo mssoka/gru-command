@@ -2213,7 +2213,10 @@ all of it rolls back, nothing is told and no pass runs: "GC was
 interrupted while handing the heists over, and nothing changed: approve
 again." (`build_interrupted`, 503). A preview that takes more than a
 minute is given up the same way: "GC took too long to read Pantry Pal's
-plan for the hand-over, and nothing changed: approve again." The same
+plan for the hand-over, and nothing changed: approve again." A refused or
+interrupted press marks its preview folder refused so the disk lifecycle
+reclaims it; the approval, its hand-overs and `handedOverEntry` still read
+whole from the ledger. The same
 approval sent again then goes through once; nothing is left for GC to do
 later. Sending the same approval again after some of
 its heists failed hands those over again, says so ("Shared list goes
@@ -2322,7 +2325,14 @@ the newest one that had started before it (entry, identity, title, what it
 waits on; never the briefing, which intake's record of that approval
 keeps). The build view and the next approval read only that event and
 those entries' rows, so they take as long after 500 approvals as after 5,
-and `GET /build` lists the newest 20 approvals.
+and `GET /build` lists the newest 20 approvals. The preview request folder
+that press wrote under intake's operational store is temporary: once the
+approval is recorded, or the press is refused (its `.refused` marker beside
+the folder), the disk lifecycle removes the folder and marker after
+checking that no ledger record mentions the folder's path, a file path in
+it or an exact file hash. An in-flight press is never reclaimed, and the
+approval, its hand-overs and `handedOverEntry` read whole from the ledger
+after the folder is gone.
 
 ### A plan without a repository
 
