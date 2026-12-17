@@ -814,35 +814,54 @@ body with `readApproveBody`, reads its own build view into the rules' facts
 with `buildFactsOf` (the page reads the view it receives with the same
 function), and takes what the approval hands over, moves, cancels and
 refuses from `approvalEffect`; `build-handoff.ts` only joins that to the
-entries GC holds. A heist that started has no tick, and the route refuses
-one by name ("Shared list has started, so it is built as the version you
-approved: untick it."); one the pipeline is starting right now is "GC is
-starting Shared list right now: look again in a moment.", and one that
-started while intake read the plan is "Shared list changed in the queue a
-moment ago: read the plan again, then approve." The page, the mock and
-"Where this stands" all read the rules, so they never disagree. What waits
-on a heist this version dropped moves with its cancel; when that heist
+entries GC holds. A started heist gets a follow-up that waits for it: the
+route takes its tick, the new entry waits on the started entry's merge
+(`builtOn` names the newest live started entry of that heist), and a
+second change to a waiting follow-up replaces the follow-up, its changes
+still listed from the base. A follow-up whose base died reads `failed`;
+ticking it again cancels the waiting follow-up and hands over against the
+next live started base, or fresh when there is none. One the pipeline is
+starting right now is "GC is starting Shared list right now: look again in
+a moment.", and one that started while intake read the plan is "Shared
+list changed in the queue a moment ago: read the plan again, then
+approve." The page, the mock and "Where this stands" all read the rules,
+so they never disagree. What waits on a heist this version dropped moves
+with its cancel, or onto the take-out when one is ticked; when a heist
 can't be ticked now, Approve waits and says why, never asking for a tick
 the page can't give: "Charlie part waits on Bravo part, which this
 approval cancels, so Charlie part has to go again too, and it can't yet.
 Charlie part: Waits for Alpha part, which is built as version 1 reads
-it." `test/plans-build-property.test.ts` holds the page's use of the rules
-to the real route over random plans with holds and limits, seeded and
-named in each failure: what the page lets be pressed the route takes, it
-hands over, moves, starts and cancels what the page said, never a started
-heist twice, and says each entry's state as the pipeline has it.
+it." A dropped heist that started has a tick of its own, **Take it out**:
+off by default, never ticked by "all", and the route hands over a
+GC-written take-out heist (`plan.take-out.<key>`) waiting on that base to
+merge. `test/plans-build-property.test.ts` holds the page's use of the
+rules to the real route over random plans with holds and limits, seeded
+and named in each failure (seed 104 is a started heist's follow-up):
+what the page lets be pressed the route takes, it hands over, moves,
+starts and cancels what the page said, never more than one started entry
+and one waiting follow-up of a heist, and says each entry's state as the
+pipeline has it.
 
 - **Ticks.** Each heist not yet handed over as it reads now has one, beside
   its status, never in its place: "Build it" (never "now": the column and
   the reason say when), "Build the new version" (changed since it was
-  approved, not started) and "Try it again" (it stopped: a new minion
-  starts it from the beginning). The first two start ticked; "Try it
-  again" is the owner's choice. A heist that started has no tick: it is
-  built as the version it was approved in reads, and its card says so ("It
-  is built as version 3 reads it."). The boxes are drawn in the page's ink
-  and card colours, in both themes and in forced colours. Unticking one
-  unticks what waits on it, and Approve says so before it is pressed. The
-  button then says "Approve 3 of 5".
+  approved, not started), "Try it again" (it stopped: a new minion starts
+  it from the beginning), "Make the change once it's merged" (started
+  work, not merged yet) or "Make the change" (started work already merged,
+  or a change to a waiting follow-up on a merged base). The first two and
+  the started change start ticked; "Try it again" is the owner's choice.
+  The boxes are drawn in the page's ink and card colours, in both themes
+  and in forced colours. Unticking one unticks what waits on it, and
+  Approve says so before it is pressed. The button then says "Approve 3 of
+  5".
+- **Changes since the owner approved it.** A heist with a newer version
+  has its changes on the card, cut at a word ("Changed since you approved
+  it: 2 things"), and whole in its panel, in the owner's words ("R3 now
+  says Adding takes one scan. (before: Adding takes typing.)", "A new
+  step: …: …", "It no longer builds R3 (before: …)"). The route compares
+  the current entry's frozen briefing with the version's; the minion's
+  briefing compares its base with the newest, one list; neither ever
+  carries the owner's notes.
 - **The owner's choices stay** while the page is open: what they unticked,
   the panel they opened and what they typed to Margo, across reads and
   another plan and back. Where one can't hold (Margo changed a heist they
@@ -859,8 +878,15 @@ heist twice, and says each entry's state as the pipeline has it.
   heist has no tick but says why: "Waits on your answer."
 - **No longer in the plan**: a heist approved before that this version
   dropped, said under the waves; the next approval cancels it if it has not
-  started. One with a pull request ready says so, with the link: "merge it
-  to keep the work, or close it to let it go".
+  started. One that started gets **Take it out** — off by default, never
+  ticked by "all" — with the heists that still wait on it or build the same
+  requirements named beside it. A running one says it finishes first and is
+  taken out after; to stop it now instead, ask Gru (there is no stop
+  control on this page). Unticked, it stays as built. Over Approve, the
+  take-out has a sentence of its own: "GC takes Sync out of pantry-pal."
+  Once a take-out is under way, no second one is offered. One with a pull
+  request ready says so, with the link: "merge it to keep the work, or
+  close it to let it go".
 - **Why it waits.** While nothing can be approved, the button is off and
   says why under it: "Margo is working on the plan. Approve once she has
   finished, so what you approve is what you read.", "Pantry Pal has no
@@ -1503,20 +1529,30 @@ entry (from the newest approval that handed it over):
   a minion gets (its heist, requirements, steps, decisions, How it is
   built, what it waits on), not only the heist's own words;
 - `changed`: handed over as it read before, and not started: approving it
-  cancels that entry and queues this version in its place;
+  cancels that entry and queues this version in its place (or, when a
+  started entry is its base, replaces the waiting follow-up with a new one
+  built on that base);
 - `started`: handed over as it read before, and its minion has started: it
   finishes as approved, and approving it queues this version as a
-  follow-up;
-- `failed`: its entry failed, was cancelled or its job binned: approving it
-  hands it over again.
+  follow-up waiting for the started base to merge (at once when it is
+  merged already);
+- `failed`: its entry failed, was cancelled or its job binned, or it is a
+  follow-up whose base died: approving it cancels the waiting follow-up
+  and hands over against the next live started entry, or fresh when there
+  is none.
 
-`moves` lists the heists whose not-started entries wait on the entry an
-approval of this heist replaces: they move onto the new one in the same
-approval, so nothing waits for an entry that will never come. `dropped`
-lists heists an earlier version had, not started, that this one does not:
-the next approval cancels them. `blueprintFile` gives the copy's path and
-whether the copy in the repository is current. A changed heist the owner
-does not tick keeps its place in the queue.
+Each heist also gives its newest live started entry as `base` (job and
+id), its `changes` from the current entry's frozen briefing to this
+version (the owner's lines; empty when none), and `moves`: the heists whose
+not-started entries wait on any of its entries, so a change of started
+work moves them onto the follow-up too, as a changed or failed one moves
+them onto its new entry. `dropped` lists heists an earlier version had:
+not started, the next approval cancels them; started, they get a take-out
+tick (`takeOut` true once one is under way), their `moves` and the
+`sameWork` heists of this version that build a requirement they built.
+`blueprintFile` gives the copy's path and whether the copy in the
+repository is current. A changed heist the owner does not tick keeps its
+place in the queue.
 
 **What GC checks**, in this order, each refused in plain words (409 unless
 said):
@@ -1545,12 +1581,13 @@ said):
    plan yet: approve once she has, so the plan you approve takes it in."
    The view lists them in `notesWaiting`; a note still in the tray holds
    nothing.
-7. The ticks name heists of the version (`400 plan_invalid`), none already
-   handed over as it reads now, and every heist a ticked or moving one
-   waits on is ticked too or handed over as it reads now
-   (`build_selection`: "Live updates waits on Shared list: tick Shared list
-   too, or approve it first."). A heist that would wait on what this
-   approval replaces, and reads otherwise now, must be ticked too.
+7. The ticks name heists of the version, or a take-out of a dropped heist
+   that started and has none yet (`400 plan_invalid`), none already handed
+   over as it reads now, and every heist a ticked or moving one waits on is
+   ticked too or handed over as it reads now (`build_selection`: "Live
+   updates waits on Shared list: tick Shared list too, or approve it
+   first."). A heist that would wait on what this approval replaces, and
+   reads otherwise now, must be ticked too.
 8. Nothing holds a ticked or moving heist (`build_held`, with `holds` and
    `limits`): an open question or an answer newer than the version, in the
    Blueprint page's words, or a limit (below).
@@ -1568,7 +1605,13 @@ said):
 
 Then GC reads, renders and measures everything first: intake previews the
 version as a `plan` source and freezes its records of the approval, every
-briefing in them, and what the plan keeps of each heist. Then it writes
+briefing in them, and what the plan keeps of each heist. A follow-up's
+briefing carries its changes from the base and its prerequisite on the
+base; a take-out's carries the work it removes, its built slice and what
+to keep; `approvalLimits` measures both with their `builtOn` base, so a
+change that pushes a briefing past the heist limit is held back with what
+the owner can do ("Leave its change unticked, so it stays as it was
+built, …"). Then it writes
 it all in one ledger transaction, with no pipeline pass inside it
 (`PipelineService.atomically`). Between the preview, the records and the
 write GC lets the service do other work, so even the largest approval
@@ -1605,8 +1648,10 @@ approval sent again then goes through once; nothing is left for GC to do
 later. Sending the same approval again after some of
 its heists failed hands those over again, says so ("Shared list goes
 again: the earlier hand-over failed or was cancelled."), and moves what
-waited on them. What happens to a heist after its minion has started stays
-with the pipeline.
+waited on them. A follow-up whose base died is not a replay: ticking it
+again cancels the waiting follow-up and hands it over against the next
+base or fresh. What happens to a heist after its minion has started stays
+with the pipeline; a change after that is a follow-up.
 
 **What intake receives** (`src/plans/build-slice.ts`). The capture is the
 agreed version in parts, each the exact JSON of one part: a requirement
@@ -1621,7 +1666,12 @@ language, on either runtime.
 **What a minion receives.** Each heist's briefing carries only its slice of
 the plan: its requirements, the steps of How it works that build them, the
 decisions and assumptions behind those steps, How it is built, and what it
-waits on and why. Calls for the whole plan go to every heist: an answer or
+waits on and why. A follow-up adds `followUp`: its built version, the
+changes from the base (never the owner's notes), and the policy to check
+first that the earlier work is there, change it rather than build it
+again, and say so if it is gone. A take-out carries `takeOut`: the built
+slice it removes, what to keep, and the same check-first policy. Calls for
+the whole plan go to every heist: an answer or
 assumption no step of any slice names, and an assumption about no built
 requirement; one about a requirement goes with the heists that build it.
 An answer goes to every heist one of whose steps names it, so Margo names
@@ -1732,32 +1782,36 @@ approved. When the newest version reads it differently (its identity,
 `planVersionIdentities` of the version: the hand-off's own rule),
 `changed` says so beside it: "Approved as version 1 read it; version 2
 changes it: ticking it queues the change" for work no minion started (or
-that stopped), which the Plan page ticks; "Being built as version 1 read
-it; version 2 changes it" or "Merged as …" for work a minion started,
-which the page has no tick for: it is built as it was approved
-(`src/plans/build-rules.ts`). "Being built" goes also for a held heist a
-minion had started.
+that stopped), and "Being built as version 1 read it; version 2 changes
+it: ticking it queues the change" or "Merged as …" for work a minion
+started, which the Plan page ticks for a follow-up. "Being built" goes
+also for a held heist a minion had started.
 
-**A change approved beside the work.** Ticking a changed heist hands its
-change over as a new entry, while the work as approved may still run. A
-heist then shows the oldest of its entries that is not settled (merged,
-failed or cancelled), or the newest once all are, and the next one stands
-beside it in `changed`: "Being built as version 1 read it; version 2's
-change follows once this is merged" (or "is also being built", "is also
-ready for you to merge" while both run at once, until the change waits for
-the work it changes). Once the work as approved is merged, the change is
-shown, with its own state: "Merged as version 1 read it; version 2's
-change is being built". Whatever the pair, the line says how the other
-approval stands, the older first (`pairWords`): the change's pull request
-with its link when it is ready ("…; version 2's change is also ready for
-you to merge: <link>"), "Merged as version 1 read it; version 2's change
-failed: its job was binned", "…; version 2's change is already merged",
-"Version 1's work failed: …; version 2's change is being built". A second
-approval that reads the heist as the first did is a new try after it
-stopped ("An earlier try failed: …; the new try is being built"). A heist
-counts as merged only when nothing of it is under way or waiting. Each job finds its plan through its own entry,
-whichever approval made it, so both jobs' rows on the board and Gru's
-wakes name the plan.
+**A change approved beside the work.** Ticking a changed or started heist
+hands its change over as a new entry (a follow-up), while the work as
+approved may still run. A heist then shows the oldest of its entries that
+is not settled (merged, failed or cancelled), or the newest once all are,
+and the next one stands beside it in `changed`: "Being built as version 1
+read it; version 2's change follows once this is merged" (or "is also
+being built", "is also ready for you to merge" while both run at once,
+until the change waits for the work it changes). Once the work as approved
+is merged, the change is shown, with its own state: "Merged as version 1
+read it; version 2's change is being built". Whatever the pair, the line
+says how the other approval stands, the older first (`pairWords`): the
+change's pull request with its link when it is ready ("…; version 2's
+change is also ready for you to merge: <link>"), "Merged as version 1 read
+it; version 2's change failed: its job was binned", "…; version 2's change
+is already merged", "Version 1's work failed: …; version 2's change is
+being built". A second approval that reads the heist as the first did is a
+new try after it stopped ("An earlier try failed: …; the new try is being
+built"). A follow-up whose base died reads failed: "…; version 2's change
+failed too: the work it changes failed". A take-out is the dropped heist's
+own change, named as such ("Merged as version 1 read it; version 2's
+take-out is queued", "… is being built"), with its words saying it waits
+for the earlier version to merge before taking it out or is queued to take
+it out. A heist counts as merged only when nothing of it is under way or
+waiting. Each job finds its plan through its own entry, whichever approval
+made it, so both jobs' rows on the board and Gru's wakes name the plan.
 
 **A dropped heist.** A heist the newest version dropped stays, after the
 plan's heists and out of the counts, while its work goes on, told in a
@@ -1765,11 +1819,14 @@ line of its own ("Offline ticks is no longer in the plan: your next
 approval cancels it, and it waits on Live updates."); a dropped heist
 ready for the owner says what to do: "Shared list is no longer in the
 plan, but its pull request is ready for you to merge: merge it to keep the
-work, or close it to let it go: <link>." Once it is merged or stopped it
-leaves the status. The counts and the requirements' and steps' states are
-the newest version's heists only, but for `ready`: it counts every pull
-request of the plan ready for the owner, a dropped heist's and a change's
-too, so the band, the headline and FOR YOU say the same number.
+work, or close it to let it go: <link>." One that started stays while a
+take-out may be approved; once a take-out is handed over its entries are
+shown as that change, and a merged take-out lets the dropped heist leave.
+Once it is merged or stopped it leaves the status. The counts and the
+requirements' and steps' states are the newest version's heists only, but
+for `ready`: it counts every pull request of the plan ready for the owner,
+a dropped heist's and a change's too, so the band, the headline and FOR
+YOU say the same number.
 
 **A repository GC no longer manages.** Its records stay where intake put
 them (`recordsPath`: the repository's place in the workspace), so what is
@@ -1811,11 +1868,12 @@ build plan and nothing handed over).
 
 **Something to approve.** The summary's `approvable` is the owner's one
 answer to whether something of the newest version waits to be approved
-now: a heist the page opens ticked (never handed over, changed since, or
-moved by a dropped heist), or a dropped heist to cancel, with an agreed
-Blueprint and a managed repository (`canApprove`, `src/plans/build-rules.ts`).
-A stopped heist asks for no approval and the Blueprint's copy alone calls
-no one. FOR YOU, "Where this stands", "Waiting on you" and the page read
+now: a heist the page opens ticked (never handed over, changed since —
+started work too, for its follow-up — or moved by a dropped heist), or a
+dropped heist to cancel, with an agreed Blueprint and a managed repository
+(`canApprove`, `src/plans/build-rules.ts`). A stopped heist asks for no
+approval, a take-out is off by default and never ticked by "all", and the
+Blueprint's copy alone calls no one. FOR YOU, "Where this stands", "Waiting on you" and the page read
 this one answer; absent means no.
 
 **A plan GC can't read.** One plan whose records GC can't read shows
@@ -1834,7 +1892,8 @@ again only when its place changes (the workspace, its directory or its
 approval is read from intake once and kept (an approval never changes), so
 a new approval reads only itself; a version's heists are read once per
 version, the cards' answer state once per read, and that version's holds
-and limits are kept per version and answers; the owner-ready gate is read
+and limits are kept per version, answers and the started bases a change
+builds on; the owner-ready gate is read
 once per job event (a GitLab read also when it grows old). Twenty plans,
 one of 30 heists, read in about a millisecond once these are known.
 
@@ -1897,8 +1956,8 @@ objects of at most 1 MiB.
 | `POST /api/plans/:id/helpers/:run/stop` | page | | `{run}`; ends the readers still waiting or reading; `helper_not_found` |
 | `POST /api/plans/:id/findings/:finding/sort` | page | `{how}` (`note` or `dropped`) | `{run, note}`: `note` is the note in the tray, null when dropped; `finding_not_found`, `finding_sorted`, `finding_part_gone`, `notes_full` |
 | `GET /api/plans/:id/stream` | page | | live events, see below |
-| `GET /api/plans/:id/build` | page | | `{build: {planId, revision, shape, sha256, repo, holds, approvals, limits, heists, dropped, blueprintFile, status}}`: the newest version, its build plan's sha256 (null without one), what holds heists now, the approvals so far, what is too large to hand over, each heist's hand-over, its entry and what moves with it, dropped heists, the copy's path and whether it is current, and how each heist stands (`status`: `heists`, `requirements`, `steps`, `summary`, `lines`; null without a build plan) |
-| `POST /api/plans/:id/build/approve` | owner, on the Plan page | `{surface: "plan-room", revision, sha256, selected, blueprintFile}` | `{approval, handedOver, cancelled, again, words}`: each heist handed over with its pipeline entry and state, the entries it cancelled, whether it was this approval again, and the words of its FEED row; refused while any planner turn runs ("From the plan to the build") |
+| `GET /api/plans/:id/build` | page | | `{build: {planId, revision, shape, sha256, repo, holds, approvals, limits, heists, dropped, blueprintFile, status}}`: the newest version, its build plan's sha256 (null without one), what holds heists now, the approvals so far, what is too large to hand over (follow-ups and take-outs measured with their bases), each heist's hand-over, its current entry, base, changes and what moves with it, dropped heists (their moves, same-work heists and whether a take-out is under way), the copy's path and whether it is current, and how each heist stands (`status`: `heists`, `requirements`, `steps`, `summary`, `lines`; null without a build plan) |
+| `POST /api/plans/:id/build/approve` | owner, on the Plan page | `{surface: "plan-room", revision, sha256, selected, blueprintFile}` (`selected` names ticked heists and any ticked take-outs, `plan.take-out.<key>`) | `{approval, handedOver, cancelled, again, words}`: each heist handed over with its pipeline entry and state, the entries it cancelled, whether it was this approval again, and the words of its FEED row; refused while any planner turn runs ("From the plan to the build") |
 
 "Who" says which side each route is for. Both hold the same instance
 token. The planner's five writes (`blueprint`, `questions`, `withdraw`,
