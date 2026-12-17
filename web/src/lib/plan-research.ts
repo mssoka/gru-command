@@ -7,6 +7,18 @@
 
 import type { BlueprintDocument } from '../../../src/plans/blueprint-doc.js';
 import {
+  FILM_BYTES_MAX,
+  FILM_MS,
+  FILM_PAGE_LOADS_MAX,
+  filmAddressCheck,
+  filmLocalNotice,
+  filmOpensWords,
+  filmStepWords,
+  type FilmKind,
+  type FilmStep,
+  type PlanFilmRun,
+} from '../../../src/plans/film.js';
+import {
   PLAN_RESEARCH_ID,
   RESEARCH_ANSWER_MAX_CHARS,
   RESEARCH_GOES_OUT_WORDS,
@@ -45,6 +57,9 @@ export {
   type ResearchHint,
 };
 export type PlanResearchRunJson = PlanResearchRun;
+export type PlanFilmRunJson = PlanFilmRun;
+export type { FilmKind, FilmStep };
+export { filmLocalNotice, filmOpensWords, filmStepWords };
 
 /** How long a stamped result stays before it goes, and how long it goes. */
 export const RESEARCH_STAMP_MS = 520;
@@ -176,14 +191,71 @@ export function unreadableResearchWords(count: number): string | null {
   return count === 1 ? 'One Research can\'t be read by this version of Gru Command.' : `${count} Research results can't be read by this version of Gru Command.`;
 }
 
+/** Film runs an event this version of GC cannot read left out, said once
+ * alongside the stage; null when none were. */
+export function unreadableFilmsWords(count: number): string | null {
+  if (count === 0) return null;
+  return count === 1 ? 'One filming can\'t be read by this version of Gru Command.' : `${count} filmings can't be read by this version of Gru Command.`;
+}
+
 /** Why Send to Margo cannot put a Research result in the tray now; null
  * when there is room (the tray holds 20, the plan 40 open notes). */
 export function researchNoRoomWords(notes: readonly { readonly status: string }[]): string | null {
   return noRoomWords(notes);
 }
 
-/** A Research write GC refused, in the page's words: no ids the page never
- * shows. */
+/** The words before Start: what opens, and the local notice when it is local. */
+export function filmOpensLine(address: string): string {
+  return filmOpensWords(address);
+}
+
+/** The steps in the owner's words, one line each. */
+export function filmStepsWords(steps: readonly FilmStep[]): readonly string[] {
+  return steps.map(filmStepWords);
+}
+
+/** What is wrong with the confirmed address, in the page's words; null when it is fine. */
+export function filmAddressProblem(address: string): string | null {
+  const checked = filmAddressCheck(address);
+  if (checked.ok) return null;
+  const text = checked.problem;
+  return `${text.charAt(0).toUpperCase()}${text.slice(1)}${/[.!?]$/u.test(text) ? '' : '.'}`;
+}
+
+/** What a film run at work says in its chip. */
+export function filmWorkingWords(): string {
+  return 'Filming…';
+}
+
+/** What a film run that ended says, in plain words; null for one that
+ * stored its pictures. */
+export function filmTroubleWords(film: PlanFilmRun, open = true): string | null {
+  const again = open ? ' Try again when you are ready.' : '';
+  switch (film.state) {
+    case 'filming':
+    case 'done':
+      return null;
+    case 'stopped':
+      return film.detail === null ? 'Filming stopped when you pressed Stop. Nothing was kept.' : `Filming stopped: ${film.detail}. Nothing was kept.${again}`;
+    case 'time':
+      return `Filming ran out of time after ${Math.round(FILM_MS / 60_000)} minutes. Nothing was kept.${again}`;
+    case 'size':
+      return film.detail === null
+        ? `Filming passed the ${Math.round(FILM_BYTES_MAX / 1_000_000)} MB cap and stopped. Nothing was kept.${again}`
+        : `Filming stopped at the size cap: ${film.detail}. Nothing was kept.${again}`;
+    case 'pages':
+      return `Filming passed the ${FILM_PAGE_LOADS_MAX}-page cap and stopped. Nothing was kept.${again}`;
+    case 'step':
+      return `Filming stopped at a step: ${film.detail ?? 'the page did not answer as expected'}. Nothing was kept.${again}`;
+    case 'tool':
+      return `GC could not film this page: ${film.detail ?? 'the camera did not start'}. Nothing was kept.${again}`;
+    case 'failed':
+      return `GC could not keep the pictures: ${film.detail ?? 'something went wrong'}. Nothing was kept.${again}`;
+  }
+}
+
+/** A Research or filming write GC refused, in the page's words: no ids the
+ * page never shows. */
 export function researchRefusal(error: unknown): string {
   if (error instanceof PlanClientError) {
     switch (error.code) {
@@ -201,6 +273,10 @@ export function researchRefusal(error: unknown): string {
       case 'notes_full': return error.message.includes('tray')
         ? `Your notes hold 20, as many as they can: send them to ${PLANNER_NAME} first.`
         : `This plan holds 40 open notes, as many as it can: there is room again once ${PLANNER_NAME} closes some.`;
+      case 'film_busy': return 'GC is filming for this plan already: stop it, or wait for it to end.';
+      case 'film_no_shot_list': return 'This Research answer has no shot list to film: research again, or leave the pictures out.';
+      case 'film_not_found': return 'That filming is not there any more.';
+      case 'film_ended': return 'That filming has ended already.';
       default: break;
     }
   }

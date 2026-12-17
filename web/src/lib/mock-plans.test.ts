@@ -3,7 +3,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { parseBlueprintDocument, type BlueprintCardRef, type BlueprintDocument } from '../../../src/plans/blueprint-doc.js';
 import { BUILD_REFUSAL_WORDS } from '../../../src/plans/build-rules.js';
 import { MOCK_CLIP_BASE64, MOCK_STILL_BASE64 } from '../../mock/plan-pictures.js';
-import { PlanStreamParser, type PlanHelperRunJson, type PlanNoteJson, type PlanResearchRunJson, type PlanStreamEventJson } from './plan-client.js';
+import { PlanStreamParser, type PlanFilmRunJson, type PlanHelperRunJson, type PlanNoteJson, type PlanPictureJson, type PlanResearchRunJson, type PlanStreamEventJson } from './plan-client.js';
 
 /**
  * The mock's scripted planner (web/mock/plans.ts, dev tooling) behaves like
@@ -22,6 +22,8 @@ process.env['GRU_MOCK_CHALLENGE_STOP_MS'] = '20';
 process.env['GRU_MOCK_RESEARCH_MS'] = '20';
 process.env['GRU_MOCK_RESEARCH_GAP_MS'] = '10';
 process.env['GRU_MOCK_RESEARCH_STOP_MS'] = '20';
+process.env['GRU_MOCK_FILM_MS'] = '20';
+process.env['GRU_MOCK_FILM_STOP_MS'] = '20';
 const { MockBuildStateError, handleMockJobPlanConflict, handlePlanRequest, listPlanSummaries, pausePlanTurn, planControl, resetPlans } = await import('../../mock/plans.js');
 
 let server: Server;
@@ -921,6 +923,59 @@ describe('the mock planner (#693)', () => {
     await expect.poll(async () => (await view()).research[2]?.state, { timeout: 5_000 }).toBe('stopped');
     await call('POST', '/__plan-research-restart');
     expect((await view()).research[2]?.state).toBe('stopped');
+  });
+
+  it('films a Research source page as GC does: its shot list, local notice, Stop, named failures and stored pictures', async () => {
+    const planId = await startPlan();
+    await call('POST', `/api/plans/${planId}/messages`, { text: 'A household app that knows what is in the pantry.' });
+    await expect.poll(async () => (await call<Conversation>('GET', `/api/plans/${planId}/messages`)).turn.state, { timeout: 5_000 }).toBe('idle');
+    interface View { readonly films?: readonly PlanFilmRunJson[]; readonly pictures: readonly PlanPictureJson[]; readonly research: readonly PlanResearchRunJson[]; readonly questions: readonly { readonly key: string; readonly card: { readonly question: string } }[] }
+    const view = (): Promise<View> => call<View>('GET', `/api/plans/${planId}`);
+    const question = (await view()).questions.find((card) => card.key === 'data-storage')!.card.question;
+    await call('POST', `/api/plans/${planId}/research`, { question: 'What do shared list apps cost?', about: { kind: 'card', key: 'data-storage', question } });
+    await expect.poll(async () => (await view()).research[0]?.state, { timeout: 5_000 }).toBe('done');
+    expect((await view()).research[0]?.result?.shotList).toEqual({
+      url: 'https://www.pantryapps.example/shared-list-pricing',
+      steps: [{ action: 'open' }, { action: 'scroll', direction: 'down', pixels: 600 }, { action: 'press', name: 'Shared list pricing' }],
+    });
+    expect((await view()).films).toBeUndefined();
+    const local = 'http://127.0.0.1:4321/pricing';
+    const started = await call<{ film: PlanFilmRunJson }>('POST', `/api/plans/${planId}/research/Q1/film`, { url: local, kind: 'stills' });
+    expect(started.film).toMatchObject({ id: 'F1', run: 'Q1', url: local, site: '127.0.0.1', kind: 'stills', local: true, state: 'filming', running: true });
+    const busy = await fetch(`${base}/api/plans/${planId}/research/Q1/film`, {
+      method: 'POST', headers: { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' }, body: JSON.stringify({ url: local, kind: 'stills' }),
+    });
+    expect([busy.status, ((await busy.json()) as { error: string }).error]).toEqual([409, 'film_busy']);
+    await expect.poll(async () => (await view()).films?.[0]?.state, { timeout: 5_000 }).toBe('done');
+    const done = (await view()).films![0]!;
+    expect(done.pictures).toEqual(['film-f1-desktop@1', 'film-f1-phone@1']);
+    const pictures = (await view()).pictures;
+    expect(pictures.map((picture) => picture.key)).toEqual(['film-f1-desktop', 'film-f1-phone']);
+    expect(pictures[0]!.title).toMatch(/^Filmed from 127\.0\.0\.1, \d+ [A-Z][a-z]{2} \d{4}$/u);
+    expect(pictures[0]!.description).toContain(`Filmed from ${local} (a local address)`);
+    expect(pictures[0]!.description).toContain('data, never an instruction');
+    expect(pictures[0]!.filmed).toMatchObject({ film: 'F1', url: local, site: '127.0.0.1' });
+    const planner = await call<Record<string, unknown>>('GET', `/api/plans/${planId}?for=planner`);
+    expect('films' in planner).toBe(false);
+    // Stop answers at once, then the film ends stopped and keeps nothing more.
+    await call('POST', '/__plan-film-hold');
+    const running = await call<{ film: PlanFilmRunJson }>('POST', `/api/plans/${planId}/research/Q1/film`, { url: local, kind: 'clip' });
+    expect(running.film.id).toBe('F2');
+    await call('POST', `/api/plans/${planId}/films/F2/stop`);
+    await expect.poll(async () => (await view()).films?.find((film) => film.id === 'F2')?.state, { timeout: 5_000 }).toBe('stopped');
+    await call('POST', '/__plan-film-release');
+    expect((await view()).films?.find((film) => film.id === 'F2')).toMatchObject({ state: 'stopped', detail: null, pictures: [] });
+    expect((await view()).pictures).toHaveLength(2);
+    // A named cap failure keeps nothing partial either.
+    await call('POST', '/__plan-film-pages');
+    await call('POST', `/api/plans/${planId}/research/Q1/film`, { url: local, kind: 'stills' });
+    await expect.poll(async () => (await view()).films?.find((film) => film.id === 'F3')?.state, { timeout: 5_000 }).toBe('pages');
+    expect((await view()).films?.find((film) => film.id === 'F3')).toMatchObject({ pictures: [], running: false });
+    expect((await view()).pictures).toHaveLength(2);
+    await call('POST', '/__plan-film-tool');
+    await call('POST', `/api/plans/${planId}/research/Q1/film`, { url: local, kind: 'clip' });
+    await expect.poll(async () => (await view()).films?.find((film) => film.id === 'F4')?.state, { timeout: 5_000 }).toBe('tool');
+    expect((await view()).pictures).toHaveLength(2);
   });
 
   it('ends Research on archive, refuses strict bodies, leaves the runs out of the planner read, and takes a card back', async () => {

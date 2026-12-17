@@ -49,6 +49,7 @@ async function fixture() {
       sendNotes: () => { throw new Error('not in these tests'); },
       retry: () => {},
       turnOf: () => ({ state: thinking ? 'thinking' : 'idle', partial: '' }),
+      busy: () => null,
       subscribe: () => () => {},
     },
     helpers: {
@@ -56,6 +57,11 @@ async function fixture() {
       challenge: () => { throw new Error('no Challenge in these tests'); },
       research: () => { throw new Error('no Research in these tests'); },
       stop: () => { throw new Error('no Challenge in these tests'); },
+      archived: () => {},
+    },
+    films: {
+      start: () => { throw new Error('no film in these tests'); },
+      stop: () => { throw new Error('no film in these tests'); },
       archived: () => {},
     },
   });

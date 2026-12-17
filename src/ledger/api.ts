@@ -89,7 +89,7 @@ import {
   type NotificationDecision,
   type NotificationDecisionOption,
 } from './notification-decision.js';
-import { assertOwnerCardLanguage, hasVisibleCharacters } from '../notifications/owner-language.js';
+import { assertOwnerCardLanguage, hasRefusedReasonChars, hasVisibleCharacters } from '../notifications/owner-language.js';
 import {
   canonicalIsoTimestamp,
   categoryKey,
@@ -296,6 +296,9 @@ import {
   selectResearchEvents,
   countResearchRunsStarted,
   selectPlansWithResearchRuns,
+  selectFilmEvents,
+  countFilmsStarted,
+  selectPlansWithFilmRuns,
   selectNoteEvents,
   selectMessageMediaAddedFiles,
   selectMessageMediaEvents,
@@ -331,6 +334,7 @@ import {
   type PlanHandOver,
   type PlanHelperRun,
   type PlanResearchRun,
+  type PlanFilmRun,
   type PlanMark,
   type PlanRepoCreated,
   type PlanRepoFailed,
@@ -400,6 +404,14 @@ import {
   type ResearchResult,
   type ResearchSource,
 } from '../plans/research.js';
+import {
+  FILM_ID,
+  parseFilmStart,
+  PLAN_FILM_ENDED,
+  PLAN_FILM_STARTED,
+  readPlanFilms,
+  type FilmOutcome,
+} from '../plans/film.js';
 
 import {
   foldMessageMedia,
@@ -421,14 +433,39 @@ import {
   PLAN_PICTURES_MAX,
   OWNER_MEDIA_BYTES_MAX,
   OWNER_MEDIA_PER_PLAN_MAX,
+  PICTURE_MEDIA_TYPES,
   type PictureKind,
+  type PictureFilmed,
   type PictureMediaType,
   type PlanPicture,
   type StoredPlanMessageMedia,
   type StoredPlanPicture,
 } from '../plans/pictures.js';
 
+/** One picture GC's camera filmed from the web, ready to store atomically
+ * with its film run's end (#722). */
+export interface PlanFilmedPictureInput {
+  readonly key: string;
+  readonly input: PlanPictureInput;
+  readonly filmed: PictureFilmed;
+}
+
+/** A file GC wrote for a picture, and how to remove it if the write is refused. */
+export interface WrittenPictureFile {
+  readonly file: string;
+  readonly sha256: string;
+  readonly remove?: () => void;
+}
+
 /** A picture as Margo's route read it, before GC stores it. */
+function hasControlCharacter(text: string): boolean {
+  for (const char of text) {
+    const code = char.codePointAt(0) ?? 0;
+    if (code < 0x20 || code === 0x7f || (code >= 0x80 && code <= 0x9f)) return true;
+  }
+  return false;
+}
+
 export interface PlanPictureInput {
   readonly kind: PictureKind;
   readonly mediaType: PictureMediaType;
@@ -1718,6 +1755,7 @@ export class LedgerApi {
   private readonly loggedNoteEvents = new Set<number>();
   private readonly loggedHelperEvents = new Set<number>();
   private readonly loggedResearchEvents = new Set<number>();
+  private readonly loggedFilmEvents = new Set<number>();
   private ledgerTextSurfacesCache: readonly { readonly table: string; readonly columns: readonly string[] }[] | null = null;
 
   constructor(db: DatabaseSync, opts: { bus?: EventBus; log?: (level: 'warn', msg: string, fields: Record<string, unknown>) => void } = {}) {
@@ -14958,6 +14996,7 @@ export class LedgerApi {
     const notes = this.readNotes(id);
     const helpers = this.readHelpers(id);
     const research = this.readResearch(id);
+    const films = this.readFilms(id);
     const waitingConflicts = plan.status === 'archived' ? [] : this.waitingPlanConflicts(id);
     return {
       plan,
@@ -14974,6 +15013,8 @@ export class LedgerApi {
       unreadableHelpers: helpers.unreadable,
       research: research.runs,
       unreadableResearch: research.unreadable,
+      ...(films.runs.length === 0 ? {} : { films: films.runs }),
+      ...(films.unreadable === 0 ? {} : { unreadableFilms: films.unreadable }),
       pictures: this.planPictures(id).map(pictureView),
     };
   }
@@ -17360,6 +17401,169 @@ export class LedgerApi {
       throw new PlanError('research_not_found', `plan "${id}" has no Research ${PLAN_RESEARCH_ID.test(runId) ? `"${runId}"` : 'by that id'}`);
     }
     return run;
+  }
+
+  /**
+   * The owner pressed Start for one Research answer's filmed page (#722):
+   * the shot list came from the researcher (src/plans/film.ts); the address
+   * is the owner's, local or public (owner ruling 2026-12-17). One film at a
+   * time on a plan (`film_busy`); the run is recorded before anything films.
+   */
+  startPlanFilm(id: string, runId: string, value: unknown, now = nowIso()): PlanFilmRun {
+    return this.transaction(() => {
+      this.requireOpenPlan(id);
+      const parsed = parseFilmStart(value);
+      if (!parsed.ok) throw new PlanError('plan_invalid', `film ${parsed.problem}`);
+      const run = this.requirePlanResearch(id, runId);
+      if (run.result === null) throw new PlanError('film_no_shot_list', `Research ${run.id} has no answer to film yet`);
+      const shotList = run.result.shotList;
+      if (shotList === undefined) {
+        throw new PlanError('film_no_shot_list', `Research ${run.id} proposed no shot list to film: research again, or leave the pictures out`);
+      }
+      if (this.planFilms(id).some((film) => film.running)) {
+        throw new PlanError('film_busy', 'GC is filming for this plan already: stop it, or wait for it to end');
+      }
+      const film = `F${countFilmsStarted(this.db, id) + 1}`;
+      const { url, kind, site, local } = parsed.input;
+      this.appendEvent({
+        kind: PLAN_FILM_STARTED,
+        payload: { planId: id, film, run: run.id, at: now, url, site, kind, steps: shotList.steps, local },
+      });
+      return this.requirePlanFilm(id, film);
+    });
+  }
+
+  /** A film run ended without pictures: stopped, or one of the named
+   * failures. An archived plan still takes the end of a run in flight. */
+  endPlanFilm(id: string, filmId: string, input: { readonly outcome: FilmOutcome; readonly detail: string | null }, now = nowIso()): PlanFilmRun {
+    return this.transaction(() => {
+      this.requirePlan(id);
+      const film = this.requirePlanFilm(id, filmId);
+      if (!film.running) throw new PlanError('film_ended', `film ${film.id} has ended already`);
+      if (input.outcome === 'done') throw new PlanError('plan_invalid', `film ${film.id} ends done only with its pictures stored through storePlanFilmedPictures`);
+      this.appendEvent({
+        kind: PLAN_FILM_ENDED,
+        payload: { planId: id, film: film.id, at: now, outcome: input.outcome, detail: input.detail, pictures: [] },
+      });
+      return this.requirePlanFilm(id, film.id);
+    });
+  }
+
+  /**
+   * A film run stored its stills or clip: every file is written and every
+   * picture event plus `plan.film.ended` commit in one transaction (nothing
+   * partial is kept). The plan's picture limits hold for the whole batch.
+   */
+  storePlanFilmedPictures(
+    id: string,
+    filmId: string,
+    inputs: readonly PlanFilmedPictureInput[],
+    write: (input: PlanFilmedPictureInput) => WrittenPictureFile,
+    now = nowIso(),
+  ): PlanFilmRun {
+    return this.transaction(() => {
+      this.requireOpenPlan(id);
+      const film = this.requirePlanFilm(id, filmId);
+      if (!film.running) throw new PlanError('film_ended', `film ${film.id} has ended already`);
+      if (inputs.length === 0) throw new PlanError('plan_invalid', `film ${film.id} has no pictures to store`);
+      const stored = this.planPictures(id);
+      if (stored.length + inputs.length > PLAN_PICTURES_MAX) {
+        throw new PlanError('pictures_full', `this plan holds ${stored.length} pictures, every version counted, as many as a plan holds: show the ones you have`);
+      }
+      const total = stored.reduce((sum, picture) => sum + picture.bytes, 0) + inputs.reduce((sum, item) => sum + item.input.bytes, 0);
+      if (total > PLAN_PICTURE_BYTES_MAX) {
+        throw new PlanError('pictures_full', `this plan's pictures would hold ${total} bytes, past ${PLAN_PICTURE_BYTES_MAX}: show fewer pictures, or a smaller clip`);
+      }
+      const keys = new Set<string>();
+      for (const item of inputs) {
+        const keyProblem = pictureKeyProblem(item.key);
+        if (keyProblem !== null) throw new PlanError('picture_invalid', keyProblem);
+        if (keys.has(item.key)) throw new PlanError('picture_invalid', `a film cannot store "${item.key}" twice`);
+        keys.add(item.key);
+        const { kind, mediaType, title, description, bytes } = item.input;
+        if (kind !== 'picture' && kind !== 'clip') throw new PlanError('picture_invalid', 'a filmed picture is a still or a clip, never a drawing');
+        if (!(PICTURE_MEDIA_TYPES as readonly string[]).includes(mediaType) || mediaType === 'image/svg+xml') {
+          throw new PlanError('picture_unsupported', `a filmed picture is PNG, JPEG, GIF, WebP, WebM or MP4, not ${mediaType}`);
+        }
+        if ((kind === 'clip') !== mediaType.startsWith('video/')) throw new PlanError('picture_invalid', `a filmed ${kind} cannot be ${mediaType}`);
+        if (typeof title !== 'string' || title.trim() === '' || [...title].length > 120 || hasControlCharacter(title) || hasRefusedReasonChars(title)) {
+          throw new PlanError('picture_invalid', 'a filmed picture needs a plain one-line title of at most 120 characters');
+        }
+        if (typeof description !== 'string' || description.trim() === '' || [...description].length > 1_000 || hasControlCharacter(description) || hasRefusedReasonChars(description)) {
+          throw new PlanError('picture_invalid', 'a filmed picture needs a plain one-line description of at most 1000 characters');
+        }
+        if (!Number.isSafeInteger(bytes) || bytes <= 0) throw new PlanError('picture_invalid', 'a filmed picture must have bytes');
+        if (item.filmed.film !== film.id) throw new PlanError('picture_invalid', `filmed picture names film ${item.filmed.film}, not ${film.id}`);
+      }
+      const written: WrittenPictureFile[] = [];
+      const refs: string[] = [];
+      try {
+        for (const item of inputs) {
+          const version = stored.filter((picture) => picture.key === item.key).reduce((latest, picture) => Math.max(latest, picture.version), 0) + 1;
+          const file = write(item);
+          written.push(file);
+          this.appendEvent({
+            kind: PLAN_PICTURE_ADDED,
+            payload: {
+              planId: id, key: item.key, version, kind: item.input.kind, mediaType: item.input.mediaType, title: item.input.title, description: item.input.description,
+              reads: [], width: null, height: null, bytes: item.input.bytes, sha256: file.sha256, file: file.file, turn: 0, at: now, filmed: item.filmed,
+            },
+          });
+          refs.push(`${item.key}@${version}`);
+        }
+        this.appendEvent({
+          kind: PLAN_FILM_ENDED,
+          payload: { planId: id, film: film.id, at: now, outcome: 'done', detail: null, pictures: refs },
+        });
+        touchPlan(this.db, id, now);
+      } catch (error) {
+        for (const file of written) file.remove?.();
+        throw error;
+      }
+      return this.requirePlanFilm(id, film.id);
+    });
+  }
+
+  /** GC started: a film run still filming when it stopped is ended as
+   * stopped, saying GC restarted. Nothing starts again by itself. */
+  closeUnfinishedPlanFilms(now = nowIso()): number {
+    return this.transaction(() => {
+      let closed = 0;
+      for (const planId of selectPlansWithFilmRuns(this.db)) {
+        for (const film of this.planFilms(planId)) {
+          if (!film.running) continue;
+          this.appendEvent({
+            kind: PLAN_FILM_ENDED,
+            payload: { planId, film: film.id, at: now, outcome: 'stopped', detail: 'GC restarted while it was filming', pictures: [] },
+          });
+          closed += 1;
+        }
+      }
+      return closed;
+    });
+  }
+
+  /** A plan's film runs, folded from their events (src/plans/film.ts). */
+  private planFilms(id: string): readonly PlanFilmRun[] {
+    return this.readFilms(id).runs;
+  }
+
+  private readFilms(id: string): { readonly runs: readonly PlanFilmRun[]; readonly unreadable: number } {
+    const read = readPlanFilms(selectFilmEvents(this.db, id));
+    for (const { seq, film, error } of read.unreadable) {
+      if (this.loggedFilmEvents.has(seq)) continue;
+      this.loggedFilmEvents.add(seq);
+      this.log('warn', 'plan film event unreadable: its run is left out', { plan_id: id, seq, film, error: error.message });
+    }
+    return { runs: read.films, unreadable: new Set(read.unreadable.map(({ seq, film }) => film ?? `#${seq}`)).size };
+  }
+
+  private requirePlanFilm(id: string, filmId: string, films = this.planFilms(id)): PlanFilmRun {
+    const film = FILM_ID.test(filmId) ? films.find((candidate) => candidate.id === filmId) : undefined;
+    if (film === undefined) {
+      throw new PlanError('film_not_found', `plan "${id}" has no film ${FILM_ID.test(filmId) ? `"${filmId}"` : 'by that id'}`);
+    }
+    return film;
   }
 
   /** A plan's helper runs, folded from their events (src/plans/challenge.ts). */

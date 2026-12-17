@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { parseBlueprintDocument } from '../../../src/plans/blueprint-doc.js';
 import type { PlanResearchRun } from '../../../src/plans/research.js';
+import type { PlanFilmRun } from '../../../src/plans/film.js';
 import { PlanClientError, type PlanViewQuestionJson } from './plan-client.js';
 import {
   arrivedWords,
@@ -12,8 +13,14 @@ import {
   questionProblem,
   researchCostWords,
   researchHintsFor,
+  filmAddressProblem,
+  filmOpensLine,
+  filmStepsWords,
+  filmTroubleWords,
+  filmWorkingWords,
   researchRefusal,
   researchToSort,
+  unreadableFilmsWords,
   selectionResearchQuestion,
   troubleWords,
   unreadableResearchWords,
@@ -158,6 +165,35 @@ describe('plan research: a run, a result and a refusal in words', () => {
       'Margo wrote a new version: read it and ask Research again.',
     ]);
     expect(said('plan_unreachable', 'offline')).toBe('GC did not answer. Check the connection and try again.');
+  });
+
+  it('words the film confirm and each named failure in plain owner words', () => {
+    expect(filmOpensLine('http://localhost:3000/')).toBe('This opens http://localhost:3000/ in GC\'s own browser, with no sign-in.');
+    expect(filmAddressProblem('http://localhost:3000/')).toBeNull();
+    expect(filmAddressProblem('')).toBe('The address is empty: give the whole address, with http:// or https://.');
+    expect(filmAddressProblem('ftp://x.test/')).toBe('GC films http and https pages only, not ftp.');
+    expect(filmStepsWords([{ action: 'open' }, { action: 'press', name: 'Pricing' }])).toEqual(['Open the address', 'Press the link “Pricing”']);
+    expect(filmWorkingWords()).toBe('Filming…');
+    const base: PlanFilmRun = {
+      id: 'F1', run: 'Q1', url: 'http://localhost:3000/', site: 'localhost', kind: 'stills', steps: [{ action: 'open' }], local: true,
+      state: 'filming', detail: null, startedAt: 't', endedAt: null, pictures: [], running: true,
+    };
+    expect(filmTroubleWords(base)).toBeNull();
+    expect(filmTroubleWords({ ...base, state: 'done', running: false })).toBeNull();
+    expect(filmTroubleWords({ ...base, state: 'stopped', detail: null, running: false })).toBe('Filming stopped when you pressed Stop. Nothing was kept.');
+    expect(filmTroubleWords({ ...base, state: 'stopped', detail: 'the plan was archived', running: false }, false)).toBe('Filming stopped: the plan was archived. Nothing was kept.');
+    expect(filmTroubleWords({ ...base, state: 'time', running: false })).toContain('after 2 minutes. Nothing was kept.');
+    expect(filmTroubleWords({ ...base, state: 'size', running: false })).toContain('50 MB cap');
+    const perFile = filmTroubleWords({ ...base, state: 'size', detail: 'the clip is 10,000,001 bytes; one picture or clip is at most 10 MB', running: false });
+    expect(perFile).toBe('Filming stopped at the size cap: the clip is 10,000,001 bytes; one picture or clip is at most 10 MB. Nothing was kept. Try again when you are ready.');
+    expect(perFile).not.toContain('50 MB cap');
+    expect(filmTroubleWords({ ...base, state: 'pages', running: false })).toContain('12-page cap');
+    expect(filmTroubleWords({ ...base, state: 'step', detail: 'shot "F1" step 2 failed', running: false })).toContain('Filming stopped at a step: shot "F1" step 2 failed. Nothing was kept.');
+    expect(filmTroubleWords({ ...base, state: 'tool', detail: 'agent-browser is not installed', running: false })).toContain('GC could not film this page: agent-browser is not installed. Nothing was kept.');
+    expect(filmTroubleWords({ ...base, state: 'failed', detail: 'disk full', running: false })).toContain('GC could not keep the pictures: disk full. Nothing was kept.');
+    expect([unreadableFilmsWords(0), unreadableFilmsWords(1), unreadableFilmsWords(2)]).toEqual([
+      null, "One filming can't be read by this version of Gru Command.", "2 filmings can't be read by this version of Gru Command.",
+    ]);
   });
 
   it('lists what waits to be sorted, oldest first', () => {

@@ -158,12 +158,70 @@
 .plan-research__room { margin: 0; font-size: 13px; font-weight: 700; }
 .plan-research__send { background: var(--rev); color: var(--on-state); }
 
+/* ── Filming a source page (#722) ── */
+.plan-research__filmarea { display: grid; gap: 8px; min-width: 0; }
+.plan-research__filmconfirm {
+  display: grid;
+  gap: 8px;
+  padding: 10px 12px;
+  border: var(--outline-thin);
+  border-radius: var(--radius-md);
+  background: var(--card);
+  min-width: 0;
+}
+.plan-research__filmgoes { margin: 0; font-weight: 800; font-size: 15px; overflow-wrap: anywhere; }
+.plan-research__filmaddress { width: 100%; box-sizing: border-box; min-width: 0; }
+.plan-research__filmlocal {
+  margin: 0;
+  padding: 6px 9px;
+  border-left: 4px solid var(--alert);
+  background: var(--soft);
+  font-size: 13px;
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+.plan-research__filmsteps { margin: 0; padding-left: 20px; display: grid; gap: 3px; font-size: 14px; overflow-wrap: anywhere; }
+.plan-research__filmkinds { border: 0; padding: 0; margin: 0; display: grid; gap: 6px; min-width: 0; }
+.plan-research__filmkind { display: flex; align-items: center; gap: 8px; font-size: 14px; min-width: 0; }
+.plan-research__filmproblem { margin: 0; font-size: 13px; font-weight: 700; color: var(--band-needs-you-ink); overflow-wrap: anywhere; }
+.plan-research__filmbtn {
+  justify-self: start;
+  padding: 5px 12px;
+  font-size: 13px;
+  border-width: 2.5px;
+  border-radius: 10px;
+  box-shadow: none;
+}
+.plan-research__film {
+  display: grid;
+  gap: 6px;
+  padding: 8px 10px;
+  border: var(--outline-thin);
+  border-radius: var(--radius-sm, 8px);
+  background: var(--soft);
+  min-width: 0;
+}
+.plan-research__filmhead { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin: 0; }
+.plan-research__filmchip { white-space: normal; }
+.plan-research__filmlabel { font-weight: 800; font-size: 15px; overflow-wrap: anywhere; }
+.plan-research__filmaddr { margin: 0; font-size: 13px; color: var(--muted); overflow-wrap: anywhere; }
+.plan-research__filmlink { color: var(--ink); font-weight: 700; text-decoration: underline; }
+.plan-research__filmtrouble { margin: 0; font-size: 14px; font-weight: 700; color: var(--band-needs-you-ink); overflow-wrap: anywhere; }
+.plan-research__filmstop, .plan-research__filmaway {
+  padding: 5px 12px;
+  font-size: 12px;
+  border-width: 2.5px;
+  border-radius: 10px;
+  box-shadow: none;
+}
+
 .plan-research__stamp--note { background: var(--rev); }
 .plan-research__stamp-line { display: block; }
 .plan-research__stamp-sub { font-size: 13px; letter-spacing: 0.04em; }
 .plan-research__stamp--dropped { background: var(--park); color: var(--ink); border-color: var(--ink); }
 
-.plan-research__status { margin: 0; font-size: 13px; font-weight: 700; color: var(--band-needs-you-ink); }
+.plan-research__status,
+.plan-research__filmstatus { margin: 0; font-size: 13px; font-weight: 700; color: var(--band-needs-you-ink); }
 
 /* A write under way: its buttons keep the focus, held. */
 .plan-research__head [aria-disabled='true'],
@@ -177,8 +235,22 @@
 /* ── Phone width: every control 44px, the keys left out ── */
 @media (max-width: 560px) {
   .plan-research__stop,
+  .plan-research__filmbtn,
+  .plan-research__filmstop,
+  .plan-research__filmaway,
   .plan-research__acts .pp-btn,
-  .plan-research__away { min-height: 44px; }
+  .plan-research__away,
+  .plan-research .plan-fig__btn { min-height: 44px; }
+  .plan-research__filmkind { min-height: 44px; }
+  /* The film confirm fits a 390x844 phone with Start in view: tighter
+     spacing, smaller step/fine type, and the stills choice on one line. */
+  .plan-research__filmconfirm { gap: 6px; padding: 8px 10px; }
+  .plan-research__filmgoes { font-size: 14px; }
+  .plan-research__filmconfirm .plan-research__label { font-size: 11px; }
+  .plan-research__filmsteps { font-size: 13px; gap: 1px; padding-left: 18px; line-height: 1.3; }
+  .plan-research__filmkind { font-size: 13px; }
+  .plan-research__filmconfirm .plan-research__fine { font-size: 12px; line-height: 1.35; }
+  .plan-research__filmconfirm .plan-research__acts .pp-btn { padding: 6px 12px; }
   .plan-research__acts .pp-btn { flex: 1 1 auto; }
   .plan-research__keys { display: none; }
   .plan-research__stack { padding: 4px 0 10px; }

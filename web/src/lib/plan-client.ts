@@ -29,6 +29,7 @@ import type { BuildApprovalView, BuildApproved, BuildDropped, BuildHeistView, Bu
 import type { PlanFinding, PlanHelperRun } from '../../../src/plans/challenge.js';
 import type { PlanNote, PlanNotePart, PlanPictureReaction } from '../../../src/plans/notes.js';
 import type { PlanResearchRun, ResearchAbout, ResearchFound, ResearchResult } from '../../../src/plans/research.js';
+import type { FilmKind, FilmShotList, FilmStep, PlanFilmRun } from '../../../src/plans/film.js';
 import { PICTURE_MEDIA_TYPES, type PlanMessageMedia, type PlanPicture } from '../../../src/plans/pictures.js';
 import type { PlanAnswerJson, PlanQuestionJson } from './plan-deck.js';
 
@@ -103,7 +104,8 @@ export type PlanHelperRunJson = PlanHelperRun;
 export type PlanFindingJson = PlanFinding;
 /** A Research run, the pages it read and what it found (src/plans/research.ts). */
 export type PlanResearchRunJson = PlanResearchRun;
-export type { ResearchAbout, ResearchFound, ResearchResult };
+export type PlanFilmRunJson = PlanFilmRun;
+export type { FilmKind, FilmShotList, FilmStep, PlanFilmRun, ResearchAbout, ResearchFound, ResearchResult };
 export type ResearchAboutJson = ResearchAbout;
 /** Where a new note goes: a part of the latest version, the words in it
  * (and which time they show) or the part as a whole, and that version. */
@@ -176,6 +178,10 @@ export interface PlanViewJson {
   readonly research: readonly PlanResearchRunJson[];
   /** Research runs left out the same way. */
   readonly unreadableResearch: number;
+  /** Films GC's camera ran for Research answers, oldest first (#722). */
+  readonly films?: readonly PlanFilmRunJson[];
+  /** Film runs left out because this version of GC cannot read them. */
+  readonly unreadableFilms?: number;
   /** Whether this GC's runtime can search the web for Research (Claude Code)
    * or only read pages the owner or it can name (Pi). */
   readonly researchSearch: boolean;
@@ -486,6 +492,17 @@ export class PlanClient {
    * tray, `dropped` puts it away. */
   sortResearch(planId: string, run: string, how: 'note' | 'dropped'): Promise<{ readonly run: PlanResearchRunJson; readonly note: PlanNoteJson | null }> {
     return this.request('POST', `/${encodeURIComponent(planId)}/research/${encodeURIComponent(run)}/sort`, { how });
+  }
+
+  /** The owner pressed Start for a Research answer's filmed page (#722): GC's
+   * camera films the confirmed address in its own browser. */
+  async film(planId: string, run: string, url: string, kind: FilmKind): Promise<PlanFilmRunJson> {
+    return (await this.request<{ film: PlanFilmRunJson }>('POST', `/${encodeURIComponent(planId)}/research/${encodeURIComponent(run)}/film`, { url, kind })).film;
+  }
+
+  /** Stop a film run still going; one that ended keeps what it stored. */
+  async stopFilm(planId: string, film: string): Promise<PlanFilmRunJson> {
+    return (await this.request<{ film: PlanFilmRunJson }>('POST', `/${encodeURIComponent(planId)}/films/${encodeURIComponent(film)}/stop`, {})).film;
   }
 
   /** Run a turn for every message still owed (`nothing_owed` if none is). */

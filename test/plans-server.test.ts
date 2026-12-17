@@ -140,6 +140,7 @@ async function fixture(options: { token?: string; ledger?: (real: LedgerApi) => 
       sendNotes: (id, value) => planner.sendNotes(id, value),
       retry: (id) => { planner.retry(id); },
       turnOf: (id) => (options.fenced === true ? planner.turnOf(id) : { state: 'thinking', partial: '' }),
+      busy: () => (options.fenced === true ? planner.busy() : null),
       subscribe: (id, listener) => {
         pages += 1;
         const stop = planner.subscribe(id, listener);
@@ -178,6 +179,11 @@ async function fixture(options: { token?: string; ledger?: (real: LedgerApi) => 
           real.endPlanResearch(id, run.id, { outcome: 'stopped', detail: 'the plan was archived', queries: [], result: null });
         }
       },
+    },
+    films: {
+      start: () => { throw new Error('no film in these tests'); },
+      stop: () => { throw new Error('no film in these tests'); },
+      archived: () => {},
     },
     streamPingMs: 20,
     log: (level, msg, fields) => { logs.push({ level, msg, fields: fields ?? {} }); },
@@ -1102,6 +1108,7 @@ describe('plan routes', () => {
       '    ledger,',
       '    planner,',
       '    helpers: planHelpers,',
+      '    films: planFilms,',
       '    build: buildHandoff,',
       '    status: buildStatus,',
       '    jobTokens,',
@@ -1164,6 +1171,7 @@ describe('plan routes', () => {
       '      for (const controller of conflictResumeControllers) controller.abort();',
       '      buildStatus.dispose();',
       "      void planHelpers.dispose().catch((error: unknown) => logger.log('error', 'helper readers shutdown failed', { error: String(error) }));",
+      "      void planFilms.dispose().catch((error: unknown) => logger.log('error', 'film runs shutdown failed', { error: String(error) }));",
       '    },',
       '  };',
     ].join('\n'));

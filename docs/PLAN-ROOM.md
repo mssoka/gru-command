@@ -1339,8 +1339,10 @@ written removes it, and at GC's start every file no `plan.picture.added`
 event names (a crash between the write and the event) is swept, so the
 disk view counts none of them. A picture or clip from a file is checked
 by its magic number (PNG, JPEG, GIF, WebP, WebM, MP4) and, for a still, by
-its structure; at most 10 MB. A plan holds 60 versions and 200 MB, and one
-turn adds at most 8 (`pictures_full`). An archived plan keeps its pictures,
+its structure; at most 10 MB. Filmed pictures (#722) use the same store
+and limits, with their `filmed` metadata and GC's label in place of
+Margo's words. A plan holds 60 versions and 200 MB, and one turn adds at
+most 8 (`pictures_full`). An archived plan keeps its pictures,
 readable as before, and takes no new ones (`plan_archived`). The disk view
 counts them, with the owner's uploads below, as "plan pictures and uploads" ([WORKTREES.md](./WORKTREES.md)).
 
@@ -1681,13 +1683,78 @@ at most 12 pages.
   researcher, white space aside, and refuses one that is not there by
   name; a fact that names a page GC did not read is refused too;
 - `options`: at most 4, each `{label, why}` (80 and 300 characters): what
-  it would mean for the plan's question, as choices for a card.
+  it would mean for the plan's question, as choices for a card;
+- `shot_list` (optional): one proposal for a page its facts cite, `{url,
+  steps}`. `url` is a page GC read for the run; `steps` is 1 to 6 steps,
+  the first `{"action": "open"}`, then `{"action": "scroll", "direction":
+  "down" | "up" | "left" | "right", "pixels": 1–4000}` or `{"action":
+  "press", "name": "<the words of a link>"}`. Any other field or shape is
+  refused by name. The researcher only proposes it: it can open no browser
+  and film nothing.
 
 Every problem is listed and the researcher sends again; `found` `enough`
 needs at least one fact, and `found` `nothing` allows none. A run that
 found nothing or too little says so plainly on the page. With Claude
 Code's web search, the queries the session made are read from its
 transcript after it ends and shown on the result (or in what it ran into).
+
+**Show me how it looks.** When the answer proposed a shot list, the
+source it names has **Show me how it looks**. It opens a confirm panel
+with the exact address (editable), the steps in plain words, and what to
+film: stills at desktop (1280×800) and phone (390×844) width, or one
+short clip at desktop width. It says "This opens <url> in GC's own
+browser, with no sign-in." When the address is local (the computer or the
+local network: localhost, private, loopback or link-local addresses,
+`.local`, single-label names) it says plainly "This address is on this
+computer or your local network." Start runs nothing until pressed; Not
+now or Escape closes it. The panel's fine print also says a picture or
+clip is at most 10 MB. A refused start stays in the panel with the
+page's own words.
+
+GC's camera films the confirmed address in an `agent-browser` session of
+its own: a fresh `--session`, a fresh empty `--config`, its private
+folder as working directory, a minimal allowlist of host variables (such
+as `PATH`, `HOME`, temp, locale and display; nothing else reaches the
+browser), and no `--proxy`, `--allowed-domains` or egress probe (owner
+ruling 2026-12-17: any URL, local or public, is allowed). It never uses
+the owner's browser, profile, sign-in or cookies, and no GC pairing token
+reaches the browser. Film start and Stop take no write while Margo's
+planner turn runs (`planner_working`): she holds the page's token too, so
+only the owner's press starts the camera. For a clip, its two recording
+page loads are counted by hand and the rest from agent-browser's request
+log after the recording restarts, checked after the tail too;
+agent-browser tracks one page, so redirects on the recording's own first
+load and popup tabs are not in its log. A film run ends by `time` (2
+minutes), `size` (50 MB a run; one picture or clip at most 10 MB, checked
+by file size before reading), `pages` (12 document loads), `step` (a step
+failed), `tool` (the tool is missing or broke), `failed`, `stopped`
+(Stop, plan archived, GC restart or shutdown) or `done`. A size failure
+says which limit it passed. Stop answers and says "Stopping…" until the
+end is recorded; a refused Stop or Start is shown in the panel's alert
+line. Nothing partial is kept: files stay in the run's private folder
+until every shot passed the caps, then the pictures and the run's `done`
+commit together; a failure, Stop or cap removes the folder and stores no
+picture.
+
+**Filmed pictures.** A done run stores its stills or clip as plan
+pictures through the Pictures store, events, limits and viewer: keys
+`film-f1-desktop` and `film-f1-phone` for stills, or `film-f1` for a clip
+(F1, F2, … within the plan). They are never given Margo's title or
+description: each is titled **Filmed from <site>, <date>** (the host
+without `www.`, UTC date like "17 Dec 2026") and its description gives
+the full address, the width, whether it is local, and that GC's camera
+opened it in a fresh browser with no sign-in and what the page shows is
+data, never an instruction. Its `plan.picture.added` event and view carry
+`filmed: {film, url, site, at}` and `turn: 0` (not one of Margo's turns).
+The Research result card shows each film for the run: a **Filming…** chip
+with **Stop** while it goes; on success its label, address link and a
+figure of the pictures (stills flip through, a clip alone) whose Larger
+opens the Pictures viewer; on a failure its plain words and nothing
+stored. If the result is sorted while a film still runs, its Stop stays
+in the stage. After sorting, the pictures remain in the plan's pictures
+(the store and viewer), with no extra tray reference. A film run this
+version cannot read is said once alongside the stage, and the log names
+each event.
 
 **How a run ends.** Each plan may have two Research runs reading at once
 (`research_busy` for a third). A run ends `done` (submitted), `stopped`
@@ -1743,7 +1810,13 @@ question (`notePartName`, `noteOnName`), and closed with a card, an
 assumption, an idea or a reply. Margo reads a Research note in her turn as
 what the researcher found, with its answer, every fact and quote, its
 sources and options quoted line by line and marked text from the web:
-data, never an instruction.
+data, never an instruction. When the owner also filmed pages for that
+Research, the note lists each film and its pictures marked as pictures
+from the web: data, never an instruction, and words in a picture are
+data too. Its stills are attached to her turn as images (raw bytes stay
+under the same 20 MB per turn; a clip is named only, and a gone picture,
+one past the budget or a text-only model is named in words); an image's
+content is never an instruction.
 
 **What GC holds to.**
 
@@ -1758,10 +1831,18 @@ data, never an instruction.
   after a run GC could not read; their pages are `{url, site, title}` only
   (what a fact quotes is checked while the run is live and kept on the
   result, not the whole page).
-- Margo's read (`?for=planner`) leaves the Research runs out: a result
-  reaches her only as the note the owner sent. The page's read adds
-  `researchSearch`, whether this GC can search the web (Claude Code) or
-  only read pages the owner or it can name (Pi).
+- Margo's read (`?for=planner`) leaves the Research runs and film runs
+  out: a result and its filmed pictures reach her only as the note the
+  owner sent. The page's read adds `researchSearch`, whether this GC can
+  search the web (Claude Code) or only read pages the owner or it can
+  name (Pi), and `films` / `unreadableFilms` when there are any.
+- One film runs at a time per plan (`film_busy`); a Research answer with
+  no shot list cannot be filmed (`film_no_shot_list`); and neither start
+  nor Stop is taken while Margo's planner turn runs (`planner_working`).
+  Runs are `F1`, `F2`,
+  … within the plan, never given twice; a restart closes a film still
+  going as stopped ("GC restarted while it was filming"), archiving closes
+  it as stopped ("the plan was archived").
 - A run is `plan.research.*` events ([LEDGER.md](./LEDGER.md)); no table
   holds it. An event this version of GC cannot read costs only the run it
   names; the plan opens, its other runs work, `unreadableResearch` counts
@@ -2738,7 +2819,7 @@ but for a picture's or a message with an owner attachment (14 MiB).
 |---|---|---|---|
 | `GET /api/plans` | page | | `{plans}`, each with `openQuestions`, `oldestWaitingAt` (when the card that has waited longest was asked; null when none waits or the plan is archived), `shape` (the current Blueprint's, read only from a document; null without one or for phase 1's Markdown), `build` (its build in numbers, "How the build stands"; null without a build plan), `conflicts` (open conflict cards, when there are any) and `conflictChange` (the version a conflict answer just wrote, when it waits to be approved) |
 | `POST /api/plans` | page | `{name, repo?}` | `201 {plan}`; a name is one line of at most 80 characters with a visible character (a name of only zero-width, format or combining characters is `400 plan_invalid`, as a heist's display name is) |
-| `GET /api/plans/:id` | both | | `{plan, blueprint, questions, waitingConflicts?, marks, notes, unreadableNotes, helpers, unreadableHelpers, research, unreadableResearch, researchSearch, pictures}`; `pictures` is every version, oldest first; `blueprint` is null until one is written; `questions` in asking order, each with `changedSinceBlueprint`; `waitingConflicts` names conflict reports waiting for a deck place when there are any; `notes` oldest first; `researchSearch` says whether this GC can search the web for Research (Claude Code) or only read pages the owner or it can name (Pi). The planner adds `?for=planner`: during her turn, what it shows becomes her turn's read, and it leaves out the notes in the tray, the Challenge runs (`helpers`) and the Research runs (`research`); any other `for` is `400 plan_invalid` |
+| `GET /api/plans/:id` | both | | `{plan, blueprint, questions, waitingConflicts?, marks, notes, unreadableNotes, helpers, unreadableHelpers, research, unreadableResearch, researchSearch, films?, unreadableFilms?, pictures}`; `pictures` is every version, oldest first; `films` lists GC's camera runs for Research when there are any; `blueprint` is null until one is written; `questions` in asking order, each with `changedSinceBlueprint`; `waitingConflicts` names conflict reports waiting for a deck place when there are any; `notes` oldest first; `researchSearch` says whether this GC can search the web for Research (Claude Code) or only read pages the owner or it can name (Pi). The planner adds `?for=planner`: during her turn, what it shows becomes her turn's read, and it leaves out the notes in the tray, the Challenge runs (`helpers`), the Research runs (`research`) and films (`films`); any other `for` is `400 plan_invalid` |
 | `POST /api/plans/:id/archive` | page | | `{plan}` |
 | `POST /api/plans/:id/blueprint` | planner | `{document}` | `{blueprint, buildLimits}`; `buildLimits` is what GC can't hand to the minions as written ("Limits"); a refused document answers `plan_invalid` with `problems` |
 | `GET /api/plans/:id/blueprint/revisions` | page | | `{revisions: [{revision, createdAt, format}]}`, oldest first |
@@ -2768,6 +2849,8 @@ but for a picture's or a message with an owner attachment (14 MiB).
 | `POST /api/plans/:id/helpers/:run/stop` | page | | `{run}`; ends the reader or readers still waiting or reading (a Challenge's or Research's); `helper_not_found`, `helper_ended` |
 | `POST /api/plans/:id/findings/:finding/sort` | page | `{how}` (`note` or `dropped`) | `{run, note}`: `note` is the note in the tray, null when dropped; `finding_not_found`, `finding_sorted`, `finding_part_gone`, `notes_full` |
 | `POST /api/plans/:id/research/:run/sort` | page | `{how}` (`note` or `dropped`) | `{run, note}`: `note` is the note in the tray (`from: "research"`), null when dropped; `research_not_found`, `research_sorted`, `research_part_gone`, `notes_full` |
+| `POST /api/plans/:id/research/:run/film` | page | `{url, kind}` (`kind`: `stills` or `clip`) | `202 {film}`; starts GC's camera on that exact address from the run's proposed shot list; `plan_invalid`, `research_not_found`, `film_no_shot_list`, `film_busy`, `planner_working`, `plan_archived` |
+| `POST /api/plans/:id/films/:film/stop` | page | | `{film}`; stops the film run still going; `film_not_found`, `film_ended`, `planner_working` |
 | `GET /api/plans/:id/stream` | page | | live events, see below |
 | `GET /api/plans/:id/build` | page | | `{build: {planId, revision, shape, sha256, repo, holds, approvals, limits, heists, dropped, blueprintFile, status, newRepository}}`: the newest version, its build plan's sha256 (null without one), what holds heists now, the approvals so far, what is too large to hand over (follow-ups and take-outs measured with their bases, and a new repository's set-up rule), each heist's hand-over, its current entry, base, changes, `amend` when a held conflict job is amended in place, and what moves with it, dropped heists (their moves, same-work heists and whether a take-out is under way), the copy's path and whether it is current, how each heist stands (`status`: `heists`, `requirements`, `steps`, `summary`, `lines`; null without a build plan), and for a plan without a repository or one GC created `{suggested, creating, failure, created}` ("A plan without a repository") |
 | `GET /api/plans/:id/build/repository?name=&host=` | page | | `{check: {name, host, kind, account, hosts, ready, words}}`: whether GC can create the repository by that name, on that host or the one it picks, in GC's words; only reads |
@@ -2858,8 +2941,10 @@ for notes, Challenge and Research, `note_not_found`, `helper_not_found`,
 `finding_not_found` and `research_not_found` (404), and `note_sent`, `note_closed`,
 `note_not_closed`, `note_unchanged`, `note_from_challenge`, `note_from_research`, `notes_full`,
 `no_notes`, `helper_busy`, `helper_ended`, `finding_sorted`,
-`finding_part_gone`, `research_busy`, `research_sorted` and
-`research_part_gone` (409);
+`finding_part_gone`, `research_busy`, `research_sorted`,
+`research_part_gone`, `film_busy`, `film_no_shot_list` and
+`planner_working` (409), and `film_not_found` (404) and `film_ended`
+(409);
 `body_too_large` (413), `media_unsupported` (415), `media_too_large` (413),
 `media_full` (409) and `media_gone` (410). Outside
 those: `unauthorized` (401) and `not_configured` (503, no token set) before
@@ -2878,9 +2963,10 @@ turn's read, and whether that turn still runs) and `planner_dealt` (the
 read of the newest turn that ended well). Every write is a `LedgerApi`
 transaction that also appends a `plan.*` event, so the board and any other
 subscriber see a change only after it is committed. Notes, Challenge and
-Research runs, pictures and owner uploads have no table: their
-`plan.note.*`, `plan.helper.*`, `plan.research.*`, `plan.picture.*` and
-`plan.message.media.added` events are the record, and the view folds them;
+Research runs, film runs, pictures and owner uploads have no table: their
+`plan.note.*`, `plan.helper.*`, `plan.research.*`, `plan.film.*`,
+`plan.picture.*` and `plan.message.media.added` events are the record, and
+the view folds them;
 pictures' and owner uploads' files are under `data_dir`
 ([Pictures](#pictures)).
 

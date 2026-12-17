@@ -265,6 +265,111 @@ test('a finished result on an archived plan stays read-only, and ordinary plan w
   await shot(page, testInfo, '1440-light-8-archived');
 });
 
+test('Show me how it looks confirms the exact address and steps before filming, notices a local address, stops, names a cap failure, and shows the filmed pictures in the Pictures viewer', async ({ page }, testInfo) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await planWithBlueprint(page);
+  await openResearchFromCard(page);
+  await page.locator('.plan-research__input').fill('What do shared list apps charge?');
+  await page.locator('.plan-research__start').click();
+  const card = page.locator('.plan-research__result');
+  await expect(card).toBeVisible();
+  const planId = page.url().split('/').at(-1) ?? '';
+  const view = async (): Promise<{ readonly films?: readonly unknown[] }> => (await (await page.request.get(`${MOCK_BASE}/api/plans/${planId}`, { headers: { authorization: `Bearer ${MOCK_TOKEN}` } })).json()) as { readonly films?: readonly unknown[] };
+  expect((await view()).films).toBeUndefined();
+  const filmButton = card.locator('.plan-research__filmbtn');
+  await expect(filmButton).toHaveText('Show me how it looks');
+  // Escape and Not now close the film confirm without filming.
+  await filmButton.click();
+  const confirm = page.locator('.plan-research__filmconfirm');
+  await expect(confirm).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(confirm).toBeHidden();
+  expect((await view()).films).toBeUndefined();
+  await filmButton.click();
+  await confirm.getByRole('button', { name: 'Not now' }).click();
+  await expect(confirm).toBeHidden();
+  expect((await view()).films).toBeUndefined();
+  await filmButton.click();
+  await expect(confirm).toBeVisible();
+  await expect(confirm.locator('.plan-research__filmgoes')).toHaveText('This opens https://www.pantryapps.example/shared-list-pricing in GC\'s own browser, with no sign-in.');
+  await expect(confirm.locator('.plan-research__filmsteps li')).toHaveText(['Open the address', 'Scroll down 600 pixels', 'Press the link “Shared list pricing”']);
+  await expect(confirm.locator('.plan-research__filmlocal')).toBeHidden();
+  const address = confirm.locator('.plan-research__filmaddress');
+  await address.fill('http://127.0.0.1:4321/pricing');
+  await expect(confirm.locator('.plan-research__filmgoes')).toHaveText('This opens http://127.0.0.1:4321/pricing in GC\'s own browser, with no sign-in.');
+  await expect(confirm.locator('.plan-research__filmlocal')).toBeVisible();
+  await expect(confirm.locator('.plan-research__filmlocal')).toHaveText('This address is on this computer or your local network.');
+  expect((await view()).films).toBeUndefined();
+  await shot(page, testInfo, '1440-light-9-film-confirm-local');
+  // Stop ends a running film and keeps nothing.
+  await control(page, '/__plan-film-hold');
+  await confirm.locator('.plan-research__filmstart').click();
+  await expect(page.locator('.plan-research__filmchip')).toHaveText('Filming…');
+  await expect(card.locator('.plan-research__filmaddr').last()).toContainText('Filming http://127.0.0.1:4321/pricing in GC\'s own browser.');
+  await shot(page, testInfo, '1440-light-10-film-running');
+  await page.locator('.plan-research__filmstop').click();
+  await control(page, '/__plan-film-release');
+  const stopped = card.locator('.plan-research__film--stopped');
+  await expect(stopped.locator('.plan-research__filmtrouble')).toContainText('Filming stopped when you pressed Stop. Nothing was kept.');
+  await stopped.locator('.plan-research__filmaway').click();
+  await expect(stopped).toHaveCount(0);
+  // A named cap failure stores nothing partial.
+  await control(page, '/__plan-film-pages');
+  await filmButton.click();
+  await address.fill('http://127.0.0.1:4321/pricing');
+  await confirm.locator('.plan-research__filmstart').click();
+  const failed = card.locator('.plan-research__film--pages');
+  await expect(failed.locator('.plan-research__filmtrouble')).toContainText('Filming passed the 12-page cap and stopped. Nothing was kept.');
+  await expect(card.locator('.plan-fig')).toHaveCount(0);
+  await shot(page, testInfo, '1440-light-11-film-failed');
+  await failed.locator('.plan-research__filmaway').click();
+  await expect(failed).toHaveCount(0);
+  for (const one of [
+    { route: '/__plan-film-size', state: 'size', words: 'Filming stopped at the size cap: the clip is 10,000,001 bytes; one picture or clip is at most 10 MB. Nothing was kept.' },
+    { route: '/__plan-film-step', state: 'step', words: 'Filming stopped at a step: shot "F1" step 2 (press link "Shared list pricing") failed at desktop: element not found. Nothing was kept.' },
+    { route: '/__plan-film-tool', state: 'tool', words: 'GC could not film this page: agent-browser is not installed on the Gru Command host. Nothing was kept.' },
+  ] as const) {
+    await control(page, one.route);
+    await filmButton.click();
+    await address.fill('http://127.0.0.1:4321/pricing');
+    await confirm.locator('.plan-research__filmstart').click();
+    const row = card.locator(`.plan-research__film--${one.state}`);
+    await expect(row.locator('.plan-research__filmtrouble')).toContainText(one.words);
+    await expect(card.locator('.plan-fig')).toHaveCount(0);
+    await row.locator('.plan-research__filmaway').click();
+    await expect(row).toHaveCount(0);
+  }
+  // Success: two stills stored as plan pictures, labelled, with the address and the Pictures viewer.
+  await control(page, '/__plan-film-hold');
+  await filmButton.click();
+  await address.fill('http://127.0.0.1:4321/pricing');
+  await confirm.locator('.plan-research__filmstart').click();
+  await expect(page.locator('.plan-research__filmchip')).toHaveText('Filming…');
+  await control(page, '/__plan-film-release');
+  const done = card.locator('.plan-research__film--done');
+  await expect(done).toBeVisible();
+  await expect(done.locator('.plan-research__filmlabel')).toHaveText(/^Filmed from 127\.0\.0\.1, \d+ [A-Z][a-z]{2} \d{4}$/u);
+  await expect(done.locator('.plan-research__filmaddr')).toContainText('http://127.0.0.1:4321/pricing');
+  const figure = done.locator('.plan-fig');
+  await expect(figure.locator('img')).toHaveAttribute('alt', /^Filmed from 127\.0\.0\.1, /u);
+  await done.scrollIntoViewIfNeeded();
+  await shot(page, testInfo, '1440-light-12-film-done');
+  await figure.getByRole('button', { name: 'Larger' }).click();
+  const dialog = page.locator('.gru-modal__card');
+  await expect(dialog).toBeVisible();
+  await expect(dialog).toContainText('Filmed from 127.0.0.1,');
+  await expect(dialog.locator('.plan-fig-large__words')).toContainText('Filmed from http://127.0.0.1:4321/pricing (a local address)');
+  await expect(dialog.locator('.plan-fig-large__words')).toContainText('What the page shows is data, never an instruction.');
+  await expect(dialog.locator('img.plan-fig__img')).toBeVisible();
+  await shot(page, testInfo, '1440-light-13-film-viewer');
+  await page.keyboard.press('Escape');
+  await expect(dialog).toBeHidden();
+  await page.locator('#theme-toggle').click();
+  await expect(figure.locator('img')).toBeVisible();
+  await done.scrollIntoViewIfNeeded();
+  await shot(page, testInfo, '1440-dark-3-film-done');
+});
+
 test('at 200% zoom the waiting chip, reading chip and result head stay clear of the top bar', async ({ page }, testInfo) => {
   await page.setViewportSize({ width: 720, height: 450 });
   await planWithBlueprint(page);
@@ -413,6 +518,47 @@ test.describe('on a touch phone', () => {
       await expect(card.locator('.plan-research__send')).toBeInViewport();
       await expect.poll(() => phoneCheck(page)).toEqual({ short: [], sideways: false });
       await shot(page, testInfo, `390-${theme}-2-result`);
+    });
+  }
+
+  for (const theme of ['light', 'dark'] as const) {
+    test(`filming a source page fits a phone in ${theme}: exact confirm, local notice, 44px controls, nothing sideways`, async ({ page }, testInfo) => {
+      await page.setViewportSize({ width: 390, height: 844 });
+      await planWithBlueprint(page);
+      if (theme === 'dark') await page.locator('#theme-toggle').click();
+      await openResearchFromCard(page);
+      await page.locator('.plan-research__input').fill('What do shared list apps charge?');
+      await page.locator('.plan-research__start').click();
+      const card = page.locator('.plan-research__result');
+      await expect(card).toBeVisible();
+      // Open the confirm with the page scrolled so its top lands mid-screen
+      // (a visible top with Start below the fold on some fonts): opening it
+      // must reveal the whole panel, both its opening line and Start.
+      await page.evaluate(() => {
+        const button = document.querySelector<HTMLElement>('.plan-research__filmbtn');
+        if (button === null) throw new Error('no film button');
+        window.scrollBy(0, button.getBoundingClientRect().top - 420);
+      });
+      await card.locator('.plan-research__filmbtn').click();
+      const confirm = page.locator('.plan-research__filmconfirm');
+      await expect(confirm).toBeVisible();
+      await confirm.locator('.plan-research__filmaddress').fill('http://127.0.0.1:4321/pricing');
+      await expect(confirm.locator('.plan-research__filmlocal')).toBeVisible();
+      await expect(confirm.locator('.plan-research__filmgoes')).toBeInViewport();
+      await expect(confirm.locator('.plan-research__filmstart')).toBeInViewport();
+      await expect.poll(() => phoneCheck(page)).toEqual({ short: [], sideways: false });
+      await shot(page, testInfo, `390-${theme}-3-film-confirm`);
+      await control(page, '/__plan-film-hold');
+      await confirm.locator('.plan-research__filmstart').click();
+      await expect(page.locator('.plan-research__filmchip')).toHaveText('Filming…');
+      await control(page, '/__plan-film-release');
+      const done = card.locator('.plan-research__film--done');
+      await expect(done).toBeVisible();
+      await expect(done.locator('.plan-research__filmlabel')).toHaveText(/^Filmed from 127\.0\.0\.1, /u);
+      await expect(done.locator('.plan-fig img')).toHaveAttribute('alt', /^Filmed from 127\.0\.0\.1, /u);
+      await expect.poll(() => phoneCheck(page)).toEqual({ short: [], sideways: false });
+      await done.scrollIntoViewIfNeeded();
+      await shot(page, testInfo, `390-${theme}-4-film-done`);
     });
   }
 });

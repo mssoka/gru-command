@@ -15,6 +15,12 @@ import '../styles/plan-research.css';
 import {
   arrivedWords,
   cardResearchQuestion,
+  filmAddressProblem,
+  filmLocalNotice,
+  filmOpensLine,
+  filmStepsWords,
+  filmTroubleWords,
+  filmWorkingWords,
   foundWords,
   PLAN_RESEARCH_ID,
   queriesWords,
@@ -25,6 +31,7 @@ import {
   researchRefusal,
   researchToSort,
   troubleWords,
+  unreadableFilmsWords,
   unreadableResearchWords,
   WITH_YOUR_NOTES,
   workingWords,
@@ -34,6 +41,7 @@ import {
   type PlanResearchRun,
   type ResearchAbout,
 } from '../../../src/plans/research.js';
+import { filmLabel, type FilmKind, type FilmStep, type PlanFilmRun } from '../../../src/plans/film.js';
 import {
   type PlanBlueprintJson,
   type PlanRecordJson,
@@ -48,6 +56,10 @@ export interface ResearchActions {
   start(question: string, about: ResearchAbout): Promise<void>;
   stop(run: string): Promise<void>;
   sort(run: string, how: 'note' | 'dropped'): Promise<void>;
+  /** The owner pressed Start: film the confirmed address with GC's camera. */
+  film(run: string, url: string, kind: FilmKind): Promise<void>;
+  /** Stop a film run still going. */
+  stopFilm(film: string): Promise<void>;
   /** Take the owner to Your notes, where what they sent on waits. */
   showNotes(): void;
 }
@@ -63,6 +75,12 @@ export interface ResearchView {
   readonly researchSearch: boolean;
   /** The plan's notes: whether the tray has room for one more. */
   readonly notes: readonly { readonly status: string }[];
+  /** Films GC's camera ran for Research answers (#722). */
+  readonly films?: readonly PlanFilmRun[];
+  readonly unreadableFilms?: number;
+  /** A figure of plan pictures, so a film's pictures use the Pictures
+   * viewer (Larger); supplied by the Plan room page. */
+  readonly figure?: (place: string, refs: readonly string[], label?: string) => HTMLElement;
   readonly actions: ResearchActions;
 }
 
@@ -100,6 +118,15 @@ interface Asking extends ResearchAskDraft {
   question: string;
 }
 
+interface FilmConfirm {
+  readonly run: string;
+  readonly sourceUrl: string;
+  url: string;
+  kind: FilmKind;
+  readonly steps: readonly FilmStep[];
+  readonly returnFocus?: () => void;
+}
+
 export class ResearchPanel {
   /** Goes in the Blueprint pane's head, beside Challenge's controls. */
   readonly head: HTMLElement;
@@ -110,6 +137,11 @@ export class ResearchPanel {
   private readonly voice: HTMLElement;
   private view: ResearchView | null = null;
   private asking: Asking | null = null;
+  private confirming: FilmConfirm | null = null;
+  private filmProblem = '';
+  private filmStatus = '';
+  private readonly stoppingFilms = new Set<string>();
+  private readonly putAwayFilms = new Set<string>();
   private busy: string | null = null;
   private status = '';
   private leaving: HTMLElement | null = null;
@@ -174,6 +206,11 @@ export class ResearchPanel {
     for (const timer of this.timers) clearTimeout(timer);
     this.timers.clear();
     this.asking = null;
+    this.confirming = null;
+    this.filmProblem = '';
+    this.filmStatus = '';
+    this.stoppingFilms.clear();
+    this.putAwayFilms.clear();
     this.busy = null;
     this.status = '';
     this.leaving = null;
@@ -241,6 +278,8 @@ export class ResearchPanel {
     const onLine = inside ? LINES.find((name) => active.classList.contains(name)) ?? null : null;
     const running = view.research.filter((run) => run.running);
     for (const id of [...this.stopping]) if (!running.some((run) => run.id === id)) this.stopping.delete(id);
+    const allFilms = view.films ?? [];
+    for (const id of [...this.stoppingFilms]) if (!allFilms.some((film) => film.id === id && film.running)) this.stoppingFilms.delete(id);
     const runningKey = running.map((run) => `${run.id}:${run.state}:${workingWords(run)}`).sort().join('|');
     if (runningKey !== this.runningSeen) {
       this.runningSeen = runningKey;
@@ -255,6 +294,10 @@ export class ResearchPanel {
     const planning = view.plan.status === 'planning';
     if (!planning && this.asking !== null) this.asking = null;
     const next = researchToSort(view.research)[0];
+    if (this.confirming !== null && (!planning || next?.id !== this.confirming.run)) {
+      this.confirming = null;
+      this.filmProblem = '';
+    }
     const shown = this.stage.querySelector<HTMLElement>('.plan-research__result:not([data-gone])');
     const shownId = shown?.dataset['run'];
     if (shown !== null && shownId !== undefined && next?.id !== shownId && planning) {
@@ -268,6 +311,8 @@ export class ResearchPanel {
     const nodes: HTMLElement[] = [];
     const lost = unreadableResearchWords(view.unreadableResearch);
     if (lost !== null) nodes.push(el('p', 'plan-research__unreadable', lost));
+    const lostFilms = unreadableFilmsWords(view.unreadableFilms ?? 0);
+    if (lostFilms !== null) nodes.push(el('p', 'plan-research__unreadable plan-research__unreadable--films', lostFilms));
     const asked = this.asking !== null && planning;
     if (asked) nodes.push(this.drawAsk(view, this.asking!));
     if (next !== undefined && !asked) {
@@ -293,6 +338,12 @@ export class ResearchPanel {
         if (trouble !== null) nodes.push(trouble);
       }
     }
+    // A film whose result was sorted away still keeps its Stop reachable.
+    for (const film of allFilms) {
+      if (!film.running || this.putAwayFilms.has(film.id) || film.run === next?.id) continue;
+      nodes.push(this.drawFilm(view, film));
+    }
+    if (this.filmStatus !== '') nodes.push(this.filmStatusLine());
     if (this.status !== '' && next === undefined && !asked) nodes.push(this.statusLine());
     for (const name of MOVING) {
       const was = this.stage.querySelector<HTMLElement>(`.${name}`);
@@ -337,6 +388,26 @@ export class ResearchPanel {
     if (top < clear || top > window.innerHeight - 48) {
       if (typeof window.scrollBy === 'function') window.scrollBy(0, top - clear);
     }
+  }
+
+  /** Bring a whole panel into view below the command bar, measured rather
+   * than assumed: when it fits, align its top to the bar if it sits above
+   * it, or its bottom to the viewport if it runs past it; when it is taller
+   * than the space, align its top. */
+  private revealWhole(element: HTMLElement | null): void {
+    if (element === null || this.disposed) return;
+    const bar = document.querySelector<HTMLElement>('.command-bar') ?? document.getElementById('command-bar');
+    const clear = (bar === null ? 0 : bar.getBoundingClientRect().bottom) + 12;
+    const pad = 12;
+    const viewport = window.innerHeight;
+    const rect = element.getBoundingClientRect();
+    const available = viewport - clear - pad;
+    if (rect.height === 0) return;
+    let delta = 0;
+    if (rect.height > available || rect.top < clear) delta = rect.top - clear;
+    else if (rect.bottom > viewport - pad) delta = rect.bottom - (viewport - pad);
+    if (rect.height <= available && rect.top - delta < clear) delta = rect.top - clear;
+    if (Math.abs(delta) > 0.5 && typeof window.scrollBy === 'function') window.scrollBy(0, delta);
   }
 
   private focusOn(focus: string): boolean {
@@ -497,10 +568,30 @@ export class ResearchPanel {
         link.textContent = `${fact.source.site}${fact.source.title === null ? '' : ` · ${fact.source.title}`}`;
         from.append('Source: ', link);
         item.append(from);
+        if (view.plan.status === 'planning' && result.shotList !== undefined && result.shotList.url === fact.source.url) {
+          const filmButton = button('pp-btn pp-btn--secondary plan-research__filmbtn', 'Show me how it looks', `film:${run.id}`);
+          filmButton.addEventListener('click', () => {
+            if (this.busy !== null) return;
+            this.confirming = {
+              run: run.id, sourceUrl: fact.source.url, url: fact.source.url, kind: 'stills', steps: result.shotList!.steps,
+              returnFocus: () => { this.stage.querySelector<HTMLElement>(`.plan-research__filmbtn[data-focus="film:${CSS.escape(run.id)}"]`)?.focus({ preventScroll: true }); },
+            };
+            this.filmProblem = '';
+            this.filmStatus = '';
+            this.status = '';
+            this.draw();
+            this.revealWhole(this.stage.querySelector<HTMLElement>('.plan-research__filmconfirm'));
+            this.stage.querySelector<HTMLInputElement>('.plan-research__filmaddress')?.focus({ preventScroll: true });
+          });
+          item.append(filmButton);
+        }
         facts.append(item);
       }
       card.append(facts);
     }
+    const runFilms = (view.films ?? []).filter((film) => film.run === run.id && !this.putAwayFilms.has(film.id));
+    const filmArea = this.drawFilmArea(view, run, runFilms);
+    if (filmArea !== null) card.append(filmArea);
     if (result.options.length > 0) {
       card.append(el('p', 'lbl plan-research__options-head', 'What it would mean for this plan\'s question'));
       const options = el('ul', 'plan-research__options');
@@ -552,6 +643,193 @@ export class ResearchPanel {
     return stage;
   }
 
+  private drawFilmArea(view: ResearchView, run: PlanResearchRun, films: readonly PlanFilmRun[]): HTMLElement | null {
+    const confirming = this.confirming !== null && this.confirming.run === run.id ? this.confirming : null;
+    if (confirming === null && films.length === 0) return null;
+    const area = el('div', 'plan-research__filmarea');
+    if (confirming !== null) area.append(this.drawFilmConfirm(view, confirming));
+    for (const film of films) area.append(this.drawFilm(view, film));
+    return area;
+  }
+
+  private drawFilmConfirm(view: ResearchView, draft: FilmConfirm): HTMLElement {
+    const box = el('div', 'plan-research__filmconfirm');
+    box.setAttribute('role', 'group');
+    box.setAttribute('aria-label', 'Show me how it looks');
+    const goes = el('p', 'plan-research__filmgoes');
+    const label = el('label', 'lbl plan-research__label', 'Address');
+    const input = el('input', 'pp-input plan-research__filmaddress');
+    input.type = 'text';
+    input.id = `plan-research-film-address-${draft.run}`;
+    input.maxLength = 500;
+    input.autocomplete = 'off';
+    input.spellcheck = false;
+    input.dataset['focus'] = 'film-address';
+    input.value = draft.url;
+    label.htmlFor = input.id;
+    const local = el('p', 'plan-research__filmlocal');
+    local.hidden = true;
+    const stepsLabel = el('p', 'lbl plan-research__label', 'Steps');
+    const steps = el('ol', 'plan-research__filmsteps');
+    for (const line of filmStepsWords(draft.steps)) steps.append(el('li', '', line));
+    const kinds = el('fieldset', 'plan-research__filmkinds');
+    kinds.append(el('legend', 'lbl plan-research__label', 'What to film'));
+    const radioName = `plan-research-film-kind-${draft.run}`;
+    const choices: { readonly kind: FilmKind; readonly text: string }[] = [
+      { kind: 'stills', text: 'Stills at desktop and phone width' },
+      { kind: 'clip', text: 'One short clip' },
+    ];
+    const radios: HTMLInputElement[] = [];
+    for (const choice of choices) {
+      const row = el('label', 'plan-research__filmkind');
+      const radio = el('input', 'plan-research__filmradio');
+      radio.type = 'radio';
+      radio.name = radioName;
+      radio.value = choice.kind;
+      radio.checked = draft.kind === choice.kind;
+      radio.addEventListener('change', () => { if (radio.checked) draft.kind = choice.kind; });
+      radios.push(radio);
+      row.append(radio, el('span', '', choice.text));
+      kinds.append(row);
+    }
+    const fine = el('p', 'plan-research__fine', 'GC films it with no sign-in or stored cookies. It stops at 2 minutes, 50 MB (10 MB a picture or clip) or 12 page loads, and keeps nothing if it stops.');
+    const problem = el('p', 'plan-research__filmproblem');
+    problem.setAttribute('role', 'alert');
+    const acts = el('div', 'plan-research__acts');
+    const start = button('pp-btn plan-research__filmstart', 'Start', `film-start:${draft.run}`);
+    const not = button('pp-btn pp-btn--secondary plan-research__filmnot', 'Not now', `film-not:${draft.run}`);
+    acts.append(start, not);
+    box.append(goes, label, input, local, stepsLabel, steps, kinds, fine, problem, acts);
+    const update = (): void => {
+      draft.url = input.value;
+      for (const radio of radios) if (radio.checked) draft.kind = radio.value as FilmKind;
+      const trimmed = input.value.trim();
+      goes.textContent = trimmed === '' ? 'This opens the address in GC\'s own browser, with no sign-in.' : filmOpensLine(trimmed);
+      const localWords = trimmed === '' ? null : filmLocalNotice(trimmed);
+      local.textContent = localWords ?? '';
+      local.hidden = localWords === null;
+      const wrong = filmAddressProblem(input.value);
+      problem.textContent = this.filmProblem !== '' ? this.filmProblem : wrong ?? '';
+      problem.hidden = problem.textContent === '';
+      holdButton(start, this.busy !== null || wrong !== null);
+      if (box.isConnected) this.revealWhole(box);
+    };
+    input.addEventListener('input', () => { this.filmProblem = ''; update(); });
+    for (const radio of radios) radio.addEventListener('change', () => { update(); });
+    update();
+    const close = (): void => {
+      if (this.busy !== null) return;
+      this.confirming = null;
+      this.filmProblem = '';
+      this.draw();
+      draft.returnFocus?.();
+    };
+    not.addEventListener('click', close);
+    box.addEventListener('keydown', (event) => {
+      if (event.key !== 'Escape') return;
+      event.preventDefault();
+      close();
+    });
+    input.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter' && !event.shiftKey && !event.altKey && !event.metaKey && !event.ctrlKey) {
+        event.preventDefault();
+        if (filmAddressProblem(input.value) === null) start.click();
+      }
+    });
+    start.addEventListener('click', () => {
+      if (this.busy !== null) return;
+      const wrong = filmAddressProblem(draft.url);
+      if (wrong !== null) {
+        this.filmProblem = wrong;
+        update();
+        input.focus();
+        return;
+      }
+      const epoch = this.epoch;
+      this.busy = 'film';
+      this.filmProblem = '';
+      this.status = '';
+      this.draw();
+      void view.actions.film(draft.run, draft.url.trim(), draft.kind).then(() => {
+        if (epoch !== this.epoch) return;
+        this.busy = null;
+        this.confirming = null;
+        this.filmProblem = '';
+        this.filmStatus = '';
+        this.draw();
+        this.say('Filming started.');
+      }, (error: unknown) => {
+        if (epoch !== this.epoch) return;
+        this.busy = null;
+        this.filmProblem = researchRefusal(error);
+        this.draw();
+        this.stage.querySelector<HTMLInputElement>('.plan-research__filmaddress')?.focus({ preventScroll: true });
+      });
+    });
+    return box;
+  }
+
+  private drawFilm(view: ResearchView, film: PlanFilmRun): HTMLElement {
+    const row = el('div', `plan-research__film plan-research__film--${film.state}`);
+    row.dataset['film'] = film.id;
+    if (film.running) {
+      const head = el('div', 'plan-research__filmhead');
+      head.append(el('span', 'pp-chip pp-chip--work plan-research__filmchip', filmWorkingWords()));
+      const stopping = this.stoppingFilms.has(film.id);
+      const stop = button('pp-btn pp-btn--secondary plan-research__filmstop', stopping ? 'Stopping…' : 'Stop', `film-stop:${film.id}`);
+      stop.setAttribute('aria-label', stopping ? 'Stopping the filming' : 'Stop filming');
+      holdButton(stop, this.busy !== null || stopping);
+      stop.addEventListener('click', () => {
+        if (stopping || this.busy !== null) return;
+        const epoch = this.epoch;
+        this.busy = 'stop-film';
+        this.filmStatus = '';
+        this.draw();
+        void view.actions.stopFilm(film.id).then(() => {
+          if (epoch !== this.epoch) return;
+          this.busy = null;
+          this.stoppingFilms.add(film.id);
+          this.draw();
+          this.say('Stopping the filming.');
+        }, (error: unknown) => {
+          if (epoch !== this.epoch) return;
+          this.busy = null;
+          this.filmStatus = researchRefusal(error);
+          this.draw();
+        });
+      });
+      head.append(stop);
+      row.append(head, el('p', 'plan-research__filmaddr', `Filming ${film.url} in GC's own browser.`));
+      if (film.local) row.append(el('p', 'plan-research__filmlocal', filmLocalNotice(film.url) ?? ''));
+      return row;
+    }
+    if (film.state === 'done') {
+      const label = filmLabel(film.site, film.endedAt ?? film.startedAt);
+      row.append(el('p', 'plan-research__filmhead plan-research__filmlabel', label));
+      const addr = el('p', 'plan-research__filmaddr');
+      const link = el('a', 'plan-research__filmlink');
+      link.href = film.url;
+      link.target = '_blank';
+      link.rel = 'noopener noreferrer';
+      link.textContent = film.url;
+      addr.append('From ', link);
+      row.append(addr);
+      if (view.figure !== undefined && film.pictures.length > 0) row.append(view.figure(`research-film:${film.id}`, film.pictures, label));
+      if (film.local) row.append(el('p', 'plan-research__filmlocal', filmLocalNotice(film.url) ?? ''));
+      return row;
+    }
+    const trouble = filmTroubleWords(film, view.plan.status === 'planning');
+    row.append(el('p', 'plan-research__filmtrouble', trouble ?? 'Filming stopped.'));
+    const away = button('pp-btn pp-btn--secondary plan-research__filmaway', 'Put away', `film-away:${film.id}`);
+    away.addEventListener('click', () => {
+      this.putAwayFilms.add(film.id);
+      this.draw();
+      this.focusInItsPlace();
+    });
+    row.append(away);
+    return row;
+  }
+
   private drawEnd(view: ResearchView, _run: PlanResearchRun): HTMLElement {
     const kept = view.research.filter((candidate) => candidate.sorted?.how === 'note').length;
     const dropped = view.research.filter((candidate) => candidate.sorted?.how === 'dropped').length;
@@ -599,6 +877,12 @@ export class ResearchPanel {
     return said;
   }
 
+  private filmStatusLine(): HTMLElement {
+    const said = el('p', 'plan-research__filmstatus', this.filmStatus);
+    said.setAttribute('role', 'alert');
+    return said;
+  }
+
   private async write(what: string, run: () => Promise<void>, then: 'first-stop' | null): Promise<void> {
     if (this.busy !== null) return;
     const epoch = this.epoch;
@@ -624,6 +908,10 @@ export class ResearchPanel {
   }
 
   private sort(view: ResearchView, run: PlanResearchRun, how: 'note' | 'dropped', card: HTMLElement): void {
+    if (this.confirming?.run === run.id) {
+      this.confirming = null;
+      this.filmProblem = '';
+    }
     const epoch = this.epoch;
     this.busy = run.id;
     this.status = '';

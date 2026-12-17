@@ -9,6 +9,7 @@ import { BuildHandoffError, type BuildHandoff } from './build-handoff.js';
 import type { BuildStatusReader } from './build-status-reader.js';
 import { PlanConflictError, type PlanConflictOutcome, type PlanConflictReporter } from './plan-conflict.js';
 import type { PlanHelpers } from './helpers.js';
+import type { PlanFilms } from './film-runner.js';
 import { readOwnerMediaFile, readPictureBody, removeOwnerMediaFile, serveOwnerMedia, servePicture, storePicture, writeOwnerMediaFile } from './picture-store.js';
 import { PICTURE_KEY_RESERVED_MESSAGE } from './pictures.js';
 import type { Planner, PlanStreamEvent } from './planner.js';
@@ -47,6 +48,8 @@ type Log = (level: LogLevel, msg: string, fields?: Record<string, unknown>) => v
  *   POST /api/plans/:id/notes/:note/resolve      the planner closes a sent note {how, key?, reply}
  *   POST /api/plans/:id/challenge                the owner asks readers to challenge the latest version
  *   POST /api/plans/:id/research                 the owner asks Research a question about a card, an assumption or words {question, about}
+ *   POST /api/plans/:id/research/:run/film       the owner confirms an address and films it with GC's camera {url, kind}
+ *   POST /api/plans/:id/films/:film/stop         the owner stops a film run still going
  *   POST /api/plans/:id/helpers/:run/stop        the owner stops a Challenge's or Research's run still reading
  *   POST /api/plans/:id/findings/:finding/sort   the owner sorts a finding {how: note | dropped}
  *   POST /api/plans/:id/research/:run/sort       the owner sorts a Research result {how: note | dropped}
@@ -107,9 +110,11 @@ export interface PlanServerOptions {
   readonly isManagedRepo?: (name: string) => boolean;
   readonly ledger: PlanServerLedger;
   /** The planner's conversation turns and their live events. */
-  readonly planner: Pick<Planner, 'say' | 'sendNotes' | 'retry' | 'turnOf' | 'subscribe'>;
+  readonly planner: Pick<Planner, 'say' | 'sendNotes' | 'retry' | 'turnOf' | 'subscribe' | 'busy'>;
   /** The readers of a Challenge and Research (src/plans/helpers.ts). */
   readonly helpers: Pick<PlanHelpers, 'searchAvailable' | 'challenge' | 'research' | 'stop' | 'archived'>;
+  /** GC's camera filming a Research answer's page (#722, src/plans/film-runner.ts). */
+  readonly films: Pick<PlanFilms, 'start' | 'stop' | 'archived'>;
   readonly log?: Log;
   /** How often an open stream is sent a keep-alive comment. */
   readonly streamPingMs?: number;
@@ -295,6 +300,26 @@ export function createPlanServer(options: PlanServerOptions): PlanServer {
       'this route is the planner\'s, and it takes a write only during the turn of the plan it names; no turn of this plan is running');
   }
 
+  /** Filming is the owner's press, and Margo holds the page's token too:
+   * film start/stop take no write while her planner turn runs, on this plan
+   * or any other (the same guard as a build approval). */
+  function filmOwnerGuard(planId: string): void {
+    const refuse = (name: string): never => {
+      throw new PlanError('planner_working', `Margo is working on ${name} right now. Start or stop filming once she has finished, so the page you film is the one you confirmed.`);
+    };
+    const busy = planner.busy();
+    if (busy !== null) {
+      let name = 'a plan';
+      try { name = ledger.getPlanView(busy).plan.name; } catch { /* the busy plan's name is a courtesy */ }
+      refuse(name);
+    }
+    if (planner.turnOf(planId).state === 'thinking') {
+      let name = 'this plan';
+      try { name = ledger.getPlanView(planId).plan.name; } catch { /* the plan's name is a courtesy */ }
+      refuse(name);
+    }
+  }
+
   function hostedBuild(): Pick<BuildHandoff, 'view' | 'approve' | 'repository'> {
     if (options.build === undefined) throw new BuildHandoffError('build_refused', 'this service does not hand plans to the minions', {}, 503);
     return options.build;
@@ -400,9 +425,9 @@ export function createPlanServer(options: PlanServerOptions): PlanServer {
         json(res, 200, { ...ledger.getPlanView(planId), researchSearch: options.helpers.searchAvailable });
         return;
       }
-      // The tray and Research are the owner's until they send a note about
-      // them: her read leaves them out.
-      const { helpers: _helpers, research: _research, ...view } = planner.turnOf(planId).state === 'thinking' ? ledger.plannerReadsPlan(planId) : ledger.getPlanView(planId);
+      // The tray, Research and films are the owner's until they send a note
+      // about them: her read leaves them out.
+      const { helpers: _helpers, research: _research, films: _films, unreadableFilms: _unreadableFilms, ...view } = planner.turnOf(planId).state === 'thinking' ? ledger.plannerReadsPlan(planId) : ledger.getPlanView(planId);
       json(res, 200, { ...view, researchSearch: options.helpers.searchAvailable, notes: view.notes.filter((note) => note.status !== 'draft') });
       return;
     }
@@ -539,10 +564,24 @@ export function createPlanServer(options: PlanServerOptions): PlanServer {
       json(res, 200, ledger.sortPlanResearch(planId, segments[2] ?? '', body));
       return;
     }
+    if (segments.length === 4 && segments[1] === 'research' && segments[3] === 'film') {
+      filmOwnerGuard(planId);
+      const film = options.films.start(planId, segments[2] ?? '', body);
+      log('info', 'plan film started', { plan_id: planId, film: film.id, run: film.run, kind: film.kind });
+      json(res, 202, { film });
+      return;
+    }
+    if (segments.length === 4 && segments[1] === 'films' && segments[3] === 'stop') {
+      noFields(body, 'Stop');
+      filmOwnerGuard(planId);
+      json(res, 200, { film: options.films.stop(planId, segments[2] ?? '') });
+      return;
+    }
     if (segments.length === 2 && segments[1] === 'archive') {
       const archived = ledger.archivePlan(planId);
-      // A Challenge or Research still reading ends as Stop ends it.
+      // A Challenge or Research still reading, or a film still going, ends as Stop ends it.
       options.helpers.archived(planId);
+      options.films.archived(planId);
       json(res, 200, { plan: archived });
       return;
     }

@@ -67,6 +67,8 @@ import {
   type ResearchAbout,
 } from '../plans/research.js';
 export type { PlanResearchRun } from '../plans/research.js';
+import { PLAN_FILM_EVENT_KINDS, type PlanFilmEvent, type PlanFilmRun } from '../plans/film.js';
+export type { PlanFilmRun } from '../plans/film.js';
 
 /**
  * Plan room (#693) — durable vocabulary and persistence for planning a
@@ -170,6 +172,11 @@ export type PlanErrorCode =
   | 'research_part_gone'
   | 'research_busy'
   | 'note_from_research'
+  | 'film_not_found'
+  | 'film_ended'
+  | 'film_busy'
+  | 'film_no_shot_list'
+  | 'planner_working'
   | 'picture_invalid'
   | 'picture_not_found'
   | 'pictures_full'
@@ -217,6 +224,11 @@ const PLAN_ERROR_STATUS: Readonly<Record<PlanErrorCode, number>> = {
   research_part_gone: 409,
   research_busy: 409,
   note_from_research: 409,
+  film_not_found: 404,
+  film_ended: 409,
+  film_busy: 409,
+  film_no_shot_list: 409,
+  planner_working: 409,
   picture_invalid: 400,
   picture_not_found: 404,
   pictures_full: 409,
@@ -661,6 +673,11 @@ export interface PlanView {
   readonly research: readonly PlanResearchRun[];
   /** Research runs left out the same way. */
   readonly unreadableResearch: number;
+  /** Films GC's camera ran for Research answers, oldest first (#722); left
+   * out when there are none, and from the planner's HTTP read. */
+  readonly films?: readonly PlanFilmRun[];
+  /** Film runs left out because this GC cannot read their events. */
+  readonly unreadableFilms?: number;
   /** Every version of every picture, oldest first (src/plans/pictures.ts). */
   readonly pictures: readonly PlanPicture[];
 }
@@ -1826,6 +1843,27 @@ export function selectResearchEvents(db: DatabaseSync, planId: string): readonly
 export function countResearchRunsStarted(db: DatabaseSync, planId: string): number {
   const row = db.prepare(`SELECT COUNT(*) AS n FROM events WHERE kind = 'plan.research.started' AND json_extract(payload, '$.planId') = ?`).get(planId) as Row;
   return Number(row['n']);
+}
+
+/** A plan's `plan.film.*` events in order (src/plans/film.ts). */
+export function selectFilmEvents(db: DatabaseSync, planId: string): readonly PlanFilmEvent[] {
+  const kinds = PLAN_FILM_EVENT_KINDS.map(() => '?').join(', ');
+  return (db.prepare(`SELECT seq, kind, payload FROM events WHERE kind IN (${kinds}) AND json_extract(payload, '$.planId') = ? ORDER BY seq`)
+    .all(...PLAN_FILM_EVENT_KINDS, planId) as Row[])
+    .map((row) => ({ seq: Number(row['seq']), kind: text(row['kind'], 'events.kind'), payload: parsedOrNull(text(row['payload'], 'events.payload')) }));
+}
+
+/** How many film runs a plan ever started: the next is `F` + this + 1,
+ * never given again. */
+export function countFilmsStarted(db: DatabaseSync, planId: string): number {
+  const row = db.prepare(`SELECT COUNT(*) AS n FROM events WHERE kind = 'plan.film.started' AND json_extract(payload, '$.planId') = ?`).get(planId) as Row;
+  return Number(row['n']);
+}
+
+/** The plans with a film run that has not ended: what a restart closes. */
+export function selectPlansWithFilmRuns(db: DatabaseSync): readonly string[] {
+  return (db.prepare(`SELECT DISTINCT json_extract(payload, '$.planId') AS plan FROM events WHERE kind = 'plan.film.started' ORDER BY plan`).all() as Row[])
+    .map((row) => text(row['plan'], 'events.payload.planId'));
 }
 
 /** The plans with a Research run that has not ended: what a restart closes. */

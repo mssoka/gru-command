@@ -8,6 +8,8 @@ import { createConflictResumer } from '../src/plans/conflict-resume.js';
 import { setUpCiWords } from '../src/plans/new-repo.js';
 import { managedRepoPathByName } from '../src/repos/managed-names.js';
 import { ALL, entriesByHeist, handoffFixture, REPO, writeVersion } from './helpers/plans-handoff-fixture.js';
+import { writePictureFile } from '../src/plans/picture-store.js';
+import { filmLabel, filmPictureDescription, filmPictures } from '../src/plans/film.js';
 
 /**
  * The mock's build routes against the real route's shape (#693 phase 3):
@@ -20,6 +22,9 @@ import { ALL, entriesByHeist, handoffFixture, REPO, writeVersion } from './helpe
 const TOKEN = 'mock-plans-parity-token';
 // Her words come 1 ms apart instead of 40: the order, not the pace, is tested.
 process.env['GRU_MOCK_PLAN_DELTA_MS'] = '1';
+process.env['GRU_MOCK_RESEARCH_MS'] = '1';
+process.env['GRU_MOCK_RESEARCH_GAP_MS'] = '1';
+process.env['GRU_MOCK_FILM_MS'] = '1';
 const { handlePlanRequest, planControl, resetPlans } = await import('../web/mock/plans.js');
 
 let server: Server;
@@ -456,4 +461,67 @@ describe('the mock plan routes against GC (parity)', () => {
     expect(hLeave.ledger.planConflictChange(realLeaveId)).toBeNull();
     expect(mockLeave.build.revision).toBe(3);
   });
+
+  it('stores a film run and its labelled pictures with the real route\'s shape (#722)', async () => {
+    const keyPaths = (value: unknown, prefix = ''): string[] => {
+      if (Array.isArray(value)) return value.flatMap((item) => keyPaths(item, `${prefix}[]`));
+      if (value === null || typeof value !== 'object') return [];
+      return Object.keys(value).flatMap((key) => {
+        const path = prefix === '' ? key : `${prefix}.${key}`;
+        return [path, ...keyPaths((value as Record<string, unknown>)[key], path)];
+      });
+    };
+    const pathsOf = (value: unknown): readonly string[] => [...new Set(keyPaths(value))].sort();
+    const { plan } = await call<{ plan: { id: string } }>('POST', '/api/plans', { name: 'Pantry Pal' });
+    const planId = plan.id;
+    await call('POST', `/api/plans/${planId}/messages`, { text: 'A household app.' });
+    await expect.poll(async () => (await call<Conversation>('GET', `/api/plans/${planId}/messages`)).turn.state, { timeout: 5_000 }).toBe('idle');
+    interface MockView { readonly questions: readonly { readonly key: string; readonly card: { readonly question: string } }[]; readonly research: readonly { readonly id: string; readonly state: string; readonly result: { readonly shotList?: unknown } | null }[]; readonly films?: readonly Record<string, unknown>[]; readonly pictures: readonly Record<string, unknown>[] }
+    const view = (): Promise<MockView> => call<MockView>('GET', `/api/plans/${planId}`);
+    const question = (await view()).questions.find((card) => card.key === 'data-storage')!.card.question;
+    await call('POST', `/api/plans/${planId}/research`, { question: 'What do shared list apps cost?', about: { kind: 'card', key: 'data-storage', question } });
+    await expect.poll(async () => (await view()).research[0]?.state, { timeout: 5_000 }).toBe('done');
+    expect((await view()).research[0]?.result?.shotList).toEqual({
+      url: 'https://www.pantryapps.example/shared-list-pricing',
+      steps: [{ action: 'open' }, { action: 'scroll', direction: 'down', pixels: 600 }, { action: 'press', name: 'Shared list pricing' }],
+    });
+    await call('POST', `/api/plans/${planId}/research/Q1/film`, { url: 'http://127.0.0.1:4321/pricing', kind: 'stills' });
+    await expect.poll(async () => (await view()).films?.[0]?.['state'], { timeout: 5_000 }).toBe('done');
+    const mockView = await view();
+    const mockFilm = mockView.films![0]!;
+    const mockPicture = mockView.pictures[0]!;
+    const h = await handoffFixture();
+    const realId = h.ledger.createPlan({ name: 'Pantry Pal' }, () => true).id;
+    h.ledger.recordPlanBlueprint(realId, { document: { sections: { what: 'A list.', who: 'Two.', done: 'Done.', scope: 'In.' } } });
+    const source = { url: 'http://127.0.0.1:4321/pricing', site: '127.0.0.1', title: 'Pricing' };
+    const at = '2026-12-17T10:00:00.000Z';
+    const run = h.ledger.startPlanResearch(realId, { question: 'What do shared list apps cost?', about: { kind: 'part', part: 'section', key: 'what', quote: null, occurrence: null, revision: 1 } }, false, at);
+    h.ledger.endPlanResearch(realId, run.id, {
+      outcome: 'done', detail: null, queries: [],
+      result: {
+        found: 'enough', answer: 'A shared list is usually free.', facts: [{ says: 'It is free.', quote: 'Free.', source }], options: [],
+        shotList: { url: source.url, steps: [{ action: 'open' }, { action: 'scroll', direction: 'down', pixels: 600 }, { action: 'press', name: 'Shared list pricing' }] },
+      },
+    }, at);
+    h.ledger.startPlanFilm(realId, run.id, { url: source.url, kind: 'stills' }, at);
+    const png = minimalPng();
+    h.ledger.storePlanFilmedPictures(realId, 'F1', filmPictures('F1', 'stills').map((spec) => ({
+      key: spec.key,
+      filmed: { film: 'F1', url: source.url, site: source.site, at },
+      input: {
+        kind: 'picture' as const, mediaType: 'image/png' as const, title: filmLabel(source.site, at),
+        description: filmPictureDescription({ url: source.url, at, kind: 'picture', viewport: spec.viewport, local: true }),
+        reads: [], width: null, height: null, bytes: png.length,
+      },
+    })), () => writePictureFile(join(h.root, 'data'), realId, 'png', png), at);
+    const realView = h.ledger.getPlanView(realId);
+    const realFilm = realView.films![0]!;
+    const realPicture = realView.pictures[0]!;
+    expect(pathsOf(mockFilm)).toEqual(pathsOf(realFilm));
+    expect(pathsOf(mockPicture)).toEqual(pathsOf(realPicture));
+    expect(mockPicture['key']).toBe(realPicture.key);
+    expect(String(mockPicture['title'])).toMatch(/^Filmed from 127\.0\.0\.1, \d+ [A-Z][a-z]{2} \d{4}$/u);
+    expect(Object.keys(mockPicture['filmed'] as Record<string, unknown>).sort()).toEqual(['at', 'film', 'site', 'url']);
+  });
+
 });

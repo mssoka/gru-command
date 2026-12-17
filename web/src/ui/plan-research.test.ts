@@ -2,6 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { parseBlueprintDocument } from '../../../src/plans/blueprint-doc.js';
 import type { PlanResearchRun, ResearchResult } from '../../../src/plans/research.js';
+import type { PlanFilmRun } from '../../../src/plans/film.js';
 import { PlanClientError, type PlanBlueprintJson, type PlanRecordJson, type PlanViewQuestionJson } from '../lib/plan-client.js';
 import {
   RESEARCH_ELSEWHERE_MS,
@@ -56,6 +57,12 @@ const run = (more: Partial<PlanResearchRun> = {}): PlanResearchRun => ({
   state: 'waiting', detail: null, endedAt: null, pages: [], queries: [], result: null, sorted: null, running: true, ...more,
 });
 
+const filmRun = (more: Partial<PlanFilmRun> = {}): PlanFilmRun => ({
+  id: 'F1', run: 'Q1', url: 'https://www.pantryapps.example/pricing', site: 'pantryapps.example', kind: 'stills',
+  steps: [{ action: 'open' }, { action: 'scroll', direction: 'down', pixels: 600 }, { action: 'press', name: 'Pricing' }],
+  local: false, state: 'filming', detail: null, startedAt: '2026-12-17T10:00:00.000Z', endedAt: null, pictures: [], running: true, ...more,
+});
+
 function actions(): ResearchActions & { readonly calls: string[]; finish: () => void; refuse: (error: unknown) => void } {
   const calls: string[] = [];
   const pending = (call: string): Promise<void> => new Promise<void>((resolve, reject) => {
@@ -70,6 +77,8 @@ function actions(): ResearchActions & { readonly calls: string[]; finish: () => 
     start: (question: string, about: unknown) => pending(`start ${question} ${JSON.stringify(about)}`),
     stop: (id: string) => pending(`stop ${id}`),
     sort: (id: string, how: 'note' | 'dropped') => pending(`sort ${id} ${how}`),
+    film: (id: string, url: string, kind: string) => pending(`film ${id} ${url} ${kind}`),
+    stopFilm: (id: string) => pending(`stopFilm ${id}`),
     showNotes: () => { calls.push('notes'); },
   };
   return out;
@@ -335,6 +344,117 @@ describe('plan research: a result easy to judge', () => {
     expect(document.querySelectorAll('.plan-research__fact')).toHaveLength(2);
     panel.update(viewOf(act, [run({ state: 'done', running: false, endedAt: 't', result: result() })], { plan: record('archived') }));
     expect(document.querySelector('.plan-research__result')).not.toBeNull();
+  });
+
+  it('asks before filming: exact address and steps, a local notice, an editable address and format, and nothing before Start', async () => {
+    const act = actions();
+    const shot = result({ shotList: { url: 'https://www.pantryapps.example/pricing', steps: [{ action: 'open' }, { action: 'scroll', direction: 'down', pixels: 600 }, { action: 'press', name: 'Pricing' }] } });
+    mount(viewOf(act, [run({ state: 'done', running: false, endedAt: 't', result: shot })]));
+    const buttons = [...document.querySelectorAll<HTMLButtonElement>('.plan-research__filmbtn')];
+    expect(buttons).toHaveLength(1);
+    expect(buttons[0]!.textContent).toBe('Show me how it looks');
+    buttons[0]!.click();
+    expect(act.calls).toEqual([]);
+    expect(text('.plan-research__filmgoes')).toBe('This opens https://www.pantryapps.example/pricing in GC\'s own browser, with no sign-in.');
+    // Escape and Not now close the film confirm without starting anything.
+    document.querySelector<HTMLElement>('.plan-research__filmconfirm')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    expect(document.querySelector('.plan-research__filmconfirm')).toBeNull();
+    expect(act.calls).toEqual([]);
+    expect(document.activeElement?.classList.contains('plan-research__filmbtn')).toBe(true);
+    document.querySelector<HTMLButtonElement>('.plan-research__filmbtn')!.click();
+    pressed('Not now').click();
+    expect(document.querySelector('.plan-research__filmconfirm')).toBeNull();
+    expect(act.calls).toEqual([]);
+    document.querySelector<HTMLButtonElement>('.plan-research__filmbtn')!.click();
+    expect(document.querySelector<HTMLElement>('.plan-research__filmconfirm')).not.toBeNull();
+    expect(document.querySelector<HTMLElement>('.plan-research__fine')?.textContent).toContain('10 MB a picture or clip');
+    expect([...document.querySelectorAll('.plan-research__filmsteps li')].map((item) => item.textContent)).toEqual([
+      'Open the address', 'Scroll down 600 pixels', 'Press the link “Pricing”',
+    ]);
+    const local = document.querySelector<HTMLElement>('.plan-research__filmlocal')!;
+    expect(local.hidden).toBe(true);
+    const input = document.querySelector<HTMLInputElement>('.plan-research__filmaddress')!;
+    expect(input.value).toBe('https://www.pantryapps.example/pricing');
+    input.value = 'http://localhost:3000/x';
+    input.dispatchEvent(new Event('input'));
+    expect(text('.plan-research__filmgoes')).toBe('This opens http://localhost:3000/x in GC\'s own browser, with no sign-in.');
+    expect(local.hidden).toBe(false);
+    expect(local.textContent).toBe('This address is on this computer or your local network.');
+    input.value = 'ftp://example.test/';
+    input.dispatchEvent(new Event('input'));
+    expect(text('.plan-research__filmproblem')).toContain('GC films http and https pages only');
+    expect(pressed('Start').getAttribute('aria-disabled')).toBe('true');
+    input.value = 'http://localhost:3000/x';
+    input.dispatchEvent(new Event('input'));
+    expect(pressed('Start').getAttribute('aria-disabled')).toBeNull();
+    const radios = [...document.querySelectorAll<HTMLInputElement>('.plan-research__filmradio')];
+    expect(radios.map((radio) => radio.value)).toEqual(['stills', 'clip']);
+    radios[1]!.checked = true;
+    radios[1]!.dispatchEvent(new Event('change'));
+    pressed('Start').click();
+    await settle();
+    expect(act.calls).toEqual(['film Q1 http://localhost:3000/x clip']);
+    act.refuse(new PlanClientError('film_busy', 'this plan is filming', 409));
+    await settle();
+    expect(document.querySelector('.plan-research__filmconfirm')).not.toBeNull();
+    expect(text('.plan-research__filmproblem')).toBe('GC is filming for this plan already: stop it, or wait for it to end.');
+    pressed('Start').click();
+    await settle();
+    expect(act.calls.at(-1)).toBe('film Q1 http://localhost:3000/x clip');
+    act.finish();
+    await settle();
+    expect(document.querySelector('.plan-research__filmconfirm')).toBeNull();
+  });
+
+  it('shows a done film with its label, address and the Pictures viewer, and keeps Stop reachable after its result was sorted', async () => {
+    const act = actions();
+    const figure = vi.fn((place: string, refs: readonly string[], label?: string) => {
+      const node = document.createElement('div');
+      node.className = 'stub-figure';
+      node.textContent = `${place}|${refs.join(',')}|${label ?? ''}`;
+      return node;
+    });
+    const done = filmRun({ state: 'done', running: false, endedAt: '2026-12-17T10:00:00.000Z', pictures: ['film-f1-desktop@1', 'film-f1-phone@1'] });
+    const panel = mount(viewOf(act, [run({ state: 'done', running: false, endedAt: 't', result: result() })], { films: [done], figure }));
+    expect(text('.plan-research__filmlabel')).toBe('Filmed from pantryapps.example, 17 Dec 2026');
+    expect(text('.plan-research__filmaddr')).toBe('From https://www.pantryapps.example/pricing');
+    expect(document.querySelector<HTMLAnchorElement>('.plan-research__filmlink')?.href).toBe('https://www.pantryapps.example/pricing');
+    expect(figure).toHaveBeenCalledWith('research-film:F1', ['film-f1-desktop@1', 'film-f1-phone@1'], 'Filmed from pantryapps.example, 17 Dec 2026');
+    expect(document.querySelector('.stub-figure')?.textContent).toBe('research-film:F1|film-f1-desktop@1,film-f1-phone@1|Filmed from pantryapps.example, 17 Dec 2026');
+    // Sorted away while a film still runs: its Stop stays in the stage.
+    const running = filmRun({ id: 'F2', state: 'filming', running: true, pictures: [] });
+    panel.update(viewOf(act, [run({ state: 'done', running: false, endedAt: 't', result: result(), sorted: { how: 'dropped', note: null, at: 't' } })], { films: [running], figure }));
+    await vi.advanceTimersByTimeAsync(RESEARCH_ELSEWHERE_MS);
+    expect(document.querySelector('.plan-research__result')).toBeNull();
+    expect(text('.plan-research__filmchip')).toBe('Filming…');
+    expect(text('.plan-research__filmstop')).toBe('Stop');
+    pressed('Stop').click();
+    await settle();
+    expect(act.calls).toEqual(['stopFilm F2']);
+    act.finish();
+    await settle();
+    expect(text('.plan-research__filmstop')).toBe('Stopping…');
+    expect(pressed('Stopping…').getAttribute('aria-disabled')).toBe('true');
+    panel.update(viewOf(act, [run({ state: 'done', running: false, endedAt: 't', result: result() })], { films: [filmRun({ id: 'F2', state: 'stopped', detail: null, running: false, endedAt: 't', pictures: [] })], figure }));
+    expect(text('.plan-research__filmtrouble')).toContain('Filming stopped when you pressed Stop. Nothing was kept.');
+    pressed('Put away').click();
+    expect(document.querySelector('.plan-research__film')).toBeNull();
+  });
+
+  it('shows a Stop refusal in the panel when filming ended first, and says when film runs cannot be read', async () => {
+    const act = actions();
+    const running = filmRun({ id: 'F1', state: 'filming', running: true, pictures: [] });
+    mount(viewOf(act, [run({ state: 'done', running: false, endedAt: 't', result: result() })], { films: [running], unreadableFilms: 1 }));
+    expect(text('.plan-research__unreadable--films')).toBe("One filming can't be read by this version of Gru Command.");
+    pressed('Stop').click();
+    await settle();
+    expect(act.calls).toEqual(['stopFilm F1']);
+    act.refuse(new PlanClientError('film_ended', 'film F1 is not filming any more', 409));
+    await settle();
+    const status = document.querySelector<HTMLElement>('.plan-research__filmstatus')!;
+    expect(status.textContent).toBe('That filming has ended already.');
+    expect(status.getAttribute('role')).toBe('alert');
+    expect(document.querySelector('.plan-research__filmstop')).not.toBeNull();
   });
 
   it('keeps an unreadable line when a result cannot be read, and holds a write\'s buttons without disabling them', () => {

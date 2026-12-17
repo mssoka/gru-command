@@ -125,6 +125,7 @@ async function fixture() {
       retry: () => { throw new Error('no planner in this test'); },
       sendNotes: () => { throw new Error('no planner in this test'); },
       turnOf: () => ({ state: 'idle', partial: '' }),
+      busy: () => null,
       subscribe: () => () => {},
     },
     helpers: {
@@ -132,6 +133,11 @@ async function fixture() {
       challenge: () => { throw new Error('no challenge in this test'); },
       research: () => { throw new Error('no research in this test'); },
       stop: () => { throw new Error('no challenge in this test'); },
+      archived: () => {},
+    },
+    films: {
+      start: () => { throw new Error('no film in this test'); },
+      stop: () => { throw new Error('no film in this test'); },
       archived: () => {},
     },
     build,

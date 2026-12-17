@@ -100,6 +100,7 @@ export async function handoffFixture(options: { readonly previewTimeoutMs?: numb
       retry: () => { throw new Error('no planner in this test'); },
       sendNotes: () => { throw new Error('no planner in this test'); },
       turnOf: (planId: string) => ({ state: turn.thinking === planId ? 'thinking' : 'idle', partial: '' }),
+      busy: () => turn.busy,
       subscribe: () => () => {},
     },
     build,
@@ -108,6 +109,11 @@ export async function handoffFixture(options: { readonly previewTimeoutMs?: numb
       challenge: () => { throw new Error('no Challenge in this test'); },
       research: () => { throw new Error('no Research in this test'); },
       stop: () => { throw new Error('no helper run in this test'); },
+      archived: () => {},
+    },
+    films: {
+      start: () => { throw new Error('no film in this test'); },
+      stop: () => { throw new Error('no film in this test'); },
       archived: () => {},
     },
   });

@@ -300,12 +300,17 @@ async function served(ledger: LedgerApi): Promise<{
   const plans = createPlanServer({
     config: { auth: { token: TOKEN }, managedRepos: ['pantry-pal'], dataDir: dir },
     ledger,
-    planner: { say: () => { throw new Error('no turns here'); }, sendNotes: () => { throw new Error('no turns here'); }, retry: () => {}, turnOf: () => ({ state: 'idle', partial: '' }), subscribe: () => () => {} },
+    planner: { say: () => { throw new Error('no turns here'); }, sendNotes: () => { throw new Error('no turns here'); }, retry: () => {}, turnOf: () => ({ state: 'idle', partial: '' }), busy: () => null, subscribe: () => () => {} },
     helpers: {
       searchAvailable: false,
       challenge: () => { throw new Error('no helpers here'); },
       research: () => { throw new Error('no helpers here'); },
       stop: () => { throw new Error('no helpers here'); },
+      archived: () => {},
+    },
+    films: {
+      start: () => { throw new Error('no film here'); },
+      stop: () => { throw new Error('no film here'); },
       archived: () => {},
     },
     jobTokens: JOB_TOKENS,
