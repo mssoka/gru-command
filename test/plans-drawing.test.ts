@@ -219,6 +219,19 @@ describe('what GC can tell of how it looks', () => {
     expect(contrastRatio('#ffffff', '#000000')).toBeCloseTo(21, 5);
     expect(Object.keys(DRAWING_PALETTE)).toContain('on-colour');
   });
+
+  it('takes no line for a background, and a round shape for round (review M1)', () => {
+    // A chart's line runs behind its label: the label is on the page.
+    expect(checkDrawing(svg('<line x1="40" y1="600" x2="360" y2="200" stroke="blue" stroke-width="3"/><text x="200" y="300" font-size="16">Sales</text>')).hints).toEqual([]);
+    // Words in the corner of a filled circle's box, outside the circle.
+    expect(checkDrawing(svg('<circle cx="200" cy="200" r="100" fill="ink"/><text x="104" y="112" font-size="14">Kitchen</text>')).hints).toEqual([]);
+    // Inside it they are on it: ink on ink.
+    expect(problemsOf(svg('<circle cx="200" cy="200" r="100" fill="ink"/><text x="170" y="205" font-size="16">Hub</text>')).join()).toMatch(/ink on #22304a reads 1\.0:1/);
+    // A connector drawn over a label does not hide it; a disc drawn over it does.
+    expect(checkDrawing(svg('<text x="100" y="300" font-size="16">Order sent</text><line x1="80" y1="295" x2="300" y2="295" stroke="line" stroke-width="2"/>')).hints).toEqual([]);
+    expect(problemsOf(svg('<text x="100" y="300" font-size="16">Order sent</text><circle cx="140" cy="295" r="12" fill="green"/>')).join()).toMatch(/is partly under line 1 <circle>/);
+    expect(checkDrawing(svg('<text x="100" y="300" font-size="16">Order sent</text><circle cx="260" cy="280" r="40" fill="green"/>')).hints).toEqual([]);
+  });
 });
 
 describe('writing a drawing', () => {

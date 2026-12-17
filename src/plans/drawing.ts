@@ -1087,6 +1087,24 @@ function quoted(text: string): string {
   return `“${shown}”`;
 }
 
+/** Where a shape's fill lies on the row at `y`, left to right: none for a
+ * line (it is only ever a stroke), the chord of a circle or an ellipse (they
+ * are round, not their box), the box for anything else. */
+function fillSpan(shape: Painted, y: number): readonly [number, number] | null {
+  if (shape.element.name === 'line') return null;
+  const { left, right, top, bottom } = shape.box;
+  if (y < top || y > bottom) return null;
+  if (shape.element.name === 'circle' || shape.element.name === 'ellipse') {
+    const rx = (right - left) / 2;
+    const ry = (bottom - top) / 2;
+    const k = ry <= 0 ? 0 : 1 - ((y - (top + bottom) / 2) / ry) ** 2;
+    if (k <= 0) return null;
+    const half = rx * Math.sqrt(k);
+    return [(left + right) / 2 - half, (left + right) / 2 + half];
+  }
+  return [left, right];
+}
+
 function round(value: number): string {
   return String(Math.round(value));
 }
@@ -1145,8 +1163,10 @@ function look(drawing: Drawing, layout: Layout, lineOf: (element: DrawingElement
     // Words a filled shape drawn after them covers: the shape hides them.
     const band = (line.look.size * line.scale) / 4;
     const cover = layout.painted.slice(line.under).find((shape) => shape.look.fill !== 'none' && shape.look.opacity * shape.look.fillOpacity >= 0.9 &&
-      Math.min(shape.box.right, line.box.right) - Math.max(shape.box.left, line.box.left) > 1 &&
-      shape.box.top < line.middleY + band && shape.box.bottom > line.middleY - band);
+      [line.middleY - band, line.middleY, line.middleY + band].some((y) => {
+        const span = fillSpan(shape, y);
+        return span !== null && Math.min(span[1], line.box.right) - Math.max(span[0], line.box.left) > 1;
+      }));
     if (cover !== undefined) {
       problems.add(at, `is partly under ${where(cover.element)}, which is drawn after it and hides it: move the words or the shape, or shorten the words`);
     }
@@ -1163,7 +1183,8 @@ function look(drawing: Drawing, layout: Layout, lineOf: (element: DrawingElement
       for (const shape of layout.painted.slice(0, line.under)) {
         const fill = colourOf(shape.look.fill, theme);
         if (fill === null || shape.look.opacity * shape.look.fillOpacity < 0.9) continue;
-        if (contains(shape.box, line.anchorX, line.middleY)) ground = fill;
+        const span = fillSpan(shape, line.middleY);
+        if (span !== null && line.anchorX >= span[0] && line.anchorX <= span[1]) ground = fill;
       }
       const ratio = contrastRatio(ink, ground);
       const large = line.look.size >= 18 || (line.look.weight === 'bold' && line.look.size >= 14);
