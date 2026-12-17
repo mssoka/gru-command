@@ -48,6 +48,7 @@ import {
   assertLensTransition,
   assertObligationTransition,
   assertRoundTransition,
+  JOB_STATUSES,
   isJobStatus,
   isJobTerminal,
   isLensState,
@@ -350,7 +351,7 @@ import {
   planRepoCreatedOf,
   planRepoFailedOf,
 } from './plans.js';
-import { planBuildCapture, planHeistPartHashes, planVersionIdentities, setUpHeistKey, type PlanBuildSource, type PlanSetUp, type PlanSetUpBefore } from '../plans/build-slice.js';
+import { planBuildCapture, planHeistPartHashes, planIntakeId, planVersionIdentities, setUpHeistKey, type PlanBuildSource, type PlanSetUp, type PlanSetUpBefore } from '../plans/build-slice.js';
 import { conflictPartHeists } from '../plans/build-plan.js';
 import {
   foldPlanConflicts,
@@ -1755,6 +1756,7 @@ export class LedgerApi {
   private readonly loggedHelperEvents = new Set<number>();
   private readonly loggedResearchEvents = new Set<number>();
   private readonly loggedFilmEvents = new Set<number>();
+  private ledgerTextSurfacesCache: readonly { readonly table: string; readonly columns: readonly string[] }[] | null = null;
 
   constructor(db: DatabaseSync, opts: { bus?: EventBus; log?: (level: 'warn', msg: string, fields: Record<string, unknown>) => void } = {}) {
     this.db = db;
@@ -13795,6 +13797,28 @@ export class LedgerApi {
     return rows.map((row) => this.pipelineEntryFromRow(row));
   }
 
+  /** Entries that hold an exclusive scope now, whatever history came
+   * before: an admitting claim, or an admitted entry whose job row exists
+   * and has not reached a terminal status. Both arms are index-driven:
+   * admitting through the state index, admitted through the live-job status
+   * index joined to the admission contract's same entry/job id; finished
+   * admitted history is never scanned or materialised. */
+  listPipelineScopeHolders(): readonly PipelineEntryRecord[] {
+    const live = JOB_STATUSES.filter((status) => !isJobTerminal(status));
+    const rows = this.db.prepare(
+      `SELECT e.* FROM pipeline_entries e
+        WHERE e.state = 'admitting' AND e.exclusive_scopes <> '[]'
+       UNION ALL
+       SELECT e.* FROM jobs j
+         CROSS JOIN pipeline_entries e ON e.id = j.id
+        WHERE j.status IN (${live.map(() => '?').join(', ')})
+          AND e.state = 'admitted' AND e.job_id = j.id AND e.exclusive_scopes <> '[]'`,
+    ).all(...live) as Row[];
+    return rows
+      .map((row) => this.pipelineEntryFromRow(row))
+      .sort((left, right) => left.enqueueSeq - right.enqueueSeq);
+  }
+
   /** Atomic admission claim: waiting|ready without a hold becomes
    * `admitting` with the claim persisted BEFORE any side effect. A
    * non-claimable row returns null (never a silent no-op throw); a
@@ -13856,6 +13880,11 @@ export class LedgerApi {
    * repository — adoption of unrelated work is refused (Perkins r3
    * blocker 1: briefing equality alone is not identity). */
   markPipelineAdmitted(input: { id: string; jobId: string }): PipelineEntryRecord {
+    // The admission contract binds the entry and its job under one id: the
+    // holder lookup joins live jobs to admitted entries by that same id.
+    if (input.id !== input.jobId) {
+      throw new Error(`pipeline admission for "${input.id}" must use the entry id as the job id, got "${input.jobId}" — the pipeline admission contract binds one id to entry and job`);
+    }
     return this.transaction(() => {
       const row = this.getPipelineEntry(input.id);
       if (row === null) throw new RecordNotFound(`pipeline entry "${input.id}" not found`);
@@ -15903,6 +15932,84 @@ export class LedgerApi {
    * phase 3). */
   planExists(id: string): boolean {
     return selectPlan(this.db, id) !== null;
+  }
+
+  /** The managed repository name a plan builds in, or null when none is set
+   * or the plan is absent. The disk lifecycle checks a plan preview folder's
+   * intake context belongs to this plan's repository (#727). */
+  planRepoName(id: string): string | null {
+    const row = this.db.prepare('SELECT repo FROM plans WHERE id = ?').get(id) as Row | undefined;
+    return row === undefined ? null : nstr(row.repo);
+  }
+
+  /** Whether one plan approval is recorded in the ledger, by its
+   * `plan.build-approved` event or its frozen intake approval. */
+  hasPlanBuildApproval(planId: string, approvalId: string): boolean {
+    const event = this.db.prepare(
+      "SELECT 1 FROM events WHERE kind = 'plan.build-approved' AND json_valid(payload) " +
+      "AND json_extract(payload, '$.planId') = ? AND json_extract(payload, '$.approvalId') = ? LIMIT 1",
+    ).get(planId, approvalId);
+    if (event !== undefined) return true;
+    const review = this.db.prepare(
+      "SELECT 1 FROM intake_reviews WHERE intake_id = ? AND status = 'approved' AND json_valid(record) " +
+      "AND json_extract(record, '$.requestId') = ? LIMIT 1",
+    ).get(planIntakeId(planId, approvalId), approvalId);
+    return review !== undefined;
+  }
+
+  /** Every table's free-text columns, discovered from the live schema so a
+   * new record surface is checked without a hardcoded list. */
+  private ledgerTextSurfaces(): readonly { readonly table: string; readonly columns: readonly string[] }[] {
+    if (this.ledgerTextSurfacesCache !== null) return this.ledgerTextSurfacesCache;
+    const tables = this.db.prepare(
+      "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name",
+    ).all() as { readonly name: string }[];
+    const surfaces: { readonly table: string; readonly columns: readonly string[] }[] = [];
+    for (const { name } of tables) {
+      const quoted = `"${name.replace(/"/gu, '""')}"`;
+      const columns = this.db.prepare(`PRAGMA table_info(${quoted})`).all() as { readonly name: string; readonly type: string }[];
+      const text = columns
+        .filter((column) => /CHAR|CLOB|TEXT/iu.test(column.type) || column.type === '')
+        .map((column) => column.name);
+      if (text.length > 0) surfaces.push({ table: name, columns: text });
+    }
+    this.ledgerTextSurfacesCache = surfaces;
+    return surfaces;
+  }
+
+  /** Whether any durable ledger record mentions one of these exact strings:
+   * a preview folder's paths or file hashes. Scans every free-text column of
+   * every ledger table, including the JSON-escaped spelling of each string.
+   * The disk lifecycle checks this before reclaiming a plan preview request
+   * folder (#727). */
+  ledgerMentions(needles: readonly string[]): boolean {
+    const unique = new Set<string>();
+    for (const needle of needles) {
+      if (needle.length === 0) continue;
+      unique.add(needle);
+      const escaped = JSON.stringify(needle).slice(1, -1);
+      if (escaped !== needle) unique.add(escaped);
+    }
+    if (unique.size === 0) return false;
+    const all = [...unique];
+    for (const { table, columns } of this.ledgerTextSurfaces()) {
+      const quotedTable = `"${table.replace(/"/gu, '""')}"`;
+      const quotedColumns = columns.map((column) => `"${column.replace(/"/gu, '""')}"`);
+      const chunk = Math.max(1, Math.floor(900 / quotedColumns.length));
+      for (let start = 0; start < all.length; start += chunk) {
+        const part = all.slice(start, start + chunk);
+        const clauses: string[] = [];
+        const params: string[] = [];
+        for (const column of quotedColumns) {
+          for (const needle of part) {
+            clauses.push(`instr(${column}, ?) > 0`);
+            params.push(needle);
+          }
+        }
+        if (this.db.prepare(`SELECT 1 FROM ${quotedTable} WHERE ${clauses.join(' OR ')} LIMIT 1`).get(...params) !== undefined) return true;
+      }
+    }
+    return false;
   }
 
   /** The newest approvals of a plan's build, at most `limit`, oldest first. */

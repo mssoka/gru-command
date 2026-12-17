@@ -1840,8 +1840,10 @@ outside `data_dir` still counts as GC's.
 default) GC releases a finished job's lane itself, about ten minutes after the
 job ends, whether or not the disk is over its budget. A check (at start, every
 five minutes and after each lane is created) that finds GC under its budget and
-every watched disk at or above the floor runs step 1 below and nothing else:
-the same release, under the same conditions, but the longest finished first. At
+every watched disk at or above the floor first reclaims the settled plan
+preview folders (step 1 below) and then runs the release step below and
+nothing else: the same release, under the same conditions, but the longest
+finished first. At
 most three releases run a pass, and while more could be released the next pass
 comes 15 seconds later. Only the lanes it releases are sized. It posts no card
 and no row, and changes nothing of the budget's or the floor's. Its steps and
@@ -1865,7 +1867,17 @@ once its usage is at most 90% of the budget (27 GB of 30) and the disks are at
 or above the floor. The next reclaim starts only once GC is over the budget
 again, so a lane made right after a reclaim does not start another.
 
-1. **Release the lanes of finished jobs** (merged, done or binned) that have
+1. **Delete settled plan preview folders** (#727): a Plan room approval
+   press writes its preview under intake's operational store; once its
+   approval is recorded or the press is refused (a `.refused` marker beside
+   the folder), and only while the real, unsymlinked intake tree and the
+   plan's repository ownership match and no ledger record in any free-text
+   column mentions the folder's path, any of its file path forms or an exact
+   file hash, the folder and marker go; a stale marker with no folder is
+   cleaned too. An in-flight press, including a timed-out preview whose work
+   has not settled, is guarded in memory and never reclaimed. The ledger
+   keeps the approval, its hand-overs and briefings whole.
+2. **Release the lanes of finished jobs** (merged, done or binned) that have
    settled, largest first. This is the existing release of
    [§3](#3-preserve-first-ordered-sweep-18c), unattended as the autopilot's
    (`requireReleaseProofs`), which saves the lane's work before removing it. A
@@ -1896,14 +1908,14 @@ again, so a lane made right after a reclaim does not start another.
    until its job has news (a turn, a delivery, a verification, a restore) or an
    hour has passed. A pass runs at most three releases (each makes synchronous
    git calls); the rest follow in a pass 15 seconds later.
-2. **Delete the review folders of finished jobs**, without
+3. **Delete the review folders of finished jobs**, without
    [§7](#7-expiry-moved-repositories-and-reset-427)'s 14-day wait, keeping what
    expiry keeps (an open job's folders, a round or job the ledger does not
    know, each round's `consolidated.json`). A job with a review round pending
    or live keeps its folders, and a round folder holding nothing but its
    `consolidated.json` is not listed again. The folders are listed once per
    pass, and a step deletes exactly the folders it names, each checked again.
-3. **Slim idle lanes**, oldest idle first: any job or writer-child lane whose
+4. **Slim idle lanes**, oldest idle first: any job or writer-child lane whose
    job is not `working` (or `dispatched`), with no minion turn holding or
    waiting for a worker slot, no verification, no provider wait, no live
    directive, re-brief or revision and no unfinished child worker, and whose
@@ -1914,7 +1926,8 @@ again, so a lane made right after a reclaim does not start another.
    declines is skipped.
 
 Each step is recorded as `disk.reclaim-step { step, lane? | rounds and
-fallback_gates, job_id, outcome, freed_bytes, reason, trigger }`, and each pass
+fallback_gates | plan_id, intake_id, request_id, job_id, outcome, freed_bytes,
+reason, trigger }`, and each pass
 that ran a step as `disk.reclaim-pass` (with how many releases it left for the
 next). A skip is recorded once per kind of reason: the pids a live-process skip
 names, however many, and every other number are left out, so a watcher that
@@ -1930,7 +1943,10 @@ is a switch of its own). Over the budget or under the floor, it
 posts one FOR YOU card
 (kind `disk.reclaim-proposal`, a typed owner decision) listing exactly the steps
 it would take, each with the space it would free, stopping the list once the
-estimates reach 90% of the budget and the floor. The card lists at most three
+estimates reach 90% of the budget and the floor. A proposed preview step
+records its plan, intake and request identity (not the folder path), and
+Accept revalidates its real intake tree, ownership and ledger mentions before
+removing it. The card lists at most three
 releases, and no slim that `slim()` would refuse for good: a lane with no
 bootstrap record, one whose restore came back incomplete, or a reclaim folder
 a `[[link]]` or `[[copy]]` destination lies under. The list is recorded first

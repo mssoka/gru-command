@@ -1699,12 +1699,13 @@ key.
 
 - **`disk_budget_gb = 30`** (default). Say GC uses 34 GB under `data_dir`: three
   lanes of merged jobs, five idle lanes and their review folders. At its next
-  check (every five minutes, and after each lane is created) GC releases the
-  merged jobs' lanes once they have settled (their work is saved first),
-  deletes those jobs' review folders, then slims idle lanes, oldest idle first.
-  It stops once it uses at most 27 GB (90% of the budget), and starts again
-  only over 30 GB. Each step is recorded. The budget never stops or refuses a
-  heist.
+  check (every five minutes, and after each lane is created) GC removes the
+  settled plan preview folders (recorded approvals or refused presses whose
+  files no ledger record mentions), releases the merged jobs' lanes once they
+  have settled (their work is saved first), deletes those jobs' review folders,
+  then slims idle lanes, oldest idle first. It stops once it uses at most 27 GB
+  (90% of the budget), and starts again only over 30 GB. Each step is recorded.
+  The budget never stops or refuses a heist.
 - **`min_free_disk_gb = 10`** (default). Say the disk lanes are created on (or
   `data_dir`'s) has 6 GB free. A new job lane, or a writer child's lane, waits
   in a queue, and its note says "queued: 6.0 GB free is below the 10 GB floor
@@ -1714,7 +1715,8 @@ key.
   once, and once the disk has 10 GB free the lanes are created one at a time.
   Review lanes never wait. A floor at or above the disk's size could never be
   met: GC treats it as off and tells Gru.
-- **`reclaim_mode = "automatic"`** (default) frees the space on its own, and
+- **`reclaim_mode = "automatic"`** (default) frees the space on its own,
+  removes settled plan preview folders even under budget, and
   releases a finished job's lane itself, about ten minutes after the job ends,
   whether or not the disk is over its budget. Say job 12 is merged at 10:00 and
   GC uses 8 GB of its 30: at a check from 10:10 on, GC saves what the lane

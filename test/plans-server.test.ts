@@ -1049,6 +1049,7 @@ describe('plan routes', () => {
       '    repoPath: live.repoPath,',
       '    busy: () => plannerBusy(),',
       "    notify: (row) => { notifications.post({ id: row.id, kind: 'plan-build-approved', routing: 'fyi', severity: 'info', title: row.title }); },",
+      '    log: (level, msg, fields) => logger.log(level, msg, fields),',
       '    newRepo,',
       // Two comment lines, taken out, leave their indentation.
       '    ',

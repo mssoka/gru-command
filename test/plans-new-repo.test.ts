@@ -72,7 +72,10 @@ const unused = (): never => { throw new Error('not used by the build view'); };
 function viewOf(ledger: LedgerApi, planId: string) {
   return createBuildHandoff({
     ledger,
-    intake: { previewPlan: unused, workflow: () => ({ id: 'w', sha256: 'f'.repeat(64) } as never) },
+    intake: {
+      previewPlan: unused, workflow: () => ({ id: 'w', sha256: 'f'.repeat(64) } as never),
+      previewRequestFolder: unused, holdPreview: unused, markPreviewRefused: unused,
+    },
     approval: { preparePlan: unused, commitPlan: unused },
     pipeline: { entry: unused, cancel: unused, assess: unused, atomically: unused },
     repoPath: () => null,

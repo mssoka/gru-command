@@ -166,6 +166,13 @@ export interface NotificationDecisionOptionView {
   readonly consequence: string;
 }
 
+/** Optional https-only provider link on a question card (#691), shown as the
+ * same OPEN PR ↗ action the ready row uses; the label names it plainly. */
+export interface NotificationDecisionLinkView {
+  readonly url: string;
+  readonly label: string;
+}
+
 /** Typed owner-decision metadata (owner release 2026-10-11). The browser
  * renders these as data — it never derives questions, options or actions
  * from notification prose, and it never invents an action. */
@@ -179,6 +186,8 @@ export interface NotificationDecisionView {
   /** What happens if the owner does nothing (absent on pre-upgrade rows; a
    * card with no line invents none). */
   readonly ifNothing?: string | null;
+  /** Optional https-only provider link (#691); absent on pre-upgrade rows. */
+  readonly link?: NotificationDecisionLinkView | null;
   readonly reservedClass: string;
   readonly whyNotDelegable: string;
   readonly options: readonly NotificationDecisionOptionView[];
@@ -193,6 +202,7 @@ export function isNotificationDecisionView(value: unknown): value is Notificatio
     (value.recommendation === null || typeof value.recommendation === 'string') &&
     (value.recommendedOption === undefined || value.recommendedOption === null || typeof value.recommendedOption === 'string') &&
     (value.ifNothing === undefined || value.ifNothing === null || typeof value.ifNothing === 'string') &&
+    (value.link === undefined || value.link === null || isNotificationDecisionLinkView(value.link)) &&
     typeof value.reservedClass === 'string' &&
     typeof value.whyNotDelegable === 'string' &&
     typeof value.discussion === 'boolean' &&
@@ -1518,6 +1528,40 @@ function isNullableIso(value: unknown): value is string | null {
 
 function isSafeCountOrNull(value: unknown): value is number | null {
   return value === null || (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0);
+}
+
+/** Mirror of the server's decision-link URL guard: no ASCII controls or
+ * whitespace, and the shared https/no-credentials/no-alternate-port rule. */
+function isDecisionLinkUrl(value: unknown): value is string {
+  if (typeof value !== 'string') return false;
+  for (const char of value) {
+    const code = char.codePointAt(0) ?? 0;
+    if (code <= 0x20 || (code >= 0x7f && code <= 0x9f) || /\s/u.test(char)) return false;
+  }
+  return isHttpsUrlOrNull(value) === true;
+}
+
+/** Mirror of the server's short plain link label: one line, bounded, with
+ * visible characters and no controls, format/invisible characters, bidi
+ * controls or drawn-as-nothing code points. */
+function isDecisionLinkLabel(value: unknown): value is string {
+  if (typeof value !== 'string') return false;
+  const trimmed = value.trim();
+  if (trimmed === '' || trimmed.length > 120) return false;
+  if (!hasVisibleCharacters(trimmed)) return false;
+  for (const char of value) {
+    const code = char.codePointAt(0) ?? 0;
+    if (code <= 0x1f || (code >= 0x7f && code <= 0x9f)) return false;
+    if (code === 0x2028 || code === 0x2029) return false;
+    if ((code >= 0x202a && code <= 0x202e) || (code >= 0x2066 && code <= 0x2069)) return false;
+    if (/\p{Cf}/u.test(char)) return false;
+    if (/[\u034f\u115f\u1160\u2800\u3164\uffa0]/u.test(char)) return false;
+  }
+  return true;
+}
+
+function isNotificationDecisionLinkView(value: unknown): value is NotificationDecisionLinkView {
+  return isRecord(value) && isDecisionLinkUrl(value.url) && isDecisionLinkLabel(value.label);
 }
 
 /** hrefs are https-or-nothing (the same fail-closed rule as ownerPrs). */

@@ -76,14 +76,28 @@ function planEvents(h: Fixture): number {
   return h.ledger.listEvents({ limit: 1000 }).filter((event) => event.kind === 'plan.build-approved').length;
 }
 /** The queue as `approvals` earlier approvals leave it: three heists each,
- * one waiting on the next, replaced and cancelled since. */
+ * two admitted and finished with recorded jobs (admitted history), one
+ * replaced and cancelled since. */
 function history(h: Fixture, approvals: number): void {
   for (let index = 0; index < approvals; index += 1) {
     const ids = ['a', 'b', 'c'].map((part) => `old-${index}-${part}`);
     ids.forEach((id, at) => {
-      h.ledger.enqueuePipelineEntry({ id, repoPath: h.repoPath, title: `Earlier heist ${id}`, briefing: 'Work an earlier approval queued.', prerequisites: at === 0 ? [] : [{ id: ids[at - 1]!, milestone: 'merged' }] });
+      h.ledger.enqueuePipelineEntry({
+        id, repoPath: h.repoPath, title: `Earlier heist ${id}`, briefing: 'Work an earlier approval queued.',
+        prerequisites: at === 0 ? [] : [{ id: ids[at - 1]!, milestone: 'merged' }],
+        exclusiveScopes: ['history-scope'],
+      });
     });
-    for (const id of ids) h.ledger.cancelPipelineEntry({ id, reason: 'replaced by a newer approval' });
+    for (const id of [ids[0]!, ids[1]!]) {
+      const entry = h.ledger.getPipelineEntry(id)!;
+      h.ledger.claimPipelineEntry({ id, holder: 'history' });
+      h.ledger.addJob({ id, repo: REPO, title: entry.title, briefing: entry.briefing });
+      h.ledger.appendCustomEvent({ kind: 'job.minion-spawned', jobId: id, payload: {} });
+      h.ledger.markPipelineAdmitted({ id, jobId: id });
+      h.ledger.setJobStatus(id, 'working');
+      h.ledger.setJobStatus(id, 'done');
+    }
+    h.ledger.cancelPipelineEntry({ id: ids[2]!, reason: 'replaced by a newer approval' });
   }
 }
 /** The rows SQLite hands the ledger while `counting` is on, and those of
@@ -526,18 +540,18 @@ describe('the owner approves the build, and intake and the pipeline take it', ()
     expect(h.ledger.listPipelineEntries().map((entry) => entry.title)).toContain(BLUEPRINT_FILE_TITLE);
   });
 
-  it('reads as much in a press, and in its write, after 500 approvals as after 5: the queue they leave is not read again (#721)', async () => {
+  it('reads as much in a press, its write and the pass after it, after 500 approvals as after 5: the queue they leave is not read again (#721, #727)', async () => {
     const cost = async (approvals: number): Promise<{ readonly press: number; readonly write: number }> => {
       const h = await fixture();
       history(h, approvals);
       await h.pipeline.whenIdle();
       const planId = h.agreedPlan();
       const count = rowsRead(h);
-      // The pass the write asks for, which reads the whole queue, is not
-      // part of the press: it runs after it.
-      vi.spyOn(h.pipeline, 'schedule').mockImplementation(() => {});
+      // The pass the write asks for weighs only live work and its scope
+      // holders now (#727), so it is counted with the press and write.
       count.counting = true;
       expect((await h.approve(planId, ALL)).status).toBe(200);
+      await h.pipeline.whenIdle();
       count.counting = false;
       expect(h.ledger.listPipelineEntries()).toHaveLength(approvals * 3 + 6);
       return { press: count.total, write: count.inWrite };

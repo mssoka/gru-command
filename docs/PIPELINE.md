@@ -369,16 +369,28 @@ dispatched directly holds none.
 The service reconsiders the queue when something that can change eligibility
 happens: an enqueue, a cleared hold, a Nefario verdict or push-back, any job
 transition, a resident worker slot freeing up or being taken, and once at
-boot. There is no polling timer. In that pass it takes the first eligible entry
-in the order above and admits it only when the shared resident worker budget
-has a free slot and no older resident admission is queued ahead of it. The budget stays the one capacity
+boot. There is no polling timer. A pass reads only what its decisions depend
+on: the live entries (`waiting`, `ready`, `admitting`), whatever their
+prerequisites reach by id — stopping at a terminal prerequisite entry, which
+is weighed only as a row — and the entries holding an exclusive scope now (an
+admitting claim, or an admitted entry whose job is not terminal). Admitting
+holders come through the state index; admitted holders come through the live
+job-status index joined to the entry's own id, so finished admitted history is
+never scanned, materialised or sorted. Finished queue history cannot change a
+wait reason, an admission or a holder name, so the pass does not read it; its
+cost follows the work in flight, not the approvals of the past. In that pass
+it takes the first eligible entry in the order above and admits it only when
+the shared resident worker budget has a free slot and no older resident
+admission is queued ahead of it. The budget stays the one capacity
 authority; the pipeline keeps no counter of its own. When eligible work waits
 on a full budget, the pipeline registers its demand with the budget so the
 budget's own idle-minion reclaim can serve it.
 
 Admission writes the claim (`admitting`) before it dispatches, dispatches the
 entry through the existing dispatch service with the entry id as the job id,
-then marks the entry `admitted`. A failed dispatch never duplicates work:
+then marks the entry `admitted`. The ledger refuses an admission that binds a
+different job id: entry and job share one id, so the holder lookup never
+misses a live admitted holder. A failed dispatch never duplicates work:
 
 - a dispatch that fails before any job exists (for example one refused for an
   uppercase `id`) puts the entry back to `waiting` with the failure noted, and one retry pass is armed 5 seconds later (the next

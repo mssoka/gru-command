@@ -78,6 +78,7 @@ export async function handoffFixture(options: { readonly previewTimeoutMs?: numb
   const feed = (): readonly { id: string; title: string }[] =>
     ledger.listNotifications({}).filter((row) => row.kind === 'plan-build-approved').map((row) => ({ id: row.id, title: row.title }));
   const failures = { feed: false };
+  const logs: { readonly level: string; readonly msg: string; readonly fields: Record<string, unknown> | undefined }[] = [];
   // GC's managed repositories, as a config reload may change them.
   const repos = { pathOf: (name: string): string | null => managedRepoPathByName(workspace, [REPO], name) };
   const build = createBuildHandoff({
@@ -89,6 +90,7 @@ export async function handoffFixture(options: { readonly previewTimeoutMs?: numb
       notifications.post({ id: row.id, kind: 'plan-build-approved', routing: 'fyi', severity: 'info', title: row.title });
     },
     previewTimeoutMs: options.previewTimeoutMs ?? 30_000,
+    log: (level, msg, fields) => { logs.push({ level, msg, fields }); },
   });
   const plans = createPlanServer({
     config: { auth: { token: TOKEN }, managedRepos: [REPO], dataDir },
@@ -158,7 +160,7 @@ export async function handoffFixture(options: { readonly previewTimeoutMs?: numb
     const view = await buildView(planId);
     return call('POST', `/api/plans/${planId}/build/approve`, { surface: 'plan-room', revision: view.revision, sha256: view.sha256, selected, blueprintFile: true, ...overrides }, auth);
   };
-  return { root, repoPath, db, bus, ledger, pipeline, room, intake, approval, dispatch, turn, repos, get feed() { return feed(); }, failures, build, call, agreedPlan, buildView, approve };
+  return { root, repoPath, db, bus, ledger, pipeline, room, intake, approval, dispatch, turn, repos, logs, get feed() { return feed(); }, failures, build, call, agreedPlan, buildView, approve };
 }
 
 

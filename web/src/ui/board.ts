@@ -106,6 +106,7 @@ import {
   ownerRows,
   ownerWindow,
   recommendedOptionId,
+  safeOwnerLinkUrl,
   safePrUrl,
   PLAN_BUILD_ROW_CONSEQUENCE,
   PLAN_CONFLICT_ROW_CONSEQUENCE,
@@ -3956,11 +3957,19 @@ export class BoardView {
         const ifNothing = this.decisionIfNothing(decision);
         if (ifNothing !== null) notes.append(ifNothing);
         story.append(notes);
-        body.append(story, this.decisionBlock(item, decision, submission, bandVisible, true, true));
+        body.append(story, this.decisionBlock(item, decision, submission, bandVisible, true, true, !decided));
         if (decided) {
           // Answered: the recorded choice leads, and the ask itself folds
           // under a recap — the ball is with Gru now, the record stays.
           card.append(decidedLine(decision));
+          // The provider link stays on the answered card face (not hidden
+          // inside the folded recap) until follow-through resolves it.
+          const answeredLink = this.decisionLink(item, decision, bandVisible);
+          if (answeredLink !== null) {
+            const action = el('div', 'board-notification__decided-action');
+            action.append(answeredLink);
+            card.append(action);
+          }
           const recap = document.createElement('details');
           recap.className = 'board-notification__recap';
           recap.open = this.openNotificationRecaps.has(item.id);
@@ -4118,6 +4127,33 @@ export class BoardView {
     return details;
   }
 
+  /** The optional question-card link (#691): the same OPEN PR ↗ action the
+   * ready row uses, external and https-only (credentials and alternate
+   * ports fail closed too). The link opens the provider page and records
+   * nothing — a link click is never a merge. It is kept on an answered card
+   * until its follow-through resolves. */
+  private decisionLink(
+    item: NotificationView,
+    decision: NotificationDecisionView,
+    bandVisible: boolean,
+  ): HTMLAnchorElement | null {
+    const link = decision.link ?? null;
+    if (link === null || item.resolvedAt !== null) return null;
+    const href = safeOwnerLinkUrl(link.url);
+    if (href === null) return null;
+    const anchor = el('a', 'board-owner__open board-notification__open', 'OPEN PR ↗');
+    anchor.href = href;
+    anchor.target = '_blank';
+    anchor.rel = 'noopener noreferrer';
+    anchor.title = link.label;
+    // Keep the visible action text in the accessible name (WCAG 2.5.3
+    // label-in-name / voice control); the label names the destination.
+    anchor.setAttribute('aria-label', `OPEN PR ↗ — ${link.label}`);
+    anchor.dataset.focusKey = `notif:${item.id}:link`;
+    if (bandVisible) anchor.dataset.ownerFocusKey = `notif:${item.id}:link`;
+    return anchor;
+  }
+
   /** The typed decision block: the question, Gru's recommendation, why it
    * cannot be delegated, and the concrete options with consequences. Every
    * option RECORDS the owner's choice; nothing here executes a fix. */
@@ -4128,10 +4164,20 @@ export class BoardView {
     bandVisible: boolean,
     allowOptions: boolean,
     split: boolean,
+    withLink = true,
   ): HTMLElement {
     const block = el('section', 'board-notification__decision');
     if (split) block.append(el('div', 'board-notification__kicker lbl', 'Your call'));
-    block.append(el('div', 'board-notification__question', decision.question));
+    const question = el('div', 'board-notification__question', decision.question);
+    const openLink = withLink ? this.decisionLink(item, decision, bandVisible) : null;
+    if (openLink !== null) {
+      const questionRow = el('div', 'board-notification__question-row');
+      questionRow.append(question, openLink);
+      block.append(questionRow);
+    } else {
+      // No link = the question's original DOM, unwrapped.
+      block.append(question);
+    }
     if (decision.recommendation !== null) {
       // A producer with no preference states that form explicitly; it is not
       // dressed up as a recommendation (#570).

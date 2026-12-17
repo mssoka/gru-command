@@ -11,7 +11,7 @@
  * kind badge, the recap and the pill state is the fail-before oracle here.
  */
 
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BoardSnapshot, NotificationDecisionView, NotificationView, OwnerPrView } from '../lib/board-protocol.js';
 import { BoardView } from './board.js';
 
@@ -174,6 +174,96 @@ describe('owner look — the headline strip and the split body', () => {
     ]);
     // The evidence still sits behind Details, after the body.
     expect(card.querySelector(':scope > .board-notification__details')).not.toBeNull();
+  });
+
+  it('a question card link is the same OPEN PR action beside the question and works on a card with no job', () => {
+    const link = { url: 'https://github.com/example/demo/pull/601', label: 'Open the staging promotion pull request' };
+    const client = {
+      ackNotification: vi.fn(),
+      decideNotification: vi.fn(),
+      dispositionNotification: vi.fn(),
+      markNotificationShown: vi.fn(() => Promise.resolve()),
+      markNotificationPanelShown: vi.fn(() => Promise.resolve()),
+    };
+    const view = new BoardView(() => {});
+    view.bindClient(client as unknown as import('../lib/board-client.js').BoardClient);
+    view.render(snapshot([
+      notification({ id: 'merge-ask', decision: decision({ reservedClass: 'merge', link }) }),
+    ]));
+    // No job, no ownerPrs row: the card alone carries the action.
+    expect(document.querySelectorAll('.board-owner__row--pr')).toHaveLength(0);
+    const card = cardOf('merge-ask');
+    const row = card.querySelector('.board-notification__question-row')!;
+    const anchor = row.querySelector<HTMLAnchorElement>('a.board-notification__open')!;
+    expect(anchor.classList.contains('board-owner__open')).toBe(true);
+    expect(anchor.textContent).toBe('OPEN PR ↗');
+    expect(anchor.getAttribute('href')).toBe(link.url);
+    expect(anchor.target).toBe('_blank');
+    expect(anchor.rel).toBe('noopener noreferrer');
+    expect(anchor.title).toBe(link.label);
+    expect(anchor.getAttribute('aria-label')).toBe(`OPEN PR ↗ — ${link.label}`);
+    expect(anchor.getAttribute('aria-label')?.startsWith(anchor.textContent ?? '')).toBe(true);
+    // Clicking the provider page records nothing: no decision, ack or disposition.
+    anchor.addEventListener('click', (event) => event.preventDefault());
+    anchor.click();
+    expect(client.ackNotification).not.toHaveBeenCalled();
+    expect(client.decideNotification).not.toHaveBeenCalled();
+    expect(client.dispositionNotification).not.toHaveBeenCalled();
+    // The bell shows the same card with the same link.
+    (document.getElementById('notification-bell') as HTMLButtonElement).click();
+    const panelLink = cardOf('merge-ask', document.getElementById('notification-list')!).querySelector<HTMLAnchorElement>('a.board-notification__open');
+    expect(panelLink?.getAttribute('href')).toBe(link.url);
+    expect(panelLink?.textContent).toBe('OPEN PR ↗');
+  });
+
+  it('a question card without a link keeps the plain question DOM and renders no OPEN PR action', () => {
+    const view = new BoardView(() => {});
+    view.render(snapshot([notification({ id: 'plain-ask', decision: decision({ reservedClass: 'merge' }) })]));
+    const card = cardOf('plain-ask');
+    expect(card.querySelector('a.board-notification__open')).toBeNull();
+    expect(card.querySelector('.board-notification__question-row')).toBeNull();
+    const question = card.querySelector('.board-notification__question')!;
+    expect(question.parentElement?.classList.contains('board-notification__decision')).toBe(true);
+  });
+
+  it('an answered card keeps the provider link on its face until follow-through resolves', () => {
+    const link = { url: 'https://github.com/example/demo/pull/601', label: 'Open the staging promotion pull request' };
+    const view = new BoardView(() => {});
+    const answered = notification({
+      id: 'answered-merge',
+      decision: decision({ reservedClass: 'merge', link }),
+      decidedAt: '2026-11-20T17:09:00.000Z',
+      decidedOption: 'finish',
+    });
+    view.render(snapshot([answered]));
+    const card = cardOf('answered-merge');
+    const faceLink = card.querySelector<HTMLAnchorElement>(':scope > .board-notification__decided-action a.board-notification__open');
+    expect(faceLink?.getAttribute('href')).toBe(link.url);
+    expect(faceLink?.textContent).toBe('OPEN PR ↗');
+    // The folded recap holds the ask, not a hidden copy of the action.
+    expect(card.querySelector('.board-notification__recap a.board-notification__open')).toBeNull();
+    // Follow-through resolved: the link leaves with the live ask.
+    view.render(snapshot([{ ...answered, resolvedAt: '2026-11-20T17:30:00.000Z', resolvedBy: 'gru' }]));
+    (document.getElementById('notification-bell') as HTMLButtonElement).click();
+    expect(
+      document.getElementById('notification-list')!.querySelector('[data-notification-id="answered-merge"] a.board-notification__open'),
+    ).toBeNull();
+  });
+
+  it('an unsafe question card link renders no link at all', () => {
+    const view = new BoardView(() => {});
+    const unsafe = [
+      { url: 'http://github.com/example/demo/pull/7', label: 'Open the pull request' },
+      { url: 'https://user:pass@github.com/example/demo/pull/7', label: 'Open the pull request' },
+      { url: 'https://github.com:8443/example/demo/pull/7', label: 'Open the pull request' },
+      { url: 'https://github.com/example/demo/pull/7\n', label: 'Open the pull request' },
+    ];
+    for (const [index, link] of unsafe.entries()) {
+      view.render(snapshot([
+        notification({ id: `unsafe-${index}`, decision: decision({ reservedClass: 'merge', link }) }),
+      ]));
+      expect(cardOf(`unsafe-${index}`).querySelector('a.board-notification__open'), JSON.stringify(link)).toBeNull();
+    }
   });
 
   it('a producer with no preference speaks in the bubble without the "Gru recommends" label', () => {

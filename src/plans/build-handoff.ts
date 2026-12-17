@@ -6,6 +6,7 @@ import { canonical, digest, IntakeError, type FrozenIntakeEntry, type Proposal, 
 import type { PipelineService } from '../dispatch/pipeline.js';
 import type { LedgerApi } from '../ledger/api.js';
 import type { PipelineEntryRecord } from '../ledger/pipeline.js';
+import type { LogLevel } from '../logger.js';
 import { conflictLeftAsIs, PlanError, type PlanBuildApproval, type PlanHandOver, type PlanView, type PlanViewQuestion } from '../ledger/plans.js';
 import type { BlueprintDocument, BuildPlan } from './blueprint-doc.js';
 import { takeOutHeistId, takenOutKey, type BuildApproved, type BuildDropped, type BuildHeistChange, type BuildHeistView, type BuildLimit, type BuildView, type HandedOver, type NewRepositoryView, type RepoCreating } from './build-status-types.js';
@@ -121,7 +122,7 @@ export interface BuildHandoffOptions {
     | 'getPlanView' | 'getPlanBlueprint' | 'planBuildSource' | 'recordPlanBuildApproval' | 'listPlanBuildApprovals' | 'planBuildState' | 'recordPlanNotice'
     | 'listApprovedIntakeReviews' | 'getJob' | 'planConflictHeld' | 'heldPlanConflictKey' | 'planConflictRaisers' | 'addJobAmendment' | 'effectiveContract' | 'recordPlanBuildAmended'
     | 'recordPlanRepoCreated' | 'recordPlanRepoFailed' | 'latestPlanRepoFailure' | 'planRepoCreation'>;
-  readonly intake: Pick<IntakeService, 'previewPlan' | 'workflow'>;
+  readonly intake: Pick<IntakeService, 'previewPlan' | 'workflow' | 'previewRequestFolder' | 'holdPreview' | 'markPreviewRefused'>;
   readonly approval: Pick<IntakeApprovalService, 'preparePlan' | 'commitPlan'>;
   readonly pipeline: Pick<PipelineService, 'entry' | 'cancel' | 'assess' | 'atomically'>;
   /** The path of a managed repository, by its name; null when the name is
@@ -142,6 +143,9 @@ export interface BuildHandoffOptions {
   /** How long intake's preview of an approval may take; 60 s when absent. */
   readonly previewTimeoutMs?: number;
   readonly now?: () => Date;
+  /** Where preview marker failures are reported without masking the press's
+   * own refusal. */
+  readonly log?: (level: LogLevel, msg: string, fields?: Record<string, unknown>) => void;
 }
 
 export type {
@@ -398,6 +402,7 @@ function overtaken(planName: string): BuildHandoffError {
 export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
   const { ledger } = options;
   const now = options.now ?? (() => new Date());
+  const log = options.log ?? (() => {});
   /** One approval of a plan at a time. */
   const queues = new Map<string, Promise<unknown>>();
   /** The repositories GC is creating now, by plan. */
@@ -975,16 +980,37 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
 
 
     // Read, render and measure first: intake's preview, its records of the
-    // approval with every briefing, and what the plan keeps of each.
+    // approval with every briefing, and what the plan keeps of each. The
+    // folder stays guarded while the press runs; a refusal marks it so the
+    // disk lifecycle reclaims it later (#727).
     let records: PlanApprovalRecords | null = null;
     let added: readonly PlanHandOver[] = [];
+    let previewFolder: string | null = null;
+    let releasePreview: (() => void) | null = null;
+    let pendingPreview: Promise<unknown> | null = null;
+    const markPreviewRefusedQuietly = (folder: string): void => {
+      try {
+        const marked = options.intake.markPreviewRefused(folder);
+        if (!marked) log('warn', 'preview refusal marker not written: no preview request namespace exists', { plan_id: planId, approval_id: approvalId });
+      } catch (error) {
+        log('error', 'preview refusal marker could not be written; the original refusal stands', {
+          plan_id: planId, approval_id: approvalId, error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    };
+    try {
     if (queueSelection.length > 0) {
       await breathe();
       const intakeId = planIntakeId(planId, approvalId);
       const capture = planBuildCapture(source);
+      previewFolder = options.intake.previewRequestFolder(repo.path, intakeId, approvalId);
+      releasePreview = options.intake.holdPreview(previewFolder);
       let proposal: Awaited<ReturnType<IntakeService['previewPlan']>>;
+      const work = options.intake.previewPlan({ repoPath: repo.path, intakeId, requestId: approvalId, source: { kind: 'plan', planId, revision: latest }, plan: planBuildIntakePlan(source, capture, limitContext(planId, state, build).takeOuts) });
+      pendingPreview = work;
       try {
-        proposal = await within(options.intake.previewPlan({ repoPath: repo.path, intakeId, requestId: approvalId, source: { kind: 'plan', planId, revision: latest }, plan: planBuildIntakePlan(source, capture, limitContext(planId, state, build).takeOuts) }), plan.name);
+        proposal = await within(work, plan.name);
+        pendingPreview = null;
       } catch (error) {
         if (error instanceof IntakeError && (error.code === 'intake_output_bounds' || error.code === 'intake_aggregate_bounds')) {
           throw new BuildHandoffError('build_too_large', BUILD_REFUSAL_WORDS.planTooLarge(plan.name));
@@ -1094,6 +1120,26 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
       });
     } catch (error) {
       throw interrupted(error, plan.name);
+    }
+    } catch (error) {
+      if (previewFolder !== null) markPreviewRefusedQuietly(previewFolder);
+      throw interrupted(error, plan.name);
+    } finally {
+      const release = releasePreview;
+      const pending = pendingPreview;
+      const folder = previewFolder;
+      if (release !== null) {
+        if (pending === null) release();
+        else {
+          // A timed-out preview may still write after the timeout: keep the
+          // in-memory guard until it settles, then mark the final folder
+          // refused before the disk lifecycle may reclaim it (#727).
+          void pending.then(() => undefined, () => undefined).finally(() => {
+            if (folder !== null) markPreviewRefusedQuietly(folder);
+            release();
+          });
+        }
+      }
     }
   }
 

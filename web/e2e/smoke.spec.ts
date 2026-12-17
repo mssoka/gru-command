@@ -608,12 +608,20 @@ test.describe('board (E6, mock feed)', () => {
     // The combined fixtures owe two owner actions: one typed decision plus
     // one evidence-bound ready PR. Machine stops never ring the owner band.
     await expect(band.locator('.board-band__count')).toHaveText('2 pending');
-    const decision = band.locator('.board-owner__row', { hasText: 'Approve the payment retry fix?' });
+    const decision = band.locator('.board-owner__row', { hasText: 'Merge the payment retry fix?' });
     await expect(decision).toBeVisible();
-    await expect(decision.locator('.board-notification__question')).toHaveText('Approve the payment retry fix and re-arm the lane?');
+    await expect(decision.locator('.board-notification__question')).toHaveText('Merge the payment retry fix pull request?');
     await expect(decision.locator('.board-notification__recommendation')).toContainText('Gru recommends');
     await expect(decision.locator('.board-notification__option-button')).toHaveCount(2);
-    await expect(decision.locator('.board-notification__option-consequence').first()).toContainText('Gru re-arms the lane');
+    await expect(decision.locator('.board-notification__option-consequence').first()).toContainText('You merge it on the provider page');
+    // #691: the merge question card carries the same OPEN PR action the ready
+    // row uses, as an external link — never an in-app merge button.
+    const openPr = decision.locator('a.board-notification__open');
+    await expect(openPr).toHaveText('OPEN PR ↗');
+    await expect(openPr).toHaveAttribute('href', 'https://example.invalid/pr/41');
+    await expect(openPr).toHaveAttribute('target', '_blank');
+    await expect(openPr).toHaveAttribute('rel', 'noopener noreferrer');
+    await expect(openPr).toHaveAttribute('aria-label', 'OPEN PR ↗ — Open the payment retry pull request');
     // No generic Ack and no routine re-arm control on the owner surface.
     await expect(decision.locator('.board-owner__ack')).toHaveCount(0);
     await expect(decision.locator('.board-notification__ack')).toHaveCount(0);
