@@ -8,7 +8,7 @@ import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSyn
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
-import { CONFIG_DEFAULTS_EVENT, CONFIG_DEFAULTS_NOTICE_KIND } from '../src/config-defaults.js';
+import { CONFIG_DEFAULTS_EVENT, CONFIG_DEFAULTS_NOTICE_KIND, latestDefaultsVersion } from '../src/config-defaults.js';
 import { LedgerApi } from '../src/ledger/api.js';
 import { LedgerDb } from '../src/ledger/db.js';
 import { pickFreePort, startRealService } from './helpers/real-service.mjs';
@@ -110,14 +110,16 @@ describe('new default settings at the compiled service start', () => {
     await first.stop();
     const upgraded = readFileSync(join(home, 'config.toml'), 'utf8');
     expect(upgraded).toContain('[silas.autopilot]\nenabled = true\ndefault_mode = "enforce"\n[silas.autopilot.rules]\n');
-    expect(upgraded).toContain('defaults_version = 1');
+    // The same start adds the settings the file lacks, as comments (#724).
+    expect(upgraded).toContain(`defaults_version = ${String(latestDefaultsVersion())}`);
+    expect(upgraded).toContain('\n# [merge]\n');
     const second = await startRealService({ ...options, keepConfig: true });
     await second.stop();
     expect(readFileSync(join(home, 'config.toml'), 'utf8')).toBe(upgraded);
     expect(backups(home)).toHaveLength(1);
     expect(told(home).events).toHaveLength(1);
     expect(JSON.parse(told(home).events[0] as string)).toMatchObject({
-      version: 1,
+      version: latestDefaultsVersion(),
       changes: [{ key: 'silas.autopilot.enabled', old: false, new: true }, { key: 'silas.autopilot.default_mode', old: 'dry-run', new: 'enforce' }],
     });
     expect(told(home).notices).toEqual([{ routing: 'fyi', title: expect.stringContaining('new recommended values') }]);

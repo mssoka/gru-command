@@ -135,7 +135,10 @@ inside the service (by a minion, say) too.
 Every update path ends by starting the new build, and that start is when
 new shipped defaults reach an existing `config.toml`: only settings you
 never changed, with the previous file kept beside it, and the board lists
-what changed. Updating never rewrites the rest of the file. See
+what changed. New settings the file does not have yet are added as
+comments, which change nothing
+([CONFIG.md](./CONFIG.md#new-settings-for-existing-installs)). Updating
+never rewrites the rest of the file. See
 [CONFIG.md](./CONFIG.md#new-defaults-for-existing-installs).
 
 That start is also when an update migrates the ledger, and a build refuses a

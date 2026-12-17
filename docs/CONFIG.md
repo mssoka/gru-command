@@ -247,7 +247,9 @@ upgrade** with it, and the service applies it to your file at its next
 start, before it loads the config. `gru update`, `gru roll` and the
 board's Update Now button all end in that start. No `gru` command applies
 it. Upgrade 1 turns on [Silas's autopilot](#silas-autopilot-on-by-default)
-in a file that never changed it.
+in a file that never changed it. Upgrade 2 changes no value: it adds the
+settings your file does not have yet, as comments
+([below](#new-settings-for-existing-installs)).
 
 - An upgrade covers settings that belong together. It applies only while
   **every one of them still holds an old default** (a key the file does not
@@ -256,8 +258,9 @@ in a file that never changed it.
   is empty or holds only the generated `verification-repair = "off"` line.
   If you changed any of them, all of them stay as they are.
 - Only the values change. Comments, order and every other line stay
-  byte for byte as they were. A key the file does not have is not added:
-  the new built-in default already applies to it.
+  byte for byte as they were. A key the file does not have is not given a
+  value: the new built-in default already applies to it. (It may be added
+  as a comment; see the next section.)
 - **The stamp.** `defaults_version` records the newest upgrade the file
   has been checked against (no line means 0). It moves even when an upgrade
   was skipped, so each one is considered once: set a value back afterwards
@@ -289,14 +292,82 @@ in a file that never changed it.
   (`ConfigDefaultsError`), the service starts on the unchanged file, and
   the next start tries again. A temporary file a killed start left behind
   is removed at the next one; backups are never removed.
-- **A new setting that is off** ships no upgrade: nothing changes until
-  you write it. `"reviewed"` under `[merge.repos]` is one.
+- **A new setting that is off** ships no value change: nothing changes
+  until you write it. `"reviewed"` under `[merge.repos]` is one. Its lines
+  still reach your file as comments.
 - **Rolling back** to a build from before `defaults_version` existed: that
   build refuses the unknown key, so delete the line (or restore the backup)
   first. The same holds for a `[ledger]` table and a build from before it
-  existed; an existing file gains no `[ledger]` table from an update. Going
-  back after an update that migrated the ledger also needs the ledger's copy
-  ([LEDGER.md](./LEDGER.md#going-back-to-the-previous-build)).
+  existed; an update adds `[ledger]` only as comments, which every build
+  ignores. Going back after an update that migrated the ledger also needs
+  the ledger's copy ([LEDGER.md](./LEDGER.md#going-back-to-the-previous-build)).
+
+## New settings for existing installs
+
+A new install's `config.toml` lists every setting with its explanation. An
+update adds the ones your file does not have yet, so you see them in your
+own file and not only here. It is the same step as above, at the same
+start, with the same backup, stamp and notice.
+
+- **Always as comments.** Every added line starts with `#`, so your file
+  reads exactly as before and GC goes on using the same values: a setting
+  that was on by default, such as automatic merging, stays on. The proof
+  above checks it: the new file must hold the same values as the old one,
+  but for `defaults_version`. For `[merge]` this matters twice: an active
+  `auto` line would count as your answer and skip the FOR YOU card and its
+  first-day wait.
+- **In the generator's words.** The lines are taken from the file a new
+  install gets, explanation included, so the two read the same. Each
+  setting line shows GC's default, a suggestion or an example, and its
+  explanation says which. Removing the `#` in front of a default changes
+  nothing (but an `auto` line under `[merge]` counts as your answer, as
+  above); in front of a suggestion or an example it does. The suggestions:
+  the caps of 3 under `[pacing]` (GC's default is no cap) and each Jev
+  surface's `mode = "shadow"` (a surface with no mode runs the older way
+  its explanation describes). The examples: the repository names under
+  `[merge.repos]` and `[merge.wait]`, the provider under
+  `[pacing.providers]` and a role's own model under a runtime.
+- **Where they go.** A whole section you do not have goes to the end of the
+  file. A setting of a section you have goes to the end of that section.
+  To change one, remove the `#` in front of its setting line (and its
+  section line, when the section is new), edit the value, then
+  `gru restart`. The explanation lines stay comments. In a runtime section
+  that is commented out as a whole (`# [runtimes.pi]`), a setting line
+  starts with `# #`: remove both, and the `#` in front of the section
+  line.
+- **What counts as having it.** A setting is left alone when your file has
+  it in any way TOML allows: active or commented out, as a dotted key
+  (`merge.auto = "off"`), in an inline table (`merge = { auto = "off" }`)
+  or with a quoted name (`["merge"]`). A comment that only mentions a
+  section in a sentence does not count. When it is in doubt where a setting
+  would go (its section is written only inline, or commented out in two
+  places), it is not added.
+- **Once.** The stamp moves past the upgrade, so lines you delete are not
+  added again. Copying the whole backup back restores the old stamp, and
+  the next start adds them again.
+- **Never added:** a line that would mislead once its `#` is removed: a
+  secret (so no `[env]`, whose only line is a token), a path of this
+  machine, a value made at random at install, and what you chose in the
+  wizard (the repository list).
+- **What you see.** The board's FEED says, in one line, which settings
+  were added, for example: "GC wrote these settings into your config file
+  as comments: Margo's settings and automatic merging. The comments change
+  nothing: GC goes on using the same values for them." One name can cover
+  several keys; the log and the `config.defaults-applied` event list each
+  key.
+
+For whoever changes the generator: a file stamped with an upgrade never
+gets that upgrade again, so a setting the generator learns needs a **new**
+`DEFAULT_UPGRADES` entry with the next version. It names the setting in
+`add` (its table when the whole section is new, else the key) with plain
+words for the owner, and its own list,
+`test/fixtures/config-defaults/upgrade-<version>.txt`, holds every
+setting it covers. A test fails while the generated file writes a setting
+that neither v1.0.0's file, nor an upgrade's list, nor the short list of
+settings never added (`never-added.txt`, each with its reason) holds, and
+when an upgrade's list no longer matches the digest the test pins for it. Refresh that digest only for an upgrade
+that is in no release yet. Upgrade 2 covers what the generator wrote by
+then that a file it generated since v1.0.0 can lack.
 
 ## Schema
 
@@ -325,7 +396,7 @@ managed_repos = ["project-a", "project-c"]
 # GRU_COMMAND_HOME setups emit their exact absolute dir by design.
 data_dir = "~/.gru-command"
 # New default settings this file has been checked against, applied at service start; leave this line as it is.
-defaults_version = 1
+defaults_version = 2
 
 [server]
 # Bind address. Loopback is safest; use a LAN address (or 0.0.0.0 for all
@@ -480,7 +551,8 @@ restart_backoff_ms = 2000
 # backoff_max_ms = 60000
 # max_auto_retries = 5
 # enabled = true
-# Optional provider-keyed extra signatures (global text signatures):
+# Optional provider-keyed extra signatures (global text signatures), for
+# example:
 # [pacing.providers."<provider-id>"]
 # rate_limit_patterns = ["pacing code \\d+"]
 # [concurrency] controls resident sessions separately from these turn caps.
@@ -832,6 +904,7 @@ max_concurrent_children = 2
 # translations, documents and pictures merge: settings and data files, CI,
 # agent instructions, dependencies, deploys and migrations still wait for
 # you, and each merge has Undo on the board.
+# For example, with repositories of these names:
 # my-site = "off"
 # my-app = "reviewed"
 
@@ -840,6 +913,7 @@ max_concurrent_children = 2
 # read like .gitignore lines: "payments" is a folder of that name at any
 # depth and all under it, "*.sql" any such file, a leading "/" ties a path
 # to the top of the repository. Letter case does not matter.
+# For example, with a repository of this name:
 # my-app = ["payments", "*.sql"]
 
 [verify]
