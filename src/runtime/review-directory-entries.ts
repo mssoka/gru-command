@@ -1,10 +1,13 @@
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { accessSync, closeSync, constants, fstatSync, openSync, readSync, realpathSync, statSync } from 'node:fs';
 import { delimiter, isAbsolute, join } from 'node:path';
 
 const MAX_ENTRIES = 100_000;
 const MAX_OUTPUT_BYTES = 32 * 1024 * 1024;
 const MAX_DEPTH = 64;
+const SCAN_TIMEOUT_MS = 20_000;
+const SCAN_ENV = { PATH: '/usr/bin:/bin', PYTHONNOUSERSITE: '1' };
+const SCAN_FAILED = 'Darwin review dependency directory enumeration failed (Python 3 FD probe)';
 
 // Only fd 3 crosses the process boundary. Python traverses with dir_fd and
 // O_NOFOLLOW; no untrusted directory pathname can redirect enumeration.
@@ -126,23 +129,9 @@ function validName(value: unknown): value is string {
     !/[\uD800-\uDFFF]/u.test(value);
 }
 
-/** One bounded child per installed dependency tree, with every directory
- * scanned through held no-follow descriptors. Re-check each held JS descriptor
- * before using its listing: a changed tree never earns compatible credit. */
-export function reviewDirectoryTree(fd: number, interpreter = reviewPythonExecutable(), shallow = false,
-  root?: { readonly fd: number; readonly relativePath: string }): ReadonlyMap<string, Listing> {
-  if (!fstatSync(fd).isDirectory()) throw new Error('review runtime directory descriptor is not a directory');
-  const child = spawnSync(interpreter, ['-I', '-S', '-c', SCAN_FD, shallow ? 'shallow' : 'full', root?.relativePath ?? ''], {
-    env: { PATH: '/usr/bin:/bin', PYTHONNOUSERSITE: '1' },
-    stdio: ['ignore', 'pipe', 'pipe', fd, ...(root === undefined ? [] : [root.fd])], encoding: 'utf8',
-    timeout: 20_000, maxBuffer: MAX_OUTPUT_BYTES, shell: false,
-  });
-  if (child.status !== 0 || child.error !== undefined || typeof child.stdout !== 'string' ||
-    Buffer.byteLength(child.stdout) > MAX_OUTPUT_BYTES) {
-    throw new Error('Darwin review dependency directory enumeration failed (Python 3 FD probe)');
-  }
+function parseDirectoryTree(stdout: string): ReadonlyMap<string, Listing> {
   let value: unknown;
-  try { value = JSON.parse(child.stdout); }
+  try { value = JSON.parse(stdout); }
   catch { throw new Error('Darwin review dependency directory enumeration returned invalid JSON'); }
   if (!Array.isArray(value) || value.length === 0 || value.length > MAX_ENTRIES) {
     throw new Error('Darwin review dependency directory enumeration exceeded its entry bound');
@@ -180,6 +169,87 @@ export function reviewDirectoryTree(fd: number, interpreter = reviewPythonExecut
   }
   if (!listings.has('')) throw new Error('Darwin review dependency directory enumeration omitted its root');
   return listings;
+}
+
+function directoryTreeArguments(shallow: boolean, root: { readonly relativePath: string } | undefined): string[] {
+  return ['-I', '-S', '-c', SCAN_FD, shallow ? 'shallow' : 'full', root?.relativePath ?? ''];
+}
+
+/** Synchronous scan driver, kept for the deterministic race-seam proof tests.
+ * The service uses the asynchronous {@link reviewDirectoryTree}. */
+export function reviewDirectoryTreeSync(fd: number, interpreter = reviewPythonExecutable(), shallow = false,
+  root?: { readonly fd: number; readonly relativePath: string }): ReadonlyMap<string, Listing> {
+  if (!fstatSync(fd).isDirectory()) throw new Error('review runtime directory descriptor is not a directory');
+  const child = spawnSync(interpreter, directoryTreeArguments(shallow, root), {
+    env: SCAN_ENV,
+    stdio: ['ignore', 'pipe', 'pipe', fd, ...(root === undefined ? [] : [root.fd])], encoding: 'utf8',
+    timeout: SCAN_TIMEOUT_MS, maxBuffer: MAX_OUTPUT_BYTES, shell: false,
+  });
+  if (child.status !== 0 || child.error !== undefined || typeof child.stdout !== 'string' ||
+    Buffer.byteLength(child.stdout) > MAX_OUTPUT_BYTES) {
+    throw new Error(SCAN_FAILED);
+  }
+  return parseDirectoryTree(child.stdout);
+}
+
+/** Run the bounded Python enumerator without blocking the event loop. It
+ * inherits the same held directory descriptors on fd 3/4, and keeps the sync
+ * driver's 20-second and 32 MB bounds. */
+function runDirectoryScanAsync(interpreter: string, shallow: boolean, fd: number,
+  root: { readonly fd: number; readonly relativePath: string } | undefined): Promise<string> {
+  return new Promise((resolvePromise, rejectPromise) => {
+    let settled = false;
+    let child: ReturnType<typeof spawn> | undefined;
+    const finish = (action: () => void): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      action();
+    };
+    const fail = (): void => {
+      if (child !== undefined && child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+      finish(() => rejectPromise(new Error(SCAN_FAILED)));
+    };
+    const timer = setTimeout(fail, SCAN_TIMEOUT_MS);
+    try {
+      child = spawn(interpreter, directoryTreeArguments(shallow, root), {
+        env: SCAN_ENV,
+        stdio: ['ignore', 'pipe', 'pipe', fd, ...(root === undefined ? [] : [root.fd])],
+        shell: false,
+      });
+    } catch {
+      finish(() => rejectPromise(new Error(SCAN_FAILED)));
+      return;
+    }
+    const chunks: Buffer[] = [];
+    let bytes = 0;
+    const stdout = child.stdout;
+    if (stdout === null) { fail(); return; }
+    stdout.on('data', (chunk: Buffer) => {
+      bytes += chunk.length;
+      if (bytes > MAX_OUTPUT_BYTES) { fail(); return; }
+      chunks.push(chunk);
+    });
+    child.stderr?.resume();
+    child.once('error', fail);
+    child.once('close', (code) => {
+      if (code !== 0) { fail(); return; }
+      finish(() => resolvePromise(Buffer.concat(chunks).toString('utf8')));
+    });
+  });
+}
+
+/** One bounded child per installed dependency tree, with every directory
+ * scanned through held no-follow descriptors. Re-check each held JS descriptor
+ * before using its listing: a changed tree never earns compatible credit.
+ * Asynchronous: the service's event loop keeps running while the child walks
+ * the held descriptors; the proof checks stay in the caller around the await. */
+export async function reviewDirectoryTree(fd: number, interpreter = reviewPythonExecutable(), shallow = false,
+  root?: { readonly fd: number; readonly relativePath: string }): Promise<ReadonlyMap<string, Listing>> {
+  if (!fstatSync(fd).isDirectory()) throw new Error('review runtime directory descriptor is not a directory');
+  const stdout = await runDirectoryScanAsync(interpreter, shallow, fd, root);
+  if (Buffer.byteLength(stdout) > MAX_OUTPUT_BYTES) throw new Error(SCAN_FAILED);
+  return parseDirectoryTree(stdout);
 }
 
 export function checkedReviewDirectoryEntries(fd: number, listing: Listing | undefined): readonly string[] {

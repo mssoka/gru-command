@@ -3,7 +3,9 @@ import { closeSync, constants, fstatSync, opendirSync, openSync, readSync } from
 import { basename, dirname, join, relative, resolve } from 'node:path';
 import { openCheckpoint } from '../dispatch/perkins-review/artifacts.js';
 import { PUBLIC_DEPENDENCY_NAMES, PUBLIC_LOADER_KEYS, PUBLIC_LOADER_TARGETS } from './public-loader-fields.js';
-import { checkedReviewDirectoryEntries, checkedReviewFileBytes, reviewDirectoryTree } from './review-directory-entries.js';
+import {
+  checkedReviewDirectoryEntries, checkedReviewFileBytes, reviewDirectoryTree, reviewDirectoryTreeSync,
+} from './review-directory-entries.js';
 import { PUBLIC_REVIEW_EXECUTABLE_PATHS } from './review-executable-paths.js';
 
 interface FileReceipt {
@@ -101,7 +103,7 @@ function regularBytes(path: string, parentFd: number,
   } finally { closeSync(fd); }
 }
 
-function directoryEntries(path: string, fd: number, tree?: ReturnType<typeof reviewDirectoryTree>, prefix = ''): readonly string[] {
+function directoryEntries(path: string, fd: number, tree?: ReviewDirectoryTree, prefix = ''): readonly string[] {
   if (!fstatSync(fd).isDirectory()) throw new Error(`review runtime directory is not regular: ${path}`);
   if (process.platform === 'darwin') return checkedReviewDirectoryEntries(fd, tree?.get(prefix));
   const stream = opendirSync(`/proc/self/fd/${fd}`);
@@ -185,16 +187,72 @@ function safePiConfig(value: unknown): unknown {
   return object;
 }
 
+type ReviewDirectoryTree = Awaited<ReturnType<typeof reviewDirectoryTree>>;
+
+interface DirectoryScanRequest {
+  readonly fd: number;
+  readonly shallow: boolean;
+  readonly root?: { readonly fd: number; readonly relativePath: string };
+}
+
+/** The proof pass yields a scan request for each held directory tree; both
+ * drivers feed the same synchronous proof steps, one with the blocking
+ * spawnSync (deterministic race-seam tests), one with the asynchronous child
+ * the service uses so the event loop keeps ticking during a slow scan. */
+function syncIdentityScan<T>(
+  steps: Generator<DirectoryScanRequest, T, ReviewDirectoryTree>,
+  scan: (request: DirectoryScanRequest) => ReviewDirectoryTree,
+): T {
+  let step = steps.next();
+  while (!step.done) {
+    let result: ReviewDirectoryTree;
+    try { result = scan(step.value); }
+    catch (error) { step = steps.throw(error); continue; }
+    step = steps.next(result);
+  }
+  return step.value;
+}
+
+async function asyncIdentityScan<T>(
+  steps: Generator<DirectoryScanRequest, T, ReviewDirectoryTree>,
+  scan: (request: DirectoryScanRequest) => Promise<ReviewDirectoryTree>,
+): Promise<T> {
+  let step = steps.next();
+  while (!step.done) {
+    let result: ReviewDirectoryTree;
+    try { result = await scan(step.value); }
+    catch (error) { step = steps.throw(error); continue; }
+    step = steps.next(result);
+  }
+  return step.value;
+}
+
 /** Only validated non-secret loader fields and installed executable/catalog
  * bytes enter the digest. Credentials and arbitrary package metadata do not. */
-export function reviewServiceRuntimeIdentity(
+export async function reviewServiceRuntimeIdentity(
   registry: { runtimeIdFor(role: 'perkins'): string }, packageRoot: string,
-): { readonly id: string; readonly version: string } {
-  return { id: registry.runtimeIdFor('perkins'), version: reviewRuntimeVersion(packageRoot) };
+): Promise<{ readonly id: string; readonly version: string }> {
+  return { id: registry.runtimeIdFor('perkins'), version: await reviewRuntimeVersionAsync(packageRoot) };
 }
 
 export function reviewRuntimeVersion(packageRoot: string): string {
-  const root = resolve(packageRoot);
+  return syncIdentityScan(identityScanSteps(resolve(packageRoot)), (request) =>
+    reviewDirectoryTreeSync(request.fd, undefined, request.shallow, request.root));
+}
+
+/** The service path: the same proof pass, with each directory scan spawned
+ * asynchronously so the event loop keeps running while Python walks the held
+ * descriptors. */
+export async function reviewRuntimeVersionAsync(packageRoot: string): Promise<string> {
+  return asyncIdentityScan(identityScanSteps(resolve(packageRoot)), (request) =>
+    reviewDirectoryTree(request.fd, undefined, request.shallow, request.root));
+}
+
+function* identityScanSteps(root: string): Generator<DirectoryScanRequest, string, ReviewDirectoryTree> {
+  const scan = function* (fd: number, shallow: boolean,
+    rootDescriptor?: { readonly fd: number; readonly relativePath: string }): Generator<DirectoryScanRequest, ReviewDirectoryTree, ReviewDirectoryTree> {
+    return yield { fd, shallow, ...(rootDescriptor === undefined ? {} : { root: rootDescriptor }) };
+  };
   const digest = createHash('sha256');
   digest.update('gru-review-runtime-v2\0');
   const record = (kind: 'file' | 'package' | 'missing-optional', ...fields: readonly (string | Buffer)[]): void => {
@@ -220,7 +278,10 @@ export function reviewRuntimeVersion(packageRoot: string): string {
     ? openSync(`/proc/self/fd/${rootFd}/..`, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW)
     : undefined;
   const rootParentReceipt = rootParentFd === undefined ? undefined : directoryReceipt(rootParentFd);
-  const rootListing = process.platform === 'darwin' ? reviewDirectoryTree(rootFd, undefined, true).get('') : undefined;
+  let rootListing: Parameters<typeof checkedReviewDirectoryEntries>[1];
+  if (process.platform === 'darwin') {
+    rootListing = (yield* scan(rootFd, true)).get('');
+  }
   const checkRoot = (): void => {
     if (process.platform === 'darwin') {
       checkedReviewDirectoryEntries(rootFd, rootListing);
@@ -303,13 +364,15 @@ export function reviewRuntimeVersion(packageRoot: string): string {
     catch (error) { closeSync(fd); throw error; }
   };
   let dependencyIdentityChecked = false;
-  const includeTree = (directory: string, prefix: string, installed: boolean, heldFd?: number,
-    heldTree?: ReturnType<typeof reviewDirectoryTree>, treePrefix = '', packageName?: string): void => {
+  const includeTree = function* (directory: string, prefix: string, installed: boolean, heldFd?: number,
+    heldTree?: ReviewDirectoryTree, treePrefix = '', packageName?: string): Generator<DirectoryScanRequest, void, ReviewDirectoryTree> {
     const parentFd = heldFd ?? openCandidate(directory);
     try {
     checkRoot();
-    const tree = process.platform === 'darwin' ? heldTree ?? reviewDirectoryTree(parentFd, undefined, false,
-      { fd: rootFd, relativePath: relative(root, directory) }) : undefined;
+    let tree: ReviewDirectoryTree | undefined = heldTree;
+    if (process.platform === 'darwin' && tree === undefined) {
+      tree = yield* scan(parentFd, false, { fd: rootFd, relativePath: relative(root, directory) });
+    }
     const parentReceipt = directoryReceipt(parentFd);
     const names = directoryEntries(directory, parentFd, tree, treePrefix);
     assertDirectoryReceipt(parentFd, parentReceipt);
@@ -333,7 +396,7 @@ export function reviewRuntimeVersion(packageRoot: string): string {
         if (info.isDirectory()) {
           // The descriptor remains open while descending; a switched child
           // directory can never redirect file reads to unchecked bytes.
-          includeTree(path, `${relativePath}/`, installed, directoryFd, tree, `${treePrefix}${name}/`, packageName);
+          yield* includeTree(path, `${relativePath}/`, installed, directoryFd, tree, `${treePrefix}${name}/`, packageName);
         } else if (info.isFile() && (installed
           ? /\.(?:js|mjs|cjs|node|wasm)$/u.test(name) ||
             (relativePath.includes('/dist/providers/data/') && /\.json$/u.test(name)) ||
@@ -367,11 +430,11 @@ export function reviewRuntimeVersion(packageRoot: string): string {
     }
     } finally { if (heldFd === undefined) closeSync(parentFd); }
   };
-  includeTree(join(root, 'dist'), 'dist/', false);
+  yield* includeTree(join(root, 'dist'), 'dist/', false);
   if (!dependencyIdentityChecked) throw new Error('review dependency identity is missing — rebuild the installed package');
   const visited = new Set<string>();
   const selectedPackages: Array<{ readonly path: string; readonly dev: bigint; readonly ino: bigint; readonly ctimeNs: bigint }> = [];
-  const visit = (name: string, parent: string): void => {
+  const visit = function* (name: string, parent: string): Generator<DirectoryScanRequest, void, ReviewDirectoryTree> {
     if (!PUBLIC_DEPENDENCY_NAMES.has(name)) throw new Error('unknown installed dependency name — audit before review reuse');
     let base = parent;
     let directory: string | null = null;
@@ -399,8 +462,10 @@ export function reviewRuntimeVersion(packageRoot: string): string {
       const selected = fstatSync(packageFd, { bigint: true });
       if (!selected.isDirectory()) throw new Error('installed dependency is not a checked directory');
       selectedPackages.push({ path: directory, dev: selected.dev, ino: selected.ino, ctimeNs: selected.ctimeNs });
-      const tree = process.platform === 'darwin' ? reviewDirectoryTree(packageFd, undefined, false,
-        { fd: rootFd, relativePath: relative(root, directory) }) : undefined;
+      let tree: ReviewDirectoryTree | undefined;
+      if (process.platform === 'darwin') {
+        tree = yield* scan(packageFd, false, { fd: rootFd, relativePath: relative(root, directory) });
+      }
       checkRoot();
       const packageReceipt = directoryReceipt(packageFd);
       metadata = JSON.parse(regularBytes(join(directory, 'package.json'), packageFd, tree?.get(''),
@@ -430,10 +495,10 @@ export function reviewRuntimeVersion(packageRoot: string): string {
     const location = relative(root, directory);
     checkRoot();
     record('package', location, JSON.stringify(safeMetadata));
-    includeTree(directory, `${location}/`, true, packageFd, tree, '', name);
+    yield* includeTree(directory, `${location}/`, true, packageFd, tree, '', name);
     } finally { closeSync(packageFd); }
     for (const dependency of Object.keys({ ...metadata.dependencies, ...metadata.optionalDependencies, ...metadata.peerDependencies }).sort()) {
-      try { visit(dependency, directory); }
+      try { yield* visit(dependency, directory); }
       catch (error) {
         if ((metadata.optionalDependencies?.[dependency] !== undefined || metadata.peerDependencies?.[dependency] !== undefined) &&
           error instanceof Error && error.message === `installed review dependency is missing: ${dependency}`) {
@@ -446,7 +511,7 @@ export function reviewRuntimeVersion(packageRoot: string): string {
   const projectBytes = regularBytes(join(root, 'package.json'), rootFd, rootListing, checkRoot, recordFile);
   checkRoot();
   const project = JSON.parse(projectBytes.toString('utf8')) as InstalledPackage;
-  for (const name of Object.keys(project.dependencies ?? {}).sort()) visit(name, root);
+  for (const name of Object.keys(project.dependencies ?? {}).sort()) yield* visit(name, root);
   // Each package may have been replaced independently of the installation
   // root. Only its original checked directory may authorize this digest.
   for (const selected of selectedPackages) {

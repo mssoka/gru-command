@@ -1916,8 +1916,10 @@ export interface WaveRunnerOptions {
   readonly spawner: AgentSpawner;
   /** Service-wide paired resident admission; omitted by standalone workflow tests. */
   readonly reserveReviewRound?: (signal: AbortSignal) => Promise<ResidentReviewRound>;
-  /** Stable runtime implementation identity, not a credential or model alias. */
-  readonly reviewRuntimeIdentity?: () => { readonly id: string; readonly version: string };
+  /** Stable runtime implementation identity, not a credential or model alias.
+   * The service's async scan resolves this without blocking the event loop. */
+  readonly reviewRuntimeIdentity?: () =>
+    { readonly id: string; readonly version: string } | Promise<{ readonly id: string; readonly version: string }>;
   readonly reviewThinkingLevel?: () => string;
   /** Runtime-owned proof that an interrupted owner has actually ceased. */
   readonly reconcileReviewAgent?: (agentId: string, marker: ReviewOwnerMarker | null) => Promise<boolean>;
@@ -5966,7 +5968,12 @@ export class WaveRunner {
           : new Error('Perkins review service shut down during review setup');
       }
       assembleReviewInputs(gitlabMr);
-      const runtime = this.opts.reviewRuntimeIdentity?.();
+      const runtime = await this.opts.reviewRuntimeIdentity?.();
+      if (this.shuttingDown || setupSignal.aborted) {
+        throw setupSignal.reason instanceof ReviewSupersededError
+          ? setupSignal.reason
+          : new Error('Perkins review service shut down during review setup');
+      }
       const model = input.reviewModel;
       if (input.reviewThinkingLevel !== undefined &&
         input.reviewThinkingLevel !== this.opts.reviewThinkingLevel?.()) {
