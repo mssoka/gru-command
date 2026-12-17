@@ -1,8 +1,10 @@
 #!/usr/bin/env node
 /**
  * Judge whether a change is low-risk the way GC's automatic merge does
- * (issue #702; docs/CONFIG.md, "Automatic merging"): only documentation or
- * tests. The rules live in src/dispatch/low-risk.ts.
+ * (issues #702 and #711; docs/CONFIG.md, "Automatic merging"): only
+ * documentation, tests or wording (a mechanical first filter; a wording
+ * change still needs Perkins's confirmation). The rules live in
+ * src/dispatch/low-risk.ts.
  *
  * usage: node tools/check-low-risk.mjs [--repo <dir>] [--rules-at <commit>] [--target <commit>] <base> <head>
  *   Judges base..head, the way a pull request whose head is <head> and whose
@@ -107,7 +109,7 @@ if (since === null) {
 
 const merges = git(['log', '--first-parent', '--merges', `--since=${since}T00:00:00`, '--format=%H %P', branch])
   .split('\n').filter((line) => line !== '').map((line) => line.split(' '));
-const qualify = { documentation: 0, test: 0, mixed: 0 };
+const qualify = { documentation: 0, test: 0, wording: 0, mixed: 0 };
 const reasons = new Map();
 let judged = 0;
 let lowRisk = 0;

@@ -48,7 +48,7 @@ export function createServiceReviewWave(input: {
   const { registry, options } = input;
   return new WaveRunner({
     ...options,
-    reviewRuntimeIdentity: () => reviewServiceRuntimeIdentity(registry, defaultPackageRoot()),
+    reviewRuntimeIdentity: (signal) => reviewServiceRuntimeIdentity(registry, defaultPackageRoot(), signal),
     reviewThinkingLevel: () => registry.reviewThinkingLevel('perkins'),
   });
 }

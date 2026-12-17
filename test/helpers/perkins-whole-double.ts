@@ -62,6 +62,7 @@ export interface WholeSubmission {
   readonly findings: readonly WholeFindingView[];
   readonly prior_dispositions: readonly WholePriorDisposition[];
   readonly report_markdown: string;
+  readonly human_text?: unknown;
 }
 
 export interface WholePreflightOptions {

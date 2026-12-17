@@ -37,11 +37,13 @@ import type { ReplayedOutput } from './output-retention.js';
 export const CAPTURE_OWNER_VERSION = 1;
 /**
  * The capture receipt schema version. Additive fields keep version 1; the
- * current example is `pings`, added after v1 receipts already existed and
+ * current examples are `pings`, added after v1 receipts already existed and
  * normalized by {@link readCaptureReceipt} to its pre-change value (`0`)
- * when absent. A future additive field must be normalized the same way
- * (absent → pre-change default) so old receipts stay readable; a breaking
- * change (renamed/removed/retyped field) would need a new version.
+ * when absent, and `lane_moved`, normalized to its pre-change meaning
+ * (`null`, does not say) when absent. A future additive field must be
+ * normalized the same way (absent → pre-change default) so old receipts
+ * stay readable; a breaking change (renamed/removed/retyped field) would
+ * need a new version.
  */
 export const CAPTURE_RECEIPT_VERSION = 1;
 
@@ -360,8 +362,9 @@ export interface CaptureReceipt {
   readonly head: string | null;
   readonly expected_head: string | null;
   readonly tracked_dirty: boolean | null;
-  /** #703: the lane's HEAD changed while the run went on (the run binds to
-   * no one commit); null when the outcome does not say. */
+  /** #703/#717: the lane's HEAD changed while the run went on (the run
+   * binds to no one commit and is never success); null when the outcome
+   * does not say (a record from before the field reads as before). */
   readonly lane_moved: boolean | null;
   readonly ok: boolean | null;
   readonly exit_code: number | null;
@@ -435,18 +438,21 @@ export function readCaptureReceipt(path: string): CaptureReceipt | null {
     if (legacy['attempts'] === undefined) legacy['attempts'] = 1;
     if (legacy['abandoned_after_ms'] === undefined) legacy['abandoned_after_ms'] = null;
     if (legacy['detail'] === undefined) legacy['detail'] = legacy['error'] ?? null;
+    if (legacy['lane_moved'] === undefined) legacy['lane_moved'] = null;
     const capturedBytes = legacy['captured_output_bytes'];
     const capturedSha = legacy['captured_output_sha256'];
     const replayed = legacy['replayed_output'];
     const attempts = legacy['attempts'];
     const abandoned = legacy['abandoned_after_ms'];
     const detail = legacy['detail'];
+    const laneMoved = legacy['lane_moved'];
     if (typeof capturedBytes !== 'number' || !Number.isInteger(capturedBytes) || capturedBytes < 0) return null;
     if (typeof capturedSha !== 'string') return null;
     if (replayed !== null && replayed !== 'complete' && replayed !== 'incomplete' && replayed !== 'none') return null;
     if (typeof attempts !== 'number' || !Number.isInteger(attempts) || attempts < 1) return null;
     if (abandoned !== null && (typeof abandoned !== 'number' || !Number.isFinite(abandoned) || abandoned < 0)) return null;
     if (detail !== null && typeof detail !== 'string') return null;
+    if (laneMoved !== null && typeof laneMoved !== 'boolean') return null;
     return legacy as unknown as CaptureReceipt;
   } catch {
     return null;
@@ -456,9 +462,11 @@ export function readCaptureReceipt(path: string): CaptureReceipt | null {
 /**
  * The ONLY success predicate. A completed run is promoted to success only
  * when the terminal outcome binds run id, a real clean head, a zero exit
- * and an output hash, was not a recorded-outcome replay, and the
+ * and an output hash, was not a recorded-outcome replay, the lane did not
+ * move to another commit while it ran (`lane_moved` not true), and the
  * caller-named head (when given) matches; an unknown/admission-failed
- * stream is never success.
+ * stream is never success. An old receipt without `lane_moved` reads as
+ * before.
  *
  * Issue #554 adds the completeness proof to the same predicate: the sink's
  * reassembled output must equal the run's recorded output exactly, and a
@@ -474,6 +482,7 @@ export function captureReceiptSucceeded(receipt: CaptureReceipt): boolean {
     receipt.run_id !== null &&
     receipt.head !== null &&
     receipt.tracked_dirty === false &&
+    receipt.lane_moved !== true &&
     receipt.output_sha256 !== null &&
     receipt.output_sha256 !== '' &&
     receipt.error === null &&
@@ -513,6 +522,13 @@ export function captureRefusalDetail(receipt: CaptureReceipt): string | null {
       `${JSON.stringify(receipt.captured_output_sha256)}), the run recorded ${String(recorded)} bytes (sha256 ` +
       `${String(receipt.output_sha256)}) — ${missing} bytes of output are missing from this capture ` +
       `(run ${receipt.run_id ?? 'unknown'}); the ledger's verification.completed record keeps the retained tail`
+    );
+  }
+  if (receipt.lane_moved === true) {
+    return (
+      `lane_moved: true — the lane moved to another commit while the run went on, so run ` +
+      `${receipt.run_id ?? 'unknown'} is no evidence for head ${receipt.head ?? 'unknown'}; ` +
+      'run the scope again on the commit you need'
     );
   }
   return receipt.reconciled

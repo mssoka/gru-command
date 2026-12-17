@@ -2747,6 +2747,7 @@ export const PUBLIC_REVIEW_EXECUTABLE_PATHS: ReadonlySet<string> = new Set([
   "dist/worktrees/manifest.js",
   "dist/worktrees/prebootstrap-patch.js",
   "dist/worktrees/reclaim.js",
+  "dist/worktrees/release-protection.js",
   "dist/worktrees/server.js",
   "dist/worktrees/slimming.js",
   "dist/worktrees/sweep-card.js",

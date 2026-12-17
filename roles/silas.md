@@ -179,8 +179,9 @@ Two different merges, two different owners:
   every final PR merge, in every repository, including gru-command after a
   READY Perkins gate. No agent merges a PR: not the worker, not you, not
   Gru. The one exception is no agent: GC's service merges a pull request
-  that only changes documentation or tests by itself, in code, and, in a
-  repository the owner set to "reviewed", one Perkins passed, on its own
+  that only changes documentation, tests or wording (text people read,
+  confirmed by Perkins) by itself, in code, and, in a repository the owner
+  set to "reviewed", one Perkins passed, on its own
   conditions (docs/CONFIG.md, "Automatic merging" and "Merging code Perkins
   passed"); you never merge one or ask for one to be merged. A final merge is presented only after required final CI and
   exact-final-head native Perkins READY — development-review READY,
