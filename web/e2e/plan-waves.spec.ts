@@ -279,8 +279,8 @@ test('in the large view, what is under the pointer stays when the Approve box co
   // Barcode scanning stops: Approve comes back above the waves.
   await control(page, '/__plan-build-state?key=barcode-scanning&state=failed');
   await expect(layer.locator('.plan-waves__approve')).toBeVisible();
-  const after = (await target.boundingBox())!;
-  expect(Math.abs(after.y - before.y)).toBeLessThanOrEqual(1);
+  // The room under the box is laid out on the next frame, then the view scrolls.
+  await expect.poll(async () => Math.abs((await target.boundingBox())!.y - before.y)).toBeLessThanOrEqual(1);
 });
 
 test('a screen reader hears the tick as a checkbox with its state, and each description once', async ({ page }) => {

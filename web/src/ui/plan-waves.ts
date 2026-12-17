@@ -456,9 +456,15 @@ class WavesView implements BlueprintPartHandle {
       this.tail += rest;
       boxNode.style.marginBottom = `${this.tail}px`;
       const layer = this.layer;
+      let tries = 0;
       const scroll = (): void => {
         if (this.layer !== layer) return;
         const room = layer.scrollHeight - layer.clientHeight;
+        if (room <= 0 && tries < 5 && typeof requestAnimationFrame === 'function') {
+          tries += 1;
+          requestAnimationFrame(scroll);
+          return;
+        }
         layer.scrollTop = Math.min(layer.scrollTop + rest, Math.max(0, room));
       };
       // The room under the box counts in the scroll range once laid out.
