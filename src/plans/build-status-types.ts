@@ -100,11 +100,12 @@ export interface BuildSummary {
    * build stands", `heists` is [] and the lines say so; other plans are
    * untouched. */
   readonly unreadable: boolean;
-  /** The owner can approve something of the newest version now: a heist
-   * they can tick, the copy of the Blueprint to put in, or a dropped heist
-   * to cancel (`canApprove`, src/plans/build-rules.ts). FOR YOU and "Where
-   * this stands" offer the build plan only then. */
-  readonly approvable: boolean;
+  /** The owner has something to approve of the newest version as the page
+   * opens it: a heist the page opens ticked, or a dropped heist to cancel
+   * (`canApprove`, src/plans/build-rules.ts). FOR YOU and "Where this
+   * stands" offer the build plan only when this is true. Absent (an older
+   * server, or before the status fills it): no, never yes. */
+  readonly approvable?: boolean;
 }
 
 /** `GET /api/plans/:id/build`'s `build.status`. */

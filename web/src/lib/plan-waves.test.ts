@@ -165,7 +165,7 @@ describe('GC\'s facts for the shared rules', () => {
 
   it('says whether there is something to approve, by the same rules as the route', () => {
     const doc = pantry();
-    const open = { repo: 'pantry', blueprintFile: { current: true } };
+    const open = { repo: 'pantry' };
     expect(approvableNow(doc, { ...viewOf({}), ...open })).toBe(true);
     expect(approvableNow({ ...doc, shape: 'drafting' }, { ...viewOf({}), ...open })).toBe(false);
     expect(approvableNow(doc, { ...viewOf({}), ...open, repo: null })).toBe(false);
@@ -173,6 +173,10 @@ describe('GC\'s facts for the shared rules', () => {
     expect(approvableNow(doc, { ...done, ...open })).toBe(false);
     // The copy alone is offered quietly: it calls no one.
     expect(approvableNow(doc, { ...done, ...open, blueprintFile: { current: false } })).toBe(false);
+    // A stopped heist has its own row and asks for no approval.
+    expect(approvableNow(doc, { ...viewOf(Object.fromEntries(ALL.map((key) => [key, { handover: key === 'barcode-scanning' ? 'failed' : 'handed-over' }]))), ...open })).toBe(false);
+    // The whole plan held: nothing opens ticked.
+    expect(approvableNow(doc, { ...viewOf({}, { limits: [{ kind: 'plan', heists: ALL }] }), ...open })).toBe(false);
     // A heist this version dropped, not started, is cancelled by an approval: that waits on the owner.
     expect(approvableNow(doc, { ...done, dropped: [{ key: 'sync', title: 'Sync', started: false }], ...open })).toBe(true);
     // GC said what this page doesn't know: nothing is offered.

@@ -426,15 +426,16 @@ export function approvalEffect(facts: BuildFacts, ticked: ReadonlySet<string>, c
   return effect(moved, null);
 }
 
-/** Whether the owner has something to approve: a heist they can tick, the
- * copy to put in, or a dropped heist to cancel; with a repository and an
- * agreed Blueprint. FOR YOU offers the build plan only then. */
-export function canApprove(facts: BuildFacts, options: { readonly agreed: boolean; readonly repo: boolean; readonly copyOpen: boolean }): boolean {
+/** Whether the owner has something to approve of the newest version as the
+ * page opens it: a heist the page opens ticked (`firstTicks`: never handed
+ * over, changed since, or moved by a dropped heist), or a dropped heist to
+ * cancel; with a repository and an agreed Blueprint. A heist that stopped
+ * has its own row and asks for no approval; the Blueprint's copy alone is
+ * offered quietly and calls no one. The page, "Where this stands" and FOR
+ * YOU all read this one answer (`BuildSummary.approvable`). */
+export function canApprove(facts: BuildFacts, options: { readonly agreed: boolean; readonly repo: boolean }): boolean {
   if (!options.agreed || !options.repo) return false;
-  const blocked = blockedTicks(facts);
-  return facts.build.heists.some((heist) => tickKind(facts, heist.key) !== null && !blocked.has(heist.key))
-    || options.copyOpen
-    || facts.dropped.some((heist) => !heist.started);
+  return firstTicks(facts).size > 0 || facts.dropped.some((heist) => !heist.started);
 }
 
 // ---------------------------------------------------------------------

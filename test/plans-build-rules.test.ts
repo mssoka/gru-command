@@ -232,17 +232,25 @@ describe('what an approval does', () => {
     expect(approvalEffect(factsOf({ 'shared-list': { handover: 'handed-over' } }), new Set(['live-updates']), false).waits.get('live-updates')).toEqual(['shared-list']);
   });
 
-  it('can be approved only with a repository and an agreed Blueprint, and something to hand over, put in or cancel', () => {
-    const open = { agreed: true, repo: true, copyOpen: false };
+  it('can be approved only with a repository and an agreed Blueprint, and something to approve as the page opens it', () => {
+    const open = { agreed: true, repo: true };
     expect(canApprove(factsOf(), open)).toBe(true);
     expect(canApprove(factsOf(), { ...open, agreed: false })).toBe(false);
+    // No repository: nothing to approve.
     expect(canApprove(factsOf(), { ...open, repo: false })).toBe(false);
+    // Nothing left to approve: all handed over, and the copy alone calls no one.
     expect(canApprove(factsOf(handedOver()), open)).toBe(false);
-    expect(canApprove(factsOf(handedOver()), { ...open, copyOpen: true })).toBe(true);
+    // The whole plan held by a limit: nothing opens ticked.
+    expect(canApprove(factsOf({}, heldHeists([], [{ kind: 'plan', heists: ALL }])), open)).toBe(false);
+    // One heist stopped has its own row and asks for no approval.
+    expect(canApprove(factsOf(handedOver({ 'barcode-scanning': { handover: 'failed' } })), open)).toBe(false);
+    // A changed heist opens ticked: something to approve.
+    expect(canApprove(factsOf(handedOver({ 'barcode-scanning': { handover: 'changed' } })), open)).toBe(true);
+    // A heist that started has no tick.
+    expect(canApprove(factsOf(handedOver({ 'live-updates': { handover: 'started' } })), open)).toBe(false);
+    // A dropped heist not started is cancelled by an approval: that waits on the owner.
     expect(canApprove(factsOf(handedOver(), new Map(), [{ key: 'sync', title: 'Sync', started: false, moves: [] }]), open)).toBe(true);
     expect(canApprove(factsOf(handedOver(), new Map(), [{ key: 'sync', title: 'Sync', started: true, moves: [] }]), open)).toBe(false);
-    expect(canApprove(factsOf({}, heldHeists([], [{ kind: 'plan', heists: ALL }])), open)).toBe(false);
-    expect(canApprove(factsOf(handedOver({ 'live-updates': { handover: 'started' } })), open)).toBe(false);
   });
 });
 

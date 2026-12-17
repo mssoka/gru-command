@@ -126,20 +126,19 @@ export { buildFactsOf, knownHandover, type BuildViewFacts } from '../../../src/p
 /** On a card, and over Approve, when GC says what this page doesn't know. */
 export const UNKNOWN_WORDS = 'GC says something this page doesn\'t know: reload it.';
 
-/** Whether an approval of this version waits on the owner now, by the
+/** Whether the owner has something to approve of this version now, by the
  * shared rules (`canApprove`): what the plans list's `approvable` says,
  * worked out the same way. The copy of the Blueprint alone waits on no
  * one: the page offers it in one quiet line, and nothing calls the owner
  * to it. */
 export function approvableNow(
   doc: { readonly shape: string; readonly build: BuildPlan | null },
-  view: BuildViewFacts & { readonly repo: string | null; readonly blueprintFile: { readonly current: boolean } },
+  view: BuildViewFacts & { readonly repo: string | null },
 ): boolean {
   if (doc.build === null || unknownHandovers(view).size > 0) return false;
   return canApprove(buildFactsOf(doc.build, view, true), {
     agreed: doc.shape === 'agreed',
     repo: view.repo !== null,
-    copyOpen: false,
   });
 }
 

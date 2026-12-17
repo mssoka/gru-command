@@ -320,7 +320,7 @@ describe('FOR YOU plan rows', () => {
     expect(rows()[0]?.dataset.stage).toBe('shape');
   });
 
-  it('says on FOR YOU that an agreed plan\'s build plan is ready, in yellow, as good news, until a heist is handed over', () => {
+  it('says on FOR YOU that an agreed plan\'s build plan is ready, in yellow, as good news, only while approvable says there is something to approve', () => {
     const view = new BoardView(() => {});
     const summary = { total: 5, merged: 0, ready: 0, failed: 0, held: 0, started: false, unreadable: false, approvable: true };
     const pantry = plan('plan-pantry', { name: 'Pantry Pal', shape: 'agreed', blueprintRevision: 3, updatedAt: minutesAgo(4), build: summary });
@@ -340,9 +340,15 @@ describe('FOR YOU plan rows', () => {
     // A card waiting asks first; the build plan's row comes back after.
     view.render(snapshot([{ ...pantry, openQuestions: 1, oldestWaitingAt: minutesAgo(1) }]));
     expect([...owner.querySelectorAll<HTMLElement>('.board-owner__row--plan')].map((node) => node.dataset.reason)).toEqual(['questions']);
-    // Handed over: nothing left to approve on FOR YOU.
-    view.render(snapshot([{ ...pantry, build: { ...summary, started: true } }]));
+    // Handed over with nothing left to approve: no row on FOR YOU.
+    view.render(snapshot([{ ...pantry, build: { ...summary, started: true, approvable: false } }]));
     expect(owner.querySelectorAll('.board-owner__row--plan')).toHaveLength(0);
+    // Something new or changed to approve on a build that started: the row is back.
+    view.render(snapshot([{ ...pantry, build: { ...summary, started: true } }]));
+    expect(owner.querySelectorAll('.board-owner__row--plan-build')).toHaveLength(1);
+    // The server does not say (an older one): never yes.
+    view.render(snapshot([{ ...pantry, build: { total: 5, merged: 0, ready: 0, failed: 0, held: 0, started: false, unreadable: false } }]));
+    expect(owner.querySelectorAll('.board-owner__row--plan-build')).toHaveLength(0);
   });
 
   it('raises a row for each plan with cards waiting, the newest wait first', () => {

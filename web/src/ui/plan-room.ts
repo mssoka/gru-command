@@ -29,7 +29,7 @@ import { el } from './dom.js';
 import { BLUEPRINT_SHOWN_EVENT, blueprintPaneTitle, blueprintSections, mountPlanBlueprint, type BlueprintActions, type PlanBlueprintHost, type PlanBlueprintParts } from './plan-blueprint.js';
 import { flowPart } from './plan-flow.js';
 import { wavesPart } from './plan-waves.js';
-import { approvableNow, jobHref } from '../lib/plan-waves.js';
+import { jobHref } from '../lib/plan-waves.js';
 import type { BlueprintDocument, BuildPlan } from '../../../src/plans/blueprint-doc.js';
 import type { BuildSummary } from '../../../src/plans/build-status-types.js';
 import { isComposing, type PlanDeckHandle, type PlanDeckOptions } from './plan-deck.js';
@@ -1320,7 +1320,7 @@ export class PlanRoomView {
     const build = this.build?.planId === view.plan.id ? this.build : null;
     const doc = view.blueprint?.format === 2 ? view.blueprint.document : null;
     if (build === null || doc === null || doc.build === null || build.revision !== view.blueprint?.revision) return null;
-    const summary = build.status === undefined ? null : { ...build.status.summary, approvable: approvableNow(doc, build) };
+    const summary = build.status === undefined ? null : build.status.summary;
     return { build, doc: doc as BlueprintDocument & { readonly build: BuildPlan }, summary };
   }
 
@@ -1338,7 +1338,7 @@ export class PlanRoomView {
       item.append(el('b', 'plan-q__question', words), way);
       return item;
     };
-    if (standing.summary?.approvable ?? approvableNow(doc, build)) {
+    if (standing.summary?.approvable === true) {
       const go = el('button', 'plan-flow__btn plan-flow__btn--2 plan-flow__btn--sm plan-q__go', 'Go to Approve');
       go.type = 'button';
       go.addEventListener('click', () => this.blueprint.showApprove());
