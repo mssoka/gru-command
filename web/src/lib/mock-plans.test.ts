@@ -361,7 +361,7 @@ describe('the mock planner (#693)', () => {
   });
 
   it('refuses a plan name with nothing visible, as GC does', async () => {
-    for (const name of ['\u200b', '\u2060', '\u0301', '\u200d\u200b']) {
+    for (const name of ['\u200b', '\u2060', '\u0301', '\u200d\u200b', '\u3164', '\u115f\u1160', '\uffa0 \u2800', '\u034f']) {
       const response = await fetch(`${base}/api/plans`, {
         method: 'POST',
         headers: { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' },

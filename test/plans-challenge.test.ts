@@ -154,6 +154,8 @@ describe('challenge: who reads', () => {
       problem('a\u0085b'), problem('a\u009bb'), problem('a\u007fb'),
       problem('safe ‮etirw ot gnirts'), problem('a⁦b'), problem('a​b'), problem('a﻿b'), problem('a\u{E0041}b'),
       problem('́́'),
+      // The second look's L1: letters that draw as nothing.
+      problem('\u3164'), problem('\u115f\u1160'), problem('\uffa0 \u2800'), problem('\u2800\u034f'),
     ]).toEqual([
       separators, separators, separators, separators,
       'finding 1: says has a text-direction control (U+202E): invisible and text-direction characters change what the owner reads, so leave it out',
@@ -161,6 +163,10 @@ describe('challenge: who reads', () => {
       'finding 1: says has a zero-width space (U+200B): invisible and text-direction characters change what the owner reads, so leave it out',
       'finding 1: says has a zero-width no-break space (U+FEFF): invisible and text-direction characters change what the owner reads, so leave it out',
       'finding 1: says has an invisible character (U+E0041): invisible and text-direction characters change what the owner reads, so leave it out',
+      'finding 1: says must have words the owner can see',
+      'finding 1: says must have words the owner can see',
+      'finding 1: says must have words the owner can see',
+      'finding 1: says must have words the owner can see',
       'finding 1: says must have words the owner can see',
     ]);
     // As for Margo: a soft hyphen is taken out, CRLF is a line break, a joiner in an emoji stays.

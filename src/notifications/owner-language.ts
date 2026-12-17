@@ -103,10 +103,12 @@ export function isRefusedReasonCharacter(code: number): boolean {
 }
 
 /** True when the value carries at least one visible character: zero-width
- * and format controls (Unicode Cf), controls (Cc), and combining marks
- * (M) do not count — a name made only of them renders an empty card. */
+ * and format controls (Unicode Cf), controls (Cc), combining marks (M),
+ * white space, and the letters that draw as nothing (the Hangul fillers
+ * U+115F, U+1160, U+3164 and U+FFA0, the blank Braille pattern U+2800)
+ * do not count — a name made only of them renders an empty card. */
 export function hasVisibleCharacters(value: string): boolean {
-  return value.replace(/[\p{Cf}\p{Cc}\p{M}\s]/gu, '') !== '';
+  return value.replace(/[\p{Cf}\p{Cc}\p{M}\s\u115f\u1160\u3164\uffa0\u2800]/gu, '') !== '';
 }
 
 /** The names an invisible character is refused by. */
