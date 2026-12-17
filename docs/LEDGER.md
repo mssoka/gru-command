@@ -292,8 +292,16 @@ publishes it on the in-process event bus (`src/events/bus.ts`).
 | `gitlab.mr-observed` / `gitlab.mr-read-failed` | a GitLab merge-request read: the one a native round makes before its freeze (#519) and the one the GitLab signal poll makes per tracked lane per tick (#568): host, project, mr_iid, round_id (`null` for a poll read, which no round may bind); observed adds state, head_sha, head_pipeline (id, sha, status, source, web_url, or null), merge_commit_sha (`null` while unmerged) and mergeable (`clean`, `not-clean` or `unknown`, #527), plus the conflict proof (#675): request_host, request_project and request_mr_iid (the MR that was asked for, independent of the answer), url_mr_iid (the IID the answer's own https web_url names, or `null`), conflict_proof, git mergeability only (`conflict` only for `detailed_merge_status: conflict` with `has_conflicts: true`; `clean` only for `has_conflicts: false` with `detailed_merge_status: mergeable`, or with `merge_status: can_be_merged` while the detailed status is not `conflict`, `checking`, `unchecked` or `preparing`, so approval and CI rules do not hide it; otherwise `unknown`), source_branch, source_project_id and target_project_id (`null` when absent or not a positive integer); read-failed adds error_kind (`token-missing`, `auth`, `permission`, `not-found`, `rate-limit`, `timeout`, `other`) and a redacted detail of at most 300 characters. See REVIEW-INPUTS.md §2 |
 | `gitlab.mr-merged` | the GitLab signal poll's merge map (#568): host, project, mr_iid, url, sha (the observed head), merge_commit_sha and `applied`; a refused or no-effect observation adds `reason` (`job is binned`, or the transition error). The lane walks `in-review → merged` (through the `in-review` hop when it is legal) exactly as `github.pr-merged` does, one row per merge; no notification is posted |
 | `job.execution-stop` | `requested` before any effect, then `stopped` only when every live producer has positive cessation evidence AND at least one target was proven; otherwise `unproven` with per-agent/child/review detail and the outstanding residue (unsettled verification, in-flight admission). A job's scheduled verification is a producer too (issue #559): the pass cancels it through the scheduler, and only a cancel PROVEN gone (`process_group_gone: 1`) settles the run and drops that residue; an unproven cancel stays named with the scheduler's own reason (a live group, or a holder this process cannot signal). A proven-gone cancel is itself a proven target: a lane whose only live producer was its verification still reaches `stopped`, and the proof is the `verification.cancelled` row written after the hold's fence — so the boot re-proof credits it too instead of falling back to registry absence. An empty target set never proves a stop: the residue names `parked before stop events existed; registry absence is not evidence` (the lane has no `job.execution-stop` yet, so the phrase names the record condition, not when the feature shipped) or `no stop target exists — registry absence is not evidence of cessation`. A review stop is proven by a superseded round, or by a `job.review-supersession-confirmed` written after the start of the current hold (the later of the lane's newest `job.status` park and its prior stop event; only a lane with no park event at all fences against the pass's own `requested` write). A receipt written after the current hold's park proves cessation for that hold even when an interrupted pass of the same hold wrote it — the boot re-proof honours it; a receipt from before the hold proves nothing. A boot re-proof of a legacy parked lane writes `requested` → `unproven`, never `stopped`. An unproven stop also opens one `needs-owner` `job-stop-unproven:<jobId>` incident (issue #455), refreshed on later passes and resolved when a pass proves the stop or, after the owner resumes or closes the job, at the next boot's stop reconcile |
-| `plan.created` / `plan.archived` / `plan.blueprint` | the Plan room (#693, [PLAN-ROOM.md](./PLAN-ROOM.md)): `planId` with name and repo / `planId` / `planId`, `revision`, `chars` |
-| `plan.question.asked` / `plan.question.revised` / `plan.question.answered` / `plan.question.parked` / `plan.question.withdrawn` | `planId`, `key`; asked (also a withdrawn key asked again) and revised add the card `kind` and its `cardRevision`; an answer adds `cardRevision`, `answer`, `note`, `says` (the answer in words) and `changed` (true when it replaces an earlier answer) |
+| `plan.created` / `plan.archived` / `plan.blueprint` | the Plan room (#693, [PLAN-ROOM.md](./PLAN-ROOM.md)): `planId` with name and repo / `planId` / `planId`, `revision`, `format` (2, a document), `shape` (`drafting` or `agreed`) and `chars` (the stored document's length) |
+| `plan.blueprint.read` | the planner sent the current Blueprint document again unchanged, and the revision's record of what its writer knew changed with it (her turn read answers it did not record, or a later turn than the one that wrote it sent it): `planId`, `revision`; that revision now records her turn's read (no new revision) |
+| `plan.mark` | the owner kept an assumption or starred a parked idea, or took the mark off: `planId`, `kind` (`kept` or `starred`), `key`, `marked`; a keep adds the `revision` it was made on, and a keep a new revision ended adds `lapsed: true` |
+| `plan.question.asked` / `plan.question.revised` / `plan.question.answered` / `plan.question.parked` / `plan.question.withdrawn` | `planId`, `key`; asked (also a withdrawn key asked again) and revised add the card `kind` and its `cardRevision`; an answer adds `cardRevision`, `answer`, `note`, `by` (`owner` or `planner`), `says` (the answer in words) and `changed` (true when it replaces an earlier answer) |
+| `plan.message` | a message in a plan's conversation: `planId`, `messageId`, `author` (`owner`, `planner` or `notice`), `questionKey`, `about` (the step or assumption an owner message is about, `{kind: "notes", notes, revision}` for the one that sent the tray's notes, or null) |
+| `plan.message.media.added` | the owner's own picture or clip attached to a message ([PLAN-ROOM.md](./PLAN-ROOM.md#pictures)): `planId`, `messageId`, `media` (`kind` (`picture` or `clip`), `mediaType`, `bytes`, `name`, `width`, `height`, `addedBy` (`owner`), `at`, `sha256`, `file` — the name GC gave it under `data_dir/plans/<plan key>/owner-media/`) |
+| `plan.picture.added` / `plan.picture.show` / `plan.picture.shown` | Margo's pictures ([PLAN-ROOM.md](./PLAN-ROOM.md#pictures)), the record of them (no table holds them; the files are under `data_dir/plans/`). Added: `planId`, `key`, `version`, `kind` (`drawing`, `picture` or `clip`), `mediaType`, `title`, `description`, `reads` (a drawing's words in reading order), `width`, `height`, `bytes`, `sha256`, `file` (the name GC gave it), `turn`, `at`. Show: `planId`, `turn`, `pictures` (pinned), what she named during a turn. Shown: `planId`, `messageId`, `pictures`: what her reply showed |
+| `plan.note.added` / `plan.note.changed` / `plan.note.withdrawn` / `plan.note.sent` / `plan.note.resolved` / `plan.note.reopened` | the owner's notes on the Blueprint ([PLAN-ROOM.md](./PLAN-ROOM.md#notes)), the record of them (no table holds them): every payload has `planId` and `at`. Added: `note` (`N1`, `N2`, … never reused), `from` (`owner`, `challenge` or `research`), `finding` (`run`, `id`, `reader` of a `challenge` note; left out otherwise), `research` (`run` of a `research` note; left out otherwise), `text`, `on` (`part`, `key`, `quote`, `occurrence`, `revision`; `part` may be `card` only for a `research` note, with the card's question in `quote` and no `occurrence`; a picture note adds `picture` with `version`, `reaction` (`like`, `not` or `change`) and `spot` (`x`, `y`, `number`) or null). Changed: `note`, `text`. Withdrawn: `note`. Sent: `notes` (their ids), `messageId`, `revision` (the latest version then). Resolved: `note`, `how` (`version`, `card`, `assumption`, `idea` or `reply`), `key`, `revision`, `reply`. Reopened: `note` |
+| `plan.helper.started` / `plan.helper.waiting` / `plan.helper.reading` / `plan.helper.ended` / `plan.helper.sorted` | a Challenge of the Blueprint ([PLAN-ROOM.md](./PLAN-ROOM.md#challenge)), the record of it (no table holds it): every payload has `planId`, `run` (`H1`, `H2`, … never reused) and `at`. Started: `kind` (`challenge`), `revision` (the version read), `readers`. Waiting: `reader`, `for` (`place`, `reviews` or `turn`). Reading: `reader`. Ended: `reader`, `outcome` (`done`, `stopped`, `failed`, `limit` or `timeout`), `detail`, `findings` (each `id` (`F1`, `F2`, … never reused), `weight`, `says`, `on`). Sorted: `finding`, `how` (`note` or `dropped`), `note` (the note it became, or null) |
+| `plan.research.started` / `plan.research.reading` / `plan.research.page` / `plan.research.ended` / `plan.research.sorted` | a Research run ([PLAN-ROOM.md](./PLAN-ROOM.md#research)), the record of it (no table holds it): every payload has `planId`, `run` (`Q1`, `Q2`, … never reused) and `at`. Started: `revision`, `question` (the exact words sent), `about` (`kind` `card` with `key` and `question`, or `kind` `part` with `part`, `key`, `quote`, `occurrence`, `revision`), `search`. Page: `page` (`url`, `site`, `title`). Ended: `outcome` (`done`, `stopped`, `failed`, `limit` or `timeout`), `detail`, `result` (`found`, `answer`, `facts` with `says`, `quote`, `source` `{url, site, title}`; `options` with `label`, `why`; null unless `done`), `queries` (what it searched the web for). Sorted: `how` (`note` or `dropped`), `note` (the note it became, or null) |
 | `round.created` / `round.status` / `round.verdict` / `round.target` | seq, lenses / from→to / verdict / ref |
 | `lens.bound` / `lens.status` | agentId / from→to (+note) |
 | `agent.spawned` / `agent.state` / `agent.error` | role, label / from→to (+error) / error, fatal |
@@ -1466,6 +1474,66 @@ the ledger at boot, not fail on the first row it cannot read.
 
 **Rolling back.** A build without migration 45 refuses this ledger when it opens
 it (`ledger schema version 45 is applied but unknown to this build`), so it does
+not start. The build that migrates takes the
+[copy before a migration](#copy-before-a-migration) first; [go
+back](#going-back-to-the-previous-build) with it (everything recorded since the
+copy is lost), or fix forward.
+
+## The planner's conversation (migration 46)
+
+Migration 46 (`plan-messages`) is additive ([PLAN-ROOM.md](./PLAN-ROOM.md)):
+
+- `plan_messages (id, plan_id, author, question_key, created_at, delivered_at,
+  body)`: one row per message of a plan's conversation, in id order, with an
+  index on `(plan_id, id)`. `delivered_at` is set on an owner message when a
+  planner turn that read it replied; until then the message is owed to her.
+- `plan_questions.answered_by`: who recorded an answer, `owner` or `planner`.
+  A row answered before this migration has none and reads as `owner`.
+
+**Rolling back.** A build without migration 46 refuses this ledger when it opens
+it (`ledger schema version 46 is applied but unknown to this build`), so it does
+not start. The build that migrates takes the
+[copy before a migration](#copy-before-a-migration) first; [go
+back](#going-back-to-the-previous-build) with it (everything recorded since the
+copy is lost), or fix forward.
+
+## The Blueprint document and the owner's marks (migration 47)
+
+Migration 47 (`plan-blueprint-documents`) is additive
+([PLAN-ROOM.md](./PLAN-ROOM.md#the-blueprint)):
+
+- `plan_blueprints.format`: `1` for a Markdown revision (every row written
+  before this migration, by the column's default) and `2` for a JSON
+  document, which `body` then holds. The row mapper refuses a format it does
+  not know, so a later format ships with its own migration.
+- `plan_marks (plan_id, kind, key, marked_at, text)`, keyed by `(plan_id,
+  kind, key)`: the owner's kept assumptions (`kept`) and starred parked ideas
+  (`starred`), outside the revisions. `text` is the assumption's or idea's
+  words when it was marked. A Blueprint write deletes a keep whose words it
+  changed or removed, in the same transaction.
+- `plan_messages.about`: JSON naming the step or assumption, and the
+  revision, an owner message was sent from; null otherwise.
+- `plans.planner_read`: JSON, what the plan's newest planner turn read of
+  it (`{turn, answers, kept, starred, running}`: every answered card's
+  answer and note by key, the kept assumptions' and starred ideas' words),
+  taken when the turn began; each of her own reads (`?for=planner`)
+  replaces its answers (the keeps and stars stay as the turn began), and the
+  answers she records herself after it are added.
+  `running` is true until GC sees the turn end, well or not.
+  `plans.planner_dealt` is the same, without `running`, for the newest turn
+  that ended well, copied when its reply is recorded; the next turn's
+  message lists what differs from it. Both are null before the plan's first
+  turn; a plan phase 1 served is treated as having dealt with the cards
+  answered by the time the owner wrote the newest delivered message.
+- `plan_blueprints.knew`: JSON, what a document revision's writer knew of
+  the answers (`{turn, answers}`), from `planner_read` while its turn runs
+  (or the answers as they stood, `turn` null, for a write outside a running
+  turn). Sending the same
+  document again refreshes it in place. The plan's view compares each
+  answered card with it (`changedSinceBlueprint`). Markdown rows have none.
+
+**Rolling back.** A build without migration 47 refuses this ledger when it opens
+it (`ledger schema version 47 is applied but unknown to this build`), so it does
 not start. The build that migrates takes the
 [copy before a migration](#copy-before-a-migration) first; [go
 back](#going-back-to-the-previous-build) with it (everything recorded since the

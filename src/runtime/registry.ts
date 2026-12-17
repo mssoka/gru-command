@@ -241,7 +241,7 @@ const CLOSE_SETTLE_MS = 30_000;
  * budget bounds worker sessions only (docs/FLOW.md §4d). One declared set,
  * beside the budget it feeds — a role added here is exempt by name, never
  * by an inline list scattered at the enforcement site. */
-const RESIDENT_EXEMPT_ROLES: ReadonlySet<Role> = new Set(['gru', 'silas', 'bob']);
+const RESIDENT_EXEMPT_ROLES: ReadonlySet<Role> = new Set(['gru', 'silas', 'bob', 'margo']);
 
 /** A round owns two permits atomically (lead + first child). Optional child
  * permits are taken only when spare capacity exists and no older request is
@@ -530,6 +530,21 @@ export class RuntimeRegistry {
     const claim: ResidentClaim = { release: raw, state: 'idle' };
     const release = (): void => {
       if (claim.state !== 'idle') return; // in-flight or transferred: only owned settlement may release
+      claim.state = 'released'; raw();
+    };
+    this.residentClaims.set(release, claim);
+    return release;
+  }
+
+  /** `reserveResident`, only when a permit is free now and nobody waits
+   * for one: null instead of waiting. A caller that must not hold anything
+   * while it waits (a Plan room reader, #693) asks this first. */
+  tryReserveResident(): (() => void) | null {
+    const raw = this.residents.tryAcquire();
+    if (raw === null) return null;
+    const claim: ResidentClaim = { release: raw, state: 'idle' };
+    const release = (): void => {
+      if (claim.state !== 'idle') return;
       claim.state = 'released'; raw();
     };
     this.residentClaims.set(release, claim);

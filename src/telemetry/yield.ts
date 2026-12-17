@@ -34,7 +34,7 @@ import { parseLensJobId } from '../briefing-review/types.js';
  */
 export const SERVICE_WAKE_MARKER = 'This turn was started by the service wake policy';
 
-export const SESSION_ROLES = ['gru', 'silas', 'bob', 'perkins', 'minion'] as const;
+export const SESSION_ROLES = ['gru', 'silas', 'bob', 'perkins', 'minion', 'margo'] as const;
 export type SessionRole = (typeof SESSION_ROLES)[number];
 
 import { AUTOPILOT_DECISION_EVENT, AUTOPILOT_SOURCE } from '../dispatch/silas-rules.js';
@@ -152,6 +152,9 @@ export function classifyTurn(role: SessionRole, text: string): TurnClassificatio
       if (text.startsWith(MINION_BRIEFING_PREFIX)) return { label: 'briefing', turnClass: 'delivery' };
       if (text.startsWith(MINION_REBRIEF_PREFIX)) return { label: 'rebrief', turnClass: 'delivery' };
       return { label: 'directive/other', turnClass: 'delivery' };
+    case 'margo':
+      // Every planner turn answers something the owner said in the Plan room.
+      return { label: 'plan-turn', turnClass: 'owner' };
   }
 }
 

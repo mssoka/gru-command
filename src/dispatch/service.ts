@@ -29,7 +29,19 @@ import { BRIEFING_REVIEW_DISPATCHED } from '../briefing-review/events.js';
 import type { BriefingReviewProvenance } from '../briefing-review/gate.js';
 import {
   assertLaneUsesBoundStore,
+  admitFixCheck,
+  admitReviewHead,
   bindReviewDelta,
+  redOnBasePayload,
+  reviewDeliveredOn,
+  admitReviewReplacement,
+  REVIEW_REPLACES_EVENT,
+  reviewReplacedBy,
+  type ReviewReplacementRequest,
+  reviewKindOf,
+  REVIEW_HEAD_RED_ON_BASE_EVENT,
+  recordedReviewDelta,
+  reviewRoundsOf,
   blobText,
   carryReviewCoverage,
   CoverageCarryMemory,
@@ -47,7 +59,9 @@ import {
   targetBlob,
   type CoverageCarryAnswer,
   type CoverageCarryRequest,
-  type ReviewDelta,
+  type ReviewDeltaRequest,
+  type RedOnBase,
+  type ReviewRounds,
   type ReviewDeltaBinding,
   type ReviewRequiredInput,
   type ReviewSourceBinding,
@@ -675,7 +689,11 @@ export class DispatchService {
      * and the findings to re-check; the round reviews only the delta (plus
      * those findings' anchors). Review jobs only; never prior findings for a
      * blind lens. */
-    reviewDelta?: ReviewDelta;
+    reviewDelta?: ReviewDeltaRequest;
+    /** #703: the review of the same lens, head and kind this one replaces
+     * (its report came back unusable), and why. The replaced review stays on
+     * record and stops counting on its head. */
+    replacesReview?: ReviewReplacementRequest;
     /** The commissioning job: a minion dispatching a specialist
      * (megaminion) names its own job so the child nests under that heist. */
     parentJobId?: string;
@@ -836,7 +854,10 @@ export class DispatchService {
     }
     // #636: a round whose new head is its last reviewed head (or earlier)
     // has nothing new; named before the preflight reports an empty range.
-    if (reviewDelta !== null && targetSha !== undefined) refuseEmptyReviewDelta(input.jobId, input.repoPath, reviewDelta, targetSha);
+    if (reviewDelta !== null && targetSha !== undefined) {
+      refuseEmptyReviewDelta(input.jobId, input.repoPath, reviewDelta, targetSha,
+        input.parentJobId === undefined ? undefined : { ledger: this.opts.ledger, jobId: input.parentJobId });
+    }
     const reviewSource: ReviewSourceBinding | null =
       input.deliverable === 'review' && targetSha !== undefined && this.opts.reviewSource !== undefined
         ? this.opts.reviewSource({
@@ -900,6 +921,17 @@ export class DispatchService {
       }
     }
 
+    // #703: a review that replaces another of its lens names it; anything
+    // but the same lane, head and kind is refused before any job row.
+    const replacement = input.replacesReview === undefined ? null : admitReviewReplacement(this.opts.ledger, {
+      jobId: input.jobId,
+      deliverable: input.deliverable,
+      parentJobId: input.parentJobId,
+      targetSha: recordedTargetSha,
+      kind: reviewDeltaBinding?.kind ?? 'round',
+      replaces: input.replacesReview,
+    });
+
     // (0) Issue #316: a blind reviewer's input is validated against the
     // parent's EFFECTIVE isolation rule before any job, worktree or reviewer
     // exists. A refusal spends no reviewer turn and names its correction.
@@ -923,7 +955,40 @@ export class DispatchService {
       requiredInputs: input.requiredInputs,
       priorFindings: reviewDelta?.priorFindings,
       ...(reviewSource !== null ? { bindPackage: bindBlindPackage(reviewSource) } : {}),
+      reviewKind: { kind: reviewDeltaBinding?.kind ?? 'round', of: (id) => reviewKindOf(this.opts.ledger, id) },
     });
+
+    // #703: a focused check of one fix commit is admitted only on what the
+    // service reads itself; a first round only on a head whose standing
+    // checks did not last fail. Both refuse before any job row exists.
+    if (reviewDeltaBinding !== null && reviewDeltaBinding.kind === 'fix-check' && reviewSource !== null) {
+      reviewDeltaBinding = admitFixCheck({
+        ledger: this.opts.ledger,
+        jobId: input.jobId,
+        parentJobId: input.parentJobId,
+        lanes: input.parentJobId === undefined ? [] : this.worktreesFor(input.parentJobId),
+        objectStore: reviewSource.objectStore,
+        delta: reviewDeltaBinding,
+        blind: blindAdmission?.payload.role === 'blind',
+      });
+    }
+    // A review is a first round unless it answers one: an admitted fix-check,
+    // or a delta from a head one of this job's reviews was delivered on. A
+    // first round called round 2 is gated all the same.
+    const answersAReview = reviewDeltaBinding !== null && input.parentJobId !== undefined &&
+      (reviewDeltaBinding.fixCheck !== null || reviewDeliveredOn(this.opts.ledger, input.parentJobId, reviewDeltaBinding.lastReviewedSha));
+    let redOnBase: RedOnBase | null = null;
+    if (input.deliverable === 'review' && input.parentJobId !== undefined && !answersAReview &&
+        input.creationContinuation === undefined && recordedTargetSha !== undefined) {
+      redOnBase = admitReviewHead({
+        ledger: this.opts.ledger,
+        jobId: input.jobId,
+        parentJobId: input.parentJobId,
+        targetSha: recordedTargetSha,
+        lanes: this.worktreesFor(input.parentJobId),
+        gitDir: reviewSource?.objectStore ?? null,
+      });
+    }
 
     // (1) The job row: the briefing IS the contract (recorded verbatim).
     // A continuation uses that exact existing row and never calls addJob.
@@ -970,6 +1035,15 @@ export class DispatchService {
     // session refuses by name, never a source that silently lost its delta.
     if (reviewDeltaBinding !== null) {
       this.opts.ledger.appendCustomEvent({ kind: REVIEW_DELTA_EVENT, jobId: job.id, payload: reviewDeltaPayload(reviewDeltaBinding) });
+    }
+    // #703: the review this one replaces stops counting once this is on record
+    // (written once, a resumed request included).
+    if (replacement !== null && this.opts.ledger.latestJobEvent(job.id, REVIEW_REPLACES_EVENT) === null) {
+      this.opts.ledger.appendCustomEvent({ kind: REVIEW_REPLACES_EVENT, jobId: job.id, payload: replacement });
+    }
+    // #703: a first round on a head red the way its base is says so on its record.
+    if (redOnBase !== null) {
+      this.opts.ledger.appendCustomEvent({ kind: REVIEW_HEAD_RED_ON_BASE_EVENT, jobId: job.id, payload: redOnBasePayload(redOnBase) });
     }
     if (reviewSource !== null) {
       this.opts.ledger.appendCustomEvent({
@@ -1444,6 +1518,19 @@ export class DispatchService {
             evidence.error ?? 'runtime settled the briefing turn with an in-band error',
           ));
         }
+        // A plan heist that reported a conflict (#693 phase 6): its turn
+        // ends with the disputed part left out, so GC holds the job rather
+        // than offer it for review (Perkins would not pass it). The hold is
+        // a `plan-conflict` obligation for the owner, not an unknown one for
+        // Gru; the worktree stays, and a later directive resumes the minion.
+        const conflictHold = this.opts.ledger.holdPlanConflictJob(job.id);
+        if (conflictHold !== null) {
+          if (handoffPhaseId !== null) this.closeHandoffQuietly(handoffPhaseId, `held for the plan conflict: ${conflictHold.reason}`);
+          this.log('info', 'minion turn held for its plan conflict', {
+            job: job.id, agent: handle.id, plan: conflictHold.planId, key: conflictHold.key, part: conflictHold.part, reason: conflictHold.reason,
+          });
+          return { ok: true as const };
+        }
         // The delivery proves the revision its own prompt carried: 0, or the
         // revision of a dispatch-carried correction (#640). A material
         // amendment accepted while this turn ran stays pending until a
@@ -1717,7 +1804,14 @@ export class DispatchService {
       live: this.reviewRequestStages.get(jobId),
       pool: this.opts.residency?.() ?? null,
       blindCoverage: (id) => this.blindCoverage(id),
+      reviewDelta: (id) => recordedReviewDelta(this.opts.ledger, id),
+      replacedBy: (id) => reviewReplacedBy(this.opts.ledger, id),
     });
+  }
+
+  /** #703: a job's rounds and reviewer jobs, read from the ledger. */
+  reviewRounds(jobId: string): ReviewRounds {
+    return reviewRoundsOf(this.opts.ledger, jobId);
   }
 
   /** Issue #513: release the same-target coverage a delivered blind report

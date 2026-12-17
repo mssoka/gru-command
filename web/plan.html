@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Plan room · Gru Command</title>
+  <meta name="description" content="Plan a project with the planner: the conversation, the Blueprint and what is waiting on you.">
+</head>
+<body class="plan-page">
+  <!-- The Plan room's top bar (#693): the brand, the PLAN and BUILD tabs
+       (in the same place as on BUILD's bar), the plan picker, and the theme
+       toggle. BUILD is the cockpit at /; this page lives at /plan and
+       /plan/<planId>. -->
+  <header class="command-bar plan-bar" id="command-bar">
+    <div class="command-bar__brand">
+      <span class="command-bar__logo" aria-hidden="true">🧠</span>
+      <span class="command-bar__title">Gru Command</span>
+    </div>
+    <nav class="room-tabs" aria-label="Rooms">
+      <a class="room-tabs__tab" href="/plan" data-room="plan" aria-current="page"><span class="room-tabs__icon" aria-hidden="true">🗺️</span><span class="room-tabs__name">PLAN</span></a>
+      <a class="room-tabs__tab" href="/" data-room="build"><span class="room-tabs__icon" aria-hidden="true">🛠️</span><span class="room-tabs__name">BUILD</span></a>
+    </nav>
+    <div class="plan-bar__picker" id="plan-picker-mount"></div>
+    <span class="plan-bar__spacer"></span>
+    <button id="theme-toggle" class="pp-btn pp-btn--secondary pp-btn--icon" type="button" title="Toggle theme">🌙</button>
+  </header>
+
+  <main class="plan-main">
+    <section id="plan-pairing" class="pp-card plan-pairing" hidden>
+      <div class="lbl">Pairing</div>
+      <h1>Pair this browser first</h1>
+      <p id="plan-pairing-text">The Plan room uses the same pairing as BUILD.</p>
+      <a class="pp-btn" href="/">Open BUILD to pair</a>
+    </section>
+    <div id="plan-room" class="plan-room"></div>
+  </main>
+
+  <script type="module" src="/src/plan-main.ts"></script>
+</body>
+</html>

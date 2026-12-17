@@ -157,8 +157,8 @@ export const CLONE_NOTE = 'Usage counts the allocated blocks of each file, each 
 
 const OWNER_PROVENANCE = { credential: 'internal', declaredActor: null } as const;
 
-export type DiskCategory = 'lanes' | 'reviews' | 'preserves' | 'probes' | 'ledger' | 'logs' | 'other';
-export const DISK_CATEGORIES: readonly DiskCategory[] = ['lanes', 'reviews', 'preserves', 'probes', 'ledger', 'logs', 'other'];
+export type DiskCategory = 'lanes' | 'reviews' | 'preserves' | 'probes' | 'ledger' | 'logs' | 'plans' | 'other';
+export const DISK_CATEGORIES: readonly DiskCategory[] = ['lanes', 'reviews', 'preserves', 'probes', 'ledger', 'logs', 'plans', 'other'];
 const CATEGORY_NAMES: Readonly<Record<DiskCategory, string>> = {
   lanes: 'lanes',
   reviews: 'review artifacts',
@@ -166,6 +166,7 @@ const CATEGORY_NAMES: Readonly<Record<DiskCategory, string>> = {
   probes: 'onboarding probes',
   ledger: 'the ledger database',
   logs: 'logs',
+  plans: 'plan pictures and uploads',
   other: 'other files under data_dir',
 };
 
@@ -888,6 +889,8 @@ export interface DiskPaths {
   readonly probes: string;
   readonly ledger: string;
   readonly logs: string;
+  /** The Plan room's pictures (src/plans/picture-store.ts). */
+  readonly plans: string;
 }
 
 /** One lossless step, as a plan or a card lists it. `bytes`: what it is
@@ -1232,7 +1235,7 @@ export class DiskService {
     const { paths } = this.opts;
     const on = (path: string): boolean => this.readOf(path, reads) === read;
     let bytes = usage.lanes.reduce((sum, lane) => sum + (on(lane.path) ? lane.bytes : 0), 0);
-    const homes: readonly [DiskCategory, string][] = [['reviews', paths.reviews], ['preserves', paths.preserves], ['probes', paths.probes], ['ledger', paths.ledger], ['logs', paths.logs], ['other', paths.dataDir]];
+    const homes: readonly [DiskCategory, string][] = [['reviews', paths.reviews], ['preserves', paths.preserves], ['probes', paths.probes], ['ledger', paths.ledger], ['logs', paths.logs], ['plans', paths.plans], ['other', paths.dataDir]];
     for (const [category, path] of homes) if (on(path)) bytes += usage.categories[category];
     return bytes;
   }
@@ -1326,7 +1329,7 @@ export class DiskService {
       sharedBytes += walked.sharedBytes;
       return walked.bytes;
     };
-    const roots = [paths.reviews, paths.preserves, paths.probes, paths.ledger, paths.logs];
+    const roots = [paths.reviews, paths.preserves, paths.probes, paths.ledger, paths.logs, paths.plans];
     const categories: Record<DiskCategory, number> = {
       lanes: lanes.reduce((sum, lane) => sum + lane.bytes, 0),
       reviews: await walkOf(paths.reviews),
@@ -1334,6 +1337,7 @@ export class DiskService {
       probes: await walkOf(paths.probes),
       ledger: await walkOf(paths.ledger),
       logs: await walkOf(paths.logs),
+      plans: await walkOf(paths.plans),
       other: 0,
     };
     const other = await this.usageOutside(resolve(paths.dataDir), [...roots, ...lanes.map((lane) => lane.path)].map((path) => resolve(path)));
@@ -2341,6 +2345,8 @@ export function diskPaths(config: Pick<DiskConfig, 'dataDir'> & { readonly workt
     probes: onboardingProbesDir(config.dataDir),
     ledger: join(config.dataDir, 'ledger'),
     logs: join(config.dataDir, 'logs'),
+    // Where the Plan room keeps its pictures (plansRoot, src/plans/picture-store.ts).
+    plans: join(config.dataDir, 'plans'),
   };
 }
 

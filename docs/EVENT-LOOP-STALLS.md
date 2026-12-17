@@ -12,6 +12,18 @@ the briefing's pages. The second (migration 42) moved the briefing out of the
 then moving the briefing out of the row*. Whether the stalls stop is for the
 live record to show.
 
+They did not stop. #705 looked at what the process was waiting for in the
+freezes that remained: see *#705: what the process waits for*, at the end.
+Since the Mac's power log was kept, 22 of the 23 freezes of 30 s or more that
+were not a sleep came with the battery at 10% or below, and the service ran in
+a class macOS throttles. Near an empty battery every program on the Mac slows
+down, but programs in the normal class kept working in seconds while the
+service stopped for minutes. Since #705 the service's launchd unit runs as
+`Interactive`, which removes that throttle. It is likely to shorten these
+freezes to the slowness every other program has then, not to remove it:
+plugging in the charger is the only sure remedy. Each stall record now names
+the power the machine ran on and how the process waited.
+
 Where each kind of number comes from:
 
 * **Fixture numbers** are printed by committed code: statement counts by the
@@ -529,3 +541,262 @@ Reviewers read earlier heads of #628. What they found, all fixed:
   answers were restored in that round, but the administrative closeout answer
   was still missing it until a later pass; all of them now take the full read,
   and the board and dispatch server tests assert the field.
+
+## #705: what the process waits for
+
+The freezes went on after migration 42. This section is the #705 diagnosis:
+what is proven, what is likely, and what is still open. The numbers are
+aggregates of the live instance's log and the Mac's power log, read on
+2026-12-16; reproducing them needs those files.
+
+### The record, 30 November – 15 December
+
+```sh
+grep -h "event-loop stall detected" ~/.gru-command/logs/launchd.err.log \
+  | jq -c 'select(.ts >= "2026-11-30" and .ts < "2026-12-17")' > /tmp/stalls-705.jsonl
+grep -h "main thread went silent" ~/.gru-command/logs/launchd.err.log \
+  | jq -c 'select(.ts >= "2026-11-30" and .ts < "2026-12-17")' > /tmp/silences-705.jsonl
+wc -l < /tmp/stalls-705.jsonl          # 93 stalls (30 s or more)
+wc -l < /tmp/silences-705.jsonl        # 405 silences (10 s or more)
+jq -r '.ts[0:10]' /tmp/stalls-705.jsonl | sort | uniq -c
+#  1 11-30  28 12-01  11 12-02  9 12-03  3 12-04  5 12-06
+#  9 12-07   6 12-08   5 12-09 12 12-10  1 12-12  3 12-15        = 93
+jq -r '.main_thread' /tmp/stalls-705.jsonl | sort | uniq -c
+#  88 inside-native-call   3 running-javascript   2 unknown
+jq -s '[.[] | select(.cpu_ms != null)] | [(map(.cpu_ms) | add), (map(.silent_ms) | add)]' /tmp/stalls-705.jsonl
+#  [248974, 8296543]: CPU for 3% of the silent time
+jq -s '[.[] | .watchdog_lag_ms // empty] | [min, max]' /tmp/stalls-705.jsonl
+#  [17, 5167]
+```
+
+In a stall the main thread sat inside one native call, the process used the
+CPU for about 3% of the silence, the watchdog thread's own timer was up to
+5 s late, and requests for a stack were served 1–30 s late, several times
+within one stall. The process was waiting, not computing. It was not waiting
+on the ledger: the log has no `database is locked`, `SQLITE_BUSY`,
+`SQLITE_PROTOCOL` or `disk I/O error` line. It was not waiting on memory: the
+machine had no swap in use and the service had read one page back from disk
+since it started.
+
+### Proven: the service ran in a class macOS throttles
+
+`man launchd.plist`, on `ProcessType`: with none set, "the system will apply
+light resource limits to the job, throttling its CPU usage and I/O
+bandwidth"; `Standard` is the same as none; `Interactive` jobs "run with the
+same resource limitations as apps, that is to say, none". The October change
+from `Background` to `Standard` (commit 32a39fc4) asked for normal priority;
+`Standard` does not give it.
+
+```sh
+launchctl print gui/$(id -u)/com.gru-command.service | grep "spawn type"
+#  spawn type = daemon (3)          ← Standard; Interactive reads "interactive (4)"
+```
+
+On the live service every second of CPU time was counted in the utility
+class (`proc_pid_rusage`, `ri_cpu_time_qos_utility`: 186.6 s of 186.6 s),
+at scheduling priority 20, where apps and terminals run at 31. Two
+throwaway launchd agents, one `Standard` and one `Interactive`, ran the same
+program and showed the same split: `daemon (3)` at 20, `interactive (4)` at
+31. On a charged battery under heavy load (load average 30–34) their timings
+matched each other and a terminal's: the throttle cost nothing measurable
+then.
+
+### Proven: the long freezes came with a nearly empty battery
+
+The Mac's power log (`pmset -g log`) is kept for about a week. When this was
+first read, on 16 December, it covered the 168 hours before. Its
+battery warnings mark when the battery reached 10% (`Warning level: 2 …
+cap: 10`), nearly empty (`Warning level: 3`), and when the warning ended
+because the charger went in (`Warning level: 1`, with the charge then):
+
+```sh
+pmset -g log | grep -E 'BatteryHealth.*Warning level'
+pmset -g log | grep -E 'Using (AC|Batt) ?\(Charge: ?[0-9]+'   # the charge, every few minutes
+```
+
+In those 168 hours, 23 silences of 30 s or more were not next to a sleep.
+22 of them came while the battery was at or below 10%; those stretches add
+up to about 2.4 hours, 1.4% of the time. The 23rd began 2 min 14 s after the
+charger went in at 1% and woke the Mac. Of the six times the battery fell to
+10%, the four that went on to 1–4% had freezes and the two that ended at
+5–6% had none. In one of them the service was idle (only its five-minute
+ticks ran) and the system log kept writing every few seconds, so the Mac was
+not asleep.
+
+### 16 December: what other programs did while the service froze
+
+The battery fell from 10% to 2% in about 18 minutes, and then the charger
+went in. In that time the service's main thread was silent twice, for 4 min
+19 s and 6 min 2 s, inside ledger reads (the board snapshot, the job list,
+the mailbox). Each stack request was served 18–115 s late, and the process
+used 3.4–3.8 s of CPU in each silence. Three silences of about 13 s
+followed, the last ending 2 min 15 s after the charger went in. In the nearly
+three hours before, there was no silence, although our test suites loaded
+the Mac on battery for 44 minutes of them.
+
+Programs in the normal class, the agents' sessions started from terminals,
+kept working through both silences: their transcripts grew by dozens of
+entries in each. They were slowed too. The short shell commands they ran
+(`cat`, `grep`, `git log` and the like, one process each), from the time
+between the command and its result in their transcripts:
+
+| When | Commands | Median | 90th percentile | Longest |
+| --- | --- | --- | --- | --- |
+| The hours before, battery above 10% | 217 | 0.04 s | 0.46 s | 4.6 s |
+| Battery at 10% or below | 21 | 2.9 s | 8.2 s | 27 s |
+| The 45 minutes after, charger in | 39 | 0.05 s | 0.91 s | 3.1 s |
+
+`pmset -g batt` from a terminal took 0.5–2.3 s at 3%, against 14 ms at 84%.
+
+The load average was near 280 in that window, most of it our own test
+suites. That is a confounder: the load before that window is not recorded, so its
+share in the slowdown is not ruled out. What the numbers do show: near an
+empty battery every program slowed, by about seventy times for a short
+command, but programs in the normal class finished in seconds while the
+service's main thread stopped for minutes.
+
+### Likely, not proven
+
+That macOS slows a job in the utility class much harder than the normal
+class when the battery is nearly empty, so the service stops where an app
+only slows. 16 December fits that, and it narrows the claim for
+`Interactive`: the unit change is likely to shorten these freezes to the
+slowness every program has then, not to remove it. Plugging in the charger
+is the only sure remedy. The record does not show the scheduler's
+decisions. A low-battery test was left out on purpose: it would mean
+draining the owner's battery under load. The stall record below gives the
+same answer from real freezes.
+
+### Open
+
+* The 1 December cluster (16 stalls between 18:56 and 20:51) came before the
+  power log starts. A second cause is not ruled out.
+* A smaller contributor: a synchronous child process on the main thread.
+
+```sh
+jq -c 'select([(.stacks // [])[].frames[]] | any(test("^(spawnSync|execFileSync|execSync) ")))' \
+  /tmp/silences-705.jsonl | wc -l     # 63 of 405 silences (5 of 93 stalls)
+```
+
+| Where the main thread waited (innermost GC frames) | Silences | Median | Longest |
+| --- | --- | --- | --- |
+| `spawnGit` ← `runGitSteps` ← `resolveBase` ← `finishSweep` (lane cleanup) | 53 | 12.3 s | 76.2 s |
+| `spawnGit` ← `deleteBranchContained` ← `finishSweep` | 4 | 15.2 s | 76.2 s |
+| `reviewDirectoryTree` ← review build identity | 3 | 12.6 s | 12.7 s |
+| `spawnGit` ← `gitmodulesEntries` ← `submoduleWork` | 1 | 76.2 s | |
+| `spawnGit` ← `resolveBase` ← `assertAutomaticReleaseProofs` | 1 | 24.6 s | |
+| `spawnGit` ← `runGit` ← `assertNoOperationInProgress` | 1 | 18.3 s | |
+| `githubPrHead` ← `resolveFreshPrHead` (Perkins round set-up) | 1 | 71.5 s | |
+| `git` ← `expiredRefs` ← `proposeExpiredWork` | 1 | 70.2 s | |
+
+One silence can name more than one site. Most of these calls are bounded
+(the fetch inside `resolveBase` by the lane remote timeout), but a bounded
+wait on the main thread is still a freeze, and the `git` in `expiredRefs`
+(`src/maintenance/expiry.ts`) had no timeout at all. #705 made the Perkins
+head probe asynchronous; #707 moved the lane cleanup sites and
+`expiredRefs` off the main thread (see *#707: lane cleanup off the event
+loop* below). `reviewDirectoryTree` is still on it.
+
+### What #705 changed
+
+* **The unit runs as `Interactive`**
+  (`install/launchd/com.gru-command.service.plist.template`). It removes a
+  throttle macOS puts on the service. It is likely to shorten these freezes
+  to the slowness every program has near an empty battery, not to remove
+  it; plugging in is the only sure remedy. What it costs: builds and tests
+  that minions run now compete with the owner's apps as equals, as they
+  would when started from a terminal. An existing install gets the new unit
+  from `gru update` run in a terminal, which rewrites and reloads the unit.
+  The board's Update Now, `gru roll`, and a `gru update` run inside the
+  service (by a minion, say) cannot load it, and refuse such an update
+  before pulling it, with that note.
+* **Every silence** (`main thread went silent`) and stall now carries what the
+  kernel counted across it, from the same one `getrusage` call per heartbeat
+  that measured CPU before: `major_page_faults`, `voluntary_context_switches`,
+  `involuntary_context_switches`, `block_reads`, and `load_1m`. On macOS the
+  two switch counts and `block_reads` are null: its kernel does not split
+  switches the way Linux does (a blocking wait of about a second, with 4 ms
+  of CPU, counted no voluntary switch and 59 involuntary ones), and reading
+  1.6 GB of files counted no block read.
+* **Every stall record** carries `power` (`source`, `percent`, `charging`),
+  `power_read_ms` and `service_class`. The power is read once, after the
+  stall ended, off the event loop, and only for a stall long enough to be
+  recorded: never during a silence, never for a sleep. `pmset -g batt` on
+  macOS is given 30 s (it took up to 2.3 s near an empty battery) and is
+  ended with SIGKILL a second later if it ignores SIGTERM. On Linux the
+  reader takes `/sys/class/power_supply`, skipping a peripheral's battery
+  (`scope` `Device`); a battery that reports no `capacity` has no percent.
+  If no reading comes within 32 s the stall is recorded and its notice sent
+  without one. It records no machine name, battery id or path. When it
+  cannot be read, `power` is null and `power_note` says why.
+* **At boot** the service logs `service process class` once, with
+  `process_type`, `launchd_spawn_type`, `throttled_by_macos` and
+  `installed_by_gru` (a warning while it is not `interactive`).
+* **The stall notice** says what caused it only when the record shows battery
+  power at 10% or below: "The Mac was on battery at 4%. Stalls like this one
+  come when the battery is nearly empty: plug in the charger." Otherwise:
+  "What caused it is not known." While a unit the installer made still runs
+  as `Standard`, it adds: "Run `gru update` in a terminal once, so macOS stops
+  slowing the service."
+* **The Perkins head probe** runs `gh` off the event loop.
+
+### #707: lane cleanup off the event loop
+
+Of the sites in the table above, all but the review build identity and the
+Perkins head probe were lane cleanup or `expiredRefs`. Since #707 none of
+those runs on the main thread:
+
+* **Every release** (the owner's, Silas's, the autopilot's, the disk
+  budget's) asks origin off the event loop: its proof before anything is
+  touched, and the fetch that judges the lane's branch just before the
+  removal. A call to origin is bounded by the fetch bound; past it, a
+  release other than the disk budget's falls back to the local HEAD and
+  keeps the branch, and origin is not asked again in that resolution. The
+  missing-tree reconcile and the swept-row heal ask the same way.
+* **The checks** (an operation in progress, a sparse checkout, the
+  submodule walk with its `.gitmodules` reads), the untracked listing, the
+  branch judgement and the removal run off the event loop. Each local call
+  is bounded by 120 s; a check past it refuses the release by name with the
+  tree retained, and a judgement past it keeps the branch. The removal is
+  not bounded (see [WORKTREES.md](WORKTREES.md), step 5).
+* **`expiredRefs`** lists and measures the snapshot refs off the event
+  loop, each call bounded by 120 s. A listing past it proposes nothing from
+  that repository now and logs a warning; a measurement past it proposes the
+  ref without a size.
+
+What still runs on the main thread during a release, so #707 is not read as
+"cleanup never blocks the service":
+
+* **The snapshot** of the lane's tracked edits (`buildSnapshot`,
+  `saveSnapshot`: `read-tree`, `add -u`, `write-tree`, `commit-tree`,
+  `update-ref` on a copy of the lane's index). On a large lane with many
+  edits this is the longest of what is left.
+* **The process listing** of a release that pauses on a process (the
+  owner's and Silas's): `ps`, and `lsof` on macOS. The disk budget's release
+  lists off the event loop already.
+* **The branch delete** after the removal: `rev-parse` and `branch -D`,
+  2 s in all, so that nothing else runs between the removal and the
+  registry's flip. Past 2 s git is stopped and the branch kept.
+* **File reads** after the removal (what is left of the lane, and its
+  folder in the repository's git folder) and the part-way path that removes
+  a tree git left half removed (`removeLaneRemains`).
+* Outside a release: **lane creation** resolves its base with a bounded
+  fetch on the main thread; the **accept path** of an expired snapshot
+  (`rev-parse`, `update-ref -d`) and **`reviewDirectoryTree`** are on it
+  too.
+
+### At the next freeze
+
+```sh
+grep "event-loop stall detected" ~/.gru-command/logs/launchd.err.log | tail -1 \
+  | jq '{ts, gap_ms, main_thread, cpu_ms, power, power_read_ms, service_class, load_1m,
+         major_page_faults, voluntary_context_switches, involuntary_context_switches, block_reads}'
+grep "service process class" ~/.gru-command/logs/launchd.err.log | tail -1
+```
+
+How to read it: battery power at 10% or below is the pattern above. A
+`power_read_ms` of seconds says the whole Mac was slow when the stall ended.
+Major page faults mean memory was read back from disk. On Linux, many
+voluntary switches with block reads mean the process waited on the disk,
+and many involuntary switches with little CPU mean the OS kept taking the
+CPU away while it wanted it; on macOS those three are null and say nothing.

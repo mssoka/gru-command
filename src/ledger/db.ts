@@ -1760,4 +1760,69 @@ export const MIGRATIONS: readonly Migration[] = [
       );
     `,
   },
+  {
+    // The planner's conversation (#693, docs/PLAN-ROOM.md): one row per
+    // message of a plan, in order. An owner message carries delivered_at
+    // once a planner turn that read it has replied; until then it is still
+    // owed to her, across a restart too. plan_questions.answered_by says who
+    // recorded an answer: the owner on the card, or the planner from what
+    // the owner said in conversation (null on a row answered before this
+    // migration, which only the owner could have answered).
+    // LANDING COLLISION: renumber only this unshipped migration if main takes
+    // id 46 first.
+    id: 46,
+    name: 'plan-messages',
+    sql: `
+      CREATE TABLE plan_messages (
+        id           INTEGER PRIMARY KEY AUTOINCREMENT,
+        plan_id      TEXT NOT NULL REFERENCES plans(id),
+        author       TEXT NOT NULL,
+        question_key TEXT,
+        created_at   TEXT NOT NULL,
+        delivered_at TEXT,
+        body         TEXT NOT NULL
+      );
+      CREATE INDEX plan_messages_by_plan ON plan_messages (plan_id, id);
+      ALTER TABLE plan_questions ADD COLUMN answered_by TEXT;
+    `,
+  },
+  {
+    // The Blueprint as a document (#693 phase 2, docs/PLAN-ROOM.md). A
+    // revision says its format: 1 is phase 1's Markdown, which every row
+    // written before this migration is and which stays readable; 2 is the
+    // JSON document (src/plans/blueprint-doc.ts) in the same body column.
+    // The row mapper refuses a format it does not know, so a later format
+    // ships with its own migration. plan_marks holds what the owner marked
+    // (an assumption kept, an idea starred) outside the revisions, so the
+    // planner's next revision cannot erase it; one row per (plan, kind,
+    // key), and a keep lapses (its row goes) when the assumption's words
+    // change. plan_messages.about is the step or assumption an owner
+    // message was sent from, as JSON. plans.planner_read is what the plan's
+    // newest planner turn read of it (answers and marks, at the turn's start
+    // and at each of her own reads, plus the answers she recorded after it,
+    // and whether the turn still runs) and plans.planner_dealt the same for the
+    // newest turn that ended well; plan_blueprints.knew is what a revision's
+    // writer knew of the answers, so the view can say which answers changed
+    // since the revision was drawn. All three are JSON; the Markdown rows of
+    // phase 1 have no knew.
+    // LANDING COLLISION: renumber only this unshipped migration if main takes
+    // id 47 first.
+    id: 47,
+    name: 'plan-blueprint-documents',
+    sql: `
+      ALTER TABLE plan_blueprints ADD COLUMN format INTEGER NOT NULL DEFAULT 1;
+      CREATE TABLE plan_marks (
+        plan_id   TEXT NOT NULL REFERENCES plans(id),
+        kind      TEXT NOT NULL,
+        key       TEXT NOT NULL,
+        marked_at TEXT NOT NULL,
+        text      TEXT NOT NULL,
+        PRIMARY KEY (plan_id, kind, key)
+      );
+      ALTER TABLE plan_messages ADD COLUMN about TEXT;
+      ALTER TABLE plan_blueprints ADD COLUMN knew TEXT;
+      ALTER TABLE plans ADD COLUMN planner_read TEXT;
+      ALTER TABLE plans ADD COLUMN planner_dealt TEXT;
+    `,
+  },
 ];

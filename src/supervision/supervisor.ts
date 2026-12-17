@@ -44,8 +44,16 @@ import {
   type LoopStallEvidence,
   type LoopStallEvidenceSource,
 } from './loop-stall-watchdog.js';
+import { stallCauseSentences, stallContextFields, type PowerReading, type ServiceClass, type StallContextSource } from './stall-context.js';
 
 type Log = (level: LogLevel, msg: string, fields?: Record<string, unknown>) => void;
+
+/** What the machine was doing when a stall ended (#705). */
+interface StallContext {
+  readonly power: PowerReading;
+  readonly readMs: number;
+  readonly serviceClass: ServiceClass | null;
+}
 
 /** A thrown value's text for a reason or detail: never blank, never a second throw. */
 function failureText(error: unknown): string {
@@ -210,6 +218,13 @@ interface SupervisedAgent {
   openToolCalls: Map<string, string>;
   /** The open turn's latest `background_wait` tasks (read only while open). */
   backgroundTasks: readonly string[];
+  /** An owner-surfaced role's failed turn already has its
+   * `supervision.owner-surfaced-failure` event (cleared by `turn_start`):
+   * the adapter's repeated frames for one failure add none, whatever their
+   * order. A failure before the runtime starts a turn may share the last
+   * failed turn's event; the event is a record, and the role's own surface
+   * reports every failure. */
+  ownerSurfacedFailureRecorded: boolean;
   /** An interrupted turn awaiting resume on the next live handle. Survives
    * failed rungs and breaker re-arms — the lane must never be forgotten. */
   pendingRecovery: InterruptedTurn | null;
@@ -512,6 +527,11 @@ export interface SupervisorOptions {
    * FYI. Disposed with the supervisor. Omitted = a stall is recorded with
    * its gap alone. Production wires `startLoopStallWatchdog()`. */
   readonly stallEvidence?: LoopStallEvidenceSource;
+  /** What the machine was doing around a stall (#705): the power it ran on,
+   * read once per recorded stall after it ended, and the launchd class the
+   * service runs in. Added to the stall's event, log line and FYI. Omitted =
+   * neither is recorded. Production wires `startStallContext()`. */
+  readonly stallContext?: StallContextSource;
   /** Resolved rate-limit automatic retry policy (owner heist 2026-09-29);
    * null/omitted = feature off — the failure keeps its current ladder
    * behavior (stop for provider walls, nothing for other in-band errors). */
@@ -550,9 +570,26 @@ export type SupervisorRestartPolicy =
   | { readonly refuse: string };
 
 /** Gru cannot dispose an alert about its own stop (#619): the alert names
- * the owner's way out instead. */
+ * the owner's way out instead. The planner's stop is re-armed the same way,
+ * from her own room (#693). */
 const GRU_SELF_STOP_HINT = (role: Role): string =>
-  role === 'gru' ? ' Gru is the stopped agent here: a chat message to Gru re-arms it.' : '';
+  role === 'gru' ? ' Gru is the stopped agent here: a chat message to Gru re-arms it.'
+    : role === 'margo' ? ' Margo is the stopped agent here: a message to her in the Plan room re-arms her.' : '';
+
+/**
+ * Roles whose turns are reported to the owner by their own surface: the
+ * planner's by the Plan room (#693, docs/PLAN-ROOM.md), where a turn that
+ * fails says so in the plan's conversation and the owner retries there.
+ * Supervision therefore never replays such a turn (no rate-limit retry, no
+ * re-delivery after a restart, no orphan note) and never turns an in-band
+ * failure of one into a stop or an alert: the replayed reply would be
+ * recorded nowhere, and the alert would wake Gru about a conversation that
+ * is not his. A provider policy refusal is the exception: it stops her like
+ * any other agent (#680). A hang restarts her session, a fatal failure takes
+ * the ordinary path, and a session that keeps failing still trips the
+ * breaker.
+ */
+const OWNER_SURFACED_ROLES: ReadonlySet<Role> = new Set<Role>(['margo']);
 
 /** A slot's stop as its owner surfaces it (#619): the stopped agent, why it
  * stopped, and the alert whose disposition re-arms it. */
@@ -644,6 +681,7 @@ export class Supervisor {
   private readonly monotonicNow: () => number;
   private readonly suspendEvidence: (sinceWallMs: number) => Promise<boolean>;
   private readonly stallEvidence: LoopStallEvidenceSource | null;
+  private readonly stallContext: StallContextSource | null;
   private readonly rateLimitBackoff: RateLimitBackoffPolicy | null;
   private readonly workerGate: PacingGate | undefined;
   private readonly sleep: (ms: number) => Promise<void>;
@@ -714,6 +752,7 @@ export class Supervisor {
     this.monotonicNow = opts.monotonicNow ?? (() => performance.now());
     this.suspendEvidence = opts.suspendEvidence ?? readSuspendedSince;
     this.stallEvidence = opts.stallEvidence ?? null;
+    this.stallContext = opts.stallContext ?? null;
     this.rateLimitBackoff = opts.rateLimitBackoff ?? null;
     this.workerGate = opts.workerGate;
     this.sleep = opts.sleep ?? defaultSleep;
@@ -1463,6 +1502,7 @@ export class Supervisor {
       switch (event.type) {
         case 'turn_start':
           agent.openTurn = true;
+          agent.ownerSurfacedFailureRecorded = false;
           break;
         case 'turn_end':
           agent.openTurn = false;
@@ -1699,6 +1739,7 @@ export class Supervisor {
       compactionWarned: false,
       openToolCalls: new Map(),
       backgroundTasks: [],
+      ownerSurfacedFailureRecorded: false,
       pendingRecovery: null,
       lastEventAt: this.now(),
       lastFileBytes: this.fileSize(sessionFile),
@@ -1885,7 +1926,10 @@ export class Supervisor {
         }
         const evidence = await this.readStallEvidence(previousWall, wall);
         if (this.disposed) return;
-        this.recordStall(wall, wallGap, monotonicGap, evidence);
+        // After the silence ended, once per recorded stall: never during one.
+        const context = await this.readStallContext();
+        if (this.disposed) return;
+        this.recordStall(wall, wallGap, monotonicGap, evidence, context);
       })
       .catch((error) => this.log('warn', 'clock-gap classification failed', { error: String(error) }));
   }
@@ -1945,6 +1989,31 @@ export class Supervisor {
     }
   }
 
+  /** The power the machine runs on now, how long reading it took, and the
+   * service's launchd class, or null when no source is wired. The source is
+   * bounded and never throws; a throw anyway is the reading's note, and a
+   * reading that has not come within the source's `waitMs` is recorded as
+   * missing, so the stall's record and notice never wait for it longer. */
+  private async readStallContext(): Promise<StallContext | null> {
+    const source = this.stallContext;
+    if (source === null) return null;
+    const startedAt = this.monotonicNow();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<PowerReading>((resolve) => {
+      timer = setTimeout(() => resolve({ state: null, note: `the power reading did not come within ${source.waitMs} ms` }), source.waitMs);
+      timer.unref?.();
+    });
+    let power: PowerReading;
+    try {
+      power = await Promise.race([source.power(), late]);
+    } catch (error) {
+      power = { state: null, note: `power could not be read: ${failureText(error).slice(0, 160)}` };
+    } finally {
+      clearTimeout(timer);
+    }
+    return { power, readMs: this.monotonicNow() - startedAt, serviceClass: source.serviceClass() };
+  }
+
   /** This process's own work could not run across the gap: the machine did
    * not sleep, so the silence is real and the service owes itself a record.
    * The grace already ran — an open turn is not restarted for a gap nothing
@@ -1956,15 +2025,17 @@ export class Supervisor {
     gapMs: number,
     monotonicGapMs: number,
     evidence: LoopStallEvidence | null,
+    context: StallContext | null = null,
   ): void {
     const fields = {
       gap_ms: gapMs,
       monotonic_gap_ms: monotonicGapMs,
       ...(evidence !== null ? stallEvidenceFields(evidence) : {}),
+      ...(context !== null ? stallContextFields(context.power, context.readMs, context.serviceClass) : {}),
     };
     this.log('warn', 'event-loop stall detected', fields);
     this.recordEvent('supervision.loop-stall', null, fields);
-    this.postStallFyi(wallMs, gapMs, evidence);
+    this.postStallFyi(wallMs, gapMs, evidence, context);
   }
 
   /**
@@ -1975,7 +2046,12 @@ export class Supervisor {
    * count and longest gap, a row a previous process created this hour is
    * never lowered, and a row the owner already resolved keeps its count.
    */
-  private postStallFyi(wallMs: number, gapMs: number, evidence: LoopStallEvidence | null): void {
+  private postStallFyi(
+    wallMs: number,
+    gapMs: number,
+    evidence: LoopStallEvidence | null,
+    context: StallContext | null,
+  ): void {
     const key = new Date(wallMs).toISOString().slice(0, 13);
     if (this.stallHour === null || this.stallHour.key !== key) {
       this.stallHour = {
@@ -1997,7 +2073,12 @@ export class Supervisor {
       'clock disagreement longer than that, so the machine did not sleep: its event loop was ' +
       'blocked. Open turns got a fresh silence window and were not restarted. This row aggregates ' +
       'every event-loop stall of this clock hour — ' +
-      `${hour.count} so far, longest ${Math.round(hour.longestMs / 1_000)} s.` +
+      `${hour.count} so far, longest ${Math.round(hour.longestMs / 1_000)} s. ` +
+      stallCauseSentences({
+        power: context?.power.state ?? null,
+        serviceClass: context?.serviceClass ?? null,
+        platform: this.stallContext?.platform ?? process.platform,
+      }) +
       (evidence !== null ? ` Latest stall: ${describeStallEvidence(evidence)}` : '');
     try {
       const existed = this.ledger.getNotification(hour.notificationId) !== null;
@@ -2560,8 +2641,15 @@ export class Supervisor {
     recovery: InterruptedTurn | null = null,
   ): Promise<void> {
     const deterministicClass = deterministicFailureClass(reason, source?.typed);
+    // A policy refusal stops every non-review agent (#680), the planner
+    // included: settling it in place would let her next turn resume the
+    // refused session without the cessation proof.
     if (deterministicClass === PROVIDER_POLICY_REFUSAL && agent.handle?.reviewIsolation !== true) {
       this.stopForProviderPolicy(agent);
+      return;
+    }
+    if (!allowRestart && OWNER_SURFACED_ROLES.has(agent.role)) {
+      this.settleOwnerSurfacedTurn(agent, deterministicClass);
       return;
     }
     // Recovery guidance supersedes an in-flight automatic retry. Only an
@@ -2777,6 +2865,30 @@ export class Supervisor {
       ...(typed.bodyCode !== undefined ? { bodyCode: typed.bodyCode } : {}),
       ...(typed.retryAfterMs !== undefined ? { retryAfterMs: typed.retryAfterMs } : {}),
     }).kind === 'temporary-recoverable';
+  }
+
+  /** An in-band failure of a turn its own surface reports (see
+   * OWNER_SURFACED_ROLES): the turn is concluded so it can never read as a
+   * hang, nothing is kept for a later rung to replay, and the agent stays up
+   * with no stop and no alert. One event, latched on the record until the
+   * next `turn_start`: the open turn cannot tell, because
+   * the Claude adapter ends the turn before it sends the error, and an
+   * adapter's second frame for the same failure must not add another. */
+  private settleOwnerSurfacedTurn(agent: SupervisedAgent, failureClass: string | null): void {
+    this.clearRecoveryAdmission(agent);
+    agent.openTurn = false;
+    agent.openControl = false;
+    agent.openToolCalls.clear();
+    agent.backgroundTasks = [];
+    agent.pendingRecovery = null;
+    if (agent.ownerSurfacedFailureRecorded) return;
+    agent.ownerSurfacedFailureRecorded = true;
+    this.recordEvent('supervision.owner-surfaced-failure', agent.agentId, { role: agent.role, class: failureClass });
+    this.log('info', 'turn failure left to the role\'s own surface — agent stays up', {
+      agent_id: agent.agentId,
+      role: agent.role,
+      class: failureClass,
+    });
   }
 
   /** Settle an eligible chat usage window IN PLACE: the agent stays up and
@@ -3774,6 +3886,8 @@ export class Supervisor {
     hadOpenTurn = agent.openTurn || agent.openControl,
   ): InterruptedTurn | null {
     if (handle === null) return null;
+    // Nothing to replay or to orphan: the role's own surface reports the turn.
+    if (OWNER_SURFACED_ROLES.has(agent.role)) return null;
     let pending: PendingTurn | null = null;
     if (handle.pendingTurn !== undefined) {
       try {

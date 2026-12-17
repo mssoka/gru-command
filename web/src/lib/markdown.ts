@@ -27,6 +27,8 @@
  * Emoji are plain Unicode and pass through untouched.
  */
 
+import { markdownUnescape } from '../../../src/plans/build-plan.js';
+
 /** Render options; `streaming` holds trailing partial block markers. */
 export interface MarkdownOptions {
   readonly streaming?: boolean;
@@ -46,6 +48,15 @@ export function renderMarkdown(
   body.replaceChildren();
   renderBlocks(source.split('\n'), options?.streaming === true, body);
   return body;
+}
+
+/** Render `source` as one line of inline markdown (code spans, bold,
+ *  italic, strike, links) into `root`, replacing its children: block
+ *  markers (`#`, `>`, `-`, fences, table pipes) stay text. Returns `root`. */
+export function renderMarkdownInline(source: string, root: HTMLElement): HTMLElement {
+  root.replaceChildren();
+  renderInline(source, root);
+  return root;
 }
 
 // ---------------------------------------------------------------------------
@@ -366,14 +377,15 @@ function renderList(
 // ---------------------------------------------------------------------------
 
 /** Code spans are extracted first so nothing else formats inside them. */
-const CODE_SPAN_RE = /(`+)([\s\S]*?[^`])\1(?!`)/;
+const CODE_SPAN_RE = /(?<!\\)(`+)([\s\S]*?[^`])\1(?!`)/;
 
 const LINK_RE = /!?\[([^\]]*)\]\((\S*?)(?:\s+"[^"]*")?\)/;
-const BOLD_STAR_RE = /(?<!\\)\*\*(?=\S)([\s\S]*?\S)\*\*/;
-const BOLD_UNDER_RE = /(?<!\\)__(?=\S)([\s\S]*?\S)__/;
-const STRIKE_RE = /(?<!\\)~~(?=\S)([\s\S]*?\S)~~/;
-const ITALIC_STAR_RE = /(?<!\\)\*(?=\S)([\s\S]*?\S)\*/;
-const ITALIC_UNDER_RE = /(?<![\w\\])_(?=\S)([\s\S]*?\S)_(?!\w)/;
+// An escaped mark (`\*`) neither opens nor closes.
+const BOLD_STAR_RE = /(?<!\\)\*\*(?=\S)([\s\S]*?\S)(?<!\\)\*\*/;
+const BOLD_UNDER_RE = /(?<!\\)__(?=\S)([\s\S]*?\S)(?<!\\)__/;
+const STRIKE_RE = /(?<!\\)~~(?=\S)([\s\S]*?\S)(?<!\\)~~/;
+const ITALIC_STAR_RE = /(?<!\\)\*(?=\S)([\s\S]*?\S)(?<!\\)\*/;
+const ITALIC_UNDER_RE = /(?<![\w\\])_(?=\S)([\s\S]*?\S)(?<!\\)_(?!\w)/;
 
 /** Only schemes a chat reply may link to; everything else renders literal. */
 export function safeHref(href: string): string | null {
@@ -463,7 +475,9 @@ function formatText(text: string, target: HTMLElement): void {
   target.append(document.createTextNode(unescapeChars(rest)));
 }
 
-/** GFM backslash escapes: `\*` shows as `*`, etc. */
+/** Backslash escapes: `\*` shows as `*`, as CommonMark reads any ASCII
+ * punctuation after a backslash (`markdownUnescape`, the one reader of
+ * what the Blueprint's Markdown escapes). */
 function unescapeChars(text: string): string {
-  return text.replace(/\\([\\`*_{}[\]()#+\-.!~|>])/g, '$1');
+  return markdownUnescape(text);
 }

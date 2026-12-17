@@ -46,6 +46,12 @@ export interface ServiceShutdownState {
   registry?: RuntimeRegistry;
   store?: SessionStore;
   chat?: ChatServer;
+  /** The Plan room (#693): its open streams end and the planner's queue stops. */
+  planRoom?: { dispose(): void };
+  /** #704: lanes' open waits for their reviews and CI. They answer
+   * `service_stopping` just before the runtime stops the sessions that made
+   * them, and every later wait is answered so at once. */
+  reviewWaits?: { stop(): void };
   awareness?: GruAwareness;
   board?: Awaited<ReturnType<typeof createBoardServer>>;
   ledgerDb?: LedgerDb;
@@ -627,6 +633,15 @@ export function startServiceShutdown(options: ServiceShutdownOptions): void {
           logger.error('chat server shutdown failed', { error: String(error) });
         }
       }
+      // The Plan room is the other conversation surface: its streams end
+      // with chat's, before the runtime turns die.
+      if (state.planRoom !== undefined) {
+        try {
+          state.planRoom.dispose();
+        } catch (error) {
+          logger.error('plan room shutdown failed', { error: String(error) });
+        }
+      }
       // After chat: the awareness layer's deferred-wake timer must not
       // outlive the sink it would call (idempotent, never fatal).
       recordStage('awareness');
@@ -820,6 +835,15 @@ export function startServiceShutdown(options: ServiceShutdownOptions): void {
       recordStage('runtime');
       clearTimeout(forceExit);
       forceExit = armForceExit();
+      // #704: a lane's open wait gets its named answer while the session that
+      // made it is still alive to read it; the turn it is in resumes at boot.
+      if (state.reviewWaits !== undefined) {
+        try {
+          state.reviewWaits.stop();
+        } catch (error) {
+          logger.error('review waits stop failed', { error: String(error) });
+        }
+      }
       try {
         await disposeDirectiveResources(state.directiveProgress, state.registry);
       } catch (error) {

@@ -17,11 +17,13 @@ import {
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { parse, stringify } from 'smol-toml';
 import { afterAll, describe, expect, it } from 'vitest';
 import {
+  addSettings,
   announceConfigDefaults,
   assertDefaultUpgrades,
   CONFIG_DEFAULTS_EVENT,
@@ -600,6 +602,24 @@ describe('new defaults for an existing config: writing and proof', () => {
     }
   });
 
+  it('never removes the backup of a start that picked the same name a moment earlier', () => {
+    const at = instance(OLD_FILE);
+    const theirs = 'the other start made this backup\n';
+    const outcome = step(at, {
+      ops: {
+        writeNewFile: (path, data, mode) => {
+          // The other start's create lands between this one's check and its own.
+          if (path === join(at.dir, BACKUP)) writeFileSync(path, theirs, { flag: 'wx' });
+          writeFileSync(path, data, { mode, flag: 'wx' });
+        },
+      },
+    });
+    expect(outcome).toMatchObject({ status: 'failed', code: 'write', detail: expect.stringContaining('EEXIST') });
+    expect(readFileSync(at.file, 'utf-8')).toBe(OLD_FILE);
+    expect(readdirSync(at.dir).sort()).toEqual(['config.toml', BACKUP]);
+    expect(readFileSync(join(at.dir, BACKUP), 'utf-8')).toBe(theirs);
+  });
+
   it('refuses to overwrite a config that changed while the new one was being prepared', () => {
     const at = instance(OLD_FILE);
     const mine = `${OLD_FILE}# saved by the owner just now\n`;
@@ -709,6 +729,7 @@ describe('new defaults for an existing config: telling the owner', () => {
         { version: 1, key: 'silas.autopilot.default_mode', old: 'dry-run', new: 'enforce' },
       ],
       skipped: [],
+      added: [],
       backup: BACKUP,
     }]);
     expect(rig.lines).toHaveLength(1);
@@ -927,9 +948,8 @@ describe('the first default upgrade: the autopilot is on by default', () => {
   /** `text` with the stamp line added after the last top-level key. */
   const stamped = (text: string): string => text.replace(/^data_dir = [^\n]*\n/mu, (line) => `${line}${STAMP_LINE}\n`);
 
-  it('ships exactly the one upgrade', () => {
-    expect(DEFAULT_UPGRADES).toEqual([AUTOPILOT]);
-    expect(latestDefaultsVersion()).toBe(1);
+  it('ships it as the first entry, unchanged', () => {
+    expect(DEFAULT_UPGRADES[0]).toEqual(AUTOPILOT);
   });
 
   it('rewrites the old generated block to the two new values, every comment byte for byte, and enforces seven rules', () => {
@@ -937,7 +957,7 @@ describe('the first default upgrade: the autopilot is on by default', () => {
     expect(before).not.toContain('defaults_version');
     expect(before).toContain(OLD_BLOCK);
     const at = instance(before);
-    const outcome = runConfigDefaultsStep({ env: at.env, home: '/home/tester', now: NOW });
+    const outcome = runConfigDefaultsStep({ upgrades: [AUTOPILOT], env: at.env, home: '/home/tester', now: NOW });
     expect(applied(outcome).changes.map(({ key, oldValue, newValue }) => [key, oldValue, newValue])).toEqual([
       ['silas.autopilot.enabled', false, true],
       ['silas.autopilot.default_mode', 'dry-run', 'enforce'],
@@ -978,7 +998,7 @@ describe('the first default upgrade: the autopilot is on by default', () => {
     };
     for (const [name, { before, after }] of Object.entries(forms)) {
       const at = instance(before);
-      const report = applied(runConfigDefaultsStep({ env: at.env, home: '/home/tester', now: NOW }));
+      const report = applied(runConfigDefaultsStep({ upgrades: [AUTOPILOT], env: at.env, home: '/home/tester', now: NOW }));
       expect(report.changes.map((change) => change.key), name).toEqual(['silas.autopilot.enabled', 'silas.autopilot.default_mode']);
       expect(report.skipped, name).toEqual([]);
       // The line itself stays, byte for byte.
@@ -992,14 +1012,14 @@ describe('the first default upgrade: the autopilot is on by default', () => {
     const theirs = rerendered.replace('\nverification-repair = "off"\n', '\nsweep-ack = "off"\nverification-repair = "off"\n');
     expect(theirs).not.toBe(rerendered);
     const at = instance(theirs);
-    const report = applied(runConfigDefaultsStep({ env: at.env, home: '/home/tester', now: NOW }));
+    const report = applied(runConfigDefaultsStep({ upgrades: [AUTOPILOT], env: at.env, home: '/home/tester', now: NOW }));
     expect(report.changes).toEqual([]);
     expect(report.skipped).toMatchObject([{ reason: 'left as it is because you had changed silas.autopilot.rules' }]);
     expect(readFileSync(at.file, 'utf-8')).toBe(theirs.replace('\ndefaults_version = 0\n', '\ndefaults_version = 1\n'));
   });
 
-  it('changes nothing after a wizard re-run on a config that is already at stamp 1', () => {
-    // At stamp 1 the owner went back to exactly the old values: the hardest
+  it('changes nothing after a wizard re-run on a config that is already at the latest stamp', () => {
+    // At the latest stamp the owner went back to exactly the old values: the hardest
     // case, since every `when` condition would hold if it were looked at.
     const fresh = renderReferenceConfig(values);
     const from = fresh.indexOf('[silas.autopilot]\n');
@@ -1008,7 +1028,7 @@ describe('the first default upgrade: the autopilot is on by default', () => {
       .replace('\ndefault_mode = "enforce"\n', '\ndefault_mode = "dry-run"\n');
     for (const text of [fresh, optedOut]) {
       const rerendered = renderReferenceConfig(values, loadConfig(instance(text).env, '/home/tester'));
-      expect(rerendered).toContain('\ndefaults_version = 1\n');
+      expect(rerendered).toContain(`\ndefaults_version = ${String(latestDefaultsVersion())}\n`);
       const at = instance(rerendered);
       expect(runConfigDefaultsStep({ env: at.env, home: '/home/tester', now: NOW })).toEqual({ status: 'nothing-to-do' });
       expectUntouched(at, rerendered);
@@ -1032,7 +1052,7 @@ describe('the first default upgrade: the autopilot is on by default', () => {
       expect(before, name).not.toBe(oldGeneratedFile());
       const at = instance(before);
       const chosen = loadConfig(at.env, '/home/tester').silas.autopilot;
-      const report = applied(runConfigDefaultsStep({ env: at.env, home: '/home/tester', now: NOW }));
+      const report = applied(runConfigDefaultsStep({ upgrades: [AUTOPILOT], env: at.env, home: '/home/tester', now: NOW }));
       expect(report.changes, name).toEqual([]);
       expect(report.skipped, name).toMatchObject([{ version: 1, byHand: [] }]);
       expect(readFileSync(at.file, 'utf-8'), name).toBe(stamped(before));
@@ -1050,8 +1070,7 @@ describe('the defaults_version stamp', () => {
   it('generates a fresh config at the latest version, which the shipped step leaves alone', () => {
     const text = renderReferenceConfig(values);
     expect(parse(text)['defaults_version']).toBe(latestDefaultsVersion());
-    // A new install is stamped past the first upgrade, so it is never "upgraded".
-    expect(parse(text)['defaults_version']).toBe(1);
+    // A new install is stamped past every upgrade, so it is never "upgraded".
     const at = instance(text);
     expect(runConfigDefaultsStep({ upgrades: DEFAULT_UPGRADES, env: at.env, home: '/home/tester' })).toEqual({ status: 'nothing-to-do' });
     expectUntouched(at, text);
@@ -1164,5 +1183,416 @@ describe('the shipped registry', () => {
       'old default of auth.token: a secret-looking key',
       'new value of auth.token: a secret-looking key',
     ]);
+  });
+});
+
+describe('the second default upgrade: new settings, added as comments', () => {
+  const FIXTURES = join(import.meta.dirname, 'fixtures', 'config-defaults');
+  /** The oldest generated file: v1.0.0's reference block in docs/CONFIG.md. */
+  const OLDEST = readFileSync(join(FIXTURES, 'generated-v1.0.0.toml'), 'utf-8');
+  const values: CompleteConfigValues = {
+    instanceDir: '/srv/fixture/instance', workspaceRoot: '/srv/fixture/code', managedRepos: [], host: '127.0.0.1',
+    port: 7665, token: FAKE_TOKEN, runtime: 'claude-code', model: 'default', thinkingLevel: 'default', roles: {},
+  };
+  const generated = renderReferenceConfig(values);
+  const SECOND = DEFAULT_UPGRADES[1] as DefaultUpgrade;
+
+  /** A registry entry that only adds these settings. */
+  const adding = (...keys: readonly string[]): DefaultUpgrade => ({
+    version: 1,
+    description: 'Settings added for this case',
+    when: [],
+    set: [],
+    add: keys.map((key) => ({ key, name: `the ${key.replaceAll('.', ' ')} setting` })),
+  });
+  const STAMP = `${STAMP_LINE}\n`;
+
+  /** The generator's lines from the one starting with `from` through the one
+   * starting with `through`, as the step adds them: commented out. */
+  function generatedLines(from: string, through: string, text = generated): string {
+    const lines = text.split('\n');
+    const start = lines.findIndex((line) => line.startsWith(from));
+    const end = lines.findIndex((line, at) => at >= start && line.startsWith(through));
+    expect(start, from).toBeGreaterThanOrEqual(0);
+    expect(end, through).toBeGreaterThanOrEqual(start);
+    return lines.slice(start, end + 1).map((line) => (line === '' || line.startsWith('#') ? line : `# ${line}`)).join('\n');
+  }
+
+  /** Every table and key a text names, active or commented out, dotted. */
+  function settingsIn(text: string): readonly string[] {
+    const found = new Set<string>();
+    const walk = (node: Record<string, unknown>, prefix: readonly string[]): void => {
+      for (const [key, value] of Object.entries(node)) {
+        const path = [...prefix, key];
+        found.add(path.join('.'));
+        if (typeof value === 'object' && value !== null && !Array.isArray(value) && !(value instanceof Date)) {
+          walk(value as Record<string, unknown>, path);
+        }
+      }
+    };
+    let table: readonly string[] = [];
+    for (const raw of text.split(/\r?\n/u)) {
+      const line = raw.replace(/^(?:\s*#)+\s*/u, '').trim();
+      let parsed: Record<string, unknown>;
+      try {
+        parsed = parse(line);
+      } catch {
+        continue;
+      }
+      if (!line.startsWith('[')) {
+        walk(parsed, table);
+        continue;
+      }
+      const path: string[] = [];
+      for (let node: unknown = parsed; typeof node === 'object' && node !== null && Object.keys(node).length === 1;) {
+        const [key] = Object.keys(node) as [string];
+        path.push(key);
+        node = (node as Record<string, unknown>)[key];
+      }
+      table = path;
+      path.forEach((_, at) => found.add(path.slice(0, at + 1).join('.')));
+    }
+    return [...found].sort();
+  }
+
+  /** The lines of a list file that are not comments. */
+  const entries = (text: string): readonly string[] => text.split('\n').filter((line) => line !== '' && !line.startsWith('#'));
+
+  /** Each upgrade's own list of the settings it adds: upgrade-<version>.txt. */
+  function upgradeLists(): ReadonlyMap<number, readonly string[]> {
+    return new Map(readdirSync(FIXTURES).flatMap((name) => {
+      const version = /^upgrade-(\d+)\.txt$/u.exec(name)?.[1];
+      return version === undefined ? [] : [[Number(version), entries(readFileSync(join(FIXTURES, name), 'utf-8'))] as const];
+    }));
+  }
+
+  /** never-added.txt: settings no upgrade adds, each with its reason. */
+  const NEVER = new Map(entries(readFileSync(join(FIXTURES, 'never-added.txt'), 'utf-8')).map((line) => {
+    const [path, reason] = line.split(' - ') as [string, string];
+    return [path, reason] as const;
+  }));
+
+  /** A shipped upgrade's list never changes: a file stamped with it never runs
+   * it again. The digest of each list's lines; refresh one only for an upgrade
+   * that is in no release yet. */
+  const FROZEN_LISTS: ReadonlyMap<number, string> = new Map([
+    [2, '776f2121407536f87b591138d27f8667dc544d2828ab08e82ce5d62311327112'],
+  ]);
+  const digest = (list: readonly string[]): string => createHash('sha256').update(list.join('\n')).digest('hex');
+
+  /** What is wrong between the generated file, the lists and the registry. */
+  function settingsProblems(
+    text: string,
+    upgrades: readonly DefaultUpgrade[],
+    lists = upgradeLists(),
+    frozen = FROZEN_LISTS,
+    never: ReadonlyMap<string, string> = NEVER,
+  ): readonly string[] {
+    const written = settingsIn(text);
+    const oldest = new Set(settingsIn(OLDEST));
+    const covers = (upgrade: DefaultUpgrade, path: string): boolean =>
+      (upgrade.add ?? []).some(({ key }) => path === key || path.startsWith(`${key}.`));
+    const listedIn = (path: string): boolean => [...lists.values()].some((list) => list.includes(path));
+    const problems: string[] = [];
+    for (const path of written.filter((setting) => !oldest.has(setting) && !listedIn(setting) && !never.has(setting))) {
+      problems.push(
+        `the generated config.toml writes ${path}, which no default upgrade adds to an existing file: name it in the ` +
+          '`add` list of a new DEFAULT_UPGRADES entry with the next version in src/config-defaults.ts (its table when its ' +
+          'whole section is new, else the key), with plain words for the owner, and list it in that upgrade\'s own ' +
+          'test/fixtures/config-defaults/upgrade-<version>.txt (docs/CONFIG.md, "New settings for existing installs")',
+      );
+    }
+    const adding = upgrades.filter((upgrade) => (upgrade.add ?? []).length > 0);
+    for (const [version, list] of lists) {
+      const upgrade = adding.find((candidate) => candidate.version === version);
+      if (upgrade === undefined) {
+        problems.push(`upgrade-${String(version)}.txt is the list of upgrade ${String(version)}, which adds no settings`);
+        continue;
+      }
+      for (const path of list.filter((setting) => written.includes(setting) && !covers(upgrade, setting))) {
+        problems.push(`upgrade-${String(version)}.txt lists ${path}, but upgrade ${String(version)} adds neither the setting nor its section`);
+      }
+      const pinned = frozen.get(version);
+      if (pinned === undefined) {
+        problems.push(`upgrade-${String(version)}.txt has no digest in FROZEN_LISTS in test/config-defaults.test.ts: pin '${digest(list)}'`);
+      } else if (pinned !== digest(list)) {
+        problems.push(
+          `upgrade-${String(version)}.txt changed, but a file stamped ${String(version)} never runs upgrade ${String(version)} ` +
+            'again, so a setting listed there now never reaches it: name the setting in a new DEFAULT_UPGRADES entry with ' +
+            `the next version and its own list instead. Only if upgrade ${String(version)} is in no release yet, refresh its ` +
+            `digest in FROZEN_LISTS in test/config-defaults.test.ts to '${digest(list)}'`,
+        );
+      }
+    }
+    for (const version of frozen.keys()) {
+      if (!lists.has(version)) problems.push(`FROZEN_LISTS pins upgrade ${String(version)}, which has no upgrade-${String(version)}.txt`);
+    }
+    for (const upgrade of adding) {
+      const list = lists.get(upgrade.version) ?? [];
+      for (const { key } of upgrade.add ?? []) {
+        if (!list.includes(key)) problems.push(`upgrade ${String(upgrade.version)} adds ${key}, which upgrade-${String(upgrade.version)}.txt does not list`);
+      }
+    }
+    for (const path of never.keys()) {
+      for (const upgrade of adding.filter((candidate) => covers(candidate, path))) {
+        problems.push(`never-added.txt says ${path} is never added, but upgrade ${String(upgrade.version)} adds it`);
+      }
+    }
+    return problems;
+  }
+
+  /** Whether `inner` is `outer` with lines taken out, the order kept. */
+  function keepsEveryLine(outer: string, inner: string): boolean {
+    const lines = outer.split('\n');
+    let at = 0;
+    for (const line of inner.split('\n')) {
+      while (at < lines.length && lines[at] !== line) at += 1;
+      if (at === lines.length) return false;
+      at += 1;
+    }
+    return true;
+  }
+
+  it('adds what the oldest generated file lacks once, as comments, and the file reads exactly as before', () => {
+    const at = instance(OLDEST);
+    const report = applied(runConfigDefaultsStep({ env: at.env, home: '/home/tester', now: NOW }));
+    const after = readFileSync(at.file, 'utf-8');
+    // Stamped past every upgrade, so a later one does not break this case.
+    const latest = latestDefaultsVersion();
+    expect(parse(after)).toEqual({ ...parse(OLDEST), defaults_version: latest });
+    expect(loadConfig(at.env, '/home/tester')).toEqual({ ...loadConfig(at.env, '/home/tester', OLDEST), defaultsVersion: latest });
+    // Every old line is still there, in order; every new one but the stamp is a comment or blank.
+    expect(keepsEveryLine(after, OLDEST)).toBe(true);
+    const fresh = after.split('\n').filter((line) => !OLDEST.split('\n').includes(line) && !line.startsWith('defaults_version = '));
+    expect(fresh.filter((line) => line !== '' && !line.startsWith('#'))).toEqual([]);
+    // The file now names every setting a new install has, but those never added.
+    const never = [...NEVER.keys()];
+    expect(settingsIn(generated).filter((path) => !settingsIn(after).includes(path))).toEqual(never.filter((path) => path !== 'defaults_version'));
+    // A key of a section the file has goes to the end of that section, in the generator's words.
+    expect(after).toContain(`frame_log_keep = 3\n${generatedLines('# Gru awareness wake policy', 'morning_digest_gap_ms')}\n\n[worktrees]\n`);
+    // A whole section goes to the end of the file.
+    expect(after).toContain(`\n\n${generatedLines('# [merge]', '# my-app = ["payments"')}\n`);
+    expect(after).toContain(`\n\n${generatedLines('# ── Jev decisions', '[decisions.jev]')}\n`);
+    expect(after.endsWith('\n# require_confirm_on_act = true # Must stay true; config validation rejects false.\n')).toBe(true);
+    const bySecond = report.added.filter((setting) => setting.version === SECOND.version);
+    expect(bySecond.map((setting) => setting.key)).toEqual(SECOND.add?.map((setting) => setting.key).filter((key) =>
+      !['silas.unchanged_rewake_ms', 'silas.poll_interval_ms', 'silas.autopilot', 'silas.autopilot.default_mode',
+        'silas.autopilot.rules.verification-repair', 'provider_recovery.claude_native', 'roll.restart_on_freeze',
+        'merge.wait', 'verify.long_scopes'].includes(key)));
+    expect(report.changes).toEqual([]);
+
+    // Once: the next start has nothing to do, and the same entry over the new text adds nothing.
+    expect(runConfigDefaultsStep({ env: at.env, home: '/home/tester', now: NOW })).toEqual({ status: 'nothing-to-do' });
+    const again = planDefaultUpgrades(after.replace(`defaults_version = ${String(latest)}`, 'defaults_version = 1'), { env: at.env, home: '/home/tester', now: NOW });
+    expect(again).toMatchObject({ status: 'rewrite', report: { added: [] } });
+  });
+
+  it('never adds a deleted block or line again', () => {
+    const at = instance(OLDEST);
+    applied(runConfigDefaultsStep({ env: at.env, home: '/home/tester', now: NOW }));
+    const added = readFileSync(at.file, 'utf-8');
+    const merge = generatedLines('# [merge]', '# my-app = ["payments"');
+    // v1.0.0's file runs on pi, and the role line names its own runtime.
+    const roles = '# margo = "pi"\n';
+    expect(added).toContain(merge);
+    expect(added).toContain(roles);
+    const trimmed = added.replace(`\n${merge}\n`, '\n').replace(roles, '');
+    writeFileSync(at.file, trimmed);
+    expect(runConfigDefaultsStep({ env: at.env, home: '/home/tester', now: NOW })).toEqual({ status: 'nothing-to-do' });
+    expect(readFileSync(at.file, 'utf-8')).toBe(trimmed);
+  });
+
+  it("adds a key at the end of the owner's own section, in the generator's words, and leaves the owner's lines as they are", () => {
+    const before = '[roll]\ndrain_timeout_ms = 0 # mine\n\n# about the next one\n[merge]\nauto = "off"\n';
+    const at = instance(before);
+    const report = applied(step(at, { upgrades: [adding('roll.restart_on_freeze', 'merge', 'merge.wait')] }));
+    expect(readFileSync(at.file, 'utf-8')).toBe(
+      `${STAMP}[roll]\ndrain_timeout_ms = 0 # mine\n${generatedLines('# Restart the service by itself', 'restart_on_freeze')}\n` +
+        `\n# about the next one\n[merge]\nauto = "off"\n\n${generatedLines('# [merge.wait]', '# my-app = ["payments"')}\n`,
+    );
+    // [merge] is the owner's: only its new sub-table is added.
+    expect(report.added.map((setting) => setting.key)).toEqual(['roll.restart_on_freeze', 'merge.wait']);
+  });
+
+  it('leaves alone a setting the file has commented out, or spells another way, and one whose place is in doubt', () => {
+    const forms: Record<string, string> = {
+      'a commented section': '# [merge]\n# auto = "off"\n[roll]\n# restart_on_freeze = false\n',
+      'commented with no space': '#[merge]\n[roll]\n#restart_on_freeze=false\n',
+      'dotted keys at the top': 'merge.auto = "off"\nroll.restart_on_freeze = false\n',
+      'inline tables': 'merge = { auto = "off" }\nroll = { restart_on_freeze = false }\n',
+      'quoted names': '["merge"]\nauto = "off"\n["roll"]\n"restart_on_freeze" = false\n',
+      'a commented inline table': '# merge = { auto = "off" }\n[roll]\n# restart_on_freeze = { }\n',
+      'a section spelled only inline, so the key has no place': 'merge = { auto = "off" }\nroll = { drain_timeout_ms = 0 }\n',
+      'a commented section written twice, so its place is in doubt': '# [merge]\n# [roll]\n# drain_timeout_ms = 0\n# [roll]\n',
+      'a commented key whose value TOML refuses': '# [merge]\n[roll]\n# restart_on_freeze = only when I say\n',
+    };
+    for (const [name, before] of Object.entries(forms)) {
+      const at = instance(before);
+      const report = applied(step(at, { upgrades: [adding('merge', 'roll.restart_on_freeze')] }));
+      expect(report.added, name).toEqual([]);
+      const after = readFileSync(at.file, 'utf-8');
+      expect(after.replace(STAMP, ''), name).toBe(before);
+    }
+    // A sentence that mentions a section is not the section.
+    const mention = instance('# [merge] is explained in the docs\n[roll]\n# see restart_on_freeze in the docs\n');
+    expect(applied(step(mention, { upgrades: [adding('merge', 'roll.restart_on_freeze')] })).added.map((setting) => setting.key))
+      .toEqual(['roll.restart_on_freeze', 'merge']);
+  });
+
+  it('keeps CRLF line endings, and ends a file that had no final newline', () => {
+    const crlf = instance('[roll]\r\ndrain_timeout_ms = 0\r\n');
+    applied(step(crlf, { upgrades: [adding('roll.restart_on_freeze', 'ledger')] }));
+    const expected = `${STAMP}[roll]\ndrain_timeout_ms = 0\n${generatedLines('# Restart the service by itself', 'restart_on_freeze')}\n\n` +
+      `${generatedLines('[ledger]', 'copy_before_migration')}\n`;
+    expect(readFileSync(crlf.file, 'utf-8')).toBe(expected.replaceAll('\n', '\r\n'));
+
+    const open = instance('[roll]\ndrain_timeout_ms = 0');
+    applied(step(open, { upgrades: [adding('roll.restart_on_freeze', 'ledger')] }));
+    expect(readFileSync(open.file, 'utf-8')).toBe(expected);
+  });
+
+  it("reads a commented-out runtime block's lines one level shallower under an active header, and names the file's own runtime", () => {
+    const before = '[runtimes]\ndefault = "pi"\n\n[runtimes.roles]\n# gru = "pi"\n\n[runtimes.claude-code]\nmodel = "opus"\n\n# [runtimes.pi]\n# # model = "default"\n';
+    const at = instance(before);
+    applied(step(at, { upgrades: [adding('runtimes.roles.margo', 'runtimes.claude-code.mcp', 'runtimes.pi.model_refresh')] }));
+    const after = readFileSync(at.file, 'utf-8');
+    const mcp = generatedLines('# # MCP servers', '# # mcp =');
+    expect(after).toBe(
+      `${STAMP}[runtimes]\ndefault = "pi"\n\n[runtimes.roles]\n# gru = "pi"\n# margo = "pi"\n\n` +
+        `[runtimes.claude-code]\nmodel = "opus"\n${mcp.replaceAll('# # ', '# ')}\n\n` +
+        `# [runtimes.pi]\n# # model = "default"\n${generatedLines('# # On an unknown model', '# # model_refresh =')}\n`,
+    );
+  });
+
+  it('adds nothing that would mislead with its # removed: no secret, no path of this machine, no chosen value', () => {
+    const at = instance(OLDEST);
+    applied(runConfigDefaultsStep({ env: at.env, home: '/home/tester', now: NOW }));
+    const after = readFileSync(at.file, 'utf-8');
+    // Left out: [env], whose only line is a secret, and the list of
+    // repositories the owner chose. Every other setting the file lacked is added.
+    const oldest = settingsIn(OLDEST);
+    expect(settingsIn(generated).filter((path) => !oldest.includes(path) && !settingsIn(after).includes(path)))
+      .toEqual(['env', 'env.GITLAB_TOKEN', 'managed_repos']);
+    const fresh = after.split('\n').filter((line) => !OLDEST.split('\n').includes(line)).join('\n');
+    for (const local of [at.dir, '/home/tester', 'replace-locally', '# [env]']) expect(fresh).not.toContain(local);
+    // An example says it is one, right above it, and a suggestion says so in its explanation.
+    const lines = after.split('\n');
+    for (const example of ['# my-site = "off"', '# my-app = ["payments", "*.sql"]', '# [pacing.providers."<provider-id>"]']) {
+      expect(lines[lines.indexOf(example) - 1], example).toMatch(/for example|^# example:$/iu);
+    }
+    expect(fresh).toContain('# Enabled by default with unlimited admission caps. Suggested starting\n# point: cap minion and review turns at 3;');
+    expect(fresh).toContain('#   mode = "shadow"   Jev IS asked');
+    expect(fresh).toContain('#   (no mode key)     Legacy');
+    for (const key of ['auth.token', 'env.GITLAB_TOKEN', 'defaults_version']) {
+      expect(() => assertDefaultUpgrades([adding(key)]), key).toThrow(/never the stamp or a secret-looking key/u);
+    }
+    expect(() => assertDefaultUpgrades([adding('vector', 'vector')])).toThrow(/once/u);
+  });
+
+  it('changes nothing and says so by name when the file cannot be written', () => {
+    const at = instance(OLDEST);
+    const rig = ledgerRig();
+    const outcome = runConfigDefaultsStep({
+      env: at.env, home: '/home/tester', now: NOW, ops: { rename: () => { throw new Error('injected: read-only disk'); } },
+    });
+    expect(outcome).toMatchObject({ status: 'failed', error: 'ConfigDefaultsError', code: 'write', detail: expect.stringContaining('read-only disk') });
+    expectUntouched(at, OLDEST);
+    rig.tell(at, outcome);
+    expect(rig.lines).toEqual([expect.stringContaining('new default settings not applied — config.toml left unchanged; retried at the next start')]);
+    expect(rig.events()).toEqual([]);
+    expect(rig.notices()).toEqual([]);
+  });
+
+  it('names the added settings in plain words in one feed line, also when the same start changed a value', () => {
+    const rig = ledgerRig();
+    const at = instance(OLDEST);
+    rig.tell(at, runConfigDefaultsStep({ env: at.env, home: '/home/tester', now: NOW }));
+    const [notice, ...others] = rig.notices();
+    expect(others).toEqual([]);
+    const title = notice?.title ?? '';
+    expect(title.startsWith('GC wrote these settings into your config file as comments: ')).toBe(true);
+    expect(title.endsWith('. The comments change nothing: GC goes on using the same values for them.')).toBe(true);
+    // Upgrade 2's names, each once and in the generator's order; a later upgrade may add more.
+    const added = rig.events()[0]?.['added'] as readonly { readonly version: number; readonly key: string }[];
+    const bySecond = added.filter((setting) => setting.version === SECOND.version);
+    const names = [...new Set(bySecond.map(({ key }) => SECOND.add?.find((setting) => setting.key === key)?.name ?? key))];
+    expect(names).toHaveLength(23);
+    const places = names.map((name) => title.indexOf(`${name}`));
+    expect(places.every((place, index) => place > 0 && place > (places[index - 1] ?? 0))).toBe(true);
+    expect(title).toContain("Margo's settings, Pi's model list refresh, ");
+    // No count: a name can cover several keys, and the event lists each key.
+    expect(title).not.toMatch(/\d/u);
+    expect(title).not.toMatch(/switched off|turned off/u);
+    expect(title).toContain("Silas's follow-up on reviews and pull requests, ");
+    assertOwnerFacingText('title', title);
+    expect(notice?.detail).toContain("Each setting line shows GC's default, a suggestion or an example, and its explanation says which.");
+    expect(notice?.detail).toContain('To change one, remove the # in front of its setting line');
+    expect(notice?.detail).toContain('Lines you delete are not added again');
+    expect(bySecond).toHaveLength(34);
+    expect(bySecond).toContainEqual({ version: 2, key: 'merge' });
+    expect(rig.rang).toEqual([]);
+
+    // One setting, and a start that also changed a value: the line stays true.
+    const both = instance('[silas.autopilot]\nenabled = false\ndefault_mode = "dry-run"\n');
+    const report = applied(step(both, { upgrades: [AUTOPILOT, { ...adding('ledger'), version: 2, add: [{ key: 'ledger', name: 'the ledger copy before an update' }] }] }));
+    const mixed = configDefaultsNotice(report);
+    expect(mixed.title).toBe('This update changed some of your settings to the new recommended values');
+    expect(mixed.detail).toContain('GC wrote these settings into your config file as comments: the ledger copy before an update. The comments change nothing: GC goes on using the same values for them.');
+  });
+
+  it('fails while the generated file writes a setting no entry adds, and says what to do', () => {
+    expect(settingsProblems(generated, DEFAULT_UPGRADES)).toEqual([]);
+    // The generator learns a setting, a section and a key of a section an entry adds whole.
+    const learned = `${generated}\n[newer]\nlimit = 1\n`.replace('\nmax_raids_per_day = ', '\nmax_raids_per_week = 1\nmax_raids_per_day = ');
+    expect(settingsProblems(learned, DEFAULT_UPGRADES)).toEqual([
+      'the generated config.toml writes newer, which no default upgrade adds to an existing file: name it in the ' +
+        '`add` list of a new DEFAULT_UPGRADES entry with the next version in src/config-defaults.ts (its table when its ' +
+        'whole section is new, else the key), with plain words for the owner, and list it in that upgrade\'s own ' +
+        'test/fixtures/config-defaults/upgrade-<version>.txt (docs/CONFIG.md, "New settings for existing installs")',
+      expect.stringMatching(/^the generated config\.toml writes newer\.limit,/u),
+      expect.stringMatching(/^the generated config\.toml writes vector\.max_raids_per_week,/u),
+    ]);
+    // A list or a registry that disagrees is caught too.
+    const lists = new Map(upgradeLists());
+    lists.set(2, [...(lists.get(2) ?? []).filter((path) => path !== 'roll.restart_on_freeze'), 'auth.token']);
+    lists.set(5, ['lessons']);
+    const never = new Map([...NEVER, ['merge', 'a case']]);
+    expect(settingsProblems(generated, DEFAULT_UPGRADES, lists, new Map([...FROZEN_LISTS, [7, 'a digest']]), never)).toEqual([
+      expect.stringMatching(/^the generated config\.toml writes roll\.restart_on_freeze, which no default upgrade adds/u),
+      'upgrade-2.txt lists auth.token, but upgrade 2 adds neither the setting nor its section',
+      expect.stringMatching(/^upgrade-2\.txt changed, but a file stamped 2 never runs upgrade 2 again/u),
+      'upgrade-5.txt is the list of upgrade 5, which adds no settings',
+      'FROZEN_LISTS pins upgrade 7, which has no upgrade-7.txt',
+      'upgrade 2 adds roll.restart_on_freeze, which upgrade-2.txt does not list',
+      'never-added.txt says merge is never added, but upgrade 2 adds it',
+    ]);
+  });
+
+  it('fails when a setting is listed with an upgrade that already shipped, which a file stamped with it never runs again', () => {
+    // The generator learns a key under [merge], a section upgrade 2 adds whole.
+    const made = 'made_up_for_this_case';
+    const learned = generated.replace('\n# auto = "low-risk"\n', `\n# auto = "low-risk"\n# ${made} = false\n`);
+    expect(learned).not.toBe(generated);
+    const lists = new Map(upgradeLists());
+    const second = [...(lists.get(2) ?? []), `merge.${made}`];
+    expect(settingsProblems(learned, DEFAULT_UPGRADES, new Map([...lists, [2, second]]))).toEqual([
+      'upgrade-2.txt changed, but a file stamped 2 never runs upgrade 2 again, so a setting listed there now never ' +
+        'reaches it: name the setting in a new DEFAULT_UPGRADES entry with the next version and its own list instead. ' +
+        'Only if upgrade 2 is in no release yet, refresh its digest in FROZEN_LISTS in test/config-defaults.test.ts to ' +
+        `'${digest(second)}'`,
+    ]);
+    // The right way: the next upgrade, its own list and its pin.
+    const next = latestDefaultsVersion() + 1;
+    const setting = { key: `merge.${made}`, name: 'a setting made up for this case' };
+    const upgrade: DefaultUpgrade = { version: next, description: 'Settings added for this case', when: [], set: [], add: [setting] };
+    const withNext = new Map([...lists, [next, [setting.key]]]);
+    expect(settingsProblems(learned, [...DEFAULT_UPGRADES, upgrade], withNext)).toEqual([
+      `upgrade-${String(next)}.txt has no digest in FROZEN_LISTS in test/config-defaults.test.ts: pin '${digest([setting.key])}'`,
+    ]);
+    const pins = new Map([...FROZEN_LISTS, [next, digest([setting.key])]]);
+    expect(settingsProblems(learned, [...DEFAULT_UPGRADES, upgrade], withNext, pins)).toEqual([]);
+    // And a file stamped 2 gets the key from that upgrade, under its commented-out [merge].
+    const stamped = addSettings('# [merge]\n# auto = "low-risk"\n', [{ ...setting, version: next }], learned);
+    expect(stamped.text).toContain(`# auto = "low-risk"\n# ${made} = false\n`);
   });
 });

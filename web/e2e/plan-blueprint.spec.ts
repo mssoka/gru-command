@@ -1,0 +1,234 @@
+import { expect, test, type Page } from '@playwright/test';
+
+/**
+ * The Blueprint page (#693 phase 2, step 2) against the mock's plan routes
+ * and scripted planner (web/mock/plans.ts): what Margo assumed, kept with
+ * no turn and kept through a reload; Change sending a message about the
+ * assumption; a star that stays; her next version in "What changed?"; the
+ * build plan (#693 phase 3) in the waves view and what holds it back, until
+ * she redraws from the owner's answers and they agree; and on a phone, nothing scrolled
+ * sideways and every control 44px tall.
+ */
+
+const MOCK_TOKEN = process.env.GRU_MOCK_TOKEN ?? 'dev-token';
+const MOCK_BASE = 'http://localhost:8788';
+
+async function control(page: Page, route: string): Promise<void> {
+  const response = await page.request.post(`${MOCK_BASE}${route}`, { headers: { authorization: `Bearer ${MOCK_TOKEN}` } });
+  expect(response.status(), route).toBe(200);
+}
+
+/** A plan with her first Blueprint (Pantry Pal) and her reply in. */
+async function planWithBlueprint(page: Page): Promise<void> {
+  await page.goto('/');
+  await page.locator('#pair-token').fill(MOCK_TOKEN);
+  await page.locator('#pair-submit').click();
+  await expect(page.locator('#chat-view')).toBeVisible();
+  await page.goto('/plan');
+  await page.locator('#plan-new-name').fill('Pantry Pal');
+  await page.locator('#plan-new-start').click();
+  await expect(page).toHaveURL(/\/plan\/plan-[0-9a-f]{12}$/u);
+  await page.locator('#plan-input').fill('A household app that knows what is in the pantry.');
+  await page.locator('#plan-send').click();
+  await expect(page.locator('#plan-log .plan-msg--planner:not(#plan-live)')).toHaveCount(1);
+  await expect(page.locator('#plan-turn')).toHaveText('ready');
+  await expect(page.locator('#plan-doc-title')).toHaveText('Blueprint · version 1');
+}
+
+test.beforeEach(async ({ page }) => {
+  await control(page, '/__reset');
+  await page.setViewportSize({ width: 1440, height: 900 });
+});
+
+test('a keep starts no turn, says so where her words are and in what Margo assumed, and survives a reload', async ({ page }) => {
+  await planWithBlueprint(page);
+  const sections = page.locator('#plan-sections');
+  await expect(sections.locator('#plan-bp-count')).toHaveText('5 made by Margo · 0 kept by you');
+  // Her words in yellow, where they are: R2's "within a minute".
+  const words = sections.locator('.plan-bp__req[data-id="R2"] mark[data-assume="sync-speed"]');
+  await expect(words).toHaveText('within a minute');
+  await words.click();
+  const panel = page.locator('#plan-bp-panel');
+  await expect(panel.locator('.plan-bp__says')).toHaveText('Within a minute is fast enough; it need not be instant.');
+  await expect(panel.locator('.plan-bp__where')).toHaveText('Where it shows, in requirement R2: A change made by one shows for the other within a minute.');
+  const posts: string[] = [];
+  page.on('request', (request) => {
+    if (request.method() === 'POST') posts.push(new URL(request.url()).pathname.replace(/plan-[0-9a-f]{12}/u, '<plan>'));
+  });
+  await panel.locator('.plan-bp__keepbtn').click();
+  await expect(panel.locator('.plan-bp__kept')).toHaveText('✓ Kept by you');
+  await expect(sections.locator('#plan-bp-count')).toHaveText('5 made by Margo · 1 kept by you');
+  await expect(sections.locator('.plan-bp__arow[data-key="sync-speed"]')).toContainText('✓ Kept by you');
+  await expect(words).toHaveClass(/plan-bp__assume--kept/u);
+  // No turn: one write, to the keep route, and nothing to her.
+  expect(posts).toEqual(['/api/plans/<plan>/assumptions/sync-speed/keep']);
+  await expect(page.locator('#plan-turn')).toHaveText('ready');
+  await expect(page.locator('#plan-log .plan-msg:not(#plan-live)')).toHaveCount(2);
+
+  await page.reload();
+  await expect(page.locator('#plan-doc-title')).toHaveText('Blueprint · version 1');
+  await expect(sections.locator('#plan-bp-count')).toHaveText('5 made by Margo · 1 kept by you');
+  await expect(sections.locator('.plan-bp__arow[data-key="sync-speed"]')).toContainText('✓ Kept by you');
+  await expect(sections.locator('mark[data-assume="sync-speed"]')).toHaveClass(/plan-bp__assume--kept/u);
+});
+
+test('Change sends a message about the assumption and the version shown, and her new version shows in What changed?', async ({ page }) => {
+  await planWithBlueprint(page);
+  await page.locator('#plan-sections [data-block="who"] mark[data-assume="household"]').click();
+  const panel = page.locator('#plan-bp-panel');
+  await expect(panel.locator('.plan-bp__where')).toHaveText('Where it shows, in “Who it is for”: The two people who share a kitchen, each on their own phone.');
+  await panel.locator('.plan-bp__input').fill('Three of us: my sister lives with us.');
+  const sent = page.waitForRequest((request) => request.method() === 'POST' && request.url().endsWith('/messages'));
+  await panel.locator('.plan-bp__change').click();
+  expect((await sent).postDataJSON()).toEqual({
+    text: 'Three of us: my sister lives with us.',
+    about: { kind: 'assumption', key: 'household', intent: 'change', revision: 1 },
+  });
+  // Her turn follows: she rewords it and writes version 2.
+  await expect(page.locator('#plan-log .plan-msg--owner').last()).toHaveText('Three of us: my sister lives with us.');
+  await expect(page.locator('#plan-log .plan-msg--planner:not(#plan-live)')).toHaveCount(2);
+  await expect(page.locator('#plan-doc-title')).toHaveText('Blueprint · version 2');
+  await expect(page.locator('.plan-bp__arow[data-key="household"]')).toContainText('Three of us: my sister lives with us.');
+  await expect(panel.locator('.plan-bp__says')).toHaveText('Three of us: my sister lives with us.');
+
+  // What changed: version 2 against the one before it.
+  await expect(page.locator('.plan-bp__comparebtn')).toHaveText('What changed?');
+  await page.locator('.plan-bp__comparebtn').click();
+  const compare = page.locator('.plan-bp__compare');
+  await expect(compare.locator('.plan-bp__against')).toHaveText('Changes from version 1 to version 2');
+  await expect(compare.locator('#plan-bp-against')).toHaveValue('1');
+  await expect(compare.locator('.plan-bp__csum')).toHaveText('2 sections changed, 1 new.');
+  await expect(compare.locator('.plan-bp__cpart[data-section="What this is"] ins')).toHaveText('Notes from you: Three of us: my sister lives with us.');
+  await expect(compare.locator('.plan-bp__cpart[data-section="What Margo assumed"] del')).toHaveText('One household of two people; no sharing beyond it');
+  await expect(compare.locator('.plan-bp__cpart[data-section="What Margo assumed"] ins')).toHaveText('Three of us: my sister lives with us');
+  await compare.locator('.plan-bp__cdone').click();
+
+  // The version picker: the first one, to read, named in the pane's heading.
+  await page.locator('#plan-bp-revision').selectOption('1');
+  await expect(page.locator('.plan-bp__older')).toContainText('You\'re reading version 1 of 2');
+  await expect(page.locator('#plan-doc-title')).toHaveText('Blueprint · version 1 of 2');
+  await expect(page.locator('.plan-bp__arow[data-key="household"]')).toContainText('One household of two people; no sharing beyond it.');
+  await page.locator('.plan-bp__back').click();
+  await expect(page.locator('#plan-doc-title')).toHaveText('Blueprint · version 2');
+});
+
+test('a star starts no turn and stays through a reload, and so does taking it off', async ({ page }) => {
+  await planWithBlueprint(page);
+  const chip = page.locator('#plan-sections .plan-bp__idea[data-key="expiry-reminders"]');
+  await expect(chip).toHaveAttribute('aria-pressed', 'false');
+  const starred = page.waitForResponse((response) => response.request().method() === 'POST' && response.url().endsWith('/ideas/expiry-reminders/star'));
+  await chip.click();
+  expect((await starred).status()).toBe(200);
+  await expect(chip).toHaveAttribute('aria-pressed', 'true');
+  await expect(chip).toHaveClass(/plan-bp__idea--starred/u);
+  await expect(page.locator('#plan-turn')).toHaveText('ready');
+  await expect(page.locator('#plan-log .plan-msg:not(#plan-live)')).toHaveCount(2);
+  await page.reload();
+  await expect(chip).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.locator('#plan-sections .plan-bp__idea[data-key="recipes"]')).toHaveAttribute('aria-pressed', 'false');
+  const unstarred = page.waitForResponse((response) => response.request().method() === 'POST' && response.url().endsWith('/ideas/expiry-reminders/star'));
+  await chip.click();
+  expect((await unstarred).status()).toBe(200);
+  await expect(chip).toHaveAttribute('aria-pressed', 'false');
+  await page.reload();
+  await expect(chip).toHaveAttribute('aria-pressed', 'false');
+});
+
+test('the build plan says what runs first and why the others wait, which questions hold which heists, and goes quiet once she redraws from the answers', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await planWithBlueprint(page);
+  const build = page.locator('#plan-build');
+  await expect(build.locator('.plan-waves__card')).toHaveCount(0);
+  await expect(page.locator('#plan-sections [data-block="build"]')).toHaveCount(0);
+  await page.locator('#plan-input').fill('Go on: slice it into pieces.');
+  await page.locator('#plan-send').click();
+  await expect(page.locator('#plan-doc-title')).toHaveText('Blueprint · version 2');
+  // Drawn above How it works, never again in the sections.
+  await expect(build.locator('#plan-waves-title')).toHaveText('Build plan');
+  await expect(page.locator('#plan-sections [data-block="build"]')).toHaveCount(0);
+  await expect(build.locator('.plan-waves__state')).toHaveText('A draft: Margo can still change it until you agree the Blueprint.');
+  await expect(build.locator('.plan-waves__col-lead')).toHaveText(['First', 'Then', 'Last']);
+  await expect(build.locator('.plan-waves__card .plan-waves__open')).toHaveText(['Shared list', 'Barcode scanning', 'Quick add', 'Live updates', 'Offline ticks']);
+  await expect(build.locator('.plan-waves__card[data-key="quick-add"] .plan-waves__after')).toHaveText('After Shared list and Barcode scanning are merged, because it puts what you scan on the shared list.');
+  const holds = build.getByRole('list', { name: 'Waiting on you before it can be built' });
+  await expect(holds.locator('.plan-waves__hold-words')).toHaveText([
+    '“Where does the list live?” waits for your answer. Margo isn\'t sure yet how “It goes on the shared list” works, so it holds Shared list.',
+    '“How do you two sign in?” waits for your answer. Margo isn\'t sure yet how “You add oat milk” works, so it holds Barcode scanning and Quick add.',
+  ]);
+  await expect(build.locator('.plan-waves__row')).toHaveText([
+    'Waits on your answer.', 'Waits on your answer.', 'Waits on your answer.',
+    'Waits for Shared list, which waits on your answer.', 'Waits for Shared list, which waits on your answer.',
+  ]);
+  // Approve waits, saying why in the order GC refuses: this plan has no repository yet.
+  await expect(build.locator('.plan-waves__why-wait')).toHaveText("Pantry Pal has no repository yet, so its build can't start.");
+
+  // Her picks locked in: answered after version 2, so they still hold the
+  // same heists, as answers she has yet to draw from.
+  await page.locator('#plan-deck-open').click();
+  const layer = page.locator('#plan-deck-layer');
+  await layer.getByRole('button', { name: 'Lock it in' }).click();
+  await expect(layer.locator('.plan-deck__head .lbl').first()).toHaveText('Question 2 of 2');
+  await layer.getByRole('button', { name: 'Lock it in' }).click();
+  await layer.locator('.plan-deck__card--end').getByRole('button', { name: 'Done' }).click();
+  await expect(layer).toBeHidden();
+  await expect(holds.locator('.plan-waves__hold-words')).toHaveText([
+    'Your answer to “Where does the list live?” is newer than this version. “It goes on the shared list” was drawn without it, so it holds Shared list until Margo redraws it.',
+    'Your answer to “How do you two sign in?” is newer than this version. “You add oat milk” was drawn without it, so it holds Barcode scanning and Quick add until Margo redraws it.',
+  ]);
+
+  // She redraws from the answers, and the owner agrees: nothing holds it.
+  await page.locator('#plan-input').fill('Yes, I agree with all of it.');
+  await page.locator('#plan-send').click();
+  await expect(page.locator('#plan-doc-title')).toHaveText('Blueprint · version 3');
+  await expect(build.locator('.plan-waves__card')).toHaveCount(5);
+  await expect(holds).toHaveCount(0);
+  await expect(build.locator('.plan-waves__state')).toHaveCount(0);
+  await expect(build.locator('.plan-waves__tick-box')).toHaveCount(5);
+  await expect(page.locator('#plan-stage [data-step="shape"]')).toHaveText('Shapeagreed');
+});
+
+test('on a phone the Blueprint page, an open panel and What changed? scroll nothing sideways, and every control is 44px tall', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await planWithBlueprint(page);
+  await page.locator('#plan-sections .plan-bp__abtn[data-key="household"]').click();
+  const settled = async (): Promise<void> => {
+    await page.evaluate(() => Promise.all(document.getAnimations()
+      .filter((animation) => animation.effect?.getComputedTiming().endTime !== Infinity)
+      .map((animation) => animation.finished.catch(() => undefined))));
+  };
+  const heights = async (selector: string): Promise<readonly number[]> => {
+    // A control's layout height, after the panel's opening move has settled:
+    // a bounding box can be caught mid-animation or at a subpixel fraction.
+    await settled();
+    const boxes = await page.locator(selector).evaluateAll((nodes) => nodes.map((node) => (node as HTMLElement).offsetHeight));
+    expect(boxes.length, selector).toBeGreaterThan(0);
+    return boxes;
+  };
+  for (const selector of ['#plan-bp-panel .plan-bp__keepbtn', '#plan-bp-panel .plan-bp__change', '#plan-bp-panel .plan-bp__ask', '#plan-bp-panel .plan-bp__close', '#plan-sections .plan-bp__idea', '#plan-sections .plan-bp__abtn']) {
+    expect((await heights(selector)).every((height) => height >= 44), selector).toBe(true);
+  }
+  await page.locator('#plan-bp-panel .plan-bp__input').fill('Three of us.');
+  await page.locator('#plan-bp-panel .plan-bp__change').click();
+  await expect(page.locator('#plan-doc-title')).toHaveText('Blueprint · version 2');
+  const overflow = (): Promise<boolean> => page.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth);
+  expect(await overflow()).toBe(false);
+  for (const selector of ['#plan-bp-revision', '.plan-bp__comparebtn']) {
+    expect((await heights(selector)).every((height) => height >= 44), selector).toBe(true);
+  }
+  // Version 2 has her build plan: its waves fit the phone too.
+  await expect(page.locator('#plan-build .plan-waves__card')).toHaveCount(5);
+  await page.locator('#plan-build').scrollIntoViewIfNeeded();
+  expect(await overflow()).toBe(false);
+  await page.locator('.plan-bp__comparebtn').click();
+  await expect(page.locator('.plan-bp__csum')).toHaveText('2 sections changed, 1 new.');
+  expect(await overflow()).toBe(false);
+  for (const selector of ['#plan-bp-against', '.plan-bp__cdone']) {
+    expect((await heights(selector)).every((height) => height >= 44), selector).toBe(true);
+  }
+  await page.locator('.plan-bp__cdone').click();
+  await page.locator('#plan-bp-revision').selectOption('1');
+  // On an earlier version the rows have no hint to wrap them: still 44px.
+  await expect(page.locator('.plan-bp__older')).toBeVisible();
+  expect((await heights('.plan-bp__back')).every((height) => height >= 44)).toBe(true);
+  expect((await heights('#plan-sections .plan-bp__abtn')).every((height) => height >= 44)).toBe(true);
+});

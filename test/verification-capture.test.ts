@@ -144,6 +144,7 @@ describe('capture receipts', () => {
       head: 'a'.repeat(40),
       expected_head: null,
       tracked_dirty: false,
+      lane_moved: false,
       ok: true,
       exit_code: 0,
       signal: null,
@@ -461,6 +462,28 @@ describe('capture CLI run: exclusive sink + honest outcome', () => {
     // The raw sink is a complete capture, streamed to EOF.
     expect(readFileSync(sinkPath, 'utf-8')).toBe(completedNdjson());
     expect(out.join('')).toContain('run-capture-1');
+  });
+
+  it('the receipt says whether the lane moved while the run went on, and null when the outcome does not say (#703)', async () => {
+    const dir = tempDir();
+    const cases: readonly [string, Record<string, unknown>, boolean | null][] = [
+      ['req-cli-moved', { ...COMPLETED_OUTCOME, laneMoved: true }, true],
+      ['req-cli-stayed', { ...COMPLETED_OUTCOME, laneMoved: false }, false],
+      ['req-cli-older', COMPLETED_OUTCOME, null],
+    ];
+    for (const [requestId, outcome, laneMoved] of cases) {
+      const sinkPath = join(dir, `${requestId}.ndjson`);
+      const fetchImpl = async (): Promise<Response> => new Response(completedNdjson(outcome), {
+        status: 200,
+        headers: { 'content-type': 'application/x-ndjson' },
+      });
+      await runCaptureCli(
+        [...BASE_ARGS, '--sink', sinkPath, '--request-id', requestId, '--url', 'http://127.0.0.1:9', '--token', 't'],
+        deps({ fetchImpl, stdout: () => {} }),
+      );
+      const receipt = JSON.parse(readFileSync(captureReceiptPath(sinkPath), 'utf-8')) as CaptureReceipt;
+      expect(receipt.lane_moved, requestId).toBe(laneMoved);
+    }
   });
 
   it('streams the production transport through a quiet stall with no client idle timeout (raw HTTP, never fetch)', async () => {

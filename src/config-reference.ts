@@ -25,13 +25,15 @@ import {
 /**
  * THE single source of truth for the instance config reference.
  *
- * Three consumers render from this module so they cannot drift:
+ * Four consumers render from this module so they cannot drift:
  *   1. the wizard's generated `~/.gru-command/config.toml` (config-as-docs:
  *      every documented section, every default filled in, one-line purpose
  *      comments, and inline examples),
  *   2. the generated reference block in docs/CONFIG.md
  *      (scripts/render-config-doc.mjs),
- *   3. the tests that pin the emitted file to the documented section list.
+ *   3. the tests that pin the emitted file to the documented section list,
+ *   4. the default-upgrade step, which copies the lines of a setting an
+ *      existing file lacks from here, as comments (src/config-defaults.ts).
  */
 
 /** Thinking levels accepted per runtime (docs/RUNTIMES.md). Anything else
@@ -96,6 +98,8 @@ export const CONFIG_SECTION_HEADERS: readonly string[] = [
   '[ledger]',
   '[concurrency]',
   '[review]',
+  '[merge]',
+  '[merge.repos]',
   '[verify]',
   '[briefing_review]',
   '[decisions.jev]',
@@ -482,7 +486,8 @@ export function renderReferenceConfig(
       '# backoff_max_ms = 60000',
       '# max_auto_retries = 5',
       '# enabled = true',
-      '# Optional provider-keyed extra signatures (global text signatures):',
+      '# Optional provider-keyed extra signatures (global text signatures), for',
+      '# example:',
       '# [pacing.providers."<provider-id>"]',
       '# rate_limit_patterns = ["pacing code \\\\d+"]',
       '# [concurrency] controls resident sessions separately from these turn caps.',
@@ -842,6 +847,8 @@ export function renderReferenceConfig(
     '# to 16 real runs and two attempts per lens regardless of this ceiling.',
     `max_concurrent_children = ${preserved?.review.maxConcurrentChildren ?? 2}`,
     '',
+    ...mergeSection(preserved),
+    '',
     '[verify]',
     '# Verification scheduler: lanes request their project\'s verify command',
     '# through POST /api/verify; the scheduler owns ONE global test budget',
@@ -901,6 +908,55 @@ export function renderReferenceConfig(
     decisionsConfigFor(preserved?.decisions ?? null),
   );
   return `${lines.join('\n')}\n`;
+}
+
+/** `[merge]` (#702): commented out unless the owner's own config sets it, so
+ * a generated file is no decision: the owner is asked on FOR YOU and GC
+ * waits a day before its first automatic merge. A re-run keeps every line
+ * the owner wrote (the `[env]`/`[pacing]` idiom). */
+function tomlKey(name: string): string {
+  return /^[A-Za-z0-9_-]+$/u.test(name) ? name : tomlString(name);
+}
+
+function mergeSection(preserved: GruCommandConfig | null | undefined): string[] {
+  const merge = preserved?.merge;
+  const repos = Object.entries(merge?.repos ?? {});
+  const wait = Object.entries(merge?.wait ?? {});
+  const active = merge !== undefined && (merge.autoExplicit || repos.length > 0 || wait.length > 0);
+  return [
+    active ? '[merge]' : '# [merge]',
+    '# Low-risk pull requests GC merges by itself (docs/CONFIG.md, "Automatic',
+    '# merging"): only documentation or tests, on the exact head',
+    '# Perkins passed and CI finished green, with GitHub\'s own merge rules',
+    '# met. Everything else waits for you. "low-risk" (the default) or "off".',
+    '# Writing this line yourself is your answer: no FOR YOU card, no first-day',
+    '# wait. GitLab merge requests always wait for you.',
+    merge?.autoExplicit === true ? `auto = ${tomlString(merge.auto)}` : '# auto = "low-risk"',
+    '',
+    active && repos.length > 0 ? '[merge.repos]' : '# [merge.repos]',
+    '# One repository\'s own setting, by its name in managed_repos: "low-risk",',
+    '# "off" or "reviewed".',
+    '# "reviewed" is off unless you write it (docs/CONFIG.md, "Merging code',
+    '# Perkins passed"): Code that Perkins passed reaches your main branch',
+    '# without you reading it first. Where that main branch goes live by itself,',
+    '# these merges go live too. GC merges only when Perkins passed the exact',
+    '# head and every check and the main branch are green. Only code, pages,',
+    '# translations, documents and pictures merge: settings and data files, CI,',
+    '# agent instructions, dependencies, deploys and migrations still wait for',
+    '# you, and each merge has Undo on the board.',
+    ...(repos.length > 0
+      ? repos.map(([name, mode]) => `${tomlKey(name)} = ${tomlString(mode)}`)
+      : ['# For example, with repositories of these names:', '# my-site = "off"', '# my-app = "reviewed"']),
+    '',
+    active && wait.length > 0 ? '[merge.wait]' : '# [merge.wait]',
+    '# Paths of one repository that always wait for you, whatever its setting,',
+    '# read like .gitignore lines: "payments" is a folder of that name at any',
+    '# depth and all under it, "*.sql" any such file, a leading "/" ties a path',
+    '# to the top of the repository. Letter case does not matter.',
+    ...(wait.length > 0
+      ? wait.map(([name, globs]) => `${tomlKey(name)} = [${globs.map(tomlString).join(', ')}]`)
+      : ['# For example, with a repository of this name:', '# my-app = ["payments", "*.sql"]']),
+  ];
 }
 
 /** `[briefing_review]` (GH-505): Nefario, the pre-dispatch briefing review.

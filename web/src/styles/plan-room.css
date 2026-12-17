@@ -1,0 +1,549 @@
+/* ------------------------------------------------------------------ */
+/* The Plan room page (#693): the planner's conversation | the        */
+/* Blueprint | what is waiting on you. Three panes from 1100px, one   */
+/* column below it (a phone reads them in that order). Tokens and the */
+/* shared pieces (pp-btn, pp-chip, md-*) come from components.css.    */
+/* ------------------------------------------------------------------ */
+
+.plan-bar__picker {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 0 1 auto;
+}
+
+/* 320px, not a share of the picker: the bar's line breaking reads the
+   picker at its widest, and a share of a width not yet known would let a
+   long plan name claim its full length there and push the picker (and the
+   theme toggle after it) off the tabs' row. Below 1024px the picker has a
+   row of its own, wider than this; on a phone the select takes the row. */
+.plan-picker__select {
+  min-width: 0;
+  max-width: 320px;
+  padding: 7px 12px;
+  font-weight: 800;
+}
+
+.plan-bar__spacer { flex: 1 1 0; }
+
+.plan-main {
+  padding: 16px 20px 48px;
+  display: grid;
+  gap: 16px;
+  max-width: 1600px;
+  margin: 0 auto;
+}
+
+.plan-pairing {
+  padding: 20px;
+  display: grid;
+  gap: 10px;
+  max-width: 560px;
+  justify-self: center;
+}
+
+.plan-pairing h1 { margin: 0; font-size: 22px; }
+.plan-pairing p { margin: 0; color: var(--muted); font-weight: 600; }
+.plan-pairing a { justify-self: start; text-decoration: none; }
+
+.plan-room { display: grid; gap: 16px; min-width: 0; }
+
+.plan-room__notice {
+  border: 2.5px dashed var(--line);
+  border-radius: var(--radius-md);
+  background: var(--paper-soft);
+  padding: 10px 14px;
+  font-weight: 700;
+  font-size: 14px;
+}
+
+/* ── New plan ── */
+.plan-new {
+  padding: 18px;
+  display: grid;
+  gap: 12px;
+  max-width: 560px;
+}
+
+.plan-new__title { margin: 0; font-size: 20px; }
+.plan-new__lede { margin: 0; color: var(--muted); font-size: 14px; }
+.plan-new__field { display: grid; gap: 4px; }
+.plan-new__field .pp-input { width: 100%; box-sizing: border-box; }
+.plan-new__actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.plan-new__status:empty { display: none; }
+.plan-new__status { color: var(--band-needs-you-ink); font-weight: 700; font-size: 13px; }
+
+/* ── Panes ── */
+.plan-room__panes {
+  display: grid;
+  grid-template-columns: minmax(0, 0.95fr) minmax(0, 1.45fr) minmax(0, 0.85fr);
+  border: var(--outline);
+  border-radius: var(--radius-lg);
+  background: var(--paper);
+  box-shadow: var(--shadow-card);
+  overflow: hidden;
+  min-width: 0;
+}
+
+.plan-pane {
+  padding: 14px;
+  min-width: 0;
+  display: grid;
+  gap: 10px;
+  align-content: start;
+}
+
+.plan-pane + .plan-pane { border-left: var(--outline); }
+
+.plan-pane__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+@media (max-width: 1099px) {
+  .plan-room__panes { grid-template-columns: minmax(0, 1fr); }
+  .plan-pane + .plan-pane { border-left: 0; border-top: var(--outline); }
+}
+
+/* ── The conversation ── */
+.plan-talk { grid-template-rows: auto minmax(0, 1fr) auto auto auto auto; }
+
+.plan-talk__log {
+  display: grid;
+  gap: 10px;
+  align-content: start;
+  min-height: 160px;
+  max-height: calc(100vh - var(--chrome-h, 72px) - 260px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 2px 2px 6px;
+}
+
+/* The recorded messages: the polite log. Her live words follow it, outside. */
+.plan-talk__msgs {
+  display: grid;
+  gap: 10px;
+  align-content: start;
+  min-width: 0;
+}
+
+@media (max-width: 1099px) {
+  .plan-talk__log { max-height: 70vh; }
+}
+
+.plan-talk__empty { margin: 0; color: var(--muted); font-size: 14px; }
+
+.plan-msg {
+  max-width: 92%;
+  padding: 9px 12px;
+  border: var(--outline-thin);
+  border-radius: 18px;
+  font-size: 14px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+
+.plan-msg--owner {
+  background: var(--soft);
+  border-bottom-left-radius: 6px;
+  justify-self: start;
+}
+
+.plan-msg--owner .plan-msg__body { white-space: pre-wrap; }
+
+.plan-msg--planner {
+  background: var(--gru-soft);
+  color: #22304a;
+  border-bottom-right-radius: 6px;
+  justify-self: end;
+}
+
+.plan-msg--notice {
+  justify-self: center;
+  max-width: 100%;
+  background: var(--paper-soft);
+  border-style: dashed;
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.plan-msg--live { background: var(--work); color: var(--on-state); }
+
+.plan-msg__body > * { margin: 0; }
+.plan-msg__body > * + * { margin-top: 8px; }
+
+.plan-msg__about {
+  font-size: 11px;
+  font-weight: 800;
+  color: var(--muted);
+  margin-bottom: 4px;
+}
+
+.plan-msg--planner .plan-msg__about,
+.plan-msg--live .plan-msg__about { color: #4a5670; }
+
+.plan-msg__working {
+  font-size: 12px;
+  font-weight: 800;
+}
+
+.plan-msg__body + .plan-msg__working { margin-top: 6px; }
+
+.plan-msg__tool {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 10.5px;
+  padding: 1px 8px;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: middle;
+}
+
+/* She is at work: a navy dot that breathes by size. Nothing on the butter
+   yellow bubble fades: navy seen through yellow reads as khaki. */
+.plan-msg--live .plan-msg__working::before {
+  content: '';
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  margin-right: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  vertical-align: 1px;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .plan-msg--live .plan-msg__working::before { animation: plan-pulse 1.6s ease-in-out infinite; }
+}
+
+@keyframes plan-pulse {
+  50% { transform: scale(0.45); }
+}
+
+.plan-turn-chip[data-state='thinking'] { background: var(--work); color: var(--on-state); }
+.plan-turn-chip[data-state='queued'] { background: var(--soft); color: var(--ink); border-style: dashed; }
+.plan-turn-chip[data-state='idle'] { background: var(--done); color: var(--on-state); }
+/* An archived plan takes no more messages: a quiet chip, never "ready" in green. */
+.plan-turn-chip[data-state='archived'] { background: var(--soft); color: var(--ink); }
+
+.plan-talk__retry {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  border: var(--outline-thin);
+  border-left: 8px solid var(--band-needs-you);
+  border-radius: var(--radius-md);
+  background: var(--card);
+  padding: 9px 11px;
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.plan-talk__compose {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px;
+  align-items: end;
+}
+
+.plan-talk__input {
+  width: 100%;
+  box-sizing: border-box;
+  resize: vertical;
+  min-height: 44px;
+  max-height: 40vh;
+  font: inherit;
+  font-size: 14px;
+}
+
+.plan-talk__status:empty { display: none; }
+.plan-talk__status { color: var(--band-needs-you-ink); font-weight: 700; font-size: 13px; }
+.plan-talk__scope { margin: 0; color: var(--muted); font-size: 12px; }
+
+/* ── The Blueprint ── */
+/* Its parts keep what the pointer or finger is on in place themselves
+   (keep-in-place.ts): the browser's own scroll anchoring would move it a
+   second time. */
+.plan-doc { overflow-anchor: none; }
+
+.plan-doc__body {
+  background: var(--card);
+  border: var(--outline-thin);
+  border-radius: var(--radius-md);
+  padding: 16px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.plan-doc__md { font-size: 14px; line-height: 1.55; }
+.plan-doc__md > * { margin: 0; }
+.plan-doc__md > * + * { margin-top: 10px; }
+.plan-doc__md .md-h1 { font-size: 1.3em; }
+.plan-doc__md .md-h2 {
+  font-size: 11px;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: var(--faint);
+  margin-top: 16px;
+}
+.plan-doc__md .md-table { max-width: 100%; display: block; overflow-x: auto; }
+.plan-doc__empty { margin: 0; color: var(--muted); font-size: 14px; }
+
+/* ── Where this stands (#693 phase 2): Shape, Decide, Build plan, each with
+   a dot (passed green, now yellow, ahead empty, held quiet on an archived
+   plan) and a chip saying what it
+   holds — green passed, yellow in motion, coral a question for the owner,
+   dashed nothing yet. ── */
+.plan-stage {
+  display: grid;
+  gap: 8px;
+  padding-bottom: 12px;
+  border-bottom: 1.5px solid color-mix(in srgb, var(--line) 30%, transparent);
+}
+.plan-stage__steps { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.plan-stage__step { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-weight: 800; }
+.plan-stage__dot {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  border: 2.5px solid var(--ink);
+  background: var(--card);
+}
+.plan-stage__step[data-state='done'] .plan-stage__dot { background: var(--done); }
+.plan-stage__step[data-state='now'] .plan-stage__dot,
+.plan-stage__step[data-state='going'] .plan-stage__dot { background: var(--work); }
+.plan-stage__step[data-state='next'] .plan-stage__name { color: var(--muted); }
+/* An archived plan's steps hold where it was left: a quiet dot, never yellow. */
+.plan-stage__step[data-state='held'] .plan-stage__dot { background: var(--soft); border-color: var(--muted); }
+.plan-stage__chip[data-tone='work'] { background: var(--work); color: var(--on-state); }
+.plan-stage__chip[data-tone='done'] { background: var(--done); color: var(--on-state); }
+.plan-stage__chip[data-tone='alert'] { background: var(--alert); color: var(--on-state); }
+.plan-stage__chip[data-tone='quiet'] { background: var(--soft); color: var(--ink); }
+.plan-stage__chip[data-tone='dash'] { border-style: dashed; background: transparent; color: var(--muted); }
+
+/* ── Waiting on you ── */
+/* The side pane takes the focus back when the deck closes on nothing left. */
+.plan-side:focus { outline: none; }
+.plan-side:focus-visible { outline: 3px solid var(--work); outline-offset: 2px; }
+.plan-side__list { display: grid; gap: 8px; }
+.plan-side__empty { margin: 0; color: var(--muted); font-size: 13px; }
+.plan-side__count[data-count='0'] { border-style: dashed; color: var(--muted); background: transparent; }
+.plan-side__count[data-tone='alert'] { background: var(--alert); color: var(--on-state); }
+/* An archived plan's open cards take no answer: listed, never coral. */
+.plan-side__count[data-tone='quiet']:not([data-count='0']) { background: var(--soft); color: var(--ink); }
+.plan-side__deck { justify-self: start; }
+
+/* "2 notes to send": a waiting row in the notes' blue, leading to the
+   tray under the Blueprint. Moves by transform only, and only when the
+   system has no wish for less motion. */
+.plan-side__notes {
+  display: grid;
+  gap: 2px;
+  min-height: 44px;
+  border: var(--outline-thin);
+  border-left: 8px solid var(--rev);
+  border-radius: var(--radius-md);
+  background: var(--card);
+  color: var(--ink);
+  padding: 9px 11px;
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.plan-side__notes[hidden] { display: none; }
+/* A Challenge's findings to sort: coral, as their words are. */
+.plan-side__challenge { border-left-color: var(--band-needs-you); }
+.plan-side__notes:focus-visible { outline: 3px solid var(--ink); outline-offset: 2px; }
+.plan-side__notes-count { font-size: 13.5px; }
+.plan-side__notes-where { color: var(--muted); }
+
+@media (prefers-reduced-motion: no-preference) {
+  .plan-side__notes { transition: transform 0.12s var(--ease-pop); }
+  .plan-side__notes:hover { transform: translate(-1px, -1px); }
+  .plan-side__notes:active { transform: translate(1px, 1px); }
+}
+.plan-side__status:empty { display: none; }
+.plan-side__status { color: var(--band-needs-you-ink); font-weight: 700; font-size: 13px; }
+.plan-side__decided-head { margin-top: 6px; }
+
+.plan-q {
+  border: var(--outline-thin);
+  border-radius: var(--radius-md);
+  background: var(--card);
+  padding: 9px 11px;
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-size: 13px;
+}
+
+.plan-q--waiting { border-left: 8px solid var(--band-needs-you); }
+/* A build row's colour: ready for the owner (to approve, or to merge) in
+   the card's green; coral only for what stopped or is held. */
+.plan-q--ready { border-left: 8px solid var(--done); }
+.plan-q--stopped { border-left: 8px solid var(--band-needs-you); }
+.plan-q--left { border-style: dashed; }
+
+.plan-q__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px 8px;
+}
+
+.plan-q__question { font-size: 13.5px; }
+.plan-q__chip { font-size: 10px; padding: 1px 8px; }
+.plan-q__line { color: var(--muted); }
+.plan-q__by,
+.plan-q__note { color: var(--muted); font-size: 12px; font-style: italic; }
+.plan-q__where { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 2px; }
+
+/* ── The deck's layer: over the whole page; a phone gets all of it. ── */
+.plan-deck-layer {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: grid;
+  place-items: center;
+  padding: 16px;
+  /* Solid, not a see-through scrim: the page's yellows seen through a dark
+     veil read as mustard (owner ruling: no muddy brown). */
+  background: var(--paper);
+  overflow-y: auto;
+}
+
+.plan-deck-layer[hidden] { display: none; }
+
+.plan-deck-layer__root {
+  width: min(100%, 720px);
+  max-height: 100%;
+  min-width: 0;
+}
+
+body.plan-deck-open { overflow: hidden; }
+
+/* Below 1024px the brand, the tabs, a picker with the longest plan name
+   and the theme toggle cannot share a row: the picker takes its own row
+   and the toggle keeps the brand's (the tabs stay where BUILD has them). */
+@media (max-width: 1023px) {
+  .plan-bar__picker { order: 3; flex: 1 1 100%; }
+}
+
+@media (max-width: 640px) {
+  .plan-main { padding: 12px 10px 40px; }
+  /* Each control in Waiting on you is a thumb's target, a link too. */
+  .plan-q__go { display: inline-flex; align-items: center; min-height: 44px; }
+  .plan-q__go.plan-flow__btn { min-height: 44px; }
+  .plan-picker__select { flex: 1 1 auto; max-width: none; }
+  .plan-pane { padding: 12px; }
+  .plan-deck-layer { padding: 0; place-items: stretch; }
+  .plan-deck-layer__root { width: 100%; }
+}
+
+/* A disabled button in the room (Send on an archived plan or while a
+   message goes, "Ask her again" while it runs) keeps a solid fill: the
+   shared rule's opacity would show butter yellow as khaki on the dark
+   theme (owner ruling: no muddy brown). BUILD's own rule is left alone. */
+.plan-page .pp-btn:disabled {
+  opacity: 1;
+  background: var(--soft);
+  color: var(--muted);
+  box-shadow: none;
+}
+
+.plan-side__conflicts-waiting { margin: 8px 0 0; font-size: 13px; line-height: 1.4; color: var(--muted); }
+/* The owner's own picture or clip in the composer and in the conversation
+   (#693 phase 5 part 2). */
+.plan-talk__compose {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  border-radius: var(--radius-md);
+}
+
+.plan-talk__compose--drag { outline: 3px dashed var(--work); outline-offset: 3px; }
+
+.plan-talk__compose-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 8px;
+  align-items: end;
+}
+
+.plan-talk__attach { min-height: 44px; padding: 6px 12px; font-size: 13px; }
+.plan-talk__pending[hidden] { display: none; }
+.plan-talk__pending-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.plan-talk__pending-kind { font-size: 12px; }
+.plan-talk__chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  padding: 4px 6px 4px 4px;
+  border: var(--outline-thin);
+  border-radius: var(--radius-sm);
+  background: var(--card);
+  color: var(--ink);
+  font-size: 13px;
+}
+.plan-talk__chip-thumb {
+  width: 44px;
+  height: 44px;
+  object-fit: cover;
+  border-radius: 6px;
+  border: var(--outline-thin);
+  flex: none;
+}
+.plan-talk__chip-words { min-width: 0; overflow-wrap: anywhere; }
+.plan-talk__chip-remove { padding: 4px 10px; font-size: 12px; }
+
+.plan-msg__media { margin: 8px 0 0; display: grid; gap: 4px; max-width: 100%; }
+.plan-msg__media-box {
+  max-width: min(100%, 320px);
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+  background: var(--card);
+  border: var(--outline-thin);
+  color: var(--muted);
+  font-size: 12px;
+  padding: 8px;
+}
+.plan-msg__media-img,
+.plan-msg__media-video {
+  display: block;
+  max-width: 100%;
+  max-height: 320px;
+  width: auto;
+  height: auto;
+  border-radius: 4px;
+  background: var(--paper);
+}
+.plan-msg__media-cap { font-size: 11px; color: var(--muted); overflow-wrap: anywhere; }
+.plan-msg__media-gone { font-size: 12px; color: var(--muted); }
+
+@media (max-width: 640px), (pointer: coarse) {
+  .plan-talk__attach,
+  .plan-talk__send,
+  .plan-talk__chip-remove { min-height: 44px; }
+}
+

@@ -196,6 +196,30 @@ describe('registry resident boundary across adapters', () => {
     } finally { h.cleanup(); }
   });
 
+  it('takes a place only when one is free and nobody waits for one, and a place so taken carries a session as a reserved one does (#693)', async () => {
+    const h = harness(2);
+    try {
+      // Free: taken, and spawned on, then given back once by its session.
+      const place = h.registry.tryReserveResident();
+      expect([place === null, h.registry.residents.occupied]).toEqual([false, 1]);
+      const reader = await h.registry.spawnWithResident('margo', {}, place!);
+      place!();
+      expect(h.registry.residents.occupied).toBe(1);
+      // Full: null, and nothing is charged.
+      const other = h.registry.tryReserveResident();
+      expect([other === null, h.registry.tryReserveResident(), h.registry.residents.occupied]).toEqual([false, null, 2]);
+      // Someone waits for a place: one freed goes to them, not to a try.
+      const waiting = h.registry.reserveResident();
+      await tick();
+      other!();
+      const theirs = await waiting;
+      expect([h.registry.tryReserveResident(), h.registry.residents.occupied]).toEqual([null, 2]);
+      theirs();
+      await reader.dispose();
+      expect(h.registry.residents.occupied).toBe(0);
+    } finally { h.cleanup(); }
+  });
+
   it('holds the queued review lead and child atomically while later minion arrivals wait', async () => {
     const h = harness(4);
     try {
@@ -300,7 +324,7 @@ describe('registry resident boundary across adapters', () => {
     } finally { h.cleanup(); }
   });
 
-  it('never charges Gru, Silas or Bob to the resident pool, even at full saturation', async () => {
+  it('never charges Gru, Silas, Bob or Margo to the resident pool, even at full saturation', async () => {
     const h = harness(2);
     try {
       const busyA = await h.registry.spawn('minion');
@@ -315,6 +339,8 @@ describe('registry resident boundary across adapters', () => {
       const gru = await h.registry.spawn('gru');
       const silas = await h.registry.spawn('silas');
       const bob = await h.registry.spawn('bob');
+      // The planner answers the owner: she never waits behind the workers.
+      const margo = await h.registry.spawn('margo');
       expect(h.registry.residents.occupied).toBe(2);
       expect(h.registry.residents.queued).toBe(0);
       expect(h.registry.getHandle(busyA.id)).toBe(busyA);
@@ -329,7 +355,7 @@ describe('registry resident boundary across adapters', () => {
       await new Promise<void>((resolve) => setImmediate(resolve));
       const admitted = await queued;
       expect(h.registry.getHandle(busyA.id)).toBeNull();
-      await Promise.all([gru.dispose(), silas.dispose(), bob.dispose(), admitted.dispose(), busyB.dispose()]);
+      await Promise.all([gru.dispose(), silas.dispose(), bob.dispose(), margo.dispose(), admitted.dispose(), busyB.dispose()]);
     } finally { h.cleanup(); }
   });
 

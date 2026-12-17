@@ -68,8 +68,13 @@ The card keeps its question, its evidence, its decision and its ack history;
 it only leaves the tray.
 
 Withdrawal already existed for producer proposals — Vector's raids,
-onboarding, GC's reclaims and discards, worktree sweep pauses and owner
-approvals — through their in-process producer path. This standard adds the
+onboarding, GC's reclaims and discards, worktree sweep pauses, owner
+approvals, the automatic-merge question (withdrawn once the config
+answers it for every managed repository, and asked again with a new card
+when a repository without its own line returns) and the question a stopped
+"reviewed" repository asks (withdrawn when the repository gets a new
+setting) — through their in-process
+producer path. This standard adds the
 one door they did not need and Gru did: an authenticated route for **Gru's
 own `gru.owner-escalation` cards**.
 

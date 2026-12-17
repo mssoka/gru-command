@@ -1,4 +1,4 @@
-import type { BoardSnapshot, MailboxItemView } from '../src/lib/board-protocol.js';
+import type { BoardSnapshot, MailboxItemView, PlanBoardView } from '../src/lib/board-protocol.js';
 /**
  * ──────────────────────────── DEV TOOLING ONLY ────────────────────────────
  * Mock Gru chat socket for frontend development (E5). Implements the WS
@@ -19,6 +19,7 @@ import { WebSocket, WebSocketServer } from 'ws';
 import { assertSafeTestServicePort } from '../../test/helpers/real-service.mjs';
 import { DEFAULT_MOCK_TOKEN, resolveMockExposure } from './safety.js';
 import { mockCaptureBytes, mockCaptures } from './captures.js';
+import { MockBuildStateError, handleMockJobPlanConflict, handlePlanRequest, listPlanJobs, listPlanSummaries, planControl, planRepoFailure, resetPlans } from './plans.js';
 import {
   parseClientFrame,
   type AttachmentChip,
@@ -247,12 +248,16 @@ function mergedReceiptStamp(): string {
 
 function sampleSnapshot(): unknown {
   const snapshot = defaultSampleSnapshot() as BoardSnapshot;
-  const source = (
+  const base = (
     boardMode === 'clear-needs-you' ? clearNeedsYouVariant(snapshot)
       : boardMode === 'captures' ? capturesVariant(snapshot)
         : snapshot
   ) as BoardSnapshot;
-  const jobs = source.repos.flatMap((repo) => repo.jobs);
+  // The plans' heists' jobs, in the first repo, so "See it on BUILD" finds them.
+  const repo = base.repos[0]?.name ?? 'demo-api';
+  const planJobs = listPlanJobs(repo);
+  const source = (planJobs.length === 0 ? base : { ...base, repos: base.repos.map((row, index) => (index === 0 ? { ...row, jobs: [...row.jobs, ...planJobs] } : row)) }) as BoardSnapshot;
+  const jobs = source.repos.flatMap((entry) => entry.jobs);
   const descriptors = boardMode === 'clear-needs-you' ? [] : [
     { id: 'demo-api-payment-fix', labels: ['lens failed', 'action-required'] },
     { id: 'demo-api-conflict-probe', labels: ['PR conflicting'] },
@@ -273,7 +278,28 @@ function sampleSnapshot(): unknown {
   // Counts mirror the server projection: distinct live notification ids the
   // items carry (the chip and the FOR GRU head must agree).
   const attached = new Set(items.flatMap((item) => item.notificationIds));
-  return { ...source, mailbox: { items, counts: { threads: items.length, incidents: 0, notifications: boardMode === 'clear-needs-you' ? 0 : attached.size, needsGru: items.length } } };
+  return { ...source, plans: boardPlans(), mailbox: { items, counts: { threads: items.length, incidents: 0, notifications: boardMode === 'clear-needs-you' ? 0 : attached.size, needsGru: items.length } } };
+}
+
+/** The PLANS band (#693 phase 2), as GC's board engine projects it: the
+ * mock planner's plans that are not archived, newest change first. A push
+ * (`/__pulse`, or a board that connects) carries them as they stand. */
+function boardPlans(): readonly PlanBoardView[] {
+  return listPlanSummaries()
+    .filter((plan) => plan.status !== 'archived')
+    .map(({ id, name, blueprintRevision, shape, openQuestions, oldestWaitingAt, updatedAt, build, conflicts, conflictChange }) => ({
+      repoFailure: planRepoFailure(id),
+      id,
+      name,
+      blueprintRevision,
+      shape,
+      openQuestions,
+      oldestWaitingAt,
+      updatedAt,
+      build: build ?? null,
+      ...(conflicts === undefined ? {} : { conflicts }),
+      ...(conflictChange === undefined ? {} : { conflictChange }),
+    }));
 }
 
 /** The clear variant: drop the live machine row, settle the needs-you
@@ -811,6 +837,30 @@ function mockRollRecord(): unknown {
 const httpServer = createServer((req: IncomingMessage, res: ServerResponse) => {
   // Board API (dev-only, generic sample data; token matches the chat token).
   const url = new URL(req.url ?? '/', 'http://localhost');
+  // The mock's dev-only job conflict report route (#693 phase 6).
+  if (handleMockJobPlanConflict(req, res, url, TOKEN)) return;
+  // Plan room routes and the scripted planner (#693): web/mock/plans.ts.
+  if (handlePlanRequest(req, res, url, TOKEN)) return;
+  if (req.method === 'POST' && url.pathname.startsWith('/__plan-')) {
+    req.resume();
+    if (req.headers.authorization !== `Bearer ${TOKEN}`) {
+      res.writeHead(401, { 'content-type': 'application/json' });
+      res.end('{"error":"unauthorized"}\n');
+      return;
+    }
+    let known: boolean;
+    try {
+      known = planControl(url.pathname, url.searchParams);
+    } catch (error) {
+      if (!(error instanceof MockBuildStateError)) throw error;
+      res.writeHead(409, { 'content-type': 'application/json' });
+      res.end(`${JSON.stringify({ error: error.message })}\n`);
+      return;
+    }
+    res.writeHead(known ? 200 : 404, { 'content-type': 'application/json' });
+    res.end(known ? '{"ok":true}\n' : '{"error":"unknown plan control"}\n');
+    return;
+  }
   if (url.pathname === '/api/roll' && (req.method === 'GET' || req.method === 'POST')) {
     req.resume();
     if (req.headers.authorization !== `Bearer ${TOKEN}`) {
@@ -1154,6 +1204,7 @@ const httpServer = createServer((req: IncomingMessage, res: ServerResponse) => {
     newChatGeneration += 1;
     turnGeneration += 1;
     deferredUsers.length = 0;
+    resetPlans();
     res.writeHead(200, { 'content-type': 'application/json' });
     res.end('{"ok":true}\n');
     return;

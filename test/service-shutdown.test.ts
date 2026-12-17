@@ -375,6 +375,9 @@ describe('service shutdown orchestration (issue #341, R3-2 executable)', () => {
     const pending = [{ operation: 'directive', jobId: 'job-1', ruleId: 'verdict-rung-fix', requestRefs: ['req-1'], agentId: null }];
     const state: ServiceShutdownState = {
       chat: { dispose: async () => { order.push('chat.dispose'); await chatGate; } } as unknown as NonNullable<ServiceShutdownState['chat']>,
+      // The Plan room's streams end after chat's and before the runtime turns
+      // die; a failure there never blocks the stages after it (#693).
+      planRoom: { dispose: () => { order.push('planRoom.dispose'); throw new Error('a stream would not end'); } },
       autopilot: {
         pendingSnapshot: () => { order.push('autopilot.snapshot'); return pending; },
         drain: async () => { order.push('autopilot.drain'); return { settled: false, pending: 1 }; },
@@ -409,8 +412,35 @@ describe('service shutdown orchestration (issue #341, R3-2 executable)', () => {
     releaseChat();
     await exited;
     expect(exits).toEqual([0]);
-    expect(order.slice(3)).toEqual(['chat.dispose', 'registry.dispose', 'autopilot.drain', 'store.dispose', 'store.snapshot', 'handle.stop']);
+    expect(order.slice(3)).toEqual(['chat.dispose', 'planRoom.dispose', 'registry.dispose', 'autopilot.drain', 'store.dispose', 'store.snapshot', 'handle.stop']);
+    expect(logger.lines.filter((line) => line.level === 'error')).toEqual([
+      { level: 'error', msg: 'plan room shutdown failed', fields: { error: 'Error: a stream would not end' } },
+    ]);
     expect(warnings).toEqual(['silas autopilot producers unsettled after disposal — ownership retained for boot reconciliation']);
+  });
+
+  it('answers the lanes\' open review waits in the runtime stage, just before the registry stops their sessions; a failure never blocks it (#704)', async () => {
+    const order: string[] = [];
+    const state: ServiceShutdownState = {
+      chat: { dispose: async () => { order.push('chat.dispose'); } } as unknown as NonNullable<ServiceShutdownState['chat']>,
+      reviewWaits: { stop: () => { order.push('reviewWaits.stop'); throw new Error('a connection would not take its answer'); } },
+      registry: { dispose: async () => { order.push('registry.dispose'); } } as unknown as RuntimeRegistry,
+      handle: fakeHandle(order),
+    };
+    const logger = recordingLogger();
+    const exits: number[] = [];
+    let resolveExit!: (code: number) => void;
+    const exited = new Promise<number>((resolve) => { resolveExit = resolve; });
+    startServiceShutdown({
+      signal: 'SIGTERM', exitCode: 0, logger, state, serviceStop: new AbortController(),
+      exit: (code) => { exits.push(code); resolveExit(code); },
+    });
+    await exited;
+    expect(exits).toEqual([0]);
+    expect(order).toEqual(['chat.dispose', 'reviewWaits.stop', 'registry.dispose', 'handle.stop']);
+    expect(logger.lines.filter((line) => line.level === 'error')).toEqual([
+      { level: 'error', msg: 'review waits stop failed', fields: { error: 'Error: a connection would not take its answer' } },
+    ]);
   });
 
   it('a failed checkpoint is logged and never blocks the shutdown (#368)', async () => {

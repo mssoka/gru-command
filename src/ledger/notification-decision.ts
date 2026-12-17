@@ -88,7 +88,13 @@ export interface NotificationDecision {
  * answered. */
 export const PRODUCER_WITHDRAWABLE_KINDS: readonly string[] = ['gru.owner-escalation', 'vector.raid-proposal', 'onboarding.proposal', 'worktree.repo-mismatch',
   'disk.reclaim-proposal', 'owner-approval.directive-abandon', 'owner-approval.rebrief-abandon',
-  'owner-approval.recovery-owner-resolution', 'owner-approval.recovery-owner-stop'];
+  'owner-approval.recovery-owner-resolution', 'owner-approval.recovery-owner-stop',
+  // #702: the automatic-merge question is withdrawn once the owner's config
+  // answers it for every managed repository.
+  'merge.auto-on',
+  // #712: a stop's question is withdrawn once the repository has a new
+  // merge setting, which is the owner's new answer.
+  'merge.auto-stopped'];
 
 /** #486: a paused sweep's card (`worktree-sweep-paused:<lane>:<pause>`) is
  * withdrawn undecided when its lane is swept without it, or a newer pause of

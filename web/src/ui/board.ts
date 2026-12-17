@@ -58,6 +58,7 @@ import {
   pipelineStateTone,
   pipelineWindow,
   mailboxCountText,
+  PLANS_NAV_ID,
   sectionNav,
   settledJobs,
   settledPreview,
@@ -106,12 +107,32 @@ import {
   ownerWindow,
   recommendedOptionId,
   safePrUrl,
+  PLAN_BUILD_ROW_CONSEQUENCE,
+  PLAN_CONFLICT_ROW_CONSEQUENCE,
+  PLAN_ROW_CONSEQUENCE,
   type OwnerDecisionRow,
   type OwnerNoticeRow,
+  type OwnerPlanRow,
   type OwnerPrRow,
   type OwnerProposalRow,
 } from '../lib/owner-band.js';
-import type { NotificationDecisionView, OwnerPrMediaCoverageView, OwnerPrMediaItemView, OwnerPrMediaView } from '../lib/board-protocol.js';
+import {
+  PLAN_ROOM_HREF,
+  jobAsked,
+  planDisplayName,
+  planNameInText,
+  planRoomHref,
+  planStage,
+  planStepTable,
+  buildReadyWords,
+  buildStoppedWords,
+  plansBand,
+  plansBandShown,
+  questionCount,
+} from '../lib/plan-stage.js';
+// The planner's working name lives in one place, the deck's state module.
+import { PLANNER_NAME } from '../lib/plan-deck.js';
+import type { NotificationDecisionView, OwnerPrMediaCoverageView, OwnerPrMediaItemView, OwnerPrMediaView, PlanBoardView } from '../lib/board-protocol.js';
 
 /** Detail text shown verbatim on the card face when it is short and
  * single-paragraph; anything longer lives behind the Details disclosure
@@ -125,8 +146,34 @@ const ROUTING_LABEL: Readonly<Record<NotificationView['routing'], string>> = {
   'needs-owner': 'FOR YOU',
 };
 
+/** Whether the page is out of sight (a background tab, a minimised
+ * window): nothing drawn in it counts as seen. */
+function pageHidden(): boolean {
+  return document.visibilityState !== 'visible';
+}
+
+/** Whether a board element is in the page and not inside a hidden one. */
+function drawnInPage(node: HTMLElement): boolean {
+  return node.isConnected && !node.hidden && node.closest('[hidden]') === null;
+}
+
 /** Why the Update button's request was refused: the server's own reason,
  * or `noAnswer` when the request got none. */
+/** Text with every number in a reserved two-digit slot (`.num`): a check
+ * reading 9 and one reading 10 take the same room, so the pill's lines
+ * wrap the same and the bar keeps its height (#714). */
+function withNumberSlots(text: string): Node[] {
+  const nodes: Node[] = [];
+  let from = 0;
+  for (const match of text.matchAll(NUMBER_TOKEN)) {
+    if (match.index > from) nodes.push(document.createTextNode(text.slice(from, match.index)));
+    nodes.push(el('span', 'num', match[0]));
+    from = match.index + match[0].length;
+  }
+  if (from < text.length) nodes.push(document.createTextNode(text.slice(from)));
+  return nodes;
+}
+
 function updateRefusal(error: unknown, noAnswer: string): string {
   if (!(error instanceof BoardApiError)) return noAnswer;
   return error.detail ?? error.code ?? `HTTP ${error.status}`;
@@ -146,6 +193,10 @@ function lensProgressLabel(summary: RoundSummary): string {
   return parts.join(' · ');
 }
 import { BoardApiError, type BoardClient, type BoardConnectionState, type BoardSnapshotSource } from '../lib/board-client.js';
+
+/** The FEED notice of a merge GC made by itself (#702, #712), which offers
+ * Undo. */
+const AUTO_MERGE_MERGED_KIND = 'merge.auto-merged';
 import type { StorageLike } from '../theme.js';
 import { DECISION_LABELS, decisionChipTone } from './decisions-status.js';
 import { el, mustGet } from './dom.js';
@@ -162,6 +213,8 @@ import {
 } from './lesson-review-view.js';
 import { captureLabel, openCaptureViewer, type CaptureViewerHandle } from './media-viewer.js';
 import { RepoOverviewPanel } from './repo-overview.js';
+import { watchSteadyPress, type SteadyPress } from './steady-press.js';
+import { NUMBER_TOKEN } from './health-row.js';
 
 const ROLE_EMOJI: Readonly<Record<string, string>> = {
   gru: '🧠',
@@ -169,6 +222,7 @@ const ROLE_EMOJI: Readonly<Record<string, string>> = {
   minion: '🔧',
   perkins: '🔍',
   bob: '🌙',
+  margo: '🗺️',
 };
 
 const LENS_STATE_LABEL: Readonly<Record<string, string>> = {
@@ -257,9 +311,14 @@ export const CAPTURE_VIEWER_STALE_NOTICE = '📸 this card changed while you wer
 export class BoardView {
   private readonly mount: HTMLElement;
   private readonly ownerMount: HTMLElement;
+  /** The PLANS band (#693 phase 2), right after FOR YOU. */
+  private readonly plansMount: HTMLElement;
   private readonly boardNav: HTMLElement;
   /** Cockpit: the command bar's health pill and the KPI cards. */
   private readonly healthMount: HTMLElement;
+  /** Update Now counts a pointer press only once it has held still: a
+   * double-click on "details" must never press it (#714). */
+  private readonly updatePress: SteadyPress;
   private readonly healthSummary: HTMLElement;
   private readonly healthParts: HTMLElement;
   private readonly kpiMount: HTMLElement;
@@ -338,7 +397,7 @@ export class BoardView {
   /** Reloads the page into the new board once the update is done. */
   private reloadPage: () => void = () => location.reload();
   /** Toast + browser-notification surface (E7). */
-  private onToast: ((notification: NotificationView) => void) | null = null;
+  private onToast: ((notification: NotificationView) => (() => boolean) | void) | null = null;
   private snapshot: BoardSnapshot | null = null;
   /** Actions and receipts are live only for a snapshot from the currently bound client. */
   private snapshotIsCurrent = false;
@@ -354,6 +413,12 @@ export class BoardView {
    * by the shortcut strip and the section bodies — computed from the SAME
    * stopped/live-worker inputs so they can never disagree). */
   private currentSections: ReturnType<typeof boardSections> | null = null;
+  /** The job the page's address asks to open (`/?job=<id>`), until the
+   * first snapshot has opened it. */
+  private jobToOpen: string | null = typeof location === 'undefined' ? null : jobAsked(location.search);
+  /** A job the address asked for that the board does not hold: said in
+   * words under the top of the jobs list. */
+  private missingJob: string | null = null;
   /** The per-render signal maps a nested megaminion row reads (the same
    * maps its parent's section passed to the parent row). */
   private jobSignals: {
@@ -391,6 +456,11 @@ export class BoardView {
   private readonly seenOwnerIds = new Set<string>();
   /** E7: display receipts already sent (id → surfaces sent). */
   private readonly sentShown = new Map<string, Set<string>>();
+  /** Display receipts held while the page is not visible (a background
+   * tab, a minimised window), each with how to tell whether its card is
+   * still drawn when the page is seen again (#702: a receipt starts the
+   * first day of automatic merging). */
+  private readonly heldShown = new Map<string, { readonly notification: NotificationView; readonly surface: string; readonly drawn: () => boolean }>();
   /** E7: notification ids previously seen (new arrivals toast). */
   private readonly knownNotificationIds = new Set<string>();
   /** v4.1/v5: the SETTLED rolling window — now reversible (3-preview). */
@@ -419,6 +489,14 @@ export class BoardView {
   ) {
     this.mount = mustGet('board-jobs');
     this.ownerMount = mustGet('board-owner');
+    document.addEventListener('visibilitychange', () => this.releaseHeldShown());
+    // The PLANS band sits right after FOR YOU; it is the board's own
+    // element, hidden until a snapshot carries a plan.
+    this.plansMount = el('section', 'board-band board-band--plans');
+    this.plansMount.id = 'board-plans';
+    this.plansMount.hidden = true;
+    this.plansMount.setAttribute('aria-labelledby', 'board-plans-head');
+    this.ownerMount.after(this.plansMount);
     this.boardNav = mustGet('board-nav');
     // Splitter drags and chat collapse change the strip's width WITHOUT a
     // window resize; a wrapping strip changes height while the sticky
@@ -429,6 +507,11 @@ export class BoardView {
       observer.observe(this.boardNav);
     }
     this.healthMount = mustGet('command-health');
+    this.updatePress = watchSteadyPress(
+      this.healthMount.parentElement ?? this.healthMount,
+      () => this.healthMount.querySelector<HTMLElement>('.command-health__update'),
+      window,
+    );
     this.healthSummary = mustGet('command-health-summary');
     this.healthParts = mustGet('command-health-parts');
     this.kpiMount = mustGet('board-kpis');
@@ -459,8 +542,10 @@ export class BoardView {
   }
 
   /** E7: wire the live toast surface (main wires toasts + browser
-   * notifications after construction). */
-  setToastHandler(handler: (notification: NotificationView) => void): void {
+   * notifications after construction). A handler that returns whether its
+   * toast is still on screen earns the `web-toast` receipt; one that
+   * returns nothing proves no display. */
+  setToastHandler(handler: (notification: NotificationView) => (() => boolean) | void): void {
     this.onToast = handler;
   }
 
@@ -602,6 +687,7 @@ export class BoardView {
     const ownerFocus = captureOwnerFocusKey(this.ownerMount);
     this.currentSections = null; // one fresh derivation per render
     this.renderOwnerActions(effective);
+    this.renderPlans(effective);
     this.syncLessonSheet();
     this.renderHealth(effective);
     this.renderKpis(effective);
@@ -613,6 +699,13 @@ export class BoardView {
     this.renderNotifications(effective);
     restoreOwnerFocusKey(ownerFocus, this.ownerMount);
     this.surfaceNewNotifications(previous, effective.notifications);
+    // A link to one job (`/?job=<id>`, the Plan page's link to a heist
+    // that stopped): the first snapshot opens it, if the board has it.
+    if (this.jobToOpen !== null) {
+      const jobId = this.jobToOpen;
+      this.jobToOpen = null;
+      this.revealJob(jobId);
+    }
   }
 
   /** Apply decision overrides until the next authoritative snapshot
@@ -650,7 +743,7 @@ export class BoardView {
     const nav = this.boardNav;
     nav.hidden = false;
     nav.replaceChildren();
-    for (const row of sectionNav(sections.counts, sections.pipelineAvailable, sections.mailboxAvailable)) {
+    for (const row of sectionNav(sections.counts, sections.pipelineAvailable, sections.mailboxAvailable, snapshot.plans)) {
       const link = document.createElement('a');
       link.className = 'board-nav__link';
       link.href = row.href;
@@ -664,17 +757,18 @@ export class BoardView {
         ? `${row.label}: ${row.count} — jump to section`
         : `${row.label}: not hosted on this server`;
       if (row.id === 'for-gru' && this.unavailableReason !== null) link.title = `${row.label}: last-known count — current mailbox unavailable`;
+      if (row.id === PLANS_NAV_ID && !row.counted) link.title = `${row.label}: the plans could not be read — jump to section`;
       nav.append(link);
     }
     this.measureNav();
   }
 
-  /** Focus key of the control the operator is on (inside the job list or
-   * the strip), or null when focus is elsewhere. */
+  /** Focus key of the control the operator is on (inside the job list,
+   * the PLANS band or the strip), or null when focus is elsewhere. */
   private captureFocusKey(): string | null {
     const active = document.activeElement;
     if (!(active instanceof HTMLElement)) return null;
-    if (!this.mount.contains(active) && !this.boardNav.contains(active)) return null;
+    if (!this.mount.contains(active) && !this.boardNav.contains(active) && !this.plansMount.contains(active)) return null;
     return active.dataset.focusKey ?? null;
   }
 
@@ -710,12 +804,22 @@ export class BoardView {
     if (key === null) return;
     for (const node of [
       ...this.mount.querySelectorAll<HTMLElement>('[data-focus-key]'),
+      ...this.plansMount.querySelectorAll<HTMLElement>('[data-focus-key]'),
       ...this.boardNav.querySelectorAll<HTMLElement>('[data-focus-key]'),
     ]) {
       if (node.dataset.focusKey === key) {
         node.focus();
         return;
       }
+    }
+    // The PLANS band and its shortcut come and go with the plans (every
+    // other shortcut always exists): a plan that left the band hands the
+    // focus to All plans; with the band gone, it goes to the next
+    // shortcut along, IN FLIGHT.
+    if (key === `nav:${PLANS_NAV_ID}` || key.startsWith('plans:')) {
+      const all = this.plansMount.querySelector<HTMLElement>('.board-plans__all'); // a hidden band is empty
+      (key.startsWith('plans:') && all !== null ? all : this.boardNav.querySelector<HTMLElement>('.board-nav__link[data-nav="in-flight"]'))?.focus();
+      return;
     }
     // The exact control is gone. Focus must land somewhere intentional,
     // never on <body> (Perkins r1 blocker 7 / r2 warning): a section
@@ -868,6 +972,8 @@ export class BoardView {
           list.append(this.ownerNoticeRow(row, bandVisible));
         } else if (row.kind === 'proposal') {
           list.append(this.ownerProposalRow(row, bandVisible));
+        } else if (row.kind === 'plan') {
+          list.append(this.ownerPlanRow(row));
         } else {
           list.append(this.ownerPrRow(row));
         }
@@ -1191,7 +1297,7 @@ export class BoardView {
     }
     const node = this.lessonProposalCard(row, current, focusBase);
     if (current.open) this.renderLessonSheet(item.id, current);
-    if (bandVisible) this.sendShown(item, 'web-board');
+    if (bandVisible) this.sendShown(item, 'web-board', () => drawnInPage(node));
     return node;
   }
 
@@ -1604,6 +1710,16 @@ export class BoardView {
       el('span', 'board-owner__tick', 'Can be merged'),
     );
     const facts = el('div', 'board-owner__facts');
+    // A heist of a plan names it, as its job row does (#693 phase 3): two
+    // heists of one name in two plans are told apart.
+    const plan = pr.plan ?? null;
+    if (plan !== null) {
+      const link = el('a', 'board-owner__plan', `📐 ${planDisplayName(plan.name)}`);
+      link.href = planRoomHref(plan.id);
+      link.title = `A heist of ${planNameInText(plan.name)}: open the plan`;
+      if (surface === 'band') link.dataset.ownerFocusKey = `${row.actionId}:plan`;
+      facts.append(link);
+    }
     facts.append(
       ticks,
       el(
@@ -1613,6 +1729,10 @@ export class BoardView {
       ),
     );
     node.append(strip, facts);
+    // #712: where GC merges code by itself, why it left this one to wait.
+    if (pr.autoMergeNote !== undefined && pr.autoMergeNote !== null) {
+      node.append(el('div', 'board-owner__auto-merge-note', pr.autoMergeNote));
+    }
     const href = safePrUrl(pr.prUrl);
     if (href !== null) {
       const open = el('a', 'board-owner__open', gitlab ? 'OPEN MR ↗' : 'OPEN PR ↗');
@@ -1631,6 +1751,140 @@ export class BoardView {
     }
     if (pr.media !== undefined && pr.media !== null) node.append(this.ownerPrMedia(pr.media, pr.provider, surface));
     return node;
+  }
+
+  /** A plan that waits for the owner: one card per plan, never one per
+   * question, in look A. Cards waiting (#693 phase 2): a coral strip (a
+   * question only the owner can answer) naming how many wait, what waiting
+   * means, and "Open the deck", which opens the plan's deck in the Plan
+   * room. A build plan ready to approve (phase 3): a yellow strip, what
+   * approving means, and "Open the build plan". */
+  private ownerPlanRow(row: OwnerPlanRow, surface: 'band' | 'bell' = 'band'): HTMLElement {
+    const build = row.reason === 'build';
+    const conflict = row.reason === 'conflict';
+    const repository = row.reason === 'repository';
+    const node = el('article', `board-owner__row board-owner__row--plan${build ? ' board-owner__row--plan-build' : ''}${conflict ? ' board-owner__row--plan-conflict' : ''}${repository ? ' board-owner__row--plan-repository' : ''}`);
+    node.dataset.planId = row.plan.id;
+    node.dataset.reason = row.reason;
+    const strip = el('div', 'board-owner__plan-strip');
+    strip.append(
+      el('span', 'pp-chip board-owner__plan-kind', '🗺️ Plan'),
+      el('h3', 'board-owner__plan-headline', row.headline),
+      this.ageNode('lbl board-owner__plan-when', row.ts, build ? 'ready ' : repository ? 'failed ' : 'waiting ', ''),
+    );
+    const body = el('div', 'board-owner__plan-body');
+    const open = el('a', 'pp-btn board-owner__plan-open', build || repository ? 'Open the build plan' : conflict ? 'Open the card' : 'Open the deck');
+    open.href = row.href;
+    open.title = build || repository
+      ? `Opens ${planNameInText(row.plan.name)} in the Plan room at its build plan`
+      : conflict
+        ? `Opens ${planNameInText(row.plan.name)} in the Plan room at the conflict card`
+        : `Opens ${planNameInText(row.plan.name)} in the Plan room with ${questionCount(row.plan.openQuestions)} ready, one at a time`;
+    if (conflict) open.setAttribute('aria-label', `Open the card: ${row.conflictLabel ?? 'conflict'} on ${planDisplayName(row.plan.name)}`);
+    if (surface === 'band') open.dataset.actionId = row.actionId;
+    else open.dataset.focusKey = `bell:${row.actionId}`;
+    body.append(el('p', 'board-owner__plan-consequence', conflict ? PLAN_CONFLICT_ROW_CONSEQUENCE : row.words ?? (build ? PLAN_BUILD_ROW_CONSEQUENCE : PLAN_ROW_CONSEQUENCE)), open);
+    node.append(strip, body);
+    return node;
+  }
+
+  /** The PLANS band (#693 phase 2): after FOR YOU, up to five plans with the
+   * stage each is at, then "All plans". Hidden when there is no plan and
+   * when the server sends no plans block (one from before the band); a
+   * server that could not read the plans gets a dashed line saying so, so
+   * a plan with questions waiting is never silently missing. */
+  private renderPlans(snapshot: BoardSnapshot): void {
+    const mount = this.plansMount;
+    const plans = snapshot.plans;
+    // The focus on a control here is put back with the rest of the board's
+    // (captureFocusKey / restoreFocusKey), after the strip is drawn.
+    if (!plansBandShown(plans)) {
+      mount.hidden = true;
+      mount.replaceChildren();
+      delete mount.dataset.state;
+      return;
+    }
+    mount.hidden = false;
+    const head = el('h2', 'board-band__head');
+    head.id = 'board-plans-head';
+    head.append(el('span', 'board-band__label', 'PLANS'));
+    const all = el('a', 'board-plans__all', 'All plans');
+    all.href = PLAN_ROOM_HREF;
+    all.dataset.focusKey = 'plans:all';
+    if (plans === null) {
+      mount.dataset.state = 'unreadable';
+      const line = el('div', 'board-plans__unreadable');
+      line.setAttribute('role', 'status');
+      line.append(el('span', '', `The plans could not be read, so questions from ${PLANNER_NAME} may be waiting. Open them in the Plan room.`), all);
+      mount.replaceChildren(head, line);
+      return;
+    }
+    mount.dataset.state = 'listed';
+    const count = el('span', 'board-band__count lbl');
+    // "4 plans": a plan being built or built stays on the band, so the
+    // count names them as plans, not as plans in planning.
+    count.append(el('span', 'num board-band__count-num', String(plans.length)), document.createTextNode(plans.length === 1 ? ' plan' : ' plans'));
+    head.append(count);
+    const band = plansBand(plans);
+    const rows = el('ul', 'board-plans__rows');
+    for (const plan of band.shown) rows.append(this.planBandRow(plan));
+    const foot = el('div', 'board-plans__foot');
+    foot.append(all);
+    if (band.more > 0) foot.append(el('span', 'lbl board-plans__more', `+${band.more} more`));
+    mount.replaceChildren(head, rows, foot);
+  }
+
+  /** One plan: its name (the whole row opens it in the Plan room) and its
+   * three stages as the Plan room's strip draws them (planStepTable):
+   * passed ticked green, in motion yellow, the cards that wait coral with
+   * their count, the rest dashed. */
+  private planBandRow(plan: PlanBoardView): HTMLElement {
+    const row = el('li', 'board-plan');
+    row.dataset.planId = plan.id;
+    row.dataset.stage = planStage(plan);
+    const shown = planDisplayName(plan.name);
+    const name = el('a', shown === plan.name ? 'board-plan__name' : 'board-plan__name board-plan__name--unnamed', shown);
+    name.href = planRoomHref(plan.id);
+    name.dataset.focusKey = `plans:${plan.id}`;
+    const stages = el('ol', 'board-plan__stages');
+    stages.setAttribute('aria-label', `Where ${planNameInText(plan.name)} stands`);
+    // The strip's table (planStepTable): the chip shows the step, a tick
+    // once passed and the count while cards wait; the step's words follow
+    // for a screen reader, as the strip shows them.
+    for (const step of planStepTable({ ...plan, planning: true })) {
+      const chip = el('li', 'pp-chip board-plan__stage', step.label);
+      chip.dataset.step = step.id;
+      chip.dataset.state = step.state;
+      chip.dataset.tone = step.tone;
+      if (step.state === 'now') chip.setAttribute('aria-current', 'step');
+      const mark = step.state === 'done'
+        ? ' ✓'
+        : step.id === 'decide' && step.state === 'now'
+          ? ` · ${plan.openQuestions}`
+          : step.id === 'build' && (plan.build?.started === true || plan.build?.unreadable === true) ? ` · ${step.word}` : null;
+      if (mark !== null) {
+        const seen = el('span', 'board-plan__mark', mark);
+        seen.setAttribute('aria-hidden', 'true');
+        chip.append(seen);
+      }
+      // The mark is for the eye; a screen reader hears the step's words
+      // once, here: "Build plan, 2 of 8 merged".
+      chip.append(el('span', 'board-plan__sr', `, ${step.word}`));
+      stages.append(chip);
+    }
+    row.append(name, stages);
+    // A heist that waits for the owner's merge (#693 phase 3): said in
+    // green, the colour of a pull request ready to merge; beside it, in
+    // coral, the heists that stopped or are held.
+    const ready = buildReadyWords(plan.build);
+    const stopped = buildStoppedWords(plan.build);
+    if (ready !== null || stopped !== null) {
+      const notes = el('div', 'board-plan__notes');
+      if (ready !== null) notes.append(el('span', 'pp-chip board-plan__ready', ready));
+      if (stopped !== null) notes.append(el('span', 'pp-chip board-plan__stopped', stopped));
+      row.append(notes);
+    }
+    return row;
   }
 
   /** The ready card's media block: the captures bound to its exact head
@@ -1845,7 +2099,7 @@ export class BoardView {
     this.healthMount.dataset.state = pill.state;
     this.healthMount.dataset.lastKnown = String(pill.lastKnown);
     this.healthMount.title = pill.title;
-    this.healthSummary.textContent = pill.summary;
+    this.healthSummary.replaceChildren(...withNumberSlots(pill.summary));
     // One calm line (owner pick 2026-11-20): the readings that need no look
     // fold behind "details"; a reading that needs a look always shows, by
     // name. The choice is the operator's and is remembered on this browser.
@@ -1856,9 +2110,14 @@ export class BoardView {
       node.dataset.check = part.id;
       node.dataset.problem = String(part.problem);
       node.title = part.title;
-      node.append(document.createTextNode(part.text));
+      // The reading, then its flag: one node each.
+      const reading = el('span', 'command-health__reading');
+      reading.append(...withNumberSlots(part.text));
+      node.append(reading);
       if (part.flag !== null) {
-        node.append(el('span', `pp-chip ${part.tone === 'alert' ? 'pp-chip--alert' : 'pp-chip--work'} command-health__flag`, part.flag));
+        const flag = el('span', `pp-chip ${part.tone === 'alert' ? 'pp-chip--alert' : 'pp-chip--work'} command-health__flag`);
+        flag.append(...withNumberSlots(part.flag));
+        node.append(flag);
       }
       this.healthParts.append(node);
     }
@@ -1900,7 +2159,11 @@ export class BoardView {
     button.title = UPDATE_BUTTON_TITLE;
     button.setAttribute('aria-label', UPDATE_BUTTON_TITLE);
     button.dataset.actionId = 'deploy-update';
-    button.addEventListener('click', () => this.startUpdate());
+    // A pointer press on a button that just moved or appeared under the
+    // pointer is a press meant for something else: it does nothing.
+    button.addEventListener('click', (event) => {
+      if (this.updatePress.counts(event)) this.startUpdate();
+    });
     slot.append(button);
   }
 
@@ -2011,7 +2274,10 @@ export class BoardView {
     this.healthMount.dataset.details = this.healthDetailsOpen ? 'open' : 'closed';
     if (toggle === null) return;
     const calm = Number(toggle.dataset.calm ?? '0');
-    toggle.textContent = this.healthDetailsOpen ? 'hide details' : 'details';
+    // The label in a span: the toggle keeps the longer label's width either
+    // way (components.css), so opening or closing details never moves
+    // Update Now beside it (#714).
+    toggle.replaceChildren(el('span', 'command-health__more-label', this.healthDetailsOpen ? 'hide details' : 'details'));
     toggle.setAttribute('aria-expanded', String(this.healthDetailsOpen));
     // The name starts with the visible text (a voice user says "details").
     toggle.setAttribute(
@@ -2266,7 +2532,16 @@ export class BoardView {
   }
 
   private renderJobs(snapshot: BoardSnapshot): void {
+    const missingFocused = document.activeElement instanceof HTMLElement && document.activeElement.id === 'board-job-missing';
     this.mount.replaceChildren();
+    if (this.missingJob !== null) {
+      const missing = el('p', 'board-jobs__missing', 'That heist is no longer on the board.');
+      missing.id = 'board-job-missing';
+      missing.setAttribute('role', 'status');
+      missing.tabIndex = -1;
+      this.mount.append(missing);
+      if (missingFocused) missing.focus({ preventScroll: true });
+    }
     const unacked = unackedByJob(snapshot);
     // Section truth: the live needs-Gru view counts only LIVE rows. The
     // stopped-worker map carries the supervision stop (waiting-on-rearm)
@@ -2643,8 +2918,11 @@ export class BoardView {
       el('span', 'board-pipeline__seq', `#${entry.enqueueSeq}`),
       this.ageNode('board-pipeline__age', entry.queuedAt, 'queued ', ''),
     );
-    if (entry.reason !== null && entry.reason !== '') {
-      meta.append(el('span', 'board-pipeline__reason', entry.reason));
+    // The owner's words: the heist it waits on by its title (an older
+    // server sends only the reason with ids).
+    const why = entry.words ?? entry.reason;
+    if (why !== null && why !== '') {
+      meta.append(el('span', 'board-pipeline__reason', why));
     }
     row.append(head, meta);
     return row;
@@ -2751,6 +3029,16 @@ export class BoardView {
 
     const meta = el('div', 'board-job__meta lbl');
     if (!child) meta.append(el('span', 'board-job__repo', `📦 ${job.repo}`));
+    // A heist of a plan names it (#693 phase 3), and opens it in the Plan room.
+    const plan = job.plan ?? null;
+    if (plan !== null) {
+      const link = el('a', 'board-job__plan', `📐 ${planDisplayName(plan.name)}`);
+      link.href = planRoomHref(plan.id);
+      link.title = `A heist of ${planNameInText(plan.name)}: open the plan`;
+      link.dataset.focusKey = `job-plan:${job.id}`;
+      link.addEventListener('click', (event) => event.stopPropagation());
+      meta.append(link);
+    }
     if (surfacedParent !== undefined) {
       // The ↳ link jumps to the heist this specialist belongs to (opening
       // the section that holds it), like the crew rail's parent link.
@@ -2984,9 +3272,11 @@ export class BoardView {
   private revealJob(jobId: string): void {
     const sections = this.currentSections;
     if (sections === null) return;
+    let found = false;
     for (const [band, entries] of sections.bands) {
       const entry = entries.find((candidate) => candidate.job.id === jobId);
       if (entry === undefined) continue;
+      found = true;
       if (band === 'in-flight') this.inFlightExpanded = true;
       if (band === 'settled') this.settledExpanded = true;
       if (band === 'needs-you') this.forGruExpanded = true;
@@ -2996,6 +3286,13 @@ export class BoardView {
       }
       break;
     }
+    if (!found) {
+      this.missingJob = jobId;
+      this.rerender();
+      this.mount.querySelector<HTMLElement>('.board-jobs__missing')?.focus({ preventScroll: true });
+      return;
+    }
+    this.missingJob = null;
     this.rerender();
     const row = this.mount.querySelector<HTMLElement>(`.board-job[data-job-id="${CSS.escape(jobId)}"]`);
     row?.scrollIntoView?.({ block: 'nearest' });
@@ -3453,7 +3750,9 @@ export class BoardView {
             ? this.notificationCard(row.notification)
             : row.kind === 'proposal'
               ? this.ownerProposalPointer(row)
-              : this.ownerPrRow(row, 'bell'),
+              : row.kind === 'plan'
+                ? this.ownerPlanRow(row, 'bell')
+                : this.ownerPrRow(row, 'bell'),
         );
       }
     }
@@ -3485,12 +3784,14 @@ export class BoardView {
   }
 
   private markNotificationPanelShown(notifications: readonly NotificationView[]): void {
-    if (this.notificationPanel.hidden || this.notificationPanel.closest('[hidden]') !== null || !this.snapshotIsCurrent) return;
+    // A panel left open in a page nobody is looking at shows nothing: its
+    // rows are marked seen, and receipted, when the page is seen again.
+    if (this.notificationPanel.hidden || this.notificationPanel.closest('[hidden]') !== null || !this.snapshotIsCurrent || pageHidden()) return;
     // An open panel can start displaying new current rows after a reconnect;
     // receipt that render just as we do an explicit open.
     for (const notification of notifications) {
       if (notification.routing === 'needs-owner') this.seenOwnerIds.add(notification.id);
-      this.sendShown(notification, 'web-panel');
+      this.sendShown(notification, 'web-panel', () => drawnInPage(this.notificationPanel));
     }
     this.updateBadge(notifications);
   }
@@ -3739,8 +4040,60 @@ export class BoardView {
       });
       card.append(seen);
     }
-    if (bandVisible) this.sendShown(item, 'web-board');
+    if (item.kind === AUTO_MERGE_MERGED_KIND && item.resolvedAt === null && this.snapshotIsCurrent) card.append(this.undoControl(item.id));
+    if (bandVisible) this.sendShown(item, 'web-board', () => drawnInPage(card));
     return card;
+  }
+
+  /** Undo on a merge GC made (#712): the first press asks to be sure, the
+   * second has GitHub open a pull request that reverts it, for the owner to
+   * merge. GC never merges that pull request. */
+  private undoControl(notificationId: string): HTMLElement {
+    const wrap = el('div', 'board-notification__undo');
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'board-notification__undo-button';
+    button.textContent = 'Undo';
+    button.dataset.actionId = `merge-undo:${notificationId}`;
+    button.dataset.focusKey = `notif:${notificationId}:undo`;
+    const note = el('span', 'board-notification__undo-note');
+    // What Undo did, or why it could not, is read out as it changes.
+    note.setAttribute('role', 'status');
+    note.setAttribute('aria-live', 'polite');
+    let armed = false;
+    button.addEventListener('click', () => {
+      if (!this.snapshotIsCurrent || this.boardClient === null) return;
+      if (!armed) {
+        armed = true;
+        button.textContent = 'Open a revert pull request';
+        note.textContent = 'GitHub opens a pull request that reverts this one; you merge it. GC stops merging by itself here until you start it again.';
+        return;
+      }
+      button.disabled = true;
+      note.textContent = 'Asking GitHub…';
+      void this.boardClient
+        .undoAutoMerge(notificationId)
+        .then((result) => {
+          button.remove();
+          const link = document.createElement('a');
+          link.href = result.revertUrl;
+          link.target = '_blank';
+          link.rel = 'noopener noreferrer';
+          link.textContent = `Revert pull request #${result.revertNumber}`;
+          // A revert already there may be merged by now: say only what is sure.
+          note.replaceChildren(link, document.createTextNode(result.already
+            ? ' already exists: if it is still open, merge it on GitHub to undo the change.'
+            : ' is open: merge it on GitHub to undo the change.'));
+        })
+        .catch((error: unknown) => {
+          button.disabled = false;
+          note.textContent = error instanceof BoardApiError && error.detail !== null
+            ? error.detail
+            : 'GC could not tell whether a revert exists: look on GitHub, or press Undo again.';
+        });
+    });
+    wrap.append(button, note);
+    return wrap;
   }
 
   /** Full diagnostics, verbatim — never truncated, never upper-cased and
@@ -4081,8 +4434,8 @@ export class BoardView {
       // answered it on another device): nothing is asked of them here.
       if (firstRender || notification.ackedAt !== null || notification.resolvedAt !== null) continue;
       if (isAnsweredNotification(notification)) continue;
-      this.onToast?.(notification);
-      this.sendShown(notification, 'web-toast');
+      const onScreen = this.onToast?.(notification);
+      if (typeof onScreen === 'function') this.sendShown(notification, 'web-toast', onScreen);
     }
   }
 
@@ -4091,8 +4444,14 @@ export class BoardView {
   /** One display receipt per (id, surface) — receipts never spam. The
    * server upgrades shown_at per surface, so a toast receipt never
    * suppresses a later panel receipt. */
-  private sendShown(notification: NotificationView, surface: string): void {
+  private sendShown(notification: NotificationView, surface: string, drawn: () => boolean): void {
     if (!this.snapshotIsCurrent) return;
+    const key = `${notification.id}\n${surface}`;
+    if (pageHidden()) {
+      this.heldShown.set(key, { notification, surface, drawn });
+      return;
+    }
+    this.heldShown.delete(key);
     let surfaces = this.sentShown.get(notification.id);
     if (surfaces === undefined) {
       surfaces = new Set<string>();
@@ -4103,6 +4462,19 @@ export class BoardView {
     void this.boardClient?.markNotificationShown(notification.id, surface).then((landed) => {
       if (!landed) surfaces.delete(surface); // retry on the next upgrade
     });
+  }
+
+  /** The page is seen again: send each held receipt whose card is still
+   * drawn (a toast that came and went while hidden was never seen), and
+   * mark an open panel's rows seen. */
+  private releaseHeldShown(): void {
+    if (pageHidden()) return;
+    const held = [...this.heldShown.values()];
+    this.heldShown.clear();
+    for (const receipt of held) {
+      if (receipt.drawn()) this.sendShown(receipt.notification, receipt.surface, receipt.drawn);
+    }
+    if (!this.notificationPanel.hidden) this.markNotificationPanelShown(this.snapshot?.notifications ?? []);
   }
 
   /** Badge = unacked needs-owner items not yet seen here, at ANY severity
@@ -4304,7 +4676,7 @@ function agentLabel(agent: AgentView): string {
  * a pool and never duplicate — and NEITHER is perkins: a review round
  * runs its lead alongside specialist children under the same role, so a
  * concurrent-review fan-out is normal, not a duplicate-owner anomaly. */
-const SINGLETON_ROLES: ReadonlySet<string> = new Set(['gru', 'silas', 'bob']);
+const SINGLETON_ROLES: ReadonlySet<string> = new Set(['gru', 'silas', 'bob', 'margo']);
 
 /** Issue #171: agent ids of the live rail's rows whose singleton role has
  * MORE THAN ONE current owner — an unexpected concurrent owner is an

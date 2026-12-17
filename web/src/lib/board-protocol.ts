@@ -1,4 +1,6 @@
 import type { MailboxSnapshot, MailboxItem } from '../../../src/gru-mailbox/types.js';
+import type { BuildSummary } from '../../../src/plans/build-status-types.js';
+import { hasVisibleCharacters } from './visible-text.js';
 export type MailboxView = MailboxSnapshot;
 export type MailboxItemView = MailboxItem;
 /**
@@ -70,6 +72,10 @@ export interface JobView {
   /** The commissioning job when this one is a megaminion; null for a
    * top-level heist. Absent on older servers (treated as top-level). */
   readonly parentJobId?: string | null;
+  /** The plan whose heist this job builds (#693 phase 3); null for a job no
+   * plan made. Absent on older servers. The name is any text a plan name
+   * reads back as (`planDisplayName` draws it). */
+  readonly plan?: { readonly id: string; readonly name: string } | null;
 }
 
 /** Issue #161: one tracked child worker (sub-minion). */
@@ -318,7 +324,7 @@ export interface DiskView {
   readonly usedBytes: number | null;
   /** Bytes of files also hard-linked from outside their walk (not in `usedBytes`). */
   readonly sharedBytes: number | null;
-  readonly categories: Readonly<Record<'lanes' | 'reviews' | 'preserves' | 'probes' | 'ledger' | 'logs' | 'other', number>> | null;
+  readonly categories: Readonly<Record<'lanes' | 'reviews' | 'preserves' | 'probes' | 'ledger' | 'logs' | 'plans' | 'other', number>> | null;
   /** The watched disk with the least free space. */
   readonly freeBytes: number | null;
   readonly totalBytes: number | null;
@@ -472,6 +478,11 @@ export interface OwnerPrView {
   /** PR media (docs/PR-MEDIA.md): captures bound to `sha`. Absent on
    * servers before PR media, null when the job has none. */
   readonly media?: OwnerPrMediaView | null;
+  /** Where GC merges code by itself (#712), why it did not merge this head. */
+  readonly autoMergeNote?: string | null;
+  /** The plan whose heist it builds (#693 phase 3), as the job row names
+   * it; absent for a job no plan made and on older servers. */
+  readonly plan?: { readonly id: string; readonly name: string } | null;
 }
 
 /** One capture on the FOR YOU card; its bytes come from
@@ -673,7 +684,12 @@ export interface PipelineEntryView {
   readonly priority: number;
   readonly enqueueSeq: number;
   readonly state: 'waiting' | 'ready' | 'admitting' | 'failed';
+  /** Why it waits, with ids (what Gru reads). */
   readonly reason: string | null;
+  /** The same in the owner's words, the heist it waits on by its title:
+   * what the board shows. Absent on older servers (the board shows
+   * `reason`). */
+  readonly words?: string | null;
   readonly queuedAt: string;
 }
 
@@ -762,6 +778,20 @@ export interface RepoOverviewRowView {
   readonly lastAttemptAt: string | null;
   /** Last failed attempt detail; null = clean. */
   readonly error: string | null;
+  /** Whether GC merges code by itself here (#712). */
+  readonly merge?: RepoMergeView | null;
+}
+
+/** A repository's automatic merging, as its row shows it (#712). */
+export interface RepoMergeView {
+  readonly state: 'reviewed' | 'stopped';
+  readonly label: string;
+  readonly detail: string;
+}
+
+function isRepoMergeView(value: unknown): value is RepoMergeView {
+  return isRecord(value) && (value.state === 'reviewed' || value.state === 'stopped') &&
+    typeof value.label === 'string' && hasVisibleCharacters(value.label) && typeof value.detail === 'string' && hasVisibleCharacters(value.detail);
 }
 
 export interface RepoOverviewView {
@@ -787,6 +817,54 @@ export interface BriefingReviewView {
   readonly caught: number;
   readonly refusalsToday: number;
   readonly stage: BriefingReviewStageName;
+}
+
+/** The two shapes a Blueprint document has (src/plans/blueprint-doc.ts). */
+export const PLAN_SHAPES = ['drafting', 'agreed'] as const;
+export type PlanShapeName = (typeof PLAN_SHAPES)[number];
+
+/** One open conflict card of a plan (#693 phase 6): FOR YOU links to it and
+ * the Plan page shows the card. */
+export interface PlanConflictBoardView {
+  readonly key: string;
+  readonly part: string;
+  readonly label: string;
+  readonly askedAt: string;
+}
+
+/** One plan on the PLANS band (#693 phase 2; server mirror of
+ * `PlanBoardView` in src/board/engine.ts). Archived plans are never sent. */
+export interface PlanBoardView {
+  readonly id: string;
+  /** As stored: any text the ledger reads back, which may show nothing
+   * (a row from before plan names needed a visible character); the board
+   * draws such a name readably (`planDisplayName`). */
+  readonly name: string;
+  /** The current Blueprint's revision; 0 until Margo draws the first one. */
+  readonly blueprintRevision: number;
+  /** Null while there is no Blueprint, and for a phase-1 Markdown one. */
+  readonly shape: PlanShapeName | null;
+  /** Cards waiting for the owner, parked ones included, outside conflict
+   * cards (#693 phase 6: each conflict card has its own FOR YOU row). */
+  readonly openQuestions: number;
+  /** When the card that has waited longest was asked; null when none waits. */
+  readonly oldestWaitingAt: string | null;
+  readonly updatedAt: string;
+  /** Its build in a few numbers (#693 phase 3): null while the newest
+   * Blueprint has no build plan; absent from a server older than the
+   * build status. */
+  readonly build?: BuildSummary | null;
+  /** Open conflict cards, in asking order; absent when none (or from an
+   * older server that does not send them). */
+  readonly conflicts?: readonly PlanConflictBoardView[];
+  /** The change a conflict answer just wrote into the newest version, when
+   * it has something to approve (#693 phase 6): FOR YOU names it. */
+  readonly conflictChange?: { readonly revision: number; readonly key: string; readonly heistKey: string; readonly heistTitle: string };
+  /** Why GC could not create the repository of a plan that has none (its
+   * newest try): one line, for a FOR YOU row that opens the plan. Absent
+   * from a server from before GC created repositories. */
+  readonly repoFailure?: { readonly name: string; readonly words: string; readonly failedAt: string } | null;
+
 }
 
 export interface BoardSnapshot {
@@ -850,6 +928,12 @@ export interface BoardSnapshot {
   /** Issue #161: tracker-wide child counters; absent on pre-upgrade
   * servers (the strip then renders no child numbers). */
   readonly children?: ChildWorkerCounts | null;
+  /** The PLANS band and FOR YOU's plan rows (#693 phase 2). Absent on a
+  * server from before the band (no band, no plan rows); null when the
+  * server could not read the plans (the band says so, never "no plans");
+  * a present list is validated strictly below — a malformed one refuses
+  * the snapshot, as any malformed block does. */
+  readonly plans?: readonly PlanBoardView[] | null;
 }
 
 export interface TranscriptInfo {
@@ -935,15 +1019,10 @@ export function parseBoardServerFrame(raw: unknown): BoardServerFrame | null {
   return null;
 }
 
-/** True when the value carries at least one visible character: zero-width
- * and format controls (Unicode Cf), controls (Cc), and combining marks
- * (M) do not count — mirror of the ledger's visibility rule, so a
- * server that somehow persisted an invisible-only name is rejected here
- * instead of rendering an empty card. (The ledger's 100-code-unit length
- * ceiling is not mirrored; the rail shortens for display anyway.) */
-function hasVisibleCharacters(value: string): boolean {
-  return value.replace(/[\p{Cf}\p{Cc}\p{M}\s]/gu, '') !== '';
-}
+// The ledger's visibility rule (web/src/lib/visible-text.ts): a server
+// that somehow persisted an invisible-only job display name is rejected
+// here instead of rendering an empty card. (The ledger's 100-code-unit
+// length ceiling is not mirrored; the rail shortens for display anyway.)
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null;
@@ -1213,7 +1292,7 @@ function isVerifyQueueView(value: unknown): value is VerifyQueueView {
   );
 }
 
-const DISK_CATEGORY_KEYS = ['lanes', 'reviews', 'preserves', 'probes', 'ledger', 'logs', 'other'] as const;
+const DISK_CATEGORY_KEYS = ['lanes', 'reviews', 'preserves', 'probes', 'ledger', 'logs', 'plans', 'other'] as const;
 
 function isByteCount(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
@@ -1371,6 +1450,7 @@ function isPipelineEntryView(value: unknown): value is PipelineEntryView {
     typeof value.enqueueSeq === 'number' && Number.isSafeInteger(value.enqueueSeq) && value.enqueueSeq >= 1 &&
     (value.state === 'waiting' || value.state === 'ready' || value.state === 'admitting' || value.state === 'failed') &&
     (value.reason === null || typeof value.reason === 'string') &&
+    (value.words === undefined || value.words === null || typeof value.words === 'string') &&
     typeof value.queuedAt === 'string'
   );
 }
@@ -1384,6 +1464,13 @@ function isPipelineView(value: unknown): value is PipelineView {
   );
 }
 
+/** The plan a job's heist belongs to, on its row and its FOR YOU card:
+ * absent or null for a job no plan made. */
+function isPlanLink(value: unknown): boolean {
+  return value === undefined || value === null ||
+    (isRecord(value) && typeof value.id === 'string' && value.id.trim() !== '' && typeof value.name === 'string');
+}
+
 function isOwnerPrView(value: unknown): value is OwnerPrView {
   if (
     !isRecord(value) ||
@@ -1395,7 +1482,9 @@ function isOwnerPrView(value: unknown): value is OwnerPrView {
     typeof value.sha !== 'string' || value.sha === '' ||
     typeof value.checkedAt !== 'string' ||
     !(value.provider === undefined || isRepoProvider(value.provider)) ||
-    !(value.media === undefined || value.media === null || isOwnerPrMediaView(value.media, value.sha))
+    !(value.media === undefined || value.media === null || isOwnerPrMediaView(value.media, value.sha)) ||
+    !(value.autoMergeNote === undefined || value.autoMergeNote === null || (typeof value.autoMergeNote === 'string' && hasVisibleCharacters(value.autoMergeNote))) ||
+    !isPlanLink(value.plan)
   ) {
     return false;
   }
@@ -1488,7 +1577,8 @@ function isRepoOverviewRowView(value: unknown): value is RepoOverviewRowView {
     !isRepoOverviewFreshness(value.freshness) ||
     !isNullableIso(value.checkedAt) ||
     !isNullableIso(value.lastAttemptAt) ||
-    (value.error !== null && typeof value.error !== 'string')
+    (value.error !== null && typeof value.error !== 'string') ||
+    !(value.merge === undefined || value.merge === null || isRepoMergeView(value.merge))
   ) {
     return false;
   }
@@ -1616,6 +1706,81 @@ function isMailboxView(value: unknown): value is MailboxView {
   });
 }
 
+function isIsoStamp(value: unknown): value is string {
+  return typeof value === 'string' && value !== '' && Number.isFinite(Date.parse(value));
+}
+
+/** One plan of the PLANS band. Beyond the field types it holds GC's own
+ * rules, so a board never shows a stage the ledger cannot be in: a waiting
+ * count comes with the time the oldest card was asked (and only then), a
+ * shape comes from a drawn revision, and an agreed Blueprint has no card
+ * waiting (GC refuses each). The name takes exactly what the ledger reads
+ * back from its `plans.name` column, any text: the rule a new name meets
+ * today (a visible character) is newer than some stored rows, and one plan
+ * must never refuse the whole board. */
+export function isPlanBoardView(value: unknown): value is PlanBoardView {
+  if (!isRecord(value)) return false;
+  const { id, name, blueprintRevision, shape, openQuestions, oldestWaitingAt, updatedAt } = value;
+  if (typeof id !== 'string' || id.trim() === '' || typeof name !== 'string') return false;
+  if (typeof blueprintRevision !== 'number' || !Number.isSafeInteger(blueprintRevision) || blueprintRevision < 0) return false;
+  if (shape !== null && !(typeof shape === 'string' && (PLAN_SHAPES as readonly string[]).includes(shape))) return false;
+  if (shape !== null && blueprintRevision === 0) return false;
+  if (typeof openQuestions !== 'number' || !Number.isSafeInteger(openQuestions) || openQuestions < 0) return false;
+  if (oldestWaitingAt !== null && !isIsoStamp(oldestWaitingAt)) return false;
+  if (!isIsoStamp(updatedAt)) return false;
+  if ((openQuestions > 0) !== (oldestWaitingAt !== null)) return false;
+  if (value.build !== undefined && value.build !== null && !isBuildSummary(value.build)) return false;
+  if (value.conflicts !== undefined) {
+    if (!Array.isArray(value.conflicts) || !value.conflicts.every((conflict) => isRecord(conflict)
+      && typeof conflict.key === 'string' && conflict.key !== ''
+      && typeof conflict.part === 'string' && conflict.part !== ''
+      && typeof conflict.label === 'string' && conflict.label !== ''
+      && isIsoStamp(conflict.askedAt))) return false;
+  }
+  if (value.conflictChange !== undefined) {
+    const change = value.conflictChange;
+    if (!isRecord(change) || typeof change.revision !== 'number' || !Number.isSafeInteger(change.revision) || change.revision < 1
+      || typeof change.key !== 'string' || change.key === ''
+      || typeof change.heistKey !== 'string' || change.heistKey === ''
+      || typeof change.heistTitle !== 'string' || change.heistTitle === '') return false;
+  }
+  if (value.repoFailure !== undefined && value.repoFailure !== null && !isRepoFailure(value.repoFailure)) return false;
+
+  return !(shape === 'agreed' && openQuestions > 0);
+}
+
+/** Why GC could not create a plan's repository: its name and one line. */
+function isRepoFailure(value: unknown): boolean {
+  if (!isRecord(value)) return false;
+  const { name, words, failedAt } = value;
+  return typeof name === 'string' && name !== '' && typeof words === 'string' && words.trim() !== '' && isIsoStamp(failedAt);
+}
+
+/** A plan's build numbers: whole counts, the heists merged, failed or held
+ * none past the total, and a build with any of them, or a pull request
+ * ready, has started. `ready` counts every pull request of the plan ready
+ * for the owner (a dropped heist's and a change's too), so it may pass the
+ * total. One GC can't read (`unreadable`) has no counts and has not
+ * started. */
+export function isBuildSummary(value: unknown): value is BuildSummary {
+  if (!isRecord(value)) return false;
+  const { total, merged, ready, failed, held, started, unreadable } = value;
+  const counts = [total, merged, failed, held, ready];
+  if (!counts.every((count) => typeof count === 'number' && Number.isSafeInteger(count) && count >= 0)) return false;
+  if (typeof started !== 'boolean' || typeof unreadable !== 'boolean') return false;
+  if (value.approvable !== undefined && typeof value.approvable !== 'boolean') return false;
+  const [all, ...parts] = counts as number[];
+  if (unreadable) return !started && all === 0 && parts.every((count) => count === 0);
+  if ((merged as number) + (failed as number) + (held as number) > all!) return false;
+  return started || parts.every((count) => count === 0);
+}
+
+/** The PLANS list: every plan valid and each named once. */
+function isPlanBoardList(value: unknown): value is readonly PlanBoardView[] {
+  if (!Array.isArray(value) || !value.every(isPlanBoardView)) return false;
+  return new Set(value.map((plan) => plan.id)).size === value.length;
+}
+
 export function isValidSnapshot(value: unknown): value is BoardSnapshot {
   if (!isRecord(value)) return false;
   if (!Array.isArray(value.repos) || !Array.isArray(value.agents) || !Array.isArray(value.notifications)) {
@@ -1655,6 +1820,9 @@ export function isValidSnapshot(value: unknown): value is BoardSnapshot {
   // present block must match its shape — readiness is server authority.
   if (value.ownerPrs !== undefined && value.ownerPrs !== null && !Array.isArray(value.ownerPrs)) return false;
   if (Array.isArray(value.ownerPrs) && !value.ownerPrs.every(isOwnerPrView)) return false;
+  // The PLANS band (#693 phase 2): absent on a server from before it, null
+  // when the server could not read the plans; a present list is strict.
+  if (value.plans !== undefined && value.plans !== null && !isPlanBoardList(value.plans)) return false;
   // Managed repository overview: optional (pre-upgrade/not-yet-refreshed)
   // but strictly typed when present — a malformed row must never render a
   // guessed identity, count or link.
@@ -1741,6 +1909,7 @@ export function isValidSnapshot(value: unknown): value is BoardSnapshot {
           (job.lastAgentActivity === null || typeof job.lastAgentActivity === 'string') &&
           (job.parentJobId === undefined || job.parentJobId === null ||
             (typeof job.parentJobId === 'string' && job.parentJobId.trim() !== '' && job.parentJobId !== job.id)) &&
+          isPlanLink(job.plan) &&
           Array.isArray(job.rounds) &&
           job.rounds.every(
             (round) =>

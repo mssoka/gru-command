@@ -1,0 +1,1980 @@
+/**
+ * The Plan room page (#693, docs/PLAN-ROOM.md "The Plan room page"): the
+ * plan picker, the planner's conversation for the shown plan with her live
+ * words, the Blueprint as a formatted page, and what is waiting on the
+ * owner, with the question deck mounted on demand.
+ *
+ * Planning never happens in the Gru chat: this page talks to the plan
+ * routes only, and each plan keeps its own conversation.
+ */
+
+import {
+  PlanClientError,
+  type PlanBuildJson,
+  type PlanClient,
+  type PlanConversationJson,
+  type PlanMessageJson,
+  type PlanQuestionJson,
+  type PlanRepositoryJson,
+  type PlanStreamEventJson,
+  type PlanSummaryJson,
+  type PlanTurnJson,
+  type PlanViewJson,
+} from '../lib/plan-client.js';
+import { renderMarkdown } from '../lib/markdown.js';
+// The planner's working name lives in one place, the deck's state module.
+import { PLANNER_NAME, describeAnswer } from '../lib/plan-deck.js';
+import { traySummary } from '../lib/plan-notes.js';
+import { findingsToSort, toSortWords } from '../lib/plan-challenge.js';
+import { assumptionResearchQuestion, cardResearchQuestion, selectionResearchQuestion } from '../lib/plan-research.js';
+import { el } from './dom.js';
+import { BLUEPRINT_SHOWN_EVENT, blueprintPaneTitle, blueprintSections, mountPlanBlueprint, type BlueprintActions, type BlueprintResearchTarget, type PlanBlueprintHost, type PlanBlueprintParts } from './plan-blueprint.js';
+import { ChallengePanel, type ChallengeActions } from './plan-challenge.js';
+import { ResearchPanel, type ResearchActions } from './plan-research.js';
+import { flowPart } from './plan-flow.js';
+import { wavesPart } from './plan-waves.js';
+import { jobHref } from '../lib/plan-waves.js';
+import type { BlueprintDocument, BuildPlan } from '../../../src/plans/blueprint-doc.js';
+import { PICTURE_FILE_MAX_BYTES, type OwnerMediaKind, type OwnerMediaType } from '../../../src/plans/pictures.js';
+import type { BuildSummary } from '../../../src/plans/build-status-types.js';
+import { isComposing, type PlanDeckHandle, type PlanDeckOptions } from './plan-deck.js';
+import { PlanPictureShelf } from './plan-pictures.js';
+import { mountPlanStageStrip, type PlanStageStrip } from './plan-stage-strip.js';
+
+/** How the page puts the question deck up: `mountPlanDeck` from
+ * ./plan-deck.ts, or a test double. The page owns the handlers; the deck
+ * owns the cards. */
+export type PlanDeckMount = (root: HTMLElement, options: PlanDeckOptions) => PlanDeckHandle;
+
+export type PlanRoomClient = Pick<
+  PlanClient,
+  | 'list' | 'create' | 'view' | 'answer' | 'park' | 'messages' | 'say' | 'sayAbout' | 'keep' | 'star' | 'revisions' | 'blueprint'
+  | 'addNote' | 'changeNote' | 'withdrawNote' | 'sendNotes' | 'reopenNote'
+  | 'challenge' | 'stopChallenge' | 'sortFinding'
+  | 'research' | 'stopResearch' | 'sortResearch'
+  | 'retry' | 'repositories' | 'stream' | 'build' | 'approveBuild'
+> & Partial<Pick<PlanClient, 'checkRepository' | 'picture' | 'sayWithMedia' | 'mediaMessage'>>;
+
+/** How often the build view is read while GC creates a plan's repository,
+ * so the page shows the step it is on. */
+const CREATION_READ_MS = 1_000;
+
+/**
+ * What draws the Blueprint's two mounts (web/src/ui/plan-blueprint.ts). Left
+ * out, the sections are the revision as Markdown and "How it works" stays
+ * empty.
+ */
+export const BLUEPRINT_PARTS: PlanBlueprintParts = {
+  // The Blueprint page (#693 phase 2, step 2).
+  sections: blueprintSections,
+  // How it works, the flow diagram (#693 phase 2, step 3): one page with the
+  // sections, showing the version they show.
+  flow: flowPart,
+  // The build plan as waves, with Approve (#693 phase 3): above How it
+  // works, showing the version the sections show.
+  build: wavesPart,
+};
+
+/** Where the shown plan lives in the address bar: `/plan/<id>`. */
+export interface PlanRoomRouter {
+  /** The plan id the address names, or null for `/plan`. */
+  current(): string | null;
+  go(planId: string, replace: boolean): void;
+  /** Back and forward. */
+  listen(onChange: () => void): void;
+}
+
+export const PLAN_ROOM_PATH = '/plan';
+/** The plan this browser showed last, opened again at a bare `/plan`. */
+export const LAST_PLAN_KEY = 'gru-plan-last';
+
+export function planIdFromPath(pathname: string): string | null {
+  if (pathname !== PLAN_ROOM_PATH && !pathname.startsWith(`${PLAN_ROOM_PATH}/`)) return null;
+  const segment = pathname.slice(PLAN_ROOM_PATH.length + 1).split('/')[0] ?? '';
+  if (segment === '') return null;
+  try {
+    return decodeURIComponent(segment);
+  } catch {
+    return null;
+  }
+}
+
+export function planPath(planId: string): string {
+  return `${PLAN_ROOM_PATH}/${encodeURIComponent(planId)}`;
+}
+
+export interface PlanRoomOptions {
+  /** The room's own area under the top bar. */
+  readonly root: HTMLElement;
+  /** Where the plan picker goes, in the top bar. */
+  readonly pickerRoot: HTMLElement;
+  readonly client: PlanRoomClient;
+  readonly router: PlanRoomRouter;
+  readonly storage: Pick<Storage, 'getItem' | 'setItem'>;
+  /** Puts the question deck up (`mountPlanDeck`). */
+  readonly mountDeck: PlanDeckMount;
+  /** The pairing was refused: the page cannot go on without a new one. */
+  readonly onUnauthorized: (detail: string) => void;
+  /** Waits before each stream reconnect; the last repeats. */
+  readonly reconnectDelaysMs?: readonly number[];
+  /** What draws the Blueprint; `BLUEPRINT_PARTS` unless a test says. */
+  readonly blueprintParts?: PlanBlueprintParts;
+  /** The address asked for the deck (`?deck=1`, the board's "Open the
+   * deck"): it opens after the first read of the plan the address names,
+   * when a card of it waits. */
+  readonly deckAsked?: boolean;
+  /** The card the address asked to open at (`?card=<key>`, FOR YOU's
+   * conflict row): the deck opens at it after the first read. */
+  readonly cardAsked?: string | null;
+}
+
+const RECONNECT_DELAYS_MS: readonly number[] = [1_000, 2_000, 5_000, 10_000, 15_000];
+
+interface LiveTurn {
+  /** What she has said since her last tool call. */
+  partial: string;
+  /** The tool she is running, until she says more. */
+  working: string | null;
+  /** Her turn ended; the bubble stays until the recorded reply is read. */
+  settling: boolean;
+}
+
+/** Owner-facing words for a refused request, by the API's code. */
+function failureWords(error: unknown): string {
+  if (error instanceof PlanClientError) {
+    if (error.code === 'plan_unreachable') return 'GC did not answer. Check the connection and try again.';
+    if (error.code === 'plan_failed' || (error.status !== null && error.status >= 500)) return 'GC had a problem. Try again.';
+    return error.message;
+  }
+  return error instanceof Error ? error.message : String(error);
+}
+
+/** A file's size in the owner's words: "1.2 MB", "340 KB", "512 bytes". */
+function mediaSize(bytes: number): string {
+  if (bytes >= 1_000_000) return `${(bytes / 1_000_000).toFixed(1).replace(/\.0$/u, '')} MB`;
+  if (bytes >= 1_000) return `${Math.round(bytes / 1_000)} KB`;
+  return `${bytes} ${bytes === 1 ? 'byte' : 'bytes'}`;
+}
+
+/** The owner-media type from a file's first bytes, as GC sniffs it: the
+ * browser's declared MIME can be empty or wrong. */
+function sniffOwnerMediaType(bytes: Uint8Array): OwnerMediaType | null {
+  const ascii = (from: number, to: number): string => String.fromCharCode(...bytes.slice(from, Math.min(to, bytes.length)));
+  if (bytes.length >= 8 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47 &&
+    bytes[4] === 0x0d && bytes[5] === 0x0a && bytes[6] === 0x1a && bytes[7] === 0x0a) return 'image/png';
+  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return 'image/jpeg';
+  if (bytes.length >= 6 && (ascii(0, 6) === 'GIF87a' || ascii(0, 6) === 'GIF89a')) return 'image/gif';
+  if (bytes.length >= 12 && ascii(0, 4) === 'RIFF' && ascii(8, 12) === 'WEBP') return 'image/webp';
+  if (bytes.length >= 4 && bytes[0] === 0x1a && bytes[1] === 0x45 && bytes[2] === 0xdf && bytes[3] === 0xa3 && ascii(4, 64).includes('webm')) return 'video/webm';
+  const brands = new Set(['isom', 'iso2', 'iso3', 'iso4', 'iso5', 'iso6', 'mp41', 'mp42', 'avc1', 'M4V ', 'dash']);
+  if (bytes.length >= 12 && ascii(4, 8) === 'ftyp' && brands.has(ascii(8, 12))) return 'video/mp4';
+  return null;
+}
+
+/** A File as base64, in chunks so a 10 MB clip does not overflow one call. */
+async function fileBase64(file: File): Promise<string> {
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  let binary = '';
+  const chunk = 0x8000;
+  for (let at = 0; at < bytes.length; at += chunk) {
+    binary += String.fromCharCode(...bytes.subarray(at, Math.min(bytes.length, at + chunk)));
+  }
+  return btoa(binary);
+}
+
+/** Why an owner's picture or clip could not be shown, in plain words. */
+function ownerMediaFailure(error: unknown): string {
+  if (error instanceof PlanClientError) {
+    if (error.code === 'media_gone') return 'This file is gone from the plan.';
+    if (error.code === 'plan_unreachable') return 'GC did not answer. Check the connection and try again.';
+  }
+  return 'This file could not be shown.';
+}
+
+/** Why a read of the build view failed, in the owner's words; null for a
+ * GC that has no build view (it hands nothing over, and says nothing). */
+function buildReadFailure(error: unknown): string | null {
+  if (error instanceof PlanClientError && error.code === 'not_found') return null;
+  if (error instanceof PlanClientError && /^The request failed \(\d+\)\.$/u.test(error.message)) return 'GC did not answer. Check the connection and try again.';
+  return failureWords(error);
+}
+
+/** The cards still waiting, in deck order: the unparked ones as asked, then
+ * the parked ones, the longest parked first. */
+export function waitingQuestions(questions: readonly PlanQuestionJson[]): readonly PlanQuestionJson[] {
+  const open = questions.filter((question) => question.status === 'open');
+  const active = open.filter((question) => question.parkedAt === null).sort((a, b) => a.seq - b.seq);
+  const parked = open
+    .filter((question) => question.parkedAt !== null)
+    .sort((a, b) => (a.parkedAt! < b.parkedAt! ? -1 : a.parkedAt! > b.parkedAt! ? 1 : a.seq - b.seq));
+  return [...active, ...parked];
+}
+
+export class PlanRoomView {
+  private readonly client: PlanRoomClient;
+  private readonly router: PlanRoomRouter;
+  private readonly storage: Pick<Storage, 'getItem' | 'setItem'>;
+  private readonly mountDeck: PlanDeckMount;
+  private readonly onUnauthorized: (detail: string) => void;
+  private readonly reconnectDelays: readonly number[];
+
+  // Top bar
+  private readonly pickerSelect: HTMLSelectElement;
+  private readonly newButton: HTMLButtonElement;
+  // Room
+  private readonly notice: HTMLElement;
+  private readonly newForm: HTMLFormElement;
+  private readonly newName: HTMLInputElement;
+  private readonly newRepo: HTMLSelectElement;
+  private readonly newStatus: HTMLElement;
+  private readonly newCancel: HTMLButtonElement;
+  private readonly panes: HTMLElement;
+  private readonly turnChip: HTMLElement;
+  /** Scrolls: the log, then her live words. */
+  private readonly scroller: HTMLElement;
+  /** The recorded conversation, a polite log: only a message that is new is
+   * put into it, so a screen reader reads each message once. */
+  private readonly log: HTMLElement;
+  private readonly logEmpty: HTMLElement;
+  /** Her live words: outside the log, so they are not read out word by
+   * word; the finished reply is, once, when it is recorded. */
+  private readonly live: HTMLElement;
+  private readonly retryRow: HTMLElement;
+  private readonly retryText: HTMLElement;
+  private readonly retryButton: HTMLButtonElement;
+  private readonly composeForm: HTMLFormElement;
+  private readonly composeInput: HTMLTextAreaElement;
+  private readonly composeAttach: HTMLButtonElement;
+  private readonly composeFile: HTMLInputElement;
+  private readonly composePending: HTMLElement;
+  private readonly composeSend: HTMLButtonElement;
+  private readonly composeStatus: HTMLElement;
+  /** A picture or clip chosen for the next message, not sent yet. */
+  private pendingMedia: { readonly file: File; readonly kind: OwnerMediaKind; readonly name: string; readonly preview: string | null } | null = null;
+  /** Owner attachments already shown in the conversation, by message id:
+   * each object URL is revoked when the page moves on. */
+  private readonly ownerMediaUrls = new Map<number, string>();
+  private readonly scope: HTMLElement;
+  private readonly docTitle: HTMLElement;
+  private readonly docBody: HTMLElement;
+  private readonly blueprint: PlanBlueprintHost;
+  /** The earlier revision the Blueprint page shows; null for the latest. */
+  private shownRevision: number | null = null;
+  private readonly waitCount: HTMLElement;
+  private readonly sidePane: HTMLElement;
+  /** "Where this stands": Shape, Decide, Build plan. */
+  private readonly stageStrip: PlanStageStrip;
+  /** The plan whose deck the address asked for, until its first read. */
+  private deckFor: string | null;
+  private readonly cardFor: string | null;
+  private readonly waitList: HTMLElement;
+  private readonly deckButton: HTMLButtonElement;
+  /** "2 notes to send", under Waiting on you while notes wait in the tray:
+   * it leads to them. */
+  private readonly notesRow: HTMLButtonElement;
+  /** "Challenge · 3 to sort", while a Challenge's findings wait: it leads to the card. */
+  private readonly challengeRow: HTMLButtonElement;
+  /** Challenge it, its readers at work, and its findings one at a time (look B). */
+  private readonly challenge: ChallengePanel;
+  /** Research: the ask, runs at work, and their results one at a time. */
+  private readonly research: ResearchPanel;
+  private readonly deckStatus: HTMLElement;
+  private readonly decidedHead: HTMLElement;
+  private readonly decidedList: HTMLElement;
+  private readonly deckLayer: HTMLElement;
+
+  private plans: readonly PlanSummaryJson[] = [];
+  private planId: string | null = null;
+  /** Margo's pictures, for the plan shown (web/src/ui/plan-pictures.ts). */
+  private readonly pictures = new PlanPictureShelf({
+    pictures: (planId) => (this.view?.plan.id === planId ? this.view.pictures ?? [] : []),
+    load: (planId, key, version, theme) => {
+      if (this.client.picture === undefined) return Promise.reject(new Error('This page cannot fetch pictures.'));
+      return this.client.picture(planId, key, version, theme);
+    },
+    notes: (planId) => (this.view?.plan.id === planId ? this.view.notes : []),
+    addPictureNote: (planId, text, on) => this.cardWrite(planId, async () => {
+      if (this.client.addNote === undefined) throw new Error('This page cannot add notes.');
+      await this.client.addNote(planId, text, on);
+    }),
+    canReact: (planId, place) => this.view?.plan.id === planId && this.view.plan.status === 'planning' && this.shownRevision === null &&
+      !place.startsWith('card:') && !place.startsWith('option:'),
+    revision: (planId) => (this.view?.plan.id === planId ? this.view.blueprint?.revision ?? 0 : 0),
+    showNote: (planId, noteId) => { if (planId === this.planId) this.blueprint.showNote(noteId); },
+    reactOffWords: (planId, _place, picture) => {
+      if (this.view?.plan.id !== planId) return 'Reactions are off on this picture now.';
+      if (this.view.plan.status === 'archived') return 'This plan is archived: reactions are read only.';
+      if (this.shownRevision !== null) return 'Reactions are for the latest version of a plan being planned.';
+      const latest = (this.view.pictures ?? []).filter((candidate) => candidate.key === picture.key).reduce((most, candidate) => Math.max(most, candidate.version), 0);
+      if (picture.version < latest) return 'This is an older version of the picture. React on the latest version.';
+      return 'Reactions are off on this picture now.';
+    },
+  });
+  private view: PlanViewJson | null = null;
+  /** The shown plan's build view (`GET /api/plans/:id/build`): kept when a
+   * read of it fails, so Approve and the cards do not blink away. */
+  private build: PlanBuildJson | null = null;
+  /** Why the last read of the build view failed, in the owner's words; null
+   * once one is read. The page says it, with Try again. */
+  private buildError: string | null = null;
+  private messages: PlanMessageJson[] = [];
+  /** The newest message id a read brought: the next read asks for what came
+   * after it. A message added from a write's answer never moves it, so one
+   * recorded before that message but not read yet is still read. */
+  private readCursor = 0;
+  private readonly messageNodes = new Map<number, HTMLElement>();
+  private turn: PlanTurnJson = { state: 'idle', partial: '' };
+  private owed = 0;
+  private liveTurn: LiveTurn = { partial: '', working: null, settling: false };
+  private deck: PlanDeckHandle | null = null;
+  private deckPlanId: string | null = null;
+  /** Each plan's last closed deck: what the owner typed there and did not
+   * send, and the lines on its cards, are where the next sitting starts. A
+   * closed deck (Escape, Close, Done or another plan) never drops typed
+   * words, and settles what was still being sent when it closed. */
+  private readonly closedDecks = new Map<string, PlanDeckHandle>();
+  /** Everything outside the deck's layer that the deck made inert. */
+  private inertBehindDeck: HTMLElement[] = [];
+  private streamAbort: AbortController | null = null;
+  /** The stream has spoken on this connection: it, not a read, says what
+   * the turn is doing (a read can be older than the stream's last word). */
+  private streamLive = false;
+  private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private reconnectAttempt = 0;
+  /** Bumped whenever another plan is shown: older work never paints. */
+  private generation = 0;
+  /** Reads of the shown plan are numbered as they start; `paintedRead` is
+   * the number of the one whose plan is on screen. A read that lands after
+   * a later-started one painted is older than what is shown. */
+  private readsStarted = 0;
+  private paintedRead = 0;
+  private refreshing: Promise<void> | null = null;
+  private refreshAgain = false;
+  /** A read failed: it is tried again after the next of the reconnect waits. */
+  private rereadTimer: ReturnType<typeof setTimeout> | null = null;
+  /** The next read of the build view while GC creates a repository. */
+  private creationTimer: ReturnType<typeof setTimeout> | null = null;
+  /** The plan whose approval, creating its repository, this page awaits. */
+  private creatingFor: string | null = null;
+  private readFailures = 0;
+  private readFailedNotice: string | null = null;
+  /** The first read of the plan list or of the shown plan failed: tried
+   * again after the waits, and at once when the tab wakes. */
+  private openAgain: (() => Promise<void>) | null = null;
+  private sending = false;
+  private retrying = false;
+  private repositoriesLoaded = false;
+  private stopped = false;
+
+  constructor(options: PlanRoomOptions) {
+    this.client = options.client;
+    this.router = options.router;
+    this.storage = options.storage;
+    this.mountDeck = options.mountDeck;
+    this.onUnauthorized = options.onUnauthorized;
+    this.reconnectDelays = options.reconnectDelaysMs ?? RECONNECT_DELAYS_MS;
+    this.cardFor = options.cardAsked ?? null;
+    this.deckFor = options.deckAsked === true || this.cardFor !== null ? this.router.current() : null;
+
+    // ── Top bar: the picker and "New plan".
+    this.pickerSelect = el('select', 'pp-input plan-picker__select');
+    this.pickerSelect.id = 'plan-picker';
+    this.pickerSelect.setAttribute('aria-label', 'Plan');
+    this.pickerSelect.addEventListener('change', () => {
+      const id = this.pickerSelect.value;
+      if (id !== '' && id !== this.planId) {
+        this.router.go(id, false);
+        void this.show(id);
+      }
+    });
+    this.newButton = el('button', 'pp-btn pp-btn--secondary plan-picker__new', '+ New plan');
+    this.newButton.type = 'button';
+    this.newButton.id = 'plan-new';
+    this.newButton.addEventListener('click', () => this.openNewForm());
+    options.pickerRoot.replaceChildren(this.pickerSelect, this.newButton);
+    this.pickerSelect.hidden = true;
+
+    // ── Notices (a refused plan, an archived one, a lost connection).
+    this.notice = el('div', 'plan-room__notice');
+    this.notice.setAttribute('role', 'status');
+    this.notice.hidden = true;
+
+    // ── New plan form.
+    this.newForm = el('form', 'pp-card plan-new');
+    this.newForm.id = 'plan-new-form';
+    this.newForm.hidden = true;
+    const newTitle = el('h2', 'plan-new__title', 'Start a plan');
+    const newLede = el('p', 'plan-new__lede', `Give it a name. Then tell ${PLANNER_NAME} the idea, in your own words.`);
+    const nameLabel = el('label', 'plan-new__field');
+    nameLabel.append(el('span', 'lbl', 'Name'));
+    this.newName = el('input', 'pp-input');
+    this.newName.id = 'plan-new-name';
+    this.newName.maxLength = 80;
+    this.newName.autocomplete = 'off';
+    this.newName.placeholder = 'Pantry Pal';
+    nameLabel.append(this.newName);
+    const repoLabel = el('label', 'plan-new__field');
+    repoLabel.append(el('span', 'lbl', 'Repository'));
+    this.newRepo = el('select', 'pp-input');
+    this.newRepo.id = 'plan-new-repo';
+    this.newRepo.append(this.noRepoOption());
+    repoLabel.append(this.newRepo);
+    this.newStatus = el('div', 'plan-new__status');
+    this.newStatus.setAttribute('role', 'status');
+    const newStart = el('button', 'pp-btn', 'Start planning');
+    newStart.type = 'submit';
+    newStart.id = 'plan-new-start';
+    this.newCancel = el('button', 'pp-btn pp-btn--secondary', 'Cancel');
+    this.newCancel.type = 'button';
+    this.newCancel.addEventListener('click', () => this.closeNewForm());
+    const newActions = el('div', 'plan-new__actions');
+    newActions.append(newStart, this.newCancel);
+    this.newForm.append(newTitle, newLede, nameLabel, repoLabel, newActions, this.newStatus);
+    this.newForm.addEventListener('submit', (event) => {
+      event.preventDefault();
+      void this.createPlan(newStart);
+    });
+
+    // ── The conversation.
+    const talk = el('section', 'plan-pane plan-talk');
+    talk.id = 'plan-talk';
+    talk.setAttribute('aria-label', `${PLANNER_NAME}'s conversation`);
+    const talkHead = el('div', 'plan-pane__head');
+    this.turnChip = el('span', 'pp-chip plan-turn-chip');
+    this.turnChip.id = 'plan-turn';
+    talkHead.append(el('span', 'lbl', `${PLANNER_NAME} · planner`), this.turnChip);
+    this.scroller = el('div', 'plan-talk__log');
+    this.log = el('div', 'plan-talk__msgs');
+    this.log.id = 'plan-log';
+    this.log.setAttribute('role', 'log');
+    this.log.setAttribute('aria-live', 'polite');
+    this.logEmpty = el('p', 'plan-talk__empty', `Tell ${PLANNER_NAME} the idea: what it is, who it is for, and what goes wrong for them today. She drafts the Blueprint from it and asks you only what matters.`);
+    this.live = el('div', 'plan-msg plan-msg--planner plan-msg--live');
+    this.live.id = 'plan-live';
+    this.live.hidden = true;
+    this.scroller.append(this.log, this.live);
+    this.retryRow = el('div', 'plan-talk__retry');
+    this.retryRow.id = 'plan-retry';
+    this.retryRow.hidden = true;
+    this.retryText = el('span', 'plan-talk__retry-text');
+    this.retryButton = el('button', 'pp-btn pp-btn--secondary', 'Ask her again');
+    this.retryButton.type = 'button';
+    this.retryButton.addEventListener('click', () => void this.retry());
+    this.retryRow.append(this.retryText, this.retryButton);
+    this.composeForm = el('form', 'plan-talk__compose');
+    this.composeForm.id = 'plan-compose';
+    this.composeInput = el('textarea', 'pp-input plan-talk__input');
+    this.composeInput.id = 'plan-input';
+    this.composeInput.rows = 2;
+    this.composeInput.maxLength = 20_000;
+    this.composeInput.placeholder = `Tell ${PLANNER_NAME}…`;
+    this.composeInput.setAttribute('aria-label', `Message ${PLANNER_NAME}`);
+    this.composeInput.addEventListener('keydown', (event) => {
+      // The Enter that confirms an input method's word is the input method's.
+      if (event.key === 'Enter' && !event.shiftKey && !isComposing(event)) {
+        event.preventDefault();
+        this.composeForm.requestSubmit();
+      }
+    });
+    this.composeAttach = el('button', 'pp-btn pp-btn--secondary plan-talk__attach', 'Attach');
+    this.composeAttach.type = 'button';
+    this.composeAttach.id = 'plan-attach';
+    this.composeAttach.setAttribute('aria-label', 'Attach a picture or clip');
+    this.composeAttach.addEventListener('click', () => { this.composeFile.click(); });
+    this.composeFile = el('input', 'plan-talk__file');
+    this.composeFile.type = 'file';
+    this.composeFile.id = 'plan-file';
+    this.composeFile.hidden = true;
+    this.composeFile.accept = 'image/png,image/jpeg,image/gif,image/webp,video/webm,video/mp4';
+    this.composeFile.addEventListener('change', () => {
+      const file = this.composeFile.files?.[0];
+      if (file !== undefined) this.takeMedia(file);
+      this.composeFile.value = '';
+    });
+    this.composeSend = el('button', 'pp-btn plan-talk__send', 'Send');
+    this.composeSend.type = 'submit';
+    this.composeSend.id = 'plan-send';
+    const composeRow = el('div', 'plan-talk__compose-row');
+    composeRow.append(this.composeAttach, this.composeInput, this.composeSend);
+    this.composePending = el('div', 'plan-talk__pending');
+    this.composePending.id = 'plan-pending';
+    this.composePending.setAttribute('role', 'status');
+    this.composePending.setAttribute('aria-live', 'polite');
+    this.composePending.hidden = true;
+    this.composeForm.append(composeRow, this.composePending, this.composeFile);
+    this.composeForm.addEventListener('submit', (event) => {
+      event.preventDefault();
+      void this.send();
+    });
+    // A picture or clip can be dropped anywhere on the composer. The
+    // browser's own file handler never gets the drop, even on an archived plan.
+    this.composeForm.addEventListener('dragover', (event) => {
+      event.preventDefault();
+      if (this.view?.plan.status !== 'planning') return;
+      this.composeForm.classList.add('plan-talk__compose--drag');
+    });
+    this.composeForm.addEventListener('dragleave', (event) => {
+      if (event.relatedTarget instanceof Node && this.composeForm.contains(event.relatedTarget)) return;
+      this.composeForm.classList.remove('plan-talk__compose--drag');
+    });
+    this.composeForm.addEventListener('drop', (event) => {
+      event.preventDefault();
+      this.composeForm.classList.remove('plan-talk__compose--drag');
+      if (this.view?.plan.status !== 'planning') return;
+      const file = event.dataTransfer?.files?.[0];
+      if (file === undefined) return;
+      this.takeMedia(file);
+    });
+    this.composeInput.addEventListener('paste', (event) => {
+      if (this.view?.plan.status !== 'planning') return;
+      const file = [...(event.clipboardData?.files ?? [])][0];
+      if (file === undefined) return;
+      event.preventDefault();
+      this.takeMedia(file);
+    });
+    this.composeStatus = el('div', 'plan-talk__status');
+    this.composeStatus.setAttribute('role', 'status');
+    this.scope = el('p', 'plan-talk__scope');
+    this.scope.id = 'plan-scope';
+    talk.append(talkHead, this.scroller, this.retryRow, this.composeForm, this.composeStatus, this.scope);
+
+    // ── The Blueprint.
+    const doc = el('section', 'plan-pane plan-doc');
+    doc.id = 'plan-doc';
+    doc.setAttribute('aria-label', 'Blueprint');
+    const docHead = el('div', 'plan-pane__head');
+    this.docTitle = el('span', 'lbl', 'Blueprint');
+    this.docTitle.id = 'plan-doc-title';
+    this.challenge = new ChallengePanel();
+    this.research = new ResearchPanel();
+    docHead.append(this.docTitle, this.challenge.head, this.research.head);
+    this.docBody = el('div', 'plan-doc__body');
+    this.docBody.id = 'plan-doc-body';
+    // What the pointer or finger is on in the Blueprint stays where it is
+    // when Challenge's or Research's stage above it changes (keep-in-place.ts).
+    this.docBody.dataset['anchor'] = 'blueprint';
+    doc.append(docHead, this.challenge.stage, this.research.stage, this.docBody);
+    this.challenge.keepInPlace(doc);
+    this.blueprint = mountPlanBlueprint(this.docBody, options.blueprintParts ?? BLUEPRINT_PARTS);
+    // The pane's heading names an earlier revision while the page shows one.
+    this.docBody.addEventListener(BLUEPRINT_SHOWN_EVENT, (event) => {
+      this.shownRevision = (event as CustomEvent<number | null>).detail;
+      this.docTitle.textContent = blueprintPaneTitle(this.view?.blueprint?.revision ?? null, this.shownRevision);
+    });
+
+    // ── Waiting on you.
+    const side = el('section', 'plan-pane plan-side');
+    side.id = 'plan-side';
+    side.setAttribute('aria-label', 'Waiting on you');
+    // Takes the focus back when the deck closes with nothing left to answer.
+    side.tabIndex = -1;
+    this.sidePane = side;
+    const sideHead = el('div', 'plan-pane__head');
+    this.waitCount = el('span', 'pp-chip plan-side__count');
+    this.waitCount.id = 'plan-waiting-count';
+    sideHead.append(el('span', 'lbl', 'Waiting on you'), this.waitCount);
+    this.waitList = el('div', 'plan-side__list');
+    this.waitList.id = 'plan-waiting';
+    this.deckButton = el('button', 'pp-btn plan-side__deck', 'Answer the deck');
+    this.deckButton.type = 'button';
+    this.deckButton.id = 'plan-deck-open';
+    this.deckButton.hidden = true;
+    this.deckButton.addEventListener('click', () => this.openDeck());
+    this.notesRow = el('button', 'plan-side__notes');
+    this.notesRow.type = 'button';
+    this.notesRow.id = 'plan-notes-waiting';
+    this.notesRow.hidden = true;
+    this.notesRow.addEventListener('click', () => { this.blueprint.showNotes(); });
+    this.challengeRow = el('button', 'plan-side__notes plan-side__challenge');
+    this.challengeRow.type = 'button';
+    this.challengeRow.id = 'plan-challenge-waiting';
+    this.challengeRow.hidden = true;
+    this.challengeRow.addEventListener('click', () => { this.challenge.focusCard(); });
+    this.deckStatus = el('div', 'plan-side__status');
+    this.deckStatus.setAttribute('role', 'status');
+    this.decidedHead = el('span', 'lbl plan-side__decided-head', 'Decided');
+    this.decidedHead.hidden = true;
+    this.decidedList = el('div', 'plan-side__list plan-side__decided');
+    this.decidedList.id = 'plan-decided';
+    this.stageStrip = mountPlanStageStrip();
+    side.append(this.stageStrip.root, sideHead, this.waitList, this.deckButton, this.notesRow, this.challengeRow, this.deckStatus, this.decidedHead, this.decidedList);
+
+    this.panes = el('div', 'plan-room__panes');
+    this.panes.hidden = true;
+    this.panes.append(talk, doc, side);
+
+    // ── The deck's layer: over the page, the deck inside. While it is up
+    // the page behind takes no focus, and Escape puts the deck away.
+    this.deckLayer = el('div', 'plan-deck-layer');
+    this.deckLayer.id = 'plan-deck-layer';
+    this.deckLayer.hidden = true;
+    this.deckLayer.setAttribute('role', 'dialog');
+    this.deckLayer.setAttribute('aria-modal', 'true');
+    this.deckLayer.setAttribute('aria-label', `${PLANNER_NAME}'s questions`);
+    this.deckLayer.addEventListener('keydown', (event) => {
+      // An Escape that cancels an input method's composition is not for us.
+      if (event.key !== 'Escape' || event.defaultPrevented || isComposing(event)) return;
+      event.preventDefault();
+      this.closeDeck();
+    });
+
+    options.root.replaceChildren(this.notice, this.newForm, this.panes, this.deckLayer);
+    this.router.listen(() => {
+      const id = this.router.current();
+      if (id !== null && id !== this.planId) void this.show(id);
+    });
+  }
+
+  /** Read the plans and show the one the address names, or the last one
+   * this browser showed, or the newest. */
+  async start(): Promise<void> {
+    const generation = this.generation;
+    let plans: readonly PlanSummaryJson[];
+    try {
+      plans = await this.client.list();
+    } catch (error) {
+      if (generation !== this.generation || this.refused(error)) return;
+      this.say(`The plans could not be read. ${failureWords(error)} Trying again…`);
+      this.tryOpenAgain(generation, () => this.start());
+      return;
+    }
+    // A plan started or picked meanwhile is the one shown.
+    if (generation !== this.generation || this.stopped) return;
+    this.plans = plans;
+    this.stopReread();
+    this.clearNotice();
+    this.renderPicker();
+    const named = this.router.current();
+    if (named !== null) {
+      await this.show(named);
+      return;
+    }
+    const last = this.storage.getItem(LAST_PLAN_KEY);
+    const pick = this.plans.find((plan) => plan.id === last) ?? this.plans[0];
+    if (pick === undefined) {
+      this.openNewForm();
+      return;
+    }
+    this.router.go(pick.id, true);
+    await this.show(pick.id);
+  }
+
+  /** Stop the stream, close the deck and let the Blueprint's parts go (the
+   * page is going away). */
+  stop(): void {
+    this.stopped = true;
+    this.pictures.dispose();
+    this.generation += 1;
+    this.endStream();
+    this.stopReread();
+    if (this.creationTimer !== null) clearTimeout(this.creationTimer);
+    this.creationTimer = null;
+    this.closeDeck();
+    this.blueprint.showEmpty();
+    this.challenge.update(null);
+    this.research.update(null);
+  }
+
+  /** The tab woke or came back online: a stream a sleep cut off may end
+   * without a word, so open it again and read what was missed. */
+  wake(): void {
+    if (this.stopped) return;
+    const again = this.openAgain;
+    if (again !== null) {
+      // The first read failed: try it now, not after the wait.
+      this.stopReread();
+      void again();
+      return;
+    }
+    if (this.planId === null || this.view === null) return;
+    this.endStream();
+    this.reconnectAttempt = 1;
+    this.openStream(this.generation);
+  }
+
+  /** Wake when the tab is shown again or the network comes back. */
+  wakeOn(doc: Pick<Document, 'addEventListener' | 'visibilityState'>, win: Pick<Window, 'addEventListener'>): void {
+    doc.addEventListener('visibilitychange', () => {
+      if (doc.visibilityState === 'visible') this.wake();
+    });
+    win.addEventListener('online', () => this.wake());
+  }
+
+  /** The shown plan, for tests and the page. */
+  get shownPlanId(): string | null {
+    return this.planId;
+  }
+
+  // ------------------------------------------------------------------
+  // Showing a plan
+  // ------------------------------------------------------------------
+
+  async show(planId: string): Promise<void> {
+    const generation = ++this.generation;
+    // The deck the address asked for is that plan's only.
+    if (planId !== this.deckFor) this.deckFor = null;
+    this.endStream();
+    this.stopReread();
+    this.closeDeck();
+    this.planId = planId;
+    this.view = null;
+    this.build = null;
+    this.buildError = null;
+    this.paintedRead = 0;
+    this.messages = [];
+    this.readCursor = 0;
+    this.messageNodes.clear();
+    this.clearOwnerMedia();
+    this.clearPendingMedia();
+    this.log.replaceChildren();
+    this.turn = { state: 'idle', partial: '' };
+    this.owed = 0;
+    this.liveTurn = { partial: '', working: null, settling: false };
+    this.composeStatus.textContent = '';
+    this.deckStatus.textContent = '';
+    this.closeNewForm();
+    this.clearNotice();
+    this.renderPicker();
+    // The last plan's Blueprint parts are let go; this plan's are made
+    // when it is read.
+    this.renderBlueprint();
+    await this.firstRead(planId, generation);
+  }
+
+  /** The shown plan's first read; a failed one is tried again. */
+  private async firstRead(planId: string, generation: number): Promise<void> {
+    const read = ++this.readsStarted;
+    let view: PlanViewJson;
+    let conversation: PlanConversationJson;
+    let build: PlanBuildJson | null;
+    let buildFailed: string | null = null;
+    try {
+      [view, conversation, build] = await Promise.all([
+        this.client.view(planId),
+        this.client.messages(planId),
+        this.client.build(planId).catch((error: unknown): PlanBuildJson | null => {
+          buildFailed = buildReadFailure(error);
+          return null;
+        }),
+      ]);
+    } catch (error) {
+      if (generation !== this.generation || this.refused(error)) return;
+      // A read that began after this one has the plan on screen: it stays,
+      // and only what this read would have opened is left to open.
+      if (this.paintedRead > read) {
+        this.opened(planId, generation);
+        return;
+      }
+      this.panes.hidden = true;
+      if (error instanceof PlanClientError && error.code === 'plan_not_found') {
+        this.say(this.notHere('This plan is not here.'));
+      } else {
+        this.say(`The plan could not be read. ${failureWords(error)} Trying again…`);
+        this.tryOpenAgain(generation, () => this.firstRead(planId, generation));
+      }
+      return;
+    }
+    if (generation !== this.generation || this.stopped) return;
+    // A read of this plan that began after this one may have painted it
+    // already (one folded into a read of the plan shown before): it is the
+    // newer, so this one is dropped. One that began before is older.
+    if (read > this.paintedRead) {
+      this.paintedRead = read;
+      this.view = view;
+      if (build !== null) this.build = build;
+      this.buildError = buildFailed;
+      this.mergeConversation(conversation);
+    }
+    this.opened(planId, generation);
+  }
+
+  /** The shown plan is on screen: what its first read opens. */
+  private opened(planId: string, generation: number): void {
+    this.pictures.keepOnly(planId);
+    this.stopReread();
+    this.clearNotice();
+    this.storage.setItem(LAST_PLAN_KEY, planId);
+    this.panes.hidden = false;
+    this.renderAll();
+    if (this.streamAbort === null && this.reconnectTimer === null) this.openStream(generation);
+    if (this.deckFor === planId) {
+      this.deckFor = null;
+      const at = this.cardFor;
+      if (at !== null) {
+        if (this.view !== null && this.view.questions.some((question) => question.key === at && question.status !== 'withdrawn')) this.openDeck(at);
+        else this.say('That card is not here on this plan.');
+      } else if (this.view !== null && waitingQuestions(this.view.questions).length > 0) this.openDeck();
+    }
+  }
+
+  /** "Not here": pick another plan if there is one, else start one. */
+  private notHere(what: string): string {
+    const others = this.plans.some((plan) => plan.id !== this.planId);
+    return others ? `${what} Pick another one above, or start a new plan.` : `${what} Start a new plan.`;
+  }
+
+  /** Read the plan and the messages after the last one again. Calls that
+   * arrive while one runs fold into one more read after it. */
+  private refresh(): Promise<void> {
+    if (this.refreshing !== null) {
+      this.refreshAgain = true;
+      return this.refreshing;
+    }
+    const run = async (): Promise<void> => {
+      do {
+        this.refreshAgain = false;
+        await this.refreshOnce();
+      } while (this.refreshAgain && !this.stopped);
+    };
+    this.refreshing = run().finally(() => {
+      this.refreshing = null;
+    });
+    return this.refreshing;
+  }
+
+  private async refreshOnce(): Promise<void> {
+    const planId = this.planId;
+    if (planId === null) return;
+    const generation = this.generation;
+    const read = ++this.readsStarted;
+    const after = this.readCursor;
+    const settled = this.liveTurn.settling;
+    let buildFailed: string | null = null;
+    try {
+      const [view, conversation, plans, build] = await Promise.all([
+        this.client.view(planId),
+        this.client.messages(planId, after),
+        this.client.list(),
+        // A read of the build view that fails leaves it as it was and says
+        // why: the plan itself still reads.
+        this.client.build(planId).catch((error: unknown): PlanBuildJson | null => {
+          buildFailed = buildReadFailure(error);
+          return null;
+        }),
+      ]);
+      if (generation !== this.generation) return;
+      // A read of this plan that began after this one painted it already (a
+      // first read tried again): it is the newer, so this one is dropped
+      // whole, as an older first read is. What she owes, her turn and the
+      // plan list it brought are older than what is on screen.
+      if (read <= this.paintedRead) return;
+      this.paintedRead = read;
+      this.view = view;
+      this.plans = plans;
+      if (build !== null) this.build = build;
+      this.buildError = buildFailed;
+      this.readFailures = 0;
+      if (this.readFailedNotice !== null && this.notice.textContent === this.readFailedNotice) this.clearNotice();
+      this.readFailedNotice = null;
+      const answered = this.mergeConversation(conversation);
+      // Her turn ended: a read that began after that has her reply, and any
+      // read that brings her reply (or GC's notice) has it too. Either way
+      // the live bubble goes, so the reply is never on screen twice.
+      if (settled || answered) this.liveTurn.settling = false;
+      this.renderAll();
+    } catch (error) {
+      if (generation !== this.generation || this.refused(error)) return;
+      if (error instanceof PlanClientError && error.code === 'plan_not_found') {
+        this.say(this.notHere('This plan is not here any more.'));
+        return;
+      }
+      // Tried again, so her ended turn's bubble is never left up for good.
+      this.readFailedNotice = `The plan could not be read again. ${failureWords(error)} Trying again…`;
+      this.say(this.readFailedNotice);
+      this.scheduleReread(generation, () => this.refresh());
+    }
+  }
+
+  /** A first read failed: `read` runs again after the next wait, or when the tab wakes. */
+  private tryOpenAgain(generation: number, read: () => Promise<void>): void {
+    // It reads everything a read again would: it takes the timer's place.
+    if (this.rereadTimer !== null) clearTimeout(this.rereadTimer);
+    this.rereadTimer = null;
+    this.openAgain = read;
+    this.scheduleReread(generation, read);
+  }
+
+  private scheduleReread(generation: number, read: () => Promise<void>): void {
+    if (this.rereadTimer !== null) return;
+    const delay = this.reconnectDelays[Math.min(this.readFailures, this.reconnectDelays.length - 1)] ?? 1_000;
+    this.readFailures += 1;
+    this.rereadTimer = setTimeout(() => {
+      this.rereadTimer = null;
+      this.openAgain = null;
+      if (generation === this.generation && !this.stopped) void read();
+    }, delay);
+  }
+
+  private stopReread(): void {
+    if (this.rereadTimer !== null) clearTimeout(this.rereadTimer);
+    this.rereadTimer = null;
+    this.readFailures = 0;
+    this.readFailedNotice = null;
+    this.openAgain = null;
+  }
+
+  /** Merge what a read brought; true when it brought a message from her or
+   * from GC that was not here yet. */
+  private mergeConversation(conversation: PlanConversationJson): boolean {
+    const known = new Set(this.messages.map((message) => message.id));
+    let answered = false;
+    for (const message of conversation.messages) {
+      this.readCursor = Math.max(this.readCursor, message.id);
+      if (known.has(message.id)) continue;
+      this.messages.push(message);
+      if (message.author !== 'owner') answered = true;
+    }
+    this.messages.sort((a, b) => a.id - b.id);
+    this.owed = conversation.owed;
+    // The stream is the live truth while it runs; a read only says what the
+    // turn is doing before the stream has spoken, or while it is down.
+    if (!this.streamLive) {
+      this.turn = conversation.turn;
+      if (this.turn.state === 'thinking') this.liveTurn.partial = this.turn.partial;
+    }
+    return answered;
+  }
+
+  // ------------------------------------------------------------------
+  // The live stream
+  // ------------------------------------------------------------------
+
+  private openStream(generation: number): void {
+    const planId = this.planId;
+    if (planId === null || this.stopped) return;
+    const controller = new AbortController();
+    this.streamAbort = controller;
+    let opened = false;
+    const reconnecting = this.reconnectAttempt > 0;
+    this.client
+      .stream(planId, (event) => {
+        if (generation !== this.generation) return;
+        if (!opened) {
+          opened = true;
+          this.streamLive = true;
+          this.reconnectAttempt = 0;
+          // Only the connection notice goes when the stream speaks: a
+          // notice the first read left (an unknown ?card=, say) stays.
+          if (reconnecting && this.notice.textContent === 'Lost the live connection to GC. Reconnecting…') this.clearNotice();
+          // Nothing is replayed: what happened while the stream was down
+          // is read from the plan and the conversation.
+          if (reconnecting) void this.refresh();
+        }
+        this.onStreamEvent(event);
+      }, controller.signal)
+      .then(
+        () => this.streamEnded(generation, controller, null),
+        (error: unknown) => this.streamEnded(generation, controller, error),
+      );
+  }
+
+  private streamEnded(generation: number, controller: AbortController, error: unknown): void {
+    if (controller.signal.aborted || generation !== this.generation || this.stopped) return;
+    if (this.streamAbort === controller) this.streamAbort = null;
+    this.streamLive = false;
+    if (error !== null && this.refused(error)) return;
+    if (error instanceof PlanClientError && error.code === 'plan_not_found') {
+      this.say(this.notHere('This plan is not here any more.'));
+      return;
+    }
+    const delay = this.reconnectDelays[Math.min(this.reconnectAttempt, this.reconnectDelays.length - 1)] ?? 1_000;
+    this.reconnectAttempt += 1;
+    if (this.reconnectAttempt > 1) this.say('Lost the live connection to GC. Reconnecting…');
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = null;
+      if (generation === this.generation) this.openStream(generation);
+    }, delay);
+  }
+
+  private endStream(): void {
+    this.streamAbort?.abort();
+    this.streamAbort = null;
+    this.streamLive = false;
+    if (this.reconnectTimer !== null) clearTimeout(this.reconnectTimer);
+    this.reconnectTimer = null;
+    this.reconnectAttempt = 0;
+  }
+
+  private onStreamEvent(event: PlanStreamEventJson): void {
+    switch (event.type) {
+      case 'turn': {
+        const wasRunning = this.turn.state === 'thinking';
+        this.turn = { state: event.state, partial: event.partial };
+        if (event.state === 'thinking') {
+          this.liveTurn = { partial: event.partial, working: wasRunning ? this.liveTurn.working : null, settling: false };
+        } else {
+          // Her turn ended (or has not begun): keep what she said on screen
+          // until the recorded reply is read, so nothing blinks away.
+          this.liveTurn.working = null;
+          this.liveTurn.settling = wasRunning;
+          if (wasRunning) void this.refresh();
+        }
+        break;
+      }
+      case 'delta':
+        this.liveTurn.partial += event.text;
+        this.liveTurn.working = null;
+        break;
+      case 'tool':
+        // What she said before a tool call was working talk; her reply
+        // starts again after it.
+        this.liveTurn.partial = '';
+        this.liveTurn.working = event.name;
+        break;
+      case 'plan':
+        void this.refresh();
+        return;
+    }
+    this.renderTurn();
+  }
+
+  // ------------------------------------------------------------------
+  // Actions
+  // ------------------------------------------------------------------
+
+  /** Choose or drop a picture or clip for the next message: sniffed from
+   * its first bytes (the browser's MIME can be empty), checked against the
+   * same 10 MB cap GC holds it to, with plain words when it cannot go. */
+  private takeMedia(file: File): void {
+    if (this.view?.plan.status !== 'planning') return;
+    this.composeStatus.textContent = '';
+    if (file.size > PICTURE_FILE_MAX_BYTES) {
+      this.composeStatus.textContent = 'That file is over 10 MB; a picture or clip is at most 10 MB. Shorten the clip or lower its resolution.';
+      return;
+    }
+    if (file.size === 0) {
+      this.composeStatus.textContent = 'That file is empty: choose a picture or a short clip.';
+      return;
+    }
+    const planId = this.planId;
+    void this.sniffAndTakeMedia(file, planId);
+  }
+
+  private async sniffAndTakeMedia(file: File, planId: string | null): Promise<void> {
+    let mediaType: OwnerMediaType | null = null;
+    try {
+      const head = new Uint8Array(await file.slice(0, 64).arrayBuffer());
+      mediaType = sniffOwnerMediaType(head);
+    } catch {
+      mediaType = null;
+    }
+    if (planId !== this.planId || this.view?.plan.status !== 'planning') return;
+    if (mediaType === null) {
+      this.composeStatus.textContent = 'That file is not a picture or clip GC can use: send a PNG, JPEG, GIF or WebP picture, or a WebM or MP4 clip.';
+      return;
+    }
+    this.clearPendingMedia();
+    const kind: OwnerMediaKind = mediaType.startsWith('video/') ? 'clip' : 'picture';
+    const name = file.name === '' ? (kind === 'picture' ? 'picture' : 'clip') : file.name;
+    const preview = kind === 'picture' && typeof URL.createObjectURL === 'function' ? URL.createObjectURL(file) : null;
+    this.pendingMedia = { file, kind, name, preview };
+    this.renderPendingMedia();
+    this.revealPending();
+    this.composeInput.focus();
+  }
+
+  /** Bring the pending attachment into view on a phone, where the composer
+   * sits near the bottom of the screen. */
+  private revealPending(): void {
+    const scroll = (): void => { this.composePending.scrollIntoView?.({ block: 'nearest' }); };
+    scroll();
+    const view = this.composePending.ownerDocument.defaultView;
+    view?.requestAnimationFrame?.(() => scroll());
+  }
+
+  /** Take the pending picture or clip back out of the composer. */
+  private clearPendingMedia(): void {
+    if (this.pendingMedia?.preview !== null && this.pendingMedia?.preview !== undefined) {
+      URL.revokeObjectURL(this.pendingMedia.preview);
+    }
+    this.pendingMedia = null;
+    if (this.composePending !== undefined) this.renderPendingMedia();
+  }
+
+  private renderPendingMedia(): void {
+    const pending = this.pendingMedia;
+    this.composePending.hidden = pending === null;
+    this.composePending.replaceChildren();
+    if (pending === null) return;
+    const chip = el('div', 'plan-talk__chip');
+    if (pending.preview !== null) {
+      const image = el('img', 'plan-talk__chip-thumb');
+      image.src = pending.preview;
+      image.alt = '';
+      chip.append(image);
+    }
+    const words = el('span', 'plan-talk__chip-words');
+    words.append(
+      el('b', '', pending.kind === 'picture' ? 'Picture' : 'Clip'),
+      ` ${pending.name} · ${mediaSize(pending.file.size)}`,
+    );
+    const remove = el('button', 'pp-btn pp-btn--secondary plan-talk__chip-remove', 'Remove');
+    remove.type = 'button';
+    remove.setAttribute('aria-label', `Remove ${pending.kind === 'picture' ? 'picture' : 'clip'} ${pending.name}`);
+    remove.addEventListener('click', () => {
+      this.clearPendingMedia();
+      this.composeAttach.focus();
+    });
+    chip.append(words, remove);
+    const line = el('div', 'plan-talk__pending-line');
+    line.append(chip);
+    const note = el('span', 'plan-talk__pending-kind', pending.kind === 'picture'
+      ? `${PLANNER_NAME} sees this picture.`
+      : `${PLANNER_NAME} is told a clip was sent; she does not see its frames.`);
+    line.append(note);
+    this.composePending.append(line);
+  }
+
+  private clearOwnerMedia(): void {
+    for (const url of this.ownerMediaUrls.values()) URL.revokeObjectURL(url);
+    this.ownerMediaUrls.clear();
+  }
+
+  private async send(): Promise<void> {
+    const planId = this.planId;
+    const text = this.composeInput.value.trim();
+    const pending = this.pendingMedia;
+    if (planId === null || (text === '' && pending === null) || this.sending || this.view?.plan.status !== 'planning') return;
+    this.sending = true;
+    this.composeSend.disabled = true;
+    this.composeAttach.disabled = true;
+    this.composeFile.disabled = true;
+    this.composeStatus.textContent = '';
+    try {
+      const sent = pending === null
+        ? await this.client.say(planId, text)
+        : await this.sendWithMedia(planId, text, pending);
+      if (planId !== this.planId) return;
+      this.composeInput.value = '';
+      if (pending !== null && this.pendingMedia === pending) this.clearPendingMedia();
+      this.addMessages([sent.message]);
+      this.owed = Math.max(this.owed, 1);
+      this.applyTurn(sent.turn);
+    } catch (error) {
+      if (this.refused(error)) return;
+      if (planId === this.planId) this.composeStatus.textContent = `Not sent: ${failureWords(error)}`;
+    } finally {
+      this.sending = false;
+      const withheld: string | undefined = this.view?.plan.status;
+      const archived = withheld === 'archived';
+      this.composeSend.disabled = archived;
+      this.composeAttach.disabled = archived;
+      this.composeFile.disabled = archived;
+    }
+  }
+
+  private async sendWithMedia(
+    planId: string,
+    text: string,
+    pending: NonNullable<PlanRoomView['pendingMedia']>,
+  ): Promise<Awaited<ReturnType<PlanClient['say']>>> {
+    if (this.client.sayWithMedia === undefined) throw new Error('This page cannot attach pictures.');
+    const content_base64 = await fileBase64(pending.file);
+    return this.client.sayWithMedia(planId, { text, name: pending.name, content_base64 });
+  }
+
+  /** A write's answer says what the turn is doing; the stream, while it
+   * is live, has said it already, and maybe something newer since. */
+  private applyTurn(turn: PlanTurnJson): void {
+    if (!this.streamLive) this.turn = turn;
+    this.renderTurn();
+  }
+
+  private async retry(): Promise<void> {
+    const planId = this.planId;
+    if (planId === null || this.retrying) return;
+    this.retrying = true;
+    this.retryButton.disabled = true;
+    try {
+      const turn = await this.client.retry(planId);
+      if (planId !== this.planId) return;
+      this.applyTurn(turn);
+    } catch (error) {
+      if (this.refused(error)) return;
+      if (error instanceof PlanClientError && error.code === 'nothing_owed') {
+        await this.refresh();
+      } else if (planId === this.planId) {
+        this.composeStatus.textContent = `Could not ask again: ${failureWords(error)}`;
+      }
+    } finally {
+      this.retrying = false;
+      this.retryButton.disabled = false;
+    }
+  }
+
+  private openNewForm(): void {
+    this.newForm.hidden = false;
+    this.newCancel.hidden = this.plans.length === 0;
+    this.newStatus.textContent = '';
+    this.newName.focus();
+    if (!this.repositoriesLoaded) {
+      this.repositoriesLoaded = true;
+      void this.loadRepositories();
+    }
+  }
+
+  private closeNewForm(): void {
+    this.newForm.hidden = true;
+  }
+
+  private noRepoOption(): HTMLOptionElement {
+    const option = el('option', '', 'No repository yet');
+    option.value = '';
+    return option;
+  }
+
+  private async loadRepositories(): Promise<void> {
+    let repositories: readonly PlanRepositoryJson[];
+    try {
+      repositories = await this.client.repositories();
+    } catch {
+      // The plan still starts without one; a repository can be named later.
+      repositories = [];
+    }
+    const chosen = this.newRepo.value;
+    this.newRepo.replaceChildren(
+      this.noRepoOption(),
+      ...repositories.map((repository) => {
+        const option = el('option', '', repository.displayName === repository.name ? repository.name : `${repository.displayName} (${repository.name})`);
+        option.value = repository.name;
+        return option;
+      }),
+    );
+    this.newRepo.value = repositories.some((repository) => repository.name === chosen) ? chosen : '';
+  }
+
+  private async createPlan(button: HTMLButtonElement): Promise<void> {
+    const name = this.newName.value.trim();
+    if (name === '') {
+      this.newStatus.textContent = 'Give the plan a name first.';
+      return;
+    }
+    button.disabled = true;
+    this.newStatus.textContent = '';
+    try {
+      const plan = await this.client.create({ name, repo: this.newRepo.value === '' ? null : this.newRepo.value });
+      this.newName.value = '';
+      this.plans = [{ ...plan, openQuestions: 0, oldestWaitingAt: null, shape: null }, ...this.plans.filter((known) => known.id !== plan.id)];
+      this.router.go(plan.id, false);
+      await this.show(plan.id);
+      this.composeInput.focus();
+    } catch (error) {
+      if (this.refused(error)) return;
+      this.newStatus.textContent = `The plan was not started: ${failureWords(error)}`;
+    } finally {
+      button.disabled = false;
+    }
+  }
+
+  // ------------------------------------------------------------------
+  // The deck
+  // ------------------------------------------------------------------
+
+  /** Put the deck up, at `startAt` when a card is named (the Blueprint
+   * opens it at a step's card) and at the first that waits otherwise. */
+  private openDeck(startAt: string | null = null): void {
+    const view = this.view;
+    if (this.deck !== null || view === null || view.plan.status !== 'planning') return;
+    const planId = view.plan.id;
+    const root = el('div', 'plan-deck-layer__root');
+    this.deckLayer.replaceChildren(root);
+    this.deckLayer.hidden = false;
+    document.body.classList.add('plan-deck-open');
+    this.deckPlanId = planId;
+    const deck = this.mountDeck(root, {
+      planName: view.plan.name,
+      // Every card, every status: the deck picks what it shows, and reads a
+      // card missing from its list as taken back.
+      questions: view.questions,
+      drafts: this.closedDecks.get(planId)?.drafts() ?? {},
+      notices: this.closedDecks.get(planId)?.notices() ?? {},
+      ...(startAt === null ? {} : { startAt }),
+      hasFlow: this.blueprint.drawsFlow(view.blueprint),
+      figure: this.figureFor(planId),
+      tile: (place, refs, label) => this.pictures.tile({ planId, place, refs, label }),
+      onShowFlow: () => this.showFlow(),
+      onAnswer: async (question, answer, note) => {
+        await this.cardWrite(planId, () => this.client.answer(planId, question.key, { answer, note, cardRevision: question.cardRevision }));
+      },
+      onPark: async (question) => {
+        await this.cardWrite(planId, () => this.client.park(planId, question.key));
+      },
+      onAsk: async (question, text) => {
+        const sent = await this.client.say(planId, text, question.key);
+        // Closed and opened again while it was sent: the deck this plan's
+        // next sitting starts from (the open one, else the last closed one)
+        // began with these words in the box, and they reached her.
+        const next = this.deck !== null && this.deckPlanId === planId ? this.deck : this.closedDecks.get(planId);
+        if (next !== undefined && next !== deck) next.asked(question, text);
+        if (planId !== this.planId) return;
+        this.addMessages([sent.message]);
+        this.owed = Math.max(this.owed, 1);
+        this.applyTurn(sent.turn);
+      },
+      partLinks: (part) => this.partLinks(view, part),
+      onResearch: (question) => {
+        this.closeDeck();
+        if (planId !== this.planId) return;
+        this.research.openAsk({
+          question: cardResearchQuestion(question.card.question),
+          about: { kind: 'card', key: question.key, question: question.card.question },
+          returnFocus: () => { (this.deckButton.hidden ? this.sidePane : this.deckButton).focus({ preventScroll: true }); },
+        });
+      },
+      onClose: () => this.closeDeck(),
+    });
+    this.deck = deck;
+    this.behindDeck(true);
+    // The deck's keys work where the focus is: put it on the card.
+    root.querySelector<HTMLElement>('.plan-deck__card')?.focus({ preventScroll: true });
+  }
+
+  /** Everything outside the deck's layer — the panes, the picker, and the
+   * top bar's PLAN | BUILD links and theme toggle the layer covers — is out
+   * of reach while the deck is up: nothing but the deck takes the focus. */
+  private behindDeck(covered: boolean): void {
+    for (const node of this.inertBehindDeck) node.removeAttribute('inert');
+    this.inertBehindDeck = [];
+    if (!covered) return;
+    for (let node: Element = this.deckLayer; node !== document.body && node.parentElement !== null; node = node.parentElement) {
+      for (const sibling of node.parentElement.children) {
+        if (sibling === node || !(sibling instanceof HTMLElement) || sibling.hasAttribute('inert')) continue;
+        sibling.setAttribute('inert', '');
+        this.inertBehindDeck.push(sibling);
+      }
+    }
+  }
+
+  /** A write from the deck or the Blueprint: the plan is read again after
+   * it, and after a refusal too, so each card and each mark shows as it is
+   * now (a card that moved on is `question_changed`, an assumption reworded
+   * since is `blueprint_changed`). The refusal still reaches the caller. */
+  private async cardWrite(planId: string, write: () => Promise<unknown>): Promise<void> {
+    try {
+      await write();
+    } catch (error) {
+      if (planId === this.planId) await this.refresh();
+      throw error;
+    }
+    if (planId === this.planId) await this.refresh();
+  }
+
+  /** The place a conflict part has on the Plan page (#693 phase 6): the
+   * requirement in the Blueprint's sections, the step in How it works (and
+   * the requirements it names), an assumption under What Margo assumed, a
+   * heist in the build plan. */
+  private partLinks(view: PlanViewJson, part: string): readonly { readonly label: string; readonly open: () => void }[] {
+    const doc = view.blueprint?.format === 2 ? view.blueprint.document : null;
+    if (doc === null) return [];
+    const links: { readonly label: string; readonly open: () => void }[] = [];
+    const requirement = (id: string): void => {
+      if (!doc.requirements.some((candidate) => candidate.id === id)) return;
+      links.push({ label: `See ${id} on the Blueprint`, open: () => { this.closeDeck(); this.blueprint.showRequirement(id); } });
+    };
+    if (part.startsWith('requirement-')) requirement(part.slice('requirement-'.length));
+    else if (part.startsWith('step-')) {
+      const id = part.slice('step-'.length);
+      const step = doc.flow?.steps.find((candidate) => candidate.id === id);
+      if (step !== undefined) {
+        for (const requirementId of step.requirements) requirement(requirementId);
+        links.push({ label: `See the step “${step.title}” in How it works`, open: () => { this.closeDeck(); this.blueprint.showStep(id); } });
+      }
+    } else if (part.startsWith('assumption-')) {
+      const key = part.slice('assumption-'.length);
+      if (doc.assumptions.some((candidate) => candidate.key === key)) {
+        links.push({ label: 'See what Margo assumed on the Blueprint', open: () => { this.closeDeck(); this.blueprint.showAssumption(key); } });
+      }
+    } else if (part.startsWith('heist-')) {
+      const key = part.slice('heist-'.length);
+      if (doc.build?.heists.some((candidate) => candidate.key === key)) {
+        links.push({ label: 'See the heist in the build plan', open: () => { this.closeDeck(); this.blueprint.showHeist(key); } });
+      }
+    }
+    return links;
+  }
+
+  /** The deck's way to the diagram: close it and open "How it works" in
+   * its large view, with the focus in it. A diagram drawn with no large
+   * view is put in view under the top bar instead. */
+  private showFlow(): void {
+    this.closeDeck();
+    if (this.blueprint.showFlow()) return;
+    const flow = this.blueprint.flowMount;
+    if (flow.hidden) return;
+    flow.tabIndex = -1;
+    flow.scrollIntoView?.({ block: 'start' });
+    flow.focus({ preventScroll: true });
+  }
+
+  private closeDeck(): void {
+    const deck = this.deck;
+    if (deck === null) return;
+    this.deck = null;
+    if (this.deckPlanId !== null) this.closedDecks.set(this.deckPlanId, deck);
+    this.deckPlanId = null;
+    const hadFocus = this.deckLayer.contains(document.activeElement);
+    deck.destroy();
+    this.deckLayer.replaceChildren();
+    this.deckLayer.hidden = true;
+    document.body.classList.remove('plan-deck-open');
+    this.behindDeck(false);
+    // Back where the owner opened it, or on what waits when nothing does.
+    if (hadFocus) (this.deckButton.hidden ? this.sidePane : this.deckButton).focus({ preventScroll: true });
+  }
+
+  // ------------------------------------------------------------------
+  // Rendering
+  // ------------------------------------------------------------------
+
+  private renderAll(): void {
+    this.renderPicker();
+    this.renderPlan();
+    this.renderMessages();
+    this.renderTurn();
+    this.renderBlueprint();
+    this.renderWaiting();
+    this.pictures.refreshAll();
+  }
+
+  private renderPicker(): void {
+    const options = this.plans.map((plan) => {
+      const waiting = plan.openQuestions > 0 ? ` · ${plan.openQuestions} for you` : '';
+      const archived = plan.status === 'archived' ? ' · archived' : '';
+      const option = el('option', '', `${plan.name}${waiting}${archived}`);
+      option.value = plan.id;
+      return option;
+    });
+    let shown = this.planId !== null && this.plans.some((plan) => plan.id === this.planId);
+    if (this.planId !== null && !shown && this.view?.plan.id === this.planId) {
+      // Shown but not listed yet (just started): it is real, so it is named.
+      const option = el('option', '', this.view.plan.name);
+      option.value = this.planId;
+      options.unshift(option);
+      shown = true;
+    }
+    if (this.planId !== null && !shown && options.length > 0) {
+      // A plan that is not here is never listed: the picker asks for one.
+      const pick = el('option', '', 'Pick a plan');
+      pick.value = '';
+      pick.disabled = true;
+      options.unshift(pick);
+    }
+    this.pickerSelect.replaceChildren(...options);
+    this.pickerSelect.hidden = options.length === 0;
+    this.pickerSelect.value = shown && this.planId !== null ? this.planId : '';
+  }
+
+  private renderPlan(): void {
+    const view = this.view;
+    if (view === null) return;
+    const archived = view.plan.status === 'archived';
+    this.scope.textContent = `This is ${PLANNER_NAME}'s conversation about ${view.plan.name} only. Factory alerts and the Gru chat stay in BUILD.`;
+    this.composeInput.disabled = archived;
+    this.composeAttach.disabled = archived || this.sending;
+    this.composeFile.disabled = archived || this.sending;
+    this.composeSend.disabled = archived || this.sending;
+    if (archived) this.say('This plan is archived: it is kept as it was and takes no more changes.');
+    document.title = `${view.plan.name} · Plan room`;
+  }
+
+  private addMessages(messages: readonly PlanMessageJson[]): void {
+    const known = new Set(this.messages.map((message) => message.id));
+    for (const message of messages) if (!known.has(message.id)) this.messages.push(message);
+    this.messages.sort((a, b) => a.id - b.id);
+    this.renderMessages();
+  }
+
+  private renderMessages(): void {
+    const stick = this.nearBottom();
+    const questions = new Map((this.view?.questions ?? []).map((question) => [question.key, question]));
+    const nodes = this.messages.map((message) => {
+      let node = this.messageNodes.get(message.id);
+      if (node === undefined) {
+        node = this.messageNode(message, questions.get(message.questionKey ?? ''));
+        this.messageNodes.set(message.id, node);
+      }
+      return node;
+    });
+    // Only what is not in place yet goes in: the log is read out as it
+    // grows, so a message already there is never put in again.
+    let at: ChildNode | null = this.log.firstChild;
+    for (const node of nodes.length === 0 ? [this.logEmpty] : nodes) {
+      if (node === at) {
+        at = at.nextSibling;
+        continue;
+      }
+      this.log.insertBefore(node, at);
+    }
+    while (at !== null) {
+      const next: ChildNode | null = at.nextSibling;
+      at.remove();
+      at = next;
+    }
+    if (stick) this.scrollToEnd();
+  }
+
+  private messageNode(message: PlanMessageJson, question: PlanQuestionJson | undefined): HTMLElement {
+    const node = el('div', `plan-msg plan-msg--${message.author}`);
+    if (message.pictures !== undefined && message.pictures.length > 0) node.classList.add('plan-msg--pictured');
+    if (message.media !== undefined) node.classList.add('plan-msg--media');
+    node.dataset['messageId'] = String(message.id);
+    node.title = new Date(message.createdAt).toLocaleString();
+    if (question !== undefined) node.append(el('div', 'plan-msg__about', `About: ${question.card.question}`));
+    else if (message.about?.kind === 'notes') {
+      const count = message.about.notes.length;
+      node.append(el('div', 'plan-msg__about', `With ${count === 1 ? 'your note' : `your ${count} notes`} on version ${message.about.revision} of the Blueprint`));
+    }
+    if (message.author === 'planner') {
+      node.append(renderMarkdown(message.body, el('div', 'plan-msg__body')));
+      // The pictures she showed with it, as they were then.
+      if (message.pictures !== undefined && message.pictures.length > 0) {
+        node.append(this.figureFor(message.planId)(`reply:${message.id}`, message.pictures, `${PLANNER_NAME}'s reply`));
+      }
+    } else {
+      if (message.body !== '') node.append(el('div', 'plan-msg__body', message.body));
+      if (message.media !== undefined) {
+        node.append(this.ownerMediaNode(message));
+        void this.fillOwnerMedia(message, node);
+      }
+    }
+    return node;
+  }
+
+  /** The frame an owner's own picture or clip shows in: loaded from GC's
+   * copy into a Blob URL, shown as an `<img>` or muted `<video>`, never
+   * autoplayed. */
+  private ownerMediaNode(message: PlanMessageJson): HTMLElement {
+    const media = message.media!;
+    const figure = el('figure', `plan-msg__media plan-msg__media--${media.kind}`);
+    figure.dataset['mediaMessage'] = String(message.id);
+    const box = el('div', 'plan-msg__media-box', media.kind === 'picture' ? 'Loading the picture…' : 'Loading the clip…');
+    box.setAttribute('role', 'status');
+    const caption = el('figcaption', 'plan-msg__media-cap', media.kind === 'picture' ? 'Picture you sent' : 'Clip you sent');
+    if (media.name !== null) caption.append(` · ${media.name}`);
+    figure.append(box, caption);
+    return figure;
+  }
+
+  private async fillOwnerMedia(message: PlanMessageJson, node: HTMLElement): Promise<void> {
+    const media = message.media;
+    if (media === undefined) return;
+    const box = node.querySelector<HTMLElement>('.plan-msg__media-box');
+    if (box === null) return;
+    try {
+      let url = this.ownerMediaUrls.get(message.id);
+      if (url === undefined) {
+        if (this.client.mediaMessage === undefined) throw new Error('This page cannot fetch files.');
+        const blob = await this.client.mediaMessage(message.planId, message.id);
+        url = URL.createObjectURL(blob);
+        this.ownerMediaUrls.set(message.id, url);
+      }
+      if (!box.isConnected) return;
+      if (media.kind === 'picture') {
+        const image = el('img', 'plan-msg__media-img');
+        image.alt = media.name === null ? 'The picture you sent' : `The picture you sent: ${media.name}`;
+        image.decoding = 'async';
+        image.addEventListener('error', () => {
+          box.replaceChildren(el('span', 'plan-msg__media-gone', 'This picture could not be shown.'));
+        });
+        image.src = url;
+        box.replaceChildren(image);
+      } else {
+        const video = el('video', 'plan-msg__media-video');
+        video.controls = true;
+        video.muted = true;
+        video.autoplay = false;
+        video.playsInline = true;
+        video.preload = 'metadata';
+        video.setAttribute('aria-label', media.name === null ? 'The clip you sent' : `The clip you sent: ${media.name}`);
+        video.addEventListener('error', () => {
+          box.replaceChildren(el('span', 'plan-msg__media-gone', 'This clip could not be shown.'));
+        });
+        video.src = url;
+        box.replaceChildren(video);
+      }
+      box.removeAttribute('role');
+    } catch (error) {
+      if (box.isConnected) {
+        box.removeAttribute('role');
+        box.replaceChildren(el('span', 'plan-msg__media-gone', ownerMediaFailure(error)));
+      }
+    }
+  }
+
+  private renderTurn(): void {
+    const { state } = this.turn;
+    // Approve waits while she works on the plan.
+    if (this.view !== null) this.blueprint.setTurn(state);
+    const live = this.liveTurn;
+    // An archived plan takes no more messages: she is not "ready" for one.
+    const archived = this.view?.plan.status === 'archived';
+    this.turnChip.dataset['state'] = archived && state === 'idle' ? 'archived' : state;
+    this.turnChip.textContent = state === 'thinking' ? 'thinking' : state === 'queued' ? 'waiting her turn' : archived ? 'archived' : 'ready';
+    const writingConflict = this.view !== null && this.view.plan.status === 'planning'
+      && this.view.questions.some((question) => question.card.kind === 'conflict' && question.status === 'answered' && question.answer !== null && question.changedSinceBlueprint);
+    const writingWords = writingConflict && this.view !== null
+      ? `Margo is writing version ${(this.view.blueprint?.revision ?? 0) + 1} from your answer.` : null;
+    const showLive = state !== 'idle' || live.settling || writingWords !== null;
+    const stick = this.nearBottom();
+    this.live.hidden = !showLive;
+    if (showLive) {
+      const parts: HTMLElement[] = [];
+      if (writingWords !== null) parts.push(el('div', 'plan-msg__working plan-msg__writing', writingWords));
+      if (state === 'queued' && writingWords === null) {
+        parts.push(el('div', 'plan-msg__working', `${PLANNER_NAME} answers as soon as she is free.`));
+      } else if (live.partial === '' && !writingConflict) {
+        const working = el('div', 'plan-msg__working', live.working === null ? `${PLANNER_NAME} is thinking…` : `${PLANNER_NAME} is working…`);
+        if (live.working !== null && live.working !== '') working.append(' ', el('span', 'pp-chip plan-msg__tool', live.working));
+        parts.push(working);
+      } else if (live.partial !== '') {
+        parts.push(renderMarkdown(live.partial, el('div', 'plan-msg__body'), { streaming: !live.settling }));
+        if (!live.settling) parts.push(el('div', 'plan-msg__working', live.working === null ? 'still thinking…' : 'working…'));
+      }
+      this.live.replaceChildren(...parts);
+    }
+    const retry = state === 'idle' && !live.settling && this.owed > 0 && this.view?.plan.status === 'planning';
+    this.retryRow.hidden = !retry;
+    if (retry) {
+      this.retryText.textContent = this.owed === 1
+        ? `${PLANNER_NAME} has not answered your last message.`
+        : `${PLANNER_NAME} has not answered your last ${this.owed} messages.`;
+    }
+    if (stick) this.scrollToEnd();
+  }
+
+  private renderBlueprint(): void {
+    const view = this.view;
+    const blueprint = view?.blueprint ?? null;
+    this.docTitle.textContent = blueprintPaneTitle(blueprint?.revision ?? null, this.shownRevision);
+    if (view === null) {
+      this.blueprint.showEmpty();
+      this.challenge.update(null);
+      this.research.update(null);
+    } else {
+      this.blueprint.render({
+        plan: view.plan, blueprint, questions: view.questions, marks: view.marks, notes: view.notes, unreadableNotes: view.unreadableNotes, actions: this.blueprintActions(view.plan.id),
+        figure: this.figureFor(view.plan.id), pictures: view.pictures ?? [],
+        build: this.build?.planId === view.plan.id ? this.build : null, buildError: this.buildError, turn: this.turn.state,
+      });
+      this.challenge.update({
+        plan: view.plan, blueprint, questions: view.questions, helpers: view.helpers, unreadableHelpers: view.unreadableHelpers, notes: view.notes, actions: this.challengeActions(view.plan.id),
+      });
+      this.research.update({
+        plan: view.plan, blueprint, questions: view.questions, research: view.research, unreadableResearch: view.unreadableResearch,
+        researchSearch: view.researchSearch, notes: view.notes, actions: this.researchActions(view.plan.id),
+      });
+      if (this.build?.planId === view.plan.id && (this.build.newRepository?.creating ?? null) !== null) this.watchCreation(view.plan.id);
+    }
+  }
+
+  /** While GC creates the plan's repository (this page's press, or one made
+   * before the page was opened), its build view is read every second so the
+   * page shows the step it is on. When it ends, the plan is read again. */
+  private watchCreation(planId: string): void {
+    if (this.creationTimer !== null || this.stopped) return;
+    this.creationTimer = setTimeout(() => {
+      this.creationTimer = null;
+      if (planId !== this.planId || this.stopped) return;
+      void this.client.build(planId).then((build) => {
+        if (planId !== this.planId || this.stopped) return;
+        const was = this.build?.newRepository?.creating ?? null;
+        this.build = build;
+        const now = build.newRepository?.creating ?? null;
+        if (was !== null && now === null && this.creatingFor !== planId) void this.refresh();
+        else this.renderBlueprint();
+        // A creation shown keeps the reads going (renderBlueprint); the page's own press does too.
+        if (this.creatingFor === planId) this.watchCreation(planId);
+      }, () => {
+        if (planId === this.planId && !this.stopped) this.watchCreation(planId);
+      });
+    }, CREATION_READ_MS);
+  }
+
+  /** What Research can do, for the plan shown: each write reads the plan
+   * again after it, refused or not. Starting sends only the question. */
+  private researchActions(planId: string): ResearchActions {
+    return {
+      start: (question, about) => this.cardWrite(planId, () => this.client.research(planId, question, about)),
+      stop: (run) => this.cardWrite(planId, () => this.client.stopResearch(planId, run)),
+      sort: (run, how) => this.cardWrite(planId, () => this.client.sortResearch(planId, run, how)),
+      showNotes: () => { if (planId === this.planId) this.blueprint.showNotes(); },
+    };
+  }
+
+  /** Open Research's ask for an assumption or selected words, as the
+   * Blueprint's parts ask; only the question and nothing else of the plan
+   * goes out when the owner presses Start. */
+  private openResearchAbout(target: BlueprintResearchTarget): void {
+    if (target.quote === null) {
+      this.research.openAsk({
+        question: assumptionResearchQuestion(target.subject),
+        about: { kind: 'part', part: target.part, key: target.key, quote: null, occurrence: null, revision: target.revision },
+        returnFocus: () => { this.blueprint.sectionsMount.querySelector<HTMLElement>(`[data-focus="research:${CSS.escape(target.key)}"]`)?.focus({ preventScroll: true }); },
+      });
+      return;
+    }
+    const block = target.part === 'section' ? target.key : target.part === 'requirement' ? 'requirements' : target.part === 'assumption' ? 'assumed' : target.part === 'idea' ? 'parked' : 'build';
+    this.research.openAsk({
+      question: selectionResearchQuestion(target.subject),
+      about: { kind: 'part', part: target.part, key: target.key, quote: target.quote, occurrence: target.occurrence, revision: target.revision },
+      returnFocus: () => { this.blueprint.sectionsMount.querySelector<HTMLElement>(`.plan-bp__block[data-block="${CSS.escape(block)}"] .plan-note-add`)?.focus({ preventScroll: true }); },
+    });
+  }
+
+  /** A figure of Margo's pictures in the plan `planId`, at `place`. */
+  private figureFor(planId: string): (place: string, refs: readonly string[], label?: string) => HTMLElement {
+    return (place, refs, label) => this.pictures.figure({ planId, place, refs, ...(label === undefined ? {} : { label }) });
+  }
+
+  /** What Challenge can do, for the plan shown: none starts a turn of
+   * Margo's. Each reads the plan again after it, refused or not. */
+  private challengeActions(planId: string): ChallengeActions {
+    return {
+      start: () => this.cardWrite(planId, () => this.client.challenge(planId)),
+      stop: (run) => this.cardWrite(planId, () => this.client.stopChallenge(planId, run)),
+      sort: (finding, how) => this.cardWrite(planId, () => this.client.sortFinding(planId, finding, how)),
+      showNotes: () => { if (planId === this.planId) this.blueprint.showNotes(); },
+    };
+  }
+
+  /** What the Blueprint's parts can do, for the plan shown. Keeping,
+   * starring and the notes in the tray start no turn; writing about a step
+   * or an assumption, and sending the notes, do. Each write reads the plan
+   * again after it, refused or not. */
+  private blueprintActions(planId: string): BlueprintActions {
+    return {
+      keep: (key, revision) => this.cardWrite(planId, () => this.client.keep(planId, key, revision)),
+      star: (key, starred) => this.cardWrite(planId, () => this.client.star(planId, key, starred)),
+      say: (text, about) => this.cardWrite(planId, async () => {
+        const sent = await this.client.sayAbout(planId, text, about);
+        if (planId !== this.planId) return;
+        this.addMessages([sent.message]);
+        this.owed = Math.max(this.owed, 1);
+        this.applyTurn(sent.turn);
+      }),
+      approveBuild: async (input) => {
+        let approved: Awaited<ReturnType<PlanRoomClient['approveBuild']>> | null = null;
+        // Creating the repository first can take a while: the page reads
+        // which step GC is on until the approval answers.
+        if (input.repository !== undefined) {
+          this.creatingFor = planId;
+          this.watchCreation(planId);
+        }
+        try {
+          await this.cardWrite(planId, async () => { approved = await this.client.approveBuild(planId, input); });
+        } finally {
+          if (this.creatingFor === planId) this.creatingFor = null;
+        }
+        return approved!;
+      },
+      ...(this.client.checkRepository === undefined ? {} : {
+        checkRepository: (name: string, host: string | null) => this.client.checkRepository!(planId, name, host),
+      }),
+      readBuildAgain: () => {
+        if (planId === this.planId) void this.refresh();
+      },
+      addNote: (text, on) => this.cardWrite(planId, () => this.client.addNote(planId, text, on)),
+      changeNote: (note, text) => this.cardWrite(planId, () => this.client.changeNote(planId, note, text)),
+      withdrawNote: (note) => this.cardWrite(planId, () => this.client.withdrawNote(planId, note)),
+      reopenNote: (note) => this.cardWrite(planId, () => this.client.reopenNote(planId, note)),
+      sendNotes: () => this.cardWrite(planId, async () => {
+        const sent = await this.client.sendNotes(planId);
+        if (planId !== this.planId) return;
+        this.addMessages([sent.message]);
+        this.owed = Math.max(this.owed, 1);
+        this.applyTurn(sent.turn);
+      }),
+      revisions: () => this.client.revisions(planId),
+      revision: (revision) => this.client.blueprint(planId, revision),
+      openDeckAt: (cardKey) => {
+        if (planId !== this.planId) return;
+        if (!(this.view?.questions ?? []).some((question) => question.key === cardKey && question.status !== 'withdrawn')) {
+          throw new Error(`openDeckAt: "${cardKey}" is not a card the deck holds: no card of the plan shown that waits or is answered`);
+        }
+        this.openDeck(cardKey);
+      },
+      research: (target) => {
+        if (planId !== this.planId) return;
+        this.openResearchAbout(target);
+      },
+    };
+  }
+
+  private renderWaiting(): void {
+    const view = this.view;
+    if (view === null) return;
+    const waiting = waitingQuestions(view.questions);
+    const planning = view.plan.status === 'planning';
+    // The build's part, as the cards below say it: Approve, a pull request
+    // to merge, a heist that stopped.
+    const build = this.buildStanding(view);
+    const buildRows = planning && build !== null ? this.buildRows(view, build) : [];
+    // Notes in the tray wait on the owner too: a row leads to them.
+    const toSend = planning ? view.notes.filter((note) => note.status === 'draft').length : 0;
+    // So do a Challenge's findings, until each is sorted.
+    const toSort = planning ? findingsToSort(view.helpers).length : 0;
+    // The count is of what stands under it: each card, and the row for
+    // the notes and for the Challenge. Coral says "a question for you": an
+    // archived plan takes no answer, so its open cards are only listed, in
+    // no alarm colour.
+    const rows = waiting.length + buildRows.length + (toSend > 0 ? 1 : 0) + (toSort > 0 ? 1 : 0);
+    this.waitCount.textContent = rows === 0 ? 'nothing' : planning ? `${rows} for you` : `${rows} left open`;
+    this.waitCount.dataset['count'] = String(rows);
+    this.waitCount.dataset['tone'] = planning && rows > 0 ? 'alert' : 'quiet';
+    this.stageStrip.update(view, build?.summary ?? null);
+    this.notesRow.hidden = toSend === 0;
+    this.notesRow.replaceChildren(el('b', 'plan-side__notes-count', traySummary(toSend)), el('span', 'plan-side__notes-where', 'In Your notes, under the Blueprint'));
+    this.challengeRow.hidden = toSort === 0;
+    this.challengeRow.replaceChildren(el('b', 'plan-side__notes-count', toSortWords(toSort)), el('span', 'plan-side__notes-where', 'One at a time, over the Blueprint'));
+    const conflictQueue = planning && (view.waitingConflicts?.length ?? 0) > 0
+      ? [el('p', 'plan-side__conflicts-waiting', `${view.waitingConflicts!.length} ${view.waitingConflicts!.length === 1 ? 'report waits' : 'reports wait'} for a free place in the order reported.`)]
+      : [];
+    this.waitList.replaceChildren(
+      ...(waiting.length + buildRows.length === 0
+        ? [...conflictQueue, ...(toSend === 0 && toSort === 0 && conflictQueue.length === 0 ? [el('p', 'plan-side__empty', 'Nothing is waiting on you.')] : [])]
+        : [...buildRows, ...waiting.map((question) => this.waitingRow(question, planning)), ...conflictQueue]),
+    );
+    this.deckButton.hidden = waiting.length === 0 || !planning;
+    this.deck?.update(view.questions, this.blueprint.drawsFlow(view.blueprint));
+    const decided = view.questions.filter((question) => question.status === 'answered').sort((a, b) => a.seq - b.seq);
+    this.decidedHead.hidden = decided.length === 0;
+    this.decidedList.replaceChildren(...decided.map((question) => this.decidedRow(question)));
+  }
+
+  /** The shown plan's build as the cards read it: its view, and its
+   * numbers with `approvable` by the same rules; null with no build plan,
+   * or before GC's build view of this plan is read. */
+  private buildStanding(view: PlanViewJson): { readonly build: PlanBuildJson; readonly doc: BlueprintDocument & { readonly build: BuildPlan }; readonly summary: BuildSummary | null } | null {
+    const build = this.build?.planId === view.plan.id ? this.build : null;
+    const doc = view.blueprint?.format === 2 ? view.blueprint.document : null;
+    if (build === null || doc === null || doc.build === null || build.revision !== view.blueprint?.revision) return null;
+    const summary = build.status === undefined || build.status === null ? null : build.status.summary;
+    return { build, doc: doc as BlueprintDocument & { readonly build: BuildPlan }, summary };
+  }
+
+  /** "Waiting on you" for the build: Approve when there is something to
+   * approve, each pull request ready for the owner's merge, each heist
+   * that stopped or is held; each row leads to it. */
+  private buildRows(view: PlanViewJson, standing: NonNullable<ReturnType<PlanRoomView['buildStanding']>>): readonly HTMLElement[] {
+    const { build, doc } = standing;
+    const title = (key: string): string => doc.build.heists.find((heist) => heist.key === key)?.title ?? build.dropped.find((heist) => heist.key === key)?.title ?? key;
+    const inPlan = (key: string): boolean => doc.build.heists.some((heist) => heist.key === key);
+    const rows: HTMLElement[] = [];
+    const row = (key: string, words: string, way: HTMLElement, tone: 'ready' | 'stopped'): HTMLElement => {
+      const item = el('div', `plan-q plan-q--${tone} plan-q--build`);
+      item.dataset['build'] = key;
+      item.append(el('b', 'plan-q__question', words), way);
+      return item;
+    };
+    if (standing.summary?.approvable === true) {
+      const go = el('button', 'plan-flow__btn plan-flow__btn--2 plan-flow__btn--sm plan-q__go', 'Go to Approve');
+      go.type = 'button';
+      go.addEventListener('click', () => this.blueprint.showApprove());
+      rows.push(row('approve', `The build plan of version ${build.revision} is ready for you to approve.`, go, 'ready'));
+    }
+    for (const heist of build.status?.heists ?? []) {
+      if (heist.state === 'ready-to-merge' && heist.prUrl !== null) {
+        const pr = el('a', 'plan-q__go', 'Its pull request ↗');
+        pr.href = heist.prUrl;
+        pr.target = '_blank';
+        pr.rel = 'noopener noreferrer';
+        pr.setAttribute('aria-label', `The pull request for ${title(heist.key)}`);
+        rows.push(row(heist.key, `Merge ${title(heist.key)}.`, pr, 'ready'));
+      } else if (heist.state === 'failed' || heist.state === 'held') {
+        const words = heist.state === 'failed' ? `${title(heist.key)} stopped.` : `${title(heist.key)} is held.`;
+        if (inPlan(heist.key)) {
+          const look = el('button', 'plan-flow__btn plan-flow__btn--2 plan-flow__btn--sm plan-q__go', 'Look at it');
+          look.type = 'button';
+          look.setAttribute('aria-label', `Look at ${title(heist.key)}`);
+          look.addEventListener('click', () => this.blueprint.showHeist(heist.key));
+          rows.push(row(heist.key, words, look, 'stopped'));
+        } else if (heist.jobId !== null) {
+          const job = el('a', 'plan-q__go', 'See it on BUILD');
+          job.href = jobHref(heist.jobId);
+          rows.push(row(heist.key, words, job, 'stopped'));
+        }
+      }
+    }
+    return rows;
+  }
+
+  private waitingRow(question: PlanQuestionJson, answerable: boolean): HTMLElement {
+    const row = el('div', answerable ? 'plan-q plan-q--waiting' : 'plan-q plan-q--left');
+    row.dataset['key'] = question.key;
+    const head = el('div', 'plan-q__head');
+    head.append(el('b', 'plan-q__question', question.card.question));
+    if (question.parkedAt !== null) head.append(el('span', 'pp-chip plan-q__chip', 'parked'));
+    else if (question.card.tag !== null) head.append(el('span', 'pp-chip plan-q__chip', question.card.tag));
+    row.append(head);
+    const { card } = question;
+    let line: string;
+    if (card.kind === 'options') {
+      const pick = card.options.find((option) => option.id === card.recommendedOption);
+      line = `${PLANNER_NAME}'s pick: ${pick?.label ?? 'none yet'}`;
+    } else if (card.kind === 'keep') {
+      line = `${PLANNER_NAME} assumed: ${card.keep ?? ''}`;
+    } else if (card.kind === 'conflict') {
+      line = card.conflict === undefined ? 'The plan and the code disagree' : `The plan and the code disagree about ${card.conflict.label}`;
+    } else {
+      line = 'In your own words';
+    }
+    row.append(el('span', 'plan-q__line', line));
+    if (card.kind === 'conflict' && card.conflict !== undefined && this.view !== null) {
+      const links = this.partLinks(this.view, card.conflict.part);
+      if (links.length > 0) {
+        const where = el('div', 'plan-q__where');
+        for (const link of links) {
+          const go = el('button', 'plan-q__part-link', link.label);
+          go.type = 'button';
+          go.addEventListener('click', () => link.open());
+          where.append(go);
+        }
+        row.append(where);
+      }
+    }
+    return row;
+  }
+
+  private decidedRow(question: PlanQuestionJson): HTMLElement {
+    const row = el('div', 'plan-q plan-q--decided');
+    row.dataset['key'] = question.key;
+    row.append(el('b', 'plan-q__question', question.card.question));
+    if (question.answer !== null) row.append(el('span', 'plan-q__line', describeAnswer(question.card, question.answer)));
+    if (question.answeredBy === 'planner') row.append(el('span', 'plan-q__by', `${PLANNER_NAME} recorded it from what you said`));
+    if (question.note !== null) row.append(el('span', 'plan-q__note', `Your note: ${question.note}`));
+    return row;
+  }
+
+  private nearBottom(): boolean {
+    return this.scroller.scrollHeight - this.scroller.scrollTop - this.scroller.clientHeight < 48;
+  }
+
+  private scrollToEnd(): void {
+    this.scroller.scrollTop = this.scroller.scrollHeight;
+  }
+
+  // ------------------------------------------------------------------
+  // Notices
+  // ------------------------------------------------------------------
+
+  private say(text: string): void {
+    this.notice.textContent = text;
+    this.notice.hidden = false;
+  }
+
+  private clearNotice(): void {
+    this.notice.textContent = '';
+    this.notice.hidden = true;
+    if (this.view?.plan.status === 'archived') this.say('This plan is archived: it is kept as it was and takes no more changes.');
+  }
+
+  /** A refused pairing ends the page's work; true when that happened. */
+  private refused(error: unknown): boolean {
+    if (!(error instanceof PlanClientError) || (error.code !== 'unauthorized' && error.code !== 'not_configured')) return false;
+    this.stop();
+    this.onUnauthorized(error.code === 'unauthorized'
+      ? 'This browser\'s pairing was refused. Pair it again in BUILD, then come back.'
+      : 'GC has no pairing token set up yet.');
+    return true;
+  }
+}

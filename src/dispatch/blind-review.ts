@@ -189,6 +189,12 @@ export function admitBlindReview(input: {
   /** The selected object store's own reading of the package (#360 R5-B2):
    * every way the package is not borne out by the target's git objects. */
   readonly bindPackage?: ((pkg: BlindInputPackage) => readonly BlindViolation[]) | undefined;
+  /** #703: the kind of review this is (a full round, or a fix-check of one
+   * commit) and how to read a sibling's. Owned coverage is reused only
+   * within one kind: a blind fix-check of a commit never stands in for the
+   * blind lens of a full round later earned on it. Absent = every sibling
+   * is of the same kind (as before #703). */
+  readonly reviewKind?: { readonly kind: string; readonly of: (jobId: string) => string } | undefined;
 }): BlindAdmission | null {
   const { ledger } = input;
   if (input.deliverable !== 'review') {
@@ -329,6 +335,28 @@ export function admitBlindReview(input: {
     if (!sameTarget(sibling.targetSha, targetSha) || sibling.targetRef !== (input.targetRef?.trim() ?? null)) continue;
     if ((sibling.parentJobId ?? null) !== parentJobId) continue;
     if (sibling.status === 'blocked' || sibling.status === 'parked' || sibling.status === 'binned') continue;
+    if (input.reviewKind !== undefined) {
+      let siblingKind: string;
+      try {
+        siblingKind = input.reviewKind.of(sibling.id);
+      } catch (error) {
+        // A sibling whose kind cannot be read is never silently replaced.
+        refuse(
+          ledger,
+          { jobId: input.jobId, parentJobId },
+          new BlindInputRefusal({
+            code: 'blind_coverage_unreadable',
+            status: 409,
+            message: `the review kind of sibling review "${sibling.id}" cannot be read: ${error instanceof Error ? error.message : String(error)}`,
+            violations: [],
+            correction: `Inspect and repair "${sibling.id}"'s review delta record in the ledger (whether it owns this coverage cannot be judged until it is readable), then commission again.`,
+            details: { coverage_job_id: sibling.id },
+          }),
+          rule.sha256,
+        );
+      }
+      if (siblingKind !== input.reviewKind.kind) continue;
+    }
     let coverage: BlindCoverage;
     try {
       coverage = blindCoverageOf(ledger, sibling.id);

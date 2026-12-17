@@ -483,7 +483,9 @@ function summaryLines(view: JobVerifyScopesView, scope: JobVerifyScope): string[
   const head = `scope: ${scope.scope} — revision ${String(scope.revision)} current (declared ${shownText(scope.declaredAt, 40)})`;
   if (view.headSha === null) return [head];
   if (runs.length === 0) return [`${head}; no completed run on the reviewed head`];
-  const newest = runs.reduce((a, b) => (a.last.at >= b.last.at ? a : b));
+  // Runs are in revision order, so on a same-millisecond tie, which the
+  // timestamps cannot order, the later revision (`b`) is taken as the newest.
+  const newest = runs.reduce((a, b) => (a.last.at > b.last.at ? a : b));
   const lines = [
     `${head}; runs on the reviewed head: ${runs.map((run) =>
       `${revisionLabel(run.revision)}: ${String(run.cleanPasses)} clean pass, ${String(run.failures)} fail, ${String(run.dirty)} dirty`).join('; ')}` +

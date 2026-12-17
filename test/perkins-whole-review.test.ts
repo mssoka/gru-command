@@ -2746,7 +2746,10 @@ describe('packaged product and terminal-frame coverage (N6)', () => {
     mkdirSync(join(packRoot, 'web'), { recursive: true });
     for (const entry of [
       'package.json', 'tsconfig.json', 'vite.config.ts', 'vitest.config.ts', 'playwright.config.ts',
-      'index.html', 'src', 'mock', 'e2e',
+      'src', 'mock', 'e2e',
+      // Every page Vite builds (vite.config.ts): BUILD's index.html, the
+      // Plan room's plan.html, and any page added later.
+      ...readdirSync(join(productRoot, 'web')).filter((name) => name.endsWith('.html')),
     ]) {
       cpSync(join(productRoot, 'web', entry), join(packRoot, 'web', entry), { recursive: true });
     }
@@ -2779,6 +2782,7 @@ describe('packaged product and terminal-frame coverage (N6)', () => {
       'install/systemd/gru-command.service.template',
       'roles/perkins.md',
       'web/dist/index.html',
+      'web/dist/plan.html',
     ]));
     const excludedMarker = ['j', 'ev'].join('');
     expect(packedFiles.some((file) =>

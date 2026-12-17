@@ -206,8 +206,14 @@ reads its JavaScript call frames and resumes it at once; a silence that
 lasts gets up to three stacks, thirty seconds apart. The main thread, on
 its first late beat, reads how its event loop spent the gap and how much
 CPU the process used. The `supervision.loop-stall` event and the `event-loop stall
-detected` log line carry the result, and the FYI's detail ends with one
-`Latest stall:` sentence:
+detected` log line carry the result. The FYI's detail says what caused the
+stall only when the record shows battery power at 10% or below ("The Mac was
+on battery at 4%. Stalls like this one come when the battery is nearly
+empty: plug in the charger."), and otherwise "What caused it is not known."
+While a unit the installer made still runs as launchd's `Standard`, it adds
+"Run `gru update` in a terminal once, so macOS stops slowing the service."
+It ends with one `Latest stall:` sentence
+([EVENT-LOOP-STALLS.md](./EVENT-LOOP-STALLS.md#705-what-the-process-waits-for)):
 
 | Field | Meaning |
 | --- | --- |
@@ -216,8 +222,13 @@ detected` log line carry the result, and the FYI's detail ends with one
 | `loop_active_ms`, `loop_idle_ms` | How the main event loop spent that silence (`performance.eventLoopUtilization`). |
 | `cpu_ms` | CPU time (user + system) the whole process used during that silence. About the silence: something was computing (a JavaScript loop, garbage collection, native work). Near zero: it was waiting (a child process, a lock, blocking I/O, or not scheduled). |
 | `watchdog_lag_ms` | The largest lateness of the watchdog thread's own timer during the silence. |
+| `major_page_faults`, `voluntary_context_switches`, `involuntary_context_switches`, `block_reads` | What the kernel counted for the whole process across the silence (`getrusage`, the same call that measures `cpu_ms`): pages read back from disk, times the process gave up the CPU to wait (for the disk, a lock, a child), times the OS took the CPU away while it still wanted it, and reads the file system fetched from disk. Null when not measured. On macOS the two switch counts and `block_reads` are always null: its kernel counts a blocking wait as involuntary switches, and block reads were not seen to count (#705). |
+| `load_1m` | The machine's one-minute load average when the silence ended. |
 | `stacks` | Up to three of `{ silent_ms, pause_latency_ms, frames }`, oldest first. `silent_ms` is the silence when the stack was requested and `pause_latency_ms` how long the pause took to be served. `frames` are innermost first, each `function (file:line:column)` with the file relative to the install (`dist/…`, `node_modules/…`) or a `node:` module; a deep stack keeps its twelve innermost and four outermost frames. No arguments, values or source text are recorded. |
 | `evidence_note` | Present only when something above is missing or needs a caveat, with the reason (the watchdog thread failed or did not answer, an inspector is attached, the pause was not served, the stack request may have woken an idle loop). |
+| `power` | Stall records only: `{ source, percent, charging }`, where `source` is `battery`, `ac` or `other`, and `percent`/`charging` are null without a battery. Read once after the stall ended, off the event loop: `pmset -g batt` on macOS, given 30 s and ended with SIGKILL a second later if it ignores SIGTERM; `/sys/class/power_supply` on Linux, skipping a peripheral's battery (`scope` `Device`). Never during a silence or for a sleep. No machine name, battery id or path is recorded. Null when it could not be read, with `power_note` saying why; a reading that has not come within 32 s is recorded as missing, so the stall's record and notice never wait longer. |
+| `power_read_ms` | Stall records only: how long the power reading took. Seconds mean the whole machine was slow when the stall ended. |
+| `service_class` | Stall records only: the launchd class the service runs in, read once at boot (`interactive`, `standard`, `background`, `adaptive` or `unknown`); null off macOS or when launchd did not start the process. `standard` is throttled by macOS (#705). |
 
 Every silence of ten seconds or more also leaves one `main thread went
 silent` info line with the same fields and `from`, so a block too short for
@@ -513,6 +524,37 @@ POST /api/notifications/:id/disposition
 `/health` carries the full supervision state under `supervision`:
 per-agent state (`watching`/`restarting`/`stopped`), restart counts, breaker
 flags, open tool-call counts, watchdog config.
+
+### Turns their own surface reports (the planner)
+
+The planner's turns ([PLAN-ROOM.md](./PLAN-ROOM.md)) are reported to the owner
+by the Plan room: a turn that fails says so in the plan's conversation and the
+owner retries there. Supervision leaves those turns to it
+(`OWNER_SURFACED_ROLES` in `src/supervision/supervisor.ts`):
+
+- It never sends such a turn again: no automatic rate-limit retry, no
+  re-delivery after a restart, and no "turn orphaned" note. A replayed reply
+  would be recorded nowhere, and the owner would then run the turn twice.
+- An in-band failure of one (a rate limit, a usage limit, an error the
+  provider sent back) is settled in place: the turn is closed so it is not
+  read as a hang, the session stays up, and there is no stop and no alert. A
+  `supervision.owner-surfaced-failure` event (`{role, class}`) records it;
+  the runtime's repeated frames for one failure add none, whatever their
+  order. It is a record, not a count of the owner's failed messages: a
+  failure before the runtime starts a turn may share the last failed turn's
+  event, and each attempt of Pi's own automatic retry records one. The Plan
+  room's notice is what the owner sees.
+- A provider policy refusal is the exception: it stops her as it stops any
+  other agent (see "A provider policy refusal ends the attempt (#680)" below),
+  with the same alert, and her refused session is never resumed. Until that
+  session is proven gone and a fresh start passes that section's gates, the
+  owner's next message in the Plan room is answered with "Margo could not
+  start (…)" and stays owed.
+- A hang restarts her session (her turn is not sent again). A fatal failure
+  takes the ordinary path: a known provider wall or a policy refusal stops her
+  with an alert, anything else climbs the restart ladder, and a session that
+  keeps failing still trips the breaker. The wall and breaker alerts that ask
+  Gru to decide also say that a message to her in the Plan room re-arms her.
 
 ## Notifications
 

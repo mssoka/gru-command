@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { WebSocket, type RawData } from 'ws';
+import { barFootprint } from './bar-footprint.js';
 
 /** The mock's token — same env knob the mock itself reads (GRU_MOCK_TOKEN, default 'dev-token'). */
 const MOCK_TOKEN = process.env.GRU_MOCK_TOKEN ?? 'dev-token';
@@ -1584,12 +1585,12 @@ test.describe('phone chrome', () => {
     expect(box!.x + box!.width, `${selector} right edge on screen`).toBeLessThanOrEqual(vw);
   }
 
-  const CHROME_CONTROLS = ['#theme-toggle', '#settings-toggle', '#sound-toggle'];
+  const CHROME_CONTROLS = ['#theme-toggle', '#settings-toggle', '#sound-toggle', '.room-tabs a[data-room="plan"]', '.room-tabs a[data-room="build"]'];
 
   /** Top-anchored overlays must clear the sticky chrome (the command bar)
    * at whatever height it wraps to. The
    * clearance is DERIVED from the measured chrome (--chrome-h, set by
-   * main.ts measureChrome), not a static token, so a wrapped nav at any
+   * watchChromeHeight in ui/chrome-height.ts), not a static token, so a wrapped nav at any
    * width — including 320-383px where it takes three rows — is covered.
    * Returns the measurements so callers can pin further invariants. */
   async function assertOverlaysClearNav(page: Page, label: string): Promise<void> {
@@ -1624,8 +1625,11 @@ test.describe('phone chrome', () => {
     await page.goto('/');
     await expect(page.locator('#pairing-view')).toBeVisible();
     await assertNoHorizontalOverflow(page);
-    // Direct tagline-suppression coverage: the decorative line is phone-off.
-    await expect(page.locator('.command-bar__tagline')).toBeHidden();
+    // No tagline (#693): the PLAN and BUILD tabs take a full-width row of
+    // their own under the brand and the buttons.
+    const bar = await barFootprint(page);
+    expect(bar.tagline, 'no tagline').toBe(false);
+    expect(bar.rows, "the bar's rows").toEqual([['brand', 'buttons'], ['tabs']]);
     for (const selector of CHROME_CONTROLS) {
       await assertReachable(page, selector);
     }
@@ -1702,8 +1706,11 @@ test.describe('phone chrome', () => {
     await page.goto('/');
     await expect(page.locator('#pairing-view')).toBeVisible();
     await assertNoHorizontalOverflow(page);
-    // The tagline only drops under the phone breakpoint.
-    await expect(page.locator('.command-bar__tagline')).toBeVisible();
+    // No tagline (#693): below 720px the PLAN and BUILD tabs take a
+    // full-width row of their own under the brand and the buttons.
+    const bar = await barFootprint(page);
+    expect(bar.tagline, 'no tagline').toBe(false);
+    expect(bar.rows, "the bar's rows").toEqual([['brand', 'buttons'], ['tabs']]);
     for (const selector of CHROME_CONTROLS) {
       await assertReachable(page, selector);
     }

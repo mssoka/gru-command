@@ -51,17 +51,35 @@ function foldable(text: string): boolean {
   return trimmed.split(/\s+/u).length <= 2 && trimmed.length <= 14;
 }
 
-/** Word-level diff (longest common subsequence over words, spaces and
- * punctuation). Deterministic; the concatenated `same`+`removed` text is
- * exactly `before`, and `same`+`added` is exactly `after`. */
-export function wordDiff(before: string, after: string): WordDiff {
-  if (before === after) return { segments: before === '' ? [] : [{ kind: 'same', text: before }], ratio: 0 };
+/** Both texts' tokens, and how many lead and end them alike. */
+function aligned(before: string, after: string): { readonly a: string[]; readonly b: string[]; readonly prefix: number; readonly suffix: number } {
   const a = tokens(before);
   const b = tokens(after);
   let prefix = 0;
   while (prefix < a.length && prefix < b.length && a[prefix] === b[prefix]) prefix += 1;
   let suffix = 0;
   while (suffix < a.length - prefix && suffix < b.length - prefix && a[a.length - 1 - suffix] === b[b.length - 1 - suffix]) suffix += 1;
+  return { a, b, prefix, suffix };
+}
+
+function cells(n: number, m: number): number {
+  return (n + 1) * (m + 1);
+}
+
+/** Whether `wordDiff` aligns these two word by word. Past its bound it
+ * reports everything between their common start and end as replaced. */
+export function wordDiffAligns(before: string, after: string): boolean {
+  if (before === after) return true;
+  const { a, b, prefix, suffix } = aligned(before, after);
+  return cells(a.length - prefix - suffix, b.length - prefix - suffix) <= MAX_DIFF_CELLS;
+}
+
+/** Word-level diff (longest common subsequence over words, spaces and
+ * punctuation). Deterministic; the concatenated `same`+`removed` text is
+ * exactly `before`, and `same`+`added` is exactly `after`. */
+export function wordDiff(before: string, after: string): WordDiff {
+  if (before === after) return { segments: before === '' ? [] : [{ kind: 'same', text: before }], ratio: 0 };
+  const { a, b, prefix, suffix } = aligned(before, after);
   const midA = a.slice(prefix, a.length - suffix);
   const midB = b.slice(prefix, b.length - suffix);
   const raw: { kind: 'same' | 'change'; text: string; removed: string; added: string }[] = [];
@@ -81,7 +99,7 @@ export function wordDiff(before: string, after: string): WordDiff {
   if (prefix > 0) same(a.slice(0, prefix).join(''));
   const n = midA.length;
   const m = midB.length;
-  if ((n + 1) * (m + 1) > MAX_DIFF_CELLS) {
+  if (cells(n, m) > MAX_DIFF_CELLS) {
     change('removed', midA.join(''));
     change('added', midB.join(''));
   } else {

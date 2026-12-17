@@ -14,6 +14,7 @@ import { ownerAttentionFor, requiresTypedDecision } from '../src/notifications/a
 import { onboardingJobId, onboardingKeyOfJob, onboardingRepoKey, onboardingTitle, renderOnboardingBriefing } from '../src/onboarding/briefing.js';
 import { ONBOARDING_CONSENT_FILE, onboardingConsentPath, writeOnboardingConsent } from '../src/onboarding/consent.js';
 import { ONBOARDING_EVENTS } from '../src/onboarding/ledger.js';
+import { NEW_REPO_MARKER } from '../src/plans/new-repo.js';
 import type { OriginManifestProbe } from '../src/onboarding/origin-manifest.js';
 import { createOnboardingServer } from '../src/onboarding/server.js';
 import {
@@ -70,6 +71,7 @@ interface Harness {
   service(opts?: {
     readonly mode?: OnboardingMode;
     readonly managed?: readonly string[];
+    readonly live?: () => readonly string[];
     readonly probe?: (repoPath: string, opts: { readonly signal: AbortSignal }) => Promise<OriginManifestProbe>;
     readonly setInterval?: typeof setInterval;
   }): OnboardingService;
@@ -141,6 +143,7 @@ function harness(): Harness {
           if (h.failAfterJob !== null) throw new Error(h.failAfterJob);
         },
         ...(opts.probe !== undefined ? { probe: opts.probe } : {}),
+        ...(opts.live !== undefined ? { liveRepos: opts.live } : {}),
         ...(opts.setInterval !== undefined ? { setInterval: opts.setInterval } : {}),
         log: (level, msg, fields) => h.logs.push({ level, msg, fields: fields ?? {} }),
       });
@@ -668,6 +671,40 @@ describe('autonomous mode, boot path and briefing (#427)', () => {
     expect(h.events(ONBOARDING_EVENTS.dispatched)).toEqual([expect.objectContaining({ launched_by: 'autonomous' })]);
   });
 
+  it('a repository GC created for a plan is set up by the plan\'s first heist: GC\'s scans propose nothing, the owner can still ask', async () => {
+    const h = harness();
+    const repo = h.repo('pantry-pal');
+    writeFileSync(join(repo.path, '.git', NEW_REPO_MARKER), JSON.stringify({ planId: 'plan-0123456789ab', name: 'pantry-pal' }));
+    const service = await started(h.service({ mode: 'autonomous' }));
+    expect(await service.scan()).toEqual([expect.objectContaining({ repo: 'pantry-pal', action: 'none', origin: 'missing', detail: 'GC created it for a plan, whose first heist sets it up' })]);
+    expect(h.dispatched).toEqual([]);
+    expect(h.rows(ONBOARDING_PROPOSAL_KIND)).toEqual([]);
+    expect((await service.propose('pantry-pal')).action).toBe('dispatched');
+    expect(h.dispatched.map((input) => input.jobId)).toEqual(['onboard-pantry-pal']);
+  });
+
+  it('reads the names GC manages now, one it created while it runs included; and while a plan sets up the repository GC made for it, a propose is refused by name', async () => {
+    const h = harness();
+    h.repo('pantry-pal');
+    const names: string[] = [];
+    const service = await started(h.service({ mode: 'autonomous', managed: [], live: () => names }));
+    expect((await service.scan()).map((scan) => scan.repo)).toEqual([]);
+    const notManaged = await service.propose('pantry-pal').then(() => null, (error: unknown) => error);
+    expect(notManaged).toMatchObject({ code: 'not_managed' });
+    // GC creates it for a plan while it runs: managed at once.
+    names.push('pantry-pal');
+    const plan = h.ledger.createPlan({ name: 'Pantry Pal' }, () => false);
+    h.ledger.recordPlanRepoCreated({ planId: plan.id, approvalId: 'v1-0123456789abcdef', name: 'pantry-pal', host: 'github.com', account: 'mona', url: 'https://github.com/mona/pantry-pal.git', commit: 'a'.repeat(40), backup: null, ci: null });
+    const refused = await service.propose('pantry-pal').then(() => null, (error: unknown) => error);
+    expect(refused).toBeInstanceOf(OnboardingRefusal);
+    expect([(refused as OnboardingRefusal).code, (refused as OnboardingRefusal).message]).toEqual([
+      'plan_setting_up', 'pantry-pal is the repository GC created for the plan Pantry Pal, and its heist "Set up the repository" isn\'t merged yet: GC starts no second set-up beside it.',
+    ]);
+    expect(h.dispatched).toEqual([]);
+    // A repository no plan is setting up is the owner's to ask for.
+    expect(h.ledger.planSettingUp('kitchen')).toBeNull();
+  });
+
   it('start never waits on origin, and stop aborts an in-flight probe: it acts on nothing', async () => {
     const h = harness();
     h.repo('swift-app');
@@ -735,6 +772,9 @@ describe('autonomous mode, boot path and briefing (#427)', () => {
   it('POST /api/onboarding/propose: authed, answers with the scan, and names every refusal', async () => {
     const h = harness();
     h.repo('swift-app');
+    h.repo('pantry-pal');
+    const plan = h.ledger.createPlan({ name: 'Pantry Pal' }, () => false);
+    h.ledger.recordPlanRepoCreated({ planId: plan.id, approvalId: 'v1-0123456789abcdef', name: 'pantry-pal', host: 'github.com', account: 'mona', url: 'https://github.com/mona/pantry-pal.git', commit: 'a'.repeat(40), backup: null, ci: null });
     const service = await started(h.service());
     const token = 'onboarding-route-token';
     const listen = async (target: OnboardingService): Promise<number> => {
@@ -763,6 +803,7 @@ describe('autonomous mode, boot path and briefing (#427)', () => {
     expect((await post('{"repo":"swift-app"}', false)).status).toBe(401);
     expect(await post('{"repo":"swift-app"}')).toEqual({ status: 200, json: expect.objectContaining({ repo: 'swift-app', origin: null, action: 'card-open' }) });
     expect(await post('{"repo":"elsewhere"}')).toEqual({ status: 422, json: expect.objectContaining({ error: 'not_managed' }) });
+    expect(await post('{"repo":"pantry-pal"}')).toEqual({ status: 409, json: expect.objectContaining({ error: 'plan_setting_up', detail: expect.stringContaining('the plan Pantry Pal') }) });
     expect(await post('{"repo":"swift-app","mode":"autonomous"}')).toEqual({ status: 422, json: expect.objectContaining({ error: 'invalid_request' }) });
     expect((await post('not json')).status).toBe(400);
     expect(await post('{"repo":"swift-app"}', true, offPort)).toEqual({ status: 409, json: expect.objectContaining({ error: 'onboarding_off' }) });

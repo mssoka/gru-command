@@ -44,6 +44,9 @@ export class RepoOverviewPanel {
   private readonly deps: RepoOverviewPanelDeps;
   /** Last observable list scroll offset (survives hidden-tab pushes). */
   private lastScrollTop = 0;
+  /** #712: the rows whose merge reason the owner opened; a push keeps it
+   * open (review round 2, L3). */
+  private readonly openMerges = new Set<string>();
 
   constructor(mount: HTMLElement, deps: RepoOverviewPanelDeps) {
     this.mount = mount;
@@ -236,6 +239,24 @@ export class RepoOverviewPanel {
     const context = repoRunContextTitle(row);
     if (context !== null) ciNode.title = context;
     meta.append(ciNode);
+    // #712: GC merges code here by itself, or has stopped doing so.
+    if (row.merge !== undefined && row.merge !== null) {
+      // The reason opens under the label on a tap or a key, so a phone and a
+      // screen reader can read it (a title is hover-only).
+      const merge = document.createElement('details');
+      merge.className = `repo-row__merge repo-row__merge--${row.merge.state}`;
+      merge.dataset.mergeState = row.merge.state;
+      // Open and focus survive the board's rebuilds (review round 2, L3).
+      merge.open = this.openMerges.has(row.key);
+      merge.addEventListener('toggle', () => {
+        if (merge.open) this.openMerges.add(row.key);
+        else this.openMerges.delete(row.key);
+      });
+      const summary = el('summary', 'repo-row__merge-label', row.merge.label);
+      summary.dataset.focusKey = `repo-merge:${row.key}`;
+      merge.append(summary, el('span', 'repo-row__merge-detail', row.merge.detail));
+      meta.append(merge);
+    }
 
     const age = el('span', 'repo-row__age');
     for (const part of repoAgeParts(row)) {

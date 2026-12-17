@@ -157,6 +157,16 @@ export interface RepoOverviewRowView {
   readonly lastAttemptAt: string | null;
   /** Last failed attempt detail (root validation or provider text, bounded); null when clean. */
   readonly error: string | null;
+  /** Whether GC merges code by itself here (#712); absent or null when it
+   * does not, or merges only low-risk pull requests. */
+  readonly merge?: RepoMergeView | null;
+}
+
+/** A repository's automatic merging, as its row shows it (#712). */
+export interface RepoMergeView {
+  readonly state: 'reviewed' | 'stopped';
+  readonly label: string;
+  readonly detail: string;
 }
 
 export interface RepoOverviewView {
@@ -1146,7 +1156,12 @@ export interface ManagedRepoOverviewOptions {
   /** The GitLab (`glab` CLI) port; production always wires it. A GitLab
    * row observed without it fails by name. */
   readonly gitlabApi?: GitLabRepoOverviewApiPort;
-  /** Test seams. Production membership is always `managedRepos`; no
+  /** The managed names now, asked at every refresh: production passes the
+   * running registry (src/repos/registry.ts), so a repository GC adds while
+   * it runs gets its row and its CI watch at the next refresh. Absent:
+   * `managedRepos` as given. */
+  readonly liveRepos?: () => readonly string[];
+  /** Test seams. Production membership is always the managed names; no
    * directory discovery fallback exists. */
   readonly scanRepos?: (workspaceRoot: string) => readonly string[] | Promise<readonly string[]>;
   readonly resolveRepoPath?: (
@@ -1246,7 +1261,7 @@ export class ManagedRepoOverviewTracker {
 
   constructor(opts: ManagedRepoOverviewOptions) {
     this.opts = opts;
-    this.scanRepos = opts.scanRepos ?? (() => opts.managedRepos);
+    this.scanRepos = opts.scanRepos ?? opts.liveRepos ?? (() => opts.managedRepos);
     this.resolveRepoPath = opts.resolveRepoPath ?? resolveManagedRepoPath;
     this.probeRootHealth = opts.probeRootHealth ?? probeRootValidationHealth;
     this.resolveRemote = opts.resolveRemote ?? defaultRemoteResolver;

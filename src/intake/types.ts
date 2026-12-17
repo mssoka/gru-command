@@ -15,7 +15,11 @@ export interface DocumentInput {
 }
 export type IntakeSource =
   | { readonly kind: 'issue'; readonly reference: string; readonly commentIds?: readonly number[] }
-  | { readonly kind: 'spec' | 'bmad'; readonly document: DocumentInput; readonly supporting?: readonly DocumentInput[] };
+  | { readonly kind: 'spec' | 'bmad'; readonly document: DocumentInput; readonly supporting?: readonly DocumentInput[] }
+  /** A plan's agreed Blueprint version (#693 phase 3). Only the build
+   * plan's approval in the Plan room previews one: intake's own routes
+   * refuse it (src/plans/build-handoff.ts). */
+  | { readonly kind: 'plan'; readonly planId: string; readonly revision: number };
 
 export interface IntakeRequest {
   readonly repoPath: string;
@@ -28,7 +32,7 @@ export interface IntakeRequest {
 }
 export interface Snapshot {
   readonly id: string;
-  readonly kind: 'issue' | 'comment' | 'spec' | 'bmad';
+  readonly kind: 'issue' | 'comment' | 'spec' | 'bmad' | 'plan';
   readonly locator: string;
   readonly revision: string;
   readonly sha256: string;

@@ -1,0 +1,199 @@
+/* Research on the page (#693 phase 4; web/src/ui/plan-research.ts), in
+   Challenge's look: one result at a time over the Blueprint, with the
+   deck's stage, card, stamp and fly-off; blue goes to Margo as a note,
+   yellow is the run at work, green says enough to go on, plain says too
+   little, and coral says a trouble or a question that names something
+   private. Tokens only; motion by transform, stilled under reduced motion. */
+
+/* ── In the Blueprint pane's head ── */
+.plan-research__head {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.plan-research__controls { display: contents; }
+
+.plan-research__stop {
+  padding: 5px 12px;
+  font-size: 12px;
+  border-width: 2.5px;
+  border-radius: 10px;
+  box-shadow: none;
+}
+
+.plan-research__chip { white-space: normal; }
+
+/* ── Above the Blueprint ── */
+.plan-research {
+  display: grid;
+  gap: 10px;
+  margin: 0 0 12px;
+  min-width: 0;
+}
+
+.plan-research__ask,
+.plan-research__trouble,
+.plan-research__end,
+.plan-research__unreadable {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  padding: 10px 12px;
+  border: var(--outline-thin);
+  border-radius: var(--radius-md);
+  background: var(--soft);
+  font-size: 14px;
+  line-height: 1.45;
+  animation: plan-research-in 0.34s var(--ease-pop) both;
+}
+
+.plan-research__ask { background: var(--card); }
+.plan-research__ask p,
+.plan-research__trouble p { margin: 0; }
+.plan-research__end { border-left: 8px solid var(--rev); }
+.plan-research__trouble { border-left: 8px solid var(--band-needs-you); }
+.plan-research__trouble--stopped { border-left-color: var(--muted); }
+.plan-research__unreadable { margin: 0; font-size: 13px; color: var(--muted); background: transparent; border: 0; padding: 0; }
+
+/* Drawn again when the plan is read: it does not come in again, so
+   nothing moves under the pointer. */
+.plan-research .plan-research--again { animation: none; }
+
+.plan-research__ask:focus-visible,
+.plan-research__trouble:focus-visible,
+.plan-research__end:focus-visible { outline: 3px solid var(--ink); outline-offset: 2px; }
+
+.plan-research__goes { font-weight: 800; font-size: 15px; }
+
+.plan-research__label { font-size: 12px; font-weight: 700; color: var(--muted); }
+
+.plan-research__input { width: 100%; box-sizing: border-box; font-size: 14px; }
+
+.plan-research__ask > * { min-width: 0; }
+.plan-research__hints { display: grid; gap: 4px; min-width: 0; }
+.plan-research__hint {
+  margin: 0;
+  padding: 6px 9px;
+  border-left: 4px solid var(--alert);
+  background: var(--soft);
+  font-size: 13px;
+  font-weight: 600;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.plan-research__hint--address { border-left-color: var(--work); }
+
+.plan-research__problem { margin: 0; font-size: 13px; font-weight: 700; color: var(--band-needs-you-ink); min-width: 0; overflow-wrap: anywhere; }
+.plan-research__count { margin: 0; font-size: 12px; color: var(--muted); min-width: 0; overflow-wrap: anywhere; }
+.plan-research__fine { color: var(--muted); font-size: 13px; min-width: 0; overflow-wrap: anywhere; }
+.plan-research__goes, .plan-research__label { min-width: 0; overflow-wrap: anywhere; }
+.plan-research__input { min-width: 0; }
+
+.plan-research__acts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.plan-research__acts .pp-btn,
+.plan-research__away {
+  padding: 7px 14px;
+  font-size: 13px;
+  justify-self: start;
+}
+
+.plan-research__keys { font-size: 12px; color: var(--muted); }
+
+/* The stack: smaller than the deck, in the pane. */
+.plan-research__stack { min-height: 0; padding: 4px 2px 26px; }
+.plan-research__stack .plan-deck__card { width: 100%; padding: 16px; gap: 10px; }
+.plan-research__ask,
+.plan-research__card,
+.plan-research__trouble,
+.plan-research__end { scroll-margin-top: calc(var(--chrome-h, 100px) + 12px); }
+
+.plan-research__chips { display: inline-flex; flex-wrap: wrap; gap: 6px; }
+.plan-research__found { font-size: 11px; padding: 2px 10px; white-space: normal; }
+.plan-research__found--enough { background: var(--done); color: var(--on-state); }
+.plan-research__found--little { background: var(--work); color: var(--ink); }
+.plan-research__found--nothing { background: var(--park); color: var(--ink); }
+
+.plan-research__answer { margin: 0; font-size: 18px; }
+.plan-research__answer--long { font-size: 15px; font-weight: 600; line-height: 1.5; }
+
+.plan-research__facts, .plan-research__options {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.plan-research__fact {
+  display: grid;
+  gap: 4px;
+  padding: 8px 10px;
+  border: var(--outline-thin);
+  border-radius: var(--radius-sm, 8px);
+  background: var(--soft);
+}
+.plan-research__says { margin: 0; font-weight: 700; font-size: 14px; }
+.plan-research__quote {
+  margin: 0;
+  padding-left: 8px;
+  border-left: 4px solid var(--alert);
+  font-size: 13.5px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.plan-research__from { margin: 0; font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
+.plan-research__source { color: var(--ink); font-weight: 700; text-decoration: underline; }
+.plan-research__options-head { margin: 4px 0 0; font-size: 11px; color: var(--muted); }
+.plan-research__option { display: grid; gap: 2px; font-size: 13.5px; }
+.plan-research__why { color: var(--muted); }
+.plan-research__queries { margin: 0; font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
+
+.plan-research__room { margin: 0; font-size: 13px; font-weight: 700; }
+.plan-research__send { background: var(--rev); color: var(--on-state); }
+
+.plan-research__stamp--note { background: var(--rev); }
+.plan-research__stamp-line { display: block; }
+.plan-research__stamp-sub { font-size: 13px; letter-spacing: 0.04em; }
+.plan-research__stamp--dropped { background: var(--park); color: var(--ink); border-color: var(--ink); }
+
+.plan-research__status { margin: 0; font-size: 13px; font-weight: 700; color: var(--band-needs-you-ink); }
+
+/* A write under way: its buttons keep the focus, held. */
+.plan-research__head [aria-disabled='true'],
+.plan-research [aria-disabled='true'] { opacity: 0.6; cursor: progress; }
+
+@keyframes plan-research-in {
+  from { transform: translateY(-6px); }
+  to { transform: none; }
+}
+
+/* ── Phone width: every control 44px, the keys left out ── */
+@media (max-width: 560px) {
+  .plan-research__stop,
+  .plan-research__acts .pp-btn,
+  .plan-research__away { min-height: 44px; }
+  .plan-research__acts .pp-btn { flex: 1 1 auto; }
+  .plan-research__keys { display: none; }
+  .plan-research__stack { padding: 4px 0 10px; }
+  .plan-research__answer { font-size: 17px; }
+  .plan-research__answer--long { font-size: 15px; }
+}
+
+/* ── Motion off when the system asks ── */
+@media (prefers-reduced-motion: reduce) {
+  .plan-research__ask,
+  .plan-research__trouble,
+  .plan-research__end,
+  .plan-research__unreadable,
+  .plan-research__card {
+    animation: none !important;
+    transition: none !important;
+  }
+}

@@ -132,6 +132,44 @@ export default defineConfig({
       use: { baseURL: `http://localhost:${PREVIEW_PORT}` },
     },
     {
+      // The PLANS band and FOR YOU's plan row (#693 phase 2): the mock's
+      // scripted planner asks, the mock board pushes on /__pulse; and the
+      // band's build words once heists are handed over (phase 3).
+      name: 'plans-band',
+      testMatch: ['plans-band.spec.ts', 'plans-band-build.spec.ts'],
+      use: { baseURL: `http://localhost:${PREVIEW_PORT}` },
+    },
+    {
+      // The Plan room page (#693): the mock's plan routes and scripted
+      // planner (web/mock/plans.ts) behind the preview's /plan address, and
+      // its flow diagram, "How it works" (phase 2).
+      name: 'plan-room',
+      testMatch: ['plan-room.spec.ts', 'plan-flow.spec.ts', 'plan-conflicts.spec.ts'],
+      use: { baseURL: `http://localhost:${PREVIEW_PORT}` },
+    },
+    {
+      // The Blueprint page (#693 phase 2): keep, change, stars and Compare
+      // against the mock's plan routes; the owner's notes and Challenge
+      // (phase 4), and Margo's pictures (phase 5).
+      name: 'plan-blueprint',
+      testMatch: ['plan-blueprint.spec.ts', 'plan-notes.spec.ts', 'plan-challenge.spec.ts', 'plan-research.spec.ts', 'plan-pictures.spec.ts'],
+      use: { baseURL: `http://localhost:${PREVIEW_PORT}` },
+    },
+    {
+      // The build plan's waves (#693 phase 3): Approve, ticks, refusals and
+      // what each heist is now, against the mock's build routes.
+      name: 'plan-waves',
+      testMatch: 'plan-waves.spec.ts',
+      use: { baseURL: `http://localhost:${PREVIEW_PORT}` },
+    },
+    {
+      // A plan without a repository (#693 phase 3): Approve creates it,
+      // against the mock's new-repository mode.
+      name: 'plan-new-repo',
+      testMatch: 'plan-new-repo.spec.ts',
+      use: { baseURL: `http://localhost:${PREVIEW_PORT}` },
+    },
+    {
       name: 'intake',
       testMatch: 'intake.spec.ts',
       use: { baseURL: `http://localhost:${REAL_PORT}` },

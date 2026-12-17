@@ -120,6 +120,12 @@ export interface IsolatedReviewPolicy {
    * capability check reads the honored declaration, not the request.
    */
   readonly nativeTools?: readonly NativeAgentTool[];
+  /**
+   * Claude Code's own web search (WebSearch) for a Research reader: a
+   * declared capability, never a hint. Pi has no web search and refuses a
+   * policy that asks for it, loud. Omitted = no web search.
+   */
+  readonly webSearch?: boolean;
 }
 
 /**

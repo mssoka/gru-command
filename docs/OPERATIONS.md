@@ -122,16 +122,23 @@ restarts at once, without the drain wait, as `gru update` from a terminal
 does. Turns still running are cut, and boot recovery resumes them. The
 deploy reading shows each step, and the page reloads into the new board
 when the relaunched service reports the update done. A refusal (a dirty
-deploy clone, a failed build) shows its reason there, and the old build
-keeps serving. A self-roll cannot rewrite the service unit, so an update
+deploy clone, a failed build) shows its reason there (on a phone the
+reason wraps and the button stays in view), and the old build keeps
+serving. A click counts only once the button has held still for 600ms:
+a double-click on "details" beside it, which moves it under the pointer,
+presses nothing; Enter on the focused button counts at once. A self-roll cannot rewrite the service unit, so an update
 whose commits change `install/launchd` or `install/systemd` is refused
 before anything is pulled, with a note to run `gru update` in a terminal.
-That refusal applies to `gru roll` and `POST /api/roll` too.
+That refusal applies to `gru roll`, `POST /api/roll` and a `gru update` run
+inside the service (by a minion, say) too.
 
 Every update path ends by starting the new build, and that start is when
 new shipped defaults reach an existing `config.toml`: only settings you
 never changed, with the previous file kept beside it, and the board lists
-what changed. Updating never rewrites the rest of the file. See
+what changed. New settings the file does not have yet are added as
+comments, which change nothing
+([CONFIG.md](./CONFIG.md#new-settings-for-existing-installs)). Updating
+never rewrites the rest of the file. See
 [CONFIG.md](./CONFIG.md#new-defaults-for-existing-installs).
 
 That start is also when an update migrates the ledger, and a build refuses a
@@ -158,6 +165,19 @@ launchctl list | grep gru-command          # status (or: gru status)
 launchctl kickstart -k gui/$(id -u)/com.gru-command.service   # restart now (or: gru restart --now)
 tail -f ~/.gru-command/logs/service.log    # the structured stream (or: gru logs -f)
 ```
+
+The unit runs the service as launchd's `Interactive` class, the way apps and
+terminals run (#705). launchd's `Standard` class, which the unit used before,
+is throttled by macOS. What it costs: builds and tests that minions run now
+compete with your apps as equals, as they would when started from a
+terminal. The boot log line `service process class` names the class the
+running service has; an install made before #705 gets the new unit from
+`gru update` run in a terminal once (the board's Update Now, `gru roll` and
+a `gru update` run inside the service refuse an update that changes the
+unit). Near an empty battery every program on the Mac slows down, and the
+service can still freeze for a while: plugging in the charger is the only
+sure remedy. See
+[EVENT-LOOP-STALLS.md](./EVENT-LOOP-STALLS.md#705-what-the-process-waits-for).
 
 Linux (systemd user unit):
 

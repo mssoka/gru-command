@@ -147,9 +147,10 @@ body {
 /* App shell                                                           */
 /* ------------------------------------------------------------------ */
 
-/* ── Global command bar (cockpit rework 2026-10-17): logo badge, the
-   RADAR/ROUND pills, the health pill, then chime/bell/theme/settings. The
-   only sticky chrome above the board; it wraps instead of clipping. ── */
+/* ── Global command bar (cockpit rework 2026-10-17): logo badge and
+   title, the PLAN and BUILD tabs (#693), the RADAR/ROUND pills, the health
+   pill, then chime/bell/theme/settings. The only sticky chrome above the
+   board; it wraps instead of clipping. ── */
 
 .command-bar {
   display: flex;
@@ -165,7 +166,8 @@ body {
   z-index: 30;
 }
 
-/* The brand never shrinks: the health pill is the one that gives way. */
+/* The brand never shrinks: the health pill is the one that gives way.
+   It is the logo and the title, the title centred on the logo. */
 .command-bar__brand {
   flex: none;
   display: flex;
@@ -188,13 +190,6 @@ body {
   box-shadow: var(--shadow-btn-pressed);
 }
 
-.command-bar__names {
-  display: grid;
-  gap: 1px;
-  line-height: 1.1;
-  min-width: 0;
-}
-
 .command-bar__title {
   font-size: 17px;
   font-weight: 800;
@@ -202,21 +197,118 @@ body {
   white-space: nowrap;
 }
 
-.command-bar__tagline {
-  font-size: 9px;
-  font-weight: 800;
-  letter-spacing: 0.2em;
-  text-transform: uppercase;
-  color: var(--faint);
-  white-space: nowrap;
+/* The rooms (#693): PLAN and BUILD, two big tabs of their own right after
+   the brand, the main choice on the page. Only the brand comes before
+   them, and they hold to the top of row 1 (a row made taller by a health
+   pill that wraps its chips never moves them down on one page only), so
+   they are in the same place at the same size on both pages and nothing
+   moves when the owner switches. Each is a plain link to its own address.
+   The current one is filled minion yellow and pressed in (no shadow, sunk
+   by an inner one); the other is raised like a button, lifts under the
+   pointer and presses in on a click. They never shrink: the health pill,
+   then the pills, give way first. Two equal columns: each tab as wide as
+   the wider name. */
+.room-tabs {
+  flex: none;
+  align-self: flex-start;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
 }
 
-/* RADAR + ROUND: two mono pills. RADAR's dot is the connection dot. */
+.room-tabs__tab {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  height: 44px;
+  padding: 0 18px;
+  border: var(--outline);
+  border-radius: var(--radius-sm);
+  background: var(--card);
+  color: var(--ink);
+  box-shadow: var(--shadow-btn);
+  font-size: 16px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  line-height: 1;
+  text-decoration: none;
+  white-space: nowrap;
+  transition: transform 0.12s var(--ease-pop);
+}
+
+.room-tabs__icon {
+  font-size: 19px;
+  letter-spacing: 0;
+}
+
+.room-tabs__tab:not([aria-current='page']):hover {
+  background: var(--soft);
+  transform: translate(-1px, -1px);
+}
+
+.room-tabs__tab:not([aria-current='page']):active {
+  transform: translate(2px, 2px);
+  box-shadow: var(--shadow-btn-pressed);
+}
+
+.room-tabs__tab[aria-current='page'] {
+  background: var(--work);
+  color: var(--on-state);
+  box-shadow: inset 2px 3px 0 rgba(34, 48, 74, 0.28);
+  cursor: default;
+}
+
+.room-tabs__tab:focus-visible {
+  outline: 3px solid var(--ink);
+  outline-offset: 2px;
+}
+
+/* Motion is the transform alone, and none under reduced motion: the fill
+   and the shadow still answer the pointer. */
+@media (prefers-reduced-motion: reduce) {
+  .room-tabs__tab { transition: none; }
+  .room-tabs__tab:not([aria-current='page']):hover,
+  .room-tabs__tab:not([aria-current='page']):active { transform: none; }
+}
+
+/* Forced colours (Windows High Contrast) draw both tabs alike: the current
+   one takes the system's selected colours, as a selected item does. */
+@media (forced-colors: active) {
+  .room-tabs__tab[aria-current='page'] {
+    forced-color-adjust: none;
+    background: Highlight;
+    color: HighlightText;
+    border-color: Highlight;
+  }
+
+  /* Its own colours are kept, so its focus ring is set here too: ink on
+     a high-contrast black would not show. */
+  .room-tabs__tab[aria-current='page']:focus-visible {
+    outline-color: Highlight;
+  }
+}
+
+/* RADAR + ROUND: two mono pills. RADAR's dot is the connection dot.
+   They take what row 1 leaves once the brand, the tabs, the health pill
+   and the buttons have their room (#693), each only while it fits whole:
+   ROUND steps aside first, then RADAR. The bar's fit decision says which
+   show (ui/health-row.ts, data-ticker); while the board socket is lost
+   RADAR always shows and ROUND never does. */
 .command-bar__ticker {
   flex: none;
   display: flex;
   align-items: center;
   gap: 8px;
+}
+
+.command-bar[data-ticker='radar'] #command-round,
+.command-bar__ticker[data-board-lost='true'] #command-round {
+  display: none;
+}
+
+.command-bar[data-ticker='none'] .command-bar__ticker:not([data-board-lost='true']) {
+  display: none;
 }
 
 .command-pill {
@@ -269,15 +361,16 @@ body {
 .command-pill--round-live { background: var(--perkins); color: var(--on-state); }
 .command-pill--round-pending { background: var(--soft); color: var(--ink); }
 
-/* The health pill: the system checks in one line, problems first. The
-   parts ellipsize inside the pill; the title keeps every check whole. */
-/* Line breaking sees only the pill's floor (260px), so the bar stays one
-   row while the pill fits and wraps it — never overflows — when it does
-   not (a narrow pane or page zoom, which media queries cannot see); the
-   pill then grows up to its content and its checks ellipsize. */
+/* The health pill: the system checks, problems first. Where it sits is
+   decided by fit (ui/health-row.ts, #693): on row 1 when it reads there
+   in full — on one line, or on two with the checks under the summary —
+   else on a row of its own. On row 1 it is as wide as what it shows and
+   comes right after RADAR and ROUND, so a check growing ("deploy 9 → 10
+   behind") moves nothing before it; the free room is before the buttons.
+   A bar narrower than the decision expected (page zoom between two
+   measures) shrinks it to its floor, then wraps it, never overflows. */
 .command-health {
-  margin-left: auto;
-  flex: 1 1 0;
+  flex: 0 1 auto;
   min-width: min(100%, 260px);
   max-width: max-content;
   display: flex;
@@ -307,10 +400,16 @@ body {
   flex: none;
 }
 
-/* Before the first snapshot the pill is hidden: the buttons still sit at
-   the bar's right edge. */
-.command-health[hidden] + .board-sound {
+/* The buttons sit at the bar's right edge whatever is beside them: before
+   the first snapshot, and while a lost RADAR sizes the ticker to itself. */
+.command-bar > .board-sound {
   margin-left: auto;
+}
+
+.command-bar[data-health-row='own'] > .command-health {
+  order: 3;
+  flex: 1 1 100%;
+  max-width: none;
 }
 
 .command-health__dot {
@@ -351,9 +450,10 @@ body {
   font-size: 10px;
 }
 
-/* The checks fill the room left on the pill's first line and ellipsize;
-   their small floor keeps line breaking from pushing them to a line of
-   their own. A pill too narrow for its chips wraps them under it. */
+/* The checks fill the room left on the pill's line and ellipsize only
+   where nothing else can give (a pill on a row of its own narrower than
+   them); their small floor keeps line breaking from pushing them to a
+   line of their own. A pill too narrow for its chips wraps them under it. */
 .command-health__parts {
   flex: 1 1 0;
   min-width: 48px;
@@ -363,6 +463,46 @@ body {
   font-size: 12px;
   font-weight: 700;
   color: var(--muted);
+}
+
+/* Two lines, where one would cut the checks off (decided by fit, #693):
+   the summary, its controls and the chips on the first line, the checks
+   in full on a line of their own under them. The lines tighten so the
+   pill is 48px tall, 4px over the tabs; on row 1 the pill is as wide as
+   its longer line. A phone keeps its own wrapping pill (below). */
+@media (min-width: 641px) {
+  .command-bar[data-health-lines='2'] .command-health {
+    row-gap: 2px;
+    padding-block: 2px;
+  }
+
+  .command-bar[data-health-row='shared'][data-health-lines='2'] .command-health {
+    flex-basis: var(--health-two-lines, auto);
+  }
+
+  /* On a row of its own narrower than the checks' line, they wrap. */
+  .command-bar[data-health-lines='2'] .command-health__parts {
+    order: 1;
+    flex: 1 1 100%;
+    line-height: 14px;
+    white-space: normal;
+  }
+
+  .command-bar[data-health-lines='2'] .command-health__flag {
+    padding-block: 0;
+    line-height: 10px;
+    vertical-align: middle;
+  }
+
+  .command-bar[data-health-lines='2'] .command-health__update {
+    padding-block: 0;
+    line-height: 1.1;
+  }
+
+  .command-bar[data-health-lines='2'] .command-health .board-decisions,
+  .command-bar[data-health-lines='2'] .command-health .board-wakes {
+    padding-block: 0;
+  }
 }
 
 /* One calm line (owner pick 2026-11-20): readings that need no look fold
@@ -392,6 +532,24 @@ body {
 
 .command-health__more:hover {
   color: var(--ink);
+}
+
+/* One width open or closed: the label and a hidden copy of the longer one
+   share one cell, so opening or closing details never moves Update Now
+   beside it (#714). */
+.command-health__more {
+  display: inline-grid;
+  justify-items: start;
+}
+
+.command-health__more > .command-health__more-label,
+.command-health__more::after {
+  grid-area: 1 / 1;
+}
+
+.command-health__more::after {
+  content: 'hide details';
+  visibility: hidden;
 }
 
 .command-health__more:focus-visible {
@@ -488,37 +646,43 @@ body {
   color: var(--ink);
 }
 
-/* Below the cockpit width the health pill takes its own full-width row
-   under the brand, pills and buttons. */
+/* Where row 1 runs out, the rest of the bar gives way before the PLAN
+   and BUILD tabs do (#693): ROUND steps aside, then RADAR, then the
+   health pill takes a row of its own (ui/health-row.ts), and only then do
+   the tabs take theirs. */
+
+/* Tighter gaps keep the brand, the tabs, the pills and the buttons on one
+   row down to tablet width. */
 @media (max-width: 1099px) {
-  /* Tighter gaps keep the brand, the pills and the buttons on one row
-     down to tablet width. */
   .command-bar { column-gap: 8px; }
-  .command-bar > .board-sound { margin-left: auto; }
-  .command-health { order: 2; margin-left: 0; flex: 1 1 100%; max-width: none; }
 }
 
-/* Below 800px the brand, both pills and the buttons need more row than
-   there is (about 735px), so ROUND steps aside — the REVIEWS card names
-   the top round in its aside. Brand, RADAR and the buttons then share row
-   1 down to 641px with room to spare, and the health pill keeps its own
-   full row. */
-@media (max-width: 799px) {
-  .command-bar__ticker #command-round { display: none; }
+/* Below 880px a lost RADAR cannot share row 1 with the brand, the tabs and
+   the buttons: it returns on a row of its own under them, in its warning
+   or alert colour (nothing else on a small screen says so). A full row
+   whatever the width: on a wide phone RADAR would otherwise fit after the
+   gear and drag the buttons off the edge. While the board is live it
+   steps aside here. */
+@media (max-width: 879px) {
+  .command-bar__ticker,
+  .command-bar__ticker[data-board-lost='true'] { order: 2; flex: 1 1 100%; }
+  .command-bar__ticker:not([data-board-lost='true']) { display: none; }
+}
+
+/* Below 720px the brand, the tabs and the buttons cannot share a row: the
+   tabs take a full-width row of their own under the brand and the buttons,
+   half each, and the health pill always has its own row. */
+@media (max-width: 719px) {
+  .room-tabs { order: 1; flex: 1 1 100%; }
+  .command-health { order: 3; flex: 1 1 100%; max-width: none; }
 }
 
 /* Phone (the approved mock's rule): the bar stays one sticky row of brand
-   and buttons above the health pill. RADAR steps aside too (ROUND already
-   has) unless the board socket is lost — then it returns after the buttons, on
-   a row of its own, in its warning or alert colour (nothing else on a
-   phone says so). The calm checks give way to the summary, the checks
-   that need a look keep a wrapping line of their own, and the Jev and
-   wake chips wrap inside the pill. */
+   and buttons, the tabs' row and the health pill (RADAR between them while
+   the board socket is lost). The calm checks give way to the summary, the
+   checks that need a look keep a wrapping line of their own, and the Jev
+   and wake chips wrap inside the pill. */
 @media (max-width: 640px) {
-  /* A full row of its own whatever the width: on a wide phone RADAR would
-     otherwise fit after the gear and drag the buttons off the edge. */
-  .command-bar__ticker { order: 1; flex: 1 1 100%; }
-  .command-bar__ticker:not([data-board-lost='true']) { display: none; }
   .command-health { flex: 1 1 auto; flex-wrap: wrap; row-gap: 4px; border-radius: var(--radius-md); }
   .command-health__parts { order: 1; flex: 1 1 100%; white-space: normal; }
   .command-health:not([data-state='attention']) .command-health__parts,
@@ -528,6 +692,10 @@ body {
   .command-health__more { display: none; }
   .command-health .board-decisions,
   .command-health .board-wakes { white-space: normal; }
+  /* A long update-failure reason wraps inside the pill: the slot gives way
+     and the reason with it, and Update Now stays in view (#714). */
+  .command-health__update-slot { flex-shrink: 1; min-width: 0; }
+  .command-health__update-status { min-width: 0; }
 }
 
 .conn-dot {
@@ -852,7 +1020,7 @@ body {
    label; larger counts grow honestly and wrap — never clip). The For-you
    pending count keeps its four-digit floor. */
 #board-kpis .cockpit-fact__num,
-#command-health .num,
+.command-health .num,
 #board-owner .num {
   font-variant-numeric: tabular-nums;
   display: inline-block;
@@ -862,7 +1030,7 @@ body {
 /* The +1px absorbs the mono digits' sub-pixel overshoot of 2ch (up to
    1/64px), so 9 and 10 sit in ONE box; 100 still grows honestly. */
 #board-kpis .cockpit-fact__num,
-#command-health .num { min-width: calc(2ch + 1px); }
+.command-health .num { min-width: calc(2ch + 1px); }
 #board-owner .num { min-width: calc(4ch + 1em); }
 
 /* The wake chip's count and ages (inside the health pill). */
@@ -2140,6 +2308,20 @@ body {
   gap: 16px;
 }
 
+/* The address asked for a heist the board does not hold: said in words. */
+.board-jobs__missing {
+  margin: 0;
+  padding: 10px 14px;
+  border: var(--outline-thin);
+  border-left: 8px solid var(--band-needs-you);
+  border-radius: var(--radius-md);
+  background: var(--card);
+  font-size: 13.5px;
+  font-weight: 700;
+}
+.board-jobs__missing:focus { outline: none; }
+.board-jobs__missing:focus-visible { outline: 3px solid var(--ink); outline-offset: 2px; }
+
 /* v4 attention bands, v6 cockpit: priority first. Band headers are
    STICKY separators with counts; each band carries ONE accent (the
    label pill only — rows stay calm until they fail). Cockpit rework: a
@@ -2607,6 +2789,19 @@ body {
   padding: 0 14px;
 }
 
+/* The plan a ready heist belongs to (#693 phase 3), as its job row names
+   it: a link to the plan, above the facts. */
+.board-owner__plan {
+  justify-self: start;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  font-weight: 800;
+  color: var(--ink);
+}
+
 /* The evidence line under the plain facts: mixed case at reading size
    (the band's uppercase label treatment made a long line hard to read),
    and its own grid cell — never the base row's named `meta` area. */
@@ -2785,6 +2980,326 @@ body {
   .board-owner__nolink {
     justify-self: start;
   }
+
+  .board-owner__plan-open { min-height: 44px; }
+}
+
+/* ── A plan's waiting cards on FOR YOU (#693 phase 2) ─────────────────
+ * One card per plan, never one per question, in look A: a coral strip (a
+ * question only the owner can answer) with how many wait, then what
+ * waiting means and "Open the deck". The body wraps, so the button drops
+ * under the words on a narrow surface. */
+.board-owner__row--plan {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-areas: none;
+  gap: 0;
+  margin: 6px 0;
+  padding: 0;
+  overflow: hidden;
+  border: var(--outline-thin);
+  border-radius: var(--radius-md);
+  background: var(--soft);
+  color: var(--ink);
+}
+
+.board-owner__row--plan:last-child {
+  border-bottom: var(--outline-thin);
+}
+
+.board-owner__plan-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  min-width: 0;
+  padding: 10px 14px;
+  background: var(--alert);
+  color: var(--on-state);
+}
+
+/* A build plan ready to approve (#693 phase 3): green, one step from the
+ * owner, as a pull request ready to merge is (owner ruling: green for one
+ * step from the owner, coral for a question, yellow for "Gru is on it").
+ * Its ink is the same dark state ink. */
+.board-owner__row--plan-build .board-owner__plan-strip {
+  background: var(--done);
+}
+
+/* Neutral chip on the strip, as on every look-A strip. */
+.board-owner__plan-strip .board-owner__plan-kind {
+  flex: 0 1 auto;
+  background: var(--paper);
+  color: var(--ink);
+}
+
+.board-owner__plan-headline {
+  flex: 1 1 240px;
+  min-width: 0;
+  margin: 0;
+  font-size: 16px;
+  font-weight: 800;
+  line-height: 1.3;
+  letter-spacing: 0;
+  color: var(--on-state);
+  overflow-wrap: anywhere;
+}
+
+.board-owner__plan-when {
+  flex: 0 1 auto;
+  color: var(--on-state);
+}
+
+.board-owner__plan-body {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 16px;
+  padding: 12px 14px;
+}
+
+.board-owner__plan-consequence {
+  flex: 1 1 260px;
+  max-width: 68ch;
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--ink);
+}
+
+.board-owner__plan-open {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  padding: 8px 16px;
+  font-size: 13px;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.board-owner__plan-open:focus-visible {
+  outline: 3px solid var(--work);
+  outline-offset: 2px;
+}
+
+/* ── PLANS (#693 phase 2): the band after FOR YOU. One calm row per plan —
+ * its name (the whole row opens it in the Plan room) and its three stages:
+ * those passed ticked green, its own coloured (Shape and Build plan yellow,
+ * Decide coral with the cards that wait), the rest dashed. ───────────── */
+.board-band--plans {
+  --band-accent: var(--rev);
+}
+
+.board-plans__rows {
+  display: grid;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border-top: 1.5px solid var(--line);
+}
+
+.board-plan {
+  position: relative;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 14px;
+  padding: 10px 6px;
+  border-bottom: 1px solid color-mix(in srgb, var(--line) 22%, transparent);
+}
+
+.board-plan:last-child {
+  border-bottom: 0;
+}
+
+.board-plan:hover {
+  background: var(--soft);
+}
+
+.board-plan__name {
+  flex: 1 1 160px;
+  min-width: 0;
+  font-size: 14px;
+  font-weight: 800;
+  color: var(--ink);
+  text-decoration: none;
+  overflow-wrap: anywhere;
+}
+
+/* The name's link covers its row, so the row opens the plan; the focus
+   ring goes round the whole row. */
+.board-plan__name::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+}
+
+.board-plan__name:focus-visible {
+  outline: none;
+}
+
+.board-plan:has(.board-plan__name:focus-visible) {
+  outline: 3px solid var(--work);
+  outline-offset: -3px;
+  border-radius: var(--radius-sm);
+}
+
+.board-plan__stages {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+/* A wide board column lines each stage up under the same stage of the
+   other plans; a narrow one wraps the stages under the name. */
+@container board-main (min-width: 560px) {
+  .board-plans__rows {
+    grid-template-columns: minmax(0, 1fr) repeat(3, max-content);
+    column-gap: 6px;
+  }
+
+  .board-plan {
+    display: grid;
+    grid-column: 1 / -1;
+    grid-template-columns: subgrid;
+  }
+
+  .board-plan__name {
+    padding-right: 8px;
+  }
+
+  .board-plan__stages {
+    display: grid;
+    grid-column: 2 / -1;
+    grid-template-columns: subgrid;
+  }
+
+  .board-plan__stage {
+    justify-content: center;
+  }
+}
+
+/* The chip's tone is the strip's (planStepTable): green passed, yellow in
+   motion, coral a question for the owner, dashed nothing yet. */
+.board-plan__stage[data-tone='done'] {
+  background: var(--done);
+  color: var(--on-state);
+}
+
+.board-plan__stage[data-tone='work'] {
+  background: var(--work);
+  color: var(--on-state);
+}
+
+.board-plan__stage[data-tone='alert'] {
+  background: var(--alert);
+  color: var(--on-state);
+}
+
+.board-plan__stage[data-tone='quiet'] {
+  background: var(--soft);
+  color: var(--ink);
+}
+
+.board-plan__stage[data-tone='dash'] {
+  border-style: dashed;
+  background: transparent;
+  color: var(--muted);
+}
+
+/* Under the name, on a line of their own (#693 phase 3): "1 ready for you
+   to merge" in green, the colour of a pull request one step from the
+   owner, and "1 stopped, 2 held" in coral beside it. */
+.board-plan__notes {
+  grid-column: 1;
+  flex-basis: 100%;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  justify-self: start;
+}
+
+.board-plan__ready {
+  max-width: max-content;
+  background: var(--done);
+  color: var(--on-state);
+}
+
+.board-plan__stopped {
+  max-width: max-content;
+  background: var(--alert);
+  color: var(--on-state);
+}
+
+/* A name stored with nothing visible is drawn as words, set apart. */
+.board-plan__name--unnamed {
+  font-style: italic;
+  color: var(--muted);
+}
+
+/* Words for a screen reader only: "drafting", "4 for you". */
+.board-plan__sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.board-plans__foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+  padding-top: 10px;
+}
+
+.board-plans__all {
+  display: inline-flex;
+  align-items: center;
+  padding: 6px 14px;
+  border: var(--outline-thin);
+  border-radius: 999px;
+  background: var(--card);
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 800;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.board-plans__all:hover {
+  background: var(--soft);
+}
+
+.board-plans__all:focus-visible {
+  outline: 3px solid var(--work);
+  outline-offset: 2px;
+}
+
+.board-plans__more {
+  color: var(--muted);
+}
+
+/* The plans could not be read: dashed, never a calm "no plans". */
+.board-plans__unreadable {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin-top: 2px;
+  padding: 10px 12px;
+  border: 2.5px dashed var(--line);
+  border-radius: var(--radius-md);
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 700;
 }
 
 /* ── Book of Lessons proposal (owner redesign 2026-11-26) ──────────────
@@ -3769,6 +4284,20 @@ body {
   font-weight: 800;
 }
 
+/* A plan's heist names its plan right after the repository tag (#693
+   phase 3): the same small weight, a link to the Plan room, cut short
+   rather than pushing the line wider. */
+.board-job__plan {
+  min-width: 0;
+  max-width: 28ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+  font-weight: 800;
+  color: var(--ink);
+}
+
 /* The branch is evidence, not the headline: last on the line, small and
    in the code font (visual order only — the DOM order is unchanged). */
 .board-job__branch {
@@ -4545,6 +5074,40 @@ a.repo-row__name:hover {
 .repo-row__age {
   white-space: normal;
   min-width: 0;
+}
+
+/* #712: GC merges code here by itself (Perkins purple), or has stopped
+   (the alert colour). The label is the whole message; the title adds the
+   owner words. */
+.repo-row__merge {
+  justify-self: start;
+  font-size: 11px;
+  font-weight: 800;
+  padding: 1px 8px;
+  border-radius: 999px;
+  border: 2px solid var(--line);
+  color: var(--on-state);
+  background: var(--perkins);
+  overflow-wrap: anywhere;
+}
+
+.repo-row__merge--stopped {
+  background: var(--alert);
+}
+
+.repo-row__merge[open] {
+  border-radius: 10px;
+}
+
+.repo-row__merge-label {
+  cursor: pointer;
+}
+
+.repo-row__merge-detail {
+  display: block;
+  margin-top: 2px;
+  font-weight: 700;
+  line-height: 1.3;
 }
 
 .repo-row__note {
@@ -5561,6 +6124,53 @@ a.repo-row__name:hover {
   cursor: default;
 }
 
+/* #712: why GC left a ready pull request to wait, on its FOR YOU row. */
+.board-owner__auto-merge-note {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+/* #712: Undo on a merge GC made, and what it says before and after. */
+.board-notification__undo {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.board-notification__undo-button {
+  font-size: 12px;
+  font-weight: 800;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 2px solid var(--ink);
+  background: var(--card);
+  color: var(--ink);
+  cursor: pointer;
+  white-space: normal;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.board-notification__undo-button:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.board-notification__undo-note {
+  font-size: 12px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.board-notification__undo-note a {
+  color: var(--ink);
+  font-weight: 700;
+}
+
 .board-agent__supervision {
   font-size: 11px;
 }
@@ -5750,11 +6360,11 @@ a.repo-row__name:hover {
 /* Phone chrome (≤560px + ≤640px icon compaction)                     */
 /*                                                                     */
 /* On a phone the sticky bar is the brand and the four buttons on row  */
-/* 1 with the health pill under it (RADAR between them while the board */
-/* socket is lost): the decorative tagline drops, the                  */
-/* title shrinks and the icon controls compact (≤640px) so all four    */
-/* buttons share the brand's row down to 360px. flex-wrap is           */
-/* insurance: the bar grows rows instead of pushing sideways. It is    */
+/* 1, the PLAN and BUILD tabs on a full-width row of their own, and    */
+/* the health pill under them (RADAR between while the board socket   */
+/* is lost): the title shrinks and the icon controls compact (≤640px)  */
+/* so all four buttons share the brand's row down to 360px. flex-wrap  */
+/* is insurance: the bar grows rows instead of pushing sideways. It is */
 /* layout, not a CSS overflow guarantee — the e2e is the guarantee     */
 /* (scrollWidth <= clientWidth on chat + board at 390px and 561px, and */
 /* the cockpit phone-row test at 360px).                               */
@@ -5773,13 +6383,6 @@ a.repo-row__name:hover {
   .command-bar__title {
     font-size: 15px;
   }
-
-  /* The tagline is decorative; dropping it buys row 1 the control room.
-     Scoped to the tagline itself — other .lbl uses must keep rendering. */
-  .command-bar__tagline {
-    display: none;
-  }
-
 }
 
 /* ≤640px: command-bar icon controls compact so the brand and all four

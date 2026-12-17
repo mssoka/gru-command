@@ -259,19 +259,21 @@ owns the numbers; CSS mirrors them):
   a dimmed board (scrim).
 - **< 900px — single column:** board-first (SPEC ruling 11) with the
   rail stacked below; the FAB opens the bottom-sheet chat. The command bar
-  wraps: the health pill sits on its own row. Below 800px ROUND steps
-  aside; on a phone (≤ 640px) RADAR does too unless the board socket is lost (stale,
-  reconnecting or offline, until it reopens) — then it returns after the
-  buttons, on a row of its own, in its warning or alert colour; the
-  compact buttons always share the brand's row, so the bar stays sticky:
-  the brand row, then the health pill with its chips and any checks that
-  need a look.
+  wraps: the health pill sits on its own row (on two lines where one would
+  cut its checks off). RADAR and ROUND show only where row 1 has room for
+  them whole, and below 880px RADAR steps aside unless the board socket is
+  lost (stale, reconnecting or offline, until it reopens) — then it returns
+  under the tabs, on a row of its own, in its warning or alert colour.
+  Below 720px the PLAN and BUILD tabs take a full-width row of their own,
+  half each; the compact buttons always share the brand's row, so the bar
+  stays sticky: the brand row, the tabs, then the health pill with its
+  chips and any checks that need a look.
 
 The **global command bar** (cockpit rework, owner-approved 2026-10-17) is
 the only sticky chrome above the board column, at every width (inside the
 column, the section shortcut strip and the band heads pin under it): the
-logo badge + `ONE GRU · ONE
-WINDOW`, two mono pills — **RADAR** (the board socket's state; its dot is
+logo badge with the title, the **PLAN** and **BUILD** tabs
+(see [the Plan room page](#the-plan-room-page)), two mono pills — **RADAR** (the board socket's state; its dot is
 the connection dot) and **ROUND** (the top live/pending review round,
 dashed `NO ROUND` when none) — the **health pill**, then the owner-chime
 speaker, the notification bell, theme and settings. RADAR follows the
@@ -279,12 +281,49 @@ board socket only; the chat socket's state is the chat pane's ONLINE
 badge. No Chat/Board lens toggle (v6.1): chat is always docked on desktop
 and the FAB owns mobile chat. The bar wraps by fit rather than at a fixed
 width (so page zoom and a narrow pane wrap it too, never overflow it), and
-its measured height feeds the sticky offsets whenever it changes. Below
-1100px the health pill takes its own row; below 800px, where the brand,
-both pills and the buttons cannot share a row, ROUND steps aside (the
-REVIEWS card names the top round), so the brand, RADAR and the buttons
-keep row 1. RADAR and ROUND hold one width whatever they read, so a
-reconnect or a round going live never reflows the bar.
+its measured height feeds the sticky offsets whenever it changes. On a
+desktop it is one row wherever the health pill reads in full on it (#693,
+owner 2026-12-16: a row of board on a laptop is worth more than the two
+pills). RADAR and ROUND take only the room left once the brand, the tabs,
+the health pill and the buttons have theirs, each only while it fits
+whole, so ROUND steps aside first (the REVIEWS card names the top round),
+then RADAR. The health pill sits on row 1 on one line where that line
+fits; where it would not, on two (the summary, its controls and the chips,
+then the checks in full under them, 48px tall, so the row is 67px); and
+only where even two lines would not fit does it take a row of its own,
+under the brand, the tabs, the pills and the buttons. On row 1 the pill
+comes right after RADAR and ROUND, as wide as what it shows, and the free
+room sits before the buttons, so a check growing (`deploy 9 behind` to
+`deploy 10 behind`) moves nothing before it. Media queries cannot see the
+pill's content, so `web/src/ui/health-row.ts` measures the pieces and
+decides where the pill goes and which of RADAR and ROUND show, on every
+resize, every change to the pill or the board socket, and once the fonts
+load. A count changing never changes the bar's height (#714): the fit
+counts every number at its reserved width (two digits), so 9 and 10
+decide the same; once the bar has a shape it keeps it while the pill's
+content changes, as long as it fits, and grows at once where it no longer
+does; it goes back to a smaller shape only on a resize, or once that shape
+has fitted with 48px to spare for 10 seconds, and never by itself while
+the pointer rests on the bar or the focus is in the pill: it then waits
+for both to leave, and reads the fit again. It grows in lines first,
+beside the same RADAR and ROUND, so opening "details" keeps the pill's
+left edge where it is wherever the width allows; and every number in the
+summary and the checks sits in a reserved two-digit slot, so a pill on a
+row of its own wraps the same at 9 and at 10. A press on "details" never
+leaves Update Now where the press was: "details" keeps one width open or
+closed, and where no taller shape fits beside the same RADAR and ROUND
+the pill takes a row of its own rather than slide along row 1 (a shape in
+which Update Now covers any part of where "details" was is never taken).
+A change of digits inside their slots alone (the wake age, every second)
+costs no fit. With the mock's board (two
+checks need a look) the bar is one row down to 1335px, the pill on two
+lines (on one from 1755px); with a healthy pill (one short line, 63px)
+down to 1255px. A lost board socket always shows
+RADAR, at every width, even at the cost of a row: on row 1 from 880px,
+the health pill giving way to it if it must, and below 880px on a row of
+its own under the tabs. Below 720px the tabs take a row of their own.
+RADAR and ROUND hold one width whatever they read, so a reconnect or a
+round going live never reflows the bar.
 
 The **health pill** (a group named “System health”) carries the system
 checks (deploy, Silas, verify, disk, cure) in one line, the ones that need
@@ -372,7 +411,7 @@ read:
 
 | Strip | Meaning | Where |
 | --- | --- | --- |
-| coral | a question only the owner can answer | an open decision or owner notice |
+| coral | a question only the owner can answer | an open decision or owner notice; a plan's waiting cards (one row per plan, **Open the deck**; [BOARD.md](./BOARD.md)) |
 | yellow | answered, Gru is on it | a decided card awaiting follow-through |
 | green | good news, one step from the owner | the ready PR/MR row |
 
@@ -560,6 +599,170 @@ Two section-truth rules keep the bands honest (2026-09-29):
   nav dot mirrors socket state (open/busy/down).
 - **Settings stub** — theme toggle, socket endpoint, unpair. Grows with
   E7/E9.
+- **Plan room (#693)** — its own page at `/plan`; see
+  [the Plan room page](#the-plan-room-page).
+
+## The Plan room page
+
+Planning never happens in the Gru chat. The top bar of both pages names
+the two rooms with two big tabs of their own, **🗺️ PLAN** and
+**🛠️ BUILD**, right after the brand (which is only the logo and the
+title, centred on the logo), in a `nav` named Rooms. They are the main
+choice on the page: 44px tall, 16px heavy text with an icon each, an ink
+outline on a card fill. The current one (`aria-current="page"`) is filled
+minion yellow and pressed in — an inner shadow, no drop shadow — so its
+shape says it as well as its colour; the other is raised with a hard
+shadow, lifts 1px under the pointer and pushes in 2px on a press, and the
+keyboard's focus gets the page's ink ring. The movement is a transform
+alone and none under reduced motion. Their text keeps at least 4.5:1 in
+light and dark, hovered too. In forced colours (Windows High Contrast)
+the current tab takes the system's selected colours (`Highlight`), its
+focus ring too. The tabs sit in the same place at the same
+size on both pages at every width, so nothing moves when the owner
+switches rooms: only the brand comes before them, they hold to the top of
+row 1, and they never shrink — the rest of the bar gives way first (on
+BUILD ROUND, then RADAR, then the health pill takes its own row; on PLAN
+the plan picker, which takes its own row below 1024px). Below 720px they take a full-width row
+of their own under the brand and the buttons, half each. Both pages
+measure the bar into `--chrome-h` (`web/src/ui/chrome-height.ts`), so
+what sticks or scrolls under it follows its height.
+BUILD is the cockpit at `/`, untouched; PLAN is a page of its own,
+`web/plan.html`, at `/plan` and `/plan/<planId>`. Each room is a plain
+link, so PLAN opens in a second tab or on a phone, and a plan's address
+can be bookmarked and reloaded. The service serves `plan.html` at those
+addresses (`pageForAddress` in `src/static.ts`); the Vite dev and preview
+servers do the same (`planRoomAddresses` in `web/vite.config.ts`).
+
+The page shares BUILD's pairing (the token in this browser's storage) and
+theme. Unpaired, it says so and links to BUILD to pair; a refused token
+stops it the same way. It talks to the plan routes only
+([PLAN-ROOM.md](./PLAN-ROOM.md#routes)), through
+`web/src/lib/plan-client.ts`: a typed call per page route, and the
+stream read with `fetch` (it needs the Authorization header) by an
+incremental parser that takes chunks split anywhere and skips the
+keep-alive comments. A stream silent for 60 s, keep-alives included (GC
+sends one every 25 s), was cut without a word: it is dropped and the page
+connects again. A failed first read of the plan list or of a plan is tried
+again after the reconnect waits, and at once when the tab wakes. Reads are
+numbered as they start: one that lands after a later-started read painted
+the plan is dropped, and a first read that fails after that leaves the
+plan on screen and only opens its stream. The view is `web/src/ui/plan-room.ts`, styled by
+`web/src/styles/plan-room.css`; the planner's name ("Margo", a working
+name) is the one constant `PLANNER_NAME` in `web/src/lib/plan-deck.ts`,
+whose card types the client uses too.
+
+- **Plan picker** (top bar) — every plan, the most recently changed
+  first, with what waits on the owner; **+ New plan** opens the form
+  (a name and, optionally, one of the managed repositories, read from the
+  board's repository overview). With no plans the form is the page. A bare
+  `/plan` opens the plan this browser showed last, else the newest, and
+  puts its id in the address.
+- **The conversation** — the turn chip says what she is doing (thinking,
+  waiting her turn, ready, or a quiet "archived" on an archived plan, whose
+  disabled Send keeps a solid fill like every disabled button in the room).
+  The owner's messages as plain text, hers as
+  formatted text, GC's notices as their own dashed line; a message sent
+  from a card says which. While she works, a live bubble shows her words
+  as they stream (`delta`), "working…" with the tool's name after a
+  `tool` event (what she said before it was working talk), or that she
+  answers as soon as she is free (`queued`); it stays until her recorded
+  reply is read, so nothing blinks away, and goes as soon as a read brings
+  her reply, so the reply is never shown twice. The recorded messages are
+  a polite `role=log` into which only a new message is put, so a screen
+  reader reads each once; the live bubble sits outside it, so her words
+  are not read out one by one. When messages are owed and she is idle,
+  **Ask her again** calls `messages/retry`. A line says the conversation
+  is about this plan only.
+- **Blueprint** — the current revision, numbered: the sections in their
+  fixed order with requirement ids, what Margo assumed in yellow (Keep,
+  Change it, Ask Margo), the ideas for later with stars, a version picker
+  (the heading names an earlier version shown, "version 1 of 3"),
+  What changed? ([PLAN-ROOM.md](./PLAN-ROOM.md), "The Blueprint page"),
+  and the owner's notes: Add a note on each part and on selected words,
+  the open notes' words in blue, and the tray with Send notes to Margo
+  ([PLAN-ROOM.md](./PLAN-ROOM.md#notes), "On the page"). A
+  phase-1 revision is rendered with the chat's markdown module. A
+  document revision with a flow opens with **How it
+  works**, the flow diagram (`web/src/ui/plan-flow.ts`, laid out by
+  `web/src/lib/plan-flow-layout.ts`, styled by
+  `web/src/styles/plan-flow.css`): a lane per person and one for the app.
+  In the column it is a picture of the whole road with **⤢ See it large**
+  on the heading's line (under the picture on a phone); a tap on the
+  picture or the button moves the same diagram into a large view, a
+  modal layer over the window (Escape or **✕ Close** puts it back); a
+  road wider than the view scrolls, with **‹** and **›** buttons. There
+  the steps are buttons in reading order, a 340 px panel says what decided
+  a step (with **Change my answer**, **Answer it** for a dashed step, and
+  **Change this step** / **Ask Margo about this step**), Play has a pick
+  at each decision, and **Show what happens behind the scenes** is off by
+  default. The deck's end screen opens the large view with **See how
+  <plan> works** (at the latest version). It is one page with the
+  sections: an earlier version picked draws that version's flow to read
+  only ("Version 1 of 3 · can't be changed", no box), What changed? sets
+  the drawing aside and says so, a step Margo assumed leads to **Open it
+  in What Margo assumed**, and its rings are the page's ink. See
+  [PLAN-ROOM.md](./PLAN-ROOM.md#how-it-works). Under it (or first, with
+  no flow) comes the build plan: the order in words, each heist, and on
+  the latest version what holds it back ([PLAN-ROOM.md](./PLAN-ROOM.md),
+  "The build plan"; `web/src/ui/plan-build.ts`), then the other sections.
+- **Waiting on you** — the open cards in deck order (unparked as asked,
+  then parked), each with her pick or her assumption; **Answer the deck**
+  opens the question deck. Below, what was decided, and who recorded it.
+  An archived plan lists its open cards without the coral: nothing there
+  can be answered.
+
+**The question deck** (`web/src/ui/plan-deck.ts`, state in
+`web/src/lib/plan-deck.ts`, styled by `web/src/styles/plan-deck.css`) is
+mounted by the page with `mountPlanDeck` into a dialog layer over the
+page: a solid backdrop, everything outside the dialog inert (the top
+bar's PLAN and BUILD tabs and theme toggle too), the focus on the card, and
+Close, Done or Escape to put it away (the focus goes back to **Answer the
+deck**, or to Waiting on you when nothing waits). What the owner typed
+and did not send stays for the next time that plan's deck opens, so
+Escape never drops words (a deck closed while an answer or question was
+being sent settles it first: a question sent leaves the box, a refusal
+leaves its line); a draft made for an older wording of its card keeps
+only its note; an Enter or Escape that ends an input method's
+composition is the input method's. The page hands it every
+card of the plan, whatever its status, on opening and after every read,
+and owns the network: an answer carries the `cardRevision` shown, Park it
+calls `park`, and Ask Margo first sends a message with the card's
+`questionKey`. A refusal rejects with the API's `code` after the plan is
+read again, so after `question_changed` the deck already holds the new
+wording.
+
+- One card at a time with Margo's pick chosen already (Keep it on a
+  `keep` card): **Lock it in** stamps it and it flies off; **Your call,
+  Margo** and **Park it** are always there, and a parked card comes round
+  again at the end.
+- **Add context or ask** is the one box: its words go with the answer as
+  the note, or **Ask Margo first** sends them as a question and the card
+  stays. On an `open` card the answer has its own field and the box only
+  asks. Under a note box, a quiet line: "Margo and the minions read your
+  note. It stays out of the repository."
+- Keys: 1–4 choose (2 on a `keep` card is Change it, which focuses "What
+  instead?"), Enter locks it in (Ctrl or Cmd+Enter from a text box), C
+  opens the box, M is Your call. A key typed in a text field is text,
+  never a shortcut.
+- The end screen lists the sitting's answers, each with **Change**, and a
+  Done button. A refused action leaves the card with a plain line and the
+  owner's words in place.
+- Motion is transform only. Nothing fades and no busy control is dimmed: a
+  translucent yellow on the dark card reads as mustard (owner ruling: no
+  muddy brown), so the card flies out of the deck, which clips it. Under
+  reduced motion there is no stamp, fly-off or confetti.
+
+A `plan` event, a turn that ends, and a reconnect read the plan and the
+messages again (nothing is replayed): the messages after the newest id a
+read brought, never after one the page added from a write's answer, so a
+message recorded in between is still read. A read that fails is tried
+again after the reconnect waits. The real planner writes the Blueprint
+and her cards during her turn, so `plan` events arrive while she thinks;
+while the stream is up it, not a read, says what her turn is doing. A dropped stream
+reconnects after 1, 2, 5, 10, then every 15 seconds; a tab that wakes or
+comes back online reopens it at once. Below 1100px the three panes stack
+in one column; below 1024px the picker takes its own row in the top bar,
+and on a phone the deck takes the whole screen.
 
 ## Tests
 
@@ -568,6 +771,75 @@ Two section-truth rules keep the bands honest (2026-09-29):
   (send/ack, offline queue, reload survival, reconnect replay dedup,
   bad-token fatal, malformed frames), the GFM markdown renderer suite,
   and the raw-markdown invariant gate (issue #10 — happy-dom DOM tests).
+- Plan room (#693): `plan-client.test.ts` (each route, refusals, the
+  stream parser with split chunks, `\r\n` and keep-alive comments, a
+  character split across chunks) and `plan-room.test.ts` (happy-dom: the
+  picker and address, the conversation and live bubble, send and retry,
+  reconnect, the Blueprint, the waiting cards, the deck's handlers through
+  a test double, and a sitting through the real deck), `plan-deck.test.ts`
+  in `lib/` (the deck's state) and `ui/` (the deck on screen), and
+  `plan-deck-motion.test.ts` (the deck's and the room's CSS fade nothing,
+  and reduced motion stops every deck animation; a reduce block narrowed
+  by a width counts only there), and
+  `mock-plans.test.ts` (the mock planner writes mid-turn, keeps a
+  release sent before its hold, drafts the build plan and agrees only once
+  no card waits), and the Blueprint page's
+  `plan-blueprint.test.ts` in `lib/` (the order, the counter, where a
+  quote sits, Compare in both formats, block by block between two
+  documents, paragraph by paragraph past the word-diff limit),
+  `plan-blueprint-page.test.ts` in `ui/` (the sections, the panel's Keep,
+  Change and Ask and one message at a time, stars, the picker and
+  Compare, names, keys and focus, and the notes: Add a note, selected
+  words, blue words, the tray), `plan-notes.test.ts` in `lib/` (where
+  selected words sit) and `ui/` (the blue words, the form, the tray, the
+  bar), `plan-notes-look.test.ts` (tokens only, 44px on a phone, the bar
+  at the bottom of a touch screen, no motion under reduced motion),
+  `plan-challenge.test.ts` in `lib/` (who reads for which stakes, the
+  ask, the readers' trouble, a finding's line cut at a word and its place
+  in the page's words) and `ui/` (Challenge it, Start and Stop held and
+  pressed once, one finding at a time by key and press, the stamp, the
+  focus after each write, refusals in the page's words, runs this
+  version cannot read), `plan-challenge-look.test.ts` (tokens only,
+  coral for what a finding is about, transform-only motion and none
+  under reduced motion, 44px on a phone),
+  `plan-build.test.ts` in `ui/` (the build plan's order, heists and what
+  holds them, on the latest version only, drawn again when a hold
+  changes), `plan-blueprint-motion.test.ts` (the
+  deck's reduced-motion rule, and the panel moving in once) and
+  `plan-blueprint-look.test.ts` (ink rings, underlined new words, no text
+  under 11px, 44px controls on a phone). The `plan-blueprint` e2e project
+  keeps an assumption through a reload, sends Change with its `about`,
+  shows her next version in What changed?, stars an idea through a reload,
+  shows the build plan and what holds it until the cards are answered,
+  redrawn from and agreed, and checks the phone width and 44px controls;
+  with `plan-challenge.spec.ts` it runs a Challenge against the mock's
+  readers (the ask and its cost, Stop, each finding sorted by key and
+  press into the tray or away, a usage limit, a phone in light and dark;
+  the mock's `/__plan-challenge-hold`, `-release` and `-limit` hold its
+  readers or stop the next at a limit). The
+  `plan-room` e2e project runs BUILD → PLAN, starting a plan, her reply
+  streaming in, the Blueprint, a failed turn asked again, the deck (ask
+  about a card, park, change, lock in her pick with the stamp, Change from
+  the end screen, the Decided list), a dark-theme watch that nothing in
+  the deck fades, and the phone layout against the mock's plan routes
+  (`web/mock/plans.ts`). It also measures the PLAN and BUILD tabs on `/`
+  and `/plan` side by side at every breakpoint's edges from 360 to
+  1920px (same place, same size, right after the brand, a full row half
+  each below 720px), their look and states in light and dark (44px, 16px
+  heavy, the yellow pressed-in current tab, hover and press, the ink
+  ring, 4.5:1, none of it moving under reduced motion), and the PLAN
+  bar's rows with a short and an 80-character plan name. The `cockpit`
+  project walks BUILD's bar from 1920 to 641px with three checks that need
+  a look, a busier wake chip, a healthy pill and a lost board socket (one
+  row wherever the pill reads in full there, ROUND aside before RADAR, a
+  lost RADAR at every width, no check cut off), reads the mock's board
+  at 1440px as one row with the pill on two lines, and turns 9 into 10
+  just either side of every width where the bar changes shape (found
+  wherever the fonts put them) without the bar or the board moving;
+  `ui/room-tabs.test.ts` pins both pages' markup,
+  `ui/chrome-height.test.ts` the bar's measure and
+  `ui/health-row.test.ts` where BUILD's health pill sits, and
+  `ui/steady-press.test.ts` when a press on Update Now counts.
 - E2E (`npm run e2e`, Playwright, serial, two projects):
   - **mock** — the dev-only mock via vite preview: pair → chat → streamed
     reply, reload keeps history, socket-drop recovery, mobile sheet,

@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import { createService } from '../src/server.js';
-import { createStaticRoot, defaultStaticRoot } from '../src/static.js';
+import { createStaticRoot, defaultStaticRoot, pageForAddress } from '../src/static.js';
 import { configPathFor, loadConfig } from '../src/config.js';
 import { loadOrCreateIdentity } from '../src/identity.js';
 
@@ -26,6 +26,7 @@ function makeDist(): string {
   cleanupDirs.push(dir);
   mkdirSync(join(dir, 'assets'), { recursive: true });
   writeFileSync(join(dir, 'index.html'), '<!doctype html><title>gru</title>\n');
+  writeFileSync(join(dir, 'plan.html'), '<!doctype html><title>plan room</title>\n');
   writeFileSync(join(dir, 'assets', 'index-abc123.js'), 'console.log("bundled");\n');
   writeFileSync(join(dir, 'favicon.svg'), '<svg xmlns="http://www.w3.org/2000/svg"/>\n');
   return dir;
@@ -124,6 +125,26 @@ describe('createStaticRoot', () => {
     expect(body()).toContain('static_read_failed');
   });
 
+  it('serves the Plan room page at /plan and at every /plan/<planId> address, uncached (#693)', async () => {
+    const root = createStaticRoot(makeDist());
+    for (const path of ['/plan', '/plan/', '/plan/plan-0123456789ab', '/plan/plan-0123456789ab/extra', '/plan/%E2%9C%93', '/plan/..%2f..%2fpackage.json']) {
+      const { req, res, state, body } = fakeReqRes('GET');
+      expect(root.serve(req, res, path), `path ${path}`).toBe(true);
+      expect(state.status).toBe(200);
+      expect(state.headers['content-type']).toBe('text/html; charset=utf-8');
+      expect(state.headers['cache-control']).toBe('no-cache');
+      await new Promise((resolve) => res.once('finish', resolve));
+      expect(body(), `path ${path}`).toContain('<title>plan room</title>');
+    }
+    // Only the room's own address: a neighbour keeps its file lookup.
+    expect(pageForAddress('/plans')).toBeNull();
+    expect(pageForAddress('/planner.html')).toBeNull();
+    expect(pageForAddress('/')).toBeNull();
+    const neighbour = fakeReqRes('GET');
+    expect(root.serve(neighbour.req, neighbour.res, '/plans')).toBe(false);
+    expect(neighbour.state.status).toBeNull();
+  });
+
   it('defaultStaticRoot resolves the package web/dist from either layout', () => {
     expect(defaultStaticRoot('file:///pkg/src/static.ts')).toBe(join('/pkg', 'web', 'dist'));
     expect(defaultStaticRoot('file:///pkg/dist/static.js')).toBe(join('/pkg', 'web', 'dist'));
@@ -154,6 +175,14 @@ describe('static root inside the real service', () => {
       expect(health.status).toBe(200);
       const healthBody = (await health.json()) as Record<string, unknown>;
       expect(healthBody['service']).toBe('gru-command');
+
+      // The Plan room's own address, a plan's included, and a reload of it.
+      for (const address of ['/plan', '/plan/plan-0123456789ab']) {
+        const page = await fetch(`${base}${address}`);
+        expect(page.status, address).toBe(200);
+        expect(page.headers.get('content-type')).toBe('text/html; charset=utf-8');
+        expect(await page.text()).toContain('<title>plan room</title>');
+      }
 
       const missing = await fetch(`${base}/no-such-file.js`);
       expect(missing.status).toBe(404);

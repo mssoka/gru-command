@@ -102,6 +102,89 @@ export function isRefusedReasonCharacter(code: number): boolean {
     (code >= 0x202a && code <= 0x202e) || (code >= 0x2066 && code <= 0x2069);
 }
 
+/** True when the value carries at least one visible character: zero-width
+ * and format controls (Unicode Cf), controls (Cc), combining marks (M),
+ * white space, and the characters that draw as nothing (the Hangul fillers
+ * U+115F, U+1160, U+3164 and U+FFA0, the blank Braille pattern U+2800, the
+ * combining grapheme joiner U+034F) do not count — a name made only of
+ * them renders an empty card. */
+export function hasVisibleCharacters(value: string): boolean {
+  return value.replace(/[\p{Cf}\p{Cc}\p{M}\s\u034f\u115f\u1160\u2800\u3164\uffa0]/gu, '') !== '';
+}
+
+/** The characters that draw as nothing though they are neither controls nor
+ * ordinary combining marks (U+034F is a mark, named here too): refused
+ * wherever they appear, inside words included. */
+const DRAWN_AS_NOTHING: ReadonlyMap<number, string> = new Map([
+  [0x034f, 'a combining grapheme joiner'],
+  [0x115f, 'a Hangul filler'],
+  [0x1160, 'a Hangul filler'],
+  [0x2800, 'a blank Braille pattern'],
+  [0x3164, 'a Hangul filler'],
+  [0xffa0, 'a Hangul filler'],
+]);
+
+/** The names an invisible character is refused by. */
+const INVISIBLE_NAMES: ReadonlyMap<number, string> = new Map([
+  [0x061c, 'an Arabic letter mark'],
+  [0x180e, 'a Mongolian vowel separator'],
+  [0x200b, 'a zero-width space'],
+  [0x200e, 'a left-to-right mark'],
+  [0x200f, 'a right-to-left mark'],
+  [0x2060, 'a word joiner'],
+  [0xfeff, 'a zero-width no-break space'],
+]);
+
+/** The soft hyphen (U+00AD): a hint where a word may break, shown as
+ * nothing. Text the planner writes has it taken out, never refused. */
+export const SOFT_HYPHEN = '\u00ad';
+
+const BLACK_FLAG = 0x1f3f4;
+const CANCEL_TAG = 0xe007f;
+const isTag = (code: number): boolean => code >= 0xe0020 && code <= 0xe007f;
+
+/** Whether the tag character at `at` is part of a flag: a black flag, then
+ * tag letters, then the cancel tag (the flags of England, Scotland and
+ * Wales). Tags anywhere else can carry hidden text. */
+function inFlag(codes: readonly number[], at: number): boolean {
+  let start = at;
+  while (start > 0 && isTag(codes[start - 1]!)) start -= 1;
+  let end = at;
+  while (end < codes.length - 1 && isTag(codes[end + 1]!) && codes[end] !== CANCEL_TAG) end += 1;
+  return start > 0 && codes[start - 1] === BLACK_FLAG && codes[end] === CANCEL_TAG && end > start &&
+    codes.slice(start, end).every((code) => code !== CANCEL_TAG);
+}
+
+/**
+ * The first invisible or text-direction character in `value`, named for a
+ * refusal ("a zero-width space (U+200B)"), or null. That is every format
+ * character (Unicode Cf: zero-width spaces, direction marks, embeddings,
+ * overrides and isolates, the tag characters that can hide text), and the
+ * characters that draw as nothing (the Hangul fillers, the combining
+ * grapheme joiner, the blank Braille pattern), but those real text needs:
+ * the zero-width joiner and non-joiner (U+200D, U+200C) of emoji and some
+ * scripts, the Arabic number signs (U+0600 to U+0605, U+06DD), which show,
+ * the tag characters of a flag, and the soft hyphen, which the caller takes
+ * out (`SOFT_HYPHEN`). Two texts that read the same then are the same, and
+ * one that reads empty is blank. The rule for text the planner writes.
+ */
+export function invisibleCharacterIn(value: string): string | null {
+  const codes = [...value].map((char) => char.codePointAt(0) ?? 0);
+  for (const [at, code] of codes.entries()) {
+    const char = String.fromCodePoint(code);
+    if (code === 0x200c || code === 0x200d || code === 0x00ad) continue;
+    const drawn = DRAWN_AS_NOTHING.get(code);
+    if (drawn !== undefined) return `${drawn} (U+${code.toString(16).toUpperCase().padStart(4, '0')})`;
+    if (!/\p{Cf}/u.test(char)) continue;
+    if ((code >= 0x0600 && code <= 0x0605) || code === 0x06dd) continue;
+    if (isTag(code) && inFlag(codes, at)) continue;
+    const name = INVISIBLE_NAMES.get(code) ??
+      ((code >= 0x202a && code <= 0x202e) || (code >= 0x2066 && code <= 0x2069) ? 'a text-direction control' : 'an invisible character');
+    return `${name} (U+${code.toString(16).toUpperCase().padStart(4, '0')})`;
+  }
+  return null;
+}
+
 /** True when `value` carries a character no owner-facing reason may show. */
 export function hasRefusedReasonChars(value: string): boolean {
   for (const char of value) {

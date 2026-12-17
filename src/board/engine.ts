@@ -1,3 +1,4 @@
+import { autoMergeHasHead, autoMergeNote } from '../dispatch/auto-merge.js';
 import { GruMailbox } from '../gru-mailbox/service.js';
 import type { MailboxSnapshot } from '../ledger/mailbox.js';
 import type { Role } from '../config.js';
@@ -16,7 +17,8 @@ import type { VectorBoardView } from '../vector/board.js';
 import { briefingReviewBoardView, type BriefingReviewBoardView } from '../briefing-review/board.js';
 import type { BriefingReviewStage } from '../briefing-review/types.js';
 import type { PipelineBoardView } from '../ledger/pipeline.js';
-import { ownerReadyPr, readOwnerEvidence, type OwnerPrView } from './owner-actions.js';
+import type { PlanConflictSummary } from '../ledger/plans.js';
+import { ownerReadyRow, type OwnerPrView } from './owner-actions.js';
 import { ownerPrMediaView } from '../media/publisher.js';
 import type { PrMediaConfig } from '../config.js';
 import {
@@ -37,6 +39,9 @@ import { LIVE_DIRECTIVE_STATES } from '../ledger/directives.js';
 import type { NotificationDecision } from '../ledger/notification-decision.js';
 import { isJobTerminal, type JobStatus } from '../ledger/states.js';
 import type { EventRecord } from '../ledger/api.js';
+import type { BlueprintShape } from '../plans/blueprint-doc.js';
+import type { BuildSummary } from '../plans/build-status-types.js';
+import type { BuildStatusPlan, PlanBuildsView } from '../plans/build-status-reader.js';
 
 /** Newest closed receipts kept in every snapshot (D3): older ones are
  * served by the paged `GET /api/notifications/receipts` route. */
@@ -124,6 +129,9 @@ export interface JobView {
   /** The commissioning job when this one is a megaminion (a specialist a
    * minion dispatched); null for a top-level heist. */
   readonly parentJobId: string | null;
+  /** The plan whose heist this job builds (#693 phase 3); null for a job
+   * no plan's approval made. */
+  readonly plan: { readonly id: string; readonly name: string } | null;
 }
 
 /** Issue #171 runtime ownership: the agent ids the LIVE process owns
@@ -283,6 +291,41 @@ export interface ActiveDecisionView {
   readonly createdAt: string;
 }
 
+/** One plan on the PLANS band (#693 phase 2): what the band and the FOR YOU
+ * plan row need, read from the plan list. Archived plans are left out:
+ * they take no answers and have no stage left to show. */
+function repoFailureOf(failure: { readonly name: string; readonly words: string; readonly failedAt: string } | null): PlanBoardView['repoFailure'] {
+  return failure === null ? null : { name: failure.name, words: failure.words, failedAt: failure.failedAt };
+}
+
+export interface PlanBoardView {
+  readonly id: string;
+  readonly name: string;
+  /** The current Blueprint's revision; 0 until Margo draws the first one. */
+  readonly blueprintRevision: number;
+  /** The current Blueprint's shape; null while there is none, and for a
+   * phase-1 Markdown revision, which has no shape. */
+  readonly shape: BlueprintShape | null;
+  /** Cards waiting for the owner, parked ones included. */
+  readonly openQuestions: number;
+  /** When the card that has waited longest was asked; null when none waits. */
+  readonly oldestWaitingAt: string | null;
+  readonly updatedAt: string;
+  /** Its build in a few numbers (src/plans/build-status.ts); null while the
+   * newest Blueprint has no build plan, and when the build status is not
+   * wired. */
+  readonly build: BuildSummary | null;
+  /** Open conflict cards, in asking order; left out when there are none. */
+  readonly conflicts?: readonly PlanConflictSummary[];
+  /** The change a conflict answer just wrote into the newest version, when
+   * it has something for the owner to approve (#693 phase 6): FOR YOU names
+   * the version and the heist's change. Left out when none. */
+  readonly conflictChange?: { readonly revision: number; readonly key: string; readonly heistKey: string; readonly heistTitle: string };
+  /** Why GC could not create the repository of a plan that has none, the
+   * newest try (src/plans/new-repo.ts); null otherwise. */
+  readonly repoFailure: { readonly name: string; readonly words: string; readonly failedAt: string } | null;
+}
+
 export interface BoardSnapshot {
   readonly mailbox: MailboxSnapshot;
   readonly repos: readonly { readonly name: string; readonly jobs: readonly JobView[] }[];
@@ -359,10 +402,14 @@ export interface BoardSnapshot {
    * review round + clean mergeable state + green CI at the same sha.
    * Fail-closed: absent readiness renders no row, never a guess. */
   readonly ownerPrs: readonly OwnerPrView[];
+  /** The PLANS band and FOR YOU's plan rows (#693 phase 2): every plan that
+   * is not archived, newest change first. Null when the plans could not be
+   * read (logged): the board then says so instead of showing no plans. */
+  readonly plans: readonly PlanBoardView[] | null;
 }
 
 /** Agent-rail ordering: the standing crew first, workers after. */
-const ROLE_ORDER: Readonly<Record<Role, number>> = { gru: 0, silas: 1, perkins: 2, minion: 3, bob: 4 };
+const ROLE_ORDER: Readonly<Record<Role, number>> = { gru: 0, silas: 1, perkins: 2, minion: 3, bob: 4, margo: 5 };
 
 /** Issue #171 membership bands come FIRST — a historical record must
  * never outrank any current or unverified row, whatever stale state it
@@ -544,21 +591,30 @@ export interface BoardEngineOptions {
    * signal poll). False shows "off" with the reason instead of a "posting"
    * that would never happen. Absent = running. */
   readonly prMediaPublishing?: () => boolean;
+  /** #693 phase 3: each plan's build in a few numbers and the jobs its
+   * heists became, read in one pass for every plan on the band
+   * (src/plans/build-status-reader.ts). Absent = no build numbers on the
+   * band and no plan named on a job row. */
+  readonly planBuilds?: (plans: readonly BuildStatusPlan[]) => PlanBuildsView;
 }
 
 export class BoardEngine {
   readonly mailbox: GruMailbox;
   private readonly prMedia: (() => PrMediaConfig) | null;
+  private readonly planBuilds: ((plans: readonly BuildStatusPlan[]) => PlanBuildsView) | null;
   private readonly prMediaPublishing: () => boolean;
   private readonly ledger: LedgerApi;
   private readonly bus: EventBus;
   private readonly log: Log;
+  /** True while the PLANS band's read fails, so it is logged once. */
+  private plansReadFailing = false;
   /** listeners fired after any ledger event (snapshot may have changed). */
   private readonly changeListeners = new Set<() => void>();
 
   constructor(opts: BoardEngineOptions) {
     this.ledger = opts.ledger;
     this.prMedia = opts.prMedia ?? null;
+    this.planBuilds = opts.planBuilds ?? null;
     this.prMediaPublishing = opts.prMediaPublishing ?? (() => true);
     this.mailbox = new GruMailbox(opts.ledger, opts.now);
     this.bus = opts.bus;
@@ -753,6 +809,7 @@ export class BoardEngine {
   // ------------------------------------------------------------------
 
   snapshot(): BoardSnapshot {
+    const planIndex = this.planIndex();
     const jobs = this.ledger.listJobs();
     const agentRows = this.ledger.listAgents();
     // Issue #161: ONE child read per snapshot serves the child views, the
@@ -877,7 +934,7 @@ export class BoardEngine {
       const jobId = agentJob.get(agentId);
       return jobId !== undefined && concludedJobs.has(jobId);
     };
-    const repos = [...this.jobViews(jobs, activityByJob, attemptsByRound, roundsByJob, lanesByJob).entries()]
+    const repos = [...this.jobViews(jobs, activityByJob, attemptsByRound, roundsByJob, lanesByJob, planIndex.jobs).entries()]
       .map(([name, group]) => ({ name, jobs: group }))
       .sort((a, b) => a.name.localeCompare(b.name));
     const agents = agentRows
@@ -936,7 +993,52 @@ export class BoardEngine {
       activeDecisions: this.activeDecisions(),
       activeDecisionCount: this.ledger.countDecisions({ activeOnly: true }),
       ownerPrs: this.ownerPrs(repos),
+      plans: planIndex.plans,
     };
+  }
+
+  /** The PLANS band (#693 phase 2): the plans still in planning (archived
+   * ones are left out in SQL), newest change first. A failing read is sent
+   * as `null`, never a broken snapshot and never an empty list, and logged
+   * once when the read starts failing and once when it reads again, not on
+   * every snapshot. */
+  private planIndex(): { readonly plans: readonly PlanBoardView[] | null; readonly jobs: PlanBuildsView['jobs'] } {
+    let plans: readonly PlanBoardView[];
+    let jobs: PlanBuildsView['jobs'] = new Map();
+    try {
+      const listed = this.ledger.listPlansInPlanning();
+      const builds = this.planBuilds?.(listed) ?? null;
+      jobs = builds?.jobs ?? jobs;
+      const repoFailures = this.ledger.latestPlanRepoFailuresOf(listed.map((plan) => plan.id));
+      plans = listed.map((plan) => {
+        const build = builds?.summaries.get(plan.id) ?? null;
+        const conflictChange = plan.shape === 'agreed' && build?.approvable === true ? this.ledger.planConflictChange(plan.id) : null;
+        return {
+          id: plan.id,
+          name: plan.name,
+          blueprintRevision: plan.blueprintRevision,
+          shape: plan.shape,
+          openQuestions: plan.openQuestions,
+          oldestWaitingAt: plan.oldestWaitingAt,
+          updatedAt: plan.updatedAt,
+          build,
+          repoFailure: repoFailureOf(repoFailures.get(plan.id) ?? null),
+          ...(plan.conflicts === undefined ? {} : { conflicts: plan.conflicts }),
+          ...(conflictChange === null ? {} : { conflictChange }),
+        };
+      });
+    } catch (error) {
+      if (!this.plansReadFailing) {
+        this.plansReadFailing = true;
+        this.log('error', 'plans view read failed; the PLANS band says so until it reads again', { error: String(error) });
+      }
+      return { plans: null, jobs: new Map() };
+    }
+    if (this.plansReadFailing) {
+      this.plansReadFailing = false;
+      this.log('info', 'plans view reads again');
+    }
+    return { plans, jobs };
   }
 
   /** The disk row (#427 PR 3); a failing read is logged and shows no row,
@@ -1031,39 +1133,23 @@ export class BoardEngine {
       .flatMap((repo) => repo.jobs)
       .filter((job) => job.status === 'in-review' && job.prUrl !== null)
       .map((job) => {
-        // Stage-5 convergence: a delta round that posted READY still owes
-        // the final whole-change pass. Until that whole-scope round closes
-        // at this target, the delta approval is NOT owner-ready (the flag
-        // survives a crash between the two rounds).
-        const newest = job.rounds.at(-1);
-        if (newest !== undefined) {
-          // The pre-commit marker is the durable obligation (written before
-          // the verdict commit), so an approved delta round can never be
-          // owner-ready without it; the review-event field is a second,
-          // post-commit disclosure.
-          if (this.ledger.latestRoundEvent(newest.id, 'round.final-pass-required') !== null) return null;
-          const review = this.ledger.latestRoundEvent(newest.id, 'round.perkins-review');
-          const payload = review === null || typeof review.payload !== 'object' || review.payload === null
-            ? null : review.payload as { readonly finalPassRequired?: unknown };
-          if (payload?.finalPassRequired === true) return null;
-        }
-        // READY is bound to the REVIEWED requirements too (owner rules
-        // 2026-10-08): an approved material correction pending delivery, or
-        // one the approved round never froze, withholds the merge offer.
-        const revision = this.ledger.workRevisionState(job.id);
-        if (revision.required > revision.delivered) return null;
-        if (revision.required > 0 && newest !== undefined) {
-          const frozen = this.ledger.latestRoundEvent(newest.id, 'round.review-inputs-frozen');
-          const acceptance = typeof frozen?.payload === 'object' && frozen.payload !== null
-            ? (frozen.payload as { readonly acceptance?: { readonly version?: unknown } | null }).acceptance : undefined;
-          const version = acceptance?.version;
-          if (typeof version !== 'number' || version < revision.required) return null;
-        }
-        const row = ownerReadyPr(job, readOwnerEvidence(this.ledger, job, this.now()));
+        const row = ownerReadyRow(this.ledger, job, this.now());
+        // GC merges low-risk pull requests by itself (#702): for 5 minutes
+        // while its merge request for this head is out, or once it has
+        // merged it, the owner is not offered the same merge. A head GC left
+        // to the owner is never covered, so its row shows as before.
+        if (row !== null && autoMergeHasHead(this.ledger, job.id, row.sha, this.now())) return null;
+        if (row === null) return null;
+        // A heist of a plan names it, as its job row does (#693 phase 3).
+        const planned = job.plan === null ? row : { ...row, plan: job.plan };
+        // #712: where GC merges code by itself, the row says why it did not
+        // merge this one, such as a branch that waits to be updated.
+        const note = autoMergeNote(this.ledger, job.id, row.sha);
+        const noted = note === null ? planned : { ...planned, autoMergeNote: note };
         const prMedia = this.prMedia?.();
-        if (row === null || prMedia === undefined) return row;
-        const media = ownerPrMediaView(this.ledger, row, prMedia, this.prMediaPublishing());
-        return media === null ? row : { ...row, media };
+        if (prMedia === undefined) return noted;
+        const media = ownerPrMediaView(this.ledger, noted, prMedia, this.prMediaPublishing());
+        return media === null ? noted : { ...noted, media };
       })
       .filter((row): row is OwnerPrView => row !== null)
       .sort((left, right) => left.jobId.localeCompare(right.jobId));
@@ -1201,10 +1287,15 @@ export class BoardEngine {
     attemptsByRound: ReadonlyMap<string, ReadonlyMap<string, number>>,
     roundsByJob: ReadonlyMap<string, readonly RoundRecord[]>,
     lanesByJob: ReadonlyMap<string, readonly WorktreeRecord[]>,
+    jobPlans: PlanBuildsView['jobs'],
   ): Map<string, JobView[]> {
     const byRepo = new Map<string, JobView[]>();
     for (const job of jobs) {
-      const view = this.jobView(job, activityByJob.get(job.id) ?? null, attemptsByRound, roundsByJob, lanesByJob);
+      const plan = jobPlans.get(job.id);
+      const view = {
+        ...this.jobView(job, activityByJob.get(job.id) ?? null, attemptsByRound, roundsByJob, lanesByJob),
+        plan: plan === undefined ? null : { id: plan.planId, name: plan.planName },
+      };
       const group = byRepo.get(job.repo) ?? [];
       group.push(view);
       byRepo.set(job.repo, group);
@@ -1218,7 +1309,7 @@ export class BoardEngine {
     attemptsByRound: ReadonlyMap<string, ReadonlyMap<string, number>>,
     roundsByJob: ReadonlyMap<string, readonly RoundRecord[]>,
     lanesByJob: ReadonlyMap<string, readonly WorktreeRecord[]>,
-  ): JobView {
+  ): Omit<JobView, 'plan'> {
     // Lane strip data (E8 registry): the active lane wins; a swept/paused
     // lane still renders the last known position for the record.
     const lanes = (lanesByJob.get(job.id) ?? []).filter((lane) => lane.kind === 'job');

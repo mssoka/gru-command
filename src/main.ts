@@ -9,7 +9,7 @@ import { registerFatalExitHandlers, reportUnfinishedPredecessorShutdown, startSe
 import { Logger } from './logger.js';
 import { RuntimeRegistry, ledgerReviewOwnerCessation, serviceRegistryOptions } from './runtime/registry.js';
 import { thisProcessIdentity } from './runtime/review-host-exit.js';
-import { resolvePacingPolicy } from './runtime/pacing.js';
+import { compileRateLimitPatterns, resolvePacingPolicy } from './runtime/pacing.js';
 import { SessionStore } from './sessions/store.js';
 import { LedgerDb } from './ledger/db.js';
 import { LedgerMigrationCopyError, LedgerMigrationError } from './ledger/migration-copy.js';
@@ -25,6 +25,7 @@ import { reconcileLegacyOwnerAttention } from './notifications/legacy-owner.js';
 import { bindSupervisorNotificationDisposition } from './supervision/notification-disposition.js';
 import { Supervisor } from './supervision/supervisor.js';
 import { startLoopStallWatchdog } from './supervision/loop-stall-watchdog.js';
+import { startStallContext } from './supervision/stall-context.js';
 import {
   FREEZE_RESTART_NOTE_KIND,
   FREEZE_RESTART_REQUESTED_BY,
@@ -69,18 +70,32 @@ import {
   type NativeContextPort,
 } from './provider-recovery/composition.js';
 import { claimProviderRecoveryContinuation } from './provider-recovery/resume.js';
-import { GhCliApi, GitHubSignalPoll, type LaneRemoteResolver } from './dispatch/github-poll.js';
+import { defaultGhRunner, GhCliApi, GitHubSignalPoll, type LaneRemoteResolver } from './dispatch/github-poll.js';
+import { AutoMerger, AutoMergeUndoRefusal, autoMergeHeadUntil, managedRepoNameResolver } from './dispatch/auto-merge.js';
+import { GhReviewedApi } from './dispatch/reviewed-merge.js';
 import { GitLabSignalPoll } from './dispatch/gitlab-poll.js';
 import { GitLabRepoOverviewApi } from './repos/gitlab-overview.js';
 import { GhRepoOverviewApi } from './repos/overview.js';
 import { DefaultBranchCiWatch } from './repos/default-branch-ci.js';
 import { createManagedRepoOverviewTracker } from './repos/runtime.js';
+import { createConflictReader } from './plans/conflict-reader.js';
+import { createConflictResumer } from './plans/conflict-resume.js';
+import { createPlanHelpers } from './plans/helpers.js';
+import { sweepPlanPictureFiles } from './plans/picture-store.js';
+import { createPlanner } from './plans/planner.js';
 import { createPlanServer } from './plans/server.js';
-import { createManagedRepoIntakeResolver } from './repos/managed-names.js';
+import { createBuildHandoff } from './plans/build-handoff.js';
+import { createBuildStatusReader } from './plans/build-status-reader.js';
+import { createNewRepoService, defaultGitRunner } from './plans/new-repo.js';
+import { addManagedRepo, managedRepoAddProblem } from './config-managed-repos.js';
+import { planBuildCapture } from './plans/build-slice.js';
+import { managedRepoPathByName, placeCachedRepoPath } from './repos/managed-names.js';
+import { liveManagedRepos, ManagedRepoRegistry } from './repos/registry.js';
 import { routeFixDirectiveToMinion } from './dispatch/fix-directive.js';
 import { reconcilePendingLegacyDirectives, reconcilePendingRebriefs } from './dispatch/rebrief-recovery.js';
 import { adoptBlockedLanes, observeFollowUpDelivery, observePhaseCompletion, reconcilePhaseHandoffs, reconcileUnmarkedHandbacks } from './dispatch/obligations.js';
 import { createDispatchServer } from './dispatch/server.js';
+import { hostReviewWaits } from './dispatch/review-wait.js';
 import { createPropertyCampaignService } from './dispatch/property-campaigns.js';
 import { PipelineService } from './dispatch/pipeline.js';
 import { IntakeService } from './intake/service.js';
@@ -249,7 +264,7 @@ async function reviewPreflightCheck(
   return warning === null ? result : { ...result, warnings: [...(result.warnings ?? []), warning] };
 }
 import { ChatFrameLog } from './chat/frame-log.js';
-import { createChatServer, supervisedGruSlotOptions } from './chat/server.js';
+import { createChatServer, supervisedGruSlotOptions, surfaceNotificationInChat } from './chat/server.js';
 import { GruAwareness } from './chat/awareness.js';
 import { BOARD_WS_PATH } from './board/frames.js';
 import { GruSessionPointer } from './chat/session-state.js';
@@ -309,6 +324,11 @@ async function main(): Promise<number> {
     throw error;
   }
   const { config, decisionEnvironment } = boot;
+
+  // The managed repositories while GC runs (#693): config.toml's list, and
+  // one GC creates for a plan the owner approved, managed at once.
+  const managedRepos = new ManagedRepoRegistry(config.managedRepos);
+  const live = liveManagedRepos(config.workspaceRoot, managedRepos);
 
   // Port-squat prevention (owner incident 2026-09-23): a service spawned
   // from a git worktree must never bind the instance port — macOS lets a
@@ -542,7 +562,11 @@ async function main(): Promise<number> {
   const bus = new EventBus({
     onListenerError: (message) => logger.log('error', 'event bus listener failed', { detail: message }),
   });
-  const ledger = new LedgerApi(ledgerDb.handle, { bus });
+  const ledger = new LedgerApi(ledgerDb.handle, { bus, log: (level, msg, fields) => logger.log(level, msg, fields) });
+  // A crash between a picture file's write and its event's commit leaves a
+  // file no event names: sweep those at boot, before anything serves them.
+  const sweptPictures = sweepPlanPictureFiles(config.dataDir, ledger);
+  if (sweptPictures.length > 0) logger.info('removed plan picture files no event names', { count: sweptPictures.length });
   // Restart forensics: a previous process whose shutdown began and never
   // reached a terminal record left its session lock behind and died without a
   // trace. Say so once — one log line and one durable service event naming the
@@ -617,6 +641,7 @@ async function main(): Promise<number> {
   // the notification center exists below — the tracker starts only after
   // that, so no first pass is lost.
   const repoOverview = createManagedRepoOverviewTracker(config, {
+    liveRepos: live.names,
     api: new GhRepoOverviewApi(),
     gitlabApi: new GitLabRepoOverviewApi(),
     log: (level, msg, fields) => logger.log(level, msg, fields),
@@ -660,6 +685,13 @@ async function main(): Promise<number> {
     ledger,
     stopSignal: serviceStop.signal,
   });
+  // A slow-removal row the process before left open names a removal that
+  // ended with it (#707): closed before any release runs.
+  try {
+    laneHooks.closeStoppedRemovalRows();
+  } catch (error) {
+    logger.log('warn', 'the slow-removal rows of the process before could not be closed; they close when their lanes are released', { error: String(error) });
+  }
   const pacing = resolvePacingPolicy(config.pacing, {
     record: (event) => {
       ledger.appendCustomEvent({
@@ -671,9 +703,27 @@ async function main(): Promise<number> {
     },
     prepareWorkerTurn: laneHooks.beforeWorkerTurn,
   });
+  // How each plan's build stands (#693 phase 3): the PLANS band, the job
+  // rows, the plan routes and the Plan room's stream read it. A head GC
+  // merges by itself (#702) is "merging", never one for the owner: the same
+  // answer that keeps it off FOR YOU (`autoMergeHasHead`), with the moment
+  // it can end. A repository GC no longer manages keeps its records under
+  // the workspace, where intake put them.
+  const buildStatus = createBuildStatusReader({
+    ledger,
+    bus,
+    // Each repository looked up once, again only when its place changes:
+    // a read of the plans runs no git.
+    repoPath: placeCachedRepoPath(config.workspaceRoot, (name) => managedRepoPathByName(config.workspaceRoot, live.names(), name)),
+    recordsPath: placeCachedRepoPath(config.workspaceRoot, (name) => managedRepoPathByName(config.workspaceRoot, [name], name)),
+    mergesItself: (jobId, sha, now) => autoMergeHeadUntil(ledger, jobId, sha, now),
+    workflow: () => intake.workflow(),
+    log: (level, msg, fields) => logger.log(level, msg, fields),
+  });
   const engine = new BoardEngine({
     ledger,
     bus,
+    planBuilds: (plans) => buildStatus.board(plans),
     // PR media (docs/PR-MEDIA.md): FOR YOU ready-PR rows carry the captures
     // bound to their exact head.
     prMedia: () => config.prMedia,
@@ -703,7 +753,13 @@ async function main(): Promise<number> {
       generation: 0,
     },
     buildDrift: () => deployDrift.view(),
-    repoOverview: () => repoOverview.view(),
+    // Each row says whether GC merges code there by itself (#712).
+    repoOverview: () => {
+      const view = repoOverview.view();
+      if (view === null || autoMerger === undefined) return view;
+      const merger = autoMerger;
+      return { rows: view.rows.map((row) => ({ ...row, merge: merger.repositoryLabel(row) })) };
+    },
     verifyQueue: () => verificationView(),
     disk: () => diskBoardView(),
     vector: () => vectorBoardView(),
@@ -848,6 +904,7 @@ async function main(): Promise<number> {
     onboarding: config.onboarding,
     workspaceRoot: config.workspaceRoot,
     managedRepos: config.managedRepos,
+    liveRepos: live.names,
     instanceDir: config.instanceDir,
     ledger,
     bus,
@@ -1068,8 +1125,14 @@ async function main(): Promise<number> {
     // thread is doing while its heartbeat is silent, and the supervisor adds
     // it to the stall record. Supervision off = no stall detection, so no
     // watchdog either. Disposed with the supervisor.
+    // #705: the power the machine ran on (read once per recorded stall,
+    // after it ended) and the launchd class the service runs in (read once
+    // now, logged as `service process class`).
     ...(config.supervision.enabled
-      ? { stallEvidence: startLoopStallWatchdog({ log: (level, msg, fields) => logger.log(level, msg, fields) }) }
+      ? {
+          stallEvidence: startLoopStallWatchdog({ log: (level, msg, fields) => logger.log(level, msg, fields) }),
+          stallContext: startStallContext({ log: (level, msg, fields) => logger.log(level, msg, fields) }),
+        }
       : {}),
     rateLimitBackoff: pacing.backoff,
     workerGate: pacing.gate,
@@ -1189,6 +1252,8 @@ async function main(): Promise<number> {
     dir: chatDir,
     ledger,
     bus,
+    // A wake about a plan heist's job names its plan and requirements.
+    jobPlans: () => buildStatus.board(ledger.listPlansInPlanning()).jobs,
     mailbox: engine.mailbox,
     mailboxReconcileIntervalMs: config.chat.mailboxReconcileIntervalMs,
     wakeMode: config.chat.notifyWake,
@@ -1232,16 +1297,7 @@ async function main(): Promise<number> {
   // routes are ready; Gru must be able to disposition the alert in-turn.
   state.awareness = awareness;
   gruSlot.onSwap((handle) => chat.adoptRestartedGru(handle));
-  surfaceInChat = (notification) => {
-    chat.surfaceNotice(
-      `🔔 For you: ${notification.title}${notification.detail !== null ? ` — ${notification.detail}` : ''}`,
-      () => {
-        // Receipt follows durable persistence/broadcast, including notices
-        // queued across a reset boundary. Rejected/failed notices stay unshown.
-        notifications.markShown(notification.id, 'gru-chat');
-      },
-    );
-  };
+  surfaceInChat = (notification) => surfaceNotificationInChat(chat, notifications, notification);
   // Install prerequisite (issue #444): github.com verdicts are published by
   // the installed Perkins App (`perkins-review[bot]`), never the personal
   // `gh` identity — and the poster is selected once, at startup. A missing
@@ -1277,6 +1333,9 @@ async function main(): Promise<number> {
   // pattern as `briefingReviewBoardCounts`. Until it is set the board's
   // binning route answers `null` and today's status write runs.
   let closeout: CanceledRequestCloseout | undefined = undefined;
+  // The automatic merge step exists once Silas does; until then Undo is
+  // refused (#712).
+  let autoMerger: AutoMerger | undefined = undefined;
   const board = createBoardServer({
     config,
     engine,
@@ -1285,6 +1344,10 @@ async function main(): Promise<number> {
     bus,
     notifications,
     binningCloseout: binningCloseoutRoute(() => closeout),
+    undoAutoMerge: (id) => {
+      if (autoMerger === undefined) throw new AutoMergeUndoRefusal('in_progress', 'GC is still starting; try Undo again in a moment');
+      return autoMerger.undo(id);
+    },
     onNotificationAck: (id) => supervisorLive.onNotificationAcked(id),
     onNotificationDisposition: bindSupervisorNotificationDisposition(supervisorLive),
     decisionsStatus: () => decisionRuntime.status(),
@@ -1354,6 +1417,8 @@ async function main(): Promise<number> {
     onSubmoduleWorkRefused: laneHooks.onSubmoduleWorkRefused,
     onRestoreIncomplete: laneHooks.onRestoreIncomplete,
     onSparseCheckoutRefused: laneHooks.onSparseCheckoutRefused,
+    // A lane removal that runs long tells Gru which repository waits (#707).
+    onRemovalSlow: laneHooks.onRemovalSlow,
     log: (level, msg, fields) => logger.log(level, msg, fields),
   });
   laneManager = worktreeManager;
@@ -1370,6 +1435,7 @@ async function main(): Promise<number> {
     notifications,
     workspaceRoot: config.workspaceRoot,
     managedRepos: config.managedRepos,
+    liveRepos: live.names,
     log: (level, msg, fields) => logger.log(level, msg, fields),
   });
   try {
@@ -1895,12 +1961,51 @@ async function main(): Promise<number> {
         }, spawnOptions),
       })
     : null;
-  const resolveIntakeRepos = createManagedRepoIntakeResolver(config.workspaceRoot, config.managedRepos);
+  const resolveIntakeRepos = live.intake;
   const intake = new IntakeService({
     dataDir: config.dataDir,
     workspaceRoot: config.workspaceRoot,
     managedRepos: resolveIntakeRepos,
     uploadsDir,
+    // A plan's agreed version, captured for its build's hand-off (#693 phase 3).
+    plans: (planId, revision) => planBuildCapture(ledger.planBuildSource(planId, revision)),
+  });
+  const intakeApproval = new IntakeApprovalService({ intake, ledger, pipeline });
+  // A plan without a repository gets one in its approval (#693 phase 3):
+  // private, on the host GC's repositories use, added to managed_repos the
+  // way the boot's own defaults step writes config.toml.
+  const newRepo = createNewRepoService({
+    workspaceRoot: config.workspaceRoot,
+    managedRepos: live.names,
+    gh: defaultGhRunner(),
+    glab: defaultGhRunner('glab'),
+    git: defaultGitRunner(),
+    configProblem: (name) => managedRepoAddProblem(configPathFor(config.instanceDir), name),
+    addToConfig: (name) => addManagedRepo(configPathFor(config.instanceDir), name, {
+      guard: (next) => assertWorktreeListenPort({ checkoutRoot: defaultPackageRoot(), port: next.server.port, env: process.env }),
+    }),
+    manage: live.add,
+  });
+  // The owner's approval of a plan's build hands its heists to intake and
+  // the pipeline (#693 phase 3), never while a planner turn runs, in one
+  // transaction: an interruption leaves nothing to finish.
+  let plannerBusy: () => string | null = () => null;
+  const buildHandoff = createBuildHandoff({
+    ledger,
+    intake,
+    approval: intakeApproval,
+    pipeline,
+    repoPath: live.repoPath,
+    busy: () => plannerBusy(),
+    notify: (row) => { notifications.post({ id: row.id, kind: 'plan-build-approved', routing: 'fyi', severity: 'info', title: row.title }); },
+    newRepo,
+    // GC merges by itself only where the repository's own line says
+    // "reviewed" and it has not stopped there (#712): as its board row says.
+    mergedBy: (name) => {
+      if (autoMerger === undefined) return 'owner';
+      const row = repoOverview.view()?.rows.find((candidate) => candidate.key === name) ?? { key: name, host: null, fullName: null };
+      return autoMerger.repositoryLabel(row)?.state === 'reviewed' ? 'gc' : 'owner';
+    },
   });
   // GC's cleanup gets the first go at a finished job's lane: every Silas
   // digest offers only what it left (see {@link silasReleaseBound}).
@@ -1949,11 +2054,22 @@ async function main(): Promise<number> {
   // would take the owner's Approve and nothing would carry it out. End what
   // is open now, before any route can record a decision on it.
   if (ownerApprovals === undefined) withdrawUnhostedOwnerApprovals({ ledger, log: (level, msg, fields) => logger.log(level, msg, fields) });
+  // #704: a lane waits for its reviews and CI with one call that the event
+  // bus settles; the service's stop answers every open wait.
+  const reviewWaits = hostReviewWaits({
+    bus,
+    ledger,
+    readReview: (jobId) => dispatcher.reviewRequest(jobId),
+    providerRecovery: providerRecoverySensor,
+    silas: config.silas,
+    log: (level, msg, fields) => logger.log(level, msg, fields),
+  });
+  state.reviewWaits = reviewWaits;
   const dispatchServer = createDispatchServer({
     config,
     intake,
     briefingReview,
-    intakeApproval: new IntakeApprovalService({ intake, ledger, pipeline }),
+    intakeApproval,
     // Intake slicing (#429): a planning-only minion through the normal dispatch path.
     intakeSlicing: new IntakeSlicingService({
       intake,
@@ -1968,6 +2084,7 @@ async function main(): Promise<number> {
     wave,
     ledger,
     jobTokens,
+    reviewWaits,
     childWorkers,
     workerGate: pacing.gate,
     pendingProducerBlockers: (jobId, currentNative) => supervisorLive.pendingProducerBlockers(jobId, currentNative),
@@ -2108,12 +2225,113 @@ async function main(): Promise<number> {
     log: (level, msg, fields) => logger.log(level, msg, fields),
   });
   // Plan room (#693, docs/PLAN-ROOM.md): plans, the Blueprint and the
-  // planner's question deck, for the Plan room page and the planner.
-  const planServer = createPlanServer({
-    config,
+  // question deck, for the Plan room page and the planner. The planner is
+  // her own supervised session, apart from Gru's chat; her turns only start
+  // from an owner's message, so the address below is known by then.
+  const plannerSlot = supervisorLive.declareSlot({
+    id: 'margo-planner',
+    role: 'margo',
+    spawn: (spawnOptions) => registry.spawn('margo', spawnOptions ?? {}),
+  });
+  const planner = createPlanner({
     ledger,
+    bus,
+    slot: plannerSlot,
+    ops: () => {
+      if (state.handle === undefined) throw new Error('the service is not listening yet');
+      return { baseUrl: `http://${dialHost(state.handle.host)}:${state.handle.port}`, configPath: configPathFor(config.instanceDir) };
+    },
+    buildLimits: (planId) => buildHandoff.limits(planId),
+    pendingConflictPlans: () => ledger.plansWithPendingConflictTurns(),
+    dataDir: config.dataDir,
     log: (level, msg, fields) => logger.log(level, msg, fields),
   });
+  plannerBusy = () => planner.busy();
+
+  // Margo reads each heist's conflict report in a session of her own with
+  // no tools at all, one report at a time (#693 phase 6, docs/PLAN-ROOM.md).
+  const conflictReader = createConflictReader({
+    ledger,
+    bus,
+    session: () => registry.spawn('margo', { roleTools: [] }),
+    log: (level, msg, fields) => logger.log(level, msg, fields),
+  });
+
+  // Challenge (#693 phase 4): readers on Margo's runtime and model, each an
+  // isolated read-only session as Perkins's specialists and Vector are,
+  // on review turns from the pacing gate. Only the owner starts one; a
+  // restart closes any left open. Margo's own session is exempt from the
+  // cap on sessions; her readers are not: each waits for a place, as
+  // Vector and Perkins's specialists do, and never holds a place while it
+  // waits for its turn, or a turn while it waits for a place.
+  const closedReaders = ledger.closeUnfinishedPlanHelpers();
+  if (closedReaders > 0) logger.log('info', 'challenge readers closed after a restart', { readers: closedReaders });
+  const closedResearch = ledger.closeUnfinishedPlanResearch();
+  if (closedResearch > 0) logger.log('info', 'research runs closed after a restart', { runs: closedResearch });
+  const planHelpers = createPlanHelpers({
+    ledger,
+    workspaceRoot: config.workspaceRoot,
+    emptyDir: join(config.dataDir, 'plans', 'challenge-empty'),
+    reservePlace: (signal) => registry.reserveResident(signal),
+    tryPlace: () => registry.tryReserveResident(),
+    searchAvailable: registry.runtimeIdFor('margo') === 'claude-code',
+    fetchOptions: { ownPorts: () => (state.handle === undefined ? [] : [state.handle.port]) },
+    spawnReader: async ({ kind, policy, cwd, signal, place }) => {
+      const handle = await registry.spawnWithResident('margo', { cwd, signal, isolatedReview: policy }, place);
+      ledger.registerAgent({ id: handle.id, role: 'margo', label: kind, sessionFile: handle.sessionFile, parentage: 'top-level' });
+      return handle;
+    },
+    disposeReader: (handle) => registry.disposeHandle(handle),
+    acquireTurn: (input) => pacing.gate.acquireReviewTurn(input),
+    limitPatterns: compileRateLimitPatterns(config.pacing),
+    log: (level, msg, fields) => logger.log(level, msg, fields),
+  });
+  // A held plan-conflict heist resumes in its worktree with one directive
+  // (#693 phase 6): the owner keeps the plan as it is, or Margo answers the
+  // report from the plan. The directive runs through the same native
+  // admission machinery as Silas's (#640), on Claude Code and Pi alike.
+  const conflictResumeControllers = new Set<AbortController>();
+  const conflictResumer = createConflictResumer({
+    ledger,
+    bus,
+    run: async ({ requestId }) => {
+      const controller = new AbortController();
+      conflictResumeControllers.add(controller);
+      try {
+        await executeAcceptedDirective({
+          ledger, registry, worktrees: worktreeManager, notifications, signal: controller.signal, observeBlindTurn,
+          pendingProducerBlockers: (jobId) => supervisorLive.pendingProducerBlockers(jobId), workerGate: pacing.gate,
+          retrySettlement: (agentId) => supervisorLive.awaitRetrySettlement(agentId), parentTools: parentToolsFor,
+          ...(config.lessons.enabled ? { lessons: lessonReferences } : {}),
+        }, requestId);
+      } finally {
+        conflictResumeControllers.delete(controller);
+      }
+    },
+    log: (level, msg, fields) => logger.log(level, msg, fields),
+  });
+  const planServer = createPlanServer({
+    config,
+    isManagedRepo: live.has,
+    ledger,
+    planner,
+    helpers: planHelpers,
+    build: buildHandoff,
+    status: buildStatus,
+    jobTokens,
+    log: (level, msg, fields) => logger.log(level, msg, fields),
+  });
+  state.planRoom = {
+    dispose: () => {
+      planServer.dispose();
+      planner.dispose();
+      conflictReader.dispose();
+      conflictResumer.dispose();
+      for (const controller of conflictResumeControllers) controller.abort();
+      buildStatus.dispose();
+      void planHelpers.dispose().catch((error: unknown) => logger.log('error', 'helper readers shutdown failed', { error: String(error) }));
+    },
+  };
   // PR media (owner rulings 2026-11-15, docs/PR-MEDIA.md): minions submit
   // captures of their lane's committed head; the board reads the bytes back
   // for the FOR YOU previews.
@@ -2301,6 +2519,10 @@ async function main(): Promise<number> {
     },
   );
   state.handle = await service.start();
+  planner.wakePendingConflicts();
+  // Any held conflict whose decision was already made before a restart is
+  // carried out now.
+  void conflictResumer.resumeHeld();
   const handle = state.handle;
   chat.attach(handle.httpServer);
   board.attach(handle.httpServer); // last: its upgrade handler terminates unclaimed paths
@@ -2448,6 +2670,7 @@ async function main(): Promise<number> {
       directiveProgress,
       closeout: canceledRequestCloseout,
     });
+    const githubApi = new GhCliApi();
     const silas = new SilasDriver({
       slot: silasSlot,
       ledger,
@@ -2481,8 +2704,22 @@ async function main(): Promise<number> {
       githubPoll: new GitHubSignalPoll({
         ledger,
         notifications,
-        api: new GhCliApi(),
+        api: githubApi,
         resolveRemote: resolveLaneRemote,
+        // Pull requests GC merges by itself (#702 low-risk, #712
+        // "reviewed"), decided on the same observation, inside the same
+        // per-tick call budget.
+        autoMerge: (autoMerger = new AutoMerger({
+          ledger,
+          notifications,
+          host: githubApi,
+          reviewedHost: new GhReviewedApi(),
+          config: () => config.merge,
+          managedRepos: live.names,
+          repoNameFor: managedRepoNameResolver(config.workspaceRoot, live.names),
+          laneRemote: resolveLaneRemote,
+          log: (level, msg, fields) => logger.log(level, msg, fields),
+        })),
         log: (level, msg, fields) => logger.log(level, msg, fields),
       }),
       // The GitLab merge-request poll (#568) rides the same interval and the

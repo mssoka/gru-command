@@ -1,11 +1,11 @@
 /**
  * Command bar (cockpit rework 2026-10-17): the full-width cockpit chrome —
- * logo badge + tagline, the RADAR and ROUND pills, the health pill
- * (rendered by BoardView), the chime, bell, theme and settings. The bar
- * itself lives in index.html; this controller writes the two pills in
- * place — never rebuilding them, so the connection dot inside RADAR keeps
- * the state `renderConnectionDot` gave it — and survives every snapshot
- * push. RADAR is the board socket's: its dot and its word follow the
+ * logo badge and title, the PLAN and BUILD tabs, the RADAR and ROUND pills,
+ * the health pill (rendered by BoardView), the chime, bell, theme and
+ * settings. The bar itself lives in index.html; this controller writes the
+ * two pills in place — never rebuilding them, so the connection dot inside
+ * RADAR keeps the state `renderConnectionDot` gave it — and survives every
+ * snapshot push. RADAR is the board socket's: its dot and its word follow the
  * board client only (the chat socket's state is the chat pane's ONLINE
  * badge). The pills sit in a polite live region, so each is written only
  * when its own reading changes, and the dot is decoration (aria-hidden): the

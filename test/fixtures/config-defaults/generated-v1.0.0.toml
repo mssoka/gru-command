@@ -1,0 +1,142 @@
+# Gru Command configuration.
+# This is the live file read from <instance>/config.toml — and it doubles
+# as the reference: every documented section is present with its default
+# and a one-line purpose comment. Full per-runtime semantics (binding, session flags, effort mapping, resolution order): docs/RUNTIMES.md.
+# Edit values in place, then restart only your Gru Command service.
+
+# Root: the directory containing only managed project repositories.
+workspace_root = "~/code"
+# Root: per-instance state. ~-anchored so a restored config re-anchors to
+# the NEW machine's home — an absolute machine-specific path would
+# redirect all state to the old machine on restore. Explicit
+# GRU_COMMAND_HOME setups emit their exact absolute dir by design.
+data_dir = "~/.gru-command"
+
+[server]
+# Bind address. Loopback is safest; use a LAN address (or 0.0.0.0 for all
+# interfaces) only on a trusted LAN. v1 has no TLS.
+host = "127.0.0.1"
+# Listen port; 0 chooses an ephemeral port. Integer 0–65535.
+port = 7665
+
+[auth]
+# Pairing token for authenticated browser/WebSocket access. Keep this file private.
+token = "a-random-pairing-token"
+
+[runtimes]
+# Session host runtime: "pi" or "claude-code".
+default = "pi"
+
+[runtimes.roles]
+# Optional per-role runtime overrides (valid roles: gru, silas, minion, perkins, bob);
+# omitted roles inherit runtimes.default.
+# gru = "pi"
+# silas = "pi"
+# minion = "pi"
+# perkins = "pi"
+# bob = "pi"
+
+[models]
+# Default model reference. An explicit "provider/model" reference is passed to pi as-is; claude-code strips the provider segment for its CLI --model flag (bedrock-style dotted ids survive: "bedrock/us.anthropic.x" → "us.anthropic.x"). The literal "default" means the runtime's own configuration (SPEC ruling 16).
+default = "default"
+
+[models.roles]
+# Optional per-role model overrides (valid roles: gru, silas, minion, perkins, bob);
+# "default" means the runtime's own for that role. Per-runtime
+# inline-table overrides live under [runtimes.<id>.roles].
+# gru = "default"
+# silas = "default"
+# minion = "default"
+# perkins = "default"
+# bob = "default"
+
+[thinking]
+# Default thinking level. "default" delegates to the runtime; explicit
+# levels are runtime-specific (pi: minimal/low/medium/high/xhigh/max; claude-code: low/medium/high/xhigh/max/ultracode).
+default = "default"
+
+[thinking.roles]
+# Optional per-role thinking overrides (valid roles: gru, silas, minion, perkins, bob); per-runtime
+# inline-table overrides live under [runtimes.<id>.roles].
+# gru = "default"
+# silas = "default"
+# minion = "default"
+# perkins = "default"
+# bob = "default"
+
+# [runtimes.pi]
+# # Optional runtime-wide policy; omitted keys inherit [models]/[thinking].
+# # Thinking levels accepted: minimal | low | medium | high | xhigh | max.
+# # An explicit "provider/model" reference is passed to pi as-is; claude-code strips the provider segment for its CLI --model flag (bedrock-style dotted ids survive: "bedrock/us.anthropic.x" → "us.anthropic.x"). The literal "default" means the runtime's own configuration (SPEC ruling 16).
+# # Full per-runtime semantics (binding, session flags, effort mapping, resolution order): docs/RUNTIMES.md.
+# # model = "default"
+# # thinking_level = "default"
+
+# [runtimes.pi.roles]
+# # Optional per-role inline tables (at least one field when uncommented).
+# # Example: minion = { model = "default", thinking_level = "low" }
+# # gru = { model = "default", thinking_level = "low" }
+# # silas = { model = "default", thinking_level = "low" }
+# # minion = { model = "default", thinking_level = "low" }
+# # perkins = { model = "default", thinking_level = "low" }
+# # bob = { model = "default", thinking_level = "low" }
+
+# [runtimes.claude-code]
+# # Optional runtime-wide policy; omitted keys inherit [models]/[thinking].
+# # Thinking levels accepted: low | medium | high | xhigh | max | ultracode (mapped to the CLI --effort; anything else fails loud at spawn naming the valid set).
+# # An explicit "provider/model" reference is passed to pi as-is; claude-code strips the provider segment for its CLI --model flag (bedrock-style dotted ids survive: "bedrock/us.anthropic.x" → "us.anthropic.x"). The literal "default" means the runtime's own configuration (SPEC ruling 16).
+# # Full per-runtime semantics (binding, session flags, effort mapping, resolution order): docs/RUNTIMES.md.
+# # model = "default"
+# # thinking_level = "default"
+
+# [runtimes.claude-code.roles]
+# # Optional per-role inline tables (at least one field when uncommented).
+# # Example: minion = { model = "default", thinking_level = "low" }
+# # gru = { model = "default", thinking_level = "low" }
+# # silas = { model = "default", thinking_level = "low" }
+# # minion = { model = "default", thinking_level = "low" }
+# # perkins = { model = "default", thinking_level = "low" }
+# # bob = { model = "default", thinking_level = "low" }
+
+[supervision]
+# Agent watchdog and crash-loop breaker (see SUPERVISION.md).
+enabled = true
+# Open turn with no runtime event and no session growth for this long = hung.
+turn_silence_ms = 900000
+# >= max_restarts within this rolling window trips the breaker.
+restart_window_ms = 600000
+max_restarts = 3
+# Backoff base between failed restart rungs (doubles, capped at 60s).
+restart_backoff_ms = 2000
+
+[logging]
+# service.log size-based rotation.
+max_bytes = 10485760
+keep = 5
+
+[chat]
+# gru.frames.jsonl rotation; reconnect replay spans retained shards.
+frame_log_max_bytes = 8388608
+frame_log_keep = 3
+
+[worktrees]
+# Job/review worktree roots follow data_dir by default; uncomment only to relocate.
+# root = "~/.gru-command/worktrees"
+# preserve_root = "~/.gru-command/worktree-preserves"
+# Budget per one-time bootstrap setup command.
+setup_timeout_ms = 120000
+
+[dispatch]
+# Bob consolidation interval; 0 disables the periodic trigger.
+bob_interval_ms = 3600000
+
+[review]
+# Review gate policy. true keeps Perkins as the primary gate behind the
+# fail-closed four-leg pre-flight (bundled resource integrity, review-model
+# provider auth, GitHub/GitLab token for verdict posting, review policy
+# enabled); a failed leg is always reported, never a silent downgrade.
+# false routes every review request to the installed bmad-review fallback
+# gate (findings triaged; blockers routed to the implementing minion as fix
+# directives; 0 blockers = clear to merge; merge stays user-held).
+enabled = true
+

@@ -64,6 +64,7 @@ const dirs: string[] = [];
 const repos: FixtureRepo[] = [];
 const closers: (() => Promise<void>)[] = [];
 afterEach(async () => {
+  vi.useRealTimers();
   vi.restoreAllMocks();
   while (closers.length > 0) await closers.pop()!();
   while (repos.length > 0) repos.pop()!.cleanup();
@@ -463,12 +464,17 @@ describe('the job verify scopes block a reviewer reads', () => {
   });
 
   it('counts every run on the head per recorded revision: a late failure behind 200 passes, the middle revision and the re-declared mark all show', () => {
+    // Each revision's runs are recorded a minute after the last revision's,
+    // by an injected clock, never by wall-clock spacing.
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.parse('2026-11-29T10:00:00.000Z') });
     const { ledger } = openLedger();
     const jobId = workingJob(ledger);
     ledger.declareJobVerifyScope({ jobId, scope: 'focused', command: 'make narrow', lint: CLEAN_LINT });
     for (let index = 0; index < 201; index += 1) completedRun(ledger, jobId, { scope: 'focused', ok: true, runId: `run-pass-${String(index)}`, revision: 1 });
+    vi.setSystemTime(Date.parse('2026-11-29T10:01:00.000Z'));
     ledger.declareJobVerifyScope({ jobId, scope: 'focused', command: 'make wide', lint: CLEAN_LINT });
     completedRun(ledger, jobId, { scope: 'focused', ok: false, runId: 'run-wide-fail', revision: 2 });
+    vi.setSystemTime(Date.parse('2026-11-29T10:02:00.000Z'));
     ledger.declareJobVerifyScope({ jobId, scope: 'focused', command: 'make narrow', lint: CLEAN_LINT });
     completedRun(ledger, jobId, { scope: 'focused', ok: true, runId: 'run-narrow-again', revision: 3 });
     completedRun(ledger, jobId, { scope: 'focused', ok: false, runId: 'run-other-head', revision: 3, sha: 'b'.repeat(40) });
@@ -480,6 +486,28 @@ describe('the job verify scopes block a reviewer reads', () => {
     expect(block).toContain('last: PASS (exit 0) (revision 3, run run-narrow-again)');
     expect(block).toContain('RE-DECLARED AFTER A FAILING RUN ON THIS HEAD: revision 2 failed here and revision 3 replaced the command.');
     expect(block).toContain('focused revision 2 command: "make wide"');
+  });
+
+  it('names the later revision as last when two revisions\' runs are recorded in the same millisecond', () => {
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.parse('2026-11-29T10:00:00.000Z') });
+    const { ledger } = openLedger();
+    const jobId = workingJob(ledger);
+    ledger.declareJobVerifyScope({ jobId, scope: 'focused', command: 'make wide', lint: CLEAN_LINT });
+    completedRun(ledger, jobId, { scope: 'focused', ok: false, runId: 'run-wide-fail', revision: 1 });
+    ledger.declareJobVerifyScope({ jobId, scope: 'focused', command: 'make narrow', lint: CLEAN_LINT });
+    completedRun(ledger, jobId, { scope: 'focused', ok: true, runId: 'run-narrow', revision: 2 });
+    const read = ledger.jobVerifyScopesView(jobId, HEAD);
+    expect(new Set(read.runs.map((run) => run.last.at))).toEqual(new Set(['2026-11-29T10:00:00.000Z']));
+    expect(renderJobVerifyScopes(read)).toContain('; last: PASS (exit 0) (revision 2, run run-narrow)');
+    // Whatever order the runs arrive in.
+    const at = '2026-11-29T10:05:00.000Z';
+    const tied = [
+      summary({ revision: 3, last: { runId: 'run-r3', at, ok: true, exitCode: 0, timedOut: false, signal: null, dirty: false } }),
+      summary({ revision: 2, cleanPasses: 0, failures: 1, last: { runId: 'run-r2', at, ok: false, exitCode: 1, timedOut: false, signal: null, dirty: false } }),
+    ];
+    for (const runs of [tied, [...tied].reverse()]) {
+      expect(renderJobVerifyScopes(view([scope({ revision: 3 })], { runs }))).toContain('; last: PASS (exit 0) (revision 3, run run-r3)');
+    }
   });
 
   it('counts a run on a dirty tree apart, never as a pass', () => {

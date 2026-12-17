@@ -81,6 +81,13 @@ export const OWNER_REQUIRED_KINDS: readonly string[] = [
   'owner-approval.rebrief-abandon',
   'owner-approval.recovery-owner-resolution',
   'owner-approval.recovery-owner-stop',
+  // Automatic merging (#702): once per install, when a managed repository
+  // merges low-risk pull requests by default, the owner is asked to leave
+  // it on or turn it off; the first automatic merge waits a day for it.
+  'merge.auto-on',
+  // #712: GC stopped merging by itself in a repository (Undo, a revert, or
+  // failed checks on its merge); only the owner starts it again.
+  'merge.auto-stopped',
 ];
 
 /** Kinds that are always owner-facing, prefix match (dynamic suffixes,
@@ -106,7 +113,7 @@ export const OWNER_ALLOWED_PREFIXES: readonly string[] = ['decisions.degraded.']
 export const DECISION_REQUIRED_KINDS: readonly string[] = [
   'gru.owner-escalation', 'vector.raid-proposal', 'vector.fix-proposal', 'onboarding.proposal', 'worktree.preserve-expiry', 'worktree.repo-mismatch',
   'disk.reclaim-proposal', 'owner-approval.directive-abandon', 'owner-approval.rebrief-abandon',
-  'owner-approval.recovery-owner-resolution', 'owner-approval.recovery-owner-stop',
+  'owner-approval.recovery-owner-resolution', 'owner-approval.recovery-owner-stop', 'merge.auto-on', 'merge.auto-stopped',
 ];
 
 /** Typed owner decisions whose PRODUCER service executes the recorded
@@ -127,6 +134,9 @@ const PRODUCER_FOLLOWED_DECISION_KINDS: readonly string[] = [
   'owner-approval.rebrief-abandon',
   'owner-approval.recovery-owner-resolution',
   'owner-approval.recovery-owner-stop',
+  // The GitHub poll's automatic-merge step reads the answer each pass.
+  'merge.auto-on',
+  'merge.auto-stopped',
 ];
 const PRODUCER_FOLLOWED_DECISION_PREFIXES: readonly string[] = ['worktree-sweep-paused:'];
 

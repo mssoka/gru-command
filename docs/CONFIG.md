@@ -85,6 +85,39 @@ unavailable directory stays selected and is shown as unavailable rather than
 being replaced by another workspace child. Existing jobs and history are not
 removed when the overview list changes.
 
+### Settings GC writes
+
+Besides the new defaults an update brings ("New defaults for existing
+installs"), GC changes `config.toml` itself in one case: when the owner
+approves the build of a plan that has no repository, GC creates it and
+adds its name to `managed_repos` ([PLAN-ROOM.md](./PLAN-ROOM.md), "A plan without a
+repository"). That approval is the owner's choice of the name. The running
+service takes the name at once, without `gru restart`.
+
+The edit changes only `managed_repos`, a list on one line or over several,
+with its comments; every other byte of the file stays as it was. The
+previous file is kept beside it first, as
+`config.toml.before-repo-<name>-<time>`, and the new one replaces it
+through a temporary file. GC loads the edited file before writing it and
+writes it only when it changes nothing but that list and lists the name. A
+name already listed writes nothing, so the step can run again. A new line
+in the list ends as the line before it does. GC checks before the press
+that the edit can be made and that it may write the file, the folder it is
+in and, for a link, the link's folder. A file the owner made read-only is
+theirs: GC refuses it and never rewrites it. When it can't, GC says so
+instead of creating anything, without a path: "GC can't add pantry-pal to
+its settings file, config.toml: the file is read-only. Add pantry-pal to
+managed_repos in that file yourself, then check again." That works
+whatever the cause: the step finds the name listed. A symlinked
+`config.toml` keeps its link: the file it points at is replaced, and the
+previous file is kept beside the link.
+
+If the name later leaves the list (an editor saving an older copy, say),
+the plan's build stops with "Pantry Pal's repository, pantry-pal, is not
+one GC manages now, so its build can't start: put pantry-pal back in
+managed_repos in GC's settings file, config.toml, and restart GC, then
+approve again."
+
 The overview reads GitHub origins through the `gh` login and GitLab origins
 (`gitlab.com`, or a self-hosted host whose first label is `gitlab`) through the
 `glab` login; GC never reads or handles a GitLab token. Run `glab auth login`
@@ -214,7 +247,9 @@ upgrade** with it, and the service applies it to your file at its next
 start, before it loads the config. `gru update`, `gru roll` and the
 board's Update Now button all end in that start. No `gru` command applies
 it. Upgrade 1 turns on [Silas's autopilot](#silas-autopilot-on-by-default)
-in a file that never changed it.
+in a file that never changed it. Upgrade 2 changes no value: it adds the
+settings your file does not have yet, as comments
+([below](#new-settings-for-existing-installs)).
 
 - An upgrade covers settings that belong together. It applies only while
   **every one of them still holds an old default** (a key the file does not
@@ -223,8 +258,9 @@ in a file that never changed it.
   is empty or holds only the generated `verification-repair = "off"` line.
   If you changed any of them, all of them stay as they are.
 - Only the values change. Comments, order and every other line stay
-  byte for byte as they were. A key the file does not have is not added:
-  the new built-in default already applies to it.
+  byte for byte as they were. A key the file does not have is not given a
+  value: the new built-in default already applies to it. (It may be added
+  as a comment; see the next section.)
 - **The stamp.** `defaults_version` records the newest upgrade the file
   has been checked against (no line means 0). It moves even when an upgrade
   was skipped, so each one is considered once: set a value back afterwards
@@ -256,12 +292,82 @@ in a file that never changed it.
   (`ConfigDefaultsError`), the service starts on the unchanged file, and
   the next start tries again. A temporary file a killed start left behind
   is removed at the next one; backups are never removed.
+- **A new setting that is off** ships no value change: nothing changes
+  until you write it. `"reviewed"` under `[merge.repos]` is one. Its lines
+  still reach your file as comments.
 - **Rolling back** to a build from before `defaults_version` existed: that
   build refuses the unknown key, so delete the line (or restore the backup)
   first. The same holds for a `[ledger]` table and a build from before it
-  existed; an existing file gains no `[ledger]` table from an update. Going
-  back after an update that migrated the ledger also needs the ledger's copy
-  ([LEDGER.md](./LEDGER.md#going-back-to-the-previous-build)).
+  existed; an update adds `[ledger]` only as comments, which every build
+  ignores. Going back after an update that migrated the ledger also needs
+  the ledger's copy ([LEDGER.md](./LEDGER.md#going-back-to-the-previous-build)).
+
+## New settings for existing installs
+
+A new install's `config.toml` lists every setting with its explanation. An
+update adds the ones your file does not have yet, so you see them in your
+own file and not only here. It is the same step as above, at the same
+start, with the same backup, stamp and notice.
+
+- **Always as comments.** Every added line starts with `#`, so your file
+  reads exactly as before and GC goes on using the same values: a setting
+  that was on by default, such as automatic merging, stays on. The proof
+  above checks it: the new file must hold the same values as the old one,
+  but for `defaults_version`. For `[merge]` this matters twice: an active
+  `auto` line would count as your answer and skip the FOR YOU card and its
+  first-day wait.
+- **In the generator's words.** The lines are taken from the file a new
+  install gets, explanation included, so the two read the same. Each
+  setting line shows GC's default, a suggestion or an example, and its
+  explanation says which. Removing the `#` in front of a default changes
+  nothing (but an `auto` line under `[merge]` counts as your answer, as
+  above); in front of a suggestion or an example it does. The suggestions:
+  the caps of 3 under `[pacing]` (GC's default is no cap) and each Jev
+  surface's `mode = "shadow"` (a surface with no mode runs the older way
+  its explanation describes). The examples: the repository names under
+  `[merge.repos]` and `[merge.wait]`, the provider under
+  `[pacing.providers]` and a role's own model under a runtime.
+- **Where they go.** A whole section you do not have goes to the end of the
+  file. A setting of a section you have goes to the end of that section.
+  To change one, remove the `#` in front of its setting line (and its
+  section line, when the section is new), edit the value, then
+  `gru restart`. The explanation lines stay comments. In a runtime section
+  that is commented out as a whole (`# [runtimes.pi]`), a setting line
+  starts with `# #`: remove both, and the `#` in front of the section
+  line.
+- **What counts as having it.** A setting is left alone when your file has
+  it in any way TOML allows: active or commented out, as a dotted key
+  (`merge.auto = "off"`), in an inline table (`merge = { auto = "off" }`)
+  or with a quoted name (`["merge"]`). A comment that only mentions a
+  section in a sentence does not count. When it is in doubt where a setting
+  would go (its section is written only inline, or commented out in two
+  places), it is not added.
+- **Once.** The stamp moves past the upgrade, so lines you delete are not
+  added again. Copying the whole backup back restores the old stamp, and
+  the next start adds them again.
+- **Never added:** a line that would mislead once its `#` is removed: a
+  secret (so no `[env]`, whose only line is a token), a path of this
+  machine, a value made at random at install, and what you chose in the
+  wizard (the repository list).
+- **What you see.** The board's FEED says, in one line, which settings
+  were added, for example: "GC wrote these settings into your config file
+  as comments: Margo's settings and automatic merging. The comments change
+  nothing: GC goes on using the same values for them." One name can cover
+  several keys; the log and the `config.defaults-applied` event list each
+  key.
+
+For whoever changes the generator: a file stamped with an upgrade never
+gets that upgrade again, so a setting the generator learns needs a **new**
+`DEFAULT_UPGRADES` entry with the next version. It names the setting in
+`add` (its table when the whole section is new, else the key) with plain
+words for the owner, and its own list,
+`test/fixtures/config-defaults/upgrade-<version>.txt`, holds every
+setting it covers. A test fails while the generated file writes a setting
+that neither v1.0.0's file, nor an upgrade's list, nor the short list of
+settings never added (`never-added.txt`, each with its reason) holds, and
+when an upgrade's list no longer matches the digest the test pins for it. Refresh that digest only for an upgrade
+that is in no release yet. Upgrade 2 covers what the generator wrote by
+then that a file it generated since v1.0.0 can lack.
 
 ## Schema
 
@@ -290,7 +396,7 @@ managed_repos = ["project-a", "project-c"]
 # GRU_COMMAND_HOME setups emit their exact absolute dir by design.
 data_dir = "~/.gru-command"
 # New default settings this file has been checked against, applied at service start; leave this line as it is.
-defaults_version = 1
+defaults_version = 2
 
 [server]
 # Bind address. Loopback is safest; use a LAN address (or 0.0.0.0 for all
@@ -319,20 +425,21 @@ token = "a-random-pairing-token"
 default = "claude-code"
 
 [runtimes.roles]
-# Optional per-role runtime overrides (valid roles: gru, silas, minion, perkins, bob);
+# Optional per-role runtime overrides (valid roles: gru, silas, minion, perkins, bob, margo);
 # omitted roles inherit runtimes.default.
 # gru = "claude-code"
 # silas = "claude-code"
 # minion = "claude-code"
 # perkins = "claude-code"
 # bob = "claude-code"
+# margo = "claude-code"
 
 [models]
 # Default model reference. pi takes an explicit "provider/model" reference as-is. claude-code is always Anthropic and needs no provider: use the CLI's own names ("opus", "claude-opus-5-5"); a provider segment, if present, is stripped for its --model flag (bedrock-style dotted ids survive: "bedrock/us.anthropic.x" → "us.anthropic.x"); a shared [models] entry naming another provider is a pi reference that claude-code passes over, unless its id has an Anthropic cloud shape (Bedrock "[region.]anthropic.…", Vertex "claude-…@YYYYMMDD"); resellers serving Claude under their own ids ("github-copilot/claude-…") are passed over too, as is a pi-only shared [thinking] level ("minimal"). The literal "default" means the runtime's own configuration (SPEC ruling 16).
 default = "default"
 
 [models.roles]
-# Optional per-role model overrides (valid roles: gru, silas, minion, perkins, bob);
+# Optional per-role model overrides (valid roles: gru, silas, minion, perkins, bob, margo);
 # "default" means the runtime's own for that role. Per-runtime
 # inline-table overrides live under [runtimes.<id>.roles].
 # gru = "default"
@@ -340,6 +447,7 @@ default = "default"
 # minion = "default"
 # perkins = "default"
 # bob = "default"
+# margo = "default"
 
 [thinking]
 # Default thinking level. "default" delegates to the runtime; explicit
@@ -347,13 +455,14 @@ default = "default"
 default = "default"
 
 [thinking.roles]
-# Optional per-role thinking overrides (valid roles: gru, silas, minion, perkins, bob); per-runtime
+# Optional per-role thinking overrides (valid roles: gru, silas, minion, perkins, bob, margo); per-runtime
 # inline-table overrides live under [runtimes.<id>.roles].
 # gru = "default"
 # silas = "default"
 # minion = "default"
 # perkins = "default"
 # bob = "default"
+# margo = "default"
 
 # [runtimes.pi]
 # # Optional runtime-wide policy; omitted keys inherit [models]/[thinking].
@@ -375,6 +484,7 @@ default = "default"
 # # minion = { model = "default", thinking_level = "low" }
 # # perkins = { model = "default", thinking_level = "low" }
 # # bob = { model = "default", thinking_level = "low" }
+# # margo = { model = "default", thinking_level = "low" }
 
 # [runtimes.claude-code]
 # # Optional runtime-wide policy; omitted keys inherit [models]/[thinking].
@@ -402,6 +512,7 @@ default = "default"
 # # minion = { model = "default", thinking_level = "low" }
 # # perkins = { model = "default", thinking_level = "low" }
 # # bob = { model = "default", thinking_level = "low" }
+# # margo = { model = "default", thinking_level = "low" }
 
 [supervision]
 # Agent watchdog and crash-loop breaker (see SUPERVISION.md).
@@ -440,7 +551,8 @@ restart_backoff_ms = 2000
 # backoff_max_ms = 60000
 # max_auto_retries = 5
 # enabled = true
-# Optional provider-keyed extra signatures (global text signatures):
+# Optional provider-keyed extra signatures (global text signatures), for
+# example:
 # [pacing.providers."<provider-id>"]
 # rate_limit_patterns = ["pacing code \\d+"]
 # [concurrency] controls resident sessions separately from these turn caps.
@@ -772,6 +884,38 @@ enabled = true
 # to 16 real runs and two attempts per lens regardless of this ceiling.
 max_concurrent_children = 2
 
+# [merge]
+# Low-risk pull requests GC merges by itself (docs/CONFIG.md, "Automatic
+# merging"): only documentation or tests, on the exact head
+# Perkins passed and CI finished green, with GitHub's own merge rules
+# met. Everything else waits for you. "low-risk" (the default) or "off".
+# Writing this line yourself is your answer: no FOR YOU card, no first-day
+# wait. GitLab merge requests always wait for you.
+# auto = "low-risk"
+
+# [merge.repos]
+# One repository's own setting, by its name in managed_repos: "low-risk",
+# "off" or "reviewed".
+# "reviewed" is off unless you write it (docs/CONFIG.md, "Merging code
+# Perkins passed"): Code that Perkins passed reaches your main branch
+# without you reading it first. Where that main branch goes live by itself,
+# these merges go live too. GC merges only when Perkins passed the exact
+# head and every check and the main branch are green. Only code, pages,
+# translations, documents and pictures merge: settings and data files, CI,
+# agent instructions, dependencies, deploys and migrations still wait for
+# you, and each merge has Undo on the board.
+# For example, with repositories of these names:
+# my-site = "off"
+# my-app = "reviewed"
+
+# [merge.wait]
+# Paths of one repository that always wait for you, whatever its setting,
+# read like .gitignore lines: "payments" is a folder of that name at any
+# depth and all under it, "*.sql" any such file, a leading "/" ties a path
+# to the top of the repository. Letter case does not matter.
+# For example, with a repository of this name:
+# my-app = ["payments", "*.sql"]
+
 [verify]
 # Verification scheduler: lanes request their project's verify command
 # through POST /api/verify; the scheduler owns ONE global test budget
@@ -979,7 +1123,7 @@ example.
 | Duplicate managed name | `managed_repos must not contain duplicate repository names` |
 | Empty required string | `auth.token must not be empty` |
 | Unknown runtime id | `unknown runtime \`x\` (valid runtimes: pi, claude-code)` |
-| Unknown role | `unknown role \`x\` (valid roles: gru, silas, minion, perkins, bob)` |
+| Unknown role | `unknown role \`x\` (valid roles: gru, silas, minion, perkins, bob, margo)` |
 | Bad port | `server.port must be an integer between 0 and 65535 (0 = ephemeral)` |
 | Unknown runtime policy key | `unknown key \`x\` in [runtimes.pi] (valid keys: model, thinking_level, model_refresh, model_refresh_timeout_ms, roles)` |
 | Empty runtime role entry | `[runtimes.pi.roles.gru] must set at least one of model, thinking_level` |
@@ -1031,6 +1175,414 @@ Silas signal poll; with Silas or its poll off, the card says publishing is off.
 On a public repository, published media is public, so captures use mock or
 seed data only.
 [PR-MEDIA.md](./PR-MEDIA.md) describes the whole flow.
+
+### Automatic merging: low-risk pull requests
+
+`[merge]` is on for every GC user (owner ruling 2026-12-16): a pull request
+that only changes documentation or tests is merged by GC itself, and
+everything else waits for you as before. GC decides it in code. No model
+decides that a change is low-risk, and every doubt leaves the merge to you.
+
+```toml
+[merge]
+auto = "low-risk"   # or "off": you merge every pull request
+
+[merge.repos]
+my-site = "off"     # one repository's own setting, by its managed_repos name
+```
+
+The setting lives in GC's own config, never in a repository, so a change
+under review cannot grant itself a merge. **Writing it is your answer.**
+Without it, GC asks you on FOR YOU ("Leave it on" or "Turn it off"), and the
+first automatic merge waits until 24 hours after the board first showed you
+that card (on FOR YOU, in the notification panel or as a toast), unless you
+answer first. "Showed" means drawn on a page that is in view: the board
+records a card only while its tab is visible and the card is on the page,
+not that you read it. A card drawn below the part of the board you have
+scrolled to, or in the notification panel while you look further down it,
+still counts as shown. Until the board has shown you the card, nothing merges by
+itself: it is on by default, never started behind your back. The notice the
+card also leaves in Gru's chat does not count, because it is recorded when
+the chat log is written, whether or not anyone reads it. The time comes from
+the board's own display record, so a restart does not start the day again. A `[merge] auto` line you write yourself, or a repository's
+own line, means GC asks nothing and waits for nothing; an unanswered card is
+withdrawn once your lines cover every managed repository. A withdrawn card
+is a question never answered: when a repository without its own line comes
+back (a new managed repository, or a line you removed), GC asks again with a
+new card and a new day.
+
+**What counts.** Every file the pull request changes, from the merge base
+with its target branch to its head, must be in one of two classes:
+
+- **Tests**: a file with a test's name, in a place for tests. Anywhere in
+  the repository, `*.test.*` and `*.spec.*` in a test language, and Go's
+  `*_test.go`. Inside a test folder (`test/`, `tests/` or `spec/` at the top
+  of the repository, `src/test/` for Maven and Gradle, or a `__tests__/`
+  folder anywhere) also each language's own test names: `*_test.*`,
+  `test_*.py`, `*_spec.rb`, `*_spec.lua`, and class-named tests such as
+  `ParseTest.java`, `ParseTests.cs`, `ParseSpec.scala` or `ParseIT.java`.
+  Every other source file in a test folder waits for you: helpers,
+  bootstrap and setup files, `spec_helper.rb`, `conftest.py`,
+  `__init__.py`, and Rust's integration tests, which have no test name.
+  Data files under `fixtures/`, `__fixtures__/`, `__snapshots__/` or
+  `testdata/` inside a test folder count. A test folder deeper in the path
+  does not count (`django/test/client.py` is shipped code), and neither does
+  a name that only ends like one (`api-spec/`, `ab-test/`). Nothing under a
+  folder named `pages` or `routes` is a test, whatever its name: frameworks
+  such as Next.js, Astro and SvelteKit serve the files there. Expo Router's
+  `app/` folder is not ruled out: it serves its files as screens, so a
+  test-named file there counts as a test. A test name
+  holding `setup`, `teardown`, `global`, `hooks` or `helper`
+  (`test_helper.py`, `global-setup.test.ts`) waits, and so do build and
+  configuration files (`*.config.*`, `setup*`, `package.json` and the
+  like). A Go test file that holds a `//go:` directive (`go:generate` runs
+  in test files too) or imports cgo, anywhere in the file, waits, and so
+  does one that defines `TestMain`, which decides whether its package's
+  tests run at all.
+- **Documentation**: a file the repository's `[review] docs` globs name, read
+  from `.gru-command/worktree.toml` at the commit the work started from
+  ([WORKTREES.md](./WORKTREES.md); by default `docs/**` pages and images,
+  `README`, `CHANGELOG`), that is Markdown, plain text or a picture: `.md`,
+  `.markdown`, `.txt`, `.png`, `.jpg`, `.jpeg`, `.gif` or `.webp`. MDX, HTML,
+  SVG, reStructuredText and AsciiDoc wait. **A page with HTML in it waits**,
+  whatever the change ("it changes a page with HTML in it"): when the old or
+  the new version holds raw HTML outside fenced code, that is `<` followed
+  by a letter, `/`, `!` or `?` anywhere in a line (a tag, a closing tag, a
+  comment). An HTML block can swallow the lines after it, a fence included,
+  and a tag can run over several lines, so GC does not read such a page
+  line by line. Autolinks (`<https://…>`, `<name@example.com>`) are links,
+  not HTML. Otherwise a document may not gain anything active: GC compares
+  the whole file before and after (a new document with an empty one), and
+  the change waits when the file afterwards has an active line it did not
+  have before, counting repeats. Active lines are every line of front
+  matter (`---` or `+++` at the top, after any blank lines, a byte order
+  mark or trailing blanks), and, outside a fenced code block, a line
+  holding a `{` (an MDX or template expression), a numeric character
+  reference (`&#`, which a browser decodes in a link, so GC does not try),
+  a `javascript:` link in any case or spelled with named references
+  (`&colon;`), pymdownx's include `--8<--`, or starting, behind any quote or
+  list marks, with `import`, `export` (site generators such as Docusaurus
+  run those), `::` (a directive) or VitePress's include `<<<`. Inline code
+  does not excuse a line. **A page whose code blocks may run waits**,
+  whatever the change: when the old or the new version has a fence line,
+  anywhere (indented, quoted, in a list), whose info string is more than
+  one plain word (`python exec="on"`, `jsx live`, `{python}`,
+  `js {1,3}`), because generators run such blocks at build time or in
+  readers' browsers, and the code inside needs nothing active to change. A fence counts only in
+  its plain form: three or more backticks or tildes at the start of a line,
+  then at most one word. Any other line with three of them is active, and
+  then no fence on that page excuses anything; a fence that is never closed
+  is active too. So an old page with an expression can still have its words
+  fixed, while removing a closing fence waits. Build and
+  configuration files and code of any kind are ruled out before the globs
+  are read, so `docs = ["docs/**"]` never makes `docs/package.json` or
+  `docs/build.mjs` documentation. `docs = []` turns this class off.
+
+Text inside code (a changed message in a source file) is not low-risk in
+this version: a change to code waits for you ("it changes code").
+
+Never low-risk, in any class: a **deleted file** (a rename reads as a
+deletion and an addition, so it waits too); a hidden file or folder (`.github/`
+and the like); an instruction file (`AGENTS.md`, `AGENT.md`, `CLAUDE.md`,
+`SKILL.md`, …), and any file an instruction file, or a Markdown file in
+`.claude/commands/`, `.claude/agents/` or `.claude/skills/`, imports with
+`@path` at the merge base, followed through further imports (a `CLAUDE.md`
+that says `@docs/agent-rules.md` makes that page instructions; when a file
+in that chain cannot be read whole as UTF-8 text, every change waits); an
+executable file, a symlink or a submodule; GC's own `.gru-command/` folder;
+more than 500 changed files.
+
+**When.** GC's GitHub poll considers a pull request once Perkins is READY
+on its exact head (a complete review of the whole change), and merges it only
+when every one of these holds; the first one that fails is recorded:
+
+- the pull request is in the repository the work's own checkout comes from
+  (its `origin`: host, owner and name), is the pull request recorded for the
+  work, is not a draft, and targets the branch the work was given, which must
+  be the repository's default branch (a stacked lane waits for you);
+- GitHub reports it ready to merge (`mergeable_state` is `clean`; branch
+  protection that blocks it keeps it waiting for you);
+- CI on that head finished, nothing failed, and at least one check run or
+  commit status passed (checks that were all skipped or neutral are no CI);
+- no reviewer's latest review asks for changes;
+- there is no hold on the work or the pull request, nothing open on the work,
+  no question about it waiting for you, it is not being briefed again, and no
+  minion is working on it;
+- the change and its target branch have exactly one merge base, and it is
+  the one GitHub names. A change with a merge commit in it is checked against
+  the target branch's newest commit, which must already be in the work's
+  repository; otherwise it waits for you.
+
+GC reads checks, reviews and the merge base from GitHub, then checks every
+condition above again, with nothing in between, before it records the merge
+request: a hold, a Bin, a new review round or "Turn it off" that lands while
+GitHub is being read stops the merge. Once the request is recorded, GC sends
+it at once; a stop that arrives after that point cannot reach that request,
+and the feed tells you what GitHub did with it.
+
+GC merges with a merge commit and names the head in the request, so a push
+in between is refused by GitHub. It merges at most one pull request per
+repository per poll pass, so the next one is judged against the base the first
+one left. CI still running, GitHub still working out mergeability, or a minion
+still working waits; an hour after Perkins passed it, the pull request is
+yours. Each head is decided once: the feed says what GC merged (with every
+file and its class) and why a pull request it judged low-risk still waits for
+you. A merge GitHub refused, or one whose answer GC never saw, is never asked
+again: after a restart GC records what GitHub then shows. A throttled merge
+request was never taken: GC asks again on a later pass.
+
+FOR YOU offers no merge GC is already making: once GC merged a head, and for
+5 minutes after it asked GitHub to, that pull request's ready row is not
+shown. A request that has had no answer for 5 minutes gives the row back,
+whether or not GC can read GitHub by then, so you can merge it yourself.
+Before GC first looks at a newly passed head (at most one poll pass, about a
+minute) the row can show; if you merge it first, GC sees it merged and does
+nothing.
+
+**Checks that report late.** GC reads the checks on the head once, right
+before the merge. A check that only starts or posts its status after that read
+(a coverage bot, a slow app) is not seen, and without branch protection
+GitHub's merge does not wait for it either. Make the checks that matter
+**required** in the branch's protection rules: GitHub then reports the pull
+request as blocked (`mergeable_state` other than `clean`) until they pass,
+and GC leaves it to you.
+
+The same holds for reviews and the target branch: a review asking for
+changes, or a new target branch for the pull request, that lands after GC
+read them and before its merge request is not seen. GitHub merges the pull
+request into the branch it then targets; branch protection that requires
+approving reviews, or dismisses approvals on a new push, keeps such a pull
+request waiting for you.
+
+**What still waits for you** (left out of this version): text inside code
+(a changed message, which needs Perkins to confirm each changed string is only
+shown to people), comments and docstrings, translation catalogs,
+reStructuredText and AsciiDoc pages, test helpers and test files without a
+test's name, squash and rebase merges, and GitLab merge requests. A test file
+GC counts can still change how other tests in the same run behave where one
+process runs them all (Mocha's root hooks, `RSpec.configure`, a pytest
+module's imports), and so can a test-named base class that whole suites
+extend (`AbstractIntegrationTest.java`, `tests/test_utils.py`): Perkins
+reads it, and GC does not.
+
+To see how a change would be judged, run `node tools/check-low-risk.mjs
+--repo <dir> [--target <tip>] <base> <head>` (after `npm run build`);
+`--merges-since <YYYY-MM-DD>` counts how many merged pull requests on `main`
+would have qualified.
+
+### Merging code Perkins passed
+
+Code that Perkins passed reaches your main branch without you reading it
+first. Where that main branch goes live by itself (a deploy on every push, a
+site built from it), these merges go live too.
+
+It is off unless you write it, one repository at a time, by its
+`managed_repos` name, then `gru restart`:
+
+```toml
+[merge.repos]
+my-app = "reviewed"
+
+[merge.wait]
+my-app = ["payments", "*.sql"]   # paths here that always wait for you
+```
+
+`[merge.wait]` holds a repository's paths for you in both settings, low-risk
+merges included. Its paths read like `.gitignore` lines, with letter case
+folded: `payments` is any file or folder of that name at any depth, and all
+under it; `*.sql` matches at any depth; a leading `/` (or a `/` inside, as
+in `docs/legal`) ties the path to the top of the repository; a trailing `/`
+names only a folder; `*` stays within one folder and `**` spans any number.
+A path that can match nothing is refused when the config loads, by name:
+an empty one, one starting with `!` (GC has no exceptions) or with `#`
+(which `.gitignore` reads as a comment), and one using `[ ]`, `{ }` or `\`,
+which GC does not read here.
+
+`[merge] auto = "reviewed"` is refused when the config loads: GC merges code
+by itself only where you named the repository. A repository written
+`"low-risk"` or `"off"` is never widened. Writing the line is your answer: no
+FOR YOU card and no first day. The feed says once that the repository now
+merges code by itself, and its row on the board says "Merges code Perkins
+passed by itself" (or "Automatic merges stopped"). Going back to a build
+from before this setting: it refuses `"reviewed"` and `[merge.wait]`, so
+delete those lines first.
+
+**When.** Every condition of [low-risk merging](#automatic-merging-low-risk-pull-requests)
+holds except its two classes, and also:
+
+- **The branch is up to date** with the main branch Perkins read it against:
+  the merge base GitHub reports is the main branch's newest commit, and the
+  same commit Perkins diffed against. Otherwise the pull request waits until
+  its branch is updated and Perkins and CI pass the new head. Its FOR YOU
+  row, the feed and Gru say that this is what it waits for; you can still
+  merge it yourself.
+- **The main branch is green**: the newest finished run of every GitHub
+  Actions workflow on it passed, as the board's CI alert reads it (every
+  five minutes). While one is red, no automatic merge in that repository
+  happens, low-risk ones included; green lifts the pause. A red main branch
+  stops nothing for good, whoever turned it red. Only a run a push started
+  counts: each workflow's newest push run decides, and a manual or
+  scheduled run neither holds merges nor hides or clears a push run's
+  failure. A red workflow that has not run again for 7 days holds nothing
+  more, and the feed says so once, naming it, where GC merges by itself.
+- **One at a time.** GC merges the next pull request only once the checks
+  on the merge commit of its previous one there passed. A merge commit on
+  which nothing ran (no check run and no commit status, or only skipped and
+  neutral ones) counts as passed ten minutes after the merge, so a
+  repository whose workflows do not run on the main branch, or only for
+  some paths, is never held for ever; GC still reads that commit until an
+  hour after the merge, and a failure that shows up late stops it like any
+  other. A cancelled run decides nothing: the next finished run of the same
+  workflow on a later commit decides, and nothing else; until it comes, the
+  hour still ends the wait. Merges from before the repository was set to
+  `"reviewed"` do not count.
+- **GC is not stopped** there (below).
+
+All of these are checked again, with nothing in between, right before the
+merge request is recorded: a stop or a red main branch that lands while
+GitHub is being read holds the merge.
+
+**What merges.** A changed file merges only when it is one of these kinds:
+source code (by its language's extension), style sheets, pages and page
+templates (an `index.html.erb`, but not a `database.yml.erb`), translations
+(`.po`, `.strings`, `.arb`, `.ftl`, and JSON or YAML under a `locales`,
+`locale`, `i18n`, `lang` or `translations` folder), documents, pictures
+Perkins can see (`.png`, `.jpg`, `.jpeg`, `.gif`, `.webp`), and data the
+tests read (under a fixtures folder inside a test folder, or a
+`__snapshots__` folder). **Everything else waits** ("it changes a settings
+or data file"): JSON, YAML, TOML, XML, properties and INI files, a file
+with no extension, one GC does not know, and a binary that is not one of
+those pictures. A deleted file is judged by its path like any other.
+
+**A file's job first.** Before its kind, GC asks what a file does, for
+every extension:
+
+- **words in its path:** each folder and file name is split into words (at
+  `-`, `_`, `.`, digits and capitals), and any of deploy, deployment,
+  release, publish, migrate, migration(s), evolutions, infra,
+  infrastructure, terraform, pulumi, cdk, helm, serverless, settings,
+  config, configuration, environments, secrets, credentials, requirements
+  or ci holds the file (`config/deploy.rb`, `src/deployTarget.ts`,
+  `config/settings/production.py` and `test-requirements.txt` wait;
+  `publisher.ts` and `released.ts` merge). Documents (`.md`, `.markdown`)
+  are exempt; `.txt` is not. The reason names the word: "its path names
+  configuration" for `src/components/ConfigPanel.tsx`;
+- **SQL, shell, PowerShell and batch files** wait everywhere: SQL can
+  change a database, and scripts drive builds, CI and releases;
+- **a project file in the tree:** beside a `cdk.json`, `cdktf.json`,
+  `cdk8s.yaml`, `Pulumi.yaml` or `Chart.yaml` the whole folder waits; beside
+  a `Capfile`, what Capistrano runs (`config/deploy*`, `lib/capistrano/`);
+  `serverless.*`, `sst.config.*` and an `amplify/` folder themselves;
+- **build code:** folders named exactly `build`, `buildSrc`, `build-logic`
+  or `xtask`; sbt's `project/` beside a `build.sbt`; `meson_options.txt`,
+  `magefile.*`, `configure` and `configure.*`; and the build languages
+  (`.kts`, `.cmake`, `.mk`, `.bzl`, `.nix`, `.gradle`, `.sbt`, `.groovy`).
+  Leiningen's `project.clj` waits as dependencies;
+- **database seeds:** `seeds` or `fixtures` under a `db/` folder
+  (`db/seeds.rb`, `db/seeds/admin.rb`): a revert does not take back data
+  already loaded;
+- **minified files** (`.min.js`, `.min.css`): nobody reads them.
+
+No list can know every project. GC holds what it recognises; `[merge.wait]`
+is where you add the rest: files whose job only your project knows, such as
+Laravel's `bootstrap/app.php` (middleware, routing and error handling for
+the whole app), a Next.js `middleware.ts`, or the file that sets up an
+Express app.
+
+**What waits although its kind could merge**, whatever Perkins said. Names
+are matched without letter case, across languages:
+
+- paths you listed under `[merge.wait]`, and GC's own `.gru-command/` folder;
+- CI configuration (`.github/workflows/`, `.gitlab-ci.yml`, `.circleci/`,
+  `Jenkinsfile`, `azure-pipelines.yml`, a top-level `ci/` folder, …);
+- agent instructions (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `WARP.md`,
+  `QWEN.md`, `SKILL.md`, `.claude/`,
+  `.cursor/`, `.cursorrules`, `.mcp.json`, …), and any file one of them
+  imports with `@path`, as low-risk merges read them;
+- hidden files and folders, symlinks and submodules, `CODEOWNERS` and git
+  hooks;
+- dependencies: manifests and lock files in every language (`package.json`,
+  `go.mod`, `Cargo.toml`, `requirements*.txt` and a `requirements/` folder,
+  `mix.exs`, `Package.swift`, `build.zig`, `CMakeLists.txt`, `*.csproj`,
+  `*.lock`, …) and `vendor/` or `third_party/` folders;
+- what deploys or runs elsewhere: `Dockerfile*`, compose files, Terraform
+  and OpenTofu (`*.tf`, `*.tf.json`, `*.tofu`, `*.tfvars`), platform files
+  (`Procfile`, `runtime.txt`, `Capfile`, `fly.toml`, …), anything in a
+  top-level `infra/`, `deploy/`, `terraform/`, `helm/`, `charts/`, `k8s/` or
+  similar folder, and code named provision or rollout in a `scripts`,
+  `bin`, `tools`, `ops` or `deploy` folder;
+- database migrations (`migrations/`, `alembic/`, `flyway/`, Liquibase's
+  `db/changelog/`, …) and schema files (`schema.prisma`, `schema.rb`, …);
+- build, test and lint configuration (`tsconfig.json`, `*.config.*`,
+  `Makefile`, `turbo.json`, …) and test setup files;
+- a file Git LFS keeps elsewhere: git holds a short text pointer to it, so
+  Perkins saw the pointer and never the file;
+- more than 500 changed files, or a history GC cannot read whole.
+
+Raw HTML in a document holds nothing here, unlike in a low-risk merge:
+Perkins read the change.
+
+Documents (`.md`, `.markdown`) in deploy and migration folders merge: they
+run nothing. Other files there, pictures and `.txt` included, wait by the
+words in their path. The feed says what GC merged, with every
+changed file, the merge commit, and that it merges nothing more there until
+the checks on it pass, or until ten minutes pass with nothing running on it.
+
+**Undo.** Each merge GC made, low-risk ones included, has Undo in the feed. The first press says what
+happens; the second has GitHub open its revert pull request, and the board
+shows its link. You merge the revert; GC never does, in any repository.
+Undo also stops GC merging by itself there. Merging that revert stops
+nothing again. If a revert of that pull request is already open or merged
+(the Revert button pressed by hand, or GitHub opened it just before GC was
+cut off), Undo names it instead of opening a second one. If GitHub refuses
+the revert, a FEED row says "GitHub did not open a revert", quotes GitHub's
+own words, and says how to revert by hand (open the pull request on GitHub
+and press Revert). If GC could not tell (GitHub's answer was late or
+unreadable, or the look for an existing revert failed), the row says "GC
+could not tell whether a revert exists" and asks you to look on GitHub. Each
+failure leaves its own unseen row; the rows stay until you mark them seen,
+Undo works, or a revert of that merge appears on the main branch or is
+merged from GitHub's Revert button. The board's pairing token is what
+presses Undo, so anything holding that token can.
+
+**What stops GC**, until you answer "Start again" on the FOR YOU card it
+asks, or give the repository a new setting:
+
+- you pressed Undo;
+- a pull request GC merged was reverted on the main branch (git's "This
+  reverts commit …" naming its merge commit or head, GitHub's
+  `revert-<number>-…` branch, "Reverts owner/repo#<number>", or a squash
+  merge titled `Revert "<its title>"`, which counts only for merges GC made
+  since it last looked); GC looks every five minutes, and always right
+  before a merge; the revert that Undo opened is not counted again;
+- a merge GC made is no longer on the main branch (a force-push or a reset
+  dropped it): for 7 days after GC's newest merge, each look first asks
+  whether that merge is still on the branch; when it is gone, GC also checks
+  its older merges once, reads the reverts since its last look as usual, and
+  stops once, naming the newest lost merge and any revert it found. A lost
+  merge stops GC only once. A merge is checked only against the branch it
+  went into: when the repository's main branch is another one now, or
+  GitHub no longer has that branch, its merges are settled without a stop,
+  and GC's log says why;
+- the checks on a merge GC made failed, or had not finished an hour after
+  it;
+- GC could not read far enough back on the main branch to see whether a
+  merge it made was reverted (more than 1000 commits since it last looked);
+  it looks on from the branch's newest commit next time.
+
+GC watches its own merges there each pass for 7 days, also when no open
+pull request brings the repository up. A cause you already answered with
+"Start again" does not stop GC a second time.
+
+While stopped, GC merges nothing there by itself, low-risk pull requests
+included: they wait, their FOR YOU rows say why, and you can merge them
+yourself. A stop is never a reason to give a pull request up: once you answer
+"Start again", GC looks at those still open again, and the hour each one may
+wait counts from then. A pull request behind the main branch (as each one is
+once a revert merged) must be updated first. Doing nothing keeps GC stopped; a stop never ends by
+itself. A new line for the repository under `[merge.repos]` also ends it:
+`"off"` means GC merges nothing there by itself, `"low-risk"` only
+documentation and tests.
 
 ### Vector's raids: `proposed` or `autonomous`
 

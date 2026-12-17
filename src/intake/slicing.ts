@@ -6,6 +6,7 @@ import { slicingPlan } from './breakdown.js';
 import { validatePlan } from './planner.js';
 import { INTAKE_MAX_OUTPUT_BYTES, type IntakeService } from './service.js';
 import { boundedCanonical, canonical, digest, IntakeError, type Proposal } from './types.js';
+import { isPlanCapture } from '../plans/build-slice.js';
 
 export const SLICING_HELPER = REQUIRED_SLICING_WORKFLOW_FILE;
 /** FOR YOU: a planning minion's sliced plan landed in intake (#429). */
@@ -113,6 +114,7 @@ export class IntakeSlicingService {
   async commission(value: unknown): Promise<IntakeSlicingCommission> {
     const raw = fields(value, ['repoPath', 'intakeId', 'requestId', 'revisionId']);
     const proposal = this.exact(raw);
+    if (isPlanCapture(proposal)) throw new IntakeError('intake_plan_source', 'This proposal is a plan\'s build, already sliced into heists by the planner and the owner: it is approved in the Plan room, never sliced again', 409);
     if (proposal.gaps.length > 0) throw new IntakeError('intake_incomplete_sources', `Resolve the ${proposal.gaps.length} captured source gap(s) with a new preview before slicing; a planning minion cannot slice unknown sources`, 409);
     if (proposal.requirements.length === 0) throw new IntakeError('intake_incomplete_sources', 'The captured proposal has no source lines to slice', 409);
     if (this.options.ledger.getApprovedIntakeReview(proposal.repoPath, proposal.intakeId, proposal.revisionId) !== null) throw new IntakeError('intake_slicing_approved', 'This revision already has accepted work; slicing it would plan that work twice', 409);

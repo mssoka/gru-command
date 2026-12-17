@@ -128,15 +128,48 @@ describe('prune-stale-dist', () => {
     // The delivered-branch GitLab reader (dist/dispatch/gitlab-delivered-pr.js).
     // GitLab conflict eligibility is part of the installed executable identity.
     // The Plan room's storage and routes (dist/ledger/plans.js,
-    // dist/plans/server.js, #693).
+    // dist/plans/server.js, #693), then the planner's turns
+    // (dist/plans/planner.js), then the Blueprint document
+    // (dist/plans/blueprint-doc.js). Then what the machine was doing around
+    // an event-loop stall (dist/supervision/stall-context.js, #705), a
+    // lane's wait for its reviews and CI (dist/dispatch/review-wait.js, #704),
+    // and the build plan's waves, words and holds (dist/plans/build-plan.js,
+    // #693), then the owner's approval of a build: each heist's slice of the
+    // plan and the hand-off to intake (dist/plans/build-slice.js,
+    // dist/plans/build-handoff.js, #693), and the shape of a heist's status
+    // the build view gives (dist/plans/build-status-types.js, #693); the
+    // rules the route and the Plan page share (dist/plans/build-rules.js,
+    // #693); and that status read from the records
+    // (dist/plans/build-status.js, dist/plans/build-status-reader.js, #693).
+    // Then the owner's notes on the Blueprint (dist/plans/notes.js, #693),
+    // the running process's managed repositories (dist/repos/registry.js,
+    // #693), GC's one write to managed_repos
+    // (dist/config-managed-repos.js, #693), a plan's new repository
+    // (dist/plans/new-repo.js, #693), and a heist's report that its plan
+    // can't be built as written (dist/plans/plan-conflict.js, #693 phase 6),
+    // Margo's reading of it (dist/plans/conflict-reader.js) and the resume
+    // directive (dist/plans/conflict-resume.js). And automatic merging of
+    // low-risk pull requests (dist/dispatch/auto-merge.js and its classifier
+    // dist/dispatch/low-risk.js, #702). Then merging code Perkins passed in
+    // a "reviewed" repository: its classifier
+    // (dist/dispatch/reviewed-change.js) and its stops, Undo and main-branch
+    // watch (dist/dispatch/reviewed-merge.js, #712). Then Challenge's runs
+    // and findings (dist/plans/challenge.js) and its readers
+    // (dist/plans/helpers.js, #693); and the Plan room's pictures: Margo's
+    // drawings, read and written by GC (dist/plans/drawing.js, its type
+    // widths dist/plans/drawing-type.js), what a plan holds
+    // (dist/plans/pictures.js) and where its files are kept
+    // (dist/plans/picture-store.js, #693). Then Research's page reader
+    // (dist/plans/fetch-page.js) and Research's rules and checks
+    // (dist/plans/research.js, #693).
     expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.has('dist/dispatch/gitlab-delivered-pr.js')).toBe(true);
     // The primary-lane preservation predicate is live review-runtime code.
     expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.has('dist/worktrees/release-protection.js')).toBe(true);
     expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.has('dist/ledger/plans.js')).toBe(true);
     expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.has('dist/plans/server.js')).toBe(true);
-    expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.size).toBe(5334);
+    expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.size).toBe(5365);
     expect(createHash('sha256').update(`${[...PUBLIC_REVIEW_EXECUTABLE_PATHS].sort().join('\n')}\n`).digest('hex'))
-      .toBe('262341ecbcc62c317a3ec1d882b52e08c5b1dbf42a5ae155885499471a34af98');
+      .toBe('2c00a007e3476b798fdeb3fd94702c708b6ca8e8dd8c695d6309939fa9b3b728');
     const root = fixtureRoot();
     touch(root, 'src/worktrees/handoff.ts'); touch(root, 'dist/worktrees/handoff.js');
     touch(root, 'src/worktrees/release-protection.ts'); touch(root, 'dist/worktrees/release-protection.js');

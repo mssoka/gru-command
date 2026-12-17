@@ -28,6 +28,7 @@ import {
 import type { BoardSnapshot, JobView, PipelineEntryView, PipelineView } from './board-protocol.js';
 import { unackedByJob } from './board-signals.js';
 import { ownerPendingCount } from './owner-band.js';
+import { plansBandShown } from './plan-stage.js';
 
 export const SECTION_ORDER = ['for-you', 'in-flight', 'pipeline', 'for-gru', 'settled', 'cold'] as const;
 export type SectionId = (typeof SECTION_ORDER)[number];
@@ -66,8 +67,13 @@ export interface SectionCounts {
   readonly cold: number;
 }
 
+/** The PLANS band's shortcut (#693 phase 2): not a job section, so it is
+ * not in SECTION_ORDER; the strip puts it after FOR YOU while the band
+ * shows. */
+export const PLANS_NAV_ID = 'plans';
+
 export interface SectionNavRow {
-  readonly id: SectionId;
+  readonly id: SectionId | typeof PLANS_NAV_ID;
   readonly label: string;
   readonly count: number;
   readonly targetId: string;
@@ -162,9 +168,16 @@ export function snapshotSections(snapshot: BoardSnapshot, now = Date.now()): Boa
 }
 
 /** The sticky shortcut strip's rows — labelled, uncapped counts, one per
- * section in the approved order. */
-export function sectionNav(counts: SectionCounts, pipelineAvailable = true, mailboxAvailable = true): readonly SectionNavRow[] {
-  return SECTION_ORDER.map((id) => ({
+ * section in the approved order, with PLANS between FOR YOU and IN FLIGHT
+ * while the PLANS band shows (its count unknown when the plans could not
+ * be read). */
+export function sectionNav(
+  counts: SectionCounts,
+  pipelineAvailable = true,
+  mailboxAvailable = true,
+  plans: BoardSnapshot['plans'] = undefined,
+): readonly SectionNavRow[] {
+  const rows: SectionNavRow[] = SECTION_ORDER.map((id) => ({
     id,
     label: SECTION_LABELS[id],
     count: counts[id],
@@ -172,6 +185,14 @@ export function sectionNav(counts: SectionCounts, pipelineAvailable = true, mail
     href: `#${SECTION_TARGET_IDS[id]}`,
     counted: id === 'pipeline' ? pipelineAvailable : id === 'for-gru' ? mailboxAvailable : true,
   }));
+  if (!plansBandShown(plans)) return rows;
+  const [forYou, ...rest] = rows;
+  if (forYou === undefined) throw new Error('sectionNav: SECTION_ORDER lost FOR YOU, the PLANS shortcut follows it');
+  return [
+    forYou,
+    { id: PLANS_NAV_ID, label: 'Plans', count: plans?.length ?? 0, targetId: 'board-plans', href: '#board-plans', counted: plans !== null },
+    ...rest,
+  ];
 }
 
 export interface PreviewWindow<T> {

@@ -286,6 +286,17 @@ export interface GruAwarenessOptions {
   readonly decisions?: Pick<DecisionService, 'decide'>;
   readonly readyForSurface?: (surface: string) => boolean;
   readonly modeForSurface?: (surface: string) => 'off' | 'shadow' | 'enforce' | null;
+  /** #693 phase 3: the jobs that build a plan's heists, by job id, with the
+   * plan, the heist and its requirements: a wake about one names them.
+   * Absent = no plan named. */
+  readonly jobPlans?: () => ReadonlyMap<string, AwarenessJobPlan>;
+}
+
+/** What a wake says of a job that builds a plan's heist. */
+export interface AwarenessJobPlan {
+  readonly planName: string;
+  readonly title: string;
+  readonly requirements: readonly string[];
 }
 
 interface DeliveryDebt {
@@ -440,6 +451,12 @@ function textOf(value: unknown): string | null {
   return typeof value === 'string' && value !== '' ? value : null;
 }
 
+/** What GC merged: a low-risk pull request (#702) or code Perkins passed
+ * in a "reviewed" repository (#712). */
+function mergeKind(event: EventRecord): string {
+  return payloadOf(event).mode === 'reviewed' ? 'pull request Perkins passed (code)' : 'low-risk pull request';
+}
+
 function numberOf(value: unknown): number | null {
   return typeof value === 'number' && Number.isFinite(value) ? value : null;
 }
@@ -460,6 +477,33 @@ function promptSafeDeep(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(promptSafeDeep);
   if (typeof value === 'object' && value !== null) return Object.fromEntries(Object.entries(value).map(([key, inner]) => [key, promptSafeDeep(inner)]));
   return value;
+}
+
+/** A wake line that fits `max` with its plan note whole and its routing
+ * uncut (#693): the detail gives way first, then the title, each cut at
+ * the end with "…" and still a JSON string. `build` puts the line together
+ * from the title and the detail (null: the row has none). */
+function fitWakeLine(build: (title: string, detail: string | null) => string, title: string, detail: string | null, max: number): string {
+  const size = (line: string): number => clampLine(line, Number.MAX_SAFE_INTEGER).length;
+  const cut = (text: string, length: number): string => JSON.stringify(length >= text.length ? text : `${text.slice(0, length)}…`);
+  /** The longest cut of `text` whose line still fits, or null for none. */
+  const longest = (text: string, line: (quoted: string) => string): string | null => {
+    if (size(line(cut(text, 0))) > max) return null;
+    let low = 0;
+    let high = text.length;
+    while (low < high) {
+      const mid = Math.ceil((low + high) / 2);
+      if (size(line(cut(text, mid))) <= max) low = mid; else high = mid - 1;
+    }
+    return cut(text, low);
+  };
+  const whole = build(JSON.stringify(title), detail === null ? null : JSON.stringify(detail));
+  if (size(whole) <= max) return whole;
+  if (detail !== null) {
+    const fitted = longest(detail, (quoted) => build(JSON.stringify(title), quoted));
+    if (fitted !== null) return build(JSON.stringify(title), fitted);
+  }
+  return build(longest(title, (quoted) => build(quoted, null)) ?? JSON.stringify(''), null);
 }
 
 function clampLine(line: string, max: number): string {
@@ -510,6 +554,35 @@ const DIGEST_RULES: Readonly<Record<string, (event: EventRecord) => string | nul
     return `job ${event.jobId ?? '?'}: minion error${error !== null ? ` — ${promptSafe(error)}` : ''}`;
   },
   'job.pr-linked': (event) => `job ${event.jobId ?? '?'}: pull request linked`,
+  // Automatic merging (#702): GC decides each Perkins-approved head once.
+  // A head GC left is the owner's to merge, exactly as before #702.
+  'merge.auto-requested': (event) => `job ${event.jobId ?? '?'}: GC asked GitHub to merge the ${mergeKind(event)} by itself`,
+  'merge.auto-merged': (event) => `job ${event.jobId ?? '?'}: GC merged the ${mergeKind(event)} by itself`,
+  'merge.auto-throttled': (event) => `job ${event.jobId ?? '?'}: GitHub was too busy to take GC's merge request; GC asks again on a later pass`,
+  'merge.auto-left': (event) => {
+    const payload = payloadOf(event);
+    const why = textOf(payload.why);
+    // #712: a branch behind the main branch waits for an update, after
+    // which Perkins and CI pass the new head and GC merges it.
+    if (textOf(payload.reason) === 'behind_base') {
+      return `job ${event.jobId ?? '?'}: not merged automatically — its branch is behind the main branch; once the branch is updated and Perkins and CI pass it again, GC merges it`;
+    }
+    return `job ${event.jobId ?? '?'}: not merged automatically${why !== null ? ` — ${promptSafe(why)}` : ''}; the owner merges it`;
+  },
+  // "Reviewed" repositories (#712): GC merges code Perkins passed, one at a
+  // time, and stops on Undo, a revert, or failed checks on its own merge.
+  'merge.auto-stopped': (event) => {
+    const payload = payloadOf(event);
+    const repo = textOf(payload.repo_name) ?? textOf(payload.repo) ?? 'a repository';
+    const why = textOf(payload.why);
+    return `GC stopped merging by itself in ${promptSafe(repo)}${why !== null ? ` — ${promptSafe(why)}` : ''}; only the owner starts it again, on FOR YOU`;
+  },
+  'merge.auto-started': (event) => `GC merges by itself again in ${promptSafe(textOf(payloadOf(event).repo) ?? 'a repository')}`,
+  'merge.auto-undo-opened': (event) => {
+    const payload = payloadOf(event);
+    return `job ${event.jobId ?? '?'}: the owner pressed Undo; GitHub opened revert PR #${numberOf(payload.revert_pr) ?? '?'}, which the owner merges`;
+  },
+  'merge.auto-undo-failed': (event) => `job ${event.jobId ?? '?'}: the owner pressed Undo, but GitHub did not open the revert; GC stays stopped in that repository`,
   'job.status': (event) => {
     const payload = payloadOf(event);
     return `job ${event.jobId ?? '?'}: ${textOf(payload.from) ?? '?'} → ${textOf(payload.to) ?? '?'}`;
@@ -690,9 +763,12 @@ export class GruAwareness {
   private mailboxHeldCause: string | null = null;
   private disposed = false;
 
+  private readonly jobPlans: (() => ReadonlyMap<string, AwarenessJobPlan>) | null;
+
   constructor(opts: GruAwarenessOptions) {
     this.file = join(opts.dir, AWARENESS_STATE_NAME);
     this.ledger = opts.ledger;
+    this.jobPlans = opts.jobPlans ?? null;
     this.mailbox = opts.mailbox ?? null;
     this.mailboxIntervalMs = opts.mailboxReconcileIntervalMs ?? 300_000;
     // Node clamps larger intervals to 1 ms, turning recovery into a storm.
@@ -1254,6 +1330,24 @@ export class GruAwareness {
     // The block is composed from one mailbox read: from here on it writes
     // in-memory state and `gru.wake-deferred` events only.
     const mailboxRows = this.passMailboxRows();
+    // A row about a job that builds a plan's heist names the plan, the
+    // heist and its requirements (#693 phase 3): read once per block, and
+    // only when a row is about a job.
+    let plans: { readonly byJob: ReadonlyMap<string, AwarenessJobPlan>; readonly agentJob: ReadonlyMap<string, string> } | null = null;
+    const planNote = (row: NotificationRecord): string => {
+      if (this.jobPlans === null) return '';
+      plans ??= {
+        byJob: this.jobPlans(),
+        agentJob: new Map(this.ledger.listAgents().flatMap((agent) => (agent.jobId === null ? [] : [[agent.id, agent.jobId] as const]))),
+      };
+      const jobId = (row.agentId === null ? undefined : plans.agentJob.get(row.agentId))
+        // Job rows carry the job's id in their kind (`github.ci-failed:<job>`,
+        // `dispatch.interrupted.<job>`).
+        ?? row.kind.split(/[.:]/u).find((part) => plans!.byJob.has(part));
+      const heist = jobId === undefined ? undefined : plans.byJob.get(jobId);
+      if (heist === undefined) return '';
+      return ` plan=${JSON.stringify(promptSafe(heist.planName))} heist=${JSON.stringify(promptSafe(heist.title))} requirements=${JSON.stringify(heist.requirements.join(', '))}`;
+    };
     const addNote = (id: string): void => {
       if (seenIds.has(id) || notes.length >= this.limits.maxActionNotes) return;
       const row = this.attentionRow(id, mailboxRows);
@@ -1278,7 +1372,6 @@ export class GruAwareness {
       seenIds.add(id);
       seenIds.add(effectiveId);
       const decisionNote = ownerDecisionNote(row);
-      const detail = row.detail !== null && row.detail !== '' ? ` — ${JSON.stringify(promptSafe(row.detail))}` : '';
       const icon = row.routing === 'action-required' ? '⚠' : row.routing === 'needs-owner' ? '🔔' : 'ℹ';
       renderedRows.set(effectiveId, row);
       if (this.mailbox?.captureRow(row) != null) {
@@ -1289,9 +1382,14 @@ export class GruAwareness {
       // A decided card leads with the choice, not the title: the line is
       // bounded, so a long title must never clip away the option and the
       // owed follow-through. The detail stays one authenticated read away.
-      const line = decisionNote === ''
-        ? `- ${icon} [${row.id}] title=${JSON.stringify(promptSafe(row.title))}${detail} (routing: ${row.routing})`
-        : `- ${icon} [${row.id}]${decisionNote} title=${JSON.stringify(promptSafe(row.title))} (routing: ${row.routing})`;
+      // The plan note stands before the detail, and the detail, then the
+      // title, gives way so the note and the routing are never cut.
+      const plan = planNote(row);
+      const detail = decisionNote === '' && row.detail !== null && row.detail !== '' ? promptSafe(row.detail) : null;
+      const line = fitWakeLine(
+        (title, quoted) => `- ${icon} [${row.id}]${decisionNote} title=${title}${plan}${quoted === null ? '' : ` — ${quoted}`} (routing: ${row.routing})`,
+        promptSafe(row.title), detail, this.limits.maxLineChars,
+      );
       notes.push({ id: effectiveId, displayId: row.id, mailbox: false, line });
     };
     const addReceipt = (id: string): void => {

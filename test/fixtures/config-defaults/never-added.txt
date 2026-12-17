@@ -1,0 +1,7 @@
+# Settings the generated config.toml writes that no upgrade ever adds to an
+# existing file, and why (docs/CONFIG.md, "New settings for existing
+# installs").
+defaults_version - the step writes it itself
+env - its only line is a secret
+env.GITLAB_TOKEN - a secret
+managed_repos - the repositories the owner chose

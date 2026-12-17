@@ -1,18 +1,23 @@
 import { describe, expect, it } from 'vitest';
-import type { BoardSnapshot, NotificationView, OwnerPrView } from './board-protocol.js';
+import type { BoardSnapshot, NotificationView, OwnerPrView, PlanBoardView } from './board-protocol.js';
 import {
   LESSONS_PROPOSAL_CONSEQUENCE,
   OWNER_WINDOW_SIZE,
+  PLAN_BUILD_ROW_CONSEQUENCE,
+  PLAN_CONFLICT_ROW_CONSEQUENCE,
+  PLAN_ROW_CONSEQUENCE,
   decidedOptionLabel,
   isDestructiveAsk,
   kindOfAsk,
   isAnsweredNotification,
   isAnsweredRow,
+  buildPlanReady,
   ownerAttention,
   ownerCounts,
   ownerHiddenLabel,
   ownerNoticeGuidance,
   ownerPendingCount,
+  ownerPlanRows,
   ownerRows,
   ownerWindow,
   recommendedOptionId,
@@ -50,7 +55,9 @@ function pr(jobId: string, overrides: Partial<OwnerPrView> = {}): OwnerPrView {
   };
 }
 
-function snapshot(options: { notifications?: readonly NotificationView[]; ownerPrs?: readonly OwnerPrView[] } = {}): BoardSnapshot {
+function snapshot(
+  options: { notifications?: readonly NotificationView[]; ownerPrs?: readonly OwnerPrView[]; plans?: readonly PlanBoardView[] | null } = {},
+): BoardSnapshot {
   return {
     repos: [],
     agents: [],
@@ -71,6 +78,20 @@ function snapshot(options: { notifications?: readonly NotificationView[]; ownerP
     unackedNeedsOwner: 0,
     wakes: { count: 0, lastAt: null },
     ownerPrs: options.ownerPrs,
+    ...(options.plans === undefined ? {} : { plans: options.plans }),
+  };
+}
+
+function plan(id: string, overrides: Partial<PlanBoardView> = {}): PlanBoardView {
+  return {
+    id,
+    name: `Plan ${id}`,
+    blueprintRevision: 1,
+    shape: 'drafting',
+    openQuestions: 0,
+    oldestWaitingAt: null,
+    updatedAt: '2026-09-28T00:20:00.000Z',
+    ...overrides,
   };
 }
 
@@ -430,5 +451,158 @@ describe('owner look — kind of ask and what the pill says', () => {
     // A mark that names none of the options marks nothing.
     expect(recommendedOptionId({ ...two, recommendedOption: 'first' })).toBeNull();
     expect(recommendedOptionId({ ...two, options: [], discussion: true, recommendedOption: 'keep' })).toBeNull();
+  });
+});
+
+describe('FOR YOU plan rows (#693 phase 2)', () => {
+  const decision = {
+    question: 'Delete the stale branch?',
+    context: 'It has no open PR.',
+    recommendation: 'Delete it.',
+    reservedClass: 'destructive',
+    whyNotDelegable: 'It cannot be undone.',
+    options: [{ id: 'delete', label: 'Delete it', consequence: 'Gone for good.' }],
+    discussion: false,
+  };
+
+  it('raises one row per plan whose cards wait, never one per card, and none for a plan with nothing waiting', () => {
+    const pantry = plan('plan-pantry', { name: 'Pantry Pal', openQuestions: 4, oldestWaitingAt: '2026-09-28T00:03:00.000Z' });
+    const single = plan('plan-single', { name: 'Invoice export', openQuestions: 1, oldestWaitingAt: '2026-09-28T00:04:00.000Z' });
+    const shaping = plan('plan-shaping', { name: 'Fresh idea' });
+    const agreed = plan('plan-agreed', { shape: 'agreed' });
+    const rows = ownerRows(snapshot({ plans: [pantry, single, shaping, agreed] }));
+    expect(rows.map((row) => row.actionId)).toEqual(['owner-plan:plan-single', 'owner-plan:plan-pantry']);
+    const [first, second] = rows;
+    expect(first).toMatchObject({
+      kind: 'plan',
+      ts: '2026-09-28T00:04:00.000Z',
+      headline: 'Margo has 1 question on Invoice export',
+      reason: 'questions',
+      href: '/plan/plan-single?deck=1',
+    });
+    expect(second).toMatchObject({ kind: 'plan', headline: 'Margo has 4 questions on Pantry Pal', href: '/plan/plan-pantry?deck=1' });
+    // A plan id is put in the address as one segment.
+    expect(ownerPlanRows([plan('a b/c', { openQuestions: 2, oldestWaitingAt: '2026-09-28T00:03:00.000Z' })])[0]?.href).toBe('/plan/a%20b%2Fc?deck=1');
+    expect(PLAN_ROW_CONSEQUENCE).toBe('Planning carries on with Margo\'s picks. The build plan waits for your answers.');
+  });
+
+  it('raises one row per open conflict card, linking to the card, and a conflict version ready names the heist', () => {
+    const conflict = {
+      key: 'conflict-requirement-r3-abc', part: 'requirement-R3', label: 'R3', askedAt: '2026-09-28T00:06:00.000Z',
+    };
+    const waited = plan('plan-pantry', {
+      name: 'Pantry Pal', shape: 'agreed', blueprintRevision: 3, updatedAt: '2026-09-28T00:06:00.000Z',
+      conflicts: [conflict, { ...conflict, key: 'conflict-requirement-r4-def', part: 'requirement-R4', label: 'R4', askedAt: '2026-09-28T00:07:00.000Z' }],
+    });
+    const rows = ownerPlanRows([waited]);
+    expect(rows.map((row) => [row.reason, row.headline, row.href, row.actionId])).toEqual([
+      ['conflict', 'Pantry Pal: the plan and the code disagree about R3', '/plan/plan-pantry?card=conflict-requirement-r3-abc', 'owner-plan-conflict:plan-pantry:conflict-requirement-r3-abc'],
+      ['conflict', 'Pantry Pal: the plan and the code disagree about R4', '/plan/plan-pantry?card=conflict-requirement-r4-def', 'owner-plan-conflict:plan-pantry:conflict-requirement-r4-def'],
+    ]);
+    expect(rows.map((row) => (row.kind === 'plan' ? row.conflictLabel : null))).toEqual(['R3', 'R4']);
+    expect(ownerAttention(rows)).toBe('question');
+    expect(PLAN_CONFLICT_ROW_CONSEQUENCE).toBe('The heist is held until you decide it on the Plan page. The rest of the build goes on.');
+    // A version written from the conflict answer names the version and the heist's change.
+    const summary = { total: 5, merged: 1, ready: 0, failed: 0, held: 1, started: true, unreadable: false, approvable: true };
+    const changed = plan('plan-pantry', {
+      name: 'Pantry Pal', shape: 'agreed', blueprintRevision: 4, updatedAt: '2026-09-28T00:10:00.000Z', build: summary,
+      conflictChange: { revision: 4, key: 'conflict-requirement-r3-abc', heistKey: 'shared-list', heistTitle: 'Shared list' },
+    });
+    expect(ownerPlanRows([changed])[0]).toMatchObject({
+      reason: 'build', headline: 'Version 4 is ready: approve Shared list\'s change', href: '/plan/plan-pantry',
+    });
+  });
+
+  it('raises a row only when the one shared answer says there is something to approve (approvable), agreed, no card waiting and a readable build', () => {
+    const summary = { total: 5, merged: 3, ready: 0, failed: 1, held: 0, started: true, unreadable: false, approvable: true };
+    const ready = plan('plan-pantry', { name: 'Pantry Pal', shape: 'agreed', build: summary });
+    expect(buildPlanReady(ready)).toBe(true);
+    expect([
+      plan('a', { shape: 'drafting', build: summary }),
+      plan('b', { shape: 'agreed', build: summary, openQuestions: 1, oldestWaitingAt: '2026-09-28T00:03:00.000Z' }),
+      plan('c', { shape: 'agreed', build: { ...summary, approvable: false } }),
+      plan('c2', { shape: 'agreed', build: { ...summary, approvable: undefined } }),
+      plan('c3', { shape: 'agreed', build: { total: 5, merged: 0, ready: 0, failed: 0, held: 0, started: false, unreadable: false } }),
+      plan('d', { shape: 'agreed', build: { ...summary, total: 0 } }),
+      plan('e', { shape: 'agreed', build: { ...summary, unreadable: true } }),
+      plan('f', { shape: 'agreed', build: null }),
+      plan('g', { shape: 'agreed' }),
+    ].map(buildPlanReady)).toEqual([false, false, false, false, false, false, false, false, false]);
+    // One heist stopped asks for no approval, and no repository or a held
+    // plan cannot be approved either: the server says approvable false.
+    for (const scene of ['no repository', 'the whole plan held', 'nothing left to approve', 'one heist stopped']) {
+      expect(buildPlanReady(plan(scene, { shape: 'agreed', build: { ...summary, started: scene !== 'nothing left to approve', approvable: false } })), scene).toBe(false);
+    }
+    expect(ownerPlanRows([ready])).toEqual([{
+      kind: 'plan', actionId: 'owner-plan-build:plan-pantry', reason: 'build', ts: ready.updatedAt, plan: ready,
+      headline: 'The build plan for Pantry Pal is ready', href: '/plan/plan-pantry',
+    }]);
+    expect(PLAN_BUILD_ROW_CONSEQUENCE).toBe('Nothing is built until you approve it. Read it, untick what should wait, then approve.');
+    // Good news, as a ready pull request is: the pill says ready, not question.
+    expect(ownerAttention(ownerRows(snapshot({ plans: [ready] })))).toBe('ready');
+    expect(ownerAttention(ownerRows(snapshot({ plans: [ready, plan('q', { openQuestions: 1, oldestWaitingAt: '2026-09-28T00:03:00.000Z' })] })))).toBe('question');
+  });
+
+  it('counts each plan once, however many cards wait, and asks the pill for a question', () => {
+    const many = plan('plan-many', { openQuestions: 7, oldestWaitingAt: '2026-09-28T00:03:00.000Z' });
+    const one = plan('plan-one', { openQuestions: 1, oldestWaitingAt: '2026-09-28T00:01:00.000Z' });
+    const board = snapshot({ plans: [many, one], ownerPrs: [pr('job-1')] });
+    const rows = ownerRows(board);
+    expect(ownerCounts(rows)).toEqual({ needsYou: 3, answered: 0 });
+    expect(ownerPendingCount(board)).toBe(3);
+    // A plan's cards are a question only the owner can answer, beside good news too.
+    expect(ownerAttention(rows)).toBe('question');
+    expect(ownerAttention(ownerRows(snapshot({ plans: [one] })))).toBe('question');
+    // Never answered: the row goes when the last card is answered.
+    expect(rows.some(isAnsweredRow)).toBe(false);
+    expect(ownerRows(snapshot({ plans: [{ ...one, openQuestions: 0, oldestWaitingAt: null }] }))).toEqual([]);
+  });
+
+  it('places each plan row by when its oldest card was asked, in the band\'s newest-first order with the other owed rows', () => {
+    const open = notification('n05', { routing: 'needs-owner', decision, ts: '2026-09-28T00:02:00.000Z' });
+    const answered = notification('n06', {
+      routing: 'needs-owner', decision, ts: '2026-09-28T00:09:00.000Z', decidedAt: '2026-09-28T00:09:30.000Z', decidedOption: 'delete',
+    });
+    const older = plan('plan-older', { openQuestions: 2, oldestWaitingAt: '2026-09-28T00:01:00.000Z', updatedAt: '2026-09-28T00:30:00.000Z' });
+    const newer = plan('plan-newer', { openQuestions: 3, oldestWaitingAt: '2026-09-28T00:04:00.000Z', updatedAt: '2026-09-28T00:05:00.000Z' });
+    const tied = plan('plan-alpha', { openQuestions: 1, oldestWaitingAt: '2026-09-28T00:04:00.000Z' });
+    const rows = ownerRows(snapshot({
+      notifications: [open, answered],
+      ownerPrs: [pr('job-1', { checkedAt: '2026-09-28T00:03:00.000Z' })],
+      plans: [older, newer, tied],
+    }));
+    // The plan's last change never moves it: only how long its cards wait.
+    // An identical wait falls back to the action id; answered rows stay last.
+    expect(rows.map((row) => row.actionId)).toEqual([
+      'owner-plan:plan-alpha',
+      'owner-plan:plan-newer',
+      'owner-pr:job-1',
+      'owner-decision:n05',
+      'owner-plan:plan-older',
+      'owner-decision:n06',
+    ]);
+  });
+
+  it('raises one coral row when GC could not create an approved plan\'s repository, opening the plan, until a try succeeds', () => {
+    const summary = { total: 6, merged: 0, ready: 0, failed: 0, held: 0, started: false, unreadable: false, approvable: true };
+    const failure = { name: 'pantry-pal', words: 'GitHub refused to create pantry-pal: your account may not create repositories there.', failedAt: '2026-09-28T00:07:00.000Z' };
+    const failed = plan('plan-pantry', { name: 'Pantry Pal', shape: 'agreed', build: summary, repoFailure: failure });
+    // One row for the plan: the failure, not "ready".
+    expect(ownerPlanRows([failed])).toEqual([{
+      kind: 'plan', actionId: 'owner-plan-repository:plan-pantry', reason: 'repository', ts: failure.failedAt, plan: failed,
+      headline: 'GC couldn\'t create pantry-pal for Pantry Pal', href: '/plan/plan-pantry',
+      words: 'GitHub refused to create pantry-pal: your account may not create repositories there. Nothing was handed over.',
+    }]);
+    expect(ownerAttention(ownerRows(snapshot({ plans: [failed] })))).toBe('question');
+    // Cards waiting come first: their row stands for the plan.
+    expect(ownerPlanRows([{ ...failed, shape: 'drafting', openQuestions: 1, oldestWaitingAt: '2026-09-28T00:03:00.000Z' }])[0]?.reason).toBe('questions');
+    expect(ownerPlanRows([{ ...failed, repoFailure: null }])[0]?.reason).toBe('build');
+  });
+
+  it('raises no plan row when the server sends no plans or could not read them', () => {
+    expect(ownerRows(snapshot())).toEqual([]);
+    expect(ownerRows(snapshot({ plans: null }))).toEqual([]);
+    expect(ownerRows(snapshot({ plans: [] }))).toEqual([]);
+    expect(ownerPlanRows(undefined)).toEqual([]);
   });
 });

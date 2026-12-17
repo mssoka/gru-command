@@ -138,6 +138,7 @@ function snapshot(
     repoOverview?: NonNullable<BoardSnapshot['repoOverview']>;
     pipeline?: NonNullable<BoardSnapshot['pipeline']>;
     children?: BoardSnapshot['children'];
+    plans?: BoardSnapshot['plans'];
   } = {},
 ): BoardSnapshot {
   return withMailboxFixture({
@@ -168,6 +169,7 @@ function snapshot(
     pipeline: options.pipeline,
     children: options.children,
     repoOverview: options.repoOverview,
+    plans: options.plans,
   });
 }
 
@@ -201,6 +203,28 @@ function mountBoardDom(): void {
     <div id="notification-panel" hidden><div id="notification-list"></div></div>
   `;
 }
+
+describe('FOR YOU conflict rows', () => {
+  beforeEach(mountBoardDom);
+
+  it('names each card\'s link with its part and plan, so screen readers can tell them apart', () => {
+    const view = new BoardView(() => {});
+    view.render(snapshot({
+      plans: [{
+        id: 'plan-pantry', name: 'Pantry Pal', blueprintRevision: 3, shape: 'agreed', openQuestions: 0, oldestWaitingAt: null, updatedAt: 't',
+        conflicts: [
+          { key: 'conflict-r3', part: 'requirement-R3', label: 'R3', askedAt: '2026-12-15T10:00:00.000Z' },
+          { key: 'conflict-r4', part: 'requirement-R4', label: 'R4', askedAt: '2026-12-15T10:01:00.000Z' },
+        ],
+      }],
+    }));
+    const links = [...document.querySelectorAll<HTMLAnchorElement>('#board-owner .board-owner__row--plan[data-reason="conflict"] a.board-owner__plan-open')];
+    expect(links.map((link) => link.getAttribute('aria-label'))).toEqual([
+      'Open the card: R4 on Pantry Pal',
+      'Open the card: R3 on Pantry Pal',
+    ]);
+  });
+});
 
 describe('minion heist identity in the crew rail', () => {
   beforeEach(mountBoardDom);
@@ -600,6 +624,8 @@ describe('board — cockpit health pill and KPI cards (cockpit rework)', () => {
     const [deploy, verify] = parts;
     expect(deploy?.classList.contains('command-health__part--alert')).toBe(true);
     expect(deploy?.firstChild?.textContent).toBe('deploy 43 behind');
+    // Its number sits in a reserved two-digit slot (#714).
+    expect([...(deploy?.querySelectorAll('.command-health__reading .num') ?? [])].map((slot) => slot.textContent)).toEqual(['43']);
     expect(deploy?.querySelector('.command-health__flag')?.textContent).toBe('RESTART PENDING');
     expect(deploy?.title).toContain('rebuild + restart');
     expect(verify?.classList.contains('command-health__part--warn')).toBe(true);
@@ -1278,6 +1304,23 @@ describe('board — cockpit health pill and KPI cards (cockpit rework)', () => {
 describe('board v6 — dense job rows', () => {
   beforeEach(mountBoardDom);
 
+  it('names the plan a heist builds, and the name opens the plan without opening the row (#693 phase 3)', () => {
+    const view = new BoardView(() => {});
+    view.render(snapshot({ jobs: [
+      baseJob({ id: 'job-plan', title: 'Shared list', status: 'working', plan: { id: 'plan-pantry', name: 'Pantry Pal' } }),
+      baseJob({ id: 'job-loose', title: 'Something else', status: 'working', plan: null }),
+    ] }));
+    const row = (id: string): HTMLElement => document.querySelector<HTMLElement>(`.board-job[data-job-id="${id}"]`)!;
+    const link = row('job-plan').querySelector<HTMLAnchorElement>('.board-job__meta a.board-job__plan');
+    expect(link?.textContent).toBe('📐 Pantry Pal');
+    expect(link?.getAttribute('href')).toBe('/plan/plan-pantry');
+    expect(link?.title).toBe('A heist of Pantry Pal: open the plan');
+    expect(row('job-loose').querySelector('.board-job__plan')).toBeNull();
+    link!.addEventListener('click', (event) => event.preventDefault());
+    link!.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+    expect(row('job-plan').dataset.expanded).toBe('false');
+  });
+
   it('renders one row pair: line 1 dot/title/status, line 2 branch/ages/PR link', () => {
     const view = new BoardView(() => {});
     view.render(snapshot({ jobs: [baseJob({ prUrl: 'https://github.com/acme/demo/pull/7' })] }));
@@ -1820,7 +1863,11 @@ describe('board v6 — bands', () => {
     ]);
     const owner = document.querySelector<HTMLElement>('#board-owner');
     expect(owner?.querySelector('.board-band__label')?.textContent).toBe('FOR YOU');
-    expect(owner?.nextElementSibling?.id).toBe('board-jobs');
+    // PLANS (#693) sits between FOR YOU and the job bands, hidden here:
+    // this board has no plan.
+    expect(owner?.nextElementSibling?.id).toBe('board-plans');
+    expect((owner?.nextElementSibling as HTMLElement | null)?.hidden).toBe(true);
+    expect(owner?.nextElementSibling?.nextElementSibling?.id).toBe('board-jobs');
     for (const band of bands) {
       expect(band.querySelector('.board-band__head')).not.toBeNull();
     }
@@ -5259,6 +5306,54 @@ describe('FOR YOU owner band (permanent, top of board)', () => {
     expect(client2.markNotificationShown).not.toHaveBeenCalled();
   });
 
+  it('a page out of sight sends no receipt; seen again, it sends what is still drawn, and a toast that came and went sends nothing (#702)', () => {
+    let visibility: DocumentVisibilityState = 'visible';
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => visibility });
+    try {
+      const client = stubClient();
+      const view = new BoardView(() => {}, client);
+      const onScreen = new Set<string>();
+      view.setToastHandler((item) => {
+        onScreen.add(item.id);
+        return () => onScreen.has(item.id);
+      });
+      view.render(snapshot({ notifications: [] })); // history: nothing toasts
+      (document.getElementById('notification-bell') as HTMLButtonElement).click(); // the panel is open
+      expect(client.markNotificationShown).not.toHaveBeenCalled();
+      // A background tab: the band, the open panel and a toast draw the cards; nobody sees them.
+      visibility = 'hidden';
+      const first = notification('toast-gone', { routing: 'needs-owner' });
+      const second = notification('toast-stays', { routing: 'needs-owner' });
+      const third = notification('resolved-unseen', { routing: 'needs-owner' });
+      view.render(snapshot({ notifications: [first, second, third] }));
+      view.render(snapshot({ notifications: [first, second] })); // the third is gone before anyone looks
+      document.dispatchEvent(new Event('visibilitychange'));
+      expect(client.markNotificationShown).not.toHaveBeenCalled();
+      expect([...onScreen].sort()).toEqual(['resolved-unseen', 'toast-gone', 'toast-stays']);
+      // The open panel did not mark them seen: the badge still counts them.
+      expect(document.getElementById('notification-badge')!.textContent).toBe('2');
+      // One toast times out while the page is hidden; then the owner comes back.
+      onScreen.delete('toast-gone');
+      onScreen.delete('resolved-unseen');
+      visibility = 'visible';
+      document.dispatchEvent(new Event('visibilitychange'));
+      const calls = vi.mocked(client.markNotificationShown).mock.calls.map(([id, surface]) => `${id} ${surface}`).sort();
+      expect(calls).toEqual([
+        'toast-gone web-board', 'toast-gone web-panel',
+        'toast-stays web-board', 'toast-stays web-panel', 'toast-stays web-toast',
+      ]);
+      expect(document.getElementById('notification-badge')!.textContent).toBe('0');
+      // Seen once is enough: hiding and showing again repeats nothing.
+      visibility = 'hidden';
+      document.dispatchEvent(new Event('visibilitychange'));
+      visibility = 'visible';
+      document.dispatchEvent(new Event('visibilitychange'));
+      expect(client.markNotificationShown).toHaveBeenCalledTimes(5);
+    } finally {
+      delete (document as { visibilityState?: unknown }).visibilityState;
+    }
+  });
+
   it('an open stale panel records receipts when a fresh snapshot updates what it displays', () => {
     const client = stubClient();
     const stop = notification('panel-show-me', { routing: 'needs-owner' });
@@ -5384,7 +5479,7 @@ describe('board — compact owner-first presentation (j-1064)', () => {
     const entries = [
       pipeEntry('p1', { priority: 0, enqueueSeq: 1, state: 'ready', reason: null }),
       pipeEntry('p2', { priority: 0, enqueueSeq: 2, reason: 'owner hold: deciding' }),
-      pipeEntry('p3', { priority: 1, enqueueSeq: 3, reason: 'prerequisite p-dead cancelled' }),
+      pipeEntry('p3', { priority: 1, enqueueSeq: 3, reason: 'waiting for intake-b09a0551980e to be merged (now working)', words: 'waiting for Live updates to be merged (being built now)' }),
       pipeEntry('p4', { priority: 2, enqueueSeq: 4, reason: 'dependency cycle: p4 → p5 → p4' }),
       pipeEntry('p5', { priority: 3, enqueueSeq: 5, reason: 'exclusive scope "repo:demo" held by p1' }),
       pipeEntry('p6', { priority: 4, enqueueSeq: 6, reason: 'waiting for p-ghost — not enqueued' }),
@@ -5407,6 +5502,10 @@ describe('board — compact owner-first presentation (j-1064)', () => {
     const held = section.querySelectorAll<HTMLElement>('.board-pipeline')[1]!;
     expect(held.querySelector('.board-pipeline__state')?.textContent).toBe('waiting');
     expect(held.querySelector('.board-pipeline__reason')?.textContent).toBe('owner hold: deciding');
+    // The owner reads the heist it waits on by its title, never the id
+    // Gru's reason carries.
+    const behind = section.querySelectorAll<HTMLElement>('.board-pipeline')[2]!;
+    expect(behind.querySelector('.board-pipeline__reason')?.textContent).toBe('waiting for Live updates to be merged (being built now)');
     expect(held.querySelector('.board-pipeline__priority')?.textContent).toBe('P0');
     expect(held.querySelector('.board-pipeline__seq')?.textContent).toBe('#2');
 
@@ -6607,3 +6706,127 @@ describe('crew rail — show all (owner pick 2026-11-20)', () => {
   });
 });
 
+
+describe('#712: Undo on a merge GC made, and why a ready pull request waits', () => {
+  beforeEach(mountBoardDom);
+  const merged = `merge.auto-merged:job-1:${'a'.repeat(40)}`;
+
+  function undoClient(undoAutoMerge: ReturnType<typeof vi.fn>): BoardClient {
+    return { ackNotification: vi.fn(() => Promise.resolve()), markNotificationShown: vi.fn(() => Promise.resolve()), undoAutoMerge } as unknown as BoardClient;
+  }
+
+  it('the first press says what happens, the second has GitHub open the revert, and its link replaces the button', async () => {
+    const undoAutoMerge = vi.fn(() => Promise.resolve({ revertNumber: 99, revertUrl: 'https://github.com/acme/app/pull/99', already: false }));
+    const view = new BoardView(() => {}, undoClient(undoAutoMerge));
+    view.render(snapshot({ notifications: [notification(merged, { kind: 'merge.auto-merged', routing: 'fyi', severity: 'info' })] }));
+    const button = document.querySelector<HTMLButtonElement>('.board-notification__undo-button')!;
+    expect(button.textContent).toBe('Undo');
+    button.click();
+    expect(undoAutoMerge).not.toHaveBeenCalled();
+    expect(button.textContent).toBe('Open a revert pull request');
+    expect(document.querySelector('.board-notification__undo-note')?.textContent).toContain('you merge it');
+    expect(document.querySelector('.board-notification__undo-note')?.getAttribute('aria-live')).toBe('polite');
+    button.click();
+    expect(undoAutoMerge).toHaveBeenCalledWith(merged);
+    await vi.waitFor(() => expect(document.querySelector('.board-notification__undo-note a')?.textContent).toBe('Revert pull request #99'));
+    expect(document.querySelector<HTMLAnchorElement>('.board-notification__undo-note a')?.href).toBe('https://github.com/acme/app/pull/99');
+    expect(document.querySelector('.board-notification__undo-button')).toBeNull();
+    expect(document.querySelector('.board-notification__undo-note')?.textContent).toBe('Revert pull request #99 is open: merge it on GitHub to undo the change.');
+  });
+
+  it('a revert that already exists is named without saying it is open', async () => {
+    const undoAutoMerge = vi.fn(() => Promise.resolve({ revertNumber: 99, revertUrl: 'https://github.com/acme/app/pull/99', already: true }));
+    const view = new BoardView(() => {}, undoClient(undoAutoMerge));
+    view.render(snapshot({ notifications: [notification(merged, { kind: 'merge.auto-merged', routing: 'fyi', severity: 'info' })] }));
+    const button = document.querySelector<HTMLButtonElement>('.board-notification__undo-button')!;
+    button.click();
+    button.click();
+    await vi.waitFor(() => expect(document.querySelector('.board-notification__undo-note')?.textContent)
+      .toBe('Revert pull request #99 already exists: if it is still open, merge it on GitHub to undo the change.'));
+  });
+
+  it('a refusal shows the server\'s words and the button can be pressed again', async () => {
+    const undoAutoMerge = vi.fn(() => Promise.reject(new BoardApiError('/api/merge/undo', 502, 'github_failed', 'GitHub did not open a revert of acme/app PR #7. GC stays stopped in this repository.')));
+    const view = new BoardView(() => {}, undoClient(undoAutoMerge));
+    view.render(snapshot({ notifications: [notification(merged, { kind: 'merge.auto-merged', routing: 'fyi', severity: 'info' })] }));
+    const button = document.querySelector<HTMLButtonElement>('.board-notification__undo-button')!;
+    button.click();
+    button.click();
+    await vi.waitFor(() => expect(document.querySelector('.board-notification__undo-note')?.textContent).toBe('GitHub did not open a revert of acme/app PR #7. GC stays stopped in this repository.'));
+    expect(button.disabled).toBe(false);
+  });
+
+  it('a failure with no words from the server says GC could not tell whether a revert exists', async () => {
+    const undoAutoMerge = vi.fn(() => Promise.reject(new Error('the network is down')));
+    const view = new BoardView(() => {}, undoClient(undoAutoMerge));
+    view.render(snapshot({ notifications: [notification(merged, { kind: 'merge.auto-merged', routing: 'fyi', severity: 'info' })] }));
+    const button = document.querySelector<HTMLButtonElement>('.board-notification__undo-button')!;
+    // The first press asks for a second one.
+    button.click();
+    button.click();
+    await vi.waitFor(() => expect(document.querySelector('.board-notification__undo-note')?.textContent)
+      .toBe('GC could not tell whether a revert exists: look on GitHub, or press Undo again.'));
+  });
+
+  it('only an open notice of a merge GC made offers Undo', () => {
+    const view = new BoardView(() => {}, undoClient(vi.fn()));
+    view.render(snapshot({
+      notifications: [
+        notification(merged, { kind: 'merge.auto-merged', routing: 'fyi', severity: 'info', resolvedAt: '2026-01-01T00:01:00.000Z', resolvedBy: 'undo' }),
+        notification('merge.auto-left:job-2:b', { kind: 'merge.auto-left', routing: 'fyi', severity: 'info' }),
+      ],
+    }));
+    expect(document.querySelector('.board-notification__undo-button')).toBeNull();
+  });
+
+  it('a ready row in a repository where GC merges code says what it waits for', () => {
+    const view = new BoardView(() => {});
+    const ready = {
+      id: 'owner-pr:job-ready', jobId: 'job-ready', jobTitle: 'Heist job-ready', repo: 'demo', prUrl: 'https://github.com/example/demo/pull/7',
+      sha: 'aaaa1111bbbb2222cccc3333dddd4444eeee5555', checkedAt: '2026-01-01T00:05:00.000Z',
+    };
+    view.render(snapshot({ ownerPrs: [{ ...ready, autoMergeNote: 'Waits for its branch to be updated: the main branch moved on since Perkins passed it.' }] }));
+    expect(document.getElementById('board-owner')!.querySelector('.board-owner__auto-merge-note')?.textContent)
+      .toBe('Waits for its branch to be updated: the main branch moved on since Perkins passed it.');
+    view.render(snapshot({ ownerPrs: [ready] }));
+    expect(document.getElementById('board-owner')!.querySelector('.board-owner__auto-merge-note')).toBeNull();
+  });
+});
+
+describe('#693: the Plan page links a heist to its job here', () => {
+  beforeEach(mountBoardDom);
+
+  it('opens the job the address names (?job=) once, with its row in view and focused, in a band that was shut', () => {
+    history.replaceState(null, '', '/?job=merged-one');
+    try {
+      const view = new BoardView(() => {});
+      const jobs = [baseJob({ id: 'merged-one', title: 'Shared list', status: 'merged' }), baseJob({ id: 'other', title: 'Other' })];
+      view.render(snapshot({ jobs }));
+      const row = document.querySelector<HTMLElement>('.board-job[data-job-id="merged-one"]');
+      expect(row).not.toBeNull();
+      expect(document.activeElement).toBe(row!.querySelector(':scope > .board-job__head .board-job__toggle'));
+      // Once: the next snapshot leaves the focus where the owner put it.
+      const focusedJob = (): string | null => document.activeElement?.closest<HTMLElement>('.board-job')?.dataset['jobId'] ?? null;
+      expect(focusedJob()).toBe('merged-one');
+      document.querySelector<HTMLElement>('.board-job[data-job-id="other"] .board-job__toggle')!.focus();
+      view.render(snapshot({ jobs }));
+      expect(focusedJob()).toBe('other');
+    } finally {
+      history.replaceState(null, '', '/');
+    }
+  });
+
+  it('says in words when the address names a job the board does not hold, with the focus on the words', () => {
+    history.replaceState(null, '', '/?job=gone-heist');
+    try {
+      const view = new BoardView(() => {});
+      view.render(snapshot({ jobs: [baseJob({ id: 'other', title: 'Other' })] }));
+      const notice = document.getElementById('board-job-missing');
+      expect(notice?.textContent).toBe('That heist is no longer on the board.');
+      expect(notice?.getAttribute('role')).toBe('status');
+      expect(document.activeElement).toBe(notice);
+    } finally {
+      history.replaceState(null, '', '/');
+    }
+  });
+});
