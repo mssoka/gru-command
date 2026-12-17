@@ -286,7 +286,7 @@ const PINS: Record<string, number> = {
   'intake.test.ts': 73,
   'interrupted-dispatch.test.ts': 28,
   'job-amendments.test.ts': 13,
-  'job-verify-scopes.test.ts': 46,
+  'job-verify-scopes.test.ts': 47,
   'job-stop.test.ts': 36,
   'job-token.test.ts': 10,
   'lan-phone-raw-client.test.ts': 6,
@@ -443,7 +443,7 @@ const PINS: Record<string, number> = {
   'session-store.test.ts': 116,
   'shutdown.test.ts': 9,
   'silas-driver.test.ts': 188,
-  'silas-verification-debt.test.ts': 27,
+  'silas-verification-debt.test.ts': 29,
   'silas-followthrough.test.ts': 2,
   'silas-h4-checkpoint.test.ts': 3,
   'silas-model-action.test.ts': 10,
@@ -468,8 +468,8 @@ const PINS: Record<string, number> = {
   'vector-raid-runner.test.ts': 37,
   'vector-raids.test.ts': 38,
   'verdict-publication-identity.test.ts': 18,
-  'verification-build-reuse.test.ts': 32,
-  'verification-evidence.test.ts': 14,
+  'verification-build-reuse.test.ts': 34,
+  'verification-evidence.test.ts': 15,
   'verification-scheduler.test.ts': 103,
   'verification-server.test.ts': 67,
   'verification-retention-store.test.ts': 7,
@@ -509,7 +509,7 @@ const PINS: Record<string, number> = {
   'thread-capture.test.ts': 3,
   'thread-capture-real.test.ts': 1,
   'tool-call-policy.test.ts': 12,
-  'verification-capture.test.ts': 54,
+  'verification-capture.test.ts': 56,
 
 };
 

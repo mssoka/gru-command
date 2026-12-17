@@ -626,7 +626,9 @@ verification budget.
   frames (text, in order) are exactly the run's recorded
   `output_bytes`/`output_sha256`; the receipt states both as
   `captured_output_bytes`/`captured_output_sha256`, so a gap can never be
-  promoted.
+  promoted. A completed run whose `lane_moved` is true proves no commit and is
+  refused (exit 1) with that reason; an old receipt without the field reads as
+  before.
   Connecting and receiving the response headers are bounded (60 s,
   #389). A headers timeout does NOT abandon an accepted request: `run`
   re-submits the same `request_id` and body, the scheduler attaches it to
@@ -664,7 +666,9 @@ verification budget.
   during that build whose own build step comes after it finished may
   inherit it — its inputs are proven identical at that moment (#360 R5-B9).
   A dist tree holding a link or any non-regular entry is no output proof
-  (`outputs-missing`).
+  (`outputs-missing`). A build from a run whose lane moved while it ran — including
+  a lane switched away and back during the build, read from the lane's HEAD
+  history around the build — is never kept for reuse (#717).
 - **Project harness budgets compose with the run budget.** A repo may
   classify process-heavy integration files with their own finite ceilings
   and a smaller worker cap (gru-command: 120s and two workers, see
@@ -683,7 +687,11 @@ verification budget.
   scheduler's shutdown ended says so (`ended_by_shutdown: true`), and
   every run says whether the lane's HEAD moved to another commit while it
   ran (`lane_moved`, read again when it ends) and whether its tracked tree
-  changed (`tracked_changed`, on record only). Review
+  changed (`tracked_changed`, on record only). A run with `lane_moved: true`
+  proves no commit: the review ready gate, Perkins's recorded evidence, the
+  capture receipt's success predicate, build reuse, Silas's follow-through,
+  corrective verification debt and the job-scope block all ignore it, so the
+  run before it decides; an old record without the field reads as before. Review
   consumes the RECORDED run: when a completed run binds to the exact
   frozen review target SHA (clean tracked tree), the host freezes a
   clearly-delimited evidence block into the review spec context, so the

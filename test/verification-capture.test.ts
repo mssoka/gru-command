@@ -182,6 +182,26 @@ describe('capture receipts', () => {
     expect(captureReceiptSucceeded(receipt({ exit_code: 7, ok: false }))).toBe(false);
   });
 
+  it('never promotes a receipt whose lane moved, names why, and reads an old receipt as before (#717)', () => {
+    expect(captureReceiptSucceeded(receipt({ lane_moved: true }))).toBe(false);
+    expect(captureReceiptSucceeded(receipt({ lane_moved: false }))).toBe(true);
+    expect(captureReceiptSucceeded(receipt({ lane_moved: null }))).toBe(true);
+    const detail = captureRefusalDetail(receipt({ lane_moved: true }));
+    expect(detail).toContain('lane_moved: true');
+    expect(detail).toContain('no evidence');
+    const { lane_moved: _missing, ...legacyReceipt } = receipt();
+    expect(captureReceiptSucceeded(legacyReceipt as CaptureReceipt)).toBe(true);
+    expect(captureRefusalDetail(legacyReceipt as CaptureReceipt)).toBeNull();
+    // A receipt written before the field existed reads as null (does not say)
+    // and is still promotable exactly as before.
+    const dir = tempDir();
+    const sinkPath = join(dir, 'old-receipt.ndjson');
+    writeFileSync(captureReceiptPath(sinkPath), `${JSON.stringify(legacyReceipt)}\n`);
+    const read = readCaptureReceipt(captureReceiptPath(sinkPath));
+    expect(read?.lane_moved).toBeNull();
+    expect(read !== null && captureReceiptSucceeded(read)).toBe(true);
+  });
+
   it('#554: completeness is part of the same predicate — the sink must hold the run\'s exact output', () => {
     // A completed run whose sink is missing output bytes is not success …
     expect(captureReceiptSucceeded(receipt({ captured_output_bytes: 127 }))).toBe(false);
@@ -484,6 +504,22 @@ describe('capture CLI run: exclusive sink + honest outcome', () => {
       const receipt = JSON.parse(readFileSync(captureReceiptPath(sinkPath), 'utf-8')) as CaptureReceipt;
       expect(receipt.lane_moved, requestId).toBe(laneMoved);
     }
+  });
+
+  it('exits 1 with a named refusal when the lane moved during the run (#717)', async () => {
+    const dir = tempDir();
+    const sinkPath = join(dir, 'moved.ndjson');
+    const body = completedNdjson({ ...COMPLETED_OUTCOME, laneMoved: true });
+    const code = await runCaptureCli(
+      [...BASE_ARGS, '--sink', sinkPath, '--request-id', 'req-cli-moved', '--url', 'http://127.0.0.1:9', '--token', 't'],
+      deps({ fetchImpl: async () => new Response(body, { status: 200 }), stdout: () => {} }),
+    );
+    expect(code).toBe(CAPTURE_EXIT.failed);
+    const receipt = JSON.parse(readFileSync(captureReceiptPath(sinkPath), 'utf-8')) as CaptureReceipt;
+    expect(receipt.lane_moved).toBe(true);
+    expect(captureReceiptSucceeded(receipt)).toBe(false);
+    expect(receipt.error).toContain('lane_moved: true');
+    expect(receipt.detail).toContain('lane_moved: true');
   });
 
   it('streams the production transport through a quiet stall with no client idle timeout (raw HTTP, never fetch)', async () => {

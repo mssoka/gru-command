@@ -107,13 +107,14 @@ function refusal(fn: () => unknown): { code: string; status: number; message: st
 /** A completed run of a scope as the server records it: the revision it ran
  * is on the event when the run was of a job scope. */
 function completedRun(ledger: LedgerApi, jobId: string, input: {
-  scope: string; ok: boolean; runId: string; revision?: number; sha?: string; dirty?: boolean; command?: string;
+  scope: string; ok: boolean; runId: string; revision?: number; sha?: string; dirty?: boolean; command?: string; laneMoved?: boolean;
 }): void {
   ledger.appendCustomEvent({
     kind: 'verification.completed', jobId,
     payload: { sha: input.sha ?? HEAD, scope: input.scope, command: input.command ?? 'cmd', ok: input.ok, exit_code: input.ok ? 0 : 1,
       timed_out: false, tracked_dirty: input.dirty ?? false, run_id: input.runId, output_bytes: 3, output_sha256: 'f'.repeat(64),
-      output_tail: 'x'.repeat(2000), ...(input.revision === undefined ? {} : { job_scope_revision: input.revision }) },
+      output_tail: 'x'.repeat(2000), ...(input.revision === undefined ? {} : { job_scope_revision: input.revision }),
+      ...(input.laneMoved === undefined ? {} : { lane_moved: input.laneMoved }) },
   });
 }
 
@@ -518,6 +519,24 @@ describe('the job verify scopes block a reviewer reads', () => {
     const block = renderJobVerifyScopes(ledger.jobVerifyScopesView(jobId, HEAD))!;
     expect(block).toContain('revision 1: 0 clean pass, 0 fail, 1 dirty; last: DIRTY TREE (not evidence) (revision 1, run run-dirty)');
     expect(block).not.toContain('PASS');
+  });
+
+  it('ignores a run whose lane moved and lets the run before it decide (#717)', () => {
+    const { ledger } = openLedger();
+    const jobId = workingJob(ledger);
+    ledger.declareJobVerifyScope({ jobId, scope: 'focused', command: 'make focused', lint: CLEAN_LINT });
+    completedRun(ledger, jobId, { scope: 'focused', ok: false, runId: 'run-real-fail', revision: 1 });
+    completedRun(ledger, jobId, { scope: 'focused', ok: true, runId: 'run-moved-pass', revision: 1, laneMoved: true });
+    const read = ledger.jobVerifyScopesView(jobId, HEAD);
+    expect(read.runs.map((run) => [run.revision, run.cleanPasses, run.failures])).toEqual([[1, 0, 1]]);
+    const block = renderJobVerifyScopes(read)!;
+    expect(block).toContain('revision 1: 0 clean pass, 1 fail, 0 dirty; last: FAIL (exit 1) (revision 1, run run-real-fail)');
+    expect(block).not.toContain('run-moved-pass');
+    // A moved run alone is no evidence at all.
+    completedRun(ledger, jobId, { scope: 'focused', ok: true, runId: 'run-only', revision: 2, laneMoved: true });
+    ledger.declareJobVerifyScope({ jobId, scope: 'focused', command: 'make only', lint: CLEAN_LINT });
+    const only = renderJobVerifyScopes(ledger.jobVerifyScopesView(jobId, HEAD))!;
+    expect(only).not.toContain('run-only');
   });
 
   it('labels runs by the revision they recorded, even when a later revision repeats an earlier command', () => {
