@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { lineSafeLiteral } from '../dispatch/line-safe.js';
-import { MANIFEST_PATH } from '../worktrees/manifest.js';
+import { MANIFEST_PATH } from '../worktrees/manifest-path.js';
 
 /**
  * The onboarding heist (#427): an ordinary heist whose minion investigates
@@ -45,7 +45,7 @@ export const onboardingTitle = (repo: string): string => `Onboard ${repo} to GC`
 
 /** What every [[setup]] command is, whoever writes the manifest: this
  * heist, and the heist that sets up a repository GC created for a plan
- * (setUpScope, src/plans/build-slice.ts). One place, so they never part. */
+ * (SET_UP_SCOPE, src/plans/build-slice.ts). One place, so they never part. */
 export const MANIFEST_SETUP_RULE = 'Each must run without any prompt or input, and must be idempotent: running it again on a tree that is already set up succeeds and changes nothing. Never write a setup command that needs a secret (a token, key or password only CI has); name the secret in the PR body instead.';
 /** What reclaim lists, for the same two heists. */
 export const MANIFEST_RECLAIM_RULE = 'reclaim: the repo-relative folders that setup or builds create and that git already ignores, so GC can delete and recreate them. List only folders the repository\'s ignore rules ignore today; never tracked files, source, configuration or data. When unsure about a folder, leave it out; an empty list is fine.';

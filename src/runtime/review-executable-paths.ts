@@ -2740,6 +2740,7 @@ export const PUBLIC_REVIEW_EXECUTABLE_PATHS: ReadonlySet<string> = new Set([
   "dist/worktrees/handoff.js",
   "dist/worktrees/lane-provenance.js",
   "dist/worktrees/manager.js",
+  "dist/worktrees/manifest-path.js",
   "dist/worktrees/manifest.js",
   "dist/worktrees/prebootstrap-patch.js",
   "dist/worktrees/reclaim.js",

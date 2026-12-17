@@ -2018,7 +2018,7 @@ merged the plan is an ordinary plan: no `setup` hold, every heist builds a
 requirement, and no heist gets the set-up briefing. Its title is GC's,
 "Set up the repository", whatever the owner names the repository; Margo's
 write is refused with any other. The owner sees an ordinary first card,
-which says what it does. Its briefing is GC's (`setUpScope` in
+which says what it does. Its briefing is GC's (`SET_UP_SCOPE` in
 `src/plans/build-slice.ts`): write `.gru-command/worktree.toml`
 (`[[setup]]` and `[verify] full`), a first test that command runs, and the
 CI file for the host (`.github/workflows/` or `.gitlab-ci.yml`), in the

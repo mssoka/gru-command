@@ -160,9 +160,9 @@ describe('prune-stale-dist', () => {
     // (dist/plans/fetch-page.js) and Research's rules and checks
     // (dist/plans/research.js, #693).
     expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.has('dist/dispatch/gitlab-delivered-pr.js')).toBe(true);
-    expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.size).toBe(5360);
+    expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.size).toBe(5361);
     expect(createHash('sha256').update(`${[...PUBLIC_REVIEW_EXECUTABLE_PATHS].sort().join('\n')}\n`).digest('hex'))
-      .toBe('75a2061693eba437c4269964bd5e6aed1a42fbbd1ee5c8c79a98ff75ce9d337d');
+      .toBe('217c7ddfdda99d00c39124cb42d3556565fb846efe8b8b1b40552b104e74eb95');
     const root = fixtureRoot();
     touch(root, 'src/worktrees/handoff.ts'); touch(root, 'dist/worktrees/handoff.js');
     touch(root, 'src/dispatch/gitlab-conflict.ts'); touch(root, 'dist/dispatch/gitlab-conflict.js');

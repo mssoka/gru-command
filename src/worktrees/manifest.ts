@@ -5,6 +5,9 @@ import { parse } from 'smol-toml';
 import type { LogLevel } from '../logger.js';
 import { repositoryGitEnv } from '../dispatch/perkins-review/artifacts.js';
 import { CAPTURE_GLOB_MAX_CHARS, CaptureGlobError, compileCaptureGlob } from '../media/capture-paths.js';
+import { MANIFEST_DIR, MANIFEST_PATH } from './manifest-path.js';
+
+export { MANIFEST_DIR, MANIFEST_FILE, MANIFEST_PATH } from './manifest-path.js';
 
 type Log = (level: LogLevel, msg: string, fields?: Record<string, unknown>) => void;
 
@@ -59,7 +62,6 @@ type Log = (level: LogLevel, msg: string, fields?: Record<string, unknown>) => v
  *                            #   absolute path, ".", .git or .gru-command
  */
 
-export const MANIFEST_DIR = '.gru-command';
 /** The verify scope GC's onboarding proof (#427) holds its budget slot
  * under. A manifest may not declare it: the verification server records
  * nothing for this scope, so a run of it would leave no evidence. */
@@ -88,8 +90,6 @@ export class ReservedVerifyScopeError extends Error {
     this.name = 'ReservedVerifyScopeError';
   }
 }
-export const MANIFEST_FILE = 'worktree.toml';
-export const MANIFEST_PATH = join(MANIFEST_DIR, MANIFEST_FILE);
 
 export interface ManifestLink {
   readonly at: string;
