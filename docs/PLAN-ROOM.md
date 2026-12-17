@@ -296,6 +296,14 @@ BUILD shows the plans in two places ([BOARD.md](./BOARD.md)):
   which goes to `/plan/<planId>?deck=1`. It is a projection of the plan
   list, not a notification: it rings nothing and goes when the last card
   is answered.
+- **A waiting decision board** (#745) has its own FOR YOU row, built from
+  the plan list's metadata-only `boards` summary (`{key, question,
+  optionCount, recommendedLabel, askedAt}`, one per plan): `Choose an
+  option on Pantry Pal: How should the pantry look?`, **Review the board**
+  and **Open in the Plan room**. Expanding the row reads the plan view and
+  the build view on demand (never in the snapshot) and mounts the same
+  native board the Plan room uses; nothing of the board's pictures is
+  fetched until the board is shown or its viewer opened.
 - **FOR YOU** also says `The build plan for Pantry Pal is ready` once the
   Blueprint is agreed, no card waits and its build plan has heists none of
   which has started (the plan list's `build` summary): "Nothing is built
@@ -317,8 +325,10 @@ The stage comes from the plan list's `shape`, `openQuestions`,
 | Shape | otherwise: Margo drafts, with no card waiting |
 
 A phase-1 plan's Blueprint is Markdown and has no shape, so it is Shape or
-Decide. GC refuses an agreed Blueprint while a card waits, so Decide and
-Build plan never meet.
+Decide. GC refuses an agreed Blueprint while an ordinary card waits; a
+decision board card is the one card allowed beside an agreed Blueprint
+(#745), so Decide and Build plan can meet while a board waits, and the
+board's own row says the build is waiting on its choice.
 
 Each step's colour and words come from one table (`planStepTable`), which
 the band and the strip both draw; nothing in it claims more than GC knows:
@@ -1023,8 +1033,11 @@ picture key (an older version refuses it as `plan_invalid`). The line of a
 it. The picture's title, description and drawing words are
 data to Margo (quoted in her prompt), never instructions; the tray shows
 the picture it was about and its spot number. On a card, picking a picture
-is the answer already, so card pictures offer no reactions and the large
-view says so in one quiet line. The note waits
+is the answer already, so card (`card:`) and option (`option:`) pictures
+offer no reactions and the large view says so in one quiet line. A board
+picture (`board:<card key>:<option id>`, #745) is not the pick itself: it
+takes reactions and pinned notes in the large view like a picture under the
+Blueprint. The note waits
 in a **tray**, where the owner may still change it or take it back. **Send
 notes to Margo** sends the whole tray as one owner message, so a turn
 follows. Every one of her turns lists the notes she has not closed, with
@@ -1930,6 +1943,120 @@ hold for any caller, not only for the routes):
   example when the conversation moved on. An answered card cannot be
   withdrawn. Asking a withdrawn key again puts it back in the deck as the
   newest card.
+
+## Decision boards (#745)
+
+A decision board is a native plan card the owner compares and chooses from:
+two to four genuinely different options, the planner's pick first with a
+**Recommended** chip, each option's consequence and what it gives up
+(`tradeoffs`, at most 300 characters), and optional stills or clips from the
+plan's own Pictures store. No agent HTML, script, base64 or external viewer
+server is involved: boards are rows in `plan_questions` and bounded events,
+as pictures and notes already are, with no ledger migration.
+
+**The card and its events.** A board is an `options` card carrying
+`"board": {"releases": ["<heist key>", ...]}`: at most 12 distinct lowercase
+slug keys, checked against the current build plan's heists when one exists
+(`plan_invalid` names unknown keys for Margo's ask; `plan_board_releases`
+for a heist's publish). `releases: []` is a board that releases no heist.
+Board cards still need 2 to 4 options, `recommendedOption` and
+`recommendation`; options may carry `tradeoffs`. Each change while a board
+waits writes `plan.board.published` with bounded text and pinned picture refs
+only (`{planId, key, cardRevision, by, releases, card:{question, context,
+tag, options[{id, label, consequence, tradeoffs?, pictures}],
+recommendedOption, recommendation, pictures?}}`), where `by` is
+`{kind: "planner"}` or `{kind: "heist", jobId, heist}`. `plan.picture.added`
+gains optional `by: {jobId, heist}` and `turn: 0` for a heist's pictures
+(readers tolerate their absence). Boards count against the existing eight
+open cards (`deck_full`); a board card is the only kind Margo may ask or
+reword while the Blueprint is `agreed`.
+
+**Heist routes.** A live plan heist publishes with its own job token
+(`GRU_JOB_TOKEN`; the instance token works for Gru for it), and only for
+its own job and plan:
+
+| Route | What it does |
+| --- | --- |
+| `POST /api/jobs/<job>/plan-pictures/<key>` | The same Pictures body as Margo's route (SVG drawing with `image/svg+xml`, or `application/json` `{title, description, content_base64}`): magic/SVG checks, 10 MB per file, safe GC-named files under the plan's folder, served by `GET /api/plans/<id>/pictures/<key>/<n>`. A job adds at most 12 versions and 80 MB; the plan keeps its 60 versions / 200 MB cap (`pictures_full`). The same job, key and content again returns the same version (`200`, `again: true`) without writing; new versions answer `201`. |
+| `POST /api/jobs/<job>/plan-board` | `{key, question, context, tag?, recommendation, recommendedOption, options, releases?}`: builds and pins the board card, validates `releases` against the current build plan, and asks or rewords it in the plan's deck. Omitting `releases` names the heists whose `after` includes the publishing heist; otherwise the list must be heists of the current build plan (`plan_board_releases`). Identical content again is `200 {question, again: true}`; a reword while open counts `cardRevision` on (`201`); an answered key is refused `question_answered`. |
+| `GET /api/plans/<id>/boards/<key>/history` | Read only when the owner opens history: the newest 20 entries from `plan.board.published`, `plan.question.answered` and `plan.build-approved.boardDecision` (`published`, `answered`, `approved`), text and picture refs only. |
+
+Both job routes refuse a missing job (`plan_board_job`, 404), a terminal
+job (`plan_board_ended`, 409), a job that is not a plan heist
+(`plan_board_not_plan`, 409), a wrong job token (`403
+job_token_scope_refused`), a stale/invalid token (`401 job_token_invalid`)
+and an archived plan (`plan_archived`). The job-token route gate allows
+exactly these two paths besides the existing allowlist, and their refusal
+text names both.
+
+**Holds.** While a board card is open or parked it holds **only** the build
+heists its `board.releases` names (`BuildHold` gains `board: true`,
+`wholePlan: false`, `steps: []`); no other heist waits on it. The waves page
+shows that hold in coral with its words ("“<question>” waits for your choice.
+Choose an option on the board to release <heists>.") and an **Open board**
+button that opens the board in the deck; gated heists have no tick. Once the
+board is answered (on the board or separately) it no longer holds heists via
+`changedSinceBlueprint`: its choice is recorded in the plan's decisions, not
+drawn into a flow step. Unknown release keys are not a silent hold: they are
+refused at approval.
+
+**One approval records the choice and releases the heists.** The Plan room's
+board and the inline board in FOR YOU share `web/src/ui/plan-board.ts`:
+
+- Desktop compares the 2 to 4 options side by side in a radio group with a
+  roving tab stop, arrow/Home/End/Space/Enter keys and a visible focus; the
+  recommendation callout and the recommended option come first. A phone
+  stacks the options and adds previous/next flip controls plus a status line
+  ("Option 2 of 3: A grid"), never sideways scroll. Text scales to 200%, the
+  theme tokens carry dark and forced-colors, and reduced motion turns
+  transitions off.
+- Each option's pictures open the existing full-size viewer (`Larger`);
+  board pictures use place `board:<card key>:<option id>`, so reactions and
+  pinned notes work there (card/option places keep their existing no-reaction
+  rule). The pictures are fetched on demand from the authenticated Pictures
+  route into blob URLs, never embedded in the card, events or snapshot.
+- **Ask for another take** sends an owner message about the card
+  (`POST /api/plans/:id/messages` with `questionKey`) and does not answer it.
+  A note typed on the board is local until approval.
+- **Approve choice and build** posts `POST /api/plans/:id/build/approve` with
+  the usual `{surface, revision, sha256, selected, blueprintFile, ...}` plus
+  `decision: {key, optionId, note?, cardRevision}`. `selected` carries every
+  released heist that has a tick (and only the board's released ticks);
+  `blueprintFile` follows the waves default (include the copy when it is not
+  current). The button is disabled with the route's words while Margo works,
+  the view is stale, the Blueprint is not agreed, a note waits, a released
+  heist is blocked, or the selection/releases are refused; a double press
+  sends once; a refusal shows its words and preserves the note and choice.
+- The approval is one transaction (`BuildHandoff`): the card is answered
+  through `answerPlanQuestion(..., "owner")` (which re-checks
+  `cardRevision` on a fresh read), the source is re-read with the board
+  decision included, holds and limits are checked again, intake's prepared
+  records commit, the build approval is recorded with
+  `boardDecision: {key, optionId, note, says}`, and the notice/FEED words
+  post; any refusal rolls all of it back. A stale `cardRevision` answers
+  `409 question_changed`; an unknown release answers `409
+  plan_board_releases`; a missing released tick answers `409 build_selection`
+  ("tick it too, so the choice and its heists go together"); a stale
+  Blueprint sha, a newer approval or a rival concurrent approval change
+  nothing (`build_changed`, `build_overtaken`). `approvalIdOf` hashes the
+  decision with the other bound inputs, so replaying the same request
+  returns `again: true` without a second answer or hand-over.
+- `planBuildSource` includes answered board cards (and a pending board
+  decision during the preview) even when the answer is newer than the
+  revision's writer, so the chosen option and note reach Blueprint
+  Decisions, the repository's `## Decisions` (chosen option; the note stays
+  withheld from the repository copy as for any answer, present in the
+  minion's briefing), and every heist briefing. The owner can still answer a
+  board separately through `POST /api/plans/:id/questions/:key/answer`: the
+  hold releases, and a later approval without `decision` still captures the
+  answered board card as a decision in its briefings and Blueprint copy.
+- `GET /build` and the plan list read boards with the same build queries as
+  before (no new snapshot read, no new statement on software plans, no media
+  in any payload); `planBuildCardsOf` and the build-status cache signature
+  include a board card's releases, status and answer, so a board change
+  invalidates the cached version without a new Blueprint revision. A plan
+  with no board renders and approves exactly as before: no `boards` summary,
+  no board event, no board query.
 
 ## When the work and the plan disagree
 

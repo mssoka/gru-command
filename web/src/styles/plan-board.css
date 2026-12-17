@@ -1,0 +1,231 @@
+/* Decision boards (#745): the native board in the Plan room deck and inline
+   in FOR YOU. Desktop compares two to four options side by side with the
+   planner's pick first; a phone stacks them with next/previous (no sideways
+   scroll). Text scales to 200%, the theme's tokens carry dark and
+   forced-colors, and motion is off under reduced motion. */
+
+.plan-board {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+  padding: 16px;
+  border: 2.5px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--paper);
+  color: var(--ink);
+}
+
+.plan-board__question { margin: 0; font-size: 20px; line-height: 1.25; }
+.plan-board__tag { justify-self: start; }
+.plan-board__context { margin: 0; color: var(--muted); font-weight: 600; line-height: 1.45; }
+
+.plan-board__recommend {
+  margin: 0;
+  padding: 10px 12px;
+  border: 2px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--yellow-soft, var(--paper-soft));
+  line-height: 1.45;
+}
+.plan-board__recommend-lead { font-weight: 800; }
+.plan-board__recommend-option { font-weight: 800; }
+
+.plan-board__options {
+  display: grid;
+  gap: 12px;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 130px), 1fr));
+  align-items: start;
+  min-width: 0;
+}
+.plan-board__options[data-count='2'] { grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); }
+.plan-board__options[data-count='1'] { grid-template-columns: minmax(0, 1fr); }
+
+.plan-board__option {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+.plan-board__pick {
+  display: grid;
+  gap: 8px;
+  justify-items: start;
+  width: 100%;
+  min-width: 0;
+  padding: 12px;
+  border: 2.5px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--card, var(--paper));
+  color: var(--ink);
+  text-align: left;
+  font: inherit;
+  line-height: 1.4;
+  cursor: pointer;
+}
+.plan-board__pick:hover { border-color: var(--ink); }
+.plan-board__pick:focus-visible { outline: 3px solid var(--focus, var(--ink)); outline-offset: 2px; }
+.plan-board__pick[aria-checked='true'] {
+  border-color: var(--ink);
+  box-shadow: 0 0 0 2px var(--ink) inset;
+  background: var(--yellow-soft, var(--paper-soft));
+}
+.plan-board__chip {
+  background: var(--yellow, var(--paper-soft));
+  color: var(--on-colour, var(--ink));
+  font-weight: 800;
+}
+.plan-board__label { font-weight: 800; font-size: 17px; }
+.plan-board__consequence { font-weight: 600; }
+.plan-board__tradeoffs { color: var(--muted); font-size: 14px; }
+.plan-board__tradeoffs b { color: var(--ink); }
+
+.plan-board__option .plan-fig { max-width: 100%; min-width: 0; }
+.plan-board__option .plan-fig__stage { max-width: 100%; }
+
+.plan-board__flip {
+  display: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.plan-board__flip-btn {
+  min-height: 44px;
+  padding: 8px 12px;
+  border: 2px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--card, var(--paper));
+  color: var(--ink);
+  font: inherit;
+  font-weight: 700;
+  cursor: pointer;
+}
+.plan-board__flip-btn:focus-visible { outline: 3px solid var(--focus, var(--ink)); outline-offset: 2px; }
+.plan-board__flip-status { font-weight: 700; }
+
+.plan-board__note-label,
+.plan-board__ask-label { font-weight: 700; }
+.plan-board__note,
+.plan-board__ask-box {
+  width: 100%;
+  min-width: 0;
+  padding: 10px 12px;
+  border: 2px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--card, var(--paper));
+  color: var(--ink);
+  font: inherit;
+  font-weight: 600;
+}
+.plan-board__note:focus-visible,
+.plan-board__ask-box:focus-visible { outline: 3px solid var(--focus, var(--ink)); outline-offset: 2px; }
+
+.plan-board__ask-row,
+.plan-board__approve-row { display: grid; gap: 8px; min-width: 0; }
+.plan-board__ask-row { grid-template-columns: minmax(0, 1fr) auto; align-items: end; }
+.plan-board__ask-row .plan-board__ask-label { grid-column: 1 / -1; }
+
+.plan-board__ask,
+.plan-board__history-btn {
+  min-height: 44px;
+  padding: 8px 14px;
+  border: 2px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--card, var(--paper));
+  color: var(--ink);
+  font: inherit;
+  font-weight: 700;
+  cursor: pointer;
+}
+.plan-board__ask:focus-visible,
+.plan-board__history-btn:focus-visible,
+.plan-board__approve:focus-visible { outline: 3px solid var(--focus, var(--ink)); outline-offset: 2px; }
+.plan-board__ask[aria-disabled='true'],
+.plan-board__approve[aria-disabled='true'] { opacity: 0.6; cursor: not-allowed; }
+
+.plan-board__approve {
+  min-height: 46px;
+  padding: 10px 18px;
+  border: 2.5px solid var(--ink);
+  border-radius: var(--radius-md);
+  background: var(--yellow, var(--paper-soft));
+  color: var(--on-colour, var(--ink));
+  font: inherit;
+  font-weight: 800;
+  font-size: 16px;
+  cursor: pointer;
+  justify-self: start;
+}
+.plan-board__approve-row { grid-template-columns: auto minmax(0, 1fr); align-items: center; }
+.plan-board__wait { margin: 0; color: var(--muted); font-weight: 600; }
+
+.plan-board__status {
+  margin: 0;
+  padding: 8px 10px;
+  border: 2px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--paper-soft);
+  font-weight: 700;
+}
+.plan-board__error {
+  margin: 0;
+  padding: 8px 10px;
+  border: 2px solid var(--coral, var(--line));
+  border-radius: var(--radius-md);
+  background: var(--coral-soft, var(--paper-soft));
+  font-weight: 700;
+}
+
+.plan-board__history {
+  border-top: 2px dashed var(--line);
+  padding-top: 8px;
+  font-weight: 600;
+}
+.plan-board__history-list { margin: 0; padding-left: 20px; display: grid; gap: 4px; }
+.plan-board__history-empty,
+.plan-board__history-error { margin: 0; color: var(--muted); }
+
+@media (max-width: 640px) {
+  .plan-board { padding: 12px; }
+  .plan-board__options { grid-template-columns: minmax(0, 1fr) !important; }
+  .plan-board__options .plan-board__option { display: none; }
+  .plan-board__options .plan-board__option[data-active='true'] { display: grid; }
+  .plan-board__flip { display: flex; }
+  .plan-board__ask-row { grid-template-columns: minmax(0, 1fr); }
+  .plan-board__approve-row { grid-template-columns: minmax(0, 1fr); }
+  .plan-board__approve { justify-self: stretch; }
+  .plan-board__ask { width: 100%; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .plan-board,
+  .plan-board *,
+  .plan-board *::before,
+  .plan-board *::after {
+    transition: none !important;
+    animation: none !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+@media (forced-colors: active) {
+  .plan-board__pick[aria-checked='true'] { outline: 3px solid Highlight; }
+  .plan-board__approve { border-color: ButtonText; background: ButtonFace; color: ButtonText; }
+}
+
+/* FOR YOU's board row (#745): a lazy inline board under the plan row. */
+.board-owner__board-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+.board-owner__board-link { font-weight: 700; }
+.board-owner__board { min-width: 0; }
+.board-owner__board[hidden] { display: none; }
+.board-owner__board-loading,
+.board-owner__board-error { margin: 8px 0 0; font-weight: 600; color: var(--muted); }
+.board-owner__board-mount { margin-top: 10px; min-width: 0; }
+
+/* The board inside the Plan room's deck card. */
+.plan-deck__board { margin-top: 10px; min-width: 0; }
+.plan-deck__board .plan-board { border-width: 2px; box-shadow: none; }

@@ -33,6 +33,8 @@ export interface PlanCardOptionJson {
   readonly label: string;
   /** What choosing it means for the owner. */
   readonly consequence: string;
+  /** What choosing it gives up (#745 decision boards). */
+  readonly tradeoffs?: string;
   /** Margo's pictures of this option, pinned (`key@version`). */
   readonly pictures?: readonly string[];
 }
@@ -70,6 +72,9 @@ export interface PlanCardJson {
   readonly keep: string | null;
   /** `conflict` cards only: the facts GC took from the plan and the report. */
   readonly conflict?: PlanConflictCardFactsJson;
+  /** `options` cards only: a decision board (#745), naming the build heists
+   * its choice releases; absent on an ordinary options card. */
+  readonly board?: { readonly releases: readonly string[] };
   /** Margo's pictures for the whole card, pinned (`key@version`). */
   readonly pictures?: readonly string[];
 }

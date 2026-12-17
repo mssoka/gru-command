@@ -23,6 +23,7 @@
  * - `held`: held by the owner, GC or its minion (`heldBy`, `reason`).
  */
 import type { BuildHeistProfileName } from './profile-names.js';
+import type { PlanBoardApprovalDecision } from './board.js';
 import type { BuildHold } from './build-plan.js';
 import type { BuildHandover } from './build-rules.js';
 import type { TaskProfileChoice } from '../task-profiles.js';
@@ -234,6 +235,8 @@ export interface BuildApprovalView {
   readonly blueprintFile: boolean;
   readonly repo: string;
   readonly after: string | null;
+  /** The board choice the approval recorded (#745); absent when none. */
+  readonly boardDecision?: PlanBoardApprovalDecision;
   readonly approvedAt: string;
 }
 

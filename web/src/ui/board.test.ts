@@ -6856,3 +6856,121 @@ describe('GAME DEV marker and task profile on the board', () => {
     expect(document.querySelector('.board-job[data-job-id="job-software"] .board-job__profile')).toBeNull();
   });
 });
+
+describe('FOR YOU decision board row (#745)', () => {
+  beforeEach(mountBoardDom);
+
+  const boardQuestion = {
+    planId: 'plan-pantry', key: 'board-layout', seq: 1, status: 'open', cardRevision: 1,
+    card: {
+      kind: 'options', question: 'How should the pantry look?', context: 'The shared list is where you check what you have.',
+      tag: 'look',
+      options: [
+        { id: 'list', label: 'A list', consequence: 'One item a row.', tradeoffs: 'Slower to tap than cards.' },
+        { id: 'grid', label: 'A grid', consequence: 'Cards two across.', tradeoffs: 'Fewer items fit.' },
+      ],
+      recommendedOption: 'list', recommendation: 'A list reads quickest in the shop.', keep: null,
+      board: { releases: ['shared-list'] },
+    },
+    answer: null, note: null, answeredBy: null, askedAt: '2026-12-15T10:00:00.000Z', answeredAt: null, parkedAt: null,
+  };
+  const blueprintDoc = {
+    shape: 'agreed',
+    sections: { what: 'A shared list.', who: 'Two people.', done: 'No doubles.', scope: 'The list.', today: null, how: null },
+    requirements: [{ id: 'R1', text: 'Both see the same list.' }],
+    assumptions: [], ideas: [], flow: null,
+    build: { heists: [{ key: 'shared-list', title: 'Shared list', goal: 'One list.', verify: 'Both see it.', covers: ['R1'], after: [], because: null }] },
+  };
+  const planView = {
+    plan: { id: 'plan-pantry', name: 'Pantry Pal', repo: 'pantry', status: 'planning', blueprintRevision: 1, createdAt: 't', updatedAt: 't' },
+    blueprint: { planId: 'plan-pantry', revision: 1, createdAt: 't', format: 2, document: blueprintDoc },
+    questions: [boardQuestion], marks: [], notes: [], helpers: [], unreadableNotes: 0, unreadableHelpers: 0,
+    research: [], unreadableResearch: 0, researchSearch: false, pictures: [],
+  };
+  const planBuild = {
+    planId: 'plan-pantry', revision: 1, shape: 'agreed', sha256: 'a'.repeat(64), repo: 'pantry',
+    holds: [{ key: 'board-layout', reason: 'waiting', steps: [], wholePlan: false, heists: ['shared-list'], board: true }],
+    limits: [],
+    heists: [{ key: 'shared-list', title: 'Shared list', handover: 'new', entry: null, base: null, changes: [], moves: [] }],
+    dropped: [], blueprintFile: { path: '.gru-command/plans/pantry-pal.md', current: true }, approvals: [], mergedBy: 'owner', notesWaiting: [],
+  };
+  const approved = {
+    approval: { approvalId: 'v1-abc', planId: 'plan-pantry', revision: 1, sha256: 'a'.repeat(64), selected: ['shared-list'], moved: [], cancelled: [], blueprintFile: false, repo: 'pantry', after: null, approvedAt: 't' },
+    handedOver: [{ key: 'shared-list', title: 'Shared list', entryId: 'entry-1', state: 'ready' }], cancelled: [], again: false, words: 'Approved.',
+  };
+
+  it('shows one row from the metadata summary and lazy-loads the board view, build view and pictures only when opened', async () => {
+    const view = new BoardView(() => {});
+    const planClient = {
+      view: vi.fn(async () => planView), build: vi.fn(async () => planBuild), approveBuild: vi.fn(async () => approved),
+      say: vi.fn(async () => ({ message: {}, turn: {} })), picture: vi.fn(async () => new Blob()), addNote: vi.fn(async () => ({})), boardHistory: vi.fn(async () => []),
+    };
+    view.setPlanClient(planClient as never);
+    view.render(snapshot({
+      plans: [{
+        id: 'plan-pantry', name: 'Pantry Pal', blueprintRevision: 1, shape: 'agreed', openQuestions: 1,
+        oldestWaitingAt: '2026-12-15T10:00:00.000Z', updatedAt: 't',
+        boards: [{ key: 'board-layout', question: 'How should the pantry look?', optionCount: 2, recommendedLabel: 'A list', askedAt: '2026-12-15T10:00:00.000Z' }],
+      }],
+    }));
+    const row = document.querySelector<HTMLElement>('#board-owner .board-owner__row--plan-board');
+    expect(row?.dataset['reason']).toBe('board');
+    expect(row?.textContent).toContain('Choose an option on Pantry Pal: How should the pantry look?');
+    expect(row?.textContent).toContain('2 options · Recommended: A list');
+    expect(row?.querySelector('.board-owner__board-link')?.getAttribute('href')).toBe('/plan/plan-pantry?card=board-layout&board=1');
+    // Nothing beyond the snapshot is read until the owner expands the row.
+    expect(planClient.view).not.toHaveBeenCalled();
+    expect(planClient.build).not.toHaveBeenCalled();
+    expect(row?.querySelector('.plan-board')).toBeNull();
+    const expand = row!.querySelector<HTMLButtonElement>('button.board-owner__plan-open')!;
+    expect(expand.getAttribute('aria-expanded')).toBe('false');
+    expect(expand.textContent).toBe('Review the board');
+    expand.click();
+    for (let turn = 0; turn < 6; turn += 1) await Promise.resolve();
+    expect(planClient.view).toHaveBeenCalledTimes(1);
+    expect(planClient.build).toHaveBeenCalledTimes(1);
+    const opened = document.querySelector<HTMLElement>('#board-owner .board-owner__row--plan-board')!;
+    expect(opened.querySelector<HTMLButtonElement>('button.board-owner__plan-open')?.getAttribute('aria-expanded')).toBe('true');
+    const board = opened.querySelector<HTMLElement>('.plan-board')!;
+    expect(board.querySelector('.plan-board__recommend')?.textContent).toContain('Margo recommends: A list');
+    expect([...board.querySelectorAll<HTMLElement>('.plan-board__option')].map((node) => node.dataset['option'])).toEqual(['list', 'grid']);
+    // Choosing and approving posts the decision through the plan client.
+    board.querySelectorAll<HTMLButtonElement>('.plan-board__pick')[1]!.click();
+    const note = board.querySelector<HTMLTextAreaElement>('.plan-board__note')!;
+    note.value = 'Grid for Sam.';
+    note.dispatchEvent(new Event('input', { bubbles: true }));
+    board.querySelector<HTMLButtonElement>('.plan-board__approve')!.click();
+    for (let turn = 0; turn < 6; turn += 1) await Promise.resolve();
+    expect(planClient.approveBuild).toHaveBeenCalledWith('plan-pantry', {
+      revision: 1, sha256: 'a'.repeat(64), selected: ['shared-list'], blueprintFile: false,
+      decision: { key: 'board-layout', optionId: 'grid', note: 'Grid for Sam.', cardRevision: 1 },
+    });
+    // Folding and reopening keeps the loaded board and reads nothing again.
+    const after = document.querySelector<HTMLElement>('#board-owner .board-owner__row--plan-board')!;
+    after.querySelector<HTMLButtonElement>('button.board-owner__plan-open')!.click();
+    for (let turn = 0; turn < 4; turn += 1) await Promise.resolve();
+    const hidden = document.querySelector<HTMLElement>('#board-owner .board-owner__row--plan-board')!;
+    expect(hidden.querySelector<HTMLElement>('.board-owner__board')?.hidden).toBe(true);
+    hidden.querySelector<HTMLButtonElement>('button.board-owner__plan-open')!.click();
+    for (let turn = 0; turn < 4; turn += 1) await Promise.resolve();
+    expect(planClient.view).toHaveBeenCalledTimes(1);
+    expect(planClient.build).toHaveBeenCalledTimes(1);
+    expect(document.querySelector('#board-owner .board-owner__row--plan-board .plan-board')).not.toBeNull();
+  });
+
+  it('shows the board row without the generic questions row when it is the only waiting card', () => {
+    const view = new BoardView(() => {});
+    view.render(snapshot({
+      plans: [{
+        id: 'plan-pantry', name: 'Pantry Pal', blueprintRevision: 1, shape: 'agreed', openQuestions: 1,
+        oldestWaitingAt: '2026-12-15T10:00:00.000Z', updatedAt: 't',
+        boards: [{ key: 'board-layout', question: 'How should the pantry look?', optionCount: 2, recommendedLabel: 'A list', askedAt: '2026-12-15T10:00:00.000Z' }],
+      }],
+    }));
+    expect(document.querySelectorAll('#board-owner .board-owner__row--plan-board')).toHaveLength(1);
+    expect(document.querySelectorAll('#board-owner .board-owner__row--plan[data-reason="questions"]')).toHaveLength(0);
+    // Without a plan client the row says so instead of loading anything.
+    document.querySelector<HTMLButtonElement>('#board-owner button.board-owner__plan-open')!.click();
+    expect(document.querySelector('#board-owner .board-owner__board-error')?.textContent).toContain('pair it again');
+  });
+});

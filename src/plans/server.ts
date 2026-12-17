@@ -9,9 +9,10 @@ import { isJobTokenShaped, type JobTokenAuthority } from '../job-token.js';
 import { BuildHandoffError, type BuildHandoff } from './build-handoff.js';
 import type { BuildStatusReader } from './build-status-reader.js';
 import { PlanConflictError, type PlanConflictOutcome, type PlanConflictReporter } from './plan-conflict.js';
+import { PlanBoardError } from './board.js';
 import type { PlanHelpers } from './helpers.js';
 import type { PlanFilms } from './film-runner.js';
-import { readOwnerMediaFile, readPictureBody, removeOwnerMediaFile, serveOwnerMedia, servePicture, storePicture, writeOwnerMediaFile } from './picture-store.js';
+import { readOwnerMediaFile, readPictureBody, removeOwnerMediaFile, serveOwnerMedia, servePicture, storePicture, storePictureFromJob, writeOwnerMediaFile } from './picture-store.js';
 import { PICTURE_KEY_RESERVED_MESSAGE } from './pictures.js';
 import type { Planner, PlanStreamEvent } from './planner.js';
 
@@ -61,7 +62,10 @@ type Log = (level: LogLevel, msg: string, fields?: Record<string, unknown>) => v
  *   GET  /api/plans/:id/build                    the build plan: version, sha256, holds, limits, each heist's hand-over, dropped heists, the copy's path, approvals, and each heist's status
  *   GET  /api/plans/:id/build/repository?name=&host=   only reads: whether GC can create a plan's repository under that name
  *   POST /api/plans/:id/build/approve            the owner approves heists of the build on the Plan page {surface, revision, sha256, selected, blueprintFile, repository?}
+ *   GET  /api/plans/:id/boards/:key/history      one board's published snapshots and decisions, newest 20 (#745)
  *   POST /api/jobs/:id/plan-conflict             a heist's plan can't be built as written {part, says, instead, proof, proposal?} (#693 phase 6)
+ *   POST /api/jobs/:id/plan-pictures/:key        a heist's board picture or clip, in the plan's Pictures store (#745)
+ *   POST /api/jobs/:id/plan-board                a heist's decision board {key, question, context, options, recommendation, releases?} (#745)
  *
  * The approval is meant for the owner alone (src/plans/build-handoff.ts):
  * a job token is refused before any route here sees it (src/job-token.ts),
@@ -98,6 +102,9 @@ export type PlanServerLedger = Pick<
   | 'sortPlanFinding'
   | 'sortPlanResearch'
   | 'addPlanPicture'
+  | 'addPlanPictureFromJob'
+  | 'publishPlanBoard'
+  | 'listPlanBoardHistory'
   | 'getPlanPicture'
   | 'getPlanMessageMedia'
   | 'showPlanPictures'
@@ -154,6 +161,10 @@ const PREFIX = '/api/plans';
 /** A heist's report about its plan: under the job it is about, like the
  * other routes a heist calls for its own job. */
 const CONFLICT_ROUTE = /^\/api\/jobs\/([^/]+)\/plan-conflict$/u;
+/** A heist's own decision board routes (#745), under its job like the
+ * conflict report. */
+const JOB_BOARD_ROUTE = /^\/api\/jobs\/([^/]+)\/plan-board$/u;
+const JOB_PICTURE_ROUTE = /^\/api\/jobs\/([^/]+)\/plan-pictures\/([^/]+)$/u;
 
 /** What the reporter is told to do next, in the words its role expects. */
 export function planConflictWords(outcome: PlanConflictOutcome): string {
@@ -327,10 +338,10 @@ export function createPlanServer(options: PlanServerOptions): PlanServer {
     return options.build;
   }
 
-  /** Who files a report: the heist's own minion, with its job token (and
-   * only for its own job), or Gru, with the instance token, for a heist
-   * whose report came another way (its last words, a chat). */
-  function reporter(req: IncomingMessage, res: ServerResponse, jobId: string): PlanConflictReporter | null {
+  /** Who calls a heist's own route: the heist's minion, with its job token
+   * (and only for its own job), or Gru, with the instance token, for a heist
+   * whose report or board came another way (its last words, a chat). */
+  function jobCaller(req: IncomingMessage, res: ServerResponse, jobId: string, scopeDetail: string): PlanConflictReporter | null {
     const header = req.headers.authorization;
     const bearer = typeof header === 'string' ? /^Bearer (.+)$/u.exec(header.trim())?.[1] ?? null : null;
     if (bearer === null || !isJobTokenShaped(bearer) || (configured && tokenMatches(bearer, tokenHash))) return authed(req, res) ? 'gru' : null;
@@ -345,10 +356,15 @@ export function createPlanServer(options: PlanServerOptions): PlanServer {
     }
     if (owner !== jobId) {
       log('warn', 'job token refused', { code: 'job_token_scope_refused', job: owner, path: jobId });
-      json(res, 403, { error: 'job_token_scope_refused', job_id: owner, detail: 'A job token reports only its own heist\'s conflicts with its plan.', retry_authorized: false });
+      json(res, 403, { error: 'job_token_scope_refused', job_id: owner, detail: scopeDetail, retry_authorized: false });
       return null;
     }
     return 'minion';
+  }
+
+  /** Who files a report: the heist's own minion, or Gru for it. */
+  function reporter(req: IncomingMessage, res: ServerResponse, jobId: string): PlanConflictReporter | null {
+    return jobCaller(req, res, jobId, 'A job token reports only its own heist\'s conflicts with its plan.');
   }
 
   async function reportConflict(req: IncomingMessage, res: ServerResponse, rawJob: string): Promise<void> {
@@ -367,10 +383,51 @@ export function createPlanServer(options: PlanServerOptions): PlanServer {
     json(res, outcome.again ? 200 : 201, { ...outcome, detail: planConflictWords(outcome) });
   }
 
+  async function postPlanBoard(req: IncomingMessage, res: ServerResponse, rawJob: string): Promise<void> {
+    if (req.method !== 'POST') {
+      json(res, 405, { error: 'method_not_allowed', detail: 'publish a decision board with POST' });
+      return;
+    }
+    let jobId: string;
+    try { jobId = decodeURIComponent(rawJob); } catch { jobId = rawJob; }
+    const by = jobCaller(req, res, jobId, 'A job token publishes only its own heist\'s board and pictures, to its own plan.');
+    if (by === null) return;
+    const body = await readBody(req);
+    const outcome = ledger.publishPlanBoard({ jobId, by, body });
+    log('info', 'plan board published', { job: jobId, by, plan: outcome.planId, key: outcome.key, again: outcome.again });
+    json(res, outcome.again ? 200 : 201, { question: outcome.question, ...(outcome.again ? { again: true } : {}) });
+  }
+
+  async function postJobPicture(req: IncomingMessage, res: ServerResponse, rawJob: string, rawKey: string): Promise<void> {
+    if (req.method !== 'POST') {
+      json(res, 405, { error: 'method_not_allowed', detail: 'post a picture with POST' });
+      return;
+    }
+    let jobId: string;
+    let key: string;
+    try { jobId = decodeURIComponent(rawJob); key = decodeURIComponent(rawKey); } catch { json(res, 400, { error: 'plan_board_invalid', detail: 'the job or picture key is not a valid path segment' }); return; }
+    const by = jobCaller(req, res, jobId, 'A job token publishes only its own heist\'s board and pictures, to its own plan.');
+    if (by === null) return;
+    const raw = await readPictureBody(req);
+    const stored = storePictureFromJob(options.config.dataDir, ledger, { jobId }, key, req.headers['content-type'], raw);
+    log('info', 'plan picture added', { job: jobId, by, key: stored.picture.key, version: stored.picture.version, kind: stored.picture.kind, bytes: stored.picture.bytes });
+    json(res, stored.again ? 200 : 201, stored.again ? { picture: stored.picture, hints: stored.hints, again: true } : { picture: stored.picture, hints: stored.hints });
+  }
+
   async function handle(req: IncomingMessage, res: ServerResponse, path: string): Promise<void> {
     const report = CONFLICT_ROUTE.exec(path);
     if (report !== null) {
       await reportConflict(req, res, report[1]!);
+      return;
+    }
+    const board = JOB_BOARD_ROUTE.exec(path);
+    if (board !== null) {
+      await postPlanBoard(req, res, board[1]!);
+      return;
+    }
+    const jobPicture = JOB_PICTURE_ROUTE.exec(path);
+    if (jobPicture !== null) {
+      await postJobPicture(req, res, jobPicture[1]!, jobPicture[2]!);
       return;
     }
     const segments = path.slice(PREFIX.length).split('/').filter((segment) => segment !== '');
@@ -450,6 +507,10 @@ export function createPlanServer(options: PlanServerOptions): PlanServer {
     }
     if (segments.length === 2 && segments[1] === 'stream' && method === 'GET') {
       stream(res, planId);
+      return;
+    }
+    if (segments.length === 4 && segments[1] === 'boards' && segments[3] === 'history' && method === 'GET') {
+      json(res, 200, { entries: ledger.listPlanBoardHistory(planId, segments[2] ?? '') });
       return;
     }
     if (segments.length === 2 && segments[1] === 'build' && method === 'GET') {
@@ -640,11 +701,16 @@ export function createPlanServer(options: PlanServerOptions): PlanServer {
 
   return {
     requestHook(req, res, path): boolean {
-      if (path !== PREFIX && !path.startsWith(`${PREFIX}/`) && !CONFLICT_ROUTE.test(path)) return false;
+      if (path !== PREFIX && !path.startsWith(`${PREFIX}/`) && !CONFLICT_ROUTE.test(path) && !JOB_BOARD_ROUTE.test(path) && !JOB_PICTURE_ROUTE.test(path)) return false;
       handle(req, res, path).catch((error: unknown) => {
         const message = String(error instanceof Error ? error.message : error);
         if (error instanceof PlanConflictError) {
           log('info', 'plan conflict refused', { method: req.method, path, status: error.status, error: error.code });
+          if (!res.headersSent) json(res, error.status, { error: error.code, detail: message });
+          return;
+        }
+        if (error instanceof PlanBoardError) {
+          log('info', 'plan board refused', { method: req.method, path, status: error.status, error: error.code });
           if (!res.headersSent) json(res, error.status, { error: error.code, detail: message });
           return;
         }

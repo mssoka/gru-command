@@ -251,7 +251,11 @@ function reviewHeists(planId: string, approvalId: string, reviews: readonly Inta
 /** The answers the rules read: each card's status, and whether its answer
  * is newer than the version. */
 function answersOf(cards: readonly BuildCardRef[]): string {
-  return cards.map((card) => `${card.key}\u0000${card.status}\u0000${card.changedSinceBlueprint ? '1' : '0'}`).join('\u0001');
+  return cards.map((card) => {
+    const board = card.card?.board;
+    return `${card.key}\u0000${card.status}\u0000${card.changedSinceBlueprint ? '1' : '0'}` +
+      (board === undefined ? '' : `\u0000${board.releases.join(',')}\u0000${board.answer ?? ''}`);
+  }).join('\u0001');
 }
 
 /** The build view's facts as the shared rules read them (`BuildViewFacts`),

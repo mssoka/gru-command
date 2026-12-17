@@ -108,6 +108,7 @@ import {
   recommendedOptionId,
   safeOwnerLinkUrl,
   safePrUrl,
+  PLAN_BOARD_ROW_CONSEQUENCE,
   PLAN_BUILD_ROW_CONSEQUENCE,
   PLAN_CONFLICT_ROW_CONSEQUENCE,
   PLAN_ROW_CONSEQUENCE,
@@ -134,6 +135,9 @@ import {
 // The planner's working name lives in one place, the deck's state module.
 import { PLANNER_NAME } from '../lib/plan-deck.js';
 import type { NotificationDecisionView, OwnerPrMediaCoverageView, OwnerPrMediaItemView, OwnerPrMediaView, PlanBoardView } from '../lib/board-protocol.js';
+import type { PlanClient, PlanBuildJson, PlanViewJson } from '../lib/plan-client.js';
+import { mountPlanBoard, type PlanBoardHandle } from './plan-board.js';
+import { PlanPictureShelf } from './plan-pictures.js';
 
 /** Detail text shown verbatim on the card face when it is short and
  * single-paragraph; anything longer lives behind the Details disclosure
@@ -309,6 +313,18 @@ export const MEDIA_PREVIEW_GRACE_MS = 10 * 60_000;
 /** The open capture viewer's line once its card shows different captures. */
 export const CAPTURE_VIEWER_STALE_NOTICE = '📸 this card changed while you were looking — close the viewer to see its captures as they stand';
 
+/** One FOR YOU board row's inline state (#745). */
+interface BoardRowState {
+  open: boolean;
+  loading: boolean;
+  error: string | null;
+  view: PlanViewJson | null;
+  build: PlanBuildJson | null;
+  element: HTMLElement | null;
+  handle: PlanBoardHandle | null;
+  signature: string | null;
+}
+
 export class BoardView {
   private readonly mount: HTMLElement;
   private readonly ownerMount: HTMLElement;
@@ -386,6 +402,13 @@ export class BoardView {
   /** The review sheet (one modal dialog, made on first open): which
    * proposal it shows and the state its content was drawn from. */
   private lessonSheet: { readonly dialog: HTMLDialogElement; forId: string | null; key: string | null } | null = null;
+  /** Decision boards shown inline in FOR YOU (#745): one row's open state,
+   * lazily read board view and build view, and the mounted board element
+   * kept across snapshot pushes while its question and build read the same. */
+  private planClient: PlanClient | null = null;
+  private readonly boardStates = new Map<string, BoardRowState>();
+  private readonly boardViews = new Map<string, PlanViewJson>();
+  private boardShelfInstance: PlanPictureShelf | null = null;
   /** Bumped on every re-pair: work started for an older client never
    * changes state, re-renders, or posts through the new one. */
   private clientGeneration = 0;
@@ -550,6 +573,166 @@ export class BoardView {
     this.onToast = handler;
   }
 
+  /** The plan client for FOR YOU's inline decision boards (#745), rebound
+   * on every pairing beside the board client. */
+  setPlanClient(client: PlanClient | null): void {
+    this.planClient = client;
+    this.resetBoardRows();
+  }
+
+  /** Drop every inline board's loaded view and mounted element (re-pair). */
+  private resetBoardRows(): void {
+    for (const state of this.boardStates.values()) state.handle?.destroy();
+    this.boardStates.clear();
+    this.boardViews.clear();
+    this.boardShelfInstance?.dispose();
+    this.boardShelfInstance = null;
+  }
+
+  /** The picture shelf the inline boards share: the plan's existing
+   * Pictures store, served by its authenticated routes on demand. */
+  private boardShelf(): PlanPictureShelf {
+    if (this.boardShelfInstance !== null) return this.boardShelfInstance;
+    this.boardShelfInstance = new PlanPictureShelf({
+      pictures: (planId) => this.boardViews.get(planId)?.pictures ?? [],
+      load: (planId, key, version, theme) => {
+        if (this.planClient === null) return Promise.reject(new Error('This page cannot fetch pictures.'));
+        return this.planClient.picture(planId, key, version, theme);
+      },
+      notes: (planId) => this.boardViews.get(planId)?.notes ?? [],
+      addPictureNote: async (planId, text, on) => {
+        if (this.planClient === null) throw new Error('This page cannot add notes.');
+        await this.planClient.addNote(planId, text, on);
+        await this.reloadBoardPlan(planId);
+      },
+      canReact: (planId) => {
+        const view = this.boardViews.get(planId);
+        return view !== undefined && view.plan.status === 'planning';
+      },
+      revision: (planId) => this.boardViews.get(planId)?.blueprint?.revision ?? 0,
+      reactOffWords: (planId, _place, picture) => {
+        const view = this.boardViews.get(planId);
+        if (view === undefined) return 'Reactions are off on this picture now.';
+        if (view.plan.status === 'archived') return 'This plan is archived: reactions are read only.';
+        const latest = (view.pictures ?? []).filter((candidate) => candidate.key === picture.key).reduce((most, candidate) => Math.max(most, candidate.version), 0);
+        if (picture.version < latest) return 'This is an older version of the picture. React on the latest version.';
+        return 'Reactions are off on this picture now.';
+      },
+    });
+    return this.boardShelfInstance;
+  }
+
+  /** Read a plan's view again after an inline board note was added, and keep
+   * every open row of that plan on the newest notes. */
+  private async reloadBoardPlan(planId: string): Promise<void> {
+    const client = this.planClient;
+    if (client === null) return;
+    const generation = this.clientGeneration;
+    try {
+      const view = await client.view(planId);
+      if (generation !== this.clientGeneration) return;
+      this.boardViews.set(planId, view);
+      for (const state of this.boardStates.values()) if (state.view?.plan.id === planId) state.view = view;
+      this.boardShelfInstance?.refreshAll();
+      this.rerenderOwner();
+    } catch {
+      /* the row keeps its last read; the next open tries again */
+    }
+  }
+
+  private boardStateOf(row: OwnerPlanRow, surface: 'band' | 'bell'): BoardRowState {
+    const slot = `${surface}:${row.actionId}`;
+    let state = this.boardStates.get(slot);
+    if (state === undefined) {
+      state = { open: false, loading: false, error: null, view: null, build: null, element: null, handle: null, signature: null };
+      this.boardStates.set(slot, state);
+    }
+    return state;
+  }
+
+  /** Expand or fold a FOR YOU board row; the first open reads the plan
+   * view and its build view on demand (never in the snapshot). */
+  private async toggleBoard(row: OwnerPlanRow, state: BoardRowState): Promise<void> {
+    state.open = !state.open;
+    if (!state.open) {
+      this.rerenderOwner();
+      return;
+    }
+    if (state.view !== null && state.build !== null) {
+      this.rerenderOwner();
+      return;
+    }
+    const client = this.planClient;
+    if (client === null) {
+      state.error = 'This page cannot read the board: pair it again.';
+      this.rerenderOwner();
+      return;
+    }
+    const generation = this.clientGeneration;
+    state.loading = true;
+    state.error = null;
+    this.rerenderOwner();
+    try {
+      const [view, build] = await Promise.all([client.view(row.plan.id), client.build(row.plan.id)]);
+      if (generation !== this.clientGeneration) return;
+      state.loading = false;
+      state.view = view;
+      state.build = build;
+      this.boardViews.set(row.plan.id, view);
+      this.rerenderOwner();
+    } catch (error) {
+      if (generation !== this.clientGeneration) return;
+      state.loading = false;
+      state.error = error instanceof Error ? error.message : String(error);
+      this.rerenderOwner();
+    }
+  }
+
+  /** The mounted inline board for one row, kept across re-renders while its
+   * question, answer and build read the same so typing and focus stay. */
+  private boardElement(row: OwnerPlanRow, state: BoardRowState, question: NonNullable<PlanViewJson['questions'][number]>): HTMLElement {
+    const view = state.view!;
+    const build = state.build!;
+    const signature = JSON.stringify([
+      question.cardRevision, question.status, question.answer, question.note,
+      build.revision, build.sha256, build.shape, build.repo, build.blueprintFile.current,
+      view.plan.status, view.blueprint?.revision ?? null,
+    ]);
+    if (state.element !== null && state.handle !== null && state.signature === signature) return state.element;
+    state.handle?.destroy();
+    const host = el('div', 'board-owner__board-mount');
+    const handle = mountPlanBoard(host, {
+      planId: row.plan.id,
+      planName: row.plan.name,
+      question,
+      document: view.blueprint?.format === 2 ? view.blueprint.document : null,
+      build,
+      revision: view.blueprint?.revision ?? null,
+      turn: 'idle',
+      archived: view.plan.status === 'archived',
+      pictures: this.boardShelf(),
+      onApprove: async (input) => {
+        if (this.planClient === null) throw new Error('This page cannot approve a plan.');
+        const result = await this.planClient.approveBuild(row.plan.id, input);
+        this.boardClient?.wake();
+        return result;
+      },
+      onAsk: async (text) => {
+        if (this.planClient === null) throw new Error('This page cannot message the planner.');
+        await this.planClient.say(row.plan.id, text, question.key);
+        this.boardClient?.wake();
+      },
+      onHistory: () => {
+        if (this.planClient === null) return Promise.reject(new Error('This page cannot read board history.'));
+        return this.planClient.boardHistory(row.plan.id, question.key);
+      },
+    });
+    state.element = host;
+    state.handle = handle;
+    state.signature = signature;
+    return host;
+  }
+
   /** Tests replace the page reload that follows a finished update. */
   setReloadHandler(handler: () => void): void {
     this.reloadPage = handler;
@@ -562,6 +745,7 @@ export class BoardView {
     this.boardClient = client;
     this.clientGeneration += 1;
     this.resetMedia();
+    this.resetBoardRows();
     this.stopUpdateFollow();
     this.updateFollow = UPDATE_IDLE;
     this.socketLost = false;
@@ -1764,7 +1948,8 @@ export class BoardView {
     const build = row.reason === 'build';
     const conflict = row.reason === 'conflict';
     const repository = row.reason === 'repository';
-    const node = el('article', `board-owner__row board-owner__row--plan${build ? ' board-owner__row--plan-build' : ''}${conflict ? ' board-owner__row--plan-conflict' : ''}${repository ? ' board-owner__row--plan-repository' : ''}`);
+    const board = row.reason === 'board';
+    const node = el('article', `board-owner__row board-owner__row--plan${build ? ' board-owner__row--plan-build' : ''}${conflict ? ' board-owner__row--plan-conflict' : ''}${repository ? ' board-owner__row--plan-repository' : ''}${board ? ' board-owner__row--plan-board' : ''}`);
     node.dataset.planId = row.plan.id;
     node.dataset.reason = row.reason;
     const strip = el('div', 'board-owner__plan-strip');
@@ -1774,6 +1959,40 @@ export class BoardView {
       this.ageNode('lbl board-owner__plan-when', row.ts, build ? 'ready ' : repository ? 'failed ' : 'waiting ', ''),
     );
     const body = el('div', 'board-owner__plan-body');
+    if (board && row.board !== undefined) {
+      const summary = row.board;
+      const state = this.boardStateOf(row, surface);
+      const meta = el('p', 'lbl board-owner__board-meta', `${summary.optionCount} options · Recommended: ${summary.recommendedLabel}`);
+      const consequence = el('p', 'board-owner__plan-consequence', PLAN_BOARD_ROW_CONSEQUENCE);
+      const controls = el('div', 'board-owner__board-controls');
+      const expand = el('button', 'pp-btn board-owner__plan-open', state.open ? 'Hide the board' : 'Review the board');
+      expand.type = 'button';
+      expand.setAttribute('aria-expanded', String(state.open));
+      expand.setAttribute('aria-controls', `${row.actionId}-board`);
+      expand.title = `Shows the board and its pictures without leaving this page`;
+      if (surface === 'band') expand.dataset.actionId = row.actionId;
+      else expand.dataset.focusKey = `bell:${row.actionId}`;
+      expand.addEventListener('click', () => { void this.toggleBoard(row, state); });
+      const link = el('a', 'board-owner__board-link', 'Open in the Plan room');
+      link.href = row.href;
+      link.title = `Opens ${planNameInText(row.plan.name)} in the Plan room at the board`;
+      controls.append(expand, link);
+      const panel = el('div', 'board-owner__board');
+      panel.id = `${row.actionId}-board`;
+      panel.hidden = !state.open;
+      if (state.open) {
+        if (state.loading) panel.append(el('p', 'board-owner__board-loading', 'Reading the board…'));
+        else if (state.error !== null) panel.append(el('p', 'board-owner__board-error', state.error));
+        else if (state.view !== null && state.build !== null) {
+          const question = state.view.questions.find((candidate) => candidate.key === summary.key);
+          if (question === undefined) panel.append(el('p', 'board-owner__board-error', 'This board is not on the plan any more.'));
+          else panel.append(this.boardElement(row, state, question));
+        }
+      }
+      body.append(meta, consequence, controls, panel);
+      node.append(strip, body);
+      return node;
+    }
     const open = el('a', 'pp-btn board-owner__plan-open', build || repository ? 'Open the build plan' : conflict ? 'Open the card' : 'Open the deck');
     open.href = row.href;
     open.title = build || repository

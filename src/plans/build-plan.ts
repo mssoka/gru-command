@@ -252,6 +252,11 @@ export function buildOrderText(build: BuildPlan): string {
 export interface BuildCardRef extends BlueprintCardRef {
   /** Parked cards wait too: `status` is `open` for them. */
   readonly changedSinceBlueprint: boolean;
+  /** The card's own hold facts: a decision board (#745) holds only the
+   * heists its choice releases. */
+  readonly card?: BlueprintCardRef['card'] & {
+    readonly board?: { readonly releases: readonly string[]; readonly answer?: string | null };
+  };
 }
 
 /** Why a card holds heists. */
@@ -278,6 +283,9 @@ export interface BuildHold {
   /** True for a heist's conflict with its plan (kind `conflict`): it holds
    * only the heists whose part it is about. */
   readonly conflict?: true;
+  /** True for a decision board (#745): it waits for the owner's choice and
+   * holds only the heists its choice releases (`releases`). */
+  readonly board?: true;
 }
 
 /** `“A”`, `“A” and “B”`: step titles inside a sentence. */
@@ -302,6 +310,9 @@ export function holdWords(hold: BuildHold, question: string, titles: ReadonlyMap
     return hold.reason === 'waiting'
       ? { lead: `“${question}” waits for your answer.`, why: `The plan and the code disagree about one part of it, so it holds ${held} until you decide it on the Plan page.` }
       : { lead: `Your answer to “${question}” is newer than this version.`, why: `It holds ${held} until Margo redraws it with your answer.` };
+  }
+  if (hold.board === true) {
+    return { lead: `“${question}” waits for your choice.`, why: `Choose an option on the board to release ${held}.` };
   }
   if (hold.reason === 'waiting') {
     const why = steps.length === 0
@@ -375,9 +386,20 @@ export function buildHolds(doc: BlueprintDocument, cards: readonly BuildCardRef[
   const steps = doc.flow?.steps ?? [];
   const holds: BuildHold[] = [];
   for (const card of cards) {
+    // A decision board holds only its released heists while it waits; once
+    // answered its choice is recorded in the plan's decisions, never a redraw
+    // of a flow step, so `changedSinceBlueprint` does not hold heists (#745).
+    if (card.card?.board !== undefined && card.status === 'answered') continue;
     const since = card.status === 'answered' && card.changedSinceBlueprint;
     if (card.status !== 'open' && !since) continue;
     const reason: BuildHoldReason = since ? 'newer' : 'waiting';
+    if (card.card?.board !== undefined) {
+      const keys = heists.map((heist) => heist.key);
+      const released = (card.card.board.releases ?? []).filter((key) => keys.includes(key));
+      if (released.length === 0) continue;
+      holds.push({ key: card.key, reason, steps: [], wholePlan: false, heists: released, board: true });
+      continue;
+    }
     if (card.card?.kind === 'conflict') {
       const part = card.card.conflict?.part;
       const keys = part === undefined ? heists.map((heist) => heist.key) : conflictPartHeists(doc, part);

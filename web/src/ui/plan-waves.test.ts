@@ -326,6 +326,30 @@ describe('Approve', () => {
   });
 });
 
+describe('a decision board hold (#745)', () => {
+  it('shows the board hold in coral with Open board, and leaves its gated heists without a tick', () => {
+    const r = rig();
+    const boardQuestion: PlanViewQuestionJson = {
+      ...card('board-layout', 'How should the pantry look?', 'open'),
+      card: {
+        kind: 'options', question: 'How should the pantry look?', context: 'c', tag: null,
+        options: [{ id: 'list', label: 'A list', consequence: 'One row.' }, { id: 'grid', label: 'A grid', consequence: 'Cards.' }],
+        recommendedOption: 'list', recommendation: 'A list.', keep: null, board: { releases: ['shared-list'] },
+      },
+    };
+    r.draw({ questions: [boardQuestion] });
+    expect(r.text('.plan-waves__hold-words')).toEqual([
+      '“How should the pantry look?” waits for your choice. Choose an option on the board to release Shared list.',
+    ]);
+    expect(r.$('.plan-waves__hold button').textContent).toBe('Open board');
+    expect(document.querySelector('input[aria-label="Build Shared list"]')).toBeNull();
+    const gated = [...document.querySelectorAll<HTMLElement>('.plan-waves__card')].find((node) => node.dataset['key'] === 'shared-list');
+    expect(gated?.textContent).toContain('Waits on your answer.');
+    r.$('[data-focus="answer:board-layout"]').click();
+    expect(r.actions.openDeckAt).toHaveBeenCalledWith('board-layout');
+  });
+});
+
 describe('a refusal', () => {
   it('is shown in its own words next to the button, with the next step', async () => {
     const r = rig();

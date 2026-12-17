@@ -201,6 +201,8 @@ export const PLAN_ROOM_HREF = '/plan';
 export const PLAN_DECK_PARAM = 'deck';
 /** The query that opens the deck at one card (`?card=<key>`). */
 export const PLAN_CARD_PARAM = 'card';
+/** The query that opens the deck at one decision board (`?board=1`). */
+export const PLAN_BOARD_PARAM = 'board';
 
 /** A plan's page in the Plan room, with the deck asked for when `deck`. */
 export function planRoomHref(planId: string, deck = false): string {
@@ -211,6 +213,16 @@ export function planRoomHref(planId: string, deck = false): string {
 /** A plan's page in the Plan room opened at one card (FOR YOU's conflict row). */
 export function planConflictHref(planId: string, key: string): string {
   return `${planRoomHref(planId)}?${PLAN_CARD_PARAM}=${encodeURIComponent(key)}`;
+}
+
+/** A plan's page in the Plan room opened at one decision board (#745). */
+export function planBoardHref(planId: string, key: string): string {
+  return `${planRoomHref(planId)}?${PLAN_CARD_PARAM}=${encodeURIComponent(key)}&${PLAN_BOARD_PARAM}=1`;
+}
+
+/** True when an address asks for the board view of a card (`?board=1`). */
+export function boardAsked(search: string): boolean {
+  return new URLSearchParams(search).get(PLAN_BOARD_PARAM) === '1';
 }
 
 /** The card an address asks the deck to open at, or null. */

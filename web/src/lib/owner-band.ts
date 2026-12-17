@@ -30,9 +30,10 @@
 
 import { OWNER_NO_RECOMMENDATION_PREFIX, ownerNoticeGuidance, type OwnerNoticeGuidance } from '../../../src/notifications/owner-language.js';
 import { LESSONS_PROPOSAL_KIND, type BoardSnapshot, type NotificationDecisionView, type NotificationView, type OwnerPrView, type PlanBoardView } from './board-protocol.js';
+import type { PlanBoardSummary } from '../../../src/plans/board.js';
 // The planner's working name lives in one place, the deck's state module.
 import { PLANNER_NAME } from './plan-deck.js';
-import { planConflictHref, planNameInText, planRoomHref, questionCount } from './plan-stage.js';
+import { planBoardHref, planConflictHref, planNameInText, planRoomHref, questionCount } from './plan-stage.js';
 
 /** What the owner must actually do for a notice-only kind — structured copy,
  * never parsed out of notification prose (prose is display data, not
@@ -130,12 +131,13 @@ export interface OwnerProposalRow {
 export interface OwnerPlanRow {
   readonly kind: 'plan';
   readonly actionId: string;
-  /** `questions`: cards wait for answers. `conflict`: a heist's conflict
-   * with the plan waits for the owner's decision (one row per card).
-   * `build`: the Blueprint is agreed and something of its build plan waits
-   * to be approved. `repository`: GC could not create the plan's repository
-   * when the owner approved. */
-  readonly reason: 'questions' | 'conflict' | 'build' | 'repository';
+  /** `questions`: cards wait for answers. `board`: a decision board waits
+   * for the owner's choice (#745). `conflict`: a heist's conflict with the
+   * plan waits for the owner's decision (one row per card). `build`: the
+   * Blueprint is agreed and something of its build plan waits to be
+   * approved. `repository`: GC could not create the plan's repository when
+   * the owner approved. */
+  readonly reason: 'questions' | 'board' | 'conflict' | 'build' | 'repository';
   /** When the plan's oldest waiting card was asked, or when the plan last
    * changed for a ready build plan: the row's place in the band's
    * newest-first order. */
@@ -146,6 +148,8 @@ export interface OwnerPlanRow {
   readonly headline: string;
   /** The conflict card's part label ("R3"), for its link's name. */
   readonly conflictLabel?: string;
+  /** The waiting board's summary, for the board row (#745). */
+  readonly board?: PlanBoardSummary;
   /** The plan's page, with its deck open for questions (`/plan/<id>?deck=1`). */
   readonly href: string;
   /** What it means for the owner, when GC says it in the row's own words. */
@@ -161,6 +165,9 @@ export const PLAN_BUILD_ROW_CONSEQUENCE = 'Nothing is built until you approve it
 /** What a conflict card waiting means for the owner: the heist is held, not
  * merged, until they decide it. */
 export const PLAN_CONFLICT_ROW_CONSEQUENCE = 'The heist is held until you decide it on the Plan page. The rest of the build goes on.';
+
+/** What a waiting decision board means for the owner (#745). */
+export const PLAN_BOARD_ROW_CONSEQUENCE = 'Pick one option, add a note if you like, then approve once to release the heists it names.';
 
 export type OwnerRow = OwnerDecisionRow | OwnerNoticeRow | OwnerPrRow | OwnerProposalRow | OwnerPlanRow;
 
@@ -181,7 +188,23 @@ export function ownerPlanRows(plans: readonly PlanBoardView[] | null | undefined
   return (plans ?? []).flatMap((plan): OwnerPlanRow[] => {
     const rows: OwnerPlanRow[] = [];
     let hasQuestions = false;
-    if (plan.openQuestions > 0 && plan.oldestWaitingAt !== null) {
+    const board = plan.boards?.[0] ?? null;
+    // One row for a waiting decision board (#745): it stands for the plan's
+    // questions, beside a questions row only while other cards wait too.
+    if (board !== null) {
+      hasQuestions = true;
+      rows.push({
+        kind: 'plan',
+        actionId: `owner-plan-board:${plan.id}:${board.key}`,
+        reason: 'board',
+        ts: board.askedAt,
+        plan,
+        board,
+        headline: `Choose an option on ${planNameInText(plan.name)}: ${board.question}`,
+        href: planBoardHref(plan.id, board.key),
+      });
+    }
+    if (plan.openQuestions > 0 && plan.oldestWaitingAt !== null && (board === null || plan.openQuestions > 1)) {
       hasQuestions = true;
       rows.push({
         kind: 'plan',

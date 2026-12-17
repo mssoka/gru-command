@@ -38,6 +38,7 @@ import type { BlueprintDocument, BuildPlan } from '../../../src/plans/blueprint-
 import { PICTURE_FILE_MAX_BYTES, type OwnerMediaKind, type OwnerMediaType } from '../../../src/plans/pictures.js';
 import type { BuildSummary } from '../../../src/plans/build-status-types.js';
 import { isComposing, type PlanDeckHandle, type PlanDeckOptions } from './plan-deck.js';
+import { mountPlanBoard, type PlanBoardHandle } from './plan-board.js';
 import { PlanPictureShelf } from './plan-pictures.js';
 import { mountPlanStageStrip, type PlanStageStrip } from './plan-stage-strip.js';
 
@@ -53,7 +54,7 @@ export type PlanRoomClient = Pick<
   | 'challenge' | 'stopChallenge' | 'sortFinding'
   | 'research' | 'stopResearch' | 'sortResearch' | 'film' | 'stopFilm'
   | 'retry' | 'repositories' | 'stream' | 'build' | 'approveBuild'
-> & Partial<Pick<PlanClient, 'checkRepository' | 'picture' | 'sayWithMedia' | 'mediaMessage'>>;
+> & Partial<Pick<PlanClient, 'checkRepository' | 'picture' | 'sayWithMedia' | 'mediaMessage' | 'boardHistory'>>;
 
 /** How often the build view is read while GC creates a plan's repository,
  * so the page shows the step it is on. */
@@ -334,6 +335,9 @@ export class PlanRoomView {
    * closed deck (Escape, Close, Done or another plan) never drops typed
    * words, and settles what was still being sent when it closed. */
   private readonly closedDecks = new Map<string, PlanDeckHandle>();
+  /** Mounted decision boards in the deck, updated in place when the plan,
+   * build view or turn changes so a typed note and choice stay (#745). */
+  private readonly mountedBoards = new Map<string, { readonly root: HTMLElement; readonly handle: PlanBoardHandle; readonly planId: string; readonly key: string }>();
   /** Everything outside the deck's layer that the deck made inert. */
   private inertBehindDeck: HTMLElement[] = [];
   private streamAbort: AbortController | null = null;
@@ -1297,6 +1301,7 @@ export class PlanRoomView {
       hasFlow: this.blueprint.drawsFlow(view.blueprint),
       figure: this.figureFor(planId),
       tile: (place, refs, label) => this.pictures.tile({ planId, place, refs, label }),
+      board: (root, question) => { this.mountBoard(planId, root, question); },
       onShowFlow: () => this.showFlow(),
       onAnswer: async (question, answer, note) => {
         await this.cardWrite(planId, () => this.client.answer(planId, question.key, { answer, note, cardRevision: question.cardRevision }));
@@ -1332,6 +1337,67 @@ export class PlanRoomView {
     this.behindDeck(true);
     // The deck's keys work where the focus is: put it on the card.
     root.querySelector<HTMLElement>('.plan-deck__card')?.focus({ preventScroll: true });
+  }
+
+  /** Put a native decision board (#745) in the deck or at a card: the same
+   * component FOR YOU uses, with the plan's Pictures and this page's build
+   * view and approval. A refusal keeps the board's note and selection. */
+  private mountBoard(planId: string, root: HTMLElement, question: PlanQuestionJson): void {
+    const view = this.view;
+    if (view === null || view.plan.id !== planId) throw new Error(`mountBoard: plan "${planId}" is not on screen`);
+    const handle = mountPlanBoard(root, this.boardOptions(planId, question));
+    this.mountedBoards.set(`${planId}:${question.key}`, { root, handle, planId, key: question.key });
+  }
+
+  /** One board's options from the page's current plan, build view and turn. */
+  private boardOptions(planId: string, question: PlanQuestionJson): Parameters<typeof mountPlanBoard>[1] {
+    const view = this.view;
+    if (view === null || view.plan.id !== planId) throw new Error(`mountBoard: plan "${planId}" is not on screen`);
+    const document = view.blueprint?.format === 2 ? view.blueprint.document : null;
+    const build = this.build?.planId === planId ? this.build : null;
+    return {
+      planId,
+      planName: view.plan.name,
+      question,
+      document,
+      build,
+      revision: view.blueprint?.revision ?? null,
+      turn: this.turn.state,
+      archived: view.plan.status === 'archived',
+      pictures: this.pictures,
+      onApprove: async (input) => {
+        const result = await this.client.approveBuild(planId, input);
+        if (planId === this.planId) await this.refresh();
+        return result;
+      },
+      onAsk: async (text) => {
+        const sent = await this.client.say(planId, text, question.key);
+        if (planId !== this.planId) return;
+        this.addMessages([sent.message]);
+        this.owed = Math.max(this.owed, 1);
+        this.applyTurn(sent.turn);
+      },
+      ...(this.client.boardHistory === undefined ? {} : { onHistory: () => this.client.boardHistory!(planId, question.key) }),
+    };
+  }
+
+  /** Refresh every mounted board in place after a plan, build or turn read:
+   * same card wording keeps the owner's note and chosen option. */
+  private updateBoards(): void {
+    for (const [slot, item] of [...this.mountedBoards]) {
+      if (!item.root.isConnected) {
+        this.mountedBoards.delete(slot);
+        continue;
+      }
+      if (this.view === null || this.view.plan.id !== item.planId) continue;
+      const question = this.view.questions.find((candidate) => candidate.key === item.key);
+      if (question === undefined) continue;
+      try {
+        item.handle.update(this.boardOptions(item.planId, question));
+      } catch {
+        /* a board whose card moved on is re-rendered by the deck */
+      }
+    }
   }
 
   /** Everything outside the deck's layer — the panes, the picker, and the
@@ -1609,6 +1675,7 @@ export class PlanRoomView {
 
   private renderTurn(): void {
     const { state } = this.turn;
+    this.updateBoards();
     // Approve waits while she works on the plan.
     if (this.view !== null) this.blueprint.setTurn(state);
     const live = this.liveTurn;

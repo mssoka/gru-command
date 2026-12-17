@@ -94,6 +94,9 @@ export interface PlanDeckOptions {
    * picture, and the whole tile picks it. Without it no option's picture is
    * shown. */
   readonly tile?: (place: string, refs: readonly string[], label: string) => PictureTile;
+  /** Mount a native decision board (#745) in place of the generic options
+   * tile group, for an `options` card carrying `card.board`. */
+  readonly board?: (root: HTMLElement, question: PlanQuestionJson) => void;
   /** Record the answer: the page POSTs `/answer` with the card's
    * `cardRevision`. Reject with an Error carrying `code` to refuse. */
   onAnswer(question: PlanQuestionJson, answer: PlanAnswerJson, note: string | null): Promise<void>;
@@ -191,9 +194,9 @@ interface CardParts {
   /** What the card says besides its name: the context (and why it takes
    * no answer); the line on it joins while it shows. */
   readonly describedBy: string;
-  readonly talk: HTMLElement;
-  readonly box: HTMLTextAreaElement;
-  readonly toggle: HTMLButtonElement;
+  readonly talk: HTMLElement | null;
+  readonly box: HTMLTextAreaElement | null;
+  readonly toggle: HTMLButtonElement | null;
   /** The box's words go with the answer as its note (else it only asks). */
   readonly isNote: boolean;
   readonly actions: readonly HTMLButtonElement[];
@@ -280,7 +283,7 @@ class PlanDeck implements PlanDeckHandle {
     const screen = deckScreen(this.state);
     if (this.animating || screen.kind !== 'card' || screen.question.key !== question.key) return;
     const note = draftFor(this.state, screen.question).note;
-    if (this.parts !== null && this.parts.box.value !== note) this.parts.box.value = note;
+    if (this.parts !== null && this.parts.box !== null && this.parts.box.value !== note) this.parts.box.value = note;
     this.paint();
     this.announce(this.state.notices[question.key]?.text ?? '');
   }
@@ -431,13 +434,35 @@ class PlanDeck implements PlanDeckHandle {
     const context = el('p', 'plan-deck__context', content.context);
     context.id = `${id}-context`;
     card.append(head, heading, context);
+    const notice = el('p', 'plan-deck__notice');
+    notice.id = `${id}-notice`;
+    // A decision board replaces the generic options tiles and note box with
+    // the native board (#745); its own Ask and Approve controls sit inside.
+    if (gone === null && content.kind === 'options' && content.board !== undefined && this.options.board !== undefined) {
+      const host = el('div', 'plan-deck__board');
+      this.options.board(host, question);
+      card.append(host, notice);
+      const boardActions: HTMLButtonElement[] = [];
+      if (mode !== 'change') {
+        const park = button('plan-deck__btn plan-deck__btn--quiet', 'Park it');
+        park.addEventListener('click', () => void this.park());
+        boardActions.push(park);
+      }
+      if (boardActions.length > 0) {
+        const row = el('div', 'plan-deck__acts');
+        row.append(...boardActions);
+        card.append(row);
+      }
+      return {
+        card, tiles: new Map(), words: null, wordsWrap: null, notice, describedBy: described.join(' '),
+        talk: null, box: null, toggle: null, isNote: false, actions: boardActions,
+      };
+    }
     const figure = this.options.figure;
     if (figure !== undefined && content.pictures !== undefined && content.pictures.length > 0) {
       card.append(figure(`card:${question.key}`, content.pictures, content.question));
     }
 
-    const notice = el('p', 'plan-deck__notice');
-    notice.id = `${id}-notice`;
     const tiles = new Map<string, HTMLButtonElement>();
     let words: HTMLInputElement | HTMLTextAreaElement | null = null;
     let wordsWrap: HTMLElement | null = null;
@@ -836,7 +861,7 @@ class PlanDeck implements PlanDeckHandle {
 
   private paintToggle(): void {
     const parts = this.parts;
-    if (parts === null) return;
+    if (parts === null || parts.talk === null || parts.toggle === null || parts.box === null) return;
     parts.talk.hidden = !this.boxOpen;
     parts.toggle.setAttribute('aria-expanded', String(this.boxOpen));
     const noted = parts.box.value.trim() !== '';
@@ -867,6 +892,8 @@ class PlanDeck implements PlanDeckHandle {
     this.touch();
     const target = event.target instanceof HTMLElement ? event.target : null;
     if (target === null) return;
+    // A mounted decision board owns its keys (radios, note, Ask, Approve).
+    if (target.closest('.plan-deck__board') !== null) return;
     if (target instanceof HTMLTextAreaElement || target instanceof HTMLInputElement) {
       if (event.key !== 'Enter' || event.shiftKey || event.altKey) return;
       const withMod = event.metaKey || event.ctrlKey;
@@ -908,7 +935,7 @@ class PlanDeck implements PlanDeckHandle {
         return;
       case 'box':
         this.openBox();
-        this.parts?.box.focus();
+        this.parts?.box?.focus();
         return;
       case 'your-call':
         void this.yourCall();
@@ -1002,7 +1029,7 @@ class PlanDeck implements PlanDeckHandle {
       this.openBox();
       this.paint();
       this.announce(problem);
-      this.parts?.box.focus();
+      this.parts?.box?.focus();
       return;
     }
     this.state = beginAction(this.state, question.key, 'ask');
@@ -1016,7 +1043,7 @@ class PlanDeck implements PlanDeckHandle {
     // Closed meanwhile: the words went to her, so they leave the box all the same.
     this.state = askSent(this.state, question, text);
     if (this.destroyed) return;
-    if (this.parts !== null) this.parts.box.value = '';
+    if (this.parts !== null && this.parts.box !== null) this.parts.box.value = '';
     this.paint();
     this.announce(this.state.notices[question.key]?.text ?? '');
   }

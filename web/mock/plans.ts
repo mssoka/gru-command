@@ -52,6 +52,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { BlueprintDocumentError, describeCardAnswer, parseBlueprintDocument, type BlueprintDocument, type BuildPlan } from '../../src/plans/blueprint-doc.js';
 import { buildHolds, joinNames, type BuildHold } from '../../src/plans/build-plan.js';
+import { boardCardSnapshot, boardSummaryOfPlan, type PlanBoardHistoryEntry } from '../../src/plans/board.js';
 import {
   BUILD_REFUSAL_WORDS,
   alreadyWords,
@@ -60,6 +61,7 @@ import {
   heldRefusal,
   isBodyRefusal,
   readApproveBody,
+  tickKind,
   versionChanges,
   type ApproveBody,
 } from '../../src/plans/build-rules.js';
@@ -190,6 +192,8 @@ interface MockPlan {
   conflictHeld: Map<string, string>;
   /** Conflict reports waiting for a free place among the four open cards. */
   waitingConflicts: MockWaitingConflict[];
+  /** Decision board history, by card key: published, answered, approved (#745). */
+  boards: Map<string, PlanBoardHistoryEntry[]>;
 }
 
 interface MockWaitingConflict {
@@ -434,6 +438,13 @@ function answersOf(entry: MockPlan): Record<string, string> {
   return Object.fromEntries(entry.questions
     .filter((question) => question.status === 'answered')
     .map((question) => [question.key, JSON.stringify({ answer: question.answer, note: question.note })]));
+}
+
+/** Push one entry onto a board's history, kept to the newest 20 (#745). */
+function boardHistoryPush(entry: MockPlan, key: string, item: PlanBoardHistoryEntry): void {
+  const list = entry.boards.get(key) ?? [];
+  list.push(item);
+  entry.boards.set(key, list.slice(-20));
 }
 
 /** The view's cards, each saying whether its answer changed since the
@@ -1904,7 +1915,7 @@ async function handle(req: IncomingMessage, res: ServerResponse, url: URL): Prom
     const at = now();
     const id = `plan-${planSeq.toString(16).padStart(12, '0')}`;
     const record: PlanRecordJson = withGameMode({ id, name, repo: typeof repo === 'string' ? repo : null, status: 'planning', blueprintRevision: 0, createdAt: at, updatedAt: at });
-    plans.set(id, { record, blueprint: null, revisions: [], marks: [], notes: [], notesAdded: 0, helpers: [], research: [], films: [], pictures: [], ownerMedia: new Map(), spotSeq: new Map(), sentPictureOrder: new Map(), questions: [], messages: [], partial: '', turnRead: null, knew: {}, streams: new Set(), approvals: [], handed: new Map(), bases: new Map(), copyFor: null, handedBy: new Map(), conflicts: new Map(), conflictHeld: new Map(), waitingConflicts: [] });
+    plans.set(id, { record, blueprint: null, revisions: [], marks: [], notes: [], notesAdded: 0, helpers: [], research: [], films: [], pictures: [], ownerMedia: new Map(), spotSeq: new Map(), sentPictureOrder: new Map(), questions: [], messages: [], partial: '', turnRead: null, knew: {}, streams: new Set(), approvals: [], handed: new Map(), bases: new Map(), copyFor: null, handedBy: new Map(), conflicts: new Map(), conflictHeld: new Map(), waitingConflicts: [], boards: new Map() });
     json(res, 201, { plan: record });
     return;
   }
@@ -2003,6 +2014,11 @@ async function handle(req: IncomingMessage, res: ServerResponse, url: URL): Prom
   }
   if (method === 'GET' && part === 'stream') {
     stream(req, res, entry);
+    return;
+  }
+  if (method === 'GET' && part === 'boards' && key !== undefined && action === 'history') {
+    if (!entry.questions.some((question) => question.key === key)) throw new Refusal(404, 'question_not_found', `no card "${key}" in this plan`);
+    json(res, 200, { entries: entry.boards.get(key) ?? [] });
     return;
   }
   if (method !== 'POST') throw new Refusal(404, 'not_found', url.pathname);
@@ -2159,6 +2175,13 @@ async function handle(req: IncomingMessage, res: ServerResponse, url: URL): Prom
       next = { ...question, status: 'answered', answer: answerOf(question, body['answer']), note, answeredBy: 'owner', answeredAt: now(), parkedAt: null };
     }
     entry.questions[index] = next;
+    if (action === 'answer' && next.status === 'answered' && next.answer !== null && next.card.board !== undefined) {
+      boardHistoryPush(entry, key, {
+        kind: 'answered', at: next.answeredAt ?? now(), cardRevision: next.cardRevision, by: 'owner',
+        optionId: next.answer.kind === 'option' ? next.answer.optionId : null, note: next.note,
+        says: describeCardAnswer(next.card, next.answer), changed: question.status === 'answered',
+      });
+    }
     if (action === 'answer' && next.card.kind === 'conflict' && next.status === 'answered') {
       const meta = entry.conflicts.get(key);
       if (meta !== undefined) {
@@ -2877,8 +2900,36 @@ function askedRefusal(entry: MockPlan, code: string): BuildRefusal {
 /** The approval id of a body, as the route makes it: the version, and a
  * digest of what was ticked and the approval it follows. */
 function approvalIdOf(input: ApproveBody, after: string | null): string {
-  const what = JSON.stringify({ after, blueprintFile: input.blueprintFile, selected: [...input.selected].sort(), sha256: input.sha256 });
+  const what = JSON.stringify({
+    after, blueprintFile: input.blueprintFile, selected: [...input.selected].sort(), sha256: input.sha256,
+    ...(input.decision === undefined ? {} : { decision: { key: input.decision.key, optionId: input.decision.optionId, note: input.decision.note, cardRevision: input.decision.cardRevision } }),
+  });
   return `v${input.revision}-${createHash('sha256').update(what).digest('hex').slice(0, 16)}`;
+}
+
+/** A board decision checked against the plan's cards and build plan (#745),
+ * as GC's hand-off checks it. */
+function verifyMockBoardDecision(entry: MockPlan, decision: NonNullable<ApproveBody['decision']>, build: BuildPlan): { readonly index: number; readonly question: PlanQuestionJson; readonly releases: readonly string[] } {
+  const index = entry.questions.findIndex((question) => question.key === decision.key);
+  const question = entry.questions[index];
+  if (question === undefined || question.card.kind !== 'options' || question.card.board === undefined) {
+    throw new BuildRefusal(400, 'plan_invalid', `decision.key must name a decision board of this plan: "${decision.key}" is no board card`);
+  }
+  if (question.status === 'withdrawn') throw new BuildRefusal(409, 'question_withdrawn', `question "${decision.key}" was withdrawn and no longer needs an answer`);
+  if (question.cardRevision !== decision.cardRevision) {
+    throw new BuildRefusal(409, 'question_changed',
+      `question "${decision.key}" is not the card that was shown (it is at revision ${question.cardRevision}, not ${decision.cardRevision}): show the card as it is now and answer that`);
+  }
+  if (!question.card.options.some((option) => option.id === decision.optionId)) {
+    throw new BuildRefusal(400, 'plan_invalid', `decision.optionId must be one of: ${question.card.options.map((option) => option.id).join(', ')}`);
+  }
+  const releases = question.card.board.releases;
+  const unknown = releases.filter((key) => !build.heists.some((heist) => heist.key === key));
+  if (unknown.length > 0) {
+    throw new BuildRefusal(409, 'plan_board_releases',
+      `the board "${question.card.question}" releases ${unknown.map((key) => `"${key}"`).join(', ')}, which this build plan has no heist for: ask Margo to reword the board, or answer it again`);
+  }
+  return { index, question, releases };
 }
 
 /** The pipeline's state of a heist's entry, as GC's build view gives it. */
@@ -2936,6 +2987,13 @@ function approveBuild(entry: MockPlan, body: Record<string, unknown>): PlanBuild
   if (waiting.length > 0) throw new BuildRefusal(409, 'build_not_ready', BUILD_REFUSAL_WORDS.notesWaiting(waiting), { notes: waiting.map((note) => note.id) });
   const sha = sha256(full.build);
   if (read.sha256 !== sha) throw new BuildRefusal(409, 'build_changed', BUILD_REFUSAL_WORDS.changed(latest));
+  const boardDecisionInput = read.decision;
+  const decisionCheck = boardDecisionInput === undefined ? null : verifyMockBoardDecision(entry, boardDecisionInput, full.build);
+  const previewQuestions = boardDecisionInput === undefined || decisionCheck === null
+    ? viewQuestions(entry)
+    : viewQuestions(entry).map((question) => question.key === boardDecisionInput.key
+      ? { ...question, status: 'answered' as const, answer: { kind: 'option' as const, optionId: boardDecisionInput.optionId }, note: boardDecisionInput.note, changedSinceBlueprint: false }
+      : question);
   const byKey = new Map(full.build.heists.map((heist) => [heist.key, heist]));
   const titles = new Map(full.build.heists.map((heist) => [heist.key, heist.title]));
   const droppedNow = droppedOf(entry, full);
@@ -2952,10 +3010,19 @@ function approveBuild(entry: MockPlan, body: Record<string, unknown>): PlanBuild
   const facts = buildFactsOf(full.build, { ...view, holds: [], limits: [] }, true);
   const ticked = new Set(same ? read.selected.filter((key) => takenOutKey(key) !== null || facts.standing.get(key)?.handover !== 'handed-over') : read.selected);
   const copyWanted = read.blueprintFile && !view.blueprintFile.current;
-  const effect = approvalEffect(facts, ticked, copyWanted);
+  const effect = approvalEffect(facts, ticked, copyWanted, boardDecisionInput !== undefined);
   if (effect.refusal !== null) throw new BuildRefusal(409, effect.refusal.code, effect.refusal.words, effect.refusal.heists.length === 0 ? {} : { heists: effect.refusal.heists });
+  if (boardDecisionInput !== undefined && decisionCheck !== null) {
+    const missing = decisionCheck.releases.filter((key) => byKey.has(key) && tickKind(facts, key) !== null && !read.selected.includes(key));
+    if (missing.length > 0) {
+      const names = missing.map((key) => titles.get(key) ?? key);
+      throw new BuildRefusal(409, 'build_selection',
+        `${joinNames(names)} ${missing.length === 1 ? 'waits' : 'wait'} on the board's choice: tick ${missing.length === 1 ? 'it' : 'them'} too, so the choice and ${missing.length === 1 ? 'its heist' : 'its heists'} go together.`,
+        { heists: missing });
+    }
+  }
   const goingKeys = new Set([...effect.going, ...effect.takeOuts.map(takeOutHeistId)]);
-  const holds = buildHolds(full, viewQuestions(entry));
+  const holds = buildHolds(full, previewQuestions);
   const limits = limitsOf(entry, full);
   const held = heldRefusal(holds, limits.filter((limit) => limit.kind !== 'blueprint' && limit.kind !== 'approval'), goingKeys, (key) => entry.questions.find((question) => question.key === key)?.card.question ?? key, titles);
   const copyLimit = copyWanted ? limits.find((limit) => limit.kind === 'blueprint') : undefined;
@@ -2968,10 +3035,34 @@ function approveBuild(entry: MockPlan, body: Record<string, unknown>): PlanBuild
   const dropped = droppedOf(entry, full).filter((heist) => !heist.started);
   const replaced = effect.going.filter((key) => entry.handed.has(key) && ['changed', 'handed-over'].includes(facts.standing.get(key)?.handover ?? 'new'));
   const failedAgain = effect.ticked.filter((key) => facts.standing.get(key)?.handover === 'failed').map((key) => titles.get(key)!);
+  let boardDecision: { readonly key: string; readonly optionId: string; readonly note: string | null; readonly says: string } | undefined;
+  if (boardDecisionInput !== undefined && decisionCheck !== null) {
+    const card = decisionCheck.question.card;
+    const already = decisionCheck.question.status === 'answered' && decisionCheck.question.answer?.kind === 'option'
+      && decisionCheck.question.answer.optionId === boardDecisionInput.optionId && decisionCheck.question.note === boardDecisionInput.note;
+    if (!already) {
+      const previous = entry.questions[decisionCheck.index]!;
+      const next: PlanQuestionJson = {
+        ...previous, status: 'answered', answer: { kind: 'option', optionId: boardDecisionInput.optionId }, note: boardDecisionInput.note,
+        answeredBy: 'owner', answeredAt: now(), parkedAt: null,
+      };
+      entry.questions[decisionCheck.index] = next;
+      boardHistoryPush(entry, boardDecisionInput.key, {
+        kind: 'answered', at: next.answeredAt!, cardRevision: next.cardRevision, by: 'owner', optionId: boardDecisionInput.optionId,
+        note: boardDecisionInput.note, says: describeCardAnswer(next.card, next.answer!), changed: previous.status === 'answered',
+      });
+    }
+    boardDecision = {
+      key: boardDecisionInput.key, optionId: boardDecisionInput.optionId, note: boardDecisionInput.note,
+      says: describeCardAnswer(card, { kind: 'option', optionId: boardDecisionInput.optionId }),
+    };
+  }
   const approval: PlanBuildApprovalJson = {
     approvalId: approvalIdOf(read, last?.approvalId ?? null), planId: entry.record.id, revision: latest, sha256: sha,
     selected: [...effect.ticked, ...effect.takeOuts.map(takeOutHeistId)], moved: effect.moved, cancelled: [...replaced, ...dropped.map((heist) => heist.key)],
-    blueprintFile: effect.copy, repo: repoOf(entry)!, after: last?.approvalId ?? null, approvedAt: now(),
+    blueprintFile: effect.copy, repo: repoOf(entry)!, after: last?.approvalId ?? null,
+    ...(boardDecision === undefined ? {} : { boardDecision }),
+    approvedAt: now(),
   };
   const cancelled = [
     ...replaced.map((key) => ({ key, title: titles.get(key)!, entryId: entry.handed.get(key)!.entryId })),
@@ -3026,6 +3117,9 @@ function approveBuild(entry: MockPlan, body: Record<string, unknown>): PlanBuild
   }
   if (effect.copy) entry.copyFor = sha;
   entry.approvals.push(approval);
+  if (boardDecision !== undefined) {
+    boardHistoryPush(entry, boardDecision.key, { kind: 'approved', at: approval.approvedAt, approvalId: approval.approvalId, optionId: boardDecision.optionId, note: boardDecision.note, says: boardDecision.says });
+  }
   touch(entry);
   emit(entry, { type: 'plan' });
   // The pipeline's states once it has looked: free to start, or waiting.
@@ -3114,6 +3208,7 @@ export function listPlanSummaries(): readonly PlanSummaryJson[] {
       }));
       const build = buildSummary(entry);
       const conflictChange = entry.blueprint?.format === 2 && entry.blueprint.document.shape === 'agreed' && build?.approvable === true ? conflictChangeOf(entry) : null;
+      const board = entry.record.status === 'archived' ? undefined : boardSummaryOfPlan(entry.questions);
       return {
         ...withGameMode(entry.record),
         openQuestions: waiting.length,
@@ -3121,6 +3216,7 @@ export function listPlanSummaries(): readonly PlanSummaryJson[] {
         shape: entry.blueprint?.format === 2 ? entry.blueprint.document.shape : null,
         build,
         ...(conflicts.length === 0 ? {} : { conflicts }),
+        ...(board === undefined ? {} : { boards: [board] }),
         ...(conflictChange === null ? {} : { conflictChange }),
       };
     })
@@ -3502,6 +3598,59 @@ export function planControl(path: string, query: URLSearchParams = new URLSearch
     entry.notes = entry.notes.map((note): PlanNote => note.status === 'sent' && note.on.part === 'picture' && note.on.key === key
       ? { ...note, status: 'done', closing: { how: 'version', key: null, revision: version, reply: 'I redrew the picture.', at } }
       : note);
+    touch(entry);
+    emit(entry, { type: 'plan' });
+    return true;
+  }
+  if (path === '/__plan-board') {
+    const wanted = query.get('plan');
+    const entry = wanted === null ? newestPlan() : plans.get(wanted);
+    if (entry === undefined) throw new Error('/__plan-board needs a plan: create one first or name ?plan=');
+    const key = query.get('key') ?? 'board-layout';
+    const doc = currentDocument(entry);
+    const build = doc?.build ?? null;
+    // Pictures through GC's own drawing reader, as Margo's would be.
+    const refs = {
+      list: addDrawingPicture(entry, 'board-list', MOCK_DRAWINGS['layout-list']!),
+      grid: addDrawingPicture(entry, 'board-grid', MOCK_DRAWINGS['layout-grid']!),
+      scan: addDrawingPicture(entry, 'board-scan', MOCK_DRAWINGS['pantry-scan']!),
+    };
+    const releases = query.get('releases') !== null
+      ? (query.get('releases') ?? '').split(',').filter((one) => one !== '')
+      : (build?.heists.slice(0, 2).map((heist) => heist.key) ?? []);
+    const existing = entry.questions.find((question) => question.key === key);
+    const cardRevision = existing === undefined ? 1 : existing.cardRevision + 1;
+    const card: PlanCardJson = {
+      kind: 'options',
+      question: query.get('question') ?? 'How should the pantry look?',
+      context: query.get('context') ?? 'The shared list is where you check what you have. Three ways it could look, each quick to use in the shop.',
+      tag: query.get('tag') ?? 'look',
+      options: [
+        { id: 'list', label: 'A list', consequence: 'One item a row, running low on top: quickest to read in the shop.', tradeoffs: 'Slower to tap than cards.', pictures: [refs.list] },
+        { id: 'grid', label: 'A grid', consequence: 'Cards two across with bigger pictures: easiest to spot at a glance.', tradeoffs: 'Fewer items fit on one screen.', pictures: [refs.grid] },
+        { id: 'scan', label: 'Scan first', consequence: 'Opens the camera straight away: fastest to add something.', tradeoffs: 'Browsing what you have takes an extra tap.', pictures: [refs.scan] },
+      ],
+      recommendedOption: 'list',
+      recommendation: 'A list: the shop is where you check it, and one row reads quickest.',
+      keep: null,
+      board: { releases },
+    };
+    if (existing === undefined) {
+      entry.questions.push({
+        planId: entry.record.id, key, seq: entry.questions.length + 1, status: 'open', cardRevision: 1,
+        answer: null, note: null, answeredBy: null, answeredAt: null, parkedAt: null, askedAt: now(), card,
+      });
+    } else {
+      const index = entry.questions.findIndex((question) => question.key === key);
+      entry.questions[index] = {
+        ...existing, status: 'open', cardRevision, answer: null, note: null, answeredBy: null, answeredAt: null, parkedAt: null, askedAt: now(), card,
+      };
+    }
+    const stored = entry.questions.find((question) => question.key === key)!;
+    boardHistoryPush(entry, key, {
+      kind: 'published', at: now(), cardRevision, by: { kind: 'planner' }, releases,
+      card: boardCardSnapshot({ ...stored.card, recommendedOption: stored.card.recommendedOption!, recommendation: stored.card.recommendation! }),
+    });
     touch(entry);
     emit(entry, { type: 'plan' });
     return true;

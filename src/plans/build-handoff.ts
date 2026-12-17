@@ -7,9 +7,10 @@ import type { PipelineService } from '../dispatch/pipeline.js';
 import type { LedgerApi } from '../ledger/api.js';
 import type { PipelineEntryRecord } from '../ledger/pipeline.js';
 import type { LogLevel } from '../logger.js';
-import { conflictLeftAsIs, PlanError, type PlanBuildApproval, type PlanHandOver, type PlanView, type PlanViewQuestion } from '../ledger/plans.js';
+import { conflictLeftAsIs, describePlanAnswer, PlanError, type PlanBuildApproval, type PlanHandOver, type PlanView, type PlanViewQuestion } from '../ledger/plans.js';
 import type { TaskProfileChoice } from '../task-profiles.js';
 import type { BlueprintDocument, BuildHeistProfileName, BuildPlan } from './blueprint-doc.js';
+import { isBoardCard, boardReleasesOf, unknownBoardReleases, type PendingBoardChoice } from './board.js';
 import { BUILD_HEIST_PROFILES } from './profile-names.js';
 import { takeOutHeistId, takenOutKey, type BuildApproved, type BuildDropped, type BuildHeistChange, type BuildHeistView, type BuildLimit, type BuildView, type HandedOver, type NewRepositoryView, type RepoCreating } from './build-status-types.js';
 import { NewRepoError, suggestRepoName, type NewRepoCheck, type NewRepoService, type NewRepoStep } from './new-repo.js';
@@ -26,6 +27,7 @@ import {
   isBodyRefusal,
   readApproveBody,
   replacedWords,
+  tickKind,
   versionChanges,
   type ApproveBody,
   type BuildFacts,
@@ -122,7 +124,7 @@ export class BuildHandoffError extends Error {
 
 export interface BuildHandoffOptions {
   readonly ledger: Pick<LedgerApi,
-    | 'getPlanView' | 'getPlanBlueprint' | 'planBuildSource' | 'recordPlanBuildApproval' | 'listPlanBuildApprovals' | 'planBuildState' | 'recordPlanNotice'
+    | 'getPlanView' | 'getPlanBlueprint' | 'planBuildSource' | 'recordPlanBuildApproval' | 'listPlanBuildApprovals' | 'planBuildState' | 'recordPlanNotice' | 'answerPlanQuestion'
     | 'listApprovedIntakeReviews' | 'getJob' | 'planConflictHeld' | 'heldPlanConflictKey' | 'planConflictRaisers' | 'addJobAmendment' | 'effectiveContract' | 'recordPlanBuildAmended'
     | 'recordPlanRepoCreated' | 'recordPlanRepoFailed' | 'latestPlanRepoFailure' | 'planRepoCreation'>;
   readonly intake: Pick<IntakeService, 'previewPlan' | 'workflow' | 'previewRequestFolder' | 'holdPreview' | 'markPreviewRefused'>;
@@ -213,15 +215,81 @@ function parseBody(body: Readonly<Record<string, unknown>>): ApproveBody {
  * approval it follows, so the same request again is the same approval and
  * the same ticks after another approval are a new one. */
 function approvalIdOf(input: ApproveBody, after: string | null, profiles: Readonly<Record<string, BuildHeistProfileName>>): string {
-  const normalized = Object.keys(profiles).length > 0 ? { profiles } : {};
+  const normalized = {
+    ...(Object.keys(profiles).length > 0 ? { profiles } : {}),
+    ...(input.decision === undefined ? {} : { decision: { key: input.decision.key, optionId: input.decision.optionId, note: input.decision.note, cardRevision: input.decision.cardRevision } }),
+  };
   return `v${input.revision}-${digest(canonical({ sha256: input.sha256, selected: [...input.selected].sort(), blueprintFile: input.blueprintFile, after, ...normalized })).slice(0, 16)}`;
 }
 
 function cardsOf(questions: readonly PlanViewQuestion[]): Parameters<typeof buildHolds>[1] {
   return questions.map((question) => ({
     key: question.key, status: question.status, changedSinceBlueprint: question.changedSinceBlueprint,
-    card: { kind: question.card.kind, ...(question.card.conflict === undefined ? {} : { conflict: { part: question.card.conflict.part } }) },
+    card: {
+      kind: question.card.kind,
+      ...(question.card.conflict === undefined ? {} : { conflict: { part: question.card.conflict.part } }),
+      ...(question.card.board === undefined ? {} : { board: { releases: [...question.card.board.releases] } }),
+    },
   }));
+}
+
+/** The plan's cards with a pending board decision treated as the answer the
+ * approval will record inside its transaction, for the holds the preview and
+ * the rules compute (#745). */
+function withPendingBoardDecision(questions: readonly PlanViewQuestion[], decision: NonNullable<ApproveBody['decision']>): readonly PlanViewQuestion[] {
+  return questions.map((question) => question.key === decision.key
+    ? { ...question, status: 'answered', answer: { kind: 'option', optionId: decision.optionId }, note: decision.note, changedSinceBlueprint: false }
+    : question);
+}
+
+/** Checks a board decision against the plan's cards and build plan (#745):
+ * the card is a board, its revision is the one shown, the option is one of
+ * its own, and every released heist is in the build plan. Returns the pending
+ * choice the build source reads. */
+function verifyBoardDecision(questions: readonly PlanViewQuestion[], decision: NonNullable<ApproveBody['decision']>, build: BuildPlan): PendingBoardChoice {
+  const question = questions.find((candidate) => candidate.key === decision.key);
+  if (question === undefined || !isBoardCard(question.card)) {
+    throw new PlanError('plan_invalid', `decision.key must name a decision board of this plan: "${decision.key}" is no board card`);
+  }
+  if (question.status === 'withdrawn') {
+    throw new PlanError('question_withdrawn', `question "${decision.key}" was withdrawn and no longer needs an answer`);
+  }
+  if (question.cardRevision !== decision.cardRevision) {
+    throw new PlanError('question_changed',
+      `question "${decision.key}" is not the card that was shown (it is at revision ${question.cardRevision}, not ${decision.cardRevision}): show the card as it is now and answer that`);
+  }
+  if (!question.card.options.some((option) => option.id === decision.optionId)) {
+    throw new PlanError('plan_invalid', `decision.optionId must be one of: ${question.card.options.map((option) => option.id).join(', ')}`);
+  }
+  const unknown = unknownBoardReleases(boardReleasesOf(question.card), build.heists.map((heist) => heist.key));
+  if (unknown.length > 0) {
+    throw new PlanError('plan_board_releases',
+      `the board "${question.card.question}" releases ${unknown.map((key) => `"${key}"`).join(', ')}, which this build plan has no heist for: ask Margo to reword the board, or answer it again`);
+  }
+  return { key: decision.key, optionId: decision.optionId, note: decision.note };
+}
+
+/** An approval that records a board choice must tick every released heist
+ * that has a tick, so the choice and its heists go together (#745). */
+function requireReleasedTicks(
+  decision: NonNullable<ApproveBody['decision']>,
+  questions: readonly PlanViewQuestion[],
+  build: BuildPlan,
+  facts: BuildFacts,
+  selected: ReadonlySet<string>,
+  titles: ReadonlyMap<string, string>,
+): void {
+  const question = questions.find((candidate) => candidate.key === decision.key);
+  if (question === undefined) return;
+  const keys = build.heists.map((heist) => heist.key);
+  const missing = boardReleasesOf(question.card).filter((key) => keys.includes(key) && tickKind(facts, key) !== null && !selected.has(key));
+  if (missing.length === 0) return;
+  // A released heist the board itself held is tickable once the choice is
+  // treated as answered; one still held by something else is named the same.
+  const names = missing.map((key) => titles.get(key) ?? key);
+  throw new BuildHandoffError('build_selection',
+    `${joinNames(names)} ${missing.length === 1 ? 'waits' : 'wait'} on the board's choice: tick ${missing.length === 1 ? 'it' : 'them'} too, so the choice and ${missing.length === 1 ? 'its heist' : 'its heists'} go together.`,
+    { heists: missing });
 }
 
 /** Refuses heists going now that a card holds (an open question, or an
@@ -645,9 +713,9 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
    * each heist that goes again (ticked or moved), of each the plan dropped,
    * and the copy's when the copy goes again. The rules' refusal, by name.
    */
-  function effectOf(state: BuildState, facts: BuildFacts, identities: ReadonlyMap<string, string>, ticked: ReadonlySet<string>, copyWanted: boolean): Effect {
+  function effectOf(state: BuildState, facts: BuildFacts, identities: ReadonlyMap<string, string>, ticked: ReadonlySet<string>, copyWanted: boolean, recordsDecision = false): Effect {
     const copy = copyWanted && handoverOf(state, identities, BLUEPRINT_FILE_HEIST) !== 'handed-over';
-    const decided = approvalEffect(facts, ticked, copy);
+    const decided = approvalEffect(facts, ticked, copy, recordsDecision);
     if (decided.refusal !== null) {
       throw new BuildHandoffError(decided.refusal.code, decided.refusal.words, decided.refusal.heists.length === 0 ? {} : { heists: decided.refusal.heists });
     }
@@ -939,6 +1007,8 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
     stillAsRead(planId, latest);
     if (buildPlanSha256(doc.build) !== input.sha256) throw new BuildHandoffError('build_changed', BUILD_REFUSAL_WORDS.changed(latest));
     const build = doc.build;
+    const boardDecisionInput = input.decision;
+    const pendingDecision = boardDecisionInput === undefined ? undefined : verifyBoardDecision(view.questions, boardDecisionInput, build);
     const keys = build.heists.map((heist) => heist.key);
     const titles = new Map(build.heists.map((heist) => [heist.key, heist.title]));
     const droppedStarted = droppedStartedOf(state, build);
@@ -960,7 +1030,7 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
     const profileOverrides: Record<string, BuildHeistProfileName> = {};
     if (game) {
       const previous = newest !== null && newest.revision === latest ? newest.profileOverrides ?? {} : {};
-      const rawSource = ledger.planBuildSource(planId, latest);
+      const rawSource = ledger.planBuildSource(planId, latest, pendingDecision);
       const previousOverrides = Object.fromEntries(
         Object.entries(previous).filter(([key]) => {
           const heist = build.heists.find((entry) => entry.key === key);
@@ -996,7 +1066,7 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
         );
       }
     }
-    const source = applyHeistProfiles(ledger.planBuildSource(planId, latest), profileOverrides);
+    const source = applyHeistProfiles(ledger.planBuildSource(planId, latest, pendingDecision), profileOverrides);
     const identities = planVersionIdentities(source);
     const handover = (key: string): BuildHandover => handoverOf(state, identities, key);
     // The same approval sent again after some of its heists failed hands
@@ -1012,10 +1082,13 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
     // The rules decide what the approval does, or refuse it by name: a
     // heist handed over as it reads now, or started; one that would wait on
     // what never comes; what a heist waits for left out; nothing to do.
-    const holds = buildHolds(doc, cardsOf(view.questions));
-    const planned = effectOf(state, factsOf(planId, state, build, identities, holds, limits), identities, ticked, input.blueprintFile);
+    const previewQuestions = boardDecisionInput === undefined ? view.questions : withPendingBoardDecision(view.questions, boardDecisionInput);
+    const holds = buildHolds(doc, cardsOf(previewQuestions));
+    const plannedFacts = factsOf(planId, state, build, identities, holds, limits);
+    const planned = effectOf(state, plannedFacts, identities, ticked, input.blueprintFile, boardDecisionInput !== undefined);
+    if (boardDecisionInput !== undefined) requireReleasedTicks(boardDecisionInput, previewQuestions, build, plannedFacts, new Set(input.selected), refuseTitles);
     const going = new Set([...planned.ticked, ...planned.moved, ...planned.takeOuts.map(takeOutHeistId)]);
-    refuseHeld(doc, view.questions, limits, going, refuseTitles, planned.copy);
+    refuseHeld(doc, previewQuestions, limits, going, refuseTitles, planned.copy);
     // In a repository GC creates, the copy of the Blueprint waits on the set-up too.
     const setUp = setUpHeistKey(source);
     if (planned.copy && setUp !== null && !going.has(setUp) && handover(setUp) !== 'handed-over') {
@@ -1031,7 +1104,7 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
     if (repo === null) {
       repo = await createRepository(planId, plan.name, approvalId, wanted!);
       limits = approvalLimits(source, { workflow: options.intake.workflow(), repoPath: repo.path }, { ...limitContext(planId, state, build), gameDev: game });
-      refuseHeld(doc, view.questions, limits, going, refuseTitles, planned.copy);
+      refuseHeld(doc, previewQuestions, limits, going, refuseTitles, planned.copy);
     }
 
     // The raising heist is amended in place instead of getting a follow-up
@@ -1096,7 +1169,13 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
       previewFolder = options.intake.previewRequestFolder(repo.path, intakeId, approvalId);
       releasePreview = options.intake.holdPreview(previewFolder);
       let proposal: Awaited<ReturnType<IntakeService['previewPlan']>>;
-      const work = options.intake.previewPlan({ repoPath: repo.path, intakeId, requestId: approvalId, source: { kind: 'plan', planId, revision: latest }, plan: planBuildIntakePlan(source, capture, limitContext(planId, state, build).takeOuts) });
+      const work = options.intake.previewPlan(
+        { repoPath: repo.path, intakeId, requestId: approvalId, source: { kind: 'plan', planId, revision: latest }, plan: planBuildIntakePlan(source, capture, limitContext(planId, state, build).takeOuts) },
+        // A board decision is pending until the approval's transaction records
+        // it: the preview's captured snapshots must carry it too (#745). An
+        // ordinary approval keeps intake's own capture path unchanged.
+        boardDecisionInput === undefined ? undefined : capture,
+      );
       pendingPreview = work;
       try {
         proposal = await within(work, plan.name);
@@ -1158,13 +1237,34 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
         if (repoNow.name !== repo.name || repoNow.path !== repo.path) {
           throw new BuildHandoffError('build_no_repository', BUILD_REFUSAL_WORDS.repositoryChanged(plan.name));
         }
-        refuseHeld(doc, fresh.questions, limits, going, titles, planned.copy);
+        // A board choice lands in the same transaction as the hand-over: the
+        // answer is recorded first (re-checking its wording on a fresh read)
+        // and everything after reads the answered plan; a refusal rolls all
+        // of it back (#745).
+        if (boardDecisionInput !== undefined) {
+          verifyBoardDecision(fresh.questions, boardDecisionInput, build);
+          ledger.answerPlanQuestion(planId, boardDecisionInput.key, {
+            answer: { kind: 'option', optionId: boardDecisionInput.optionId },
+            note: boardDecisionInput.note,
+            cardRevision: boardDecisionInput.cardRevision,
+          }, 'owner');
+        }
+        const afterAnswer = boardDecisionInput === undefined ? fresh : stillAsRead(planId, latest);
+        const currentQuestions = afterAnswer.questions;
+        refuseHeld(doc, currentQuestions, limits, going, titles, planned.copy);
         const now = stateOf(planId);
         if ((now.newest?.approvalId ?? null) !== (newest?.approvalId ?? null)) throw overtaken(plan.name);
         startingNow(now, [...handsOver, ...planned.replace.map((item) => item.key)], titles, latest);
+        let currentIdentities = identities;
+        if (boardDecisionInput !== undefined) {
+          const currentSource = applyHeistProfiles(ledger.planBuildSource(planId, latest), profileOverrides);
+          currentIdentities = planVersionIdentities(currentSource);
+        }
+        const currentFacts = factsOf(planId, now, build, currentIdentities, buildHolds(doc, cardsOf(currentQuestions)), limits);
+        if (boardDecisionInput !== undefined) requireReleasedTicks(boardDecisionInput, currentQuestions, build, currentFacts, new Set(input.selected), refuseTitles);
         let effect: Effect;
         try {
-          effect = effectOf(now, factsOf(planId, now, build, identities, buildHolds(doc, cardsOf(fresh.questions)), limits), identities, ticked, input.blueprintFile);
+          effect = effectOf(now, currentFacts, currentIdentities, ticked, input.blueprintFile, boardDecisionInput !== undefined);
         } catch (error) {
           // The rules took these ticks before the preview: what refuses them
           // now moved in the queue meanwhile, as the owner did not read it.
@@ -1173,7 +1273,7 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
           throw new BuildHandoffError('build_stale', BUILD_REFUSAL_WORDS.queueMoved(heists.map((key) => titles.get(key) ?? key)), { heists, revision: latest, changes: [] });
         }
         const goingNow = new Set([...effect.ticked, ...effect.moved]);
-        if (effect.copy && setUp !== null && !goingNow.has(setUp) && handoverOf(now, identities, setUp) !== 'handed-over') {
+        if (effect.copy && setUp !== null && !goingNow.has(setUp) && handoverOf(now, currentIdentities, setUp) !== 'handed-over') {
           const name = titles.get(setUp)!;
           throw new BuildHandoffError('build_selection', `The copy of the Blueprint waits on ${name}: tick ${name} too, or leave the copy out for now.`, { heists: [setUp] });
         }
@@ -1184,10 +1284,15 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
         if (prepared !== null) options.approval.commitPlan(prepared);
         const cancelled = cancel(plan.name, planned.replace, keys);
         const startedDropped = new Set(droppedStartedOf(now, build).map((item) => item.key));
+        const answeredCard = boardDecisionInput === undefined ? undefined : currentQuestions.find((question) => question.key === boardDecisionInput.key);
+        const recordedDecision = boardDecisionInput === undefined || answeredCard === undefined
+          ? undefined
+          : { key: boardDecisionInput.key, optionId: boardDecisionInput.optionId, note: boardDecisionInput.note, says: describePlanAnswer(answeredCard.card, { kind: 'option', optionId: boardDecisionInput.optionId }) };
         const approval = ledger.recordPlanBuildApproval({
           approvalId, planId, revision: latest, sha256: input.sha256, selected: [...planned.ticked, ...planned.takeOuts.map(takeOutHeistId)], moved: planned.moved,
           cancelled: [...new Set(cancelled.map((item) => item.key))], blueprintFile: planned.copy, repo: repo.name, after: newest?.approvalId ?? null,
           ...(Object.keys(profileOverrides).length === 0 ? {} : { profileOverrides }),
+          ...(recordedDecision === undefined ? {} : { boardDecision: recordedDecision }),
           handOvers: keptAfter(now, new Set(cancelled.map((item) => item.entryId)), added, inPlan),
         });
         for (const [key, item] of amended) {
@@ -1269,6 +1374,10 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
 function interrupted(error: unknown, planName: string): unknown {
   if (error instanceof BuildHandoffError || (error instanceof PlanError && error.code === 'plan_archived')) return error;
   if (error instanceof PlanError && error.code === 'build_approved_since') return overtaken(planName);
+  // A board decision refused inside the approval's transaction (its card
+  // reworded, withdrawn, answered, or its releases gone): the answer and
+  // every hand-over roll back, and the refusal goes back in its own words.
+  if (error instanceof PlanError && ['question_changed', 'question_withdrawn', 'question_answered', 'question_not_found', 'plan_invalid', 'plan_board_releases'].includes(error.code)) return error;
   return new BuildHandoffError('build_interrupted', BUILD_REFUSAL_WORDS.interrupted(), {}, undefined, error);
 }
 
