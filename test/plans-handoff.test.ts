@@ -12,6 +12,7 @@ import { createJobTokenAuthority } from '../src/job-token.js';
 import { LedgerApi } from '../src/ledger/api.js';
 import { LedgerDb } from '../src/ledger/db.js';
 import { blueprintMarkdown, BLUEPRINT_SECTION_MAX_CHARS, parseBlueprintDocument, type BlueprintDocument } from '../src/plans/blueprint-doc.js';
+import { markdownLiteral } from '../src/plans/build-plan.js';
 import { buildPlanSha256 } from '../src/plans/build-handoff.js';
 import {
   BLUEPRINT_FILE_HEIST,
@@ -1086,6 +1087,70 @@ describe('the repository\'s copy of the plan', () => {
     const without = await h.approve(other, ['shared-list'], { blueprintFile: false });
     expect([without.status, (without.body['approval'] as { blueprintFile: boolean }).blueprintFile]).toEqual([200, false]);
     expect(h.ledger.listPipelineEntries().filter((entry) => entry.title === 'Put the Blueprint in the repository')).toHaveLength(1);
+  });
+
+  it('quotes picture titles and descriptions as escaped data in the copy and the briefings, and never passes a drawing\'s reads (review L6)', async () => {
+    const h = await fixture();
+    const plan = h.ledger.createPlan({ name: 'Pantry Pal', repo: REPO }, (name) => name === REPO);
+    const overviewTitle = 'Screen [x](https://evil.test/one) <img src=x onerror=alert(1)> `now`';
+    const overviewDescription = 'Shows <b>this</b> & [that](https://evil.test/two) `run`';
+    const chosenTitle = 'Tiles [pick](https://evil.test/tiles) <b>bold</b>';
+    const chosenDescription = 'The <i>agreed</i> layout `x`';
+    h.ledger.beginPlannerTurn(plan.id);
+    const addPicture = (key: string, title: string, description: string, reads: readonly string[], at: number): void => {
+      h.ledger.addPlanPicture(plan.id, key, { kind: 'picture', mediaType: 'image/png', title, description, reads, width: null, height: null, bytes: 10 },
+        () => ({ file: `p-00000000-0000-4000-8000-00000000000${at}.png`, sha256: String(at).repeat(64) }));
+    };
+    addPicture('overview', overviewTitle, overviewDescription, ['Hidden words the minion must not hear'], 1);
+    addPicture('chosen', chosenTitle, chosenDescription, ['Hidden chosen words'], 2);
+    addPicture('other', 'Unchosen [layout](https://evil.test/other)', 'Never agreed', ['Hidden other words'], 3);
+    h.ledger.endPlannerTurn(plan.id);
+    h.ledger.askPlanQuestions(plan.id, [
+      {
+        key: 'layout', kind: 'options', question: 'How should the list look?', context: 'Two ways to show the pantry.', pictures: ['overview'],
+        options: [
+          { id: 'list', label: 'A list', consequence: 'One item a row.', pictures: ['other'] },
+          { id: 'tiles', label: 'A grid', consequence: 'Pictures of each item.', pictures: ['chosen'] },
+        ],
+        recommendedOption: 'tiles', recommendation: 'Tiles show more at once.',
+      },
+      { key: 'data-storage', kind: 'open', question: 'Where should the list live?', context: 'One line is enough.' },
+      { key: 'sign-in', kind: 'open', question: 'How should you sign in?', context: 'One line is enough.' },
+    ]);
+    h.ledger.answerPlanQuestion(plan.id, 'layout', { answer: { kind: 'option', optionId: 'tiles' }, cardRevision: 1 });
+    h.ledger.answerPlanQuestion(plan.id, 'data-storage', { answer: { kind: 'text', text: 'On a small server we rent' }, cardRevision: 1 });
+    h.ledger.answerPlanQuestion(plan.id, 'sign-in', { answer: { kind: 'text', text: 'An emailed link, no password' }, cardRevision: 1 });
+    h.ledger.recordPlanBlueprint(plan.id, { document: { ...pantryPalAgreedDocument(), pictures: { what: ['overview'] } } });
+    expect((await h.approve(plan.id, ALL)).status).toBe(200);
+    const pictureLine = (title: string, description: string): string => `Picture: **${markdownLiteral(title)}**: ${markdownLiteral(description)}`;
+    const file = briefingOf(h, BLUEPRINT_FILE_HEIST);
+    const markdown = (file.plan['blueprintFile'] as { readonly markdown: string }).markdown;
+    expect(markdown).toContain(pictureLine(overviewTitle, overviewDescription));
+    expect(markdown).toContain(pictureLine(chosenTitle, chosenDescription));
+    expect(markdown).not.toContain('Unchosen');
+    expect(markdown).not.toContain(overviewTitle);
+    expect(markdown).not.toContain(chosenTitle);
+    expect(markdown).not.toContain('<img src=x onerror=alert(1)>');
+    expect(markdown).not.toContain('[x](https://evil.test/one)');
+    expect(markdown).not.toContain('`now`');
+    expect(JSON.stringify(file)).not.toContain('Hidden words the minion must not hear');
+    const quick = briefingOf(h, 'quick-add');
+    expect(quick.plan['pictures']).toEqual([
+      { section: 'what', key: 'overview', version: 1, title: overviewTitle, description: overviewDescription },
+    ]);
+    expect(quick.plan['decisions']).toContainEqual({
+      question: 'How should the list look?', answer: 'A grid', note: null,
+      pictures: [
+        { key: 'overview', version: 1, title: overviewTitle, description: overviewDescription },
+        { key: 'chosen', version: 1, title: chosenTitle, description: chosenDescription },
+      ],
+    });
+    const briefing = JSON.stringify(quick);
+    expect(briefing).toContain(JSON.stringify(overviewTitle));
+    expect(briefing).toContain(JSON.stringify(chosenDescription));
+    expect(briefing).not.toContain('Unchosen');
+    for (const hidden of ['Hidden words the minion must not hear', 'Hidden chosen words', 'Hidden other words']) expect(briefing).not.toContain(hidden);
+    expect(quick.provenance.snapshots.map((snapshot) => snapshot['id'])).toContain('section-pictures');
   });
 });
 

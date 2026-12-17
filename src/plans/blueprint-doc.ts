@@ -216,7 +216,14 @@ export interface BlueprintDocument {
   /** The build plan; null until the planner writes one. A revision stored
    * before the build plan existed reads as null (src/ledger/plans.ts). */
   readonly build: BuildPlan | null;
+  /** Pictures shown under a section's words, by section, each list pinned
+   * (`home@2`, src/plans/pictures.ts). Left out when there are none, so a
+   * document written before pictures reads the same. */
+  readonly pictures?: BlueprintPictures;
 }
+
+/** A section's pictures: one, or a flip-through of two to six. */
+export type BlueprintPictures = Readonly<Partial<Record<BlueprintSectionKey, readonly string[]>>>;
 
 interface BlueprintRevisionBase {
   readonly planId: string;
@@ -292,6 +299,10 @@ export interface BlueprintParseContext {
   /** The notes the owner sent that the planner has not closed, by id
    * (src/plans/notes.ts): while one waits, the Blueprint is not agreed. */
   readonly openNotes?: readonly string[];
+  /** Pins one section's pictures against the plan's (`pinFigure`, in
+   * src/plans/pictures.ts), or says what is wrong. Without it a document
+   * naming pictures is refused. */
+  readonly pinPictures?: (value: unknown) => { readonly ok: readonly string[] } | { readonly no: string };
 }
 
 export interface BlueprintProblem {
@@ -702,6 +713,32 @@ export function blueprintShownBlock(doc: BlueprintDocument, on: string): string 
   const block = blueprintBlockText(doc, on);
   if (block === null || block === undefined) return block;
   return (BLUEPRINT_SECTION_KEYS as readonly string[]).includes(on) ? blueprintShownText(block) : shownInline(block);
+}
+
+/** `pictures`: by section key, a list of picture keys, each section one the
+ * document writes; pinned by the context. Absent, null or empty: none. */
+function parsePictures(p: Problems, value: unknown, sections: BlueprintSections | undefined, context: BlueprintParseContext): BlueprintPictures | null {
+  if (value === undefined || value === null) return null;
+  const raw = object(p, value, 'document.pictures', BLUEPRINT_SECTION_KEYS);
+  if (raw === undefined) return null;
+  const pictures: Partial<Record<BlueprintSectionKey, readonly string[]>> = {};
+  for (const key of BLUEPRINT_SECTION_KEYS) {
+    const listed = raw[key];
+    if (listed === undefined || listed === null || (Array.isArray(listed) && listed.length === 0)) continue;
+    const path = `document.pictures.${key}`;
+    if (sections !== undefined && sections[key] === null) {
+      p.add(path, `names pictures for “${BLUEPRINT_SECTION_TITLES[key]}”, which this document leaves out: write the section, or show them in another`);
+      continue;
+    }
+    if (context.pinPictures === undefined) {
+      p.add(path, 'names pictures, which this plan cannot show');
+      continue;
+    }
+    const pinned = context.pinPictures(listed);
+    if ('no' in pinned) p.add(path, pinned.no);
+    else pictures[key] = pinned.ok;
+  }
+  return Object.keys(pictures).length === 0 ? null : pictures;
 }
 
 function checkReferences(p: Problems, doc: BlueprintDocument, context: BlueprintParseContext): void {
@@ -1164,7 +1201,7 @@ export function blueprintShownText(markdown: string): string {
  */
 export function parseBlueprintDocument(value: unknown, context: BlueprintParseContext): BlueprintDocument {
   const p = new Problems();
-  const raw = object(p, value, 'document', ['shape', 'sections', 'requirements', 'assumptions', 'ideas', 'flow', 'build']);
+  const raw = object(p, value, 'document', ['shape', 'sections', 'requirements', 'assumptions', 'ideas', 'flow', 'build', 'pictures']);
   if (raw === undefined) p.throwIfAny();
   const shape = absent(raw!['shape']) ? 'drafting' : raw!['shape'];
   if (typeof shape !== 'string' || !(BLUEPRINT_SHAPES as readonly string[]).includes(shape)) {
@@ -1176,9 +1213,11 @@ export function parseBlueprintDocument(value: unknown, context: BlueprintParseCo
   const ideas = parseIdeas(p, raw!['ideas']);
   const flow = parseFlow(p, raw!['flow']);
   const build = parseBuild(p, raw!['build']);
+  const pictures = parsePictures(p, raw!['pictures'], sections, context);
   p.throwIfAny();
   const doc: BlueprintDocument = {
     shape: shape as BlueprintShape, sections: sections!, requirements: requirements!, assumptions: assumptions!, ideas: ideas!, flow: flow!, build: build!,
+    ...(pictures === null ? {} : { pictures }),
   };
   const chars = documentChars(doc);
   if (chars > BLUEPRINT_DOCUMENT_MAX_CHARS) {
@@ -1206,9 +1245,11 @@ export type BlueprintCardAnswer =
 /** The face of a card, as far as saying its answer needs it. */
 export interface BlueprintCardFace {
   readonly question: string;
-  readonly options: readonly { readonly id: string; readonly label: string }[];
+  readonly options: readonly { readonly id: string; readonly label: string; readonly pictures?: readonly string[] }[];
   readonly recommendedOption: string | null;
   readonly keep: string | null;
+  /** Pictures for the whole card, pinned (`home@2`), when it has any. */
+  readonly pictures?: readonly string[];
 }
 
 /** A card as `blueprintMarkdown` reads it: the plan's `PlanQuestion` (or the
@@ -1250,6 +1291,25 @@ export interface BlueprintMarkdownOptions {
    * the repository reads: no notes on answers, no parked ideas, no dropped
    * requirements and no "today". The answers stay. */
   readonly repositoryCopy?: boolean;
+  /** A picture's words by its pinned ref (`home@2`), or null when the plan
+   * has none. When given, a section's pictures and the chosen option's
+   * pictures (and the card's own) are written under them as
+   * `Picture: **title**: description`, title and description escaped as
+   * Markdown literal text so neither Markdown nor HTML in them runs. */
+  readonly pictures?: (ref: string) => { readonly title: string; readonly description: string } | null;
+}
+
+/** A picture's words as Markdown literal text: hostile Markdown and HTML
+ * stay what was written, never a link, a tag or code. */
+function pictureLiterals(refs: readonly string[] | undefined, pictures: BlueprintMarkdownOptions['pictures']): readonly string[] {
+  if (pictures === undefined) return [];
+  return (refs ?? []).flatMap((ref) => {
+    const picture = pictures(ref);
+    if (picture === null) return [];
+    const title = markdownLiteral(picture.title.replace(/[\r\n]+/gu, ' '));
+    const description = markdownLiteral(picture.description.replace(/[\r\n]+/gu, ' '));
+    return [`Picture: **${title}**: ${description}`];
+  });
 }
 
 /** Ends a phrase with a full stop unless it already ends a sentence. */
@@ -1311,7 +1371,9 @@ export function blueprintMarkdown(doc: BlueprintDocument, cards: readonly Bluepr
   const copy = options.repositoryCopy === true;
   for (const key of ['what', 'who', 'done', 'scope', 'today'] as const) {
     const body = doc.sections[key];
-    if (body !== null && !(copy && key === 'today')) section(BLUEPRINT_SECTION_TITLES[key], body);
+    if (body === null || (copy && key === 'today')) continue;
+    const lines = pictureLiterals(doc.pictures?.[key], options.pictures);
+    section(BLUEPRINT_SECTION_TITLES[key], lines.length === 0 ? body : `${body}\n\n${lines.join('\n')}`);
   }
   const requirements = copy ? doc.requirements.filter((requirement) => !requirement.dropped) : doc.requirements;
   if (requirements.length > 0) {
@@ -1322,9 +1384,15 @@ export function blueprintMarkdown(doc: BlueprintDocument, cards: readonly Bluepr
   if (doc.sections.how !== null) section(BLUEPRINT_SECTION_TITLES.how, doc.sections.how);
   const decided = cards.filter((card) => card.status === 'answered' && card.answer !== null);
   if (decided.length > 0) {
-    section('Decisions', decided.map((card) => {
+    section('Decisions', decided.flatMap((card) => {
       const note = card.note === null || copy ? '' : ` Note: ${card.note.replaceAll('\n', ' ')}`;
-      return `- **${card.card.question}** ${sentence(describeCardAnswer(card.card, card.answer!))}${note}`;
+      const answer = card.answer!;
+      const chosen = answer.kind === 'option' ? card.card.options.find((option) => option.id === answer.optionId) : undefined;
+      const refs = [...new Set([...(card.card.pictures ?? []), ...(chosen?.pictures ?? [])])];
+      return [
+        `- **${card.card.question}** ${sentence(describeCardAnswer(card.card, answer))}${note}`,
+        ...pictureLiterals(refs, options.pictures).map((line) => `  ${line}`),
+      ];
     }).join('\n'));
   }
   const marked = (kind: PlanMarkKind, key: string, said: string): boolean =>
