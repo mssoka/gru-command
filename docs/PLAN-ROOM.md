@@ -1870,6 +1870,20 @@ CI can't run and the set-up heist can't pass: turn Actions on in
 mona/pantry-pal's Settings, under Actions → General." A reply GC can't
 read claims nothing; the set-up's own review is what proves CI runs.
 
+When the set-up heist's pull request has CI that never started, the card
+says why in plain words and what to do, from the host's own evidence: a
+GitHub check run's annotation (the account's payments failed or its
+spending limit needs raising) and GitLab's job `failure_reason`
+(`ci_quota_exceeded`, `user_not_verified` or
+`identity_verification_required`, `no_matching_runner` or
+`runner_unsupported`). The GitHub poll reads the annotation of a failed
+check run that carries annotations; the GitLab poll reads the failed
+pipeline's jobs. After ten minutes with no CI observation at all, the
+card says "CI hasn't run on mona/pantry-pal's pull request yet: check the
+repository's CI settings in GitHub, then run the workflow again." The
+host's reason wins over the setting read when GC made the repository, and
+that setting wins over the ten-minute note.
+
 **A failure** is one plain line that says what the owner can do, or whom
 to ask: a command to run, a setting on the host, another name, or, when GC
 can't name a way, "Try again; if it fails the same way, ask Gru about it

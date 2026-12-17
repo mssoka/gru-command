@@ -922,14 +922,15 @@ class WavesView implements BlueprintPartHandle {
     if (card.builds.length === 0) {
       const goal = this.doc()?.build.heists.find((heist) => heist.key === card.key)?.goal;
       if (goal !== undefined) body.append(el('p', 'plan-waves__goal', goal));
-      // The host said CI can't run in the repository GC created: said here until the set-up is merged.
-      const ci = this.view?.build?.newRepository?.created?.ci ?? null;
-      if (live && ci !== null && status?.state !== 'merged') {
-        const note = el('p', 'plan-waves__ci');
-        note.setAttribute('role', 'note');
-        note.append(...withCommands(ci));
-        body.append(note);
-      }
+    }
+    // The host said CI can't run in the repository GC created, or why its CI
+    // job never started: said here until the set-up is merged.
+    const ci = status?.ciNote ?? (card.builds.length === 0 ? this.view?.build?.newRepository?.created?.ci ?? null : null);
+    if (live && ci !== null && status?.state !== 'merged') {
+      const note = el('p', 'plan-waves__ci');
+      note.setAttribute('role', 'note');
+      note.append(...withCommands(ci));
+      body.append(note);
     }
     if (card.builds.length > CARD_REQUIREMENTS) {
       const rest = card.builds.length - CARD_REQUIREMENTS;

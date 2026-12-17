@@ -165,6 +165,65 @@ export const GITLAB_RESERVED_NAMES: ReadonlySet<string> = new Set([
   'badges', 'blame', 'blob', 'builds', 'commits', 'create', 'edit', 'files', 'new', 'preview', 'raw', 'refs', 'tree', 'update', 'wikis',
 ]);
 
+/** A reason a host's CI never started the job, from GitHub's annotation or
+ * GitLab's `failure_reason`. */
+export type SetUpCiReason = 'billing' | 'minutes' | 'identity' | 'no-runner';
+
+/** How long after a pull request opens without any CI observation the
+ * set-up card says CI hasn't run yet. */
+export const SET_UP_CI_SILENT_MS = 10 * 60_000;
+
+/** The host's reason a CI job never started, from GitHub's annotation text
+ * or GitLab's `failure_reason` codes; null when it is none GC knows. */
+export function setUpCiReason(kind: RepoHostKind, evidence: readonly string[]): SetUpCiReason | null {
+  const texts = evidence.map((entry) => entry.trim()).filter((entry) => entry !== '');
+  if (texts.length === 0) return null;
+  if (kind === 'gitlab') {
+    for (const text of texts) {
+      const code = text.toLowerCase();
+      if (code === 'ci_quota_exceeded' || code === 'minutes_quota_exceeded') return 'minutes';
+      if (code === 'user_not_verified' || code === 'identity_verification_required') return 'identity';
+      if (code === 'no_matching_runner' || code === 'runner_unsupported') return 'no-runner';
+    }
+  }
+  for (const text of texts) {
+    if (/recent account payments have failed|spending limit|payments? (?:have )?failed|billing/i.test(text)) return 'billing';
+    if (/minutes|quota/i.test(text)) return 'minutes';
+    if (/identity verification|verify (?:your )?account/i.test(text)) return 'identity';
+    if (/no (?:matching )?runner|runner (?:is )?(?:not available|unavailable)|no runner/i.test(text)) return 'no-runner';
+  }
+  return null;
+}
+
+/** The host's reason for a CI job that never started, in the owner's words,
+ * with what to do about it. */
+export function setUpCiWords(kind: RepoHostKind, host: string, full: string, reason: SetUpCiReason): string {
+  const where = hostName(host, kind);
+  const cannot = "so the set-up heist's CI can't run";
+  const again = kind === 'github' ? 'workflow' : 'pipeline';
+  switch (reason) {
+    case 'billing':
+      return `${where} didn't start the job for ${full}: the account's payments failed or its spending limit needs raising, ${cannot}. In ${where}, open Settings → Billing and plans and fix the payment or raise the spending limit, then run the ${again} again.`;
+    case 'minutes':
+      return kind === 'github'
+        ? `GitHub didn't start the job for ${full}: the account has used its Actions minutes or reached its usage limit, ${cannot}. In GitHub, open Settings → Billing and plans to add minutes or raise the spending limit, then run the workflow again.`
+        : `GitLab didn't start the job for ${full}: the account has used its CI/CD minutes for this month, ${cannot}. In GitLab, open Settings → Usage quotas to buy more minutes or wait for the quota to reset, then run the pipeline again.`;
+    case 'identity':
+      return `${where} didn't start the job for ${full}: the account still has to verify its identity (or add a payment method), ${cannot}. In ${where}, follow the verification banner or open Settings → Billing and plans and verify the account, then run the ${again} again.`;
+    case 'no-runner':
+      return kind === 'github'
+        ? `GitHub didn't start the job for ${full}: no runner is available for it, ${cannot}. In GitHub, check the repository's runner settings (Settings → Actions → Runners), then run the workflow again.`
+        : `GitLab didn't start the job for ${full}: no runner is available for it, ${cannot}. In GitLab, turn on instance runners or add your own in Settings → CI/CD → Runners, then run the pipeline again.`;
+  }
+}
+
+/** What the set-up card says when the pull request has waited without any CI
+ * observation: what the owner can check. */
+export function setUpCiNotRunWords(kind: RepoHostKind, host: string, full: string): string {
+  const where = hostName(host, kind);
+  return `CI hasn't run on ${full}'s pull request yet: check the repository's CI settings in ${where}, then run the ${kind === 'github' ? 'workflow' : 'pipeline'} again.`;
+}
+
 /** Why a host won't take a name GC's own rule allows; null when it will. */
 export function reservedNameProblem(name: string, kind: RepoHostKind): string | null {
   return kind === 'gitlab' && GITLAB_RESERVED_NAMES.has(name)

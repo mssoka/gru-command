@@ -1302,7 +1302,7 @@ describe('what reading the build costs', () => {
     }
     const plans = h.ledger.listPlansInPlanning();
     expect(plans).toHaveLength(20);
-    const calls = countCalls(h, ['planBuildStatesOf', 'planBuildCardsOf', 'listApprovedIntakeReviews', 'getIntakeReview', 'getPlanBlueprint', 'planBuildSource', 'pipelineEntryStatuses', 'jobsByIds', 'latestJobEventSeqs', 'listRounds']);
+    const calls = countCalls(h, ['planBuildStatesOf', 'planBuildCardsOf', 'planRepoCreationsOf', 'listApprovedIntakeReviews', 'getIntakeReview', 'getPlanBlueprint', 'planBuildSource', 'pipelineEntryStatuses', 'jobsByIds', 'latestJobEventSeqs', 'listRounds']);
     // A reader that has read nothing yet, as after a restart.
     const reader = createBuildStatusReader({ ledger: h.ledger, repoPath: h.repoPathOf });
     const first = reader.summaries(plans);
@@ -1310,11 +1310,11 @@ describe('what reading the build costs', () => {
     // The first read learns each plan's approvals and versions once.
     // Each version once, and again inside planBuildSource for its answers.
     const once = { listApprovedIntakeReviews: 20, getIntakeReview: 20, getPlanBlueprint: 40, planBuildSource: 20 };
-    expect(calls()).toEqual({ planBuildStatesOf: 1, planBuildCardsOf: 1, ...once, pipelineEntryStatuses: 1, jobsByIds: 1, latestJobEventSeqs: 1, listRounds: 3 });
+    expect(calls()).toEqual({ planBuildStatesOf: 1, planBuildCardsOf: 1, planRepoCreationsOf: 1, ...once, pipelineEntryStatuses: 1, jobsByIds: 1, latestJobEventSeqs: 1, listRounds: 3 });
     const again = reader.summaries(plans);
     expect(again).toEqual(first);
     // Every later read is one query per kind of record, whatever the size.
-    expect(calls()).toEqual({ planBuildStatesOf: 2, planBuildCardsOf: 2, ...once, pipelineEntryStatuses: 2, jobsByIds: 2, latestJobEventSeqs: 2, listRounds: 3 });
+    expect(calls()).toEqual({ planBuildStatesOf: 2, planBuildCardsOf: 2, planRepoCreationsOf: 2, ...once, pipelineEntryStatuses: 2, jobsByIds: 2, latestJobEventSeqs: 2, listRounds: 3 });
   }, 90_000); // twenty real approvals through intake take a few seconds
 });
 

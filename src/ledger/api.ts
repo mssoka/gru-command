@@ -15040,6 +15040,24 @@ export class LedgerApi {
     return row === undefined ? null : planRepoCreatedOf(JSON.parse(str(row.payload)) as unknown, str(row.ts));
   }
 
+  /** Each named plan's created repository, in one read: absent for a plan GC
+   * created none for. */
+  planRepoCreationsOf(ids: readonly string[]): ReadonlyMap<string, PlanRepoCreated> {
+    const wanted = new Set(ids);
+    const out = new Map<string, PlanRepoCreated>();
+    if (wanted.size === 0) return out;
+    const rows = this.db.prepare(
+      `SELECT e.ts, e.payload FROM events e JOIN (SELECT MAX(seq) AS seq FROM events WHERE kind = 'plan.repo-created'
+        GROUP BY json_extract(payload, '$.planId')) newest ON newest.seq = e.seq`,
+    ).all() as Row[];
+    for (const row of rows) {
+      const payload = JSON.parse(str(row.payload)) as unknown;
+      const created = planRepoCreatedOf(payload, str(row.ts));
+      if (wanted.has(created.planId)) out.set(created.planId, created);
+    }
+    return out;
+  }
+
   /** GC could not create a plan's repository: nothing was handed over. */
   recordPlanRepoFailed(input: Omit<PlanRepoFailed, 'failedAt' | 'stays'> & { readonly stays?: string | null }): PlanRepoFailed {
     return this.transaction(() => {

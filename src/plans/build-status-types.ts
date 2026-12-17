@@ -84,6 +84,10 @@ export interface HeistStatus {
    * it; version 2 changes it", "Merged as …", "Approved as …"; null
    * otherwise. So `planned` means only never handed over. */
   readonly changed: string | null;
+  /** The set-up heist's card note about CI, when there is one: the host's
+   * reason a job never started, what GC read of the repository's CI
+   * settings when it made it, or that CI has not run yet. Absent otherwise. */
+  readonly ciNote?: string | null;
 }
 
 /** A requirement (`R3`) or a step (its id): one state for its heists

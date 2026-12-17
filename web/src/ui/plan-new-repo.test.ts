@@ -222,10 +222,10 @@ describe('the repository GC creates, after the press', () => {
     const ci = 'GitHub Actions is off for mona/pantry-pal, so its CI can\'t run and the set-up heist can\'t pass: turn Actions on in mona/pantry-pal\'s Settings, under Actions → General.';
     const created = { approvalId: 'v3-1', name: 'pantry-pal', host: 'github.com', account: 'mona', url: 'u', createdAt: 't', ci };
     const r = rig();
-    const view = (state: 'queued' | 'merged'): PlanBuildJson => ({
+    const view = (state: 'queued' | 'merged', ciNote: string | null = null): PlanBuildJson => ({
       ...buildView({ ...fresh, created }), repo: 'pantry-pal',
       status: {
-        heists: KEYS.map((key) => ({ key, state: key === 'set-up' ? state : 'waiting', requirements: [], steps: [], words: 'w', waitingOn: [], reason: null, heldBy: null, jobId: null, prUrl: null, revision: 3, changed: null })),
+        heists: KEYS.map((key) => ({ key, state: key === 'set-up' ? state : 'waiting', requirements: [], steps: [], words: 'w', waitingOn: [], reason: null, heldBy: null, jobId: null, prUrl: null, revision: 3, changed: null, ...(key === 'set-up' && ciNote !== null ? { ciNote } : {}) })),
         requirements: [], steps: [], summary: { total: KEYS.length, merged: state === 'merged' ? 1 : 0, ready: 0, failed: 0, held: 0, started: true, unreadable: false }, lines: [],
       },
     });
@@ -234,6 +234,10 @@ describe('the repository GC creates, after the press', () => {
     expect(note.textContent).toBe(ci);
     expect(note.getAttribute('role')).toBe('note');
     expect(r.mount.querySelectorAll('.plan-waves__ci')).toHaveLength(1);
+    // A host's reason a job never started comes from the live status and wins over the note read at creation.
+    const reason = "GitHub didn't start the job for mona/pantry-pal: the account's payments failed or its spending limit needs raising, so the set-up heist's CI can't run. In GitHub, open Settings → Billing and plans and fix the payment or raise the spending limit, then run the workflow again.";
+    r.draw({ build: view('queued', reason) });
+    expect(r.$('.plan-waves__card[data-key="set-up"] .plan-waves__ci').textContent).toBe(reason);
     r.draw({ build: view('merged') });
     expect(r.mount.querySelector('.plan-waves__ci')).toBeNull();
   });

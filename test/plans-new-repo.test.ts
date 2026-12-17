@@ -17,7 +17,9 @@ import { LedgerDb } from '../src/ledger/db.js';
 import { PlanError } from '../src/ledger/plans.js';
 import { BuildHandoffError, createBuildHandoff, type BuildHandoff } from '../src/plans/build-handoff.js';
 import { addManagedRepo, managedRepoAddProblem, ManagedRepoWriteError } from '../src/config-managed-repos.js';
-import { createNewRepoService, defaultGitRunner, gitFailure, NEW_REPO_MARKER, NEW_REPO_STEPS, NewRepoError, reservedNameProblem, suggestRepoName, type NewRepoService, type NewRepoStep } from '../src/plans/new-repo.js';
+import { createBuildStatusReader } from '../src/plans/build-status-reader.js';
+import { createNewRepoService, defaultGitRunner, gitFailure, NEW_REPO_MARKER, NEW_REPO_STEPS, NewRepoError, reservedNameProblem, SET_UP_CI_SILENT_MS, setUpCiNotRunWords, setUpCiReason, setUpCiWords, suggestRepoName, type NewRepoService, type NewRepoStep } from '../src/plans/new-repo.js';
+import { GITLAB_MR_OBSERVED_EVENT } from '../src/review-inputs/ci-evidence.js';
 import { assertNoRealHost, defaultSite, fakeCodeHost, type FakeCodeHost, type FakeSite } from './helpers/fake-code-host.js';
 import { BLUEPRINT_SECTION_MAX_CHARS, BUILD_HEIST_GOAL_MAX_CHARS, BUILD_HEIST_VERIFY_MAX_CHARS, type BlueprintDocument } from '../src/plans/blueprint-doc.js';
 import {
@@ -777,9 +779,9 @@ describe('what GC makes on the host and on disk is its own', () => {
 
 const TOKEN = 'new-repo-test-token';
 
-async function approvalFixture(document: Record<string, unknown> = pantryPalNewRepoDocument()) {
+async function approvalFixture(document: Record<string, unknown> = pantryPalNewRepoDocument(), hosts?: Record<string, FakeSite>) {
   const registry = new ManagedRepoRegistry([]);
-  const box = sandbox(undefined, {}, registry);
+  const box = sandbox(hosts, {}, registry);
   const dataDir = join(box.root, 'data');
   const db = new LedgerDb(dataDir);
   const ledger = new LedgerApi(db.handle, { bus: new EventBus() });
@@ -1016,6 +1018,76 @@ describe('the owner\'s approval creates the repository, then hands the heists ov
     g.atStep.run = () => {};
     expect((await g.approve(['set-up'])).approval.repo).toBe('pantry-pal');
     expect(posts(g.box)).toBe(1);
+  });
+
+  it('turns the host\'s reason a CI job never started into plain words with what to do', () => {
+    const billing = 'The job was not started because recent account payments have failed or your spending limit needs to be increased.';
+    expect(setUpCiReason('github', [billing])).toBe('billing');
+    expect(setUpCiWords('github', 'github.com', 'mona/pantry-pal', 'billing')).toBe("GitHub didn't start the job for mona/pantry-pal: the account's payments failed or its spending limit needs raising, so the set-up heist's CI can't run. In GitHub, open Settings → Billing and plans and fix the payment or raise the spending limit, then run the workflow again.");
+    expect(setUpCiReason('gitlab', ['ci_quota_exceeded'])).toBe('minutes');
+    expect(setUpCiWords('gitlab', 'gitlab.com', 'mona/pantry-pal', 'minutes')).toContain('the account has used its CI/CD minutes for this month');
+    expect(setUpCiReason('gitlab', ['user_not_verified'])).toBe('identity');
+    expect(setUpCiWords('gitlab', 'gitlab.com', 'mona/pantry-pal', 'identity')).toContain('verify its identity (or add a payment method)');
+    expect(setUpCiReason('gitlab', ['no_matching_runner'])).toBe('no-runner');
+    expect(setUpCiWords('gitlab', 'gitlab.com', 'mona/pantry-pal', 'no-runner')).toContain('no runner is available for it');
+    expect(setUpCiWords('github', 'github.com', 'mona/pantry-pal', 'no-runner')).toContain('Settings → Actions → Runners');
+    expect(setUpCiReason('github', ['something else'])).toBeNull();
+    expect(setUpCiReason('github', [])).toBeNull();
+    expect(setUpCiNotRunWords('gitlab', 'gitlab.com', 'mona/pantry-pal')).toBe("CI hasn't run on mona/pantry-pal's pull request yet: check the repository's CI settings in GitLab, then run the pipeline again.");
+  });
+
+  it('puts on the set-up card the host\'s reason its CI job never started, or that CI has not run', async () => {
+    const readySetUp = async (hosts?: Record<string, FakeSite>, host = 'github.com') => {
+      const f = await approvalFixture(pantryPalNewRepoDocument(), hosts);
+      await f.approve(['set-up'], { name: 'pantry-pal', host });
+      const entry = f.ledger.listPipelineEntries().find((row) => row.title === 'Set up the repository')!;
+      f.db.handle.prepare('INSERT INTO jobs (id, repo, title, status, pr_url, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
+        .run('job-set-up', 'pantry-pal', 'Set up the repository', 'in-review', 'https://github.com/mona/pantry-pal/pull/1', '2026-12-16T12:00:00.000Z', '2026-12-16T12:00:00.000Z');
+      f.db.handle.prepare('UPDATE pipeline_entries SET state = ?, job_id = ? WHERE id = ?').run('admitted', 'job-set-up', entry.id);
+      const repoPath = (name: string): string | null => managedRepoPathByName(f.box.workspace, f.registry.names(), name);
+      const statusAt = (nowMs: number) => {
+        const reader = createBuildStatusReader({ ledger: f.ledger, repoPath, now: () => nowMs });
+        return reader.status(f.ledger.getPlanView(f.planId).plan)!;
+      };
+      return { ...f, repoPath, statusAt };
+    };
+    const at = Date.parse('2026-12-16T12:00:00.000Z');
+    const noteOf = (status: ReturnType<typeof readySetUp> extends Promise<infer T> ? T extends { statusAt: (ms: number) => infer S } ? S : never : never): string | undefined =>
+      status.heists.find((heist) => heist.key === 'set-up')?.ciNote ?? undefined;
+
+    // GitHub's check-run annotation: payments failed or spending limit.
+    const github = await readySetUp();
+    expect(noteOf(github.statusAt(at))).toBeUndefined();
+    github.ledger.appendCustomEvent({
+      kind: 'github.branch-state', jobId: 'job-set-up',
+      payload: {
+        repo: 'mona/pantry-pal', branch: 'gru/set-up', sha: 'a'.repeat(40), merged: false, pr_open: true, mergeable_state: 'clean',
+        pr_number: 1, pr_url: 'https://github.com/mona/pantry-pal/pull/1', merge_commit_sha: null,
+        ci: { sha: 'a'.repeat(40), status: 'failed', signature: 'test', failures: [{ name: 'test', conclusion: 'failure', url: null, annotation: 'The job was not started because recent account payments have failed or your spending limit needs to be increased.' }], checks: ['test'] },
+      },
+    });
+    expect(noteOf(github.statusAt(at))).toBe(setUpCiWords('github', 'github.com', 'mona/pantry-pal', 'billing'));
+
+    // GitLab's failure_reason from the failed pipeline's jobs.
+    const gitlab = await readySetUp({ 'gitlab.com': defaultSite('glab', 'mona') }, 'gitlab.com');
+    gitlab.ledger.appendCustomEvent({
+      kind: GITLAB_MR_OBSERVED_EVENT, jobId: 'job-set-up',
+      payload: {
+        host: 'gitlab.com', project: 'mona/pantry-pal', mr_iid: 1, state: 'opened', head_sha: 'a'.repeat(40),
+        head_pipeline: { id: 5, sha: 'a'.repeat(40), status: 'failed', source: 'merge_request_event', web_url: null, failure_reasons: ['user_not_verified'] },
+        merge_commit_sha: null, mergeable: 'clean',
+      },
+    });
+    expect(noteOf(gitlab.statusAt(at))).toBe(setUpCiWords('gitlab', 'gitlab.com', 'mona/pantry-pal', 'identity'));
+
+    // No CI observation at all: after a while the card says so; and the
+    // host's setting read when GC made the repository comes first.
+    const silent = await readySetUp();
+    expect(noteOf(silent.statusAt(at + SET_UP_CI_SILENT_MS - 1))).toBeUndefined();
+    expect(noteOf(silent.statusAt(at + SET_UP_CI_SILENT_MS))).toBe(setUpCiNotRunWords('github', 'github.com', 'mona/pantry-pal'));
+    const off = await readySetUp({ 'github.com': { ...defaultSite('gh', 'mona'), ci: 'off' } });
+    expect(noteOf(off.statusAt(at))).toContain('GitHub Actions is off for mona/pantry-pal');
+    for (const sand of [github, gitlab, silent, off]) assertNoRealHost(sand.box.host);
   });
 
   it('a closed page changes nothing: the creation goes on, and the owner finds the result on return', async () => {

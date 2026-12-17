@@ -1,10 +1,12 @@
 import { ownerReadyRow, readBranchEvidence, readOwnerEvidence } from '../board/owner-actions.js';
+import { isGitHubRemote, isGitLabRemote } from '../dispatch/review-path.js';
 import { GITLAB_EVIDENCE_MAX_AGE_MS } from '../dispatch/gitlab-poll.js';
+import { GITLAB_MR_OBSERVED_EVENT, GITLAB_MR_READ_FAILED_EVENT, readGitLabMrObservation } from '../review-inputs/ci-evidence.js';
 import type { BusEvent, EventBus } from '../events/bus.js';
 import type { IntakeReviewRecord } from '../intake/types.js';
 import type { JobSummary, LedgerApi } from '../ledger/api.js';
 import type { PipelineEntryStatus } from '../ledger/pipeline.js';
-import type { PlanBuildState, PlanHandOver, PlanRecord } from '../ledger/plans.js';
+import type { PlanBuildState, PlanHandOver, PlanRecord, PlanRepoCreated } from '../ledger/plans.js';
 import { loadBundledWorkflowRuntime } from '../workflows/runtime.js';
 import type { BlueprintDocument, BuildPlan } from './blueprint-doc.js';
 import { approvalLimits } from './build-handoff.js';
@@ -12,7 +14,8 @@ import { buildHolds, type BuildCardRef, type BuildHold } from './build-plan.js';
 import { buildFactsOf, canApprove, type BuildViewFacts } from './build-rules.js';
 import { buildStatus, UNREADABLE_STATUS, UNMANAGED_REMEDY, type HandedOverHeist, type HoldActor, type JobReview } from './build-status.js';
 import type { BuildLimit, BuildStatus, BuildSummary } from './build-status-types.js';
-import { BLUEPRINT_FILE_HEIST, planEntryIdentity, planIntakeId, planVersionIdentities, type PlanBuildSource } from './build-slice.js';
+import { BLUEPRINT_FILE_HEIST, planEntryIdentity, planIntakeId, planVersionIdentities, setUpHeistKey, type PlanBuildSource } from './build-slice.js';
+import { SET_UP_CI_SILENT_MS, setUpCiNotRunWords, setUpCiReason, setUpCiWords } from './new-repo.js';
 
 /**
  * Reads the records a plan's build status is computed from
@@ -56,7 +59,7 @@ import { BLUEPRINT_FILE_HEIST, planEntryIdentity, planIntakeId, planVersionIdent
 export type BuildStatusLedger = Pick<LedgerApi,
   | 'planBuildStatesOf' | 'planBuildCardsOf' | 'listApprovedIntakeReviews' | 'listPlanBuildApprovals' | 'getPlanBlueprint' | 'planBuildSource'
   | 'pipelineEntryStatuses' | 'jobsByIds' | 'latestJobEventSeqs' | 'latestEventByPayloadField'
-  | 'listRounds' | 'latestRoundEvent' | 'workRevisionState' | 'latestJobEvent' | 'listPlans'>;
+  | 'listRounds' | 'latestRoundEvent' | 'workRevisionState' | 'latestJobEvent' | 'listPlans' | 'planRepoCreationsOf'>;
 
 /** A plan as the reader needs it. */
 export type BuildStatusPlan = Pick<PlanRecord, 'id' | 'name' | 'repo' | 'blueprintRevision'>;
@@ -475,6 +478,60 @@ export function createBuildStatusReader(options: BuildStatusReaderOptions): Buil
     return { answers, expiry };
   }
 
+  /** The set-up heist's card note about CI for a plan GC created a repository
+   * for: the host's reason a job never started, what GC read of the
+   * repository's CI settings when it made it, or that CI has not run yet
+   * after a while. Null without one. */
+  function setUpCiOf(
+    created: PlanRepoCreated | undefined,
+    document: BlueprintDocument | null,
+    heists: readonly HandedOverHeist[],
+    entries: ReadonlyMap<string, PipelineEntryStatus>,
+    jobs: ReadonlyMap<string, JobSummary>,
+  ): { readonly key: string; readonly ciNote: string | null } | null {
+    if (created === undefined || document?.build == null) return null;
+    const key = setUpHeistKey({ setUp: true, document });
+    if (key === null) return null;
+    const heist = [...heists].reverse().find((item) => item.key === key);
+    const entry = heist === undefined || heist.entryId === null ? undefined : entries.get(heist.entryId);
+    const job = entry === undefined || entry.jobId === null ? undefined : jobs.get(entry.jobId);
+    const kind = isGitHubRemote(created.host) ? 'github' : isGitLabRemote(created.host) ? 'gitlab' : null;
+    const full = `${created.account}/${created.name}`;
+    let observed = false;
+    const evidence: string[] = [];
+    if (kind !== null && job !== undefined && job.prUrl !== null) {
+      if (kind === 'github') {
+        const ci = readBranchEvidence(ledger, job.id)?.state.ci ?? null;
+        if (ci !== null) {
+          observed = true;
+          if (ci.status === 'failed') {
+            for (const failure of ci.failures) if (failure.annotation !== undefined && failure.annotation !== null && failure.annotation !== '') evidence.push(failure.annotation);
+          }
+        }
+      } else {
+        const observedEvent = ledger.latestJobEvent(job.id, GITLAB_MR_OBSERVED_EVENT);
+        const failedEvent = ledger.latestJobEvent(job.id, GITLAB_MR_READ_FAILED_EVENT);
+        const latest = observedEvent === null ? failedEvent : failedEvent === null || observedEvent.seq > failedEvent.seq ? observedEvent : failedEvent;
+        if (latest !== null && latest.kind === GITLAB_MR_OBSERVED_EVENT) {
+          const pipeline = readGitLabMrObservation(latest.payload)?.headPipeline ?? null;
+          if (pipeline !== null) {
+            observed = true;
+            if (pipeline.failureReason !== undefined && pipeline.failureReason !== null) evidence.push(pipeline.failureReason);
+            if (pipeline.failureReasons !== undefined) evidence.push(...pipeline.failureReasons);
+          }
+        }
+      }
+    }
+    const reason = kind === null ? null : setUpCiReason(kind, evidence);
+    if (kind !== null && reason !== null) return { key, ciNote: setUpCiWords(kind, created.host, full, reason) };
+    if (created.ci !== null) return { key, ciNote: created.ci };
+    if (kind !== null && job !== undefined && job.prUrl !== null && !observed && (job.status === 'in-review' || job.status === 'delivered')) {
+      const updated = Date.parse(job.updatedAt);
+      if (Number.isFinite(updated) && now() - updated >= SET_UP_CI_SILENT_MS) return { key, ciNote: setUpCiNotRunWords(kind, created.host, full) };
+    }
+    return { key, ciNote: null };
+  }
+
   /** Who placed each held entry's hold, kept while its reason stands. */
   function holds(entries: ReadonlyMap<string, { readonly holdReason: string | null }>): ReadonlyMap<string, HoldActor> {
     const out = new Map<string, HoldActor>();
@@ -496,6 +553,7 @@ export function createBuildStatusReader(options: BuildStatusReaderOptions): Buil
    * can't read is told so, logged with its name, and leaves the others be. */
   function read(plans: readonly BuildStatusPlan[]): ReadonlyMap<string, PlanRead> {
     const states = ledger.planBuildStatesOf(plans.map((plan) => plan.id));
+    const creations = plans.length === 0 ? new Map<string, PlanRepoCreated>() : ledger.planRepoCreationsOf(plans.map((plan) => plan.id));
     const cardsByPlan: ReadonlyMap<string, readonly BuildCardRef[]> = plans.length === 0 ? new Map() : ledger.planBuildCardsOf(plans.map((plan) => plan.id));
     const handed = new Map<string, readonly HandedOverHeist[] | Error>();
     for (const plan of plans) {
@@ -526,9 +584,10 @@ export function createBuildStatusReader(options: BuildStatusReaderOptions): Buil
         const cards = cardsByPlan.get(plan.id) ?? [];
         const newest = version(plan, answersOf(cards));
         const approvable = approvableOf(plan, states.get(plan.id) ?? null, newest, cards, entries, jobs);
+        const setUp = setUpCiOf(creations.get(plan.id), newest.document, heists, entries, jobs);
         const status = buildStatus({
           revision: newest.revision, document: newest.document, identities: newest.identities, handedOver: heists,
-          entries, jobs, holds: held, review: review.answers, approvable,
+          entries, jobs, holds: held, review: review.answers, approvable, ...(setUp === null ? {} : { setUp }),
         });
         let expires = Number.POSITIVE_INFINITY;
         for (const heist of status?.heists ?? []) if (heist.jobId !== null) expires = Math.min(expires, review.expiry.get(heist.jobId) ?? Number.POSITIVE_INFINITY);
