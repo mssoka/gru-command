@@ -39,6 +39,18 @@ export interface NotificationDecisionOption {
   readonly consequence: string;
 }
 
+/** Maximum length of the plain label naming a decision link (#691). */
+export const OWNER_DECISION_LINK_LABEL_MAX = 120;
+
+/** An optional provider page on a question card (#691): an https-only URL
+ * (no credentials, no alternate port — the same rule as ownerPrs) plus a
+ * short plain label that names it to the owner. Opening it only opens the
+ * provider page; a link click is never a merge and records nothing. */
+export interface NotificationDecisionLink {
+  readonly url: string;
+  readonly label: string;
+}
+
 export interface NotificationDecision {
   /** The precise question the owner is answering (one line). */
   readonly question: string;
@@ -56,6 +68,10 @@ export interface NotificationDecision {
    * written by an older build have none. It is stated by the producer and
    * never inferred from the recommendation's prose. */
   readonly recommendedOption?: string;
+  /** Optional https-only provider link on a question card (#691), shown as
+   * the same OPEN PR ↗ action the ready row uses. Absent on decisions that
+   * need no external page and on rows written by an older build. */
+  readonly link?: NotificationDecisionLink;
   /** What happens if the owner does nothing (issue #570). Required by the
    * write boundary — there is no automatic default, so a producer states the
    * real consequence (OWNER_NOTHING_DEFAULT when nothing changes) — and
@@ -193,6 +209,42 @@ export function parseDecisionOptions(value: unknown): readonly NotificationDecis
   return options;
 }
 
+/** The URL rule shared by owner projection links: https only, no
+ * credentials and no alternate port (the browser's isHttpsUrlOrNull). */
+export function isSafeOwnerLinkUrl(url: string): boolean {
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === 'https:' && parsed.username === '' && parsed.password === '' && parsed.port === '';
+  } catch {
+    return false;
+  }
+}
+
+function parseDecisionLink(value: unknown): NotificationDecisionLink | null {
+  if (value === undefined || value === null) return null;
+  if (typeof value !== 'object' || Array.isArray(value)) {
+    throw new Error('decision.link must be an object with url and label');
+  }
+  const raw = value as Record<string, unknown>;
+  const urlRaw = raw['url'];
+  if (typeof urlRaw !== 'string') throw new Error('decision.link.url must be a string');
+  const url = urlRaw.trim();
+  if (url === '') throw new Error('decision.link.url must not be blank');
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    throw new Error(`decision.link.url "${url}" must be an absolute https URL`);
+  }
+  if (!isSafeOwnerLinkUrl(url)) {
+    throw new Error(
+      `decision.link.url "${url}" must be https with no credentials and no alternate port (got ${parsed.protocol})`,
+    );
+  }
+  const label = boundedString(raw['label'], 'decision.link.label', OWNER_DECISION_LINK_LABEL_MAX);
+  return { url, label };
+}
+
 export function parseNotificationDecision(value: unknown): NotificationDecision {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) {
     throw new Error('decision must be an object');
@@ -238,6 +290,7 @@ export function parseNotificationDecision(value: unknown): NotificationDecision 
       throw new Error('decision.recommendedOption needs decision.recommendation: a marked choice states its reason');
     }
   }
+  const link = parseDecisionLink(raw['link']);
   return {
     question,
     context,
@@ -248,6 +301,7 @@ export function parseNotificationDecision(value: unknown): NotificationDecision 
     whyNotDelegable,
     options,
     discussion,
+    ...(link !== null ? { link } : {}),
   };
 }
 
@@ -257,9 +311,26 @@ export function parseNotificationDecision(value: unknown): NotificationDecision 
 export function parseStoredNotificationDecision(json: string | null): NotificationDecision | null {
   if (json === null || json.trim() === '') return null;
   try {
-    return parseNotificationDecision(withoutDanglingMark(JSON.parse(json)));
+    return parseNotificationDecision(withoutDanglingLink(withoutDanglingMark(JSON.parse(json))));
   } catch {
     return null;
+  }
+}
+
+/** Read side only, like the dangling mark: a stored link the boundary
+ * would refuse renders no link rather than costing the owner the whole
+ * question. The write boundary still refuses such a link loudly. */
+function withoutDanglingLink(raw: unknown): unknown {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return raw;
+  const record = raw as Record<string, unknown>;
+  if (record['link'] === undefined || record['link'] === null) return raw;
+  try {
+    parseDecisionLink(record['link']);
+    return raw;
+  } catch {
+    const { link: _refusedLink, ...rest } = record;
+    void _refusedLink;
+    return rest;
   }
 }
 

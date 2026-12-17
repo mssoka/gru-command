@@ -661,6 +661,60 @@ describe('board server — HTTP API', () => {
     ]);
   });
 
+  it('needs-owner carries an optional https decision link with a plain label, refuses unsafe ones and projects it in the board snapshot', async () => {
+    const { api, port } = harness;
+    const path = '/api/notifications/needs-owner';
+    const decision = {
+      ...ownerMergeDecision(),
+      link: { url: 'https://github.com/example/demo/pull/163', label: 'Open the staging promotion pull request' },
+    };
+    const count = () => api.listNotifications({ limit: 500 }).filter((n) => n.kind === 'gru.owner-escalation').length;
+    const before = count();
+    for (const link of [
+      { url: 'http://github.com/example/demo/pull/163', label: 'Open the pull request' },
+      { url: 'https://user:pass@github.com/example/demo/pull/163', label: 'Open the pull request' },
+      { url: 'https://github.com:8443/example/demo/pull/163', label: 'Open the pull request' },
+      { url: 'https://github.com/example/demo/pull/163', label: '' },
+      { url: 'https://github.com/example/demo/pull/163', label: 'Open\nPR' },
+      { url: 'https://github.com/example/demo/pull/163', label: 'Open the breaker page' },
+      { url: 'https://github.com/example/demo/pull/163', label: 'x'.repeat(121) },
+    ]) {
+      expect(
+        await postJson(port, path, 'board-test-token', { title: 'Owner call', detail: 'evidence', decision: { ...decision, link } }),
+        JSON.stringify(link),
+      ).toMatchObject({ status: 400, body: { error: 'bad_request' } });
+    }
+    expect(count()).toBe(before);
+    const created = await postJson(port, path, 'board-test-token', { title: 'Owner call', detail: 'evidence', decision });
+    expect(created).toMatchObject({ status: 201, body: { decision: { link: decision.link } } });
+    const id = (created.body as { id: string }).id;
+    const board = (await getJson(port, '/api/board', 'board-test-token')).body as {
+      notifications: { id: string; decision?: { link?: unknown } | null }[];
+    };
+    expect(board.notifications.find((entry) => entry.id === id)?.decision?.link).toEqual(decision.link);
+    // The browser echoes the displayed link with its choice; the answered
+    // row keeps the link and stays open for follow-through.
+    const decided = await postJson(port, `/api/notifications/${id}/decision`, 'board-test-token', {
+      optionId: 'approve', by: 'web', expectedDecision: decision,
+    });
+    expect(decided).toMatchObject({
+      status: 200,
+      body: { decidedOption: 'approve', resolvedAt: null, decision: { link: decision.link } },
+    });
+    const keyed = await postJson(port, path, 'board-test-token', {
+      title: 'Keyed merge call', detail: 'evidence', decision, idempotencyKey: 'link-691',
+    });
+    expect(keyed.status).toBe(201);
+    expect(
+      await postJson(port, path, 'board-test-token', {
+        title: 'Keyed merge call',
+        detail: 'evidence',
+        decision: { ...decision, link: { ...decision.link, label: 'Open another page' } },
+        idempotencyKey: 'link-691',
+      }),
+    ).toMatchObject({ status: 409, body: { error: 'idempotency_conflict' } });
+  });
+
   it('withdraws an undecided Gru escalation through the authenticated route, and refuses the amended cases by type', async () => {
     const withdrawalLogs: { readonly level: LogLevel; readonly msg: string; readonly fields?: Record<string, unknown> }[] = [];
     const isolated = await boot('withdraw-token', { log: (level, msg, fields) => { withdrawalLogs.push({ level, msg, fields }); } });

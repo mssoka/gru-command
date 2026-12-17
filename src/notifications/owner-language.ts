@@ -272,6 +272,7 @@ export function assertOwnerDecisionLanguage(decision: NotificationDecision): voi
   assertOwnerFacingText('decision.whyNotDelegable', decision.whyNotDelegable);
   assertIfNothing(decision.ifNothing);
   assertOwnerFacingText('decision.ifNothing', decision.ifNothing ?? '');
+  if (decision.link !== undefined) assertOwnerFacingText('decision.link.label', decision.link.label);
   assertOwnerOptionsLanguage(decision.options);
 }
 

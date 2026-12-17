@@ -217,6 +217,74 @@ describe('typed decision validation', () => {
     expect(parseStoredNotificationDecision('{not json')).toBeNull();
     expect(parseStoredNotificationDecision('{"question":"x"}')).toBeNull();
   });
+
+  it('a decision link is optional, https-only, bounded and round-trips through storage', () => {
+    const plain = parseNotificationDecision(decision());
+    expect('link' in plain).toBe(false);
+    expect(parseNotificationDecision({ ...decision(), link: null })).toEqual(plain);
+    expect(parseNotificationDecision({ ...decision(), link: undefined })).toEqual(plain);
+    const linked = parseNotificationDecision({
+      ...decision(),
+      link: { url: 'https://github.com/example/demo/pull/7', label: '  Open the payment pull request  ' },
+    });
+    expect(linked.link).toEqual({ url: 'https://github.com/example/demo/pull/7', label: 'Open the payment pull request' });
+    expect(parseStoredNotificationDecision(serializeNotificationDecision(linked))).toEqual(linked);
+    expect(serializeNotificationDecision(linked)).not.toBe(serializeNotificationDecision(plain));
+    // A stored link the boundary would refuse is dropped on read, never
+    // costing the owner the question itself.
+    expect(
+      parseStoredNotificationDecision(
+        JSON.stringify({ ...decision(), link: { url: 'http://example.test/pr/7', label: 'Open it' } }),
+      ),
+    ).toEqual(plain);
+  });
+
+  it('a decision link refuses unsafe URLs, blank or malformed labels and malformed shapes', () => {
+    const withLink = (link: unknown): NotificationDecision =>
+      parseNotificationDecision({ ...decision(), link });
+    for (const url of [
+      '',
+      '   ',
+      'not a url',
+      'http://github.com/example/demo/pull/7',
+      'ftp://example.test/pr/7',
+      'javascript:alert(1)',
+      'https://user:pass@example.test/pr/7',
+      'https://user@example.test/pr/7',
+      'https://example.test:8443/pr/7',
+    ]) {
+      expect(() => withLink({ url, label: 'Open the pull request' }), url).toThrow(/decision\.link\.url/u);
+    }
+    for (const link of [7, 'https://example.test/pr/7', []]) {
+      expect(() => withLink(link), JSON.stringify(link)).toThrow(/decision\.link must be an object/);
+    }
+    for (const link of [{ url: 'https://example.test/pr/7' }, { label: 'Open it' }, { url: 7, label: 'Open it' }]) {
+      expect(() => withLink(link), JSON.stringify(link)).toThrow(/decision\.link/u);
+    }
+    for (const label of ['', '   ', 'Open\nPR', 'Open\u0007PR', 'x'.repeat(121), 7]) {
+      expect(() => withLink({ url: 'https://example.test/pr/7', label }), JSON.stringify(label)).toThrow(
+        /decision\.link\.label/u,
+      );
+    }
+  });
+
+  it('a decision link label is owner-facing text: the write boundary refuses internal vocabulary and stores nothing', () => {
+    const rig = boot();
+    expect(() =>
+      rig.center.post({
+        kind: 'gru.owner-escalation',
+        routing: 'needs-owner',
+        severity: 'error',
+        title: 'Approve the external merge?',
+        detail: 'evidence',
+        decision: decision({
+          reservedClass: 'merge',
+          link: { url: 'https://github.com/example/demo/pull/7', label: 'Open the breaker page' },
+        }),
+      }),
+    ).toThrow(/internal vocabulary/u);
+    expect(rig.api.listNotifications({ limit: 10 })).toHaveLength(0);
+  });
 });
 
 describe('write-boundary decision validation (center, not just the helper)', () => {
