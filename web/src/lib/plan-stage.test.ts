@@ -1,9 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { planIdFromPath } from '../ui/plan-room.js';
-import type { BuildSummary } from '../../../src/plans/build-status-types.js';
 import {
-  buildReadyWords,
   deckAsked,
   planDisplayName,
   planNameInText,
@@ -71,31 +69,6 @@ describe('plan stage', () => {
     }
   });
 
-  it('counts the build once heists are handed over, and says the owner may approve it before (#693 phase 3)', () => {
-    const table = (facts: { shape: 'drafting' | 'agreed' | null; openQuestions: number; build: BuildSummary | null }): string =>
-      planStepTable({ planning: true, blueprintRevision: 3, ...facts }).map((step) => `${step.label}:${step.state}:${step.tone}:${step.word}`).at(-1)!;
-    const summary = (more: Partial<BuildSummary>): BuildSummary => ({ total: 8, merged: 0, ready: 0, failed: 0, held: 0, started: true, unreadable: false, ...more });
-    expect(table({ shape: 'agreed', openQuestions: 0, build: summary({ merged: 2 }) })).toBe('Build plan:now:work:2 of 8 merged');
-    expect(table({ shape: 'agreed', openQuestions: 0, build: summary({ merged: 8 }) })).toBe('Build plan:done:done:all 8 merged');
-    // Margo drafts a change, or a card waits: the build goes on beside it.
-    expect(table({ shape: 'drafting', openQuestions: 0, build: summary({ merged: 2 }) })).toBe('Build plan:going:work:2 of 8 merged');
-    expect(table({ shape: 'agreed', openQuestions: 1, build: summary({ merged: 2 }) })).toBe('Build plan:going:work:2 of 8 merged');
-    // Before any approval: ready for the owner once no card waits.
-    expect(table({ shape: 'agreed', openQuestions: 0, build: summary({ started: false }) })).toBe('Build plan:now:work:ready for you');
-    expect(table({ shape: 'agreed', openQuestions: 1, build: summary({ started: false }) })).toBe('Build plan:next:dash:next up');
-    expect(table({ shape: 'agreed', openQuestions: 1, build: null })).toBe('Build plan:next:dash:next up');
-    expect(table({ shape: 'agreed', openQuestions: 0, build: null })).toBe('Build plan:now:work:next up');
-    expect(table({ shape: 'drafting', openQuestions: 0, build: summary({ started: false }) })).toBe('Build plan:next:dash:not yet');
-    // A build GC can't read says so, wherever the plan stands.
-    const unreadable = summary({ total: 0, started: false, unreadable: true });
-    expect(table({ shape: 'agreed', openQuestions: 0, build: unreadable })).toBe('Build plan:now:dash:GC can\'t tell how it stands');
-    expect(table({ shape: 'agreed', openQuestions: 1, build: unreadable })).toBe('Build plan:going:dash:GC can\'t tell how it stands');
-    expect(buildReadyWords(unreadable)).toBeNull();
-    expect(buildReadyWords(summary({ ready: 1 }))).toBe('1 ready for you to merge');
-    expect(buildReadyWords(summary({ ready: 3 }))).toBe('3 ready for you to merge');
-    expect([buildReadyWords(summary({})), buildReadyWords(null), buildReadyWords(undefined)]).toEqual([null, null, null]);
-  });
-
   it('holds an archived plan where it was left: nothing current, nothing yellow, its open cards quiet', () => {
     const archived = (facts: { shape: 'drafting' | 'agreed' | null; openQuestions: number; blueprintRevision: number }): string[] =>
       planStepTable({ ...facts, planning: false }).map((step) => `${step.label}:${step.state}:${step.tone}:${step.word}`);
@@ -128,6 +101,22 @@ describe('plan stage', () => {
       const steps = planStepTable({ ...facts, planning: false });
       expect(steps.filter((step) => step.state === 'now' || step.state === 'going' || step.tone === 'work' || step.tone === 'alert')).toEqual([]);
     }
+  });
+
+  it('says ready for you only when approvable says there is something to approve, and otherwise counts what merged', () => {
+    const table = (build: Record<string, unknown> | undefined): string => {
+      const step = planStepTable({ planning: true, shape: 'agreed', openQuestions: 0, blueprintRevision: 3, build } as never).find((item) => item.id === 'build')!;
+      return `${step.state}:${step.tone}:${step.word}`;
+    };
+    const done = { total: 5, merged: 1, ready: 0, failed: 0, held: 0, started: true, unreadable: false };
+    expect(table({ ...done, started: false, merged: 0, approvable: true })).toBe('now:work:ready for you');
+    expect(table({ ...done, started: false, merged: 0, approvable: false })).toBe('now:work:next up');
+    expect(table({ ...done, started: false, merged: 0 })).toBe('now:work:next up');
+    // One answer: while the build goes, a new or changed heist to approve
+    // says ready too; nothing to approve counts what merged.
+    expect(table({ ...done, approvable: true })).toBe('now:work:ready for you');
+    expect(table({ ...done, approvable: false })).toBe('now:work:1 of 5 merged');
+    expect(table({ ...done, approvable: false, merged: 5 })).toBe('done:done:all 5 merged');
   });
 
   it('loads none of the board protocol at run time, so the Plan room page does not download the snapshot validator', () => {

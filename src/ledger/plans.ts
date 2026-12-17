@@ -3,6 +3,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { hasRefusedReasonChars, hasVisibleCharacters, invisibleCharacterIn, SOFT_HYPHEN } from '../notifications/owner-language.js';
 import {
   BLUEPRINT_DOCUMENT_MAX_CHARS,
+  BLUEPRINT_QUOTE_MAX_CHARS,
   BLUEPRINT_FORMAT_DOCUMENT,
   BLUEPRINT_FORMAT_MARKDOWN,
   BLUEPRINT_SHAPES,
@@ -19,9 +20,43 @@ import {
   type PlanMark,
   type PlanMarkKind,
   type PlanMessageAbout,
+  type PlanPartAbout,
 } from '../plans/blueprint-doc.js';
+import {
+  PLAN_NOTE_CLOSINGS,
+  PLAN_NOTE_EVENT_KINDS,
+  PLAN_NOTE_ID,
+  PLAN_NOTE_PARTS,
+  PLAN_NOTE_REPLY_MAX_CHARS,
+  PLAN_NOTE_TEXT_MAX_CHARS,
+  type PlanNote,
+  type PlanNoteClosingKind,
+  type PlanNoteEvent,
+  type PlanNotePart,
+} from '../plans/notes.js';
+import {
+  PICTURE_REF,
+  PICTURES_PER_FIGURE_MAX,
+  PLAN_PICTURE_ADDED,
+  PLAN_PICTURE_EVENT_KINDS,
+  type PlanPicture,
+  type PlanPictureEvent,
+} from '../plans/pictures.js';
+import { PICTURE_DESCRIPTION_MAX_CHARS, PICTURE_TITLE_MAX_CHARS } from '../plans/drawing.js';
 
-export type { BlueprintRevisionInfo, PlanMark, PlanMarkKind, PlanMessageAbout } from '../plans/blueprint-doc.js';
+export type { BlueprintRevisionInfo, PlanMark, PlanMarkKind, PlanMessageAbout, PlanPartAbout } from '../plans/blueprint-doc.js';
+export type { PlanNote } from '../plans/notes.js';
+import { PLAN_HELPER_EVENT_KINDS, type PlanHelperEvent, type PlanHelperRun } from '../plans/challenge.js';
+export type { PlanHelperRun } from '../plans/challenge.js';
+import {
+  PLAN_RESEARCH_EVENT_KINDS,
+  RESEARCH_QUESTION_MAX_CHARS,
+  researchQuestionProblem,
+  type PlanResearchEvent,
+  type PlanResearchRun,
+  type ResearchAbout,
+} from '../plans/research.js';
+export type { PlanResearchRun } from '../plans/research.js';
 
 /**
  * Plan room (#693) — durable vocabulary and persistence for planning a
@@ -104,7 +139,33 @@ export type PlanErrorCode =
   | 'blueprint_changed'
   | 'blueprint_agreed'
   | 'card_in_blueprint'
-  | 'conflict_card';
+  | 'conflict_card'
+  | 'build_approved_since'
+  | 'note_not_found'
+  | 'note_sent'
+  | 'note_closed'
+  | 'note_not_closed'
+  | 'note_unchanged'
+  | 'note_from_challenge'
+  | 'notes_full'
+  | 'no_notes'
+  | 'helper_busy'
+  | 'helper_not_found'
+  | 'helper_ended'
+  | 'finding_not_found'
+  | 'finding_sorted'
+  | 'finding_part_gone'
+  | 'research_not_found'
+  | 'research_sorted'
+  | 'research_part_gone'
+  | 'research_busy'
+  | 'note_from_research'
+  | 'picture_invalid'
+  | 'picture_not_found'
+  | 'pictures_full'
+  | 'picture_too_large'
+  | 'picture_unsupported'
+  | 'picture_gone';
 
 const PLAN_ERROR_STATUS: Readonly<Record<PlanErrorCode, number>> = {
   plan_invalid: 400,
@@ -122,6 +183,32 @@ const PLAN_ERROR_STATUS: Readonly<Record<PlanErrorCode, number>> = {
   blueprint_agreed: 409,
   card_in_blueprint: 409,
   conflict_card: 409,
+  build_approved_since: 409,
+  note_not_found: 404,
+  note_sent: 409,
+  note_closed: 409,
+  note_not_closed: 409,
+  note_unchanged: 409,
+  note_from_challenge: 409,
+  notes_full: 409,
+  no_notes: 409,
+  helper_busy: 409,
+  helper_not_found: 404,
+  helper_ended: 409,
+  finding_not_found: 404,
+  finding_sorted: 409,
+  finding_part_gone: 409,
+  research_not_found: 404,
+  research_sorted: 409,
+  research_part_gone: 409,
+  research_busy: 409,
+  note_from_research: 409,
+  picture_invalid: 400,
+  picture_not_found: 404,
+  pictures_full: 409,
+  picture_too_large: 413,
+  picture_unsupported: 415,
+  picture_gone: 410,
 };
 
 /** A refused plan write. `code` is the stable machine name a caller branches
@@ -178,7 +265,32 @@ export interface PlanBuildApproval {
   readonly blueprintFile: boolean;
   /** The managed repository the heists are built in. */
   readonly repo: string;
+  /** The approval of this plan it follows, or null for the first. */
+  readonly after: string | null;
   readonly approvedAt: string;
+}
+
+/** A heist's hand-over as the plan keeps it (#693): what the build view and
+ * the next approval read, never the briefing, which intake's record of the
+ * approval keeps under the intake id `<planId>.<approvalId>`. */
+export interface PlanHandOver {
+  readonly key: string;
+  readonly title: string;
+  readonly entryId: string;
+  /** `planEntryIdentity` of its briefing: the heist and its slice of the plan. */
+  readonly identity: string;
+  /** The entries it waits on. */
+  readonly prerequisites: readonly string[];
+  /** True when this hand-over takes out the dropped heist's work. */
+  readonly takeOut?: boolean;
+  readonly approvalId: string;
+}
+
+/** A plan's build as its newest approval left it: by heist, oldest first,
+ * the newest hand-over and the newest that had started before it. */
+export interface PlanBuildState {
+  readonly approval: PlanBuildApproval;
+  readonly handOvers: readonly PlanHandOver[];
 }
 
 /** A stored approval event, read back: every field checked, since the build
@@ -199,10 +311,33 @@ export function planBuildApprovalOf(payload: unknown, ts: string): PlanBuildAppr
   if (typeof revision !== 'number' || !Number.isSafeInteger(revision) || typeof raw['blueprintFile'] !== 'boolean') {
     throw new Error('a plan.build-approved event is malformed');
   }
+  const after = raw['after'];
+  if (after !== null && (typeof after !== 'string' || after === '')) throw new Error('a plan.build-approved event has no after');
   return {
     approvalId: text('approvalId'), planId: text('planId'), revision, sha256: text('sha256'),
-    selected: keys('selected'), moved: keys('moved'), cancelled: keys('cancelled'), blueprintFile: raw['blueprintFile'], repo: text('repo'), approvedAt: ts,
+    selected: keys('selected'), moved: keys('moved'), cancelled: keys('cancelled'), blueprintFile: raw['blueprintFile'], repo: text('repo'), after, approvedAt: ts,
   };
+}
+
+/** The hand-overs a plan.build-approved event keeps; a malformed one fails
+ * loud, never reads as nothing handed over. */
+export function planHandOversOf(payload: unknown): readonly PlanHandOver[] {
+  const raw = (typeof payload === 'object' && payload !== null && !Array.isArray(payload) ? payload : {}) as Record<string, unknown>;
+  const list = raw['handOvers'];
+  if (!Array.isArray(list)) throw new Error('a plan.build-approved event has no handOvers list');
+  return list.map((item: unknown): PlanHandOver => {
+    const entry = (typeof item === 'object' && item !== null && !Array.isArray(item) ? item : {}) as Record<string, unknown>;
+    const text = (key: string): string => {
+      const value = entry[key];
+      if (typeof value !== 'string' || value === '') throw new Error(`a plan.build-approved hand-over has no ${key}`);
+      return value;
+    };
+    const prerequisites = entry['prerequisites'];
+    if (!Array.isArray(prerequisites) || prerequisites.some((id) => typeof id !== 'string')) throw new Error('a plan.build-approved hand-over has no prerequisites list');
+    const takeOut = entry['takeOut'];
+    if (takeOut !== undefined && typeof takeOut !== 'boolean') throw new Error('a plan.build-approved hand-over has a malformed takeOut');
+    return { key: text('key'), title: text('title'), entryId: text('entryId'), identity: text('identity'), prerequisites: prerequisites as string[], ...(takeOut === true ? { takeOut: true } : {}), approvalId: text('approvalId') };
+  });
 }
 
 export interface PlanSummary extends PlanRecord {
@@ -225,6 +360,9 @@ export interface PlanCardOption {
   readonly label: string;
   /** What choosing it means for the owner. */
   readonly consequence: string;
+  /** Pictures that show it, pinned (`home@2`): one, or two to six as a
+   * flip-through (src/plans/pictures.ts). Left out when there are none. */
+  readonly pictures?: readonly string[];
 }
 
 export interface PlanCard {
@@ -245,6 +383,8 @@ export interface PlanCard {
    * A card's JSON is read back as stored, so a field later phases add (the
    * `pictures` of phase 5) needs no change here. */
   readonly conflict?: PlanConflictFacts;
+  /** Pictures for the whole card, pinned; left out when there are none. */
+  readonly pictures?: readonly string[];
 }
 
 /** What a conflict card stands on. GC writes all but the planner's two. */
@@ -354,6 +494,27 @@ export interface PlanView {
   /** What the owner marked and still stands: starred ideas, and kept
    * assumptions whose words have not changed since. */
   readonly marks: readonly PlanMark[];
+  /** The owner's notes on the Blueprint, oldest first: in the tray, with
+   * the planner, or closed (src/plans/notes.ts). The planner's read leaves
+   * out the tray. */
+  readonly notes: readonly PlanNote[];
+  /** The helpers the owner asked for, oldest first: Challenge runs, their
+   * readers and their findings (src/plans/challenge.ts). The planner's read
+   * leaves them out: a finding reaches her only as a note the owner sent. */
+  readonly helpers: readonly PlanHelperRun[];
+  /** Notes an event this version of GC cannot read left out (one a later
+   * version wrote, say): the page says so in the tray; the log names each. */
+  readonly unreadableNotes: number;
+  /** Helper runs left out the same way: the page says so over the Blueprint. */
+  readonly unreadableHelpers: number;
+  /** The Research runs the owner asked for, oldest first (src/plans/research.ts).
+   * The planner's HTTP read leaves them out: a result reaches her only as a
+   * note the owner sent. */
+  readonly research: readonly PlanResearchRun[];
+  /** Research runs left out the same way. */
+  readonly unreadableResearch: number;
+  /** Every version of every picture, oldest first (src/plans/pictures.ts). */
+  readonly pictures: readonly PlanPicture[];
 }
 
 export interface PlanMessage {
@@ -364,12 +525,16 @@ export interface PlanMessage {
   /** The card a message is about: an owner message sent from one, or the
    * planner's reply to a turn that answered only that card's question. */
   readonly questionKey: string | null;
-  /** An owner message sent from a step or an assumption of the Blueprint. */
+  /** An owner message sent from a step or an assumption of the Blueprint,
+   * or the one that sent the tray's notes. */
   readonly about: PlanMessageAbout | null;
   readonly createdAt: string;
   /** Owner messages only: when a planner turn that read it replied. */
   readonly deliveredAt: string | null;
   readonly body: string;
+  /** A planner reply's pictures, pinned, shown under it; left out when it
+   * shows none. */
+  readonly pictures?: readonly string[];
 }
 
 type Row = Record<string, unknown>;
@@ -465,17 +630,19 @@ function parseCardOptions(value: unknown, what: string): readonly PlanCardOption
   const seen = new Set<string>();
   return value.map((entry: unknown, index) => {
     const raw = record(entry, `${what} option ${index + 1}`);
-    onlyKeys(raw, ['id', 'label', 'consequence'], `${what} option ${index + 1}`);
+    onlyKeys(raw, ['id', 'label', 'consequence', 'pictures'], `${what} option ${index + 1}`);
     const id = raw['id'];
     if (typeof id !== 'string' || !SLUG.test(id)) {
       refuse(`${what} option ${index + 1} id must be a lowercase slug (a-z, 0-9, hyphen), at most 64 characters`);
     }
     if (seen.has(id)) refuse(`${what} option id "${id}" is used twice`);
     seen.add(id);
+    const pictures = pictureRefs(raw['pictures'], `${what} option "${id}" pictures`);
     return {
       id,
       label: plannerText(raw['label'], `${what} option "${id}" label`, 120),
       consequence: plannerText(raw['consequence'], `${what} option "${id}" consequence`, 400, true),
+      ...(pictures === null ? {} : { pictures }),
     };
   });
 }
@@ -549,6 +716,17 @@ export function parsePlanConflictReading(card: PlanCard, value: unknown): PlanCo
   };
 }
 
+/** A figure's references as written: a list of 1 to 6 picture keys, each
+ * `key` or `key@version`. The ledger pins them against the plan's pictures
+ * (`pinFigure`). Absent, null or empty: none. */
+function pictureRefs(value: unknown, what: string): readonly string[] | null {
+  if (absent(value)) return null;
+  if (!Array.isArray(value) || value.length > PICTURES_PER_FIGURE_MAX || value.some((ref) => typeof ref !== 'string' || !PICTURE_REF.test(ref))) {
+    refuse(`${what} must list 1 to ${PICTURES_PER_FIGURE_MAX} picture keys ("home", or "home@2" for one version)`);
+  }
+  return value as string[];
+}
+
 export interface PlanQuestionInput {
   readonly key: string;
   readonly card: PlanCard;
@@ -558,7 +736,7 @@ export interface PlanQuestionInput {
  * loud planner bug, never something the owner is shown. */
 export function parsePlanQuestion(value: unknown): PlanQuestionInput {
   const raw = record(value, 'question');
-  onlyKeys(raw, ['key', 'kind', 'question', 'context', 'tag', 'options', 'recommendedOption', 'recommendation', 'keep'], 'question');
+  onlyKeys(raw, ['key', 'kind', 'question', 'context', 'tag', 'options', 'recommendedOption', 'recommendation', 'keep', 'pictures'], 'question');
   const key = typeof raw['key'] === 'string' ? raw['key'] : '';
   if (!SLUG.test(key)) refuse(`question key "${key}" must be a lowercase slug (a-z, 0-9, hyphen), at most 64 characters`);
   const what = `question "${key}"`;
@@ -571,6 +749,8 @@ export function parsePlanQuestion(value: unknown): PlanQuestionInput {
     tag: optionalPlannerText(raw['tag'], `${what} tag`, 40),
     recommendation: optionalPlannerText(raw['recommendation'], `${what} recommendation`, 300),
   };
+  const pictures = pictureRefs(raw['pictures'], `${what} pictures`);
+  const shown = pictures === null ? {} : { pictures };
   if (kind !== 'keep' && !absent(raw['keep'])) refuse(`${what}: only a keep card carries "keep"`);
   if (kind !== 'options' && (!absent(raw['options']) || !absent(raw['recommendedOption']))) {
     refuse(`${what}: only an options card carries "options" and "recommendedOption"`);
@@ -582,12 +762,12 @@ export function parsePlanQuestion(value: unknown): PlanQuestionInput {
       refuse(`${what} recommendedOption must name one of its options: every options card carries your pick, so agreeing is one tap`);
     }
     if (base.recommendation === null) refuse(`${what} recommendation must say why you pick "${recommendedOption}"`);
-    return { key, card: { kind, ...base, options, recommendedOption, keep: null } };
+    return { key, card: { kind, ...base, options, recommendedOption, keep: null, ...shown } };
   }
   if (kind === 'keep') {
-    return { key, card: { kind, ...base, options: [], recommendedOption: null, keep: plannerText(raw['keep'], `${what} keep`, 200) } };
+    return { key, card: { kind, ...base, options: [], recommendedOption: null, keep: plannerText(raw['keep'], `${what} keep`, 200), ...shown } };
   }
-  return { key, card: { kind, ...base, options: [], recommendedOption: null, keep: null } };
+  return { key, card: { kind, ...base, options: [], recommendedOption: null, keep: null, ...shown } };
 }
 
 /** Strict parse of one batch of cards: a non-empty list with distinct keys. */
@@ -661,7 +841,7 @@ export interface PlanMessageInput {
   readonly about?: PlanMessageAbout | null;
 }
 
-function parseAbout(value: unknown): PlanMessageAbout {
+function parseAbout(value: unknown): PlanPartAbout {
   const raw = record(value, 'message about');
   onlyKeys(raw, ['kind', 'key', 'intent', 'revision'], 'message about');
   const { kind, key, intent, revision } = raw;
@@ -669,13 +849,65 @@ function parseAbout(value: unknown): PlanMessageAbout {
   if (typeof key !== 'string' || !SLUG.test(key)) refuse('message about.key must be the id of a step or the key of an assumption or a heist');
   if (typeof intent !== 'string' || !(PLAN_ABOUT_INTENTS as readonly string[]).includes(intent)) refuse(`message about.intent must be one of ${PLAN_ABOUT_INTENTS.join(', ')}`);
   if (typeof revision !== 'number' || !Number.isInteger(revision) || revision < 1) refuse('message about.revision must be the Blueprint revision that was shown');
-  return { kind: kind as PlanMessageAbout['kind'], key, intent: intent as PlanMessageAbout['intent'], revision };
+  return { kind: kind as PlanPartAbout['kind'], key, intent: intent as PlanPartAbout['intent'], revision };
+}
+
+/** The Research start route's body: `{question, about}`. Whether `about`
+ * names something in the latest Blueprint is the ledger's check. */
+export interface PlanResearchStartInput {
+  readonly question: string;
+  readonly about: ResearchAbout;
+}
+
+export function parseResearchStart(value: unknown): PlanResearchStartInput {
+  const raw = record(value, 'research');
+  onlyKeys(raw, ['question', 'about'], 'research');
+  const question = plainText(raw['question'], 'research question', RESEARCH_QUESTION_MAX_CHARS);
+  const wrong = researchQuestionProblem(question);
+  if (wrong !== null) refuse(`research ${wrong}`);
+  const aboutRaw = record(raw['about'], 'research about');
+  const kind = aboutRaw['kind'];
+  if (kind === 'card') {
+    onlyKeys(aboutRaw, ['kind', 'key', 'question'], 'research about');
+    const key = aboutRaw['key'];
+    if (typeof key !== 'string' || !SLUG.test(key)) refuse('research about.key must be the key of one of the plan\'s questions');
+    const cardQuestion = plainText(aboutRaw['question'], 'research about.question', 1_000);
+    return { question, about: { kind: 'card', key, question: cardQuestion } };
+  }
+  if (kind === 'part') {
+    onlyKeys(aboutRaw, ['kind', 'part', 'key', 'quote', 'occurrence', 'revision'], 'research about');
+    const part = oneOf(aboutRaw, 'part', PLAN_NOTE_PARTS, 'research about');
+    const key = aboutRaw['key'];
+    if (typeof key !== 'string' || key === '') refuse('research about.key must name the part');
+    const revision = aboutRaw['revision'];
+    if (typeof revision !== 'number' || !Number.isInteger(revision) || revision < 1) refuse('research about.revision must be the Blueprint revision that was shown');
+    const quote = aboutRaw['quote'];
+    if (quote === undefined || quote === null) {
+      if (aboutRaw['occurrence'] !== undefined && aboutRaw['occurrence'] !== null) refuse('research about.occurrence goes with quoted words');
+      return { question, about: { kind: 'part', part, key, quote: null, occurrence: null, revision } };
+    }
+    if (typeof quote !== 'string' || quote.trim() === '' || quote !== quote.trim() || quote.length > BLUEPRINT_QUOTE_MAX_CHARS) {
+      refuse(`research about.quote must be words of one line, at most ${BLUEPRINT_QUOTE_MAX_CHARS} characters, with no space before or after them`);
+    }
+    const occurrence = aboutRaw['occurrence'] ?? 1;
+    if (typeof occurrence !== 'number' || !Number.isInteger(occurrence) || occurrence < 1) refuse('research about.occurrence must say which time the words show, from 1');
+    return { question, about: { kind: 'part', part, key, quote, occurrence, revision } };
+  }
+  refuse('research about.kind must be "card" or "part"');
+}
+
+function oneOf<T extends string>(raw: Record<string, unknown>, name: string, allowed: readonly T[], what: string): T {
+  const value = raw[name];
+  if (typeof value !== 'string' || !(allowed as readonly string[]).includes(value)) {
+    refuse(`${what}.${name} must be one of ${allowed.join(', ')}`);
+  }
+  return value as T;
 }
 
 /** An owner message at the boundary: `{text, questionKey?, about?}`. A
  * message is about one card or one part of the Blueprint, not both. Whether
  * `about` names something in its revision is the ledger's check. */
-export function parsePlanMessage(value: unknown): PlanMessageInput {
+export function parsePlanMessage(value: unknown): PlanMessageInput & { readonly about: PlanPartAbout | null } {
   const raw = record(value, 'message');
   onlyKeys(raw, ['text', 'questionKey', 'about'], 'message');
   const text = plainText(raw['text'], 'message text', PLAN_MESSAGE_MAX_CHARS, true);
@@ -741,6 +973,131 @@ export function parseStarBody(value: unknown): boolean {
   onlyKeys(raw, ['starred'], 'star');
   if (typeof raw['starred'] !== 'boolean') refuse('starred must be true or false');
   return raw['starred'];
+}
+
+/** A note the owner adds, at the boundary. Whether `on` names words of that
+ * version is the ledger's check. */
+export interface PlanNoteInput {
+  readonly text: string;
+  readonly on: {
+    readonly part: PlanNotePart;
+    readonly key: string;
+    readonly quote: string | null;
+    readonly occurrence: number | null;
+    readonly revision: number;
+  };
+}
+
+/** A part's key as a note names it: a section key, a requirement id, or an
+ * assumption's or idea's key. Which one it must be is the ledger's check. */
+const NOTE_PART_KEY = /^[A-Za-z0-9][A-Za-z0-9-]{0,63}$/;
+/** Ten thousand times is more than any part holds words. */
+const NOTE_MAX_OCCURRENCE = 10_000;
+
+/** The add route's body: `{text, on: {part, key, quote?, occurrence?,
+ * revision}}`. Words (`quote`, with the `occurrence` that says which time
+ * they show) or none, for a note on the part as a whole. */
+export function parseNoteAdd(value: unknown): PlanNoteInput {
+  const raw = record(value, 'note');
+  onlyKeys(raw, ['text', 'on'], 'note');
+  const text = plainText(raw['text'], 'note text', PLAN_NOTE_TEXT_MAX_CHARS, true);
+  const on = record(raw['on'], 'note on');
+  onlyKeys(on, ['part', 'key', 'quote', 'occurrence', 'revision'], 'note on');
+  const { part, key, revision } = on;
+  if (typeof part !== 'string' || !(PLAN_NOTE_PARTS as readonly string[]).includes(part)) refuse(`note on.part must be one of ${PLAN_NOTE_PARTS.join(', ')}`);
+  if (typeof key !== 'string' || !NOTE_PART_KEY.test(key)) refuse('note on.key must name the part: a section key, a requirement id, or the key of an assumption or an idea');
+  if (typeof revision !== 'number' || !Number.isInteger(revision) || revision < 1) refuse('note on.revision must be the Blueprint version that was shown');
+  const at = { part: part as PlanNotePart, key, revision };
+  if (on['quote'] === undefined || on['quote'] === null) {
+    if (on['occurrence'] !== undefined && on['occurrence'] !== null) refuse('note on.occurrence says which time the words show, and this note quotes no words');
+    return { text, on: { ...at, quote: null, occurrence: null } };
+  }
+  const quote = plainText(on['quote'], 'note on.quote', BLUEPRINT_QUOTE_MAX_CHARS);
+  if (quote !== on['quote']) refuse('note on.quote must be the words as they show, with no space or line break before or after them');
+  const occurrence = on['occurrence'];
+  if (typeof occurrence !== 'number' || !Number.isInteger(occurrence) || occurrence < 1 || occurrence > NOTE_MAX_OCCURRENCE) {
+    refuse('note on.occurrence must say which time the words show in the part, from 1');
+  }
+  return { text, on: { ...at, quote, occurrence } };
+}
+
+/** The change route's body: `{text}`, the note's new words. */
+export function parseNoteChange(value: unknown): string {
+  const raw = record(value, 'note');
+  onlyKeys(raw, ['text'], 'note');
+  return plainText(raw['text'], 'note text', PLAN_NOTE_TEXT_MAX_CHARS, true);
+}
+
+/** The send route's body: `{text?}`, what the owner says with the notes. */
+export function parseNoteSend(value: unknown): string | null {
+  const raw = record(value, 'send');
+  onlyKeys(raw, ['text'], 'send');
+  return optionalText(raw['text'], 'send text', PLAN_MESSAGE_MAX_CHARS, true);
+}
+
+/** A body that must carry nothing: withdraw and reopen. */
+export function parseNoteEmpty(value: unknown, what: string): void {
+  onlyKeys(record(value, what), [], what);
+}
+
+/** How the planner closes a note, at the boundary. Whether its key names
+ * something of the plan, and whether a version changed the part, is the
+ * ledger's check. */
+export interface PlanNoteClosingInput {
+  readonly how: PlanNoteClosingKind;
+  readonly key: string | null;
+  readonly reply: string;
+}
+
+/** The resolve route's body: `{how, key?, reply}`. A card, an assumption
+ * and an idea name their key; a version and a reply name none. */
+export function parseNoteResolve(value: unknown): PlanNoteClosingInput {
+  const raw = record(value, 'resolve');
+  onlyKeys(raw, ['how', 'key', 'reply'], 'resolve');
+  const how = raw['how'];
+  if (typeof how !== 'string' || !(PLAN_NOTE_CLOSINGS as readonly string[]).includes(how)) refuse(`resolve how must be one of ${PLAN_NOTE_CLOSINGS.join(', ')}`);
+  // Her line, read by the owner beside the note: checked as her other words are.
+  const reply = plannerText(raw['reply'], 'resolve reply', PLAN_NOTE_REPLY_MAX_CHARS);
+  const named = how === 'card' || how === 'assumption' || how === 'idea';
+  const key = raw['key'];
+  if (!named) {
+    if (key !== undefined && key !== null) refuse(`resolve key names a card, an assumption or an idea; "${how}" takes none`);
+    return { how: how as PlanNoteClosingKind, key: null, reply };
+  }
+  if (typeof key !== 'string' || !SLUG.test(key)) refuse(`resolve key must be the key of the ${how} that closes the note`);
+  return { how: how as PlanNoteClosingKind, key, reply };
+}
+
+/** Whether `id` reads as a note id; an id that does not is not found. */
+/** A picture or clip Margo posts from a file: `{title, description,
+ * content_base64}`. The bytes are checked by their magic number, not here. */
+export interface PictureFileInput {
+  readonly title: string;
+  readonly description: string;
+  readonly contentBase64: string;
+}
+
+export function parsePictureFileBody(value: unknown): PictureFileInput {
+  const raw = record(value, 'the body');
+  onlyKeys(raw, ['title', 'description', 'content_base64'], 'the body');
+  const content = raw['content_base64'];
+  if (typeof content !== 'string' || content.trim() === '') refuse('content_base64 must be the file, base64');
+  return {
+    title: plannerText(raw['title'], 'title', PICTURE_TITLE_MAX_CHARS),
+    description: plannerText(raw['description'], 'description', PICTURE_DESCRIPTION_MAX_CHARS),
+    contentBase64: content,
+  };
+}
+
+/** What Margo's reply shows: `{pictures: [...]}`, checked here for shape. */
+export function parseShowBody(value: unknown): unknown {
+  const raw = record(value, 'the body');
+  onlyKeys(raw, ['pictures'], 'the body');
+  return raw['pictures'];
+}
+
+export function isPlanNoteId(id: string): boolean {
+  return PLAN_NOTE_ID.test(id);
 }
 
 function text(value: unknown, column: string): string {
@@ -1064,6 +1421,114 @@ export function selectMessages(db: DatabaseSync, planId: string, afterId = 0): r
 export function selectUndeliveredMessages(db: DatabaseSync, planId: string): readonly PlanMessage[] {
   return (db.prepare(`SELECT * FROM plan_messages WHERE plan_id = ? AND author = 'owner' AND delivered_at IS NULL ORDER BY id`)
     .all(planId) as Row[]).map(messageFromRow);
+}
+
+/** A plan's `plan.note.*` events, oldest first: src/plans/notes.ts folds
+ * them into its notes. */
+export function selectNoteEvents(db: DatabaseSync, planId: string): readonly PlanNoteEvent[] {
+  const kinds = PLAN_NOTE_EVENT_KINDS.map(() => '?').join(', ');
+  return (db.prepare(`SELECT seq, kind, payload FROM events WHERE kind IN (${kinds}) AND json_extract(payload, '$.planId') = ? ORDER BY seq`)
+    .all(...PLAN_NOTE_EVENT_KINDS, planId) as Row[])
+    .map((row) => ({ seq: Number(row['seq']), kind: text(row['kind'], 'events.kind'), payload: parsedOrNull(text(row['payload'], 'events.payload')) }));
+}
+
+/** A plan's `plan.picture.*` events, oldest first: src/plans/pictures.ts
+ * folds them. */
+export function selectPictureEvents(db: DatabaseSync, planId: string): readonly PlanPictureEvent[] {
+  const kinds = PLAN_PICTURE_EVENT_KINDS.map(() => '?').join(', ');
+  return (db.prepare(`SELECT seq, kind, payload, ts FROM events WHERE kind IN (${kinds}) AND json_extract(payload, '$.planId') = ? ORDER BY seq`)
+    .all(...PLAN_PICTURE_EVENT_KINDS, planId) as Row[])
+    .map((row) => ({ seq: Number(row['seq']), kind: text(row['kind'], 'events.kind'), payload: parsedOrNull(text(row['payload'], 'events.payload')), ts: text(row['ts'], 'events.ts') }));
+}
+
+/** Every picture file a `plan.picture.added` event names, by plan id: what
+ * the picture store keeps; a file no event names is GC's to sweep. */
+export function selectPictureAddedFiles(db: DatabaseSync): readonly { readonly planId: string; readonly file: string }[] {
+  const rows = db.prepare('SELECT payload FROM events WHERE kind = ? ORDER BY seq').all(PLAN_PICTURE_ADDED) as Row[];
+  const files: { readonly planId: string; readonly file: string }[] = [];
+  for (const row of rows) {
+    const payload = parsedOrNull(text(row['payload'], 'events.payload'));
+    if (typeof payload !== 'object' || payload === null || Array.isArray(payload)) continue;
+    const { planId, file } = payload as Record<string, unknown>;
+    if (typeof planId === 'string' && typeof file === 'string') files.push({ planId, file });
+  }
+  return files;
+}
+
+/** An event's payload, or null when it is not JSON: the fold then names
+ * the event as one it cannot read, and only its note is lost. */
+function parsedOrNull(payload: string): unknown {
+  try {
+    return JSON.parse(payload) as unknown;
+  } catch {
+    return null;
+  }
+}
+
+/** A plan's `plan.helper.*` events in order (src/plans/challenge.ts). */
+export function selectHelperEvents(db: DatabaseSync, planId: string): readonly PlanHelperEvent[] {
+  const kinds = PLAN_HELPER_EVENT_KINDS.map(() => '?').join(', ');
+  return (db.prepare(`SELECT seq, kind, payload FROM events WHERE kind IN (${kinds}) AND json_extract(payload, '$.planId') = ? ORDER BY seq`)
+    .all(...PLAN_HELPER_EVENT_KINDS, planId) as Row[])
+    .map((row) => ({ seq: Number(row['seq']), kind: text(row['kind'], 'events.kind'), payload: parsedOrNull(text(row['payload'], 'events.payload')) }));
+}
+
+/** How many helper runs a plan ever started: the next is `H` + this + 1,
+ * so a run left out as unreadable never has its id given again. */
+export function countHelperRunsStarted(db: DatabaseSync, planId: string): number {
+  const row = db.prepare(`SELECT COUNT(*) AS n FROM events WHERE kind = 'plan.helper.started' AND json_extract(payload, '$.planId') = ?`).get(planId) as Row;
+  return Number(row['n']);
+}
+
+/** A plan's `plan.research.*` events in order (src/plans/research.ts). */
+export function selectResearchEvents(db: DatabaseSync, planId: string): readonly PlanResearchEvent[] {
+  const kinds = PLAN_RESEARCH_EVENT_KINDS.map(() => '?').join(', ');
+  return (db.prepare(`SELECT seq, kind, payload FROM events WHERE kind IN (${kinds}) AND json_extract(payload, '$.planId') = ? ORDER BY seq`)
+    .all(...PLAN_RESEARCH_EVENT_KINDS, planId) as Row[])
+    .map((row) => ({ seq: Number(row['seq']), kind: text(row['kind'], 'events.kind'), payload: parsedOrNull(text(row['payload'], 'events.payload')) }));
+}
+
+/** How many Research runs a plan ever started: the next is `Q` + this + 1,
+ * never given again, even for a run left out as unreadable. */
+export function countResearchRunsStarted(db: DatabaseSync, planId: string): number {
+  const row = db.prepare(`SELECT COUNT(*) AS n FROM events WHERE kind = 'plan.research.started' AND json_extract(payload, '$.planId') = ?`).get(planId) as Row;
+  return Number(row['n']);
+}
+
+/** The plans with a Research run that has not ended: what a restart closes. */
+export function selectPlansWithResearchRuns(db: DatabaseSync): readonly string[] {
+  return (db.prepare(`SELECT DISTINCT json_extract(payload, '$.planId') AS plan FROM events WHERE kind = 'plan.research.started' ORDER BY plan`).all() as Row[])
+    .map((row) => text(row['plan'], 'events.payload.planId'));
+}
+
+/** How many findings a plan's readers ever gave, in every run, one left
+ * out as unreadable too: the next is `F` + this + 1. */
+export function countFindingsGiven(db: DatabaseSync, planId: string): number {
+  const row = db.prepare(`SELECT COALESCE(SUM(json_array_length(payload, '$.findings')), 0) AS n FROM events
+    WHERE kind = 'plan.helper.ended' AND json_extract(payload, '$.planId') = ? AND json_type(payload, '$.findings') = 'array'`).get(planId) as Row;
+  return Number(row['n']);
+}
+
+/** The plans with a helper run that has not ended: what a restart closes. */
+export function selectPlansWithHelperRuns(db: DatabaseSync): readonly string[] {
+  return (db.prepare(`SELECT DISTINCT json_extract(payload, '$.planId') AS plan FROM events WHERE kind = 'plan.helper.started' ORDER BY plan`).all() as Row[])
+    .map((row) => text(row['plan'], 'events.payload.planId'));
+}
+
+/** The sort route's body: `{how}`, `note` (sent on to Margo as a note in
+ * the tray) or `dropped` (not a problem). */
+export function parseFindingSort(value: unknown): 'note' | 'dropped' {
+  const raw = record(value, 'sort');
+  onlyKeys(raw, ['how'], 'sort');
+  const how = raw['how'];
+  if (how !== 'note' && how !== 'dropped') refuse('sort how must be "note" (send it to Margo as a note) or "dropped" (not a problem)');
+  return how;
+}
+
+/** How many notes a plan was ever given: the next one is numbered after them. */
+export function countNotesAdded(db: DatabaseSync, planId: string): number {
+  const row = db.prepare(`SELECT COUNT(*) AS n FROM events WHERE kind = 'plan.note.added' AND json_extract(payload, '$.planId') = ?`).get(planId) as Row;
+  return Number(row['n']);
 }
 
 export function markMessagesDelivered(db: DatabaseSync, planId: string, throughId: number, now: string): void {

@@ -257,10 +257,19 @@ async function served(ledger: LedgerApi): Promise<{
   readonly logs: readonly Record<string, unknown>[];
 }> {
   const logs: Record<string, unknown>[] = [];
+  const dir = mkdtempSync(join(tmpdir(), 'gru-plans-conflict-server-'));
+  closes.push(() => { rmSync(dir, { recursive: true, force: true }); });
   const plans = createPlanServer({
-    config: { auth: { token: TOKEN }, managedRepos: ['pantry-pal'] },
+    config: { auth: { token: TOKEN }, managedRepos: ['pantry-pal'], dataDir: dir },
     ledger,
-    planner: { say: () => { throw new Error('no turns here'); }, retry: () => {}, turnOf: () => ({ state: 'idle', partial: '' }), subscribe: () => () => {} },
+    planner: { say: () => { throw new Error('no turns here'); }, sendNotes: () => { throw new Error('no turns here'); }, retry: () => {}, turnOf: () => ({ state: 'idle', partial: '' }), subscribe: () => () => {} },
+    helpers: {
+      searchAvailable: false,
+      challenge: () => { throw new Error('no helpers here'); },
+      research: () => { throw new Error('no helpers here'); },
+      stop: () => { throw new Error('no helpers here'); },
+      archived: () => {},
+    },
     jobTokens: JOB_TOKENS,
     log: (level, msg, fields) => { logs.push({ level, msg, ...fields }); },
   });

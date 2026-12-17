@@ -125,6 +125,29 @@ describe('PlanClient routes', () => {
     }
   });
 
+  it('sends the note routes with their bodies and returns the note, the withdrawal, or the message, notes and turn sent', async () => {
+    const note = { id: 'N1', from: 'owner', text: 'Two lists.', status: 'draft', addedAt: 't', sent: null, closing: null, earlier: [],
+      on: { part: 'section', key: 'what', quote: 'one list', occurrence: 1, revision: 3 } };
+    const { client: c, calls } = client((call) => {
+      if (call.url.endsWith('/notes/send')) return ok({ message, notes: [note], turn }, 202);
+      if (call.url.endsWith('/withdraw')) return ok({ withdrawn: 'N 1' });
+      return ok({ note }, call.url.endsWith('/notes') ? 201 : 200);
+    });
+    expect(await c.addNote(plan.id, 'Two lists.', note.on as Parameters<typeof c.addNote>[2])).toEqual(note);
+    expect(await c.changeNote(plan.id, 'N 1', 'Three lists.')).toEqual(note);
+    expect(await c.withdrawNote(plan.id, 'N 1')).toBeUndefined();
+    expect(await c.reopenNote(plan.id, 'N 1')).toEqual(note);
+    expect(await c.sendNotes(plan.id)).toEqual({ message, notes: [note], turn });
+    const base = `https://gc.local:7777/api/plans/${plan.id}`;
+    expect(calls.map((call) => [call.method, call.url, call.body])).toEqual([
+      ['POST', `${base}/notes`, { text: 'Two lists.', on: note.on }],
+      ['POST', `${base}/notes/N%201/change`, { text: 'Three lists.' }],
+      ['POST', `${base}/notes/N%201/withdraw`, {}],
+      ['POST', `${base}/notes/N%201/reopen`, {}],
+      ['POST', `${base}/notes/send`, {}],
+    ]);
+  });
+
   it('defaults to https and speaks http only when told the page is not secure', async () => {
     const secure = client(() => ok({ plans: [] }));
     await secure.client.list();

@@ -22,6 +22,30 @@
  * - `failed`: it stopped and will not finish by itself (`reason`).
  * - `held`: held by the owner, GC or its minion (`heldBy`, `reason`).
  */
+import type { BuildHold } from './build-plan.js';
+import type { BuildHandover } from './build-rules.js';
+
+/** GC's own heist in every approval: the Blueprint, as Markdown, in the
+ * repository. A dot keeps it apart from every build heist's key (a slug).
+ * Defined here, pure, and re-exported by build-slice for the server. */
+export const BLUEPRINT_FILE_HEIST = 'plan.blueprint';
+export const BLUEPRINT_FILE_TITLE = 'Put the Blueprint in the repository';
+
+/** GC's heist that takes out what a heist the plan no longer has built
+ * (the owner's "Take it out"): `plan.take-out.<that heist's key>`. A dot
+ * keeps it apart from every build heist's key. */
+export const TAKE_OUT_HEIST_PREFIX = 'plan.take-out.';
+
+/** The take-out heist id for a dropped heist's key. */
+export function takeOutHeistId(key: string): string {
+  return `${TAKE_OUT_HEIST_PREFIX}${key}`;
+}
+
+/** The heist a take-out heist takes out, or null for any other heist. */
+export function takenOutKey(heistId: string): string | null {
+  return heistId.startsWith(TAKE_OUT_HEIST_PREFIX) ? heistId.slice(TAKE_OUT_HEIST_PREFIX.length) : null;
+}
+
 export const HEIST_STATES = ['planned', 'waiting', 'queued', 'working', 'with-perkins', 'ready-to-merge', 'merging', 'merged', 'failed', 'held'] as const;
 export type HeistState = (typeof HEIST_STATES)[number];
 
@@ -100,6 +124,12 @@ export interface BuildSummary {
    * build stands", `heists` is [] and the lines say so; other plans are
    * untouched. */
   readonly unreadable: boolean;
+  /** The owner has something to approve of the newest version as the page
+   * opens it: a heist the page opens ticked, or a dropped heist to cancel
+   * (`canApprove`, src/plans/build-rules.ts). FOR YOU and "Where this
+   * stands" offer the build plan only when this is true. Absent (an older
+   * server, or before the status fills it): no, never yes. */
+  readonly approvable?: boolean;
 }
 
 /** `GET /api/plans/:id/build`'s `build.status`. */
@@ -115,4 +145,131 @@ export interface BuildStatus {
   /** Lines GC wrote that Gru may quote: "3 of 8 heists merged; Saved lists
    * is with Perkins; Sharing waits on Saved lists." */
   readonly lines: readonly string[];
+}
+
+// ---------------------------------------------------------------------
+// The build view's wire shape (`GET /api/plans/:id/build` and the
+// approval's answer), type-only so the server, the page and the mock all
+// read the one shape the server exports.
+// ---------------------------------------------------------------------
+
+/** One difference between what the owner approved last and what the plan
+ * says now: GC's words naming the part, then the plan's own words, whole
+ * (null where there is none: something new, or something gone). An owner's
+ * note is never in one. */
+export interface BuildHeistChange {
+  readonly what: string;
+  readonly now: string | null;
+  readonly before: string | null;
+}
+
+/** A heist of the newest version, as GC would hand it over. */
+export interface BuildHeistView {
+  readonly key: string;
+  readonly title: string;
+  readonly handover: BuildHandover;
+  /** Its current pipeline entry, or null. */
+  readonly entry: { readonly id: string; readonly state: 'waiting' | 'ready' | 'admitting' | 'admitted' | 'failed' | 'cancelled'; readonly job: string | null } | null;
+  /** Its newest live started entry, or null: the work a change changes. */
+  readonly base: { readonly id: string; readonly job: string | null } | null;
+  /** What changed from the current entry (what the owner approved last) to
+   * this version, in the owner's words; empty when nothing did or no
+   * entry was handed over. */
+  readonly changes: readonly BuildHeistChange[];
+  /** Heists whose not-started entries wait on its work: ticking it (or a
+   * take-out of it) moves them onto its new entry. */
+  readonly moves: readonly string[];
+}
+
+/** A heist handed over before that the newest version no longer has. */
+export interface BuildDropped {
+  readonly key: string;
+  readonly title: string;
+  readonly entryId: string;
+  /** Not started: the next approval cancels it. Started: it finishes. */
+  readonly started: boolean;
+  /** Heists whose not-started entries wait on its entry: cancelling it
+   * or taking it out moves them onto new ones. */
+  readonly moves: readonly string[];
+  /** Heists of the newest version that build a requirement it built too:
+   * their work stays when it is taken out. */
+  readonly sameWork: readonly string[];
+  /** A take-out of it has been handed over already. */
+  readonly takeOut: boolean;
+}
+
+export type BuildLimitKind = 'answers' | 'heist' | 'blueprint' | 'plan' | 'approval';
+
+/** Something too large to hand over, in words the owner and Margo read.
+ * The approval refuses a ticked heist a limit names; `approval` holds
+ * nothing and asks for an approval in parts. */
+export interface BuildLimit {
+  readonly kind: BuildLimitKind;
+  readonly heists: readonly string[];
+  readonly words: string;
+}
+
+/** An approval of a plan's build, as GC recorded it. */
+export interface BuildApprovalView {
+  readonly approvalId: string;
+  readonly planId: string;
+  readonly revision: number;
+  readonly sha256: string;
+  readonly selected: readonly string[];
+  readonly moved: readonly string[];
+  readonly cancelled: readonly string[];
+  readonly blueprintFile: boolean;
+  readonly repo: string;
+  readonly after: string | null;
+  readonly approvedAt: string;
+}
+
+/** What the build view says of a plan (`GET /api/plans/:id/build`). */
+export interface BuildView {
+  readonly planId: string;
+  /** The newest Blueprint version; 0 when there is none. */
+  readonly revision: number;
+  readonly shape: 'drafting' | 'agreed' | null;
+  /** The sha256 an approval of this version sends; null with no build plan. */
+  readonly sha256: string | null;
+  readonly repo: string | null;
+  /** What holds heists back now. */
+  readonly holds: readonly BuildHold[];
+  readonly limits: readonly BuildLimit[];
+  readonly heists: readonly BuildHeistView[];
+  readonly dropped: readonly BuildDropped[];
+  /** Where GC puts the copy of the plan in the repository, and whether the
+   * copy handed over already reads as this version. */
+  readonly blueprintFile: { readonly path: string; readonly current: boolean };
+  readonly approvals: readonly BuildApprovalView[];
+  /** Who merges each heist's pull request: the owner, or GC once Perkins
+   * passed it. The page says it before the owner approves. */
+  readonly mergedBy: 'owner' | 'gc';
+  /** The notes the owner sent that Margo has not closed, with what each is
+   * on: while one waits, nothing of the plan is approved. */
+  readonly notesWaiting: readonly { readonly id: string; readonly on: string }[];
+  /** What each heist is now and its numbers, when the server reads them
+   * (src/plans/build-status.ts); absent from a GC that does not send it. */
+  readonly status?: BuildStatus | null;
+}
+
+/** A heist an approval handed over, with its pipeline entry. */
+export interface HandedOver {
+  readonly key: string;
+  readonly title: string;
+  readonly entryId: string;
+  /** The pipeline entry's state once the pipeline has looked at it
+   * (`ready`: it can start now; `waiting`: on others). */
+  readonly state: string | null;
+}
+
+export interface BuildApproved {
+  readonly approval: BuildApprovalView;
+  readonly handedOver: readonly HandedOver[];
+  /** Entries this approval cancelled before they started. */
+  readonly cancelled: readonly { readonly key: string; readonly title: string; readonly entryId: string }[];
+  /** True when this was the same approval sent again. */
+  readonly again: boolean;
+  /** What the FEED row and the plan's conversation say. */
+  readonly words: string;
 }

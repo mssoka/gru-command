@@ -89,12 +89,20 @@ function drawHeists(build: BuildPlan, held: ReadonlySet<string>): HTMLElement {
     item.dataset['key'] = heist.key;
     const head = el('div', 'plan-build__heist-head');
     head.append(el('b', 'plan-build__heist-title', heist.title));
+    // GC's words beside the heist's own are not its text for a note.
     const covers = el('span', 'plan-build__covers', `Builds ${heist.covers.join(', ')}`);
+    covers.dataset['noteSkip'] = '';
     head.append(covers);
-    if (held.has(heist.key)) head.append(el('span', 'pp-chip plan-build__waits', 'Waits on you'));
+    if (held.has(heist.key)) {
+      const waits = el('span', 'pp-chip plan-build__waits', 'Waits on you');
+      waits.dataset['noteSkip'] = '';
+      head.append(waits);
+    }
     const goal = renderMarkdown(markdownWithoutHeadings(heist.goal), el('div', 'plan-doc__md plan-build__goal'));
     const done = el('div', 'plan-build__done');
-    done.append(el('span', 'plan-build__done-label', 'Done when:'), renderMarkdown(markdownWithoutHeadings(heist.verify), el('div', 'plan-doc__md plan-build__verify')));
+    const label = el('span', 'plan-build__done-label', 'Done when:');
+    label.dataset['noteSkip'] = '';
+    done.append(label, renderMarkdown(markdownWithoutHeadings(heist.verify), el('div', 'plan-doc__md plan-build__verify')));
     item.append(head, goal, done);
     list.append(item);
   }

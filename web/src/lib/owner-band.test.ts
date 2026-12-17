@@ -485,19 +485,26 @@ describe('FOR YOU plan rows (#693 phase 2)', () => {
     expect(PLAN_ROW_CONSEQUENCE).toBe('Planning carries on with Margo\'s picks. The build plan waits for your answers.');
   });
 
-  it('raises a row for a build plan ready to approve: agreed, no card waiting, a heist in it and none handed over yet', () => {
-    const summary = { total: 5, merged: 0, ready: 0, failed: 0, held: 0, started: false, unreadable: false };
+  it('raises a row only when the one shared answer says there is something to approve (approvable), agreed, no card waiting and a readable build', () => {
+    const summary = { total: 5, merged: 3, ready: 0, failed: 1, held: 0, started: true, unreadable: false, approvable: true };
     const ready = plan('plan-pantry', { name: 'Pantry Pal', shape: 'agreed', build: summary });
     expect(buildPlanReady(ready)).toBe(true);
     expect([
       plan('a', { shape: 'drafting', build: summary }),
       plan('b', { shape: 'agreed', build: summary, openQuestions: 1, oldestWaitingAt: '2026-09-28T00:03:00.000Z' }),
-      plan('c', { shape: 'agreed', build: { ...summary, started: true } }),
+      plan('c', { shape: 'agreed', build: { ...summary, approvable: false } }),
+      plan('c2', { shape: 'agreed', build: { ...summary, approvable: undefined } }),
+      plan('c3', { shape: 'agreed', build: { total: 5, merged: 0, ready: 0, failed: 0, held: 0, started: false, unreadable: false } }),
       plan('d', { shape: 'agreed', build: { ...summary, total: 0 } }),
       plan('e', { shape: 'agreed', build: { ...summary, unreadable: true } }),
       plan('f', { shape: 'agreed', build: null }),
       plan('g', { shape: 'agreed' }),
-    ].map(buildPlanReady)).toEqual([false, false, false, false, false, false, false]);
+    ].map(buildPlanReady)).toEqual([false, false, false, false, false, false, false, false, false]);
+    // One heist stopped asks for no approval, and no repository or a held
+    // plan cannot be approved either: the server says approvable false.
+    for (const scene of ['no repository', 'the whole plan held', 'nothing left to approve', 'one heist stopped']) {
+      expect(buildPlanReady(plan(scene, { shape: 'agreed', build: { ...summary, started: scene !== 'nothing left to approve', approvable: false } })), scene).toBe(false);
+    }
     expect(ownerPlanRows([ready])).toEqual([{
       kind: 'plan', actionId: 'owner-plan-build:plan-pantry', reason: 'build', ts: ready.updatedAt, plan: ready,
       headline: 'The build plan for Pantry Pal is ready', href: '/plan/plan-pantry',

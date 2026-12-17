@@ -117,6 +117,7 @@ import {
 } from '../lib/owner-band.js';
 import {
   PLAN_ROOM_HREF,
+  jobAsked,
   planDisplayName,
   planNameInText,
   planRoomHref,
@@ -411,6 +412,12 @@ export class BoardView {
    * by the shortcut strip and the section bodies — computed from the SAME
    * stopped/live-worker inputs so they can never disagree). */
   private currentSections: ReturnType<typeof boardSections> | null = null;
+  /** The job the page's address asks to open (`/?job=<id>`), until the
+   * first snapshot has opened it. */
+  private jobToOpen: string | null = typeof location === 'undefined' ? null : jobAsked(location.search);
+  /** A job the address asked for that the board does not hold: said in
+   * words under the top of the jobs list. */
+  private missingJob: string | null = null;
   /** The per-render signal maps a nested megaminion row reads (the same
    * maps its parent's section passed to the parent row). */
   private jobSignals: {
@@ -691,6 +698,13 @@ export class BoardView {
     this.renderNotifications(effective);
     restoreOwnerFocusKey(ownerFocus, this.ownerMount);
     this.surfaceNewNotifications(previous, effective.notifications);
+    // A link to one job (`/?job=<id>`, the Plan page's link to a heist
+    // that stopped): the first snapshot opens it, if the board has it.
+    if (this.jobToOpen !== null) {
+      const jobId = this.jobToOpen;
+      this.jobToOpen = null;
+      this.revealJob(jobId);
+    }
   }
 
   /** Apply decision overrides until the next authoritative snapshot
@@ -2512,7 +2526,16 @@ export class BoardView {
   }
 
   private renderJobs(snapshot: BoardSnapshot): void {
+    const missingFocused = document.activeElement instanceof HTMLElement && document.activeElement.id === 'board-job-missing';
     this.mount.replaceChildren();
+    if (this.missingJob !== null) {
+      const missing = el('p', 'board-jobs__missing', 'That heist is no longer on the board.');
+      missing.id = 'board-job-missing';
+      missing.setAttribute('role', 'status');
+      missing.tabIndex = -1;
+      this.mount.append(missing);
+      if (missingFocused) missing.focus({ preventScroll: true });
+    }
     const unacked = unackedByJob(snapshot);
     // Section truth: the live needs-Gru view counts only LIVE rows. The
     // stopped-worker map carries the supervision stop (waiting-on-rearm)
@@ -3243,9 +3266,11 @@ export class BoardView {
   private revealJob(jobId: string): void {
     const sections = this.currentSections;
     if (sections === null) return;
+    let found = false;
     for (const [band, entries] of sections.bands) {
       const entry = entries.find((candidate) => candidate.job.id === jobId);
       if (entry === undefined) continue;
+      found = true;
       if (band === 'in-flight') this.inFlightExpanded = true;
       if (band === 'settled') this.settledExpanded = true;
       if (band === 'needs-you') this.forGruExpanded = true;
@@ -3255,6 +3280,13 @@ export class BoardView {
       }
       break;
     }
+    if (!found) {
+      this.missingJob = jobId;
+      this.rerender();
+      this.mount.querySelector<HTMLElement>('.board-jobs__missing')?.focus({ preventScroll: true });
+      return;
+    }
+    this.missingJob = null;
     this.rerender();
     const row = this.mount.querySelector<HTMLElement>(`.board-job[data-job-id="${CSS.escape(jobId)}"]`);
     row?.scrollIntoView?.({ block: 'nearest' });

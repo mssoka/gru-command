@@ -36,6 +36,9 @@ function mountBoardDom(): void {
 }
 
 const minutesAgo = (minutes: number): string => new Date(Date.now() - minutes * 60_000).toISOString();
+/** One fixed observation time for the PR cards: equal timestamps make the
+ * owner band's tie-break (actionId) deterministic. */
+const CHECKED_AT = '2026-01-01T00:00:00.000Z';
 
 function plan(id: string, overrides: Partial<PlanBoardView> = {}): PlanBoardView {
   return {
@@ -145,7 +148,7 @@ describe('the PLANS band', () => {
       plan('building', { name: 'Pantry Pal', ...agreed, build: build({ ready: 1 }), updatedAt: minutesAgo(1) }),
       plan('quiet', { name: 'Bakery', ...agreed, build: build({ merged: 3 }), updatedAt: minutesAgo(2) }),
       plan('done', { name: 'Physio', ...agreed, build: build({ merged: 8 }), updatedAt: minutesAgo(3) }),
-      plan('approvable', { name: 'Garden', ...agreed, build: build({ merged: 0, started: false }), updatedAt: minutesAgo(4) }),
+      plan('approvable', { name: 'Garden', ...agreed, build: build({ merged: 0, started: false, approvable: true }), updatedAt: minutesAgo(4) }),
       plan('no-build', { name: 'Invoices', ...agreed, build: null, updatedAt: minutesAgo(5) }),
     ]));
     const row = (id: string): HTMLElement => rows().find((candidate) => candidate.dataset.planId === id)!;
@@ -190,7 +193,7 @@ describe('the PLANS band', () => {
     const view = new BoardView(() => {});
     const pr = (jobId: string, plan?: { readonly id: string; readonly name: string } | null): NonNullable<BoardSnapshot['ownerPrs']>[number] => ({
       id: `owner-pr:${jobId}`, jobId, jobTitle: 'Live updates', repo: 'pantry', prUrl: `https://github.com/acme/pantry/pull/${jobId.length}`,
-      sha: 'aaaa1111bbbb2222', checkedAt: minutesAgo(2), provider: 'github', ...(plan === undefined ? {} : { plan }),
+      sha: 'aaaa1111bbbb2222', checkedAt: CHECKED_AT, provider: 'github', ...(plan === undefined ? {} : { plan }),
     });
     const prs = [pr('job-a-home', { id: 'plan-home', name: 'Pantry Pal' }), pr('job-b-work', { id: 'plan-work', name: 'Pantry Pal at work' }), pr('job-c-bare'), pr('job-d-null', null)];
     const sent = { ...snapshot([plan('plan-home', { name: 'Pantry Pal' }), plan('plan-work', { name: 'Pantry Pal at work' })]), ownerPrs: prs };
@@ -400,9 +403,9 @@ describe('FOR YOU plan rows', () => {
     expect(rows()[0]?.dataset.stage).toBe('shape');
   });
 
-  it('says on FOR YOU that an agreed plan\'s build plan is ready, in yellow, as good news, until a heist is handed over', () => {
+  it('says on FOR YOU that an agreed plan\'s build plan is ready, in yellow, as good news, only while approvable says there is something to approve', () => {
     const view = new BoardView(() => {});
-    const summary = { total: 5, merged: 0, ready: 0, failed: 0, held: 0, started: false, unreadable: false };
+    const summary = { total: 5, merged: 0, ready: 0, failed: 0, held: 0, started: false, unreadable: false, approvable: true };
     const pantry = plan('plan-pantry', { name: 'Pantry Pal', shape: 'agreed', blueprintRevision: 3, updatedAt: minutesAgo(4), build: summary });
     view.render(snapshot([pantry]));
     const owner = document.getElementById('board-owner')!;
@@ -420,9 +423,15 @@ describe('FOR YOU plan rows', () => {
     // A card waiting asks first; the build plan's row comes back after.
     view.render(snapshot([{ ...pantry, openQuestions: 1, oldestWaitingAt: minutesAgo(1) }]));
     expect([...owner.querySelectorAll<HTMLElement>('.board-owner__row--plan')].map((node) => node.dataset.reason)).toEqual(['questions']);
-    // Handed over: nothing left to approve on FOR YOU.
-    view.render(snapshot([{ ...pantry, build: { ...summary, started: true } }]));
+    // Handed over with nothing left to approve: no row on FOR YOU.
+    view.render(snapshot([{ ...pantry, build: { ...summary, started: true, approvable: false } }]));
     expect(owner.querySelectorAll('.board-owner__row--plan')).toHaveLength(0);
+    // Something new or changed to approve on a build that started: the row is back.
+    view.render(snapshot([{ ...pantry, build: { ...summary, started: true } }]));
+    expect(owner.querySelectorAll('.board-owner__row--plan-build')).toHaveLength(1);
+    // The server does not say (an older one): never yes.
+    view.render(snapshot([{ ...pantry, build: { total: 5, merged: 0, ready: 0, failed: 0, held: 0, started: false, unreadable: false } }]));
+    expect(owner.querySelectorAll('.board-owner__row--plan-build')).toHaveLength(0);
   });
 
   it('raises a row for each plan with cards waiting, the newest wait first', () => {
@@ -469,6 +478,8 @@ function roomView(facts: { readonly revision: number; readonly shape: 'drafting'
     blueprint,
     questions,
     marks: [],
+    notes: [],
+    unreadableNotes: 0, helpers: [], unreadableHelpers: 0, research: [], unreadableResearch: 0, researchSearch: true,
   } as PlanViewJson;
 }
 

@@ -676,8 +676,11 @@ whose card types the client uses too.
 - **Blueprint** — the current revision, numbered: the sections in their
   fixed order with requirement ids, what Margo assumed in yellow (Keep,
   Change it, Ask Margo), the ideas for later with stars, a version picker
-  (the heading names an earlier version shown, "version 1 of 3") and
-  What changed? ([PLAN-ROOM.md](./PLAN-ROOM.md), "The Blueprint page"). A
+  (the heading names an earlier version shown, "version 1 of 3"),
+  What changed? ([PLAN-ROOM.md](./PLAN-ROOM.md), "The Blueprint page"),
+  and the owner's notes: Add a note on each part and on selected words,
+  the open notes' words in blue, and the tray with Send notes to Margo
+  ([PLAN-ROOM.md](./PLAN-ROOM.md#notes), "On the page"). A
   phase-1 revision is rendered with the chat's markdown module. A
   document revision with a flow opens with **How it
   works**, the flow diagram (`web/src/ui/plan-flow.ts`, laid out by
@@ -735,7 +738,8 @@ wording.
 - **Add context or ask** is the one box: its words go with the answer as
   the note, or **Ask Margo first** sends them as a question and the card
   stays. On an `open` card the answer has its own field and the box only
-  asks.
+  asks. Under a note box, a quiet line: "Margo and the minions read your
+  note. It stays out of the repository."
 - Keys: 1–4 choose (2 on a `keep` card is Change it, which focuses "What
   instead?"), Enter locks it in (Ctrl or Cmd+Enter from a text box), C
   opens the box, M is Your call. A key typed in a text field is text,
@@ -785,16 +789,34 @@ and on a phone the deck takes the whole screen.
   documents, paragraph by paragraph past the word-diff limit),
   `plan-blueprint-page.test.ts` in `ui/` (the sections, the panel's Keep,
   Change and Ask and one message at a time, stars, the picker and
-  Compare, names, keys and focus), `plan-build.test.ts` in `ui/` (the
-  build plan's order, heists and what holds them, on the latest version
-  only, drawn again when a hold changes), `plan-blueprint-motion.test.ts` (the
+  Compare, names, keys and focus, and the notes: Add a note, selected
+  words, blue words, the tray), `plan-notes.test.ts` in `lib/` (where
+  selected words sit) and `ui/` (the blue words, the form, the tray, the
+  bar), `plan-notes-look.test.ts` (tokens only, 44px on a phone, the bar
+  at the bottom of a touch screen, no motion under reduced motion),
+  `plan-challenge.test.ts` in `lib/` (who reads for which stakes, the
+  ask, the readers' trouble, a finding's line cut at a word and its place
+  in the page's words) and `ui/` (Challenge it, Start and Stop held and
+  pressed once, one finding at a time by key and press, the stamp, the
+  focus after each write, refusals in the page's words, runs this
+  version cannot read), `plan-challenge-look.test.ts` (tokens only,
+  coral for what a finding is about, transform-only motion and none
+  under reduced motion, 44px on a phone),
+  `plan-build.test.ts` in `ui/` (the build plan's order, heists and what
+  holds them, on the latest version only, drawn again when a hold
+  changes), `plan-blueprint-motion.test.ts` (the
   deck's reduced-motion rule, and the panel moving in once) and
   `plan-blueprint-look.test.ts` (ink rings, underlined new words, no text
   under 11px, 44px controls on a phone). The `plan-blueprint` e2e project
   keeps an assumption through a reload, sends Change with its `about`,
   shows her next version in What changed?, stars an idea through a reload,
   shows the build plan and what holds it until the cards are answered,
-  redrawn from and agreed, and checks the phone width and 44px controls. The
+  redrawn from and agreed, and checks the phone width and 44px controls;
+  with `plan-challenge.spec.ts` it runs a Challenge against the mock's
+  readers (the ask and its cost, Stop, each finding sorted by key and
+  press into the tray or away, a usage limit, a phone in light and dark;
+  the mock's `/__plan-challenge-hold`, `-release` and `-limit` hold its
+  readers or stop the next at a limit). The
   `plan-room` e2e project runs BUILD → PLAN, starting a plan, her reply
   streaming in, the Blueprint, a failed turn asked again, the deck (ask
   about a card, park, change, lock in her pick with the stamp, Change from

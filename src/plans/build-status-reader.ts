@@ -3,25 +3,36 @@ import { GITLAB_EVIDENCE_MAX_AGE_MS } from '../dispatch/gitlab-poll.js';
 import type { BusEvent, EventBus } from '../events/bus.js';
 import type { IntakeReviewRecord } from '../intake/types.js';
 import type { JobSummary, LedgerApi } from '../ledger/api.js';
-import type { PlanBuildApproval, PlanRecord } from '../ledger/plans.js';
-import type { BlueprintDocument } from './blueprint-doc.js';
+import type { PipelineEntryStatus } from '../ledger/pipeline.js';
+import type { PlanBuildState, PlanHandOver, PlanRecord } from '../ledger/plans.js';
+import { loadBundledWorkflowRuntime } from '../workflows/runtime.js';
+import type { BlueprintDocument, BuildPlan } from './blueprint-doc.js';
+import { approvalLimits, type LimitContext } from './build-handoff.js';
+import { buildHolds, type BuildCardRef, type BuildHold } from './build-plan.js';
+import { buildFactsOf, canApprove, type BuildViewFacts } from './build-rules.js';
 import { buildStatus, UNREADABLE_STATUS, UNMANAGED_REMEDY, type HandedOverHeist, type HoldActor, type JobReview } from './build-status.js';
-import type { BuildStatus, BuildSummary } from './build-status-types.js';
-import { BLUEPRINT_FILE_HEIST, planEntryIdentity, planVersionIdentities } from './build-slice.js';
+import { takeOutHeistId, takenOutKey, type BuildHeistChange, type BuildLimit, type BuildStatus, type BuildSummary } from './build-status-types.js';
+import { BLUEPRINT_FILE_HEIST, planEntryIdentity, planIntakeId, planVersionIdentities, type PlanBuildSource } from './build-slice.js';
 
 /**
  * Reads the records a plan's build status is computed from
  * (src/plans/build-status.ts) and keeps that read cheap enough for every
  * poll of the board and of `GET /api/plans`:
  *
- * - the build approvals of every plan asked about: one statement;
- * - which pipeline entry each approved heist became, and the heist as intake
- *   took it: each approval read from intake once, then kept (an approval
- *   never changes), so a new approval reads only itself;
+ * - what each plan asked about keeps of its hand-overs, from its newest
+ *   approval (`plan.build-approved` carries them, #721): one statement;
+ * - the heist as intake took it: each approval's intake record (under
+ *   `<planId>.<approvalId>`) read once, then kept (an approval never
+ *   changes), so a new approval reads only itself;
  * - the newest Blueprint version's document and its heists' identities
- *   (`planVersionIdentities`): read once per new version, then kept;
+ *   (`planVersionIdentities`): read once per new version and its answers,
+ *   then kept (the answers are the cards' status and whether an answer is
+ *   newer than the version);
  * - the pipeline entries and their jobs: one statement each for every plan
  *   asked about;
+ * - the owner's approvable answer (`canApprove` of the shared rules): its
+ *   cards, holds and limits are kept per version and answers, and its
+ *   standing is read from the entries and jobs above;
  * - the owner-ready gate and the pull request's state for each job in
  *   review: kept per job until the job records a newer event (one statement
  *   checks every job's newest seq) or its GitLab evidence ages out.
@@ -43,12 +54,12 @@ import { BLUEPRINT_FILE_HEIST, planEntryIdentity, planVersionIdentities } from '
  */
 
 export type BuildStatusLedger = Pick<LedgerApi,
-  | 'listPlanBuildApprovalsOf' | 'approvedIntakeReviewTokens' | 'getIntakeReview' | 'getPlanBlueprint' | 'planBuildSource'
+  | 'planBuildStatesOf' | 'planBuildCardsOf' | 'listApprovedIntakeReviews' | 'listPlanBuildApprovals' | 'getPlanBlueprint' | 'planBuildSource'
   | 'pipelineEntryStatuses' | 'jobsByIds' | 'latestJobEventSeqs' | 'latestEventByPayloadField'
   | 'listRounds' | 'latestRoundEvent' | 'workRevisionState' | 'latestJobEvent' | 'listPlans'>;
 
 /** A plan as the reader needs it. */
-export type BuildStatusPlan = Pick<PlanRecord, 'id' | 'name' | 'blueprintRevision'>;
+export type BuildStatusPlan = Pick<PlanRecord, 'id' | 'name' | 'repo' | 'blueprintRevision'>;
 
 export interface BuildStatusReaderOptions {
   readonly ledger: BuildStatusLedger;
@@ -65,6 +76,9 @@ export interface BuildStatusReaderOptions {
    * `autoMergeHasHead` gives; absent, GC merges nothing by itself.
    */
   readonly mergesItself?: (jobId: string, sha: string, now: number) => number | null;
+  /** The workflow every proposal names, as intake reads it (`IntakeService.workflow`),
+   * for the plan's limits: absent, GC's bundled workflow is used. */
+  readonly workflow?: () => { readonly id: string; readonly sha256: string };
   readonly now?: () => number;
   /** The ledger's events: with it, `watch` hears a heist change state. */
   readonly bus?: Pick<EventBus, 'subscribe'>;
@@ -105,17 +119,30 @@ export interface BuildStatusReader {
 }
 
 interface Handed {
-  /** Approval ids, repositories and whether GC manages each, in order: a
-   * new approval reads only itself from intake. */
+  /** The newest approval, where its records are and whether GC manages its
+   * repository: a new approval reads only itself from intake. */
   readonly signature: string;
   readonly heists: readonly HandedOverHeist[];
 }
 
 interface Version {
   readonly revision: number;
+  /** The cards' status and whether each answer is newer than the version. */
+  readonly answers: string;
   readonly document: BlueprintDocument | null;
   readonly identities: ReadonlyMap<string, string>;
+  readonly source: PlanBuildSource | null;
 }
+
+/** What the shared rules need that only changes with the version and the
+ * answers: the cards that hold heists back, and the version's limits. */
+interface Rules {
+  readonly signature: string;
+  readonly holds: readonly BuildHold[];
+  readonly limits: readonly BuildLimit[];
+}
+
+type Workflow = { readonly id: string; readonly sha256: string };
 
 interface Gate {
   readonly seq: number;
@@ -154,10 +181,15 @@ function holdActor(by: unknown): HoldActor {
 
 /** A briefing's heist and plan, as the hand-off wrote them. */
 function briefingHeist(briefing: string, entryId: string): { readonly identity: string; readonly title: string; readonly covers: readonly string[]; readonly revision: number } {
-  const parsed = JSON.parse(briefing) as { readonly heist?: unknown; readonly plan?: { readonly version?: unknown; readonly requirements?: unknown } };
+  const parsed = JSON.parse(briefing) as {
+    readonly heist?: unknown;
+    readonly plan?: { readonly version?: unknown; readonly requirements?: unknown; readonly takeOut?: { readonly built?: { readonly requirements?: unknown } } };
+  };
   const heist = parsed.heist as { readonly title?: unknown } | undefined;
   const version = parsed.plan?.version;
-  const requirements = parsed.plan?.requirements;
+  // A take-out's slice has no requirements of its own; the work it removes
+  // carries them, so the dropped heist shows what it built.
+  const requirements = Array.isArray(parsed.plan?.requirements) ? parsed.plan.requirements : parsed.plan?.takeOut?.built?.requirements;
   if (heist === undefined || typeof heist.title !== 'string' || typeof version !== 'number' || !Array.isArray(requirements)) {
     throw new Error(`build status: the briefing of pipeline entry "${entryId}" is not a plan heist's`);
   }
@@ -166,15 +198,134 @@ function briefingHeist(briefing: string, entryId: string): { readonly identity: 
   return { identity: planEntryIdentity(briefing), title: heist.title, covers, revision: version };
 }
 
-/** The heists one approved intake review handed over (GC's own Blueprint
- * heist left out), as `selected[i]` became `entries[i]`. */
-function reviewHeists(planId: string, review: IntakeReviewRecord): readonly HandedOverHeist[] {
-  return review.selected.flatMap((key, index): HandedOverHeist[] => {
-    if (key === BLUEPRINT_FILE_HEIST) return [];
-    const entry = review.entries[index];
-    if (entry === undefined) throw new Error(`build status: plan "${planId}"'s approval ${review.requestId} has no pipeline entry for ${key}`);
-    return [{ key, ...briefingHeist(entry.briefing, entry.id), entryId: entry.id, approvalId: review.requestId, unmanaged: null, unreadable: null }];
+/** The heists one approval's intake records handed over (GC's own
+ * Blueprint heist left out), by entry id, as `selected[i]` became
+ * `entries[i]`. */
+function reviewHeists(planId: string, approvalId: string, reviews: readonly IntakeReviewRecord[]): ReadonlyMap<string, HandedOverHeist> {
+  const out = new Map<string, HandedOverHeist>();
+  for (const review of reviews) {
+    review.selected.forEach((key, index) => {
+      if (key === BLUEPRINT_FILE_HEIST) return;
+      const entry = review.entries[index];
+      if (entry === undefined) throw new Error(`build status: plan "${planId}"'s approval ${approvalId} has no pipeline entry for ${key}`);
+      const takenOut = takenOutKey(key);
+      const baseKey = takenOut ?? key;
+      const known = out.get(entry.id);
+      if (known !== undefined && known.key !== baseKey) throw new Error(`build status: plan "${planId}"'s approval ${approvalId} lists pipeline entry "${entry.id}" for both "${known.key}" and "${baseKey}"`);
+      const read = briefingHeist(entry.briefing, entry.id);
+      // A take-out is a change of the dropped heist: it shows under that
+      // heist's key and name, with its take-out briefing still carrying the
+      // work it removes.
+      let title = read.title;
+      if (takenOut !== null) {
+        try {
+          const parsed = JSON.parse(entry.briefing) as { readonly plan?: { readonly takeOut?: { readonly built?: { readonly title?: unknown } } } };
+          if (typeof parsed.plan?.takeOut?.built?.title === 'string') title = parsed.plan.takeOut.built.title;
+        } catch { /* the briefing was parsed above */ }
+      }
+      out.set(entry.id, {
+        key: baseKey, ...read, title, entryId: entry.id, approvalId, unmanaged: null, unreadable: null,
+        briefing: entry.briefing, prerequisites: entry.prerequisites.map((prerequisite) => prerequisite.id), ...(takenOut === null ? {} : { takeOut: true }),
+      });
+    });
+  }
+  return out;
+}
+
+/** The answers the rules read: each card's status, and whether its answer
+ * is newer than the version. */
+function answersOf(cards: readonly BuildCardRef[]): string {
+  return cards.map((card) => `${card.key}\u0000${card.status}\u0000${card.changedSinceBlueprint ? '1' : '0'}`).join('\u0001');
+}
+
+/** The build view's facts as the shared rules read them (`BuildViewFacts`),
+ * from the plan's kept hand-overs, entries and jobs, the same way the
+ * hand-off's view builds them. Null when an entry the plan keeps is gone:
+ * GC can't vouch for an answer then. */
+function viewFactsOf(
+  state: PlanBuildState | null,
+  build: BuildPlan,
+  identities: ReadonlyMap<string, string>,
+  entries: ReadonlyMap<string, PipelineEntryStatus>,
+  jobs: ReadonlyMap<string, JobSummary>,
+  holds: readonly BuildHold[],
+  limits: readonly BuildLimit[],
+): BuildViewFacts | null {
+  interface Standing {
+    readonly item: PlanHandOver;
+    readonly row: PipelineEntryStatus;
+    readonly dead: boolean;
+    readonly started: boolean;
+  }
+  const handed: Standing[] = [];
+  for (const item of state?.handOvers ?? []) {
+    if (item.key === BLUEPRINT_FILE_HEIST) continue;
+    const row = entries.get(item.entryId);
+    if (row === undefined) return null;
+    const job = row.jobId === null ? undefined : jobs.get(row.jobId);
+    const dead = row.state === 'failed' || row.state === 'cancelled' || job?.status === 'binned';
+    const started = !dead && (row.state === 'admitting' || row.state === 'admitted');
+    handed.push({ item, row, dead, started });
+  }
+  const entriesOf = (key: string): readonly Standing[] => handed.filter((standing) => standing.item.key === key);
+  const baseOf = (key: string): Standing | undefined => [...entriesOf(key)].reverse().find((standing) => !standing.dead && standing.started);
+  const jobOf = (standing: Standing): string | null => (standing.row.jobId === null ? null : jobs.get(standing.row.jobId)?.status ?? null);
+  const waitingOn = (entryId: string): Standing[] => {
+    const found: Standing[] = [];
+    const reached = new Set([entryId]);
+    for (let grew = true; grew;) {
+      grew = false;
+      for (const standing of handed) {
+        if (standing.dead || standing.started || reached.has(standing.item.entryId) || !standing.item.prerequisites.some((id) => reached.has(id))) continue;
+        reached.add(standing.item.entryId);
+        found.push(standing);
+        grew = true;
+      }
+    }
+    return found;
+  };
+  const movesOf = (key: string): readonly string[] => {
+    const names: string[] = [];
+    for (const standing of entriesOf(key)) {
+      for (const other of waitingOn(standing.item.entryId)) if (other.item.key !== key && !names.includes(other.item.key)) names.push(other.item.key);
+    }
+    return names;
+  };
+  const handover = (key: string): string => {
+    const own = entriesOf(key);
+    if (own.length === 0) return 'new';
+    const newest = own.at(-1)!;
+    if (newest.dead) return 'failed';
+    if (!newest.started) {
+      const base = own.slice(0, -1).reverse().find((standing) => newest.item.prerequisites.includes(standing.item.entryId));
+      if (base !== undefined && base.dead) return 'failed';
+    }
+    if (newest.item.identity === identities.get(key)) return 'handed-over';
+    return newest.started ? 'started' : 'changed';
+  };
+  const inPlan = new Set(build.heists.map((heist) => heist.key));
+  const heists = build.heists.map((heist) => {
+    const newest = entriesOf(heist.key).at(-1);
+    const base = baseOf(heist.key);
+    return {
+      key: heist.key, handover: handover(heist.key),
+      entry: newest === undefined ? null : { job: jobOf(newest) },
+      base: base === undefined ? null : { job: jobOf(base) },
+      changes: [] as readonly BuildHeistChange[],
+      moves: movesOf(heist.key),
+    };
   });
+  const dropped = [...new Set(handed.map((standing) => standing.item.key))]
+    .filter((key) => !inPlan.has(key))
+    .flatMap((key) => {
+      const newest = entriesOf(key).filter((standing) => !standing.dead).at(-1);
+      if (newest === undefined) return [];
+      if (newest.item.takeOut === true && jobOf(newest) === 'merged') return [];
+      const base = baseOf(key);
+      const chosen = base ?? newest;
+      return [{ key, title: chosen.item.title, started: base !== undefined, moves: movesOf(key), sameWork: [] as readonly string[], takeOut: newest.item.takeOut === true }];
+    });
+  return { heists, dropped, holds, limits, approvals: state === null ? [] : [state.approval] };
 }
 
 function summariesOf(plans: readonly BuildStatusPlan[], statuses: ReadonlyMap<string, { readonly status: BuildStatus | null }>): ReadonlyMap<string, BuildSummary | null> {
@@ -186,73 +337,201 @@ export function createBuildStatusReader(options: BuildStatusReaderOptions): Buil
   // Read the clock on each call, never a copy of `Date.now` taken once.
   const now = options.now ?? ((): number => Date.now());
   const handedCache = new Map<string, Handed>();
-  /** Each approved intake review read, by repository path and token. */
-  const reviewCache = new Map<string, readonly HandedOverHeist[]>();
+  /** Each approval's intake records read, by repository path and intake id. */
+  const reviewCache = new Map<string, ReadonlyMap<string, HandedOverHeist>>();
   const versionCache = new Map<string, Version>();
+  const rulesCache = new Map<string, Rules>();
+  let workflowCache: Workflow | null = null;
+  const workflow = (): Workflow => {
+    if (workflowCache !== null) return workflowCache;
+    if (options.workflow !== undefined) {
+      workflowCache = options.workflow();
+      return workflowCache;
+    }
+    const runtime = loadBundledWorkflowRuntime();
+    workflowCache = { id: runtime.id, sha256: runtime.contentSha256 };
+    return workflowCache;
+  };
   const gateCache = new Map<string, Gate>();
   const holdCache = new Map<string, { readonly reason: string; readonly by: HoldActor }>();
   /** The error each plan GC can't read last logged, so a poll logs it once. */
   const failing = new Map<string, string>();
 
-  /** Every heist the plan's approvals handed over, oldest first. */
-  function handedOver(plan: BuildStatusPlan, approvals: readonly PlanBuildApproval[]): readonly HandedOverHeist[] {
-    const repos = [...new Set(approvals.map((approval) => approval.repo))];
-    const paths = new Map(repos.map((repo) => [repo, options.repoPath(repo)] as const));
-    const signature = approvals.map((approval) => `${approval.approvalId}@${approval.repo}:${paths.get(approval.repo) === null ? 'unmanaged' : 'managed'}`).join('\n');
+  /**
+   * What the plan keeps of its hand-overs, as its newest approval left them
+   * (by heist, the newest and the newest that had started before it), each
+   * as intake took it. A plan's repository never changes, so all its
+   * approvals' records are under that repository's path.
+   */
+  function handedOver(plan: BuildStatusPlan, state: PlanBuildState | null): readonly HandedOverHeist[] {
+    if (state === null) return [];
+    const repo = state.approval.repo;
+    const managed = options.repoPath(repo);
+    const path = managed ?? options.recordsPath?.(repo) ?? null;
+    const signature = `${state.approval.approvalId}@${path ?? ''}:${managed === null ? 'unmanaged' : 'managed'}`;
     const cached = handedCache.get(plan.id);
     if (cached?.signature === signature) return cached.heists;
-    const heists: HandedOverHeist[] = [];
-    for (const repo of repos) {
-      const managed = paths.get(repo) ?? null;
-      const path = managed ?? options.recordsPath?.(repo) ?? null;
-      const tokens = path === null ? [] : ledger.approvedIntakeReviewTokens(path, plan.id);
-      if (path === null || (managed === null && tokens.length === 0)) {
-        // Its records are kept under the repository's path, which GC can't
-        // find now: the heists are told, and said to be unreadable.
-        for (const approval of approvals.filter((candidate) => candidate.repo === repo)) {
-          for (const key of approval.selected) {
-            if (key === BLUEPRINT_FILE_HEIST) continue;
-            heists.push({ key, title: key, covers: [], entryId: null, revision: approval.revision, approvalId: approval.approvalId, identity: null, unmanaged: repo, unreadable: `GC no longer manages ${repo}, so it can't tell how this heist stands: ${UNMANAGED_REMEDY}` });
-          }
-        }
-        continue;
+    const kept = state.handOvers.filter((item) => item.key !== BLUEPRINT_FILE_HEIST);
+    const reads = new Map<string, ReadonlyMap<string, HandedOverHeist>>();
+    for (const approvalId of new Set(kept.map((item) => item.approvalId))) {
+      if (path === null) break;
+      const intakeId = planIntakeId(plan.id, approvalId);
+      const cacheKey = `${path}\u0000${intakeId}`;
+      let read = reviewCache.get(cacheKey);
+      if (read === undefined) {
+        read = reviewHeists(plan.id, approvalId, ledger.listApprovedIntakeReviews(path, intakeId));
+        // An approval is recorded once intake holds it: none here is kept
+        // unread, as GC may find the repository again.
+        if (read.size > 0) reviewCache.set(cacheKey, read);
       }
-      for (const token of tokens) {
-        const cacheKey = `${path}\u0000${token}`;
-        let read = reviewCache.get(cacheKey);
-        if (read === undefined) {
-          const review = ledger.getIntakeReview(path, plan.id, token);
-          if (review === null) throw new Error(`build status: intake has no approved review ${token} of plan "${plan.id}"`);
-          read = reviewHeists(plan.id, review);
-          reviewCache.set(cacheKey, read);
-        }
-        for (const heist of read) heists.push(managed === null ? { ...heist, unmanaged: repo } : heist);
-      }
+      reads.set(approvalId, read);
     }
+    /** An approval's version, for a heist whose records GC can't read. */
+    let versions: ReadonlyMap<string, number> | null = null;
+    const versionOf = (approvalId: string): number => {
+      versions ??= new Map(ledger.listPlanBuildApprovals(plan.id, Number.MAX_SAFE_INTEGER).map((approval) => [approval.approvalId, approval.revision]));
+      const revision = versions.get(approvalId);
+      if (revision === undefined) throw new Error(`build status: plan "${plan.id}" has no approval ${approvalId}`);
+      return revision;
+    };
+    const heists = kept.map((item): HandedOverHeist => {
+      const approvalReads = reads.get(item.approvalId);
+      const found = approvalReads?.get(item.entryId);
+      if (found !== undefined) {
+        if (found.key !== item.key) throw new Error(`build status: intake holds plan "${plan.id}"'s approval ${item.approvalId} entry ${item.entryId} as "${found.key}", not "${item.key}"`);
+        return managed === null ? { ...found, unmanaged: repo } : found;
+      }
+      if (managed !== null || (approvalReads !== undefined && approvalReads.size > 0)) throw new Error(`build status: intake holds no record of plan "${plan.id}"'s approval ${item.approvalId} for ${item.key}`);
+      // Its records are kept under the repository's path, which GC can't
+      // find now: the heist is told, and said to be unreadable.
+      return {
+        key: item.key, title: item.title, covers: [], entryId: null, revision: versionOf(item.approvalId), approvalId: item.approvalId, identity: item.identity,
+        unmanaged: repo, unreadable: `GC no longer manages ${repo}, so it can't tell how this heist stands: ${UNMANAGED_REMEDY}`,
+      };
+    });
     handedCache.set(plan.id, { signature, heists });
     return heists;
   }
 
-  /** The newest version's document, and its heists' identities. */
-  function version(plan: BuildStatusPlan): Version {
+  /** The newest version's document, its heists' identities, and its source
+   * for the limits: kept per revision and answers, since the writer's known
+   * answers (`knew`) can change without a new revision. */
+  function version(plan: BuildStatusPlan, answers: string): Version {
     const cached = versionCache.get(plan.id);
-    if (cached?.revision === plan.blueprintRevision) return cached;
+    if (cached?.revision === plan.blueprintRevision && cached.answers === answers) return cached;
     let document: BlueprintDocument | null = null;
     if (plan.blueprintRevision > 0) {
       const blueprint = ledger.getPlanBlueprint(plan.id, plan.blueprintRevision);
       document = blueprint.format === 2 ? blueprint.document : null;
     }
     const identities = new Map<string, string>();
+    let source: PlanBuildSource | null = null;
     if (document?.build != null) {
       // The same identities the hand-off compares: a heist reads the same
       // exactly when a minion would get the same heist and slice.
-      for (const [key, identity] of planVersionIdentities(ledger.planBuildSource(plan.id, plan.blueprintRevision))) {
+      source = ledger.planBuildSource(plan.id, plan.blueprintRevision);
+      for (const [key, identity] of planVersionIdentities(source)) {
         if (key !== BLUEPRINT_FILE_HEIST) identities.set(key, identity);
       }
     }
-    const read = { revision: plan.blueprintRevision, document, identities };
+    const read = { revision: plan.blueprintRevision, answers, document, identities, source };
     versionCache.set(plan.id, read);
     return read;
+  }
+
+  /** What the shared rules need that changes only with the version, the
+   * answers and the started work a change builds on: the cards' holds and
+   * the version's limits, kept per plan. */
+  function rulesFor(plan: BuildStatusPlan, newest: Version, path: string, cards: readonly BuildCardRef[], context: LimitContext): Rules {
+    const bases = [...context.builtBefore?.entries() ?? []].map(([key, briefing]) => `${key}=${briefing.length}`).join(',');
+    const signature = `${newest.revision}\u0000${newest.answers}\u0000${path}\u0000${context.approvalId ?? ''}\u0000${bases}\u0000${(context.takeOuts ?? []).map((item) => item.key).join(',')}`;
+    const cached = rulesCache.get(plan.id);
+    if (cached?.signature === signature) return cached;
+    const document = newest.document;
+    if (document === null || newest.source === null) throw new Error(`build status: plan "${plan.id}" has no build plan to measure`);
+    const read = {
+      signature,
+      holds: buildHolds(document, cards),
+      limits: approvalLimits(newest.source, { workflow: workflow(), repoPath: path }, context),
+    };
+    rulesCache.set(plan.id, read);
+    return read;
+  }
+
+  /** The started bases a change builds on, with their frozen briefings, for
+   * measuring a version's follow-ups and take-outs. */
+  function limitContextOf(
+    state: PlanBuildState | null,
+    handed: readonly HandedOverHeist[],
+    build: BuildPlan,
+    entries: ReadonlyMap<string, PipelineEntryStatus>,
+    jobs: ReadonlyMap<string, JobSummary>,
+  ): LimitContext {
+    if (state === null) return {};
+    interface Start {
+      readonly item: PlanHandOver;
+      readonly started: boolean;
+      readonly dead: boolean;
+      readonly newest: boolean;
+    }
+    const starts: Start[] = state.handOvers.filter((item) => item.key !== BLUEPRINT_FILE_HEIST).map((item) => {
+      const row = entries.get(item.entryId);
+      const job = row?.jobId === null || row === undefined ? undefined : jobs.get(row.jobId);
+      const dead = row === undefined || row.state === 'failed' || row.state === 'cancelled' || job?.status === 'binned';
+      return { item, dead, started: !dead && (row.state === 'admitting' || row.state === 'admitted'), newest: false };
+    });
+    const lastOf = new Map<string, string>();
+    for (const start of starts) lastOf.set(start.item.key, start.item.entryId);
+    for (const start of starts) if (lastOf.get(start.item.key) === start.item.entryId) starts[starts.indexOf(start)] = { ...start, newest: true };
+    const latestBase = (key: string): PlanHandOver | undefined => [...starts].reverse().find((start) => start.item.key === key && start.started)?.item;
+    const briefingOf = (item: PlanHandOver): string | undefined => handed.find((heist) => heist.key === item.key && heist.entryId === item.entryId)?.briefing;
+    const inPlan = new Set(build.heists.map((heist) => heist.key));
+    const builtBefore = new Map<string, string>();
+    for (const heist of build.heists) {
+      const base = latestBase(heist.key);
+      const briefing = base === undefined ? undefined : briefingOf(base);
+      if (briefing !== undefined) builtBefore.set(heist.key, briefing);
+    }
+    const takeOuts: { readonly key: string; readonly title: string }[] = [];
+    for (const key of [...new Set(starts.map((start) => start.item.key))]) {
+      if (inPlan.has(key)) continue;
+      const own = starts.filter((start) => start.item.key === key);
+      const newest = own.at(-1);
+      if (newest === undefined || newest.dead || newest.item.takeOut === true) continue;
+      const base = latestBase(key);
+      if (base === undefined) continue;
+      const briefing = briefingOf(base);
+      if (briefing !== undefined) builtBefore.set(takeOutHeistId(key), briefing);
+      takeOuts.push({ key, title: base.title });
+    }
+    return { builtBefore, takeOuts, approvalId: state.approval.approvalId };
+  }
+
+  /** Whether the owner has something to approve of the plan's build now, by
+   * the one shared rule (`canApprove`, src/plans/build-rules.ts). */
+  function approvableOf(
+    plan: BuildStatusPlan,
+    state: PlanBuildState | null,
+    handed: readonly HandedOverHeist[],
+    newest: Version,
+    cards: readonly BuildCardRef[],
+    entries: ReadonlyMap<string, PipelineEntryStatus>,
+    jobs: ReadonlyMap<string, JobSummary>,
+  ): boolean {
+    const document = newest.document;
+    const build = document?.build ?? null;
+    if (document === null || build === null) return false;
+    const agreed = document.shape === 'agreed';
+    const path = plan.repo === null ? null : options.repoPath(plan.repo);
+    const repo = path !== null;
+    // canApprove says no without an agreed Blueprint or a repository; do not
+    // measure the plan's limits when they cannot change the answer.
+    if (!agreed || !repo || path === null) return false;
+    const context = limitContextOf(state, handed, build, entries, jobs);
+    const rules = rulesFor(plan, newest, path, cards, context);
+    const view = viewFactsOf(state, build, newest.identities, entries, jobs, rules.holds, rules.limits);
+    if (view === null) return false;
+    return canApprove(buildFactsOf(build, view, true), { agreed, repo });
   }
 
   /** The owner-ready gate's answer and the pull request's state for each
@@ -314,10 +593,11 @@ export function createBuildStatusReader(options: BuildStatusReaderOptions): Buil
   /** Every plan's records in one pass, and each plan's status. A plan GC
    * can't read is told so, logged with its name, and leaves the others be. */
   function read(plans: readonly BuildStatusPlan[]): ReadonlyMap<string, PlanRead> {
-    const approvals = ledger.listPlanBuildApprovalsOf(plans.map((plan) => plan.id));
+    const states = ledger.planBuildStatesOf(plans.map((plan) => plan.id));
+    const cardsByPlan: ReadonlyMap<string, readonly BuildCardRef[]> = plans.length === 0 ? new Map() : ledger.planBuildCardsOf(plans.map((plan) => plan.id));
     const handed = new Map<string, readonly HandedOverHeist[] | Error>();
     for (const plan of plans) {
-      try { handed.set(plan.id, handedOver(plan, approvals.get(plan.id) ?? [])); } catch (error) { handed.set(plan.id, error instanceof Error ? error : new Error(String(error))); }
+      try { handed.set(plan.id, handedOver(plan, states.get(plan.id) ?? null)); } catch (error) { handed.set(plan.id, error instanceof Error ? error : new Error(String(error))); }
     }
     const readable = [...handed.values()].flatMap((heists) => (heists instanceof Error ? [] : [heists]));
     const entryIds = readable.flatMap((heists) => heists.flatMap((heist) => (heist.entryId === null ? [] : [heist.entryId])));
@@ -341,10 +621,12 @@ export function createBuildStatusReader(options: BuildStatusReaderOptions): Buil
       try {
         if (mine instanceof Error) throw mine;
         const heists = mine ?? [];
-        const newest = version(plan);
+        const cards = cardsByPlan.get(plan.id) ?? [];
+        const newest = version(plan, answersOf(cards));
+        const approvable = approvableOf(plan, states.get(plan.id) ?? null, heists, newest, cards, entries, jobs);
         const status = buildStatus({
           revision: newest.revision, document: newest.document, identities: newest.identities, handedOver: heists,
-          newestApproval: approvals.get(plan.id)?.at(-1)?.approvalId ?? null, entries, jobs, holds: held, review: review.answers,
+          entries, jobs, holds: held, review: review.answers, approvable,
         });
         let expires = Number.POSITIVE_INFINITY;
         for (const heist of status?.heists ?? []) if (heist.jobId !== null) expires = Math.min(expires, review.expiry.get(heist.jobId) ?? Number.POSITIVE_INFINITY);
@@ -381,7 +663,7 @@ export function createBuildStatusReader(options: BuildStatusReaderOptions): Buil
   let timer: NodeJS.Timeout | null = null;
 
   function fingerprint(status: BuildStatus | null): string {
-    return status === null ? '' : `${status.summary.unreadable}\u0001${status.heists.map((heist) => `${heist.key}\u0000${heist.state}\u0000${heist.words}\u0000${heist.changed ?? ''}`).join('\u0001')}`;
+    return status === null ? '' : `${status.summary.unreadable}\u0001${status.summary.approvable === true ? '1' : '0'}\u0001${status.heists.map((heist) => `${heist.key}\u0000${heist.state}\u0000${heist.words}\u0000${heist.changed ?? ''}`).join('\u0001')}`;
   }
   /** One timer, at the earliest moment any watched answer can expire; none
    * when nothing can. Set anew after each read of a watched plan. */

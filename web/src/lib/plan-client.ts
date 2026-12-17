@@ -23,9 +23,13 @@ import type {
   BlueprintShape,
   PlanMark,
   PlanMessageAbout,
+  PlanPartAbout,
 } from '../../../src/plans/blueprint-doc.js';
-import type { BuildHold } from '../../../src/plans/build-plan.js';
-import type { BuildStatus, BuildSummary } from '../../../src/plans/build-status-types.js';
+import type { BuildApprovalView, BuildApproved, BuildDropped, BuildHeistView, BuildLimit, BuildSummary, BuildView, HandedOver } from '../../../src/plans/build-status-types.js';
+import type { PlanFinding, PlanHelperRun } from '../../../src/plans/challenge.js';
+import type { PlanNote, PlanNotePart } from '../../../src/plans/notes.js';
+import type { PlanResearchRun, ResearchAbout, ResearchFound, ResearchResult } from '../../../src/plans/research.js';
+import { PICTURE_MEDIA_TYPES, type PlanPicture } from '../../../src/plans/pictures.js';
 import type { PlanAnswerJson, PlanQuestionJson } from './plan-deck.js';
 
 export type {
@@ -74,12 +78,42 @@ export type PlanBlueprintRevisionJson = BlueprintRevisionInfo;
 /** Something the owner marked outside the revisions: a kept assumption or a
  * starred idea. */
 export type PlanMarkJson = PlanMark;
-/** The step or assumption an owner message was sent from. */
+/** What an owner message is about: a step or an assumption of the
+ * Blueprint it was sent from, or the notes it was sent with. */
 export type PlanMessageAboutJson = PlanMessageAbout;
+/** The step or assumption a message is sent from (`sayAbout`): notes go
+ * through `sendNotes`. */
+export type PlanPartAboutJson = PlanPartAbout;
+/** One of the owner's notes on the Blueprint (docs/PLAN-ROOM.md "Notes"). */
+export type PlanNoteJson = PlanNote;
+
+/** A Challenge run, its readers and their findings (src/plans/challenge.ts). */
+export type PlanHelperRunJson = PlanHelperRun;
+export type PlanFindingJson = PlanFinding;
+/** A Research run, the pages it read and what it found (src/plans/research.ts). */
+export type PlanResearchRunJson = PlanResearchRun;
+export type { ResearchAbout, ResearchFound, ResearchResult };
+export type ResearchAboutJson = ResearchAbout;
+/** Where a new note goes: a part of the latest version, the words in it
+ * (and which time they show) or the part as a whole, and that version. */
+export interface PlanNoteOnJson {
+  readonly part: PlanNotePart;
+  readonly key: string;
+  readonly quote: string | null;
+  readonly occurrence: number | null;
+  readonly revision: number;
+}
 
 /** The cards: the question deck's own types (web/src/lib/plan-deck.ts),
  * which mirror `PlanQuestion` in src/ledger/plans.ts. */
 export type { PlanAnswerJson, PlanCardJson, PlanCardOptionJson, PlanQuestionJson } from './plan-deck.js';
+
+/** One version of one of Margo's pictures (docs/PLAN-ROOM.md "Pictures"):
+ * a drawing GC read and writes anew, or a picture or clip from a file.
+ * `reads` is a drawing's own words, in reading order, as GC worked them
+ * out. */
+export type PlanPictureJson = PlanPicture;
+export type PlanPictureTheme = 'light' | 'dark';
 
 /** A card as the plan's view gives it. */
 export interface PlanViewQuestionJson extends PlanQuestionJson {
@@ -96,6 +130,26 @@ export interface PlanViewJson {
   /** What the owner marked and still stands: starred ideas, and kept
    * assumptions whose words have not changed since. */
   readonly marks: readonly PlanMarkJson[];
+  /** The owner's notes, oldest first: in the tray (`draft`), with the
+   * planner (`sent`), and closed (`done` or `replied`). */
+  readonly notes: readonly PlanNoteJson[];
+  /** The Challenge runs the owner asked for, oldest first. */
+  readonly helpers: readonly PlanHelperRunJson[];
+  /** Notes left out because this version of GC cannot read an event of theirs. */
+  readonly unreadableNotes: number;
+  /** Challenge runs left out the same way. */
+  readonly unreadableHelpers: number;
+  /** The Research runs the owner asked for, oldest first. */
+  readonly research: readonly PlanResearchRunJson[];
+  /** Research runs left out the same way. */
+  readonly unreadableResearch: number;
+  /** Whether this GC's runtime can search the web for Research (Claude Code)
+   * or only read pages the owner or it can name (Pi). */
+  readonly researchSearch: boolean;
+  /** Margo's pictures, every version, oldest first. A card, a Blueprint
+   * section and a reply name them pinned (`key@version`). Absent from a
+   * GC older than pictures. */
+  readonly pictures?: readonly PlanPictureJson[];
 }
 
 export interface PlanMessageJson {
@@ -103,11 +157,14 @@ export interface PlanMessageJson {
   readonly planId: string;
   readonly author: 'owner' | 'planner' | 'notice';
   readonly questionKey: string | null;
-  /** An owner message sent from a step or an assumption of the Blueprint. */
+  /** An owner message sent from a step or an assumption of the Blueprint,
+   * or with the owner's notes. */
   readonly about: PlanMessageAboutJson | null;
   readonly createdAt: string;
   readonly deliveredAt: string | null;
   readonly body: string;
+  /** The pictures Margo showed under this reply, pinned (`key@version`). */
+  readonly pictures?: readonly string[];
 }
 
 export type PlanTurnStateJson = 'idle' | 'queued' | 'thinking';
@@ -131,111 +188,30 @@ export type PlanStreamEventJson =
   | { readonly type: 'plan' };
 
 /** An approval of a plan's build, as GC recorded it (`plan.build-approved`). */
-export interface PlanBuildApprovalJson {
-  readonly approvalId: string;
-  readonly planId: string;
-  readonly revision: number;
-  readonly sha256: string;
-  /** The heists ticked, by key, in the plan's order. */
-  readonly selected: readonly string[];
-  /** Heists GC added: their not-started entries waited on a ticked heist's
-   * old entry, so they moved onto its new one. */
-  readonly moved: readonly string[];
-  /** Heists whose not-started entries this approval cancelled: replaced,
-   * moved or dropped. */
-  readonly cancelled: readonly string[];
-  readonly blueprintFile: boolean;
-  readonly repo: string;
-  readonly approvedAt: string;
-}
+export type PlanBuildApprovalJson = BuildApprovalView;
 
-/** How a heist of the newest version stands against what was handed over:
- *  - `new`: never handed over; ticking hands it over.
- *  - `handed-over`: handed over as it reads now; it can't be ticked.
- *  - `changed`: handed over as it read before, not started; ticking
- *    replaces that entry, unticked it keeps its place as approved.
- *  - `started`: handed over as it read before, and started (or merged);
- *    ticking queues this version as a follow-up.
- *  - `failed`: its entry failed or was cancelled; ticking hands it over
- *    again. */
-export type PlanHandover = 'new' | 'handed-over' | 'changed' | 'started' | 'failed';
+/** How a heist of the newest version stands against what was handed over. */
+export type PlanHandover = BuildHeistView['handover'];
 
 /** A heist of the newest version, as GC would hand it over. */
-export interface PlanBuildHeistJson {
-  readonly key: string;
-  readonly title: string;
-  readonly handover: PlanHandover;
-  /** Its current pipeline entry, or null. */
-  readonly entry: { readonly id: string; readonly state: string; readonly job: string | null } | null;
-  /** Heists whose not-started entries wait on this one's entry, near or
-   * far: ticking a `changed` or `failed` heist moves them onto its new one. */
-  readonly moves: readonly string[];
-}
+export type PlanBuildHeistJson = BuildHeistView;
 
-/** What is too large to hand over. `answers`: the heists the answers push
- * over, often all; `plan`: every heist (the whole plan is too long); `heist`:
- * the heist it names; `blueprint`: only the repository's copy; `approval`:
- * nothing (tick fewer heists). */
-export interface PlanBuildLimitJson {
-  readonly kind: 'answers' | 'plan' | 'heist' | 'blueprint' | 'approval';
-  readonly heists: readonly string[];
-  readonly words: string;
-}
+/** What is too large to hand over. */
+export type PlanBuildLimitJson = BuildLimit;
 
-/** A heist handed over before that the newest version no longer has. Not
- * started: the next approval cancels it. Started: it finishes as approved. */
-export interface PlanBuildDroppedJson {
-  readonly key: string;
-  readonly title: string;
-  readonly entryId: string;
-  readonly started: boolean;
-}
+/** A heist handed over before that the newest version no longer has. */
+export type PlanBuildDroppedJson = BuildDropped;
 
 /** `GET /api/plans/:id/build`: the newest version's build plan as GC would
- * hand it over. `status` is what each heist is now; a GC from before the
- * status function sends none, and the page then knows only what was
- * approved. */
-export interface PlanBuildJson {
-  readonly planId: string;
-  /** The newest Blueprint version; 0 with none. */
-  readonly revision: number;
-  readonly shape: BlueprintShape | null;
-  /** What an approval of this version sends; null with no build plan. */
-  readonly sha256: string | null;
-  readonly repo: string | null;
-  /** What holds heists back now (`buildHolds`). */
-  readonly holds: readonly BuildHold[];
-  readonly limits: readonly PlanBuildLimitJson[];
-  /** One per heist of the newest version, in the plan's order. */
-  readonly heists: readonly PlanBuildHeistJson[];
-  readonly dropped: readonly PlanBuildDroppedJson[];
-  /** Where the Blueprint's copy goes in the repository; `current` when the
-   * copy handed over already reads as this version. */
-  readonly blueprintFile: { readonly path: string; readonly current: boolean };
-  /** Oldest first. */
-  readonly approvals: readonly PlanBuildApprovalJson[];
-  readonly status?: BuildStatus;
-}
+ * hand it over, typed by the one shape the server exports. `status` is what
+ * each heist is now; a GC from before the status function sends none, and
+ * the page then knows only what was approved. */
+export type PlanBuildJson = BuildView;
 
-/** A heist an approval handed over, with its pipeline entry's state (null
- * while intake holds it and the queue does not yet). */
-export interface PlanHandedOverJson {
-  readonly key: string;
-  readonly title: string;
-  readonly entryId: string;
-  readonly state: string | null;
-}
+/** A heist an approval handed over, with its pipeline entry's state. */
+export type PlanHandedOverJson = HandedOver;
 
-export interface PlanBuildApprovedJson {
-  readonly approval: PlanBuildApprovalJson;
-  readonly handedOver: readonly PlanHandedOverJson[];
-  readonly cancelled: readonly { readonly key: string; readonly title: string; readonly entryId: string }[];
-  /** The same approval sent again: it finished what an interruption left,
-   * and handed nothing over twice. */
-  readonly again: boolean;
-  /** What GC says of it on the FEED and in the conversation. */
-  readonly words: string;
-}
+export type PlanBuildApprovedJson = BuildApproved;
 
 /** What the owner approves: the version read, its sha256, the heists
  * ticked, and whether the Blueprint's copy goes into the repository. */
@@ -339,7 +315,7 @@ export class PlanClient {
   /** Say something about a step or an assumption of the Blueprint: `about`
    * names it, with what the owner wants (`change` or `ask`) and the
    * revision they were looking at. Her turn follows, as with `say`. */
-  sayAbout(planId: string, text: string, about: PlanMessageAboutJson): Promise<{ readonly message: PlanMessageJson; readonly turn: PlanTurnJson }> {
+  sayAbout(planId: string, text: string, about: PlanPartAboutJson): Promise<{ readonly message: PlanMessageJson; readonly turn: PlanTurnJson }> {
     return this.request('POST', `/${encodeURIComponent(planId)}/messages`, { text, about });
   }
 
@@ -363,6 +339,73 @@ export class PlanClient {
    * no turn. Resolves with the mark, or null once it is off. */
   async star(planId: string, key: string, starred: boolean): Promise<PlanMarkJson | null> {
     return (await this.request<{ mark: PlanMarkJson | null }>('POST', `/${encodeURIComponent(planId)}/ideas/${encodeURIComponent(key)}/star`, { starred })).mark;
+  }
+
+  /** Put a note in the tray, with no turn. Refused with `blueprint_changed`
+   * when `on.revision` is no longer the latest, and with `notes_full` when
+   * the tray (or the plan) holds as many as it may. */
+  async addNote(planId: string, text: string, on: PlanNoteOnJson): Promise<PlanNoteJson> {
+    return (await this.request<{ note: PlanNoteJson }>('POST', `/${encodeURIComponent(planId)}/notes`, { text, on })).note;
+  }
+
+  /** Rewrite a note still in the tray (`note_sent` once it went). */
+  async changeNote(planId: string, note: string, text: string): Promise<PlanNoteJson> {
+    return (await this.request<{ note: PlanNoteJson }>('POST', `${this.note(planId, note)}/change`, { text })).note;
+  }
+
+  /** Take a note back out of the tray: it is gone, never sent. */
+  async withdrawNote(planId: string, note: string): Promise<void> {
+    await this.request<{ withdrawn: string }>('POST', `${this.note(planId, note)}/withdraw`, {});
+  }
+
+  /** Send every note in the tray to the planner, as one message (`no_notes`
+   * when the tray is empty); her turn follows, as with `say`. */
+  sendNotes(planId: string): Promise<{ readonly message: PlanMessageJson; readonly notes: readonly PlanNoteJson[]; readonly turn: PlanTurnJson }> {
+    return this.request('POST', `/${encodeURIComponent(planId)}/notes/send`, {});
+  }
+
+  /** Open a note the planner closed again: back in the tray, to change and
+   * send, with what she said kept (`note_not_closed` when it is open). */
+  async reopenNote(planId: string, note: string): Promise<PlanNoteJson> {
+    return (await this.request<{ note: PlanNoteJson }>('POST', `${this.note(planId, note)}/reopen`, {})).note;
+  }
+
+  /** Ask readers to challenge the latest version: as many as the plan's
+   * stakes say. Refused with `helper_busy` while one still reads. */
+  async challenge(planId: string): Promise<PlanHelperRunJson> {
+    return (await this.request<{ run: PlanHelperRunJson }>('POST', `/${encodeURIComponent(planId)}/challenge`, {})).run;
+  }
+
+  /** Stop a Challenge's readers still waiting or reading; one that ended
+   * keeps what it found (`helper_ended` once none is reading). */
+  async stopChallenge(planId: string, run: string): Promise<PlanHelperRunJson> {
+    return (await this.request<{ run: PlanHelperRunJson }>('POST', `/${encodeURIComponent(planId)}/helpers/${encodeURIComponent(run)}/stop`, {})).run;
+  }
+
+  /** Sort a finding: `note` sends it on to Margo as a note in the tray,
+   * `dropped` calls it not a problem. Refused with `finding_sorted` when it
+   * was sorted already, `finding_part_gone` when the latest version no
+   * longer has its part, `notes_full` when the tray is full. */
+  sortFinding(planId: string, finding: string, how: 'note' | 'dropped'): Promise<{ readonly run: PlanHelperRunJson; readonly note: PlanNoteJson | null }> {
+    return this.request('POST', `/${encodeURIComponent(planId)}/findings/${encodeURIComponent(finding)}/sort`, { how });
+  }
+
+  /** Ask Research a question about a waiting card, an assumption or words
+   * of the latest version; the question goes out as it is. */
+  async research(planId: string, question: string, about: ResearchAbout): Promise<PlanResearchRunJson> {
+    return (await this.request<{ run: PlanResearchRunJson }>('POST', `/${encodeURIComponent(planId)}/research`, { question, about })).run;
+  }
+
+  /** Stop a Research run still waiting or reading; one that ended keeps its
+   * result (`helper_ended` once it is no longer reading). */
+  async stopResearch(planId: string, run: string): Promise<PlanResearchRunJson> {
+    return (await this.request<{ run: PlanResearchRunJson }>('POST', `/${encodeURIComponent(planId)}/helpers/${encodeURIComponent(run)}/stop`, {})).run;
+  }
+
+  /** Sort a Research result: `note` sends it on to Margo as a note in the
+   * tray, `dropped` puts it away. */
+  sortResearch(planId: string, run: string, how: 'note' | 'dropped'): Promise<{ readonly run: PlanResearchRunJson; readonly note: PlanNoteJson | null }> {
+    return this.request('POST', `/${encodeURIComponent(planId)}/research/${encodeURIComponent(run)}/sort`, { how });
   }
 
   /** Run a turn for every message still owed (`nothing_owed` if none is). */
@@ -470,6 +513,40 @@ export class PlanClient {
       clearTimeout(timer);
       signal.removeEventListener('abort', forward);
     }
+  }
+
+  /**
+   * One version of a picture, as a Blob of the type GC named: GC's SVG for
+   * a drawing, in `theme`, or the file. The page shows it only as an
+   * `<img>` or a `<video>` from an object URL, where nothing in it runs or
+   * loads; a type other than a picture's is refused here.
+   */
+  async picture(planId: string, key: string, version: number, theme: PlanPictureTheme): Promise<Blob> {
+    const path = `${PREFIX}/${encodeURIComponent(planId)}/pictures/${encodeURIComponent(key)}/${version}?${new URLSearchParams({ theme })}`;
+    let response: Response;
+    try {
+      response = await this.fetchImpl(this.url(path), {
+        method: 'GET',
+        headers: { authorization: `Bearer ${this.options.token}` },
+        signal: AbortSignal.timeout(this.options.timeoutMs ?? 30_000),
+      });
+    } catch (error) {
+      throw unreachable(error);
+    }
+    if (!response.ok) throw await refusal(response);
+    const type = (response.headers.get('content-type') ?? '').split(';')[0]?.trim().toLowerCase() ?? '';
+    if (!(PICTURE_MEDIA_TYPES as readonly string[]).includes(type)) {
+      throw new PlanClientError('picture_unsupported', `GC sent the picture as "${type}", which is not a picture the page shows.`, response.status);
+    }
+    try {
+      return new Blob([await response.arrayBuffer()], { type });
+    } catch (error) {
+      throw new PlanClientError('plan_unreachable', `The picture could not be read: ${String(error)}`, response.status);
+    }
+  }
+
+  private note(planId: string, note: string): string {
+    return `/${encodeURIComponent(planId)}/notes/${encodeURIComponent(note)}`;
   }
 
   private card(planId: string, key: string): string {

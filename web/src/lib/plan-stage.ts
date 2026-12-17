@@ -109,16 +109,19 @@ function buildStep(facts: PlanStepFacts, agreed: boolean, current: boolean): Ste
   const build = facts.build ?? null;
   // GC can't read this build (its log says why; Gru looks): say so.
   if (build?.unreadable === true) return { state: current ? 'now' : 'going', tone: 'dash', word: 'GC can\'t tell how it stands' };
+  if (!agreed) return { state: 'next', tone: 'dash', word: 'not yet' };
+  // "ready for you" only when there is something to approve, by the same
+  // answer the page and FOR YOU read (`BuildSummary.approvable`; absent: no).
+  if (current && build?.approvable === true) return { state: 'now', tone: 'work', word: 'ready for you' };
   if (build !== null && build.started) {
-    if (build.total > 0 && build.merged === build.total) return { state: 'done', tone: 'done', word: `all ${build.total} merged` };
+    if (build.total > 0 && build.merged === build.total) return { state: current ? 'done' : 'going', tone: 'done', word: `all ${build.total} merged` };
     // While Margo drafts a change or a card waits, the build goes on beside
     // the step that is the stage.
     return { state: current ? 'now' : 'going', tone: 'work', word: `${build.merged} of ${build.total} merged` };
   }
-  if (!agreed) return { state: 'next', tone: 'dash', word: 'not yet' };
   // A card that waits on an agreed plan is the stage: the build is next.
   if (!current) return { state: 'next', tone: 'dash', word: 'next up' };
-  if (build !== null) return { state: 'now', tone: 'work', word: 'ready for you' };
+  if (build?.approvable === true) return { state: 'now', tone: 'work', word: 'ready for you' };
   return { state: 'now', tone: 'work', word: 'next up' };
 }
 
@@ -201,6 +204,16 @@ export const PLAN_DECK_PARAM = 'deck';
 export function planRoomHref(planId: string, deck = false): string {
   const path = `${PLAN_ROOM_HREF}/${encodeURIComponent(planId)}`;
   return deck ? `${path}?${PLAN_DECK_PARAM}=1` : path;
+}
+
+/** The query a link to the BUILD page adds to open one job there
+ * (`/?job=<id>`): the Plan page links a heist that stopped to its job. */
+export const BOARD_JOB_PARAM = 'job';
+
+/** The job an address asks the BUILD page to open, or null. */
+export function jobAsked(search: string): string | null {
+  const id = new URLSearchParams(search).get(BOARD_JOB_PARAM);
+  return id === null || id === '' ? null : id;
 }
 
 /** True when an address's query asks for the deck (`?deck=1`). */

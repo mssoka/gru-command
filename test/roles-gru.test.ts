@@ -58,6 +58,13 @@ describe('gru role definition', () => {
     expect(acceptance).toContain('otherwise advisory; `why_it_blocks` names the adjacent predicate or the stale copy.');
   });
 
+  it('leaves a plan\'s build to the owner\'s button and says only what GC checks (#693, #721)', () => {
+    const flat = ROLE_DEFINITIONS.gru.systemPrompt.replace(/\s+/g, ' ');
+    expect(flat).toContain('Never call `POST /api/plans/<id>/build/approve`, also not when the owner says "approve" in chat: tell them to press Approve on the Plan page.');
+    expect(flat).toContain('GC refuses an approval that does not say it comes from that page, and shows every approval on the FEED.');
+    expect(flat).not.toContain('does not come from that page');
+  });
+
   it('the persona carries the CEO-interface + plan-before-heist standing orders', () => {
     const prompt = ROLE_DEFINITIONS.gru.systemPrompt;
     expect(prompt).toContain('single chief agent');

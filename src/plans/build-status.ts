@@ -27,9 +27,9 @@ import {
  * it" beside it. Which records prove each state, checked in this order:
  *
  * - `planned`: no approval handed the heist over.
- * - `held` by GC: the approval holds an entry the pipeline does not have
- *   (an interrupted approval), or the entry was admitted and its job is not
- *   on record, or GC can't read the records at all.
+ * - `held` by GC: the plan's record names an entry the pipeline does not
+ *   have (its record was lost), or the entry was admitted and its job is
+ *   not on record, or GC can't read the records at all.
  * - `merged`: the entry's job is `merged`.
  * - `failed`: the entry is `failed` (admission gave up) or `cancelled`, or
  *   its job was `binned` or closed `done` without a merge.
@@ -76,6 +76,12 @@ export interface HandedOverHeist {
   readonly approvalId: string;
   /** `planEntryIdentity` of its briefing; null when unreadable. */
   readonly identity: string | null;
+  /** The entry ids it waits on, when the reader knows them. */
+  readonly prerequisites?: readonly string[];
+  /** Its frozen briefing, when the reader kept it (for measuring a change). */
+  readonly briefing?: string;
+  /** True when it takes out a dropped heist's work. */
+  readonly takeOut?: boolean;
   /** The repository's name when GC no longer manages it; null while it does. */
   readonly unmanaged: string | null;
   /** Why GC cannot read how it stands, in the owner's words; null when it can. */
@@ -102,12 +108,10 @@ export interface BuildStatusInput {
   readonly document: BlueprintDocument | null;
   /** `planVersionIdentities` of the newest version, by heist key. */
   readonly identities: ReadonlyMap<string, string>;
-  /** Every heist every approval of the plan handed over, oldest first (GC's
-   * own Blueprint heist left out). */
+  /** The heists the plan keeps of its hand-overs (the newest approval's
+   * record: each heist's newest hand-over, and the newest that had started
+   * before it), oldest first (GC's own Blueprint heist left out). */
   readonly handedOver: readonly HandedOverHeist[];
-  /** The plan's newest approval: only it is ever finished after an
-   * interruption. Null before any. */
-  readonly newestApproval: string | null;
   /** Their pipeline entries and jobs, by id. */
   readonly entries: ReadonlyMap<string, PipelineEntryStatus>;
   readonly jobs: ReadonlyMap<string, Pick<JobSummary, 'id' | 'status' | 'prUrl'>>;
@@ -115,6 +119,9 @@ export interface BuildStatusInput {
   readonly holds: ReadonlyMap<string, HoldActor>;
   /** By job id, for jobs in review. */
   readonly review: ReadonlyMap<string, JobReview>;
+  /** Whether the owner has something to approve of the newest version now
+   * (`canApprove`, src/plans/build-rules.ts); false when not given. */
+  readonly approvable?: boolean;
 }
 
 /** An entry's status before it is a heist's: the state and its facts. */
@@ -123,7 +130,7 @@ type EntryStatus = Omit<HeistStatus, 'key' | 'requirements' | 'steps' | 'revisio
 const NOTHING = { waitingOn: [], reason: null, heldBy: null, jobId: null, prUrl: null } as const;
 /** A planned heist no approval handed over. */
 export const NOT_APPROVED_WORDS = 'Not approved yet';
-const INTERRUPTED = 'GC was interrupted while handing it over: it finishes at GC\'s next start, or now if you approve the same heists again';
+const ENTRY_LOST = 'GC has lost the record of its place in the queue; ask Gru to look into it';
 /** What the owner does for a repository GC no longer manages. */
 export const UNMANAGED_REMEDY = 'put it back in managed_repos in GC\'s settings and restart GC (ask Gru how)';
 /** States whose work is over: a dropped heist in one leaves the status. */
@@ -140,27 +147,15 @@ export function buildStatus(input: BuildStatusInput): BuildStatus | null {
   const planned = input.document?.build?.heists ?? [];
   if (planned.length === 0 && input.handedOver.length === 0) return null;
   const inPlan = new Map(planned.map((heist) => [heist.key, heist]));
-  // A key's records, oldest approval first: each approval's that has a
-  // pipeline entry, or that GC cannot read. One with no entry was left by an
-  // interruption: only the newest approval is ever finished, so it is told
-  // as interrupted there, when the key has no other record, and skipped
-  // anywhere else.
+  // A key's records, oldest first: what the plan keeps of its hand-overs
+  // (the newest, and the newest that had started before it). An approval is
+  // recorded whole or not at all (#721), so each has its pipeline entry.
   const records = new Map<string, HandedOverHeist[]>();
-  const interrupted = new Map<string, HandedOverHeist>();
   const byEntry = new Map<string, HandedOverHeist>();
   for (const heist of input.handedOver) {
-    if (heist.entryId !== null) {
-      // An approval made again lists the same entries: one record each.
-      if (byEntry.has(heist.entryId)) continue;
-      byEntry.set(heist.entryId, heist);
-    }
-    if (heist.unreadable !== null || (heist.entryId !== null && input.entries.has(heist.entryId))) {
-      records.set(heist.key, [...(records.get(heist.key) ?? []), heist]);
-    } else if (heist.approvalId === input.newestApproval) {
-      interrupted.set(heist.key, heist);
-    }
+    records.set(heist.key, [...(records.get(heist.key) ?? []), heist]);
+    if (heist.entryId !== null && !byEntry.has(heist.entryId)) byEntry.set(heist.entryId, heist);
   }
-  for (const [key, heist] of interrupted) if (!records.has(key)) records.set(key, [heist]);
   const title = (key: string): string => inPlan.get(key)?.title ?? records.get(key)?.at(-1)?.title ?? key;
   const covers = (key: string): readonly string[] => inPlan.get(key)?.covers ?? records.get(key)?.at(-1)?.covers ?? [];
 
@@ -191,7 +186,7 @@ export function buildStatus(input: BuildStatusInput): BuildStatus | null {
   }
   function entryStatusOf(id: string): EntryStatus {
     const entry = input.entries.get(id);
-    if (entry === undefined) return held({ ...NOTHING, state: 'held', words: '' }, 'gc', INTERRUPTED);
+    if (entry === undefined) return held({ ...NOTHING, state: 'held', words: '' }, 'gc', ENTRY_LOST);
     const job = entry.jobId === null ? undefined : input.jobs.get(entry.jobId);
     const facts: EntryStatus = { ...NOTHING, state: 'queued', words: '', jobId: entry.jobId, prUrl: job?.prUrl ?? null };
     if (entry.jobId !== null && job === undefined) return held(facts, 'gc', 'GC has lost the record of its minion\'s work; ask Gru to look into it');
@@ -252,6 +247,22 @@ export function buildStatus(input: BuildStatusInput): BuildStatus | null {
     // once all are. It counts as merged only when nothing of it is under
     // way or waiting.
     const all = list.map((record) => ({ record, entry: entryStatus(record) }));
+    // Rule 3: a follow-up whose base died reads failed.
+    for (let index = 1; index < all.length; index += 1) {
+      const item = all[index]!;
+      if (OVER.has(item.entry.state)) continue;
+      const died = all.slice(0, index).find((earlier) => earlier.record.entryId !== null && (item.record.prerequisites ?? []).includes(earlier.record.entryId) && earlier.entry.state === 'failed');
+      if (died !== undefined) {
+        item.entry = { ...item.entry, state: 'failed', words: 'Failed: the work it changes failed', reason: 'the work it changes failed', waitingOn: [], heldBy: null };
+      }
+    }
+    // A take-out's words say what it does; waiting on its own earlier
+    // version is not a wait on another heist.
+    for (const item of all) {
+      if (item.record.takeOut !== true) continue;
+      if (item.entry.state === 'waiting') item.entry = { ...item.entry, words: 'Waiting for its earlier version to be merged before taking it out', waitingOn: [] };
+      if (item.entry.state === 'queued') item.entry = { ...item.entry, words: 'Queued to take it out for the next free minion' };
+    }
     const open = all.findIndex((item) => !OVER.has(item.entry.state));
     const shown = all[open === -1 ? all.length - 1 : open]!;
     const moved: string[] = [];
@@ -270,9 +281,12 @@ export function buildStatus(input: BuildStatusInput): BuildStatus | null {
     if (!inPlan.has(key)) {
       // Dropped by the newest version: told while its work goes on. One
       // cancelled before a minion started it went with the plan's change.
-      if (open === -1) return null;
+      // A failed take-out stays to say what happened; a merged one leaves.
+      const failedTakeOut = newest.takeOut === true && all.at(-1)!.entry.state === 'failed';
+      if (open === -1 && !failedTakeOut) return null;
       const said = moved.length > 0 ? moved[0]! : movedWords(shown.entry, shown.record.revision);
-      return { ...base, ...shown.entry, revision: shown.record.revision, changed: `${said}; version ${input.revision} drops it` };
+      const drops = newest.takeOut === true ? said : `${said}; version ${input.revision} drops it`;
+      return { ...base, ...shown.entry, revision: shown.record.revision, changed: drops };
     }
     // The newest version reads it differently from the newest approval.
     // Work not started (or stopped) takes the change with a tick on the
@@ -281,9 +295,7 @@ export function buildStatus(input: BuildStatusInput): BuildStatus | null {
     // the hand-off's), so nothing is promised for it.
     const now = input.identities.get(key);
     if (newest.identity !== null && now !== undefined && now !== newest.identity) {
-      const row = newest.entryId === null ? undefined : input.entries.get(newest.entryId);
-      const started = (row?.state === 'admitting' || row?.state === 'admitted') && all.at(-1)!.entry.state !== 'failed';
-      const changes = started ? `version ${input.revision} changes it` : `version ${input.revision} changes it: ticking it queues the change`;
+      const changes = `version ${input.revision} changes it: ticking it queues the change`;
       moved.push(moved.length > 0 ? changes : `${movedWords(shown.entry, shown.record.revision)}; ${changes}`);
     }
     return { ...base, ...shown.entry, revision: shown.record.revision, changed: moved.length === 0 ? null : moved.join('; ') };
@@ -301,7 +313,7 @@ export function buildStatus(input: BuildStatusInput): BuildStatus | null {
   };
   const requirements = (input.document?.requirements ?? []).filter((requirement) => !requirement.dropped).map((requirement) => part(requirement.id, [requirement.id]));
   const stepParts = steps.map((step) => part(step.id, step.requirements));
-  const summary = summaryOf(ours, input.handedOver.length > 0, ready);
+  const summary = summaryOf(ours, input.handedOver.length > 0, ready, input.approvable ?? false);
   return { heists, requirements, steps: stepParts, summary, lines: buildLines(ours, dropped, summary, title) };
 }
 
@@ -352,7 +364,7 @@ interface Approved {
  */
 function pairWords(older: Approved, newer: Approved): string {
   const retry = older.record.identity !== null && older.record.identity === newer.record.identity;
-  const name = retry ? 'the new try' : `version ${newer.record.revision}'s change`;
+  const name = retry ? 'the new try' : newer.record.takeOut === true ? `version ${newer.record.revision}'s take-out` : `version ${newer.record.revision}'s change`;
   const first = older.entry.state === 'merged'
     ? `Merged as version ${older.record.revision} read it`
     : older.entry.state === 'failed'
@@ -381,18 +393,19 @@ function otherWords(entry: EntryStatus, beside: boolean, olderState: HeistState)
 }
 
 /** The build in a few numbers: the newest version's heists only (GC's own
- * Blueprint heist and dropped heists are not counted), and every pull
- * request of the plan ready for the owner (`ready`; by default the
- * heists' own). */
-export function summaryOf(heists: readonly HeistStatus[], started: boolean, ready?: number): BuildSummary {
+ * Blueprint heist and dropped heists are not counted), every pull request
+ * of the plan ready for the owner (`ready`; by default the heists' own),
+ * and whether the owner has something to approve now (`approvable`; false
+ * when not given). */
+export function summaryOf(heists: readonly HeistStatus[], started: boolean, ready?: number, approvable = false): BuildSummary {
   const count = (state: HeistState): number => heists.filter((heist) => heist.state === state).length;
-  return { total: heists.length, merged: count('merged'), ready: ready ?? count('ready-to-merge'), failed: count('failed'), held: count('held'), started, unreadable: false };
+  return { total: heists.length, merged: count('merged'), ready: ready ?? count('ready-to-merge'), failed: count('failed'), held: count('held'), started, unreadable: false, approvable };
 }
 
 /** The status of a plan GC can't read: the page says so, and nothing else. */
 export const UNREADABLE_STATUS: BuildStatus = {
   heists: [], requirements: [], steps: [],
-  summary: { total: 0, merged: 0, ready: 0, failed: 0, held: 0, started: false, unreadable: true },
+  summary: { total: 0, merged: 0, ready: 0, failed: 0, held: 0, started: false, unreadable: true, approvable: false },
   lines: ['GC can\'t tell how this build stands: ask Gru to look into it.'],
 };
 

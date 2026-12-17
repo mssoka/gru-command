@@ -113,6 +113,8 @@ describe('pipeline ledger — enqueue identity and immutability', () => {
     enqueue(ledger, 'pipe-a', { prerequisites: [{ id: 'pipe-c', milestone: 'admitted' }] });
     enqueue(ledger, 'pipe-b', { prerequisites: [{ id: 'pipe-a', milestone: 'admitted' }] });
     // pipe-c waiting for pipe-b would close a cycle (a → c, b → a, c → b).
+    // The check reads what the prerequisites reach, by id, not the queue.
+    const lists = vi.spyOn(ledger, 'listPipelineEntries');
     expect(() =>
       ledger.enqueuePipelineEntry({
         id: 'pipe-c',
@@ -131,6 +133,7 @@ describe('pipeline ledger — enqueue identity and immutability', () => {
         prerequisites: [{ id: 'pipe-self', milestone: 'admitted' }],
       }),
     ).toThrow(/cannot depend on itself/);
+    expect(lists).not.toHaveBeenCalled();
     db.close();
   });
 

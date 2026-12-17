@@ -137,21 +137,31 @@ describe('prune-stale-dist', () => {
     // #693), then the owner's approval of a build: each heist's slice of the
     // plan and the hand-off to intake (dist/plans/build-slice.js,
     // dist/plans/build-handoff.js, #693), and the shape of a heist's status
-    // the build view gives (dist/plans/build-status-types.js, #693), and
-    // that status read from the records (dist/plans/build-status.js,
-    // dist/plans/build-status-reader.js, #693), and a heist's report that
-    // its plan can't be built as written (dist/plans/plan-conflict.js,
-    // #693 phase 6) and Margo's reading of it (dist/plans/conflict-reader.js,
-    // #693 phase 6). Automatic merging of
-    // low-risk pull requests (dist/dispatch/auto-merge.js and its
-    // classifier dist/dispatch/low-risk.js, #702). Then merging code
-    // Perkins passed in a "reviewed" repository: its classifier
+    // the build view gives (dist/plans/build-status-types.js, #693); the
+    // rules the route and the Plan page share (dist/plans/build-rules.js,
+    // #693); and that status read from the records
+    // (dist/plans/build-status.js, dist/plans/build-status-reader.js, #693).
+    // Then the owner's notes on the Blueprint (dist/plans/notes.js, #693),
+    // and a heist's report that its plan can't be built as written
+    // (dist/plans/plan-conflict.js, #693 phase 6) and Margo's reading of it
+    // (dist/plans/conflict-reader.js, #693 phase 6). Then automatic merging
+    // of low-risk pull requests (dist/dispatch/auto-merge.js and its
+    // classifier dist/dispatch/low-risk.js, #702). Then merging code Perkins
+    // passed in a "reviewed" repository: its classifier
     // (dist/dispatch/reviewed-change.js) and its stops, Undo and main-branch
-    // watch (dist/dispatch/reviewed-merge.js, #712).
+    // watch (dist/dispatch/reviewed-merge.js, #712). Then Challenge's runs
+    // and findings (dist/plans/challenge.js) and its readers
+    // (dist/plans/helpers.js, #693); and the Plan room's pictures: Margo's
+    // drawings, read and written by GC (dist/plans/drawing.js, its type
+    // widths dist/plans/drawing-type.js), what a plan holds
+    // (dist/plans/pictures.js) and where its files are kept
+    // (dist/plans/picture-store.js, #693). Then Research's page reader
+    // (dist/plans/fetch-page.js) and Research's rules and checks
+    // (dist/plans/research.js, #693).
     expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.has('dist/dispatch/gitlab-delivered-pr.js')).toBe(true);
-    expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.size).toBe(5349);
+    expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.size).toBe(5359);
     expect(createHash('sha256').update(`${[...PUBLIC_REVIEW_EXECUTABLE_PATHS].sort().join('\n')}\n`).digest('hex'))
-      .toBe('869ecd56107d0cb2eda77e9ca8350f7d1bacec9e854fe23c682553abb76e3e83');
+      .toBe('6a0ccab0571922fe3b9994886bc2cbdb197c6178fef1bde00710842658d92e2b');
     const root = fixtureRoot();
     touch(root, 'src/worktrees/handoff.ts'); touch(root, 'dist/worktrees/handoff.js');
     touch(root, 'src/dispatch/gitlab-conflict.ts'); touch(root, 'dist/dispatch/gitlab-conflict.js');

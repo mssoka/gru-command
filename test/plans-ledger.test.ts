@@ -113,7 +113,7 @@ describe('plans: the plan and its Blueprint', () => {
     const plan = ledger.createPlan({ name: '  Pantry Pal  ', repo: 'pantry' }, managed, at(0));
     expect(plan).toEqual({ id: plan.id, name: 'Pantry Pal', repo: 'pantry', status: 'planning', blueprintRevision: 0, createdAt: at(0), updatedAt: at(0) });
     expect(plan.id).toMatch(/^plan-[0-9a-f]{12}$/);
-    expect(ledger.getPlanView(plan.id)).toEqual({ plan, blueprint: null, questions: [], marks: [] });
+    expect(ledger.getPlanView(plan.id)).toEqual({ plan, blueprint: null, questions: [], marks: [], notes: [], unreadableNotes: 0, helpers: [], unreadableHelpers: 0, research: [], unreadableResearch: 0, pictures: [] });
     expect(ledger.listPlans()).toEqual([{ ...plan, openQuestions: 0, oldestWaitingAt: null, shape: null }]);
     expect(events.map((event) => [event.kind, event.payload])).toEqual([
       ['plan.created', { planId: plan.id, name: 'Pantry Pal', repo: 'pantry' }],
@@ -173,6 +173,9 @@ describe('plans: the plan and its Blueprint', () => {
       ['must not contain control or text-direction characters', `del${String.fromCharCode(0x7f)}`],
       ['must not contain control or text-direction characters', 'bare\rreturn'],
       ['has a text-direction control (U+202E): invisible and text-direction characters change what the owner reads, so leave it out', `flipped${String.fromCodePoint(0x202e)}text`],
+      ['has a combining grapheme joiner (U+034F): invisible and text-direction characters change what the owner reads, so leave it out', 'word\u034fword'],
+      ['has a Hangul filler (U+3164): invisible and text-direction characters change what the owner reads, so leave it out', 'word\u3164word'],
+      ['has a blank Braille pattern (U+2800): invisible and text-direction characters change what the owner reads, so leave it out', 'word\u2800word'],
     ];
     for (const [detail, what] of sections) {
       expect(problems(() => ledger.recordPlanBlueprint(id, { document: doc(what as string) }))).toEqual([{ path: 'document.sections.what', detail }]);
@@ -730,7 +733,7 @@ describe('plans: what the write boundary accepts', () => {
       ['question "k" has 5 options; a card shows at most 4', { key: 'k', ...base, kind: 'options', options: ['a', 'b', 'c', 'd', 'e'].map(option), recommendedOption: 'a', recommendation: 'A.' }],
       ['question "k" option id "a" is used twice', { key: 'k', ...base, kind: 'options', options: [option('a'), option('a')], recommendedOption: 'a', recommendation: 'A.' }],
       ['question "k" option 2 id must be a lowercase slug (a-z, 0-9, hyphen), at most 64 characters', { key: 'k', ...base, kind: 'options', options: [option('a'), option('Not A Slug')], recommendedOption: 'a', recommendation: 'A.' }],
-      ['question "k" option 1 has an unknown field "picture" (allowed: id, label, consequence)', { key: 'k', ...base, kind: 'options', options: [{ ...option('a'), picture: 'a.png' }, option('b')], recommendedOption: 'a', recommendation: 'A.' }],
+      ['question "k" option 1 has an unknown field "picture" (allowed: id, label, consequence, pictures)', { key: 'k', ...base, kind: 'options', options: [{ ...option('a'), picture: 'a.png' }, option('b')], recommendedOption: 'a', recommendation: 'A.' }],
       ['question "k" option 2 must be an object', { key: 'k', ...base, kind: 'options', options: [option('a'), 'b'], recommendedOption: 'a', recommendation: 'A.' }],
       ['question "k" option "b" consequence must be a string', { key: 'k', ...base, kind: 'options', options: [option('a'), { id: 'b', label: 'B' }], recommendedOption: 'a', recommendation: 'A.' }],
       ['question "k" recommendedOption must name one of its options: every options card carries your pick, so agreeing is one tap', { key: 'k', ...base, kind: 'options', options: two, recommendation: 'A.' }],
@@ -741,7 +744,7 @@ describe('plans: what the write boundary accepts', () => {
       ['question "k": only an options card carries "options" and "recommendedOption"', { key: 'k', ...base, kind: 'keep', keep: 'x', options: two }],
       ['question "k": only an options card carries "options" and "recommendedOption"', { key: 'k', ...base, kind: 'open', recommendedOption: 'a' }],
       ['question "k": only a keep card carries "keep"', { key: 'k', ...base, kind: 'open', keep: 'x' }],
-      ['question has an unknown field "by" (allowed: key, kind, question, context, tag, options, recommendedOption, recommendation, keep)', { key: 'k', ...base, kind: 'open', by: 'planner' }],
+      ['question has an unknown field "by" (allowed: key, kind, question, context, tag, options, recommendedOption, recommendation, keep, pictures)', { key: 'k', ...base, kind: 'open', by: 'planner' }],
       ['question key "Data Storage" must be a lowercase slug (a-z, 0-9, hyphen), at most 64 characters', { key: 'Data Storage', ...base, kind: 'open' }],
       ['question key "-lead" must be a lowercase slug (a-z, 0-9, hyphen), at most 64 characters', { key: '-lead', ...base, kind: 'open' }],
       ['question key "" must be a lowercase slug (a-z, 0-9, hyphen), at most 64 characters', { ...base, kind: 'open' }],
@@ -908,7 +911,7 @@ describe('plans: the Blueprint document', () => {
       extra: true,
     };
     expect(problems(() => ledger.recordPlanBlueprint(id, { document: broken }))).toEqual([
-      { path: 'document.extra', detail: 'is not a field here (allowed: shape, sections, requirements, assumptions, ideas, flow, build)' },
+      { path: 'document.extra', detail: 'is not a field here (allowed: shape, sections, requirements, assumptions, ideas, flow, build, pictures)' },
       { path: 'document.shape', detail: 'must be one of drafting, agreed' },
       { path: 'document.sections.notes', detail: 'is not a field here (allowed: what, who, done, scope, today, how)' },
       { path: 'document.sections.who', detail: 'must not be blank' },

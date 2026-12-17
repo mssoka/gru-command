@@ -324,7 +324,7 @@ export interface DiskView {
   readonly usedBytes: number | null;
   /** Bytes of files also hard-linked from outside their walk (not in `usedBytes`). */
   readonly sharedBytes: number | null;
-  readonly categories: Readonly<Record<'lanes' | 'reviews' | 'preserves' | 'probes' | 'ledger' | 'logs' | 'other', number>> | null;
+  readonly categories: Readonly<Record<'lanes' | 'reviews' | 'preserves' | 'probes' | 'ledger' | 'logs' | 'plans' | 'other', number>> | null;
   /** The watched disk with the least free space. */
   readonly freeBytes: number | null;
   readonly totalBytes: number | null;
@@ -1271,7 +1271,7 @@ function isVerifyQueueView(value: unknown): value is VerifyQueueView {
   );
 }
 
-const DISK_CATEGORY_KEYS = ['lanes', 'reviews', 'preserves', 'probes', 'ledger', 'logs', 'other'] as const;
+const DISK_CATEGORY_KEYS = ['lanes', 'reviews', 'preserves', 'probes', 'ledger', 'logs', 'plans', 'other'] as const;
 
 function isByteCount(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
@@ -1724,6 +1724,7 @@ export function isBuildSummary(value: unknown): value is BuildSummary {
   const counts = [total, merged, failed, held, ready];
   if (!counts.every((count) => typeof count === 'number' && Number.isSafeInteger(count) && count >= 0)) return false;
   if (typeof started !== 'boolean' || typeof unreadable !== 'boolean') return false;
+  if (value.approvable !== undefined && typeof value.approvable !== 'boolean') return false;
   const [all, ...parts] = counts as number[];
   if (unreadable) return !started && all === 0 && parts.every((count) => count === 0);
   if ((merged as number) + (failed as number) + (held as number) > all!) return false;

@@ -612,7 +612,8 @@ export class ClaudeCodeRuntime implements AgentRuntime {
         reviewBridge = await ReviewMcpBridge.start(declaredNativeTools);
       }
       const nativeTools = reviewBridge?.toolNames.map((name) => `mcp__gru_perkins__${name}`) ?? [];
-      const tools = [...fileTools, ...nativeTools];
+      const webTools = reviewMode?.webSearch === true ? ['WebSearch'] : [];
+      const tools = [...fileTools, ...webTools, ...nativeTools];
       let sessionId: string;
       let sessionFile: string;
       // A resume of an empty transcript adopts the minted uuid from the
@@ -711,6 +712,7 @@ export class ClaudeCodeRuntime implements AgentRuntime {
           ...(reviewConfiguration !== undefined ? { reviewAuthEnv: claudeReviewProcessEnv(reviewConfiguration) } : {}),
           ...(laneEnv !== undefined ? { laneEnv } : {}),
           fileTools,
+          webSearch: reviewMode?.webSearch === true,
           nativeTools,
           ambientMcp,
           ...(reviewBridge !== undefined ? {
@@ -915,6 +917,8 @@ interface HandleParams {
    * (and so to every process its tools start). */
   readonly laneEnv?: Readonly<Record<string, string>>;
   readonly fileTools?: readonly string[];
+  /** Claude's own web search, allowed only when a review policy asks for it. */
+  readonly webSearch?: boolean;
   readonly nativeTools?: readonly string[];
   /** Raw perkins_* names wired through the bridge (capability declaration). */
   readonly reviewTools?: readonly string[];
@@ -986,6 +990,7 @@ export function claudeTurnArgs(params: HandleParams, resume: boolean): string[] 
     }
     const allowed = [
       ...(params.fileTools ?? params.tools).map((tool) => `${tool}(${absoluteRoot}/**)`),
+      ...(params.webSearch === true ? ['WebSearch'] : []),
       ...(params.nativeTools ?? []),
     ];
     if (allowed.length > 0) args.push('--allowedTools', allowed.join(','));
