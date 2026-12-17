@@ -772,6 +772,9 @@ describe('autonomous mode, boot path and briefing (#427)', () => {
   it('POST /api/onboarding/propose: authed, answers with the scan, and names every refusal', async () => {
     const h = harness();
     h.repo('swift-app');
+    h.repo('pantry-pal');
+    const plan = h.ledger.createPlan({ name: 'Pantry Pal' }, () => false);
+    h.ledger.recordPlanRepoCreated({ planId: plan.id, approvalId: 'v1-0123456789abcdef', name: 'pantry-pal', host: 'github.com', account: 'mona', url: 'https://github.com/mona/pantry-pal.git', commit: 'a'.repeat(40), backup: null, ci: null });
     const service = await started(h.service());
     const token = 'onboarding-route-token';
     const listen = async (target: OnboardingService): Promise<number> => {
@@ -800,6 +803,7 @@ describe('autonomous mode, boot path and briefing (#427)', () => {
     expect((await post('{"repo":"swift-app"}', false)).status).toBe(401);
     expect(await post('{"repo":"swift-app"}')).toEqual({ status: 200, json: expect.objectContaining({ repo: 'swift-app', origin: null, action: 'card-open' }) });
     expect(await post('{"repo":"elsewhere"}')).toEqual({ status: 422, json: expect.objectContaining({ error: 'not_managed' }) });
+    expect(await post('{"repo":"pantry-pal"}')).toEqual({ status: 409, json: expect.objectContaining({ error: 'plan_setting_up', detail: expect.stringContaining('the plan Pantry Pal') }) });
     expect(await post('{"repo":"swift-app","mode":"autonomous"}')).toEqual({ status: 422, json: expect.objectContaining({ error: 'invalid_request' }) });
     expect((await post('not json')).status).toBe(400);
     expect(await post('{"repo":"swift-app"}', true, offPort)).toEqual({ status: 409, json: expect.objectContaining({ error: 'onboarding_off' }) });
