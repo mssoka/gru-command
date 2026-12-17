@@ -448,8 +448,16 @@ class PictureFigure {
     stage.dataset['shown'] = shownAs;
     const token = (this.painted.get(stage) ?? 0) + 1;
     this.painted.set(stage, token);
-    if (picture.width !== null && picture.height !== null) stage.style.aspectRatio = `${picture.width} / ${picture.height}`;
-    else stage.style.removeProperty('aspect-ratio');
+    if (this.tile && !large) {
+      const natural = picture.width !== null && picture.height !== null ? picture.width / picture.height : 4 / 3;
+      const ratio = picture.width !== null && picture.height !== null ? Math.min(2, Math.max(0.4, natural)) : 4 / 3;
+      stage.style.aspectRatio = String(ratio);
+      stage.dataset['fit'] = picture.width !== null && picture.height !== null && ratio !== natural ? 'cover' : 'contain';
+    } else {
+      if (picture.width !== null && picture.height !== null) stage.style.aspectRatio = `${picture.width} / ${picture.height}`;
+      else stage.style.removeProperty('aspect-ratio');
+      delete stage.dataset['fit'];
+    }
     // Beside the plan a drawing is never drawn wider than it is (GC's
     // checks count on it); the large view gives it up to the screen.
     // A tall one is held to the screen's height, and narrows with it.

@@ -525,7 +525,11 @@ class PlanDeck implements PlanDeckHandle {
         name.append(glyph);
       }
       name.append(entry.label);
-      if (entry.pick) name.append(' ', el('span', 'plan-deck__pick', `${PLANNER_NAME}'s pick`));
+      if (entry.pick) {
+        const pick = el('span', 'plan-deck__pick');
+        pick.append(el('span', 'plan-deck__pick-who', `${PLANNER_NAME}'s `), 'pick');
+        name.append(' ', pick);
+      }
       tile.append(name);
       if (entry.detail !== '') tile.append(el('span', 'plan-deck__cons', entry.detail));
       const key = el('span', 'plan-deck__key', String(entry.number));

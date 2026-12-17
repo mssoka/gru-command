@@ -250,7 +250,8 @@
 }
 
 @media (max-width: 400px) {
-  .plan-deck__pick { white-space: normal; margin-left: 4px; letter-spacing: 0.08em; }
+  .plan-deck__pick { margin-left: 4px; letter-spacing: 0.08em; }
+  .plan-deck__pick-who { display: none; }
 }
 
 /* ── Owner's words ── */

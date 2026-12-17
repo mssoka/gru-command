@@ -279,6 +279,16 @@ test('picked picture tiles stay inside their columns on a phone at 390 and 320 w
       };
     });
     expect(overflow.scroll[0]!, `${width}: ${JSON.stringify(overflow)}`).toBeLessThanOrEqual(overflow.scroll[1]! + 1);
+    // The pick chip stays on one unbroken line on a small phone.
+    const pick = card.locator('.plan-deck__pick').first();
+    const chip = await pick.evaluate((node) => ({
+      who: getComputedStyle(node.querySelector('.plan-deck__pick-who')!).display,
+      height: node.getBoundingClientRect().height,
+      overflow: node.scrollWidth > node.clientWidth + 1,
+    }));
+    expect(chip.who).toBe('none');
+    expect(chip.overflow).toBe(false);
+    expect(chip.height).toBeLessThan(22);
   }
 });
 
@@ -330,6 +340,10 @@ test('a clip on a card is a silent preview inside the option button, Larger play
   const dialog = page.getByRole('dialog', { name: 'The clip' });
   await expect(dialog).toBeVisible();
   await expect.poll(() => dialog.locator('video').evaluate((video: HTMLVideoElement) => video.controls)).toBe(true);
+  await expect.poll(() => dialog.locator('video').evaluate((video: HTMLVideoElement) => video.readyState)).toBeGreaterThan(0);
+  expect(await dialog.locator('video').evaluate((video: HTMLVideoElement) => video.error)).toBeNull();
+  await dialog.locator('video').evaluate(async (video: HTMLVideoElement) => { await video.play(); });
+  await expect.poll(() => dialog.locator('video').evaluate((video: HTMLVideoElement) => video.currentTime)).toBeGreaterThan(0);
   const box = await dialog.locator('video').boundingBox();
   expect(box!.y).toBeGreaterThanOrEqual(0);
   expect(box!.y + box!.height).toBeLessThanOrEqual(390 + 1);
@@ -381,6 +395,35 @@ test('extreme wide and tall drawings stay in a clamped tile preview, and Larger 
   }
 });
 
+test('normal, phone and 4:3 pictures keep their shape in a tile; only clamped extremes crop (page2 High)', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  for (const width of [390, 320]) {
+    await resetMock(page);
+    await page.setViewportSize({ width, height: width === 320 ? 568 : 844 });
+    await withPictures(page, '/__plan-pictures-tile-shapes');
+    const card = await openDeckCard(page, 'tile-shapes');
+    const holders = card.locator('.plan-deck__ptile');
+    await expect(holders).toHaveCount(3);
+    const shapes = await holders.evaluateAll((nodes) => nodes.map((node) => {
+      const stage = node.querySelector<HTMLElement>('.plan-fig__stage')!;
+      const image = node.querySelector<HTMLImageElement>('img')!;
+      const sr = stage.getBoundingClientRect();
+      return {
+        stageW: sr.width, stageH: sr.height, naturalW: image.naturalWidth, naturalH: image.naturalHeight,
+        fit: getComputedStyle(image).objectFit,
+      };
+    }));
+    expect(shapes[0]).toMatchObject({ naturalW: 390, naturalH: 600, fit: 'contain' });
+    expect(shapes[1]).toMatchObject({ naturalW: 390, naturalH: 844, fit: 'contain' });
+    expect(shapes[2]).toMatchObject({ naturalW: 64, naturalH: 48, fit: 'contain' });
+    // The screen drawings keep their shape (no cover crop); the photo is contained too.
+    for (const [index, ratio] of [[0, 390 / 600], [1, 390 / 844]] as const) {
+      expect(shapes[index]!.stageW / shapes[index]!.stageH, `shape ${index} at ${width}`).toBeCloseTo(ratio, 1);
+    }
+    expect(shapes[2]!.stageW / shapes[2]!.stageH).toBeLessThan(1.2);
+  }
+});
+
 test('a failed picture says so in plain words, tries again on Try again and when the connection returns, and a gone picture is plain too (review M1, M2)', async ({ page }) => {
   let shelfFails = true;
   let walkFails = true;
@@ -419,29 +462,42 @@ test('a failed picture says so in plain words, tries again on Try again and when
   expect(await gone.locator('.plan-fig__stage').textContent()).not.toMatch(/shelf|version|picture_gone|changed after/u);
 });
 
-test('a still reserves its 4:3 place and does not shift the page when it arrives (review L4)', async ({ page }) => {
+test('a still and a clip reserve their full 4:3 place and do not shift the reply below when they arrive (review L4)', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
   await planWithBlueprint(page);
   await control(page, '/__plan-pictures-media');
-  await page.route('**/pictures/shelf/1*', async (route) => {
-    await new Promise((resolve) => setTimeout(resolve, 2_500));
-    await route.continue();
-  });
+  for (const key of ['shelf', 'walk']) {
+    await page.route(`**/pictures/${key}/1*`, async (route) => {
+      await new Promise((resolve) => setTimeout(resolve, 2_500));
+      await route.continue();
+    });
+  }
   await page.reload();
   await expect(page.locator('#plan-turn')).toHaveText('ready');
-  const reply = page.locator('#plan-log .plan-msg--planner').filter({ hasText: 'Here is the shelf photo.' });
-  const figure = reply.locator('.plan-fig');
-  const stage = figure.locator('.plan-fig__stage');
-  await expect(stage).toBeVisible();
-  // The 4:3 box is already reserved before the still arrives.
-  expect(await figure.locator('img').count()).toBe(0);
-  const before = await stage.boundingBox();
-  const replyBefore = await reply.boundingBox();
-  const image = figure.locator('img');
-  await expect(image).toBeVisible({ timeout: 6_000 });
-  await expect.poll(() => image.evaluate((node: HTMLImageElement) => node.complete), { timeout: 6_000 }).toBe(true);
-  const after = await stage.boundingBox();
-  const replyAfter = await reply.boundingBox();
-  expect(Math.abs(after!.height - before!.height)).toBeLessThan(1);
-  expect(Math.abs(after!.width - before!.width)).toBeLessThan(1);
-  expect(Math.abs(replyAfter!.height - replyBefore!.height)).toBeLessThan(1);
+  const shelf = page.locator('#plan-log .plan-msg--planner').filter({ hasText: 'Here is the shelf photo.' }).locator('.plan-fig');
+  const walk = page.locator('#plan-log .plan-msg--planner').filter({ hasText: 'Here is the walk clip.' }).locator('.plan-fig');
+  const below = page.locator('#plan-log .plan-msg--planner').filter({ hasText: 'Both are in the plan now.' });
+  const shelfStage = shelf.locator('.plan-fig__stage');
+  const walkStage = walk.locator('.plan-fig__stage');
+  await expect(shelfStage).toBeVisible();
+  await expect(walkStage).toBeVisible();
+  await expect(below).toBeVisible();
+  // The 4:3 boxes are already at their final width before the media arrives.
+  expect(await shelf.locator('img').count()).toBe(0);
+  expect(await walk.locator('video').count()).toBe(0);
+  const boxes = async () => Promise.all([shelfStage.boundingBox(), walkStage.boundingBox(), below.boundingBox()]);
+  const before = await boxes();
+  const shelfImg = shelf.locator('img');
+  await expect(shelfImg).toBeVisible({ timeout: 6_000 });
+  await expect.poll(() => shelfImg.evaluate((node: HTMLImageElement) => node.complete), { timeout: 6_000 }).toBe(true);
+  const walkVideo = walk.locator('video');
+  await expect(walkVideo).toBeVisible({ timeout: 6_000 });
+  await expect.poll(() => walkVideo.evaluate((video: HTMLVideoElement) => video.readyState)).toBeGreaterThan(0);
+  const after = await boxes();
+  for (let at = 0; at < 2; at += 1) {
+    expect(Math.abs(after[at]!.width - before[at]!.width), `stage ${at} width`).toBeLessThan(1);
+    expect(Math.abs(after[at]!.height - before[at]!.height), `stage ${at} height`).toBeLessThan(1);
+  }
+  expect(Math.abs(after[2]!.y - before[2]!.y), 'reply below y').toBeLessThan(1);
+  expect(Math.abs(after[2]!.height - before[2]!.height), 'reply below height').toBeLessThan(1);
 });

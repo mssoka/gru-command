@@ -5,11 +5,13 @@
    transparency (the Plan room's no-muddy-yellow rule); a flip slides in by
    transform, and not at all under reduced motion. */
 
+.plan-msg--pictured { width: 92%; }
 .plan-fig {
   margin: 12px 0 0;
   display: grid;
   gap: 6px;
   justify-items: start;
+  width: 100%;
   max-width: 100%;
   min-width: 0;
 }
@@ -126,19 +128,27 @@
    drawing stays readable and never stretches the card; Larger still
    shows the whole. */
 .plan-fig--tile { display: block; margin: 8px 0 0; }
+/* A tile's preview follows the picture's own shape, clamped to [0.4, 2]:
+   a normal screen keeps its shape with contain, while a very wide or very
+   tall one is cropped from its top-left so a readable slice shows and the
+   card does not grow. */
 .plan-fig--tile .plan-fig__stage {
   width: 100%;
   max-width: 100% !important;
-  height: min(34vh, 300px);
+  height: auto;
   min-height: 96px;
-  max-height: none;
-  aspect-ratio: auto !important;
+  max-height: min(34vh, 300px);
 }
 .plan-fig--tile .plan-fig__img,
 .plan-fig--tile .plan-fig__video {
   width: 100%;
   height: 100%;
   max-height: none;
+  object-fit: contain;
+  object-position: center;
+}
+.plan-fig--tile .plan-fig__stage[data-fit='cover'] .plan-fig__img,
+.plan-fig--tile .plan-fig__stage[data-fit='cover'] .plan-fig__video {
   object-fit: cover;
   object-position: top left;
 }

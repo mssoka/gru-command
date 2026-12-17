@@ -1141,6 +1141,7 @@ export class PlanRoomView {
 
   private messageNode(message: PlanMessageJson, question: PlanQuestionJson | undefined): HTMLElement {
     const node = el('div', `plan-msg plan-msg--${message.author}`);
+    if (message.pictures !== undefined && message.pictures.length > 0) node.classList.add('plan-msg--pictured');
     node.dataset['messageId'] = String(message.id);
     node.title = new Date(message.createdAt).toLocaleString();
     if (question !== undefined) node.append(el('div', 'plan-msg__about', `About: ${question.card.question}`));

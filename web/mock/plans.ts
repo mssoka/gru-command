@@ -966,6 +966,10 @@ export function planControl(path: string): boolean {
     seedExtremePictures();
     return true;
   }
+  if (path === '/__plan-pictures-tile-shapes') {
+    seedTileShapePictures();
+    return true;
+  }
   return false;
 }
 
@@ -1073,6 +1077,7 @@ function seedMediaPictures(): void {
   };
   withPictures(entry, record(entry, 'planner', 'Here is the shelf photo.', null), pin(['shelf']));
   withPictures(entry, record(entry, 'planner', 'Here is the walk clip.', null), pin(['walk']));
+  record(entry, 'planner', 'Both are in the plan now.', null);
   entry.questions.push({
     key: 'media-choice', seq: entry.questions.length + 1, planId: entry.record.id, status: 'open', cardRevision: 1, answer: null, note: null, answeredBy: null, answeredAt: null, parkedAt: null,
     askedAt: now(),
@@ -1103,6 +1108,28 @@ function seedExtremePictures(): void {
         { id: 'wide', label: 'The wide board', consequence: 'Everything in one row.', pictures: [wide] },
         { id: 'tall', label: 'The tall list', consequence: 'Everything down one screen.', pictures: [tall] },
       ], recommendedOption: 'wide', recommendation: 'The board fits one glance.', keep: null,
+    },
+  });
+  touch(entry);
+  emit(entry, { type: 'plan' });
+}
+
+/** Seed a normal screen, a phone screen and a 4:3 still on one card. */
+function seedTileShapePictures(): void {
+  const entry = newestPlan();
+  const normal = addDrawingPicture(entry, 'tile-normal', MOCK_DRAWINGS['layout-list']!);
+  const phone = addDrawingPicture(entry, 'tile-phone', MOCK_DRAWINGS['pantry-scan']!);
+  const still = addFilePicture(entry, 'tile-still', 'picture', 'image/png', Buffer.from(MOCK_STILL_BASE64, 'base64'), 'The pantry shelf', 'A photo of the pantry shelf.');
+  entry.questions.push({
+    key: 'tile-shapes', seq: entry.questions.length + 1, planId: entry.record.id, status: 'open', cardRevision: 1, answer: null, note: null, answeredBy: null, answeredAt: null, parkedAt: null,
+    askedAt: now(),
+    card: {
+      kind: 'options', question: 'Which picture shape?', context: 'A normal screen, a phone screen or a photo.', tag: 'your taste',
+      options: [
+        { id: 'normal', label: 'The normal screen', consequence: 'A 390 by 600 screen.', pictures: [normal] },
+        { id: 'phone', label: 'The phone screen', consequence: 'A 390 by 844 screen.', pictures: [phone] },
+        { id: 'still', label: 'The photo', consequence: 'A 4:3 photo.', pictures: [still] },
+      ], recommendedOption: 'normal', recommendation: 'The normal screen is easiest to read.', keep: null,
     },
   });
   touch(entry);
