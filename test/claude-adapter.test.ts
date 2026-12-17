@@ -1510,6 +1510,40 @@ describe('ClaudeCodeRuntime over the stubbed CLI double', () => {
     expect(existsSync(bridgeDirectory!)).toBe(false);
   });
 
+  it('gives a Research reader WebSearch and exactly its two native tools through the scoped bridge', async () => {
+    const fx = fixture();
+    const fetchPage = {
+      name: 'fetch_page', description: 'read one public page', inputSchema: { type: 'object', additionalProperties: false, required: ['url'], properties: { url: { type: 'string' } } },
+      execute: async () => ({ text: 'page text' }),
+    };
+    const submit = {
+      name: 'gc_submit_research', description: 'send the answer and facts', inputSchema: { type: 'object', additionalProperties: false },
+      execute: async () => ({ text: 'taken' }),
+    };
+    const handle = await fx.runtime.spawn('margo', {
+      cwd: fx.workspace,
+      isolatedReview: { systemPrompt: 'research policy', tools: [], nativeTools: [fetchPage, submit], webSearch: true },
+    });
+    try {
+      expect(handle.reviewTools).toEqual(['fetch_page', 'gc_submit_research']);
+      await handle.prompt('find out what a public product costs');
+      const [record] = doubleInvocations(fx);
+      expect((record!.argv[record!.argv.indexOf('--tools') + 1] ?? '').split(',')).toEqual([
+        'WebSearch', 'mcp__gru_perkins__fetch_page', 'mcp__gru_perkins__gc_submit_research',
+      ]);
+      expect((record!.argv[record!.argv.indexOf('--allowedTools') + 1] ?? '').split(',')).toEqual([
+        'WebSearch', 'mcp__gru_perkins__fetch_page', 'mcp__gru_perkins__gc_submit_research',
+      ]);
+      expect(record!.argv[record!.argv.indexOf('--permission-mode') + 1]).toBe('dontAsk');
+      expect(record!.argv).toContain('--strict-mcp-config');
+      const configFile = record!.argv[record!.argv.indexOf('--mcp-config') + 1]!;
+      const listed = await bridgeProbe(configFile, '__list__', {}) as Array<{ name: string }>;
+      expect(listed.map((tool) => tool.name)).toEqual(['fetch_page', 'gc_submit_research']);
+    } finally {
+      await handle.dispose();
+    }
+  });
+
   it('starts no bridge and no native allow-list for an isolated review declaring no native tools', async () => {
     const fx = fixture();
     const handle = await fx.runtime.spawn('perkins', {
@@ -1520,8 +1554,11 @@ describe('ClaudeCodeRuntime over the stubbed CLI double', () => {
       await handle.prompt('file tools only');
       const [record] = doubleInvocations(fx);
       expect(record!.argv).not.toContain('--mcp-config');
+      const listed = (record!.argv[record!.argv.indexOf('--tools') + 1] ?? '').split(',');
+      expect(listed).not.toContain('WebSearch');
       const allowed = (record!.argv[record!.argv.indexOf('--allowedTools') + 1] ?? '').split(',');
       expect(allowed.map((entry) => entry.split('(')[0])).toEqual(['Read', 'Grep', 'Glob']);
+      expect(allowed).not.toContain('WebSearch');
       expect(allowed.some((entry) => entry.startsWith('mcp__'))).toBe(false);
     } finally {
       await handle.dispose();

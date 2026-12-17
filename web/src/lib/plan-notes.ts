@@ -7,7 +7,7 @@
  */
 
 import { BLUEPRINT_QUOTE_MAX_CHARS, BLUEPRINT_SECTION_TITLES, BUILD_PLAN_TITLE, type BlueprintDocument, type BlueprintSectionKey } from '../../../src/plans/blueprint-doc.js';
-import { notePartText, PLAN_NOTE_TEXT_MAX_CHARS, quoteStarts, type PlanNote, type PlanNotePart, type PlanNoteStatus, type PlanPictureReaction } from '../../../src/plans/notes.js';
+import { notePartText, PLAN_NOTE_TEXT_MAX_CHARS, quoteStarts, type PlanNote, type PlanNoteAnchor, type PlanNotePart, type PlanNoteStatus, type PlanPictureReaction } from '../../../src/plans/notes.js';
 import { PlanClientError } from './plan-client.js';
 import { PLANNER_NAME } from './plan-deck.js';
 
@@ -62,6 +62,7 @@ export function noteRefusal(error: unknown): string {
     if (error.code === 'plan_unreachable') return 'GC did not answer. Check the connection and try again.';
     if (error.code === 'plan_failed' || (error.status !== null && error.status >= 500)) return 'GC had a problem. Try again.';
     if (error.code === 'note_not_found') return 'This note is not there any more: the tray shows your notes as they are now.';
+    if (error.code === 'note_from_research') return `This note is what Research found, in the researcher's words: take it back, or add a note of your own.`;
   }
   const text = (error instanceof Error ? error.message : String(error)).trim();
   if (text === '') return 'That did not go through. Try again.';
@@ -125,7 +126,7 @@ export function traySummary(count: number): string {
 }
 
 /** Where a note is, as the page heads it. */
-export function notePlace(part: PlanNotePart, key: string): string {
+export function notePlace(part: PlanNoteAnchor, key: string): string {
   switch (part) {
     case 'section': return key in BLUEPRINT_SECTION_TITLES ? BLUEPRINT_SECTION_TITLES[key as BlueprintSectionKey] : key;
     case 'requirement': return `Requirement ${key}`;
@@ -134,6 +135,7 @@ export function notePlace(part: PlanNotePart, key: string): string {
     case 'build':
     case 'heist': return BUILD_PLAN_TITLE;
     case 'picture': return `Picture “${key}”`;
+    case 'card': return 'The card';
   }
 }
 

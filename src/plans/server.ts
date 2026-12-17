@@ -44,8 +44,10 @@ type Log = (level: LogLevel, msg: string, fields?: Record<string, unknown>) => v
  *   POST /api/plans/:id/notes/:note/reopen       the owner reopens a note the planner closed
  *   POST /api/plans/:id/notes/:note/resolve      the planner closes a sent note {how, key?, reply}
  *   POST /api/plans/:id/challenge                the owner asks readers to challenge the latest version
- *   POST /api/plans/:id/helpers/:run/stop        the owner stops a Challenge's readers still reading
+ *   POST /api/plans/:id/research                 the owner asks Research a question about a card, an assumption or words {question, about}
+ *   POST /api/plans/:id/helpers/:run/stop        the owner stops a Challenge's or Research's run still reading
  *   POST /api/plans/:id/findings/:finding/sort   the owner sorts a finding {how: note | dropped}
+ *   POST /api/plans/:id/research/:run/sort       the owner sorts a Research result {how: note | dropped}
  *   POST /api/plans/:id/pictures/:key            the planner draws (image/svg+xml) or posts a picture or clip (JSON)
  *   POST /api/plans/:id/pictures/show            the planner names pictures to show under her reply {pictures}
  *   GET  /api/plans/:id/pictures/:key/:version   one version, GC's SVG for a drawing (?theme=light|dark)
@@ -85,6 +87,7 @@ export type PlanServerLedger = Pick<
   | 'resolvePlanNote'
   | 'reopenPlanNote'
   | 'sortPlanFinding'
+  | 'sortPlanResearch'
   | 'addPlanPicture'
   | 'getPlanPicture'
   | 'getPlanMessageMedia'
@@ -96,8 +99,8 @@ export interface PlanServerOptions {
   readonly ledger: PlanServerLedger;
   /** The planner's conversation turns and their live events. */
   readonly planner: Pick<Planner, 'say' | 'sendNotes' | 'retry' | 'turnOf' | 'subscribe'>;
-  /** The readers of a Challenge (src/plans/helpers.ts). */
-  readonly helpers: Pick<PlanHelpers, 'challenge' | 'stop' | 'archived'>;
+  /** The readers of a Challenge and Research (src/plans/helpers.ts). */
+  readonly helpers: Pick<PlanHelpers, 'searchAvailable' | 'challenge' | 'research' | 'stop' | 'archived'>;
   readonly log?: Log;
   /** How often an open stream is sent a keep-alive comment. */
   readonly streamPingMs?: number;
@@ -312,13 +315,13 @@ export function createPlanServer(options: PlanServerOptions): PlanServer {
       const reader = new URL(req.url ?? '/', 'http://localhost').searchParams.get('for');
       if (reader !== null && reader !== 'planner') throw new PlanError('plan_invalid', '"for" names who reads the plan, and only "planner" is one: the planner\'s turn sends it');
       if (reader === null) {
-        json(res, 200, ledger.getPlanView(planId));
+        json(res, 200, { ...ledger.getPlanView(planId), researchSearch: options.helpers.searchAvailable });
         return;
       }
-      // The tray is the owner's until they send it, and a Challenge's
-      // findings reach her only as notes they sent: her read leaves both out.
-      const { helpers: _helpers, ...view } = planner.turnOf(planId).state === 'thinking' ? ledger.plannerReadsPlan(planId) : ledger.getPlanView(planId);
-      json(res, 200, { ...view, notes: view.notes.filter((note) => note.status !== 'draft') });
+      // The tray and Research are the owner's until they send a note about
+      // them: her read leaves them out.
+      const { helpers: _helpers, research: _research, ...view } = planner.turnOf(planId).state === 'thinking' ? ledger.plannerReadsPlan(planId) : ledger.getPlanView(planId);
+      json(res, 200, { ...view, researchSearch: options.helpers.searchAvailable, notes: view.notes.filter((note) => note.status !== 'draft') });
       return;
     }
     if (segments.length === 2 && segments[1] === 'messages' && method === 'GET') {
@@ -430,6 +433,10 @@ export function createPlanServer(options: PlanServerOptions): PlanServer {
       json(res, 202, { run: options.helpers.challenge(planId) });
       return;
     }
+    if (segments.length === 2 && segments[1] === 'research') {
+      json(res, 202, { run: options.helpers.research(planId, body) });
+      return;
+    }
     if (segments.length === 4 && segments[1] === 'helpers' && segments[3] === 'stop') {
       noFields(body, 'Stop');
       json(res, 200, { run: options.helpers.stop(planId, segments[2] ?? '') });
@@ -439,9 +446,13 @@ export function createPlanServer(options: PlanServerOptions): PlanServer {
       json(res, 200, ledger.sortPlanFinding(planId, segments[2] ?? '', body));
       return;
     }
+    if (segments.length === 4 && segments[1] === 'research' && segments[3] === 'sort') {
+      json(res, 200, ledger.sortPlanResearch(planId, segments[2] ?? '', body));
+      return;
+    }
     if (segments.length === 2 && segments[1] === 'archive') {
       const archived = ledger.archivePlan(planId);
-      // A Challenge still reading ends as Stop ends it.
+      // A Challenge or Research still reading ends as Stop ends it.
       options.helpers.archived(planId);
       json(res, 200, { plan: archived });
       return;

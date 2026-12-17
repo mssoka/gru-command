@@ -258,8 +258,10 @@
 }
 
 .plan-note-bar[hidden] { display: none; }
-.plan-note-bar__add { padding: 6px 16px; font-size: 13px; border-radius: 999px; }
-.plan-note-bar__add[hidden] { display: none; }
+.plan-note-bar__add,
+.plan-note-bar__research { padding: 6px 16px; font-size: 13px; border-radius: 999px; }
+.plan-note-bar__add[hidden],
+.plan-note-bar__research[hidden] { display: none; }
 .plan-note-bar__reason { padding: 4px 10px; font-size: 13px; font-weight: 700; }
 .plan-note-bar__reason[hidden] { display: none; }
 
@@ -293,7 +295,8 @@
   .plan-note-form__add,
   .plan-note-form__cancel,
   .plan-note-form__pick,
-  .plan-note-bar__add { min-height: 44px; }
+  .plan-note-bar__add,
+  .plan-note-bar__research { min-height: 44px; }
   .plan-note__words { min-height: 44px; }
   .plan-note__by-link { min-height: 44px; }
 }

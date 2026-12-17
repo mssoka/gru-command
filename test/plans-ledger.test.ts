@@ -113,7 +113,7 @@ describe('plans: the plan and its Blueprint', () => {
     const plan = ledger.createPlan({ name: '  Pantry Pal  ', repo: 'pantry' }, managed, at(0));
     expect(plan).toEqual({ id: plan.id, name: 'Pantry Pal', repo: 'pantry', status: 'planning', blueprintRevision: 0, createdAt: at(0), updatedAt: at(0) });
     expect(plan.id).toMatch(/^plan-[0-9a-f]{12}$/);
-    expect(ledger.getPlanView(plan.id)).toEqual({ plan, blueprint: null, questions: [], marks: [], notes: [], unreadableNotes: 0, helpers: [], unreadableHelpers: 0, pictures: [] });
+    expect(ledger.getPlanView(plan.id)).toEqual({ plan, blueprint: null, questions: [], marks: [], notes: [], unreadableNotes: 0, helpers: [], unreadableHelpers: 0, research: [], unreadableResearch: 0, pictures: [] });
     expect(ledger.listPlans()).toEqual([{ ...plan, openQuestions: 0, oldestWaitingAt: null, shape: null }]);
     expect(events.map((event) => [event.kind, event.payload])).toEqual([
       ['plan.created', { planId: plan.id, name: 'Pantry Pal', repo: 'pantry' }],
@@ -616,7 +616,7 @@ describe('plans: the conversation and who recorded an answer', () => {
       ['plan_invalid', 'message text must be at most 20000 characters', { text: 'x'.repeat(20_001) }],
       ['plan_invalid', 'message text must not contain control or text-direction characters', { text: `a${String.fromCodePoint(0x202e)}b` }],
       ['plan_invalid', 'message questionKey must be the key of one of the plan\'s questions', { text: 'Hi.', questionKey: 'Not A Key' }],
-      ['plan_invalid', 'message has an unknown field "author" (allowed: text, questionKey, about)', { text: 'Hi.', author: 'planner' }],
+      ['plan_invalid', 'message has an unknown field "author" (allowed: text, questionKey, about, media)', { text: 'Hi.', author: 'planner' }],
       ['question_not_found', `plan "${a}" has no question "missing"`, { text: 'Hi.', questionKey: 'missing' }],
     ];
     for (const [code, message, value] of bad) {

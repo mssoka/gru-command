@@ -131,7 +131,7 @@ describe('challenge: who reads', () => {
       'finding 1: weight must be "sink" (could sink the plan) or "look" (worth a look)',
       'finding 1: says must be what you found, in plain words',
       'finding 2: says is 601 characters; keep it to 600',
-      'finding 2: part must be one of section, requirement, assumption, idea, build, heist',
+      'finding 2: part must be one of section, requirement, assumption, idea, build, heist, picture',
       'finding 3: this version has no requirement R9',
       'finding 4: the words "within an hour" are not in the section "What this is" as given: quote them exactly, or leave quote out for the part as a whole',
     ] });
@@ -278,7 +278,7 @@ describe('challenge: the owner sorts each finding', () => {
     f.write({ what: 'A shared list that syncs in a few seconds.' });
     const sorted = f.ledger.sortPlanFinding(f.id, 'F1', { how: 'note' }, at(3));
     expect(sorted.note).toEqual({
-      id: 'N1', from: 'challenge', finding: { run: 'H1', id: 'F1', reader: 'skeptic' }, text: 'Nothing says what a phone with no signal shows.',
+      id: 'N1', from: 'challenge', finding: { run: 'H1', id: 'F1', reader: 'skeptic' }, research: null, text: 'Nothing says what a phone with no signal shows.',
       on: { part: 'requirement', key: 'R2', quote: 'within a minute', occurrence: 1, revision: 2 },
       status: 'draft', addedAt: at(3), sent: null, closing: null, earlier: [],
     });
@@ -464,6 +464,6 @@ describe('challenge: the events GC writes', () => {
     expect(foldPlanNotes([added({ from: 'challenge', finding: { run: 'H1', id: 'F2', reader: 'newcomer' } })])[0]?.finding).toEqual({ run: 'H1', id: 'F2', reader: 'newcomer' });
     expect(foldPlanNotes([added({ from: 'owner' })])[0]?.finding).toBeNull();
     expect(() => foldPlanNotes([added({ from: 'challenge' })])).toThrow(PlanNoteEventError);
-    expect(() => foldPlanNotes([added({ from: 'owner', finding: { run: 'H1', id: 'F2', reader: 'newcomer' } })])).toThrow('is the owner\'s own note with a finding');
+    expect(() => foldPlanNotes([added({ from: 'owner', finding: { run: 'H1', id: 'F2', reader: 'newcomer' } })])).toThrow('is a note from owner with a finding');
   });
 });

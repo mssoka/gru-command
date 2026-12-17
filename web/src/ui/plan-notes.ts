@@ -630,11 +630,15 @@ export class NotesTray {
         item.append(head, figure);
       } else item.append(head);
     } else {
+      const onCard = note.on.part === 'card';
       head.append(el('span', 'plan-note__place', notePlace(note.on.part, note.on.key)));
       // One of several: its words, or a heist's title, say which.
-      const one = isNoteItemPart(note.on.part) ? this.itemWords(note.on.part, note.on.key) ?? null : undefined;
-      if (one !== undefined) head.append(one === null ? el('span', 'plan-note__whole', 'no longer in the latest version') : el('q', 'plan-note__item', one));
-      if (note.on.quote !== null && note.status !== 'draft' && note.status !== 'sent') {
+      const one = note.on.part !== 'card' && isNoteItemPart(note.on.part) ? this.itemWords(note.on.part, note.on.key) ?? null : undefined;
+      if (onCard) head.append(el('q', 'plan-note__item', note.on.quote ?? note.on.key));
+      else if (one !== undefined) head.append(one === null ? el('span', 'plan-note__whole', 'no longer in the latest version') : el('q', 'plan-note__item', one));
+      if (onCard) {
+        // The card's question is quoted in the head; there are no Blueprint words to show.
+      } else if (note.on.quote !== null && note.status !== 'draft' && note.status !== 'sent') {
         // A closed note's words are not marked in the text: only quoted here.
         head.append(el('mark', 'plan-note__mark plan-note__mark--still', note.on.quote));
       } else if (note.on.quote !== null) {
@@ -658,8 +662,9 @@ export class NotesTray {
       item.append(this.editor(note));
     } else {
       const words = el('p', 'plan-note__text');
-      // A Challenge reader's words, sent on by the owner: whose they are.
+      // A Challenge reader's or a researcher's words, sent on by the owner: whose they are.
       if (note.finding !== null) words.append(el('b', 'plan-note__from', `${readerName(note.finding.reader)} found: `));
+      else if (note.research !== null) words.append(el('b', 'plan-note__from', 'Research found: '));
       words.append(note.text);
       item.append(words);
     }
@@ -729,10 +734,10 @@ export class NotesTray {
     const at = this.notes.findIndex((candidate) => candidate.id === note.id);
     const next = this.notes[at + 1]?.id ?? this.notes[at - 1]?.id ?? null;
     const takeBack = (): void => { void this.run(note.id, () => this.actions.withdraw(note.id), next); };
-    // A note from the Challenge keeps its reader's words: no Change; a
-    // fixed picture reaction (Yes, like this / Not this) is the owner's tap.
+    // A note from the Challenge or Research keeps the words it came with: no
+    // Change; a fixed picture reaction (Yes, like this / Not this) is the owner's tap.
     const fixedReaction = note.on.part === 'picture' && note.on.picture?.reaction !== 'change';
-    if (note.status === 'draft' && note.finding === null && !fixedReaction) {
+    if (note.status === 'draft' && note.finding === null && note.research === null && !fixedReaction) {
       button('Change', 'change', () => {
         this.editing = { id: note.id, text: note.text };
         this.errors.delete(note.id);
@@ -864,6 +869,7 @@ const BAR_CONTROLS = 'button, a[href], input, select, textarea, summary, [role="
 export class SelectionBar {
   readonly root: HTMLElement;
   private readonly button: HTMLButtonElement;
+  private readonly researchButton: HTMLButtonElement;
   private readonly reason: HTMLElement;
   private target: NoteTarget | null = null;
   private frame: number | null = null;
@@ -880,21 +886,33 @@ export class SelectionBar {
     private readonly open: (target: NoteTarget) => void,
     private readonly enabled: () => boolean,
     private readonly why: (node: Node) => NoNote | null,
+    private readonly research?: (target: NoteTarget) => void,
   ) {
     this.root = el('div', 'plan-note-bar');
     this.root.hidden = true;
     this.button = el('button', 'pp-btn plan-note-bar__add', 'Add a note on these words');
     this.button.type = 'button';
+    this.researchButton = el('button', 'pp-btn pp-btn--secondary plan-note-bar__research', 'Research this');
+    this.researchButton.type = 'button';
+    this.researchButton.hidden = research === undefined;
     this.reason = el('span', 'plan-note-bar__reason');
     this.reason.setAttribute('aria-live', 'polite');
-    this.root.append(this.button, this.reason);
+    this.root.append(this.button, this.researchButton, this.reason);
     this.button.addEventListener('pointerdown', (event) => { event.preventDefault(); });
+    this.researchButton.addEventListener('pointerdown', (event) => { event.preventDefault(); });
     this.button.addEventListener('click', () => {
       const target = this.target;
       if (target === null) return;
       this.hide();
       document.getSelection()?.removeAllRanges();
       this.open(target);
+    });
+    this.researchButton.addEventListener('click', () => {
+      const target = this.target;
+      if (target === null || this.research === undefined) return;
+      this.hide();
+      document.getSelection()?.removeAllRanges();
+      this.research(target);
     });
     document.body.append(this.root);
     document.addEventListener('selectionchange', this.onChange);
@@ -938,6 +956,7 @@ export class SelectionBar {
     }
     this.target = { part: start.part, key: start.key, quote: words.quote, occurrence: words.occurrence };
     this.button.hidden = false;
+    this.researchButton.hidden = this.research === undefined;
     this.reason.textContent = '';
     this.reason.hidden = true;
     this.root.hidden = false;
@@ -948,6 +967,7 @@ export class SelectionBar {
   private say(reason: string, range: Range, column: HTMLElement): void {
     this.target = null;
     this.button.hidden = true;
+    this.researchButton.hidden = true;
     this.reason.textContent = reason;
     this.reason.hidden = false;
     this.root.hidden = false;
@@ -968,18 +988,31 @@ export class SelectionBar {
       .filter((box) => box.width > 0 && box.height > 0);
     const column = part.getBoundingClientRect();
     if (window.matchMedia?.('(pointer: coarse)').matches === true) {
-      const spot = touchBarSpot(rect, this.root.offsetHeight, window.innerHeight, column, controls);
+      const apply = (spot: Exclude<ReturnType<typeof touchBarSpot>, { edge: 'none' }>): void => {
+        this.root.classList.toggle('plan-note-bar--top', spot.edge === 'top');
+        if (spot.edge === 'top') {
+          this.root.style.setProperty('--bar-top', `${spot.top}px`);
+          this.root.style.setProperty('--bar-left', `${Math.max(0, column.left) + 12}px`);
+          this.root.style.setProperty('--bar-right', `${Math.max(0, document.documentElement.clientWidth - column.right) + 12}px`);
+        }
+      };
+      // The bar is narrower across the part's column at the top than across
+      // the screen at the bottom, and with two buttons its text wraps to a
+      // different height there. Choose with the taller of the two, so
+      // whichever edge is picked the words stay clear.
+      this.root.style.setProperty('--bar-left', `${Math.max(0, column.left) + 12}px`);
+      this.root.style.setProperty('--bar-right', `${Math.max(0, document.documentElement.clientWidth - column.right) + 12}px`);
+      this.root.classList.add('plan-note-bar--top');
+      const topHeight = this.root.offsetHeight;
+      this.root.classList.remove('plan-note-bar--top');
+      const bottomHeight = this.root.offsetHeight;
+      const spot = touchBarSpot(rect, Math.max(topHeight, bottomHeight), window.innerHeight, column, controls);
       // Never over the words: with no room, the block's own Add a note does it.
       if (spot.edge === 'none') {
         this.root.hidden = true;
         return;
       }
-      this.root.classList.toggle('plan-note-bar--top', spot.edge === 'top');
-      if (spot.edge === 'top') {
-        this.root.style.setProperty('--bar-top', `${spot.top}px`);
-        this.root.style.setProperty('--bar-left', `${Math.max(0, column.left) + 12}px`);
-        this.root.style.setProperty('--bar-right', `${Math.max(0, document.documentElement.clientWidth - column.right) + 12}px`);
-      }
+      apply(spot);
       return;
     }
     this.root.classList.remove('plan-note-bar--top');

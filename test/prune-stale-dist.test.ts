@@ -149,15 +149,17 @@ describe('prune-stale-dist', () => {
     // (dist/dispatch/reviewed-change.js) and its stops, Undo and main-branch
     // watch (dist/dispatch/reviewed-merge.js, #712). Then Challenge's runs
     // and findings (dist/plans/challenge.js) and its readers
-    // (dist/plans/helpers.js, #693), and the Plan room's pictures: Margo's
+    // (dist/plans/helpers.js, #693); and the Plan room's pictures: Margo's
     // drawings, read and written by GC (dist/plans/drawing.js, its type
     // widths dist/plans/drawing-type.js), what a plan holds
     // (dist/plans/pictures.js) and where its files are kept
-    // (dist/plans/picture-store.js, #693).
+    // (dist/plans/picture-store.js, #693). Then Research's page reader
+    // (dist/plans/fetch-page.js) and Research's rules and checks
+    // (dist/plans/research.js, #693).
     expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.has('dist/dispatch/gitlab-delivered-pr.js')).toBe(true);
-    expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.size).toBe(5355);
+    expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.size).toBe(5357);
     expect(createHash('sha256').update(`${[...PUBLIC_REVIEW_EXECUTABLE_PATHS].sort().join('\n')}\n`).digest('hex'))
-      .toBe('89b4cf59e01469f0ac5bc098ff828a10beed099fef4a87bfbf96998cef6f30d6');
+      .toBe('8a6dc6779d6b6cd0972ca566079ba1ef0797064945d48bfa5f46eb84a7cc60c9');
     const root = fixtureRoot();
     touch(root, 'src/worktrees/handoff.ts'); touch(root, 'dist/worktrees/handoff.js');
     touch(root, 'src/dispatch/gitlab-conflict.ts'); touch(root, 'dist/dispatch/gitlab-conflict.js');

@@ -2226,15 +2226,19 @@ async function main(): Promise<number> {
   // waits for its turn, or a turn while it waits for a place.
   const closedReaders = ledger.closeUnfinishedPlanHelpers();
   if (closedReaders > 0) logger.log('info', 'challenge readers closed after a restart', { readers: closedReaders });
+  const closedResearch = ledger.closeUnfinishedPlanResearch();
+  if (closedResearch > 0) logger.log('info', 'research runs closed after a restart', { runs: closedResearch });
   const planHelpers = createPlanHelpers({
     ledger,
     workspaceRoot: config.workspaceRoot,
     emptyDir: join(config.dataDir, 'plans', 'challenge-empty'),
     reservePlace: (signal) => registry.reserveResident(signal),
     tryPlace: () => registry.tryReserveResident(),
-    spawnReader: async ({ policy, cwd, signal, place }) => {
+    searchAvailable: registry.runtimeIdFor('margo') === 'claude-code',
+    fetchOptions: { ownPorts: () => (state.handle === undefined ? [] : [state.handle.port]) },
+    spawnReader: async ({ kind, policy, cwd, signal, place }) => {
       const handle = await registry.spawnWithResident('margo', { cwd, signal, isolatedReview: policy }, place);
-      ledger.registerAgent({ id: handle.id, role: 'margo', label: 'challenge', sessionFile: handle.sessionFile, parentage: 'top-level' });
+      ledger.registerAgent({ id: handle.id, role: 'margo', label: kind, sessionFile: handle.sessionFile, parentage: 'top-level' });
       return handle;
     },
     disposeReader: (handle) => registry.disposeHandle(handle),
@@ -2256,7 +2260,7 @@ async function main(): Promise<number> {
       planServer.dispose();
       planner.dispose();
       buildStatus.dispose();
-      void planHelpers.dispose().catch((error: unknown) => logger.log('error', 'challenge readers shutdown failed', { error: String(error) }));
+      void planHelpers.dispose().catch((error: unknown) => logger.log('error', 'helper readers shutdown failed', { error: String(error) }));
     },
   };
   // PR media (owner rulings 2026-11-15, docs/PR-MEDIA.md): minions submit

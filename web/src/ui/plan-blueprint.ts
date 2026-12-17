@@ -70,6 +70,18 @@ import { drawBuildPlan } from './plan-build.js';
 import { addNoteAt, buildNoteChoices, holdNoteForm, markNoteWords, noteOnLatest, NoteForm, NotesTray, SelectionBar, type NotablePart, type NoNote, type NoteChoice, type NoteFormEnd, type NoteFormKept, type NoteTarget, type NoteWhere } from './plan-notes.js';
 import { el } from './dom.js';
 
+/** What the Blueprint asks Research about: an assumption's panel or words
+ * selected in one part of the latest version. */
+export interface BlueprintResearchTarget {
+  readonly part: PlanNotePart;
+  readonly key: string;
+  readonly quote: string | null;
+  readonly occurrence: number | null;
+  readonly revision: number;
+  /** The assumption's words or the selected words, to start the question. */
+  readonly subject: string;
+}
+
 /** What a part can do for the owner. Each write resolves once the write is
  * in and the plan was read again, and rejects with the route's refusal (a
  * `PlanClientError`, e.g. `blueprint_changed`) after reading it again. */
@@ -101,6 +113,9 @@ export interface BlueprintActions {
    * holds (none of the plan's, or a withdrawn one) is a page bug, and
    * throws. */
   openDeckAt(cardKey: string): void;
+  /** Open Research's ask form for an assumption or selected words; the page
+   * shows it above the Blueprint. */
+  research?(target: BlueprintResearchTarget): void;
   /** Approve heists of the build plan the owner read (`revision`, `sha256`):
    * GC hands them to the minions. The plan and its build view are read
    * again after it, approved or refused; a refusal rejects with the route's
@@ -891,6 +906,14 @@ class SectionsPart implements BlueprintPartHandle {
       },
       () => this.notable(),
       (node) => this.noNote(node),
+      (target) => {
+        const view = this.view;
+        if (view === null || view.blueprint.format !== 2 || view.actions.research === undefined || !this.notable()) return;
+        view.actions.research({
+          part: target.part, key: target.key, quote: target.quote, occurrence: target.occurrence,
+          revision: view.blueprint.revision, subject: target.quote ?? '',
+        });
+      },
     );
   }
 
@@ -1255,6 +1278,21 @@ class SectionsPart implements BlueprintPartHandle {
       keepRow.append(keep, el('span', 'plan-bp__hint', `Keeping it doesn't message ${PLANNER_NAME}.`));
     }
     if (keepRow.childElementCount > 0) parts.push(keepRow);
+    const research = this.view?.actions.research;
+    if (writable && research !== undefined) {
+      const ask = el('div', 'plan-bp__keep plan-bp__research');
+      const button = el('button', 'pp-btn pp-btn--secondary plan-bp__researchbtn', 'Research this');
+      button.type = 'button';
+      button.dataset['focus'] = `research:${assumption.key}`;
+      button.addEventListener('click', () => {
+        research({
+          part: 'assumption', key: assumption.key, quote: null, occurrence: null,
+          revision: this.latest(), subject: assumption.says,
+        });
+      });
+      ask.append(button, el('span', 'plan-bp__hint', 'Asks the web about this assumption; nothing else of the plan goes.'));
+      parts.push(ask);
+    }
     if (!writable) {
       const why = this.view?.plan.status === 'archived' ? 'This plan is archived: nothing in it changes now.'
         : this.shown !== null ? 'This is an earlier version, to read. Go back to the latest to keep or change it.'

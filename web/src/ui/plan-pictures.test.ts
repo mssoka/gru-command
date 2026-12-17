@@ -296,7 +296,7 @@ describe('a figure', () => {
 
 describe('reactions and pinned spots', () => {
   const note = (id: string, picture: string, version: number, text: string, reaction: 'like' | 'not' | 'change', spot: { x: number; y: number; number: number } | null = null): PlanNoteJson => ({
-    id, from: 'owner', finding: null, text,
+    id, from: 'owner', finding: null, research: null, text,
     on: { part: 'picture', key: picture, quote: null, occurrence: null, revision: 4, picture: { version, reaction, spot } },
     status: 'draft', addedAt: 't', sent: null, closing: null, earlier: [],
   });
@@ -370,7 +370,7 @@ describe('reactions and pinned spots', () => {
 
 describe('reactions and pins: focus, keyboard, resize and refusal', () => {
   const note = (id: string, picture: string, version: number, text: string, reaction: 'like' | 'not' | 'change', spot: { x: number; y: number; number: number } | null = null): PlanNoteJson => ({
-    id, from: 'owner', finding: null, text,
+    id, from: 'owner', finding: null, research: null, text,
     on: { part: 'picture', key: picture, quote: null, occurrence: null, revision: 4, picture: { version, reaction, spot } },
     status: 'draft', addedAt: 't', sent: null, closing: null, earlier: [],
   });
