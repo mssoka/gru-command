@@ -399,7 +399,7 @@ const PINS: Record<string, number> = {
   'review-model-identity.test.ts': 2,
   'review-git-environment.test.ts': 100,
   'review-ci-evidence.test.ts': 37,
-  'review-directory-entries.test.ts': 3,
+  'review-directory-entries.test.ts': 5,
   'review-evidence-intake.test.ts': 11,
   'review-inputs-handoff.test.ts': 10,
   'review-gitlab-ci-wave.test.ts': 32,

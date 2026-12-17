@@ -6,12 +6,28 @@ import { afterEach, expect, it, vi } from 'vitest';
 const seam = vi.hoisted(() => ({ swap: undefined as undefined | (() => void), restore: undefined as undefined | (() => void), calls: 0 }));
 vi.mock('node:child_process', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:child_process')>();
-  return { ...actual, spawnSync: ((...args: Parameters<typeof actual.spawnSync>) => {
-    seam.calls += 1;
-    seam.swap?.();
-    try { return actual.spawnSync(...args); }
-    finally { seam.restore?.(); }
-  }) as typeof actual.spawnSync };
+  return { ...actual,
+    spawn: ((...args: Parameters<typeof actual.spawn>) => {
+      seam.calls += 1;
+      seam.swap?.();
+      const child = actual.spawn(...args);
+      let restored = false;
+      const restore = () => {
+        if (restored) return;
+        restored = true;
+        seam.restore?.();
+      };
+      child.once('close', restore);
+      child.once('error', restore);
+      return child;
+    }) as typeof actual.spawn,
+    spawnSync: ((...args: Parameters<typeof actual.spawnSync>) => {
+      seam.calls += 1;
+      seam.swap?.();
+      try { return actual.spawnSync(...args); }
+      finally { seam.restore?.(); }
+    }) as typeof actual.spawnSync,
+  };
 });
 
 const roots: string[] = [];
@@ -63,7 +79,7 @@ it.skipIf(process.platform !== 'darwin')('enumerates only the inherited checked 
   seam.restore = () => { rmSync(original); renameSync(moved, original); };
   try {
     const before = seam.calls;
-    const listing = reviewDirectoryTree(fd);
+    const listing = await reviewDirectoryTree(fd);
     expect(seam.calls).toBe(before + 1);
     expect(listing.get('')?.names).toEqual(['checked.js']);
     expect([...listing.values()].flatMap((entry) => entry.names)).not.toContain('credential-looking-secret.js');
@@ -71,4 +87,46 @@ it.skipIf(process.platform !== 'darwin')('enumerates only the inherited checked 
     // cannot be credited after restoring the pathname.
     expect(() => checkedReviewDirectoryEntries(fd, listing.get(''))).toThrow('directory changed');
   } finally { closeSync(fd); }
+});
+
+it('keeps timers ticking during a slow directory scan', async () => {
+  const { reviewDirectoryTree, reviewPythonExecutable } = await import('../src/runtime/review-directory-entries.js');
+  const python = reviewPythonExecutable();
+  const root = mkdtempSync(join(tmpdir(), 'gru-slow-scan-'));
+  const tools = mkdtempSync(join(tmpdir(), 'gru-slow-scan-tool-'));
+  roots.push(root, tools);
+  writeFileSync(join(root, 'checked.js'), 'public code');
+  const wrapper = join(tools, 'slow-python.sh');
+  const quoted = `'${python.replaceAll("'", "'\\''")}'`;
+  writeFileSync(wrapper, `#!/bin/sh\nsleep 0.6\nexec ${quoted} "$@"\n`, { mode: 0o755 });
+  const fd = openSync(root, constants.O_RDONLY | constants.O_NOFOLLOW);
+  let ticks = 0;
+  const timer = setInterval(() => { ticks += 1; }, 20);
+  try {
+    const started = Date.now();
+    const listing = await reviewDirectoryTree(fd, wrapper);
+    expect(Date.now() - started).toBeGreaterThanOrEqual(500);
+    expect(listing.get('')?.names).toEqual(['checked.js']);
+  } finally {
+    clearInterval(timer);
+    closeSync(fd);
+  }
+  expect(ticks).toBeGreaterThan(0);
+});
+
+it('gives the async identity scan the same digest as the sync driver', async () => {
+  const { reviewRuntimeVersion, reviewRuntimeVersionAsync } = await import('../src/runtime/review-build-identity.js');
+  const root = mkdtempSync(join(tmpdir(), 'gru-review-parity-'));
+  roots.push(root);
+  mkdirSync(join(root, 'dist'));
+  writeFileSync(join(root, 'package.json'), JSON.stringify({ dependencies: {} }));
+  writeFileSync(join(root, 'dist', 'review-dependency-identity.json'), JSON.stringify({
+    schemaVersion: 1, dependencySha256: 'a'.repeat(64),
+  }));
+  const syncVersion = reviewRuntimeVersion(root);
+  const asyncVersion = await reviewRuntimeVersionAsync(root);
+  expect(asyncVersion).toBe(syncVersion);
+  expect(asyncVersion).toMatch(/^[a-f0-9]{64}$/u);
+  writeFileSync(join(root, 'dist', 'main.js'), 'export const changed = true;\n');
+  expect(await reviewRuntimeVersionAsync(root)).not.toBe(asyncVersion);
 });

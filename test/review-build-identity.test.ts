@@ -200,7 +200,7 @@ function packageIdentity(): { root: string; identity: string } {
 // assertions; the per-case ceilings below only stop co-tenant load from
 // reporting a still-progressing walk as a timeout (#511).
 describe('installed Perkins runtime identity', () => {
-  it.skipIf(process.platform !== 'darwin')('fails closed on a missing pinned Python helper without leaking its output', () => {
+  it.skipIf(process.platform !== 'darwin')('fails closed on a missing pinned Python helper without leaking its output', async () => {
     const root = fixture('gru-darwin-identity-');
     mkdirSync(join(root, 'dist'));
     writeFileSync(join(root, 'dist', 'review-dependency-identity.json'), JSON.stringify({
@@ -208,8 +208,8 @@ describe('installed Perkins runtime identity', () => {
     }));
     vi.stubEnv('GRU_COMMAND_REVIEW_PYTHON', join(root, 'missing-python'));
     expect(() => reviewRuntimeVersion(root)).toThrow('requires a usable pinned Python 3 executable');
-    expect(() => reviewServiceRuntimeIdentity({ runtimeIdFor: () => 'pi' }, root))
-      .toThrow('requires a usable pinned Python 3 executable');
+    await expect(reviewServiceRuntimeIdentity({ runtimeIdFor: () => 'pi' }, root))
+      .rejects.toThrow('requires a usable pinned Python 3 executable');
     const fake = join(root, 'bad-python');
     writeFileSync(fake, '#!/bin/sh\necho credential-looking-secret\n', { mode: 0o755 });
     vi.stubEnv('GRU_COMMAND_REVIEW_PYTHON', realpathSync(fake));
@@ -222,12 +222,12 @@ describe('installed Perkins runtime identity', () => {
   // loaded co-tenant host (#511). 300s cut a run that was still making
   // progress, so this case carries the budget its CPU-bound work needs
   // rather than a suite-wide increase. The assertions are unchanged.
-  it('fingerprints the actual npm tarball without a package-lock and fails closed on missing provenance', () => {
+  it('fingerprints the actual npm tarball without a package-lock and fails closed on missing provenance', async () => {
     const { root, identity } = packageIdentity();
     expect(identity).toMatch(/^[a-f0-9]{64}$/u);
     expect(reviewRuntimeVersion(root)).toBe(identity);
     expect(statSync(join(root, 'dist', 'review-dependency-identity.json')).mode & 0o444).toBe(0o444);
-    expect(reviewServiceRuntimeIdentity({ runtimeIdFor: () => 'pi' }, root)).toEqual({ id: 'pi', version: identity });
+    await expect(reviewServiceRuntimeIdentity({ runtimeIdFor: () => 'pi' }, root)).resolves.toEqual({ id: 'pi', version: identity });
     const codingAgentMetadata = join(root, 'node_modules', '@earendil-works', 'pi-coding-agent', 'package.json');
     const originalMetadata = readFileSync(codingAgentMetadata, 'utf8');
     const mutatedMetadata = JSON.parse(originalMetadata) as { piConfig: { configDir: string } };
