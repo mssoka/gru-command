@@ -27,8 +27,8 @@ import type {
 } from '../../../src/plans/blueprint-doc.js';
 import type { BuildApprovalView, BuildApproved, BuildDropped, BuildHeistView, BuildLimit, BuildSummary, BuildView, HandedOver } from '../../../src/plans/build-status-types.js';
 import type { PlanFinding, PlanHelperRun } from '../../../src/plans/challenge.js';
-import type { PlanNote, PlanNotePart } from '../../../src/plans/notes.js';
-import { PICTURE_MEDIA_TYPES, type PlanPicture } from '../../../src/plans/pictures.js';
+import type { PlanNote, PlanNotePart, PlanPictureReaction } from '../../../src/plans/notes.js';
+import { PICTURE_MEDIA_TYPES, type PlanMessageMedia, type PlanPicture } from '../../../src/plans/pictures.js';
 import type { PlanAnswerJson, PlanQuestionJson } from './plan-deck.js';
 
 export type {
@@ -91,12 +91,32 @@ export type PlanHelperRunJson = PlanHelperRun;
 export type PlanFindingJson = PlanFinding;
 /** Where a new note goes: a part of the latest version, the words in it
  * (and which time they show) or the part as a whole, and that version. */
+export interface PlanPictureNoteOnJson {
+  readonly version: number;
+  readonly reaction: PlanPictureReaction;
+  readonly spot: { readonly x: number; readonly y: number; readonly number: number } | null;
+}
+
+export interface PlanPictureNoteOnInputJson {
+  readonly version: number;
+  readonly reaction: PlanPictureReaction;
+  readonly spot: { readonly x: number; readonly y: number } | null;
+}
+
 export interface PlanNoteOnJson {
   readonly part: PlanNotePart;
   readonly key: string;
   readonly quote: string | null;
   readonly occurrence: number | null;
   readonly revision: number;
+  /** A picture note's version, reaction and numbered spot (a `change`). */
+  readonly picture?: PlanPictureNoteOnJson;
+}
+
+/** What the page sends when it adds a note: a picture's spot has no number
+ * yet; GC gives it the next one for that picture version. */
+export interface PlanNoteOnInputJson extends Omit<PlanNoteOnJson, 'picture'> {
+  readonly picture?: PlanPictureNoteOnInputJson;
 }
 
 /** The cards: the question deck's own types (web/src/lib/plan-deck.ts),
@@ -153,6 +173,8 @@ export interface PlanMessageJson {
   readonly body: string;
   /** The pictures Margo showed under this reply, pinned (`key@version`). */
   readonly pictures?: readonly string[];
+  /** A picture or clip the owner attached to this message (GC's copy). */
+  readonly media?: PlanMessageMedia;
 }
 
 export type PlanTurnStateJson = 'idle' | 'queued' | 'thinking';
@@ -300,6 +322,16 @@ export class PlanClient {
     return this.request('POST', `/${encodeURIComponent(planId)}/messages`, body);
   }
 
+  /** Say something with a picture or clip attached: GC stores its own copy
+   * and sends the planner the picture as an image (a clip is named only). */
+  sayWithMedia(
+    planId: string,
+    input: { readonly text: string; readonly name?: string; readonly content_base64: string },
+  ): Promise<{ readonly message: PlanMessageJson; readonly turn: PlanTurnJson }> {
+    const media = input.name === undefined || input.name === '' ? { content_base64: input.content_base64 } : { content_base64: input.content_base64, name: input.name };
+    return this.request('POST', `/${encodeURIComponent(planId)}/messages`, { text: input.text, media });
+  }
+
   /** Say something about a step or an assumption of the Blueprint: `about`
    * names it, with what the owner wants (`change` or `ask`) and the
    * revision they were looking at. Her turn follows, as with `say`. */
@@ -332,7 +364,7 @@ export class PlanClient {
   /** Put a note in the tray, with no turn. Refused with `blueprint_changed`
    * when `on.revision` is no longer the latest, and with `notes_full` when
    * the tray (or the plan) holds as many as it may. */
-  async addNote(planId: string, text: string, on: PlanNoteOnJson): Promise<PlanNoteJson> {
+  async addNote(planId: string, text: string, on: PlanNoteOnJson | PlanNoteOnInputJson): Promise<PlanNoteJson> {
     return (await this.request<{ note: PlanNoteJson }>('POST', `/${encodeURIComponent(planId)}/notes`, { text, on })).note;
   }
 
@@ -512,6 +544,32 @@ export class PlanClient {
       return new Blob([await response.arrayBuffer()], { type });
     } catch (error) {
       throw new PlanClientError('plan_unreachable', `The picture could not be read: ${String(error)}`, response.status);
+    }
+  }
+
+  /** One owner attachment from a message, as a Blob of its fixed type: the
+   * page shows it only as an `<img>` or `<video>` from an object URL. */
+  async mediaMessage(planId: string, messageId: number): Promise<Blob> {
+    const path = `/${encodeURIComponent(planId)}/messages/${messageId}/media`;
+    let response: Response;
+    try {
+      response = await this.fetchImpl(this.url(`${PREFIX}${path}`), {
+        method: 'GET',
+        headers: { authorization: `Bearer ${this.options.token}` },
+        signal: AbortSignal.timeout(this.options.timeoutMs ?? 30_000),
+      });
+    } catch (error) {
+      throw unreachable(error);
+    }
+    if (!response.ok) throw await refusal(response);
+    const type = (response.headers.get('content-type') ?? '').split(';')[0]?.trim().toLowerCase() ?? '';
+    if (!['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'video/webm', 'video/mp4'].includes(type)) {
+      throw new PlanClientError('media_unsupported', `GC sent the attachment as "${type}", which is not a picture the page shows.`, response.status);
+    }
+    try {
+      return new Blob([await response.arrayBuffer()], { type });
+    } catch (error) {
+      throw new PlanClientError('plan_unreachable', `The attachment could not be read: ${String(error)}`, response.status);
     }
   }
 

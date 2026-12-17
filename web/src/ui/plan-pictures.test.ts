@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { PlanClient, PlanClientError, type PlanPictureJson, type PlanPictureTheme } from '../lib/plan-client.js';
+import { PlanClient, PlanClientError, type PlanNoteJson, type PlanPictureJson, type PlanPictureTheme } from '../lib/plan-client.js';
+import type { PictureShelfOptions } from './plan-pictures.js';
 import { pictureDescription, PlanPictureShelf, PICTURE_PLAY_MS } from './plan-pictures.js';
 
 /**
@@ -32,6 +33,7 @@ function shelfOf(
   pictures: readonly PlanPictureJson[],
   sent: (picture: PlanPictureJson) => string = (picture) => picture.mediaType,
   load?: (picture: PlanPictureJson, key: string, version: number, theme: PlanPictureTheme) => Promise<Blob>,
+  extra: Partial<PictureShelfOptions> = {},
 ) {
   const made: Blob[] = [];
   const revoked: string[] = [];
@@ -50,6 +52,7 @@ function shelfOf(
       if (load !== undefined) return load(picture, key, version, theme);
       return new Blob([picture.kind === 'drawing' ? `<svg id="${key}"/>` : 'bytes'], { type: sent(picture) });
     },
+    ...extra,
   });
   shelves.push(shelf);
   return { shelf, loads, made, revoked };
@@ -290,6 +293,79 @@ describe('a figure', () => {
   });
 });
 
+describe('reactions and pinned spots', () => {
+  const note = (id: string, picture: string, version: number, text: string, reaction: 'like' | 'not' | 'change', spot: { x: number; y: number; number: number } | null = null): PlanNoteJson => ({
+    id, from: 'owner', finding: null, text,
+    on: { part: 'picture', key: picture, quote: null, occurrence: null, revision: 4, picture: { version, reaction, spot } },
+    status: 'draft', addedAt: 't', sent: null, closing: null, earlier: [],
+  });
+
+  it('draws a pin for a change note, offers the three reactions in the large view, and sends the chosen reaction with the picture version', async () => {
+    const notes = [note('N1', 'a', 1, 'Make this bigger.', 'change', { x: 0.25, y: 0.75, number: 2 })];
+    const added: { planId: string; text: string; on: unknown }[] = [];
+    const shown: string[] = [];
+    const { shelf } = shelfOf([picture('a')], undefined, undefined, {
+      notes: () => notes,
+      addPictureNote: async (planId, text, on) => { added.push({ planId, text, on }); },
+      canReact: (_planId, place) => !place.startsWith('card:') && !place.startsWith('option:'),
+      revision: () => 4,
+      showNote: (_planId, id) => { shown.push(id); },
+    });
+    const figure = shelf.figure({ planId: PLAN, place: 'section:what', refs: ['a@1'] });
+    document.body.append(figure);
+    await settle();
+    const pin = figure.querySelector<HTMLButtonElement>('.plan-fig__pin')!;
+    expect([pin.textContent, pin.getAttribute('aria-label'), pin.dataset['note']]).toEqual(['2', 'Spot 2: Make this bigger.', 'N1']);
+    pin.click();
+    expect(shown).toEqual(['N1']);
+    [...figure.querySelectorAll('button')].find((button) => button.textContent === 'Larger')!.click();
+    await settle();
+    const dialog = document.querySelector<HTMLElement>('.gru-modal__card')!;
+    const button = (label: string): HTMLButtonElement => [...dialog.querySelectorAll('button')].find((one) => one.textContent === label) as HTMLButtonElement;
+    expect(['Yes, like this', 'Not this', 'Change this part'].map((label) => button(label).textContent)).toEqual(['Yes, like this', 'Not this', 'Change this part']);
+    button('Yes, like this').click();
+    await settle();
+    expect(added).toEqual([{ planId: PLAN, text: 'Yes, like this.', on: { part: 'picture', key: 'a', quote: null, occurrence: null, revision: 4, picture: { version: 1, reaction: 'like', spot: null } } }]);
+    button('Not this').click();
+    await settle();
+    expect(added[1]).toEqual({ planId: PLAN, text: 'Not this.', on: { part: 'picture', key: 'a', quote: null, occurrence: null, revision: 4, picture: { version: 1, reaction: 'not', spot: null } } });
+    // Change this part: tap the picture, write a line, add it with its spot fractions.
+    button('Change this part').click();
+    const image = dialog.querySelector<HTMLImageElement>('img')!;
+    const box = (width: number, height: number): DOMRect => ({ left: 0, top: 0, width, height, right: width, bottom: height, x: 0, y: 0, toJSON: () => ({}) }) as DOMRect;
+    image.getBoundingClientRect = () => box(100, 200);
+    dialog.querySelector<HTMLElement>('.plan-fig-large__stage')!.getBoundingClientRect = () => box(100, 200);
+    image.dispatchEvent(new MouseEvent('click', { bubbles: true, clientX: 25, clientY: 150 }));
+    const input = dialog.querySelector<HTMLTextAreaElement>('.plan-fig__react-pin-input')!;
+    expect(input).toBeTruthy();
+    input.value = 'Move this button here.';
+    input.dispatchEvent(new Event('input'));
+    button('Add to your notes').click();
+    await settle();
+    expect(added[2]).toEqual({ planId: PLAN, text: 'Move this button here.', on: { part: 'picture', key: 'a', quote: null, occurrence: null, revision: 4, picture: { version: 1, reaction: 'change', spot: { x: 0.25, y: 0.75 } } } });
+    expect(dialog.querySelector('.plan-fig__react-status')!.textContent).toBe('Added to your notes under the Blueprint.');
+  });
+
+  it('offers no reactions on a card picture, and says why in one quiet line', async () => {
+    const { shelf } = shelfOf([picture('a')], undefined, undefined, {
+      notes: () => [note('N1', 'a', 1, 'Make this bigger.', 'change', { x: 0.5, y: 0.5, number: 1 })],
+      addPictureNote: async () => undefined,
+      canReact: (_planId, place) => !place.startsWith('card:') && !place.startsWith('option:'),
+      revision: () => 4,
+    });
+    const figure = shelf.figure({ planId: PLAN, place: 'card:layout', refs: ['a@1'] });
+    document.body.append(figure);
+    await settle();
+    expect(figure.querySelector('.plan-fig__pin')).toBeNull();
+    [...figure.querySelectorAll('button')].find((button) => button.textContent === 'Larger')!.click();
+    await settle();
+    const dialog = document.querySelector<HTMLElement>('.gru-modal__card')!;
+    expect(dialog.querySelector('.plan-fig__react-off')!.textContent).toBe('Picking a picture is your answer on a card. To say more about it, use the card\'s note box.');
+    expect([...dialog.querySelectorAll('button')].some((button) => button.textContent === 'Yes, like this')).toBe(false);
+    expect(dialog.querySelector('.plan-fig__pin')).toBeNull();
+  });
+});
+
 describe('an option\'s tile', () => {
   it('gives the picture alone for the option\'s button, its words leading with the title, and a Larger that opens all', async () => {
     const { shelf } = shelfOf([picture('list'), picture('list-empty')]);
@@ -373,5 +449,25 @@ describe('the client', () => {
     expect(seen).toEqual([`https://gc.test/api/plans/${PLAN}/pictures/front/2?theme=dark`]);
     await expect(answer('text/html').picture(PLAN, 'home', 1, 'light')).rejects.toMatchObject({ code: 'picture_unsupported' });
     await expect(answer('application/json', 410).picture(PLAN, 'home', 1, 'light')).rejects.toMatchObject({ code: 'picture_gone', status: 410 });
+  });
+
+  it('says a message with a picture or clip, and fetches an owner attachment as its own fixed blob type', async () => {
+    const seen: { url: string; body: unknown }[] = [];
+    const client = new PlanClient({
+      token: 't', host: 'gc.test',
+      fetch: async (input, init) => {
+        const url = String(input);
+        seen.push({ url, body: init?.body === undefined ? undefined : JSON.parse(String(init.body)) });
+        if (url.endsWith('/messages')) return new Response(JSON.stringify({ message: { id: 7 }, turn: { state: 'queued', partial: '' } }), { status: 202, headers: { 'content-type': 'application/json' } });
+        if (url.endsWith('/messages/7/media')) return new Response(new Uint8Array([1, 2, 3]), { status: 200, headers: { 'content-type': 'image/png' } });
+        return new Response(JSON.stringify({ error: 'media_gone', detail: 'This file is gone from the plan.' }), { status: 410, headers: { 'content-type': 'application/json' } });
+      },
+    });
+    await client.sayWithMedia(PLAN, { text: '', name: 'shelf.png', content_base64: 'AQID' });
+    expect(seen[0]).toEqual({ url: `https://gc.test/api/plans/${PLAN}/messages`, body: { text: '', media: { content_base64: 'AQID', name: 'shelf.png' } } });
+    const blob = await client.mediaMessage(PLAN, 7);
+    expect([blob.type, blob.size]).toEqual(['image/png', 3]);
+    expect(seen[1]?.url).toBe(`https://gc.test/api/plans/${PLAN}/messages/7/media`);
+    await expect(client.mediaMessage(PLAN, 8)).rejects.toMatchObject({ code: 'media_gone', status: 410 });
   });
 });

@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { MOCK_CLIP_BASE64, MOCK_STILL_BASE64 } from '../mock/plan-pictures.js';
 
 /**
  * Margo's pictures (#693 phase 5, docs/PLAN-ROOM.md "Pictures") against the
@@ -51,6 +52,20 @@ async function withPictures(page: Page, route = '/__plan-pictures'): Promise<voi
 
 async function resetMock(page: Page): Promise<void> {
   await page.request.post(`${MOCK_BASE}/__reset`, { headers: { authorization: `Bearer ${MOCK_TOKEN}` } });
+}
+
+/** Drop a file on the Plan room composer as the browser does. */
+async function dropFile(page: Page, name: string, mimeType: string, base64: string): Promise<void> {
+  await page.locator('#plan-compose').evaluate((form, input) => {
+    const binary = atob(input.base64);
+    const bytes = new Uint8Array(binary.length);
+    for (let at = 0; at < binary.length; at += 1) bytes[at] = binary.charCodeAt(at);
+    const file = new File([bytes], input.name, { type: input.mimeType });
+    const dataTransfer = new DataTransfer();
+    dataTransfer.items.add(file);
+    form.dispatchEvent(new DragEvent('dragover', { bubbles: true, cancelable: true, dataTransfer }));
+    form.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer }));
+  }, { name, mimeType, base64 });
 }
 
 /** Open the deck, parking cards until the one named is alone on the table. */
@@ -501,3 +516,154 @@ test('a still and a clip reserve their full 4:3 place and do not shift the reply
   expect(Math.abs(after[2]!.y - before[2]!.y), 'reply below y').toBeLessThan(1);
   expect(Math.abs(after[2]!.height - before[2]!.height), 'reply below height').toBeLessThan(1);
 });
+
+test('reactions and a pinned spot go into the tray as notes on the picture version, show the picture, and Margo closes them; a card picture offers no reactions', async ({ page }, testInfo) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await withPictures(page);
+  const section = page.locator('.plan-bp__block[data-block="what"] .plan-fig[data-place="section:what"]');
+  await section.getByRole('button', { name: 'Larger' }).click();
+  const dialog = page.getByRole('dialog', { name: 'What this is' });
+  await expect(dialog.getByRole('button', { name: 'Yes, like this' })).toBeVisible();
+  await expect(dialog.getByRole('button', { name: 'Not this' })).toBeVisible();
+  await expect(dialog.getByRole('button', { name: 'Change this part' })).toBeVisible();
+  await dialog.getByRole('button', { name: 'Yes, like this' }).click();
+  await expect(dialog.locator('.plan-fig__react-status')).toHaveText('Added to your notes under the Blueprint.');
+  // A pinned spot: Change this part, click the picture, write the line.
+  await dialog.getByRole('button', { name: 'Change this part' }).click();
+  const image = dialog.locator('img.plan-fig__img');
+  await expect(image).toHaveJSProperty('complete', true);
+  const box = await image.boundingBox();
+  await page.mouse.click(box!.x + box!.width * 0.4, box!.y + box!.height * 0.3);
+  const line = dialog.locator('.plan-fig__react-pin-input');
+  await expect(line).toBeVisible();
+  await line.fill('Put the scan button here.');
+  await dialog.getByRole('button', { name: 'Add to your notes' }).click();
+  await expect(dialog.locator('.plan-fig__react-status')).toHaveText('Added to your notes under the Blueprint.');
+  await expect(dialog.locator('.plan-fig__pin[data-spot="1"]')).toBeVisible();
+  await page.screenshot({ path: testInfo.outputPath('reaction-pin-large.png') });
+  await page.keyboard.press('Escape');
+  const tray = page.locator('#plan-sections .plan-notes');
+  await expect(tray.locator('.plan-note')).toHaveCount(2);
+  const first = tray.locator('.plan-note').nth(0);
+  const second = tray.locator('.plan-note').nth(1);
+  await expect(first.locator('.plan-note__place')).toHaveText('the picture “Pantry Pal: the shared list”, version 1');
+  await expect(first.locator('.plan-note__text')).toHaveText('Yes, like this.');
+  expect(await first.locator('.plan-note__picture img').getAttribute('src')).toMatch(/^blob:/u);
+  await expect(second.locator('.plan-note__place')).toHaveText('the picture “Pantry Pal: the shared list”, version 1, spot 1');
+  await expect(second.locator('.plan-note__text')).toHaveText('Put the scan button here.');
+  await expect(section.locator('.plan-fig__pin[data-spot="1"]')).toHaveText('1');
+  await page.screenshot({ path: testInfo.outputPath('tray-picture-notes.png') });
+  // On a card, picking a picture is the answer: no reactions, a quiet line.
+  const card = await openDeckCard(page, 'list-layout');
+  await card.locator('.plan-deck__ptile').nth(0).getByRole('button', { name: /Larger/u }).click();
+  const optionDialog = page.getByRole('dialog', { name: 'A list' });
+  await expect(optionDialog.locator('.plan-fig__react-off')).toHaveText('Picking a picture is your answer on a card. To say more about it, use the card\'s note box.');
+  await expect(optionDialog.getByRole('button', { name: 'Yes, like this' })).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await page.locator('#plan-deck-layer').getByRole('button', { name: 'Close' }).click();
+  // Send them: Margo closes both honestly and the notes stay pinned to version 1.
+  await tray.locator('.plan-notes__sendbtn').click();
+  await expect(page.locator('#plan-turn')).toHaveText('ready');
+  await expect(first.locator('.pp-chip')).toHaveText('Replied');
+  await expect(first.locator('.plan-note__closing')).toContainText('I read your reaction to the picture and answered in the conversation.');
+  await expect(second.locator('.pp-chip')).toHaveText('Replied');
+  await expect(second.locator('.plan-note__place')).toHaveText('the picture “Pantry Pal: the shared list”, version 1, spot 1');
+});
+
+test('an owner drops a picture and a clip into the composer, sees them in the conversation, and a wrong file says why', async ({ page }, testInfo) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await planWithBlueprint(page);
+  // A plain text file is refused in the composer's words, with nothing sent.
+  await dropFile(page, 'notes.txt', 'text/plain', Buffer.from('not a picture').toString('base64'));
+  await expect(page.locator('#plan-talk .plan-talk__status')).toHaveText('That file is not a picture or clip GC can use: send a PNG, JPEG, GIF or WebP picture, or a WebM or MP4 clip.');
+  await expect(page.locator('#plan-pending')).toBeHidden();
+  // A picture: chip before sending, then the bubble shows it from GC's copy.
+  await dropFile(page, 'shelf.png', 'image/png', MOCK_STILL_BASE64);
+  const pending = page.locator('#plan-pending');
+  await expect(pending).toBeVisible();
+  await expect(pending).toContainText('Picture shelf.png');
+  await expect(pending).toContainText('Margo sees this picture.');
+  await expect(pending.locator('.plan-talk__chip img')).toBeVisible();
+  await page.locator('#plan-input').fill('Here is my shelf.');
+  await page.screenshot({ path: testInfo.outputPath('composer-picture-ready.png') });
+  await page.locator('#plan-send').click();
+  await expect(pending).toBeHidden();
+  await expect(page.locator('#plan-input')).toHaveValue('');
+  const owner = page.locator('#plan-log .plan-msg--owner').filter({ hasText: 'Here is my shelf.' });
+  const media = owner.locator('.plan-msg__media img');
+  await expect(media).toHaveAttribute('alt', 'The picture you sent: shelf.png');
+  await expect(media).toHaveJSProperty('complete', true);
+  expect(await media.getAttribute('src')).toMatch(/^blob:/u);
+  expect(await media.evaluate((node: HTMLImageElement) => node.naturalWidth)).toBeGreaterThan(0);
+  await expect(owner.locator('.plan-msg__media-cap')).toHaveText('Picture you sent · shelf.png');
+  // A clip, with no words: GC's copy plays in the bubble, muted, never by itself.
+  await dropFile(page, 'walk.webm', 'video/webm', MOCK_CLIP_BASE64);
+  await expect(pending).toContainText('Clip walk.webm');
+  await expect(pending).toContainText('Margo is told a clip was sent; she does not see its frames.');
+  await page.locator('#plan-send').click();
+  const clip = page.locator('#plan-log .plan-msg--owner').filter({ hasText: 'Clip you sent · walk.webm' });
+  const video = clip.locator('.plan-msg__media video');
+  await expect(video).toBeVisible();
+  expect(await video.evaluate((node: HTMLVideoElement) => ({ controls: node.controls, muted: node.muted, autoplay: node.autoplay, src: node.getAttribute('src') })))
+    .toMatchObject({ controls: true, muted: true, autoplay: false });
+  expect(await video.getAttribute('src')).toMatch(/^blob:/u);
+  await page.screenshot({ path: testInfo.outputPath('conversation-owner-media.png') });
+  // Both stay through a reload.
+  await page.reload();
+  await expect(page.locator('#plan-turn')).toHaveText('ready');
+  await expect(page.locator('#plan-log .plan-msg--owner').filter({ hasText: 'Here is my shelf.' }).locator('.plan-msg__media img')).toHaveJSProperty('complete', true);
+  await expect(page.locator('#plan-log .plan-msg--owner').filter({ hasText: 'Clip you sent · walk.webm' }).locator('.plan-msg__media video')).toBeVisible();
+});
+
+test.describe('on a touch phone: reactions, pins and the composer', () => {
+  test.use({ hasTouch: true, isMobile: true });
+
+  test('pins a spot on a picture and drops a picture into the composer, with no sideways scroll and 44px controls', async ({ page }, testInfo) => {
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await page.setViewportSize({ width: 390, height: 844 });
+    await withPictures(page);
+    const section = page.locator('.plan-bp__block[data-block="what"] .plan-fig[data-place="section:what"]');
+    await section.scrollIntoViewIfNeeded();
+    await section.getByRole('button', { name: 'Larger' }).tap();
+    const dialog = page.getByRole('dialog', { name: 'What this is' });
+    await expect(dialog).toBeVisible();
+    for (const label of ['Yes, like this', 'Not this', 'Change this part']) {
+      expect((await dialog.getByRole('button', { name: label }).boundingBox())!.height).toBeGreaterThanOrEqual(44);
+    }
+    await dialog.getByRole('button', { name: 'Change this part' }).tap();
+    const image = dialog.locator('img.plan-fig__img');
+    await expect(image).toHaveJSProperty('complete', true);
+    const box = await image.boundingBox();
+    await page.touchscreen.tap(box!.x + box!.width * 0.55, box!.y + box!.height * 0.35);
+    await expect(dialog.locator('.plan-fig__react-pin-input')).toBeVisible();
+    await dialog.locator('.plan-fig__react-pin-input').fill('Bigger scan button here.');
+    const add = dialog.getByRole('button', { name: 'Add to your notes' });
+    expect((await add.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+    await add.tap();
+    await expect(dialog.locator('.plan-fig__react-status')).toHaveText('Added to your notes under the Blueprint.');
+    await expect(dialog.locator('.plan-fig__pin[data-spot="1"]')).toBeVisible();
+    await page.screenshot({ path: testInfo.outputPath('phone-pin-large.png') });
+    await dialog.getByRole('button', { name: 'Close' }).tap();
+    const tray = page.locator('#plan-sections .plan-notes');
+    await tray.scrollIntoViewIfNeeded();
+    await expect(tray.locator('.plan-note__place')).toHaveText('the picture “Pantry Pal: the shared list”, version 1, spot 1');
+    expect(await page.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth)).toBe(false);
+    await page.screenshot({ path: testInfo.outputPath('phone-tray-pin.png') });
+    // Drop a picture into the composer on the phone and send it.
+    await page.locator('#plan-compose').scrollIntoViewIfNeeded();
+    await dropFile(page, 'shelf.png', 'image/png', MOCK_STILL_BASE64);
+    const pending = page.locator('#plan-pending');
+    await expect(pending).toBeVisible();
+    await expect(pending).toContainText('Picture shelf.png');
+    await page.locator('#plan-input').fill('From my phone.');
+    await page.locator('#plan-send').tap();
+    const owner = page.locator('#plan-log .plan-msg--owner').filter({ hasText: 'From my phone.' });
+    await expect(owner.locator('.plan-msg__media img')).toHaveJSProperty('complete', true);
+    expect(await owner.locator('.plan-msg__media img').evaluate((node: HTMLImageElement) => node.naturalWidth)).toBeGreaterThan(0);
+    await owner.scrollIntoViewIfNeeded();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth)).toBe(false);
+    await page.screenshot({ path: testInfo.outputPath('phone-owner-picture.png') });
+  });
+});
+

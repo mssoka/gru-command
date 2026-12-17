@@ -302,3 +302,24 @@
   .plan-note-form,
   .plan-note-bar { animation: none !important; transition: none !important; }
 }
+
+/* A note on a picture (#693 phase 5 part 2): the picture it was about,
+   small under its place, with its numbered spots. */
+.plan-note__picture { margin: 0; }
+.plan-note__picture .plan-fig__stage {
+  width: 180px !important;
+  max-width: 100% !important;
+  height: 120px !important;
+  min-height: 0 !important;
+  max-height: 120px !important;
+  aspect-ratio: auto !important;
+}
+.plan-note__picture .plan-fig__img,
+.plan-note__picture .plan-fig__video {
+  width: 100% !important;
+  height: 100% !important;
+  max-height: 120px !important;
+  object-fit: contain;
+}
+.plan-note__picture .plan-fig__bar { display: none; }
+.plan-note__picture .plan-fig__cap { font-size: 12px; }

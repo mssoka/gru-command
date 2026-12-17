@@ -203,3 +203,95 @@
   font-size: 0.9375rem;
   color: var(--ink);
 }
+
+/* Pins and reactions (#693 phase 5 part 2): numbered spots over the
+   picture's own drawn area, and the three reactions under it in the large
+   view. Nothing fades; every control is at least 44px tall on a phone. */
+.plan-fig__pins {
+  position: absolute;
+  pointer-events: none;
+  z-index: 2;
+}
+
+.plan-fig__pin {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  display: grid;
+  place-items: center;
+  min-width: 26px;
+  height: 26px;
+  padding: 0 6px;
+  box-sizing: border-box;
+  border: 2.5px solid var(--card);
+  border-radius: 999px;
+  background: var(--alert);
+  color: var(--on-state);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 900;
+  line-height: 1;
+  box-shadow: 0 2px 8px rgb(0 0 0 / 0.25);
+  pointer-events: auto;
+  cursor: pointer;
+}
+
+.plan-fig__pin:focus-visible { outline: 3px solid var(--ink); outline-offset: 2px; }
+.plan-fig__pin--preview { background: var(--work); border-style: dashed; cursor: default; }
+.plan-fig__pin--like { background: var(--done); }
+.plan-fig__pin--not { background: var(--alert); }
+
+.plan-fig-large__react { display: grid; gap: 8px; justify-items: center; width: 100%; max-width: 70ch; }
+.plan-fig__react {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  justify-content: center;
+}
+.plan-fig__react-btn {
+  font: inherit;
+  font-size: 0.875rem;
+  font-weight: 700;
+  padding: 7px 14px;
+  color: var(--ink);
+  background: var(--card);
+  border: 2px solid var(--line);
+  border-radius: 999px;
+  cursor: pointer;
+}
+.plan-fig__react-btn[aria-pressed='true'] { background: var(--work); color: var(--on-state); }
+.plan-fig__react-btn:disabled { cursor: progress; opacity: 0.6; }
+.plan-fig__react-btn:focus-visible,
+.plan-fig__react-pin-input:focus-visible,
+.plan-fig__react-btn--add:focus-visible,
+.plan-fig__react-cancel:focus-visible { outline: 3px solid var(--ink); outline-offset: 2px; }
+.plan-fig__react-off { margin: 0; font-size: 0.875rem; color: var(--muted); text-align: center; }
+.plan-fig__react-pin { display: grid; gap: 6px; width: min(100%, 520px); }
+.plan-fig__react-hint { margin: 0; font-size: 0.875rem; font-weight: 700; text-align: center; }
+.plan-fig__react-pin-input {
+  font: inherit;
+  font-size: 0.9375rem;
+  width: 100%;
+  box-sizing: border-box;
+  min-height: 64px;
+  resize: vertical;
+  padding: 8px 10px;
+  color: var(--ink);
+  background: var(--card);
+  border: var(--outline-thin);
+  border-radius: var(--radius-sm);
+}
+.plan-fig__react-acts { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; }
+.plan-fig__react-btn--add,
+.plan-fig__react-cancel { padding: 7px 14px; font-size: 0.875rem; }
+.plan-fig__react-status { margin: 0; font-size: 0.875rem; color: var(--muted); text-align: center; }
+.plan-fig__react-error { margin: 0; font-size: 0.875rem; font-weight: 700; color: var(--alert); text-align: center; }
+
+@media (max-width: 640px), (pointer: coarse) {
+  .plan-fig__react-btn,
+  .plan-fig__react-btn--add,
+  .plan-fig__react-cancel { min-height: 44px; }
+  .plan-fig__pin { min-width: 34px; height: 34px; font-size: 14px; }
+  .plan-fig-large__react { justify-items: stretch; }
+  .plan-fig__react { justify-content: stretch; }
+  .plan-fig__react-btn { flex: 1 1 auto; }
+}

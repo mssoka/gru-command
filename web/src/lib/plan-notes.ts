@@ -7,7 +7,7 @@
  */
 
 import { BLUEPRINT_QUOTE_MAX_CHARS, BLUEPRINT_SECTION_TITLES, BUILD_PLAN_TITLE, type BlueprintDocument, type BlueprintSectionKey } from '../../../src/plans/blueprint-doc.js';
-import { notePartText, PLAN_NOTE_TEXT_MAX_CHARS, quoteStarts, type PlanNote, type PlanNotePart, type PlanNoteStatus } from '../../../src/plans/notes.js';
+import { notePartText, PLAN_NOTE_TEXT_MAX_CHARS, quoteStarts, type PlanNote, type PlanNotePart, type PlanNoteStatus, type PlanPictureReaction } from '../../../src/plans/notes.js';
 import { PlanClientError } from './plan-client.js';
 import { PLANNER_NAME } from './plan-deck.js';
 
@@ -76,6 +76,7 @@ export function formPlace(doc: BlueprintDocument, part: PlanNotePart, key: strin
     case 'heist': return named(doc.build?.heists.find((heist) => heist.key === key)?.title);
     case 'assumption': return named(doc.assumptions.find((assumption) => assumption.key === key)?.says);
     case 'idea': return named(doc.ideas.find((idea) => idea.key === key)?.text);
+    case 'picture': return named(undefined);
     default: return notePlace(part, key);
   }
 }
@@ -98,7 +99,7 @@ export function closingWords(note: PlanNote): string | null {
   const closing = note.closing;
   if (closing === null) return null;
   switch (closing.how) {
-    case 'version': return `Changed in version ${closing.revision}`;
+    case 'version': return note.on.part === 'picture' ? `Changed in picture version ${closing.revision}` : `Changed in version ${closing.revision}`;
     case 'card': return 'Asked you on a card';
     case 'assumption': return `Now in What ${PLANNER_NAME} assumed`;
     case 'idea': return 'Now in Ideas for later';
@@ -131,7 +132,24 @@ export function notePlace(part: PlanNotePart, key: string): string {
     case 'idea': return 'Ideas for later';
     case 'build':
     case 'heist': return BUILD_PLAN_TITLE;
+    case 'picture': return `Picture “${key}”`;
   }
+}
+
+/** What each of the three picture reactions is called on the page. */
+export const PICTURE_REACTION_WORDS: Readonly<Record<PlanPictureReaction, string>> = {
+  like: 'Yes, like this',
+  not: 'Not this',
+  change: 'Change this part',
+};
+
+/** A picture note's place and spot, in words for the tray and a screen
+ * reader: `the picture "Pantry list", version 2, spot 1`. */
+export function pictureNotePlace(note: Pick<PlanNote, 'on'>, title: string | undefined): string {
+  const version = note.on.picture?.version;
+  const spot = note.on.picture?.spot ?? null;
+  const name = title === undefined ? note.on.key : title;
+  return `the picture “${name}”${version === undefined ? '' : `, version ${version}`}${spot === null ? '' : `, spot ${spot.number}`}`;
 }
 
 // ---------------------------------------------------------------------

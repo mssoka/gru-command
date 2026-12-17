@@ -33,6 +33,7 @@ import { flowPart } from './plan-flow.js';
 import { wavesPart } from './plan-waves.js';
 import { jobHref } from '../lib/plan-waves.js';
 import type { BlueprintDocument, BuildPlan } from '../../../src/plans/blueprint-doc.js';
+import { OWNER_MEDIA_TYPES, PICTURE_FILE_MAX_BYTES, type OwnerMediaKind } from '../../../src/plans/pictures.js';
 import type { BuildSummary } from '../../../src/plans/build-status-types.js';
 import { isComposing, type PlanDeckHandle, type PlanDeckOptions } from './plan-deck.js';
 import { PlanPictureShelf } from './plan-pictures.js';
@@ -49,7 +50,7 @@ export type PlanRoomClient = Pick<
   | 'addNote' | 'changeNote' | 'withdrawNote' | 'sendNotes' | 'reopenNote'
   | 'challenge' | 'stopChallenge' | 'sortFinding'
   | 'retry' | 'repositories' | 'stream' | 'build' | 'approveBuild'
-> & Partial<Pick<PlanClient, 'picture'>>;
+> & Partial<Pick<PlanClient, 'picture' | 'sayWithMedia' | 'mediaMessage'>>;
 
 /**
  * What draws the Blueprint's two mounts (web/src/ui/plan-blueprint.ts). Left
@@ -137,6 +138,33 @@ function failureWords(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+/** A file's size in the owner's words: "1.2 MB", "340 KB", "512 bytes". */
+function mediaSize(bytes: number): string {
+  if (bytes >= 1_000_000) return `${(bytes / 1_000_000).toFixed(1).replace(/\.0$/u, '')} MB`;
+  if (bytes >= 1_000) return `${Math.round(bytes / 1_000)} KB`;
+  return `${bytes} ${bytes === 1 ? 'byte' : 'bytes'}`;
+}
+
+/** A File as base64, in chunks so a 10 MB clip does not overflow one call. */
+async function fileBase64(file: File): Promise<string> {
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  let binary = '';
+  const chunk = 0x8000;
+  for (let at = 0; at < bytes.length; at += chunk) {
+    binary += String.fromCharCode(...bytes.subarray(at, Math.min(bytes.length, at + chunk)));
+  }
+  return btoa(binary);
+}
+
+/** Why an owner's picture or clip could not be shown, in plain words. */
+function ownerMediaFailure(error: unknown): string {
+  if (error instanceof PlanClientError) {
+    if (error.code === 'media_gone') return 'This file is gone from the plan.';
+    if (error.code === 'plan_unreachable') return 'GC did not answer. Check the connection and try again.';
+  }
+  return 'This file could not be shown.';
+}
+
 /** Why a read of the build view failed, in the owner's words; null for a
  * GC that has no build view (it hands nothing over, and says nothing). */
 function buildReadFailure(error: unknown): string | null {
@@ -189,8 +217,16 @@ export class PlanRoomView {
   private readonly retryButton: HTMLButtonElement;
   private readonly composeForm: HTMLFormElement;
   private readonly composeInput: HTMLTextAreaElement;
+  private readonly composeAttach: HTMLButtonElement;
+  private readonly composeFile: HTMLInputElement;
+  private readonly composePending: HTMLElement;
   private readonly composeSend: HTMLButtonElement;
   private readonly composeStatus: HTMLElement;
+  /** A picture or clip chosen for the next message, not sent yet. */
+  private pendingMedia: { readonly file: File; readonly kind: OwnerMediaKind; readonly name: string; readonly preview: string | null } | null = null;
+  /** Owner attachments already shown in the conversation, by message id:
+   * each object URL is revoked when the page moves on. */
+  private readonly ownerMediaUrls = new Map<number, string>();
   private readonly scope: HTMLElement;
   private readonly docTitle: HTMLElement;
   private readonly docBody: HTMLElement;
@@ -226,6 +262,15 @@ export class PlanRoomView {
       if (this.client.picture === undefined) return Promise.reject(new Error('This page cannot fetch pictures.'));
       return this.client.picture(planId, key, version, theme);
     },
+    notes: (planId) => (this.view?.plan.id === planId ? this.view.notes : []),
+    addPictureNote: (planId, text, on) => this.cardWrite(planId, async () => {
+      if (this.client.addNote === undefined) throw new Error('This page cannot add notes.');
+      await this.client.addNote(planId, text, on);
+    }),
+    canReact: (planId, place) => this.view?.plan.id === planId && this.view.plan.status === 'planning' && this.shownRevision === null &&
+      !place.startsWith('card:') && !place.startsWith('option:'),
+    revision: (planId) => (this.view?.plan.id === planId ? this.view.blueprint?.revision ?? 0 : 0),
+    showNote: (planId, noteId) => { if (planId === this.planId) this.blueprint.showNote(noteId); },
   });
   private view: PlanViewJson | null = null;
   /** The shown plan's build view (`GET /api/plans/:id/build`): kept when a
@@ -388,13 +433,59 @@ export class PlanRoomView {
         this.composeForm.requestSubmit();
       }
     });
+    this.composeAttach = el('button', 'pp-btn pp-btn--secondary plan-talk__attach', 'Attach');
+    this.composeAttach.type = 'button';
+    this.composeAttach.id = 'plan-attach';
+    this.composeAttach.setAttribute('aria-label', 'Attach a picture or clip');
+    this.composeAttach.addEventListener('click', () => { this.composeFile.click(); });
+    this.composeFile = el('input', 'plan-talk__file');
+    this.composeFile.type = 'file';
+    this.composeFile.id = 'plan-file';
+    this.composeFile.hidden = true;
+    this.composeFile.accept = 'image/png,image/jpeg,image/gif,image/webp,video/webm,video/mp4';
+    this.composeFile.addEventListener('change', () => {
+      const file = this.composeFile.files?.[0];
+      if (file !== undefined) this.takeMedia(file);
+      this.composeFile.value = '';
+    });
     this.composeSend = el('button', 'pp-btn', 'Send');
     this.composeSend.type = 'submit';
     this.composeSend.id = 'plan-send';
-    this.composeForm.append(this.composeInput, this.composeSend);
+    const composeRow = el('div', 'plan-talk__compose-row');
+    composeRow.append(this.composeAttach, this.composeInput, this.composeSend);
+    this.composePending = el('div', 'plan-talk__pending');
+    this.composePending.id = 'plan-pending';
+    this.composePending.hidden = true;
+    this.composeForm.append(composeRow, this.composePending, this.composeFile);
     this.composeForm.addEventListener('submit', (event) => {
       event.preventDefault();
       void this.send();
+    });
+    // A picture or clip can be dropped anywhere on the composer. The
+    // browser's own file handler never gets the drop, even on an archived plan.
+    this.composeForm.addEventListener('dragover', (event) => {
+      event.preventDefault();
+      if (this.view?.plan.status !== 'planning') return;
+      this.composeForm.classList.add('plan-talk__compose--drag');
+    });
+    this.composeForm.addEventListener('dragleave', (event) => {
+      if (event.relatedTarget instanceof Node && this.composeForm.contains(event.relatedTarget)) return;
+      this.composeForm.classList.remove('plan-talk__compose--drag');
+    });
+    this.composeForm.addEventListener('drop', (event) => {
+      event.preventDefault();
+      this.composeForm.classList.remove('plan-talk__compose--drag');
+      if (this.view?.plan.status !== 'planning') return;
+      const file = event.dataTransfer?.files?.[0];
+      if (file === undefined) return;
+      this.takeMedia(file);
+    });
+    this.composeInput.addEventListener('paste', (event) => {
+      if (this.view?.plan.status !== 'planning') return;
+      const file = [...(event.clipboardData?.files ?? [])].find((candidate) => candidate.type.startsWith('image/') || candidate.type.startsWith('video/'));
+      if (file === undefined) return;
+      event.preventDefault();
+      this.takeMedia(file);
     });
     this.composeStatus = el('div', 'plan-talk__status');
     this.composeStatus.setAttribute('role', 'status');
@@ -584,6 +675,8 @@ export class PlanRoomView {
     this.messages = [];
     this.readCursor = 0;
     this.messageNodes.clear();
+    this.clearOwnerMedia();
+    this.clearPendingMedia();
     this.log.replaceChildren();
     this.turn = { state: 'idle', partial: '' };
     this.owed = 0;
@@ -884,17 +977,99 @@ export class PlanRoomView {
   // Actions
   // ------------------------------------------------------------------
 
+  /** Choose or drop a picture or clip for the next message: checked
+   * against the same six types and 10 MB cap GC holds it to, with plain
+   * words when it cannot go. */
+  private takeMedia(file: File): void {
+    if (this.view?.plan.status !== 'planning') return;
+    this.composeStatus.textContent = '';
+    const type = file.type.toLowerCase();
+    if (type !== '' && !(OWNER_MEDIA_TYPES as readonly string[]).includes(type)) {
+      this.composeStatus.textContent = 'That file is not a picture or clip GC can use: send a PNG, JPEG, GIF or WebP picture, or a WebM or MP4 clip.';
+      return;
+    }
+    if (file.size > PICTURE_FILE_MAX_BYTES) {
+      this.composeStatus.textContent = `That file is ${mediaSize(file.size)}; a picture or clip is at most 10 MB. Shorten the clip or lower its resolution.`;
+      return;
+    }
+    if (file.size === 0) {
+      this.composeStatus.textContent = 'That file is empty: choose a picture or a short clip.';
+      return;
+    }
+    this.clearPendingMedia();
+    const kind: OwnerMediaKind = type.startsWith('video/') ? 'clip' : 'picture';
+    const name = file.name === '' ? (kind === 'picture' ? 'picture' : 'clip') : file.name;
+    const preview = kind === 'picture' && typeof URL.createObjectURL === 'function' ? URL.createObjectURL(file) : null;
+    this.pendingMedia = { file, kind, name, preview };
+    this.renderPendingMedia();
+    this.composeInput.focus();
+  }
+
+  /** Take the pending picture or clip back out of the composer. */
+  private clearPendingMedia(): void {
+    if (this.pendingMedia?.preview !== null && this.pendingMedia?.preview !== undefined) {
+      URL.revokeObjectURL(this.pendingMedia.preview);
+    }
+    this.pendingMedia = null;
+    if (this.composePending !== undefined) this.renderPendingMedia();
+  }
+
+  private renderPendingMedia(): void {
+    const pending = this.pendingMedia;
+    this.composePending.hidden = pending === null;
+    this.composePending.replaceChildren();
+    if (pending === null) return;
+    const chip = el('div', 'plan-talk__chip');
+    if (pending.preview !== null) {
+      const image = el('img', 'plan-talk__chip-thumb');
+      image.src = pending.preview;
+      image.alt = '';
+      chip.append(image);
+    }
+    const words = el('span', 'plan-talk__chip-words');
+    words.append(
+      el('b', '', pending.kind === 'picture' ? 'Picture' : 'Clip'),
+      ` ${pending.name} · ${mediaSize(pending.file.size)}`,
+    );
+    const remove = el('button', 'pp-btn pp-btn--secondary plan-talk__chip-remove', 'Remove');
+    remove.type = 'button';
+    remove.setAttribute('aria-label', `Remove ${pending.kind === 'picture' ? 'picture' : 'clip'} ${pending.name}`);
+    remove.addEventListener('click', () => {
+      this.clearPendingMedia();
+      this.composeAttach.focus();
+    });
+    chip.append(words, remove);
+    const line = el('div', 'plan-talk__pending-line');
+    line.append(chip);
+    const note = el('span', 'plan-talk__pending-kind', pending.kind === 'picture'
+      ? `${PLANNER_NAME} sees this picture.`
+      : `${PLANNER_NAME} is told a clip was sent; she does not see its frames.`);
+    line.append(note);
+    this.composePending.append(line);
+  }
+
+  private clearOwnerMedia(): void {
+    for (const url of this.ownerMediaUrls.values()) URL.revokeObjectURL(url);
+    this.ownerMediaUrls.clear();
+  }
+
   private async send(): Promise<void> {
     const planId = this.planId;
     const text = this.composeInput.value.trim();
-    if (planId === null || text === '' || this.sending || this.view?.plan.status !== 'planning') return;
+    const pending = this.pendingMedia;
+    if (planId === null || (text === '' && pending === null) || this.sending || this.view?.plan.status !== 'planning') return;
     this.sending = true;
     this.composeSend.disabled = true;
+    this.composeAttach.disabled = true;
+    this.composeFile.disabled = true;
     this.composeStatus.textContent = '';
     try {
-      const sent = await this.client.say(planId, text);
+      const sent = pending === null
+        ? await this.client.say(planId, text)
+        : await this.sendWithMedia(planId, text, pending);
       if (planId !== this.planId) return;
       this.composeInput.value = '';
+      if (pending !== null && this.pendingMedia === pending) this.clearPendingMedia();
       this.addMessages([sent.message]);
       this.owed = Math.max(this.owed, 1);
       this.applyTurn(sent.turn);
@@ -903,8 +1078,22 @@ export class PlanRoomView {
       if (planId === this.planId) this.composeStatus.textContent = `Not sent: ${failureWords(error)}`;
     } finally {
       this.sending = false;
-      this.composeSend.disabled = false;
+      const withheld: string | undefined = this.view?.plan.status;
+      const archived = withheld === 'archived';
+      this.composeSend.disabled = archived;
+      this.composeAttach.disabled = archived;
+      this.composeFile.disabled = archived;
     }
+  }
+
+  private async sendWithMedia(
+    planId: string,
+    text: string,
+    pending: NonNullable<PlanRoomView['pendingMedia']>,
+  ): Promise<Awaited<ReturnType<PlanClient['say']>>> {
+    if (this.client.sayWithMedia === undefined) throw new Error('This page cannot attach pictures.');
+    const content_base64 = await fileBase64(pending.file);
+    return this.client.sayWithMedia(planId, { text, name: pending.name, content_base64 });
   }
 
   /** A write's answer says what the turn is doing; the stream, while it
@@ -1123,6 +1312,7 @@ export class PlanRoomView {
     this.renderTurn();
     this.renderBlueprint();
     this.renderWaiting();
+    this.pictures.refreshAll();
   }
 
   private renderPicker(): void {
@@ -1159,6 +1349,8 @@ export class PlanRoomView {
     const archived = view.plan.status === 'archived';
     this.scope.textContent = `This is ${PLANNER_NAME}'s conversation about ${view.plan.name} only. Factory alerts and the Gru chat stay in BUILD.`;
     this.composeInput.disabled = archived;
+    this.composeAttach.disabled = archived || this.sending;
+    this.composeFile.disabled = archived || this.sending;
     this.composeSend.disabled = archived || this.sending;
     if (archived) this.say('This plan is archived: it is kept as it was and takes no more changes.');
     document.title = `${view.plan.name} · Plan room`;
@@ -1203,6 +1395,7 @@ export class PlanRoomView {
   private messageNode(message: PlanMessageJson, question: PlanQuestionJson | undefined): HTMLElement {
     const node = el('div', `plan-msg plan-msg--${message.author}`);
     if (message.pictures !== undefined && message.pictures.length > 0) node.classList.add('plan-msg--pictured');
+    if (message.media !== undefined) node.classList.add('plan-msg--media');
     node.dataset['messageId'] = String(message.id);
     node.title = new Date(message.createdAt).toLocaleString();
     if (question !== undefined) node.append(el('div', 'plan-msg__about', `About: ${question.card.question}`));
@@ -1217,9 +1410,68 @@ export class PlanRoomView {
         node.append(this.figureFor(message.planId)(`reply:${message.id}`, message.pictures, `${PLANNER_NAME}'s reply`));
       }
     } else {
-      node.append(el('div', 'plan-msg__body', message.body));
+      if (message.body !== '') node.append(el('div', 'plan-msg__body', message.body));
+      if (message.media !== undefined) {
+        node.append(this.ownerMediaNode(message));
+        void this.fillOwnerMedia(message, node);
+      }
     }
     return node;
+  }
+
+  /** The frame an owner's own picture or clip shows in: loaded from GC's
+   * copy into a Blob URL, shown as an `<img>` or muted `<video>`, never
+   * autoplayed. */
+  private ownerMediaNode(message: PlanMessageJson): HTMLElement {
+    const media = message.media!;
+    const figure = el('figure', `plan-msg__media plan-msg__media--${media.kind}`);
+    figure.dataset['mediaMessage'] = String(message.id);
+    const box = el('div', 'plan-msg__media-box', media.kind === 'picture' ? 'Loading the picture…' : 'Loading the clip…');
+    box.setAttribute('role', 'status');
+    const caption = el('figcaption', 'plan-msg__media-cap', media.kind === 'picture' ? 'Picture you sent' : 'Clip you sent');
+    if (media.name !== null) caption.append(` · ${media.name}`);
+    figure.append(box, caption);
+    return figure;
+  }
+
+  private async fillOwnerMedia(message: PlanMessageJson, node: HTMLElement): Promise<void> {
+    const media = message.media;
+    if (media === undefined) return;
+    const box = node.querySelector<HTMLElement>('.plan-msg__media-box');
+    if (box === null) return;
+    try {
+      let url = this.ownerMediaUrls.get(message.id);
+      if (url === undefined) {
+        if (this.client.mediaMessage === undefined) throw new Error('This page cannot fetch files.');
+        const blob = await this.client.mediaMessage(message.planId, message.id);
+        url = URL.createObjectURL(blob);
+        this.ownerMediaUrls.set(message.id, url);
+      }
+      if (!box.isConnected) return;
+      if (media.kind === 'picture') {
+        const image = el('img', 'plan-msg__media-img');
+        image.alt = media.name === null ? 'The picture you sent' : `The picture you sent: ${media.name}`;
+        image.decoding = 'async';
+        image.src = url;
+        box.replaceChildren(image);
+      } else {
+        const video = el('video', 'plan-msg__media-video');
+        video.controls = true;
+        video.muted = true;
+        video.autoplay = false;
+        video.playsInline = true;
+        video.preload = 'metadata';
+        video.setAttribute('aria-label', media.name === null ? 'The clip you sent' : `The clip you sent: ${media.name}`);
+        video.src = url;
+        box.replaceChildren(video);
+      }
+      box.removeAttribute('role');
+    } catch (error) {
+      if (box.isConnected) {
+        box.removeAttribute('role');
+        box.replaceChildren(el('span', 'plan-msg__media-gone', ownerMediaFailure(error)));
+      }
+    }
   }
 
   private renderTurn(): void {
