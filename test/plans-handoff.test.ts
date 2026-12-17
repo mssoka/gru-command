@@ -194,6 +194,51 @@ function written(h: Fixture, planId: string): unknown {
 function planEvents(h: Fixture): number {
   return h.ledger.listEvents({ limit: 1000 }).filter((event) => event.kind === 'plan.build-approved').length;
 }
+/** The queue as `approvals` earlier approvals leave it: three heists each,
+ * one waiting on the next, replaced and cancelled since. */
+function history(h: Fixture, approvals: number): void {
+  for (let index = 0; index < approvals; index += 1) {
+    const ids = ['a', 'b', 'c'].map((part) => `old-${index}-${part}`);
+    ids.forEach((id, at) => {
+      h.ledger.enqueuePipelineEntry({ id, repoPath: h.repoPath, title: `Earlier heist ${id}`, briefing: 'Work an earlier approval queued.', prerequisites: at === 0 ? [] : [{ id: ids[at - 1]!, milestone: 'merged' }] });
+    });
+    for (const id of ids) h.ledger.cancelPipelineEntry({ id, reason: 'replaced by a newer approval' });
+  }
+}
+/** The rows SQLite hands the ledger while `counting` is on, and those of
+ * them read inside a ledger transaction of `atomically`. */
+function rowsRead(h: Fixture): { counting: boolean; total: number; inWrite: number } {
+  const count = { counting: false, total: 0, inWrite: 0 };
+  let writing = false;
+  const add = (rows: number): void => {
+    if (!count.counting) return;
+    count.total += rows;
+    if (writing) count.inWrite += rows;
+  };
+  const handle = h.db.handle;
+  const prepare = handle.prepare.bind(handle);
+  vi.spyOn(handle, 'prepare').mockImplementation((sql: string) => new Proxy(prepare(sql), {
+    get(target, property) {
+      const value: unknown = Reflect.get(target, property);
+      if (typeof value !== 'function') return value;
+      const call = (args: unknown[]): unknown => (value as (...given: unknown[]) => unknown).apply(target, args);
+      if (property === 'all') return (...args: unknown[]) => { const rows = call(args) as unknown[]; add(rows.length); return rows; };
+      if (property === 'get') return (...args: unknown[]) => { const row = call(args); add(row === undefined ? 0 : 1); return row; };
+      if (property === 'iterate') return function* iterate(...args: unknown[]) { for (const row of call(args) as Iterable<unknown>) { add(1); yield row; } };
+      return (value as (...given: unknown[]) => unknown).bind(target);
+    },
+  }));
+  const atomically = h.ledger.atomically.bind(h.ledger);
+  vi.spyOn(h.ledger, 'atomically').mockImplementation(<T>(write: () => T): T => {
+    writing = true;
+    try {
+      return atomically(write);
+    } finally {
+      writing = false;
+    }
+  });
+  return count;
+}
 
 describe('the owner approves the build, and intake and the pipeline take it', () => {
   it('queues every heist ticked and the Blueprint heist, each waiting for the heists it needs to be merged', async () => {
@@ -579,6 +624,27 @@ describe('the owner approves the build, and intake and the pipeline take it', ()
       expect([entry.briefing, h.ledger.effectiveContract(`${entry.id}-job`)!.text].join('\n'), entry.title).not.toMatch(/Basket/u);
     }
     expect(h.ledger.listPipelineEntries().map((entry) => entry.title)).toContain(BLUEPRINT_FILE_TITLE);
+  });
+
+  it('reads as much in a press, and in its write, after 500 approvals as after 5: the queue they leave is not read again (#721)', async () => {
+    const cost = async (approvals: number): Promise<{ readonly press: number; readonly write: number }> => {
+      const h = await fixture();
+      history(h, approvals);
+      await h.pipeline.whenIdle();
+      const planId = h.agreedPlan();
+      const count = rowsRead(h);
+      // The pass the write asks for, which reads the whole queue, is not
+      // part of the press: it runs after it.
+      vi.spyOn(h.pipeline, 'schedule').mockImplementation(() => {});
+      count.counting = true;
+      expect((await h.approve(planId, ALL)).status).toBe(200);
+      count.counting = false;
+      expect(h.ledger.listPipelineEntries()).toHaveLength(approvals * 3 + 6);
+      return { press: count.total, write: count.inWrite };
+    };
+    const few = await cost(5);
+    expect(few.write).toBeGreaterThan(0);
+    expect(await cost(500)).toEqual(few);
   });
 
   it('lets the service do other work between the preview, the records and the write (#721)', async () => {

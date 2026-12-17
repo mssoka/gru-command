@@ -13415,7 +13415,7 @@ export class LedgerApi {
           `pipeline entry id "${input.id}" collides with an existing job — pick a fresh stable id`,
         );
       }
-      if (wouldCreatePipelineCycle(input.id, prerequisites, this.listPipelineEntries())) {
+      if (wouldCreatePipelineCycle(input.id, prerequisites, (id) => this.getPipelineEntry(id))) {
         throw new PipelineConflictError(
           `pipeline prerequisites for "${input.id}" would form a dependency cycle — fix the prerequisites or the entry order`,
         );

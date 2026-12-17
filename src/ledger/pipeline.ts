@@ -558,20 +558,21 @@ export function prerequisiteCyclePath(
 /** Whether an accepted enqueue would create a dependency cycle: walk the
  * prerequisite graph of every planned prerequisite; reaching the entry id
  * from one of its own prerequisites is a cycle. Forward references to
- * not-yet-enqueued ids terminate (missing, not cyclic). */
+ * not-yet-enqueued ids terminate (missing, not cyclic). It reads each
+ * entry it reaches by id (`entryOf`) and nothing else, so its cost follows
+ * the prerequisites, not the size of the queue. */
 export function wouldCreatePipelineCycle(
   entryId: string,
   prerequisites: readonly PipelinePrerequisite[],
-  existing: readonly PipelineEntryRecord[],
+  entryOf: (id: string) => Pick<PipelineEntryRecord, 'prerequisites'> | null,
 ): boolean {
-  const byId = new Map(existing.map((candidate) => [candidate.id, candidate] as const));
   const visiting = new Set<string>();
   const walk = (id: string): boolean => {
     if (id === entryId) return true;
     if (visiting.has(id)) return false;
-    const current = byId.get(id);
-    if (current === undefined) return false;
     visiting.add(id);
+    const current = entryOf(id);
+    if (current === null) return false;
     for (const prerequisite of current.prerequisites) {
       if (walk(prerequisite.id)) return true;
     }

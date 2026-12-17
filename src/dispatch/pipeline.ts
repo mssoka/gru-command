@@ -269,9 +269,11 @@ export class PipelineService {
   /** What a reconsider pass makes of each entry now, without writing:
    * `ready` (nothing it waits on is left; it starts once a minion is
    * free), `waiting` (on another entry, a hold or a gate), or its own state
-   * once it is past those. An unknown id is left out. */
+   * once it is past those. An unknown id is left out. It reads what the
+   * pass would weigh for these entries, not the whole queue (#693: a Plan
+   * page approval assesses inside its write). */
   assess(ids: readonly string[]): ReadonlyMap<string, PipelineState> {
-    const entries = this.opts.ledger.listPipelineEntries();
+    const entries = this.weighedFor(ids);
     const ctx = this.evalContext(entries);
     const byId = new Map(entries.map((entry) => [entry.id, entry] as const));
     return new Map(ids.flatMap((id): [string, PipelineState][] => {
@@ -540,6 +542,33 @@ export class PipelineService {
         this.settleIdle();
       }
     }
+  }
+
+  /** What evaluating `ids` weighs: those entries and every entry their
+   * prerequisites reach, read by id; and, when one of them has an exclusive
+   * scope, every entry that can hold one (admitting, or admitted with a
+   * live job: `heldExclusiveScopes`). Entries nothing here reaches cannot
+   * change the evaluation, so they are not read. */
+  private weighedFor(ids: readonly string[]): readonly PipelineEntryRecord[] {
+    const ledger = this.opts.ledger;
+    const found = new Map<string, PipelineEntryRecord>();
+    const seen = new Set<string>();
+    const next = [...ids];
+    while (next.length > 0) {
+      const id = next.pop()!;
+      if (seen.has(id)) continue;
+      seen.add(id);
+      const entry = ledger.getPipelineEntry(id);
+      if (entry === null) continue;
+      found.set(id, entry);
+      next.push(...entry.prerequisites.map((prerequisite) => prerequisite.id));
+    }
+    if ([...found.values()].some((entry) => entry.exclusiveScopes.length > 0)) {
+      for (const holder of ledger.listPipelineEntries({ states: ['admitting', 'admitted'] })) {
+        if (!found.has(holder.id)) found.set(holder.id, holder);
+      }
+    }
+    return [...found.values()];
   }
 
   private evalContext(entries: readonly PipelineEntryRecord[]): PipelineEvaluationContext {
