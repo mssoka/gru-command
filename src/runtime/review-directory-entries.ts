@@ -192,25 +192,47 @@ export function reviewDirectoryTreeSync(fd: number, interpreter = reviewPythonEx
   return parseDirectoryTree(child.stdout);
 }
 
+export interface ReviewDirectoryScanOptions {
+  /** Cancels the scan: SIGKILLs the child and rejects with the abort reason. */
+  readonly signal?: AbortSignal;
+  /** Defaults to the 20 s production bound; tests may shorten it. */
+  readonly timeoutMs?: number;
+}
+
+function directoryScanAborted(signal: AbortSignal): Error {
+  const reason: unknown = signal.reason;
+  return reason instanceof Error ? reason : new Error('review runtime directory scan aborted', { cause: reason });
+}
+
 /** Run the bounded Python enumerator without blocking the event loop. It
  * inherits the same held directory descriptors on fd 3/4, and keeps the sync
- * driver's 20-second and 32 MB bounds. */
+ * driver's 32 MB output bound; timeout and abort SIGKILL the child. */
 function runDirectoryScanAsync(interpreter: string, shallow: boolean, fd: number,
-  root: { readonly fd: number; readonly relativePath: string } | undefined): Promise<string> {
+  root: { readonly fd: number; readonly relativePath: string } | undefined,
+  signal: AbortSignal | undefined, timeoutMs: number): Promise<string> {
+  if (signal?.aborted === true) return Promise.reject(directoryScanAborted(signal));
   return new Promise((resolvePromise, rejectPromise) => {
     let settled = false;
     let child: ReturnType<typeof spawn> | undefined;
-    const finish = (action: () => void): void => {
+    const finish = (action: () => void, kill: boolean): void => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      if (signal !== undefined) signal.removeEventListener('abort', onAbort);
+      if (kill && child !== undefined && child.exitCode === null && child.signalCode === null) {
+        try { child.kill('SIGKILL'); } catch { /* already gone */ }
+      }
       action();
     };
-    const fail = (): void => {
-      if (child !== undefined && child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
-      finish(() => rejectPromise(new Error(SCAN_FAILED)));
+    const fail = (error: Error = new Error(SCAN_FAILED), kill = true): void => {
+      finish(() => rejectPromise(error), kill);
     };
-    const timer = setTimeout(fail, SCAN_TIMEOUT_MS);
+    const onAbort = (): void => { fail(directoryScanAborted(signal!)); };
+    const timer = setTimeout(() => { fail(); }, timeoutMs);
+    if (signal !== undefined) {
+      if (signal.aborted) { onAbort(); return; }
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
     try {
       child = spawn(interpreter, directoryTreeArguments(shallow, root), {
         env: SCAN_ENV,
@@ -218,7 +240,7 @@ function runDirectoryScanAsync(interpreter: string, shallow: boolean, fd: number
         shell: false,
       });
     } catch {
-      finish(() => rejectPromise(new Error(SCAN_FAILED)));
+      fail(new Error(SCAN_FAILED), false);
       return;
     }
     const chunks: Buffer[] = [];
@@ -230,11 +252,12 @@ function runDirectoryScanAsync(interpreter: string, shallow: boolean, fd: number
       if (bytes > MAX_OUTPUT_BYTES) { fail(); return; }
       chunks.push(chunk);
     });
+    stdout.on('error', () => { fail(); });
     child.stderr?.resume();
-    child.once('error', fail);
+    child.once('error', () => { fail(); });
     child.once('close', (code) => {
       if (code !== 0) { fail(); return; }
-      finish(() => resolvePromise(Buffer.concat(chunks).toString('utf8')));
+      finish(() => resolvePromise(Buffer.concat(chunks).toString('utf8')), false);
     });
   });
 }
@@ -243,11 +266,18 @@ function runDirectoryScanAsync(interpreter: string, shallow: boolean, fd: number
  * scanned through held no-follow descriptors. Re-check each held JS descriptor
  * before using its listing: a changed tree never earns compatible credit.
  * Asynchronous: the service's event loop keeps running while the child walks
- * the held descriptors; the proof checks stay in the caller around the await. */
+ * the held descriptors; the proof checks stay in the caller around the await.
+ * An abort signal kills the child and rejects so the caller unwinds its fds. */
 export async function reviewDirectoryTree(fd: number, interpreter = reviewPythonExecutable(), shallow = false,
-  root?: { readonly fd: number; readonly relativePath: string }): Promise<ReadonlyMap<string, Listing>> {
+  root?: { readonly fd: number; readonly relativePath: string },
+  options: ReviewDirectoryScanOptions = {}): Promise<ReadonlyMap<string, Listing>> {
+  if (options.signal?.aborted === true) throw directoryScanAborted(options.signal);
+  const timeoutMs = options.timeoutMs ?? SCAN_TIMEOUT_MS;
+  if (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0) {
+    throw new Error('review runtime directory scan timeout must be a positive integer');
+  }
   if (!fstatSync(fd).isDirectory()) throw new Error('review runtime directory descriptor is not a directory');
-  const stdout = await runDirectoryScanAsync(interpreter, shallow, fd, root);
+  const stdout = await runDirectoryScanAsync(interpreter, shallow, fd, root, options.signal, timeoutMs);
   if (Buffer.byteLength(stdout) > MAX_OUTPUT_BYTES) throw new Error(SCAN_FAILED);
   return parseDirectoryTree(stdout);
 }

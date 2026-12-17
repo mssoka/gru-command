@@ -227,12 +227,26 @@ async function asyncIdentityScan<T>(
   return step.value;
 }
 
+export interface ReviewRuntimeVersionOptions {
+  /** Shutdown/supersession cancels the in-flight directory scan and unwinds
+   * the held descriptors with the abort reason. */
+  readonly signal?: AbortSignal;
+}
+
+function runtimeScanAborted(signal: AbortSignal): Error {
+  const reason: unknown = signal.reason;
+  return reason instanceof Error ? reason : new Error('review runtime directory scan aborted', { cause: reason });
+}
+
 /** Only validated non-secret loader fields and installed executable/catalog
  * bytes enter the digest. Credentials and arbitrary package metadata do not. */
 export async function reviewServiceRuntimeIdentity(
-  registry: { runtimeIdFor(role: 'perkins'): string }, packageRoot: string,
+  registry: { runtimeIdFor(role: 'perkins'): string }, packageRoot: string, signal?: AbortSignal,
 ): Promise<{ readonly id: string; readonly version: string }> {
-  return { id: registry.runtimeIdFor('perkins'), version: await reviewRuntimeVersionAsync(packageRoot) };
+  return {
+    id: registry.runtimeIdFor('perkins'),
+    version: await reviewRuntimeVersionAsync(packageRoot, signal === undefined ? {} : { signal }),
+  };
 }
 
 export function reviewRuntimeVersion(packageRoot: string): string {
@@ -242,10 +256,21 @@ export function reviewRuntimeVersion(packageRoot: string): string {
 
 /** The service path: the same proof pass, with each directory scan spawned
  * asynchronously so the event loop keeps running while Python walks the held
- * descriptors. */
-export async function reviewRuntimeVersionAsync(packageRoot: string): Promise<string> {
-  return asyncIdentityScan(identityScanSteps(resolve(packageRoot)), (request) =>
-    reviewDirectoryTree(request.fd, undefined, request.shallow, request.root));
+ * descriptors. Aborting the signal kills the child and throws into the proof
+ * generator so its finally blocks close every held descriptor. */
+export async function reviewRuntimeVersionAsync(
+  packageRoot: string, options: ReviewRuntimeVersionOptions = {},
+): Promise<string> {
+  const signal = options.signal;
+  const aborted = (): Error | null => signal?.aborted === true ? runtimeScanAborted(signal) : null;
+  const before = aborted();
+  if (before !== null) throw before;
+  const version = await asyncIdentityScan(identityScanSteps(resolve(packageRoot)), (request) =>
+    reviewDirectoryTree(request.fd, undefined, request.shallow, request.root,
+      signal === undefined ? {} : { signal }));
+  const after = aborted();
+  if (after !== null) throw after;
+  return version;
 }
 
 function* identityScanSteps(root: string): Generator<DirectoryScanRequest, string, ReviewDirectoryTree> {
