@@ -109,18 +109,19 @@ function buildStep(facts: PlanStepFacts, agreed: boolean, current: boolean): Ste
   const build = facts.build ?? null;
   // GC can't read this build (its log says why; Gru looks): say so.
   if (build?.unreadable === true) return { state: current ? 'now' : 'going', tone: 'dash', word: 'GC can\'t tell how it stands' };
+  if (!agreed) return { state: 'next', tone: 'dash', word: 'not yet' };
+  // "ready for you" only when there is something to approve, by the same
+  // answer the page and FOR YOU read (`BuildSummary.approvable`; absent: no).
+  if (current && build?.approvable === true) return { state: 'now', tone: 'work', word: 'ready for you' };
   if (build !== null && build.started) {
-    if (build.total > 0 && build.merged === build.total) return { state: 'done', tone: 'done', word: `all ${build.total} merged` };
+    if (build.total > 0 && build.merged === build.total) return { state: current ? 'done' : 'going', tone: 'done', word: `all ${build.total} merged` };
     // While Margo drafts a change or a card waits, the build goes on beside
     // the step that is the stage.
     return { state: current ? 'now' : 'going', tone: 'work', word: `${build.merged} of ${build.total} merged` };
   }
-  if (!agreed) return { state: 'next', tone: 'dash', word: 'not yet' };
   // A card that waits on an agreed plan is the stage: the build is next.
   if (!current) return { state: 'next', tone: 'dash', word: 'next up' };
-  // "ready for you" only when Approve can hand something over: the same
-  // rules as the route's (src/plans/build-rules.ts, `approvable`).
-  if (build !== null && build.approvable) return { state: 'now', tone: 'work', word: 'ready for you' };
+  if (build?.approvable === true) return { state: 'now', tone: 'work', word: 'ready for you' };
   return { state: 'now', tone: 'work', word: 'next up' };
 }
 

@@ -82,8 +82,12 @@ test('FOR YOU says the build plan is ready; Approve says what GC does, ticks hol
   await expect(approve.locator('.plan-waves__lead')).toHaveText('Approve the build plan');
   await expect(approve.locator('.plan-waves__sentence')).toHaveText('GC hands Shared list and Barcode scanning to the minions now. Each comes back as a pull request for you to merge. Quick add and 2 more go to the minions once what they wait for is merged. GC also puts this version of the Blueprint in pantry-pal.');
   await expect(approve.locator('.plan-waves__account')).toHaveText('Building uses your own Claude or Pi account, as every heist does.');
-  // Five heists in three columns fit at 1440: nothing scrolls sideways.
-  expect(await page.locator('#plan-build .plan-waves__grid').evaluate((node) => node.scrollWidth <= node.clientWidth + 1)).toBe(true);
+  // Five heists in three columns fit at 1440: the frame that scrolls does
+  // not scroll, and the hint for columns out of sight is hidden.
+  await expect(approve.locator('.plan-waves__sentence b')).toHaveText(['Shared list', 'Barcode scanning', 'Quick add']);
+  const frame = page.locator('#plan-build .plan-waves__frame');
+  expect(await frame.evaluate((node) => node.scrollWidth <= node.clientWidth + 1)).toBe(true);
+  await expect(page.locator('#plan-build .plan-waves__more')).toBeHidden();
   await expect(approve.locator('.plan-waves__copy-box')).toBeChecked();
   await expect(approve.locator('.plan-waves__path')).toHaveText(`at ${COPY}, for the minions and for you to read there. Anyone who can see the repository can read it.`);
 
@@ -117,10 +121,11 @@ test('FOR YOU says the build plan is ready; Approve says what GC does, ticks hol
   await expect(approve.locator('.plan-waves__approved')).toHaveCount(0);
   expect(await card(page, 'offline-ticks').boundingBox()).toEqual(before);
 
-  // Started: FOR YOU has nothing left to approve.
+  // Something is left to approve (Live updates and Offline ticks): FOR YOU
+  // still offers the build plan, the same answer the page's Approve reads.
   await page.goto('/');
   await expect(page.locator('#board-owner .board-band__head')).toBeVisible();
-  await expect(page.locator('#board-owner .board-owner__row--plan-build')).toHaveCount(0);
+  await expect(page.locator('#board-owner .board-owner__row--plan-build')).toHaveCount(1);
 });
 
 test('every refusal is shown in its own words beside Approve, with the next step', async ({ page }) => {
@@ -151,10 +156,14 @@ test('every refusal is shown in its own words beside Approve, with the next step
     if (next === null) await expect(box.locator('.plan-waves__refusal-next, button')).toHaveCount(0);
     else await expect(box.locator('.plan-waves__refusal-next, button')).toHaveText(next);
   }
-  // Cut off while handing over: Approve again finishes it.
+  // Cut off while handing over: nothing changed, and the same body goes
+  // through once.
   await control(page, '/__plan-build-refuse?code=build_interrupted');
+  const beforeCut = await page.locator('#plan-build .plan-waves__grid').innerText();
   await approve.locator('.plan-waves__go').click();
   await expect(approve.locator('.plan-waves__refusal-words')).toHaveText('GC was interrupted while handing the heists over, and nothing changed: approve again.');
+  expect(await page.locator('#plan-build .plan-waves__grid').innerText()).toBe(beforeCut);
+  expect(await page.locator('#plan-build .plan-waves__tick-box:checked').count()).toBe(5);
   await approve.getByRole('button', { name: 'Approve again' }).click();
   await expect(page.locator('#plan-build .plan-waves__approved')).toHaveText(APPROVED_ALL);
   await expect(page.locator('#plan-build .plan-waves__refusal')).toHaveCount(0);
@@ -241,6 +250,95 @@ test('a heist that stopped is tried again with what waits on it, and one this ve
   await expect(card(page, 'live-updates').locator('.plan-waves__row')).toHaveText(QUEUED);
 });
 
+test('the frame that scrolls does not scroll at 1440, and the hint shows only when a column is out of sight', async ({ page }) => {
+  await control(page, '/__plan-build-repo?name=pantry-pal');
+  await agreedPlan(page);
+  const frame = page.locator('#plan-build .plan-waves__frame');
+  const more = page.locator('#plan-build .plan-waves__more');
+  expect(await frame.evaluate((node) => node.scrollWidth <= node.clientWidth + 1)).toBe(true);
+  await expect(more).toBeHidden();
+  // Narrow enough that the columns are wider than the frame: the hint shows.
+  await page.setViewportSize({ width: 1100, height: 900 });
+  await expect.poll(() => frame.evaluate((node) => node.scrollWidth > node.clientWidth + 1)).toBe(true);
+  await expect(more).toBeVisible();
+});
+
+test('in the large view, what is under the pointer stays when the Approve box comes back', async ({ page }) => {
+  await control(page, '/__plan-build-repo?name=pantry-pal');
+  await agreedPlan(page);
+  await page.locator('#plan-build .plan-waves__go').click();
+  await expect(page.locator('#plan-build .plan-waves__approved')).toBeVisible();
+  await expect(page.locator('#plan-build .plan-waves__approve')).toHaveCount(0);
+  await page.locator('#plan-build').getByRole('button', { name: 'See it large' }).click();
+  const layer = page.locator('dialog.plan-waves-layer');
+  await expect(layer).toBeVisible();
+  const target = layer.locator('.plan-waves__card[data-key="live-updates"]');
+  const box = (await target.boundingBox())!;
+  await page.mouse.move(box.x + box.width / 2, box.y + 12);
+  const before = (await target.boundingBox())!;
+  // Barcode scanning stops: Approve comes back above the waves.
+  await control(page, '/__plan-build-state?key=barcode-scanning&state=failed');
+  await expect(layer.locator('.plan-waves__approve')).toBeVisible();
+  // The room under the box is laid out on the next frame, then the view scrolls.
+  await expect.poll(async () => Math.abs((await target.boundingBox())!.y - before.y)).toBeLessThanOrEqual(1);
+});
+
+test('a screen reader hears the tick as a checkbox with its state, and each description once', async ({ page }) => {
+  await control(page, '/__plan-build-repo?name=pantry-pal');
+  await agreedPlan(page);
+  const client = await page.context().newCDPSession(page);
+  const ax = async () => (await client.send('Accessibility.getFullAXTree')).nodes as readonly {
+    readonly role?: { readonly value?: string }; readonly name?: { readonly value?: string }; readonly description?: { readonly value?: string };
+    readonly properties?: readonly { readonly name: string; readonly value?: { readonly value?: unknown } }[];
+  }[];
+  const find = (nodes: Awaited<ReturnType<typeof ax>>, role: string, name: string) => nodes.find((node) => node.role?.value === role && node.name?.value === name);
+  const checked = (node: { readonly properties?: readonly { readonly name: string; readonly value?: { readonly value?: unknown } }[] } | undefined): unknown => node?.properties?.find((property) => property.name === 'checked')?.value?.value;
+  let nodes = await ax();
+  expect(checked(find(nodes, 'checkbox', 'Build Quick add'))).toBe('true');
+  await card(page, 'quick-add').getByRole('checkbox').uncheck();
+  nodes = await ax();
+  expect(checked(find(nodes, 'checkbox', 'Build Quick add'))).toBe('false');
+  const quick = find(nodes, 'button', 'Quick add');
+  expect(quick?.description?.value).toContain('R3 Adding something takes one scan');
+  expect(quick?.description?.value).not.toContain('Build Quick add');
+  expect(quick?.description?.value).not.toContain('Build it');
+
+  // A stopped card says its status once, and the try-again sentence once.
+  await page.locator('#plan-build .plan-waves__go').click();
+  await expect(page.locator('#plan-build .plan-waves__approved')).toBeVisible();
+  await control(page, '/__plan-build-state?key=shared-list&state=merged');
+  await control(page, '/__plan-build-state?key=live-updates&state=failed');
+  await expect(card(page, 'live-updates')).toHaveAttribute('data-tone', 'stopped');
+  nodes = await ax();
+  const live = find(nodes, 'button', 'Live updates');
+  const description = live?.description?.value ?? '';
+  expect(description.split('Failed: it ended without a pull request to merge').length - 1).toBe(1);
+  expect(description.split('Try it again').length - 1).toBe(1);
+  expect(description.split('starts from the beginning').length - 1).toBe(1);
+  const retry = find(nodes, 'checkbox', 'Try Live updates again: a new minion starts it from the beginning');
+  expect(retry).toBeTruthy();
+  expect(checked(retry)).toBe('false');
+});
+
+test('a stopped heist opens its job on BUILD, and a job the board does not hold says so', async ({ page }) => {
+  await control(page, '/__plan-build-repo?name=pantry-pal');
+  await agreedPlan(page);
+  await page.locator('#plan-build .plan-waves__go').click();
+  await expect(page.locator('#plan-build .plan-waves__approved')).toBeVisible();
+  await control(page, '/__plan-build-state?key=shared-list&state=failed');
+  const link = card(page, 'shared-list').getByRole('link', { name: 'See Shared list on BUILD' });
+  await expect(link).toHaveAttribute('href', '/?job=job-1');
+  await link.click();
+  await expect(page).toHaveURL(/\/\?job=job-1$/u);
+  const row = page.locator('.board-job[data-job-id="job-1"]');
+  await expect(row).toBeVisible();
+  await expect(row.locator(':scope > .board-job__head .board-job__toggle')).toBeFocused();
+  await page.goto('/?job=no-such-job');
+  const missing = page.locator('#board-job-missing');
+  await expect(missing).toHaveText('That heist is no longer on the board.');
+  await expect(missing).toBeFocused();
+});
+
 test('on a phone the waves are one column read top to bottom, nothing scrolls sideways, every control is 44px tall, and a card opens as a sheet', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await control(page, '/__plan-build-repo?name=pantry-pal');
@@ -262,6 +360,9 @@ test('on a phone the waves are one column read top to bottom, nothing scrolls si
   };
   // Nothing to wait for: no empty line under Approve.
   await expect(build.locator('.plan-waves__why-wait')).toBeHidden();
+  // Waiting on you's own control is a thumb's target too.
+  const waiting = page.locator('#plan-waiting .plan-q--build');
+  expect((await waiting.locator('.plan-q__go').boundingBox())!.height).toBeGreaterThanOrEqual(44);
   for (const selector of ['#plan-build .plan-waves__tick', '#plan-build .plan-waves__copy-tick', '#plan-build .plan-waves__go', '#plan-build .plan-waves__card']) {
     expect((await heights(selector)).every((height) => height >= 44), selector).toBe(true);
   }
@@ -279,4 +380,25 @@ test('on a phone the waves are one column read top to bottom, nothing scrolls si
   await build.locator('.plan-waves__go').click();
   await expect(build.locator('.plan-waves__approved')).toHaveText(APPROVED_ALL);
   await expect(card(page, 'shared-list').locator('.plan-waves__row')).toHaveText(QUEUED);
+  // Waiting on you after the approval: a stopped heist's Look at it and a
+  // ready heist's link are each 44px tall; ready is green as on its card,
+  // coral only for what stopped.
+  const colour = (name: string): Promise<string> => page.evaluate((variable) => {
+    const probe = document.createElement('span');
+    probe.style.background = `var(${variable})`;
+    document.body.append(probe);
+    const value = getComputedStyle(probe).backgroundColor;
+    probe.remove();
+    return value;
+  }, name);
+  await control(page, '/__plan-build-state?key=shared-list&state=failed');
+  const stopped = page.locator('#plan-waiting .plan-q--build[data-build="shared-list"]');
+  await expect(stopped).toHaveClass(/plan-q--stopped/u);
+  expect((await stopped.locator('.plan-q__go').boundingBox())!.height).toBeGreaterThanOrEqual(44);
+  expect(await stopped.evaluate((node) => getComputedStyle(node).borderLeftColor)).toBe(await colour('--band-needs-you'));
+  await control(page, '/__plan-build-state?key=shared-list&state=ready-to-merge');
+  const ready = page.locator('#plan-waiting .plan-q--build[data-build="shared-list"]');
+  await expect(ready).toHaveClass(/plan-q--ready/u);
+  expect((await ready.locator('a.plan-q__go').boundingBox())!.height).toBeGreaterThanOrEqual(44);
+  expect(await ready.evaluate((node) => getComputedStyle(node).borderLeftColor)).toBe(await colour('--done'));
 });

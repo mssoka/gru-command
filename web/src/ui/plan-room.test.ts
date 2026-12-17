@@ -19,7 +19,10 @@ import {
   PLAN_STREAM_QUIET_MS,
   PlanClient,
 } from '../lib/plan-client.js';
-import type { HeistState } from '../../../src/plans/build-status-types.js';
+import type { BuildSummary, HeistState } from '../../../src/plans/build-status-types.js';
+import type { PlanBoardView } from '../lib/board-protocol.js';
+import { ownerPlanRows } from '../lib/owner-band.js';
+import { approvableNow } from '../lib/plan-waves.js';
 import { PANTRY_AGREED, exampleDocument } from '../../mock/plan-examples.js';
 import { PLANNER_NAME } from '../lib/plan-deck.js';
 import { BLUEPRINT_EMPTY_TEXT, type BlueprintView, type PlanBlueprintParts } from './plan-blueprint.js';
@@ -190,7 +193,7 @@ function harness(options: { path?: string | null; mountDeck?: PlanDeckMount; sto
     // The build view as a GC with no build plan to hand over sends it.
     build: vi.fn(async (planId: string): Promise<PlanBuildJson> => ({
       planId, revision: views.get(planId)?.blueprint?.revision ?? 0, shape: null, sha256: null, repo: null, holds: [], limits: [], heists: [], dropped: [],
-      blueprintFile: { path: '.gru-command/plans/plan.md', current: false }, approvals: [],
+      blueprintFile: { path: '.gru-command/plans/plan.md', current: false }, approvals: [], mergedBy: 'owner', notesWaiting: [],
     })),
     approveBuild: vi.fn(async (): Promise<PlanBuildApprovedJson> => { throw new PlanClientError('build_not_ready', 'nothing to approve', 409); }),
     // Both record on the plan as the routes do, so a read after them sees it.
@@ -1291,14 +1294,14 @@ describe('the deck on the Plan room page', () => {
     const h = harness({ blueprintParts: { sections } });
     const read: PlanBuildJson = {
       planId: PLAN, revision: 3, shape: 'agreed', sha256: 'b'.repeat(64), repo: 'pantry-pal', holds: [], limits: [], heists: [], dropped: [],
-      blueprintFile: { path: '.gru-command/plans/pantry-pal-00000000.md', current: false }, approvals: [],
+      blueprintFile: { path: '.gru-command/plans/pantry-pal-00000000.md', current: false }, approvals: [], mergedBy: 'owner', notesWaiting: [],
     };
     h.client.build.mockResolvedValue(read);
     await h.view.start();
     expect(h.client.build).toHaveBeenCalledWith(PLAN);
     expect([drawn.at(-1)!.build, drawn.at(-1)!.turn]).toEqual([read, 'idle']);
     const approved: PlanBuildApprovedJson = {
-      approval: { approvalId: 'v3-1', planId: PLAN, revision: 3, sha256: 'b'.repeat(64), selected: ['shared-list'], moved: [], cancelled: [], blueprintFile: true, repo: 'pantry-pal', approvedAt: 't' },
+      approval: { approvalId: 'v3-1', planId: PLAN, revision: 3, sha256: 'b'.repeat(64), selected: ['shared-list'], moved: [], cancelled: [], blueprintFile: true, repo: 'pantry-pal', after: null, approvedAt: 't' },
       handedOver: [{ key: 'shared-list', title: 'Shared list', entryId: 'e1', state: 'queued' }],
       cancelled: [], again: false, words: 'The build plan for Pantry Pal was approved on the Plan page: GC started 1 heist, 0 wait.',
     };
@@ -1957,7 +1960,7 @@ describe('the build in the Plan room', () => {
   const KEYS = agreed.build!.heists.map((heist) => heist.key);
   /** GC's build view of version 3 of Pantry Pal, every heist handed over,
    * standing as `states` says (queued otherwise). */
-  const buildRead = (states: Readonly<Record<string, HeistState>> = {}, planId = PLAN): PlanBuildJson => {
+  const buildRead = (states: Readonly<Record<string, HeistState>> = {}, planId = PLAN, approvable: boolean | undefined = false): PlanBuildJson => {
     const heists = KEYS.map((key) => {
       const state = states[key] ?? 'queued';
       return {
@@ -1970,8 +1973,9 @@ describe('the build in the Plan room', () => {
       planId, revision: 3, shape: 'agreed', sha256: 'b'.repeat(64), repo: 'pantry-pal', holds: [], limits: [],
       heists: KEYS.map((key) => ({ key, title: agreed.build!.heists.find((heist) => heist.key === key)!.title, handover: states[key] === 'failed' ? 'failed' as const : 'handed-over' as const, entry: { id: `e-${key}`, state: 'admitted', job: states[key] === 'merged' ? 'merged' : null }, moves: [] })),
       dropped: [], blueprintFile: { path: '.gru-command/plans/pantry-pal-00000000.md', current: true },
-      approvals: [{ approvalId: 'v3-1', planId, revision: 3, sha256: 'b'.repeat(64), selected: KEYS, moved: [], cancelled: [], blueprintFile: true, repo: 'pantry-pal', approvedAt: 't' }],
-      status: { heists, requirements: [], steps: [], summary: { total: 5, merged: count('merged'), ready: count('ready-to-merge'), failed: count('failed'), held: count('held'), started: true, unreadable: false, approvable: false }, lines: [] },
+      approvals: [{ approvalId: 'v3-1', planId, revision: 3, sha256: 'b'.repeat(64), selected: KEYS, moved: [], cancelled: [], blueprintFile: true, repo: 'pantry-pal', after: null, approvedAt: 't' }],
+      status: { heists, requirements: [], steps: [], summary: { total: 5, merged: count('merged'), ready: count('ready-to-merge'), failed: count('failed'), held: count('held'), started: true, unreadable: false, ...(approvable === undefined ? {} : { approvable }) }, lines: [] },
+      mergedBy: 'owner', notesWaiting: [],
     };
   };
   const withAgreed = (h: ReturnType<typeof harness>): void => {
@@ -1990,7 +1994,8 @@ describe('the build in the Plan room', () => {
   it('puts what the build waits on under "Waiting on you", each row leading to it, and says where it stands as the cards do', async () => {
     const h = harness();
     withAgreed(h);
-    h.client.build.mockResolvedValue(buildRead({ 'shared-list': 'merged', 'barcode-scanning': 'ready-to-merge', 'live-updates': 'failed' }));
+    const states = { 'shared-list': 'merged', 'barcode-scanning': 'ready-to-merge', 'live-updates': 'failed' } as const;
+    h.client.build.mockResolvedValue(buildRead(states, PLAN, true));
     await h.view.start();
     const rows = [...h.root.querySelectorAll<HTMLElement>('#plan-waiting .plan-q--build')];
     expect(rows.map((row) => row.textContent)).toEqual([
@@ -2000,19 +2005,100 @@ describe('the build in the Plan room', () => {
     ]);
     expect(rows[1]!.querySelector<HTMLAnchorElement>('a')!.href).toBe('https://example.com/pantry-pal/pull/barcode-scanning');
     expect(h.text('#plan-waiting-count')).toBe('6 for you');
-    const step = h.$('#plan-stage [data-step="build"]');
-    expect([step.dataset['state'], step.querySelector('.plan-stage__chip')?.textContent]).toEqual(['going', '1 of 5 merged']);
+    // A ready row is green, as on the heist's card; coral is for stopped.
+    expect(rows.map((row) => row.className.split(' ').filter((name) => name.startsWith('plan-q--')).sort())).toEqual([
+      ['plan-q--build', 'plan-q--ready'],
+      ['plan-q--build', 'plan-q--ready'],
+      ['plan-q--build', 'plan-q--stopped'],
+    ]);
     // Each row leads to its place in the build plan.
     rows[0]!.querySelector<HTMLElement>('button')!.click();
     expect((document.activeElement as HTMLElement).textContent).toBe('Approve');
     rows[2]!.querySelector<HTMLElement>('button')!.click();
     expect(h.text('#plan-waves-panel .plan-waves__p-title')).toBe('Live updates');
+    // The server says there is nothing to approve (a stopped heist asks for
+    // no approval): no Approve row, and the strip says how the build goes.
+    for (const approvable of [false, undefined] as const) {
+      h.client.build.mockResolvedValue(buildRead(states, PLAN, approvable));
+      h.stream().onEvent({ type: 'plan' });
+      await h.settle();
+      expect([...h.root.querySelectorAll<HTMLElement>('#plan-waiting .plan-q--build')].map((row) => row.textContent), String(approvable)).toEqual([
+        'Merge Barcode scanning.Its pull request ↗',
+        'Live updates stopped.Look at it',
+      ]);
+      expect(h.text('#plan-waiting-count')).toBe('5 for you');
+      const step = h.$('#plan-stage [data-step="build"]');
+      expect([step.dataset['state'], step.querySelector('.plan-stage__chip')?.textContent]).toEqual(['going', '1 of 5 merged']);
+    }
     // All merged: nothing waits, and the strip says so.
     h.client.build.mockResolvedValue(buildRead(Object.fromEntries(KEYS.map((key) => [key, 'merged' as const]))));
     h.stream().onEvent({ type: 'plan' });
     await h.settle();
     expect(h.root.querySelectorAll('#plan-waiting .plan-q--build')).toHaveLength(0);
     expect(h.$('#plan-stage [data-step="build"] .plan-stage__chip').textContent).toBe('all 5 merged');
+  });
+
+  it('says ready in Waiting on you, Where this stands and FOR YOU by one shared answer over the states of a build', async () => {
+    const h = harness();
+    withAgreed(h);
+    const base = h.views.get(PLAN)!;
+    h.views.set(PLAN, { ...base, questions: [] });
+    const view = h.views.get(PLAN)!;
+    if (view.blueprint?.format !== 2) throw new Error('expected an agreed document');
+    const doc = view.blueprint.document as typeof agreed;
+    await h.view.start();
+    const handoverWords = ['new', 'handed-over', 'changed', 'started', 'failed'] as const;
+    const attempt = async (handovers: Readonly<Record<string, typeof handoverWords[number]>>, options: {
+      readonly repo?: string | null; readonly holds?: readonly { readonly key: string; readonly reason: 'waiting' | 'newer'; readonly steps: readonly { readonly id: string; readonly title: string }[]; readonly wholePlan: boolean; readonly heists: readonly string[] }[];
+      readonly limits?: readonly { readonly kind: 'answers' | 'plan' | 'heist' | 'blueprint' | 'approval'; readonly heists: readonly string[]; readonly words: string }[];
+      readonly dropped?: readonly { readonly key: string; readonly title: string; readonly entryId: string; readonly started: boolean; readonly moves: readonly string[] }[];
+    } = {}): Promise<void> => {
+      const repo = options.repo === undefined ? 'pantry-pal' : options.repo;
+      const holds = options.holds ?? [];
+      const limits = options.limits ?? [];
+      const dropped = options.dropped ?? [];
+      const heists = doc.build!.heists.map((heist) => {
+        const handover = handovers[heist.key] ?? 'handed-over';
+        return { key: heist.key, title: heist.title, handover, entry: handover === 'new' ? null : { id: `e-${heist.key}`, state: 'admitted' as const, job: null }, moves: [] };
+      });
+      const approvals = [{ approvalId: 'v3-1', planId: PLAN, revision: 3, sha256: 'b'.repeat(64), selected: KEYS, moved: [], cancelled: [], blueprintFile: true, repo: 'pantry-pal', after: null, approvedAt: 't' }];
+      const viewFacts = { heists, dropped, holds, limits, approvals };
+      const expected = approvableNow(doc, { ...viewFacts, repo });
+      const read = buildRead({}, PLAN, expected);
+      const summary: BuildSummary = { ...read.status!.summary, started: true, approvable: expected };
+      const build: PlanBuildJson = {
+        ...read, repo, holds, limits, dropped,
+        heists: heists.map((heist) => ({ key: heist.key, title: heist.title, handover: heist.handover as never, entry: heist.entry, moves: [] })),
+        approvals, status: { ...read.status!, summary },
+      };
+      h.client.build.mockResolvedValue(build);
+      h.stream().onEvent({ type: 'plan' });
+      await h.settle();
+      const readyRow = h.root.querySelector('#plan-waiting .plan-q--build[data-build="approve"]') !== null;
+      const stage = h.$('#plan-stage [data-step="build"] .plan-stage__chip').textContent;
+      const boardPlan: PlanBoardView = { id: PLAN, name: 'Pantry Pal', blueprintRevision: 3, shape: 'agreed', openQuestions: 0, oldestWaitingAt: null, updatedAt: 't', build: summary };
+      const boardRow = ownerPlanRows([boardPlan]).some((row) => row.reason === 'build');
+      const where = JSON.stringify({ handovers, repo, holds, limits, dropped, expected });
+      expect([readyRow, boardRow, stage === 'ready for you'], where).toEqual([expected, expected, expected]);
+    };
+    // Every pair of handovers for two heists, with and without a repository.
+    for (const first of handoverWords) {
+      for (const second of handoverWords) {
+        for (const repo of ['pantry-pal', null] as const) {
+          await attempt({ 'shared-list': first, 'barcode-scanning': second }, { repo });
+        }
+      }
+    }
+    const allDone = Object.fromEntries(KEYS.map((key) => [key, 'handed-over' as const]));
+    await attempt(allDone); // nothing left to approve
+    await attempt({ ...allDone, 'shared-list': 'failed' }); // one heist stopped
+    await attempt({ ...allDone, 'shared-list': 'failed' }, { repo: null }); // no repository
+    const held = { key: 'data-storage', reason: 'waiting' as const, steps: [], wholePlan: true, heists: KEYS };
+    await attempt(allDone, { holds: [held] }); // the whole plan held
+    await attempt({}, { holds: [held] });
+    await attempt({}, { limits: [{ kind: 'plan', heists: KEYS, words: 'The plan is too long.' }] });
+    await attempt(allDone, { dropped: [{ key: 'sync', title: 'Sync', entryId: 'e9', started: false, moves: [] }] });
+    await attempt(allDone, { dropped: [{ key: 'sync', title: 'Sync', entryId: 'e9', started: true, moves: [] }] });
   });
 
   it('calls no one to the copy of the Blueprint when it is all that is left: the build plan offers it quietly', async () => {

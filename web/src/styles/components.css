@@ -2308,6 +2308,20 @@ body {
   gap: 16px;
 }
 
+/* The address asked for a heist the board does not hold: said in words. */
+.board-jobs__missing {
+  margin: 0;
+  padding: 10px 14px;
+  border: var(--outline-thin);
+  border-left: 8px solid var(--band-needs-you);
+  border-radius: var(--radius-md);
+  background: var(--card);
+  font-size: 13.5px;
+  font-weight: 700;
+}
+.board-jobs__missing:focus { outline: none; }
+.board-jobs__missing:focus-visible { outline: 3px solid var(--ink); outline-offset: 2px; }
+
 /* v4 attention bands, v6 cockpit: priority first. Band headers are
    STICKY separators with counts; each band carries ONE accent (the
    label pill only — rows stay calm until they fail). Cockpit rework: a

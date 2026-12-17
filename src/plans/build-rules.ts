@@ -109,7 +109,7 @@ export interface BuildViewFacts {
   readonly heists: readonly {
     readonly key: string;
     readonly handover: string;
-    readonly entry: { readonly job: string | null; readonly version?: number } | null;
+    readonly entry: { readonly job: string | null } | null;
     readonly moves: readonly string[];
   }[];
   readonly dropped: readonly { readonly key: string; readonly title: string; readonly started: boolean; readonly moves?: readonly string[] }[];
@@ -130,13 +130,13 @@ export function knownHandover(value: string): value is BuildHandover {
  */
 export function buildFactsOf(build: BuildPlan, view: BuildViewFacts | null, live: boolean): BuildFacts {
   if (view === null) return { build, standing: new Map(), dropped: [], held: new Map() };
-  const builtAs = (key: string, version: number | undefined): number | null =>
-    version ?? [...view.approvals].reverse().find((approval) => approval.selected.includes(key) || approval.moved.includes(key))?.revision ?? null;
+  const builtAs = (key: string): number | null =>
+    [...view.approvals].reverse().find((approval) => approval.selected.includes(key) || approval.moved.includes(key))?.revision ?? null;
   const standing = new Map<string, HeistStanding>(view.heists.map((heist) => [heist.key, {
     handover: knownHandover(heist.handover) ? heist.handover : 'started',
     merged: heist.entry?.job === 'merged',
     moves: heist.moves,
-    builtAs: builtAs(heist.key, heist.entry?.version),
+    builtAs: builtAs(heist.key),
   }]));
   return {
     build,
@@ -426,15 +426,16 @@ export function approvalEffect(facts: BuildFacts, ticked: ReadonlySet<string>, c
   return effect(moved, null);
 }
 
-/** Whether the owner has something to approve: a heist they can tick, the
- * copy to put in, or a dropped heist to cancel; with a repository and an
- * agreed Blueprint. FOR YOU offers the build plan only then. */
-export function canApprove(facts: BuildFacts, options: { readonly agreed: boolean; readonly repo: boolean; readonly copyOpen: boolean }): boolean {
+/** Whether the owner has something to approve of the newest version as the
+ * page opens it: a heist the page opens ticked (`firstTicks`: never handed
+ * over, changed since, or moved by a dropped heist), or a dropped heist to
+ * cancel; with a repository and an agreed Blueprint. A heist that stopped
+ * has its own row and asks for no approval; the Blueprint's copy alone is
+ * offered quietly and calls no one. The page, "Where this stands" and FOR
+ * YOU all read this one answer (`BuildSummary.approvable`). */
+export function canApprove(facts: BuildFacts, options: { readonly agreed: boolean; readonly repo: boolean }): boolean {
   if (!options.agreed || !options.repo) return false;
-  const blocked = blockedTicks(facts);
-  return facts.build.heists.some((heist) => tickKind(facts, heist.key) !== null && !blocked.has(heist.key))
-    || options.copyOpen
-    || facts.dropped.some((heist) => !heist.started);
+  return firstTicks(facts).size > 0 || facts.dropped.some((heist) => !heist.started);
 }
 
 // ---------------------------------------------------------------------
@@ -487,6 +488,7 @@ export const BUILD_REFUSAL_WORDS = {
   plannerWorking: (planName: string): string => `Margo is working on ${planName} right now. Approve once she has finished, so the plan you approve is the one you read.`,
   noRepository: (planName: string): string => `${planName} has no repository yet, so its build can't start.`,
   notManaged: (planName: string, repo: string): string => `${planName}'s repository, ${repo}, is not one GC manages now, so its build can't start.`,
+  repositoryChanged: (planName: string): string => `GC's settings for ${planName}'s repository changed a moment ago: approve again.`,
   noBlueprint: (planName: string): string => `${planName} has no Blueprint yet, so there is no build plan to approve.`,
   noVersion: (planName: string, revision: number, latest: number): string => `${planName} has no version ${revision}: its newest is version ${latest}`,
   stale: (revision: number, latest: number, changes: string): string => `Margo wrote version ${latest} after version ${revision}, the one you read: ${changes}. Read version ${latest}, then approve it.`,

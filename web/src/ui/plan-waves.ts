@@ -43,7 +43,7 @@ import {
   ACCOUNT_NOTE,
   UNKNOWN_WORDS,
   WAVES_TOGETHER_NOTE,
-  approveSentence,
+  approveSentenceParts,
   approveWait,
   approvedBeforeWords,
   approvedStill,
@@ -206,6 +206,10 @@ class WavesView implements BlueprintPartHandle {
    * the page could not scroll up by as much: what the pointer or finger is
    * on stays where it was. */
   private gap = 0;
+  /** Room kept under the large view's box where something above the waves
+   * grew and the view had nothing to scroll: it can scroll down by as much,
+   * so what the pointer is on stays where it was. */
+  private tail = 0;
   /** Where the pointer or finger last was, in the window; null once a
    * mouse left the view (a finger leaves after every tap, so a finger's
    * place stays). */
@@ -409,13 +413,16 @@ class WavesView implements BlueprintPartHandle {
   }
 
   /** Puts what the owner's hand or eyes were on back where it was, by
-   * scrolling; where the page can't scroll up far enough (something above
-   * went at the top of the page), the gap over the waves takes the rest. */
+   * scrolling; where the scroller can't follow, the room over the waves or
+   * under the large view holds the place open. */
   private keepAnchor(anchor: { readonly key: string; readonly top: number } | null): void {
     const gapNode = this.root.querySelector<HTMLElement>('.plan-waves__approved-gap');
+    const boxNode = this.layer?.querySelector<HTMLElement>('.plan-waves-layer__box') ?? null;
     if (anchor === null) {
       this.gap = 0;
+      this.tail = 0;
       if (gapNode !== null) gapNode.style.height = '0px';
+      if (boxNode !== null) boxNode.style.marginBottom = '0px';
       return;
     }
     const node = this.root.querySelector<HTMLElement>(`[data-anchor="${CSS.escape(anchor.key)}"]`);
@@ -425,14 +432,44 @@ class WavesView implements BlueprintPartHandle {
     const scroller = this.layer ?? scrollerOf(this.root);
     const before = scroller.scrollTop;
     scroller.scrollTop = before + moved;
-    const rest = moved - (scroller.scrollTop - before);
-    // Moved up by more than the page could follow: hold the place open.
+    let rest = moved - (scroller.scrollTop - before);
+    // Moved up by more than the scroller could follow: hold the place open
+    // over the waves.
     if (rest < -0.5 && gapNode !== null && gapNode.compareDocumentPosition(node) & Node.DOCUMENT_POSITION_FOLLOWING) {
       this.gap = Math.max(0, this.gap - rest);
       gapNode.style.height = `${this.gap}px`;
-    } else if (rest > 0.5 && this.gap > 0 && gapNode !== null) {
-      this.gap = Math.max(0, this.gap - rest);
+      return;
+    }
+    if (rest <= 0.5) return;
+    // Content above grew and the scroller could not go down enough: take
+    // back a gap held over the waves first.
+    if (this.gap > 0 && gapNode !== null) {
+      const take = Math.min(this.gap, rest);
+      this.gap -= take;
       gapNode.style.height = `${this.gap}px`;
+      rest -= take;
+      if (rest <= 0.5) return;
+    }
+    // The large view had nothing under it to scroll into: hold that room
+    // open below, then scroll down the rest of the way.
+    if (this.layer !== null && boxNode !== null) {
+      this.tail += rest;
+      boxNode.style.marginBottom = `${this.tail}px`;
+      const layer = this.layer;
+      let tries = 0;
+      const scroll = (): void => {
+        if (this.layer !== layer) return;
+        const room = layer.scrollHeight - layer.clientHeight;
+        if (room <= 0 && tries < 5 && typeof requestAnimationFrame === 'function') {
+          tries += 1;
+          requestAnimationFrame(scroll);
+          return;
+        }
+        layer.scrollTop = Math.min(layer.scrollTop + rest, Math.max(0, room));
+      };
+      // The room under the box counts in the scroll range once laid out.
+      if (typeof requestAnimationFrame === 'function') requestAnimationFrame(scroll);
+      else scroll();
     }
   }
 
@@ -509,7 +546,9 @@ class WavesView implements BlueprintPartHandle {
     sentence.id = 'plan-waves-sentence';
     sentence.setAttribute('aria-live', 'polite');
     if (buildView.repo !== null && doc.shape === 'agreed' && f.effect.refusal === null) {
-      sentence.textContent = approveSentence({ build, effect: f.effect, repo: buildView.repo, mergedBy: buildView.mergedBy ?? 'owner', cancels: f.cancels });
+      for (const part of approveSentenceParts({ build, effect: f.effect, repo: buildView.repo, mergedBy: buildView.mergedBy ?? 'owner', cancels: f.cancels })) {
+        sentence.append(part.title ? el('b', 'plan-waves__name', part.text) : part.text);
+      }
     }
     // Held back, a heist says why on its card; approved before, it is said
     // with what this approval means for it.
@@ -840,8 +879,9 @@ class WavesView implements BlueprintPartHandle {
     const title = button('plan-waves__open', card.title, `card:${card.key}`);
     title.setAttribute('aria-expanded', String(open === card.key));
     title.setAttribute('aria-controls', PANEL_ID);
-    // What the heist is now is heard at its title, before what it builds.
-    title.setAttribute('aria-describedby', live ? `${rowId} ${describedBy}` : describedBy);
+    // What the heist is now is heard at its title, before what it builds;
+    // the tick itself is heard as a checkbox, once, on its own.
+    title.setAttribute('aria-describedby', live ? `${rowId}-say ${describedBy}` : describedBy);
     title.addEventListener('click', () => this.openPanel(card.key, true));
     const body = el('div', 'plan-waves__card-body');
     body.id = describedBy;
@@ -862,7 +902,8 @@ class WavesView implements BlueprintPartHandle {
     if (card.why !== null) body.append(el('p', 'plan-waves__after', card.why));
     // The page's own note; else what GC says of another approval of it
     // beside its work ("version 2's change follows once this is merged").
-    const note = !live ? null : unknown ? UNKNOWN_WORDS : this.handoverNote(card.key, handover, status, facts) ?? sentenceOf(status?.changed ?? null);
+    // An unknown handover is said once, on its row below.
+    const note = !live || unknown ? null : this.handoverNote(card.key, handover, status, facts) ?? sentenceOf(status?.changed ?? null);
     if (note !== null) body.append(el('p', 'plan-waves__handover', note));
     if (live && (handover === 'failed' || status?.state === 'failed')) {
       const links = this.stoppedLinks(card.title, status);
@@ -921,27 +962,33 @@ class WavesView implements BlueprintPartHandle {
     const unknown = facts.unknown.has(card.key);
     const kind = unknown ? null : tickKind(facts.rules, card.key);
     const shown = status !== undefined && status.state !== 'planned';
-    if (unknown) row.append(el('span', 'plan-waves__chip plan-waves__chip--quiet', UNKNOWN_WORDS));
-    else if (shown) row.append(this.statusChip(card, status));
-    else if (!(facts.ticking && kind !== null)) row.append(el('span', 'plan-waves__row-words', handover === 'new' ? 'Not approved yet' : 'Approved'));
-    if (facts.ticking && kind !== null) {
-      const why = facts.blocked.get(card.key);
-      if (why !== undefined) row.append(el('span', 'plan-waves__row-words', why));
-      else {
-        const words = TICK_WORDS[kind];
-        const label = el('label', 'plan-waves__tick');
-        const box = el('input', 'plan-waves__tick-box');
-        box.type = 'checkbox';
-        box.checked = facts.ticked.has(card.key);
-        box.dataset['focus'] = `tick:${card.key}`;
-        box.setAttribute('aria-label', words.aria(card.title));
-        box.disabled = this.approving;
-        box.addEventListener('change', () => this.setTick(card.key, box.checked));
-        label.append(box, el('span', '', words.label));
-        row.append(label);
-      }
+    // What the heist is now, described at the card's title: the tick is not
+    // part of it (heard once, as the checkbox it is).
+    const say = el('span', 'plan-waves__row-say');
+    say.id = `${id}-say`;
+    if (unknown) say.append(el('span', 'plan-waves__chip plan-waves__chip--quiet', UNKNOWN_WORDS));
+    else if (shown) say.append(this.statusChip(card, status));
+    else if (!(facts.ticking && kind !== null)) say.append(el('span', 'plan-waves__row-words', handover === 'new' ? 'Not approved yet' : 'Approved'));
+    const why = facts.ticking && kind !== null ? facts.blocked.get(card.key) : undefined;
+    if (why !== undefined) say.append(el('span', 'plan-waves__row-words', why));
+    if (say.childElementCount === 0) say.hidden = true;
+    row.append(say);
+    let tick = false;
+    if (facts.ticking && kind !== null && why === undefined) {
+      tick = true;
+      const words = TICK_WORDS[kind];
+      const label = el('label', 'plan-waves__tick');
+      const box = el('input', 'plan-waves__tick-box');
+      box.type = 'checkbox';
+      box.checked = facts.ticked.has(card.key);
+      box.dataset['focus'] = `tick:${card.key}`;
+      box.setAttribute('aria-label', words.aria(card.title));
+      box.disabled = this.approving;
+      box.addEventListener('change', () => this.setTick(card.key, box.checked));
+      label.append(box, el('span', '', words.label));
+      row.append(label);
     }
-    row.classList.toggle('is-both', row.childElementCount > 1);
+    row.classList.toggle('is-both', tick && say.hidden !== true);
     return row;
   }
 
@@ -1020,6 +1067,7 @@ class WavesView implements BlueprintPartHandle {
       this.closeLarge(true);
     });
     const box = el('div', 'plan-waves-layer__box');
+    if (this.tail > 0) box.style.marginBottom = `${this.tail}px`;
     layer.append(box);
     // The Blueprint keeps the waves' height while they are away, so nothing below them jumps.
     this.away.style.height = `${this.root.offsetHeight}px`;
@@ -1038,6 +1086,7 @@ class WavesView implements BlueprintPartHandle {
     const layer = this.layer;
     if (layer === null) return;
     this.layer = null;
+    this.tail = 0;
     this.mount.replaceChildren(this.root);
     if (typeof layer.close === 'function' && layer.open) layer.close();
     layer.remove();
@@ -1058,7 +1107,14 @@ class WavesView implements BlueprintPartHandle {
     const doc = this.doc();
     if (grid === null || svg === null || doc === null || !grid.isConnected) return;
     const more = this.root.querySelector<HTMLElement>('#plan-waves-more');
-    if (more !== null && this.frame !== null) more.hidden = !(this.frame.scrollWidth > this.frame.clientWidth + 1);
+    if (more !== null && this.frame !== null) {
+      // Only when a column is really out of sight, not a few pixels of padding.
+      const frame = this.frame.getBoundingClientRect();
+      more.hidden = ![...grid.querySelectorAll<HTMLElement>('.plan-waves__col')].some((col) => {
+        const box = col.getBoundingClientRect();
+        return box.right > frame.right + 1 || box.left < frame.left - 1;
+      });
+    }
     svg.replaceChildren();
     if (isPhone() || grid.offsetWidth === 0) {
       grid.style.removeProperty('--under');
@@ -1075,8 +1131,10 @@ class WavesView implements BlueprintPartHandle {
     const was = grid.style.getPropertyValue('--under');
     const now = under > 0 ? `${Math.ceil(under) + 12}px` : '0px';
     if (was !== now) grid.style.setProperty('--under', now);
-    svg.setAttribute('width', String(grid.scrollWidth));
-    svg.setAttribute('height', String(Math.max(grid.scrollHeight, cardsBottom + under + 12)));
+    // The grid's own size, never its scroll size: the drawing is inside it
+    // and must not grow it (a wider drawing would keep the frame scrolling).
+    svg.setAttribute('width', String(grid.clientWidth));
+    svg.setAttribute('height', String(grid.clientHeight));
     const defs = document.createElementNS(SVG, 'defs');
     const marker = document.createElementNS(SVG, 'marker');
     marker.id = 'plan-waves-arrow';
@@ -1152,15 +1210,17 @@ class WavesView implements BlueprintPartHandle {
     inner.append(head);
     const now = facts.status.get(key);
     const live = view.latest === undefined;
+    let shownState: string | null = null;
     if (now !== undefined && now.state !== 'planned' && live) {
       const look = statusLook(now);
+      shownState = look.words;
       inner.append(el('p', `plan-waves__chip plan-waves__chip--${look.tone} plan-waves__p-state`, look.words));
       // GC's words carry the reason ("Failed: …"): it is said once.
       if (now.reason !== null && !look.words.includes(now.reason)) inner.append(el('p', 'plan-flow__p-hint', now.reason));
     }
     const handover = handoverIn(facts.rules, key);
     const note = !live ? null : facts.unknown.has(key) ? UNKNOWN_WORDS : this.handoverNote(key, handover, now, facts) ?? sentenceOf(now?.changed ?? null);
-    if (note !== null && note !== now?.reason) inner.append(el('p', 'plan-flow__p-hint plan-waves__handover', note));
+    if (note !== null && note !== now?.reason && note !== shownState) inner.append(el('p', 'plan-flow__p-hint plan-waves__handover', note));
     if (live && (handover === 'failed' || now?.state === 'failed')) {
       const links = this.stoppedLinks(heist.title, now);
       if (links !== null) inner.append(links);

@@ -21,6 +21,7 @@ import {
   WavesError,
   approvableNow,
   approveSentence,
+  approveSentenceParts,
   approvedBeforeWords,
   approvedStill,
   approveWait,
@@ -118,12 +119,12 @@ function factsOf(standing: Readonly<Record<string, Stand>> = {}, held: ReadonlyM
 const ALL = ['shared-list', 'barcode-scanning', 'quick-add', 'live-updates', 'offline-ticks'];
 
 /** A build view as GC sends it, of the heists given; the rest new. */
-function viewOf(heists: Readonly<Record<string, { readonly handover: string; readonly job?: string | null; readonly version?: number; readonly moves?: readonly string[] }>>, extra: Partial<BuildViewFacts> = {}): BuildViewFacts {
+function viewOf(heists: Readonly<Record<string, { readonly handover: string; readonly job?: string | null; readonly moves?: readonly string[] }>>, extra: Partial<BuildViewFacts> = {}): BuildViewFacts {
   return {
     heists: Object.entries(heists).map(([key, value]) => ({
       key,
       handover: value.handover,
-      entry: value.handover === 'new' ? null : { job: value.job ?? null, ...(value.version === undefined ? {} : { version: value.version }) },
+      entry: value.handover === 'new' ? null : { job: value.job ?? null },
       moves: value.moves ?? [],
     })),
     dropped: [],
@@ -139,11 +140,11 @@ describe('GC\'s facts for the shared rules', () => {
 
   it('reads how each heist stands, whether its work is merged and which version it is built as', () => {
     const facts = buildFactsOf(plan, viewOf(
-      { 'shared-list': { handover: 'handed-over', job: 'merged', version: 1 }, 'live-updates': { handover: 'started' } },
+      { 'shared-list': { handover: 'handed-over', job: 'merged' }, 'live-updates': { handover: 'started' } },
       { approvals: [{ revision: 1, selected: ['live-updates'], moved: [] }, { revision: 2, selected: ['shared-list'], moved: [] }] },
     ), true);
-    expect(facts.standing.get('shared-list')).toEqual({ handover: 'handed-over', merged: true, moves: [], builtAs: 1 });
-    // No version on the entry: the newest approval that handed it over says it.
+    expect(facts.standing.get('shared-list')).toEqual({ handover: 'handed-over', merged: true, moves: [], builtAs: 2 });
+    // The newest approval that handed it over says the version it is built as.
     expect(facts.standing.get('live-updates')).toEqual({ handover: 'started', merged: false, moves: [], builtAs: 1 });
     expect(buildFactsOf(plan, null, true).standing.size).toBe(0);
   });
@@ -165,14 +166,18 @@ describe('GC\'s facts for the shared rules', () => {
 
   it('says whether there is something to approve, by the same rules as the route', () => {
     const doc = pantry();
-    const open = { repo: 'pantry', blueprintFile: { current: true } };
+    const open = { repo: 'pantry' };
     expect(approvableNow(doc, { ...viewOf({}), ...open })).toBe(true);
     expect(approvableNow({ ...doc, shape: 'drafting' }, { ...viewOf({}), ...open })).toBe(false);
     expect(approvableNow(doc, { ...viewOf({}), ...open, repo: null })).toBe(false);
     const done = viewOf(Object.fromEntries(ALL.map((key) => [key, { handover: 'handed-over' }])));
     expect(approvableNow(doc, { ...done, ...open })).toBe(false);
     // The copy alone is offered quietly: it calls no one.
-    expect(approvableNow(doc, { ...done, ...open, blueprintFile: { current: false } })).toBe(false);
+    expect(approvableNow(doc, { ...done, ...open })).toBe(false);
+    // A stopped heist has its own row and asks for no approval.
+    expect(approvableNow(doc, { ...viewOf(Object.fromEntries(ALL.map((key) => [key, { handover: key === 'barcode-scanning' ? 'failed' : 'handed-over' }]))), ...open })).toBe(false);
+    // The whole plan held: nothing opens ticked.
+    expect(approvableNow(doc, { ...viewOf({}, { limits: [{ kind: 'plan', heists: ALL }] }), ...open })).toBe(false);
     // A heist this version dropped, not started, is cancelled by an approval: that waits on the owner.
     expect(approvableNow(doc, { ...done, dropped: [{ key: 'sync', title: 'Sync', started: false }], ...open })).toBe(true);
     // GC said what this page doesn't know: nothing is offered.
@@ -338,6 +343,22 @@ describe('the sentence over Approve', () => {
     expect(what(merged, ['live-updates'])).toBe('GC hands Live updates to the minions now. It comes back as a pull request for you to merge.');
     expect(what(unmerged, ['live-updates', 'offline-ticks'])).toBe('GC hands Live updates and Offline ticks over: they go to the minions once what they wait for is merged. Each comes back as a pull request for you to merge.');
     expect(what(none, [])).toBe('');
+  });
+
+  it('sets each heist\'s title apart in the sentence, so a long one reads as one name', () => {
+    const long = 'Accounts with an emailed sign-in link and everything that goes with it';
+    const plan: BuildPlan = { heists: [
+      { key: 'a', title: long, goal: 'g', verify: 'v', covers: ['R1'], after: [], because: null },
+      { key: 'b', title: 'B', goal: 'g', verify: 'v', covers: ['R1'], after: [], because: null },
+      { key: 'c', title: 'C', goal: 'g', verify: 'v', covers: ['R1'], after: ['a'], because: null },
+      { key: 'd', title: 'D', goal: 'g', verify: 'v', covers: ['R1'], after: ['b'], because: null },
+    ] };
+    const facts: BuildFacts = { build: plan, standing: new Map(), dropped: [], held: new Map() };
+    const effect = approvalEffect(facts, new Set(['a', 'b', 'c', 'd']), false);
+    const parts = approveSentenceParts({ build: plan, effect, repo: 'pantry-pal', mergedBy: 'owner', cancels: ['the old one'] });
+    expect(parts.filter((part) => part.title).map((part) => part.text)).toEqual([long, 'B', 'C', 'D', 'the old one']);
+    expect(parts.map((part) => part.text).join('')).toBe(approveSentence({ build: plan, effect, repo: 'pantry-pal', mergedBy: 'owner', cancels: ['the old one'] }));
+    expect(parts.map((part) => part.text).join('')).toContain(`GC hands ${long} and B to the minions now.`);
   });
 
   it('says GC merges each once Perkins has passed it, where the repository merges by itself', () => {

@@ -384,6 +384,10 @@
 }
 
 .plan-q--waiting { border-left: 8px solid var(--band-needs-you); }
+/* A build row's colour: ready for the owner (to approve, or to merge) in
+   the card's green; coral only for what stopped or is held. */
+.plan-q--ready { border-left: 8px solid var(--done); }
+.plan-q--stopped { border-left: 8px solid var(--band-needs-you); }
 .plan-q--left { border-style: dashed; }
 
 .plan-q__head {
@@ -433,6 +437,9 @@ body.plan-deck-open { overflow: hidden; }
 
 @media (max-width: 640px) {
   .plan-main { padding: 12px 10px 40px; }
+  /* Each control in Waiting on you is a thumb's target, a link too. */
+  .plan-q__go { display: inline-flex; align-items: center; min-height: 44px; }
+  .plan-q__go.plan-flow__btn { min-height: 44px; }
   .plan-picker__select { flex: 1 1 auto; max-width: none; }
   .plan-pane { padding: 12px; }
   .plan-deck-layer { padding: 0; place-items: stretch; }

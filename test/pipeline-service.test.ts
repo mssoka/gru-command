@@ -285,6 +285,42 @@ describe('pipeline service — admission and ordering', () => {
     h.db.close();
   });
 
+  it('assesses entries as a pass leaves them, reading only what weighs on them: their prerequisites by id, and the scope holders when one has a scope (#693)', async () => {
+    const h = boot();
+    // Earlier work nothing below reaches.
+    for (let index = 0; index < 50; index += 1) {
+      h.service.enqueue({ id: `old-${index}`, repoPath: '/tmp/demo', title: `Old ${index}`, briefing: 'Earlier work.', holdReason: 'replaced' });
+      h.service.cancel(`old-${index}`, 'replaced by newer work', { by: 'owner' });
+    }
+    h.service.enqueue({ id: 'holder', repoPath: '/tmp/demo', title: 'Holder', briefing: 'Holds the scope.', exclusiveScopes: ['repo:demo'] });
+    await h.service.whenIdle();
+    h.capacity = { capacity: 4, occupied: 4, queued: 0, available: 0 };
+    h.service.enqueue({ id: 'scoped', repoPath: '/tmp/demo', title: 'Scoped', briefing: 'Needs the scope.', exclusiveScopes: ['repo:demo'] });
+    h.service.enqueue({ id: 'first', repoPath: '/tmp/demo', title: 'First', briefing: 'Held.', holdReason: 'owner deciding' });
+    h.service.enqueue({ id: 'second', repoPath: '/tmp/demo', title: 'Second', briefing: 'After first.', prerequisites: [{ id: 'first', milestone: 'merged' }] });
+    h.service.enqueue({ id: 'free', repoPath: '/tmp/demo', title: 'Free', briefing: 'Nothing to wait on.' });
+    await h.service.whenIdle();
+    const ids = ['scoped', 'first', 'second', 'free', 'holder', 'old-0', 'nowhere'];
+    const asThePassLeft = new Map(ids.flatMap((id): [string, string][] => {
+      const entry = h.ledger.getPipelineEntry(id);
+      return entry === null ? [] : [[id, entry.state]];
+    }));
+    expect(asThePassLeft).toEqual(new Map([['scoped', 'waiting'], ['first', 'waiting'], ['second', 'waiting'], ['free', 'ready'], ['holder', 'admitted'], ['old-0', 'cancelled']]));
+    const lists = vi.spyOn(h.ledger, 'listPipelineEntries');
+    const reads = vi.spyOn(h.ledger, 'getPipelineEntry');
+    expect(h.service.assess(['second', 'free'])).toEqual(new Map([['second', 'waiting'], ['free', 'ready']]));
+    expect(lists).not.toHaveBeenCalled();
+    expect(reads.mock.calls.map(([id]) => id).sort()).toEqual(['first', 'free', 'second']);
+    expect(h.service.assess(['scoped'])).toEqual(new Map([['scoped', 'waiting']]));
+    expect(lists.mock.calls).toEqual([[{ states: ['admitting', 'admitted'] }]]);
+    expect(h.service.assess(ids)).toEqual(asThePassLeft);
+    // The holder's job ends: the scope is free.
+    h.ledger.setJobStatus('holder', 'working');
+    h.ledger.setJobStatus('holder', 'done');
+    expect(h.service.assess(['scoped'])).toEqual(new Map([['scoped', 'ready']]));
+    h.db.close();
+  });
+
   it('enqueues durably without a minion while capacity is full, then admits exactly once on release', async () => {
     const h = boot({ capacity: 4, occupied: 4, queued: 0, available: 0 });
     const receipt = h.service.enqueue({ id: 'pipe-a', repoPath: '/tmp/demo', title: 'Alpha', briefing: 'Do alpha' });

@@ -1331,12 +1331,23 @@ Then GC reads, renders and measures everything first: intake previews the
 version as a `plan` source and freezes its records of the approval, every
 briefing in them, and what the plan keeps of each heist. Then it writes
 it all in one ledger transaction, with no pipeline pass inside it
-(`PipelineService.atomically`): it checks again that no turn of Margo's
-runs, that the version is still the newest ("Margo wrote version 4 a
-moment ago: read it, then approve it.", `build_stale`) and that no note
-waits for her, and it checks the queue again (the same refusal as in 10,
-or "Quick add changed in the queue a moment ago: read
-the plan again, then approve.", `build_stale`), then records intake's
+(`PipelineService.atomically`). Between the preview, the records and the
+write GC lets the service do other work, so even the largest approval
+holds it still for about 90 ms at a time. The write checks again that no
+turn of Margo's runs, that the plan is not archived, that the version is
+still the newest ("Margo wrote version 4 a moment ago: read it, then
+approve it.", `build_stale`) and that no note waits for her. It works
+out the holds again from the cards as they are then, so an answer given
+during the press holds its heists in the same words as before it
+(`build_held`), and it checks that GC still manages the plan's repository
+where the preview read it ("GC's settings for Pantry Pal's repository
+changed a moment ago: approve again.", `build_no_repository`). It checks
+the queue again (the same refusal as in 10, or "Quick add changed in the
+queue a moment ago: read the plan again, then approve.", `build_stale`;
+an entry the new heists build on that was cancelled meanwhile counts as
+a change). What it reads follows the new entries' prerequisites, by id,
+not the size of the queue: 500 earlier approvals cost a press and its
+write what 5 do. Then it records intake's
 review and approval, queues the ticked and moving heists (with the copy
 when it is wanted and not current), cancels the not-started entries they
 replace and those of dropped heists, and records the approval as a
@@ -1351,8 +1362,8 @@ interrupted while handing the heists over, and nothing changed: approve
 again." (`build_interrupted`, 503). A preview that takes more than a
 minute is given up the same way: "GC took too long to read Pantry Pal's
 plan for the hand-over, and nothing changed: approve again." The same
-approval sent again then goes through once; nothing is left for GC to
-finish at its next start. Sending the same approval again after some of
+approval sent again then goes through once; nothing is left for GC to do
+later. Sending the same approval again after some of
 its heists failed hands those over again, says so ("Shared list goes
 again: the earlier hand-over failed or was cancelled."), and moves what
 waited on them. What happens to a heist after its minion has started stays

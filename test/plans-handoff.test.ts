@@ -71,6 +71,51 @@ function written(h: Fixture, planId: string): unknown {
 function planEvents(h: Fixture): number {
   return h.ledger.listEvents({ limit: 1000 }).filter((event) => event.kind === 'plan.build-approved').length;
 }
+/** The queue as `approvals` earlier approvals leave it: three heists each,
+ * one waiting on the next, replaced and cancelled since. */
+function history(h: Fixture, approvals: number): void {
+  for (let index = 0; index < approvals; index += 1) {
+    const ids = ['a', 'b', 'c'].map((part) => `old-${index}-${part}`);
+    ids.forEach((id, at) => {
+      h.ledger.enqueuePipelineEntry({ id, repoPath: h.repoPath, title: `Earlier heist ${id}`, briefing: 'Work an earlier approval queued.', prerequisites: at === 0 ? [] : [{ id: ids[at - 1]!, milestone: 'merged' }] });
+    });
+    for (const id of ids) h.ledger.cancelPipelineEntry({ id, reason: 'replaced by a newer approval' });
+  }
+}
+/** The rows SQLite hands the ledger while `counting` is on, and those of
+ * them read inside a ledger transaction of `atomically`. */
+function rowsRead(h: Fixture): { counting: boolean; total: number; inWrite: number } {
+  const count = { counting: false, total: 0, inWrite: 0 };
+  let writing = false;
+  const add = (rows: number): void => {
+    if (!count.counting) return;
+    count.total += rows;
+    if (writing) count.inWrite += rows;
+  };
+  const handle = h.db.handle;
+  const prepare = handle.prepare.bind(handle);
+  vi.spyOn(handle, 'prepare').mockImplementation((sql: string) => new Proxy(prepare(sql), {
+    get(target, property) {
+      const value: unknown = Reflect.get(target, property);
+      if (typeof value !== 'function') return value;
+      const call = (args: unknown[]): unknown => (value as (...given: unknown[]) => unknown).apply(target, args);
+      if (property === 'all') return (...args: unknown[]) => { const rows = call(args) as unknown[]; add(rows.length); return rows; };
+      if (property === 'get') return (...args: unknown[]) => { const row = call(args); add(row === undefined ? 0 : 1); return row; };
+      if (property === 'iterate') return function* iterate(...args: unknown[]) { for (const row of call(args) as Iterable<unknown>) { add(1); yield row; } };
+      return (value as (...given: unknown[]) => unknown).bind(target);
+    },
+  }));
+  const atomically = h.ledger.atomically.bind(h.ledger);
+  vi.spyOn(h.ledger, 'atomically').mockImplementation(<T>(write: () => T): T => {
+    writing = true;
+    try {
+      return atomically(write);
+    } finally {
+      writing = false;
+    }
+  });
+  return count;
+}
 
 describe('the owner approves the build, and intake and the pipeline take it', () => {
   it('queues every heist ticked and the Blueprint heist, each waiting for the heists it needs to be merged', async () => {
@@ -350,6 +395,15 @@ describe('the owner approves the build, and intake and the pipeline take it', ()
       return proposal;
     });
     expect(await h.approve(planId, ['quick-add'])).toMatchObject({ status: 409, body: { error: 'build_stale', detail: 'Margo wrote version 3 a moment ago: read it, then approve it.', revision: 3 } });
+    // Nor once the plan is archived meanwhile.
+    const other = h.agreedPlan();
+    vi.spyOn(h.intake, 'previewPlan').mockImplementationOnce(async (input) => {
+      const proposal = await preview(input);
+      h.ledger.archivePlan(other);
+      return proposal;
+    });
+    expect(await h.approve(other, ['shared-list'])).toMatchObject({ status: 409, body: { error: 'plan_archived' } });
+    expect(h.ledger.listPipelineEntries().filter((entry) => entry.title === 'Shared list')).toHaveLength(1);
     expect({ ...(written(h, planId) as object), events: null }).toEqual({ ...(before as object), events: null });
     writeVersion(h, planId, (doc) => ({ ...doc, build: heistsWith('quick-add', (heist) => ({ ...heist, goal: 'One scan adds it to the shared list.' })) }));
     // A preview that never answers is given up, and the next approval of
@@ -360,6 +414,74 @@ describe('the owner approves the build, and intake and the pipeline take it', ()
     });
     expect({ ...(written(h, planId) as object), events: null }).toEqual({ ...(before as object), events: null });
     expect((await h.approve(planId, ['quick-add'])).status).toBe(200);
+  });
+
+  it('refuses at the write an answer given during the press, as a press after it would, and a repository no longer as the preview read it (#721)', async () => {
+    const h = await fixture();
+    const preview = h.intake.previewPlan.bind(h.intake);
+    const prepare = h.approval.preparePlan.bind(h.approval);
+    // Answered again while intake reads the plan, or between its records and the write.
+    for (const window of ['preview', 'records'] as const) {
+      const planId = h.agreedPlan();
+      const before = written(h, planId);
+      const answer = (): void => { h.ledger.answerPlanQuestion(planId, 'sign-in', { answer: { kind: 'text', text: 'A code by text message' }, cardRevision: 1 }); };
+      if (window === 'preview') {
+        vi.spyOn(h.intake, 'previewPlan').mockImplementationOnce(async (input) => {
+          const proposal = await preview(input);
+          answer();
+          return proposal;
+        });
+      } else {
+        vi.spyOn(h.approval, 'preparePlan').mockImplementationOnce((...args) => {
+          const records = prepare(...args);
+          answer();
+          return records;
+        });
+      }
+      const during = await h.approve(planId, ALL);
+      expect(during, window).toMatchObject({ status: 409, body: { error: 'build_held', holds: [expect.objectContaining({ key: 'sign-in', reason: 'newer' })] } });
+      expect(during, window).toEqual(await h.approve(planId, ALL));
+      expect({ ...(written(h, planId) as object), events: null }, window).toEqual({ ...(before as object), events: null });
+    }
+    // GC manages the repository no more, or finds it elsewhere, once intake read it.
+    const planId = h.agreedPlan();
+    const before = written(h, planId);
+    const managed = h.repos.pathOf;
+    vi.spyOn(h.intake, 'previewPlan').mockImplementationOnce(async (input) => {
+      const proposal = await preview(input);
+      h.repos.pathOf = () => null;
+      return proposal;
+    });
+    expect(await h.approve(planId, ALL)).toMatchObject({ status: 409, body: { error: 'build_no_repository', detail: 'Pantry Pal\'s repository, pantry, is not one GC manages now, so its build can\'t start.' } });
+    h.repos.pathOf = managed;
+    vi.spyOn(h.intake, 'previewPlan').mockImplementationOnce(async (input) => {
+      const proposal = await preview(input);
+      h.repos.pathOf = (name) => join(h.root, 'moved', name);
+      return proposal;
+    });
+    expect(await h.approve(planId, ALL)).toMatchObject({ status: 409, body: { error: 'build_no_repository', detail: 'GC\'s settings for Pantry Pal\'s repository changed a moment ago: approve again.' } });
+    h.repos.pathOf = managed;
+    expect(written(h, planId)).toEqual(before);
+    expect((await h.approve(planId, ALL)).status).toBe(200);
+  });
+
+  it('refuses at the write heists that build on an entry cancelled during the press, which would leave them waiting for ever (#721)', async () => {
+    const h = await fixture();
+    const planId = h.agreedPlan();
+    expect((await h.approve(planId, ['shared-list', 'barcode-scanning'])).status).toBe(200);
+    const shared = entriesByHeist(h).get('shared-list')!;
+    const queued = h.ledger.listPipelineEntries().length;
+    const approvals = planEvents(h);
+    const preview = h.intake.previewPlan.bind(h.intake);
+    vi.spyOn(h.intake, 'previewPlan').mockImplementationOnce(async (input) => {
+      const proposal = await preview(input);
+      h.pipeline.cancel(shared.id, 'Cancelled on the board.', { by: 'owner' });
+      return proposal;
+    });
+    expect(await h.approve(planId, ['quick-add'])).toMatchObject({ status: 409, body: { error: 'build_stale', detail: 'Shared list changed in the queue a moment ago: read the plan again, then approve.', heists: ['shared-list'] } });
+    expect([h.ledger.listPipelineEntries().length, planEvents(h)]).toEqual([queued, approvals]);
+    // Read again, the plan asks for Shared list too.
+    expect(await h.approve(planId, ['quick-add'])).toMatchObject({ status: 409, body: { error: 'build_selection', heists: ['shared-list'] } });
   });
 
   it('refuses an approval while a note the owner sent waits for Margo, before the preview and again at the write; no note reaches a briefing, the copy or Perkins\'s spec (#721)', async () => {
@@ -398,6 +520,55 @@ describe('the owner approves the build, and intake and the pipeline take it', ()
       expect([entry.briefing, h.ledger.effectiveContract(`${entry.id}-job`)!.text].join('\n'), entry.title).not.toMatch(/Basket/u);
     }
     expect(h.ledger.listPipelineEntries().map((entry) => entry.title)).toContain(BLUEPRINT_FILE_TITLE);
+  });
+
+  it('reads as much in a press, and in its write, after 500 approvals as after 5: the queue they leave is not read again (#721)', async () => {
+    const cost = async (approvals: number): Promise<{ readonly press: number; readonly write: number }> => {
+      const h = await fixture();
+      history(h, approvals);
+      await h.pipeline.whenIdle();
+      const planId = h.agreedPlan();
+      const count = rowsRead(h);
+      // The pass the write asks for, which reads the whole queue, is not
+      // part of the press: it runs after it.
+      vi.spyOn(h.pipeline, 'schedule').mockImplementation(() => {});
+      count.counting = true;
+      expect((await h.approve(planId, ALL)).status).toBe(200);
+      count.counting = false;
+      expect(h.ledger.listPipelineEntries()).toHaveLength(approvals * 3 + 6);
+      return { press: count.total, write: count.inWrite };
+    };
+    const few = await cost(5);
+    expect(few.write).toBeGreaterThan(0);
+    expect(await cost(500)).toEqual(few);
+  });
+
+  it('lets the service do other work between the preview, the records and the write (#721)', async () => {
+    const h = await fixture();
+    const planId = h.agreedPlan();
+    const order: string[] = [];
+    // Work that comes in as each long step ends, as a request or a timer would.
+    const other = (): void => { setTimeout(() => { order.push('other work'); }, 0); };
+    const preview = h.intake.previewPlan.bind(h.intake);
+    vi.spyOn(h.intake, 'previewPlan').mockImplementationOnce(async (input) => {
+      const proposal = await preview(input);
+      other();
+      return proposal;
+    });
+    const prepare = h.approval.preparePlan.bind(h.approval);
+    vi.spyOn(h.approval, 'preparePlan').mockImplementationOnce((...args) => {
+      order.push('records');
+      const records = prepare(...args);
+      other();
+      return records;
+    });
+    const write = h.pipeline.atomically.bind(h.pipeline);
+    vi.spyOn(h.pipeline, 'atomically').mockImplementationOnce(((work: () => unknown) => {
+      order.push('write');
+      return write(work as never);
+    }) as never);
+    expect((await h.approve(planId, ALL)).status).toBe(200);
+    expect(order).toEqual(['other work', 'records', 'other work', 'write']);
   });
 
   it('lets no pass in between: with a minion free, the entry an approval replaces is cancelled, never started beside its replacement (#721)', async () => {
@@ -476,6 +647,17 @@ describe('the owner approves the build, and intake and the pipeline take it', ()
     // The started entry is still the one a follow-up changes, as intake froze it.
     expect(h.build.handedOverEntry(planId, 'shared-list', shared.id)).toMatchObject({ entry: { id: shared.id, briefing: shared.briefing }, row: { state: 'admitted' } });
     expect([h.build.handedOverEntry(planId, 'barcode-scanning', shared.id), h.build.handedOverEntry(planId, 'shared-list', 'intake-0')]).toEqual([null, null]);
+    // A hand-over the plan's record names under another heist's key is not
+    // that heist's: intake froze the entry for the copy.
+    const state = h.ledger.planBuildState(planId)!;
+    const copy = state.handOvers.find((item) => item.key === BLUEPRINT_FILE_HEIST)!;
+    const { approval } = state;
+    h.ledger.recordPlanBuildApproval({
+      approvalId: `v2-${'f'.repeat(16)}`, planId, revision: approval.revision, sha256: approval.sha256, selected: [], moved: [], cancelled: [],
+      blueprintFile: false, repo: approval.repo, after: approval.approvalId, handOvers: [...state.handOvers, { ...copy, key: 'shared-list' }],
+    });
+    expect(h.build.handedOverEntry(planId, BLUEPRINT_FILE_HEIST, copy.entryId)).toMatchObject({ entry: { id: copy.entryId } });
+    expect(h.build.handedOverEntry(planId, 'shared-list', copy.entryId)).toBeNull();
   });
 });
 
@@ -655,6 +837,33 @@ describe('the size of a plan heist\'s briefing', () => {
     const one = JSON.parse(entries.find((entry) => (JSON.parse(entry.briefing) as { heist: Heist }).heist.id === 'heist-30')!.briefing) as { plan: { requirements: unknown[]; architecture: string } };
     expect(one.plan.requirements).toHaveLength(12);
     expect(one.plan.architecture).toHaveLength(BLUEPRINT_SECTION_MAX_CHARS);
+  });
+
+  it('measures the approval of the heists that fit with one over its own limit standing in for it, so the heists after it are measured too (#721)', async () => {
+    const h = await fixture();
+    // Shared list builds eleven more requirements, and 26 more steps build
+    // them, in words of three bytes a letter: they reach its briefing only,
+    // and take it over its own limit. How reaches every briefing.
+    const extra = Array.from({ length: 11 }, (_, index) => ({ id: `R${index + 5}`, text: '棚'.repeat(500) }));
+    const more = Array.from({ length: 26 }, (_, index) => ({
+      id: `more-${index + 1}`, icon: 'list', lane: 'app', kind: 'step', title: `More ${index + 1}`, sub: '棚'.repeat(60), what: '棚'.repeat(600),
+      next: index === 25 ? 'server' : `more-${index + 2}`, requirements: [extra[index % extra.length]!.id],
+    }));
+    const doc = pantryPalAgreedDocument() as { sections: Record<string, unknown>; requirements: readonly unknown[]; flow: { steps: readonly Record<string, unknown>[] }; build: { heists: readonly Record<string, unknown>[] } };
+    const planId = h.agreedPlan(REPO, {
+      ...doc,
+      sections: { ...doc.sections, how: '計'.repeat(BLUEPRINT_SECTION_MAX_CHARS) },
+      requirements: [...doc.requirements, ...extra],
+      flow: { ...doc.flow, steps: doc.flow.steps.flatMap((step) => (step['id'] === 'save' ? [{ ...step, next: 'more-1' }, ...more] : [step])) },
+      build: { ...doc.build, heists: doc.build.heists.map((heist) => (heist['key'] === 'shared-list' ? { ...heist, goal: '棚'.repeat(1_000), verify: '棚'.repeat(1_000), covers: [...(heist['covers'] as string[]), ...extra.map((requirement) => requirement.id)] } : heist)) },
+    });
+    // Quick add and Live updates wait on it and fit: the approval of all
+    // that fits is measured with Shared list standing in, and it fits too.
+    expect((await h.buildView(planId)).limits).toEqual([
+      { kind: 'heist', heists: ['shared-list'], words: '“Shared list” carries too much of the plan for one minion: split it into smaller heists, or shorten what it builds on.' },
+    ]);
+    expect(await h.approve(planId, ['shared-list', 'barcode-scanning'])).toMatchObject({ status: 409, body: { error: 'build_held', limits: [expect.objectContaining({ kind: 'heist', heists: ['shared-list'] })] } });
+    expect((await h.approve(planId, ['barcode-scanning'])).status).toBe(200);
   });
 
   it('measures an approval as intake does: a byte under its limit goes through, a byte over is refused, and the view says so before the press (#721)', async () => {

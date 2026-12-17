@@ -6791,4 +6791,18 @@ describe('#693: the Plan page links a heist to its job here', () => {
       history.replaceState(null, '', '/');
     }
   });
+
+  it('says in words when the address names a job the board does not hold, with the focus on the words', () => {
+    history.replaceState(null, '', '/?job=gone-heist');
+    try {
+      const view = new BoardView(() => {});
+      view.render(snapshot({ jobs: [baseJob({ id: 'other', title: 'Other' })] }));
+      const notice = document.getElementById('board-job-missing');
+      expect(notice?.textContent).toBe('That heist is no longer on the board.');
+      expect(notice?.getAttribute('role')).toBe('status');
+      expect(document.activeElement).toBe(notice);
+    } finally {
+      history.replaceState(null, '', '/');
+    }
+  });
 });
