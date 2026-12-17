@@ -421,9 +421,9 @@ modify implementation code; every gate decision is the host's. The fallback
 never records a Perkins verdict and never moves merge authority: only
 required final CI plus an exact-head Perkins READY can authorize a final
 PR merge, and the owner performs every final PR merge, everywhere — this
-repository included — except a low-risk pull request (documentation or
-tests only), and in a repository the owner set to `"reviewed"` one Perkins
-passed, that GC's service merges by itself, in code
+repository included — except a low-risk pull request (documentation, tests
+or text people read that Perkins confirmed), and in a repository the owner
+set to `"reviewed"` one Perkins passed, that GC's service merges by itself, in code
 ([CONFIG.md](./CONFIG.md), "Automatic merging" and "Merging code Perkins
 passed"); no agent merges. A failed pre-flight is never a silent downgrade — the failed
 legs, their remediations, and both recovery options (restore the exact retained
@@ -1138,10 +1138,11 @@ the judgment; the dispatch surface is the mechanical hand.
   opens no second turn for it; a hold recorded through
   `POST /api/decisions` (issue #218) with a matching basis defers the
   wake to the hold's recheck instead.
-  **Automatic merging (#702).** After a lane's signals, the same pass
+  **Automatic merging (#702, wording #711).** After a lane's signals, the same pass
   considers its open pull request once Perkins is READY on the exact head:
-  a pull request that only changes documentation or tests, on
-  every condition [CONFIG.md](./CONFIG.md) ("Automatic merging") names, is
+  a pull request that only changes documentation, tests or wording (text
+  people read, confirmed by Perkins in its verdict), on every condition
+  [CONFIG.md](./CONFIG.md) ("Automatic merging") names, is
   merged by the service with a merge commit naming that head
   (`PUT …/pulls/{n}/merge`, `sha` = the head), at most one per repository
   per pass, inside the same call budget. Each head is decided once and

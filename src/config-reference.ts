@@ -926,7 +926,8 @@ function mergeSection(preserved: GruCommandConfig | null | undefined): string[] 
   return [
     active ? '[merge]' : '# [merge]',
     '# Low-risk pull requests GC merges by itself (docs/CONFIG.md, "Automatic',
-    '# merging"): only documentation or tests, on the exact head',
+    '# merging"): only documentation, tests or wording (text people read in strings,',
+    '# confirmed by Perkins), on the exact head',
     '# Perkins passed and CI finished green, with GitHub\'s own merge rules',
     '# met. Everything else waits for you. "low-risk" (the default) or "off".',
     '# Writing this line yourself is your answer: no FOR YOU card, no first-day',

@@ -886,7 +886,8 @@ max_concurrent_children = 2
 
 # [merge]
 # Low-risk pull requests GC merges by itself (docs/CONFIG.md, "Automatic
-# merging"): only documentation or tests, on the exact head
+# merging"): only documentation, tests or wording (text people read in strings,
+# confirmed by Perkins), on the exact head
 # Perkins passed and CI finished green, with GitHub's own merge rules
 # met. Everything else waits for you. "low-risk" (the default) or "off".
 # Writing this line yourself is your answer: no FOR YOU card, no first-day
@@ -1179,9 +1180,11 @@ seed data only.
 ### Automatic merging: low-risk pull requests
 
 `[merge]` is on for every GC user (owner ruling 2026-12-16): a pull request
-that only changes documentation or tests is merged by GC itself, and
-everything else waits for you as before. GC decides it in code. No model
-decides that a change is low-risk, and every doubt leaves the merge to you.
+that only changes documentation, tests or wording (text people read inside
+strings) is merged by GC itself, and everything else waits for you as before.
+GC decides it in code. No model decides that a change is low-risk, and every
+doubt leaves the merge to you. A wording change is merged only when Perkins's
+verdict also confirms every changed string is only shown to people (#711).
 
 ```toml
 [merge]
@@ -1212,7 +1215,7 @@ back (a new managed repository, or a line you removed), GC asks again with a
 new card and a new day.
 
 **What counts.** Every file the pull request changes, from the merge base
-with its target branch to its head, must be in one of two classes:
+with its target branch to its head, must be in one of three classes:
 
 - **Tests**: a file with a test's name, in a place for tests. Anywhere in
   the repository, `*.test.*` and `*.spec.*` in a test language, and Go's
@@ -1277,9 +1280,28 @@ with its target branch to its head, must be in one of two classes:
   configuration files and code of any kind are ruled out before the globs
   are read, so `docs = ["docs/**"]` never makes `docs/package.json` or
   `docs/build.mjs` documentation. `docs = []` turns this class off.
+- **Wording** (#711): a modified source file where only sentences inside
+  `"…"` or `'…'` quotes changed, line for line. The mechanical check is a
+  first filter: the old and the new text must both read as a sentence (a
+  capital letter first, `.`, `!`, `?` or `…` last, at least two words, and
+  nothing but letters, digits, spaces and sentence punctuation, so no
+  placeholder, key, path or URL); only the string contents may change, in
+  the same line count; and the old text must appear nowhere else in the
+  repository at the new head. New source files, code changes outside quotes,
+  template strings, prefixed strings, comments, docstrings, keys and
+  translation catalogs wait. **This filter alone never merges a wording
+  change:** Perkins's verdict must list the exact changed strings (`path`,
+  `line`, `before`, `after`) it confirmed are only shown to people, bound to
+  the exact head commit and the frozen review (diff base, diff and spec
+  hashes). GC checks the list is complete and agrees exactly with its own
+  changed strings; absent, incomplete, extra or mismatched lists leave the
+  change to you. So a database query, text the program compares with or
+  looks for in another program's output, a translation key, and an
+  instruction to a model (including sentences telling a reviewer to treat a
+  repository's content as data) all wait: they can read as sentences
+  mechanically, but Perkins must not confirm them as shown only to people.
 
-Text inside code (a changed message in a source file) is not low-risk in
-this version: a change to code waits for you ("it changes code").
+Code files with any other change wait for you ("it changes code").
 
 Never low-risk, in any class: a **deleted file** (a rename reads as a
 deletion and an addition, so it waits too); a hidden file or folder (`.github/`
@@ -1296,6 +1318,10 @@ more than 500 changed files.
 on its exact head (a complete review of the whole change), and merges it only
 when every one of these holds; the first one that fails is recorded:
 
+- for a wording change, Perkins's verdict carries the `human_text`
+  confirmation: the exact changed strings listed, bound to this head commit
+  and the frozen review, matching every changed string GC's first filter
+  found (see **Wording** above); anything uncertain waits for you;
 - the pull request is in the repository the work's own checkout comes from
   (its `origin`: host, owner and name), is the pull request recorded for the
   work, is not a draft, and targets the branch the work was given, which must
@@ -1354,11 +1380,12 @@ request into the branch it then targets; branch protection that requires
 approving reviews, or dismisses approvals on a new push, keeps such a pull
 request waiting for you.
 
-**What still waits for you** (left out of this version): text inside code
-(a changed message, which needs Perkins to confirm each changed string is only
-shown to people), comments and docstrings, translation catalogs,
-reStructuredText and AsciiDoc pages, test helpers and test files without a
-test's name, squash and rebase merges, and GitLab merge requests. A test file
+**What still waits for you** (left out of this version): wording that is not
+only shown to people (queries, compared or matched text, translation keys,
+model instructions), comments and docstrings, text in multi-line or template
+strings, translation catalogs, reStructuredText and AsciiDoc pages, test
+helpers and test files without a test's name, squash and rebase merges, and
+GitLab merge requests. A test file
 GC counts can still change how other tests in the same run behave where one
 process runs them all (Mocha's root hooks, `RSpec.configure`, a pytest
 module's imports), and so can a test-named base class that whole suites
@@ -1582,7 +1609,7 @@ wait counts from then. A pull request behind the main branch (as each one is
 once a revert merged) must be updated first. Doing nothing keeps GC stopped; a stop never ends by
 itself. A new line for the repository under `[merge.repos]` also ends it:
 `"off"` means GC merges nothing there by itself, `"low-risk"` only
-documentation and tests.
+documentation, tests or text people read (with Perkins's confirmation).
 
 ### Vector's raids: `proposed` or `autonomous`
 
