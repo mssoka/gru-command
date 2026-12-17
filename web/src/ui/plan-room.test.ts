@@ -9,6 +9,8 @@ import {
   type PlanMessageJson,
   type PlanHelperRunJson,
   type PlanNoteJson,
+  type PlanResearchRunJson,
+  type ResearchAboutJson,
   type PlanNoteOnJson,
   type PlanQuestionJson,
   type PlanStreamEventJson,
@@ -140,9 +142,9 @@ function harness(options: { path?: string | null; mountDeck?: PlanDeckMount; sto
       ],
       marks: [],
       notes: [],
-      unreadableNotes: 0, helpers: [], unreadableHelpers: 0,
+      unreadableNotes: 0, helpers: [], unreadableHelpers: 0, research: [], unreadableResearch: 0, researchSearch: true,
     }],
-    [OTHER, { plan: summary(OTHER, 'Invoice export'), blueprint: null, questions: [], marks: [], notes: [], unreadableNotes: 0, helpers: [], unreadableHelpers: 0 }],
+    [OTHER, { plan: summary(OTHER, 'Invoice export'), blueprint: null, questions: [], marks: [], notes: [], unreadableNotes: 0, helpers: [], unreadableHelpers: 0, research: [], unreadableResearch: 0, researchSearch: true }],
   ]);
   const conversations = new Map<string, PlanMessageJson[]>([
     [PLAN, [msg(1, 'owner', 'A pantry app <b>for us</b>'), msg(2, 'planner', 'Got it. **Two** questions.'), msg(3, 'notice', 'Margo stopped before she finished.')]],
@@ -164,7 +166,7 @@ function harness(options: { path?: string | null; mountDeck?: PlanDeckMount; sto
     list: vi.fn(async () => [summary(PLAN, 'Pantry Pal', 2), summary(OTHER, 'Invoice export')]),
     create: vi.fn(async (input: { name: string; repo?: string | null }) => {
       const id = 'plan-0000000000c3';
-      views.set(id, { plan: { ...summary(id, input.name), repo: input.repo ?? null }, blueprint: null, questions: [], marks: [], notes: [], unreadableNotes: 0, helpers: [], unreadableHelpers: 0 });
+      views.set(id, { plan: { ...summary(id, input.name), repo: input.repo ?? null }, blueprint: null, questions: [], marks: [], notes: [], unreadableNotes: 0, helpers: [], unreadableHelpers: 0, research: [], unreadableResearch: 0, researchSearch: true });
       conversations.set(id, []);
       return views.get(id)!.plan;
     }),
@@ -211,7 +213,7 @@ function harness(options: { path?: string | null; mountDeck?: PlanDeckMount; sto
     // Notes record on the plan as the routes do; only sending starts a turn.
     addNote: vi.fn(async (planId: string, text: string, on: PlanNoteOnJson) => {
       const view = views.get(planId)!;
-      const note: PlanNoteJson = { id: `N${view.notes.length + 1}`, from: 'owner', finding: null, text, on, status: 'draft', addedAt: 't', sent: null, closing: null, earlier: [] };
+      const note: PlanNoteJson = { id: `N${view.notes.length + 1}`, from: 'owner', finding: null, research: null, text, on, status: 'draft', addedAt: 't', sent: null, closing: null, earlier: [] };
       views.set(planId, { ...view, notes: [...view.notes, note] });
       return note;
     }),
@@ -228,6 +230,38 @@ function harness(options: { path?: string | null; mountDeck?: PlanDeckMount; sto
       const view = views.get(planId)!;
       views.set(planId, { ...view, notes: view.notes.map((note) => (note.id === id && note.closing !== null ? { ...note, status: 'draft', closing: null, sent: null, earlier: [note.closing] } : note)) });
       return views.get(planId)!.notes.find((note) => note.id === id)!;
+    }),
+    research: vi.fn(async (planId: string, question: string, about: ResearchAboutJson): Promise<PlanResearchRunJson> => {
+      const view = views.get(planId)!;
+      const run: PlanResearchRunJson = {
+        id: `Q${view.research.length + 1}`, revision: view.blueprint?.revision ?? 1, startedAt: 't', question, about,
+        search: view.researchSearch, state: 'waiting', detail: null, endedAt: null, pages: [], queries: [], result: null, sorted: null, running: true,
+      };
+      views.set(planId, { ...view, research: [...view.research, run] });
+      return run;
+    }),
+    stopResearch: vi.fn(async (planId: string, runId: string): Promise<PlanResearchRunJson> => {
+      const view = views.get(planId)!;
+      views.set(planId, { ...view, research: view.research.map((run) => (run.id === runId ? { ...run, state: 'stopped' as const, detail: null, endedAt: 't', running: false } : run)) });
+      return views.get(planId)!.research.find((run) => run.id === runId)!;
+    }),
+    sortResearch: vi.fn(async (planId: string, runId: string, how: 'note' | 'dropped') => {
+      const view = views.get(planId)!;
+      let note: PlanNoteJson | null = null;
+      const updated = view.research.map((run) => {
+        if (run.id !== runId) return run;
+        return { ...run, sorted: { how, note: how === 'note' ? `N${view.notes.length + 1}` : null, at: 't' } };
+      });
+      const run = updated.find((candidate) => candidate.id === runId)!;
+      if (how === 'note') {
+        note = {
+          id: `N${view.notes.length + 1}`, from: 'research', finding: null, research: { run: runId }, text: run.result?.answer ?? '',
+          on: { part: 'card', key: 'data-storage', quote: 'Question data-storage?', occurrence: null, revision: view.blueprint?.revision ?? 1 },
+          status: 'draft', addedAt: 't', sent: null, closing: null, earlier: [],
+        };
+        views.set(planId, { ...view, research: updated, notes: [...view.notes, note] });
+      } else views.set(planId, { ...view, research: updated });
+      return { run, note };
     }),
     sendNotes: vi.fn(async (planId: string) => {
       const view = views.get(planId)!;
@@ -1080,7 +1114,7 @@ describe('the page follows the plan shown, and only it', () => {
         }
         if (path.endsWith('/messages')) return json({ messages: [], turn: { state: 'idle', partial: '' }, owed: 0 });
         if (path === '/api/plans') return json({ plans: [summary(PLAN, 'Pantry Pal')] });
-        return json({ plan: summary(PLAN, 'Pantry Pal'), blueprint: null, questions: [], marks: [], notes: [], unreadableNotes: 0, helpers: [], unreadableHelpers: 0 });
+        return json({ plan: summary(PLAN, 'Pantry Pal'), blueprint: null, questions: [], marks: [], notes: [], unreadableNotes: 0, helpers: [], unreadableHelpers: 0, research: [], unreadableResearch: 0, researchSearch: true });
       }) as typeof fetch;
       const root = document.createElement('div');
       const pickerRoot = document.createElement('div');
@@ -1329,7 +1363,7 @@ describe('the deck on the Plan room page', () => {
     };
     const h = harness({ blueprintParts: { sections } });
     const note = (id: string, status: 'draft' | 'sent'): PlanNoteJson => ({
-      id, from: 'owner', finding: null, text: 'Make it two lists.', on: { part: 'section', key: 'what', quote: null, occurrence: null, revision: 3 }, status, addedAt: 't',
+      id, from: 'owner', finding: null, research: null, text: 'Make it two lists.', on: { part: 'section', key: 'what', quote: null, occurrence: null, revision: 3 }, status, addedAt: 't',
       sent: status === 'sent' ? { at: 't', messageId: 1, revision: 3 } : null, closing: null, earlier: [],
     });
     const notes = async (planId: string, list: readonly PlanNoteJson[], status: 'planning' | 'archived' = 'planning'): Promise<void> => {
@@ -1925,6 +1959,29 @@ describe('Plan room helpers', () => {
     expect(planIdFromPath('/plan/%E0%A4%A')).toBeNull();
     expect(planPath('plan a/b')).toBe('/plan/plan%20a%2Fb');
     expect(planIdFromPath(planPath('plan a/b'))).toBe('plan a/b');
+  });
+
+  it('opens Research from a waiting card in the deck, shows the exact words and hints, and starts it with only the question', async () => {
+    const h = harness({ mountDeck: mountPlanDeck });
+    await h.view.start();
+    h.$<HTMLButtonElement>('#plan-deck-open').click();
+    const layer = h.$('#plan-deck-layer');
+    const research = [...layer.querySelectorAll<HTMLButtonElement>('button')].find((button) => button.textContent === 'Research this');
+    expect(research).toBeDefined();
+    research!.click();
+    await h.settle();
+    expect(layer.hidden).toBe(true);
+    expect(h.$('.plan-research__ask')).not.toBeNull();
+    const input = h.$<HTMLInputElement>('.plan-research__input');
+    expect(input.value).toBe('Question data-storage?');
+    input.value = 'What does Pantry Pal cost for priya@example.com?';
+    input.dispatchEvent(new Event('input'));
+    expect(h.text('.plan-research__hints')).toContain('Pantry Pal');
+    expect(h.text('.plan-research__hints')).toContain('priya@example.com');
+    [...h.root.querySelectorAll<HTMLButtonElement>('button')].find((button) => button.textContent === 'Start')!.click();
+    await h.settle();
+    expect(h.client.research).toHaveBeenCalledWith(PLAN, 'What does Pantry Pal cost for priya@example.com?', { kind: 'card', key: 'data-storage', question: 'Question data-storage?' });
+    expect(h.text('.plan-research__chip')).toBe('Research waits for its turn behind Perkins\'s reviews');
   });
 
   it('orders the waiting cards: unparked as asked, then parked, the longest parked first', () => {

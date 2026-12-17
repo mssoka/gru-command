@@ -516,7 +516,7 @@ export class NotesTray {
     const onCard = note.on.part === 'card';
     head.append(el('span', CHIP_CLASS[chip.tone], chip.label), el('span', 'plan-note__place', notePlace(note.on.part, note.on.key)));
     // One of several: its words, or a heist's title, say which.
-    const one = isNoteItemPart(note.on.part) ? this.itemWords(note.on.part, note.on.key) ?? null : undefined;
+    const one = note.on.part !== 'card' && isNoteItemPart(note.on.part) ? this.itemWords(note.on.part, note.on.key) ?? null : undefined;
     if (onCard) head.append(el('q', 'plan-note__item', note.on.quote ?? note.on.key));
     else if (one !== undefined) head.append(one === null ? el('span', 'plan-note__whole', 'no longer in the latest version') : el('q', 'plan-note__item', one));
     if (onCard) {

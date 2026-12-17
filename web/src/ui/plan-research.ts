@@ -92,12 +92,6 @@ function button(className: string, label: string, focus: string): HTMLButtonElem
   return made;
 }
 
-function line(className: string, text: string): HTMLElement {
-  const made = el('p', className, text);
-  made.tabIndex = -1;
-  return made;
-}
-
 const LINES = ['plan-research__trouble', 'plan-research__end'] as const;
 const MOVING = ['plan-research__ask', 'plan-research__result', 'plan-research__trouble', 'plan-research__end', 'plan-research__unreadable'] as const;
 const IN_ITS_PLACE = ['plan-research__result', 'plan-research__ask', 'plan-research__trouble', 'plan-research__end'].map((name) => `.${name}`).join(', ');
@@ -240,7 +234,7 @@ export class ResearchPanel {
     for (const id of [...this.stopping]) if (!running.some((run) => run.id === id)) this.stopping.delete(id);
     this.controls.replaceChildren(...this.drawHead(view, running));
     this.listen(view);
-    if (this.leaving !== null || this.leavingCard !== null) {
+    if (this.leaving !== null) {
       if (active !== null && !focused?.startsWith('stop:') && focused !== null && !this.focusOn(focused)) this.lostFocus = true;
       return;
     }
@@ -296,11 +290,6 @@ export class ResearchPanel {
       if (same !== null) same.focus({ preventScroll: true });
       else this.focusInItsPlace();
     } else if (focused !== null && !this.focusOn(focused)) this.focusInItsPlace();
-  }
-
-  /** Kept so `draw` does not draw over a card on its way off. */
-  private get leavingCard(): HTMLElement | null {
-    return this.leaving;
   }
 
   private focusOn(focus: string): boolean {
@@ -511,9 +500,9 @@ export class ResearchPanel {
     return stage;
   }
 
-  private drawEnd(view: ResearchView, run: PlanResearchRun): HTMLElement {
-    const kept = run.sorted?.how === 'note' ? 1 : 0;
-    const dropped = run.sorted?.how === 'dropped' ? 1 : 0;
+  private drawEnd(view: ResearchView, _run: PlanResearchRun): HTMLElement {
+    const kept = view.research.filter((candidate) => candidate.sorted?.how === 'note').length;
+    const dropped = view.research.filter((candidate) => candidate.sorted?.how === 'dropped').length;
     const box = el('div', 'plan-research__end');
     box.tabIndex = -1;
     const words = [kept > 0 ? `${kept} ${WITH_YOUR_NOTES.toLowerCase()}` : null, dropped > 0 ? `${dropped} dropped` : null].filter((part): part is string => part !== null).join(' · ');

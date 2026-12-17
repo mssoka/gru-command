@@ -1,7 +1,7 @@
 import { createServer, type Server } from 'node:http';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { parseBlueprintDocument, type BlueprintCardRef, type BlueprintDocument } from '../../../src/plans/blueprint-doc.js';
-import { PlanStreamParser, type PlanHelperRunJson, type PlanStreamEventJson } from './plan-client.js';
+import { PlanStreamParser, type PlanHelperRunJson, type PlanNoteJson, type PlanResearchRunJson, type PlanStreamEventJson } from './plan-client.js';
 
 /**
  * The mock's scripted planner (web/mock/plans.ts, dev tooling) behaves like
@@ -17,6 +17,9 @@ process.env['GRU_MOCK_PLAN_DELTA_MS'] = '1';
 process.env['GRU_MOCK_CHALLENGE_MS'] = '20';
 process.env['GRU_MOCK_CHALLENGE_GAP_MS'] = '20';
 process.env['GRU_MOCK_CHALLENGE_STOP_MS'] = '20';
+process.env['GRU_MOCK_RESEARCH_MS'] = '20';
+process.env['GRU_MOCK_RESEARCH_GAP_MS'] = '10';
+process.env['GRU_MOCK_RESEARCH_STOP_MS'] = '20';
 const { handlePlanRequest, listPlanSummaries, pausePlanTurn, planControl, resetPlans } = await import('../../mock/plans.js');
 
 let server: Server;
@@ -364,6 +367,65 @@ describe('the mock planner (#693)', () => {
     }
     expect(refused).toEqual([]);
     expect(await refusal()).toEqual([409, `plan "${planId}" has 40 open notes, as many as a plan holds at once: there is room again once Margo closes some`]);
+  });
+
+  it('carries Research as GC does: the exact question, pages read, facts and sources, queries after, sorting into the tray, and Pi without search', async () => {
+    const planId = await startPlan();
+    await call('POST', `/api/plans/${planId}/messages`, { text: 'A household app that knows what is in the pantry.' });
+    await expect.poll(async () => (await call<Conversation>('GET', `/api/plans/${planId}/messages`)).turn.state, { timeout: 5_000 }).toBe('idle');
+    interface View { readonly research: readonly PlanResearchRunJson[]; readonly researchSearch: boolean; readonly questions: readonly { readonly key: string; readonly card: { readonly question: string } }[]; readonly notes: readonly PlanNoteJson[] }
+    const view = (): Promise<View> => call<View>('GET', `/api/plans/${planId}`);
+    const question = (await view()).questions.find((card) => card.key === 'data-storage')!.card.question;
+    expect((await view()).researchSearch).toBe(true);
+    await call('POST', '/__plan-research-hold');
+    const started = await call<{ run: PlanResearchRunJson }>('POST', `/api/plans/${planId}/research`, {
+      question: 'What do shared list apps cost?', about: { kind: 'card', key: 'data-storage', question },
+    });
+    expect(started.run).toMatchObject({ id: 'Q1', question: 'What do shared list apps cost?', about: { kind: 'card', key: 'data-storage', question }, search: true, state: 'waiting', running: true });
+    await expect.poll(async () => (await view()).research[0]?.state).toBe('reading');
+    await expect.poll(async () => (await view()).research[0]?.pages.length).toBe(2);
+    expect((await view()).research[0]?.result).toBeNull();
+    await call('POST', '/__plan-research-release');
+    await expect.poll(async () => (await view()).research[0]?.state, { timeout: 5_000 }).toBe('done');
+    const done = (await view()).research[0]!;
+    expect(done.result).toMatchObject({
+      found: 'enough',
+      facts: [
+        { quote: 'free for a household of two', source: { site: 'pantryapps.example', title: 'Shared list pricing' } },
+        { quote: 'syncs within a few seconds', source: { site: 'reviews.example', title: 'Best shared lists' } },
+      ],
+      options: [{ label: 'Keep one shared list, free' }, { label: 'Use a paid plan' }],
+    });
+    expect(done.queries).toEqual(['shared pantry list app pricing', 'shared list sync speed']);
+    const kept = await call<{ run: PlanResearchRunJson; note: PlanNoteJson }>('POST', `/api/plans/${planId}/research/Q1/sort`, { how: 'note' });
+    expect(kept.note).toMatchObject({ from: 'research', research: { run: 'Q1' }, on: { part: 'card', key: 'data-storage', quote: question }, text: done.result!.answer });
+    expect(kept.run.sorted).toMatchObject({ how: 'note' });
+    const twice = await fetch(`${base}/api/plans/${planId}/research/Q1/sort`, {
+      method: 'POST', headers: { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' }, body: JSON.stringify({ how: 'dropped' }),
+    });
+    expect([twice.status, ((await twice.json()) as { error: string }).error]).toEqual([409, 'research_sorted']);
+
+    // Pi: no web search, still reads the pages it can name, and says plainly when it finds nothing.
+    await call('POST', '/__plan-research-search?search=0');
+    await call('POST', '/__plan-research-nothing');
+    expect((await view()).researchSearch).toBe(false);
+    await call('POST', `/api/plans/${planId}/research`, {
+      question: 'Is one store usual?', about: { kind: 'part', part: 'assumption', key: 'sync-speed', quote: null, occurrence: null, revision: 1 },
+    });
+    await expect.poll(async () => (await view()).research[1]?.state, { timeout: 5_000 }).toBe('done');
+    expect((await view()).research[1]).toMatchObject({ id: 'Q2', search: false, queries: [], result: { found: 'nothing', facts: [] } });
+    expect((await call<{ run: PlanResearchRunJson }>('POST', `/api/plans/${planId}/research/Q2/sort`, { how: 'dropped' })).run.sorted).toMatchObject({ how: 'dropped' });
+
+    // Stop answers at once and the run ends shortly after; a restart says why.
+    await call('POST', '/__plan-research-hold');
+    await call('POST', `/api/plans/${planId}/research`, {
+      question: 'Another question?', about: { kind: 'part', part: 'assumption', key: 'sync-speed', quote: null, occurrence: null, revision: 1 },
+    });
+    await expect.poll(async () => (await view()).research[2]?.pages.length).toBe(2);
+    await call('POST', `/api/plans/${planId}/helpers/Q3/stop`);
+    await expect.poll(async () => (await view()).research[2]?.state, { timeout: 5_000 }).toBe('stopped');
+    await call('POST', '/__plan-research-restart');
+    expect((await view()).research[2]?.state).toBe('stopped');
   });
 
   it('refuses a plan name with nothing visible, as GC does', async () => {

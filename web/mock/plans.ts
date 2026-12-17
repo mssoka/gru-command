@@ -65,6 +65,15 @@ import type {
 } from '../src/lib/plan-client.js';
 import { notePartName, notePartText, PLAN_NOTE_PARTS, PLAN_NOTES_OPEN_MAX, PLAN_NOTES_TRAY_MAX, quoteStarts, type PlanNote, type PlanNotePart } from '../../src/plans/notes.js';
 import { challengeReaders, HELPER_WAITS, PLAN_STAKES_KEY, type ChallengeReader, type FindingDraft, type HelperWait, type PlanHelperRun } from '../../src/plans/challenge.js';
+import {
+  RESEARCH_AT_ONCE,
+  RESEARCH_QUESTION_MAX_CHARS,
+  researchQuestionProblem,
+  type PlanResearchRun,
+  type ResearchAbout,
+  type ResearchResult,
+  type ResearchSource,
+} from '../../src/plans/research.js';
 import { hasVisibleCharacters } from '../src/lib/visible-text.js';
 import { PANTRY_BUILD, pantryPalDocument } from './plan-examples.js';
 
@@ -75,6 +84,10 @@ const CHALLENGE_MS = Number(process.env.GRU_MOCK_CHALLENGE_MS ?? 900);
 const CHALLENGE_GAP_MS = Number(process.env.GRU_MOCK_CHALLENGE_GAP_MS ?? 700);
 /** From Stop's answer to its readers' end: GC closes their sessions first. */
 const CHALLENGE_STOP_MS = Number(process.env.GRU_MOCK_CHALLENGE_STOP_MS ?? 600);
+const RESEARCH_MS = Number(process.env.GRU_MOCK_RESEARCH_MS ?? 700);
+const RESEARCH_GAP_MS = Number(process.env.GRU_MOCK_RESEARCH_GAP_MS ?? 450);
+const RESEARCH_STOP_MS = Number(process.env.GRU_MOCK_RESEARCH_STOP_MS ?? 600);
+const INITIAL_RESEARCH_SEARCH = process.env.GRU_MOCK_RESEARCH_SEARCH !== '0';
 const PING_MS = Number(process.env.GRU_MOCK_PLAN_PING_MS ?? 25_000);
 /** The mock manages no repository: a plan starts without one. */
 const MANAGED_REPOS: readonly string[] = [];
@@ -95,6 +108,10 @@ interface MockPlan {
   helpers: PlanHelperRun[];
   /** Helper runs an event GC cannot read left out: only an example sets it. */
   unreadableHelpers?: number;
+  /** Research runs, oldest first. */
+  research: PlanResearchRun[];
+  /** Research runs an event GC cannot read left out: only an example sets it. */
+  unreadableResearch?: number;
   questions: PlanQuestionJson[];
   messages: PlanMessageJson[];
   partial: string;
@@ -125,6 +142,12 @@ let nextEnd: 'found' | 'limit' | 'nothing' | 'fail' = 'found';
 let manyNext = false;
 /** What the next Challenge's readers wait for before they read, if anything. */
 let waitsNext: HelperWait | null = null;
+/** While set, Research's run reads its pages then waits until released. */
+let researchHold: { readonly promise: Promise<void>; readonly release: () => void } | null = null;
+/** Whether the mock's runtime can search the web (Claude Code) or only read pages (Pi). */
+let researchSearch = INITIAL_RESEARCH_SEARCH;
+/** How the next Research ends. */
+let nextResearchEnd: 'found' | 'nothing' | 'little' | 'limit' | 'fail' = 'found';
 /** The next new plan gets a stakes card answered for everyone. */
 let stakesNext = false;
 /** Steps asked for while no held reader waited, and the one that waits. */
@@ -732,7 +755,7 @@ function challenge(entry: MockPlan, res: ServerResponse, part: string, key: stri
       const times = finding.on.quote === null ? 0 : quoteStarts(shown, finding.on.quote).length;
       entry.notesAdded += 1;
       note = {
-        id: `N${entry.notesAdded}`, from: 'challenge', finding: { run: run.id, id: finding.id, reader: finding.reader }, text: finding.says,
+        id: `N${entry.notesAdded}`, from: 'challenge', finding: { run: run.id, id: finding.id, reader: finding.reader }, research: null, text: finding.says,
         on: times === 0
           ? { part: finding.on.part, key: finding.on.key, quote: null, occurrence: null, revision: latest.revision }
           : { ...finding.on, occurrence: Math.min(finding.on.occurrence ?? 1, times), revision: latest.revision },
@@ -750,6 +773,201 @@ function challenge(entry: MockPlan, res: ServerResponse, part: string, key: stri
     return;
   }
   throw new Refusal(404, 'not_found', `no Challenge route "${part}"`);
+}
+
+const MOCK_RESEARCH_PAGES: readonly ResearchSource[] = [
+  { url: 'https://www.pantryapps.example/shared-list-pricing', site: 'pantryapps.example', title: 'Shared list pricing' },
+  { url: 'https://reviews.example/best-shared-lists', site: 'reviews.example', title: 'Best shared lists' },
+];
+
+const MOCK_RESEARCH_RESULT: ResearchResult = {
+  found: 'enough',
+  answer: 'A shared list for two phones is usually free; paid plans cost a few dollars a month and sync within seconds.',
+  facts: [
+    { says: 'A shared list for two phones is free on most apps; paid plans cost a few dollars a month.', quote: 'free for a household of two', source: MOCK_RESEARCH_PAGES[0]! },
+    { says: 'Most apps sync a change within seconds, not a minute.', quote: 'syncs within a few seconds', source: MOCK_RESEARCH_PAGES[1]! },
+  ],
+  options: [
+    { label: 'Keep one shared list, free', why: 'Matches what most apps offer a household.' },
+    { label: 'Use a paid plan', why: 'Costs a few dollars a month for faster sync and more lists.' },
+  ],
+};
+
+function stillResearching(entry: MockPlan, runId: string): boolean {
+  return entry.research.some((run) => run.id === runId && run.running);
+}
+
+function updateResearchRun(entry: MockPlan, runId: string, change: (run: PlanResearchRun) => PlanResearchRun): PlanResearchRun | null {
+  let next: PlanResearchRun | null = null;
+  entry.research = entry.research.map((run) => {
+    if (run.id !== runId) return run;
+    next = change(run);
+    return next;
+  });
+  return next;
+}
+
+/** One Research reads its pages, then ends: with what it found, nothing,
+ * too little, a usage limit or a failure. Held, it waits after its pages
+ * until released. */
+async function readResearchRun(entry: MockPlan, runId: string, end: typeof nextResearchEnd): Promise<void> {
+  const mine = generation;
+  await wait(DELTA_MS * 3);
+  if (mine !== generation || !stillResearching(entry, runId)) return;
+  updateResearchRun(entry, runId, (run) => ({ ...run, state: 'reading' }));
+  touch(entry);
+  emit(entry, { type: 'plan' });
+  for (const page of MOCK_RESEARCH_PAGES) {
+    if (mine !== generation || !stillResearching(entry, runId)) return;
+    await wait(RESEARCH_GAP_MS);
+    if (mine !== generation || !stillResearching(entry, runId)) return;
+    updateResearchRun(entry, runId, (run) => ({ ...run, pages: [...run.pages, page] }));
+    touch(entry);
+    emit(entry, { type: 'plan' });
+  }
+  if (researchHold !== null) await researchHold.promise;
+  else await wait(RESEARCH_MS);
+  if (mine !== generation || !stillResearching(entry, runId)) return;
+  const queries = researchSearch ? ['shared pantry list app pricing', 'shared list sync speed'] : [];
+  if (end === 'limit') {
+    updateResearchRun(entry, runId, (run) => ({ ...run, state: 'limit', detail: 'the limit resets in about two hours', queries, endedAt: now(), running: false }));
+  } else if (end === 'fail') {
+    updateResearchRun(entry, runId, (run) => ({ ...run, state: 'failed', detail: 'Error: socket hang up', queries, endedAt: now(), running: false }));
+  } else if (end === 'nothing') {
+    updateResearchRun(entry, runId, (run) => ({
+      ...run, state: 'done', detail: null, queries, endedAt: now(), running: false,
+      result: { found: 'nothing', answer: 'Nothing on the web answered this question plainly.', facts: [], options: [] },
+    }));
+  } else if (end === 'little') {
+    updateResearchRun(entry, runId, (run) => ({
+      ...run, state: 'done', detail: null, queries, endedAt: now(), running: false,
+      result: { found: 'little', answer: 'Only one page touched on it, and not enough to go on.', facts: [MOCK_RESEARCH_RESULT.facts[0]!], options: [] },
+    }));
+  } else {
+    updateResearchRun(entry, runId, (run) => ({ ...run, state: 'done', detail: null, queries, endedAt: now(), running: false, result: MOCK_RESEARCH_RESULT }));
+  }
+  touch(entry);
+  emit(entry, { type: 'plan' });
+}
+
+/** GC's Stop for Research: it answers at once, and the run ends once its
+ * session has closed. */
+async function stopResearchRun(entry: MockPlan, runId: string): Promise<void> {
+  const mine = generation;
+  await wait(RESEARCH_STOP_MS);
+  if (mine !== generation || !stillResearching(entry, runId)) return;
+  updateResearchRun(entry, runId, (run) => ({
+    ...run, state: 'stopped', detail: null, queries: run.search ? ['shared list app pricing'] : [], endedAt: now(), running: false,
+  }));
+  touch(entry);
+  emit(entry, { type: 'plan' });
+}
+
+/** Research's routes, as GC's: start (the question as it is, about a waiting
+ * card, an assumption or words), stop, and sort a result into the tray or
+ * away. */
+function researchRoute(entry: MockPlan, res: ServerResponse, part: string, key: string | undefined, action: string | undefined, body: Record<string, unknown>): void {
+  planning(entry);
+  const latest = entry.blueprint;
+  if (part === 'helpers' && key !== undefined) {
+    const run = entry.research.find((candidate) => candidate.id === key);
+    if (run === undefined) throw new Refusal(404, 'helper_not_found', `this plan has no Research ${key}`);
+    if (!run.running) throw new Refusal(409, 'helper_ended', `Research ${run.id} is not reading any more`);
+    json(res, 200, { run });
+    void stopResearchRun(entry, run.id);
+    return;
+  }
+  if (key === undefined) {
+    if (latest === null || latest.revision === 0) throw new Refusal(400, 'plan_invalid', 'this plan has no Blueprint yet: Research asks about a waiting card, an assumption or words of one');
+    const question = text(body['question'], 'research question', RESEARCH_QUESTION_MAX_CHARS);
+    const wrong = researchQuestionProblem(question);
+    if (wrong !== null) throw new Refusal(400, 'plan_invalid', `research ${wrong}`);
+    const rawAbout = typeof body['about'] === 'object' && body['about'] !== null ? body['about'] as Record<string, unknown> : {};
+    let about: ResearchAbout;
+    if (rawAbout['kind'] === 'card') {
+      const cardKey = typeof rawAbout['key'] === 'string' ? rawAbout['key'] : '';
+      const card = entry.questions.find((candidate) => candidate.key === cardKey);
+      if (card === undefined) throw new Refusal(404, 'question_not_found', `no card "${cardKey}" in this plan`);
+      if (card.status === 'withdrawn') throw new Refusal(409, 'question_withdrawn', `question "${card.key}" was withdrawn: there is nothing left to research on it`);
+      if (card.status === 'answered') throw new Refusal(409, 'question_answered', `question "${card.key}" is already answered: change the answer on the card instead of researching it`);
+      const cardQuestion = typeof rawAbout['question'] === 'string' ? rawAbout['question'] : '';
+      if (cardQuestion !== card.card.question) throw new Refusal(409, 'question_changed', `the card "${card.key}" changed since you read it: read the plan and ask Research again`);
+      about = { kind: 'card', key: card.key, question: card.card.question };
+    } else if (rawAbout['kind'] === 'part') {
+      const partName = rawAbout['part'];
+      if (typeof partName !== 'string' || !(PLAN_NOTE_PARTS as readonly string[]).includes(partName)) throw new Refusal(400, 'plan_invalid', `research about.part must be one of ${PLAN_NOTE_PARTS.join(', ')}`);
+      const partKey = typeof rawAbout['key'] === 'string' ? rawAbout['key'] : '';
+      const revision = rawAbout['revision'];
+      if (revision !== latest.revision) throw new Refusal(409, 'blueprint_changed', 'Research asks about the latest version: read it again');
+      if (latest.format !== 2) throw new Refusal(400, 'plan_invalid', `version ${latest.revision} of the Blueprint is phase 1's Markdown, which Research does not read`);
+      const where = notePartName(partName as PlanNotePart, partKey);
+      const shown = notePartText(latest.document, partName as PlanNotePart, partKey);
+      if (shown === undefined) throw new Refusal(400, 'plan_invalid', `version ${latest.revision} of the Blueprint does not have ${where}`);
+      if (shown === null) throw new Refusal(400, 'plan_invalid', `${where} is empty in version ${latest.revision} of the Blueprint`);
+      const quote = typeof rawAbout['quote'] === 'string' && rawAbout['quote'] !== '' ? rawAbout['quote'] : null;
+      const occurrence = quote === null ? null : Number(rawAbout['occurrence'] ?? 1);
+      if (quote !== null && quoteStarts(shown, quote).length < (occurrence ?? 1)) throw new Refusal(400, 'plan_invalid', `the words do not show that often in ${where}`);
+      about = { kind: 'part', part: partName as PlanNotePart, key: partKey, quote, occurrence, revision: latest.revision };
+    } else {
+      throw new Refusal(400, 'plan_invalid', 'research about.kind must be "card" or "part"');
+    }
+    if (entry.research.filter((run) => run.running).length >= RESEARCH_AT_ONCE) {
+      throw new Refusal(409, 'research_busy', `this plan has ${RESEARCH_AT_ONCE} Research runs reading already: stop one, or wait for its result`);
+    }
+    const run: PlanResearchRun = {
+      id: `Q${entry.research.length + 1}`, revision: latest.revision, startedAt: now(), question, about, search: researchSearch,
+      state: 'waiting', detail: null, endedAt: null, pages: [], queries: [], result: null, sorted: null, running: true,
+    };
+    entry.research = [...entry.research, run];
+    touch(entry);
+    emit(entry, { type: 'plan' });
+    json(res, 202, { run });
+    const next = nextResearchEnd;
+    nextResearchEnd = 'found';
+    void readResearchRun(entry, run.id, next);
+    return;
+  }
+  if (action === 'sort') {
+    if (latest === null) throw new Refusal(409, 'blueprint_changed', 'this plan has no Blueprint to sort against');
+    const run = entry.research.find((candidate) => candidate.id === key);
+    if (run === undefined) throw new Refusal(404, 'research_not_found', `this plan has no Research "${key}"`);
+    if (run.result === null) throw new Refusal(400, 'plan_invalid', `Research ${run.id} has no result to sort: it did not finish`);
+    if (run.sorted !== null) throw new Refusal(409, 'research_sorted', `Research ${run.id} is sorted already`);
+    const how = body['how'];
+    if (how !== 'note' && how !== 'dropped') throw new Refusal(400, 'plan_invalid', 'how must be "note" or "dropped"');
+    let note: PlanNote | null = null;
+    if (how === 'note') {
+      let on: PlanNote['on'];
+      const about = run.about;
+      if (about.kind === 'card') {
+        on = { part: 'card', key: about.key, quote: about.question, occurrence: null, revision: latest.revision };
+      } else {
+        const doc = latest.format === 2 ? latest.document : null;
+        const shown = doc === null ? undefined : notePartText(doc, about.part, about.key);
+        if (doc === null || shown === undefined || shown === null) {
+          throw new Refusal(409, 'research_part_gone', `version ${latest.revision} of the Blueprint no longer has ${notePartName(about.part, about.key)}: say it in the conversation, or drop it`);
+        }
+        const times = about.quote === null ? 0 : quoteStarts(shown, about.quote).length;
+        on = times === 0
+          ? { part: about.part, key: about.key, quote: null, occurrence: null, revision: latest.revision }
+          : { part: about.part, key: about.key, quote: about.quote, occurrence: Math.min(about.occurrence ?? 1, times), revision: latest.revision };
+      }
+      roomForANote(entry);
+      entry.notesAdded += 1;
+      note = {
+        id: `N${entry.notesAdded}`, from: 'research', finding: null, research: { run: run.id }, text: run.result.answer, on,
+        status: 'draft', addedAt: now(), sent: null, closing: null, earlier: [],
+      };
+      entry.notes = [...entry.notes, note];
+    }
+    const sorted = { how, note: note?.id ?? null, at: now() } as const;
+    const updated = updateResearchRun(entry, run.id, (candidate) => ({ ...candidate, sorted }))!;
+    touch(entry);
+    emit(entry, { type: 'plan' });
+    json(res, 200, { run: updated, note });
+    return;
+  }
+  throw new Refusal(404, 'not_found', `no Research route "${action ?? ''}"`);
 }
 
 /** The owner's note routes, as GC's: the tray holds what is not sent yet. */
@@ -776,7 +994,7 @@ function notes(entry: MockPlan, res: ServerResponse, key: string | undefined, ac
     roomForANote(entry);
     entry.notesAdded += 1;
     const note: PlanNote = {
-      id: `N${entry.notesAdded}`, from: 'owner', finding: null, text: noteText,
+      id: `N${entry.notesAdded}`, from: 'owner', finding: null, research: null, text: noteText,
       on: { part, key: partKey, quote, occurrence, revision: latest.revision },
       status: 'draft', addedAt: now(), sent: null, closing: null, earlier: [],
     };
@@ -810,6 +1028,9 @@ function notes(entry: MockPlan, res: ServerResponse, key: string | undefined, ac
     if (note.status !== 'draft') throw new Refusal(409, 'note_sent', `note ${key} went to the planner already`);
     if (action === 'change' && note.finding !== null) {
       throw new Refusal(409, 'note_from_challenge', `note ${key} is what a Challenge reader found, in their words: take it back, or add a note of your own`);
+    }
+    if (action === 'change' && note.research !== null) {
+      throw new Refusal(409, 'note_from_research', `note ${key} is what Research found, in the researcher's words: take it back, or add a note of your own`);
     }
     next = action === 'change' ? { ...note, text: text(body['text'], 'note text', 1000) } : null;
   } else if (action === 'reopen') {
@@ -847,7 +1068,7 @@ async function handle(req: IncomingMessage, res: ServerResponse, url: URL): Prom
     const at = now();
     const id = `plan-${planSeq.toString(16).padStart(12, '0')}`;
     const record: PlanRecordJson = { id, name, repo: typeof repo === 'string' ? repo : null, status: 'planning', blueprintRevision: 0, createdAt: at, updatedAt: at };
-    plans.set(id, { record, blueprint: null, revisions: [], marks: [], notes: [], notesAdded: 0, helpers: [], questions: [], messages: [], partial: '', turnRead: null, knew: {}, streams: new Set() });
+    plans.set(id, { record, blueprint: null, revisions: [], marks: [], notes: [], notesAdded: 0, helpers: [], research: [], questions: [], messages: [], partial: '', turnRead: null, knew: {}, streams: new Set() });
     json(res, 201, { plan: record });
     return;
   }
@@ -855,7 +1076,7 @@ async function handle(req: IncomingMessage, res: ServerResponse, url: URL): Prom
   const [, part, key, action] = segments;
   if (method === 'GET' && part === undefined) {
     json(res, 200, { plan: entry.record, blueprint: entry.blueprint, questions: viewQuestions(entry), marks: entry.marks, notes: entry.notes, unreadableNotes: entry.unreadableNotes ?? 0,
-      helpers: entry.helpers, unreadableHelpers: entry.unreadableHelpers ?? 0 });
+      helpers: entry.helpers, unreadableHelpers: entry.unreadableHelpers ?? 0, research: entry.research, unreadableResearch: entry.unreadableResearch ?? 0, researchSearch });
     return;
   }
   if (method === 'GET' && part === 'blueprint' && key !== undefined && action === undefined) {
@@ -918,6 +1139,14 @@ async function handle(req: IncomingMessage, res: ServerResponse, url: URL): Prom
   }
   if (part === 'notes') {
     notes(entry, res, key, action, body);
+    return;
+  }
+  if (part === 'research') {
+    researchRoute(entry, res, part, key, action, body);
+    return;
+  }
+  if (part === 'helpers' && key !== undefined && /^Q[0-9]{1,6}$/.test(key)) {
+    researchRoute(entry, res, part, key, action, body);
     return;
   }
   if (part === 'challenge' || part === 'helpers' || part === 'findings') {
@@ -1096,6 +1325,49 @@ export function planControl(path: string, query: URLSearchParams = new URLSearch
     }
     return true;
   }
+  if (path === '/__plan-research-hold') {
+    let release: () => void = () => undefined;
+    const promise = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    researchHold = { promise, release };
+    return true;
+  }
+  if (path === '/__plan-research-release') {
+    researchHold?.release();
+    researchHold = null;
+    return true;
+  }
+  if (path === '/__plan-research-limit') {
+    nextResearchEnd = 'limit';
+    return true;
+  }
+  if (path === '/__plan-research-nothing') {
+    nextResearchEnd = 'nothing';
+    return true;
+  }
+  if (path === '/__plan-research-little') {
+    nextResearchEnd = 'little';
+    return true;
+  }
+  if (path === '/__plan-research-fail') {
+    nextResearchEnd = 'fail';
+    return true;
+  }
+  if (path === '/__plan-research-search') {
+    researchSearch = query.get('search') !== '0';
+    return true;
+  }
+  if (path === '/__plan-research-restart') {
+    for (const entry of plans.values()) {
+      for (const run of entry.research.filter((candidate) => candidate.running)) {
+        updateResearchRun(entry, run.id, (candidate) => ({ ...candidate, state: 'stopped', detail: 'GC restarted while it was reading', endedAt: now(), running: false }));
+      }
+      touch(entry);
+      emit(entry, { type: 'plan' });
+    }
+    return true;
+  }
   return false;
 }
 
@@ -1110,6 +1382,10 @@ export function resetPlans(): void {
   failNext = false;
   challengeHold?.release();
   challengeHold = null;
+  researchHold?.release();
+  researchHold = null;
+  researchSearch = INITIAL_RESEARCH_SEARCH;
+  nextResearchEnd = 'found';
   nextEnd = 'found';
   manyNext = false;
   waitsNext = null;

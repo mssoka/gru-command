@@ -781,7 +781,7 @@ class SectionsPart implements BlueprintPartHandle {
         if (view === null || view.blueprint.format !== 2 || view.actions.research === undefined || !this.notable()) return;
         view.actions.research({
           part: target.part, key: target.key, quote: target.quote, occurrence: target.occurrence,
-          revision: view.blueprint.revision, subject: target.quote,
+          revision: view.blueprint.revision, subject: target.quote ?? '',
         });
       },
     );
