@@ -113,7 +113,7 @@ describe('plans: the plan and its Blueprint', () => {
     const plan = ledger.createPlan({ name: '  Pantry Pal  ', repo: 'pantry' }, managed, at(0));
     expect(plan).toEqual({ id: plan.id, name: 'Pantry Pal', repo: 'pantry', status: 'planning', blueprintRevision: 0, createdAt: at(0), updatedAt: at(0) });
     expect(plan.id).toMatch(/^plan-[0-9a-f]{12}$/);
-    expect(ledger.getPlanView(plan.id)).toEqual({ plan, blueprint: null, questions: [], marks: [], notes: [], unreadableNotes: 0 });
+    expect(ledger.getPlanView(plan.id)).toEqual({ plan, blueprint: null, questions: [], marks: [], notes: [], unreadableNotes: 0, helpers: [], unreadableHelpers: 0 });
     expect(ledger.listPlans()).toEqual([{ ...plan, openQuestions: 0, oldestWaitingAt: null, shape: null }]);
     expect(events.map((event) => [event.kind, event.payload])).toEqual([
       ['plan.created', { planId: plan.id, name: 'Pantry Pal', repo: 'pantry' }],
@@ -173,6 +173,9 @@ describe('plans: the plan and its Blueprint', () => {
       ['must not contain control or text-direction characters', `del${String.fromCharCode(0x7f)}`],
       ['must not contain control or text-direction characters', 'bare\rreturn'],
       ['has a text-direction control (U+202E): invisible and text-direction characters change what the owner reads, so leave it out', `flipped${String.fromCodePoint(0x202e)}text`],
+      ['has a combining grapheme joiner (U+034F): invisible and text-direction characters change what the owner reads, so leave it out', 'word\u034fword'],
+      ['has a Hangul filler (U+3164): invisible and text-direction characters change what the owner reads, so leave it out', 'word\u3164word'],
+      ['has a blank Braille pattern (U+2800): invisible and text-direction characters change what the owner reads, so leave it out', 'word\u2800word'],
     ];
     for (const [detail, what] of sections) {
       expect(problems(() => ledger.recordPlanBlueprint(id, { document: doc(what as string) }))).toEqual([{ path: 'document.sections.what', detail }]);

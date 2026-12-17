@@ -270,6 +270,11 @@
 .plan-talk__scope { margin: 0; color: var(--muted); font-size: 12px; }
 
 /* ── The Blueprint ── */
+/* Its parts keep what the pointer or finger is on in place themselves
+   (keep-in-place.ts): the browser's own scroll anchoring would move it a
+   second time. */
+.plan-doc { overflow-anchor: none; }
+
 .plan-doc__body {
   background: var(--card);
   border: var(--outline-thin);
@@ -358,6 +363,8 @@
 }
 
 .plan-side__notes[hidden] { display: none; }
+/* A Challenge's findings to sort: coral, as their words are. */
+.plan-side__challenge { border-left-color: var(--band-needs-you); }
 .plan-side__notes:focus-visible { outline: 3px solid var(--ink); outline-offset: 2px; }
 .plan-side__notes-count { font-size: 13.5px; }
 .plan-side__notes-where { color: var(--muted); }

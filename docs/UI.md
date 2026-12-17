@@ -793,6 +793,14 @@ and on a phone the deck takes the whole screen.
   selected words sit) and `ui/` (the blue words, the form, the tray, the
   bar), `plan-notes-look.test.ts` (tokens only, 44px on a phone, the bar
   at the bottom of a touch screen, no motion under reduced motion),
+  `plan-challenge.test.ts` in `lib/` (who reads for which stakes, the
+  ask, the readers' trouble, a finding's line cut at a word and its place
+  in the page's words) and `ui/` (Challenge it, Start and Stop held and
+  pressed once, one finding at a time by key and press, the stamp, the
+  focus after each write, refusals in the page's words, runs this
+  version cannot read), `plan-challenge-look.test.ts` (tokens only,
+  coral for what a finding is about, transform-only motion and none
+  under reduced motion, 44px on a phone),
   `plan-build.test.ts` in `ui/` (the build plan's order, heists and what
   holds them, on the latest version only, drawn again when a hold
   changes), `plan-blueprint-motion.test.ts` (the
@@ -802,7 +810,12 @@ and on a phone the deck takes the whole screen.
   keeps an assumption through a reload, sends Change with its `about`,
   shows her next version in What changed?, stars an idea through a reload,
   shows the build plan and what holds it until the cards are answered,
-  redrawn from and agreed, and checks the phone width and 44px controls. The
+  redrawn from and agreed, and checks the phone width and 44px controls;
+  with `plan-challenge.spec.ts` it runs a Challenge against the mock's
+  readers (the ask and its cost, Stop, each finding sorted by key and
+  press into the tray or away, a usage limit, a phone in light and dark;
+  the mock's `/__plan-challenge-hold`, `-release` and `-limit` hold its
+  readers or stop the next at a limit). The
   `plan-room` e2e project runs BUILD → PLAN, starting a plan, her reply
   streaming in, the Blueprint, a failed turn asked again, the deck (ask
   about a card, park, change, lock in her pick with the stamp, Change from

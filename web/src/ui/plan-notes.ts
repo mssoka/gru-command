@@ -13,6 +13,7 @@
  */
 
 import '../styles/plan-notes.css';
+import { readerName } from '../lib/plan-challenge.js';
 import { PLANNER_NAME } from '../lib/plan-deck.js';
 import {
   barSpot,
@@ -33,7 +34,7 @@ import {
   type PlanNoteJson,
   type PlanNotePart,
 } from '../lib/plan-notes.js';
-import { el } from './dom.js';
+import { el, holdButton } from './dom.js';
 
 /** Where a new note goes, before the owner writes it. */
 export interface NoteTarget {
@@ -77,13 +78,6 @@ const CHIP_CLASS: Readonly<Record<NoteTone, string>> = {
   work: 'pp-chip pp-chip--work',
   plain: 'pp-chip',
 };
-
-/** A button that cannot be pressed now keeps the focus: it says so with
- * `aria-disabled`, and a press is ignored by whoever runs it. */
-function holdButton(button: HTMLButtonElement, held: boolean): void {
-  if (held) button.setAttribute('aria-disabled', 'true');
-  else button.removeAttribute('aria-disabled');
-}
 
 /** The line under a box a note is written in that says it is too long, or
  * nothing: a paste over the limit is shown as over, never cut. */
@@ -545,7 +539,11 @@ export class NotesTray {
     if (this.editing?.id === note.id) {
       item.append(this.editor(note));
     } else {
-      item.append(el('p', 'plan-note__text', note.text));
+      const words = el('p', 'plan-note__text');
+      // A Challenge reader's words, sent on by the owner: whose they are.
+      if (note.finding !== null) words.append(el('b', 'plan-note__from', `${readerName(note.finding.reader)} found: `));
+      words.append(note.text);
+      item.append(words);
     }
     const words = closingWords(note);
     if (words !== null && note.closing !== null) {
@@ -613,13 +611,16 @@ export class NotesTray {
     const at = this.notes.findIndex((candidate) => candidate.id === note.id);
     const next = this.notes[at + 1]?.id ?? this.notes[at - 1]?.id ?? null;
     const takeBack = (): void => { void this.run(note.id, () => this.actions.withdraw(note.id), next); };
-    if (note.status === 'draft') {
+    // A note from the Challenge keeps its reader's words: no Change.
+    if (note.status === 'draft' && note.finding === null) {
       button('Change', 'change', () => {
         this.editing = { id: note.id, text: note.text };
         this.errors.delete(note.id);
         this.draw();
         this.list.querySelector<HTMLTextAreaElement>(`[data-note="${CSS.escape(note.id)}"] textarea`)?.focus();
       });
+      button('Take back', 'withdraw', takeBack);
+    } else if (note.status === 'draft') {
       button('Take back', 'withdraw', takeBack);
     } else if (note.status === 'sent') {
       // With her, it comes back while no turn of hers runs (GC says when not).

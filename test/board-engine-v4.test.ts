@@ -373,7 +373,7 @@ describe('board engine — v4 snapshot blocks', () => {
 
   it('refuses a plan name with nothing visible, and a stored one still reaches the board as it is (#693)', () => {
     const { api, engine, db } = fresh();
-    for (const name of ['\u200b', '\u2060', '\u0301', '\u200d\u200b']) {
+    for (const name of ['\u200b', '\u2060', '\u0301', '\u200d\u200b', '\u3164', '\u115f\u1160', '\uffa0 \u2800', '\u034f']) {
       expect(() => api.createPlan({ name }, () => false), JSON.stringify(name)).toThrow(
         expect.objectContaining({ code: 'plan_invalid', message: 'plan name must carry a visible character; give the plan a name the owner can read' }),
       );
