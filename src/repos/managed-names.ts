@@ -480,6 +480,15 @@ export function managedRepoPathsForIntake(
   return paths;
 }
 
+/** A managed repository's path by its name, through the same checks as the
+ * intake guard below (a configured name, a real directory right under the
+ * workspace, a git root); null when the name is not one of them now. */
+export function managedRepoPathByName(workspaceRoot: string, names: readonly string[], name: string): string | null {
+  let workspace: string;
+  try { workspace = realpathSync(workspaceRoot); } catch { return null; }
+  return createManagedRepoIntakeResolver(workspaceRoot, names)(join(workspace, name))[0] ?? null;
+}
+
 /** Build a bounded per-request intake guard once. It does an O(1) configured
  * name lookup and at most one bounded Git probe, rather than blocking the
  * event loop once per configured repository on every intake request. */

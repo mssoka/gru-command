@@ -134,9 +134,11 @@ describe('prune-stale-dist', () => {
     // an event-loop stall (dist/supervision/stall-context.js, #705), a
     // lane's wait for its reviews and CI (dist/dispatch/review-wait.js, #704),
     // and the build plan's waves, words and holds (dist/plans/build-plan.js,
-    // #693). Then the owner's notes on the Blueprint (dist/plans/notes.js,
-    // #693), and automatic merging of low-risk pull requests
-    // (dist/dispatch/auto-merge.js and its classifier
+    // #693), then the owner's approval of a build: each heist's slice of the
+    // plan and the hand-off to intake (dist/plans/build-slice.js,
+    // dist/plans/build-handoff.js, #693). Then the owner's notes on the
+    // Blueprint (dist/plans/notes.js, #693), and automatic merging of
+    // low-risk pull requests (dist/dispatch/auto-merge.js and its classifier
     // dist/dispatch/low-risk.js, #702). Then merging code Perkins passed in
     // a "reviewed" repository: its classifier
     // (dist/dispatch/reviewed-change.js) and its stops, Undo and main-branch
@@ -146,9 +148,9 @@ describe('prune-stale-dist', () => {
     // what a plan holds (dist/plans/pictures.js) and where its files are
     // kept (dist/plans/picture-store.js, #693).
     expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.has('dist/dispatch/gitlab-delivered-pr.js')).toBe(true);
-    expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.size).toBe(5347);
+    expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.size).toBe(5349);
     expect(createHash('sha256').update(`${[...PUBLIC_REVIEW_EXECUTABLE_PATHS].sort().join('\n')}\n`).digest('hex'))
-      .toBe('c76f3f5f585121a07e8c9df2c2350b48feb065987326af0c45356726b2cb328f');
+      .toBe('4a3ff181ac27b4a861c621bfb49453774b781345bab3135da506cee0648ba630');
     const root = fixtureRoot();
     touch(root, 'src/worktrees/handoff.ts'); touch(root, 'dist/worktrees/handoff.js');
     touch(root, 'src/dispatch/gitlab-conflict.ts'); touch(root, 'dist/dispatch/gitlab-conflict.js');

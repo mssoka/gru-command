@@ -1406,14 +1406,18 @@ class SectionsPart implements BlueprintPartHandle {
   }
 
   /** The form closes (added, or cancelled): its words go with it, and the
-   * focus goes back to the block's Add a note. */
+   * focus goes back to the block's Add a note if it was in the form or on
+   * nothing. An owner who went on elsewhere while the note was being added
+   * keeps the focus where they went. */
   private closeNote(form: NoteForm, end: NoteFormEnd): void {
     const open = this.noteForm;
     if (open?.form !== form) return;
+    const active = document.activeElement;
+    const back = active === null || active === document.body || form.root.contains(active);
     this.noteForm = null;
     this.planDrafts().delete(open.key);
     this.draw();
-    if (end === 'added' || end === 'cancelled') this.mount.querySelector<HTMLElement>(`[data-focus="addnote:${CSS.escape(open.block)}"]`)?.focus({ preventScroll: true });
+    if (back && (end === 'added' || end === 'cancelled')) this.mount.querySelector<HTMLElement>(`[data-focus="addnote:${CSS.escape(open.block)}"]`)?.focus({ preventScroll: true });
   }
 
   private async addNote(text: string, target: NoteTarget, revision: number): Promise<void> {
