@@ -1,0 +1,503 @@
+import { expect, test, type Page } from '@playwright/test';
+
+/**
+ * Margo's pictures (#693 phase 5, docs/PLAN-ROOM.md "Pictures") against the
+ * mock's plan routes (web/mock/plans.ts, `/__plan-pictures`): three screens
+ * under her reply and under "What this is" as a flip-through, a card whose
+ * options each have one, the large view, a screen reader's words, the
+ * theme, and motion only when asked for.
+ *
+ * The second lock: a drawing GC's reader would refuse (a script, an event
+ * handler, a stylesheet, an image and a frame from elsewhere) served as it
+ * is, without GC's sandbox header, runs nothing and loads nothing on the
+ * page. The same text put into the page as markup does load: the watch
+ * would see it.
+ */
+
+const MOCK_TOKEN = process.env.GRU_MOCK_TOKEN ?? 'dev-token';
+const MOCK_BASE = 'http://localhost:8788';
+
+async function control(page: Page, route: string): Promise<void> {
+  const response = await page.request.post(`${MOCK_BASE}${route}`, { headers: { authorization: `Bearer ${MOCK_TOKEN}` } });
+  expect(response.status(), route).toBe(200);
+}
+
+/** A plan with her first Blueprint (Pantry Pal) and her reply in. */
+async function planWithBlueprint(page: Page): Promise<void> {
+  await page.goto('/');
+  if (await page.locator('#pair-token').isVisible().catch(() => false)) {
+    await page.locator('#pair-token').fill(MOCK_TOKEN);
+    await page.locator('#pair-submit').click();
+  }
+  await expect(page.locator('#chat-view')).toBeVisible();
+  await page.goto('/plan');
+  await page.locator('#plan-new-name').fill('Pantry Pal');
+  await page.locator('#plan-new-start').click();
+  await expect(page).toHaveURL(/\/plan\/plan-[0-9a-f]{12}$/u);
+  await page.locator('#plan-input').fill('A household app that knows what is in the pantry.');
+  await page.locator('#plan-send').click();
+  await expect(page.locator('#plan-log .plan-msg--planner:not(#plan-live)')).toHaveCount(1);
+  await expect(page.locator('#plan-turn')).toHaveText('ready');
+  await expect(page.locator('#plan-doc-title')).toHaveText('Blueprint · version 1');
+}
+
+/** Once the pictures are in, a reload reads them. */
+async function withPictures(page: Page, route = '/__plan-pictures'): Promise<void> {
+  await planWithBlueprint(page);
+  await control(page, route);
+  await page.reload();
+  await expect(page.locator('#plan-turn')).toHaveText('ready');
+}
+
+async function resetMock(page: Page): Promise<void> {
+  await page.request.post(`${MOCK_BASE}/__reset`, { headers: { authorization: `Bearer ${MOCK_TOKEN}` } });
+}
+
+/** Open the deck, parking cards until the one named is alone on the table. */
+async function openDeckCard(page: Page, key: string) {
+  await page.locator('#plan-deck-open').click();
+  const layer = page.locator('#plan-deck-layer');
+  const card = layer.locator(`.plan-deck__card[data-key="${key}"]`);
+  const alone = layer.locator('.plan-deck__card');
+  await expect(alone).toHaveCount(1);
+  for (let step = 0; step < 8 && !(await card.isVisible()); step += 1) {
+    const parking = await alone.locator('.plan-deck__question').textContent();
+    await layer.getByRole('button', { name: 'Park it' }).click();
+    await expect(layer.getByRole('status').filter({ hasText: `Parked: ${parking}` })).toHaveCount(1);
+    await expect(alone).toHaveCount(1);
+  }
+  await expect(card).toBeVisible();
+  return card;
+}
+
+test.beforeEach(async ({ page }) => {
+  await resetMock(page);
+});
+
+test('her reply shows three screens as a flip-through a screen reader hears in words', async ({ page }) => {
+  await withPictures(page);
+  const reply = page.locator('#plan-log .plan-msg--planner').filter({ hasText: 'three screens' });
+  const figure = reply.locator('.plan-fig');
+  const image = figure.locator('img.plan-fig__img');
+  await expect(image).toHaveAttribute('alt', 'Pantry Pal: the shared list');
+  await expect(image).toHaveJSProperty('complete', true);
+  expect(await image.evaluate((node: HTMLImageElement) => node.naturalWidth)).toBeGreaterThan(0);
+  expect(await image.getAttribute('src')).toMatch(/^blob:/u);
+  // Her words, then the drawing's own, in reading order.
+  const described = await image.evaluate((node) => document.getElementById(node.getAttribute('aria-describedby') ?? '')?.textContent ?? '');
+  expect(described).toMatch(/^The home screen both phones share\./u);
+  expect(described).toContain('The screen says: Our pantry. Shared with Sam · updated just now. RUNNING LOW. Oat milk · 1 left.');
+  await expect(figure.locator('.plan-fig__title')).toHaveText('Pantry Pal: the shared list');
+  await expect(figure.locator('.plan-fig__count')).toHaveText('1 of 3');
+  const back = figure.getByRole('button', { name: '‹ Back' });
+  const next = figure.getByRole('button', { name: 'Next ›' });
+  await expect(back).toBeDisabled();
+  await next.click();
+  await expect(figure.locator('.plan-fig__count')).toHaveText('2 of 3');
+  await expect(figure.locator('img.plan-fig__img')).toHaveAttribute('alt', 'Pantry Pal: the first time');
+  await expect(figure.locator('.plan-fig__status')).toHaveText('Picture 2 of 3: Pantry Pal: the first time');
+  await figure.getByRole('button', { name: 'Next ›' }).focus();
+  await page.keyboard.press('ArrowRight');
+  await expect(figure.locator('.plan-fig__count')).toHaveText('3 of 3');
+  await expect(figure.getByRole('button', { name: 'Next ›' })).toBeDisabled();
+});
+
+test('nothing moves until Play is pressed, and under reduced motion a flip does not slide', async ({ page }) => {
+  await withPictures(page);
+  const figure = page.locator('#plan-log .plan-msg--planner .plan-fig').first();
+  await expect(figure.locator('.plan-fig__count')).toHaveText('1 of 3');
+  await page.waitForTimeout(3_000);
+  await expect(figure.locator('.plan-fig__count')).toHaveText('1 of 3');
+  await figure.getByRole('button', { name: 'Play' }).click();
+  await expect(figure.getByRole('button', { name: 'Pause' })).toHaveAttribute('aria-pressed', 'true');
+  await expect(figure.locator('.plan-fig__count')).toHaveText('2 of 3', { timeout: 5_000 });
+  await figure.getByRole('button', { name: 'Pause' }).click();
+  await expect(figure.getByRole('button', { name: 'Play' })).toHaveAttribute('aria-pressed', 'false');
+
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await figure.getByRole('button', { name: 'Next ›' }).click();
+  await expect(figure.locator('.plan-fig__count')).toHaveText('3 of 3');
+  const image = figure.locator('img.plan-fig__img');
+  await expect(image).toHaveAttribute('alt', 'Pantry Pal: scanning an item');
+  expect(await image.evaluate((node) => node.getAnimations().length)).toBe(0);
+});
+
+test('a section shows its screens, a card its options side by side, and Larger opens them big', async ({ page }) => {
+  await withPictures(page);
+  const section = page.locator('.plan-bp__block[data-block="what"]');
+  await expect(section.locator('.plan-fig[data-place="section:what"] img')).toHaveAttribute('alt', 'Pantry Pal: the shared list');
+
+  const figure = section.locator('.plan-fig[data-place="section:what"]');
+  await figure.getByRole('button', { name: 'Larger' }).click();
+  const dialog = page.getByRole('dialog', { name: 'What this is' });
+  await expect(dialog).toBeVisible();
+  const large = dialog.locator('img.plan-fig__img');
+  await expect(large).toHaveAttribute('alt', 'Pantry Pal: the shared list');
+  expect(await large.evaluate((node) => node.getBoundingClientRect().height)).toBeGreaterThan(
+    await figure.locator('img').evaluate((node) => node.getBoundingClientRect().height),
+  );
+  await expect(dialog.locator('.plan-fig-large__words')).toContainText('The screen says: Our pantry.');
+  await page.keyboard.press('ArrowRight');
+  await expect(dialog.locator('img.plan-fig__img')).toHaveAttribute('alt', 'Pantry Pal: the first time');
+  await page.keyboard.press('Escape');
+  await expect(dialog).toBeHidden();
+  // The figure is where the large view left it.
+  await expect(figure.locator('.plan-fig__count')).toHaveText('2 of 3');
+
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.locator('#plan-deck-open').click();
+  const layer = page.locator('#plan-deck-layer');
+  const card = layer.locator('.plan-deck__card[data-key="list-layout"]');
+  // Her first two cards come first: parked, they come round again later.
+  // Each Park waits until its card has flown and the next is alone on the
+  // table, so the one wanted is never parked too.
+  const alone = layer.locator('.plan-deck__card');
+  await expect(alone).toHaveCount(1);
+  for (let step = 0; step < 4 && !(await card.isVisible()); step += 1) {
+    const parking = await alone.locator('.plan-deck__question').textContent();
+    await layer.getByRole('button', { name: 'Park it' }).click();
+    await expect(layer.getByRole('status').filter({ hasText: `Parked: ${parking}` })).toHaveCount(1);
+    await expect(alone).toHaveCount(1);
+  }
+  await expect(card).toBeVisible();
+  // The picture is the choice: one tile an option, its picture inside.
+  const options = card.locator('.plan-deck__tiles--pictures .plan-deck__ptile');
+  await expect(options).toHaveCount(2);
+  const tiles = card.getByRole('radio');
+  await expect(tiles).toHaveCount(2);
+  await expect(tiles.nth(1)).toHaveAccessibleName(/^Tiles/u);
+  await expect(tiles.nth(1)).toHaveAccessibleDescription(/^The pantry as tiles\. .*The screen says: Our pantry/u);
+  await expect(options.nth(1).locator('.plan-deck__tile img')).toBeVisible();
+  const [left, right] = await Promise.all([options.nth(0).boundingBox(), options.nth(1).boundingBox()]);
+  expect(Math.abs(left!.y - right!.y)).toBeLessThan(2);
+  expect(right!.x).toBeGreaterThan(left!.x + left!.width - 1);
+  // A tap on the picture picks it; the picked tile is yellow around it.
+  await options.nth(1).locator('img').click();
+  await expect(tiles.nth(1)).toHaveAttribute('aria-checked', 'true');
+  await expect(tiles.nth(0)).toHaveAttribute('aria-checked', 'false');
+  // Larger opens it, and picks nothing.
+  await options.nth(0).getByRole('button', { name: 'Larger: A list' }).click();
+  const option = page.getByRole('dialog', { name: 'A list' });
+  await expect(option.locator('img.plan-fig__img')).toHaveAttribute('alt', 'The pantry as a list');
+  await page.keyboard.press('Escape');
+  await expect(tiles.nth(1)).toHaveAttribute('aria-checked', 'true');
+});
+
+test('a drawing is fetched again in the dark theme', async ({ page }) => {
+  await withPictures(page);
+  const image = page.locator('#plan-log .plan-msg--planner .plan-fig img').first();
+  const before = await image.getAttribute('src');
+  const dark = page.waitForRequest((request) => /\/pictures\/pantry-home\/1\?theme=dark$/u.test(request.url()));
+  await page.locator('#theme-toggle').click();
+  await dark;
+  await expect.poll(() => image.getAttribute('src')).not.toBe(before);
+  await expect(image).toHaveJSProperty('complete', true);
+});
+
+test('a drawing that tries to run and load things is shown as a picture, and does neither', async ({ page }) => {
+  const beacons: string[] = [];
+  const allBeacons: string[] = [];
+  page.on('request', (request) => {
+    if (request.url().includes('/__picture-beacon/')) beacons.push(request.url());
+  });
+  page.context().on('request', (request) => {
+    if (request.url().includes('/__picture-beacon/')) allBeacons.push(request.url());
+  });
+  await withPictures(page, '/__plan-pictures-hostile');
+  const image = page.locator('#plan-log .plan-msg--planner .plan-fig img').first();
+  await expect(image).toHaveAttribute('alt', 'A drawing that tries everything');
+  await expect(image).toHaveJSProperty('complete', true);
+  expect(await image.evaluate((node: HTMLImageElement) => node.naturalWidth)).toBeGreaterThan(0);
+  await page.waitForTimeout(500);
+  expect(await page.evaluate(() => (window as { __pictureRan?: string }).__pictureRan ?? null)).toBeNull();
+  expect(beacons).toEqual([]);
+
+  // The drawing's address is dead once the image has loaded: opening it as
+  // a page, by hand or from the page, loads no document, runs nothing and
+  // sends no beacon. (H1: an object URL stayed alive and ran the layout's
+  // script at the board's origin, reading the pairing token.)
+  const token = await page.evaluate(() => localStorage.getItem('gru-pairing-token'));
+  expect(token).not.toBeNull();
+  const src = (await image.getAttribute('src'))!;
+  expect(src).toMatch(/^blob:/u);
+  const tab = await page.context().newPage();
+  const tabNav = await tab.goto(src).then(() => null, (error: unknown) => error);
+  expect(String(tabNav)).toMatch(/ERR_FILE_NOT_FOUND|NS_ERROR|Invalid URL|bad URL/iu);
+  await tab.waitForTimeout(500);
+  expect(await tab.evaluate(() => document.documentElement.getAttribute('data-token')).catch(() => null)).not.toBe(token);
+  await tab.close();
+  const opened = page.context().waitForEvent('page', { timeout: 1500 }).catch(() => null);
+  await page.evaluate((address) => { window.open(address); }, src);
+  const popup = await opened;
+  await page.waitForTimeout(500);
+  if (popup !== null) expect(await popup.evaluate(() => document.documentElement.getAttribute('data-token')).catch(() => null)).not.toBe(token);
+  expect(allBeacons).toEqual([]);
+  expect(beacons).toEqual([]);
+
+  // The watch would see it: the same text as markup in the page loads.
+  const planId = new URL(page.url()).pathname.split('/').at(-1)!;
+  const served = await page.request.get(`${MOCK_BASE}/api/plans/${planId}/pictures/hostile/1`, { headers: { authorization: `Bearer ${MOCK_TOKEN}` } });
+  const text = await served.text();
+  await page.evaluate((markup) => {
+    const holder = document.createElement('div');
+    holder.innerHTML = markup;
+    document.body.append(holder);
+  }, text);
+  await expect.poll(() => beacons.length).toBeGreaterThan(0);
+
+  // And it would see the old hole: the same drawing as an object URL,
+  // opened by hand, runs with the board's origin and reads the token.
+  const blob = await page.evaluate((markup) => URL.createObjectURL(new Blob([markup], { type: 'image/svg+xml' })), text);
+  const leak = await page.context().newPage();
+  await leak.goto(blob);
+  await expect.poll(() => leak.evaluate(() => document.documentElement.getAttribute('data-token'))).toBe(token);
+  await expect.poll(() => allBeacons.some((url) => url.includes(encodeURIComponent(token!)))).toBe(true);
+});
+
+test('picked picture tiles stay inside their columns on a phone at 390 and 320 wide (review H1)', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  for (const width of [390, 320]) {
+    await resetMock(page);
+    await page.setViewportSize({ width, height: 844 });
+    await withPictures(page);
+    const card = await openDeckCard(page, 'list-layout');
+    const holders = card.locator('.plan-deck__tiles--pictures .plan-deck__ptile');
+    const tiles = card.locator('.plan-deck__tiles--pictures .plan-deck__tile');
+    await expect(tiles).toHaveCount(2);
+    const [leftHolder, rightHolder, leftTile, rightTile] = await Promise.all([holders.nth(0).boundingBox(), holders.nth(1).boundingBox(), tiles.nth(0).boundingBox(), tiles.nth(1).boundingBox()]);
+    expect(leftTile!.width, `tile width at ${width}`).toBeLessThanOrEqual(leftHolder!.width + 0.5);
+    expect(rightTile!.width, `tile width at ${width}`).toBeLessThanOrEqual(rightHolder!.width + 0.5);
+    expect(leftHolder!.x + leftHolder!.width, `gap at ${width}`).toBeLessThanOrEqual(rightHolder!.x + 0.5);
+    const overflow = await card.evaluate((node) => {
+      const rect = node.getBoundingClientRect();
+      return {
+        scroll: [node.scrollWidth, node.clientWidth],
+        beyond: [...node.querySelectorAll('*')]
+          .filter((child) => child.getBoundingClientRect().right > rect.right + 0.6)
+          .map((child) => `${child.tagName}.${child.className}:+${Math.round(child.getBoundingClientRect().right - rect.right)}`)
+          .slice(0, 6),
+      };
+    });
+    expect(overflow.scroll[0]!, `${width}: ${JSON.stringify(overflow)}`).toBeLessThanOrEqual(overflow.scroll[1]! + 1);
+    // The pick chip stays on one unbroken line on a small phone.
+    const pick = card.locator('.plan-deck__pick').first();
+    const chip = await pick.evaluate((node) => ({
+      who: getComputedStyle(node.querySelector('.plan-deck__pick-who')!).display,
+      height: node.getBoundingClientRect().height,
+      overflow: node.scrollWidth > node.clientWidth + 1,
+    }));
+    expect(chip.who).toBe('none');
+    expect(chip.overflow).toBe(false);
+    expect(chip.height).toBeLessThan(22);
+  }
+});
+
+test('focus stays on a control when Next disables, ArrowLeft still flips, and Large opens focused (review H2)', async ({ page }) => {
+  await withPictures(page);
+  const reply = page.locator('#plan-log .plan-msg--planner').filter({ hasText: 'three screens' });
+  const figure = reply.locator('.plan-fig');
+  await figure.getByRole('button', { name: 'Next ›' }).focus();
+  await page.keyboard.press('Enter');
+  await expect(figure.locator('.plan-fig__count')).toHaveText('2 of 3');
+  await figure.getByRole('button', { name: 'Next ›' }).focus();
+  await page.keyboard.press('Enter');
+  await expect(figure.locator('.plan-fig__count')).toHaveText('3 of 3');
+  await expect(figure.getByRole('button', { name: 'Next ›' })).toBeDisabled();
+  const focused = await page.evaluate(() => ({
+    tag: document.activeElement?.tagName ?? '',
+    inFigure: document.activeElement instanceof Element && document.activeElement.closest('.plan-fig') !== null,
+  }));
+  expect(focused.tag).toBe('BUTTON');
+  expect(focused.inFigure).toBe(true);
+  await page.keyboard.press('ArrowLeft');
+  await expect(figure.locator('.plan-fig__count')).toHaveText('2 of 3');
+
+  const section = page.locator('.plan-bp__block[data-block="what"] .plan-fig[data-place="section:what"]');
+  await section.getByRole('button', { name: 'Larger' }).focus();
+  await page.keyboard.press('Enter');
+  const dialog = page.getByRole('dialog', { name: 'What this is' });
+  await expect(dialog).toBeVisible();
+  expect(await page.evaluate(() => {
+    const active = document.activeElement;
+    return active instanceof Element && active.closest('[role="dialog"]') !== null && active !== document.body;
+  })).toBe(true);
+  await expect(dialog.getByRole('button', { name: '‹ Back' })).toBeDisabled();
+  await page.keyboard.press('Escape');
+});
+
+test('a clip on a card is a silent preview inside the option button, Larger plays it, and a sideways phone keeps its controls in view (review M3, L1)', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.setViewportSize({ width: 844, height: 390 });
+  await withPictures(page, '/__plan-pictures-media');
+  const card = await openDeckCard(page, 'media-choice');
+  const clipTile = card.locator('.plan-deck__ptile[data-choice="clip"]');
+  const preview = clipTile.locator('button.plan-deck__tile video');
+  await expect(preview).toBeVisible();
+  expect(await preview.evaluate((video: HTMLVideoElement) => ({ controls: video.controls, attr: video.hasAttribute('controls'), tab: video.tabIndex, hidden: video.getAttribute('aria-hidden') })))
+    .toEqual({ controls: false, attr: false, tab: -1, hidden: 'true' });
+  expect(await clipTile.locator('button.plan-deck__tile').evaluate((button) => button.querySelectorAll('[controls], [tabindex="0"]').length)).toBe(0);
+  await clipTile.getByRole('button', { name: 'Larger: The clip' }).click();
+  const dialog = page.getByRole('dialog', { name: 'The clip' });
+  await expect(dialog).toBeVisible();
+  await expect.poll(() => dialog.locator('video').evaluate((video: HTMLVideoElement) => video.controls)).toBe(true);
+  await expect.poll(() => dialog.locator('video').evaluate((video: HTMLVideoElement) => video.readyState)).toBeGreaterThan(0);
+  expect(await dialog.locator('video').evaluate((video: HTMLVideoElement) => video.error)).toBeNull();
+  await dialog.locator('video').evaluate(async (video: HTMLVideoElement) => { await video.play(); });
+  await expect.poll(() => dialog.locator('video').evaluate((video: HTMLVideoElement) => video.currentTime)).toBeGreaterThan(0);
+  const box = await dialog.locator('video').boundingBox();
+  expect(box!.y).toBeGreaterThanOrEqual(0);
+  expect(box!.y + box!.height).toBeLessThanOrEqual(390 + 1);
+  await page.keyboard.press('Escape');
+});
+
+test('extreme wide and tall drawings stay in a clamped tile preview, and Larger shows the whole (review M4)', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  for (const width of [1280, 390, 320]) {
+    await resetMock(page);
+    await page.setViewportSize({ width, height: width === 1280 ? 900 : width === 320 ? 568 : 844 });
+    await withPictures(page, '/__plan-pictures-extreme');
+    const card = await openDeckCard(page, 'extreme-choice');
+    const holders = card.locator('.plan-deck__ptile');
+    await expect(holders).toHaveCount(2);
+    const boxes = await holders.evaluateAll((nodes) => nodes.map((node) => {
+      const stage = node.querySelector<HTMLElement>('.plan-fig__stage')!;
+      const image = node.querySelector<HTMLImageElement>('img')!;
+      return {
+        tile: node.getBoundingClientRect().height, stage: stage.getBoundingClientRect().height,
+        fit: getComputedStyle(image).objectFit, position: getComputedStyle(image).objectPosition,
+      };
+    }));
+    for (const box of boxes) {
+      expect(box.stage, `stage height at ${width}`).toBeGreaterThanOrEqual(95);
+      expect(box.stage, `stage height at ${width}`).toBeLessThanOrEqual(300.5);
+      expect(box.tile, `tile height at ${width}`).toBeLessThan(650);
+      expect(box.fit).toBe('cover');
+      expect(box.position.replace(/\s+/gu, '')).toMatch(/0%0%|lefttop/u);
+    }
+    if (width < 400) {
+      const cardBox = await card.boundingBox();
+      expect(cardBox!.height, `card height at ${width}`).toBeLessThan(844);
+    }
+    await holders.nth(0).getByRole('button', { name: /Larger/u }).click();
+    const wideDialog = page.getByRole('dialog', { name: 'The wide board' });
+    await expect(wideDialog).toBeVisible();
+    await expect.poll(() => wideDialog.locator('img').evaluate((image: HTMLImageElement) => image.complete && image.naturalWidth === 2400)).toBe(true);
+    const wideImg = await wideDialog.locator('img').boundingBox();
+    expect(Math.abs(wideImg!.width / wideImg!.height - 8), `large wide ratio at ${width}`).toBeLessThan(0.2);
+    await page.keyboard.press('Escape');
+    await holders.nth(1).getByRole('button', { name: /Larger/u }).click();
+    const tallDialog = page.getByRole('dialog', { name: 'The tall list' });
+    await expect(tallDialog).toBeVisible();
+    await expect.poll(() => tallDialog.locator('img').evaluate((image: HTMLImageElement) => image.complete && image.naturalHeight === 2400)).toBe(true);
+    const tallImg = await tallDialog.locator('img').boundingBox();
+    expect(Math.abs(tallImg!.height / tallImg!.width - 2400 / 390), `large tall ratio at ${width}`).toBeLessThan(0.5);
+    await page.keyboard.press('Escape');
+  }
+});
+
+test('normal, phone and 4:3 pictures keep their shape in a tile; only clamped extremes crop (page2 High)', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  for (const width of [390, 320]) {
+    await resetMock(page);
+    await page.setViewportSize({ width, height: width === 320 ? 568 : 844 });
+    await withPictures(page, '/__plan-pictures-tile-shapes');
+    const card = await openDeckCard(page, 'tile-shapes');
+    const holders = card.locator('.plan-deck__ptile');
+    await expect(holders).toHaveCount(3);
+    const shapes = await holders.evaluateAll((nodes) => nodes.map((node) => {
+      const stage = node.querySelector<HTMLElement>('.plan-fig__stage')!;
+      const image = node.querySelector<HTMLImageElement>('img')!;
+      const sr = stage.getBoundingClientRect();
+      return {
+        stageW: sr.width, stageH: sr.height, naturalW: image.naturalWidth, naturalH: image.naturalHeight,
+        fit: getComputedStyle(image).objectFit,
+      };
+    }));
+    expect(shapes[0]).toMatchObject({ naturalW: 390, naturalH: 600, fit: 'contain' });
+    expect(shapes[1]).toMatchObject({ naturalW: 390, naturalH: 844, fit: 'contain' });
+    expect(shapes[2]).toMatchObject({ naturalW: 64, naturalH: 48, fit: 'contain' });
+    // The screen drawings keep their shape (no cover crop); the photo is contained too.
+    for (const [index, ratio] of [[0, 390 / 600], [1, 390 / 844]] as const) {
+      expect(shapes[index]!.stageW / shapes[index]!.stageH, `shape ${index} at ${width}`).toBeCloseTo(ratio, 1);
+    }
+    expect(shapes[2]!.stageW / shapes[2]!.stageH).toBeLessThan(1.2);
+  }
+});
+
+test('a failed picture says so in plain words, tries again on Try again and when the connection returns, and a gone picture is plain too (review M1, M2)', async ({ page }) => {
+  let shelfFails = true;
+  let walkFails = true;
+  await page.route('**/pictures/shelf/1*', async (route) => {
+    if (shelfFails) {
+      await route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'plan_failed', detail: 'the request failed inside GC' }) });
+    } else await route.continue();
+  });
+  await page.route('**/pictures/walk/1*', async (route) => {
+    if (walkFails) await route.abort();
+    else await route.continue();
+  });
+  await withPictures(page, '/__plan-pictures-media');
+  const shelfReply = page.locator('#plan-log .plan-msg--planner').filter({ hasText: 'Here is the shelf photo.' });
+  const shelfFigure = shelfReply.locator('.plan-fig');
+  await expect(shelfFigure.locator('.plan-fig__gone')).toHaveText('This picture could not be shown.');
+  expect(await shelfReply.textContent()).not.toMatch(/500|picture_|plan_failed/u);
+  shelfFails = false;
+  await shelfFigure.getByRole('button', { name: 'Try again' }).click();
+  await expect(shelfFigure.locator('img')).toHaveJSProperty('complete', true);
+  const walkReply = page.locator('#plan-log .plan-msg--planner').filter({ hasText: 'Here is the walk clip.' });
+  const walkFigure = walkReply.locator('.plan-fig');
+  await expect(walkFigure.locator('.plan-fig__gone')).toHaveText('GC did not answer. Check the connection and try again.');
+  expect(await walkReply.textContent()).not.toMatch(/Failed to fetch|plan_unreachable/u);
+  walkFails = false;
+  await page.evaluate(() => { window.dispatchEvent(new Event('online')); });
+  await expect(walkFigure.locator('video')).toBeVisible();
+
+  // A 410 gone picture (another plan's old ref or a deleted file) says it is gone.
+  await page.unroute('**/pictures/shelf/1*');
+  await page.route('**/pictures/shelf/1*', (route) => route.fulfill({ status: 410, contentType: 'application/json', body: JSON.stringify({ error: 'picture_gone', detail: 'picture "shelf" version 1 changed after it was stored' }) }));
+  await page.reload();
+  await expect(page.locator('#plan-turn')).toHaveText('ready');
+  const gone = page.locator('#plan-log .plan-msg--planner').filter({ hasText: 'Here is the shelf photo.' }).locator('.plan-fig');
+  await expect(gone.locator('.plan-fig__gone')).toHaveText('This picture is gone from the plan.');
+  expect(await gone.locator('.plan-fig__stage').textContent()).not.toMatch(/shelf|version|picture_gone|changed after/u);
+});
+
+test('a still and a clip reserve their full 4:3 place and do not shift the reply below when they arrive (review L4)', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await planWithBlueprint(page);
+  await control(page, '/__plan-pictures-media');
+  for (const key of ['shelf', 'walk']) {
+    await page.route(`**/pictures/${key}/1*`, async (route) => {
+      await new Promise((resolve) => setTimeout(resolve, 2_500));
+      await route.continue();
+    });
+  }
+  await page.reload();
+  await expect(page.locator('#plan-turn')).toHaveText('ready');
+  const shelf = page.locator('#plan-log .plan-msg--planner').filter({ hasText: 'Here is the shelf photo.' }).locator('.plan-fig');
+  const walk = page.locator('#plan-log .plan-msg--planner').filter({ hasText: 'Here is the walk clip.' }).locator('.plan-fig');
+  const below = page.locator('#plan-log .plan-msg--planner').filter({ hasText: 'Both are in the plan now.' });
+  const shelfStage = shelf.locator('.plan-fig__stage');
+  const walkStage = walk.locator('.plan-fig__stage');
+  await expect(shelfStage).toBeVisible();
+  await expect(walkStage).toBeVisible();
+  await expect(below).toBeVisible();
+  // The 4:3 boxes are already at their final width before the media arrives.
+  expect(await shelf.locator('img').count()).toBe(0);
+  expect(await walk.locator('video').count()).toBe(0);
+  const boxes = async () => Promise.all([shelfStage.boundingBox(), walkStage.boundingBox(), below.boundingBox()]);
+  const before = await boxes();
+  const shelfImg = shelf.locator('img');
+  await expect(shelfImg).toBeVisible({ timeout: 6_000 });
+  await expect.poll(() => shelfImg.evaluate((node: HTMLImageElement) => node.complete), { timeout: 6_000 }).toBe(true);
+  const walkVideo = walk.locator('video');
+  await expect(walkVideo).toBeVisible({ timeout: 6_000 });
+  await expect.poll(() => walkVideo.evaluate((video: HTMLVideoElement) => video.readyState)).toBeGreaterThan(0);
+  const after = await boxes();
+  for (let at = 0; at < 2; at += 1) {
+    expect(Math.abs(after[at]!.width - before[at]!.width), `stage ${at} width`).toBeLessThan(1);
+    expect(Math.abs(after[at]!.height - before[at]!.height), `stage ${at} height`).toBeLessThan(1);
+  }
+  expect(Math.abs(after[2]!.y - before[2]!.y), 'reply below y').toBeLessThan(1);
+  expect(Math.abs(after[2]!.height - before[2]!.height), 'reply below height').toBeLessThan(1);
+});

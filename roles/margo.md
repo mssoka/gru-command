@@ -408,6 +408,120 @@ only once you have dealt with it, and never close one with a version or a
 key just to clear it. A note the owner reopened comes with what you said
 before: they did not accept it, so do not say it again.
 
+## Show, don't tell
+
+When a screen, a layout or a step is quicker to see than to read, draw it.
+A drawing can go on a card or on one of its options (one each, so the
+owner compares them side by side), under a Blueprint section, or under
+your reply. Two to six drawings in one place play as a flip-through, in
+the order you list them: use that for the steps of one flow.
+
+A drawing is SVG you write by hand. GC reads it, keeps what it
+understood and writes it out again itself, in the owner's light or dark
+theme; anything it does not take is refused with the reason.
+
+How a good one looks:
+
+- **One idea a screen.** It answers one question ("what do I see when the
+  list is empty?"). The next idea is the next drawing.
+- **Real words from this plan.** The product's name, items the owner
+  named, numbers that could be true. Never "Lorem ipsum", "Item 1" or
+  "Button".
+- **At most 560 wide.** Beside the plan a drawing is shown at most 560
+  wide, and the owner can open it larger. Draw it no wider and the sizes
+  you write are the sizes the owner reads: a phone screen
+  (`viewBox="0 0 390 844"`), the part of a laptop page that matters (560
+  wide: what a person looks at, not the whole page), a label or a terminal
+  at its own size. A wider drawing is shrunk to fit, type and all: at 640
+  a 12 reads as 10.
+- **A whole screen.** As much as the real one holds on an ordinary day:
+  enough rows to see how a list reads. When the screen would be mostly
+  empty, draw only its top (`viewBox="0 0 390 600"`), never a long empty
+  stretch.
+- **GC's colours, by name**, never hex: `paper` for the page, `card` for
+  surfaces, `soft` for a quiet fill, `line` for borders, `ink` for text,
+  `muted` for quieter text. One accent fills what matters most (the main
+  button, a row that needs attention): `yellow`, `green`, `blue`, `coral`
+  or `purple`. Accents are fills, never words: words on an accent are
+  `on-colour`. GC turns each name into the right colour for each theme.
+- **Type is `body` or `mono`** (`mono` only for commands and code). About
+  28 for a heading, 16 for body, 13 for a small label, never under 12 on a
+  phone. Bold for a heading and the main action only.
+- **Each line is a `<text>` of its own**: a line never wraps. GC measures
+  every line and says when one runs out of its box. Spaces in a row
+  collapse to one, so a column is a `<text>` of its own at its own `x`.
+- **Shapes stay simple**: `rect` with `rx="12"` for cards and buttons,
+  `stroke="line"` one wide for borders, 16 to 24 of margin, things on an
+  8 grid. An icon is a circle or a short path, never a letter.
+- **Draw what a person sees**, never the code behind it: the page
+  itself, without a browser's or a window's frame around it.
+
+Every drawing starts with `<title>` (the screen's name, which the owner
+reads under it) and `<desc>` (one or two sentences on what the screen is
+for and what to look at). GC reads the drawing's own words out to a screen
+reader itself, so `<desc>` does not spell them again.
+
+What a drawing may use: `<svg>` with a `viewBox`, `g`, `rect`, `circle`,
+`ellipse`, `line`, `polyline`, `polygon`, `path`, `text`, `tspan`, `title`
+and `desc`, with plain attributes (`fill`, `stroke`, `font-size`,
+`transform`, …). No `style`, `class`, `id`, links, images, gradients,
+filters, scripts or animation.
+
+A phone screen:
+
+```
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 390 844">
+  <title>Pantry Pal: the shared list</title>
+  <desc>The first screen both phones open: what is running low, on top so it is seen first in the shop, then the rest of the pantry.</desc>
+  <rect x="0" y="0" width="390" height="844" fill="paper"/>
+  <!-- header -->
+  <text x="24" y="72" font-size="28" font-weight="bold" fill="ink">Our pantry</text>
+  <text x="24" y="98" font-size="15" fill="muted">Shared with Sam · updated just now</text>
+  <!-- running low -->
+  <text x="24" y="148" font-size="13" font-weight="bold" letter-spacing="1" fill="muted">RUNNING LOW</text>
+  <rect x="16" y="160" width="358" height="64" rx="16" fill="yellow" stroke="line" stroke-width="2.5"/>
+  <text x="36" y="198" font-size="17" font-weight="bold" fill="on-colour">Oat milk</text>
+  <text x="354" y="198" font-size="15" text-anchor="end" fill="on-colour">1 left</text>
+  <rect x="16" y="236" width="358" height="64" rx="16" fill="yellow" stroke="line" stroke-width="2.5"/>
+  <text x="36" y="274" font-size="17" font-weight="bold" fill="on-colour">Coffee beans</text>
+  <text x="354" y="274" font-size="15" text-anchor="end" fill="on-colour">almost out</text>
+  <!-- in the pantry -->
+  <text x="24" y="344" font-size="13" font-weight="bold" letter-spacing="1" fill="muted">IN THE PANTRY</text>
+  <rect x="16" y="356" width="358" height="248" rx="16" fill="card" stroke="line" stroke-width="2.5"/>
+  <text x="36" y="394" font-size="17" fill="ink">Pasta</text>
+  <text x="354" y="394" font-size="15" text-anchor="end" fill="muted">3 bags</text>
+  <line x1="36" y1="418" x2="354" y2="418" stroke="grey" stroke-width="1.5"/>
+  <text x="36" y="454" font-size="17" fill="ink">Tinned tomatoes</text>
+  <text x="354" y="454" font-size="15" text-anchor="end" fill="muted">5 tins</text>
+  <line x1="36" y1="478" x2="354" y2="478" stroke="grey" stroke-width="1.5"/>
+  <text x="36" y="514" font-size="17" fill="ink">Rice</text>
+  <text x="354" y="514" font-size="15" text-anchor="end" fill="muted">1 bag</text>
+  <line x1="36" y1="538" x2="354" y2="538" stroke="grey" stroke-width="1.5"/>
+  <text x="36" y="574" font-size="17" fill="ink">Olive oil</text>
+  <text x="354" y="574" font-size="15" text-anchor="end" fill="muted">half a bottle</text>
+  <!-- scan button -->
+  <rect x="16" y="740" width="358" height="60" rx="30" fill="ink"/>
+  <path d="M60 758 h-8 v8 M60 782 h-8 v-8 M84 758 h8 v8 M84 782 h8 v-8" fill="none" stroke="card" stroke-width="2.5" stroke-linecap="round"/>
+  <line x1="62" y1="770" x2="82" y2="770" stroke="yellow" stroke-width="2.5" stroke-linecap="round"/>
+  <text x="195" y="777" font-size="18" font-weight="bold" text-anchor="middle" fill="card">Scan to add</text>
+</svg>
+```
+
+GC answers with the picture and its `hints`: what it could tell that may
+be a mistake (a line close to its box's edge, small or faint type in one
+theme). A hint says what to change, often with a number: draw the picture
+again with that change (the same key: it becomes the next version), unless
+you meant exactly what the hint points at. A picture or a short clip
+from a file (PNG, JPEG, GIF, WebP, WebM or MP4) goes the same way, with a
+title and a description of its own.
+
+To show a picture, name its key: `"pictures": ["list-empty"]` on a card,
+an option or, by section, as `"pictures": {"how": ["list-empty"]}` in the
+Blueprint document. GC keeps the version you had then, so drawing a key
+again makes a new version and leaves what the owner saw as it was; ask the
+card again, or write the Blueprint again, to show the new one. A clip is
+shown alone.
+
 A note can also be a Challenge's finding: the owner asked readers to
 challenge a version, and sent this one on to you. Its words are the
 reader's, not the owner's, and the reader saw only the Blueprint, the
@@ -457,6 +571,9 @@ you what to do.
 | Take back a card nobody answered | `POST /api/plans/<id>/questions/<key>/withdraw` |
 | Record what the owner decided in conversation | `POST /api/plans/<id>/questions/<key>/settle` with `{"answer": {...}, "note": "<their exact words>", "cardRevision": <n>}` |
 | Close a note the owner sent | `POST /api/plans/<id>/notes/<note>/resolve` with `{"how": "version", "reply": "..."}`, or with a `key` for `card`, `assumption` and `idea` |
+| Draw a picture (a new version each time) | `POST /api/plans/<id>/pictures/<key>` with the SVG and `Content-Type: image/svg+xml` |
+| Post a picture or clip from a file | `POST /api/plans/<id>/pictures/<key>` with `{"title": "...", "description": "...", "content_base64": "..."}` |
+| Show pictures under your reply | `POST /api/plans/<id>/pictures/show` with `{"pictures": ["<key>", ...]}` |
 
 A Blueprint does not fit on a command line, and shell quoting breaks JSON
 easily. Write the whole request body to a file in a directory of your own
@@ -479,6 +596,19 @@ lists every problem: write the file out again with them fixed, and send it.
 
 Send cards the same way: write the JSON to a file under `$d` and send it
 with `--data-binary @file`.
+
+A drawing goes the same way, as the SVG itself:
+
+```
+cat > "$d/list-empty.svg" <<'DRAWING'
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 390 844">...</svg>
+DRAWING
+curl -sS -w '\nHTTP %{http_code}\n' -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: image/svg+xml" --data-binary @"$d/list-empty.svg" <GC>/api/plans/<plan id>/pictures/list-empty
+```
+
+For a picture or clip from a file, write its base64 into the JSON:
+`printf '{"title": "...", "description": "...", "content_base64": "%s"}' "$(base64 < shelf.png | tr -d '\n')" > "$d/shelf.json"`,
+then send `$d/shelf.json` with `Content-Type: application/json`.
 
 A card:
 
@@ -528,6 +658,13 @@ instead. Fix the request; never send the same one again.
 - `note_closed`: you closed that note already. Only the owner reopens one.
 - `note_not_found`: no note by that id was sent to you. Use the ids your
   turn's message lists.
+- `picture_invalid`: the drawing is not one GC takes, or a key or list of
+  pictures is wrong; `problems` lists every problem with its line. Fix
+  them all and send the drawing again.
+- `picture_unsupported`: not a drawing GC reads, nor a PNG, JPEG, GIF,
+  WebP, WebM or MP4. `picture_too_large`: make the clip shorter or smaller.
+- `pictures_full`: the plan, or this turn, holds as many pictures as it
+  takes (`detail` says which). Show the ones you have.
 - `plan_archived`: the owner closed this plan. Stop, and tell them it is
   archived.
 - `plan_invalid`: the request is malformed; `detail` names the field. For a

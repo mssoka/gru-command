@@ -79,6 +79,7 @@ import { GhRepoOverviewApi } from './repos/overview.js';
 import { DefaultBranchCiWatch } from './repos/default-branch-ci.js';
 import { createManagedRepoOverviewTracker } from './repos/runtime.js';
 import { createPlanHelpers } from './plans/helpers.js';
+import { sweepPlanPictureFiles } from './plans/picture-store.js';
 import { createPlanner } from './plans/planner.js';
 import { createPlanServer } from './plans/server.js';
 import { createBuildHandoff } from './plans/build-handoff.js';
@@ -552,6 +553,10 @@ async function main(): Promise<number> {
     onListenerError: (message) => logger.log('error', 'event bus listener failed', { detail: message }),
   });
   const ledger = new LedgerApi(ledgerDb.handle, { bus, log: (level, msg, fields) => logger.log(level, msg, fields) });
+  // A crash between a picture file's write and its event's commit leaves a
+  // file no event names: sweep those at boot, before anything serves them.
+  const sweptPictures = sweepPlanPictureFiles(config.dataDir, ledger);
+  if (sweptPictures.length > 0) logger.info('removed plan picture files no event names', { count: sweptPictures.length });
   // Restart forensics: a previous process whose shutdown began and never
   // reached a terminal record left its session lock behind and died without a
   // trace. Say so once — one log line and one durable service event naming the

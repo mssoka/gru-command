@@ -118,7 +118,7 @@ async function fixture() {
   // As the service wires it: a head GC merges by itself (#709) is GC's.
   const status = createBuildStatusReader({ ledger, bus, repoPath: repoPathOf, mergesItself: (jobId, sha, now) => autoMergeHeadUntil(ledger, jobId, sha, now), workflow: () => intake.workflow() });
   const plans = createPlanServer({
-    config: { auth: { token: TOKEN }, managedRepos: [REPO] },
+    config: { auth: { token: TOKEN }, managedRepos: [REPO], dataDir },
     ledger,
     planner: {
       say: () => { throw new Error('no planner in this test'); },

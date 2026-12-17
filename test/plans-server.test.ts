@@ -130,7 +130,7 @@ async function fixture(options: { token?: string; ledger?: (real: LedgerApi) => 
   let pages = 0;
   const stopped: string[] = [];
   const plans = createPlanServer({
-    config: { auth: { token }, managedRepos: ['pantry'] },
+    config: { auth: { token }, managedRepos: ['pantry'], dataDir: dir },
     ledger: options.ledger === undefined ? real : options.ledger(real),
     planner: {
       say: (id, value) => planner.say(id, value),
@@ -1033,5 +1033,8 @@ function plansOf(ledger: LedgerApi): PlanServerLedger {
     resolvePlanNote: (id, note, value) => ledger.resolvePlanNote(id, note, value),
     reopenPlanNote: (id, note, value) => ledger.reopenPlanNote(id, note, value),
     sortPlanFinding: (id, finding, value) => ledger.sortPlanFinding(id, finding, value),
+    addPlanPicture: (id, key, input, write) => ledger.addPlanPicture(id, key, input, write),
+    getPlanPicture: (id, key, version) => ledger.getPlanPicture(id, key, version),
+    showPlanPictures: (id, value) => ledger.showPlanPictures(id, value),
   };
 }

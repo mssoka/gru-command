@@ -325,7 +325,7 @@ describe('the remaining health cards render truthfully or n/a', () => {
     const disk = (overrides: Partial<DiskView> = {}): DiskView => ({
       usedBytes: 12 * GB,
       sharedBytes: 0,
-      categories: { lanes: 9 * GB, reviews: GB, preserves: 0, probes: 0, ledger: GB, logs: GB, other: 0 },
+      categories: { lanes: 9 * GB, reviews: GB, preserves: 0, probes: 0, ledger: GB, logs: GB, plans: 0, other: 0 },
       freeBytes: 100 * GB,
       totalBytes: 500 * GB,
       volumes: [{ names: ['lanes', 'data_dir'], path: '/data/worktrees', freeBytes: 100 * GB, totalBytes: 500 * GB, belowFloor: false }],
