@@ -367,7 +367,7 @@ describe('plan research: a result easy to judge', () => {
     expect(act.calls).toEqual([]);
     document.querySelector<HTMLButtonElement>('.plan-research__filmbtn')!.click();
     expect(document.querySelector<HTMLElement>('.plan-research__filmconfirm')).not.toBeNull();
-    expect(document.querySelector<HTMLElement>('.plan-research__fine')?.textContent).toContain('one picture or clip at most 10 MB');
+    expect(document.querySelector<HTMLElement>('.plan-research__fine')?.textContent).toContain('10 MB a picture or clip');
     expect([...document.querySelectorAll('.plan-research__filmsteps li')].map((item) => item.textContent)).toEqual([
       'Open the address', 'Scroll down 600 pixels', 'Press the link “Pricing”',
     ]);

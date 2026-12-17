@@ -42,7 +42,6 @@ import {
   type ResearchAbout,
 } from '../../../src/plans/research.js';
 import { filmLabel, type FilmKind, type FilmStep, type PlanFilmRun } from '../../../src/plans/film.js';
-import { FILM_VIEWPORTS } from '../../../src/plans/film.js';
 import {
   type PlanBlueprintJson,
   type PlanRecordJson,
@@ -657,7 +656,7 @@ export class ResearchPanel {
     kinds.append(el('legend', 'lbl plan-research__label', 'What to film'));
     const radioName = `plan-research-film-kind-${draft.run}`;
     const choices: { readonly kind: FilmKind; readonly text: string }[] = [
-      { kind: 'stills', text: `Stills at desktop and phone width (${FILM_VIEWPORTS.desktop.width}×${FILM_VIEWPORTS.desktop.height} and ${FILM_VIEWPORTS.phone.width}×${FILM_VIEWPORTS.phone.height})` },
+      { kind: 'stills', text: 'Stills at desktop and phone width' },
       { kind: 'clip', text: 'One short clip' },
     ];
     const radios: HTMLInputElement[] = [];
@@ -673,7 +672,7 @@ export class ResearchPanel {
       row.append(radio, el('span', '', choice.text));
       kinds.append(row);
     }
-    const fine = el('p', 'plan-research__fine', 'GC films it in its own browser, with no sign-in and no stored cookies. It stops at 2 minutes, 50 MB or 12 page loads (one picture or clip at most 10 MB), and keeps nothing if it stops.');
+    const fine = el('p', 'plan-research__fine', 'GC films it with no sign-in or stored cookies. It stops at 2 minutes, 50 MB (10 MB a picture or clip) or 12 page loads, and keeps nothing if it stops.');
     const problem = el('p', 'plan-research__filmproblem');
     problem.setAttribute('role', 'alert');
     const acts = el('div', 'plan-research__acts');
