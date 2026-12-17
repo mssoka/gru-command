@@ -16,7 +16,7 @@ function ownerLine(item: TestChecklistItemView): string {
   const state = item.state === 'waived'
     ? item.detail ?? 'waived by owner'
     : item.state === 'failed'
-      ? item.detail ?? 'agent cannot tick an owner check'
+      ? item.detail ?? 'an agent cannot tick this — you decide or waive it'
       : item.state === 'planned'
         ? 'planned — you check this before merge'
         : 'waits for you';

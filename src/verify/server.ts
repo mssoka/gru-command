@@ -856,8 +856,15 @@ export function createVerificationServer(options: VerificationServerOptions): Ve
       if (lane === null || lane.id !== owner.id) {
         throw new GameChecklistError('no_active_lane', `job "${jobId}" has no active job worktree lane in the registry that the lane token names`, 409);
       }
-      const itemId = strField(body, 'item_id').trim();
-      const headSha = strField(body, 'head_sha').trim();
+      const requiredField = (field: 'item_id' | 'head_sha'): string => {
+        const value = body[field];
+        if (typeof value !== 'string' || value.trim() === '') {
+          throw new GameChecklistError('bad_request', `${field} must be a non-empty string`, 400);
+        }
+        return value.trim();
+      };
+      const itemId = requiredField('item_id');
+      const headSha = requiredField('head_sha');
       const optionalFields = ['kind', 'verify_scope', 'run_id', 'media_id', 'url', 'note'] as const;
       const optionalArgs: { [key: string]: string } = {};
       for (const field of optionalFields) {

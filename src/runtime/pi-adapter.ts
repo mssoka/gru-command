@@ -552,6 +552,11 @@ export class PiRuntime implements AgentRuntime {
   private readonly catalogRefreshes = new Map<string, Promise<ModelCatalogRefreshOutcome>>();
   /** Opaque endpoints are checked only within this request; never hash or persist them. */
   private readonly reviewModels = new WeakMap<ClaudeReviewSnapshot, Model<Api>>();
+  /** The explicit model override used to resolve each proof, or undefined
+   * when the proof came from the role/config/settings resolution. Spawn
+   * re-resolves through the SAME source so a settings default change is
+   * still refused while an explicit game lens-profile model stays valid. */
+  private readonly reviewModelOverrides = new WeakMap<ClaudeReviewSnapshot, string | undefined>();
   private catalogRefreshTail: Promise<void> = Promise.resolve();
   private down: string | undefined;
 
@@ -880,6 +885,7 @@ export class PiRuntime implements AgentRuntime {
     const snapshot: ClaudeReviewSnapshot = { role, modelRef: `${model.provider}/${model.id}`, settings: {}, authEnv: {},
       ...(routingSha256 !== undefined ? { routingSha256 } : {}) };
     this.reviewModels.set(snapshot, structuredClone(model));
+    this.reviewModelOverrides.set(snapshot, override?.model);
     return snapshot;
   }
 
@@ -913,7 +919,7 @@ export class PiRuntime implements AgentRuntime {
         Object.keys(options.reviewModel.authEnv).length > 0 || Object.keys(options.reviewModel.settings).length > 0) {
         throw new Error('Pi review model proof requires a matching isolated role and no Claude settings or credentials');
       }
-      const current = await this.resolveModel(role, options.model);
+      const current = await this.resolveModel(role, this.reviewModelOverrides.get(options.reviewModel));
       if (current === undefined || `${current.provider}/${current.id}` !== options.reviewModel.modelRef ||
         options.model !== options.reviewModel.modelRef ||
         !isDeepStrictEqual(current, this.reviewModels.get(options.reviewModel)) ||

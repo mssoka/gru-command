@@ -667,6 +667,12 @@ describe('game test checklist routes and board surfaces (#746)', () => {
     const unknown = await post(h.port, '/api/test-checklist/evidence', { ...body, item_id: 'missing' }, { [LANE_TOKEN_HEADER]: h.laneToken });
     expect(unknown.status).toBe(404);
     expect(unknown.json['error']).toBe('checklist_unknown_item');
+    const missingItem = await post(h.port, '/api/test-checklist/evidence', { job_id: h.jobId, head_sha: h.repo.head() }, { [LANE_TOKEN_HEADER]: h.laneToken });
+    expect(missingItem.status).toBe(400);
+    expect(missingItem.json['error']).toBe('bad_request');
+    const missingHead = await post(h.port, '/api/test-checklist/evidence', { job_id: h.jobId, item_id: 'gc-full-check' }, { [LANE_TOKEN_HEADER]: h.laneToken });
+    expect(missingHead.status).toBe(400);
+    expect(missingHead.json['error']).toBe('bad_request');
     const ci = await post(h.port, '/api/test-checklist/evidence', {
       ...body, item_id: 'gc-full-check', run_id: 'run-http',
     }, { [LANE_TOKEN_HEADER]: h.laneToken });

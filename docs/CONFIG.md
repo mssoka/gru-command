@@ -605,9 +605,7 @@ default = "default"
 # Game-development repositories, by managed_repos name. Empty (the default) means every repository is software.
 # Game mode adds the game build playbook, game planning template, task profiles, the game test checklist
 # and the game review lenses. It is never inferred from files or models. Optional per-lens review models
-# are named in a lens_profiles table mapping a game lens id (frames, sound, ...) to a task profile name:
-#   [game_dev.lens_profiles]
-#   frames = "art-reviewer"
+# are named in a lens_profiles table mapping a game lens id (frames, sound, ...) to a task profile name.
 # For example, with a managed repository named my-game:
 # repos = ["my-game"]
 

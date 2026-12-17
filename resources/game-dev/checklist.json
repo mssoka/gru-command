@@ -36,9 +36,7 @@
         "src/controls/**",
         "input/**",
         "controls/**",
-        "src/player/input/**",
-        "src/controls/**",
-        "src/input/**"
+        "src/player/input/**"
       ]
     },
     {
@@ -96,7 +94,6 @@
         "assets/audio/**",
         "assets/sound/**",
         "assets/music/**",
-        "src/audio/**",
         "src/music/**"
       ]
     },
@@ -112,7 +109,6 @@
         "**/*.toml",
         "src/config/**",
         "assets/data/**",
-        "balance/**",
         "tuning/**"
       ]
     },
