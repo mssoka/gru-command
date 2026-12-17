@@ -792,7 +792,7 @@ describe('one at a time: the next merge waits for the checks on GC\'s last one',
     // lifts the stop at once and GC still merges documentation and tests.
     expect(card?.decision?.question).toBe('Should GC start merging by itself in app again?');
     expect(card?.decision?.context).toContain('GC merges nothing there by itself, low-risk pull requests included');
-    expect(card?.detail).toContain('"low-risk" means it merges only documentation and tests there by itself');
+    expect(card?.detail).toContain('"low-risk" means it merges only documentation, tests or text people read (with Perkins\'s confirmation) there by itself');
     expect(card?.detail).not.toContain('for good');
   });
 
