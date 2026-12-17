@@ -6,14 +6,14 @@
  *
  * What is shown can never run or reach the network, even if GC's own check
  * of a drawing had a hole. A drawing is shown as an `<img>` (where an SVG
- * runs no script and loads nothing) from a `data:` URL, never an object
- * URL: an object URL has the board's own origin, so the same drawing opened
- * as a page ("Open image in new tab", a drag to the tab bar, window.open)
- * would run there and read the pairing token. A `data:` document has an
- * origin of its own, with no storage of the board's, and nothing to revoke.
- * A still or a clip stays an object URL with its type fixed here (see
- * `SHOWN_FROM_BLOB`), shown as an `<img>` or as a `<video>` with its
- * controls, muted, that never starts by itself.
+ * runs no script and loads nothing) from a `blob:` URL of its own, revoked
+ * as soon as the image has loaded or failed: the bytes are cached, not the
+ * URL, and each image element (and the large view's) gets its own. The URL
+ * is dead before the owner could open it in a tab, drag it out or call
+ * `window.open`, and an opened page cannot run the drawing's script at the
+ * board's origin or in an opaque one. A still or a clip keeps its own
+ * object URL (see `SHOWN_FROM_BLOB`), shown as an `<img>` or as a `<video>`
+ * with its controls, muted, that never starts by itself.
  *
  * A screen reader gets Margo's title as the image's name, and as its
  * description her words and the drawing's own words in reading order, as
@@ -30,7 +30,7 @@
 
 import { DRAWING_LARGE_WIDTH, DRAWING_SHOWN_WIDTH } from '../../../src/plans/drawing.js';
 import { findPicture } from '../../../src/plans/pictures.js';
-import type { PlanPictureJson, PlanPictureTheme } from '../lib/plan-client.js';
+import { PlanClientError, type PlanPictureJson, type PlanPictureTheme } from '../lib/plan-client.js';
 import { el } from './dom.js';
 import { openModal, type ModalHandle } from './modal.js';
 import '../styles/plan-pictures.css';
@@ -72,44 +72,40 @@ export interface PictureTile {
   readonly describedBy: string;
 }
 
-type Loaded = { readonly url: string } | { readonly error: string };
+type Loaded = { readonly blob: Blob } | { readonly error: string; readonly code: string; readonly status: number | null };
+
+/** What the owner reads when a picture cannot be shown: no keys, versions,
+ * paths, HTTP status or browser text. */
+function failureText(loaded: { readonly code: string; readonly status: number | null }): string {
+  if (loaded.code === 'picture_gone' || loaded.status === 410) return 'This picture is gone from the plan.';
+  if (loaded.code === 'plan_unreachable') return 'GC did not answer. Check the connection and try again.';
+  return 'This picture could not be shown.';
+}
 
 /**
- * The types a picture from a file may have, each shown from an object URL.
- * Opened as a page, each is shown by the browser's own viewer, which runs
- * nothing of the file: PNG, JPEG, GIF and WebP are images the browser
- * decodes and draws (an animated GIF or WebP only moves its frames); WebM
- * and MP4 are media the browser's own player plays, with no script and no
- * links. GC took each by its magic number, and the page fixes the Blob's
- * type to the picture's own, so a browser never sniffs one as a page. SVG
- * is not among them: a drawing is a `data:` URL.
+ * The types a picture from a file may have, each kept as a Blob with its
+ * type fixed to the picture's own (GC took each by its magic number), so a
+ * browser never sniffs one as a page. Opened as a page, each is shown by
+ * the browser's own viewer, which runs nothing of the file and loads no
+ * links: PNG, JPEG, GIF and WebP are images the browser decodes and draws
+ * (an animated GIF or WebP only moves its frames); WebM and MP4 are media
+ * the browser's own player plays, with no script and no links. SVG is not
+ * among them: a drawing's blob URL is revoked on load or error instead.
  */
 const SHOWN_FROM_BLOB: ReadonlySet<string> = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'video/webm', 'video/mp4']);
 
-/** A drawing's bytes as a `data:` URL: base64 of exactly what GC sent. */
-async function drawingUrl(blob: Blob): Promise<string> {
-  const bytes = new Uint8Array(await blob.arrayBuffer());
-  let binary = '';
-  for (let at = 0; at < bytes.length; at += 0x8000) binary += String.fromCharCode(...bytes.subarray(at, at + 0x8000));
-  return `data:image/svg+xml;base64,${btoa(binary)}`;
-}
-
-/** The URL a picture is shown from, or why it cannot be: a drawing as a
- * `data:` URL, a still or a clip as an object URL of its own type. */
-async function shownUrl(picture: PlanPictureJson, blob: Blob): Promise<string> {
+/** The Blob a picture is shown from, its type fixed here, or why it cannot
+ * be: a drawing must be SVG, a still or a clip one of the six types. */
+async function shownBlob(picture: PlanPictureJson, blob: Blob): Promise<Blob> {
   const sent = blob.type.split(';')[0]!.trim().toLowerCase();
   if (picture.kind === 'drawing') {
     if (sent !== 'image/svg+xml') throw new Error(`GC sent a drawing as "${sent}".`);
-    return drawingUrl(blob);
+    return new Blob([blob], { type: 'image/svg+xml' });
   }
   if (!SHOWN_FROM_BLOB.has(picture.mediaType) || sent !== picture.mediaType) {
     throw new Error(`GC sent a ${picture.kind} of type "${picture.mediaType}" as "${sent}".`);
   }
-  return URL.createObjectURL(new Blob([blob], { type: picture.mediaType }));
-}
-
-function revoke(url: string): void {
-  if (url.startsWith('blob:')) URL.revokeObjectURL(url);
+  return new Blob([blob], { type: picture.mediaType });
 }
 
 function reducedMotion(): boolean {
@@ -131,16 +127,25 @@ export class PlanPictureShelf {
   private readonly urls = new Map<string, Promise<Loaded>>();
   private readonly figures = new Map<string, PictureFigure>();
   private readonly observer: MutationObserver | null;
+  private readonly view: Window | null;
   private theme: PlanPictureTheme;
   private disposed = false;
 
   constructor(private readonly options: PictureShelfOptions) {
     this.doc = options.doc ?? document;
+    this.view = this.doc.defaultView;
     this.theme = this.readTheme();
     const View = this.doc.defaultView?.MutationObserver;
     this.observer = View === undefined ? null : new View(() => this.themeMaybeChanged());
     this.observer?.observe(this.doc.documentElement, { attributes: true, attributeFilter: ['class'] });
+    this.view?.addEventListener('online', this.onOnline);
   }
+
+  /** Back online: a failed picture tries again. */
+  private readonly onOnline = (): void => {
+    if (this.disposed) return;
+    for (const figure of this.figures.values()) figure.refresh();
+  };
 
   /** The figure for `refs` at `place`: the same element as last time for
    * the same refs, so a redraw of the page keeps it as it was. */
@@ -179,14 +184,10 @@ export class PlanPictureShelf {
 
   dispose(): void {
     this.disposed = true;
+    this.view?.removeEventListener('online', this.onOnline);
     this.observer?.disconnect();
     for (const figure of this.figures.values()) figure.stop();
     this.figures.clear();
-    for (const loaded of this.urls.values()) {
-      void loaded.then((result) => {
-        if ('url' in result) revoke(result.url);
-      });
-    }
     this.urls.clear();
   }
 
@@ -198,21 +199,33 @@ export class PlanPictureShelf {
     return findPicture(this.options.pictures(planId), ref);
   }
 
-  /** The object URL for a picture as the page shows it now. Never rejects. */
-  url(planId: string, picture: PlanPictureJson): Promise<Loaded> {
+  private urlKey(planId: string, picture: PlanPictureJson): string {
     const theme = picture.kind === 'drawing' ? this.theme : 'light';
-    const id = `${planId}\n${picture.key}@${picture.version}\n${picture.kind === 'drawing' ? theme : 'file'}`;
+    return `${planId}\n${picture.key}@${picture.version}\n${picture.kind === 'drawing' ? theme : 'file'}`;
+  }
+
+  /** Forget a failed or stale load, so the next paint fetches it again. */
+  forget(planId: string, picture: PlanPictureJson): void {
+    this.urls.delete(this.urlKey(planId, picture));
+  }
+
+  /** The Blob for a picture as the page shows it now. Never rejects. */
+  load(planId: string, picture: PlanPictureJson): Promise<Loaded> {
+    const theme = picture.kind === 'drawing' ? this.theme : 'light';
+    const id = this.urlKey(planId, picture);
     let loaded = this.urls.get(id);
     if (loaded === undefined) {
       loaded = this.options.load(planId, picture.key, picture.version, theme)
-        .then((blob) => shownUrl(picture, blob))
+        .then((blob) => shownBlob(picture, blob))
         .then(
-          (url): Loaded => {
-            if (!this.disposed) return { url };
-            revoke(url);
-            return { error: 'The page moved on.' };
+          (blob): Loaded => {
+            if (!this.disposed) return { blob };
+            return { error: 'The page moved on.', code: 'disposed', status: null };
           },
-          (error: unknown) => ({ error: error instanceof Error ? error.message : String(error) }),
+          (error: unknown): Loaded => {
+            if (error instanceof PlanClientError) return { error: error.message, code: error.code, status: error.status };
+            return { error: error instanceof Error ? error.message : String(error), code: 'picture_failed', status: null };
+          },
         );
       // A failure is not kept: the next draw tries again.
       void loaded.then((result) => {
@@ -257,9 +270,12 @@ class PictureFigure {
   private readonly play: HTMLButtonElement | null = null;
   private index = 0;
   private timer: ReturnType<typeof setInterval> | null = null;
+  private stopped = false;
   /** Bumped by every paint of a stage: a load that resolves late paints
    * nothing. */
   private readonly painted = new Map<HTMLElement, number>();
+  /** Each stage's current object URL and how to release it. */
+  private readonly media = new Map<HTMLElement, { readonly cleanup: () => void }>();
   private large: { readonly modal: ModalHandle; readonly paint: () => void } | null = null;
 
   constructor(private readonly shelf: PlanPictureShelf, private readonly options: PictureFigureOptions, private readonly id: string, private readonly tile = false) {
@@ -322,13 +338,24 @@ class PictureFigure {
 
   /** Paint what is current: after a redraw of the page or a theme change. */
   refresh(): void {
+    if (this.stopped) return;
     this.paint(this.stage, this.description, false);
     this.large?.paint();
   }
 
   stop(): void {
+    this.stopped = true;
     this.stopPlay();
     this.large?.modal.close();
+    for (const stage of [...this.media.keys()]) this.release(stage);
+  }
+
+  /** Release a stage's object URL (and image listeners) before it changes. */
+  private release(stage: HTMLElement): void {
+    const held = this.media.get(stage);
+    if (held === undefined) return;
+    this.media.delete(stage);
+    held.cleanup();
   }
 
   private button(className: string, text: string, onClick: () => void): HTMLButtonElement {
@@ -347,6 +374,8 @@ class PictureFigure {
     this.refresh();
     const picture = this.shelf.pictureOf(this.options.planId, this.options.refs[to] ?? '');
     this.status.textContent = `Picture ${to + 1} of ${last + 1}${picture === undefined ? '' : `: ${picture.title}`}`;
+    // Play reached the last picture: stop at once, not on the next tick.
+    if (this.timer !== null && to === last) this.stopPlay();
   }
 
   private togglePlay(): void {
@@ -375,19 +404,36 @@ class PictureFigure {
     }
   }
 
+  /** Move focus to a real control when the focused Back/Next becomes
+   * disabled, so the figure keeps the keyboard and its arrow keys. */
+  private keepFocus(active: Element | null, button: HTMLButtonElement, other: HTMLButtonElement | null): void {
+    if (active !== button || !button.disabled) return;
+    const candidates = [other, this.play, this.larger];
+    for (const candidate of candidates) {
+      if (candidate !== null && !candidate.disabled && candidate.isConnected) {
+        candidate.focus();
+        return;
+      }
+    }
+  }
+
   /** Draw the current picture into `stage`, its words into `description`. */
   private paint(stage: HTMLElement, description: HTMLElement, large: boolean): void {
     const { planId, refs } = this.options;
     const ref = refs[this.index] ?? '';
     const picture = this.shelf.pictureOf(planId, ref);
     const total = refs.length;
+    const active = this.shelf.document.activeElement;
     this.count.textContent = total > 1 ? `${this.index + 1} of ${total}` : '';
     if (this.back !== null) this.back.disabled = this.index === 0;
     if (this.next !== null) this.next.disabled = this.index === total - 1;
+    if (this.back !== null) this.keepFocus(active, this.back, this.next);
+    if (this.next !== null) this.keepFocus(active, this.next, this.back);
     if (picture === undefined) {
       this.title.textContent = '';
       description.textContent = '';
       stage.dataset['shown'] = 'gone';
+      this.release(stage);
       stage.replaceChildren(el('p', 'plan-fig__gone', 'This picture is not in the plan any more.'));
       stage.style.removeProperty('aspect-ratio');
       return;
@@ -413,16 +459,39 @@ class PictureFigure {
     else if (picture.width !== null) stage.style.maxWidth = `min(100%, ${Math.round(picture.width * LARGE_SCALE)}px, ${DRAWING_LARGE_WIDTH}px)`;
     else stage.style.removeProperty('max-width');
     stage.dataset['kind'] = picture.kind;
-    if (flipped) stage.replaceChildren();
-    const shown = picture.kind === 'clip' ? this.clip(picture, description.id) : this.still(picture, description.id, large);
-    void this.shelf.url(planId, picture).then((loaded) => {
+    if (flipped) {
+      this.release(stage);
+      stage.replaceChildren();
+    }
+    const shown = picture.kind === 'clip' ? this.clip(picture, description.id, large) : this.still(picture, description.id, large);
+    void this.shelf.load(planId, picture).then((loaded) => {
       if (token !== this.painted.get(stage)) return;
       if ('error' in loaded) {
-        stage.dataset['shown'] = 'failed';
-        stage.replaceChildren(el('p', 'plan-fig__gone', `This picture could not be shown. ${loaded.error}`));
+        this.showFailure(stage, description, large, picture, loaded);
         return;
       }
-      shown.set(loaded.url);
+      // Each element gets its own URL: an image's is revoked as soon as it
+      // has loaded (or failed), so an opened address is already dead. A
+      // clip keeps its URL until the stage changes or closes.
+      this.release(stage);
+      const url = URL.createObjectURL(loaded.blob);
+      let revoked = false;
+      const revokeUrl = (): void => {
+        if (revoked) return;
+        revoked = true;
+        URL.revokeObjectURL(url);
+      };
+      const cleanup = (): void => {
+        shown.node.removeEventListener('load', revokeUrl);
+        shown.node.removeEventListener('error', revokeUrl);
+        revokeUrl();
+      };
+      if (shown.node.tagName === 'IMG') {
+        shown.node.addEventListener('load', revokeUrl);
+        shown.node.addEventListener('error', revokeUrl);
+      }
+      this.media.set(stage, { cleanup });
+      shown.set(url);
       // The old picture stays until the new one is here: no blank between.
       stage.replaceChildren(shown.node);
       // Moving only when the owner flips, and never through transparency.
@@ -440,15 +509,45 @@ class PictureFigure {
     return { node: image, set: (url) => { image.src = url; } };
   }
 
-  private clip(picture: PlanPictureJson, describedBy: string): { readonly node: HTMLElement; set(url: string): void } {
+  /** A failed stage: plain words, and (outside a tile, where a control
+   * cannot sit inside the option's button) a Try again button. */
+  private showFailure(stage: HTMLElement, description: HTMLElement, large: boolean, picture: PlanPictureJson, loaded: { readonly code: string; readonly status: number | null }): void {
+    stage.dataset['shown'] = 'failed';
+    this.release(stage);
+    const message = failureText(loaded);
+    if (this.tile && !large) {
+      stage.replaceChildren(el('span', 'plan-fig__gone', message));
+      return;
+    }
+    const box = el('div', 'plan-fig__failed');
+    box.append(el('p', 'plan-fig__gone', message));
+    const retry = this.button('plan-fig__btn plan-fig__btn--retry', 'Try again', () => {
+      this.shelf.forget(this.options.planId, picture);
+      delete stage.dataset['shown'];
+      this.paint(stage, description, large);
+    });
+    box.append(retry);
+    stage.replaceChildren(box);
+  }
+
+  private clip(picture: PlanPictureJson, describedBy: string, large: boolean): { readonly node: HTMLElement; set(url: string): void } {
     const video = el('video', 'plan-fig__video');
-    video.controls = true;
+    // In an option's tile the picture sits inside the option's button: the
+    // clip is a silent preview there (no controls, no tab stop), and Larger
+    // opens the player. Elsewhere, and in the large view, it has controls.
+    const interactive = large || !this.tile;
+    video.controls = interactive;
     video.muted = true;
     video.autoplay = false;
     video.playsInline = true;
     video.preload = 'metadata';
-    video.setAttribute('aria-label', picture.title);
-    video.setAttribute('aria-describedby', describedBy);
+    if (interactive) {
+      video.setAttribute('aria-label', picture.title);
+      video.setAttribute('aria-describedby', describedBy);
+    } else {
+      video.tabIndex = -1;
+      video.setAttribute('aria-hidden', 'true');
+    }
     return { node: video, set: (url) => { video.src = url; } };
   }
 
@@ -462,30 +561,43 @@ class PictureFigure {
     const bar = el('div', 'plan-fig__bar');
     const several = this.options.refs.length > 1;
     const count = el('span', 'lbl plan-fig__count');
+    let barBack: HTMLButtonElement | null = null;
+    let barNext: HTMLButtonElement | null = null;
     if (several) {
-      const back = this.button('plan-fig__btn', '‹ Back', () => this.go(this.index - 1, true));
-      const next = this.button('plan-fig__btn', 'Next ›', () => this.go(this.index + 1, true));
-      bar.append(back, count, next);
+      barBack = this.button('plan-fig__btn', '‹ Back', () => this.go(this.index - 1, true));
+      barNext = this.button('plan-fig__btn', 'Next ›', () => this.go(this.index + 1, true));
+      bar.append(barBack, count, barNext);
     }
     // The flip controls above the picture: a tall one scrolls.
     content.append(bar, stage, words);
     const first = this.shelf.pictureOf(this.options.planId, this.options.refs[this.index] ?? '');
+    const openedAt = this.index;
     const paint = (): void => {
+      const active = this.shelf.document.activeElement;
       this.paint(stage, words, true);
       count.textContent = `${this.index + 1} of ${this.options.refs.length}`;
-      const back = bar.querySelector<HTMLButtonElement>('button');
-      const next = bar.querySelector<HTMLButtonElement>('button:last-of-type');
-      if (several && back !== null && next !== null) {
-        back.disabled = this.index === 0;
-        next.disabled = this.index === this.options.refs.length - 1;
+      if (several && barBack !== null && barNext !== null) {
+        barBack.disabled = this.index === 0;
+        barNext.disabled = this.index === this.options.refs.length - 1;
+        if (active === barBack && barBack.disabled && !barNext.disabled) barNext.focus();
+        else if (active === barNext && barNext.disabled && !barBack.disabled) barBack.focus();
       }
     };
+    // Paint before opening, so the dialog focuses an enabled control (or
+    // its close button for one picture), never one paint is about to disable.
+    paint();
+    const initialFocus = barBack === null ? undefined : barBack.disabled ? barNext ?? undefined : barBack;
     const modal = openModal({
       title: this.options.label ?? first?.title ?? 'Picture',
       content,
       cardClass: 'plan-fig-large__card',
+      ...(initialFocus === undefined ? {} : { initialFocus }),
       onClose: () => {
         this.large = null;
+        this.release(stage);
+        // A tile's large view flips its own copy: the tile stays on the
+        // picture it showed before Larger was pressed.
+        if (this.tile) this.index = openedAt;
         this.refresh();
       },
       onKeydown: (event) => {
@@ -497,6 +609,5 @@ class PictureFigure {
       },
     });
     this.large = { modal, paint };
-    paint();
   }
 }

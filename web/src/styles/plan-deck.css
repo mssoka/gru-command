@@ -167,6 +167,7 @@
   position: relative;
   display: grid;
   gap: 2px;
+  min-width: 0;
   padding: 11px 40px 11px 13px;
   font: inherit;
   text-align: left;
@@ -179,6 +180,7 @@
   transition: transform 0.18s var(--ease-pop), box-shadow 0.15s;
 }
 
+.plan-deck__tile > * { min-width: 0; }
 .plan-deck__tile:hover { transform: translate(-1px, -2px); box-shadow: var(--shadow-btn); }
 .plan-deck__tile:active { transform: translate(1px, 2px) scale(0.985); box-shadow: none; }
 .plan-deck__tile:focus-visible { outline: 3px solid var(--work); outline-offset: 3px; }
@@ -200,7 +202,7 @@
 .plan-deck__tile--pic:active { transform: none; }
 .plan-deck__ptile > .plan-fig__btn--large { position: absolute; left: 13px; bottom: 11px; }
 
-.plan-deck__tile-name { font-size: 15px; }
+.plan-deck__tile-name { font-size: 15px; overflow-wrap: anywhere; }
 
 .plan-deck__cons { font-size: 12.5px; color: var(--muted); }
 
@@ -245,6 +247,10 @@
   background: var(--work);
   border: 2px solid var(--line);
   border-radius: 999px;
+}
+
+@media (max-width: 400px) {
+  .plan-deck__pick { white-space: normal; margin-left: 4px; letter-spacing: 0.08em; }
 }
 
 /* ── Owner's words ── */
