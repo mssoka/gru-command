@@ -530,6 +530,16 @@ describe('what GC makes on the host and on disk is its own', () => {
     expect((await create(box)).url).toBe('https://github.com/mona/pantry-pal.git');
     expect([posts(box), Object.keys(box.host.state().repos)]).toEqual([1, ['github.com/mona/pantry-pal']]);
 
+    // The host made it, but its answer never came back: asked counts, so
+    // another host is refused, and the next press finds it on GitHub.
+    const lost = sandbox(both);
+    const losing = withRunners(lost, { gh: (args) => (args.includes('POST') ? lost.host.gh(args).then(() => { throw new Error('the answer was lost'); }) : null) });
+    expect(await losing.create({ ...PLAN, name: 'pantry-pal', host: 'github.com' }, () => {}).then(() => 'made', (error: Error) => error.message)).toBe('the answer was lost');
+    expect(Object.keys(lost.host.state().repos)).toEqual(['github.com/mona/pantry-pal']);
+    expect([(await refusal(create(lost, [], 'pantry-pal', 'gitlab.com'))).message]).toEqual([elsewhere]);
+    expect((await create(lost)).url).toBe('https://github.com/mona/pantry-pal.git');
+    expect(Object.keys(lost.host.state().repos)).toEqual(['github.com/mona/pantry-pal']);
+
     // Before the host was asked, or after it said no, another host is free.
     const early = sandbox(both);
     expect(await crashAt(early, 'commit')).toBe('stopped at commit');
@@ -538,7 +548,7 @@ describe('what GC makes on the host and on disk is its own', () => {
     refused.host.update((state) => { state.hosts['github.com']!.forbidCreate = true; });
     expect((await refusal(create(refused))).step).toBe('remote');
     expect((await refused.service.check({ ...PLAN, name: 'pantry-pal', host: 'gitlab.com' })).words).toBe('GC will create a private repository, pantry-pal, on GitLab as mona, when you approve.');
-    for (const sand of [box, early, refused]) assertNoRealHost(sand.host);
+    for (const sand of [box, lost, early, refused]) assertNoRealHost(sand.host);
   });
 
   it('goes on only where every file and commit is its own: the marker alone proves nothing, and a file it did not write is never written over', async () => {
