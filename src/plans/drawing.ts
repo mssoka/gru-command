@@ -403,9 +403,12 @@ function readSource(source: string, problems: Problems): ReadElement | null {
   if (source.charCodeAt(0) === 0xfeff) index = 1;
   if (source.startsWith('<?xml', index) && /[\s?]/.test(source[index + 5] ?? '')) {
     const end = source.indexOf('?>', index);
-    if (end < 0) stop(index, 'the XML declaration is not closed with ?>');
+    if (end < 0) {
+      problems.add(at(index), 'the XML declaration is not closed with ?>; GC stopped reading there');
+      return null;
+    }
     const declaration = source.slice(index + 5, end);
-    if (!/^\s+version\s*=\s*(["'])1\.[01]\1(?:\s+encoding\s*=\s*(["'])utf-8\2)?(?:\s+standalone\s*=\s*(["'])(?:yes|no)\3)?\s*$/i.test(declaration)) {
+    if (!/^\s+version\s*=\s*(["'])1\.0\1(?:\s+encoding\s*=\s*(["'])utf-8\2)?(?:\s+standalone\s*=\s*(["'])(?:yes|no)\3)?\s*$/i.test(declaration)) {
       problems.add(at(index), 'the XML declaration may say only version 1.0, encoding UTF-8 and standalone');
     }
     index = end + 2;
@@ -1353,6 +1356,23 @@ export function readStoredDrawing(value: unknown): Drawing {
   if (!isRecord(value) || value['format'] !== 1) return fail('format');
   const { title, description, viewBox, attrs, children } = value;
   if (typeof title !== 'string' || typeof description !== 'string') return fail('words');
+  /** Stored words are checked again: no invisible, control, direction or
+   * non-character code point, and (GC writes one line per word run) no
+   * line break or tab. */
+  const wordsBad = (text: string): boolean => {
+    if (invisibleCharacterIn(text) !== null) return true;
+    for (const char of text) {
+      const code = char.codePointAt(0) ?? 0;
+      if (code === 0xfffe || code === 0xffff || (code >= 0xd800 && code <= 0xdfff)) return true;
+      if (isRefusedReasonCharacter(code) || code === 0x09 || code === 0x0a || code === 0x0d) return true;
+    }
+    return false;
+  };
+  if (wordsBad(title) || wordsBad(description)) return fail('words');
+  const storedTitle = oneLine(title);
+  const storedDescription = oneLine(description);
+  if (storedTitle === '' || storedTitle.length > PICTURE_TITLE_MAX_CHARS) return fail('title');
+  if (storedDescription === '' || storedDescription.length > PICTURE_DESCRIPTION_MAX_CHARS) return fail('description');
   if (!Array.isArray(viewBox) || viewBox.length !== 4 || viewBox.some((side) => typeof side !== 'number' || !Number.isFinite(side))) return fail('viewBox');
   let count = 0;
   const attributes = (raw: unknown, element: string, isRoot: boolean): Record<string, string> => {
@@ -1374,7 +1394,7 @@ export function readStoredDrawing(value: unknown): Drawing {
         count += 1;
         if (count > DRAWING_MAX_ELEMENTS) return fail('a run of words');
         if (typeof node['text'] !== 'string' || (parent !== 'text' && parent !== 'tspan') || Object.keys(node).length !== 1) return fail('words');
-        if (invisibleCharacterIn(node['text']) !== null || [...node['text']].some((char) => isRefusedReasonCharacter(char.codePointAt(0) ?? 0) || char === '\n' || char === '\t')) return fail('words');
+        if (node['text'] === '' || wordsBad(node['text'])) return fail('words');
         return { text: node['text'] };
       }
       const name = node['name'];
@@ -1387,8 +1407,8 @@ export function readStoredDrawing(value: unknown): Drawing {
   };
   return {
     format: 1,
-    title: oneLine(title),
-    description: oneLine(description),
+    title: storedTitle,
+    description: storedDescription,
     viewBox: viewBox as unknown as Drawing['viewBox'],
     attrs: attributes(attrs, 'svg', true),
     children: nodes(children, 'svg', 1),

@@ -109,6 +109,15 @@ export function sweepPlanPictureFiles(dataDir: string, ledger: Pick<LedgerApi, '
  * `picture_gone`, never served. */
 export function readPictureFile(dataDir: string, planId: string, picture: Pick<StoredPlanPicture, 'key' | 'version' | 'file' | 'sha256'> & { readonly size: number }): Buffer {
   const gone = (why: string): PlanError => new PlanError('picture_gone', `picture "${picture.key}" version ${picture.version} ${why}`);
+  const root = plansRoot(dataDir);
+  for (const path of [root, join(root, planKey(planId)), planPicturesDir(dataDir, planId)]) {
+    try {
+      const stat = lstatSync(path);
+      if (!stat.isDirectory() || stat.isSymbolicLink()) throw new Error('not a plain folder');
+    } catch {
+      throw gone('is no longer in the plan\'s picture folder');
+    }
+  }
   let fd: number;
   try {
     fd = openSync(join(planPicturesDir(dataDir, planId), picture.file), fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW);

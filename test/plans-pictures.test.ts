@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -9,8 +9,8 @@ import { LedgerApi } from '../src/ledger/api.js';
 import { LedgerDb } from '../src/ledger/db.js';
 import { PlanError } from '../src/ledger/plans.js';
 import { diskPaths } from '../src/maintenance/disk.js';
-import { planKey, planPicturesDir, plansRoot, sweepPlanPictureFiles } from '../src/plans/picture-store.js';
-import { PICTURES_PER_TURN_MAX, PLAN_PICTURE_BYTES_MAX, PLAN_PICTURES_MAX } from '../src/plans/pictures.js';
+import { planKey, planPicturesDir, plansRoot, storePicture, sweepPlanPictureFiles, type PictureLedger } from '../src/plans/picture-store.js';
+import { foldPlanPictures, PICTURES_PER_TURN_MAX, PLAN_PICTURE_ADDED, PLAN_PICTURE_BYTES_MAX, PLAN_PICTURES_MAX, readPictureAdded, type PlanPictureEvent } from '../src/plans/pictures.js';
 import { createPlanServer } from '../src/plans/server.js';
 import { minimalPng, minimalWebm } from './helpers/images.js';
 
@@ -149,6 +149,16 @@ describe('Margo posts pictures', () => {
     expect((await file('words', png, 'Two\nlines')).body).toMatchObject({ error: 'plan_invalid' });
   });
 
+  it('refuses a version that is not a whole number from 1, and a theme outside light and dark (review L7)', async () => {
+    const { draw, get, id } = await fixture();
+    await draw('front');
+    for (const version of ['0', '01', '1.5', 'abc', '999999', '-1', '1%20', '100000']) {
+      expect((await get(`/api/plans/${id}/pictures/front/${version}`)).status, version).toBe(400);
+    }
+    expect((await get(`/api/plans/${id}/pictures/front/1?theme=sepia`)).status).toBe(400);
+    expect((await get(`/api/plans/${id}/pictures/front/1`)).status).toBe(200);
+  });
+
   it('takes pictures only during her turn, never on an archived plan', async () => {
     const { draw, idle, ledger, id } = await fixture();
     idle();
@@ -222,6 +232,102 @@ describe('the store', () => {
     expect(lstatSync(join(folder, files[0]!)).mode & 0o777).toBe(0o600);
   });
 
+  it('never follows a link even to an identical copy, and never reads through a linked plans folder (review L7)', async () => {
+    const { draw, get, data, id, ledger } = await fixture();
+    await draw('front');
+    await draw('back');
+    const [front, back] = ledger.getPlanView(id).pictures;
+    const folder = planPicturesDir(data, id);
+    const frontFile = join(folder, ledger.getPlanPicture(id, front!.key, front!.version).file);
+    const backFile = join(folder, ledger.getPlanPicture(id, back!.key, back!.version).file);
+    // Identical bytes and hash: only O_NOFOLLOW refuses the link.
+    expect(readFileSync(frontFile).equals(readFileSync(backFile))).toBe(true);
+    unlinkSync(backFile);
+    symlinkSync(frontFile, backFile);
+    expect((await get(`/api/plans/${id}/pictures/${back!.key}/${back!.version}`)).status).toBe(410);
+    expect((await get(`/api/plans/${id}/pictures/${front!.key}/${front!.version}`)).status).toBe(200);
+    // A linked pictures folder itself is refused, even when it holds the exact file.
+    const outside = mkdtempSync(join(tmpdir(), 'gru-plans-outside-'));
+    closes.push(() => rmSync(outside, { recursive: true, force: true }));
+    copyFileSync(frontFile, join(outside, ledger.getPlanPicture(id, front!.key, front!.version).file));
+    rmSync(folder, { recursive: true, force: true });
+    symlinkSync(outside, folder);
+    expect((await get(`/api/plans/${id}/pictures/${front!.key}/${front!.version}`)).status).toBe(410);
+  });
+
+  it('never writes into a plans folder, plan folder or pictures folder that is a link (review L7)', async () => {
+    const outside = mkdtempSync(join(tmpdir(), 'gru-plans-outside-'));
+    closes.push(() => rmSync(outside, { recursive: true, force: true }));
+    const refusing: PictureLedger = {
+      addPlanPicture: (_id, _key, _input, write) => { write(); throw new PlanError('pictures_full', 'not reached'); },
+      getPlanPicture: () => { throw new Error('not asked'); },
+    };
+    const planId = 'plan-0123456789ab';
+    for (const level of ['plans', 'plan', 'pictures'] as const) {
+      const dir = mkdtempSync(join(tmpdir(), 'gru-plans-link-'));
+      try {
+        const data = join(dir, 'data');
+        mkdirSync(data);
+        const root = plansRoot(data);
+        if (level === 'plans') {
+          symlinkSync(outside, root);
+        } else {
+          mkdirSync(join(root, planKey(planId)), { recursive: true, mode: 0o700 });
+          if (level === 'plan') {
+            rmSync(join(root, planKey(planId)), { recursive: true });
+            symlinkSync(outside, join(root, planKey(planId)));
+          } else {
+            mkdirSync(join(root, planKey(planId), 'pictures'), { mode: 0o700 });
+            rmSync(join(root, planKey(planId), 'pictures'), { recursive: true });
+            symlinkSync(outside, planPicturesDir(data, planId));
+          }
+        }
+        expect(() => storePicture(data, refusing, planId, 'front', 'image/svg+xml', Buffer.from(DRAWING())), level)
+          .toThrow(/plan picture store .* is not a plain folder/);
+        expect(readdirSync(outside), level).toEqual([]);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    }
+  });
+
+  it('removes the file when a refusal comes after it was written (review L7)', async () => {
+    const { data, id } = await fixture();
+    let writtenFile = '';
+    const refusing: PictureLedger = {
+      addPlanPicture: (_id, _key, _input, write) => {
+        writtenFile = write().file;
+        throw new PlanError('pictures_full', 'this plan is full');
+      },
+      getPlanPicture: () => { throw new Error('not asked'); },
+    };
+    expect(() => storePicture(data, refusing, id, 'front', 'image/svg+xml', Buffer.from(DRAWING()))).toThrow(/this plan is full/);
+    expect(writtenFile).toMatch(/^p-[0-9a-f-]{36}\.json$/);
+    expect(existsSync(join(planPicturesDir(data, id), writtenFile))).toBe(false);
+    expect(readdirSync(planPicturesDir(data, id))).toEqual([]);
+  });
+
+  it('drops a second event for one version, and a picture event with a bad file name (review L7)', () => {
+    const payload = {
+      planId: 'plan-0123456789ab', key: 'front', version: 1, kind: 'drawing', mediaType: 'image/svg+xml', title: 'A', description: 'B',
+      reads: ['A'], width: 390, height: 844, bytes: 10, sha256: 'a'.repeat(64), file: 'p-00000000-0000-4000-8000-000000000000.json', turn: 1, at: '2026-01-01T00:00:00.000Z',
+    };
+    const event = (seq: number, overrides: Record<string, unknown> = {}): PlanPictureEvent =>
+      ({ seq, kind: PLAN_PICTURE_ADDED, ts: '2026-01-01T00:00:00.000Z', payload: { ...payload, ...overrides } });
+    const first = event(1);
+    const second = event(2, { file: 'p-11111111-1111-4111-8111-111111111111.json' });
+    expect(readPictureAdded(first)).toMatchObject({ key: 'front', version: 1, file: payload.file });
+    expect(foldPlanPictures([first, second]).map((picture) => picture.file)).toEqual([payload.file]);
+    expect(foldPlanPictures([second, first]).map((picture) => picture.file)).toEqual(['p-11111111-1111-4111-8111-111111111111.json']);
+    for (const file of ['p-11111111-1111-4111-8111-111111111111.png', '../p-00000000-0000-4000-8000-000000000000.json', 'front.json',
+      'p-00000000-0000-4000-8000-000000000000.svg', 'p-00000000-0000-4000-8000-000000000000.json/../x']) {
+      expect(readPictureAdded(event(3, { file })), file).toBeNull();
+      expect(foldPlanPictures([event(4, { file }), first]).map((picture) => picture.file)).toEqual([payload.file]);
+    }
+    expect(readPictureAdded(event(5, { kind: 'picture', mediaType: 'image/png' }))).toBeNull();
+    expect(readPictureAdded(event(6, { key: 'show' }))).toBeNull();
+  });
+
   it('never serves a file that changed, went missing or became a link', async () => {
     const { draw, file, get, data, id } = await fixture();
     await draw('front');
@@ -259,7 +365,7 @@ describe('the store', () => {
     writeFileSync(outside, 'keep me');
     const linked = join(folder, 'p-33333333-3333-4333-8333-333333333333.png');
     symlinkSync(outside, linked);
-    expect(sweepPlanPictureFiles(data, ledger).sort()).toEqual([linked, loose, stray].sort());
+    expect([...sweepPlanPictureFiles(data, ledger)].sort()).toEqual([linked, loose, stray].sort());
     expect(readdirSync(folder).sort()).toEqual(named);
     expect(existsSync(stray)).toBe(false);
     expect(readFileSync(outside, 'utf-8')).toBe('keep me');

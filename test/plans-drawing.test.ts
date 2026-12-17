@@ -149,8 +149,8 @@ describe('reading a drawing', () => {
     // A comment never makes a run of its own: words it split are one run
     // again, written once (review M3: 24 000 runs took Firefox 19 s).
     const split = checkDrawing(svg(`<text x="10" y="40" font-size="16">Go${'\u0301<!---->'.repeat(3_000)}</text>`));
-    const run = split.drawing.children.find((child) => child.name === 'text')!;
-    expect(run.children).toEqual([{ text: `Go${'\u0301'.repeat(3_000)}` }]);
+    const run = split.drawing.children.find((child) => 'name' in child && child.name === 'text')!;
+    expect(run).toMatchObject({ children: [{ text: `Go${'\u0301'.repeat(3_000)}` }] });
     expect(drawingSvg(split.drawing, 'light').split('<tspan').length).toBeLessThanOrEqual(2);
     // Runs count toward the cap: 1 000 texts of two runs each are 3 000.
     const runs = Array.from({ length: 1_000 }, () => '<text x="1" y="20">a<tspan>b</tspan></text>').join('');
@@ -166,6 +166,53 @@ describe('reading a drawing', () => {
     expect(checkDrawing(svg('')).drawing).toMatchObject({ title: 'Pantry Pal home', description: 'What the two of you have, and what runs low.' });
     expect(problemsOf(svg('<title>A second name</title>')).join()).toMatch(/has 2 <title> elements: a drawing has one <title>/);
     expect(problemsOf(svg('<desc>A second story</desc>')).join()).toMatch(/has 2 <desc> elements: a drawing has one <desc>/);
+  });
+
+  it('checks the root namespace and the XML declaration (review L7)', () => {
+    expect(checkDrawing(svg('')).drawing.title).toBe('Pantry Pal home');
+    expect(problemsOf('<svg xmlns="http://example.test/svg" viewBox="0 0 390 844"><title>t</title><desc>d</desc></svg>').join())
+      .toMatch(/in <svg>, xmlns must be http:\/\/www\.w3\.org\/2000\/svg/);
+    expect(problemsOf(svg('<g xmlns="http://example.test/svg"><rect width="1" height="1"/></g>')).join())
+      .toMatch(/in <g>, xmlns must be http:\/\/www\.w3\.org\/2000\/svg/);
+    expect(checkDrawing(`<?xml version="1.0" encoding="UTF-8"?>${svg('')}`).drawing.title).toBe('Pantry Pal home');
+    expect(checkDrawing(`<?xml version="1.0" standalone="yes"?>${svg('')}`).drawing.title).toBe('Pantry Pal home');
+    expect(problemsOf(`<?xml version="2.0"?>${svg('')}`).join()).toMatch(/the XML declaration may say only version 1.0/);
+    expect(problemsOf(`<?xml version="1.1"?>${svg('')}`).join()).toMatch(/the XML declaration may say only version 1.0/);
+    expect(problemsOf(`<?xml version="1.0" encoding="latin1"?>${svg('')}`).join()).toMatch(/the XML declaration may say only version 1.0/);
+    expect(problemsOf(`<?xml version="1.0" ${svg('')}`).join()).toMatch(/the XML declaration is not closed/);
+    expect(problemsOf(` <?xml version="1.0"?>${svg('')}`).join()).toMatch(/processing instructions are not allowed/);
+  });
+
+  it('caps the words kept for a screen reader and re-checks stored words (review L7)', () => {
+    const long = Array.from({ length: 45 }, (_, index) => `<text x="10" y="${60 + index * 70}" font-size="40">${'a'.repeat(100)}</text>`).join('');
+    const capped = checkDrawing(svg(long, '<svg viewBox="0 0 4000 4000"><title>t</title><desc>d</desc>'));
+    expect(capped.reads).toHaveLength(41);
+    expect(capped.reads.at(-1)).toBe('…');
+    expect(capped.reads.slice(0, -1).join('').length).toBeLessThanOrEqual(4_000);
+    expect(drawingReads(capped.drawing)).toEqual(capped.reads);
+
+    const words = checkDrawing(svg('<text x="10" y="40" font-size="16">Hi</text>')).drawing;
+    const copyOf = (): { title: string; description: string; children: { children: { text?: string }[] }[] } => JSON.parse(JSON.stringify(words)) as never;
+    const bad: readonly ((copy: ReturnType<typeof copyOf>) => void)[] = [
+      (copy) => { copy.title = `A\u200bB`; },
+      (copy) => { copy.title = `A\u0007B`; },
+      (copy) => { copy.title = `A\uffffB`; },
+      (copy) => { copy.title = ''; },
+      (copy) => { copy.description = `A\ufffeB`; },
+      (copy) => { copy.description = `A\u200bB`; },
+      (copy) => { copy.description = ''; },
+      (copy) => { copy.children[0]!.children[0]!.text = `A\u0007B`; },
+      (copy) => { copy.children[0]!.children[0]!.text = `A\u200bB`; },
+      (copy) => { copy.children[0]!.children[0]!.text = `A\uffffB`; },
+      (copy) => { copy.children[0]!.children[0]!.text = 'A\nB'; },
+      (copy) => { copy.children[0]!.children[0]!.text = 'A\tB'; },
+      (copy) => { copy.children[0]!.children[0]!.text = ''; },
+    ];
+    for (const change of bad) {
+      const copy = copyOf();
+      change(copy);
+      expect(() => readStoredDrawing(copy), JSON.stringify(copy)).toThrow(StoredDrawingError);
+    }
   });
 });
 
@@ -286,6 +333,12 @@ describe('what GC can tell of how it looks', () => {
     const narrow = checkDrawing(button('إضافة عنصر', 50));
     expect(narrow.hints.map((hint) => hint.detail).join()).toMatch(/may be wrong here: is \d+ wide but its box .* is 50: .*GC cannot measure these letters/);
     expect(problemsOf(button('Add an item to the list', 50)).join()).toMatch(/is \d+ wide but its box/);
+    // Every script GC cannot measure is drawn as written and only hinted at.
+    for (const words of ['إضافة عنصر', 'नमस्ते दुनिया', 'สวัสดีชาวโลก']) {
+      const narrowGuessed = checkDrawing(button(words, 50));
+      expect(narrowGuessed.hints.map((hint) => hint.detail).join(), words).toMatch(/may be wrong here: is .* its box .*GC cannot measure these letters/);
+      expect(drawingSvg(narrowGuessed.drawing, 'light'), words).not.toContain('textLength');
+    }
     // Measured letters keep their textLength, emoji with them.
     expect(drawingSvg(checkDrawing(button('👍🏽 Нравится', 160)).drawing, 'light')).toMatch(/<tspan textLength="[\d.]+" lengthAdjust="spacingAndGlyphs">👍🏽 Нравится<\/tspan>/);
   });
