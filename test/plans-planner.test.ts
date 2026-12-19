@@ -1256,6 +1256,77 @@ describe('the planner wakes on owner answers', () => {
     expect(f.session().prompts[1]).toContain('- one — What about one?:');
   });
 
+  it('waits out the quiet window after her turn when the owner answered during it and cards still wait', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const f = fixture();
+    const id = f.start();
+    f.ledger.askPlanQuestions(id, [openCard('one'), openCard('two'), openCard('three'), openCard('four')]);
+    const gate = deferred<PromptTurnVerdict>();
+    let calls = 0;
+    f.session().script = (session) => {
+      calls += 1;
+      if (calls === 1) return gate.promise;
+      session.say(`Reply ${calls}.`);
+      return OK;
+    };
+    f.planner.say(id, { text: 'Start.' });
+    await tick();
+    // The owner starts on the deck while she still works: three cards wait.
+    choose(f, id, 'one', 1);
+    gate.resolve(OK);
+    await f.planner.idle();
+    expect(f.session().prompts).toHaveLength(1);
+    expect(f.planner.turnOf(id).answersWakeAt).toBeDefined();
+    await vi.advanceTimersByTimeAsync(PLANNER_ANSWER_QUIET_MS);
+    await f.planner.idle();
+    expect(f.session().prompts).toHaveLength(2);
+    expect(f.session().prompts[1]).toContain('- one — What about one?:');
+  });
+
+  it('keeps a deck answered card by card during her turns to one turn per quiet window, and no turn follows by itself', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const f = fixture();
+    const id = f.start();
+    const keys = ['c1', 'c2', 'c3', 'c4', 'c5', 'c6'];
+    f.ledger.askPlanQuestions(id, keys.map(openCard));
+    // Each turn: the owner answers one more card while it runs; one card always still waits.
+    let next = 0;
+    f.session().script = (session) => {
+      if (next < keys.length - 1) { choose(f, id, keys[next]!, next + 1); next += 1; }
+      session.say('Drawn.');
+      return OK;
+    };
+    f.planner.say(id, { text: 'Start.' });
+    await f.planner.idle();
+    expect(f.session().prompts).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(PLANNER_ANSWER_QUIET_MS);
+    await f.planner.idle();
+    expect(f.session().prompts).toHaveLength(2);
+    expect(f.session().prompts[1]).toContain('- c1 — What about c1?:');
+    expect(f.talk(id).filter(([author]) => author === 'notice')).toEqual([]);
+  });
+
+  it('still follows a message written during her turn while a quiet window is armed, and the follow-up limit holds', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const f = fixture();
+    const id = f.start();
+    f.ledger.askPlanQuestions(id, [openCard('one'), openCard('two')]);
+    let calls = 0;
+    f.session().script = (session) => {
+      calls += 1;
+      // A card answered while cards still wait arms the window; the owner's
+      // messages written during the turns are owed all the same.
+      if (calls === 1) choose(f, id, 'one', 1);
+      if (calls <= 4) f.ledger.addPlanOwnerMessage(id, { text: `While turn ${calls} ran.` });
+      session.say(`Reply ${calls}.`);
+      return OK;
+    };
+    f.planner.say(id, { text: 'Start.' });
+    await f.planner.idle();
+    expect(f.session().prompts).toHaveLength(3);
+    expect(f.talk(id).at(-1)).toEqual(['notice', 'Margo has not answered your latest messages yet. Try again when you are ready.']);
+  });
+
   it('starts the follow-up limit again when the owner answers a card', async () => {
     const f = fixture();
     const id = f.start();

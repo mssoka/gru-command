@@ -805,6 +805,18 @@ export function createPlanner(options: PlannerOptions): Planner {
     }
   }
 
+  /** Whether a turn that ended well leaves something a turn that follows by
+   * itself should take: a message, a conflict answer no version is drawn
+   * from, or owner answers she has not read. Unread answers wait when a
+   * quiet window is armed for them (cards still wait): the window wakes her
+   * once for the deck, so a follow-up now would split it. */
+  function owesFollowUp(planId: string): boolean {
+    if (ledger.pendingPlanMessages(planId).length > 0) return true;
+    if (ledger.plannerOwedAnswers(planId).length === 0) return false;
+    if (!answerTimers.has(planId)) return true;
+    return pendingConflictAnswers(ledger.getPlanView(planId)).length > 0;
+  }
+
   /** One turn. Returns true when the owner said more while it ran. */
   async function runTurn(planId: string): Promise<boolean> {
     const owed = ledger.pendingPlanMessages(planId);
@@ -836,7 +848,7 @@ export function createPlanner(options: PlannerOptions): Planner {
     let endedWell = false;
     try {
       endedWell = await serveTurn(planId, read, { owed, history, owedIds, through, handle });
-      return endedWell && (ledger.pendingPlanMessages(planId).length > 0 || ledger.plannerOwedAnswers(planId).length > 0);
+      return endedWell && owesFollowUp(planId);
     } finally {
       // A turn that did not end with a reply dealt with nothing, and what is
       // written after it is outside any turn.

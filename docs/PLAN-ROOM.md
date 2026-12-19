@@ -510,9 +510,11 @@ check: GC takes her writes only during the turn of the plan they name.
   only one card's question carries that card's key.
 - **One turn at a time**, across all plans, in the order they were asked.
 - **What is said during a turn** is answered by a following turn, and so
-  is a conflict answer the turn read but drew no version from. At most
-  two turns follow by themselves; after that the rest waits for the owner,
-  so a conversation can never drive itself.
+  is a conflict answer the turn read but drew no version from. A card
+  answered during a turn while other cards still wait is not: the quiet
+  window armed for it wakes her once for the deck, so the deck is still
+  one turn. At most two turns follow by themselves; after that the rest
+  waits for the owner, so a conversation can never drive itself.
 - **A turn that cannot start or fails says so** in the conversation, in one
   line, and leaves what it owed (the message, the owner's answers, or both)
   owed; the notice names what is kept ("Your message is kept", "Your answer
