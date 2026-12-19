@@ -2196,9 +2196,13 @@ describe('the deck on the Plan room page', () => {
     };
     const row = () => h.$<HTMLButtonElement>('#plan-notes-waiting');
     const count = (): string | undefined => h.$('.plan-doc__row--wait').dataset['count'];
+    // Under 1100px the row shows only while it holds one of its buttons
+    // (plan-for-you.css): three cards alone are FOR YOU's.
+    const asides = (): string | undefined => h.$('.plan-doc__row--wait').dataset['aside'];
     await h.view.start();
-    expect(row().hidden).toBe(true);
+    expect([row().hidden, asides()]).toEqual([true, '0']);
     await notes(PLAN, [note('N1', 'draft'), note('N2', 'sent'), note('N3', 'draft')]);
+    expect(asides()).toBe('1');
     // In the header's first row, after Where this stands (the list under
     // Waiting on you went, owner ruling 2026-12-19, option A); the end
     // card counts it with the three cards.

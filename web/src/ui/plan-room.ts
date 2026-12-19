@@ -2548,6 +2548,8 @@ export class PlanRoomView {
     this.challengeRow.hidden = toSort === 0;
     this.challengeRow.textContent = toSortWords(toSort);
     this.challengeRow.title = 'One at a time, over the Blueprint';
+    // Under 1100px the row holds only these (plan-for-you.css): none, no row.
+    this.waitRow.dataset['aside'] = String((queued > 0 ? 1 : 0) + (toSend > 0 ? 1 : 0) + (toSort > 0 ? 1 : 0));
     this.deck?.update(view.questions, this.blueprint.drawsFlow(view.blueprint));
     const decided = view.questions.filter((question) => question.status === 'answered').sort((a, b) => a.seq - b.seq);
     this.decidedHead.hidden = decided.length === 0;

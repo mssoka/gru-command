@@ -191,6 +191,30 @@
   }
 }
 
+/* Under 1100px Margo's own view keeps what the band leaves of the window,
+   so her composer stays on screen under it (plan-room.css). */
+@media (max-width: 1099px) {
+  .plan-main:has(> .plan-fy:not([hidden])) > .plan-room:has(.plan-room__panes[data-view='talk']) {
+    height: calc(100dvh - var(--chrome-h, 72px) - var(--plan-fy-h, 0px) - 48px);
+  }
+}
+@media (max-width: 640px) {
+  .plan-main:has(> .plan-fy:not([hidden])) > .plan-room:has(.plan-room__panes[data-view='talk']) {
+    height: calc(100dvh - var(--chrome-h, 72px) - var(--plan-fy-h, 0px) - 40px);
+  }
+}
+
+/* The Blueprint's first row under 1100px holds only the notes to send, a
+   Challenge's findings and the conflict queue (Where this stands is
+   hidden there, plan-room.css): with none of them, no row. Each is a
+   thumb's target. */
+@media (max-width: 1099px) {
+  .plan-doc__row--wait[data-aside='0'] { display: none; }
+}
+@media (max-width: 640px), (pointer: coarse) {
+  .plan-doc__aside { min-height: 44px; }
+}
+
 /* A phone (a glance): one short line per thing, its button small. */
 @media (max-width: 640px) {
   .plan-fy { padding: 8px 10px; gap: 6px; }
