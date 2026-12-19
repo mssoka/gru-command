@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { homedir } from 'node:os';
 import { basename, join } from 'node:path';
 import { chmodSync, lstatSync, mkdirSync, readFileSync, statSync } from 'node:fs';
-import { configPathFor, loadConfig, ConfigError, resolveSpawnPolicy } from './config.js';
+import { configPathFor, loadConfig, ConfigError, resolveSpawnPolicy, retiredSectionsNotice } from './config.js';
 import { announceConfigDefaults, logConfigDefaultsOutcome, runConfigDefaultsStep } from './config-defaults.js';
 import { bootServiceEnvironment, type ServiceEnvironment } from './service-environment.js';
 import { loadOrCreateIdentity } from './identity.js';
@@ -154,7 +154,7 @@ import { onboardingProbesDir } from './onboarding/proof.js';
 import { createOnboardingServer } from './onboarding/server.js';
 import { heistWorkWaiting as raidHeistWorkWaiting, VectorRaidRunner } from './vector/runner.js';
 import { closeJevIncidents, jevOffStatus } from './decisions/status.js';
-import { DeterministicDecisionService } from './decisions/service.js';
+import { DECISION_THRESHOLDS, DeterministicDecisionService } from './decisions/service.js';
 import type { Role, RuntimeId } from './config.js';
 import type { GruCommandConfig } from './config.js';
 import { defaultListenerProbe, foreignListener, type ListenerOwner } from './listener-probe.js';
@@ -410,6 +410,8 @@ async function main(): Promise<number> {
     ...(config.env.names.length > 0 ? { config_env: { supplied: boot.supplied, inherited: boot.inherited } } : {}),
   });
   logConfigDefaultsOutcome(configDefaults, (level, msg, fields) => logger.log(level, msg, fields));
+  const retiredNotice = retiredSectionsNotice(config.retiredSections);
+  if (retiredNotice !== null) logger.log('warn', retiredNotice, { sections: config.retiredSections });
   // Self-roll adoption (issue #34): the previous process wrote the swap
   // marker and exited for relaunch; this boot consumes it — logs
   // "rolled to <sha>", marks the record done, clears the marker. Sessions
@@ -676,7 +678,9 @@ async function main(): Promise<number> {
   let supervisor: Supervisor | null = null;
   // Jev is removed (owner ruling 2026-12-19): the board and /health report
   // it off until its chip leaves the board.
-  const jevStatus = jevOffStatus(config.decisions.jev, new Date().toISOString(), randomUUID());
+  // Stand-in for the removed [decisions.jev] values until the board's Jev
+  // status goes (part 3): the model and endpoint Jev-off installs showed.
+  const jevStatus = jevOffStatus({ model: '~typesafe/jev-latest', endpoint: 'https://openrouter.ai/api/alpha/decisions' }, new Date().toISOString(), randomUUID());
   // Deploy drift (board UX v4): the running build's revision vs
   // origin/main. The tracker checks in the background (boot is never
   // blocked by git/network) and the snapshot carries the cached view.
@@ -1167,9 +1171,9 @@ async function main(): Promise<number> {
     ledger,
     notifications,
     // Code decides recovery: a known wall stops, any other failure restarts
-    // on the ladder. The deterministic service answers at the configured
-    // thresholds, exactly as Jev-off installs always ran.
-    decisions: new DeterministicDecisionService(config.decisions.thresholds),
+    // on the ladder. The deterministic service answers at the fixed
+    // thresholds every Jev-off install ran with.
+    decisions: new DeterministicDecisionService(DECISION_THRESHOLDS),
     // #680 M2: a provider policy stop an earlier process left unproven is
     // discharged once OS evidence proves its producer gone (#464 ruling).
     policyProducerExitPass: () => registry.policyProducerExitPass(),

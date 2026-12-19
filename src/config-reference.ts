@@ -1,7 +1,6 @@
 import { join, resolve } from 'node:path';
 import { homedir } from 'node:os';
 import { latestDefaultsVersion, STAMP_KEY } from './config-defaults.js';
-import { decisionsConfigFor } from './decisions/config-template.js';
 import {
   CLAUDE_CODE_THINKING_LEVELS,
   DEFAULT_CLAUDE_BACKGROUND_WAIT_MS,
@@ -104,16 +103,6 @@ export const CONFIG_SECTION_HEADERS: readonly string[] = [
   '[merge.repos]',
   '[verify]',
   '[briefing_review]',
-  '[decisions.jev]',
-  '[decisions.surfaces.event_triage]',
-  '[decisions.surfaces.supervision_guidance]',
-  '[decisions.surfaces.escalation_triage]',
-  '[decisions.surfaces.same_blocker]',
-  '[decisions.providers.typesafe-direct]',
-  '[decisions.providers.local]',
-  '[decisions.thresholds.read_only]',
-  '[decisions.thresholds.operational]',
-  '[decisions.thresholds.destructive]',
 ];
 
 /** Tables that must be ACTIVE (parseable) in every generated config —
@@ -143,8 +132,6 @@ export const CONFIG_ACTIVE_TABLES: readonly string[] = [
   'concurrency',
   'review',
   'verify',
-  'decisions.jev',
-  'decisions.thresholds',
 ];
 
 export interface CompleteConfigValues {
@@ -917,8 +904,6 @@ export function renderReferenceConfig(
     `run_timeout_ms = ${preserved?.verify.runTimeoutMs ?? 1_800_000}`,
     '',
     ...briefingReviewSection(preserved),
-    '',
-    decisionsConfigFor(preserved?.decisions ?? null),
   );
   return `${lines.join('\n')}\n`;
 }
@@ -1039,7 +1024,6 @@ function gameDevSection(preserved: GruCommandConfig | null | undefined): string[
     '# A built-in applies only where its role (minion for designer, engineer and quick; perkins for reviewer)',
     '# runs on claude-code; where that role runs on pi, a built-in you have not set here uses that role\'s',
     '# runtime, model and thinking.',
-    '# Decision provider profiles are unrelated: decisions.providers.<name> and decisions.surfaces (see below).',
   );
   if (overrides.length > 0) {
     for (const [name, profile] of overrides) {

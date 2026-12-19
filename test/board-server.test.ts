@@ -108,7 +108,7 @@ async function boot(
     ...(repoOverview !== undefined ? { repoOverview } : {}),
   });
   const notifications = new NotificationCenter({ ledger: api, bus });
-  const jevStatus = jevOffStatus(cfg.decisions.jev, new Date().toISOString(), 'board-test');
+  const jevStatus = jevOffStatus({ model: '~typesafe/jev-latest', endpoint: 'https://openrouter.ai/api/alpha/decisions' }, new Date().toISOString(), 'board-test');
   const board = createBoardServer({
     config: cfg,
     engine,

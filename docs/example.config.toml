@@ -89,8 +89,7 @@ default = "default"                # runtime's configured thinking level
 # runtime/role default). For pi, model must name a provider/model your Pi setup serves
 # (for example "my-provider/my-model"); claude-code takes a CLI model name. thinking_level
 # is optional. A [game_dev.profiles.<name>] table replaces the built-in profile of that
-# name or adds a new one. Decision provider profiles are unrelated and live under
-# [decisions.providers.<name>] and [decisions.surfaces].
+# name or adds a new one.
 # Built-ins: designer (claude-code/fable), engineer (claude-code/opus), reviewer
 # (claude-code/opus, the default game review lens model), quick (claude-code/sonnet).
 # [game_dev.profiles.designer]
@@ -317,20 +316,3 @@ run_timeout_ms = 1800000          # per-run wall clock; expiry kills the process
 # build must still parse after `gru roll`.
 # enabled = true                  # false = stop state: no commission (503), no readiness refusal, zeroed card
 # stage = "auto"                  # auto follows the tier (high + medium enforced, low advisory); 1/2/3 are explicit overrides
-
-[decisions.jev]                   # Jev decisions (docs/jev-production-integration.md) — off by default
-# Keep a mode on every surface: without one, event_triage and supervision_guidance
-# act on Jev's answer with no backtest gate, and the other two are never asked.
-enabled = false                   # master switch; with it off no provider is ever contacted
-[decisions.surfaces.event_triage]
-provider = "openrouter-jev"
-mode = "shadow"                   # off | shadow (record only); enforce is not usable on any surface yet
-[decisions.surfaces.supervision_guidance]
-provider = "openrouter-jev"
-mode = "shadow"
-[decisions.surfaces.escalation_triage]
-provider = "openrouter-jev"
-mode = "shadow"
-[decisions.surfaces.same_blocker]
-provider = "openrouter-jev"
-mode = "shadow"

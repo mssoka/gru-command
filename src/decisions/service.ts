@@ -1,6 +1,5 @@
 import type {
   Answer,
-  AnswersFor,
   DecisionFailureReason,
   DecisionOutcome,
   DecisionRequest,
@@ -31,14 +30,29 @@ export function validateThresholds(thresholds: RiskThresholds, label = 'threshol
   }
 }
 
+/** Refuses unusable bands, and any table whose destructive class could act
+ * without a human. */
 export function validateThresholdConfig(config: ThresholdsConfig): void {
   for (const risk of ['read_only', 'operational', 'destructive'] as const) {
-    validateThresholds(config[risk], `decisions.thresholds.${risk}`);
+    validateThresholds(config[risk], `thresholds.${risk}`);
   }
   if (!config.destructive.requireConfirmOnAct) {
-    throw new Error('decisions.thresholds.destructive.require_confirm_on_act must be true');
+    throw new Error('thresholds.destructive.requireConfirmOnAct must be true: a destructive route always waits for a human');
   }
 }
+
+/**
+ * The confidence bands by risk class, fixed in code: `[decisions.thresholds]`
+ * left config.toml with Jev, the outside provider it tuned (owner ruling
+ * 2026-12-19), and every install ran these defaults. The destructive class
+ * always requires a human; this module refuses to load if it does not.
+ */
+export const DECISION_THRESHOLDS: ThresholdsConfig = Object.freeze({
+  read_only: Object.freeze({ act: 0.6, confirm: 0.4, requireConfirmOnAct: false }),
+  operational: Object.freeze({ act: 0.75, confirm: 0.55, requireConfirmOnAct: false }),
+  destructive: Object.freeze({ act: 0.85, confirm: 0.7, requireConfirmOnAct: true }),
+});
+validateThresholdConfig(DECISION_THRESHOLDS);
 
 export function decisionRoute(
   answer: Answer,
@@ -46,7 +60,7 @@ export function decisionRoute(
   thresholds: ThresholdsConfig,
 ): DecisionRoute {
   const selected = thresholds[riskClass];
-  validateThresholds(selected, `decisions.thresholds.${riskClass}`);
+  validateThresholds(selected, `thresholds.${riskClass}`);
   const metricKind = answer.type === 'noul' ? 'probability' : 'confidence';
   const metric = finiteUnit(
     answer.type === 'noul' ? answer.noul : answer.confidence,
@@ -234,17 +248,4 @@ export class DeterministicDecisionService implements DecisionService {
   ): Promise<DecisionOutcome<Q>> {
     return deterministicOutcome(request, this.thresholds, this.reason);
   }
-}
-
-export function validatedAnswers<Q extends QuestionSet>(
-  questions: Q,
-  raw: unknown,
-): AnswersFor<Q> {
-  if (!plainRecord(raw)) throw new Error('response envelope missing answers object');
-  exactKeys(Object.keys(raw), Object.keys(questions), 'response answers');
-  const answers: Record<string, Answer> = {};
-  for (const [id, question] of Object.entries(questions)) {
-    answers[id] = validateAnswer(question, raw[id], id);
-  }
-  return answers as AnswersFor<Q>;
 }

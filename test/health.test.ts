@@ -202,7 +202,7 @@ describe('GET /health', () => {
     );
     const config = loadConfig({ GRU_COMMAND_HOME: home }, '/home/tester');
     const identity = loadOrCreateIdentity(config.dataDir);
-    const jevStatus = jevOffStatus(config.decisions.jev, new Date().toISOString(), 'health-test');
+    const jevStatus = jevOffStatus({ model: '~typesafe/jev-latest', endpoint: 'https://openrouter.ai/api/alpha/decisions' }, new Date().toISOString(), 'health-test');
     const service = createService(config, identity, () => {}, () => null, {
       decisionsStatus: () => jevStatus,
     });
