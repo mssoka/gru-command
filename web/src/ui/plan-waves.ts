@@ -142,6 +142,12 @@ interface PlanChoices {
   profileNotes: { readonly revision: number; readonly lines: readonly string[] } | null;
 }
 
+/** A profile choice as the waves name it: its runtime and model, and
+ * "not installed" when GC's startup check found no CLI for its runtime. */
+function profileChoiceWords(choice: { readonly profile: string; readonly runtime: string; readonly model: string; readonly installed?: false }): string {
+  return `${choice.profile} · ${choice.runtime}/${choice.model}${choice.installed === false ? ' · not installed' : ''}`;
+}
+
 /** The build plan's title, as the form names its block. */
 const WAVES_TITLE = 'Build plan';
 
@@ -1158,7 +1164,7 @@ class WavesView implements BlueprintPartHandle {
         select.dataset['focus'] = `profile:${card.key}`;
         const selected = this.kept().profiles.get(card.key)?.profile ?? effectiveProfile;
         for (const choice of choices) {
-          const option = el('option', '', `${choice.profile} · ${choice.runtime}/${choice.model}`);
+          const option = el('option', '', profileChoiceWords(choice));
           option.value = choice.profile;
           if (choice.profile === selected) option.selected = true;
           select.append(option);
@@ -1186,7 +1192,7 @@ class WavesView implements BlueprintPartHandle {
         const choice = choices.find((entry) => entry.profile === effectiveProfile);
         wrapper.append(el('span', 'plan-waves__profile-chip', choice === undefined
           ? `Profile: ${effectiveProfile}`
-          : `Profile: ${effectiveProfile} · ${choice.runtime}/${choice.model}`));
+          : `Profile: ${profileChoiceWords(choice)}`));
       }
       body.append(wrapper);
     } else if (this.isGameDev() && heist !== undefined) {

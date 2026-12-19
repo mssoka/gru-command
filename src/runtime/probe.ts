@@ -51,6 +51,11 @@ const DEFAULT_PROBE_TIMEOUT_MS = 5_000;
 /** First x.y.z(.w) token; suffixes stay in versionRaw (loose by design). */
 const VERSION_RE = /\d+\.\d+\.\d+(?:\.\d+)?/;
 
+/** The CLI binary a runtime spawns (`claude` for claude-code). */
+export function runtimeCliBinary(id: RuntimeId): string {
+  return RUNTIME_BINARIES[id];
+}
+
 /** Resolve a binary name to an absolute path by scanning PATH dirs. */
 export function whichBinary(binary: string, pathEnv: string): string | null {
   const exts =

@@ -152,7 +152,7 @@ import { createOnboardingServer } from './onboarding/server.js';
 import { heistWorkWaiting as raidHeistWorkWaiting, VectorRaidRunner } from './vector/runner.js';
 import { DecisionRuntime } from './decisions/runtime.js';
 import { DECISION_SURFACE_EVENT_TRIAGE } from './decisions/questions.js';
-import type { Role } from './config.js';
+import type { Role, RuntimeId } from './config.js';
 import type { GruCommandConfig } from './config.js';
 import { defaultListenerProbe, foreignListener, type ListenerOwner } from './listener-probe.js';
 import { dialHost } from './cli/service.js';
@@ -175,7 +175,8 @@ import type { NativeAgentTool, SpawnOptions } from './runtime/types.js';
 import { serviceWorkflowAuthority } from './workflows/session.js';
 import { loadBundledWorkflowRuntime } from './workflows/runtime.js';
 import { REQUIRED_GAME_PLAN_WORKFLOW_FILE } from './workflows/manifest.js';
-import { heistProfileChoices, isGameRepo, persistedTaskProfile, resolveTaskProfile, taskProfileSpawnOptions } from './game-dev.js';
+import { heistProfileChoices, isGameRepo, persistedTaskProfile, reportGameDevRuntimes, resolveTaskProfile, taskProfileSpawnOptions } from './game-dev.js';
+import { runtimeCliBinary, whichBinary } from './runtime/probe.js';
 
 /** The process LISTENING on the configured instance port when it is not us
  * (null: free, ours, ephemeral, or the platform has no probe). Port-squat
@@ -1390,6 +1391,24 @@ async function main(): Promise<number> {
       instance_dir: config.instanceDir,
     });
   }
+  // Game-dev mode (#744): with a repository in game mode, each task
+  // profile's runtime CLI is looked up once here. A missing one is a
+  // warning (an owner notice, and "not installed" beside its choice on
+  // the waves), never a refusal to start.
+  const runtimeCliFound = new Map<RuntimeId, boolean>();
+  const runtimeInstalled = (runtime: RuntimeId): boolean => {
+    let found = runtimeCliFound.get(runtime);
+    if (found === undefined) {
+      found = whichBinary(runtimeCliBinary(runtime), process.env['PATH'] ?? '') !== null;
+      runtimeCliFound.set(runtime, found);
+    }
+    return found;
+  };
+  try {
+    reportGameDevRuntimes({ config, installed: runtimeInstalled, notifications, log: (level, msg, fields) => logger.log(level, msg, fields) });
+  } catch (error) {
+    logger.error('game-dev runtime check failed — booting anyway', { error: String(error) });
+  }
   state.supervisor = supervisorLive;
   // Enabled installs perform exactly one bounded synthetic check before
   // the server listens; disabled installs do not resolve a credential or
@@ -2075,7 +2094,7 @@ async function main(): Promise<number> {
     newRepo,
     gameDev: {
       isGameRepo: (repo) => repo !== null && isGameRepo(config, repo),
-      profileChoices: heistProfileChoices(config),
+      profileChoices: heistProfileChoices(config, runtimeInstalled),
     },
     // GC merges by itself only where the repository's own line says
     // "reviewed" and it has not stopped there (#712): as its board row says.

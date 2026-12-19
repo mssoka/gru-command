@@ -1604,6 +1604,25 @@ describe('GAME DEV profile controls', () => {
     expect(r.actions.approveBuild).toHaveBeenCalledWith(expect.objectContaining({ profiles: { 'offline-ticks': 'designer' } }));
   });
 
+  it('says "not installed" beside a profile whose runtime CLI GC did not find', () => {
+    const r = rig();
+    const missing = profiles.map((choice) => (choice.runtime === 'pi' ? { ...choice, installed: false as const } : choice));
+    r.draw({ plan: { ...plan, gameDev: true }, blueprint: revision(3, gameDoc), build: { ...gameView(), profiles: missing } });
+    const select = r.$<HTMLSelectElement>('.plan-waves__card[data-key="shared-list"] .plan-waves__profile-select');
+    expect([...select.options].map((option) => option.textContent)).toEqual([
+      'designer · pi/astern/astra · not installed',
+      'engineer · claude-code/opus',
+      'quick · claude-code/sonnet',
+    ]);
+    // Read-only once handed over: the chip says it too.
+    r.draw({
+      plan: { ...plan, gameDev: true },
+      blueprint: revision(3, gameDoc),
+      build: { ...gameView(), profiles: missing, heists: buildView({}, handedAll).heists.map((heist) => ({ ...heist, profile: gameDoc.build!.heists.find((entry) => entry.key === heist.key)!.profile! })) },
+    });
+    expect(r.text('.plan-waves__profile-chip')[0]).toBe('Profile: designer · pi/astern/astra · not installed');
+  });
+
   it('leaves a software plan waves without any GAME DEV or profile wrapper', () => {
     const r = rig();
     r.draw();

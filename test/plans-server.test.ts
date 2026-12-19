@@ -1075,7 +1075,7 @@ describe('plan routes', () => {
       '    newRepo,',
       '    gameDev: {',
       '      isGameRepo: (repo) => repo !== null && isGameRepo(config, repo),',
-      '      profileChoices: heistProfileChoices(config),',
+      '      profileChoices: heistProfileChoices(config, runtimeInstalled),',
       '    },',
       // Two comment lines, taken out, leave their indentation.
       '    ',

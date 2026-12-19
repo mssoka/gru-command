@@ -88,6 +88,10 @@ export const OWNER_REQUIRED_KINDS: readonly string[] = [
   // #712: GC stopped merging by itself in a repository (Undo, a revert, or
   // failed checks on its merge); only the owner starts it again.
   'merge.auto-stopped',
+  // Game-dev mode (#744): a task profile names a runtime whose CLI is not
+  // installed. Only the owner can install it or change the profile; the
+  // startup check posts it and clears it once every CLI is found.
+  'game-dev.runtime-missing',
 ];
 
 /** Kinds that are always owner-facing, prefix match (dynamic suffixes,

@@ -290,7 +290,12 @@ reference syntax (`"default"` inherits the runtime/role default, otherwise a
 claude-code CLI model name, or for `pi` a `"provider/model"` that your Pi
 setup serves, for example `"my-provider/my-model"`). `thinking_level` is
 optional and must be valid for the chosen runtime or `"default"`. Invalid
-profiles fail at startup. An owner can override a built-in profile (for
+profiles fail at startup. When any repository is in game mode, GC also looks
+up each profile's runtime CLI (`claude` or `pi`) on `PATH` at startup; a
+missing one does not stop the service: GC posts one owner notice naming the
+profiles and the CLI (cleared at the first start that finds it), and the
+waves show "not installed" beside those profiles. A heist given such a
+profile still fails when its minion starts, naming the profile. An owner can override a built-in profile (for
 example `designer` on `pi` with an explicit provider/model) or add a new one;
 a config regeneration preserves active `[game_dev.profiles.<name>]` overrides
 and custom profiles:

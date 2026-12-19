@@ -16,5 +16,10 @@ export interface ResolvedTaskProfile {
   readonly thinkingLevel: string;
 }
 
-/** The heist profile choices the Plan page shows for game-dev plans. */
-export type TaskProfileChoice = ResolvedTaskProfile;
+/** The heist profile choices the Plan page shows for game-dev plans:
+ * `installed: false` when GC's startup check found no CLI for the
+ * profile's runtime on PATH (the page says "not installed"; absent when
+ * it was found). */
+export interface TaskProfileChoice extends ResolvedTaskProfile {
+  readonly installed?: false;
+}

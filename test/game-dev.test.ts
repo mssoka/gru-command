@@ -9,7 +9,7 @@ import {
   type RuntimeId,
 } from '../src/config.js';
 import {
-  JOB_TASK_PROFILE_EVENT, TaskProfileError, heistProfileChoices, isGameRepo, persistedTaskProfile,
+  GAME_DEV_RUNTIME_MISSING_KIND, JOB_TASK_PROFILE_EVENT, TaskProfileError, heistProfileChoices, isGameRepo, persistedTaskProfile, reportGameDevRuntimes,
   profileFromBriefing, repoModeOf, resolveTaskProfile, taskProfileEventPayload, taskProfileSpawnOptions,
 } from '../src/game-dev.js';
 import { parseBlueprintDocument, type BlueprintDocument } from '../src/plans/blueprint-doc.js';
@@ -30,6 +30,7 @@ import type { AgentHandle, AgentRuntime, PromptOptions, PromptTurnVerdict, Runti
 import type { Role } from '../src/config.js';
 import { SessionStore } from '../src/sessions/store.js';
 import { EventBus } from '../src/events/bus.js';
+import { NotificationCenter } from '../src/notifications/center.js';
 import { BoardEngine } from '../src/board/engine.js';
 import { createBuildStatusReader } from '../src/plans/build-status-reader.js';
 import { NO_REVIEW_OWNER_LEDGER } from './helpers/no-review-owner-ledger.js';
@@ -245,6 +246,50 @@ thinking_level = "low"
     // A malformed recorded event is refused, never treated as no profile.
     ledger.appendCustomEvent({ kind: JOB_TASK_PROFILE_EVENT, jobId: 'job-no-event', payload: { profile: 'designer', runtime: 'pi' } });
     expect(() => persistedTaskProfile(ledger, 'job-no-event')).toThrow(/malformed task-profile record/u);
+  });
+});
+
+describe('game-dev runtime CLI check at startup', () => {
+  it('warns the owner once when a task profile names a runtime whose CLI is missing, marks its choice, and never refuses', () => {
+    const config = configWith(`
+managed_repos = ["game-fixture"]
+[game_dev]
+repos = ["game-fixture"]
+[game_dev.profiles.designer]
+runtime = "pi"
+model = "astern/astra"
+[game_dev.profiles.art]
+runtime = "pi"
+model = "astern/astra"
+`);
+    const installed = (runtime: RuntimeId): boolean => runtime !== 'pi';
+    expect(heistProfileChoices(config, installed).map((choice) => [choice.profile, choice.installed])).toEqual([
+      ['designer', false], ['engineer', undefined], ['quick', undefined],
+    ]);
+    expect(heistProfileChoices(config)[0]).not.toHaveProperty('installed');
+
+    const bus = new EventBus();
+    const db = new LedgerDb(tempDir());
+    runs.push(() => db.close());
+    const ledger = new LedgerApi(db.handle, { bus });
+    const notifications = new NotificationCenter({ ledger, bus });
+    const lines: string[] = [];
+    const log = (_level: string, msg: string) => { lines.push(msg); };
+    expect(reportGameDevRuntimes({ config, installed, notifications, log })).toEqual([{ runtime: 'pi', binary: 'pi', profiles: ['art', 'designer'] }]);
+    // A restart with the same gap reuses the one open notice.
+    reportGameDevRuntimes({ config, installed, notifications, log });
+    const rows = ledger.listNotifications({ limit: 20 }).filter((row) => row.kind === GAME_DEV_RUNTIME_MISSING_KIND);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ routing: 'needs-owner', severity: 'error', title: 'A game task profile names a runtime that is not installed' });
+    expect(rows[0]!.detail).toContain('art, designer use pi, but its CLI `pi` was not found on PATH');
+    expect(lines).toContain('game-dev task profile runtime not installed');
+    // Installed now: the notice clears.
+    expect(reportGameDevRuntimes({ config, installed: () => true, notifications, log })).toEqual([]);
+    expect(ledger.getNotification(rows[0]!.id)?.resolvedAt).not.toBeNull();
+    // No game repository: nothing is checked.
+    const checked: RuntimeId[] = [];
+    expect(reportGameDevRuntimes({ config: configWith(''), installed: (runtime) => { checked.push(runtime); return false; }, notifications, log })).toEqual([]);
+    expect(checked).toEqual([]);
   });
 });
 

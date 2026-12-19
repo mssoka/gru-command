@@ -10,6 +10,8 @@ import {
 } from './config.js';
 import { BUILD_HEIST_PROFILES, type BuildHeistProfileName } from './plans/profile-names.js';
 import type { EventRecord, LedgerApi } from './ledger/api.js';
+import type { NotificationCenter } from './notifications/center.js';
+import { runtimeCliBinary } from './runtime/probe.js';
 import type { ResolvedTaskProfile, TaskProfileChoice } from './task-profiles.js';
 
 export type { RepoMode } from './config.js';
@@ -98,8 +100,69 @@ export function resolveTaskProfile(
  * model for the plan page. */
 export function heistProfileChoices(
   config: Pick<GruCommandConfig, 'profiles' | 'runtimes' | 'models' | 'thinking'>,
+  installed: (runtime: RuntimeId) => boolean = () => true,
 ): readonly TaskProfileChoice[] {
-  return BUILD_HEIST_PROFILES.map((name) => resolveTaskProfile(config, name, 'minion'));
+  return BUILD_HEIST_PROFILES.map((name) => {
+    const resolved = resolveTaskProfile(config, name, 'minion');
+    return installed(resolved.runtime) ? resolved : { ...resolved, installed: false as const };
+  });
+}
+
+/** The owner notice for task profiles whose runtime CLI is not installed. */
+export const GAME_DEV_RUNTIME_MISSING_KIND = 'game-dev.runtime-missing';
+
+/** A runtime some task profiles name whose CLI is not on PATH. */
+export interface MissingProfileRuntime {
+  readonly runtime: RuntimeId;
+  readonly binary: string;
+  /** The profiles that name it, sorted. */
+  readonly profiles: readonly string[];
+}
+
+/**
+ * The startup check when any repository is in game mode: each configured
+ * task profile's runtime CLI is looked up once. A missing one is a warning,
+ * never a refusal: an owner-facing notice (one row, reused across restarts,
+ * cleared at the first start that finds every CLI) and a log line, while
+ * the service and every other profile keep working. A job given that
+ * profile still fails loud at spawn, naming it. Returns what is missing.
+ */
+export function reportGameDevRuntimes(input: {
+  readonly config: Pick<GruCommandConfig, 'gameDev' | 'profiles'>;
+  readonly installed: (runtime: RuntimeId) => boolean;
+  readonly notifications: Pick<NotificationCenter, 'postIncident' | 'resolveExactKind'>;
+  readonly log: (level: 'info' | 'warn' | 'error', msg: string, fields?: Record<string, unknown>) => void;
+}): readonly MissingProfileRuntime[] {
+  const byRuntime = new Map<RuntimeId, string[]>();
+  if (input.config.gameDev.repos.length > 0) {
+    for (const name of Object.keys(input.config.profiles).sort()) {
+      const runtime = input.config.profiles[name]!.runtime;
+      byRuntime.set(runtime, [...(byRuntime.get(runtime) ?? []), name]);
+    }
+  }
+  const missing: MissingProfileRuntime[] = [];
+  for (const [runtime, profiles] of byRuntime) {
+    if (!input.installed(runtime)) missing.push({ runtime, binary: runtimeCliBinary(runtime), profiles });
+  }
+  if (missing.length === 0) {
+    input.notifications.resolveExactKind(GAME_DEV_RUNTIME_MISSING_KIND, 'service-boot');
+    return missing;
+  }
+  for (const gap of missing) {
+    input.log('warn', 'game-dev task profile runtime not installed', { runtime: gap.runtime, binary: gap.binary, profiles: gap.profiles });
+  }
+  const lines = missing.map((gap) => `Task profiles ${gap.profiles.join(', ')} use ${gap.runtime}, but its CLI \`${gap.binary}\` was not found on PATH.`);
+  input.notifications.postIncident({
+    kind: GAME_DEV_RUNTIME_MISSING_KIND,
+    routing: 'needs-owner',
+    severity: 'error',
+    title: 'A game task profile names a runtime that is not installed',
+    detail: `${lines.join('\n')}\n\nA heist given one of these profiles fails when its minion starts. ` +
+      'Install the CLI and restart the service, or point the profile at an installed runtime under [game_dev.profiles.<name>] in config.toml. ' +
+      'The waves mark these profiles "not installed". Everything else keeps working.',
+    dedupe: 'active',
+  });
+  return missing;
 }
 
 export function isHeistProfileName(value: unknown): value is BuildHeistProfileName {

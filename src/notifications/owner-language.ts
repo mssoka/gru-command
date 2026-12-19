@@ -389,6 +389,15 @@ const GUIDANCE: readonly { readonly kind: string; readonly prefix: boolean; read
     },
   },
   {
+    kind: 'game-dev.runtime-missing',
+    prefix: false,
+    guidance: {
+      whyAsked: 'A task profile for game work names a runtime whose program is not installed on this machine, and installing it or changing the profile is yours to do.',
+      ifNothing: 'If you do nothing, a heist given that profile fails when its minion starts. Heists with other profiles, and all other work, carry on.',
+      howTo: 'Install the program named in Details and restart the service, or set the profile to an installed runtime in config.toml. This notice clears at the first start that finds it.',
+    },
+  },
+  {
     kind: 'perkins-app-bundle-missing',
     prefix: false,
     guidance: {
