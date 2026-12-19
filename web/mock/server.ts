@@ -19,7 +19,7 @@ import { WebSocket, WebSocketServer } from 'ws';
 import { assertSafeTestServicePort } from '../../test/helpers/real-service.mjs';
 import { DEFAULT_MOCK_TOKEN, resolveMockExposure } from './safety.js';
 import { mockCaptureBytes, mockCaptures } from './captures.js';
-import { MockBuildStateError, handleMockJobPlanConflict, handlePlanRequest, listPlanJobs, listPlanSummaries, planControl, planRepoFailure, resetPlans } from './plans.js';
+import { MockBuildStateError, handleMockJobPlanConflict, handlePlanRequest, listPlanJobs, listPlanOwnerPrs, listPlanSummaries, onPlanChange, planControl, planRepoFailure, resetPlans } from './plans.js';
 import {
   parseClientFrame,
   type AttachmentChip,
@@ -282,7 +282,8 @@ function sampleSnapshot(): unknown {
   // Counts mirror the server projection: distinct live notification ids the
   // items carry (the chip and the FOR GRU head must agree).
   const attached = new Set(items.flatMap((item) => item.notificationIds));
-  return { ...source, plans: boardPlans(), mailbox: { items, counts: { threads: items.length, incidents: 0, notifications: boardMode === 'clear-needs-you' ? 0 : attached.size, needsGru: items.length } } };
+  const ownerPrs = [...(source.ownerPrs ?? []), ...listPlanOwnerPrs(repo)];
+  return { ...source, ownerPrs, plans: boardPlans(), mailbox: { items, counts: { threads: items.length, incidents: 0, notifications: boardMode === 'clear-needs-you' ? 0 : attached.size, needsGru: items.length } } };
 }
 
 /** The PLANS band (#693 phase 2), as GC's board engine projects it: the
@@ -1264,6 +1265,19 @@ const httpServer = createServer((req: IncomingMessage, res: ServerResponse) => {
 // first-attached wss answers 400 for every foreign path).
 const server = new WebSocketServer({ noServer: true });
 const boardClients = new Set<WebSocket>();
+
+// A plan changed: push the board as GC does on a bus event, a burst
+// coalesced into one push.
+let planPush: ReturnType<typeof setTimeout> | null = null;
+onPlanChange(() => {
+  if (planPush !== null) return;
+  planPush = setTimeout(() => {
+    planPush = null;
+    for (const client of boardClients) {
+      if (client.readyState === WebSocket.OPEN) client.send(JSON.stringify({ type: 'board', snapshot: sampleSnapshot() }));
+    }
+  }, 25);
+});
 const boardServer = new WebSocketServer({ noServer: true });
 
 httpServer.on('upgrade', (request, socket, head) => {
