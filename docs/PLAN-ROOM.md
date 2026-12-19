@@ -134,6 +134,22 @@ each block's title, and **⤢ Expand** in the chapter's head on How it
 works and Build plan. A chapter the version lacks says so in place of an
 empty card. A phase-1 Blueprint (one text) is not paged.
 
+**What is there today, plain first** (owner 2026-12-19: the owner may not
+be technical). Margo opens `today` with two plain sentences for the owner,
+what exists now in everyday words, then a line `**For the crew:**` and the
+technical points the minions need (roles/margo.md). The page shows the
+plain sentences and folds everything from that line on under **For the
+crew: the technical detail**, a `<details>` closed by default
+(`foldForCrew` in `web/src/ui/plan-blueprint.ts`); opened, it stays open
+through her next versions while the plan is shown. The fold is drawn after
+the quotes and notes are marked, and its summary is the page's own words
+(`data-note-skip`) with the crew's line kept hidden in the text, so a note,
+an assumption or words selected in it are found where GC finds them in the
+source; a link to a spot inside it (a note in the tray, an assumption)
+opens it first. What changed? compares the section's text, the crew's part
+included. A `today` with no plain opening (written before, or no such
+line after its first paragraph) shows whole, as before.
+
 - **What changed?** applies to every chapter (owner ruling 2026-12-19).
   The road and Back / Next stay, and each chapter shows only its own
   changes: each part of the comparison names its block (`data-block`),
@@ -694,7 +710,9 @@ Blueprint's shape") shows her a whole example.
 
 - **Sections.** `what`, `who`, `done` and `scope` are required; `today` (what
   is there now) and `how` (how it is built) may be left out. At most
-  20 000 characters each, Markdown inside.
+  20 000 characters each, Markdown inside. `today` opens with plain
+  sentences for the owner, then `**For the crew:**` and the technical
+  points, which the page folds ("What is there today, plain first", above).
 - **Requirements** have ids `R1`, `R2`, …, unique. An id is never removed
   or reused: every id of the plan's previous document must be there again,
   `"dropped": true` when it no longer applies.

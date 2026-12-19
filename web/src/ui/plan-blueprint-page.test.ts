@@ -9,6 +9,7 @@ import { PlanClientError, type PlanBlueprintJson, type PlanMarkJson, type PlanNo
 import {
   BLUEPRINT_READING_EVENT,
   BLUEPRINT_SHOWN_EVENT,
+  CREW_SUMMARY,
   blueprintPaneTitle,
   blueprintSections,
   markQuotes,
@@ -1330,6 +1331,89 @@ describe('the Blueprint page: one page with How it works', () => {
     gone.$('.plan-bp__comparebtn').click();
     await settle();
     expect([plain.mount.querySelector('.plan-bp__aside'), none.mount.querySelector('.plan-bp__aside'), gone.mount.querySelector('.plan-bp__aside')]).toEqual([null, null, null]);
+  });
+});
+
+describe('the Blueprint page: What is there today, plain first (owner 2026-12-19)', () => {
+  const PLAIN = 'Pantry Pal already has a shopping list, but it lives on one phone only. Nothing yet shares it with a second phone.';
+  const CREW = '- `src/list/store.ts` keeps the list in the phone\'s `localStorage`.\n- There is no server and no sign-in.';
+  const today = (text: string): BlueprintDocument => ({ ...pantry, sections: { ...pantry.sections, today: text } });
+  const plain = today(`${PLAIN}\n\n**For the crew:**\n\n${CREW}`);
+  const crew = (r: Rig): HTMLDetailsElement | null => r.mount.querySelector<HTMLDetailsElement>('[data-block="today"] details.plan-bp__crew');
+  const note = (id: string, quote: string): PlanNoteJson => ({
+    id, from: 'owner', finding: null, research: null, text: `Note ${id}.`, status: 'draft', addedAt: 't', sent: null, closing: null, earlier: [],
+    on: { part: 'section', key: 'today', quote, occurrence: 1, revision: 2 },
+  });
+
+  it('shows the plain sentences and folds the crew\'s points under a closed "For the crew: the technical detail"; opened, it stays open through a read', () => {
+    const r = rig();
+    r.part.update(r.view({ blueprint: revision(2, plain) }));
+    const body = r.$('[data-block="today"] .plan-bp__md');
+    // The plain opening is the section's own first block, always shown.
+    expect(body.firstElementChild?.tagName).toBe('P');
+    expect(body.firstElementChild?.textContent).toBe(PLAIN);
+    const folded = crew(r)!;
+    expect([folded.open, folded.querySelector('summary')?.textContent, CREW_SUMMARY]).toEqual([false, 'For the crew: the technical detail', 'For the crew: the technical detail']);
+    expect([...folded.querySelectorAll('li')].map((item) => item.textContent)).toEqual(['src/list/store.ts keeps the list in the phone\'s localStorage.', 'There is no server and no sign-in.']);
+    // The crew's line is the summary's to say, not said twice.
+    expect(folded.querySelector<HTMLElement>('.plan-bp__crew-body > p')?.hidden).toBe(true);
+    // The words a note can name are the section's as GC reads them.
+    expect(shownWalk(body).text).toBe(`${notePartText(plain, 'section', 'today')}\n`);
+    folded.open = true;
+    folded.dispatchEvent(new Event('toggle'));
+    r.part.update(r.view({ blueprint: revision(3, plain) }));
+    expect(crew(r)?.open).toBe(true);
+  });
+
+  it('shows a Blueprint written before the plain opening whole: no crew line, a crew line first or last, nothing folded', () => {
+    for (const text of [CREW, `**For the crew:**\n\n${CREW}`, `${PLAIN}\n\n**For the crew:**`]) {
+      const r = rig();
+      r.part.update(r.view({ blueprint: revision(2, today(text)) }));
+      expect(crew(r), text).toBeNull();
+      expect(r.$('[data-block="today"]').textContent, text).toContain(text.includes('server') ? 'There is no server and no sign-in.' : PLAIN);
+    }
+    // A paragraph that opens with the line in bold folds from that paragraph, whole.
+    const r = rig();
+    r.part.update(r.view({ blueprint: revision(2, today(`${PLAIN}\n\n**For the crew:** \`src/list/store.ts\` keeps the list.`)) }));
+    expect(crew(r)?.querySelector('.plan-bp__crew-body > p')?.textContent).toBe('For the crew: src/list/store.ts keeps the list.');
+    expect(crew(r)?.querySelector<HTMLElement>('.plan-bp__crew-body > p')?.hidden).toBe(false);
+  });
+
+  it('takes notes in the folded part: its words marked there, the tray\'s way to them opens it, and words selected in it name the quote GC reads', async () => {
+    const r = rig();
+    r.part.update(r.view({ blueprint: revision(2, plain), notes: [note('N1', 'no sign-in')] }));
+    const mark = r.$('mark[data-note="N1"]');
+    expect([crew(r)!.contains(mark), crew(r)!.open, mark.textContent]).toEqual([true, false, 'no sign-in']);
+    r.$<HTMLButtonElement>('.plan-notes [data-note="N1"] .plan-note__words').click();
+    expect([crew(r)!.open, document.activeElement]).toEqual([true, mark]);
+    // Words selected inside it take a note with the time they show.
+    const words = [...crew(r)!.querySelector('li p')!.childNodes].find((node): node is Text => node instanceof Text && node.data.includes('the phone'))!;
+    const range = document.createRange();
+    range.setStart(words, words.data.indexOf('phone'));
+    range.setEnd(words, words.data.indexOf('phone') + 'phone'.length);
+    document.getSelection()!.removeAllRanges();
+    document.getSelection()!.addRange(range);
+    document.dispatchEvent(new Event('selectionchange'));
+    await new Promise<void>((resolve) => { requestAnimationFrame(() => resolve()); });
+    document.querySelector<HTMLButtonElement>('.plan-note-bar .plan-note-bar__add')!.click();
+    const form = r.$('[data-block="today"] .plan-note-form');
+    expect(form.querySelector('.plan-note-form__on')?.textContent).toBe('On What is there today: phone');
+    form.querySelector('textarea')!.value = 'Which phone?';
+    form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    await settle();
+    // "phone" shows twice in the plain words before it: this is the third,
+    // counted as GC counts it, the summary and the hidden line adding none.
+    expect(r.actions.addNote).toHaveBeenLastCalledWith('Which phone?', { part: 'section', key: 'today', quote: 'phone', occurrence: 3, revision: 2 });
+  });
+
+  it('What changed? marks a change in the crew\'s part, as in any words', async () => {
+    const before = today(`${PLAIN}\n\n**For the crew:**\n\n- \`src/list/store.ts\` keeps the list in the phone's \`localStorage\`.\n- There is no server.`);
+    const r = rig({ 1: revision(1, before), 2: revision(2, plain) });
+    r.part.update(r.view({ blueprint: revision(2, plain) }));
+    r.$('.plan-bp__comparebtn').click();
+    await settle();
+    const part = r.$('.plan-bp__cpart[data-section="What is there today"]');
+    expect([...part.querySelectorAll('ins')].map((node) => node.textContent).join(' ')).toContain('sign-in');
   });
 });
 

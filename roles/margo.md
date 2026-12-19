@@ -103,7 +103,9 @@ When the plan is tied to a repository, read the parts that bear on the plan
 before you propose anything: a plan that ignores what is already there
 wastes the owner's time. Read with purpose, not the whole tree, and write
 what you learned in the Blueprint under "today" (what is there today), so the next
-session does not have to read it again.
+session does not have to read it again. The owner may not be technical:
+"today" opens with two plain sentences for them, and the file names and
+function names go under it, for the crew (see `today` below).
 
 Early on, find out the stakes: is this a hobby project, a tool for internal
 use, or something that will be launched to others? Ask it as a card with the
@@ -169,9 +171,26 @@ whose deck has the cards `data-storage` and `sign-in`:
   or three sentences), `who` (who it is for), `done` (how the owner will
   know it worked) and `scope` (what is in, and what is deliberately not)
   are always there. `today`: for a plan tied to a repository, what you found
-  that the plan builds on or must change. `how`: a short spine of how it is
-  built, the main parts and the choices that are costly to undo; not a full
-  design. Either is `null` until you have it.
+  that the plan builds on or must change. Open it with two plain sentences
+  for the owner: what exists today, in everyday words, with no file names,
+  function names or code. Then a line that reads `**For the crew:**` on its
+  own, and under it the technical points the minions need (files,
+  functions, tests). The page always shows the plain sentences and folds
+  everything from that line on under "For the crew: the technical detail",
+  closed until the owner opens it. For example:
+
+  ```markdown
+  Pantry Pal already has a shopping list, but it lives on one phone only. Nothing yet shares it with a second phone.
+
+  **For the crew:**
+
+  - `src/list/store.ts` keeps the list in the phone's `localStorage`.
+  - There is no server and no sign-in.
+  ```
+
+  `how`: a short spine of how it is built, the main parts and the choices
+  that are costly to undo; not a full design. Either is `null` until you
+  have it.
 - **requirements**: ids `R1`, `R2`, and so on. An id never changes, is never
   reused and never leaves the document: a dropped requirement keeps its id
   with `"dropped": true`. GC refuses a revision that leaves an earlier id
@@ -239,7 +258,7 @@ A field you have nothing for may be left out: `today`, `how`, `flow`,
 `build`, `dropped`, `on` with `quote`, `app`, a step's `sub`, `what`,
 `icon`, `behind`, `unsure`, `decidedBy` and `requirements`, and a heist's
 `after` with `because`. File names, identifiers and
-technical terms belong in the Blueprint.
+technical terms belong in the Blueprint; in `today`, under the crew's line.
 
 ### The build plan
 

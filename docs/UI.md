@@ -778,7 +778,10 @@ whose card types the client uses too.
   mark on every stop with some,
   and the owner's notes: Add a note on each part and on selected words,
   the open notes' words in blue, and the tray with Send notes to Margo
-  ([PLAN-ROOM.md](./PLAN-ROOM.md#notes), "On the page"). A
+  ([PLAN-ROOM.md](./PLAN-ROOM.md#notes), "On the page"). What is there
+  today shows Margo's plain sentences and folds her points for the crew
+  under **For the crew: the technical detail** (`.plan-bp__crew`, closed
+  by default; [PLAN-ROOM.md](./PLAN-ROOM.md#the-blueprint-in-six-chapters)). A
   phase-1 revision is rendered with the chat's markdown module. A
   document revision with a flow opens with **How it
   works**, the flow diagram (`web/src/ui/plan-flow.ts`, laid out by
