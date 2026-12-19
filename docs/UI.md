@@ -258,6 +258,10 @@ owns the numbers; CSS mirrors them):
   FAB's room at the foot of the page (`--gru-fab-room`, the same 96px
   `.app-main` keeps below the board), so the FAB never covers a card in
   the rail at any scroll, the Break Room's GIF and GIPHY credit included.
+  The banners above the console ("Connecting to Gru…", "Reconnecting to
+  Gru…", "Connection lost…", "Board unavailable…") push the rail down
+  while the page is at its top, so their measured height (`--banners-h`,
+  0px with none) comes off the rail's window too.
   Each rail section keeps its own height and the rail scrolls as a whole
   (a long rail never squeezes the CREW tabs or the crew list).
 - **900–1099px — two panes:** board + rail; the chat panel reparents
