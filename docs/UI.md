@@ -700,10 +700,16 @@ whose card types the client uses too.
   reader reads each once; the live bubble sits outside it, so her words
   are not read out one by one. When messages are owed and she is idle,
   **Ask her again** calls `messages/retry`. A line says the conversation
-  is about this plan only. At 1100px and wider the pane is pinned under the
-  top bar while the Blueprint scrolls: the log is its own scroll box and
-  the composer stays at its foot. Below that the page is one column, the
-  conversation first.
+  is about this plan only. It shares Gru's chat look and behaviour: a small
+  time under every bubble with day and gap dividers (`web/src/ui/chat-timeline.ts`),
+  bubbles matching Gru's including the calm long-reply treatment, entries
+  set by the shared composer rules (`web/src/ui/chat-composer-behavior.ts`:
+  desktop Enter sends and Shift+Enter is a newline, touch Enter is a newline,
+  auto-grow), attachment chips above the input, and stick-to-bottom with
+  **↓ Latest** while the reader is in history. At 1100px and wider the pane
+  is pinned under the top bar while the Blueprint scrolls: the log is its
+  own scroll box and the composer stays at its foot. Below that the page is
+  one column, the conversation first.
 - **Blueprint** — the current revision, numbered: the sections in their
   fixed order with requirement ids, what Margo assumed in yellow (Keep,
   Change it, Ask Margo), the ideas for later with stars, a version picker

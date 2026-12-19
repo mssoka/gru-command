@@ -30,6 +30,7 @@ import { PANTRY_AGREED, exampleDocument } from '../../mock/plan-examples.js';
 import { PLANNER_NAME } from '../lib/plan-deck.js';
 import { BLUEPRINT_EMPTY_TEXT, BLUEPRINT_SHOWN_EVENT, type BlueprintView, type PlanBlueprintParts } from './plan-blueprint.js';
 import { mountPlanDeck, type PlanDeckOptions } from './plan-deck.js';
+import { ComposerBehaviorError, coarsePointerQuery, wireComposerBehavior } from './chat-composer-behavior.js';
 import {
   LAST_PLAN_KEY,
   PlanRoomView,
@@ -44,6 +45,7 @@ import {
 } from './plan-room.js';
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.restoreAllMocks();
   document.body.replaceChildren();
   document.body.className = '';
@@ -677,6 +679,160 @@ describe('the Plan room page', () => {
     expect(h.text('.plan-talk__status')).toBe('');
   });
 
+  it('puts Gru\'s time marks under the bubbles and day or gap dividers in the log', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-19T15:00:00.000Z'));
+    const h = harness();
+    h.conversations.set(PLAN, [
+      { ...msg(1, 'owner', 'First.'), createdAt: '2026-12-18T10:00:00.000Z' },
+      { ...msg(2, 'planner', 'Second.'), createdAt: '2026-12-19T14:20:00.000Z' },
+      { ...msg(3, 'planner', 'Third.'), createdAt: '2026-12-19T14:55:00.000Z' },
+    ]);
+    await h.view.start();
+    const bubbles = [...h.root.querySelectorAll<HTMLElement>('#plan-log .plan-msg')];
+    expect(bubbles).toHaveLength(3);
+    // Every bubble has its own clock stamp right after it.
+    expect(bubbles.every((bubble) => bubble.nextElementSibling?.classList.contains('msg-stamp') === true)).toBe(true);
+    expect(bubbles[0]!.nextElementSibling?.classList.contains('msg-stamp--user')).toBe(true);
+    expect(bubbles[1]!.nextElementSibling?.classList.contains('msg-stamp--gru')).toBe(true);
+    // A divider where the day changes, and after a silence of more than 30 minutes.
+    expect(h.root.querySelectorAll('#plan-log .chat-divider--day').length).toBe(2);
+    expect(h.root.querySelectorAll('#plan-log .chat-divider--gap').length).toBe(1);
+    // The newest reply says how long ago it was.
+    const ago = [...h.root.querySelectorAll<HTMLElement>('#plan-log .msg-stamp__ago')].filter((node) => !node.hidden);
+    expect(ago.map((node) => node.textContent)).toEqual([' · 5 min ago']);
+  });
+
+  it('gives Margo Gru\'s composer rules: desktop Enter sends, Shift+Enter is a newline, touch Enter is a newline, modifiers and repeat never send', async () => {
+    const h = harness();
+    await h.view.start();
+    const input = h.$<HTMLTextAreaElement>('#plan-input');
+    expect(input.getAttribute('enterkeyhint')).toBe('send');
+    input.value = 'one line';
+    const enter = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
+    input.dispatchEvent(enter);
+    await h.settle();
+    expect(enter.defaultPrevented).toBe(true);
+    expect(h.client.say).toHaveBeenCalledWith(PLAN, 'one line');
+    h.client.say.mockClear();
+    // Shift+Enter leaves the native newline alone.
+    input.value = 'two';
+    const shifted = new KeyboardEvent('keydown', { key: 'Enter', shiftKey: true, bubbles: true, cancelable: true });
+    input.dispatchEvent(shifted);
+    await h.settle();
+    expect(shifted.defaultPrevented).toBe(false);
+    expect(h.client.say).not.toHaveBeenCalled();
+    // Modifiers, repeat and IME confirmation never send.
+    for (const event of [
+      new KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, bubbles: true, cancelable: true }),
+      new KeyboardEvent('keydown', { key: 'Enter', metaKey: true, bubbles: true, cancelable: true }),
+      new KeyboardEvent('keydown', { key: 'Enter', repeat: true, bubbles: true, cancelable: true }),
+      new KeyboardEvent('keydown', { key: 'Enter', isComposing: true, bubbles: true, cancelable: true }),
+    ]) {
+      input.dispatchEvent(event);
+      expect(event.defaultPrevented).toBe(false);
+    }
+    await h.settle();
+    expect(h.client.say).not.toHaveBeenCalled();
+    // A coarse pointer (touch) labels Enter as newline and never sends.
+    vi.spyOn(window, 'matchMedia').mockImplementation((query: string) => ({
+      matches: query === '(pointer: coarse)', media: query, addEventListener: () => {}, removeEventListener: () => {},
+    }) as unknown as MediaQueryList);
+    const touch = harness();
+    await touch.view.start();
+    const touchInput = touch.$<HTMLTextAreaElement>('#plan-input');
+    expect(touchInput.getAttribute('enterkeyhint')).toBe('enter');
+    touchInput.value = 'touch draft';
+    const touchEnter = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
+    touchInput.dispatchEvent(touchEnter);
+    await touch.settle();
+    expect(touchEnter.defaultPrevented).toBe(false);
+    expect(touch.client.say).not.toHaveBeenCalled();
+  });
+
+  it('fails loud rather than guessing a fine pointer when the coarse query is missing', () => {
+    const form = document.createElement('form');
+    const input = document.createElement('textarea');
+    expect(() => wireComposerBehavior({ form, input } as unknown as Parameters<typeof wireComposerBehavior>[0])).toThrow(ComposerBehaviorError);
+    const original = window.matchMedia;
+    Object.defineProperty(window, 'matchMedia', { configurable: true, value: undefined });
+    try {
+      expect(() => wireComposerBehavior({ form, input, coarse: undefined as never })).toThrow(ComposerBehaviorError);
+      expect(() => coarsePointerQuery()).toThrow(ComposerBehaviorError);
+    } finally {
+      Object.defineProperty(window, 'matchMedia', { configurable: true, value: original });
+    }
+  });
+
+  it('grows the composer with its content and collapses it when empty, as Gru\'s does', async () => {
+    const h = harness();
+    await h.view.start();
+    const input = h.$<HTMLTextAreaElement>('#plan-input');
+    expect(String(input.rows)).toBe('1');
+    Object.defineProperty(input, 'scrollHeight', { configurable: true, value: 120 });
+    Object.defineProperty(input, 'offsetHeight', { configurable: true, get: () => input.clientHeight + 8 });
+    Object.defineProperty(input, 'clientHeight', { configurable: true, value: 40 });
+    input.value = 'A few lines of text';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    expect(input.style.height).toBe('128px');
+    input.value = '';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    expect(input.style.height).toBe('');
+  });
+
+  it('puts the pending attachment above the input, as Gru puts chips above its composer', async () => {
+    const h = harness();
+    await h.view.start();
+    const pending = h.$('#plan-pending');
+    const input = h.$('#plan-input');
+    expect(pending.compareDocumentPosition(input) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(pending.nextElementSibling?.classList.contains('plan-talk__compose-row')).toBe(true);
+  });
+
+  it('follows new messages only while near the bottom, and ↓ Latest brings the reader back', async () => {
+    const h = harness();
+    await h.view.start();
+    const log = h.$('.plan-talk__log');
+    let scrollTop = 0;
+    Object.defineProperty(log, 'clientHeight', { configurable: true, value: 100 });
+    Object.defineProperty(log, 'scrollHeight', { configurable: true, value: 400 });
+    Object.defineProperty(log, 'scrollTop', { configurable: true, get: () => scrollTop, set: (value: number) => { scrollTop = value; } });
+    h.conversations.get(PLAN)!.push(msg(4, 'planner', 'New reply here.'));
+    h.stream().onEvent({ type: 'plan' });
+    await h.settle();
+    // At the bottom it follows the new reply.
+    expect(scrollTop).toBe(400);
+    expect(h.$('.plan-talk__jump-row').hidden).toBe(true);
+    // A reader scrolling up is left where they are: no yank.
+    scrollTop = 350;
+    log.dispatchEvent(new Event('scroll'));
+    scrollTop = 100;
+    log.dispatchEvent(new Event('scroll'));
+    expect(h.$('.plan-talk__jump-row').hidden).toBe(false);
+    h.conversations.get(PLAN)!.push(msg(5, 'planner', 'Another reply.'));
+    h.stream().onEvent({ type: 'plan' });
+    await h.settle();
+    expect(scrollTop).toBe(100);
+    expect(h.$('.plan-talk__jump-row').hidden).toBe(false);
+    // ↓ Latest brings them back to the bottom and puts itself away.
+    h.$<HTMLButtonElement>('.plan-talk__jump').click();
+    expect(scrollTop).toBe(400);
+    expect(h.$('.plan-talk__jump-row').hidden).toBe(true);
+  });
+
+  it('matches Gru\'s bubbles: short replies bright, long replies on the calm treatment', async () => {
+    const h = harness();
+    const long = 'This is a long reply that goes on for a while so it passes the line count. '.repeat(8);
+    h.conversations.set(PLAN, [
+      msg(1, 'owner', 'Mine.'),
+      msg(2, 'planner', 'Short.'),
+      msg(3, 'planner', long),
+    ]);
+    await h.view.start();
+    const bubbles = [...h.root.querySelectorAll<HTMLElement>('#plan-log .plan-msg--planner')];
+    expect(bubbles.map((bubble) => bubble.classList.contains('plan-msg--long'))).toEqual([false, true]);
+  });
+
   it('hides Ask her again while the quiet window is armed and shows it when the turn fails with answers owed', async () => {
     const h = harness();
     h.setOwedAnswers(2);
@@ -813,7 +969,10 @@ describe('the conversation stays whole while the page and her turn race', () => 
     let removed = 0;
     new MutationObserver((records) => {
       for (const record of records) {
-        for (const node of record.addedNodes) added.push(node.textContent ?? '');
+        for (const node of record.addedNodes) {
+          const bubble = node instanceof Element ? node.querySelector('.plan-msg') : null;
+          if (bubble !== null) added.push(bubble.textContent ?? '');
+        }
         removed += record.removedNodes.length;
       }
     }).observe(log, { childList: true, subtree: true, characterData: true });
