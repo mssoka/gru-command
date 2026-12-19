@@ -823,8 +823,10 @@ whose card types the client uses too.
   on the page shows yellow ("Margo is on it", "GC is on it") until it is
   taken on; nothing waiting is one dashed line; a count change is said
   once from a polite status line. The PLAN and BUILD tabs carry coral
-  counts on both pages (`web/src/ui/room-tab-counts.ts`), and the picker
-  says "· 2 for you" per plan. The **Waiting on you · N** chip, its list
+  counts on both pages (`web/src/ui/room-tab-counts.ts`; from 720 to
+  879 px on the tab's corner, as the bell's), and the picker says
+  "· 2 for you" per plan. BUILD's **Open the build plan** arrives with
+  `?build=1` and opens the build plan under this band's row. The **Waiting on you · N** chip, its list
   (`#plan-wait-pop`) and **Answer the deck** in the header are gone.
   What was decided, and who recorded it, is the Decisions chapter
   ([PLAN-ROOM.md](./PLAN-ROOM.md#for-you-on-plan)).

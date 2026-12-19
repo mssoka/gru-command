@@ -139,7 +139,9 @@ band, for this plan (owner ruling 2026-12-19, option A of
   Approve in view and **See the whole build plan ›** (the chapter says
   "The build plan is open under FOR YOU, at the top of the page." while
   they are lent). Its button then reads Hide; Escape inside folds it, the
-  focus back on the button. **Answer the questions** and **Open the card**
+  focus back on the button. An answer taller than the window opens with
+  its row at the top, under the bar. A row coming or going above an open
+  answer leaves the answer where it stood. **Answer the questions** and **Open the card**
   put the deck up (at the conflict's card), and its closing gives the
   focus back to the row's button. **Open PR ↗** opens the pull request on
   its host; merging stays the owner's call there. The panes move down
@@ -150,19 +152,35 @@ band, for this plan (owner ruling 2026-12-19, option A of
   your answers next." with **Margo is on it** while her turn reads them,
   or GC's own approval words with **GC is on it** until each heist it
   handed over has started (an approval starts no Margo turn: owner ruling
-  2026-12-19). The yellow row takes the focus the answer had.
+  2026-12-19). The yellow row takes the focus the answer had. An approval
+  that leaves heists Approve offers now (the build rules' `firstTicks`)
+  keeps the build plan open under its row instead: the waves say what was
+  approved, with **Approve the rest**.
 - **Nothing waiting** is one thin dashed line: "Nothing waits on you in
   Pantry Pal".
 - **Counts.** The PLAN and BUILD tabs carry a coral count on both pages
   (PLAN: what waits in plans; BUILD: its whole band), and each plan in
   the picker says "· 2 for you" or "· nothing waits". None at zero, none
   before the first snapshot. Answering on the page lowers them at once.
+  From 720 to 879 px, where the brand, the tabs and the buttons share one
+  row with no room to spare, a count sits on its tab's top right corner,
+  as the bell's does; from 1024 to 1099 px the plan picker beside the tabs
+  is 40 px narrower (280 px) so the bar keeps one row.
   A screen reader hears a tab's count with its name, and a change of the
   band's count once, from a polite status line.
 - **On a phone** (a glance) each row is one short line with a short
   button ("Answer", "Review", "Open", "PR ↗"), 44 px tall. A decision
   board opens in the deck, full screen, one option at a time; the build
   plan opens at its chapter with Approve in view.
+- **In a short window** (under 720 px tall) the band's rows are tighter,
+  and the room under it keeps at least 320 px (less on a phone) so
+  Margo's log and composer stay usable; the page scrolls for the rest.
+- **From BUILD.** BUILD's **Open the build plan** (its build plan and
+  repository rows) goes to `/plan/<planId>?build=1`: once the page has
+  read the plan and BUILD's rows, it opens that row under FOR YOU with the
+  build plan lent to it (lent as soon as it is drawn), or the Build plan
+  chapter when FOR YOU has no such row. The `build` parameter is taken off
+  the address at once.
 
 ### The Blueprint in six chapters
 
@@ -537,7 +555,9 @@ BUILD shows the plans in two places ([BOARD.md](./BOARD.md)):
   Blueprint is agreed, no card waits and its build plan has heists none of
   which has started (the plan list's `build` summary): "Nothing is built
   until you approve it. Read it, untick what should wait, then approve.",
-  and **Open the build plan**, which goes to `/plan/<planId>`. It goes
+  and **Open the build plan**, which goes to `/plan/<planId>?build=1` (the
+  build plan open under the page's FOR YOU row, see
+  [FOR YOU on PLAN](#for-you-on-plan)). It goes
   with the first approval. Like a pull request ready to merge, it counts
   as ready, not as a question.
 - **PLANS**, right after FOR YOU, lists up to five plans that are not
