@@ -36,7 +36,7 @@ import {
   type TestChecklistPayload,
   type TestChecklistView,
 } from '../src/game/checklist.js';
-import { bindHostChecklistEvidence, recordChecklistEvidence, recordChecklistWaiver } from '../src/game/checklist-actions.js';
+import { bindHostChecklistEvidence, recordChecklistEvidence, recordChecklistOwnerDone, recordChecklistWaiver } from '../src/game/checklist-actions.js';
 import { renderChecklistText, renderChecklistSummary } from '../src/game/checklist-render.js';
 import {
   CHECKLIST_SECTION_BEGIN,
@@ -282,7 +282,7 @@ describe('game test checklist evidence, waivers, rendering and gate (#746)', () 
         { itemId: 'combat', kind: 'verify', verifyScope: 'full', runId: 'run-1', outcome: 'passed', headSha: HEAD, actor: 'worker' },
         { itemId: 'ci-check', kind: 'ci', outcome: 'passed', headSha: HEAD, actor: 'worker' },
       ],
-      waivers: [{ itemId: 'look', reason: 'Owner watched the clip', actor: 'owner' }],
+      waivers: [{ itemId: 'look', reason: 'Owner watched the clip', actor: 'owner', headSha: HEAD }],
     });
     expect(passed.agentItems.map((item) => item.state)).toEqual(['passed', 'passed', 'missing']);
     expect(passed.ownerItems[0]).toMatchObject({ id: 'look', state: 'waived', detail: 'waived by owner — Owner watched the clip' });
@@ -593,6 +593,43 @@ describe('game test checklist evidence, waivers, rendering and gate (#746)', () 
     expect(records.some((event) => event.kind === JOB_TEST_CHECKLIST_WAIVER_EVENT)).toBe(true);
   });
 
+  it('binds a waiver to the head it was recorded for: one on the planned list never covers a reviewed commit (#749 review)', () => {
+    const plannedWaiver = { itemId: 'look', reason: 'No art in this change', actor: 'owner' as const, headSha: null };
+    const planned = evaluateChecklist({ checklist: frozenPayload({ source: 'plan', headSha: null }), evidence: [], waivers: [plannedWaiver] });
+    expect(planned.ownerItems[0]).toMatchObject({ id: 'look', state: 'waived' });
+    const frozen = evaluateChecklist({ checklist: frozenPayload(), evidence: [], waivers: [plannedWaiver] });
+    expect(frozen.ownerItems[0]).toMatchObject({ id: 'look', state: 'pending' });
+    expect(frozen.ownerItems[0]?.detail).toBe('your waiver on the planned list does not cover a reviewed commit — tick or waive this commit');
+    // The owner records waivers and ticks on a reviewed commit only.
+    const { ledger } = openLedger();
+    ledger.addJob({ id: 'job-planned', repo: 'game-fixture', title: 'Game change', briefing: 'Fix look' });
+    ledger.appendCustomEvent({ kind: JOB_TEST_CHECKLIST_EVENT, jobId: 'job-planned', payload: frozenPayload({ source: 'plan', headSha: null }) });
+    expect(() => recordChecklistWaiver({ ledger, jobId: 'job-planned', itemId: 'look', reason: 'No art' }))
+      .toThrow(expect.objectContaining({ code: 'checklist_not_frozen', status: 409 }));
+    expect(() => recordChecklistOwnerDone({ ledger, jobId: 'job-planned', itemId: 'look' }))
+      .toThrow(expect.objectContaining({ code: 'checklist_not_frozen', status: 409 }));
+  });
+
+  it('lets the owner tick an owner check done for its commit; it reads as checked by you, and an agent check cannot be ticked (#749 review, #6)', () => {
+    const { ledger } = openLedger();
+    const jobId = 'job-tick';
+    ledger.addJob({ id: jobId, repo: 'game-fixture', title: 'Game change', briefing: 'Fix look' });
+    ledger.appendCustomEvent({ kind: JOB_TEST_CHECKLIST_EVENT, jobId, payload: frozenPayload() });
+    expect(() => recordChecklistOwnerDone({ ledger, jobId, itemId: 'combat' }))
+      .toThrow(expect.objectContaining({ code: 'done_not_owner_item', status: 409 }));
+    expect(recordChecklistOwnerDone({ ledger, jobId, itemId: 'look' }).payload)
+      .toEqual({ itemId: 'look', reason: '', actor: 'owner', headSha: HEAD, decision: 'done' });
+    const view = evaluateChecklist(checklistEventSetFromLedger(ledger, jobId)!);
+    expect(view.ownerItems[0]).toMatchObject({ id: 'look', state: 'passed', detail: 'checked by you' });
+    expect(view.counts).toMatchObject({ ownerTotal: 1, ownerDone: 1, ownerWaived: 0, ownerPending: 0 });
+    expect(checklistGateViolations(view).some((violation) => violation.itemId === 'look')).toBe(false);
+    expect(renderChecklistText(view)).toContain('- [x] look: Look at frames — checked by you');
+    // A new reviewed commit: the tick was for the old one, so it waits again.
+    ledger.appendCustomEvent({ kind: JOB_TEST_CHECKLIST_EVENT, jobId, payload: frozenPayload({ headSha: OTHER_HEAD }) });
+    const next = evaluateChecklist(checklistEventSetFromLedger(ledger, jobId)!);
+    expect(next.ownerItems[0]).toMatchObject({ state: 'pending', detail: 'your tick or waiver was for another commit — tick or waive this commit' });
+  });
+
   it('renders the one bounded checklist text with all three sections, clear waivers and a hard 4 KiB cap', () => {
     const payload = frozenPayload({
       items: Array.from({ length: 60 }, (_unused, index) => ({
@@ -606,7 +643,7 @@ describe('game test checklist evidence, waivers, rendering and gate (#746)', () 
     const view = evaluateChecklist({
       checklist: payload,
       evidence: [{ itemId: 'item-00', kind: 'note', note: 'done', outcome: 'passed', headSha: HEAD, actor: 'worker' }],
-      waivers: [{ itemId: 'item-58', reason: 'Owner looked', actor: 'owner' }],
+      waivers: [{ itemId: 'item-58', reason: 'Owner looked', actor: 'owner', headSha: HEAD }],
     });
     const text = renderChecklistText(view);
     expect(text).toContain('What changed');
@@ -906,6 +943,20 @@ describe('game test checklist routes and board surfaces (#746)', () => {
     const badReason = await call({ job_id: 'job-game', item_id: 'look', reason: 7 });
     expect(badReason.status).toBe(400);
     expect(badReason.json['error']).toBe('bad_request');
+    const tick = async (body: unknown, auth = true): Promise<{ status: number; json: Record<string, unknown> }> => {
+      const res = await fetch(`http://127.0.0.1:${String(port)}/api/test-checklist/done`, {
+        method: 'POST',
+        headers: { ...(auth ? { authorization: `Bearer ${TOKEN}` } : {}), 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      return { status: res.status, json: await res.json() as Record<string, unknown> };
+    };
+    expect((await tick({ job_id: 'job-game', item_id: 'look' }, false)).status).toBe(401);
+    expect((await tick({ job_id: 'job-game', item_id: 'combat' })).json['error']).toBe('done_not_owner_item');
+    expect((await tick({ job_id: 'job-game', item_id: 'look', reason: 'x' })).status).toBe(400);
+    const ticked = await tick({ job_id: 'job-game', item_id: 'look' });
+    expect(ticked.status).toBe(201);
+    expect(ticked.json).toEqual({ recorded: true, itemId: 'look', reason: '', actor: 'owner', headSha: 'a'.repeat(40), decision: 'done' });
     const ok = await call({ job_id: 'job-game', item_id: 'look', reason: 'Owner watched the clip' });
     expect(ok.status).toBe(201);
     expect(ok.json).toEqual({ recorded: true, itemId: 'look', reason: 'Owner watched the clip', actor: 'owner', headSha: 'a'.repeat(40) });

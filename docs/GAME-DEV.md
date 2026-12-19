@@ -78,9 +78,9 @@ game checklist, game lenses or extra reads.
    from the changed files and freezes the game lens pack and lens models.
    Perkins runs the selected game lenses, reads the checklist evidence, and
    refuses `READY TO MERGE` if any required agent check lacks bound passing
-   evidence. Owner-only checks wait for you (play, look, listen) and can be
-   waived with a reason. The checklist appears on the job, FOR YOU and the PR
-   body.
+   evidence. Owner-only checks wait for you (play, look, listen): tick one
+   **Done** once you checked it, or waive it with a reason. The checklist
+   appears on the job, FOR YOU and the PR body.
 7. **Merge and promote.** As on software repos, the PR and merge/promotion
    follow the repository's branch, CI and merge rules (low-risk auto-merge is
    on by default; `[merge] auto = "off"` turns it off, and `[merge.repos]` can
@@ -338,7 +338,7 @@ Every game job gets a **game test checklist** showing **what changed** and
    label = "Combat rules"     # 1-120 chars, one line
    paths = ["src/sim/**"]     # 1-16 repo-relative globs (same rules as [capture] paths)
    required = true            # default true; optional checks never block READY
-   owner_only = false         # default false; owner checks never gate and are waived, not ticked
+   owner_only = false         # default false; owner checks never gate READY; you tick or waive them
    evidence = "verify:full"   # verify:<scope> | ci | capture | link | note
    ```
 
@@ -386,12 +386,16 @@ re-evaluates the frozen item definitions at the reviewed head; evidence at an
 older head stays stale.
 
 **Owner checks and waivers.** Owner-only checks are shown separately under
-**Owner checks (you)**; an agent can never pass them. You can **Waive** an
-owner check with a required reason (up to 500 characters). A waiver taken on a
-frozen checklist is bound to that head and renders as "waived by owner —
-reason", never as passed (a waiver recorded on the planned checklist, before
-the first review freezes, applies when that head is frozen). When a later
-review freezes a new head, owner checks wait for you again.
+**Owner checks (you)**; an agent can never pass them. On FOR YOU you tick an
+owner check **Done** once you have checked it on that commit (it reads
+"checked by you"), or **Waive** it with a required reason (up to 500
+characters; it reads "waived by owner — reason", never as passed). Both are
+recorded for the reviewed commit the frozen checklist names and cover that
+commit only: when a later review freezes a new head, owner checks wait for
+you again. Neither can be recorded on the planned checklist, and a waiver
+recorded there by an older build never covers a reviewed commit: a waiver is
+your judgment on code you have seen, and carrying one forward would release
+checks on commits you never saw (#749 review).
 
 **Gate and surfaces.** The non-blind Perkins lead and specialists receive the
 frozen checklist block (the blind child does not). A `READY TO MERGE` verdict
@@ -491,7 +495,7 @@ untrusted spec/convention/checklist evidence, never as instruction.
 | Evidence refused — no bound verification / wrong scope | Run the scope through GC verification (`[verify]` or job scope) at a clean lane head; a dirty, lane-moved or older-head run does not count. A `verify:<scope>` item must name a declared scope. |
 | "the game review lenses did not run" on a bmad-review gate result | Perkins could not run (the result names the failed preflight leg, often the `reviewer` profile's model), so the bmad-review fallback reviewed the change without the game lenses. In a game repository that fallback passes only when the game test checklist passes, as a Perkins READY would; otherwise it ends BLOCKED and lists the checks. Restore the named leg (or set `[game_dev.profiles.reviewer]`) to get the game review back. |
 | `GameChecklistGateError` on `READY TO MERGE` | A required agent check is missing, failed or stale, or an agent ticked an owner-only check. Record bound evidence for the required check; owner-only checks need your waiver/attention, not an agent tick. Optional/owner-only checks do not block READY, and NEEDS CHANGES/INCOMPLETE are always allowed. |
-| Owner check reset on a new review | Waivers are bound to the checklist head; when the reviewed head changes, owner checks wait for you again. |
+| Owner check reset on a new review | Ticks and waivers are bound to the checklist head; when the reviewed head changes, owner checks wait for you again. |
 | `mode/lens pack changed since freeze — a new review is required` / `review lens model for "<lens>" changed since freeze — a new review is required` | Repo mode, the game policy/pack or a lens model changed after the review froze. The old packet cannot be reused; fresh evidence/review is needed. |
 | `plan_board_owned` / `plan_board_releases` / `plan_board_invalid` | A job token tried to reword a card it does not own, a board names unknown/invalid release heists, or the board body/options/assumption key were invalid. Fix the board/heist keys; only the publishing job or Margo can reword a board. |
 | `pictures_full` / `picture_invalid` / `picture_too_large` | Plan (60 versions / 200 MB) or job (12 versions / 80 MB) picture limits reached, or the file is not an allowed SVG/still/clip within 10 MB or failed the picture checks. |

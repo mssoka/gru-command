@@ -13,6 +13,10 @@ function agentLine(item: TestChecklistItemView): string {
 /** One plain line for an owner check: never shown as passed; a waiver names
  * its reason instead. */
 function ownerLine(item: TestChecklistItemView): string {
+  if (item.state === 'passed') {
+    const label = item.required ? item.label : `${item.label} (optional)`;
+    return `- [x] ${item.id}: ${shownText(label, 160)} — ${shownText(item.detail ?? 'checked by you', 220)}`;
+  }
   const state = item.state === 'waived'
     ? item.detail ?? 'waived by owner'
     : item.state === 'failed'

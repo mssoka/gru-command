@@ -324,9 +324,13 @@ export interface TestChecklistWaiverPayload {
   readonly itemId: string;
   readonly reason: string;
   /** The checklist head the waiver was given for; null for a planned
-   * checklist before any review head. A waiver never carries to a new head. */
+   * checklist before any review head. A waiver never carries to a new head,
+   * and one on the planned list never covers a reviewed commit. */
   readonly headSha?: string | null;
   readonly actor: 'owner';
+  /** #749 review (#6): `done` when the owner ticked the check as checked
+   * (the reason may then be empty); absent for a waiver. */
+  readonly decision?: 'done';
 }
 
 function boundedText(value: unknown, maxPoints: number): string | null {
@@ -815,7 +819,13 @@ export function parseWaiverEvent(payload: unknown, jobId: string): TestChecklist
   if (record === null) throw new GameChecklistError('checklist_record_invalid', `job "${jobId}" has a malformed checklist waiver record`, 500);
   const itemId = requiredString(record['itemId'], 'waiver.itemId', jobId);
   if (!CHECKLIST_ID.test(itemId)) throw new GameChecklistError('checklist_record_invalid', `job "${jobId}" has a malformed checklist waiver item id`, 500);
-  const reason = requiredString(record['reason'], 'waiver.reason', jobId).trim();
+  const decision = record['decision'];
+  if (decision !== undefined && decision !== 'done') {
+    throw new GameChecklistError('checklist_record_invalid', `job "${jobId}" has a checklist owner record with an unknown decision`, 500);
+  }
+  const reason = decision === 'done' && record['reason'] === ''
+    ? ''
+    : requiredString(record['reason'], 'waiver.reason', jobId).trim();
   if ([...reason].length > CHECKLIST_WAIVER_REASON_MAX || /\p{Cc}/u.test(reason)) {
     throw new GameChecklistError('checklist_record_invalid', `job "${jobId}" has a malformed checklist waiver reason`, 500);
   }
@@ -827,6 +837,7 @@ export function parseWaiverEvent(payload: unknown, jobId: string): TestChecklist
   return {
     itemId, reason, actor: 'owner',
     ...(headRaw === undefined ? {} : { headSha: headRaw as string | null }),
+    ...(decision === 'done' ? { decision: 'done' as const } : {}),
   };
 }
 
@@ -854,7 +865,8 @@ export function evidenceDetail(payload: TestChecklistEvidencePayload): string {
 }
 
 /** Turn a stored checklist plus its evidence/waiver events into the bounded
- * view every surface renders. Never marks an owner check passed. */
+ * view every surface renders. Only the owner's own tick marks an owner check
+ * passed; agent evidence never does. */
 export function evaluateChecklist(
   events: ChecklistEventSet,
   options: { readonly headSha?: string | null } = {},
@@ -884,17 +896,27 @@ export function evaluateChecklist(
           id: item.id, label: item.label, required: item.required, ownerOnly: true, evidence: item.evidence,
           state: 'failed', detail: 'an agent cannot tick an owner check — you decide or waive it',
         });
-      } else if (waiver !== null && (head === null || waiver.headSha === undefined || waiver.headSha === null || waiver.headSha === head)) {
-        ownerItems.push({
-          id: item.id, label: item.label, required: item.required, ownerOnly: true, evidence: item.evidence,
-          state: 'waived', detail: `waived by owner — ${shownText(waiver.reason, 180)}`,
-        });
+      } else if (waiver !== null && (head === null || waiver.headSha === head)) {
+        // #749 review: a waiver or tick covers the head it was recorded for
+        // only; one on the planned list (null head) covers that list, never a
+        // reviewed commit the owner has not seen.
+        ownerItems.push(waiver.decision === 'done'
+          ? {
+            id: item.id, label: item.label, required: item.required, ownerOnly: true, evidence: item.evidence,
+            state: 'passed', detail: waiver.reason === '' ? 'checked by you' : `checked by you — ${shownText(waiver.reason, 180)}`,
+          }
+          : {
+            id: item.id, label: item.label, required: item.required, ownerOnly: true, evidence: item.evidence,
+            state: 'waived', detail: `waived by owner — ${shownText(waiver.reason, 180)}`,
+          });
       } else {
         ownerItems.push({
           id: item.id, label: item.label, required: item.required, ownerOnly: true, evidence: item.evidence,
           state: payload.source === 'plan' ? 'planned' : 'pending',
           detail: waiver !== null
-            ? 'the earlier waiver was for another commit — waive this commit again if it still applies'
+            ? waiver.headSha === undefined || waiver.headSha === null
+              ? 'your waiver on the planned list does not cover a reviewed commit — tick or waive this commit'
+              : 'your tick or waiver was for another commit — tick or waive this commit'
             : payload.source === 'plan' ? 'planned — you check this before merge' : 'waits for you',
         });
       }
@@ -939,6 +961,7 @@ export function evaluateChecklist(
     agentMissing: agentItems.filter((item) => item.required && (item.state === 'missing' || item.state === 'stale')).length,
     ownerTotal: ownerItems.length,
     ownerWaived: ownerItems.filter((item) => item.state === 'waived').length,
+    ownerDone: ownerItems.filter((item) => item.state === 'passed').length,
     ownerPending: ownerItems.filter((item) => item.state === 'pending' || item.state === 'planned').length,
   };
   const changed: TestChecklistChangedView = {

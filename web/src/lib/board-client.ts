@@ -569,6 +569,15 @@ export class BoardClient {
     }
   }
 
+  /** #749 review (#6): the owner ticks one owner-only game test check done
+   * for the reviewed commit; it releases an automatic merge held on it. */
+  async tickTestChecklist(jobId: string, itemId: string): Promise<void> {
+    const body = await this.postApi('/api/test-checklist/done', { job_id: jobId, item_id: itemId });
+    if (typeof body !== 'object' || body === null || (body as { readonly recorded?: unknown }).recorded !== true) {
+      throw new Error('the server did not confirm the checklist tick');
+    }
+  }
+
   /** E7: human ack (feed/notice clearance; machine rows refuse). */
   async ackNotification(id: string): Promise<void> {
     await this.postApi(`/api/notifications/${encodeURIComponent(id)}/ack`, { by: 'web' });

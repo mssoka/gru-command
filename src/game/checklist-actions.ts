@@ -352,33 +352,66 @@ export function recordChecklistEvidence(input: RecordEvidenceInput): RecordEvide
   return { event, payload };
 }
 
-/** Record an owner waiver for one owner-only check. A non-owner item, an
- * unknown item or an empty reason refuses loud; the waiver never reads as a
- * pass. */
+/** The reviewed checklist's owner-only item an owner record is for (#749
+ * review): the planned list is refused, since a waiver or tick covers the
+ * reviewed commit it names and nothing else. */
+function ownerRecordTarget(
+  ledger: ChecklistActionLedger, jobId: string, itemId: string, notOwner: { readonly code: string; readonly detail: string },
+): { readonly item: TestChecklistItem; readonly headSha: string } {
+  const events = checklistEventSetFromLedger(ledger, jobId, { requireChecklist: true })!;
+  const item: TestChecklistItem | undefined = events.checklist.items.find((candidate) => candidate.id === itemId);
+  if (item === undefined) {
+    throw new GameChecklistError('checklist_unknown_item', `job "${jobId}"'s test checklist has no item "${itemId}"`, 404);
+  }
+  if (!item.ownerOnly) {
+    throw new GameChecklistError(notOwner.code, `test check "${item.id}" is an agent check: ${notOwner.detail}`, 409);
+  }
+  if (events.checklist.source !== 'review' || events.checklist.headSha === null) {
+    throw new GameChecklistError(
+      'checklist_not_frozen',
+      `job "${jobId}"'s test checklist is still the planned one: owner checks are ticked or waived for a reviewed commit, once the review freezes the checklist`,
+      409,
+    );
+  }
+  return { item, headSha: events.checklist.headSha };
+}
+
+/** Record an owner waiver for one owner-only check of the reviewed commit. A
+ * non-owner item, an unknown item, a planned list or an empty reason refuses
+ * loud; the waiver never reads as a pass. */
 export function recordChecklistWaiver(input: {
   readonly ledger: ChecklistActionLedger;
   readonly jobId: string;
   readonly itemId: string;
   readonly reason: string;
 }): { readonly event: unknown; readonly payload: TestChecklistWaiverPayload } {
-  const events = checklistEventSetFromLedger(input.ledger, input.jobId, { requireChecklist: true })!;
-  const item: TestChecklistItem | undefined = events.checklist.items.find((candidate) => candidate.id === input.itemId);
-  if (item === undefined) {
-    throw new GameChecklistError('checklist_unknown_item', `job "${input.jobId}"'s test checklist has no item "${input.itemId}"`, 404);
-  }
-  if (!item.ownerOnly) {
-    throw new GameChecklistError(
-      'waiver_not_owner_item',
-      `test check "${item.id}" is an agent check: only owner checks can be waived (the worker records evidence for agent checks)`,
-      409,
-    );
-  }
+  const { item, headSha } = ownerRecordTarget(input.ledger, input.jobId, input.itemId, {
+    code: 'waiver_not_owner_item',
+    detail: 'only owner checks can be waived (the worker records evidence for agent checks)',
+  });
   if (typeof input.reason !== 'string' || input.reason.trim() === '' || [...input.reason.trim()].length > CHECKLIST_WAIVER_REASON_MAX || /\p{Cc}/u.test(input.reason)) {
     throw new GameChecklistError('bad_request', `a waiver needs a non-empty single-line reason of at most ${CHECKLIST_WAIVER_REASON_MAX} characters`, 400);
   }
   const payload: TestChecklistWaiverPayload = {
-    itemId: item.id, reason: input.reason.trim(), headSha: events.checklist.headSha, actor: 'owner',
+    itemId: item.id, reason: input.reason.trim(), headSha, actor: 'owner',
   };
+  const event = emit(input.ledger, JOB_TEST_CHECKLIST_WAIVER_EVENT, input.jobId, payload);
+  return { event, payload };
+}
+
+/** #749 review (#6): record that the owner checked one owner-only check of
+ * the reviewed commit (played it, looked, listened). It reads as "checked by
+ * you" for that commit only, and releases an automatic merge held on it. */
+export function recordChecklistOwnerDone(input: {
+  readonly ledger: ChecklistActionLedger;
+  readonly jobId: string;
+  readonly itemId: string;
+}): { readonly event: unknown; readonly payload: TestChecklistWaiverPayload } {
+  const { item, headSha } = ownerRecordTarget(input.ledger, input.jobId, input.itemId, {
+    code: 'done_not_owner_item',
+    detail: 'only owner checks are ticked by the owner (the worker records evidence for agent checks)',
+  });
+  const payload: TestChecklistWaiverPayload = { itemId: item.id, reason: '', headSha, actor: 'owner', decision: 'done' };
   const event = emit(input.ledger, JOB_TEST_CHECKLIST_WAIVER_EVENT, input.jobId, payload);
   return { event, payload };
 }

@@ -1553,7 +1553,8 @@ function isTestChecklistView(value: unknown): value is TestChecklistView {
   if (!isRecord(value.counts)) return false;
   const counts = value.counts;
   return ['agentRequired', 'agentPassed', 'agentFailed', 'agentMissing', 'ownerTotal', 'ownerWaived', 'ownerPending']
-    .every((key) => typeof counts[key] === 'number' && Number.isSafeInteger(counts[key]) && Number(counts[key]) >= 0);
+    .every((key) => typeof counts[key] === 'number' && Number.isSafeInteger(counts[key]) && Number(counts[key]) >= 0) &&
+    (counts.ownerDone === undefined || (typeof counts.ownerDone === 'number' && Number.isSafeInteger(counts.ownerDone) && counts.ownerDone >= 0));
 }
 
 function isOwnerPrView(value: unknown): value is OwnerPrView {

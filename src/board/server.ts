@@ -21,7 +21,7 @@ import { AutoMergeUndoFailed, AutoMergeUndoRefusal, type AutoMergeUndoResult } f
 import { GhApiError } from '../dispatch/github-poll.js';
 import type { DecisionRuntimeStatus } from '../decisions/runtime.js';
 import type { NotificationDispositionAction } from '../supervision/supervisor.js';
-import { recordChecklistWaiver } from '../game/checklist-actions.js';
+import { recordChecklistOwnerDone, recordChecklistWaiver } from '../game/checklist-actions.js';
 import { GameChecklistError } from '../game/checklist.js';
 
 type Log = (level: LogLevel, msg: string, fields?: Record<string, unknown>) => void;
@@ -411,6 +411,35 @@ export function createBoardServer(options: BoardServerOptions): BoardServer {
               itemId: required('item_id'),
               reason: required('reason'),
             });
+            json(res, 201, { recorded: true, ...result.payload });
+          } catch (error) {
+            if (error instanceof GameChecklistError) {
+              json(res, error.status, { error: error.code, detail: error.message });
+              return;
+            }
+            throw error;
+          }
+          return;
+        }
+        // #749 review (#6): the owner ticks an owner check done for the
+        // reviewed commit; it releases an automatic merge held on it.
+        if (req.method === 'POST' && path === '/api/test-checklist/done') {
+          if (!authed(req, res)) return;
+          const parsedBody = await readBody(req);
+          if (typeof parsedBody !== 'object' || parsedBody === null || Array.isArray(parsedBody)) {
+            json(res, 400, { error: 'bad_request', detail: 'the body must be a JSON object with job_id and item_id' });
+            return;
+          }
+          const body = parsedBody as Record<string, unknown>;
+          const unknown = Object.keys(body).filter((key) => key !== 'job_id' && key !== 'item_id');
+          const jobId = typeof body['job_id'] === 'string' ? body['job_id'].trim() : '';
+          const itemId = typeof body['item_id'] === 'string' ? body['item_id'].trim() : '';
+          if (unknown.length > 0 || jobId === '' || itemId === '') {
+            json(res, 400, { error: 'bad_request', detail: 'the body is {"job_id": "…", "item_id": "…"}' });
+            return;
+          }
+          try {
+            const result = recordChecklistOwnerDone({ ledger, jobId, itemId });
             json(res, 201, { recorded: true, ...result.payload });
           } catch (error) {
             if (error instanceof GameChecklistError) {

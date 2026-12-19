@@ -726,8 +726,12 @@ check can still gain passing evidence after freeze, while evidence recorded
 at an older head stays stale and does not count. Owner waivers are recorded with the owner bearer token through
 `POST /api/test-checklist/waiver` with a required reason and the checklist's
 current `headSha`, and render as "waived by owner — reason", never as passed.
-A waiver applies only to the head it was recorded for; when a later review
-freezes a new head the owner checks wait for the owner again.
+The owner's tick, `POST /api/test-checklist/done` (`{"job_id", "item_id"}`,
+same bearer), records the same record with `decision: "done"` and renders as
+"checked by you". Both are refused (`409 checklist_not_frozen`) on a planned
+checklist, and both apply only to the head they were recorded for: a record
+on the planned list (null head) never covers a reviewed commit, and when a
+later review freezes a new head the owner checks wait for the owner again.
 
 The non-blind lead and specialists receive the frozen checklist block; the
 blind child receives neither it nor the checklist. At terminal submission a
