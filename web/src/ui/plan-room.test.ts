@@ -3939,6 +3939,14 @@ describe('the Blueprint as six chapters in the room (owner ruling 2026-12-19, lo
     expect([...shown(h), h.fyRow('board') !== null]).toEqual([7, true, true]);
     document.body.replaceChildren();
 
+    // BUILD's rows read before the plan: the same.
+    const first = harness({ mountDeck: deck.mount, cardAsked: 'board-layout' });
+    agreedPlan(first, [boardCard]);
+    first.view.setOwnerRows([...prs, ...ownerRowsOf(boardPlanOf(first.views.get(PLAN)!))]);
+    await first.view.start();
+    expect([...shown(first), first.fyRow('board') !== null]).toEqual([7, true, true]);
+    document.body.replaceChildren();
+
     const ready = { total: 5, merged: 0, ready: 0, failed: 0, held: 0, started: false, unreadable: false, approvable: true };
     const build = harness({ buildAsked: true });
     agreedPlan(build, []);
