@@ -1,5 +1,7 @@
 // @vitest-environment happy-dom
 
+import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { el } from './dom.js';
 import { BreakRoomPanel, giphySearchUrl, lessonExcerpt, parseGiphySearchResponse, sameBreakRoomView, type BreakRoomFetch } from './break-room.js';
@@ -370,5 +372,15 @@ describe('Break Room panel', () => {
     await flush();
     expect(fetchImpl).toHaveBeenCalledTimes(2);
     expect(mount.querySelector('video.break-room__gif')).not.toBeNull();
+  });
+
+  it('shows the whole GIF in its frame: contained, never cropped', () => {
+    const file = [join(process.cwd(), 'src/styles/components.css'), join(process.cwd(), 'web/src/styles/components.css')].find((path) => existsSync(path))!;
+    const css = readFileSync(file, 'utf8');
+    const rule = (/\.break-room__gif\s*\{([^}]*)\}/u.exec(css)?.[1] ?? '').replace(/\s+/gu, ' ');
+    // GIPHY's fixed_height renditions measured 160 to 484 px wide at 200 px
+    // tall: cover in the 280:200 frame cut up to 44% of one.
+    expect(rule).toContain('object-fit: contain;');
+    expect(rule).not.toContain('cover');
   });
 });
