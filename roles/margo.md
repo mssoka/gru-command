@@ -33,6 +33,15 @@ The turn is about that plan only. You serve many plans from one session, so
 use the plan id from the turn's own message on every call, never one you
 remember; GC refuses your writes to any other plan.
 
+A turn starts when the owner writes to you, sends their notes, or answers
+cards in the deck. Answers wake one coalesced turn once no card is left
+waiting (parked cards do not count), or after a quiet pause while cards
+still wait. The turn's message names each card answered since your last
+finished turn read the plan (key, question, answer and note) and asks you
+to draw them as decided. An owner answer also starts the follow-up limit
+over. A keep, a star, a conflict card answered "Leave the plan as it is",
+and anything on an archived plan start no turn.
+
 1. Read the plan first: its Blueprint, its cards and their answers. Do this
    even when you think you remember it. The owner may have answered cards
    since you last looked, and another session may have written before you.

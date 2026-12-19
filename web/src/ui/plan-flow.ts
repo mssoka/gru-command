@@ -5,7 +5,7 @@
  * behind the scenes (off by default); the steps along one road, with
  * icons. It is the one diagram, in two places. In the Blueprint's column
  * it is drawn whole, fitted to the column's width, as a picture with a
- * "⤢ See it large" button (a tap anywhere on it opens it too). The large
+ * "⤢ Expand" button (a tap anywhere on it opens it too). The large
  * view is the same diagram moved into a layer over the whole window: a
  * modal dialog with Play, the switch and the step's panel, 340 px beside
  * the road (on a phone it fills the screen and swipes sideways). The
@@ -18,14 +18,13 @@
  *   puts the large view away and opens its panel there. A dashed step
  *   reads "Margo isn't sure" with **Answer it** (the deck again), and is
  *   drawn solid, "You chose: …", as soon as its card is answered. Changing
- *   an answer starts no turn. **Change this step** and **Ask Margo about
+ *   an answer wakes Margo like any other card answer. **Change this step** and **Ask Margo about
  *   this step** write to her about the step (`about: {kind: 'step'}`),
  *   which does.
  * - **Your answer is newer.** A step whose `decidedBy` card has an answer
  *   newer than the revision (GC decides it: `changedSinceBlueprint`) says
  *   so in the build plan's one sentence: "Your answer to “…” is newer than
- *   this version. “…” was drawn without it, so Margo redraws it when you
- *   next write to her." (the last clause only while the plan is open). A change that only behind-the-scenes steps rest
+ *   this version. “…” was drawn without it, so Margo redraws it." (the last clause only while the plan is open). A change that only behind-the-scenes steps rest
  *   on marks the switch while those steps are hidden.
  * - **Play** walks the usual way; at a decision it waits for the owner to
  *   pick the way on.
@@ -286,7 +285,7 @@ export function flowSummary(planName: string, doc: BlueprintDocument, graph: Flo
     }),
     waiting > 0 ? `${plural(waiting, 'step waits', 'steps wait')} on your answer.` : '',
     flow.steps.some((step) => step.behind) ? (behindShown ? 'What happens behind the scenes is shown.' : 'What happens behind the scenes is hidden.') : '',
-    large ? 'Each step follows as a button that opens what decided it.' : 'See it large to play it through and open each step.',
+    large ? 'Each step follows as a button that opens what decided it.' : 'Expand to play it through and open each step.',
   ];
   return parts.filter((part) => part !== '').join(' ');
 }
@@ -599,7 +598,7 @@ class FlowDiagram implements BlueprintPartHandle {
     const head = el('div', 'plan-flow__head');
     this.heading.id = `${this.id}-heading`;
     this.closeLargeButton.type = 'button';
-    this.closeLargeButton.setAttribute('aria-label', 'Close the large view');
+    this.closeLargeButton.setAttribute('aria-label', 'Close the expanded view');
     this.closeLargeButton.append(hidden('✕'), ' Close');
     this.closeLargeButton.addEventListener('click', () => this.closeLarge(true));
     head.append(this.heading, this.headNote, this.closeLargeButton);
@@ -658,7 +657,7 @@ class FlowDiagram implements BlueprintPartHandle {
     }
     this.largeButton.type = 'button';
     this.largeButton.setAttribute('aria-haspopup', 'dialog');
-    this.largeButton.append(hidden('⤢'), ' See it large');
+    this.largeButton.append(hidden('⤢'), ' Expand');
     this.largeButton.addEventListener('click', (event) => {
       event.stopPropagation();
       this.openLarge(this.largeButton);
@@ -702,7 +701,7 @@ class FlowDiagram implements BlueprintPartHandle {
     this.panel.append(this.panelIn);
     this.away.setAttribute('aria-hidden', 'true');
 
-    // See it large on the heading's line (under the picture on a phone), never on the drawing.
+    // Expand on the heading's line (under the picture on a phone), never on the drawing.
     this.root.append(head, this.largeButton, this.notesBox, this.bar, this.frameBox, this.foot, this.panel);
     this.mount.replaceChildren(this.root);
     this.resize = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(() => this.onResize());
@@ -802,7 +801,7 @@ class FlowDiagram implements BlueprintPartHandle {
   }
 
   /** Put the large view away; `returnFocus`: back to what opened it (the
-   * "See it large" button when that is gone, as after the deck). */
+   * "Expand" button when that is gone, as after the deck). */
   private closeLarge(returnFocus: boolean): void {
     if (!this.large) return;
     this.pause();
@@ -1487,14 +1486,14 @@ class FlowDiagram implements BlueprintPartHandle {
       const yours = newer.length === 1 ? `Your answer to ${newer[0]!} is` : `Your answers to ${joinNames(newer)} are`;
       kids.push(el('p', 'plan-flow__p-note plan-flow__p-note--changed', facts.archived
         ? `${yours} newer than this version. “${facts.title}” was drawn without ${newer.length === 1 ? 'it' : 'them'}.`
-        : `${yours} newer than this version. “${facts.title}” was drawn without ${newer.length === 1 ? 'it' : 'them'}, so ${PLANNER_NAME} redraws it when you next write to her.`));
+        : `${yours} newer than this version. “${facts.title}” was drawn without ${newer.length === 1 ? 'it' : 'them'}, so ${PLANNER_NAME} redraws it.`));
     }
     if (facts.behind) kids.push(el('p', 'plan-flow__p-note', 'Behind the scenes: you only see this step when you ask to.'));
     if (facts.waiting !== null) kids.push(this.waitingCard(facts.waiting, facts));
     if (facts.chosen !== null) {
       kids.push(el('span', 'lbl', 'Decided by'));
       kids.push(this.answerRow(facts.chosen.key, facts.chosen.question, facts.chosen.answer, 'owner', readOnly));
-      if (!readOnly) kids.push(el('p', 'plan-flow__p-hint', `You answered ${PLANNER_NAME}'s open question here. She draws it into the plan when you next write.`));
+      if (!readOnly) kids.push(el('p', 'plan-flow__p-hint', `You answered ${PLANNER_NAME}'s open question here. She draws it into the plan on her next turn.`));
     }
     if (facts.decided.length > 0) {
       if (facts.chosen === null) kids.push(el('span', 'lbl', 'Decided by'));

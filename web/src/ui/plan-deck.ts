@@ -798,7 +798,7 @@ class PlanDeck implements PlanDeckHandle {
       title,
       el('p', 'plan-deck__context', count === 0
         ? `${PLANNER_NAME} puts a card here when she needs you to decide something.`
-        : `${PLANNER_NAME} works from these the next time you write to her. Change any of them whenever you like.`),
+        : `${PLANNER_NAME} picks these up on her own. Change any of them whenever you like.`),
     );
     const list = el('ul', 'plan-deck__summary');
     answers.forEach((entry, index) => {

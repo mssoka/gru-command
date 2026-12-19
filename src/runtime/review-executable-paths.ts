@@ -2565,6 +2565,7 @@ export const PUBLIC_REVIEW_EXECUTABLE_PATHS: ReadonlySet<string> = new Set([
   "dist/ledger/states.js",
   "dist/lessons/bible.js",
   "dist/lessons/capture.js",
+  "dist/lessons/daily.js",
   "dist/lessons/distiller.js",
   "dist/lessons/dream.js",
   "dist/lessons/journal.js",

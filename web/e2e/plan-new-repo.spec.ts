@@ -27,7 +27,7 @@ async function say(page: Page, text: string, version: number): Promise<void> {
   await expect(page.locator('#plan-turn')).toHaveText('ready');
 }
 
-/** Pantry Pal, no repository, agreed with Margo: version 3. */
+/** Pantry Pal, no repository, agreed with Margo: version 4. */
 async function agreedPlan(page: Page): Promise<string> {
   await page.goto('/');
   await page.locator('#pair-token').fill(MOCK_TOKEN);
@@ -46,7 +46,10 @@ async function agreedPlan(page: Page): Promise<string> {
   await layer.getByRole('button', { name: 'Lock it in' }).click();
   await layer.locator('.plan-deck__card--end').getByRole('button', { name: 'Done' }).click();
   await expect(layer).toBeHidden();
-  await say(page, 'Yes, I agree with all of it.', 3);
+  // The last answer wakes Margo on her own: version 3 is drawn from it.
+  await expect(page.locator('#plan-doc-title')).toHaveText('Blueprint · version 3');
+  await expect(page.locator('#plan-turn')).toHaveText('ready');
+  await say(page, 'Yes, I agree with all of it.', 4);
   return new URL(page.url()).pathname;
 }
 

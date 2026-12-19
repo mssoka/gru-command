@@ -396,6 +396,8 @@ export class PlanRoomView {
   private readonly messageNodes = new Map<number, HTMLElement>();
   private turn: PlanTurnJson = { state: 'idle', partial: '' };
   private owed = 0;
+  /** Owner card answers the planner's last finished turn has not read. */
+  private owedAnswers = 0;
   private liveTurn: LiveTurn = { partial: '', working: null, settling: false };
   private deck: PlanDeckHandle | null = null;
   private deckPlanId: string | null = null;
@@ -827,6 +829,7 @@ export class PlanRoomView {
     this.log.replaceChildren();
     this.turn = { state: 'idle', partial: '' };
     this.owed = 0;
+    this.owedAnswers = 0;
     this.liveTurn = { partial: '', working: null, settling: false };
     this.composeStatus.textContent = '';
     this.deckStatus.textContent = '';
@@ -1024,6 +1027,7 @@ export class PlanRoomView {
     }
     this.messages.sort((a, b) => a.id - b.id);
     this.owed = conversation.owed;
+    this.owedAnswers = conversation.owedAnswers;
     // The stream is the live truth while it runs; a read only says what the
     // turn is doing before the stream has spoken, or while it is down.
     if (!this.streamLive) {
@@ -1097,7 +1101,7 @@ export class PlanRoomView {
     switch (event.type) {
       case 'turn': {
         const wasRunning = this.turn.state === 'thinking';
-        this.turn = { state: event.state, partial: event.partial };
+        this.turn = { state: event.state, partial: event.partial, ...(event.answersWakeAt === undefined ? {} : { answersWakeAt: event.answersWakeAt }) };
         if (event.state === 'thinking') {
           this.liveTurn = { partial: event.partial, working: wasRunning ? this.liveTurn.working : null, settling: false };
         } else {
@@ -1828,12 +1832,22 @@ export class PlanRoomView {
       }
       this.live.replaceChildren(...parts);
     }
-    const retry = state === 'idle' && !live.settling && this.owed > 0 && this.view?.plan.status === 'planning';
-    this.retryRow.hidden = !retry;
-    if (retry) {
-      this.retryText.textContent = this.owed === 1
-        ? `${PLANNER_NAME} has not answered your last message.`
-        : `${PLANNER_NAME} has not answered your last ${this.owed} messages.`;
+    const planning = this.view?.plan.status === 'planning';
+    const armedWake = state === 'idle' && !live.settling && planning && this.turn.answersWakeAt !== undefined;
+    const retry = state === 'idle' && !live.settling && !armedWake && planning && (this.owed > 0 || this.owedAnswers > 0);
+    this.retryRow.hidden = !retry && !armedWake;
+    this.retryRow.classList.toggle('plan-talk__wake', armedWake);
+    this.retryButton.hidden = armedWake;
+    if (armedWake) {
+      this.retryText.textContent = `${PLANNER_NAME} reads your answers when the deck is done, or in about a minute.`;
+    } else if (retry) {
+      const messages = this.owed === 1 ? 'message' : `${this.owed} messages`;
+      const answers = this.owedAnswers === 1 ? 'answer' : `${this.owedAnswers} answers`;
+      this.retryText.textContent = this.owed > 0 && this.owedAnswers > 0
+        ? `${PLANNER_NAME} has not answered your last ${messages} or drawn your ${answers} into the plan yet.`
+        : this.owed > 0
+          ? `${PLANNER_NAME} has not answered your last ${messages}.`
+          : `${PLANNER_NAME} has not drawn your last ${answers} into the plan yet.`;
     }
     if (stick) this.scrollToEnd();
   }
@@ -1841,6 +1855,13 @@ export class PlanRoomView {
   private renderBlueprint(): void {
     const view = this.view;
     const blueprint = view?.blueprint ?? null;
+    // A focused control in the Blueprint stays in sight when this read moves it:
+    // a new version can insert its build plan above the flow, pushing the
+    // focused step or Expand off screen. Only one in sight before the read is
+    // brought back; a reader who already scrolled away is not yanked.
+    const focused = document.activeElement instanceof HTMLElement && this.docBody.contains(document.activeElement) ? document.activeElement : null;
+    const focusRect = focused?.getBoundingClientRect() ?? null;
+    const focusWasInView = focusRect !== null && focusRect.bottom > 0 && focusRect.top < window.innerHeight;
     this.docTitle.textContent = blueprintPaneTitle(blueprint?.revision ?? null, this.shownRevision);
     if (view === null) {
       this.blueprint.showEmpty();
@@ -1861,6 +1882,10 @@ export class PlanRoomView {
         researchSearch: view.researchSearch, notes: view.notes, actions: this.researchActions(view.plan.id),
       });
       if (this.build?.planId === view.plan.id && (this.build.newRepository?.creating ?? null) !== null) this.watchCreation(view.plan.id);
+    }
+    if (focusWasInView && focused !== null && focused.isConnected && document.activeElement === focused) {
+      const rect = focused.getBoundingClientRect();
+      if (rect.top < 0 || rect.bottom > window.innerHeight) focused.scrollIntoView?.({ block: 'nearest' });
     }
   }
 
@@ -1938,7 +1963,8 @@ export class PlanRoomView {
 
   /** What the Blueprint's parts can do, for the plan shown. Keeping,
    * starring and the notes in the tray start no turn; writing about a step
-   * or an assumption, and sending the notes, do. Each write reads the plan
+   * or an assumption, sending the notes, and the owner's card answers (which
+   * wake her from the routes) do. Each write reads the plan
    * again after it, refused or not. */
   private blueprintActions(planId: string): BlueprintActions {
     return {

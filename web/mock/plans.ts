@@ -264,6 +264,42 @@ let failNext = false;
  * approval. */
 let buildRepo: string | null = null;
 let buildSize: 1 | 5 | 30 = 5;
+/** Quiet pause after an answer while cards still wait (mirrors GC). */
+const MOCK_ANSWER_QUIET_MS = 90_000;
+const answerTimers = new Map<string, { readonly timer: ReturnType<typeof setTimeout>; readonly at: number }>();
+
+function clearAnswerTimer(planId: string): boolean {
+  const armed = answerTimers.get(planId);
+  if (armed === undefined) return false;
+  clearTimeout(armed.timer);
+  answerTimers.delete(planId);
+  return true;
+}
+
+/** One coalesced turn per deck: at once when no card waits (parked cards
+ * do not count), else after the quiet window since the latest answer. */
+function scheduleAnswerWake(entry: MockPlan): void {
+  if (entry.record.status === 'archived') return;
+  const hadTimer = clearAnswerTimer(entry.record.id);
+  const waiting = entry.questions.some((question) => question.status === 'open' && question.parkedAt === null);
+  if (!waiting) {
+    if (hadTimer) emit(entry, { type: 'turn', ...turnOf(entry.record.id) });
+    enqueue(entry);
+    return;
+  }
+  const at = Date.now() + MOCK_ANSWER_QUIET_MS;
+  const timer = setTimeout(() => {
+    const armed = answerTimers.get(entry.record.id);
+    if (armed?.timer !== timer) return;
+    answerTimers.delete(entry.record.id);
+    emit(entry, { type: 'turn', ...turnOf(entry.record.id) });
+    if (entry.record.status === 'planning') enqueue(entry);
+  }, MOCK_ANSWER_QUIET_MS);
+  timer.unref?.();
+  answerTimers.set(entry.record.id, { timer, at });
+  emit(entry, { type: 'turn', ...turnOf(entry.record.id) });
+}
+
 /** Game-dev mode for the mock (POST /__plan-game-dev): off, profiles on
  * every heist, or a legacy game Blueprint whose heists have no profile. */
 let gameDevMode: 'off' | 'profiles' | 'missing' = 'off';
@@ -414,8 +450,10 @@ function emit(entry: MockPlan, event: PlanStreamEventJson): void {
 }
 
 function turnOf(id: string): PlanTurnJson {
-  if (running === id) return { state: 'thinking', partial: plans.get(id)?.partial ?? '' };
-  return { state: queue.includes(id) ? 'queued' : 'idle', partial: '' };
+  const armed = answerTimers.get(id);
+  const wake = armed === undefined ? {} : { answersWakeAt: new Date(armed.at).toISOString() };
+  if (running === id) return { state: 'thinking', partial: plans.get(id)?.partial ?? '', ...wake };
+  return { state: queue.includes(id) ? 'queued' : 'idle', partial: '', ...wake };
 }
 
 function owed(entry: MockPlan): readonly PlanMessageJson[] {
@@ -756,7 +794,8 @@ async function serveTurn(entry: MockPlan, mine: number): Promise<boolean> {
   if (failNext) {
     // She stops before she writes anything: GC records why, the message stays owed.
     failNext = false;
-    record(entry, 'notice', 'Margo stopped before she finished (the mock was told to fail this turn). Your message is kept: ask her again.', null);
+    const kept = owed(entry).length === 0 && viewQuestions(entry).some((question) => question.status === 'answered' && question.answeredBy === 'owner' && question.changedSinceBlueprint) ? 'Your answers are kept' : 'Your message is kept';
+    record(entry, 'notice', `Margo stopped before she finished (the mock was told to fail this turn). ${kept}: ask her again.`, null);
     touch(entry);
     entry.partial = '';
     emit(entry, { type: 'plan' });
@@ -766,6 +805,7 @@ async function serveTurn(entry: MockPlan, mine: number): Promise<boolean> {
   const last = heard.at(-1);
   const first = entry.blueprint === null;
   const conflicts = first ? [] : pendingConflicts(entry);
+  const answerNews = first ? [] : viewQuestions(entry).filter((question) => question.status === 'answered' && question.answer !== null && question.changedSinceBlueprint);
   // Agreed only when no card waits and the owner says they agree, as she
   // asks them to before she calls it settled.
   const agrees = !first && !entry.questions.some((question) => question.status === 'open') && heard.some((message) => /\bagree/iu.test(message.body));
@@ -775,13 +815,18 @@ async function serveTurn(entry: MockPlan, mine: number): Promise<boolean> {
       ? `The owner's answer to the conflict is in the Blueprint (version ${(entry.blueprint?.revision ?? 0) + 1}).`
       : agrees
         ? `Agreed, then: the Blueprint is settled (version ${(entry.blueprint?.revision ?? 0) + 1}), with its build plan.`
-        : `Noted. I have added that to the Blueprint (version ${(entry.blueprint?.revision ?? 0) + 1}).`;
+        : heard.length === 0 && answerNews.length > 0
+          ? `Noted your ${answerNews.length === 1 ? 'answer' : 'answers'}: ${answerNews.map((question) => `“${question.card.question}” — ${describeCardAnswer(question.card, question.answer!)}`).join('; ')}. The Blueprint is drawn from ${answerNews.length === 1 ? 'it' : 'them'}.`
+          : `Noted. I have added that to the Blueprint (version ${(entry.blueprint?.revision ?? 0) + 1}).`;
   // She writes through her routes while she is still thinking, as the real
   // planner does: the page hears `plan` mid-turn. The cards first: a dashed
   // step names the card it waits on.
   const current = currentDocument(entry);
   if (first) {
     firstQuestions(entry);
+    // The cards she just asked (including a stakes card already answered) are
+    // what this turn read; the first write knows them and wakes no follow-up.
+    entry.turnRead = answersOf(entry);
     writeBlueprint(entry, pantryPalDocument(last?.body ?? null));
   } else if (current !== null) {
     const notes = heard.map((message) => message.body.replaceAll('\n', ' ')).join(' / ');
@@ -803,7 +848,7 @@ async function serveTurn(entry: MockPlan, mine: number): Promise<boolean> {
       // Her build plan, drafted from her second turn on (roles/margo.md,
       // "The build plan").
       build: drawn.build ?? (newRepo !== null && repoOf(entry) === null ? PANTRY_NEW_REPO_BUILD : buildSize === 1 ? PANTRY_ONE_HEIST_BUILD : buildSize === 30 ? pantryWideBuild() : PANTRY_BUILD),
-      sections: conflicts.length > 0 && heard.length === 0 ? drawn.sections : { ...drawn.sections, what: `${drawn.sections.what}\n\n**Notes from you:** ${notes}` },
+      sections: heard.length === 0 ? drawn.sections : conflicts.length > 0 ? drawn.sections : { ...drawn.sections, what: `${drawn.sections.what}\n\n**Notes from you:** ${notes}` },
       assumptions: drawn.assumptions.map((assumption) => ({ ...assumption, says: reworded.get(assumption.key) ?? assumption.says })),
       flow: drawn.flow === null ? null : {
         ...drawn.flow,
@@ -829,7 +874,8 @@ async function serveTurn(entry: MockPlan, mine: number): Promise<boolean> {
   touch(entry);
   entry.partial = '';
   emit(entry, { type: 'plan' });
-  return owed(entry).length > 0;
+  const unreadAnswers = Object.entries(answersOf(entry)).some(([key, value]) => entry.turnRead?.[key] !== value);
+  return owed(entry).length > 0 || unreadAnswers;
 }
 
 async function drain(): Promise<void> {
@@ -1999,7 +2045,8 @@ async function handle(req: IncomingMessage, res: ServerResponse, url: URL): Prom
   }
   if (method === 'GET' && part === 'messages' && key === undefined) {
     const after = Number(url.searchParams.get('after') ?? '0');
-    json(res, 200, { messages: entry.messages.filter((message) => message.id > after), turn: turnOf(entry.record.id), owed: owed(entry).length });
+    const owedAnswers = viewQuestions(entry).filter((question) => question.status === 'answered' && question.answeredBy === 'owner' && question.changedSinceBlueprint).length;
+    json(res, 200, { messages: entry.messages.filter((message) => message.id > after), turn: turnOf(entry.record.id), owed: owed(entry).length, owedAnswers });
     return;
   }
   if (method === 'GET' && part === 'messages' && key !== undefined && action === 'media') {
@@ -2065,7 +2112,7 @@ async function handle(req: IncomingMessage, res: ServerResponse, url: URL): Prom
   }
   if (part === 'messages' && key === 'retry') {
     planning(entry);
-    if (owed(entry).length === 0 && pendingConflicts(entry).length === 0) throw new Refusal(409, 'nothing_owed', 'every message has its answer; say something new instead');
+    if (owed(entry).length === 0 && pendingConflicts(entry).length === 0 && !viewQuestions(entry).some((question) => question.status === 'answered' && question.answeredBy === 'owner' && question.changedSinceBlueprint)) throw new Refusal(409, 'nothing_owed', 'every message has its answer; say something new instead');
     enqueue(entry);
     json(res, 202, { turn: turnOf(entry.record.id) });
     return;
@@ -2080,6 +2127,7 @@ async function handle(req: IncomingMessage, res: ServerResponse, url: URL): Prom
     // Every plan-conflict hold is released and its blocked job binned.
     for (const key of entry.conflictHeld.keys()) entry.binned.add(key);
     entry.conflictHeld.clear();
+    if (clearAnswerTimer(entry.record.id)) emit(entry, { type: 'turn', ...turnOf(entry.record.id) });
     for (const run of entry.research.filter((candidate) => candidate.running)) {
       updateResearchRun(entry, run.id, (candidate) => ({
         ...candidate, state: 'stopped', detail: 'the plan was archived', queries: candidate.search ? ['shared list app pricing'] : [], endedAt: now(), running: false,
@@ -2211,7 +2259,7 @@ async function handle(req: IncomingMessage, res: ServerResponse, url: URL): Prom
     }
     touch(entry);
     emit(entry, { type: 'plan' });
-    if (action === 'answer' && next.card.kind === 'conflict' && next.status === 'answered' && !conflictLeftAsIs(next.card, next.answer)) enqueue(entry);
+    if (action === 'answer' && next.status === 'answered' && next.answer !== null && next.answeredBy === 'owner' && !conflictLeftAsIs(next.card, next.answer)) scheduleAnswerWake(entry);
     json(res, 200, { question: next });
     return;
   }
@@ -4007,6 +4055,8 @@ function seedTileShapePictures(): void {
 
 export function resetPlans(): void {
   generation += 1;
+  for (const armed of answerTimers.values()) clearTimeout(armed.timer);
+  answerTimers.clear();
   for (const end of [...openStreams]) end();
   plans.clear();
   queue.length = 0;

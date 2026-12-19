@@ -48,9 +48,14 @@ The page shows, for the plan picked in the top bar (or a new one started
 there, with or without a managed repository):
 
 - **Margo's conversation**: the messages, a composer, her words live while
-  she thinks (read from the stream), and **Ask her again** when messages
-  are owed and no turn is running. A line says the conversation is about
-  this plan only; factory alerts and the Gru chat stay in BUILD.
+  she thinks (read from the stream), and **Ask her again** when messages or
+  owner card answers are owed and no turn is running or armed; while a quiet
+  window is armed the page says "Margo reads your answers when the deck is
+  done, or in about a minute." instead. A line says the conversation is about
+  this plan only; factory alerts and the Gru chat stay in BUILD. At 1100px
+  and wider the pane is pinned under the top bar while the Blueprint
+  scrolls: the log is its own scroll box and the composer stays at its
+  foot. Below that the page is one column, the conversation first.
 - **The Blueprint**: the current revision, as a formatted page. The pane
   holds two mounts (`web/src/ui/plan-blueprint.ts`): **How it works**
   (`#plan-flow`, the flow diagram, below; hidden while the revision has no
@@ -136,10 +141,11 @@ time:
   text box), C opens the box, M answers Your call, Margo. Typing in a field
   is never a shortcut.
 - **The end screen** lists every answer of the sitting, each with
-  **Change**, which reopens the card at its current wording. Answers start
-  no turn: Margo works from them the next time the owner writes to her. A
-  conflict card's answer with a change is the one exception ("When the work
-  and the plan disagree"); "Leave the plan as it is" starts none.
+  **Change**, which reopens the card at its current wording. Answers wake
+  Margo in one coalesced turn per deck: at once when no card is left
+  waiting (parked cards do not count), else after the quiet window since the
+  last answer; the turn names each answered card and draws it as decided. A
+  conflict card answered "Leave the plan as it is" starts none.
   While the Blueprint has a flow, **See how <plan> works** leads the end
   screen (Done steps back to a quiet button): the deck closes and the
   diagram opens straight in its large view, with the focus on Play.
@@ -182,7 +188,7 @@ open, and to change a step.
 
 - **Two places, one diagram.** In the Blueprint column it is a picture of
   the whole road, fitted to the column's width (as small as it takes),
-  with **⤢ See it large** on the heading's line, on the right (on a phone
+  with **⤢ Expand** on the heading's line, on the right (on a phone
   under the picture, full width; never on the drawing): a tap anywhere on
   the picture, or the button (its one keyboard stop), opens the large
   view. The steps there are not separate
@@ -199,7 +205,7 @@ open, and to change a step.
   page's. On a phone the large view fills the screen, the road swipes
   sideways and the panel rises from the bottom. Reads of the plan reach
   the diagram in either place, and nothing is rebuilt when it moves. After
-  the deck, closing the large view brings See it large into view with the
+  the deck, closing the large view brings Expand into view with the
   focus on it.
 - **The roads.** No road runs through a step that is not its own end or
   over its own step's caption or dashed tag; two roads never read as one:
@@ -237,12 +243,13 @@ open, and to change a step.
 - **A dashed step** is one whose card waits (`unsure`): "Margo isn't sure
   yet", her pick, and **Answer it**, which opens the deck at that card. As
   soon as the card is answered the step is drawn solid with "You chose: …";
-  Margo draws it into the plan when the owner next writes.
+  Margo draws it into the plan on her next turn.
 - **Change this step** and **Ask Margo about this step** send what the
   owner typed in the panel as a message about the step (`about: {kind:
   'step', key, intent, revision}`), which starts her turn; "Sent" says
   she answers in the conversation, and to close the view to read it.
-  Changing an answer from a step starts none. While it sends, both buttons wait; words
+  Changing an answer from a step wakes Margo like any other card answer.
+  While it sends, both buttons wait; words
   typed meanwhile stay, and the draft is let go only if it still holds
   what was sent. A read of the plan never takes the focus out of the box.
   A failure says why in the panel, or, with the panel gone, in a note
@@ -254,8 +261,8 @@ open, and to change a step.
 - **Your answer is newer** marks a step (a pen badge, and a line in its
   panel) while a card in its `decidedBy` reads `changedSinceBlueprint`, in
   the build plan's one sentence: "Your answer to “…” is newer than this
-  version. “…” was drawn without it, so Margo redraws it when you next
-  write to her", or on an archived plan without the last clause. The
+  version. “…” was drawn without it, so Margo redraws it", or on an
+  archived plan without the last clause. The
   step's name for a screen reader ends "Your answer is newer than this
   version".
 - **Show what happens behind the scenes** is off by default. Switched on,
@@ -307,7 +314,7 @@ open, and to change a step.
 - **For a screen reader** the drawing is hidden and a description stands
   for it: the lanes by name, where it starts and ends, each decision's
   ways, counted from the flow, and how many steps wait on the owner. In
-  the Blueprint it ends with "See it large to play it through and open
+  the Blueprint it ends with "Expand to play it through and open
   each step"; in the large view the steps follow as buttons, and Escape
   closes a panel before it closes the view.
 
@@ -408,11 +415,20 @@ check: GC takes her writes only during the turn of the plan they name.
   Blueprint and the recorded answers are her memory, not the session's
   history. A session that has not just served this plan, or that compacted,
   is also given the last twelve messages of its conversation.
-- **A turn starts only from the owner.** What the owner says is recorded and
+- **A turn starts from the owner.** What the owner says is recorded and
   stays owed to her until a turn that read it ends well. Then her reply is
-  recorded with it. A conflict card answered with a change also starts one
-  turn ("When the work and the plan disagree"); "Leave the plan as it is"
-  starts none.
+  recorded with it. Sending the tray's notes starts one. Recording an
+  answer on a card starts one too, coalesced per deck: at once when no
+  card is left waiting (parked cards do not count as waiting), or after a
+  quiet window of 90 seconds since the last answer while cards still wait.
+  Each owner answer writes a durable wake claim on its
+  `plan.question.answered` event (`wakeClaim`: plan id, card key,
+  `answered_at`), and a wake consumes it with a `plan.answer-wake.claimed`
+  event, so a replay, retry or restart never wakes twice; answers from
+  before wake claims existed wake nobody on boot. An owner answer resets
+  the follow-up limit, as a message does. A keep or star, a conflict card
+  answered "Leave the plan as it is", and anything on an archived plan
+  start no turn.
 - **Her reply is what she says after her last tool call.** What she says
   while she works is shown live and not kept. A reply to a turn that answered
   only one card's question carries that card's key.
@@ -421,21 +437,24 @@ check: GC takes her writes only during the turn of the plan they name.
   two turns follow by themselves; after that the rest waits for the owner,
   so a conversation can never drive itself.
 - **A turn that cannot start or fails says so** in the conversation, in one
-  line, and leaves the message owed. Nothing sends it again: not GC, and not
-  supervision ([SUPERVISION.md](./SUPERVISION.md)), which never replays her
-  turns. The owner does, with `messages/retry`, which carries everything
-  still owed.
-- **A turn cut off by a service restart leaves no line.** The message is
-  still owed: the conversation says how many are (`owed`), with the turn
-  `idle`, and a page offers the retry from that. A turn cut off by
-  supervision restarting her session (when it hangs) is a failed turn: it
-  says "Margo stopped before she finished (…)", and the message stays owed.
-  None of what she said in that turn is kept.
+  line, and leaves what it owed (the message, the owner's answers, or both)
+  owed; the notice names what is kept ("Your message is kept", "Your answer
+  is kept", "Your answers are kept" or both). Nothing sends it again: not
+  GC, and not supervision ([SUPERVISION.md](./SUPERVISION.md)), which never
+  replays her turns. The owner does, with `messages/retry`, which carries
+  everything still owed.
+- **A turn cut off by a service restart leaves no line.** The message or
+  answers are still owed: the conversation says how many are (`owed`,
+  `owedAnswers`), with the turn `idle`, and a page offers the retry from
+  that. A turn cut off by supervision restarting her session (when it hangs)
+  is a failed turn: it says "Margo stopped before she finished (…)", and what
+  it owed stays owed. None of what she said in that turn is kept.
 - **What she is told about the cards.** Each turn lists what differs from
   the read of her last turn that ended well ("What her turn read", below):
-  the cards answered or answered again since, with any note, and the
-  owner's marks made or taken off since (kept assumptions, starred ideas,
-  stars taken off). It lists, on every turn until she writes the Blueprint
+  each card answered or answered again since, by its key, question, answer
+  and note, with the ask to draw each as decided, and the owner's marks
+  made or taken off since (kept assumptions, starred ideas, stars taken
+  off). It lists, on every turn until she writes the Blueprint
   again, each answer the current revision was not drawn from, with the
   steps that rest on it, and each answered card a dashed step still waits
   on. It names the card when the owner's message was
@@ -603,10 +622,11 @@ answer (she may have settled it after she wrote): "draw them as decided".
 Since `unsure` names only a card that waits, the next write must draw it
 as decided, so that list empties only with a write that does.
 
-**Changing an answer never starts a turn,** except a conflict card answered
-with a change, which starts one turn so Margo writes version N+1 ("When
-the work and the plan disagree"). A dashed step whose card is
-answered draws solid at once, from the card. Whether an answer is newer
+**Recording an answer starts a turn** (coalesced per deck as above,
+including changing an answer and a conflict card answered with a change,
+so Margo writes version N+1 when the work and the plan disagree); a
+conflict card answered "Leave the plan as it is" starts none. A dashed step
+whose card is answered draws solid at once, from the card. Whether an answer is newer
 than the drawing is decided by GC, comparing answers, not clocks: each
 document revision records what its writer knew of every card's answer and
 note (the read of the running turn that wrote it, with her own settles in
@@ -621,9 +641,9 @@ differs from what the current revision's writer knew; false while it
 waits, and while the Blueprint is absent or phase 1's Markdown. The page
 only reads it: a step any of whose `decidedBy` cards has it says "Your
 answer to “…” is newer than this version. “…” was drawn without it, so
-Margo redraws it when you next write to her." On an archived plan, where
-no one writes again, the view still gives the true flag and the step says
-it without the last clause, with no promise of a redraw.
+Margo redraws it." On an archived plan, where no one writes again, the
+view still gives the true flag and the step says it without the last
+clause, with no promise of a redraw.
 
 **The Blueprint page** (the sections part in `web/src/ui/plan-blueprint.ts`;
 what it reads off a document in `web/src/lib/plan-blueprint.ts`) draws a
@@ -847,7 +867,7 @@ a card per heist with its title, what it builds in the requirements' words
 (their ids small) and why it waits ("After Shared list is merged, because
 …"). Lines join a heist only to what it waits for; they run in lanes under
 the columns and never cross a card. Nothing lights up under the pointer.
-**See it large** opens the waves over the window, so thirty heists still
+**Expand** opens the waves over the window, so thirty heists still
 read; on a phone the waves are one column, read top to bottom, without
 lines.
 
@@ -3017,11 +3037,11 @@ but for a picture's or a message with an owner attachment (14 MiB).
 | `POST /api/plans/:id/assumptions/:key/keep` | page | `{revision}` | `{mark}`; no turn; `blueprint_changed` when the assumption was reworded or taken back after `revision` |
 | `POST /api/plans/:id/ideas/:key/star` | page | `{starred}` | `{mark}`, null once unstarred; no turn; starring an idea the current revision lacks is `blueprint_changed` |
 | `POST /api/plans/:id/questions` | planner | `{questions: [card…]}` | `201 {questions}`; `blueprint_agreed` while the Blueprint is agreed |
-| `POST /api/plans/:id/questions/:key/answer` | page | `{answer, note?, cardRevision}` | `{question}`; a conflict card answered with a change starts a Margo turn, and one answered "Leave the plan as it is" resumes the held minion with a directive |
+| `POST /api/plans/:id/questions/:key/answer` | page | `{answer, note?, cardRevision}` | `{question}`; an owner's card answer wakes Margo in one coalesced turn for the deck (at once when no card waits, else after the quiet window), a conflict card answered "Leave the plan as it is" resumes the held minion with a directive |
 | `POST /api/plans/:id/questions/:key/park` | page | | `{question}` |
 | `POST /api/plans/:id/questions/:key/withdraw` | planner | | `{question}`; `card_in_blueprint` while a step names the card |
 | `POST /api/plans/:id/questions/:key/settle` | planner | `{answer, note, cardRevision}` | `{question}` |
-| `GET /api/plans/:id/messages?after=<id>` | page | | `{messages, turn, owed}`; `after` reads only newer messages; `owed` counts the owner's messages no turn has answered; an owner message may carry `media` |
+| `GET /api/plans/:id/messages?after=<id>` | page | | `{messages, turn, owed, owedAnswers}`; `after` reads only newer messages; `owed` counts the owner's messages no turn has answered and `owedAnswers` counts owner card answers her last finished turn has not read (both offer Ask her again); an owner message may carry `media` |
 | `POST /api/plans/:id/messages` | page | `{text, questionKey?, about?, media?}` (`media: {content_base64, name?}`, body at most 14 MiB, text may be empty with media) | `202 {message, turn}`; the planner's turn follows; `media_unsupported`, `media_too_large`, `media_full`, `plan_archived` |
 | `GET /api/plans/:id/messages/:messageId/media` | page | | the bytes of the owner's picture or clip, its fixed type, `nosniff`, `default-src 'none'; sandbox`; `media_gone` |
 | `POST /api/plans/:id/messages/retry` | page | | `202 {turn}`, or `nothing_owed` |
@@ -3095,7 +3115,7 @@ about. `about` is the part of the Blueprint an owner message is about:
 checked against that revision; a message has `questionKey` or `about`,
 never both. The message that sends the tray has `about: {kind: "notes",
 notes, revision}`, and only GC writes that one.
-`deliveredAt` is set on an owner message once a turn that read it replied. `turn` is `{state, partial}`: `idle`, `queued` or `thinking`,
+`deliveredAt` is set on an owner message once a turn that read it replied. `turn` is `{state, partial, answersWakeAt?}`: `idle`, `queued` or `thinking`, with `answersWakeAt` (ISO time) while a quiet window is armed for owner answers;
 with what the planner has said so far in a running turn.
 
 ### The stream
@@ -3106,7 +3126,7 @@ page reads it with `fetch`, not `EventSource`. Events, each with JSON data:
 
 | Event | Data | Meaning |
 |---|---|---|
-| `turn` | `{type, state, partial}` | sent first, then at every change of state |
+| `turn` | `{type, state, partial, answersWakeAt?}` | sent first, then at every change of state, including a quiet window armed, cleared or fired |
 | `delta` | `{type, text}` | the planner's next words in the running turn |
 | `tool` | `{type, name}` | she started a tool: what she said so far was working talk, and her reply starts again after it |
 | `plan` | `{type}` | something recorded about the plan changed, or a heist of its build changed state: read the plan, the conversation and the build again |
@@ -3150,7 +3170,9 @@ Five tables ([LEDGER.md](./LEDGER.md)): `plans`, `plan_blueprints` and
 `format` and `knew` (what each revision's writer knew of the answers),
 `plan_messages` its `about`, and `plans` its `planner_read` (the newest
 turn's read, and whether that turn still runs) and `planner_dealt` (the
-read of the newest turn that ended well). Every write is a `LedgerApi`
+read of the newest turn that ended well). Owner-answer wake claims live in
+the event log, not a table: `wakeClaim` on `plan.question.answered` and
+`plan.answer-wake.claimed`. Every write is a `LedgerApi`
 transaction that also appends a `plan.*` event, so the board and any other
 subscriber see a change only after it is committed. Notes, Challenge and
 Research runs, film runs, pictures and owner uploads have no table: their

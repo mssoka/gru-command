@@ -760,7 +760,7 @@ describe('a heist\'s panel', () => {
 });
 
 describe('the large view', () => {
-  it('lifts the waves over the page in a dialog, keeps their place, and Escape puts them back with the focus on See it large', () => {
+  it('lifts the waves over the page in a dialog, keeps their place, and Escape puts them back with the focus on Expand', () => {
     const r = rig();
     r.draw();
     r.$('[data-focus="large"]').click();

@@ -53,7 +53,13 @@ async function agreedPlan(room: Page, request: APIRequestContext): Promise<strin
     const answered = await request.post(`${MOCK_BASE}/api/plans/${planId}/questions/${key}/answer`, { headers: AUTH, data: { answer: { kind: 'your-call' }, cardRevision: 1 } });
     expect(answered.status(), key).toBe(200);
   }
-  await say(room, request, planId, 'Yes, I agree with all of it.', 3);
+  // The last answer wakes Margo: version 3 is drawn from it before the owner agrees.
+  await expect.poll(async () => {
+    const view = (await (await request.get(`${MOCK_BASE}/api/plans/${planId}`, { headers: AUTH })).json()) as { blueprint: { revision: number } | null };
+    return view.blueprint?.revision ?? 0;
+  }).toBe(3);
+  await expect(room.locator('#plan-turn')).toHaveText('ready');
+  await say(room, request, planId, 'Yes, I agree with all of it.', 4);
   return planId;
 }
 

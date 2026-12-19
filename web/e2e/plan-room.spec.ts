@@ -216,6 +216,123 @@ test('on a phone the room is one column with no sideways scroll, and the PLAN an
   expect(parseFloat((await chrome()).measured)).toBeGreaterThan(72);
 });
 
+/** What is on screen for the chat and its composer, and how tall the page and
+ * the Blueprint are, at the current scroll position. */
+async function talkGeometry(page: Page): Promise<{
+  readonly scrollY: number;
+  readonly viewport: number;
+  readonly docHeight: number;
+  readonly barBottom: number;
+  readonly chat: { readonly top: number; readonly bottom: number };
+  readonly send: { readonly top: number; readonly bottom: number };
+  readonly message: { readonly top: number; readonly bottom: number };
+  readonly log: { readonly overflowY: string; readonly scrolls: boolean };
+}> {
+  return page.evaluate(() => {
+    const box = (selector: string) => {
+      const rect = document.querySelector(selector)!.getBoundingClientRect();
+      return { top: rect.top, bottom: rect.bottom };
+    };
+    const log = document.querySelector<HTMLElement>('.plan-talk__log')!;
+    return {
+      scrollY: window.scrollY,
+      viewport: window.innerHeight,
+      docHeight: document.querySelector('#plan-doc')!.getBoundingClientRect().height,
+      barBottom: document.getElementById('command-bar')!.getBoundingClientRect().bottom,
+      chat: box('#plan-talk'),
+      send: box('#plan-send'),
+      message: box('#plan-log .plan-msg--planner:not(#plan-live)'),
+      log: { overflowY: getComputedStyle(log).overflowY, scrolls: log.scrollHeight > log.clientHeight },
+    };
+  });
+}
+
+test('desktop: the conversation stays pinned while a long Blueprint scrolls, its log scrolls inside it, and the composer is always in reach (#693)', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 760 });
+  await pair(page);
+  await page.goto('/plan');
+  await startPlan(page, 'Pantry Pal');
+  // The first Blueprint quotes what was told: make it far taller than the screen.
+  await page.locator('#plan-input').fill(`A household app that knows what is in the pantry. ${'We keep buying doubles. '.repeat(120)}`);
+  await page.locator('#plan-send').click();
+  await expect(page.locator('#plan-doc-title')).toHaveText('Blueprint · version 1');
+  await expect(page.locator('#plan-log .plan-msg--planner:not(#plan-live)')).toHaveCount(1);
+
+  const top = await talkGeometry(page);
+  expect(top.docHeight).toBeGreaterThan(top.viewport);
+  // At the top the whole conversation, its latest message and the composer are on screen.
+  expect(top.chat.top).toBeGreaterThanOrEqual(top.barBottom);
+  expect(top.chat.bottom).toBeLessThanOrEqual(top.viewport);
+  expect(top.send.top).toBeGreaterThanOrEqual(top.barBottom);
+  expect(top.send.bottom).toBeLessThanOrEqual(top.viewport);
+  expect(top.message.bottom).toBeLessThanOrEqual(top.viewport);
+  // The long conversation scrolls in its own box, never by moving the page.
+  expect(top.log).toEqual({ overflowY: 'auto', scrolls: true });
+
+  // Down in the Blueprint the chat stays at the bar's foot, the same height, with the composer and her reply.
+  await page.evaluate(() => window.scrollTo(0, Math.round((document.documentElement.scrollHeight - window.innerHeight) / 2)));
+  const middle = await talkGeometry(page);
+  expect(middle.scrollY).toBeGreaterThan(100);
+  // Pinned: the pane's top is where it began, no longer scrolling away.
+  expect(middle.chat.top).toBeGreaterThanOrEqual(middle.barBottom);
+  expect(Math.abs(middle.chat.top - top.chat.top)).toBeLessThanOrEqual(1);
+  expect(middle.send.bottom).toBeLessThanOrEqual(middle.viewport);
+  expect(middle.message.top).toBeGreaterThanOrEqual(middle.barBottom);
+  expect(middle.message.bottom).toBeLessThanOrEqual(middle.viewport);
+
+  // At the very bottom it still clears the bar and the screen's edge.
+  await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+  const bottom = await talkGeometry(page);
+  expect(bottom.scrollY).toBeGreaterThan(middle.scrollY);
+  expect(bottom.chat.top).toBeGreaterThanOrEqual(bottom.barBottom);
+  expect(bottom.chat.bottom).toBeLessThanOrEqual(bottom.viewport);
+  expect(bottom.send.bottom).toBeLessThanOrEqual(bottom.viewport);
+});
+
+test('desktop short window: the conversation is not pinned, its log keeps a usable height, and the composer is reachable (#693)', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 560 });
+  await pair(page);
+  await page.goto('/plan');
+  await startPlan(page, 'Pantry Pal');
+  await page.locator('#plan-input').fill(`A household app that knows what is in the pantry. ${'We keep buying doubles. '.repeat(120)}`);
+  await page.locator('#plan-send').click();
+  await expect(page.locator('#plan-doc-title')).toHaveText('Blueprint · version 1');
+  await expect(page.locator('#plan-log .plan-msg--planner:not(#plan-live)')).toHaveCount(1);
+
+  const short = await page.evaluate(() => {
+    const log = document.querySelector<HTMLElement>('.plan-talk__log')!;
+    const chat = document.querySelector<HTMLElement>('#plan-talk')!;
+    const send = document.getElementById('plan-send')!.getBoundingClientRect();
+    const box = chat.getBoundingClientRect();
+    return {
+      position: getComputedStyle(chat).position,
+      logHeight: log.clientHeight,
+      chatHeight: box.height,
+      send: { top: send.top, bottom: send.bottom },
+      viewport: window.innerHeight,
+    };
+  });
+  // Below the pin's height floor the pane stays in its column, compact.
+  expect(short.position).toBe('static');
+  expect(short.logHeight).toBeGreaterThanOrEqual(160);
+  expect(short.chatHeight).toBeLessThan(short.viewport);
+  // The composer is on screen at the top, without scrolling to the page's end.
+  expect(short.send.top).toBeGreaterThan(0);
+  expect(short.send.bottom).toBeLessThanOrEqual(short.viewport);
+  await expect(page.locator('#plan-send')).toBeInViewport();
+
+  // At the pin's height floor the pane pins, with the log still above its floor.
+  await page.setViewportSize({ width: 1280, height: 600 });
+  await page.evaluate(() => window.scrollTo(0, 0));
+  const floor = await page.evaluate(() => {
+    const log = document.querySelector<HTMLElement>('.plan-talk__log')!;
+    const chat = document.querySelector<HTMLElement>('#plan-talk')!;
+    return { position: getComputedStyle(chat).position, logHeight: log.clientHeight };
+  });
+  expect(floor.position).toBe('sticky');
+  expect(floor.logHeight).toBeGreaterThanOrEqual(160);
+});
+
 /** Every 20px from 360 to 1920, and each side of the bar's breakpoints:
  * the PLAN bar's rows (#693). The tabs share the brand's row from 720px
  * and take a full row of their own below it; the plan picker shares row 1
