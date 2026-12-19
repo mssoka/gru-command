@@ -398,7 +398,7 @@ const PINS: Record<string, number> = {
   'provider-recovery-resume.test.ts': 30,
   'provider-recovery-seam.test.ts': 18,
   'provider-recovery-sensor.test.ts': 111,
-  'restart-recovery-progress.test.ts': 310,
+  'restart-recovery-progress.test.ts': 311,
   'restart-recovery-schema.test.ts': 4,
   'rebrief-recovery.test.ts': 100,
   'repo-overview.test.ts': 102,
