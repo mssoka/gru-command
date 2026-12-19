@@ -3701,6 +3701,10 @@ export function planControl(path: string, query: URLSearchParams = new URLSearch
         { id: 'list', label: 'A list', consequence: 'One item a row, running low on top: quickest to read in the shop.', tradeoffs: 'Slower to tap than cards.', pictures: [refs.list] },
         { id: 'grid', label: 'A grid', consequence: 'Cards two across with bigger pictures: easiest to spot at a glance.', tradeoffs: 'Fewer items fit on one screen.', pictures: [refs.grid] },
         { id: 'scan', label: 'Scan first', consequence: 'Opens the camera straight away: fastest to add something.', tradeoffs: 'Browsing what you have takes an extra tap.', pictures: [refs.scan] },
+        // `?options=4` adds a fourth option, the most a board compares.
+        ...(query.get('options') === '4'
+          ? [{ id: 'tiles', label: 'Big tiles', consequence: 'One big tile a row with its picture: easiest with wet hands.', tradeoffs: 'Only a few items show at once.', pictures: [refs.grid] }]
+          : []),
       ],
       recommendedOption: 'list',
       recommendation: 'A list: the shop is where you check it, and one row reads quickest.',

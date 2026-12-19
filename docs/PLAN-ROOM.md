@@ -2158,7 +2158,10 @@ show as changed on the waves until an approval hands them over again.
 **One approval records the choice and releases the heists.** The Plan room's
 board and the inline board in FOR YOU share `web/src/ui/plan-board.ts`:
 
-- Desktop compares the 2 to 4 options side by side in a radio group with a
+- Desktop compares the 2 to 4 options side by side, each at least 220 px
+  wide (a narrower place wraps the rest onto the next row): the deck widens
+  its card to 1040 px for a board, so four options and their pictures fit
+  one row at 1440 px. They sit in a radio group with a
   roving tab stop that follows the shown option, arrow/Home/End/Space/Enter
   keys and a visible focus; the recommendation callout and the recommended
   option come first. A phone stacks the options and adds previous/next flip
