@@ -408,7 +408,11 @@ BUILD shows the plans in two places ([BOARD.md](./BOARD.md)):
   and **Open in the Plan room**. Expanding the row reads the plan view and
   the build view on demand (never in the snapshot) and mounts the same
   native board the Plan room uses; nothing of the board's pictures is
-  fetched until the board is shown or its viewer opened.
+  fetched until the board is shown or its viewer opened. While Margo
+  works, an open row reads both views again after 2 s, then 3 s and 4 s,
+  then every 5 s for about five minutes, and stops once she is idle; her
+  reply changes the row's summary on the next snapshot push, which reads
+  the board at once.
 - **FOR YOU** also says `The build plan for Pantry Pal is ready` once the
   Blueprint is agreed, no card waits and its build plan has heists none of
   which has started (the plan list's `build` summary): "Nothing is built
