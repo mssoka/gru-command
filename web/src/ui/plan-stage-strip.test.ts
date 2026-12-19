@@ -120,7 +120,7 @@ function room(options: { deckAsked?: boolean; path?: string | null; views?: Map<
   const client = {
     list: vi.fn(async () => [...views.values()].map((entry) => entry.plan)),
     view: view$,
-    messages: vi.fn(async () => ({ messages: [], turn: { state: 'idle' as const, partial: '' }, owed: 0 })),
+    messages: vi.fn(async () => ({ messages: [], turn: { state: 'idle' as const, partial: '' }, owed: 0, owedAnswers: 0 })),
     // A GC with no build plan to show answers as the route does.
     build: vi.fn(async () => { throw new PlanClientError('not_found', 'no build view', 404); }),
     stream: vi.fn((_planId: string, _onEvent: (event: PlanStreamEventJson) => void, _signal: AbortSignal) => new Promise<void>(() => undefined)),

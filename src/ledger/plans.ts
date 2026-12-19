@@ -1646,6 +1646,66 @@ export function updateBlueprintKnowledge(db: DatabaseSync, planId: string, revis
   db.prepare('UPDATE plan_blueprints SET knew = ? WHERE plan_id = ? AND revision = ?').run(JSON.stringify(knew), planId, revision);
 }
 
+/** The durable per-answer wake claim's consumed marker: one event per
+ * claimed identity (plan id, card key, answered_at), written when the
+ * planner wakes for it so a replay, retry or restart never wakes twice. */
+export const PLAN_ANSWER_WAKE_CLAIMED_EVENT = 'plan.answer-wake.claimed';
+
+export interface PlanAnswerWakeClaim {
+  readonly planId: string;
+  readonly key: string;
+  readonly answeredAt: string;
+}
+
+/** The owner-answer wake claims of one plan that no wake has claimed yet:
+ * `plan.question.answered` events carrying a `wakeClaim` (written for an
+ * owner's answer that may wake her; absent on answers from before this
+ * rule, on her own settles and on a conflict's "Leave the plan as it is"),
+ * minus identities a `plan.answer-wake.claimed` event already consumed. */
+export function selectPendingPlanAnswerWakeClaims(db: DatabaseSync, planId: string): readonly PlanAnswerWakeClaim[] {
+  const rows = db.prepare(
+    "SELECT kind, payload FROM events WHERE kind IN ('plan.question.answered', ?) AND json_extract(payload, '$.planId') = ? ORDER BY seq",
+  ).all(PLAN_ANSWER_WAKE_CLAIMED_EVENT, planId) as Row[];
+  const pending = new Map<string, PlanAnswerWakeClaim>();
+  const idOf = (key: string, answeredAt: string): string => `${key}\u0000${answeredAt}`;
+  for (const row of rows) {
+    let payload: unknown;
+    try {
+      payload = JSON.parse(text(row['payload'], 'events.payload'));
+    } catch {
+      continue;
+    }
+    if (typeof payload !== 'object' || payload === null || Array.isArray(payload)) continue;
+    const record = payload as Record<string, unknown>;
+    if (row['kind'] === 'plan.question.answered') {
+      const raw = record['wakeClaim'];
+      if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) continue;
+      const claim = raw as Record<string, unknown>;
+      const claimPlan = claim['planId'];
+      const key = claim['key'];
+      const answeredAt = claim['answeredAt'];
+      if (claimPlan !== planId || typeof key !== 'string' || typeof answeredAt !== 'string') continue;
+      pending.set(idOf(key, answeredAt), { planId, key, answeredAt });
+    } else {
+      const key = record['key'];
+      const answeredAt = record['answeredAt'];
+      if (typeof key === 'string' && typeof answeredAt === 'string') pending.delete(idOf(key, answeredAt));
+    }
+  }
+  return [...pending.values()];
+}
+
+/** Planning plans with an owner-answer wake claim no wake has claimed yet. */
+export function selectPlansWithPendingPlanAnswerWakes(db: DatabaseSync): readonly string[] {
+  const rows = db.prepare(
+    `SELECT DISTINCT p.id AS id FROM plans p
+     JOIN events e ON json_extract(e.payload, '$.planId') = p.id
+     WHERE p.status = 'planning' AND e.kind = 'plan.question.answered'
+       AND json_type(e.payload, '$.wakeClaim') = 'object'`,
+  ).all() as Row[];
+  return rows.map((row) => text(row['id'], 'plans.id')).filter((id) => selectPendingPlanAnswerWakeClaims(db, id).length > 0);
+}
+
 /** The read of the plan's newest planner turn (`read`), and of the newest
  * one that ended well (`dealt`); null before there was one. */
 export function selectPlannerReads(db: DatabaseSync, planId: string): { readonly read: PlannerTurnRead | null; readonly dealt: PlannerRead | null } {

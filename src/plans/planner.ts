@@ -69,6 +69,10 @@ const OWED_MESSAGE_CHARS = 8_000;
  * ran. Past this the rest waits for the owner's retry: a conversation never
  * drives itself. */
 const FOLLOW_UP_TURNS = 2;
+/** Quiet time after an owner's card answer while other cards still wait,
+ * before Margo wakes on the answers so far (one coalesced turn per deck
+ * session rather than a turn per card). */
+export const PLANNER_ANSWER_QUIET_MS = 90_000;
 
 export type PlanTurnState = 'idle' | 'queued' | 'thinking';
 
@@ -76,10 +80,12 @@ export interface PlanTurnView {
   readonly state: PlanTurnState;
   /** What the planner has said so far in the turn that is running. */
   readonly partial: string;
+  /** While a quiet window is armed for owner answers: when it fires. */
+  readonly answersWakeAt?: string;
 }
 
 export type PlanStreamEvent =
-  | { readonly type: 'turn'; readonly state: PlanTurnState; readonly partial: string }
+  | { readonly type: 'turn'; readonly state: PlanTurnState; readonly partial: string; readonly answersWakeAt?: string }
   | { readonly type: 'delta'; readonly text: string }
   /** The planner started a tool: she is working, not stuck. What she said
    * before it was working talk; her reply starts again after it. */
@@ -90,13 +96,14 @@ export type PlanStreamEvent =
 export type PlannerLedger = Pick<
   LedgerApi,
   'addPlanOwnerMessage' | 'sendPlanNotes' | 'pendingPlanMessages' | 'listPlanMessages' | 'getPlanView' | 'beginPlannerTurn' | 'endPlannerTurn' | 'recordPlannerReply' | 'recordPlanNotice' | 'getPlanMessageMedia' | 'getPlanPicture'
+  | 'plannerUnreadOwnerAnswers' | 'planAnswerWakeClaims' | 'claimPlanAnswerWakes'
 >;
 
 export interface PlannerOptions {
   readonly ledger: PlannerLedger;
-  /** Plans whose conflict card was answered before a restart and whose answer
-   * the newest Blueprint is not drawn from: their turns start again. */
-  readonly pendingConflictPlans?: () => readonly string[];
+  /** Plans whose turns a boot should seed: unclaimed owner-answer wake
+   * claims (answers from before wake claims existed carry none). */
+  readonly pendingTurnPlans?: () => readonly string[];
   readonly bus: EventBus;
   /** The supervised planner slot: the live session, or a new one. */
   readonly slot: { ensure(options?: { readonly intent?: 'user' | 'autonomous' }): Promise<AgentHandle> };
@@ -121,8 +128,8 @@ export interface Planner {
   sendNotes(planId: string, value: unknown): { readonly message: PlanMessage; readonly notes: readonly PlanNote[] };
   /** Run a turn for messages an earlier turn left owed. */
   retry(planId: string): void;
-  /** Start the turns owed by conflict cards answered before a restart. */
-  wakePendingConflicts(): void;
+  /** Start the turns owed by unclaimed owner-answer wake claims. */
+  wakePendingTurns(): void;
   turnOf(planId: string): PlanTurnView;
   /** The plan whose turn is running now, or null: one turn runs at a time.
    * The owner's routes that only the owner may call (a build approval)
@@ -514,11 +521,11 @@ export function buildPlannerPrompt(input: PlannerPromptInput): string {
     }
   }
   if (input.answered.length > 0) {
-    lines.push('', 'Cards answered since your last finished turn read the plan:');
+    lines.push('', 'Cards answered since your last finished turn read the plan (draw each of them as decided in the Blueprint, or send the Blueprint again unchanged if it already says what was decided):');
     for (const question of input.answered) {
       if (question.answer === null) continue;
       const by = question.answeredBy === 'planner' ? ' (you recorded it)' : '';
-      lines.push(`- ${question.key}${by}:`, quoted(describePlanAnswer(question.card, question.answer)));
+      lines.push(`- ${question.key}${by} — ${question.card.question}:`, quoted(describePlanAnswer(question.card, question.answer)));
       if (question.note !== null) lines.push('  with the note:', quoted(question.note));
     }
   }
@@ -615,6 +622,9 @@ export function createPlanner(options: PlannerOptions): Planner {
   let served: { readonly handleId: string; readonly planId: string } | null = null;
   /** Turns that followed by themselves since the owner last asked for one. */
   const followUps = new Map<string, number>();
+  /** Quiet timers armed while a deck still has waiting cards after an answer,
+   * with the instant each fires. */
+  const answerTimers = new Map<string, { readonly timer: ReturnType<typeof setTimeout>; readonly at: number }>();
   let disposed = false;
   let idleWaiters: (() => void)[] = [];
 
@@ -629,8 +639,10 @@ export function createPlanner(options: PlannerOptions): Planner {
   }
 
   function turnOf(planId: string): PlanTurnView {
-    if (running?.planId === planId) return { state: 'thinking', partial: running.partial };
-    return { state: queue.includes(planId) ? 'queued' : 'idle', partial: '' };
+    const armed = answerTimers.get(planId);
+    const wake = armed === undefined ? {} : { answersWakeAt: new Date(armed.at).toISOString() };
+    if (running?.planId === planId) return { state: 'thinking', partial: running.partial, ...wake };
+    return { state: queue.includes(planId) ? 'queued' : 'idle', partial: '', ...wake };
   }
 
   function announce(planId: string): void {
@@ -639,16 +651,114 @@ export function createPlanner(options: PlannerOptions): Planner {
 
   const unsubscribeBus = options.bus.subscribe((event: BusEvent) => {
     if (!event.kind.startsWith('plan.')) return;
-    const payload = event.payload as { planId?: unknown; leave?: unknown } | null;
+    const payload = event.payload as { planId?: unknown; key?: unknown; wakeClaim?: unknown } | null;
     const planId = payload?.planId;
-    if (typeof planId === 'string') {
-      emit(planId, { type: 'plan' });
-      if (event.kind === 'plan.conflict-decided' && payload?.leave === false) {
-        followUps.delete(planId);
-        schedule(planId);
-      }
+    if (typeof planId !== 'string') return;
+    emit(planId, { type: 'plan' });
+    if (event.kind === 'plan.archived' && clearAnswerTimer(planId)) announce(planId);
+    if (event.kind === 'plan.question.answered' && typeof payload?.wakeClaim === 'object' && payload.wakeClaim !== null) {
+      wakeOnOwnerAnswer(planId, typeof payload.key === 'string' ? payload.key : null);
     }
   });
+
+  /** What is kept after a turn that could not finish, naming answers when
+   * the turn owed answers and no message. */
+  function keptWords(planId: string): string {
+    const messages = ledger.pendingPlanMessages(planId).length;
+    const answers = ledger.plannerUnreadOwnerAnswers(planId).length;
+    if (messages === 0 && answers > 0) return answers === 1 ? 'Your answer is kept' : 'Your answers are kept';
+    if (messages > 0 && answers > 0) return 'Your message and your answers are kept';
+    return 'Your message is kept';
+  }
+
+  /** The follow-up limit's notice, naming answers when no message waits. */
+  function followUpLimitWords(planId: string): string {
+    const messages = ledger.pendingPlanMessages(planId).length;
+    const answers = ledger.plannerUnreadOwnerAnswers(planId).length;
+    if (messages === 0 && answers > 0) return `${answers === 1 ? 'Margo has not drawn your latest answer' : `Margo has not drawn your latest ${answers} answers`} into the plan yet. Try again when you are ready.`;
+    if (messages > 0 && answers > 0) return 'Margo has not answered your latest messages or drawn your latest answers into the plan yet. Try again when you are ready.';
+    return 'Margo has not answered your latest messages yet. Try again when you are ready.';
+  }
+
+  function clearAnswerTimer(planId: string): boolean {
+    const armed = answerTimers.get(planId);
+    if (armed === undefined) return false;
+    clearTimeout(armed.timer);
+    answerTimers.delete(planId);
+    return true;
+  }
+
+  /** Claim pending owner-answer wakes and queue one turn for them. Claims
+   * are consumed before the queue is touched: a replay, a retry or a
+   * restart cannot wake twice on the same answer, while a claim left
+   * unclaimed by a crash during its quiet window is seeded on boot. */
+  function wakeForAnswers(planId: string): void {
+    if (disposed) return;
+    let view: PlanView;
+    try {
+      view = ledger.getPlanView(planId);
+    } catch (error) {
+      log('warn', 'plan answers could not be read for a wake', { plan_id: planId, error: String(error) });
+      return;
+    }
+    if (view.plan.status !== 'planning') return;
+    if (ledger.plannerUnreadOwnerAnswers(planId).length === 0) {
+      // Her turn already read them from a message: consume any lingering
+      // claim so neither its timer nor a restart wakes on nothing.
+      ledger.claimPlanAnswerWakes(planId);
+      return;
+    }
+    const claimed = ledger.claimPlanAnswerWakes(planId);
+    if (claimed.length === 0) return;
+    followUps.delete(planId);
+    schedule(planId);
+  }
+
+  /** An owner answer on a card arrives with a wake claim. When no card is
+   * left waiting (parked cards do not count), wake at once; while cards
+   * still wait, wait out the quiet window since the last answer so the
+   * whole deck is one turn, not one per card. An owner answer also resets
+   * the follow-up budget, as `say()` does. */
+  function wakeOnOwnerAnswer(planId: string, answerKey: string | null = null): void {
+    if (disposed) return;
+    followUps.delete(planId);
+    let view: PlanView;
+    try {
+      view = ledger.getPlanView(planId);
+    } catch (error) {
+      log('warn', 'plan answers could not be read for a wake', { plan_id: planId, error: String(error) });
+      return;
+    }
+    if (view.plan.status !== 'planning') {
+      clearAnswerTimer(planId);
+      return;
+    }
+    if (ledger.planAnswerWakeClaims(planId).length === 0) return;
+    const hadTimer = clearAnswerTimer(planId);
+    // A conflict answered with a change starts its turn at once, whatever
+    // else waits: a minion is held on it. It still claims any pending
+    // answers with it, so the deck is one coalesced turn.
+    const conflictChange = answerKey !== null && view.questions.some((question) =>
+      question.key === answerKey && question.card.kind === 'conflict' && question.status === 'answered'
+      && question.answer !== null && !conflictLeftAsIs(question.card, question.answer));
+    const waiting = view.questions.some((question) => question.status === 'open' && question.parkedAt === null);
+    if (conflictChange || !waiting) {
+      if (hadTimer) announce(planId);
+      wakeForAnswers(planId);
+      return;
+    }
+    const at = Date.now() + PLANNER_ANSWER_QUIET_MS;
+    const timer = setTimeout(() => {
+      const armed = answerTimers.get(planId);
+      if (armed?.timer !== timer) return;
+      answerTimers.delete(planId);
+      announce(planId);
+      wakeForAnswers(planId);
+    }, PLANNER_ANSWER_QUIET_MS);
+    timer.unref?.();
+    answerTimers.set(planId, { timer, at });
+    announce(planId);
+  }
 
   function schedule(planId: string): void {
     if (disposed) return;
@@ -673,7 +783,7 @@ export function createPlanner(options: PlannerOptions): Planner {
     } catch (error) {
       // A fault in GC's own bookkeeping: say it, never loop on it.
       log('error', 'plan turn failed inside GC', { plan_id: planId, error: String(error) });
-      notice(planId, `Something went wrong inside GC before Margo could reply (${reasonOf(error)}). Your message is kept; try again when you are ready.`);
+      notice(planId, `Something went wrong inside GC before Margo could reply (${reasonOf(error)}). ${keptWords(planId)}; try again when you are ready.`);
     }
     running = null;
     announce(planId);
@@ -681,7 +791,7 @@ export function createPlanner(options: PlannerOptions): Planner {
       const count = (followUps.get(planId) ?? 0) + 1;
       followUps.set(planId, count);
       if (count <= FOLLOW_UP_TURNS) schedule(planId);
-      else notice(planId, 'Margo has not answered your latest messages yet. Try again when you are ready.');
+      else notice(planId, followUpLimitWords(planId));
     }
     void pump();
   }
@@ -699,7 +809,7 @@ export function createPlanner(options: PlannerOptions): Planner {
   async function runTurn(planId: string): Promise<boolean> {
     const owed = ledger.pendingPlanMessages(planId);
     const view = ledger.getPlanView(planId);
-    if (owed.length === 0 && pendingConflictAnswers(view).length === 0) return false;
+    if (owed.length === 0 && ledger.plannerUnreadOwnerAnswers(planId).length === 0) return false;
     // An archived plan takes no more turns; what was owed stays on record.
     if (view.plan.status === 'archived') return false;
     const through = owed.at(-1)?.id ?? 0;
@@ -710,7 +820,7 @@ export function createPlanner(options: PlannerOptions): Planner {
       handle = await options.slot.ensure({ intent: 'user' });
     } catch (error) {
       log('warn', 'planner session did not start', { plan_id: planId, error: String(error) });
-      notice(planId, `Margo could not start (${reasonOf(error)}). Your message is kept; try again when you are ready.`);
+      notice(planId, `Margo could not start (${reasonOf(error)}). ${keptWords(planId)}; try again when you are ready.`);
       return false;
     }
     if (disposed) return false;
@@ -724,7 +834,7 @@ export function createPlanner(options: PlannerOptions): Planner {
     let endedWell = false;
     try {
       endedWell = await serveTurn(planId, read, { owed, history, owedIds, through, handle });
-      return endedWell && (ledger.pendingPlanMessages(planId).length > 0 || pendingConflictAnswers(ledger.getPlanView(planId)).length > 0);
+      return endedWell && (ledger.pendingPlanMessages(planId).length > 0 || ledger.plannerUnreadOwnerAnswers(planId).length > 0);
     } finally {
       // A turn that did not end with a reply dealt with nothing, and what is
       // written after it is outside any turn.
@@ -885,7 +995,7 @@ export function createPlanner(options: PlannerOptions): Planner {
     if (!verdict.ok) {
       served = null;
       log('warn', 'planner turn failed', { plan_id: planId, error: verdict.error });
-      notice(planId, `Margo stopped before she finished (${reasonOf(verdict.error ?? '')}). Your message is kept; try again when you are ready.`);
+      notice(planId, `Margo stopped before she finished (${reasonOf(verdict.error ?? '')}). ${keptWords(planId)}; try again when you are ready.`);
       return false;
     }
     // After a compaction the session no longer holds the conversation word for word.
@@ -909,16 +1019,30 @@ export function createPlanner(options: PlannerOptions): Planner {
       schedule(planId);
       return sent;
     },
-    wakePendingConflicts(): void {
-      for (const planId of options.pendingConflictPlans?.() ?? []) {
+    wakePendingTurns(): void {
+      for (const planId of options.pendingTurnPlans?.() ?? []) {
+        let view: PlanView;
+        try {
+          view = ledger.getPlanView(planId);
+        } catch (error) {
+          log('warn', 'pending plan turn could not read its plan', { plan_id: planId, error: String(error) });
+          continue;
+        }
+        if (view.plan.status !== 'planning') continue;
         followUps.delete(planId);
-        schedule(planId);
+        if (ledger.planAnswerWakeClaims(planId).length > 0) wakeOnOwnerAnswer(planId);
+        // A conflict answer with a change (including one recorded before
+        // wake claims existed) owes its turn at once: the minion is held.
+        if (pendingConflictAnswers(view).length > 0) {
+          if (clearAnswerTimer(planId)) announce(planId);
+          schedule(planId);
+        }
       }
     },
     retry(planId): void {
       const view = ledger.getPlanView(planId);
       if (view.plan.status === 'archived') throw new PlanError('plan_archived', `plan "${view.plan.name}" is archived and takes no more changes`);
-      if (ledger.pendingPlanMessages(planId).length === 0 && pendingConflictAnswers(view).length === 0) {
+      if (ledger.pendingPlanMessages(planId).length === 0 && ledger.plannerUnreadOwnerAnswers(planId).length === 0) {
         throw new PlanError('nothing_owed', 'Margo has replied to everything you said in this plan; send a new message instead');
       }
       followUps.delete(planId);
@@ -942,6 +1066,8 @@ export function createPlanner(options: PlannerOptions): Planner {
     dispose(): void {
       disposed = true;
       unsubscribeBus();
+      for (const armed of answerTimers.values()) clearTimeout(armed.timer);
+      answerTimers.clear();
       queue.length = 0;
       listeners.clear();
       for (const done of idleWaiters.splice(0)) done();

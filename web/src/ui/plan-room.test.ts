@@ -34,6 +34,9 @@ import { ComposerBehaviorError, coarsePointerQuery, wireComposerBehavior } from 
 import {
   LAST_PLAN_KEY,
   PlanRoomView,
+  allMergedOffer,
+  archiveEffects,
+  archiveWords,
   planIdFromPath,
   planPath,
   waitingQuestions,
@@ -166,6 +169,7 @@ function harness(options: { path?: string | null; mountDeck?: PlanDeckMount; sto
     return questions.find((question) => question.key === key)!;
   };
   let owed = 0;
+  let owedAnswers = 0;
   let nextId = 10;
   // Her turn as the messages route reports it: a message about the
   // Blueprint starts one, as GC does.
@@ -188,6 +192,7 @@ function harness(options: { path?: string | null; mountDeck?: PlanDeckMount; sto
       messages: (conversations.get(planId) ?? []).filter((message) => message.id > (after ?? 0)),
       turn: { state: turnState, partial: '' },
       owed,
+      owedAnswers,
     })),
     say: vi.fn(async (planId: string, text: string, questionKey?: string | null) => {
       const message = { ...msg(nextId++, 'owner', text, questionKey ?? null), planId };
@@ -202,11 +207,18 @@ function harness(options: { path?: string | null; mountDeck?: PlanDeckMount; sto
       blueprintFile: { path: '.gru-command/plans/plan.md', current: false }, approvals: [], mergedBy: 'owner', notesWaiting: [],
     })),
     approveBuild: vi.fn(async (): Promise<PlanBuildApprovedJson> => { throw new PlanClientError('build_not_ready', 'nothing to approve', 409); }),
+    // Archives on the plan as the route does, so a read after it sees it.
+    archive: vi.fn(async (planId: string) => {
+      const view = views.get(planId)!;
+      const plan = { ...view.plan, status: 'archived' as const };
+      views.set(planId, { ...view, plan });
+      return plan;
+    }),
     // Both record on the plan as the routes do, so a read after them sees it.
     answer: vi.fn(async (planId: string, key: string, input: { answer: PlanAnswerJson; note?: string | null; cardRevision: number }) =>
       record(planId, key, (question) => ({ ...question, status: 'answered', answer: input.answer, note: input.note ?? null, answeredBy: 'owner', answeredAt: 't' }))),
     park: vi.fn(async (planId: string, key: string) => record(planId, key, (question) => ({ ...question, parkedAt: '2026-12-15T12:00:00.000Z' }))),
-    // Marks record on the plan as the routes do, and start no turn.
+    // Marks record on the plan as the routes do, and start no turn (card answers do).
     keep: vi.fn(async (planId: string, key: string, _revision: number) => {
       const mark = { kind: 'kept' as const, key, text: `Kept ${key}.`, markedAt: 't' };
       const view = views.get(planId)!;
@@ -341,6 +353,7 @@ function harness(options: { path?: string | null; mountDeck?: PlanDeckMount; sto
   return {
     view, root, client, router, store, streams, stream, $, text, settle, onUnauthorized, views, conversations,
     setOwed: (value: number) => { owed = value; },
+    setOwedAnswers: (value: number) => { owedAnswers = value; },
     setPath: (value: string | null) => { path = value; },
     /** The bubbles of the recorded conversation, in order. */
     said: (): string[] => [...root.querySelectorAll<HTMLElement>('#plan-log .plan-msg')].map((node) => node.textContent ?? ''),
@@ -434,6 +447,50 @@ describe('the Plan room page', () => {
     const picker = h.$<HTMLSelectElement>('#plan-picker');
     expect([...picker.options].map((option) => [option.value, option.textContent])).toEqual([[PLAN, 'Pantry Pal'], [OTHER, 'Invoice export']]);
     expect(picker.value).toBe(PLAN);
+  });
+
+  it('keeps a focused Blueprint control in view when a plan read inserts content above it', async () => {
+    vi.spyOn(window, 'innerHeight', 'get').mockReturnValue(900);
+    let visible = true;
+    let moveOnRead = false;
+    const scrolled = vi.fn();
+    const h = harness({
+      blueprintParts: {
+        sections: () => ({
+          update: () => { if (moveOnRead) visible = false; },
+          dispose: () => {},
+        }),
+      },
+    });
+    await h.view.start();
+    const docBody = h.$('#plan-doc-body');
+    const probe = document.createElement('button');
+    probe.type = 'button';
+    probe.textContent = 'Expand';
+    docBody.append(probe);
+    probe.focus();
+    Object.defineProperty(probe, 'getBoundingClientRect', {
+      configurable: true,
+      value: () => DOMRect.fromRect({ x: 0, y: visible ? 100 : -120, width: 80, height: 30 }),
+    });
+    probe.scrollIntoView = scrolled;
+    // A read brings a new version whose build plan lands above the flow,
+    // pushing the focused control off screen as it draws.
+    moveOnRead = true;
+    h.client.view.mockImplementationOnce(async () => {
+      const view = h.views.get(PLAN)!;
+      return { ...view, blueprint: { ...view.blueprint!, revision: 4 } };
+    });
+    h.stream().onEvent({ type: 'plan' });
+    await h.settle();
+    expect(h.text('#plan-doc-title')).toBe('Blueprint · version 4');
+    expect(document.activeElement, 'focus kept').toBe(probe);
+    expect(scrolled).toHaveBeenCalledWith({ block: 'nearest' });
+    // A control already scrolled out of sight before the read is not yanked back.
+    scrolled.mockClear();
+    h.stream().onEvent({ type: 'plan' });
+    await h.settle();
+    expect(scrolled).not.toHaveBeenCalled();
   });
 
   it('shows an archived plan\'s open cards without the coral "for you": nothing there can be answered', async () => {
@@ -776,6 +833,40 @@ describe('the Plan room page', () => {
     expect(bubbles.map((bubble) => bubble.classList.contains('plan-msg--long'))).toEqual([false, true]);
   });
 
+  it('hides Ask her again while the quiet window is armed and shows it when the turn fails with answers owed', async () => {
+    const h = harness();
+    h.setOwedAnswers(2);
+    h.client.messages.mockResolvedValue({
+      messages: [], turn: { state: 'idle', partial: '', answersWakeAt: '2026-12-15T12:01:30.000Z' }, owed: 0, owedAnswers: 2,
+    });
+    await h.view.start();
+    expect(h.$('#plan-retry').hidden).toBe(false);
+    expect(h.$('#plan-retry button').hidden).toBe(true);
+    expect(h.text('.plan-talk__retry-text')).toBe(`${PLANNER_NAME} reads your answers when the deck is done, or in about a minute.`);
+    // The window fires and the turn fails, leaving the answers owed: now Offer her again.
+    h.stream().onEvent({ type: 'turn', state: 'idle', partial: '' });
+    expect(h.$('#plan-retry').hidden).toBe(false);
+    expect(h.$('#plan-retry button').hidden).toBe(false);
+    expect(h.text('.plan-talk__retry-text')).toBe(`${PLANNER_NAME} has not drawn your last 2 answers into the plan yet.`);
+  });
+
+  it('offers to ask again when unread answers are owed and no message waits', async () => {
+    const h = harness();
+    h.setOwedAnswers(1);
+    await h.view.start();
+    expect(h.$('#plan-retry').hidden).toBe(false);
+    expect(h.text('.plan-talk__retry-text')).toBe(`${PLANNER_NAME} has not drawn your last answer into the plan yet.`);
+    h.$<HTMLButtonElement>('#plan-retry button').click();
+    await h.settle();
+    expect(h.client.retry).toHaveBeenCalledWith(PLAN);
+    // Both messages and answers owed: the line names both.
+    const both = harness();
+    both.setOwed(1);
+    both.setOwedAnswers(2);
+    await both.view.start();
+    expect(both.text('.plan-talk__retry-text')).toBe(`${PLANNER_NAME} has not answered your last message or drawn your 2 answers into the plan yet.`);
+  });
+
   it('opens the stream again after it drops and reads what it missed', async () => {
     const h = harness();
     await h.view.start();
@@ -844,7 +935,7 @@ describe('the conversation stays whole while the page and her turn race', () => 
     h.$<HTMLFormElement>('#plan-compose').requestSubmit();
     await h.settle();
     // The slow read answers from before her reply was recorded.
-    slow.open({ messages: [], turn: { state: 'thinking', partial: '' }, owed: 1 });
+    slow.open({ messages: [], turn: { state: 'thinking', partial: '' }, owed: 1, owedAnswers: 0 });
     await h.settle();
     expect(h.said().slice(3)).toEqual([REPLY, 'And one more thing']);
     expect(h.$('#plan-live').hidden).toBe(true);
@@ -862,7 +953,7 @@ describe('the conversation stays whole while the page and her turn race', () => 
     h.conversations.get(PLAN)!.push(msg(4, 'notice', 'Margo stopped before she finished. Ask her again.'));
     h.stream().onEvent({ type: 'turn', state: 'idle', partial: '' });
     await deck.mounts[0]!.options.onAsk(deck.mounts[0]!.options.questions[0]!, 'What does it cost?');
-    slow.open({ messages: [], turn: { state: 'thinking', partial: '' }, owed: 1 });
+    slow.open({ messages: [], turn: { state: 'thinking', partial: '' }, owed: 1, owedAnswers: 0 });
     await h.settle();
     expect(h.said().slice(3)).toEqual(['Margo stopped before she finished. Ask her again.', 'About: Question data-storage?What does it cost?']);
   });
@@ -910,11 +1001,11 @@ describe('the conversation stays whole while the page and her turn race', () => 
     h.client.messages.mockImplementationOnce(() => first.promise).mockImplementationOnce(() => second.promise);
     h.stream().onEvent({ type: 'plan' });
     h.stream().onEvent({ type: 'turn', state: 'idle', partial: '' });
-    first.open({ messages: [msg(4, 'planner', REPLY)], turn: { state: 'idle', partial: '' }, owed: 0 });
+    first.open({ messages: [msg(4, 'planner', REPLY)], turn: { state: 'idle', partial: '' }, owed: 0, owedAnswers: 0 });
     await h.settle();
     expect(h.said().filter((text) => text === REPLY)).toHaveLength(1);
     expect(h.$('#plan-live').hidden).toBe(true);
-    second.open({ messages: [], turn: { state: 'idle', partial: '' }, owed: 0 });
+    second.open({ messages: [], turn: { state: 'idle', partial: '' }, owed: 0, owedAnswers: 0 });
   });
 
   it('keeps her words up through a read that began before her turn ended, and a stale read never brings the turn back', async () => {
@@ -930,14 +1021,14 @@ describe('the conversation stays whole while the page and her turn race', () => 
     // Her reply is recorded and her turn ends before that read answers.
     h.conversations.get(PLAN)!.push(msg(4, 'planner', 'Got it.'));
     h.stream().onEvent({ type: 'turn', state: 'idle', partial: '' });
-    early.open({ messages: [], turn: { state: 'thinking', partial: 'Got' }, owed: 1 });
+    early.open({ messages: [], turn: { state: 'thinking', partial: 'Got' }, owed: 1, owedAnswers: 0 });
     await h.settle();
     // The stream said she is done: the older read does not say otherwise.
     expect(h.text('#plan-turn')).toBe('ready');
     // That read began before her reply: the bubble stays until a read has it.
     expect(h.$('#plan-live').hidden).toBe(false);
     expect(h.text('#plan-live')).toBe('Got it.');
-    late.open({ messages: [msg(4, 'planner', 'Got it.')], turn: { state: 'idle', partial: '' }, owed: 0 });
+    late.open({ messages: [msg(4, 'planner', 'Got it.')], turn: { state: 'idle', partial: '' }, owed: 0, owedAnswers: 0 });
     await h.settle();
     expect(h.$('#plan-live').hidden).toBe(true);
     expect(h.said().at(-1)).toBe('Got it.');
@@ -992,11 +1083,11 @@ describe('the conversation stays whole while the page and her turn race', () => 
     h.client.messages.mockImplementationOnce(() => first.promise).mockImplementationOnce(() => second.promise);
     h.stream().onEvent({ type: 'plan' });
     h.stream().onEvent({ type: 'turn', state: 'idle', partial: '' });
-    first.open({ messages: [notice], turn: { state: 'idle', partial: '' }, owed: 1 });
+    first.open({ messages: [notice], turn: { state: 'idle', partial: '' }, owed: 1, owedAnswers: 0 });
     await h.settle();
     expect(h.$('#plan-live').hidden).toBe(true);
     expect(h.said().at(-1)).toBe('Margo stopped before she finished. Ask her again.');
-    second.open({ messages: [], turn: { state: 'idle', partial: '' }, owed: 1 });
+    second.open({ messages: [], turn: { state: 'idle', partial: '' }, owed: 1, owedAnswers: 0 });
   });
 
   it('keeps her bubble when a read brings only the owner\'s own message: her reply is not read yet', async () => {
@@ -1010,11 +1101,11 @@ describe('the conversation stays whole while the page and her turn race', () => 
     h.stream().onEvent({ type: 'plan' });
     h.stream().onEvent({ type: 'turn', state: 'idle', partial: '' });
     // The read that began before her turn ended brings a message the owner sent from another tab.
-    first.open({ messages: [msg(4, 'owner', 'From my phone')], turn: { state: 'idle', partial: '' }, owed: 1 });
+    first.open({ messages: [msg(4, 'owner', 'From my phone')], turn: { state: 'idle', partial: '' }, owed: 1, owedAnswers: 0 });
     await h.settle();
     expect(h.$('#plan-live').hidden).toBe(false);
     expect(h.text('#plan-live')).toBe(REPLY);
-    second.open({ messages: [msg(5, 'planner', REPLY)], turn: { state: 'idle', partial: '' }, owed: 0 });
+    second.open({ messages: [msg(5, 'planner', REPLY)], turn: { state: 'idle', partial: '' }, owed: 0, owedAnswers: 0 });
     await h.settle();
     expect(h.$('#plan-live').hidden).toBe(true);
     expect(h.said().slice(3)).toEqual(['From my phone', REPLY]);
@@ -1044,7 +1135,7 @@ describe('the conversation stays whole while the page and her turn race', () => 
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(h.text('.plan-room__notice')).toBe('The plan could not be read again. GC did not answer. Check the connection and try again. Trying again…');
     h.client.messages.mockReset();
-    h.client.messages.mockResolvedValue({ messages: [], turn: { state: 'idle', partial: '' }, owed: 0 });
+    h.client.messages.mockResolvedValue({ messages: [], turn: { state: 'idle', partial: '' }, owed: 0, owedAnswers: 0 });
     await h.settle();
     expect(h.client.messages).toHaveBeenCalled();
     expect(h.$('.plan-room__notice').hidden).toBe(true);
@@ -1311,7 +1402,7 @@ describe('the page follows the plan shown, and only it', () => {
           // Open, and silent: no event and no keep-alive ever comes.
           return new Response(new ReadableStream<Uint8Array>({ cancel() { entry.cancelled = true; } }), { status: 200 });
         }
-        if (path.endsWith('/messages')) return json({ messages: [], turn: { state: 'idle', partial: '' }, owed: 0 });
+        if (path.endsWith('/messages')) return json({ messages: [], turn: { state: 'idle', partial: '' }, owed: 0, owedAnswers: 0 });
         if (path === '/api/plans') return json({ plans: [summary(PLAN, 'Pantry Pal')] });
         return json({ plan: summary(PLAN, 'Pantry Pal'), blueprint: null, questions: [], marks: [], notes: [], unreadableNotes: 0, helpers: [], unreadableHelpers: 0, research: [], unreadableResearch: 0, researchSearch: true });
       }) as typeof fetch;
@@ -2435,9 +2526,141 @@ describe('the build in the Plan room', () => {
   it('tells the build plan when Margo is working, so Approve waits for her', async () => {
     const { drawn, parts } = drawing();
     const h = harness({ blueprintParts: parts });
-    h.client.messages.mockResolvedValueOnce({ messages: [], turn: { state: 'thinking', partial: '' }, owed: 0 });
+    h.client.messages.mockResolvedValueOnce({ messages: [], turn: { state: 'thinking', partial: '' }, owed: 0, owedAnswers: 0 });
     await h.view.start();
     expect(drawn.at(-1)!.turn).toBe('thinking');
+  });
+
+  /** GC's build view with `held` heists held on a plan conflict. */
+  const withConflictHeld = (read: PlanBuildJson, held: readonly string[]): PlanBuildJson => ({
+    ...read,
+    status: { ...read.status!, heists: read.status!.heists.map((heist) => (held.includes(heist.key) ? { ...heist, state: 'held' as const, conflictHeld: true as const } : heist)) },
+  });
+  const dialog = (): HTMLElement | null => document.querySelector<HTMLElement>('.gru-modal__card');
+
+  it('Archive: a secondary button on a plan not archived, whose confirm says what archiving does now; only its confirm archives, and the page then shows the plan archived', async () => {
+    const native = vi.spyOn(window, 'confirm');
+    const h = harness();
+    withAgreed(h);
+    // Three cards wait; one heist is merged, three are being built, one is
+    // held on a plan conflict.
+    h.client.build.mockResolvedValue(withConflictHeld(buildRead({ 'shared-list': 'merged', 'barcode-scanning': 'working', 'live-updates': 'ready-to-merge' }), ['quick-add']));
+    await h.view.start();
+    const button = h.$<HTMLButtonElement>('#plan-archive-open');
+    expect(h.$('#plan-archive').hidden).toBe(false);
+    expect([button.textContent, button.className]).toEqual(['Archive plan', 'pp-btn pp-btn--secondary plan-archive__btn']);
+    // It stands under Where this stands, not as the page's main action.
+    expect(h.$('#plan-stage').contains(button)).toBe(true);
+    expect(h.$('#plan-archive-offer').hidden).toBe(true);
+
+    button.click();
+    const card = dialog()!;
+    expect(card.querySelector('.gru-modal__title')?.textContent).toBe('Archive Pantry Pal?');
+    expect(card.querySelector('.gru-modal__text')?.textContent).toBe(`This closes Pantry Pal for good: it takes no more changes, ${PLANNER_NAME} stops working on it, and it leaves PLANS.`);
+    expect([...card.querySelectorAll('.gru-modal__point')].map((point) => point.textContent)).toEqual([
+      '3 cards still waiting stay unanswered.',
+      '3 heists still being built keep going.',
+      '1 heist held on a plan conflict is binned: its minion stops, and it is not merged.',
+    ]);
+    expect([card.querySelector('.gru-modal__confirm')?.textContent, card.querySelector('.gru-modal__cancel')?.textContent]).toEqual(['Archive it', 'Keep it open']);
+    // Keep it open: nothing is archived.
+    card.querySelector<HTMLButtonElement>('.gru-modal__cancel')!.click();
+    await h.settle();
+    expect(h.client.archive).not.toHaveBeenCalled();
+    expect(h.$('#plan-archive').hidden).toBe(false);
+
+    button.focus();
+    button.click();
+    dialog()!.querySelector<HTMLButtonElement>('.gru-modal__confirm')!.click();
+    await h.settle();
+    expect(h.client.archive).toHaveBeenCalledWith(PLAN);
+    expect(native).not.toHaveBeenCalled();
+    // Archived, as the page shows an archived plan: the notice, the chip, a
+    // composer that takes nothing, open cards listed without coral, no Archive.
+    expect(h.$('.plan-room__notice').hidden).toBe(false);
+    expect(h.text('.plan-room__notice')).toBe('This plan is archived: it is kept as it was and takes no more changes.');
+    expect(h.text('#plan-turn')).toBe('archived');
+    expect(h.$<HTMLButtonElement>('#plan-send').disabled).toBe(true);
+    expect(h.text('#plan-waiting-count')).toBe('3 left open');
+    expect(h.$('#plan-archive').hidden).toBe(true);
+    // The focus stays in the column the button stood in.
+    expect(document.activeElement).toBe(h.$('#plan-side'));
+  });
+
+  it('offers Archive in one quiet line once every heist is merged, and only then; it archives nothing by itself and goes with the archive', async () => {
+    const h = harness();
+    withAgreed(h);
+    const allMerged = buildRead(Object.fromEntries(KEYS.map((key) => [key, 'merged' as const])));
+    h.client.build.mockResolvedValue(buildRead({ 'shared-list': 'merged' }));
+    await h.view.start();
+    expect(h.$('#plan-archive-offer').hidden).toBe(true);
+    h.client.build.mockResolvedValue(allMerged);
+    h.stream().onEvent({ type: 'plan' });
+    await h.settle();
+    const offer = h.$('#plan-archive-offer');
+    expect([offer.hidden, offer.textContent]).toEqual([false, 'All 5 heists merged. Archive this plan to take it off PLANS.']);
+    // Beside the same Archive button, under the Build plan step that says it.
+    expect(offer.parentElement).toBe(h.$('#plan-archive-open').parentElement);
+    expect(h.$('#plan-stage [data-step="build"] .plan-stage__chip').textContent).toBe('all 5 merged');
+    // Not a FOR YOU row: nothing more waits on the owner.
+    expect(h.root.querySelectorAll('#plan-waiting .plan-q--build')).toHaveLength(0);
+    expect(h.client.archive).not.toHaveBeenCalled();
+
+    h.$<HTMLButtonElement>('#plan-archive-open').click();
+    expect([...dialog()!.querySelectorAll('.gru-modal__point')].map((point) => point.textContent)).toEqual(['3 cards still waiting stay unanswered.']);
+    dialog()!.querySelector<HTMLButtonElement>('.gru-modal__confirm')!.click();
+    await h.settle();
+    expect([h.$('#plan-archive').hidden, h.$('#plan-archive-offer').hidden]).toEqual([true, true]);
+  });
+
+  it('says GC\'s words in the notice when the archive is refused, and leaves the plan open with Archive pressable again', async () => {
+    const h = harness();
+    withAgreed(h);
+    h.client.build.mockResolvedValue(buildRead());
+    await h.view.start();
+    const refused = gate<never>();
+    h.client.archive.mockReturnValueOnce(refused.promise);
+    h.$<HTMLButtonElement>('#plan-archive-open').click();
+    dialog()!.querySelector<HTMLButtonElement>('.gru-modal__confirm')!.click();
+    await h.settle();
+    // While it is sent, a second press sends nothing.
+    expect(h.$<HTMLButtonElement>('#plan-archive-open').disabled).toBe(true);
+    refused.fail(new PlanClientError('plan_not_found', `no plan "${PLAN}"; GET /api/plans lists them`, 404));
+    await h.settle();
+    expect(h.text('.plan-room__notice')).toBe(`Pantry Pal was not archived. no plan "${PLAN}"; GET /api/plans lists them`);
+    expect(h.$('.plan-room__notice').hidden).toBe(false);
+    expect([h.$('#plan-archive').hidden, h.$<HTMLButtonElement>('#plan-archive-open').disabled]).toEqual([false, false]);
+    expect(h.text('#plan-turn')).toBe('ready');
+  });
+
+  it('has no Archive on a plan already archived', async () => {
+    const h = harness();
+    const view = h.views.get(PLAN)!;
+    h.views.set(PLAN, { ...view, plan: { ...view.plan, status: 'archived' } });
+    await h.view.start();
+    expect(h.$('#plan-archive').hidden).toBe(true);
+  });
+
+  it('words Archive\'s confirm and offer by what the page holds: one or many, nothing, or a build GC can\'t read', () => {
+    const view = { ...harness().views.get(PLAN)!, questions: [card('only', 1)] };
+    expect(archiveWords('Pantry Pal', archiveEffects(view, null, null)).points).toEqual(['1 card still waiting stays unanswered.']);
+    const one = withConflictHeld(buildRead({ 'shared-list': 'working', 'barcode-scanning': 'merged', 'quick-add': 'merged', 'live-updates': 'failed', 'offline-ticks': 'merged' }), ['offline-ticks', 'live-updates']);
+    // A conflict-held heist counts once, as held, whatever its state reads.
+    expect(archiveEffects({ ...view, questions: [] }, one, null)).toEqual({ cardsWaiting: 0, building: 1, conflictHeld: 2, buildUnknown: false });
+    expect(archiveWords('Pantry Pal', { cardsWaiting: 0, building: 1, conflictHeld: 2, buildUnknown: false }).points).toEqual([
+      '1 heist still being built keeps going.',
+      '2 heists held on a plan conflict are binned: their minions stop, and they are not merged.',
+    ]);
+    expect(archiveWords('Pantry Pal', { cardsWaiting: 0, building: 0, conflictHeld: 0, buildUnknown: false }).points).toEqual([]);
+    expect(archiveEffects({ ...view, questions: [] }, null, 'GC did not answer. Check the connection and try again.').buildUnknown).toBe(true);
+    const unreadable = buildRead();
+    const unknown = archiveEffects(view, { ...unreadable, status: { ...unreadable.status!, summary: { ...unreadable.status!.summary, unreadable: true } } }, null);
+    expect(unknown).toEqual({ cardsWaiting: 1, building: 0, conflictHeld: 0, buildUnknown: true });
+    expect(archiveWords('Pantry Pal', unknown).points.at(-1)).toBe('GC can\'t tell how its build stands right now: heists being built keep going, and any held on a plan conflict are binned.');
+    expect(() => archiveEffects(view, buildRead({}, OTHER), null)).toThrow(`archiveEffects: the build view is plan "${OTHER}"'s, not "${PLAN}"'s`);
+    const summaryOf = (total: number, merged: number, unreadable = false): BuildSummary => ({ total, merged, ready: 0, failed: 0, held: 0, started: true, unreadable });
+    expect(allMergedOffer(summaryOf(1, 1))).toBe('Its one heist is merged. Archive this plan to take it off PLANS.');
+    expect([allMergedOffer(summaryOf(5, 4)), allMergedOffer(summaryOf(0, 0)), allMergedOffer(summaryOf(5, 5, true)), allMergedOffer(null)]).toEqual([null, null, null, null]);
   });
 });
 

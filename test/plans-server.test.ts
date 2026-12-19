@@ -651,7 +651,7 @@ describe('plan routes', () => {
   it('carries the conversation: the owner says something, the planner replies, and a failed turn can be retried', async () => {
     const { call, newPlan, planner, session } = await fixture({ fenced: true });
     const id = await newPlan();
-    expect((await call('GET', `/api/plans/${id}/messages`)).body).toEqual({ messages: [], turn: { state: 'idle', partial: '' }, owed: 0 });
+    expect((await call('GET', `/api/plans/${id}/messages`)).body).toEqual({ messages: [], turn: { state: 'idle', partial: '' }, owed: 0, owedAnswers: 0 });
 
     session.script = () => ({ ok: false, error: 'rate limited' });
     const sent = await call('POST', `/api/plans/${id}/messages`, { text: 'A shared pantry list.' });
@@ -664,7 +664,7 @@ describe('plan routes', () => {
       ['owner', 'A shared pantry list.'],
       ['notice', 'Margo stopped before she finished (rate limited). Your message is kept; try again when you are ready.'],
     ]);
-    expect([after.body['owed'], after.body['turn']]).toEqual([1, { state: 'idle', partial: '' }]);
+    expect([after.body['owed'], after.body['owedAnswers'], after.body['turn']]).toEqual([1, 0, { state: 'idle', partial: '' }]);
 
     session.script = (stub) => { stub.say('Drafted the Blueprint.'); return { ok: true, error: null }; };
     expect((await call('POST', `/api/plans/${id}/messages/retry`)).status).toBe(202);
@@ -672,7 +672,7 @@ describe('plan routes', () => {
     const firstId = (after.body['messages'] as { id: number }[])[0]!.id;
     const newer = await call('GET', `/api/plans/${id}/messages?after=${firstId + 1}`);
     expect((newer.body['messages'] as { author: string; body: string }[]).map((message) => [message.author, message.body])).toEqual([['planner', 'Drafted the Blueprint.']]);
-    expect([newer.body['turn'], newer.body['owed']]).toEqual([{ state: 'idle', partial: '' }, 0]);
+    expect([newer.body['turn'], newer.body['owed'], newer.body['owedAnswers']]).toEqual([{ state: 'idle', partial: '' }, 0, 0]);
 
     const cases: [string, string, unknown, number, string][] = [
       ['POST', `/api/plans/${id}/messages/retry`, undefined, 409, 'nothing_owed'],
@@ -929,6 +929,28 @@ describe('plan routes', () => {
       .toEqual([null, [['other', 'open']]]);
   });
 
+  it('reports unread owner answers as owed and retries a failed answer-woken turn with no message', async () => {
+    const { call, newPlan, planner, session, ledger } = await fixture({ fenced: true });
+    const id = await newPlan();
+    ledger.askPlanQuestions(id, [{ key: 'never', kind: 'open', question: 'Anything it must never do?', context: 'One line.' }]);
+    session.script = () => ({ ok: false, error: 'rate limited' });
+    const answered = await call('POST', `/api/plans/${id}/questions/never/answer`, { answer: { kind: 'text', text: 'Never sell it.' }, cardRevision: 1 });
+    expect(answered.status).toBe(200);
+    await planner.idle();
+    const after = await call('GET', `/api/plans/${id}/messages`);
+    expect([after.body['owed'], after.body['owedAnswers']]).toEqual([0, 1]);
+    expect((after.body['messages'] as { author: string; body: string }[]).at(-1)).toEqual({
+      author: 'notice',
+      body: 'Margo stopped before she finished (rate limited). Your answer is kept; try again when you are ready.',
+      id: expect.any(Number), planId: id, questionKey: null, about: null, createdAt: expect.any(String), deliveredAt: null,
+    });
+    session.script = (stub) => { stub.say('Drawn.'); return { ok: true, error: null }; };
+    expect((await call('POST', `/api/plans/${id}/messages/retry`)).status).toBe(202);
+    await planner.idle();
+    const done = await call('GET', `/api/plans/${id}/messages`);
+    expect([done.body['owed'], done.body['owedAnswers']]).toEqual([0, 0]);
+  });
+
   it('lets the planner record what the owner decided in conversation, only in the owner\'s words and never over the owner\'s own answer', async () => {
     const { call, newPlan, planner, session } = await fixture({ fenced: true });
     const id = await newPlan();
@@ -1107,7 +1129,7 @@ describe('plan routes', () => {
       '      return { baseUrl: `http://${dialHost(state.handle.host)}:${state.handle.port}`, configPath: configPathFor(config.instanceDir) };',
       '    },',
       '    buildLimits: (planId) => buildHandoff.limits(planId),',
-      '    pendingConflictPlans: () => ledger.plansWithPendingConflictTurns(),',
+      '    pendingTurnPlans: () => ledger.plansWithPendingPlannerTurns(),',
       '    dataDir: config.dataDir,',
       '    log: (level, msg, fields) => logger.log(level, msg, fields),',
       '  });',
@@ -1175,7 +1197,7 @@ describe('plan routes', () => {
     ].join('\n'));
     expect(main.match(/createConflictReader\(/gu)).toHaveLength(1);
     expect(main.match(/createConflictResumer\(/gu)).toHaveLength(1);
-    expect(main).toContain('  planner.wakePendingConflicts();\n');
+    expect(main).toContain('  planner.wakePendingTurns();\n');
     expect(main).toContain([
       '  state.planRoom = {',
       '    dispose: () => {',
@@ -1226,6 +1248,7 @@ function plansOf(ledger: LedgerApi): PlanServerLedger {
     withdrawPlanQuestion: (id, key) => ledger.withdrawPlanQuestion(id, key),
     listPlanMessages: (id, afterId) => ledger.listPlanMessages(id, afterId),
     pendingPlanMessages: (id) => ledger.pendingPlanMessages(id),
+    plannerUnreadOwnerAnswers: (id) => ledger.plannerUnreadOwnerAnswers(id),
     reportPlanConflict: (input) => ledger.reportPlanConflict(input),
     addPlanNote: (id, value) => ledger.addPlanNote(id, value),
     changePlanNote: (id, note, value) => ledger.changePlanNote(id, note, value),

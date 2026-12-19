@@ -18,14 +18,13 @@
  *   puts the large view away and opens its panel there. A dashed step
  *   reads "Margo isn't sure" with **Answer it** (the deck again), and is
  *   drawn solid, "You chose: …", as soon as its card is answered. Changing
- *   an answer starts no turn. **Change this step** and **Ask Margo about
+ *   an answer wakes Margo like any other card answer. **Change this step** and **Ask Margo about
  *   this step** write to her about the step (`about: {kind: 'step'}`),
  *   which does.
  * - **Your answer is newer.** A step whose `decidedBy` card has an answer
  *   newer than the revision (GC decides it: `changedSinceBlueprint`) says
  *   so in the build plan's one sentence: "Your answer to “…” is newer than
- *   this version. “…” was drawn without it, so Margo redraws it when you
- *   next write to her." (the last clause only while the plan is open). A change that only behind-the-scenes steps rest
+ *   this version. “…” was drawn without it, so Margo redraws it." (the last clause only while the plan is open). A change that only behind-the-scenes steps rest
  *   on marks the switch while those steps are hidden.
  * - **Play** walks the usual way; at a decision it waits for the owner to
  *   pick the way on.
@@ -1487,14 +1486,14 @@ class FlowDiagram implements BlueprintPartHandle {
       const yours = newer.length === 1 ? `Your answer to ${newer[0]!} is` : `Your answers to ${joinNames(newer)} are`;
       kids.push(el('p', 'plan-flow__p-note plan-flow__p-note--changed', facts.archived
         ? `${yours} newer than this version. “${facts.title}” was drawn without ${newer.length === 1 ? 'it' : 'them'}.`
-        : `${yours} newer than this version. “${facts.title}” was drawn without ${newer.length === 1 ? 'it' : 'them'}, so ${PLANNER_NAME} redraws it when you next write to her.`));
+        : `${yours} newer than this version. “${facts.title}” was drawn without ${newer.length === 1 ? 'it' : 'them'}, so ${PLANNER_NAME} redraws it.`));
     }
     if (facts.behind) kids.push(el('p', 'plan-flow__p-note', 'Behind the scenes: you only see this step when you ask to.'));
     if (facts.waiting !== null) kids.push(this.waitingCard(facts.waiting, facts));
     if (facts.chosen !== null) {
       kids.push(el('span', 'lbl', 'Decided by'));
       kids.push(this.answerRow(facts.chosen.key, facts.chosen.question, facts.chosen.answer, 'owner', readOnly));
-      if (!readOnly) kids.push(el('p', 'plan-flow__p-hint', `You answered ${PLANNER_NAME}'s open question here. She draws it into the plan when you next write.`));
+      if (!readOnly) kids.push(el('p', 'plan-flow__p-hint', `You answered ${PLANNER_NAME}'s open question here. She draws it into the plan on her next turn.`));
     }
     if (facts.decided.length > 0) {
       if (facts.chosen === null) kids.push(el('span', 'lbl', 'Decided by'));

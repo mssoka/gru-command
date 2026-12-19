@@ -112,6 +112,7 @@ interface Conversation {
   readonly messages: readonly { readonly author: string }[];
   readonly turn: { readonly state: string; readonly partial: string };
   readonly owed: number;
+  readonly owedAnswers: number;
 }
 
 /** Reads the plan's stream into a list of event names, deltas folded. */
@@ -245,7 +246,9 @@ describe('the mock planner (#693)', () => {
     expect((await read()).questions.map((question) => [question.key, question.changedSinceBlueprint])).toEqual([['data-storage', false], ['sign-in', true]]);
 
     // Answered after her read, before her write: a dashed step names only a
-    // card that waits, so it is drawn as decided, from an answer she did not read.
+    // card that waits, so it is drawn as decided; the answer then wakes a
+    // following turn that reads it, so she knows it and the flag clears with
+    // no new revision needed.
     const afterRead = pausePlanTurn('write');
     await call('POST', `/api/plans/${planId}/messages`, { text: 'And the list?' });
     await afterRead.reached;
@@ -253,7 +256,7 @@ describe('the mock planner (#693)', () => {
     afterRead.release();
     await idle(3);
     expect(await step('save')).toMatchObject({ unsure: null, decidedBy: ['data-storage'] });
-    expect((await read()).questions.map((question) => [question.key, question.changedSinceBlueprint])).toEqual([['data-storage', true], ['sign-in', false]]);
+    expect((await read()).questions.map((question) => [question.key, question.changedSinceBlueprint])).toEqual([['data-storage', false], ['sign-in', false]]);
   });
 
   it('drafts the build plan from her second turn, and writes the Blueprint agreed only once no card waits and the owner says they agree', async () => {
@@ -553,6 +556,25 @@ describe('the mock planner (#693)', () => {
     expect(build.build.status.summary.held).toBe(0);
     const listed = (await call<{ plans: readonly { id: string; conflicts?: unknown; conflictChange?: unknown }[] }>('GET', '/api/plans')).plans.find((plan) => plan.id === planId)!;
     expect([listed.conflicts, listed.conflictChange]).toEqual([undefined, undefined]);
+  });
+
+  it('marks a conflict-held heist as GC does, and archiving bins it once: a second archive changes nothing', async () => {
+    type Heists = { build: { status: { heists: readonly { key: string; state: string; words: string; conflictHeld?: true }[] } } };
+    const planId = await agreedPlan();
+    await approveAll(planId);
+    await call('POST', '/__plan-build-state?key=shared-list&state=merged');
+    await call('POST', '/__plan-build-state?key=barcode-scanning&state=merged');
+    await call('POST', '/__plan-build-state?key=quick-add&state=working');
+    await call('POST', `/__plan-conflict-held?plan=${planId}&key=quick-add&reason=${encodeURIComponent('the plan and the code disagree about R3: decide on the Plan page')}`);
+    const heists = async () => (await call<Heists>('GET', `/api/plans/${planId}/build`)).build.status.heists;
+    expect((await heists()).filter((heist) => heist.conflictHeld === true).map((heist) => [heist.key, heist.state])).toEqual([['quick-add', 'held']]);
+    const first = await call<{ plan: { status: string; updatedAt: string } }>('POST', `/api/plans/${planId}/archive`);
+    expect(first.plan.status).toBe('archived');
+    expect((await heists()).find((heist) => heist.key === 'quick-add')).toEqual(expect.objectContaining({ state: 'failed', words: 'Failed: its job was binned' }));
+    expect((await heists()).some((heist) => heist.conflictHeld === true)).toBe(false);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    const again = await call<{ plan: { status: string; updatedAt: string } }>('POST', `/api/plans/${planId}/archive`);
+    expect(again.plan).toEqual(first.plan);
   });
 
   it('refuses a state no build can be in, saying why, so its pictures are ones a build can be in', async () => {

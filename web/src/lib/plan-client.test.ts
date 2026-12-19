@@ -67,7 +67,7 @@ describe('PlanClient routes', () => {
       if (path.endsWith('/archive')) return ok({ plan: { ...plan, status: 'archived' } });
       if (path.endsWith('/answer') || path.endsWith('/park')) return ok({ question });
       if (path.endsWith('/messages/retry')) return ok({ turn }, 202);
-      if (path.includes('/messages') && call.method === 'GET') return ok({ messages: [message], turn: { state: 'idle', partial: '' }, owed: 1 });
+      if (path.includes('/messages') && call.method === 'GET') return ok({ messages: [message], turn: { state: 'idle', partial: '' }, owed: 1, owedAnswers: 0 });
       if (path.endsWith('/messages')) return ok({ message, turn }, 202);
       if (path.endsWith('/blueprint/revisions')) return ok({ revisions: [{ revision: 1, createdAt: 't', format: 1 }, { revision: 2, createdAt: 't', format: 1 }] });
       if (path.includes('/blueprint/')) return ok({ blueprint: { planId: plan.id, revision: Number(path.split('/').at(-1)), createdAt: 't', format: 1, body: '# Old' } });

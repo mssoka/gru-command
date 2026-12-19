@@ -54,6 +54,26 @@ describe('confirmModal', () => {
     await expect(pending).resolves.toBe(false);
   });
 
+  it('lists the points under the body, one item each, and draws no list without them', async () => {
+    const pending = confirmModal({
+      title: 'Archive Pantry Pal?', body: 'This closes it for good.', points: ['1 card still waiting stays unanswered.', '2 heists still being built keep going.'],
+      confirmLabel: 'Archive it', cancelLabel: 'Keep it open',
+    });
+    const list = document.querySelector('.gru-modal__points');
+    expect(list?.tagName).toBe('UL');
+    expect([...list!.querySelectorAll('li.gru-modal__point')].map((item) => item.textContent)).toEqual(['1 card still waiting stays unanswered.', '2 heists still being built keep going.']);
+    // Between the body and the buttons.
+    expect([...document.querySelector('.gru-modal__confirm-card')!.children].map((child) => child.className)).toEqual(['gru-modal__text', 'gru-modal__points', 'gru-modal__actions']);
+    (document.querySelector('.gru-modal__cancel') as HTMLButtonElement).click();
+    await expect(pending).resolves.toBe(false);
+    for (const points of [undefined, []]) {
+      const plain = confirmModal({ title: 'a', body: 'b', confirmLabel: 'y', cancelLabel: 'n', ...(points === undefined ? {} : { points }) });
+      expect(document.querySelector('.gru-modal__points')).toBeNull();
+      (document.querySelector('.gru-modal__cancel') as HTMLButtonElement).click();
+      await expect(plain).resolves.toBe(false);
+    }
+  });
+
   it('confirm resolves true and tears the dialog down; focus returns to the opener', async () => {
     const opener = document.createElement('button');
     document.body.append(opener);

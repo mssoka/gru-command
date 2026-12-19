@@ -532,7 +532,10 @@ a row is never a card until it is expanded. A band with rows sits in a
 card (cockpit rework; full-bleed when the board column is under 440px);
 every EMPTY section folds into one Empty row of pills after the cards,
 each keeping its section id and its reason (an empty FOR GRU reads
-“nothing needs Gru · the crew is on it”); a section the server does not
+“nothing needs Gru · the crew is on it”); with no open plan, PLANS folds
+there too, as the row's first pill (count `0`, "no open plans · All
+plans"), a link to All plans that the **Plans** shortcut lands on, and
+its band after FOR YOU is not drawn; a section the server does not
 send reads `—` on a dashed pill (unknown, never a zero); SETTLED is a
 rolling window — the latest 10 rows, then `+K older settled`
 (session-expanded), and a concluded job's round history renders
@@ -744,6 +747,17 @@ whose card types the client uses too.
   opens the question deck. Below, what was decided, and who recorded it.
   An archived plan lists its open cards without the coral: nothing there
   can be answered.
+- **Archive plan** — under Where this stands, at the top of that column,
+  on every plan not archived: a secondary button (`#plan-archive-open`)
+  whose confirm is the themed `confirmModal` (`web/src/ui/modal.ts`, its
+  `points` list one consequence a line) saying what archiving does to this
+  plan now: the cards still waiting, the heists still being built and those
+  held on a plan conflict, counted from the plan and its build view.
+  Archived, the page shows the plan archived and the button goes; a
+  refusal says GC's words in the notice. Once every heist of the build is
+  merged, one muted line beside it (`#plan-archive-offer`) offers it:
+  "All 5 heists merged. Archive this plan to take it off PLANS." It only
+  offers ([PLAN-ROOM.md](./PLAN-ROOM.md#the-plan-room-page)).
 
 **The question deck** (`web/src/ui/plan-deck.ts`, state in
 `web/src/lib/plan-deck.ts`, styled by `web/src/styles/plan-deck.css`) is
