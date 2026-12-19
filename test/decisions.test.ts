@@ -1,7 +1,6 @@
 import { runInNewContext } from 'node:vm';
 import {
   mkdtempSync,
-  mkdirSync,
   readdirSync,
   readFileSync,
   rmSync,
@@ -11,14 +10,7 @@ import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DirectiveBookkeepingError, DirectiveCheckpointError, thrownDetail, thrownText } from '../src/runtime/directive-checkpoint.js';
-import {
-  DEFAULT_DECISIONS_CONFIG,
-  effectiveDecisionProviders,
-  DEFAULT_DECISION_PROFILE,
-  loadConfig,
-  type DecisionProviderTable,
-  type DecisionsConfig,
-} from '../src/config.js';
+import { loadConfig, retiredSectionsNotice } from '../src/config.js';
 import {
   deterministicFailureClass,
   filteredState,
@@ -27,8 +19,10 @@ import {
 } from '../src/decisions/questions.js';
 import { supervisionGuidance } from '../src/decisions/effects.js';
 import {
+  DECISION_THRESHOLDS,
   decisionRoute,
   deterministicOutcome,
+  DeterministicDecisionService,
   validateAnswer,
   validateThresholdConfig,
 } from '../src/decisions/service.js';
@@ -50,79 +44,9 @@ function temp(prefix: string): string {
   return dir;
 }
 
-function cloneConfig(enabled: boolean): DecisionsConfig {
-  return {
-    jev: { ...DEFAULT_DECISIONS_CONFIG.jev, enabled },
-    providers: {},
-    surfaces: {},
-    thresholds: {
-      read_only: { ...DEFAULT_DECISIONS_CONFIG.thresholds.read_only },
-      operational: { ...DEFAULT_DECISIONS_CONFIG.thresholds.operational },
-      destructive: { ...DEFAULT_DECISIONS_CONFIG.thresholds.destructive },
-    },
-  };
-}
-
-/** One full provider profile mirroring the legacy `[decisions.jev]` block
- * the old single-provider tests were written against. */
-function providerProfile(overrides: Partial<DecisionProviderTable> = {}): DecisionProviderTable {
-  return {
-    protocol: 'openrouter-decisions',
-    endpoint: DEFAULT_DECISIONS_CONFIG.jev.endpoint,
-    model: DEFAULT_DECISIONS_CONFIG.jev.model,
-    credential: 'openrouter',
-    timeoutMs: DEFAULT_DECISIONS_CONFIG.jev.timeoutMs,
-    inputPricePerMtok: 0.042,
-    ...overrides,
-  };
-}
-
-describe('decision config schema', () => {
-  it('loads the complete default-off Jev section and strict per-risk thresholds', () => {
-    const instance = temp('gru-decisions-config-');
-    writeFileSync(join(instance, 'config.toml'), [
-      '[decisions.jev]',
-      'enabled = true',
-      'model = "~typesafe/jev-latest"',
-      'endpoint = "https://openrouter.ai/api/alpha/decisions"',
-      'timeout_ms = 1234',
-      '[decisions.thresholds.read_only]',
-      'act = 0.61',
-      'confirm = 0.41',
-      'require_confirm_on_act = false',
-      '[decisions.thresholds.operational]',
-      'act = 0.76',
-      'confirm = 0.56',
-      'require_confirm_on_act = false',
-      '[decisions.thresholds.destructive]',
-      'act = 0.86',
-      'confirm = 0.71',
-      'require_confirm_on_act = true',
-    ].join('\n'));
-    const loaded = loadConfig({ GRU_COMMAND_HOME: instance }, temp('gru-decisions-home-'));
-    expect(loaded.decisions).toMatchObject({
-      jev: { enabled: true, timeoutMs: 1234 },
-      thresholds: { destructive: { act: 0.86, confirm: 0.71, requireConfirmOnAct: true } },
-    });
-  });
-
-  it('rejects threshold equality/out-of-range, unknown keys and destructive no-confirm', () => {
-    for (const body of [
-      '[decisions.thresholds.read_only]\nact=0.5\nconfirm=0.5\n',
-      '[decisions.thresholds.operational]\nact=1.1\n',
-      '[decisions.thresholds.destructive]\nrequire_confirm_on_act=false\n',
-      '[decisions.jev]\nkey="must-never-be-in-toml"\n',
-    ]) {
-      const instance = temp('gru-decisions-bad-config-');
-      writeFileSync(join(instance, 'config.toml'), body);
-      expect(() => loadConfig({ GRU_COMMAND_HOME: instance }, temp('gru-decisions-home-'))).toThrow();
-    }
-  });
-});
-
 describe('typed decision semantics', () => {
   it('routes noul on probability and choice/score on confidence at exact boundaries', () => {
-    const thresholds = cloneConfig(false).thresholds;
+    const thresholds = DECISION_THRESHOLDS;
     expect(decisionRoute({ type: 'noul', noul: 0.6 }, 'read_only', thresholds)).toMatchObject({ path: 'act', metricKind: 'probability' });
     expect(decisionRoute({ type: 'choice', choice: 'x', probabilities: { x: 1 }, confidence: 0.4 }, 'read_only', thresholds)).toMatchObject({ path: 'confirm', metricKind: 'confidence' });
     expect(decisionRoute({ type: 'score', score: 0, probabilities: { 0: 1 }, confidence: 0.39 }, 'read_only', thresholds).path).toBe('fallback');
@@ -190,7 +114,7 @@ describe('typed decision semantics', () => {
   it('does not treat a model guess from unrelated prose as deterministic policy evidence', () => {
     const request = supervisionDecisionRequest({ reason: 'a diagnostic mentions cyber_policy: in unrelated prose',
       agentId: 'synthetic', role: 'minion', restartCount: 0, breakerLimit: 3 });
-    const fallback = deterministicOutcome(request, cloneConfig(false).thresholds, 'disabled');
+    const fallback = deterministicOutcome(request, DECISION_THRESHOLDS, 'disabled');
     const guessed = { ...fallback, answers: { ...fallback.answers,
       failure_class: { ...fallback.answers.failure_class, choice: 'provider_policy_refusal' as const } },
     routes: { ...fallback.routes, failure_class: { ...fallback.routes.failure_class, path: 'act' as const } } };
@@ -550,11 +474,11 @@ describe('typed decision semantics', () => {
 
   it('rejects unsafe thresholds including a destructive no-confirm configuration', () => {
     expect(() => validateThresholdConfig({
-      ...cloneConfig(false).thresholds,
+      ...DECISION_THRESHOLDS,
       operational: { act: 0.5, confirm: 0.5, requireConfirmOnAct: false },
     })).toThrow(/less than/);
     expect(() => validateThresholdConfig({
-      ...cloneConfig(false).thresholds,
+      ...DECISION_THRESHOLDS,
       destructive: { act: 0.85, confirm: 0.7, requireConfirmOnAct: false },
     })).toThrow(/must be true/);
   });
@@ -582,200 +506,6 @@ describe('state filtering', () => {
   });
 });
 
-describe('decision provider profiles (issue #222)', () => {
-  const OPENROUTER_ENDPOINT = 'https://openrouter.ai/api/alpha/decisions';
-  const TYPESAFE_ENDPOINT = 'https://api.typesafe.ai/v1/systemone';
-
-  function writeInstanceConfig(instance: string, body: string): string {
-    mkdirSync(instance, { recursive: true });
-    writeFileSync(join(instance, 'config.toml'), body);
-    return instance;
-  }
-
-  describe('config schema', () => {
-    it('parses a full provider table and a surface routing entry (fail-before: unknown keys)', () => {
-      const instance = writeInstanceConfig(temp('gru-decisions-222-config-'), [
-        '[decisions.jev]',
-        'enabled = true',
-        '[decisions.providers.typesafe-direct]',
-        'protocol = "systemone"',
-        `endpoint = "${TYPESAFE_ENDPOINT}"`,
-        'model = "jev-latest"',
-        'credential = "typesafe"',
-        'timeout_ms = 2500',
-        'input_price_per_mtok = 0.05',
-        '[decisions.surfaces]',
-        'event_triage = "typesafe-direct"',
-      ].join('\n'));
-      const loaded = loadConfig({ GRU_COMMAND_HOME: instance }, temp('gru-decisions-home-'));
-      expect(loaded.decisions.providers['typesafe-direct']).toEqual({
-        protocol: 'systemone',
-        endpoint: TYPESAFE_ENDPOINT,
-        model: 'jev-latest',
-        credential: 'typesafe',
-        timeoutMs: 2500,
-        inputPricePerMtok: 0.05,
-      });
-      expect(loaded.decisions.surfaces).toEqual({ event_triage: { provider: 'typesafe-direct' } });
-    });
-
-    it('always exposes the three built-in profiles and feeds openrouter-jev from the legacy [decisions.jev] block', () => {
-      const instance = writeInstanceConfig(temp('gru-decisions-222-builtin-'), [
-        '[decisions.jev]',
-        'enabled = true',
-        'endpoint = "https://openrouter.ai/api/alpha/decisions"',
-        'model = "~typesafe/jev-latest"',
-        'timeout_ms = 4321',
-      ].join('\n'));
-      const loaded = loadConfig({ GRU_COMMAND_HOME: instance }, temp('gru-decisions-home-'));
-      const effective = effectiveDecisionProviders(loaded.decisions);
-      expect(Object.keys(effective).sort()).toEqual(['local', 'openrouter-jev', 'typesafe-direct']);
-      // Legacy block keeps feeding the default profile.
-      expect(effective[DEFAULT_DECISION_PROFILE]).toMatchObject({
-        protocol: 'openrouter-decisions',
-        endpoint: OPENROUTER_ENDPOINT,
-        model: '~typesafe/jev-latest',
-        credential: 'openrouter',
-        timeoutMs: 4321,
-      });
-      expect(effective['typesafe-direct']).toMatchObject({ protocol: 'systemone', endpoint: TYPESAFE_ENDPOINT, credential: 'typesafe' });
-      expect(effective['local']).toMatchObject({ protocol: 'systemone', endpoint: 'http://127.0.0.1:8088/v1/systemone', credential: 'none' });
-    });
-
-    it('a re-declared built-in overrides it; validation still applies to the merge', () => {
-      const instance = writeInstanceConfig(temp('gru-decisions-222-override-'), [
-        '[decisions.providers.local]',
-        'protocol = "systemone"',
-        'endpoint = "http://localhost:9988/v1/systemone"',
-        'model = "kev-1b"',
-        'credential = "none"',
-        'timeout_ms = 1500',
-      ].join('\n'));
-      const loaded = loadConfig({ GRU_COMMAND_HOME: instance }, temp('gru-decisions-home-'));
-      expect(effectiveDecisionProviders(loaded.decisions)['local']).toMatchObject({ model: 'kev-1b', timeoutMs: 1500 });
-    });
-
-    it('rejects unknown/missing keys, wrong protocol, unknown slot, cross-host slots and keyless non-loopback', () => {
-      const header = '[decisions.jev]\nenabled = true\n';
-      for (const body of [
-        // unknown key in a profile table
-        `${header}[decisions.providers.x]\nprotocol = "systemone"\nendpoint = "${TYPESAFE_ENDPOINT}"\nmodel = "m"\ncredential = "typesafe"\ntimeout_ms = 10\nsurf = 1\n`,
-        // missing required keys
-        `${header}[decisions.providers.x]\nprotocol = "systemone"\nendpoint = "${TYPESAFE_ENDPOINT}"\nmodel = "m"\n`,
-        // wrong protocol
-        `${header}[decisions.providers.x]\nprotocol = "openai"\nendpoint = "${TYPESAFE_ENDPOINT}"\nmodel = "m"\ncredential = "typesafe"\ntimeout_ms = 10\n`,
-        // unknown credential slot
-        `${header}[decisions.providers.x]\nprotocol = "systemone"\nendpoint = "${TYPESAFE_ENDPOINT}"\nmodel = "m"\ncredential = "custom-slot"\ntimeout_ms = 10\n`,
-        // a resolved openrouter key can never be bound to another host
-        `${header}[decisions.providers.x]\nprotocol = "openrouter-decisions"\nendpoint = "${TYPESAFE_ENDPOINT}"\nmodel = "m"\ncredential = "openrouter"\ntimeout_ms = 10\n`,
-        // keyless is loopback-only
-        `${header}[decisions.providers.x]\nprotocol = "systemone"\nendpoint = "${TYPESAFE_ENDPOINT}"\nmodel = "m"\ncredential = "none"\ntimeout_ms = 10\n`,
-        // keyless is https-or-loopback only
-        `${header}[decisions.providers.x]\nprotocol = "systemone"\nendpoint = "http://example.com/v1/systemone"\nmodel = "m"\ncredential = "none"\ntimeout_ms = 10\n`,
-        // surfaces must name a known profile
-        `${header}[decisions.surfaces]\nevent_triage = "nonexistent"\n`,
-        // surface names are machine identifiers
-        `${header}[decisions.surfaces]\n"bad surface" = "local"\n`,
-        // profile names are machine identifiers
-        `${header}[decisions.providers."bad name"]\nprotocol = "systemone"\nendpoint = "${TYPESAFE_ENDPOINT}"\nmodel = "m"\ncredential = "typesafe"\ntimeout_ms = 10\n`,
-      ]) {
-        const instance = writeInstanceConfig(temp('gru-decisions-222-bad-'), body);
-        expect(() => loadConfig({ GRU_COMMAND_HOME: instance }, temp('gru-decisions-home-'))).toThrow();
-      }
-    });
-  });
-});
-
-describe('decision config review fixes', () => {
-  function writeInstanceConfig(instance: string, body: string): string {
-    mkdirSync(instance, { recursive: true });
-    writeFileSync(join(instance, 'config.toml'), body);
-    return instance;
-  }
-
-  it('binds an OpenRouter slot to its request path at config time', () => {
-    const instance = writeInstanceConfig(temp('gru-222-review-pathpin-'), [
-      '[decisions.providers.x]',
-      'protocol = "openrouter-decisions"',
-      'endpoint = "https://openrouter.ai/wrong/path"',
-      'model = "m"',
-      'credential = "openrouter"',
-      'timeout_ms = 10',
-    ].join('\n'));
-    expect(() => loadConfig({ GRU_COMMAND_HOME: instance }, temp('gru-decisions-home-'))).toThrow(/binds to the \/api\/alpha\/decisions path/);
-  });
-
-  it('restricts keyless endpoints to http/https on loopback — exotic schemes fail at config time', () => {
-    const instance = writeInstanceConfig(temp('gru-222-review-ftp-'), [
-      '[decisions.providers.x]',
-      'protocol = "systemone"',
-      'endpoint = "ftp://localhost/v1/systemone"',
-      'model = "m"',
-      'credential = "none"',
-      'timeout_ms = 10',
-    ].join('\n'));
-    expect(() => loadConfig({ GRU_COMMAND_HOME: instance }, temp('gru-decisions-home-'))).toThrow(/http: or https:/);
-  });
-
-  it('treats reserved object names as ordinary names: no prototype inheritance in profile maps', () => {
-    const hostile = cloneConfig(true);
-    const protoProfile = providerProfile({ protocol: 'systemone', endpoint: 'https://api.typesafe.ai/v1/systemone', model: 'injected', credential: 'typesafe' });
-    Object.defineProperty(hostile.providers, '__proto__', {
-      value: protoProfile,
-      enumerable: true,
-      configurable: true,
-      writable: true,
-    });
-    const merged = effectiveDecisionProviders(hostile);
-    expect(Object.prototype.hasOwnProperty.call(merged, '__proto__')).toBe(true);
-    expect(merged['__proto__']).toMatchObject({ model: 'injected' });
-    // A surface naming an inherited member is rejected loudly by the known
-    // surface allowlist (never silently accepted as a valid profile route).
-    const instance = writeInstanceConfig(temp('gru-222-review-proto-'), [
-      '[decisions.surfaces]',
-      'toString = "local"',
-    ].join('\n'));
-    expect(() => loadConfig({ GRU_COMMAND_HOME: instance }, temp('gru-decisions-home-'))).toThrow(/unknown decision surface `toString`/);
-  });
-
-  it('rejects a misspelled surface name in either form, naming the valid surfaces', () => {
-    for (const [name, body] of [
-      ['event_triag', '[decisions.surfaces.event_triag]\nmode = "shadow"\n'],
-      ['event_triag', '[decisions.surfaces]\nevent_triag = "local"\n'],
-      ['event-triage', '[decisions.surfaces.event-triage]\nmode = "shadow"\n'],
-      ['event-triage', '[decisions.surfaces]\n"event-triage" = "local"\n'],
-      ['Event_Triage', '[decisions.surfaces.Event_Triage]\nmode = "shadow"\n'],
-    ] as const) {
-      const instance = writeInstanceConfig(temp('gru-decisions-surface-typo-'), body);
-      expect(() => loadConfig({ GRU_COMMAND_HOME: instance }, temp('gru-decisions-home-'))).toThrow(
-        `unknown decision surface \`${name}\` in [decisions.surfaces] (valid surfaces: event_triage, supervision_guidance, escalation_triage, same_blocker, report_conclusion)`,
-      );
-    }
-  });
-
-  it("accepts the spec's explicit surfaces table form alongside the shorthand", () => {
-    const instance = temp('gru-222-surfaces-table-');
-    mkdirSync(instance, { recursive: true });
-    writeFileSync(join(instance, 'config.toml'), [
-      '[decisions.jev]',
-      'enabled = true',
-      '[decisions.surfaces.event_triage]',
-      'provider = "local"',
-    ].join('\n'));
-    const loaded = loadConfig({ GRU_COMMAND_HOME: instance }, temp('gru-decisions-home-'));
-    expect(loaded.decisions.surfaces).toEqual({ event_triage: { provider: 'local' } });
-    // Unknown keys inside the explicit form are rejected, and a missing
-    // provider key is a config error, not a silent default.
-    const bad = temp('gru-222-surfaces-table-bad-');
-    mkdirSync(bad, { recursive: true });
-    writeFileSync(join(bad, 'config.toml'), [
-      '[decisions.surfaces.event_triage]',
-      'profile = "local"',
-    ].join('\n'));
-    expect(() => loadConfig({ GRU_COMMAND_HOME: bad }, temp('gru-decisions-home-'))).toThrow();
-  });
-});
-
 describe('Jev removed (owner ruling 2026-12-19)', () => {
   it('a start closes the provider-degraded incidents an enabled Jev left open, and says so once', () => {
     const db = new LedgerDb(temp('gru-jev-closed-'));
@@ -798,10 +528,53 @@ describe('Jev removed (owner ruling 2026-12-19)', () => {
     }
   });
 
-  it('the service wires no outside provider: the supervisor decides with the deterministic service', () => {
+  it('the service wires no outside provider: the supervisor decides with the deterministic service at the fixed bands', () => {
     const main = readFileSync(join(import.meta.dirname, '..', 'src', 'main.ts'), 'utf8');
-    expect(main).toContain('decisions: new DeterministicDecisionService(config.decisions.thresholds)');
+    expect(main).toContain('decisions: new DeterministicDecisionService(DECISION_THRESHOLDS)');
     expect(main).toContain('closeJevIncidents(notifications)');
-    expect(main).not.toMatch(/\bDecisionRuntime\b|setDecisionService|readyForSurface|modeForSurface/u);
+    // A config that still has the old section is named once at boot, never refused.
+    expect(main).toContain('retiredSectionsNotice(config.retiredSections)');
+    expect(main).not.toMatch(/\bDecisionRuntime\b|setDecisionService|readyForSurface|modeForSurface|config\.decisions/u);
+  });
+
+  it('the bands are the defaults every install ran with, fixed in code and frozen', () => {
+    expect(DECISION_THRESHOLDS).toEqual({
+      read_only: { act: 0.6, confirm: 0.4, requireConfirmOnAct: false },
+      operational: { act: 0.75, confirm: 0.55, requireConfirmOnAct: false },
+      destructive: { act: 0.85, confirm: 0.7, requireConfirmOnAct: true },
+    });
+    expect(Object.isFrozen(DECISION_THRESHOLDS)).toBe(true);
+    for (const band of Object.values(DECISION_THRESHOLDS)) expect(Object.isFrozen(band)).toBe(true);
+  });
+
+  it('a destructive route always waits for a human, and no config can loosen it', () => {
+    // The old [decisions.thresholds.destructive] rule, written to turn it off:
+    // the file loads, and the service main.ts builds still asks a human.
+    const instance = temp('gru-decisions-destructive-');
+    writeFileSync(join(instance, 'config.toml'), [
+      '[decisions.thresholds.destructive]',
+      'act = 0.1',
+      'confirm = 0.05',
+      'require_confirm_on_act = false',
+      '',
+    ].join('\n'));
+    const config = loadConfig({ GRU_COMMAND_HOME: instance }, temp('gru-decisions-home-'));
+    expect(config.retiredSections).toEqual(['decisions']);
+    expect(retiredSectionsNotice(config.retiredSections)).toContain('[decisions]');
+    // At any confidence a destructive route either waits for a human or
+    // falls back to code's own answer: it never acts alone.
+    for (let step = 0; step <= 100; step += 1) {
+      const route = decisionRoute({ type: 'noul', noul: step / 100 }, 'destructive', DECISION_THRESHOLDS);
+      expect(route.path === 'fallback' || route.requiresConfirm, String(step / 100)).toBe(true);
+    }
+    expect(decisionRoute({ type: 'noul', noul: 1 }, 'destructive', DECISION_THRESHOLDS)).toMatchObject({ path: 'act', requiresConfirm: true });
+    expect(decisionRoute({ type: 'noul', noul: 0.84 }, 'destructive', DECISION_THRESHOLDS)).toMatchObject({ path: 'confirm', requiresConfirm: true });
+    expect(decisionRoute({ type: 'noul', noul: 0.69 }, 'destructive', DECISION_THRESHOLDS)).toMatchObject({ path: 'fallback', requiresConfirm: false });
+    // The operational class, by contrast, acts alone above its band.
+    expect(decisionRoute({ type: 'noul', noul: 1 }, 'operational', DECISION_THRESHOLDS)).toMatchObject({ path: 'act', requiresConfirm: false });
+    // A table that would let a destructive class act alone is refused outright.
+    const loosened = { ...DECISION_THRESHOLDS, destructive: { act: 0.85, confirm: 0.7, requireConfirmOnAct: false } };
+    expect(() => new DeterministicDecisionService(loosened)).toThrow(/destructive.*must be true/);
+    expect(() => validateThresholdConfig(loosened)).toThrow(/a destructive route always waits for a human/);
   });
 });

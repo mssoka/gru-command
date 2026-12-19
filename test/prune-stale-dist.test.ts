@@ -175,14 +175,15 @@ describe('prune-stale-dist', () => {
     // Jev, the outside decision provider, is gone (dist/decisions/{backtest,
     // cli,credentials,enforce,provider,runtime,shadow}.js and
     // dist/decisions/cases/*.js); its fixed off status is dist/decisions/status.js.
+    // Its config section went with it (dist/decisions/{config-template,profile}.js).
     expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.has('dist/dispatch/gitlab-delivered-pr.js')).toBe(true);
     // The primary-lane preservation predicate is live review-runtime code.
     expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.has('dist/worktrees/release-protection.js')).toBe(true);
     expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.has('dist/ledger/plans.js')).toBe(true);
     expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.has('dist/plans/server.js')).toBe(true);
-    expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.size).toBe(5369);
+    expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.size).toBe(5367);
     expect(createHash('sha256').update(`${[...PUBLIC_REVIEW_EXECUTABLE_PATHS].sort().join('\n')}\n`).digest('hex'))
-      .toBe('c1e6080c2e58257ef34f829dc5e6b4487f5ccf434e8a29f9b5566c7e2e4af26e');
+      .toBe('9ec1585c297f8f188067aa6ab13fb61486eb87ca693545a97621e5186b992eed');
     const root = fixtureRoot();
     touch(root, 'src/worktrees/handoff.ts'); touch(root, 'dist/worktrees/handoff.js');
     touch(root, 'src/worktrees/release-protection.ts'); touch(root, 'dist/worktrees/release-protection.js');

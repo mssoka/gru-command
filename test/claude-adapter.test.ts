@@ -3518,7 +3518,7 @@ describe('ClaudeCodeRuntime over the stubbed CLI double', () => {
       const { EventBus } = await import('../src/events/bus.js');
       const { NotificationCenter } = await import('../src/notifications/center.js');
       const { Supervisor } = await import('../src/supervision/supervisor.js');
-      const { DeterministicDecisionService } = await import('../src/decisions/service.js');
+      const { DECISION_THRESHOLDS, DeterministicDecisionService } = await import('../src/decisions/service.js');
       const fx = fixture();
       writeFileSync(configPathFor(fx.home), `workspace_root = "${fx.workspace}"\n[runtimes.roles]\nminion = "claude-code"\n`);
       const config = loadConfig({ GRU_COMMAND_HOME: fx.home }, '/home/tester');
@@ -3527,7 +3527,7 @@ describe('ClaudeCodeRuntime over the stubbed CLI double', () => {
       const ledger = new LedgerApi(db.handle, { bus });
       const notifications = new NotificationCenter({ ledger, bus });
       // The decision service as main.ts wires it: the supervisor awaits it before any stop.
-      const decisions = new DeterministicDecisionService(config.decisions.thresholds);
+      const decisions = new DeterministicDecisionService(DECISION_THRESHOLDS);
       const registry = new RuntimeRegistry({ config, store: fx.store,
         claude: { binary: DOUBLE, killGraceMs: 100, reviewSettingsFile: join(fx.home, 'absent-review-settings.json') } });
       const supervisor = new Supervisor({ config: { enabled: true, turnSilenceMs: 60_000, restartWindowMs: 600_000, maxRestarts: 3, restartBackoffMs: 1 },

@@ -87,10 +87,6 @@ export interface DecisionSurface {
   readonly surface?: string;
 }
 
-/** A `[decisions.surfaces]` mode config.toml may still spell; read and
- * unused now that Jev is removed. */
-export type SurfaceMode = 'off' | 'shadow' | 'enforce';
-
 export interface DecisionRequest<Q extends QuestionSet> {
   /** Filtered state only. Never pass credentials or whole transcripts. */
   readonly state: string;
