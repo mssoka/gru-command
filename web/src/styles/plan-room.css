@@ -964,6 +964,7 @@ body.plan-deck-open { overflow: hidden; }
   }
   .plan-switch[hidden] { display: none; }
   .plan-switch__btn {
+    position: relative;
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -978,6 +979,32 @@ body.plan-deck-open { overflow: hidden; }
     cursor: pointer;
   }
   .plan-switch__btn[aria-pressed='true'] { background: var(--card); color: var(--ink); border-color: var(--line); box-shadow: var(--shadow-btn-pressed); }
+  /* Her replies that landed while the Blueprint showed, as Gru's button counts his. */
+  .plan-switch__badge {
+    min-width: 20px;
+    height: 20px;
+    margin-left: 6px;
+    padding: 0 5px;
+    box-sizing: border-box;
+    border: var(--outline-thin);
+    border-radius: 999px;
+    background: var(--alert);
+    color: var(--on-state);
+    font-size: 11px;
+    font-weight: 800;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .plan-switch__badge[hidden] { display: none; }
+  .plan-switch__sr {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
   .plan-switch__btn:focus-visible { outline: 3px solid var(--ink); outline-offset: 2px; }
   .plan-room__panes { grid-template-columns: minmax(0, 1fr); }
   .plan-room__panes[data-view='doc'] > .plan-talk,

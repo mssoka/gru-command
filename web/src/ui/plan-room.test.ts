@@ -3585,6 +3585,39 @@ describe('the Blueprint as six chapters in the room (owner ruling 2026-12-19, lo
     }
   });
 
+  it('counts on a phone\'s Margo switch her replies that land while the Blueprint shows, as Gru\'s button does, until Margo is shown', async () => {
+    const phone = vi.spyOn(window, 'matchMedia').mockImplementation((query: string) => ({
+      matches: query === '(max-width: 1099px)', media: query, onchange: null,
+      addEventListener: () => undefined, removeEventListener: () => undefined, addListener: () => undefined, removeListener: () => undefined, dispatchEvent: () => false,
+    }) as MediaQueryList);
+    const h = harness();
+    agreedPlan(h, []);
+    await h.view.start();
+    const talk = h.$<HTMLButtonElement>('#plan-show-talk');
+    const badge = (): [string | undefined, boolean, string] => [talk.dataset['unread'], talk.querySelector<HTMLElement>('.plan-switch__badge')!.hidden, talk.textContent ?? ''];
+    // What she said before the plan was shown is not new.
+    expect(badge()).toEqual(['0', true, PLANNER_NAME]);
+    const reply = async (id: number, author: PlanMessageJson['author'] = 'planner'): Promise<void> => {
+      h.conversations.get(PLAN)!.push(msg(id, author, `Reply ${id}.`));
+      h.stream().onEvent({ type: 'plan' });
+      await h.settle();
+    };
+    await reply(10);
+    await reply(11, 'notice');
+    await reply(12);
+    expect(badge()).toEqual(['2', false, `${PLANNER_NAME}2, 2 new replies`]);
+    talk.click();
+    expect(badge()).toEqual(['0', true, PLANNER_NAME]);
+    // Shown on Margo, a reply is read where it lands.
+    await reply(13);
+    expect(badge()[0]).toBe('0');
+    // Two panes side by side: every reply is in view.
+    h.$<HTMLButtonElement>('#plan-show-doc').click();
+    phone.mockImplementation((query: string) => ({ matches: false, media: query } as MediaQueryList));
+    await reply(14);
+    expect(badge()[0]).toBe('0');
+  });
+
   it('shows a phone one pane at a time by its Margo | Blueprint switch: the Blueprint, or Margo while there is none', async () => {
     const h = harness();
     agreedPlan(h, []);

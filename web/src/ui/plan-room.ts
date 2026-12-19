@@ -69,6 +69,10 @@ const CREATION_READ_MS = 1_000;
 /** Distance from the log's bottom that still counts as "near the bottom". */
 const STICK_THRESHOLD_PX = 40;
 
+/** Where the room shows one pane at a time, by its Margo | Blueprint
+ * switch (web/src/styles/plan-room.css). */
+const PHONE_QUERY = '(max-width: 1099px)';
+
 /**
  * What draws the Blueprint's two mounts (web/src/ui/plan-blueprint.ts). Left
  * out, the sections are the revision as Markdown and "How it works" stays
@@ -357,6 +361,13 @@ export class PlanRoomView {
   private stickToBottom = true;
   /** Watches the log's box; null where the browser has no ResizeObserver. */
   private readonly logResize: ResizeObserver | null;
+  /** Her replies that landed while a phone showed the Blueprint, counted on
+   * the Margo switch as Gru's button counts his. */
+  private unread = 0;
+  private readonly talkBadge: HTMLElement;
+  private readonly talkUnreadWords: HTMLElement;
+  /** The shown plan's conversation is on screen: a reply after this is new. */
+  private logDrawn = false;
   private lastLogScrollTop = 0;
   private readonly logEmpty: HTMLElement;
   /** Her live words: outside the log, so they are not read out word by
@@ -897,6 +908,10 @@ export class PlanRoomView {
     this.viewSwitch.setAttribute('role', 'group');
     this.viewSwitch.setAttribute('aria-label', 'Show');
     this.viewSwitch.hidden = true;
+    this.talkBadge = el('span', 'plan-switch__badge');
+    this.talkBadge.setAttribute('aria-hidden', 'true');
+    this.talkBadge.hidden = true;
+    this.talkUnreadWords = el('span', 'plan-switch__sr');
     for (const [view, words] of [['talk', PLANNER_NAME], ['doc', 'Blueprint']] as const) {
       const button = el('button', 'plan-switch__btn', words);
       button.type = 'button';
@@ -904,8 +919,16 @@ export class PlanRoomView {
       button.dataset['view'] = view;
       button.setAttribute('aria-pressed', String(view === 'doc'));
       button.addEventListener('click', () => this.showPane(view));
+      if (view === 'talk') {
+        button.dataset['unread'] = '0';
+        button.append(this.talkBadge, this.talkUnreadWords);
+      }
       this.viewSwitch.append(button);
     }
+    // Two panes side by side: every reply is in view.
+    window.matchMedia(PHONE_QUERY).addEventListener('change', (event) => {
+      if (!event.matches) this.setUnread(0);
+    }, { signal: this.outside.signal });
 
     // ── The deck's layer: over the page, the deck inside. While it is up
     // the page behind takes no focus, and Escape puts the deck away.
@@ -1033,6 +1056,8 @@ export class PlanRoomView {
     this.readCursor = 0;
     this.messageNodes.clear();
     this.timeline.reset();
+    this.logDrawn = false;
+    this.setUnread(0);
     this.stickToBottom = true;
     this.lastLogScrollTop = 0;
     this.scroller.scrollTop = 0;
@@ -1966,9 +1991,11 @@ export class PlanRoomView {
 
   private renderMessages(): void {
     const questions = new Map((this.view?.questions ?? []).map((question) => [question.key, question]));
+    let replies = 0;
     const nodes = this.messages.map((message) => {
       let entry = this.messageNodes.get(message.id);
       if (entry === undefined) {
+        if (message.author === 'planner') replies += 1;
         const bubble = this.messageNode(message, questions.get(message.questionKey ?? ''));
         entry = el('div', 'plan-talk__entry');
         entry.append(bubble);
@@ -1999,6 +2026,19 @@ export class PlanRoomView {
     }
     if (this.stickToBottom) this.scrollToEnd();
     else this.showJump();
+    // A reply that lands while a phone shows the Blueprint is counted on the
+    // Margo switch; what she said before the plan was shown is not new.
+    if (replies > 0 && this.logDrawn && this.panes.dataset['view'] === 'doc' && window.matchMedia(PHONE_QUERY).matches) this.setUnread(this.unread + replies);
+    if (this.view !== null) this.logDrawn = true;
+  }
+
+  private setUnread(count: number): void {
+    this.unread = count;
+    const talk = this.talkBadge.parentElement;
+    if (talk !== null) talk.dataset['unread'] = String(count);
+    this.talkBadge.hidden = count === 0;
+    this.talkBadge.textContent = count === 0 ? '' : String(count);
+    this.talkUnreadWords.textContent = count === 0 ? '' : `, ${count === 1 ? 'a new reply' : `${count} new replies`}`;
   }
 
   private messageNode(message: PlanMessageJson, question: PlanQuestionJson | undefined): HTMLElement {
@@ -2441,8 +2481,12 @@ export class PlanRoomView {
     for (const button of this.viewSwitch.querySelectorAll<HTMLElement>('[data-view]')) {
       button.setAttribute('aria-pressed', String(button.dataset['view'] === pane));
     }
-    // Her log, laid out again: at its end for a reader who was there.
-    if (pane === 'talk') this.onLogResize();
+    // Her log, laid out again: at its end for a reader who was there, and
+    // her replies are in view.
+    if (pane === 'talk') {
+      this.onLogResize();
+      this.setUnread(0);
+    }
   }
 
   /** A requirement named in Margo's words: Requirements, at it. */

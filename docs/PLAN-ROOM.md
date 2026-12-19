@@ -154,7 +154,10 @@ Blueprint (one text) and What changed? are not paged.
   her log is at its end (a reply that landed while the Blueprint showed is
   in view) unless the owner had scrolled up, who keeps their place with
   **↓ Latest**; the same holds when the log's box changes size (the
-  keyboard comes up, the window is resized). Under the
+  keyboard comes up, the window is resized). Her replies that land while
+  the Blueprint shows are counted on the Margo switch, as Gru's button
+  counts his ("Margo, 2 new replies" to a screen reader), until Margo is
+  shown or the window is wide enough for both panes. Under the
   header a slim coral line "Waiting on you · N" with **Answer the deck**
   (none when nothing waits), six coins with "3 of 6 · Requirements" under
   them, and a big Next with Back beside it.
