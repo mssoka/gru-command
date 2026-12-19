@@ -336,8 +336,11 @@ function checkAdmissionFences(deps: DirectiveProgressDeps, identity: DirectiveTu
     .filter((blocker) => !blocker.startsWith('in-flight admission(s):'));
   const own = new Set([`directive ${identity.requestId}`, `directive recovery ${identity.requestId}`, `rebrief ${identity.requestId}`, ...(deps.ownAdmissionKinds ?? [])]);
   const reservations = deps.ledger.listJobAdmissions(identity.jobId).filter((kind) => !own.has(kind));
+  // The turn's own children (its tool-time checks) and the children a turn
+  // that ends waits for are exempt; the ledger applies the same rule.
+  const exempt = new Set([...(awaitedChildren ?? []), ...(exemptOwnRuns ? deps.ledger.directiveOwnChildren(identity.requestId) : [])]);
   const supervised = [...deps.pendingProducerBlockers(identity.jobId, handle !== undefined && ownNativeProducer !== undefined ? { handle, producer: ownNativeProducer } : undefined,
-    awaitedChildren === undefined ? undefined : new Set(awaitedChildren)), ...cleanupOwnershipBlockers(deps.ledger, identity.jobId)];
+    exempt.size > 0 ? exempt : undefined), ...cleanupOwnershipBlockers(deps.ledger, identity.jobId)];
   if (durable.length + reservations.length + supervised.length > 0) throw new DirectiveCheckpointError(`directive producer fences: ${[...durable, ...reservations, ...supervised].join('; ')}`);
 }
 

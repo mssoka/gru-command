@@ -1019,6 +1019,15 @@ gets the minion set. Its final report is collected on both.
   pull request (the job moved to `in-review`, or for a directive a
   `job.pr` record after its admission) is the delivery, as before; so is
   a current inspection directive (its delivery discharges a named debt).
+- **A directive turn's own children.** A directive turn's checks before
+  each tool call and at its end fence the lane against every other
+  producer. The child workers its own minion commissioned during it
+  (queued after its native admission, `directiveOwnChildren`) are not
+  others: they work in lanes of their own and never write the turn's
+  lane, so, like the turn's own verification runs, they do not fence its
+  own calls. Without this a turn that started a child failed at its next
+  check. A child that ran before the request was admitted still fences
+  it.
 - **A directive that waits.** A fix, wake or re-brief request whose turn
   ends as a wait passes every check its delivery would (the exact native
   completion, the producer's cessation, the authority and admission

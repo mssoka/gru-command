@@ -6266,6 +6266,21 @@ export class LedgerApi {
     return { wait: true, children };
   }
 
+  /** Issue #161 later turns: the child workers this admitted request's
+   * own minion commissioned during it (queued after its native admission).
+   * They are the turn's own producers, like its own verification runs, and
+   * never write its lane: a child works in a lane of its own. */
+  directiveOwnChildren(requestId: string): readonly string[] {
+    const row = this.getDirective(requestId);
+    if (row === null) throw new RecordNotFound(`directive request "${requestId}" not found`);
+    if (row.nativeBinding === null || row.admissionSeq === null) return [];
+    const children = this.listChildWorkers({ parentAgentId: row.nativeBinding.agentId });
+    if (children.length === 0) return [];
+    const seqs = this.childLifecycleSeqs(row.jobId);
+    const admitted = row.admissionSeq;
+    return children.filter((child) => (seqs.get(child.id)?.queued ?? 0) > admitted).map((child) => child.id);
+  }
+
   /** Issue #161 later turns: what this admitted directive turn, which has
    * ended, does about its minion's child workers. Only a fix, wake or
    * re-brief request with its exact native admission waits (a re-brief's
@@ -11256,12 +11271,14 @@ export class LedgerApi {
       }
     }
     const ownRuns = exemptOwnRuns ? this.ownVerificationRuns(row, laneId) : undefined;
-    // #161 later turns: a turn that ends as a wait for its minion's child
-    // workers records no delivery, so those children (their sessions and
-    // records) do not fence it; every other producer still does.
+    // #161 later turns: the child workers the turn's own minion commissioned
+    // during it are its own producers at its tool-time checks (they never
+    // write its lane), and a turn that ends as a wait for its children
+    // records no delivery, so those children (their sessions and records)
+    // do not fence it either. Every other producer still does.
     const decision = childWait ? this.directiveTurnChildWait(requestId) : null;
-    const awaited = decision?.wait === true ? new Set(decision.children) : undefined;
-    return this.directiveRetirementBlockers(row, laneId, ownSpawningAgentId, ownProducerStartSeq, ownNativeProducer, ownRuns, awaited);
+    const exempt = new Set([...(decision?.wait === true ? decision.children : []), ...(exemptOwnRuns ? this.directiveOwnChildren(requestId) : [])]);
+    return this.directiveRetirementBlockers(row, laneId, ownSpawningAgentId, ownProducerStartSeq, ownNativeProducer, ownRuns, exempt.size > 0 ? exempt : undefined);
   }
 
   /** The request's post-admission verification runs: each one's

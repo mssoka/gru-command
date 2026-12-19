@@ -5138,6 +5138,26 @@ describe('#542 a pi directive turn and its own verification run', () => {
     expect(f.ledger.getDirective(f.intent.requestId)).toMatchObject({ state: 'settled', failReason: null });
   });
 
+  it('pi\'s tool-time check passes the child workers the turn\'s own minion commissioned during it, and the turn then waits for them; a child queued before the admission still fences (#161 later turns)', async () => {
+    const f = await fixture(); registerLane(f);
+    f.ledger.childWakeEpoch();
+    let toolTime = 'not asked';
+    throughDirective(f, (directive) => ({ ...directive, onAdmitted: (binding) => {
+      directive.onAdmitted(binding);
+      // What request_child_worker writes, then pi's check before the next tool call.
+      f.ledger.admitChildWorker({ id: 'child-own', parentAgentId: FIXTURE_MINION, jobId: f.intent.jobId, purpose: 'read the lane', authority: 'read-only', task: 'Read src/.', idempotencyKey: 'own' });
+      try { directive.beforeAdmission(); toolTime = 'allowed'; } catch (error) { toolTime = String(error); }
+    } }));
+    await executeAcceptedDirective(f.deps, f.intent.requestId);
+    expect(toolTime).toBe('allowed');
+    expect(f.ledger.getDirective(f.intent.requestId)).toMatchObject({ state: 'settled', deliverySeq: null, failReason: null });
+    expect(f.ledger.directiveOwnChildren(f.intent.requestId)).toEqual(['child-own']);
+    // A child that runs before a request is admitted is no own producer of it.
+    const later = f.ledger.beginDirectiveIntent({ jobId: f.intent.jobId, requestId: 'later-request', directive: 'another correction', holder: 'gru' }).record;
+    expect(f.ledger.directiveOwnChildren(later.requestId)).toEqual([]);
+    expect(f.ledger.directiveProgressBlockers(later.requestId, f.lane.id, undefined, undefined, undefined, true).join('; ')).toContain('non-terminal child worker(s): child-own');
+  });
+
   it('pi\'s admission-time check refuses an unsettled run that is in place before the admission', async () => {
     const f = await fixture(); registerLane(f);
     // Since #541 a `registry` row only fences while its pid or group exists, so
