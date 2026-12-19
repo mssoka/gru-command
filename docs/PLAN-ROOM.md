@@ -2153,7 +2153,10 @@ board and the inline board in FOR YOU share `web/src/ui/plan-board.ts`:
 - Below the options the board names what the approval will release
   (`Releases for the build: Shared list and Barcode scanning. Build in
   pantry-pal.`), or says it records the choice only when `releases` is empty
-  or already handed over (the Approve button then reads **Approve choice**).
+  or already handed over and started (the Approve button then reads
+  **Approve choice**). A released heist handed over before the choice that
+  has not started goes again carrying it, and the board says so (`Shared
+  list goes again, carrying your choice`).
   A plan with no repository cannot name one on the board: the board says to
   name it on the build plan's waves view first. An answered board, an older
   Blueprint revision or an archived plan shows the board read-only (chosen
@@ -2171,7 +2174,13 @@ board and the inline board in FOR YOU share `web/src/ui/plan-board.ts`:
 - **Approve choice and build** posts `POST /api/plans/:id/build/approve` with
   the usual `{surface, revision, sha256, selected, blueprintFile, ...}` plus
   `decision: {key, optionId, note?, cardRevision}`. `selected` carries every
-  released heist that has a tick (and only the board's released ticks);
+  released heist that has a tick (and only the board's released ticks). The
+  page reads the build as it stands before the choice, so the approval
+  ticks the rest itself: every released heist the choice changes that was
+  handed over and has not started, with what has to go with it (a heist
+  whose queued work waits on it moves onto its new entry). A released heist
+  that already started keeps its work; a change to it is a follow-up the
+  owner ticks on the waves;
   `blueprintFile` follows the waves default (include the copy when it is not
   current). The button is disabled with the route's words while Margo works,
   the view is stale, the Blueprint is not agreed, a note waits, a released
@@ -2185,7 +2194,8 @@ board and the inline board in FOR YOU share `web/src/ui/plan-board.ts`:
   `boardDecision: {key, optionId, note, says}`, and the notice/FEED words
   post; any refusal rolls all of it back. A stale `cardRevision` answers
   `409 question_changed`; an unknown release answers `409
-  plan_board_releases`; a missing released tick answers `409 build_selection`
+  plan_board_releases`; a missing tick on a released heist that has not
+  started and was never handed over answers `409 build_selection`
   ("tick it too, so the choice and its heists go together"); a stale
   Blueprint sha, a newer approval or a rival concurrent approval change
   nothing (`build_changed`, `build_overtaken`). `approvalIdOf` hashes the
