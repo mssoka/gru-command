@@ -35,6 +35,7 @@ import { ComposerBehaviorError, coarsePointerQuery, wireComposerBehavior } from 
 import {
   LAST_PLAN_KEY,
   PlanRoomView,
+  STUCK_READ_MS,
   allMergedOffer,
   archiveEffects,
   archiveWords,
@@ -147,7 +148,7 @@ interface OpenStream {
   readonly fail: (error: unknown) => void;
 }
 
-function harness(options: { path?: string | null; mountDeck?: PlanDeckMount; stored?: string; reconnectDelaysMs?: readonly number[]; blueprintParts?: PlanBlueprintParts; cardAsked?: string | null; deckAsked?: boolean } = {}) {
+function harness(options: { path?: string | null; mountDeck?: PlanDeckMount; stored?: string; reconnectDelaysMs?: readonly number[]; stuckReadMs?: number; blueprintParts?: PlanBlueprintParts; cardAsked?: string | null; deckAsked?: boolean } = {}) {
   const views = new Map<string, PlanViewJson>([
     [PLAN, {
       plan: { ...summary(PLAN, 'Pantry Pal'), blueprintRevision: 3 },
@@ -190,12 +191,12 @@ function harness(options: { path?: string | null; mountDeck?: PlanDeckMount; sto
       conversations.set(id, []);
       return views.get(id)!.plan;
     }),
-    view: vi.fn(async (planId: string) => {
+    view: vi.fn(async (planId: string, _cancel?: AbortSignal) => {
       const view = views.get(planId);
       if (view === undefined) throw new PlanClientError('plan_not_found', 'no such plan', 404);
       return view;
     }),
-    messages: vi.fn(async (planId: string, after?: number): Promise<PlanConversationJson> => ({
+    messages: vi.fn(async (planId: string, after?: number, _cancel?: AbortSignal): Promise<PlanConversationJson> => ({
       messages: (conversations.get(planId) ?? []).filter((message) => message.id > (after ?? 0)),
       turn: { state: turnState, partial: '' },
       owed,
@@ -347,6 +348,7 @@ function harness(options: { path?: string | null; mountDeck?: PlanDeckMount; sto
     mountDeck: options.mountDeck ?? deckDouble().mount,
     onUnauthorized,
     reconnectDelaysMs: options.reconnectDelaysMs ?? [0],
+    ...(options.stuckReadMs === undefined ? {} : { stuckReadMs: options.stuckReadMs }),
     ...(options.blueprintParts === undefined ? {} : { blueprintParts: options.blueprintParts }),
     ...(options.cardAsked === undefined ? {} : { cardAsked: options.cardAsked }),
     ...(options.deckAsked === undefined ? {} : { deckAsked: options.deckAsked }),
@@ -610,7 +612,7 @@ describe('the Plan room page', () => {
     h.stream().onEvent({ type: 'turn', state: 'idle', partial: '' });
     expect(live.hidden).toBe(false);
     await h.settle();
-    expect(h.client.messages).toHaveBeenCalledWith(PLAN, 3);
+    expect(h.client.messages).toHaveBeenCalledWith(PLAN, 3, expect.any(AbortSignal));
     expect(live.hidden).toBe(true);
     expect([...h.root.querySelectorAll('#plan-log .plan-msg--planner:not(#plan-live)')].at(-1)?.textContent).toBe('Here is my answer.');
     expect(h.text('#plan-turn')).toBe('ready');
@@ -622,7 +624,7 @@ describe('the Plan room page', () => {
     h.client.view.mockClear();
     h.stream().onEvent({ type: 'plan' });
     await h.settle();
-    expect(h.client.view).toHaveBeenCalledWith(PLAN);
+    expect(h.client.view).toHaveBeenCalledWith(PLAN, expect.any(AbortSignal));
     h.stream().onEvent({ type: 'turn', state: 'queued', partial: '' });
     expect(h.text('#plan-live')).toBe(`${PLANNER_NAME} answers as soon as she is free.`);
     expect(h.text('#plan-turn')).toBe('waiting her turn');
@@ -909,7 +911,7 @@ describe('the Plan room page', () => {
     expect(h.streams).toHaveLength(2);
     h.stream().onEvent({ type: 'turn', state: 'idle', partial: '' });
     await h.settle();
-    expect(h.client.messages).toHaveBeenCalledWith(PLAN, 3);
+    expect(h.client.messages).toHaveBeenCalledWith(PLAN, 3, expect.any(AbortSignal));
     // Dropped twice in a row: the page says it is reconnecting.
     h.stream().fail(new PlanClientError('plan_unreachable', 'lost'));
     await h.settle();
@@ -948,7 +950,7 @@ describe('the conversation stays whole while the page and her turn race', () => 
     h.client.messages.mockClear();
     h.stream().onEvent({ type: 'turn', state: 'thinking', partial: '' });
     await h.settle();
-    expect(h.client.messages).toHaveBeenCalledWith(PLAN, 3);
+    expect(h.client.messages).toHaveBeenCalledWith(PLAN, 3, expect.any(AbortSignal));
     expect(h.said().slice(3)).toEqual([REPLY, 'And one more thing']);
   });
 
@@ -1314,6 +1316,175 @@ describe('a read that fails and a draw that fails are told apart', () => {
   });
 });
 
+describe('a read stuck past a few seconds is overtaken by the next one', () => {
+  const REPLY = 'Here is my answer.';
+  const flush = async (): Promise<void> => {
+    for (let i = 0; i < 6; i += 1) await vi.advanceTimersByTimeAsync(0);
+  };
+  /** A plan read that hangs until it is let go, as a held GC request does. */
+  const hangs = (h: ReturnType<typeof harness>): { signal: () => AbortSignal | undefined } => {
+    let seen: AbortSignal | undefined;
+    h.client.view.mockImplementationOnce((_planId: string, cancel?: AbortSignal) => {
+      seen = cancel;
+      return new Promise<PlanViewJson>((_resolve, reject) => {
+        cancel?.addEventListener('abort', () => reject(new PlanClientError('read_cancelled', 'let go')), { once: true });
+      });
+    });
+    return { signal: () => seen };
+  };
+  const open = async () => {
+    vi.useFakeTimers();
+    const h = harness({ reconnectDelaysMs: [1_000, 2_000, 5_000], stuckReadMs: STUCK_READ_MS });
+    await h.view.start();
+    await flush();
+    return h;
+  };
+
+  it('starts the read asked for after the limit at once, lets the stuck one go without a notice, and lets only one go for many asks', async () => {
+    const h = await open();
+    const stuck = hangs(h);
+    h.stream().onEvent({ type: 'plan' });
+    await flush();
+    await vi.advanceTimersByTimeAsync(STUCK_READ_MS);
+    // Her reply is recorded; three plan events ask for reads after the limit.
+    h.conversations.get(PLAN)!.push(msg(4, 'planner', REPLY));
+    const views = h.client.view.mock.calls.length;
+    h.stream().onEvent({ type: 'plan' });
+    h.stream().onEvent({ type: 'plan' });
+    h.stream().onEvent({ type: 'plan' });
+    await flush();
+    expect(h.said().at(-1)).toBe(REPLY);
+    expect(stuck.signal()?.aborted).toBe(true);
+    // One read took its place, not one per ask.
+    expect(h.client.view.mock.calls.length).toBe(views + 1);
+    // Being let go is not a failure: no notice, and nothing is read again for it.
+    expect(h.$('.plan-room__notice').hidden).toBe(true);
+    const after = h.client.view.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(h.client.view.mock.calls.length).toBe(after);
+    h.view.stop();
+  });
+
+  it('paints a read asked for while one hangs within the limit plus a tick, not after the 30 s timeout', async () => {
+    const h = await open();
+    hangs(h);
+    h.stream().onEvent({ type: 'plan' });
+    await flush();
+    h.conversations.get(PLAN)!.push(msg(4, 'planner', REPLY));
+    h.stream().onEvent({ type: 'plan' });
+    await vi.advanceTimersByTimeAsync(STUCK_READ_MS - 1);
+    expect(h.said().at(-1)).not.toBe(REPLY);
+    await vi.advanceTimersByTimeAsync(1);
+    await flush();
+    expect(h.said().at(-1)).toBe(REPLY);
+    expect(h.$('.plan-room__notice').hidden).toBe(true);
+    h.view.stop();
+  });
+
+  it('never paints the stuck read\'s late answer over the newer one, and shows each message once', async () => {
+    const h = await open();
+    // A stand-in that ignores the abort and answers late, with an older plan.
+    const late = gate<PlanViewJson>();
+    h.client.view.mockImplementationOnce(() => late.promise);
+    h.conversations.get(PLAN)!.push(msg(4, 'planner', REPLY));
+    h.stream().onEvent({ type: 'plan' });
+    await flush();
+    await vi.advanceTimersByTimeAsync(STUCK_READ_MS);
+    h.conversations.get(PLAN)!.push(msg(5, 'owner', 'Thanks'));
+    const view = h.views.get(PLAN)!;
+    h.views.set(PLAN, { ...view, plan: { ...view.plan, name: 'Pantry Pal 2' } });
+    h.stream().onEvent({ type: 'plan' });
+    await flush();
+    // The newer read asked for what came after the last message read: the
+    // stuck read never moved the cursor.
+    expect(h.client.messages.mock.calls.at(-1)?.[1]).toBe(3);
+    expect(h.text('#plan-scope')).toContain('Pantry Pal 2');
+    late.open(view);
+    await flush();
+    expect(h.text('#plan-scope')).toContain('Pantry Pal 2');
+    expect(h.said().slice(3)).toEqual([REPLY, 'Thanks']);
+    h.view.stop();
+  });
+
+  /** Every plan read answers after `ms`, or is let go; `letGo` has when each was. */
+  const slowLink = (h: ReturnType<typeof harness>, ms: number): { readonly answered: () => number; readonly letGo: number[] } => {
+    let answered = 0;
+    const letGo: number[] = [];
+    h.client.view.mockImplementation((planId: string, cancel?: AbortSignal) => new Promise<PlanViewJson>((resolve, reject) => {
+      const answer = setTimeout(() => {
+        answered += 1;
+        resolve(h.views.get(planId)!);
+      }, ms);
+      cancel?.addEventListener('abort', () => {
+        clearTimeout(answer);
+        letGo.push(Date.now());
+        reject(new PlanClientError('read_cancelled', 'let go'));
+      }, { once: true });
+    }));
+    return { answered: () => answered, letGo };
+  };
+  /** A read asked for every 2 s, as her turn's plan events come, until `untilMs` from now. */
+  const askEvery2s = async (h: ReturnType<typeof harness>, untilMs: number): Promise<void> => {
+    for (let at = 2_000; at <= untilMs; at += 2_000) {
+      await vi.advanceTimersByTimeAsync(2_000);
+      h.stream().onEvent({ type: 'plan' });
+    }
+  };
+
+  it('still paints on a link where every read takes 6 s while reads are asked for every 2 s', async () => {
+    const h = await open();
+    const link = slowLink(h, 6_000);
+    const start = Date.now();
+    h.conversations.get(PLAN)!.push(msg(4, 'planner', REPLY));
+    h.stream().onEvent({ type: 'plan' });
+    // Let go at 4 s; the next one may run 8 s, and answers at 10 s.
+    await askEvery2s(h, 10_000);
+    await flush();
+    expect(h.said().at(-1)).toBe(REPLY);
+    expect(link.letGo.map((at) => at - start)).toEqual([4_000]);
+    // A read that answered sets the limit back to 4 s; through 40 s the page keeps painting.
+    await askEvery2s(h, 30_000);
+    expect(link.answered()).toBeGreaterThanOrEqual(3);
+    h.view.stop();
+  });
+
+  it('doubles the limit after each read let go in a row, 4, 8 then 16 s, then lets the read run to its answer and starts again at 4 s', async () => {
+    const h = await open();
+    const link = slowLink(h, 20_000);
+    const start = Date.now();
+    h.stream().onEvent({ type: 'plan' });
+    await askEvery2s(h, 52_000);
+    await flush();
+    // Let go at 4, 4+8 and 12+16 s; the fourth, started at 28 s, answers at 48 s; the next is let go 4 s after it began.
+    expect(link.letGo.map((at) => at - start)).toEqual([4_000, 12_000, 28_000, 52_000]);
+    expect(link.answered()).toBe(1);
+    h.view.stop();
+  });
+
+  it('never overtakes a read that ends inside the limit: the one asked for meanwhile runs after it', async () => {
+    const h = await open();
+    const slow = gate<PlanViewJson>();
+    let seen: AbortSignal | undefined;
+    h.client.view.mockImplementationOnce((_planId: string, cancel?: AbortSignal) => {
+      seen = cancel;
+      return slow.promise;
+    });
+    const views = h.client.view.mock.calls.length;
+    h.stream().onEvent({ type: 'plan' });
+    await flush();
+    h.stream().onEvent({ type: 'plan' });
+    await vi.advanceTimersByTimeAsync(STUCK_READ_MS - 1);
+    expect(h.client.view.mock.calls.length).toBe(views + 1);
+    slow.open(h.views.get(PLAN)!);
+    await flush();
+    expect(seen?.aborted ?? false).toBe(false);
+    expect(h.client.view.mock.calls.length).toBe(views + 2);
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(h.client.view.mock.calls.length).toBe(views + 2);
+    h.view.stop();
+  });
+});
+
 describe('the page follows the plan shown, and only it', () => {
   it('follows Back and Forward between plans', async () => {
     const h = harness();
@@ -1623,7 +1794,7 @@ describe('the page follows the plan shown, and only it', () => {
     h.client.messages.mockClear();
     h.stream().onEvent({ type: 'turn', state: 'idle', partial: '' });
     await h.settle();
-    expect(h.client.messages).toHaveBeenCalledWith(PLAN, 3);
+    expect(h.client.messages).toHaveBeenCalledWith(PLAN, 3, expect.any(AbortSignal));
     expect(h.said().at(-1)).toBe('Done while you slept.');
     win.dispatchEvent(new Event('online'));
     expect(h.streams).toHaveLength(3);

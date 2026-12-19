@@ -183,6 +183,32 @@ describe('PlanClient routes', () => {
     expect(await lost.client.list().catch((caught: unknown) => caught)).toMatchObject({ code: 'plan_unreachable', status: null });
   });
 
+  it('lets a read go when the page aborts it (read_cancelled, not GC\'s failure), and still times it out when a signal is passed', async () => {
+    // Hangs until its signal aborts, as a held GC request does.
+    const hanging = (async (_input: RequestInfo | URL, init?: RequestInit) => new Promise<Response>((_resolve, reject) => {
+      const signal = init?.signal;
+      const stop = (): void => reject(new DOMException('The operation was aborted.', 'AbortError'));
+      if (signal?.aborted === true) stop();
+      else signal?.addEventListener('abort', stop, { once: true });
+    })) as typeof fetch;
+    const reads = new PlanClient({ token: 'tok', host: 'gc.local:7777', fetch: hanging, timeoutMs: 1_000 });
+    const cancel = new AbortController();
+    const view = reads.view(plan.id, cancel.signal).catch((caught: unknown) => caught);
+    cancel.abort();
+    expect(await view).toMatchObject({ code: 'read_cancelled', status: null });
+    // Every read a refresh makes takes the signal.
+    const gone = AbortSignal.abort();
+    const others = await Promise.all([
+      reads.list(gone).catch((caught: unknown) => caught),
+      reads.messages(plan.id, 3, gone).catch((caught: unknown) => caught),
+      reads.build(plan.id, gone).catch((caught: unknown) => caught),
+    ]);
+    expect(others.map((caught) => (caught as PlanClientError).code)).toEqual(['read_cancelled', 'read_cancelled', 'read_cancelled']);
+    // The request's own timeout still applies with a signal that never aborts.
+    const timed = new PlanClient({ token: 'tok', host: 'gc.local:7777', fetch: hanging, timeoutMs: 20 });
+    expect(await timed.view(plan.id, new AbortController().signal).catch((caught: unknown) => caught)).toMatchObject({ code: 'plan_unreachable' });
+  });
+
   it('reads the managed repositories from the board overview, skipping rows without a name', async () => {
     const { client: c, calls } = client(() => ok({ repoOverview: { rows: [{ key: 'shop', displayName: 'Shop app' }, { key: 'api' }, { displayName: 'no key' }] } }));
     expect(await c.repositories()).toEqual([

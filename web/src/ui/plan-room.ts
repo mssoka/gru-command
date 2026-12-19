@@ -127,6 +127,10 @@ export interface PlanRoomOptions {
   readonly onUnauthorized: (detail: string) => void;
   /** Waits before each stream reconnect; the last repeats. */
   readonly reconnectDelaysMs?: readonly number[];
+  /** How long a read may run before the next one asked for overtakes it
+   * (it doubles after each read let go in a row); `STUCK_READ_MS` unless a
+   * test says. */
+  readonly stuckReadMs?: number;
   /** What draws the Blueprint; `BLUEPRINT_PARTS` unless a test says. */
   readonly blueprintParts?: PlanBlueprintParts;
   /** The address asked for the deck (`?deck=1`, the board's "Open the
@@ -139,6 +143,17 @@ export interface PlanRoomOptions {
 }
 
 const RECONNECT_DELAYS_MS: readonly number[] = [1_000, 2_000, 5_000, 10_000, 15_000];
+
+/** A read of the shown plan still out after this long, with another one
+ * asked for, is let go and the next one starts: one request that hangs
+ * (each may take 30 s before it times out) never holds her reply back. */
+export const STUCK_READ_MS = 4_000;
+
+/** Reads let go in a row before the next is let run to its answer. Each
+ * one let go doubles the next one's limit (4, 8, 16 s): on a link where
+ * every read is slow, reads asked for every few seconds would otherwise
+ * each be let go, and nothing would paint until the asks stopped. */
+const STUCK_READS_IN_A_ROW = 3;
 
 interface LiveTurn {
   /** What she has said since her last tool call. */
@@ -157,6 +172,21 @@ function failureWords(error: unknown): string {
     return error.message;
   }
   return error instanceof Error ? error.message : String(error);
+}
+
+/** `work`, or a rejection as soon as `signal` aborts: an overtaken read is
+ * let go though a request it made has not settled (a stand-in, or a
+ * browser, may not end it on the abort). */
+function untilAborted<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const abandon = (): void => reject(signal.reason);
+    if (signal.aborted) abandon();
+    else signal.addEventListener('abort', abandon, { once: true });
+    work.then(
+      (value) => { signal.removeEventListener('abort', abandon); resolve(value); },
+      (error: unknown) => { signal.removeEventListener('abort', abandon); reject(error); },
+    );
+  });
 }
 
 /** A draw's error in its own words, as a sentence after a space; empty when it has none. */
@@ -295,6 +325,7 @@ export class PlanRoomView {
   private readonly mountDeck: PlanDeckMount;
   private readonly onUnauthorized: (detail: string) => void;
   private readonly reconnectDelays: readonly number[];
+  private readonly stuckReadMs: number;
 
   // Top bar
   private readonly pickerSelect: HTMLSelectElement;
@@ -491,6 +522,12 @@ export class PlanRoomView {
   private paintedRead = 0;
   private refreshing: Promise<void> | null = null;
   private refreshAgain = false;
+  /** The running read: let go once it has run `stuckReadMs` while another
+   * read is asked for (`stuck` says it has). */
+  private runningRead: { readonly abort: AbortController; stuck: boolean } | null = null;
+  /** Reads let go since one last ran to its end: the next one's limit is
+   * `stuckReadMs` doubled this many times, none from `STUCK_READS_IN_A_ROW`. */
+  private readsLetGo = 0;
   /** A read failed: it is tried again after the next of the reconnect waits. */
   private rereadTimer: ReturnType<typeof setTimeout> | null = null;
   /** The next read of the build view while GC creates a repository. */
@@ -517,6 +554,7 @@ export class PlanRoomView {
     this.mountDeck = options.mountDeck;
     this.onUnauthorized = options.onUnauthorized;
     this.reconnectDelays = options.reconnectDelaysMs ?? RECONNECT_DELAYS_MS;
+    this.stuckReadMs = options.stuckReadMs ?? STUCK_READ_MS;
     this.cardFor = options.cardAsked ?? null;
     this.deckFor = options.deckAsked === true || this.cardFor !== null ? this.router.current() : null;
 
@@ -1097,10 +1135,12 @@ export class PlanRoomView {
   }
 
   /** Read the plan and the messages after the last one again. Calls that
-   * arrive while one runs fold into one more read after it. */
+   * arrive while one runs fold into one more read after it; a running read
+   * already out for `stuckReadMs` is let go so that one starts at once. */
   private refresh(): Promise<void> {
     if (this.refreshing !== null) {
       this.refreshAgain = true;
+      if (this.runningRead?.stuck === true) this.runningRead.abort.abort();
       return this.refreshing;
     }
     const run = async (): Promise<void> => {
@@ -1123,18 +1163,28 @@ export class PlanRoomView {
     const after = this.readCursor;
     const settled = this.liveTurn.settling;
     let buildFailed: string | null = null;
+    const running = { abort: new AbortController(), stuck: false };
+    const { signal } = running.abort;
+    this.runningRead = running;
+    // Out this long: overtaken by a read already asked for, or the next one.
+    const stuckTimer = this.readsLetGo >= STUCK_READS_IN_A_ROW ? undefined : setTimeout(() => {
+      running.stuck = true;
+      if (this.refreshAgain) running.abort.abort();
+    }, this.stuckReadMs * 2 ** this.readsLetGo);
     try {
-      const [view, conversation, plans, build] = await Promise.all([
-        this.client.view(planId),
-        this.client.messages(planId, after),
-        this.client.list(),
+      // Let go at once when overtaken, though a request has not settled:
+      // its late answer is never painted and never merges a message.
+      const [view, conversation, plans, build] = await untilAborted(Promise.all([
+        this.client.view(planId, signal),
+        this.client.messages(planId, after, signal),
+        this.client.list(signal),
         // A read of the build view that fails leaves it as it was and says
         // why: the plan itself still reads.
-        this.client.build(planId).catch((error: unknown): PlanBuildJson | null => {
+        this.client.build(planId, signal).catch((error: unknown): PlanBuildJson | null => {
           buildFailed = buildReadFailure(error);
           return null;
         }),
-      ]);
+      ]), signal);
       if (generation !== this.generation) return;
       // A read of this plan that began after this one painted it already (a
       // first read tried again): it is the newer, so this one is dropped
@@ -1159,6 +1209,11 @@ export class PlanRoomView {
       const shown = this.planId;
       if (shown !== null) this.drawAlone(() => this.openChapter(shown));
     } catch (error) {
+      // Overtaken: not a failure. No notice, no wait; the next read runs now.
+      if (signal.aborted) {
+        this.readsLetGo += 1;
+        return;
+      }
       if (generation !== this.generation || this.refused(error)) return;
       if (error instanceof PlanClientError && error.code === 'plan_not_found') {
         this.say(this.notHere('This plan is not here any more.'));
@@ -1168,6 +1223,11 @@ export class PlanRoomView {
       this.readFailedNotice = `The plan could not be read again. ${failureWords(error)} Trying again…`;
       this.say(this.readFailedNotice);
       this.scheduleReread(generation, () => this.refresh());
+    } finally {
+      clearTimeout(stuckTimer);
+      if (this.runningRead === running) this.runningRead = null;
+      // It ran to its end (an answer or a failure): the link answers.
+      if (!signal.aborted) this.readsLetGo = 0;
     }
   }
 
