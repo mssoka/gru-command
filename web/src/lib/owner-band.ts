@@ -353,7 +353,12 @@ export function isAnsweredNotification(notification: {
  * and what is already answered are never lumped together as "pending". */
 export function ownerHiddenLabel(hidden: readonly OwnerRow[]): string {
   const answered = hidden.filter(isAnsweredRow).length;
-  const owed = hidden.length - answered;
+  return ownerHiddenWords(hidden.length - answered, answered);
+}
+
+/** The same words from the counts: PLAN's FOR YOU, whose answered rows are
+ * the answers given on its page (owner ruling 2026-12-19: BUILD's window). */
+export function ownerHiddenWords(owed: number, answered: number): string {
   if (owed > 0 && answered > 0) return `+${owed} older pending · +${answered} answered`;
   return owed > 0 ? `+${owed} older pending` : `+${answered} answered`;
 }
@@ -402,12 +407,13 @@ export function ownerAttention(rows: readonly OwnerRow[]): OwnerAttention {
  * dropped — the older pending tail lives behind the expander. */
 export const OWNER_WINDOW_SIZE = 6;
 
-export interface OwnerWindowView {
-  readonly rows: readonly OwnerRow[];
+export interface OwnerWindowView<Row = OwnerRow> {
+  readonly rows: readonly Row[];
   readonly hidden: number;
 }
 
-export function ownerWindow(rows: readonly OwnerRow[], expanded: boolean, limit = OWNER_WINDOW_SIZE): OwnerWindowView {
+/** BUILD's window, and PLAN's FOR YOU over the plan's rows. */
+export function ownerWindow<Row = OwnerRow>(rows: readonly Row[], expanded: boolean, limit = OWNER_WINDOW_SIZE): OwnerWindowView<Row> {
   if (expanded || rows.length <= limit) return { rows, hidden: 0 };
   return { rows: rows.slice(0, limit), hidden: rows.length - limit };
 }

@@ -24,6 +24,16 @@ function prRow(): OwnerPrRow {
   return { kind: 'pr', actionId: pr.id, ts: pr.checkedAt, pr };
 }
 
+/** `count` of the plan's pull requests, newest first, every one newer than
+ * its board and its build plan: BUILD's order puts them first. */
+function prRows(count: number): OwnerPrRow[] {
+  return Array.from({ length: count }, (_, index): OwnerPrRow => {
+    const at = `2026-12-19T10:${String(50 - index).padStart(2, '0')}:00.000Z`;
+    const pr = { ...prRow().pr, id: `owner-pr:j${index + 1}`, jobId: `j${index + 1}`, jobTitle: `Heist ${index + 1}`, checkedAt: at };
+    return { kind: 'pr', actionId: pr.id, ts: at, pr };
+  });
+}
+
 function band(options: { phone?: boolean; lend?: boolean } = {}) {
   vi.stubGlobal('matchMedia', (query: string) => ({ matches: options.phone === true && query.includes('max-width: 640px'), media: query, addEventListener: () => undefined, removeEventListener: () => undefined }));
   const root = document.createElement('section');
@@ -208,6 +218,76 @@ describe('FOR YOU on PLAN: the band', () => {
     h.update(readyBuild());
     h.act('build').click();
     expect([h.hooks.showBuildPlan.mock.calls, h.lent]).toEqual([[[true]], []]);
+  });
+});
+
+describe('FOR YOU on PLAN: BUILD\'s window of six rows (owner ruling 2026-12-19)', () => {
+  const shown = (h: ReturnType<typeof band>): readonly (string | undefined)[] =>
+    [...h.root.querySelectorAll<HTMLElement>('.plan-fy__row')].map((row) => row.dataset['actionId']);
+  const more = (h: ReturnType<typeof band>): HTMLButtonElement | null => {
+    const button = h.root.querySelector<HTMLButtonElement>('button.board-band__more');
+    return button === null || button.hidden ? null : button;
+  };
+  const headline = (h: ReturnType<typeof band>): string | null | undefined => h.root.querySelector('#plan-fy-headline')?.textContent;
+
+  it('shows the first six rows and BUILD\'s button for the rest; one click shows every row, and they stay shown; the headline counts every row', () => {
+    const h = band();
+    h.update([...prRows(6), ...readyBuild()]);
+    expect([shown(h), more(h)?.textContent, more(h)?.getAttribute('aria-expanded'), headline(h), h.view.count()]).toEqual([
+      ['owner-pr:j1', 'owner-pr:j2', 'owner-pr:j3', 'owner-pr:j4', 'owner-pr:j5', 'owner-pr:j6'],
+      '+1 older pending', 'false', '7 things wait on you in Pantry Pal', 7,
+    ]);
+    more(h)!.click();
+    expect([shown(h).length, more(h), h.row('build') !== null]).toEqual([7, null, true]);
+    // The focus goes on to the first row the click showed.
+    expect(document.activeElement).toBe(h.act('build'));
+    // Shown stays shown, as on BUILD: an eighth row comes in shown too.
+    h.update([...prRows(7), ...readyBuild()]);
+    expect([shown(h).length, more(h), headline(h)]).toEqual([8, null, '8 things wait on you in Pantry Pal']);
+  });
+
+  it('keeps an answer given here after what still waits, behind "+N answered" past the six, as BUILD keeps its answered rows', () => {
+    const h = band();
+    h.update([...prRows(6), ...readyBuild()]);
+    expect(h.view.answeredLine((line) => line.kind === 'build', { who: 'GC', words: 'GC hands 5 heists to the minions.', handed: ['a'], at: 't' })).toBe(true);
+    expect([shown(h).length, h.row('answered'), more(h)?.textContent, headline(h)]).toEqual([6, null, '+1 answered', '6 things wait on you in Pantry Pal']);
+    // Its words are heard from the button that holds it.
+    expect(document.activeElement).toBe(more(h));
+    h.update([...prRows(7), ...readyBuild()]);
+    expect([shown(h).length, more(h)?.textContent]).toEqual([6, '+1 older pending · +1 answered']);
+    more(h)!.click();
+    expect([shown(h).length, h.row('answered')?.querySelector('.plan-fy__title')?.textContent]).toEqual([8, 'GC hands 5 heists to the minions.']);
+  });
+
+  it('opens the window first for a row behind it, as BUILD does for a row an action reaches (BUILD\'s "Open the build plan" or a card\'s link on the seventh row)', () => {
+    const h = band();
+    h.update([...prRows(6), ...readyBuild()]);
+    expect(h.row('build')).toBeNull();
+    expect(h.view.openKind(['build', 'repository'])).toBe(true);
+    expect([shown(h).length, more(h), h.act('build').getAttribute('aria-expanded'), h.root.querySelector('#plan-fy-open-build') !== null]).toEqual([7, null, 'true', true]);
+
+    // On a phone the build plan opens at its chapter; its row shows too.
+    const phone = band({ phone: true });
+    phone.update([...prRows(6), ...readyBuild()]);
+    expect(phone.view.openKind(['build', 'repository'])).toBe(true);
+    expect([shown(phone).length, more(phone), phone.hooks.showBuildPlan.mock.calls]).toEqual([7, null, [[true]]]);
+
+    // An answer open under its row stays in view when newer rows push the
+    // row past six: the window opens.
+    const open = band();
+    open.update([...prRows(5), ...readyBuild()]);
+    open.act('build').click();
+    open.update([...prRows(6), ...readyBuild()]);
+    expect([shown(open).length, more(open), open.root.querySelector('#plan-fy-open-build')?.previousElementSibling === open.row('build')]).toEqual([7, null, true]);
+
+    const b = band();
+    // The board, then the questions, after six newer pull requests.
+    b.update([...prRows(6), ...ownerPlanRows([pantry()])]);
+    expect([shown(b).length, b.row('board'), more(b)?.textContent]).toEqual([6, null, '+2 older pending']);
+    // A card's link opens the deck at the card; its row is shown under it.
+    expect(b.view.revealCard('no-such-card')).toBe(false);
+    expect(b.view.revealCard('layout')).toBe(true);
+    expect([shown(b).length, more(b), b.act('board').getAttribute('aria-expanded'), b.root.querySelector('#plan-fy-open-board')]).toEqual([8, null, 'false', null]);
   });
 });
 

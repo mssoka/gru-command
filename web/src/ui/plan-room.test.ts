@@ -25,7 +25,7 @@ import {
 } from '../lib/plan-client.js';
 import type { BuildSummary, HeistState } from '../../../src/plans/build-status-types.js';
 import type { PlanBoardView } from '../lib/board-protocol.js';
-import { ownerPlanRows, type OwnerRow } from '../lib/owner-band.js';
+import { ownerPlanRows, type OwnerPrRow, type OwnerRow } from '../lib/owner-band.js';
 import type { RoomCounts } from '../lib/plan-for-you.js';
 import { boardPlanOf, ownerRowsOf } from './plan-for-you.test-support.js';
 import { approvableNow } from '../lib/plan-waves.js';
@@ -3903,6 +3903,57 @@ describe('the Blueprint as six chapters in the room (owner ruling 2026-12-19, lo
     text.$<HTMLButtonElement>('.plan-bp__comparebtn').click();
     await text.settle();
     expect([text.$('.plan-bp__compare').dataset['paged'], text.$('#plan-road').hidden, marked()]).toEqual(['false', true, []]);
+  });
+
+  it('opens the window of six first when a link from BUILD reaches the seventh FOR YOU row: a card\'s link (?card=) in the deck as before, "Open the build plan" (?build=1) under its row', async () => {
+    const boardCard = card('board-layout', 1, {
+      card: {
+        kind: 'options', question: 'How should the pantry look?', context: 'Look.', tag: null,
+        options: [{ id: 'list', label: 'A list', consequence: 'One row each.' }, { id: 'grid', label: 'A grid', consequence: 'Cards.' }],
+        recommendedOption: 'list', recommendation: 'A list.', keep: null, board: { releases: [] },
+      },
+    });
+    // Six pull requests of the plan ahead of its own row: BUILD's order
+    // (newest first) puts that row seventh.
+    const prs = Array.from({ length: 6 }, (_, index): OwnerPrRow => {
+      const at = `2026-12-19T10:0${5 - index}:00.000Z`;
+      return { kind: 'pr', actionId: `owner-pr:j${index}`, ts: at, pr: { id: `owner-pr:j${index}`, jobId: `j${index}`, jobTitle: `Heist ${index}`, repo: 'pantry-pal', prUrl: `https://github.com/acme/pantry-pal/pull/${index + 1}`, sha: 'a'.repeat(40), checkedAt: at, plan: { id: PLAN, name: 'Pantry Pal' } } };
+    });
+    const shown = (h: ReturnType<typeof harness>): readonly [number, boolean] => [
+      h.forYouRoot.querySelectorAll('.plan-fy__row').length, h.forYouRoot.querySelector<HTMLElement>('button.board-band__more')?.hidden ?? true,
+    ];
+    // No link: six rows and BUILD's button.
+    const plain = harness();
+    agreedPlan(plain, [boardCard]);
+    await plain.view.start();
+    plain.view.setOwnerRows([...prs, ...ownerRowsOf(boardPlanOf(plain.views.get(PLAN)!))]);
+    expect([...shown(plain), plain.fyRow('board')]).toEqual([6, false, null]);
+    document.body.replaceChildren();
+
+    const deck = deckDouble();
+    const h = harness({ mountDeck: deck.mount, cardAsked: 'board-layout' });
+    agreedPlan(h, [boardCard]);
+    await h.view.start();
+    expect(deck.mounts).toHaveLength(1);
+    h.view.setOwnerRows([...prs, ...ownerRowsOf(boardPlanOf(h.views.get(PLAN)!))]);
+    expect([...shown(h), h.fyRow('board') !== null]).toEqual([7, true, true]);
+    document.body.replaceChildren();
+
+    // BUILD's rows read before the plan: the same.
+    const first = harness({ mountDeck: deck.mount, cardAsked: 'board-layout' });
+    agreedPlan(first, [boardCard]);
+    first.view.setOwnerRows([...prs, ...ownerRowsOf(boardPlanOf(first.views.get(PLAN)!))]);
+    await first.view.start();
+    expect([...shown(first), first.fyRow('board') !== null]).toEqual([7, true, true]);
+    document.body.replaceChildren();
+
+    const ready = { total: 5, merged: 0, ready: 0, failed: 0, held: 0, started: false, unreadable: false, approvable: true };
+    const build = harness({ buildAsked: true });
+    agreedPlan(build, []);
+    await build.view.start();
+    build.view.setOwnerRows([...prs, ...ownerRowsOf(boardPlanOf(build.views.get(PLAN)!, { build: ready }))]);
+    const panel = build.forYouRoot.querySelector<HTMLElement>('#plan-fy-open-build');
+    expect([...shown(build), panel?.previousElementSibling === build.fyRow('build'), build.fyRow('build')?.querySelector('.plan-fy__act')?.getAttribute('aria-expanded')]).toEqual([7, true, true, 'true']);
   });
 
   it('shows what waits above the room as FOR YOU, a labelled region: one row per thing with its one button; a board opens under its row and Escape folds it onto that button', async () => {

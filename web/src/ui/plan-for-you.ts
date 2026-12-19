@@ -34,7 +34,7 @@ import {
   type BandKind,
   type BandLine,
 } from '../lib/plan-for-you.js';
-import type { OwnerPlanRow, OwnerPrRow } from '../lib/owner-band.js';
+import { ownerHiddenWords, ownerWindow, type OwnerPlanRow, type OwnerPrRow } from '../lib/owner-band.js';
 import { el } from './dom.js';
 
 /** Under this width a board opens in the deck, full screen (plan-board.css
@@ -89,6 +89,8 @@ export class PlanForYouBand {
   private readonly headline: HTMLElement;
   private readonly more: HTMLAnchorElement;
   private readonly rowsBox: HTMLElement;
+  /** BUILD's "+N older pending" button for the rows past its window. */
+  private readonly moreButton: HTMLButtonElement;
   private readonly said: HTMLElement;
   private readonly parts = new Map<string, RowParts>();
   private input: PlanForYouInput | null = null;
@@ -104,6 +106,12 @@ export class PlanForYouBand {
   /** The button that opened the deck, for the focus when it closes. */
   private deckFrom: string | null = null;
   private ageTimer: ReturnType<typeof setInterval> | null = null;
+  /** BUILD's window (owner ruling 2026-12-19: "we need the same
+   * behaviour"): the first six rows, the rest behind BUILD's button; once
+   * shown they stay shown, as on BUILD. */
+  private expanded = false;
+  /** The first row behind the window, for the focus when it opens. */
+  private firstBehind: string | null = null;
 
   constructor(readonly root: HTMLElement, private readonly hooks: PlanForYouHooks) {
     root.classList.add('plan-fy');
@@ -127,7 +135,11 @@ export class PlanForYouBand {
     this.said = el('p', 'plan-fy__said');
     this.said.setAttribute('role', 'status');
     this.said.setAttribute('aria-live', 'polite');
-    root.append(this.head, this.rowsBox, this.said);
+    this.moreButton = el('button', 'board-band__more plan-fy__more-rows');
+    this.moreButton.type = 'button';
+    this.moreButton.hidden = true;
+    this.moreButton.addEventListener('click', () => this.showAll());
+    root.append(this.head, this.rowsBox, this.moreButton, this.said);
     // Escape in an open answer folds it, the focus back on its button. A
     // control inside that used Escape for itself (a heist's panel) keeps it.
     root.addEventListener('keydown', (event) => {
@@ -182,8 +194,11 @@ export class PlanForYouBand {
     this.draw();
     // The yellow row takes the focus that was in the answer, so its words
     // are heard.
+    // Behind the window, BUILD's button says it ("+1 answered").
     const active = document.activeElement;
-    if (active === null || active === document.body || !active.isConnected) this.parts.get(answer.actionId)?.row.focus({ preventScroll: true });
+    if (active === null || active === document.body || !active.isConnected) {
+      (this.parts.get(answer.actionId)?.row ?? (this.moreButton.hidden ? null : this.moreButton))?.focus({ preventScroll: true });
+    }
   }
 
   /** An answer given anywhere on the page to the row `match` finds (a
@@ -224,7 +239,11 @@ export class PlanForYouBand {
     this.deckFrom = null;
     if (from === null) return null;
     const parts = this.parts.get(from);
-    if (parts === undefined || !parts.row.isConnected) return null;
+    if (parts === undefined || !parts.row.isConnected) {
+      // Answered in the deck, its row went behind the window: BUILD's button.
+      const behind = this.answers.has(from) || this.lines().some((line) => line.actionId === from);
+      return behind && !this.moreButton.hidden ? this.moreButton : null;
+    }
     // Answered in the deck, the row is yellow: it takes the focus, so its
     // words are heard.
     return parts.slot.querySelector<HTMLElement>('button, a[href]') ?? (parts.row.dataset['kind'] === 'answered' ? parts.row : null);
@@ -245,7 +264,17 @@ export class PlanForYouBand {
   openKind(kinds: readonly BandKind[]): boolean {
     const line = this.lines().find((candidate) => kinds.includes(candidate.kind));
     if (line === undefined) return false;
+    this.reveal(line.actionId);
     if (this.open?.actionId !== line.actionId) this.press(line.actionId);
+    return true;
+  }
+
+  /** A card's link from BUILD opened the deck at the card: its row shows,
+   * the window opened if it was behind it. False when no row is the card's. */
+  revealCard(key: string): boolean {
+    const line = this.lines().find((candidate) => candidate.cardKey === key);
+    if (line === undefined) return false;
+    this.reveal(line.actionId);
     return true;
   }
 
@@ -346,9 +375,25 @@ export class PlanForYouBand {
       if (had) this.headline.focus({ preventScroll: true });
     }
 
+    // BUILD's window over what waits, then the answers given here, as
+    // BUILD keeps its answered rows last. An answer open under its row is
+    // never behind it: the window opens, as BUILD's does for a row an
+    // action reaches.
+    const ids = [...waiting.map((line) => line.actionId), ...yellow.map((answer) => answer.actionId)];
+    if (this.open !== null && ids.indexOf(this.open.actionId) >= ownerWindow(ids, false).rows.length) this.expanded = true;
+    const window = ownerWindow(ids, this.expanded);
+    const inWindow = new Set(window.rows);
+    const behind = ids.slice(window.rows.length);
+    const behindAnswered = behind.filter((id) => this.answers.has(id)).length;
+    this.firstBehind = behind[0] ?? null;
+    this.moreButton.hidden = window.hidden === 0;
+    this.moreButton.textContent = window.hidden === 0 ? '' : ownerHiddenWords(behind.length - behindAnswered, behindAnswered);
+    this.moreButton.setAttribute('aria-expanded', String(this.expanded));
+
     const order: HTMLElement[] = [];
     const keep = new Set<string>();
     for (const line of waiting) {
+      if (!inWindow.has(line.actionId)) continue;
       const parts = this.partsFor(line.actionId);
       this.drawLine(parts, line);
       keep.add(line.actionId);
@@ -356,6 +401,7 @@ export class PlanForYouBand {
       if (this.open?.actionId === line.actionId) order.push(this.open.panel);
     }
     for (const answer of yellow) {
+      if (!inWindow.has(answer.actionId)) continue;
       const parts = this.partsFor(answer.actionId);
       this.drawAnswer(parts, answer);
       keep.add(answer.actionId);
@@ -501,6 +547,27 @@ export class PlanForYouBand {
     }
     this.fold(false);
     this.unfold(line);
+  }
+
+  /** BUILD's button: every row, from now on; the focus goes on to the
+   * first row it showed. */
+  private showAll(): void {
+    if (this.expanded) return;
+    const first = this.firstBehind;
+    this.expanded = true;
+    this.draw();
+    const shown = first === null ? undefined : this.parts.get(first);
+    const target = shown === undefined ? null
+      : shown.slot.querySelector<HTMLElement>('button, a[href]') ?? (shown.row.dataset['kind'] === 'answered' ? shown.row : null);
+    (target ?? this.fallbackFocus()).focus({ preventScroll: true });
+  }
+
+  /** A row behind the window that an action reaches: the window opens
+   * first, as BUILD's does (board.ts, "Go to For You"). */
+  private reveal(actionId: string): void {
+    if (this.expanded || this.parts.has(actionId)) return;
+    this.expanded = true;
+    this.draw();
   }
 
   /** The answer, under its row at the page's full width. */

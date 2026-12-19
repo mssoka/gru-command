@@ -213,6 +213,41 @@ test('a phone-width band keeps the build count, the green line and the coral one
 });
 
 /** Nothing in `selector` is cut or spills sideways, and it stays inside the viewport. */
+test('FOR YOU on PLAN keeps BUILD\'s window of six rows: seven show six and "+1 older pending"; one click shows all seven, and they stay shown', async ({ page, context, request }) => {
+  await pair(page);
+  const room = await context.newPage();
+  await room.setViewportSize({ width: 1440, height: 900 });
+  const planId = await agreedPlan(room, request);
+  // Two pull requests ready to merge, four conflict cards and a decision
+  // board: seven rows.
+  await approveAll(request, planId);
+  await control(request, '/__plan-build-state?key=shared-list&state=merged');
+  for (const key of ['barcode-scanning', 'live-updates']) await control(request, `/__plan-build-state?key=${key}&state=ready-to-merge`);
+  for (const n of [1, 2, 3, 4]) await control(request, `/__plan-conflict?plan=${planId}&key=conflict-r${n}&part=requirement-R${n}&label=R${n}`);
+  await control(request, `/__plan-board?plan=${planId}&key=board-layout`);
+  await room.goto(`/plan/${planId}`);
+  const band = room.locator('#plan-for-you');
+  const more = band.locator('button.board-band__more');
+  // The headline and the PLAN tab count every row, shown or not.
+  await expect(band.locator('#plan-fy-headline')).toHaveText('7 things wait on you in Pantry Pal');
+  await expect(room.locator('.room-tabs__tab[data-room="plan"] .room-tabs__count')).toHaveText(/^7\b/u);
+  await expect(band.locator('.plan-fy__row')).toHaveCount(6);
+  await expect(more).toHaveText('+1 older pending');
+  await expect(more).toHaveAttribute('aria-expanded', 'false');
+  await more.click();
+  await expect(band.locator('.plan-fy__row')).toHaveCount(7);
+  await expect(more).toBeHidden();
+  await expect(band.locator('.plan-fy__row').nth(6).locator('.plan-fy__act')).toBeFocused();
+  // Shown stays shown, as on BUILD: one merged, a new one ready to merge
+  // comes in shown.
+  await control(request, '/__plan-build-state?key=barcode-scanning&state=merged');
+  await expect(band.locator('#plan-fy-headline')).toHaveText('6 things wait on you in Pantry Pal');
+  await control(request, '/__plan-build-state?key=quick-add&state=ready-to-merge');
+  await expect(band.locator('#plan-fy-headline')).toHaveText('7 things wait on you in Pantry Pal');
+  await expect(band.locator('.plan-fy__row')).toHaveCount(7);
+  await expect(more).toBeHidden();
+});
+
 async function whole(page: Page, selector: string, width: number): Promise<void> {
   const cut = await page.locator(selector).evaluate((node) => node.scrollWidth - node.clientWidth);
   expect(cut, selector).toBeLessThanOrEqual(0);
