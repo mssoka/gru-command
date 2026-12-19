@@ -456,9 +456,15 @@ BUILD shows the plans in two places ([BOARD.md](./BOARD.md)):
   is answered.
 - **A waiting decision board** (#745) has its own FOR YOU row, built from
   the plan list's metadata-only `boards` summary (`{key, question,
-  optionCount, recommendedLabel, askedAt}`, one per plan): `Choose an
-  option on Pantry Pal: How should the pantry look?`, **Review the board**
-  and **Open in the Plan room**. Expanding the row reads the plan view and
+  optionCount, recommendedLabel, askedAt, releaseCount}`, one per plan):
+  `Choose an option on Pantry Pal: How should the pantry look?`, **Review
+  the board** and **Open in the Plan room**. The row says what approving
+  does, from `releaseCount` (how many heists the board's `releases`
+  names), so it never disagrees with the board under it: "Pick one option,
+  add a note if you like, then approve once to release the 2 heists it
+  names." (or "the heist it names"), and for a board that releases none
+  "Pick one option, add a note if you like, then approve it. Your choice
+  is recorded; nothing starts." Expanding the row reads the plan view and
   the build view on demand (never in the snapshot) and mounts the same
   native board the Plan room uses; nothing of the board's pictures is
   fetched until the board is shown or its viewer opened. While Margo

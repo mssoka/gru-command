@@ -201,6 +201,8 @@ test('FOR YOU: one board row from the metadata summary, lazy board on expand, ap
   await expect(row).toHaveCount(1);
   await expect(row).toContainText('Choose an option on Pantry Pal: How should the pantry look?');
   await expect(row).toContainText('3 options · Recommended: A list');
+  // The row says what this board does, as the board itself does: it releases two heists.
+  await expect(row.locator('.board-owner__plan-consequence')).toHaveText('Pick one option, add a note if you like, then approve once to release the 2 heists it names.');
   await expect(row.locator('.board-owner__board-link')).toHaveAttribute('href', `/plan/${planId}?card=board-layout&board=1`);
   // Nothing of the board is loaded until the owner expands the row.
   await expect(row.locator('.plan-board')).toHaveCount(0);
@@ -239,6 +241,22 @@ test('FOR YOU: one board row from the metadata summary, lazy board on expand, ap
   }).toEqual({ status: 'answered', option: 'scan', note: 'Camera first for shopping.', approved: 'scan' });
   // The refreshed snapshot replaces the board row as the plan's build moves on.
   await expect(page.locator('#board-owner .board-owner__row--plan-board')).toHaveCount(0);
+});
+
+test('FOR YOU: a board that releases no heist says the choice is recorded and nothing starts, as the board under it says', async ({ page, request }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await pair(page);
+  const planId = await agreedPlan(page, request);
+  await control(request, `/__plan-board?plan=${planId}&key=board-layout&releases=`);
+  await control(request, '/__plan-build-repo?name=pantry-pal');
+  await page.goto('/');
+  await expect(page.locator('#board-view')).toBeVisible();
+  await control(request, '/__pulse');
+  const row = page.locator('#board-owner .board-owner__row--plan-board');
+  await expect(row).toHaveCount(1);
+  await expect(row.locator('.board-owner__plan-consequence')).toHaveText('Pick one option, add a note if you like, then approve it. Your choice is recorded; nothing starts.');
+  await row.getByRole('button', { name: 'Review the board' }).click();
+  await expect(row.locator('.plan-board__releases')).toHaveText('This board records your choice; it releases no heists. Build in pantry-pal.');
 });
 
 test('deck keys from the initially focused card never answer a board; the keys hint says so and Escape closes the deck', async ({ page, request }) => {

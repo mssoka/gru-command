@@ -7076,6 +7076,23 @@ describe('FOR YOU decision board row (#745)', () => {
     handedOver: [{ key: 'shared-list', title: 'Shared list', entryId: 'entry-1', state: 'ready' }], cancelled: [], again: false, words: 'Approved.',
   };
 
+  it('says what approving the board does: the heists it releases, or that a board releasing none records the choice and starts nothing', () => {
+    const view = new BoardView(() => {});
+    const words = (releaseCount: number): string | null | undefined => {
+      view.render(snapshot({
+        plans: [{
+          id: 'plan-pantry', name: 'Pantry Pal', blueprintRevision: 1, shape: 'agreed', openQuestions: 1,
+          oldestWaitingAt: '2026-12-15T10:00:00.000Z', updatedAt: 't',
+          boards: [{ key: 'board-layout', question: 'How should the pantry look?', optionCount: 2, recommendedLabel: 'A list', askedAt: '2026-12-15T10:00:00.000Z', releaseCount }],
+        }],
+      }));
+      return document.querySelector('#board-owner .board-owner__row--plan-board .board-owner__plan-consequence')?.textContent;
+    };
+    expect(words(0)).toBe('Pick one option, add a note if you like, then approve it. Your choice is recorded; nothing starts.');
+    expect(words(1)).toBe('Pick one option, add a note if you like, then approve once to release the heist it names.');
+    expect(words(2)).toBe('Pick one option, add a note if you like, then approve once to release the 2 heists it names.');
+  });
+
   it('shows one row from the metadata summary and lazy-loads the board view, build view and pictures only when opened', async () => {
     const view = new BoardView(() => {});
     const planClient = {
@@ -7087,7 +7104,7 @@ describe('FOR YOU decision board row (#745)', () => {
       plans: [{
         id: 'plan-pantry', name: 'Pantry Pal', blueprintRevision: 1, shape: 'agreed', openQuestions: 1,
         oldestWaitingAt: '2026-12-15T10:00:00.000Z', updatedAt: 't',
-        boards: [{ key: 'board-layout', question: 'How should the pantry look?', optionCount: 2, recommendedLabel: 'A list', askedAt: '2026-12-15T10:00:00.000Z' }],
+        boards: [{ key: 'board-layout', question: 'How should the pantry look?', optionCount: 2, recommendedLabel: 'A list', askedAt: '2026-12-15T10:00:00.000Z', releaseCount: 1 }],
       }],
     }));
     const row = document.querySelector<HTMLElement>('#board-owner .board-owner__row--plan-board');
@@ -7176,7 +7193,7 @@ describe('FOR YOU decision board row (#745)', () => {
     const plan = {
       id: 'plan-pantry', name: 'Pantry Pal', blueprintRevision: 1, shape: 'agreed' as const, openQuestions: 1,
       oldestWaitingAt: '2026-12-15T10:00:00.000Z', updatedAt: 't',
-      boards: [{ key: 'board-layout', question: 'How should the pantry look?', optionCount: 2, recommendedLabel: 'A list', askedAt: '2026-12-15T10:00:00.000Z' }],
+      boards: [{ key: 'board-layout', question: 'How should the pantry look?', optionCount: 2, recommendedLabel: 'A list', askedAt: '2026-12-15T10:00:00.000Z', releaseCount: 1 }],
     };
     view.render(snapshot({ plans: [plan] }));
     document.querySelector<HTMLButtonElement>('#board-owner button.board-owner__plan-open')!.click();
@@ -7254,7 +7271,7 @@ describe('FOR YOU decision board row (#745)', () => {
         plans: [{
           id: 'plan-pantry', name: 'Pantry Pal', blueprintRevision: 1, shape: 'agreed', openQuestions: 1,
           oldestWaitingAt: '2026-12-15T10:00:00.000Z', updatedAt: 't',
-          boards: [{ key: 'board-layout', question: 'How should the pantry look?', optionCount: 2, recommendedLabel: 'A list', askedAt: '2026-12-15T10:00:00.000Z' }],
+          boards: [{ key: 'board-layout', question: 'How should the pantry look?', optionCount: 2, recommendedLabel: 'A list', askedAt: '2026-12-15T10:00:00.000Z', releaseCount: 1 }],
         }],
       }));
       document.querySelector<HTMLButtonElement>('#board-owner button.board-owner__plan-open')!.click();
@@ -7318,7 +7335,7 @@ describe('FOR YOU decision board row (#745)', () => {
     const plan = {
       id: 'plan-pantry', name: 'Pantry Pal', blueprintRevision: 1, shape: 'agreed' as const, openQuestions: 1,
       oldestWaitingAt: '2026-12-15T10:00:00.000Z', updatedAt: 't',
-      boards: [{ key: 'board-layout', question: 'How should the pantry look?', optionCount: 2, recommendedLabel: 'A list', askedAt: '2026-12-15T10:00:00.000Z' }],
+      boards: [{ key: 'board-layout', question: 'How should the pantry look?', optionCount: 2, recommendedLabel: 'A list', askedAt: '2026-12-15T10:00:00.000Z', releaseCount: 1 }],
     };
     view.render(snapshot({ plans: [plan] }));
     document.querySelector<HTMLButtonElement>('#board-owner button.board-owner__plan-open')!.click();
@@ -7353,7 +7370,7 @@ describe('FOR YOU decision board row (#745)', () => {
       plans: [{
         id: 'plan-pantry', name: 'Pantry Pal', blueprintRevision: 1, shape: 'agreed', openQuestions: 1,
         oldestWaitingAt: '2026-12-15T10:00:00.000Z', updatedAt: 't',
-        boards: [{ key: 'board-layout', question: 'How should the pantry look?', optionCount: 2, recommendedLabel: 'A list', askedAt: '2026-12-15T10:00:00.000Z' }],
+        boards: [{ key: 'board-layout', question: 'How should the pantry look?', optionCount: 2, recommendedLabel: 'A list', askedAt: '2026-12-15T10:00:00.000Z', releaseCount: 1 }],
       }],
     }));
     expect(document.querySelectorAll('#board-owner .board-owner__row--plan-board')).toHaveLength(1);

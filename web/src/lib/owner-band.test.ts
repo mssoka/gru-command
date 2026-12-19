@@ -3,7 +3,7 @@ import type { BoardSnapshot, NotificationView, OwnerPrView, PlanBoardView } from
 import {
   LESSONS_PROPOSAL_CONSEQUENCE,
   OWNER_WINDOW_SIZE,
-  PLAN_BOARD_ROW_CONSEQUENCE,
+  planBoardRowConsequence,
   PLAN_BUILD_ROW_CONSEQUENCE,
   PLAN_CONFLICT_ROW_CONSEQUENCE,
   PLAN_ROW_CONSEQUENCE,
@@ -617,7 +617,7 @@ describe('FOR YOU plan rows (#693 phase 2)', () => {
   });
 
   it('raises one decision board row from the metadata summary, linking to the board, beside a questions row only when other cards wait (#745)', () => {
-    const board = { key: 'board-layout', question: 'How should the pantry look?', optionCount: 3, recommendedLabel: 'A list', askedAt: '2026-09-28T00:05:00.000Z' };
+    const board = { key: 'board-layout', question: 'How should the pantry look?', optionCount: 3, recommendedLabel: 'A list', askedAt: '2026-09-28T00:05:00.000Z', releaseCount: 2 };
     const only = plan('plan-pantry', {
       name: 'Pantry Pal', shape: 'agreed', blueprintRevision: 3, openQuestions: 1, oldestWaitingAt: board.askedAt, boards: [board],
     });
@@ -626,7 +626,11 @@ describe('FOR YOU plan rows (#693 phase 2)', () => {
       board, headline: 'Choose an option on Pantry Pal: How should the pantry look?',
       href: '/plan/plan-pantry?card=board-layout&board=1',
     }]);
-    expect(PLAN_BOARD_ROW_CONSEQUENCE).toBe('Pick one option, add a note if you like, then approve once to release the heists it names.');
+    // The row says what this board does: the heists it releases, or that it
+    // records the choice and nothing starts.
+    expect(planBoardRowConsequence(2)).toBe('Pick one option, add a note if you like, then approve once to release the 2 heists it names.');
+    expect(planBoardRowConsequence(1)).toBe('Pick one option, add a note if you like, then approve once to release the heist it names.');
+    expect(planBoardRowConsequence(0)).toBe('Pick one option, add a note if you like, then approve it. Your choice is recorded; nothing starts.');
     expect(ownerAttention(ownerRows(snapshot({ plans: [only] })))).toBe('question');
     // Another card waiting too keeps its questions row beside the board row.
     const both = plan('plan-pantry', {

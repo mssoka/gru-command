@@ -108,7 +108,7 @@ import {
   recommendedOptionId,
   safeOwnerLinkUrl,
   safePrUrl,
-  PLAN_BOARD_ROW_CONSEQUENCE,
+  planBoardRowConsequence,
   PLAN_BUILD_ROW_CONSEQUENCE,
   PLAN_CONFLICT_ROW_CONSEQUENCE,
   PLAN_ROW_CONSEQUENCE,
@@ -710,7 +710,7 @@ export class BoardView {
     return JSON.stringify([
       row.plan.blueprintRevision, row.plan.updatedAt, row.plan.shape, row.plan.build ?? null, row.plan.openQuestions,
       row.board?.key ?? '', row.board?.question ?? '', row.board?.optionCount ?? 0,
-      row.board?.recommendedLabel ?? '', row.board?.askedAt ?? '',
+      row.board?.recommendedLabel ?? '', row.board?.askedAt ?? '', row.board?.releaseCount ?? 0,
     ]);
   }
 
@@ -2344,7 +2344,7 @@ export class BoardView {
       const summary = row.board;
       const state = this.boardStateOf(row, surface);
       const meta = el('p', 'lbl board-owner__board-meta', `${summary.optionCount} options · Recommended: ${summary.recommendedLabel}`);
-      const consequence = el('p', 'board-owner__plan-consequence', PLAN_BOARD_ROW_CONSEQUENCE);
+      const consequence = el('p', 'board-owner__plan-consequence', planBoardRowConsequence(summary.releaseCount));
       const controls = el('div', 'board-owner__board-controls');
       const expand = el('button', 'pp-btn board-owner__plan-open', state.open ? 'Hide the board' : 'Review the board');
       expand.type = 'button';
