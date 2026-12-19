@@ -2532,6 +2532,10 @@ export class PlanRoomView {
     const doc = view.blueprint?.format === 2 ? view.blueprint.document : null;
     const steps = doc?.flow?.steps ?? [];
     if (steps.some((step) => (step.unsure !== null && open.has(step.unsure)) || step.decidedBy.some((key) => open.has(key)))) dots.set('flow', 'wait');
+    // A card on no step of How it works waits in Decisions, where its
+    // answer will stand (review 2026-12-19, accept A4).
+    const onFlow = new Set(steps.flatMap((step) => [...(step.unsure === null ? [] : [step.unsure]), ...step.decidedBy]));
+    if (waiting.some((question) => question.card.kind !== 'conflict' && !onFlow.has(question.key))) dots.set('decisions', 'wait');
     const standing = this.buildStanding(view);
     if (standing !== null && !dots.has('build')) {
       const heists = standing.build.status?.heists ?? [];

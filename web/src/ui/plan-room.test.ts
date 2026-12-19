@@ -3585,6 +3585,20 @@ describe('the Blueprint as six chapters in the room (owner ruling 2026-12-19, lo
     withFindings(archived, [finding('F1', 'requirement', 'R2')], 'archived');
     await archived.view.start();
     expect(dotted(archived)).toEqual([]);
+    document.body.replaceChildren();
+
+    // A waiting card on no step of How it works waits in Decisions, where
+    // its answer will stand; one on a step dots How it works (review
+    // 2026-12-19, accept A4).
+    const offFlow = harness();
+    agreedPlan(offFlow, [card('colour', 1)]);
+    await offFlow.view.start();
+    expect([dotted(offFlow), onScreen(offFlow)]).toEqual([['decisions:wait'], 'decisions']);
+    document.body.replaceChildren();
+    const both = harness();
+    agreedPlan(both);
+    await both.view.start();
+    expect([dotted(both), onScreen(both)]).toEqual([['flow:wait', 'decisions:wait'], 'flow']);
   });
 
   it('pages What changed? by chapter: each shows only its own changes, a blue mark on every stop with some, and one with none says so', async () => {
