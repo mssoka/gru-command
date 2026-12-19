@@ -90,6 +90,9 @@ const heard = (node: Node): string => {
   return [...node.childNodes].map(heard).join('');
 };
 const navIds = (): string[] => [...document.querySelectorAll<HTMLElement>('#board-nav .board-nav__link')].map((link) => link.dataset.nav ?? '');
+/** The PLANS pill in the Empty row, or null. */
+const pill = (): HTMLAnchorElement | null => document.querySelector<HTMLAnchorElement>('#board-jobs .board-folded #board-plans-folded');
+const folded = (): string[] => [...document.querySelectorAll<HTMLElement>('#board-jobs .board-folded .board-folded__pill')].map((node) => node.dataset.section ?? '');
 
 describe('the PLANS band', () => {
   beforeEach(mountBoardDom);
@@ -243,7 +246,7 @@ describe('the PLANS band', () => {
     expect(band().previousElementSibling?.id).toBe('board-owner');
   });
 
-  it('has a PLANS shortcut between FOR YOU and IN FLIGHT only while the band shows', () => {
+  it('has a PLANS shortcut between FOR YOU and IN FLIGHT while the band shows, and to the Empty row\'s pill with no open plan', () => {
     const view = new BoardView(() => {});
     view.render(snapshot([plan('a'), plan('b'), plan('c')]));
     expect(navIds()).toEqual(['for-you', 'plans', 'in-flight', 'pipeline', 'for-gru', 'settled', 'cold']);
@@ -256,7 +259,12 @@ describe('the PLANS band', () => {
     expect(unknown?.textContent).toBe('Plans—');
     expect(unknown?.title).toBe('Plans: the plans could not be read — jump to section');
     view.render(snapshot([]));
-    expect(navIds()).toEqual(['for-you', 'in-flight', 'pipeline', 'for-gru', 'settled', 'cold']);
+    expect(navIds()).toEqual(['for-you', 'plans', 'in-flight', 'pipeline', 'for-gru', 'settled', 'cold']);
+    const empty = document.querySelector<HTMLAnchorElement>('#board-nav .board-nav__link[data-nav="plans"]');
+    expect(empty?.getAttribute('href')).toBe('#board-plans-folded');
+    expect(empty?.textContent).toBe('Plans0');
+    expect(empty?.title).toBe('Plans: 0 — jump to section');
+    expect(document.getElementById('board-plans-folded')).not.toBeNull();
     view.render(snapshot());
     expect(navIds()).not.toContain('plans');
     // Every plan in planning counts, not only the five the band shows.
@@ -265,21 +273,40 @@ describe('the PLANS band', () => {
     expect(document.getElementById('board-plans-head')?.textContent).toBe('PLANS7 plans');
   });
 
-  it('is hidden with no plan and when the server sends no plans block, and says so when it could not read them', () => {
+  it('folds into the Empty row with no open plan, is hidden when the server sends no plans block, and says so when it could not read them', () => {
     const view = new BoardView(() => {});
     view.render(snapshot([plan('one', { name: 'Pantry Pal' })]));
     expect(band().hidden).toBe(false);
     expect(band().querySelector('.board-plans__more')).toBeNull();
+    expect(pill()).toBeNull();
     view.render(snapshot([]));
     expect(band().hidden).toBe(true);
     expect(band().childElementCount).toBe(0);
-    // A server from before the band sends no block: no band.
+    // No open plan: PLANS is a pill in the Empty row, first, as the
+    // shortcut strip orders it; the pill is the way to All plans.
+    expect(folded()).toEqual(['plans', 'in-flight', 'pipeline', 'for-gru', 'settled', 'cold']);
+    const empty = pill()!;
+    expect(empty.getAttribute('href')).toBe('/plan');
+    expect(empty.dataset.empty).toBe('true');
+    expect(empty.dataset.unknown).toBe('false');
+    expect(empty.querySelector('.board-folded__label')?.textContent).toBe('PLANS');
+    expect(empty.querySelector('.board-folded__count')?.textContent).toBe('0');
+    expect(empty.querySelector('.board-folded__reason')?.textContent).toBe('no open plans · All plans');
+    expect(empty.title).toBe('no open plans · All plans');
+    expect(empty.getAttribute('aria-label')).toBe('PLANS 0, no open plans · All plans');
+    // An open plan brings the band back and takes the pill away.
+    view.render(snapshot([plan('one')]));
+    expect(band().hidden).toBe(false);
+    expect(pill()).toBeNull();
+    // A server from before the band sends no block: no band, no pill.
     view.render(snapshot());
     expect(band().hidden).toBe(true);
+    expect(pill()).toBeNull();
     // A server that could not read the plans: never a calm "no plans".
     view.render(snapshot(null));
     expect(band().hidden).toBe(false);
     expect(band().dataset.state).toBe('unreadable');
+    expect(pill()).toBeNull();
     const line = band().querySelector<HTMLElement>('.board-plans__unreadable');
     expect(line?.getAttribute('role')).toBe('status');
     expect(line?.textContent).toBe('The plans could not be read, so questions from Margo may be waiting. Open them in the Plan room.All plans');
@@ -312,25 +339,36 @@ describe('the PLANS band', () => {
     expect(document.activeElement?.closest('.board-plans__unreadable')).not.toBeNull();
   });
 
-  it('hands the focus to the IN FLIGHT shortcut when the band goes with the focus in it, or the PLANS shortcut goes', () => {
+  it('hands the focus to the PLANS pill when the band folds with the focus in it, back to All plans when it returns, and to IN FLIGHT when PLANS goes', () => {
     const view = new BoardView(() => {});
     const inFlight = (): boolean => document.activeElement === document.querySelector('#board-nav .board-nav__link[data-nav="in-flight"]');
-    // A plan's name, then no plan left.
+    // A plan's name, then no open plan: the pill, the way to All plans.
     view.render(snapshot([plan('a')]));
     rows()[0]?.querySelector<HTMLAnchorElement>('a.board-plan__name')?.focus();
     view.render(snapshot([]));
     expect(band().hidden).toBe(true);
+    expect(document.activeElement).toBe(pill());
+    // The pill, then a plan opens: All plans on the band.
+    view.render(snapshot([plan('a')]));
+    expect(document.activeElement?.classList.contains('board-plans__all')).toBe(true);
+    // All plans on the band, then none open: the pill again.
+    view.render(snapshot([]));
+    expect(document.activeElement).toBe(pill());
+    // The pill, then a server with no plans block: IN FLIGHT.
+    view.render(snapshot());
     expect(inFlight()).toBe(true);
     // All plans, then a server with no plans block.
     view.render(snapshot([plan('a')]));
     band().querySelector<HTMLAnchorElement>('.board-plans__all')?.focus();
     view.render(snapshot());
     expect(inFlight()).toBe(true);
-    // The PLANS shortcut itself, then no plan left.
+    // The PLANS shortcut itself stays when PLANS folds, and goes with it.
     view.render(snapshot([plan('a')]));
     document.querySelector<HTMLAnchorElement>('#board-nav .board-nav__link[data-nav="plans"]')?.focus();
     expect(document.activeElement?.getAttribute('data-nav')).toBe('plans');
     view.render(snapshot([]));
+    expect(document.activeElement?.getAttribute('data-nav')).toBe('plans');
+    view.render(snapshot());
     expect(inFlight()).toBe(true);
     // Focus elsewhere stays where it is.
     view.render(snapshot([plan('a')]));

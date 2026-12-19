@@ -30,9 +30,13 @@ import { PANTRY_AGREED, exampleDocument } from '../../mock/plan-examples.js';
 import { PLANNER_NAME } from '../lib/plan-deck.js';
 import { BLUEPRINT_EMPTY_TEXT, BLUEPRINT_SHOWN_EVENT, type BlueprintView, type PlanBlueprintParts } from './plan-blueprint.js';
 import { mountPlanDeck, type PlanDeckOptions } from './plan-deck.js';
+import { ComposerBehaviorError, coarsePointerQuery, wireComposerBehavior } from './chat-composer-behavior.js';
 import {
   LAST_PLAN_KEY,
   PlanRoomView,
+  allMergedOffer,
+  archiveEffects,
+  archiveWords,
   planIdFromPath,
   planPath,
   waitingQuestions,
@@ -47,6 +51,7 @@ const madeRooms: PlanRoomView[] = [];
 
 afterEach(() => {
   for (const room of madeRooms.splice(0)) room.stop();
+  vi.useRealTimers();
   vi.restoreAllMocks();
   document.body.replaceChildren();
   document.body.className = '';
@@ -170,6 +175,7 @@ function harness(options: { path?: string | null; mountDeck?: PlanDeckMount; sto
     return questions.find((question) => question.key === key)!;
   };
   let owed = 0;
+  let owedAnswers = 0;
   let nextId = 10;
   // Her turn as the messages route reports it: a message about the
   // Blueprint starts one, as GC does.
@@ -192,6 +198,7 @@ function harness(options: { path?: string | null; mountDeck?: PlanDeckMount; sto
       messages: (conversations.get(planId) ?? []).filter((message) => message.id > (after ?? 0)),
       turn: { state: turnState, partial: '' },
       owed,
+      owedAnswers,
     })),
     say: vi.fn(async (planId: string, text: string, questionKey?: string | null) => {
       const message = { ...msg(nextId++, 'owner', text, questionKey ?? null), planId };
@@ -206,11 +213,18 @@ function harness(options: { path?: string | null; mountDeck?: PlanDeckMount; sto
       blueprintFile: { path: '.gru-command/plans/plan.md', current: false }, approvals: [], mergedBy: 'owner', notesWaiting: [],
     })),
     approveBuild: vi.fn(async (): Promise<PlanBuildApprovedJson> => { throw new PlanClientError('build_not_ready', 'nothing to approve', 409); }),
+    // Archives on the plan as the route does, so a read after it sees it.
+    archive: vi.fn(async (planId: string) => {
+      const view = views.get(planId)!;
+      const plan = { ...view.plan, status: 'archived' as const };
+      views.set(planId, { ...view, plan });
+      return plan;
+    }),
     // Both record on the plan as the routes do, so a read after them sees it.
     answer: vi.fn(async (planId: string, key: string, input: { answer: PlanAnswerJson; note?: string | null; cardRevision: number }) =>
       record(planId, key, (question) => ({ ...question, status: 'answered', answer: input.answer, note: input.note ?? null, answeredBy: 'owner', answeredAt: 't' }))),
     park: vi.fn(async (planId: string, key: string) => record(planId, key, (question) => ({ ...question, parkedAt: '2026-12-15T12:00:00.000Z' }))),
-    // Marks record on the plan as the routes do, and start no turn.
+    // Marks record on the plan as the routes do, and start no turn (card answers do).
     keep: vi.fn(async (planId: string, key: string, _revision: number) => {
       const mark = { kind: 'kept' as const, key, text: `Kept ${key}.`, markedAt: 't' };
       const view = views.get(planId)!;
@@ -346,6 +360,7 @@ function harness(options: { path?: string | null; mountDeck?: PlanDeckMount; sto
   return {
     view, root, client, router, store, streams, stream, $, text, settle, onUnauthorized, views, conversations,
     setOwed: (value: number) => { owed = value; },
+    setOwedAnswers: (value: number) => { owedAnswers = value; },
     setPath: (value: string | null) => { path = value; },
     /** The bubbles of the recorded conversation, in order. */
     said: (): string[] => [...root.querySelectorAll<HTMLElement>('#plan-log .plan-msg')].map((node) => node.textContent ?? ''),
@@ -439,6 +454,50 @@ describe('the Plan room page', () => {
     const picker = h.$<HTMLSelectElement>('#plan-picker');
     expect([...picker.options].map((option) => [option.value, option.textContent])).toEqual([[PLAN, 'Pantry Pal'], [OTHER, 'Invoice export']]);
     expect(picker.value).toBe(PLAN);
+  });
+
+  it('keeps a focused Blueprint control in view when a plan read inserts content above it', async () => {
+    vi.spyOn(window, 'innerHeight', 'get').mockReturnValue(900);
+    let visible = true;
+    let moveOnRead = false;
+    const scrolled = vi.fn();
+    const h = harness({
+      blueprintParts: {
+        sections: () => ({
+          update: () => { if (moveOnRead) visible = false; },
+          dispose: () => {},
+        }),
+      },
+    });
+    await h.view.start();
+    const docBody = h.$('#plan-doc-body');
+    const probe = document.createElement('button');
+    probe.type = 'button';
+    probe.textContent = 'Expand';
+    docBody.append(probe);
+    probe.focus();
+    Object.defineProperty(probe, 'getBoundingClientRect', {
+      configurable: true,
+      value: () => DOMRect.fromRect({ x: 0, y: visible ? 100 : -120, width: 80, height: 30 }),
+    });
+    probe.scrollIntoView = scrolled;
+    // A read brings a new version whose build plan lands above the flow,
+    // pushing the focused control off screen as it draws.
+    moveOnRead = true;
+    h.client.view.mockImplementationOnce(async () => {
+      const view = h.views.get(PLAN)!;
+      return { ...view, blueprint: { ...view.blueprint!, revision: 4 } };
+    });
+    h.stream().onEvent({ type: 'plan' });
+    await h.settle();
+    expect(h.text('#plan-doc-title')).toBe('Blueprint · version 4');
+    expect(document.activeElement, 'focus kept').toBe(probe);
+    expect(scrolled).toHaveBeenCalledWith({ block: 'nearest' });
+    // A control already scrolled out of sight before the read is not yanked back.
+    scrolled.mockClear();
+    h.stream().onEvent({ type: 'plan' });
+    await h.settle();
+    expect(scrolled).not.toHaveBeenCalled();
   });
 
   it('shows an archived plan\'s open cards without the coral "for you": nothing there can be answered', async () => {
@@ -627,6 +686,194 @@ describe('the Plan room page', () => {
     expect(h.text('.plan-talk__status')).toBe('');
   });
 
+  it('puts Gru\'s time marks under the bubbles and day or gap dividers in the log', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-19T15:00:00.000Z'));
+    const h = harness();
+    h.conversations.set(PLAN, [
+      { ...msg(1, 'owner', 'First.'), createdAt: '2026-12-18T10:00:00.000Z' },
+      { ...msg(2, 'planner', 'Second.'), createdAt: '2026-12-19T14:20:00.000Z' },
+      { ...msg(3, 'planner', 'Third.'), createdAt: '2026-12-19T14:55:00.000Z' },
+    ]);
+    await h.view.start();
+    const bubbles = [...h.root.querySelectorAll<HTMLElement>('#plan-log .plan-msg')];
+    expect(bubbles).toHaveLength(3);
+    // Every bubble has its own clock stamp right after it.
+    expect(bubbles.every((bubble) => bubble.nextElementSibling?.classList.contains('msg-stamp') === true)).toBe(true);
+    expect(bubbles[0]!.nextElementSibling?.classList.contains('msg-stamp--user')).toBe(true);
+    expect(bubbles[1]!.nextElementSibling?.classList.contains('msg-stamp--gru')).toBe(true);
+    // A divider where the day changes, and after a silence of more than 30 minutes.
+    expect(h.root.querySelectorAll('#plan-log .chat-divider--day').length).toBe(2);
+    expect(h.root.querySelectorAll('#plan-log .chat-divider--gap').length).toBe(1);
+    // The newest reply says how long ago it was.
+    const ago = [...h.root.querySelectorAll<HTMLElement>('#plan-log .msg-stamp__ago')].filter((node) => !node.hidden);
+    expect(ago.map((node) => node.textContent)).toEqual([' · 5 min ago']);
+  });
+
+  it('gives Margo Gru\'s composer rules: desktop Enter sends, Shift+Enter is a newline, touch Enter is a newline, modifiers and repeat never send', async () => {
+    const h = harness();
+    await h.view.start();
+    const input = h.$<HTMLTextAreaElement>('#plan-input');
+    expect(input.getAttribute('enterkeyhint')).toBe('send');
+    input.value = 'one line';
+    const enter = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
+    input.dispatchEvent(enter);
+    await h.settle();
+    expect(enter.defaultPrevented).toBe(true);
+    expect(h.client.say).toHaveBeenCalledWith(PLAN, 'one line');
+    h.client.say.mockClear();
+    // Shift+Enter leaves the native newline alone.
+    input.value = 'two';
+    const shifted = new KeyboardEvent('keydown', { key: 'Enter', shiftKey: true, bubbles: true, cancelable: true });
+    input.dispatchEvent(shifted);
+    await h.settle();
+    expect(shifted.defaultPrevented).toBe(false);
+    expect(h.client.say).not.toHaveBeenCalled();
+    // Modifiers, repeat and IME confirmation never send.
+    for (const event of [
+      new KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, bubbles: true, cancelable: true }),
+      new KeyboardEvent('keydown', { key: 'Enter', metaKey: true, bubbles: true, cancelable: true }),
+      new KeyboardEvent('keydown', { key: 'Enter', repeat: true, bubbles: true, cancelable: true }),
+      new KeyboardEvent('keydown', { key: 'Enter', isComposing: true, bubbles: true, cancelable: true }),
+    ]) {
+      input.dispatchEvent(event);
+      expect(event.defaultPrevented).toBe(false);
+    }
+    await h.settle();
+    expect(h.client.say).not.toHaveBeenCalled();
+    // A coarse pointer (touch) labels Enter as newline and never sends.
+    vi.spyOn(window, 'matchMedia').mockImplementation((query: string) => ({
+      matches: query === '(pointer: coarse)', media: query, addEventListener: () => {}, removeEventListener: () => {},
+    }) as unknown as MediaQueryList);
+    const touch = harness();
+    await touch.view.start();
+    const touchInput = touch.$<HTMLTextAreaElement>('#plan-input');
+    expect(touchInput.getAttribute('enterkeyhint')).toBe('enter');
+    touchInput.value = 'touch draft';
+    const touchEnter = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
+    touchInput.dispatchEvent(touchEnter);
+    await touch.settle();
+    expect(touchEnter.defaultPrevented).toBe(false);
+    expect(touch.client.say).not.toHaveBeenCalled();
+  });
+
+  it('fails loud rather than guessing a fine pointer when the coarse query is missing', () => {
+    const form = document.createElement('form');
+    const input = document.createElement('textarea');
+    expect(() => wireComposerBehavior({ form, input } as unknown as Parameters<typeof wireComposerBehavior>[0])).toThrow(ComposerBehaviorError);
+    const original = window.matchMedia;
+    Object.defineProperty(window, 'matchMedia', { configurable: true, value: undefined });
+    try {
+      expect(() => wireComposerBehavior({ form, input, coarse: undefined as never })).toThrow(ComposerBehaviorError);
+      expect(() => coarsePointerQuery()).toThrow(ComposerBehaviorError);
+    } finally {
+      Object.defineProperty(window, 'matchMedia', { configurable: true, value: original });
+    }
+  });
+
+  it('grows the composer with its content and collapses it when empty, as Gru\'s does', async () => {
+    const h = harness();
+    await h.view.start();
+    const input = h.$<HTMLTextAreaElement>('#plan-input');
+    expect(String(input.rows)).toBe('1');
+    Object.defineProperty(input, 'scrollHeight', { configurable: true, value: 120 });
+    Object.defineProperty(input, 'offsetHeight', { configurable: true, get: () => input.clientHeight + 8 });
+    Object.defineProperty(input, 'clientHeight', { configurable: true, value: 40 });
+    input.value = 'A few lines of text';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    expect(input.style.height).toBe('128px');
+    input.value = '';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    expect(input.style.height).toBe('');
+  });
+
+  it('puts the pending attachment above the input, as Gru puts chips above its composer', async () => {
+    const h = harness();
+    await h.view.start();
+    const pending = h.$('#plan-pending');
+    const input = h.$('#plan-input');
+    expect(pending.compareDocumentPosition(input) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(pending.nextElementSibling?.classList.contains('plan-talk__compose-row')).toBe(true);
+  });
+
+  it('follows new messages only while near the bottom, and ↓ Latest brings the reader back', async () => {
+    const h = harness();
+    await h.view.start();
+    const log = h.$('.plan-talk__log');
+    let scrollTop = 0;
+    Object.defineProperty(log, 'clientHeight', { configurable: true, value: 100 });
+    Object.defineProperty(log, 'scrollHeight', { configurable: true, value: 400 });
+    Object.defineProperty(log, 'scrollTop', { configurable: true, get: () => scrollTop, set: (value: number) => { scrollTop = value; } });
+    h.conversations.get(PLAN)!.push(msg(4, 'planner', 'New reply here.'));
+    h.stream().onEvent({ type: 'plan' });
+    await h.settle();
+    // At the bottom it follows the new reply.
+    expect(scrollTop).toBe(400);
+    expect(h.$('.plan-talk__jump-row').hidden).toBe(true);
+    // A reader scrolling up is left where they are: no yank.
+    scrollTop = 350;
+    log.dispatchEvent(new Event('scroll'));
+    scrollTop = 100;
+    log.dispatchEvent(new Event('scroll'));
+    expect(h.$('.plan-talk__jump-row').hidden).toBe(false);
+    h.conversations.get(PLAN)!.push(msg(5, 'planner', 'Another reply.'));
+    h.stream().onEvent({ type: 'plan' });
+    await h.settle();
+    expect(scrollTop).toBe(100);
+    expect(h.$('.plan-talk__jump-row').hidden).toBe(false);
+    // ↓ Latest brings them back to the bottom and puts itself away.
+    h.$<HTMLButtonElement>('.plan-talk__jump').click();
+    expect(scrollTop).toBe(400);
+    expect(h.$('.plan-talk__jump-row').hidden).toBe(true);
+  });
+
+  it('matches Gru\'s bubbles: short replies bright, long replies on the calm treatment', async () => {
+    const h = harness();
+    const long = 'This is a long reply that goes on for a while so it passes the line count. '.repeat(8);
+    h.conversations.set(PLAN, [
+      msg(1, 'owner', 'Mine.'),
+      msg(2, 'planner', 'Short.'),
+      msg(3, 'planner', long),
+    ]);
+    await h.view.start();
+    const bubbles = [...h.root.querySelectorAll<HTMLElement>('#plan-log .plan-msg--planner')];
+    expect(bubbles.map((bubble) => bubble.classList.contains('plan-msg--long'))).toEqual([false, true]);
+  });
+
+  it('hides Ask her again while the quiet window is armed and shows it when the turn fails with answers owed', async () => {
+    const h = harness();
+    h.setOwedAnswers(2);
+    h.client.messages.mockResolvedValue({
+      messages: [], turn: { state: 'idle', partial: '', answersWakeAt: '2026-12-15T12:01:30.000Z' }, owed: 0, owedAnswers: 2,
+    });
+    await h.view.start();
+    expect(h.$('#plan-retry').hidden).toBe(false);
+    expect(h.$('#plan-retry button').hidden).toBe(true);
+    expect(h.text('.plan-talk__retry-text')).toBe(`${PLANNER_NAME} reads your answers when the deck is done, or in about a minute.`);
+    // The window fires and the turn fails, leaving the answers owed: now Offer her again.
+    h.stream().onEvent({ type: 'turn', state: 'idle', partial: '' });
+    expect(h.$('#plan-retry').hidden).toBe(false);
+    expect(h.$('#plan-retry button').hidden).toBe(false);
+    expect(h.text('.plan-talk__retry-text')).toBe(`${PLANNER_NAME} has not drawn your last 2 answers into the plan yet.`);
+  });
+
+  it('offers to ask again when unread answers are owed and no message waits', async () => {
+    const h = harness();
+    h.setOwedAnswers(1);
+    await h.view.start();
+    expect(h.$('#plan-retry').hidden).toBe(false);
+    expect(h.text('.plan-talk__retry-text')).toBe(`${PLANNER_NAME} has not drawn your last answer into the plan yet.`);
+    h.$<HTMLButtonElement>('#plan-retry button').click();
+    await h.settle();
+    expect(h.client.retry).toHaveBeenCalledWith(PLAN);
+    // Both messages and answers owed: the line names both.
+    const both = harness();
+    both.setOwed(1);
+    both.setOwedAnswers(2);
+    await both.view.start();
+    expect(both.text('.plan-talk__retry-text')).toBe(`${PLANNER_NAME} has not answered your last message or drawn your 2 answers into the plan yet.`);
+  });
+
   it('opens the stream again after it drops and reads what it missed', async () => {
     const h = harness();
     await h.view.start();
@@ -695,7 +942,7 @@ describe('the conversation stays whole while the page and her turn race', () => 
     h.$<HTMLFormElement>('#plan-compose').requestSubmit();
     await h.settle();
     // The slow read answers from before her reply was recorded.
-    slow.open({ messages: [], turn: { state: 'thinking', partial: '' }, owed: 1 });
+    slow.open({ messages: [], turn: { state: 'thinking', partial: '' }, owed: 1, owedAnswers: 0 });
     await h.settle();
     expect(h.said().slice(3)).toEqual([REPLY, 'And one more thing']);
     expect(h.$('#plan-live').hidden).toBe(true);
@@ -713,7 +960,7 @@ describe('the conversation stays whole while the page and her turn race', () => 
     h.conversations.get(PLAN)!.push(msg(4, 'notice', 'Margo stopped before she finished. Ask her again.'));
     h.stream().onEvent({ type: 'turn', state: 'idle', partial: '' });
     await deck.mounts[0]!.options.onAsk(deck.mounts[0]!.options.questions[0]!, 'What does it cost?');
-    slow.open({ messages: [], turn: { state: 'thinking', partial: '' }, owed: 1 });
+    slow.open({ messages: [], turn: { state: 'thinking', partial: '' }, owed: 1, owedAnswers: 0 });
     await h.settle();
     expect(h.said().slice(3)).toEqual(['Margo stopped before she finished. Ask her again.', 'About: Question data-storage?What does it cost?']);
   });
@@ -729,7 +976,10 @@ describe('the conversation stays whole while the page and her turn race', () => 
     let removed = 0;
     new MutationObserver((records) => {
       for (const record of records) {
-        for (const node of record.addedNodes) added.push(node.textContent ?? '');
+        for (const node of record.addedNodes) {
+          const bubble = node instanceof Element ? node.querySelector('.plan-msg') : null;
+          if (bubble !== null) added.push(bubble.textContent ?? '');
+        }
         removed += record.removedNodes.length;
       }
     }).observe(log, { childList: true, subtree: true, characterData: true });
@@ -758,11 +1008,11 @@ describe('the conversation stays whole while the page and her turn race', () => 
     h.client.messages.mockImplementationOnce(() => first.promise).mockImplementationOnce(() => second.promise);
     h.stream().onEvent({ type: 'plan' });
     h.stream().onEvent({ type: 'turn', state: 'idle', partial: '' });
-    first.open({ messages: [msg(4, 'planner', REPLY)], turn: { state: 'idle', partial: '' }, owed: 0 });
+    first.open({ messages: [msg(4, 'planner', REPLY)], turn: { state: 'idle', partial: '' }, owed: 0, owedAnswers: 0 });
     await h.settle();
     expect(h.said().filter((text) => text === REPLY)).toHaveLength(1);
     expect(h.$('#plan-live').hidden).toBe(true);
-    second.open({ messages: [], turn: { state: 'idle', partial: '' }, owed: 0 });
+    second.open({ messages: [], turn: { state: 'idle', partial: '' }, owed: 0, owedAnswers: 0 });
   });
 
   it('keeps her words up through a read that began before her turn ended, and a stale read never brings the turn back', async () => {
@@ -778,14 +1028,14 @@ describe('the conversation stays whole while the page and her turn race', () => 
     // Her reply is recorded and her turn ends before that read answers.
     h.conversations.get(PLAN)!.push(msg(4, 'planner', 'Got it.'));
     h.stream().onEvent({ type: 'turn', state: 'idle', partial: '' });
-    early.open({ messages: [], turn: { state: 'thinking', partial: 'Got' }, owed: 1 });
+    early.open({ messages: [], turn: { state: 'thinking', partial: 'Got' }, owed: 1, owedAnswers: 0 });
     await h.settle();
     // The stream said she is done: the older read does not say otherwise.
     expect(h.text('#plan-turn')).toBe('ready');
     // That read began before her reply: the bubble stays until a read has it.
     expect(h.$('#plan-live').hidden).toBe(false);
     expect(h.text('#plan-live')).toBe('Got it.');
-    late.open({ messages: [msg(4, 'planner', 'Got it.')], turn: { state: 'idle', partial: '' }, owed: 0 });
+    late.open({ messages: [msg(4, 'planner', 'Got it.')], turn: { state: 'idle', partial: '' }, owed: 0, owedAnswers: 0 });
     await h.settle();
     expect(h.$('#plan-live').hidden).toBe(true);
     expect(h.said().at(-1)).toBe('Got it.');
@@ -840,11 +1090,11 @@ describe('the conversation stays whole while the page and her turn race', () => 
     h.client.messages.mockImplementationOnce(() => first.promise).mockImplementationOnce(() => second.promise);
     h.stream().onEvent({ type: 'plan' });
     h.stream().onEvent({ type: 'turn', state: 'idle', partial: '' });
-    first.open({ messages: [notice], turn: { state: 'idle', partial: '' }, owed: 1 });
+    first.open({ messages: [notice], turn: { state: 'idle', partial: '' }, owed: 1, owedAnswers: 0 });
     await h.settle();
     expect(h.$('#plan-live').hidden).toBe(true);
     expect(h.said().at(-1)).toBe('Margo stopped before she finished. Ask her again.');
-    second.open({ messages: [], turn: { state: 'idle', partial: '' }, owed: 1 });
+    second.open({ messages: [], turn: { state: 'idle', partial: '' }, owed: 1, owedAnswers: 0 });
   });
 
   it('keeps her bubble when a read brings only the owner\'s own message: her reply is not read yet', async () => {
@@ -858,11 +1108,11 @@ describe('the conversation stays whole while the page and her turn race', () => 
     h.stream().onEvent({ type: 'plan' });
     h.stream().onEvent({ type: 'turn', state: 'idle', partial: '' });
     // The read that began before her turn ended brings a message the owner sent from another tab.
-    first.open({ messages: [msg(4, 'owner', 'From my phone')], turn: { state: 'idle', partial: '' }, owed: 1 });
+    first.open({ messages: [msg(4, 'owner', 'From my phone')], turn: { state: 'idle', partial: '' }, owed: 1, owedAnswers: 0 });
     await h.settle();
     expect(h.$('#plan-live').hidden).toBe(false);
     expect(h.text('#plan-live')).toBe(REPLY);
-    second.open({ messages: [msg(5, 'planner', REPLY)], turn: { state: 'idle', partial: '' }, owed: 0 });
+    second.open({ messages: [msg(5, 'planner', REPLY)], turn: { state: 'idle', partial: '' }, owed: 0, owedAnswers: 0 });
     await h.settle();
     expect(h.$('#plan-live').hidden).toBe(true);
     expect(h.said().slice(3)).toEqual(['From my phone', REPLY]);
@@ -892,7 +1142,7 @@ describe('the conversation stays whole while the page and her turn race', () => 
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(h.text('.plan-room__notice')).toBe('The plan could not be read again. GC did not answer. Check the connection and try again. Trying again…');
     h.client.messages.mockReset();
-    h.client.messages.mockResolvedValue({ messages: [], turn: { state: 'idle', partial: '' }, owed: 0 });
+    h.client.messages.mockResolvedValue({ messages: [], turn: { state: 'idle', partial: '' }, owed: 0, owedAnswers: 0 });
     await h.settle();
     expect(h.client.messages).toHaveBeenCalled();
     expect(h.$('.plan-room__notice').hidden).toBe(true);
@@ -1159,7 +1409,7 @@ describe('the page follows the plan shown, and only it', () => {
           // Open, and silent: no event and no keep-alive ever comes.
           return new Response(new ReadableStream<Uint8Array>({ cancel() { entry.cancelled = true; } }), { status: 200 });
         }
-        if (path.endsWith('/messages')) return json({ messages: [], turn: { state: 'idle', partial: '' }, owed: 0 });
+        if (path.endsWith('/messages')) return json({ messages: [], turn: { state: 'idle', partial: '' }, owed: 0, owedAnswers: 0 });
         if (path === '/api/plans') return json({ plans: [summary(PLAN, 'Pantry Pal')] });
         return json({ plan: summary(PLAN, 'Pantry Pal'), blueprint: null, questions: [], marks: [], notes: [], unreadableNotes: 0, helpers: [], unreadableHelpers: 0, research: [], unreadableResearch: 0, researchSearch: true });
       }) as typeof fetch;
@@ -2287,9 +2537,149 @@ describe('the build in the Plan room', () => {
   it('tells the build plan when Margo is working, so Approve waits for her', async () => {
     const { drawn, parts } = drawing();
     const h = harness({ blueprintParts: parts });
-    h.client.messages.mockResolvedValueOnce({ messages: [], turn: { state: 'thinking', partial: '' }, owed: 0 });
+    h.client.messages.mockResolvedValueOnce({ messages: [], turn: { state: 'thinking', partial: '' }, owed: 0, owedAnswers: 0 });
     await h.view.start();
     expect(drawn.at(-1)!.turn).toBe('thinking');
+  });
+
+  /** GC's build view with `held` heists held on a plan conflict. */
+  const withConflictHeld = (read: PlanBuildJson, held: readonly string[]): PlanBuildJson => ({
+    ...read,
+    status: { ...read.status!, heists: read.status!.heists.map((heist) => (held.includes(heist.key) ? { ...heist, state: 'held' as const, conflictHeld: true as const } : heist)) },
+  });
+  const dialog = (): HTMLElement | null => document.querySelector<HTMLElement>('.gru-modal__card');
+
+  it('Archive: a secondary button on a plan not archived, whose confirm says what archiving does now; only its confirm archives, and the page then shows the plan archived', async () => {
+    const native = vi.spyOn(window, 'confirm');
+    const h = harness();
+    withAgreed(h);
+    // Three cards wait; one heist is merged, three are being built, one is
+    // held on a plan conflict.
+    h.client.build.mockResolvedValue(withConflictHeld(buildRead({ 'shared-list': 'merged', 'barcode-scanning': 'working', 'live-updates': 'ready-to-merge' }), ['quick-add']));
+    await h.view.start();
+    const button = h.$<HTMLButtonElement>('#plan-archive-open');
+    expect(h.$('#plan-archive').hidden).toBe(false);
+    expect([button.textContent, button.className]).toEqual(['Archive plan', 'pp-btn pp-btn--secondary plan-archive__btn']);
+    // It stands at the right of the header's second row, before Challenge
+    // it (owner ruling 2026-12-19, look C), not as the page's main action.
+    const row = h.$('.plan-doc__row--version');
+    expect([row.contains(button), row.contains(h.$('#plan-challenge-go'))]).toEqual([true, true]);
+    expect(button.compareDocumentPosition(h.$('#plan-challenge-go')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(h.$('#plan-archive-offer').hidden).toBe(true);
+
+    button.click();
+    const card = dialog()!;
+    expect(card.querySelector('.gru-modal__title')?.textContent).toBe('Archive Pantry Pal?');
+    expect(card.querySelector('.gru-modal__text')?.textContent).toBe(`This closes Pantry Pal for good: it takes no more changes, ${PLANNER_NAME} stops working on it, and it leaves PLANS.`);
+    expect([...card.querySelectorAll('.gru-modal__point')].map((point) => point.textContent)).toEqual([
+      '3 cards still waiting stay unanswered.',
+      '3 heists still being built keep going.',
+      '1 heist held on a plan conflict is binned: its minion stops, and it is not merged.',
+    ]);
+    expect([card.querySelector('.gru-modal__confirm')?.textContent, card.querySelector('.gru-modal__cancel')?.textContent]).toEqual(['Archive it', 'Keep it open']);
+    // Keep it open: nothing is archived.
+    card.querySelector<HTMLButtonElement>('.gru-modal__cancel')!.click();
+    await h.settle();
+    expect(h.client.archive).not.toHaveBeenCalled();
+    expect(h.$('#plan-archive').hidden).toBe(false);
+
+    button.focus();
+    button.click();
+    dialog()!.querySelector<HTMLButtonElement>('.gru-modal__confirm')!.click();
+    await h.settle();
+    expect(h.client.archive).toHaveBeenCalledWith(PLAN);
+    expect(native).not.toHaveBeenCalled();
+    // Archived, as the page shows an archived plan: the notice, the chip, a
+    // composer that takes nothing, open cards listed without coral, no Archive.
+    expect(h.$('.plan-room__notice').hidden).toBe(false);
+    expect(h.text('.plan-room__notice')).toBe('This plan is archived: it is kept as it was and takes no more changes.');
+    expect(h.text('#plan-turn')).toBe('archived');
+    expect(h.$<HTMLButtonElement>('#plan-send').disabled).toBe(true);
+    expect(h.text('#plan-waiting-count')).toBe('3 left open');
+    expect(h.$('#plan-archive').hidden).toBe(true);
+    // The focus stays in the pane the button stood in.
+    expect(document.activeElement).toBe(h.$('#plan-doc'));
+  });
+
+  it('offers Archive in one quiet line once every heist is merged, and only then; it archives nothing by itself and goes with the archive', async () => {
+    const h = harness();
+    withAgreed(h);
+    const allMerged = buildRead(Object.fromEntries(KEYS.map((key) => [key, 'merged' as const])));
+    h.client.build.mockResolvedValue(buildRead({ 'shared-list': 'merged' }));
+    await h.view.start();
+    expect(h.$('#plan-archive-offer').hidden).toBe(true);
+    h.client.build.mockResolvedValue(allMerged);
+    h.stream().onEvent({ type: 'plan' });
+    await h.settle();
+    const offer = h.$('#plan-archive-offer');
+    expect([offer.hidden, offer.textContent]).toEqual([false, 'All 5 heists merged. Archive this plan to take it off PLANS.']);
+    // At the top of the Build plan chapter (CSS shows it there only), as the
+    // Build plan step says it; the end card says it again with its own
+    // Archive (owner ruling 2026-12-19, look C).
+    expect(offer.parentElement).toBe(h.$('#plan-doc-body'));
+    expect(h.$('#plan-stage [data-step="build"] .plan-stage__chip').textContent).toBe('all 5 merged');
+    h.$<HTMLButtonElement>('#plan-tab-build').click();
+    h.$<HTMLButtonElement>('#plan-chapter-next').click();
+    expect(h.text('#plan-end-archive')).toBe('All 5 heists merged. Archive this plan to take it off PLANS.Archive plan');
+    // Not a FOR YOU row: nothing more waits on the owner.
+    expect(h.root.querySelectorAll('#plan-waiting .plan-q--build')).toHaveLength(0);
+    expect(h.client.archive).not.toHaveBeenCalled();
+
+    h.$<HTMLButtonElement>('#plan-end-archive button').click();
+    expect([...dialog()!.querySelectorAll('.gru-modal__point')].map((point) => point.textContent)).toEqual(['3 cards still waiting stay unanswered.']);
+    dialog()!.querySelector<HTMLButtonElement>('.gru-modal__confirm')!.click();
+    await h.settle();
+    expect([h.$('#plan-archive').hidden, h.$('#plan-archive-offer').hidden]).toEqual([true, true]);
+  });
+
+  it('says GC\'s words in the notice when the archive is refused, and leaves the plan open with Archive pressable again', async () => {
+    const h = harness();
+    withAgreed(h);
+    h.client.build.mockResolvedValue(buildRead());
+    await h.view.start();
+    const refused = gate<never>();
+    h.client.archive.mockReturnValueOnce(refused.promise);
+    h.$<HTMLButtonElement>('#plan-archive-open').click();
+    dialog()!.querySelector<HTMLButtonElement>('.gru-modal__confirm')!.click();
+    await h.settle();
+    // While it is sent, a second press sends nothing.
+    expect(h.$<HTMLButtonElement>('#plan-archive-open').disabled).toBe(true);
+    refused.fail(new PlanClientError('plan_not_found', `no plan "${PLAN}"; GET /api/plans lists them`, 404));
+    await h.settle();
+    expect(h.text('.plan-room__notice')).toBe(`Pantry Pal was not archived. no plan "${PLAN}"; GET /api/plans lists them`);
+    expect(h.$('.plan-room__notice').hidden).toBe(false);
+    expect([h.$('#plan-archive').hidden, h.$<HTMLButtonElement>('#plan-archive-open').disabled]).toEqual([false, false]);
+    expect(h.text('#plan-turn')).toBe('ready');
+  });
+
+  it('has no Archive on a plan already archived', async () => {
+    const h = harness();
+    const view = h.views.get(PLAN)!;
+    h.views.set(PLAN, { ...view, plan: { ...view.plan, status: 'archived' } });
+    await h.view.start();
+    expect(h.$('#plan-archive').hidden).toBe(true);
+  });
+
+  it('words Archive\'s confirm and offer by what the page holds: one or many, nothing, or a build GC can\'t read', () => {
+    const view = { ...harness().views.get(PLAN)!, questions: [card('only', 1)] };
+    expect(archiveWords('Pantry Pal', archiveEffects(view, null, null)).points).toEqual(['1 card still waiting stays unanswered.']);
+    const one = withConflictHeld(buildRead({ 'shared-list': 'working', 'barcode-scanning': 'merged', 'quick-add': 'merged', 'live-updates': 'failed', 'offline-ticks': 'merged' }), ['offline-ticks', 'live-updates']);
+    // A conflict-held heist counts once, as held, whatever its state reads.
+    expect(archiveEffects({ ...view, questions: [] }, one, null)).toEqual({ cardsWaiting: 0, building: 1, conflictHeld: 2, buildUnknown: false });
+    expect(archiveWords('Pantry Pal', { cardsWaiting: 0, building: 1, conflictHeld: 2, buildUnknown: false }).points).toEqual([
+      '1 heist still being built keeps going.',
+      '2 heists held on a plan conflict are binned: their minions stop, and they are not merged.',
+    ]);
+    expect(archiveWords('Pantry Pal', { cardsWaiting: 0, building: 0, conflictHeld: 0, buildUnknown: false }).points).toEqual([]);
+    expect(archiveEffects({ ...view, questions: [] }, null, 'GC did not answer. Check the connection and try again.').buildUnknown).toBe(true);
+    const unreadable = buildRead();
+    const unknown = archiveEffects(view, { ...unreadable, status: { ...unreadable.status!, summary: { ...unreadable.status!.summary, unreadable: true } } }, null);
+    expect(unknown).toEqual({ cardsWaiting: 1, building: 0, conflictHeld: 0, buildUnknown: true });
+    expect(archiveWords('Pantry Pal', unknown).points.at(-1)).toBe('GC can\'t tell how its build stands right now: heists being built keep going, and any held on a plan conflict are binned.');
+    expect(() => archiveEffects(view, buildRead({}, OTHER), null)).toThrow(`archiveEffects: the build view is plan "${OTHER}"'s, not "${PLAN}"'s`);
+    const summaryOf = (total: number, merged: number, unreadable = false): BuildSummary => ({ total, merged, ready: 0, failed: 0, held: 0, started: true, unreadable });
+    expect(allMergedOffer(summaryOf(1, 1))).toBe('Its one heist is merged. Archive this plan to take it off PLANS.');
+    expect([allMergedOffer(summaryOf(5, 4)), allMergedOffer(summaryOf(0, 0)), allMergedOffer(summaryOf(5, 5, true)), allMergedOffer(null)]).toEqual([null, null, null, null]);
   });
 });
 
@@ -2682,10 +3072,11 @@ describe('the Blueprint as six chapters in the room (owner ruling 2026-12-19, lo
       agreedPlan(h, []);
       h.conversations.set(PLAN, [msg(1, 'owner', 'Faster?'), msg(2, 'planner', 'I tightened R2 to a minute.')]);
       await h.view.start();
-      expect(vi.getTimerCount()).toBe(0);
+      // The chat's "5 min ago" tick runs while her reply is shown.
+      const ticking = vi.getTimerCount();
       h.$<HTMLButtonElement>('#plan-log .plan-msg__place').click();
       const lit = h.$('.plan-bp__req[data-id="R2"]');
-      expect([vi.getTimerCount(), lit.classList.contains('plan-chapter__flash')]).toEqual([1, true]);
+      expect([vi.getTimerCount(), lit.classList.contains('plan-chapter__flash')]).toEqual([ticking + 1, true]);
       const disconnect = vi.spyOn(MutationObserver.prototype, 'disconnect');
       h.router.go(OTHER, true);
       await h.view.show(OTHER);

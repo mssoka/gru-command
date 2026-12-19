@@ -141,7 +141,7 @@ export interface BlueprintView {
   /** Every card, in asking order: the answered ones are the decisions, a
    * dashed step's card says whether it is answered yet, and a step whose
    * `decidedBy` card reads `changedSinceBlueprint` says "You changed this
-   * since; Margo redraws it when you next write". On an archived plan
+   * since; Margo redraws it". On an archived plan
    * (`plan.status`), where no one writes again, it says only "You changed
    * this since": the flag stays true. */
   readonly questions: readonly PlanViewQuestionJson[];

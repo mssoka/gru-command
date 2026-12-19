@@ -28,7 +28,7 @@ import {
 import type { BoardSnapshot, JobView, PipelineEntryView, PipelineView } from './board-protocol.js';
 import { unackedByJob } from './board-signals.js';
 import { ownerPendingCount } from './owner-band.js';
-import { plansBandShown } from './plan-stage.js';
+import { PLANS_FOLDED_ID, plansBandShown, plansFolded } from './plan-stage.js';
 
 export const SECTION_ORDER = ['for-you', 'in-flight', 'pipeline', 'for-gru', 'settled', 'cold'] as const;
 export type SectionId = (typeof SECTION_ORDER)[number];
@@ -170,7 +170,7 @@ export function snapshotSections(snapshot: BoardSnapshot, now = Date.now()): Boa
 /** The sticky shortcut strip's rows — labelled, uncapped counts, one per
  * section in the approved order, with PLANS between FOR YOU and IN FLIGHT
  * while the PLANS band shows (its count unknown when the plans could not
- * be read). */
+ * be read) or PLANS is folded into the Empty row (0, to its pill). */
 export function sectionNav(
   counts: SectionCounts,
   pipelineAvailable = true,
@@ -185,12 +185,14 @@ export function sectionNav(
     href: `#${SECTION_TARGET_IDS[id]}`,
     counted: id === 'pipeline' ? pipelineAvailable : id === 'for-gru' ? mailboxAvailable : true,
   }));
-  if (!plansBandShown(plans)) return rows;
+  const folded = plansFolded(plans);
+  if (!plansBandShown(plans) && !folded) return rows;
   const [forYou, ...rest] = rows;
   if (forYou === undefined) throw new Error('sectionNav: SECTION_ORDER lost FOR YOU, the PLANS shortcut follows it');
+  const targetId = folded ? PLANS_FOLDED_ID : 'board-plans';
   return [
     forYou,
-    { id: PLANS_NAV_ID, label: 'Plans', count: plans?.length ?? 0, targetId: 'board-plans', href: '#board-plans', counted: plans !== null },
+    { id: PLANS_NAV_ID, label: 'Plans', count: plans?.length ?? 0, targetId, href: `#${targetId}`, counted: plans !== null },
     ...rest,
   ];
 }

@@ -291,6 +291,10 @@ import {
   selectMarks,
   selectMessages,
   selectNewestDeliveredOwnerMessageAt,
+  selectPendingPlanAnswerWakeClaims,
+  selectPlansWithPendingPlanAnswerWakes,
+  PLAN_ANSWER_WAKE_CLAIMED_EVENT,
+  type PlanAnswerWakeClaim,
   selectHelperEvents,
   countHelperRunsStarted,
   countFindingsGiven,
@@ -15093,6 +15097,50 @@ export class LedgerApi {
     });
   }
 
+  /** Owner card answers newer than the read of the planner's last
+   * finished turn (`planner_dealt`): what a turn or retry still owes her.
+   * Archived plans and a conflict answered "Leave the plan as it is" owe
+   * no turn. Compared by answer and note, never by `changedSinceBlueprint`. */
+  plannerUnreadOwnerAnswers(id: string): readonly PlanQuestion[] {
+    const plan = this.requirePlan(id);
+    if (plan.status !== 'planning') return [];
+    const view = this.getPlanView(id);
+    const { dealt } = selectPlannerReads(this.db, id);
+    return view.questions.filter((question) =>
+      question.status === 'answered' && question.answeredBy === 'owner' && question.answer !== null
+      && !sameKnownAnswer(dealt?.answers[question.key], question)
+      && !(question.card.kind === 'conflict' && conflictLeftAsIs(question.card, question.answer)));
+  }
+
+  /** Owner-answer wake claims of this plan that no wake has claimed yet. */
+  planAnswerWakeClaims(id: string): readonly PlanAnswerWakeClaim[] {
+    this.requirePlan(id);
+    return selectPendingPlanAnswerWakeClaims(this.db, id);
+  }
+
+  /** Consume every pending owner-answer wake claim of this plan, recording
+   * one `plan.answer-wake.claimed` event per identity; returns what it
+   * claimed. An archived plan claims nothing and wakes on nothing. */
+  claimPlanAnswerWakes(id: string): readonly PlanAnswerWakeClaim[] {
+    return this.transaction(() => {
+      const plan = this.requirePlan(id);
+      if (plan.status !== 'planning') return [];
+      const claims = selectPendingPlanAnswerWakeClaims(this.db, id);
+      for (const claim of claims) this.appendEvent({ kind: PLAN_ANSWER_WAKE_CLAIMED_EVENT, payload: claim });
+      return claims;
+    });
+  }
+
+  /** Plans whose turns a boot or restart should seed, each once: pending
+   * conflict answers (including ones written before wake claims existed,
+   * so an upgrade does not lose them) and unclaimed owner-answer wake
+   * claims. Archived plans are in neither list. */
+  plansWithPendingPlannerTurns(): readonly string[] {
+    const conflicts = this.plansWithPendingConflictTurns();
+    const answers = selectPlansWithPendingPlanAnswerWakes(this.db).filter((id) => this.plannerUnreadOwnerAnswers(id).length > 0);
+    return [...new Set([...conflicts, ...answers])];
+  }
+
   /**
    * A planner turn ended without a reply (it failed, or GC stopped): it
    * dealt with nothing, so the next turn lists the same news again, and a
@@ -16459,11 +16507,14 @@ export class LedgerApi {
       updateQuestionAnswer(this.db, id, key, input, by, now);
       if (by === 'planner') this.plannerKnows(id, key, { answer: input.answer, note: input.note });
       touchPlan(this.db, id, now);
+      const answerWords = describePlanAnswer(question.card, input.answer);
+      const quietConflict = question.card.kind === 'conflict' && conflictLeftAsIs(question.card, input.answer);
       this.appendEvent({
         kind: 'plan.question.answered',
         payload: {
           planId: id, key, cardRevision: input.cardRevision, answer: input.answer, note: input.note, by,
-          says: describePlanAnswer(question.card, input.answer), changed: question.status === 'answered',
+          says: answerWords, changed: question.status === 'answered',
+          ...(by === 'owner' && !quietConflict ? { wakeClaim: { planId: id, key, answeredAt: now } } : {}),
         },
       });
       // An answered conflict leaves a place in the deck for one that waits,

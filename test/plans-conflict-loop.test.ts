@@ -340,6 +340,36 @@ describe('plan conflicts: the answer turn and the amendment', () => {
       .toBe('Held by you: the owner answered the conflict about R1: the change waits for your approval on the Plan page');
   });
 
+  it('marks the heist held for a plan conflict in the build status, the one archiving bins, and no other blocked heist', async () => {
+    const h = await handoffFixture();
+    const planId = h.agreedPlan();
+    expect((await h.approve(planId, ALL)).status).toBe(200);
+    const shared = start(h, 'shared-list');
+    const quick = start(h, 'quick-add');
+    h.ledger.reportPlanConflict({
+      jobId: shared.id, by: 'minion',
+      body: { ...REPORT, part: 'requirement-R1', says: 'Both people see the same list on their own phone.' },
+    });
+    expect(h.ledger.holdPlanConflictJob(shared.id)).not.toBeNull();
+    // Blocked for another reason: held, but archiving leaves it be.
+    h.ledger.setJobStatus(quick.id, 'blocked');
+    const reader = createBuildStatusReader({
+      ledger: h.ledger, bus: h.bus, repoPath: (name) => managedRepoPathByName(join(h.root, 'workspace'), [REPO], name),
+      workflow: () => h.intake.workflow(),
+    });
+    closes.push(() => reader.dispose());
+    const read = () => reader.status(h.ledger.getPlanView(planId).plan)!;
+    const before = read();
+    expect(before.heists.filter((heist) => heist.state === 'held').map((heist) => heist.key).sort()).toEqual(['quick-add', 'shared-list']);
+    expect(before.heists.filter((heist) => heist.conflictHeld === true).map((heist) => heist.key)).toEqual(['shared-list']);
+    expect(before.heists.find((heist) => heist.key === 'quick-add')).not.toHaveProperty('conflictHeld');
+    h.ledger.archivePlan(planId);
+    const after = read();
+    expect(after.heists.find((heist) => heist.key === 'shared-list')).toMatchObject({ state: 'failed', words: 'Failed: its job was binned' });
+    expect(after.heists.find((heist) => heist.key === 'quick-add')?.state).toBe('held');
+    expect(after.heists.some((heist) => heist.conflictHeld === true)).toBe(false);
+  });
+
   it('the owner\'s answer starts a Margo turn that writes version N+1, and FOR YOU names the version and the heist', async () => {
     const h = await handoffFixture();
     const planId = h.agreedPlan();
@@ -378,6 +408,83 @@ describe('plan conflicts: the answer turn and the amendment', () => {
     expect(h.ledger.planConflictChange(planId)).toMatchObject({ revision: 2, key: outcome.key, heistKey: 'quick-add', heistTitle: 'Quick add' });
     const card = h.ledger.getPlanView(planId).questions.find((question) => question.key === outcome.key)!;
     expect([card.status, card.changedSinceBlueprint]).toEqual(['answered', false]);
+  });
+
+  it('keeps the plan as it is: no wake claim and no Margo turn', async () => {
+    const h = await handoffFixture();
+    const planId = h.agreedPlan();
+    expect((await h.approve(planId, ALL)).status).toBe(200);
+    const quick = start(h, 'quick-add');
+    const outcome = h.ledger.reportPlanConflict({ jobId: quick.id, by: 'minion', body: REPORT });
+    const card = h.ledger.getPlanView(planId).questions.find((question) => question.key === outcome.key)!;
+    const session = new StubSession('margo-leave');
+    const planner = createPlanner({
+      ledger: h.ledger, bus: h.bus,
+      slot: { ensure: async () => session as unknown as AgentHandle },
+      ops: () => ({ baseUrl: 'http://127.0.0.1:7665', configPath: '/srv/gru/config.toml' }),
+    });
+    closes.push(() => planner.dispose());
+    h.ledger.answerPlanQuestion(planId, outcome.key, { answer: { kind: 'option', optionId: CONFLICT_LEAVE_OPTION }, cardRevision: card.cardRevision });
+    await planner.idle();
+    expect(session.prompts).toEqual([]);
+    expect(h.ledger.planAnswerWakeClaims(planId).filter((claim) => claim.key === outcome.key)).toEqual([]);
+    expect(h.ledger.plannerUnreadOwnerAnswers(planId).filter((question) => question.key === outcome.key)).toEqual([]);
+  });
+
+  it('seeds a conflict answer recorded before wake claims existed on boot, once', async () => {
+    const h = await handoffFixture();
+    const planId = h.agreedPlan();
+    expect((await h.approve(planId, ALL)).status).toBe(200);
+    const quick = start(h, 'quick-add');
+    const outcome = h.ledger.reportPlanConflict({ jobId: quick.id, by: 'minion', body: REPORT });
+    const card = h.ledger.getPlanView(planId).questions.find((question) => question.key === outcome.key)!;
+    h.ledger.answerPlanQuestion(planId, outcome.key, { answer: { kind: 'change', text: 'Typing is enough.' }, cardRevision: card.cardRevision });
+    // Model the previous release: no wake claim on any answer event.
+    h.db.handle.prepare("UPDATE events SET payload = json_remove(payload, '$.wakeClaim') WHERE kind = 'plan.question.answered' AND json_extract(payload, '$.planId') = ?").run(planId);
+    expect(h.ledger.planAnswerWakeClaims(planId)).toEqual([]);
+    expect(h.ledger.plansWithPendingPlannerTurns()).toEqual([planId]);
+    const session = new StubSession('margo-restart');
+    session.script = (self) => { self.say('Version 2 is written.'); return { ok: true, error: null }; };
+    const planner = createPlanner({
+      ledger: h.ledger, bus: h.bus,
+      slot: { ensure: async () => session as unknown as AgentHandle },
+      ops: () => ({ baseUrl: 'http://127.0.0.1:7665', configPath: '/srv/gru/config.toml' }),
+      pendingTurnPlans: () => h.ledger.plansWithPendingPlannerTurns(),
+    });
+    closes.push(() => planner.dispose());
+    planner.wakePendingTurns();
+    await planner.idle();
+    expect(session.prompts).toHaveLength(1);
+    expect(session.prompts[0]).toContain('Write version 2 of the Blueprint');
+  });
+
+  it('keeps a conflict change immediate while another card waits, coalesced with the answer already pending', async () => {
+    const h = await handoffFixture();
+    const planId = h.agreedPlan();
+    expect((await h.approve(planId, ALL)).status).toBe(200);
+    const quick = start(h, 'quick-add');
+    writeVersion(h, planId, (doc) => ({ ...doc, shape: 'drafting' }));
+    h.ledger.askPlanQuestions(planId, [
+      { key: 'one', kind: 'open', question: 'Question one?', context: 'One line.' },
+      { key: 'two', kind: 'open', question: 'Question two?', context: 'One line.' },
+    ]);
+    const outcome = h.ledger.reportPlanConflict({ jobId: quick.id, by: 'minion', body: REPORT });
+    const conflict = h.ledger.getPlanView(planId).questions.find((question) => question.key === outcome.key)!;
+    const session = new StubSession('margo-conflict-now');
+    session.script = (self) => { self.say('Drawn.'); return { ok: true, error: null }; };
+    const planner = createPlanner({
+      ledger: h.ledger, bus: h.bus,
+      slot: { ensure: async () => session as unknown as AgentHandle },
+      ops: () => ({ baseUrl: 'http://127.0.0.1:7665', configPath: '/srv/gru/config.toml' }),
+    });
+    closes.push(() => planner.dispose());
+    h.ledger.answerPlanQuestion(planId, 'one', { answer: { kind: 'your-call' }, cardRevision: 1 });
+    h.ledger.answerPlanQuestion(planId, outcome.key, { answer: { kind: 'change', text: 'Typing is enough.' }, cardRevision: conflict.cardRevision });
+    await planner.idle();
+    expect(session.prompts).toHaveLength(1);
+    expect(session.prompts[0]).toContain('- one — Question one?:');
+    expect(session.prompts[0]).toContain('Write version 3 of the Blueprint');
+    expect(h.ledger.planAnswerWakeClaims(planId)).toEqual([]);
   });
 
   it('approves the answer as an amendment to the held raising heist, and step 6 for the other heists, with no deadlock', async () => {

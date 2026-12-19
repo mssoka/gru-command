@@ -173,8 +173,8 @@ test('the build plan says what runs first and why the others wait, which questio
   // Approve waits, saying why in the order GC refuses: this plan has no repository yet.
   await expect(build.locator('.plan-waves__why-wait')).toHaveText("Pantry Pal has no repository yet, so its build can't start.");
 
-  // Her picks locked in: answered after version 2, so they still hold the
-  // same heists, as answers she has yet to draw from.
+  // Her picks locked in: the last answer leaves no card waiting, so Margo
+  // wakes on her own and redraws version 3 from them.
   await page.locator('#plan-deck-open').click();
   const layer = page.locator('#plan-deck-layer');
   await layer.getByRole('button', { name: 'Lock it in' }).click();
@@ -182,15 +182,16 @@ test('the build plan says what runs first and why the others wait, which questio
   await layer.getByRole('button', { name: 'Lock it in' }).click();
   await layer.locator('.plan-deck__card--end').getByRole('button', { name: 'Done' }).click();
   await expect(layer).toBeHidden();
-  await expect(holds.locator('.plan-waves__hold-words')).toHaveText([
-    'Your answer to “Where does the list live?” is newer than this version. “It goes on the shared list” was drawn without it, so it holds Shared list until Margo redraws it.',
-    'Your answer to “How do you two sign in?” is newer than this version. “You add oat milk” was drawn without it, so it holds Barcode scanning and Quick add until Margo redraws it.',
-  ]);
+  await expect(page.locator('#plan-doc-title')).toHaveText('Blueprint · version 3');
+  await expect(page.locator('#plan-turn')).toHaveText('ready');
+  await expect(build.locator('.plan-waves__card')).toHaveCount(5);
+  await expect(holds).toHaveCount(0);
+  await expect(build.locator('.plan-waves__state')).toHaveText('A draft: Margo can still change it until you agree the Blueprint.');
 
   // She redraws from the answers, and the owner agrees: nothing holds it.
   await page.locator('#plan-input').fill('Yes, I agree with all of it.');
   await page.locator('#plan-send').click();
-  await expect(page.locator('#plan-doc-title')).toHaveText('Blueprint · version 3');
+  await expect(page.locator('#plan-doc-title')).toHaveText('Blueprint · version 4');
   await expect(build.locator('.plan-waves__card')).toHaveCount(5);
   await expect(holds).toHaveCount(0);
   await expect(build.locator('.plan-waves__state')).toHaveCount(0);

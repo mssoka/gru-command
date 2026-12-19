@@ -532,7 +532,10 @@ a row is never a card until it is expanded. A band with rows sits in a
 card (cockpit rework; full-bleed when the board column is under 440px);
 every EMPTY section folds into one Empty row of pills after the cards,
 each keeping its section id and its reason (an empty FOR GRU reads
-“nothing needs Gru · the crew is on it”); a section the server does not
+“nothing needs Gru · the crew is on it”); with no open plan, PLANS folds
+there too, as the row's first pill (count `0`, "no open plans · All
+plans"), a link to All plans that the **Plans** shortcut lands on, and
+its band after FOR YOU is not drawn; a section the server does not
 send reads `—` on a dashed pill (unknown, never a zero); SETTLED is a
 rolling window — the latest 10 rows, then `+K older settled`
 (session-expanded), and a concluded job's round history renders
@@ -697,11 +700,18 @@ whose card types the client uses too.
   reader reads each once; the live bubble sits outside it, so her words
   are not read out one by one. When messages are owed and she is idle,
   **Ask her again** calls `messages/retry`. A line says the conversation
-  is about this plan only. The room fits the window at 1100px and wider:
-  two panes, Margo (380 px) and the Blueprint; the page does not scroll,
-  the log and a long chapter scroll inside, and the composer stays at the
-  pane's foot. A requirement id she names that the Blueprint has ("R7")
-  is a link (`.plan-msg__place`) to it in Requirements.
+  is about this plan only. It shares Gru's chat look and behaviour: a small
+  time under every bubble with day and gap dividers (`web/src/ui/chat-timeline.ts`),
+  bubbles matching Gru's including the calm long-reply treatment, entries
+  set by the shared composer rules (`web/src/ui/chat-composer-behavior.ts`:
+  desktop Enter sends and Shift+Enter is a newline, touch Enter is a newline,
+  auto-grow), attachment chips above the input, and stick-to-bottom with
+  **↓ Latest** while the reader is in history. The room fits the window at
+  1100px and wider: two panes, Margo (380 px) and the Blueprint; the page
+  does not scroll, the log and a long chapter scroll inside, and the
+  composer stays at the pane's foot. A requirement id she names that the
+  Blueprint has ("R7") is a link (`.plan-msg__place`) to it in
+  Requirements.
 - **Blueprint** — six chapters on a road (`web/src/ui/plan-chapters.ts`;
   [PLAN-ROOM.md](./PLAN-ROOM.md#the-blueprint-in-six-chapters)): a
   tablist "Blueprint sections" of numbered stops (The idea, How it works,
@@ -709,8 +719,8 @@ whose card types the client uses too.
   at a time (its `tabpanel`), Back / "N of 6" / Next under it, Finish and
   an end card at the last. The header's first row holds Where this stands
   and the **Waiting on you · N** chip with **Answer the deck**; the second
-  the version picker, What changed?, the profile chip and **Challenge
-  it**. The Blueprint host (`mountPlanBlueprint`) takes the page's slots:
+  the version picker, What changed?, the profile chip, **Archive plan**
+  and **Challenge it**. The Blueprint host (`mountPlanBlueprint`) takes the page's slots:
   `bar` for the version picker and What changed?, and `reveal`, which a
   part calls with the spot a link goes to before it takes the focus, so
   the chapter is open first. Inside the chapters, the revision, numbered: the sections in their
@@ -754,6 +764,19 @@ whose card types the client uses too.
   nothing. What was decided, and who recorded it, is the Decisions
   chapter. An archived plan lists its open cards without the coral
   ("N left open"): nothing there can be answered.
+- **Archive plan** — at the right of the header's second row, before
+  Challenge it, on every plan not archived: a quiet secondary button
+  (`#plan-archive-open`) whose confirm is the themed `confirmModal`
+  (`web/src/ui/modal.ts`, its `points` list one consequence a line) saying
+  what archiving does to this plan now: the cards still waiting, the
+  heists still being built and those held on a plan conflict, counted from
+  the plan and its build view. Archived, the page shows the plan archived
+  and the button goes; a refusal says GC's words in the notice. Once every
+  heist of the build is merged, one muted line at the top of the Build
+  plan chapter (`#plan-archive-offer`) offers it: "All 5 heists merged.
+  Archive this plan to take it off PLANS.", and the end card says it again
+  with its own Archive plan. It only offers
+  ([PLAN-ROOM.md](./PLAN-ROOM.md#the-plan-room-page)).
 
 **The question deck** (`web/src/ui/plan-deck.ts`, state in
 `web/src/lib/plan-deck.ts`, styled by `web/src/styles/plan-deck.css`) is

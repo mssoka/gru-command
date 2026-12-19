@@ -333,6 +333,77 @@ test('desktop short window: the page still stays put, each pane keeps a usable h
   await expect(page.locator('#plan-chapter-next')).toBeInViewport({ ratio: 1 });
 });
 
+test('Margo chat matches Gru\'s: bubbles, time marks, composer rules, chips above, and it fits in Arial on desktop and phone (#693)', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 760 });
+  await pair(page);
+  await page.goto('/plan');
+  await startPlan(page, 'Pantry Pal');
+  await page.evaluate(() => { document.documentElement.style.setProperty('--font-body', 'Arial, sans-serif'); });
+  await page.locator('#plan-input').fill('A household app that knows what is in the pantry.');
+  await page.locator('#plan-send').click();
+  await expect(page.locator('#plan-log .plan-msg--planner:not(#plan-live)')).toHaveCount(1);
+  const desk = await page.evaluate(() => {
+    const bubble = document.querySelector<HTMLElement>('#plan-log .plan-msg--planner:not(#plan-live)')!;
+    const style = getComputedStyle(bubble);
+    const probe = (token: string): string => {
+      const node = document.createElement('span');
+      node.style.background = `var(${token})`;
+      document.body.append(node);
+      const color = getComputedStyle(node).backgroundColor;
+      node.remove();
+      return color;
+    };
+    const input = document.getElementById('plan-input')!;
+    const send = document.getElementById('plan-send')!.getBoundingClientRect();
+    const field = input.getBoundingClientRect();
+    const pending = document.getElementById('plan-pending')!;
+    const row = document.querySelector('.plan-talk__compose-row')!;
+    return {
+      background: style.backgroundColor,
+      work: probe('--work'),
+      radius: parseFloat(style.borderTopLeftRadius),
+      stampCount: document.querySelectorAll('#plan-log .msg-stamp').length,
+      dayDividers: document.querySelectorAll('#plan-log .chat-divider--day').length,
+      rows: String((input as HTMLTextAreaElement).rows),
+      resize: getComputedStyle(input).resize,
+      pendingBeforeRow: (pending.compareDocumentPosition(row) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0,
+      send: { left: send.left, right: send.right, bottom: send.bottom, height: send.height },
+      field: { left: field.left, right: field.right },
+      overflow: document.documentElement.scrollWidth > document.documentElement.clientWidth,
+      font: getComputedStyle(document.body).fontFamily,
+    };
+  });
+  expect(desk.background).toBe(desk.work);
+  expect(desk.radius).toBeGreaterThanOrEqual(22);
+  expect(desk.stampCount).toBe(2);
+  expect(desk.dayDividers).toBe(1);
+  expect(desk.rows).toBe('1');
+  expect(desk.resize).toBe('none');
+  expect(desk.pendingBeforeRow).toBe(true);
+  expect(desk.send.right).toBeLessThanOrEqual(1440);
+  expect(desk.send.left).toBeGreaterThanOrEqual(desk.field.right - 1);
+  expect(desk.overflow).toBe(false);
+  expect(desk.font).toContain('Arial');
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  const phone = await page.evaluate(() => {
+    const send = document.getElementById('plan-send')!.getBoundingClientRect();
+    const field = document.getElementById('plan-input')!.getBoundingClientRect();
+    const bubbles = [...document.querySelectorAll<HTMLElement>('#plan-log .plan-msg')];
+    return {
+      send: { left: send.left, right: send.right, height: send.height },
+      field: { left: field.left, right: field.right },
+      bubblesFit: bubbles.every((bubble) => bubble.getBoundingClientRect().right <= innerWidth + 1),
+      overflow: document.documentElement.scrollWidth > document.documentElement.clientWidth,
+    };
+  });
+  expect(phone.overflow).toBe(false);
+  expect(phone.bubblesFit).toBe(true);
+  expect(phone.send.right).toBeLessThanOrEqual(390);
+  expect(phone.send.height).toBeGreaterThanOrEqual(44);
+  expect(phone.field.right).toBeLessThanOrEqual(phone.send.left + 1);
+});
+
 /** Every 20px from 360 to 1920, and each side of the bar's breakpoints:
  * the PLAN bar's rows (#693). The tabs share the brand's row from 720px
  * and take a full row of their own below it; the plan picker shares row 1

@@ -51,7 +51,10 @@ async function agreePlan(page: Page): Promise<string> {
   for (const key of ['data-storage', 'sign-in']) {
     await api(page, 'POST', `/api/plans/${planId}/questions/${key}/answer`, { answer: { kind: 'your-call' }, cardRevision: 1 });
   }
-  await turn('Yes, I agree.', 3);
+  // The last answer wakes Margo: version 3 is drawn from it before the owner agrees.
+  await expect.poll(async () => (await api<View>(page, 'GET', `/api/plans/${planId}`)).blueprint?.revision, { timeout: 5_000 }).toBe(3);
+  await expect.poll(async () => (await api<{ turn: { state: string } }>(page, 'GET', `/api/plans/${planId}/messages`)).turn.state, { timeout: 5_000 }).toBe('idle');
+  await turn('Yes, I agree.', 4);
   expect((await api<View>(page, 'GET', `/api/plans/${planId}`)).blueprint?.document.shape).toBe('agreed');
   return planId;
 }
@@ -60,7 +63,7 @@ test.beforeEach(async ({ page }) => {
   await control(page, '/__reset');
 });
 
-test('a conflict card on FOR YOU and the Plan page; the answer writes version 4 and FOR YOU names it', async ({ page }) => {
+test('a conflict card on FOR YOU and the Plan page; the answer writes version 5 and FOR YOU names it', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await pair(page);
   const shots = process.env['P6_SHOTS_DIR'];
@@ -123,20 +126,20 @@ test('a conflict card on FOR YOU and the Plan page; the answer writes version 4 
   // Held job words are on the Plan page's waves too.
   await expect(page.locator('#plan-build')).toContainText('Held by you: the plan and the code disagree about R3: decide on the Plan page');
 
-  // The owner's own change starts Margo's turn and version 4.
+  // The owner's own change starts Margo's turn and version 5.
   await page.locator('#plan-deck-open').click();
   await expect(page.locator('.plan-deck')).toBeVisible();
   await page.locator('.plan-deck__tile[data-choice="change"]').click();
   await page.locator('.plan-deck__words .plan-deck__field').fill('Type it instead; scanning can wait.');
   await page.getByRole('button', { name: 'Lock it in' }).click();
-  await expect.poll(async () => (await api<{ blueprint: { revision: number } | null }>(page, 'GET', `/api/plans/${planId}`)).blueprint?.revision, { timeout: 5_000 }).toBe(4);
+  await expect.poll(async () => (await api<{ blueprint: { revision: number } | null }>(page, 'GET', `/api/plans/${planId}`)).blueprint?.revision, { timeout: 5_000 }).toBe(5);
   await expect.poll(async () => (await api<{ turn: { state: string } }>(page, 'GET', `/api/plans/${planId}/messages`)).turn.state, { timeout: 5_000 }).toBe('idle');
-  await expect(page.locator('#plan-doc-title')).toHaveText('Blueprint · version 4');
+  await expect(page.locator('#plan-doc-title')).toHaveText('Blueprint · version 5');
 
   // FOR YOU then names the version and the heist's change.
   await page.goto('/');
   const readyRow = page.locator('#board-owner .board-owner__row--plan[data-reason="build"]');
-  await expect(readyRow.locator('.board-owner__plan-headline')).toHaveText("Version 4 is ready: approve Quick add's change");
+  await expect(readyRow.locator('.board-owner__plan-headline')).toHaveText("Version 5 is ready: approve Quick add's change");
   await expect(page.locator('#board-owner .board-owner__row--plan[data-reason="conflict"]')).toHaveCount(0);
   await shot('board-version-1440-light');
   await setTheme('dark');

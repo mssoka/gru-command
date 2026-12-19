@@ -22,6 +22,8 @@ import {
   type PlanViewJson,
 } from '../lib/plan-client.js';
 import { renderMarkdown } from '../lib/markdown.js';
+import { isLongReply } from '../lib/chat-reply.js';
+import { stampMs } from '../lib/chat-time.js';
 // The planner's working name lives in one place, the deck's state module.
 import { PLANNER_NAME, describeAnswer } from '../lib/plan-deck.js';
 import { traySummary } from '../lib/plan-notes.js';
@@ -36,12 +38,15 @@ import { wavesPart } from './plan-waves.js';
 import { jobHref } from '../lib/plan-waves.js';
 import type { BlueprintDocument, BuildPlan } from '../../../src/plans/blueprint-doc.js';
 import { PICTURE_FILE_MAX_BYTES, type OwnerMediaKind, type OwnerMediaType } from '../../../src/plans/pictures.js';
-import type { BuildSummary } from '../../../src/plans/build-status-types.js';
+import type { BuildSummary, HeistState } from '../../../src/plans/build-status-types.js';
 import { isComposing, type PlanDeckHandle, type PlanDeckOptions } from './plan-deck.js';
 import { mountPlanBoard, type PlanBoardHandle } from './plan-board.js';
 import { PlanPictureShelf } from './plan-pictures.js';
 import { mountPlanStageStrip, planStageRows, type PlanStageStrip } from './plan-stage-strip.js';
 import { PlanChapters, chapterOfPart, openingChapter, type ChapterDot, type ChapterKey } from './plan-chapters.js';
+import { confirmModal } from './modal.js';
+import { ChatTimeline } from './chat-timeline.js';
+import { coarsePointerQuery, wireComposerBehavior, type ComposerBehavior } from './chat-composer-behavior.js';
 
 /** How the page puts the question deck up: `mountPlanDeck` from
  * ./plan-deck.ts, or a test double. The page owns the handlers; the deck
@@ -54,12 +59,15 @@ export type PlanRoomClient = Pick<
   | 'addNote' | 'changeNote' | 'withdrawNote' | 'sendNotes' | 'reopenNote'
   | 'challenge' | 'stopChallenge' | 'sortFinding'
   | 'research' | 'stopResearch' | 'sortResearch' | 'film' | 'stopFilm'
-  | 'retry' | 'repositories' | 'stream' | 'build' | 'approveBuild'
+  | 'retry' | 'repositories' | 'stream' | 'build' | 'approveBuild' | 'archive'
 > & Partial<Pick<PlanClient, 'checkRepository' | 'picture' | 'sayWithMedia' | 'mediaMessage' | 'boardHistory'>>;
 
 /** How often the build view is read while GC creates a plan's repository,
  * so the page shows the step it is on. */
 const CREATION_READ_MS = 1_000;
+
+/** Distance from the log's bottom that still counts as "near the bottom". */
+const STICK_THRESHOLD_PX = 40;
 
 /**
  * What draws the Blueprint's two mounts (web/src/ui/plan-blueprint.ts). Left
@@ -212,6 +220,67 @@ export function waitingQuestions(questions: readonly PlanQuestionJson[]): readon
   return [...active, ...parked];
 }
 
+/** "All 5 heists merged. Archive this plan to take it off PLANS." once the
+ * plan's build has heists and every one is merged (the Build plan step's
+ * "all 5 merged"); null otherwise. It only offers: nothing is archived
+ * without the owner's press. */
+export function allMergedOffer(build: BuildSummary | null): string | null {
+  if (build === null || build.unreadable || build.total === 0 || build.merged !== build.total) return null;
+  const merged = build.total === 1 ? 'Its one heist is merged.' : `All ${build.total} heists merged.`;
+  return `${merged} Archive this plan to take it off PLANS.`;
+}
+
+/** Heists whose work goes on after the plan is archived: handed over, not
+ * merged, not stopped, not held. */
+const STILL_BUILDING: ReadonlySet<HeistState> = new Set(['waiting', 'queued', 'working', 'with-perkins', 'ready-to-merge', 'merging']);
+
+/** What archiving a plan does to it now, from what its page holds. */
+export interface ArchiveEffects {
+  /** Cards still waiting on the owner: they stay unanswered. */
+  readonly cardsWaiting: number;
+  /** Heists still being built: they keep going. */
+  readonly building: number;
+  /** Heists held on a plan conflict: GC bins their jobs. */
+  readonly conflictHeld: number;
+  /** GC can't tell how the build stands (its status is unreadable, or the
+   * last read of the build view failed): the counts above leave it out. */
+  readonly buildUnknown: boolean;
+}
+
+/** What archiving `view`'s plan does now: its waiting cards, and the heists
+ * of `build` (GC's build view of it, or null without one). */
+export function archiveEffects(view: PlanViewJson, build: PlanBuildJson | null, buildError: string | null): ArchiveEffects {
+  if (build !== null && build.planId !== view.plan.id) throw new Error(`archiveEffects: the build view is plan "${build.planId}"'s, not "${view.plan.id}"'s`);
+  const status = build?.status ?? null;
+  const heists = status?.summary.unreadable === true ? [] : status?.heists ?? [];
+  return {
+    cardsWaiting: waitingQuestions(view.questions).length,
+    building: heists.filter((heist) => heist.conflictHeld !== true && STILL_BUILDING.has(heist.state)).length,
+    conflictHeld: heists.filter((heist) => heist.conflictHeld === true).length,
+    buildUnknown: status?.summary.unreadable === true || buildError !== null,
+  };
+}
+
+/** Archive's confirm in plain words: it is for good, then one line for
+ * each thing it does to this plan now. */
+export function archiveWords(name: string, effects: ArchiveEffects): { readonly title: string; readonly body: string; readonly points: readonly string[] } {
+  const points: string[] = [];
+  const { cardsWaiting, building, conflictHeld } = effects;
+  if (cardsWaiting > 0) points.push(cardsWaiting === 1 ? '1 card still waiting stays unanswered.' : `${cardsWaiting} cards still waiting stay unanswered.`);
+  if (building > 0) points.push(building === 1 ? '1 heist still being built keeps going.' : `${building} heists still being built keep going.`);
+  if (conflictHeld > 0) {
+    points.push(conflictHeld === 1
+      ? '1 heist held on a plan conflict is binned: its minion stops, and it is not merged.'
+      : `${conflictHeld} heists held on a plan conflict are binned: their minions stop, and they are not merged.`);
+  }
+  if (effects.buildUnknown) points.push('GC can\'t tell how its build stands right now: heists being built keep going, and any held on a plan conflict are binned.');
+  return {
+    title: `Archive ${name}?`,
+    body: `This closes ${name} for good: it takes no more changes, ${PLANNER_NAME} stops working on it, and it leaves PLANS.`,
+    points,
+  };
+}
+
 export class PlanRoomView {
   private readonly client: PlanRoomClient;
   private readonly router: PlanRoomRouter;
@@ -237,6 +306,16 @@ export class PlanRoomView {
   /** The recorded conversation, a polite log: only a message that is new is
    * put into it, so a screen reader reads each message once. */
   private readonly log: HTMLElement;
+  /** The scroller and its ↓ Latest pill, above the composer. */
+  private readonly logWrap: HTMLElement;
+  private readonly jumpRow: HTMLElement;
+  private readonly jumpButton: HTMLButtonElement;
+  /** The owner's time marks: clock under each bubble, day and gap dividers. */
+  private readonly timeline: ChatTimeline;
+  /** Enter/newline, touch enterkeyhint and auto-grow, shared with Gru's chat. */
+  private readonly composer: ComposerBehavior;
+  private stickToBottom = true;
+  private lastLogScrollTop = 0;
   private readonly logEmpty: HTMLElement;
   /** Her live words: outside the log, so they are not read out word by
    * word; the finished reply is, once, when it is recorded. */
@@ -281,9 +360,16 @@ export class PlanRoomView {
   private chapterFor: string | null = null;
   /** A phone's Margo | Blueprint switch. */
   private readonly viewSwitch: HTMLElement;
-  /** Where the Archive button goes in the second header row, and the
-   * all-merged offer on the end card (feat/plan-archive). */
-  private readonly archiveSlot: HTMLElement;
+  /** Archive, at the right of the second header row before Challenge it,
+   * on a plan not archived; the offer line, once every heist is merged, on
+   * the Build plan chapter (and again on the end card). */
+  private readonly archiveRow: HTMLElement;
+  private readonly archiveOffer: HTMLElement;
+  private readonly archiveButton: HTMLButtonElement;
+  /** An archive this page sent has not answered yet. */
+  private archiving = false;
+  /** The end card's Archive, while it offers it. */
+  private endArchive: HTMLButtonElement | null = null;
   /** The Blueprint's first header row: Where this stands, Waiting on you
    * and Answer the deck. */
   private readonly waitRow: HTMLElement;
@@ -353,9 +439,12 @@ export class PlanRoomView {
    * after it. A message added from a write's answer never moves it, so one
    * recorded before that message but not read yet is still read. */
   private readCursor = 0;
+  /** One entry (display: contents) per message, holding its divider, bubble and stamp. */
   private readonly messageNodes = new Map<number, HTMLElement>();
   private turn: PlanTurnJson = { state: 'idle', partial: '' };
   private owed = 0;
+  /** Owner card answers the planner's last finished turn has not read. */
+  private owedAnswers = 0;
   private liveTurn: LiveTurn = { partial: '', working: null, settling: false };
   private deck: PlanDeckHandle | null = null;
   private deckPlanId: string | null = null;
@@ -492,6 +581,17 @@ export class PlanRoomView {
     this.live.id = 'plan-live';
     this.live.hidden = true;
     this.scroller.append(this.log, this.live);
+    this.timeline = new ChatTimeline(this.log);
+    this.logWrap = el('div', 'plan-talk__log-wrap');
+    this.jumpRow = el('div', 'plan-talk__jump-row');
+    this.jumpRow.hidden = true;
+    this.jumpButton = el('button', 'chat-jump plan-talk__jump', '↓ Latest');
+    this.jumpButton.type = 'button';
+    this.jumpButton.setAttribute('aria-label', 'Jump to the latest message');
+    this.jumpButton.addEventListener('click', () => this.scrollToEnd());
+    this.jumpRow.append(this.jumpButton);
+    this.logWrap.append(this.scroller, this.jumpRow);
+    this.scroller.addEventListener('scroll', () => this.onLogScroll(), { passive: true });
     this.retryRow = el('div', 'plan-talk__retry');
     this.retryRow.id = 'plan-retry';
     this.retryRow.hidden = true;
@@ -504,21 +604,15 @@ export class PlanRoomView {
     this.composeForm.id = 'plan-compose';
     this.composeInput = el('textarea', 'pp-input plan-talk__input');
     this.composeInput.id = 'plan-input';
-    this.composeInput.rows = 2;
+    this.composeInput.rows = 1;
     this.composeInput.maxLength = 20_000;
     this.composeInput.placeholder = `Tell ${PLANNER_NAME}…`;
     this.composeInput.setAttribute('aria-label', `Message ${PLANNER_NAME}`);
-    this.composeInput.addEventListener('keydown', (event) => {
-      // The Enter that confirms an input method's word is the input method's.
-      if (event.key === 'Enter' && !event.shiftKey && !isComposing(event)) {
-        event.preventDefault();
-        this.composeForm.requestSubmit();
-      }
-    });
-    this.composeAttach = el('button', 'pp-btn pp-btn--secondary plan-talk__attach', 'Attach');
+    this.composeAttach = el('button', 'pp-btn pp-btn--icon plan-talk__attach', '📎');
     this.composeAttach.type = 'button';
     this.composeAttach.id = 'plan-attach';
     this.composeAttach.setAttribute('aria-label', 'Attach a picture or clip');
+    this.composeAttach.title = 'Attach a picture or clip';
     this.composeAttach.addEventListener('click', () => { this.composeFile.click(); });
     this.composeFile = el('input', 'plan-talk__file');
     this.composeFile.type = 'file';
@@ -530,7 +624,7 @@ export class PlanRoomView {
       if (file !== undefined) this.takeMedia(file);
       this.composeFile.value = '';
     });
-    this.composeSend = el('button', 'pp-btn plan-talk__send', 'Send');
+    this.composeSend = el('button', 'pp-btn plan-talk__send', 'Send 🚀');
     this.composeSend.type = 'submit';
     this.composeSend.id = 'plan-send';
     const composeRow = el('div', 'plan-talk__compose-row');
@@ -540,11 +634,12 @@ export class PlanRoomView {
     this.composePending.setAttribute('role', 'status');
     this.composePending.setAttribute('aria-live', 'polite');
     this.composePending.hidden = true;
-    this.composeForm.append(composeRow, this.composePending, this.composeFile);
+    this.composeForm.append(this.composePending, composeRow, this.composeFile);
     this.composeForm.addEventListener('submit', (event) => {
       event.preventDefault();
       void this.send();
     });
+    this.composer = wireComposerBehavior({ form: this.composeForm, input: this.composeInput, coarse: coarsePointerQuery() });
     // A picture or clip can be dropped anywhere on the composer. The
     // browser's own file handler never gets the drop, even on an archived plan.
     this.composeForm.addEventListener('dragover', (event) => {
@@ -575,7 +670,7 @@ export class PlanRoomView {
     this.composeStatus.setAttribute('role', 'status');
     this.scope = el('p', 'plan-talk__scope');
     this.scope.id = 'plan-scope';
-    talk.append(talkHead, this.scroller, this.retryRow, this.composeForm, this.composeStatus, this.scope);
+    talk.append(talkHead, this.logWrap, this.retryRow, this.composeForm, this.composeStatus, this.scope);
 
     // ── The Blueprint: two header rows, the road of six chapters, and the
     // chapter card (look C, owner ruling 2026-12-19). No third pane: what
@@ -667,10 +762,22 @@ export class PlanRoomView {
     versionBar.id = 'plan-bp-bar';
     const docHeadline = el('span', 'plan-pane__title plan-doc__headline');
     docHeadline.append(this.docTitle, versionBar, this.modeChip);
-    this.archiveSlot = el('span', 'plan-doc__archive');
-    this.archiveSlot.id = 'plan-archive-slot';
+    // Archive closes the plan for good, and only on the owner's press: a
+    // quiet button here; once every heist is merged a line offers it on
+    // the Build plan chapter and the end card. Nothing archives by itself.
+    this.archiveRow = el('span', 'plan-archive plan-doc__archive');
+    this.archiveRow.id = 'plan-archive';
+    this.archiveRow.hidden = true;
+    this.archiveButton = el('button', 'pp-btn pp-btn--secondary plan-archive__btn', 'Archive plan');
+    this.archiveButton.type = 'button';
+    this.archiveButton.id = 'plan-archive-open';
+    this.archiveButton.addEventListener('click', () => void this.confirmArchive());
+    this.archiveRow.append(this.archiveButton);
+    this.archiveOffer = el('p', 'plan-archive__offer');
+    this.archiveOffer.id = 'plan-archive-offer';
+    this.archiveOffer.hidden = true;
     const versionRow = el('div', 'plan-doc__row plan-doc__row--version');
-    versionRow.append(docHeadline, el('span', 'plan-doc__spacer'), this.archiveSlot, this.research.head, this.challenge.head);
+    versionRow.append(docHeadline, el('span', 'plan-doc__spacer'), this.archiveRow, this.research.head, this.challenge.head);
     const docHead = el('div', 'plan-doc__head');
     docHead.append(this.waitRow, this.deckStatus, versionRow);
 
@@ -688,6 +795,8 @@ export class PlanRoomView {
         this.chapters.reveal(target);
       },
     });
+    // The all-merged offer opens the Build plan chapter.
+    this.docBody.append(this.archiveOffer);
     this.chapters = new PlanChapters({
       body: this.docBody,
       version: () => this.view?.blueprint?.revision ?? null,
@@ -799,6 +908,7 @@ export class PlanRoomView {
    * page is going away). */
   stop(): void {
     this.stopped = true;
+    this.timeline.reset();
     this.pictures.dispose();
     this.generation += 1;
     this.endStream();
@@ -862,11 +972,17 @@ export class PlanRoomView {
     this.messages = [];
     this.readCursor = 0;
     this.messageNodes.clear();
+    this.timeline.reset();
+    this.stickToBottom = true;
+    this.lastLogScrollTop = 0;
+    this.scroller.scrollTop = 0;
+    this.jumpRow.hidden = true;
     this.clearOwnerMedia();
     this.clearPendingMedia();
     this.log.replaceChildren();
     this.turn = { state: 'idle', partial: '' };
     this.owed = 0;
+    this.owedAnswers = 0;
     this.liveTurn = { partial: '', working: null, settling: false };
     this.composeStatus.textContent = '';
     this.deckStatus.textContent = '';
@@ -1069,6 +1185,7 @@ export class PlanRoomView {
     }
     this.messages.sort((a, b) => a.id - b.id);
     this.owed = conversation.owed;
+    this.owedAnswers = conversation.owedAnswers;
     // The stream is the live truth while it runs; a read only says what the
     // turn is doing before the stream has spoken, or while it is down.
     if (!this.streamLive) {
@@ -1142,7 +1259,7 @@ export class PlanRoomView {
     switch (event.type) {
       case 'turn': {
         const wasRunning = this.turn.state === 'thinking';
-        this.turn = { state: event.state, partial: event.partial };
+        this.turn = { state: event.state, partial: event.partial, ...(event.answersWakeAt === undefined ? {} : { answersWakeAt: event.answersWakeAt }) };
         if (event.state === 'thinking') {
           this.liveTurn = { partial: event.partial, working: wasRunning ? this.liveTurn.working : null, settling: false };
         } else {
@@ -1289,8 +1406,10 @@ export class PlanRoomView {
         : await this.sendWithMedia(planId, text, pending);
       if (planId !== this.planId) return;
       this.composeInput.value = '';
+      this.composer.autosize();
       if (pending !== null && this.pendingMedia === pending) this.clearPendingMedia();
       this.addMessages([sent.message]);
+      this.scrollToEnd();
       this.owed = Math.max(this.owed, 1);
       this.applyTurn(sent.turn);
     } catch (error) {
@@ -1671,6 +1790,7 @@ export class PlanRoomView {
     this.renderTurn();
     this.renderBlueprint();
     this.renderWaiting();
+    this.renderArchive();
     this.pictures.refreshAll();
   }
 
@@ -1724,15 +1844,22 @@ export class PlanRoomView {
   }
 
   private renderMessages(): void {
-    const stick = this.nearBottom();
     const questions = new Map((this.view?.questions ?? []).map((question) => [question.key, question]));
     const nodes = this.messages.map((message) => {
-      let node = this.messageNodes.get(message.id);
-      if (node === undefined) {
-        node = this.messageNode(message, questions.get(message.questionKey ?? ''));
-        this.messageNodes.set(message.id, node);
+      let entry = this.messageNodes.get(message.id);
+      if (entry === undefined) {
+        const bubble = this.messageNode(message, questions.get(message.questionKey ?? ''));
+        entry = el('div', 'plan-talk__entry');
+        entry.append(bubble);
+        const at = stampMs(message.createdAt);
+        this.timeline.observe(at);
+        if (at !== null) {
+          this.timeline.mark(bubble, at, false);
+          this.timeline.stamp(bubble, message.author === 'planner' ? 'gru' : 'user', at);
+        }
+        this.messageNodes.set(message.id, entry);
       }
-      return node;
+      return entry;
     });
     // Only what is not in place yet goes in: the log is read out as it
     // grows, so a message already there is never put in again.
@@ -1749,11 +1876,13 @@ export class PlanRoomView {
       at.remove();
       at = next;
     }
-    if (stick) this.scrollToEnd();
+    if (this.stickToBottom) this.scrollToEnd();
+    else this.showJump();
   }
 
   private messageNode(message: PlanMessageJson, question: PlanQuestionJson | undefined): HTMLElement {
     const node = el('div', `plan-msg plan-msg--${message.author}`);
+    if (message.author === 'planner' && isLongReply(message.body)) node.classList.add('plan-msg--long');
     if (message.pictures !== undefined && message.pictures.length > 0) node.classList.add('plan-msg--pictured');
     if (message.media !== undefined) node.classList.add('plan-msg--media');
     node.dataset['messageId'] = String(message.id);
@@ -1855,8 +1984,8 @@ export class PlanRoomView {
     const writingWords = writingConflict && this.view !== null
       ? `Margo is writing version ${(this.view.blueprint?.revision ?? 0) + 1} from your answer.` : null;
     const showLive = state !== 'idle' || live.settling || writingWords !== null;
-    const stick = this.nearBottom();
     this.live.hidden = !showLive;
+    this.live.classList.toggle('plan-msg--long', live.partial !== '' && isLongReply(live.partial));
     if (showLive) {
       const parts: HTMLElement[] = [];
       if (writingWords !== null) parts.push(el('div', 'plan-msg__working plan-msg__writing', writingWords));
@@ -1872,19 +2001,37 @@ export class PlanRoomView {
       }
       this.live.replaceChildren(...parts);
     }
-    const retry = state === 'idle' && !live.settling && this.owed > 0 && this.view?.plan.status === 'planning';
-    this.retryRow.hidden = !retry;
-    if (retry) {
-      this.retryText.textContent = this.owed === 1
-        ? `${PLANNER_NAME} has not answered your last message.`
-        : `${PLANNER_NAME} has not answered your last ${this.owed} messages.`;
+    const planning = this.view?.plan.status === 'planning';
+    const armedWake = state === 'idle' && !live.settling && planning && this.turn.answersWakeAt !== undefined;
+    const retry = state === 'idle' && !live.settling && !armedWake && planning && (this.owed > 0 || this.owedAnswers > 0);
+    this.retryRow.hidden = !retry && !armedWake;
+    this.retryRow.classList.toggle('plan-talk__wake', armedWake);
+    this.retryButton.hidden = armedWake;
+    if (armedWake) {
+      this.retryText.textContent = `${PLANNER_NAME} reads your answers when the deck is done, or in about a minute.`;
+    } else if (retry) {
+      const messages = this.owed === 1 ? 'message' : `${this.owed} messages`;
+      const answers = this.owedAnswers === 1 ? 'answer' : `${this.owedAnswers} answers`;
+      this.retryText.textContent = this.owed > 0 && this.owedAnswers > 0
+        ? `${PLANNER_NAME} has not answered your last ${messages} or drawn your ${answers} into the plan yet.`
+        : this.owed > 0
+          ? `${PLANNER_NAME} has not answered your last ${messages}.`
+          : `${PLANNER_NAME} has not drawn your last ${answers} into the plan yet.`;
     }
-    if (stick) this.scrollToEnd();
+    if (this.stickToBottom) this.scrollToEnd();
+    else if (showLive) this.showJump();
   }
 
   private renderBlueprint(): void {
     const view = this.view;
     const blueprint = view?.blueprint ?? null;
+    // A focused control in the Blueprint stays in sight when this read moves it:
+    // a new version can insert its build plan above the flow, pushing the
+    // focused step or Expand off screen. Only one in sight before the read is
+    // brought back; a reader who already scrolled away is not yanked.
+    const focused = document.activeElement instanceof HTMLElement && this.docBody.contains(document.activeElement) ? document.activeElement : null;
+    const focusRect = focused?.getBoundingClientRect() ?? null;
+    const focusWasInView = focusRect !== null && focusRect.bottom > 0 && focusRect.top < window.innerHeight;
     this.docTitle.textContent = blueprintPaneTitle(blueprint?.revision ?? null, this.shownRevision);
     if (view === null) {
       this.blueprint.showEmpty();
@@ -1908,6 +2055,10 @@ export class PlanRoomView {
         researchSearch: view.researchSearch, notes: view.notes, actions: this.researchActions(view.plan.id),
       });
       if (this.build?.planId === view.plan.id && (this.build.newRepository?.creating ?? null) !== null) this.watchCreation(view.plan.id);
+    }
+    if (focusWasInView && focused !== null && focused.isConnected && document.activeElement === focused) {
+      const rect = focused.getBoundingClientRect();
+      if (rect.top < 0 || rect.bottom > window.innerHeight) focused.scrollIntoView?.({ block: 'nearest' });
     }
   }
 
@@ -1985,7 +2136,8 @@ export class PlanRoomView {
 
   /** What the Blueprint's parts can do, for the plan shown. Keeping,
    * starring and the notes in the tray start no turn; writing about a step
-   * or an assumption, and sending the notes, do. Each write reads the plan
+   * or an assumption, sending the notes, and the owner's card answers (which
+   * wake her from the routes) do. Each write reads the plan
    * again after it, refused or not. */
   private blueprintActions(planId: string): BlueprintActions {
     return {
@@ -2196,6 +2348,7 @@ export class PlanRoomView {
    * state, and where Archive's offer goes once every heist is merged
    * (feat/plan-archive). */
   private fillEnd(into: HTMLElement): void {
+    this.endArchive = null;
     const view = this.view;
     if (view === null) return;
     const planning = view.plan.status === 'planning';
@@ -2253,12 +2406,69 @@ export class PlanRoomView {
     see.addEventListener('click', () => this.chapters.show('build', { focus: 'heading', slide: 'back' }));
     build.append(el('span', 'plan-chapter__spacer'), see);
     into.append(build);
-    // Archive's offer, once every heist is merged, sits beside the build's
-    // state (feat/plan-archive fills it).
-    const offer = el('p', 'plan-chapter__end-archive');
+    // Once every heist is merged, Archive's offer under the build's state.
+    const words = planning ? allMergedOffer(summary) : null;
+    if (words === null) return;
+    const offer = el('div', 'plan-chapter__end-row plan-chapter__end-archive');
     offer.id = 'plan-end-archive';
-    offer.hidden = true;
+    offer.dataset['tone'] = 'calm';
+    const archive = el('button', 'pp-btn pp-btn--secondary plan-sm plan-chapter__end-act', 'Archive plan');
+    archive.type = 'button';
+    archive.disabled = this.archiving;
+    archive.addEventListener('click', () => void this.confirmArchive());
+    this.endArchive = archive;
+    offer.append(el('span', '', words), el('span', 'plan-chapter__spacer'), archive);
     into.append(offer);
+  }
+
+  /** Archive in the second header row on a plan not archived, with the
+   * offer line on the Build plan chapter when the Build plan step says
+   * every heist is merged. */
+  private renderArchive(): void {
+    const view = this.view;
+    const open = view !== null && view.plan.status === 'planning';
+    this.archiveRow.hidden = !open;
+    const offer = open ? allMergedOffer(this.buildStanding(view)?.summary ?? null) : null;
+    this.archiveOffer.hidden = offer === null;
+    this.archiveOffer.textContent = offer ?? '';
+    this.archiveButton.disabled = this.archiving;
+    if (this.endArchive !== null) this.endArchive.disabled = this.archiving;
+  }
+
+  /** Archive's confirm, in GC's themed dialog: what archiving does to this
+   * plan now, from what the page holds. Only its confirm archives; a
+   * refusal says GC's words in the notice. */
+  private async confirmArchive(): Promise<void> {
+    const view = this.view;
+    if (view === null || view.plan.status !== 'planning' || this.archiving) return;
+    const planId = view.plan.id;
+    const words = archiveWords(view.plan.name, archiveEffects(view, this.build?.planId === planId ? this.build : null, this.buildError));
+    const accepted = await confirmModal({
+      glyph: '🗄️', title: words.title, body: words.body, points: words.points, confirmLabel: 'Archive it', cancelLabel: 'Keep it open',
+    });
+    if (!accepted || this.stopped) return;
+    this.archiving = true;
+    this.renderArchive();
+    let archived = false;
+    try {
+      const plan = await this.client.archive(planId);
+      this.plans = this.plans.map((known) => (known.id === plan.id ? { ...known, ...plan } : known));
+      if (this.view?.plan.id === plan.id) this.view = { ...this.view, plan };
+      archived = true;
+    } catch (error) {
+      if (this.refused(error)) return;
+      if (planId === this.planId) this.say(`${view.plan.name} was not archived. ${failureWords(error)}`);
+    } finally {
+      this.archiving = false;
+      this.renderArchive();
+    }
+    if (!archived || planId !== this.planId) return;
+    // The button goes with the plan's open state: the focus moves to the
+    // Blueprint pane it stood in, not to the page's start.
+    const hadFocus = document.activeElement === this.archiveButton || document.activeElement === this.endArchive || document.activeElement === document.body;
+    this.renderAll();
+    if (hadFocus) this.docPane.focus({ preventScroll: true });
+    await this.refresh();
   }
 
   /** The shown plan's build as the cards read it: its view, and its
@@ -2379,12 +2589,27 @@ export class PlanRoomView {
     return row;
   }
 
-  private nearBottom(): boolean {
-    return this.scroller.scrollHeight - this.scroller.scrollTop - this.scroller.clientHeight < 48;
+  private onLogScroll(): void {
+    const top = this.scroller.scrollTop;
+    const distance = this.scroller.scrollHeight - top - this.scroller.clientHeight;
+    if (distance <= STICK_THRESHOLD_PX) this.setStuck(true);
+    else if (top < this.lastLogScrollTop) this.setStuck(false);
+    this.lastLogScrollTop = top;
+  }
+
+  private setStuck(stuck: boolean): void {
+    this.stickToBottom = stuck;
+    this.jumpRow.hidden = stuck || this.scroller.scrollHeight <= this.scroller.clientHeight;
+  }
+
+  private showJump(): void {
+    this.jumpRow.hidden = this.stickToBottom || this.scroller.scrollHeight <= this.scroller.clientHeight;
   }
 
   private scrollToEnd(): void {
+    this.setStuck(true);
     this.scroller.scrollTop = this.scroller.scrollHeight;
+    this.jumpRow.hidden = true;
   }
 
   // ------------------------------------------------------------------
