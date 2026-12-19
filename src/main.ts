@@ -1599,6 +1599,8 @@ async function main(): Promise<number> {
     stopSignal: serviceStop.signal,
     diskFloor,
     reserveResident: (signal) => registry.reserveResident(signal),
+    // A child runs on its parent job's task profile, as the parent does.
+    taskProfileFor: (jobId) => persistedTaskProfile(ledger, jobId),
     residentProbe: () => ({
       // The REAL budget eligibility (idle + its own reclaim predicate),
       // never a bare health-state guess.

@@ -10,7 +10,7 @@ import { ChildWorkerService } from '../src/dispatch/child-workers.js';
 import { SILAS_MODEL_ACTION_TOOL, spawnSilasWithActionTool } from '../src/dispatch/silas-model-action.js';
 import { RuntimeRegistry, SessionToolError, decideSessionTools } from '../src/runtime/registry.js';
 import { CHILD_WORKER_TOOL_NAMES, CHILD_WORKER_TOOLS, type AgentHandle, type AgentRuntime, type ManagedWorkflowSession, type SpawnOptions } from '../src/runtime/types.js';
-import type { ResolvedTaskProfile } from '../src/game-dev.js';
+import { JOB_TASK_PROFILE_EVENT, persistedTaskProfile, taskProfileEventPayload, type ResolvedTaskProfile } from '../src/game-dev.js';
 import { SessionStore } from '../src/sessions/store.js';
 import { InMemoryWorktreePort } from './helpers/in-memory-worktrees.js';
 import { makeFixtureRepo, type FixtureRepo } from './helpers/fixture-repo.js';
@@ -104,13 +104,15 @@ async function fixture(input: {
       ? registry.spawnWithResident(role, options ?? {}, residentRelease)
       : registry.spawn(role, options ?? {}),
     reserveResident: (signal) => registry.reserveResident(signal),
+    taskProfileFor: (jobId) => persistedTaskProfile(ledger, jobId),
     log: (level, msg, fields) => logs.push({ level, msg, ...(fields === undefined ? {} : { fields }) }),
   });
   cleanup.push(() => children.dispose());
   const parentToolsFor = (agentId: string) => children.parentTools(agentId);
-  const job = async (jobId: string) => {
+  const job = async (jobId: string, profile?: ResolvedTaskProfile) => {
     ledger.addJob({ id: jobId, repo: basename(repo.path), title: `fixture ${jobId}`, briefing: 'b' });
     ledger.setJobStatus(jobId, 'working');
+    if (profile !== undefined) ledger.appendCustomEvent({ kind: JOB_TASK_PROFILE_EVENT, jobId, payload: taskProfileEventPayload(profile) });
     return worktrees.createJobWorktree({ repoPath: repo.path, jobId });
   };
   return { registry, ledger, worktrees, children, parentToolsFor, job, logs, script, workspace };
@@ -251,6 +253,57 @@ describe('registry session tools (issue #161)', () => {
     } finally {
       await f.registry.disposeHandle(parent);
     }
+  });
+
+  it('a child runs on its parent job\'s task profile: role claude-code, job profiled to pi, and the whole chain stays on pi', async () => {
+    const CHILD_REPORT = 'child report on the parent profile';
+    const responder: StubResponder = (prompt, callIndex) => {
+      if (prompt.includes('Child worker briefing')) return { deltas: [CHILD_REPORT] };
+      if (callIndex > 0) return { deltas: ['asked for one child'] };
+      return { deltas: [], toolCall: { id: 'ask-child', name: CHILD_WORKER_TOOLS.request, args: {
+        purpose: 'independent read', authority: 'read-only', task: 'Read and report.', idempotency_key: 'k-profile',
+      } } };
+    };
+    const f = await fixture({ roleRuntime: 'claude-code', script: responder });
+    const profile: ResolvedTaskProfile = { profile: 'builder', runtime: 'pi', model: 'gru-stub/stub-model', thinkingLevel: 'high' };
+    const lane = await f.job('job-1', profile);
+    f.ledger.registerAgent({ id: 'minion-1', role: 'minion', jobId: 'job-1', parentage: 'top-level' });
+    // As dispatch spawns a profiled parent.
+    const parent = await f.registry.spawn('minion', { cwd: lane.path, agentId: 'minion-1', nativeTools: f.parentToolsFor('minion-1'),
+      runtimeId: profile.runtime, model: profile.model, thinkingLevel: profile.thinkingLevel, taskProfile: profile.profile });
+    try {
+      expect(await parent.promptWithVerdict!('Commission one read-only child.')).toEqual({ ok: true, error: null });
+      const [child] = f.ledger.listChildWorkers({ parentAgentId: 'minion-1' });
+      const deadline = Date.now() + 10_000;
+      while (f.ledger.getChildWorker(child!.id)?.resultState === null) {
+        if (Date.now() > deadline) throw new Error('the child never recorded a result');
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      expect(f.ledger.getChildWorker(child!.id)).toMatchObject({ resultState: 'done', resultSummary: CHILD_REPORT });
+      const childSpawn = f.registry.seen.find((seen) => seen.options.agentId === child!.id)!;
+      expect(childSpawn.runtime).toBe('pi');
+      // The adapter is handed the profile's resolved model and thinking.
+      expect(childSpawn.options).toMatchObject({ model: 'gru-stub/stub-model', thinkingLevel: 'high' });
+    } finally {
+      await f.registry.disposeHandle(parent);
+    }
+  });
+
+  it('a child whose parent profile cannot spawn ends with the named task-profile error', async () => {
+    const f = await fixture({ roleRuntime: 'pi' });
+    const lane = await f.job('job-1', { profile: 'builder', runtime: 'pi', model: 'gru-stub/no-such-model', thinkingLevel: 'default' });
+    f.ledger.registerAgent({ id: 'minion-1', role: 'minion', jobId: 'job-1', parentage: 'top-level' });
+    expect(lane.kind).toBe('job');
+    const admission = f.children.request({ parentAgentId: 'minion-1', jobId: 'job-1', purpose: 'independent read', authority: 'read-only',
+      task: 'Read and report.', idempotencyKey: 'k-broken' });
+    const deadline = Date.now() + 10_000;
+    while (f.ledger.getChildWorker(admission.record.id)?.resultState === null) {
+      if (Date.now() > deadline) throw new Error('the child never recorded a result');
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    const record = f.ledger.getChildWorker(admission.record.id)!;
+    expect(record.resultState).toBe('error');
+    expect(record.resultSummary).toContain('task profile "builder" could not resolve or spawn on runtime "pi"');
   });
 });
 

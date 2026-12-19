@@ -24,6 +24,7 @@ import { parseTranscriptContent } from '../transcripts/service.js';
 import type { Role } from '../config.js';
 import type { WorktreeLane, WorktreePort } from './worktree-port.js';
 import type { DiskFloorGate, FloorAdmission } from '../maintenance/disk.js';
+import type { ResolvedTaskProfile } from '../game-dev.js';
 
 type Log = (level: LogLevel, msg: string, fields?: Record<string, unknown>) => void;
 
@@ -163,6 +164,11 @@ export interface ChildWorkerServiceOptions {
    * child reserves its permit at run start, so a free-seat probe race can
    * never admit an unsatisfiable queue. Absent = the spawner charges. */
   readonly reserveResident?: (signal?: AbortSignal) => Promise<() => void>;
+  /** The task profile the parent's job was assigned (null: none). A child
+   * runs on it — runtime, model and thinking — as its parent does; a job
+   * without one leaves the child on the minion role's config. A malformed
+   * record throws, and the child ends with that named error. */
+  readonly taskProfileFor?: (jobId: string) => ResolvedTaskProfile | null;
   readonly log?: Log;
 }
 
@@ -717,6 +723,9 @@ export class ChildWorkerService {
         return;
       }
       const isReadOnly = record.authority === 'read-only';
+      // The parent's task profile, read before any capacity is taken: a
+      // record that cannot be read ends the child here, by name.
+      const profile = this.opts.taskProfileFor?.(record.jobId) ?? null;
       // Spawn BEFORE provider pacing: the session waits for the resident
       // permit (a durable FIFO admission), and only then does it take a
       // scarce provider turn slot — a child blocked on capacity can never
@@ -734,6 +743,9 @@ export class ChildWorkerService {
             cwd: lane.path,
             agentId: record.id,
             ...(isReadOnly ? { roleTools: READ_ONLY_CHILD_TOOLS } : {}),
+            ...(profile === null ? {} : {
+              runtimeId: profile.runtime, model: profile.model, thinkingLevel: profile.thinkingLevel, taskProfile: profile.profile,
+            }),
             signal: childController.signal,
           },
           residentRelease ?? undefined,

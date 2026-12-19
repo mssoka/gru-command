@@ -27,6 +27,7 @@ import { PacingGate } from '../src/runtime/pacing.js';
 import { DiskFloorGate, GIB } from '../src/maintenance/disk.js';
 import type { AgentCapabilities, AgentHandle, AgentState, PromptOptions } from '../src/runtime/types.js';
 import { CHILD_WORKER_TOOL_NAMES } from '../src/runtime/types.js';
+import { TaskProfileError } from '../src/game-dev.js';
 
 const FAKE_CAPABILITIES: AgentCapabilities = {
   streaming: true,
@@ -166,6 +167,8 @@ function makeHarness(
     unreadableSession?: boolean;
     /** The disk floor (#427 PR 3) a writer child's lane waits at. */
     diskFloor?: DiskFloorGate;
+    /** The parent job's recorded task profile. */
+    taskProfileFor?: (jobId: string) => import('../src/game-dev.js').ResolvedTaskProfile | null;
   } = {},
 ): Harness {
   const repo = makeFixtureRepo('fixture-child');
@@ -246,6 +249,7 @@ function makeHarness(
     ...(opts.residentProbe !== undefined ? { residentProbe: opts.residentProbe } : {}),
     ...(opts.retrySettlement !== undefined ? { retrySettlement: opts.retrySettlement } : {}),
     ...(opts.diskFloor !== undefined ? { diskFloor: opts.diskFloor } : {}),
+    ...(opts.taskProfileFor !== undefined ? { taskProfileFor: opts.taskProfileFor } : {}),
     spawner: async (role, spawnOptions) => {
       const options = spawnOptions ?? {};
       spawns.push({ role, options });
@@ -834,6 +838,25 @@ describe('tracked child workers: lifecycle, results and recovery', () => {
     expect(h.service.restartPolicy('parent-1', 'gru')).toBeUndefined();
     await h.service.cancel(admission.record.id, 'restart-policy test cleanup');
     h.close();
+  });
+
+  it('a child runs on its parent job\'s task profile, or the minion role\'s config when the job has none; an unreadable profile ends it by name (#161)', async () => {
+    const profiled = makeHarness({ taskProfileFor: (jobId) => (jobId === 'job-1' ? { profile: 'builder', runtime: 'pi', model: 'gru-stub/stub-model', thinkingLevel: 'high' } : null) });
+    const first = profiled.request();
+    await waitForChild(profiled, first.record.id, (state) => state === 'done');
+    expect(profiled.spawns[0]!.options).toMatchObject({ runtimeId: 'pi', model: 'gru-stub/stub-model', thinkingLevel: 'high', taskProfile: 'builder' });
+    profiled.close();
+    const plain = makeHarness({ taskProfileFor: () => null });
+    const second = plain.request();
+    await waitForChild(plain, second.record.id, (state) => state === 'done');
+    for (const key of ['runtimeId', 'model', 'thinkingLevel', 'taskProfile'] as const) expect(plain.spawns[0]!.options[key]).toBeUndefined();
+    plain.close();
+    const broken = makeHarness({ taskProfileFor: () => { throw new TaskProfileError('job "job-1" has a malformed task-profile record; re-dispatch the job'); } });
+    const third = broken.request();
+    await waitForChild(broken, third.record.id, (state) => state === 'error');
+    expect(broken.ledger.getChildWorker(third.record.id)?.resultSummary).toContain('malformed task-profile record');
+    expect(broken.spawns).toEqual([]);
+    broken.close();
   });
 
   it('a top-level parent\'s supervision restart is offered its child-worker tools again, bound to its id; a blind reviewer or a minion with no job is offered none (#161)', async () => {
