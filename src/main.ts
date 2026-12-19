@@ -1899,7 +1899,7 @@ async function main(): Promise<number> {
   }
   const directiveProgress = new DirectiveProgressService({ ledger, registry, worktrees: worktreeManager, notifications, observeBlindTurn,
     clearLaneForWriter: (input) => wave.clearLaneForWriter(input),
-    pendingProducerBlockers: (jobId, currentNative) => supervisorLive.pendingProducerBlockers(jobId, currentNative), signal: serviceStop.signal,
+    pendingProducerBlockers: (jobId, currentNative, awaitedChildren) => supervisorLive.pendingProducerBlockers(jobId, currentNative, awaitedChildren), signal: serviceStop.signal,
     workerGate: pacing.gate, retrySettlement: (agentId) => supervisorLive.awaitRetrySettlement(agentId), parentTools: parentToolsFor,
     ...(config.lessons.enabled ? { lessons: lessonReferences } : {}),
   });
@@ -2099,7 +2099,7 @@ async function main(): Promise<number> {
     ledger.beginDirectiveIntent({ jobId: input.jobId, directive: input.directive, holder: 'onboarding-proof', requestId: input.requestId });
     await executeAcceptedDirective({
       ledger, registry, worktrees: worktreeManager, notifications, signal: input.signal, observeBlindTurn,
-      pendingProducerBlockers: (jobId) => supervisorLive.pendingProducerBlockers(jobId), workerGate: pacing.gate,
+      pendingProducerBlockers: (jobId, currentNative, awaitedChildren) => supervisorLive.pendingProducerBlockers(jobId, currentNative, awaitedChildren), workerGate: pacing.gate,
       retrySettlement: (agentId) => supervisorLive.awaitRetrySettlement(agentId), parentTools: parentToolsFor,
       ...(config.lessons.enabled ? { lessons: lessonReferences } : {}),
     }, input.requestId);
@@ -2155,7 +2155,7 @@ async function main(): Promise<number> {
     reviewWaits,
     childWorkers,
     workerGate: pacing.gate,
-    pendingProducerBlockers: (jobId, currentNative) => supervisorLive.pendingProducerBlockers(jobId, currentNative),
+    pendingProducerBlockers: (jobId, currentNative, awaitedChildren) => supervisorLive.pendingProducerBlockers(jobId, currentNative, awaitedChildren),
     closeout: canceledRequestCloseout,
     retrySettlement: (agentId) => supervisorLive.awaitRetrySettlement(agentId),
     observeBlindTurn,
@@ -2393,7 +2393,7 @@ async function main(): Promise<number> {
       try {
         await executeAcceptedDirective({
           ledger, registry, worktrees: worktreeManager, notifications, signal: controller.signal, observeBlindTurn,
-          pendingProducerBlockers: (jobId) => supervisorLive.pendingProducerBlockers(jobId), workerGate: pacing.gate,
+          pendingProducerBlockers: (jobId, currentNative, awaitedChildren) => supervisorLive.pendingProducerBlockers(jobId, currentNative, awaitedChildren), workerGate: pacing.gate,
           retrySettlement: (agentId) => supervisorLive.awaitRetrySettlement(agentId), parentTools: parentToolsFor,
           ...(config.lessons.enabled ? { lessons: lessonReferences } : {}),
         }, requestId);
@@ -2514,7 +2514,7 @@ async function main(): Promise<number> {
       try {
         await executeAcceptedDirective({
           ledger, registry, worktrees: worktreeManager, notifications, signal: controller.signal, observeBlindTurn,
-          pendingProducerBlockers: (jobId) => supervisorLive.pendingProducerBlockers(jobId), workerGate: pacing.gate,
+          pendingProducerBlockers: (jobId, currentNative, awaitedChildren) => supervisorLive.pendingProducerBlockers(jobId, currentNative, awaitedChildren), workerGate: pacing.gate,
           retrySettlement: (agentId) => supervisorLive.awaitRetrySettlement(agentId), parentTools: parentToolsFor,
           ...(config.lessons.enabled ? { lessons: lessonReferences } : {}),
         }, requestId);
@@ -2768,7 +2768,7 @@ async function main(): Promise<number> {
       retrySettlement: (agentId) => supervisorLive.awaitRetrySettlement(agentId),
       parentTools: parentToolsFor,
       notifications,
-      pendingProducerBlockers: (jobId, currentNative) => supervisorLive.pendingProducerBlockers(jobId, currentNative),
+      pendingProducerBlockers: (jobId, currentNative, awaitedChildren) => supervisorLive.pendingProducerBlockers(jobId, currentNative, awaitedChildren),
       observeBlindTurn,
       ...(config.lessons.enabled ? { lessons: lessonReferences } : {}),
       // Service-stop ownership (issue #243 R2-H9): the shutdown signal aborts

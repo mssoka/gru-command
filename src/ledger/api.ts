@@ -873,6 +873,39 @@ export interface ChildResultWake {
 /** The directive holder of a child-result wake (#161 (6)). */
 export const CHILD_RESULT_WAKE_HOLDER = 'child-results';
 
+/** Issue #161 (6): wakes that did not reach a parent, per child, before GC
+ * stops waking it for that child (it logs that and the parent can still
+ * list the result). */
+export const CHILD_WAKE_MAX_FAILED = 3;
+
+/** Issue #161 later turns: how many turns in a row on one job may end as a
+ * wait for child workers with no delivery between them; the next turn end
+ * is the delivery. It equals MAX_CHILDREN_PER_PARENT
+ * (src/dispatch/child-workers.ts): each wait needs a child that turn's
+ * minion commissioned, so a minion that keeps its session never reaches
+ * it, and a job whose minion is replaced gets no more waits than one that
+ * is not. */
+export const CHILD_WAITS_BEFORE_DELIVERY = 4;
+/** The job statuses a directive turn's end may wait in: working, and those
+ * the settlement re-opens to working (flipJobToWorking). */
+const CHILD_WAIT_JOB_STATUSES: ReadonlySet<string> = new Set(['working', 'in-review', 'delivered', 'blocked']);
+
+/** Issue #161 later turns: the children of one parent the child-result
+ * waker owes it, past the job's latest delivery. `running` have not ended;
+ * `carry` ended and a wake should carry them; `exhausted` ended and GC
+ * gave up waking the parent for them. */
+export interface ChildResultsOwed {
+  readonly running: readonly ChildWorkerRecord[];
+  readonly carry: readonly ChildWorkerRecord[];
+  readonly exhausted: readonly ChildWorkerRecord[];
+}
+
+/** Issue #161 later turns: what a parent's turn that ends now does about
+ * its child workers: wait for `children`, or deliver, and why. */
+export type TurnChildWait =
+  | { readonly wait: true; readonly children: readonly string[] }
+  | { readonly wait: false; readonly reason: string; readonly children: readonly string[] };
+
 export interface ChildWorkerCounts {
   readonly queued: number;
   readonly active: number;
@@ -6165,6 +6198,113 @@ export class LedgerApi {
     });
   }
 
+  /** Issue #161 later turns: the children the waker owes this parent.
+   * Only children queued after the job's latest delivery count: the turn
+   * that delivered did not wait for the others. An ended child counts
+   * when the parent never read its result itself, no wake carried it, it
+   * ended after the waker's first start (`childWakeEpoch`) and fewer than
+   * CHILD_WAKE_MAX_FAILED wakes for it failed. The waker and a turn's end
+   * read this one rule, so a turn waits for exactly what a wake carries. */
+  childResultsOwed(parentAgentId: string, jobId: string): ChildResultsOwed {
+    const children = this.listChildWorkers({ parentAgentId });
+    if (children.length === 0) return { running: [], carry: [], exhausted: [] };
+    const delivered = this.latestJobEvent(jobId, 'job.delivered')?.seq ?? 0;
+    const seqs = this.childLifecycleSeqs(jobId);
+    const epoch = this.childWakeEpoch();
+    const running: ChildWorkerRecord[] = [];
+    const ended: ChildWorkerRecord[] = [];
+    for (const child of children) {
+      const seq = seqs.get(child.id);
+      if (seq?.queued == null || (child.resultState !== null && seq.ended === null)) {
+        throw new Error(`child worker ${child.id} has no child.queued or child.result event — the ledger writes each with its change`);
+      }
+      if (seq.queued <= delivered) continue;
+      if (child.resultState === null) running.push(child);
+      else if (seq.ended! > epoch) ended.push(child);
+    }
+    if (ended.length === 0) return { running, carry: [], exhausted: [] };
+    const seen = this.childResultsSeen(parentAgentId);
+    const carried = new Set<string>();
+    const failed = new Map<string, number>();
+    for (const wake of this.childResultWakes(parentAgentId)) {
+      const state = this.getDirective(wake.requestId)?.state;
+      if (state === undefined) throw new Error(`child-result wake ${wake.requestId} has no directive request — the two are written together`);
+      for (const id of wake.childIds) {
+        if (state === 'failed' || state === 'retired') failed.set(id, (failed.get(id) ?? 0) + 1);
+        else carried.add(id);
+      }
+    }
+    const open = ended.filter((child) => !seen.has(child.id) && !carried.has(child.id));
+    return {
+      running,
+      carry: open.filter((child) => (failed.get(child.id) ?? 0) < CHILD_WAKE_MAX_FAILED),
+      exhausted: open.filter((child) => (failed.get(child.id) ?? 0) >= CHILD_WAKE_MAX_FAILED),
+    };
+  }
+
+  /** Issue #161 later turns: the turns on this job that ended as a wait
+   * for child workers since its latest delivery. */
+  childWaitsSinceDelivery(jobId: string): number {
+    const delivered = this.latestJobEvent(jobId, 'job.delivered')?.seq ?? 0;
+    const row = this.db.prepare(`SELECT COUNT(*) AS n FROM events WHERE job_id = ? AND kind = 'silas.directive-settled' AND seq > ?
+      AND json_extract(payload, '$.awaits_children') IS NOT NULL`).get(jobId, delivered) as { n: number };
+    return row.n;
+  }
+
+  /** Issue #161 later turns: a turn of this parent that ends now waits for
+   * every child the waker owes it or will owe it when it ends (running, or
+   * ended and to be carried), unless CHILD_WAITS_BEFORE_DELIVERY turns in a
+   * row already waited: then it is the delivery. */
+  turnChildWait(parentAgentId: string, jobId: string): TurnChildWait {
+    const owed = this.childResultsOwed(parentAgentId, jobId);
+    const children = [...owed.running, ...owed.carry].map((child) => child.id);
+    if (children.length === 0) return { wait: false, reason: 'no child worker is awaited', children };
+    const waits = this.childWaitsSinceDelivery(jobId);
+    if (waits >= CHILD_WAITS_BEFORE_DELIVERY) {
+      return { wait: false, reason: `${waits} turns in a row waited for child workers with no delivery between them (the limit is ${CHILD_WAITS_BEFORE_DELIVERY})`, children };
+    }
+    return { wait: true, children };
+  }
+
+  /** Issue #161 later turns: the child workers this admitted request's
+   * own minion commissioned during it (queued after its native admission).
+   * They are the turn's own producers, like its own verification runs, and
+   * never write its lane: a child works in a lane of its own. */
+  directiveOwnChildren(requestId: string): readonly string[] {
+    const row = this.getDirective(requestId);
+    if (row === null) throw new RecordNotFound(`directive request "${requestId}" not found`);
+    if (row.nativeBinding === null || row.admissionSeq === null) return [];
+    const children = this.listChildWorkers({ parentAgentId: row.nativeBinding.agentId });
+    if (children.length === 0) return [];
+    const seqs = this.childLifecycleSeqs(row.jobId);
+    const admitted = row.admissionSeq;
+    return children.filter((child) => (seqs.get(child.id)?.queued ?? 0) > admitted).map((child) => child.id);
+  }
+
+  /** Issue #161 later turns: what this admitted directive turn, which has
+   * ended, does about its minion's child workers. Only a fix, wake or
+   * re-brief request with its exact native admission waits (a re-brief's
+   * minion is the fresh one its native binding names); a turn during which
+   * the job's pull request was registered, a current inspection (its
+   * delivery discharges a named debt) and a job that is not in a working
+   * status deliver as before. */
+  directiveTurnChildWait(requestId: string): TurnChildWait {
+    const row = this.getDirective(requestId);
+    if (row === null) throw new RecordNotFound(`directive request "${requestId}" not found`);
+    const deliver = (reason: string): TurnChildWait => ({ wait: false, reason, children: [] });
+    if (row.requestKind === null) return deliver('a request from before request kinds were recorded never waits for child workers');
+    if (row.nativeBinding === null || row.admissionSeq === null) return deliver('the request has no exact native admission');
+    const job = this.getJob(row.jobId);
+    if (job === null) throw new RecordNotFound(`job "${row.jobId}" not found`);
+    if (!CHILD_WAIT_JOB_STATUSES.has(job.status)) return deliver(`the job is ${job.status}`);
+    if (this.db.prepare("SELECT 1 FROM events WHERE job_id = ? AND kind = 'job.pr' AND seq > ? LIMIT 1").get(row.jobId, row.admissionSeq) !== undefined) {
+      return deliver('the turn opened its pull request');
+    }
+    if (this.db.prepare("SELECT 1 FROM events WHERE job_id = ? AND kind = 'silas.rebrief-control-closed' AND json_extract(payload, '$.inspection_request_id') = ? LIMIT 1")
+      .get(row.jobId, requestId) !== undefined) return deliver('a current inspection delivers');
+    return this.turnChildWait(row.nativeBinding.agentId, row.jobId);
+  }
+
   /** Per-parent family counters (the board's parent rows). */
   childCountsByParent(): ReadonlyMap<string, ChildWorkerCounts> {
     const rows = this.db
@@ -11105,7 +11245,8 @@ export class LedgerApi {
    * count as blockers. It exempts nothing while the request has no correlated
    * admission, and no caller but the runtimes' shared tool-time check passes
    * it: admission, `/recover`, closeout and the rest keep every blocker. */
-  directiveProgressBlockers(requestId: string, laneId: string, ownSpawningAgentId?: string, ownProducerStartSeq?: number, ownNativeProducer?: DirectiveProducer, exemptOwnRuns = false): readonly string[] {
+  directiveProgressBlockers(requestId: string, laneId: string, ownSpawningAgentId?: string, ownProducerStartSeq?: number, ownNativeProducer?: DirectiveProducer, exemptOwnRuns = false,
+    childWait = false): readonly string[] {
     const row = this.getDirective(requestId);
     if (row === null) throw new RecordNotFound(`directive request "${requestId}" not found`);
     if (ownProducerStartSeq !== undefined && this.directiveProducerStart(this.directiveTurnIdentity(requestId)) !== ownProducerStartSeq) {
@@ -11130,7 +11271,14 @@ export class LedgerApi {
       }
     }
     const ownRuns = exemptOwnRuns ? this.ownVerificationRuns(row, laneId) : undefined;
-    return this.directiveRetirementBlockers(row, laneId, ownSpawningAgentId, ownProducerStartSeq, ownNativeProducer, ownRuns);
+    // #161 later turns: the child workers the turn's own minion commissioned
+    // during it are its own producers at its tool-time checks (they never
+    // write its lane), and a turn that ends as a wait for its children
+    // records no delivery, so those children (their sessions and records)
+    // do not fence it either. Every other producer still does.
+    const decision = childWait ? this.directiveTurnChildWait(requestId) : null;
+    const exempt = new Set([...(decision?.wait === true ? decision.children : []), ...(exemptOwnRuns ? this.directiveOwnChildren(requestId) : [])]);
+    return this.directiveRetirementBlockers(row, laneId, ownSpawningAgentId, ownProducerStartSeq, ownNativeProducer, ownRuns, exempt.size > 0 ? exempt : undefined);
   }
 
   /** The request's post-admission verification runs: each one's
@@ -11480,7 +11628,11 @@ export class LedgerApi {
     const admission = eventKind === 'silas.directive-sent' && successor !== null && successor.nativeBinding !== null && successor.admissionSeq === eventSeq && payload?.request_id === successor.requestId;
     const delivery = eventKind === 'job.delivered' && (payload?.request_id === row.requestId && row.deliverySeq === eventSeq || successor !== null && payload?.request_id === successor.requestId && successor.deliverySeq === eventSeq);
     const owner = eventKind === 'silas.directive-recovery-decided' && row.recoveryDecision?.eventSeq === eventSeq && row.recoveryDecision.successorId === null && payload?.decision?.kind === 'owner-decision';
-    if (event?.jobId !== row.jobId || event.kind !== eventKind || (!admission && !delivery && !owner)) throw new DirectiveCheckpointError('recovery debt requires actual correlated successor admission, completion or a consumed reserved-owner decision');
+    // #161 later turns: a turn that ended as a wait for child workers is
+    // settled with no delivery; its settled event names the children.
+    const waited = eventKind === 'silas.directive-settled' && payload?.request_id === row.requestId && row.state === 'settled' && row.deliverySeq === null &&
+      Array.isArray((payload as { awaits_children?: unknown }).awaits_children) && ((payload as { awaits_children: unknown[] }).awaits_children).length > 0;
+    if (event?.jobId !== row.jobId || event.kind !== eventKind || (!admission && !delivery && !owner && !waited)) throw new DirectiveCheckpointError('recovery debt requires actual correlated successor admission, completion or a consumed reserved-owner decision');
     const debt = this.recoveryObligation(row.jobId, 'directive', requestId);
     if (debt !== null && (debt.state === 'open' || debt.state === 'waiting')) {
       this.settleObligation({ obligationId: debt.id, settlement: { kind: 'executed-action', action: 'directive recovery handoff/completion or reserved owner decision', evidenceEventSeq: eventSeq, evidenceEventKind: eventKind } });
@@ -12191,6 +12343,35 @@ export class LedgerApi {
     });
   }
 
+  /** Issue #161 later turns: settle an admitted fix, wake or re-brief request whose
+   * turn ended while child workers it waits for are owed: no delivery is
+   * recorded, so no report goes to Gru and no review starts; the waker
+   * wakes the minion with their results and that turn settles in turn.
+   * The decision is re-read here, inside the write: the request is
+   * settled with no delivery seq, and its `silas.directive-settled` event
+   * names the children. An awaiting phase handoff closes as it does for a
+   * waiting briefing turn, and the request's recovery debt settles. */
+  recordDirectiveWait(requestId: string): DirectiveRequestRecord {
+    return this.transaction(() => {
+      const row = this.getDirective(requestId);
+      if (row === null) throw new RecordNotFound(`directive request "${requestId}" not found`);
+      if (row.state !== 'admitted') throw new Error(`directive request "${requestId}" is ${directiveStateName(row)} — a wait requires admitted state`);
+      const decision = this.directiveTurnChildWait(requestId);
+      if (!decision.wait) throw new DirectiveCheckpointError(`directive request "${requestId}" cannot settle as a wait: ${decision.reason}`);
+      const settled = this.appendEvent({ kind: 'silas.directive-settled', jobId: row.jobId,
+        payload: { request_id: requestId, delivery_seq: null, awaits_children: [...decision.children] } });
+      this.db.prepare("UPDATE pending_directives SET state = 'settled', delivery_seq = NULL, updated_at = ? WHERE request_id = ?").run(nowIso(), requestId);
+      const phase = this.findPhaseHandoffByRequest({ jobId: row.jobId, requestId });
+      if (phase !== null && phase.state === 'awaiting') this.closePhaseHandoff({ phaseId: phase.phaseId, reason: `waits for its child workers: ${decision.children.join(', ')}` });
+      this.settleDirectiveRecoveryDebt(requestId, settled.seq, 'silas.directive-settled');
+      // A re-brief's settlement is the watermark a review that started before
+      // it reads (the old diff cannot pass); a wait moves it as a delivery does.
+      if (row.requestKind === 'rebrief') this.appendEvent({ kind: 'silas.rebrief-settled', jobId: row.jobId,
+        payload: { request_id: requestId, delivery_seq: null, awaits_children: [...decision.children] } });
+      return this.getDirective(requestId) as DirectiveRequestRecord;
+    });
+  }
+
   /** Record a DURABLE failure for a request (positive failure evidence:
    * the router returned an explicit no-delivery proof, or a late turn
    * error surfaced). Never used for "no receipt yet" — that stays
@@ -12261,8 +12442,8 @@ export class LedgerApi {
    * same boundary every producer must reserve before its first await), so
    * a synchronous check inside the state transaction is authoritative. */
   private directiveRetirementBlockers(row: Pick<DirectiveRequestRecord, 'requestId' | 'jobId'>, laneId: string, ownSpawningAgentId?: string, ownProducerStartSeq?: number, ownNativeProducer?: DirectiveProducer,
-    ownRuns?: OwnVerificationRuns): readonly string[] {
-    return this.directiveOwnership(row, laneId, ownSpawningAgentId, ownProducerStartSeq, ownNativeProducer, ownRuns).map(({ text }) => text);
+    ownRuns?: OwnVerificationRuns, awaitedChildren?: ReadonlySet<string>): readonly string[] {
+    return this.directiveOwnership(row, laneId, ownSpawningAgentId, ownProducerStartSeq, ownNativeProducer, ownRuns, awaitedChildren).map(({ text }) => text);
   }
 
   /** The same ownership, each entry tagged: `unknown` when it records only
@@ -12272,7 +12453,7 @@ export class LedgerApi {
    * re-brief or another request owning the lane, a provider continuation, a
    * verification run, a review round, a lane process). */
   private directiveOwnership(row: Pick<DirectiveRequestRecord, 'requestId' | 'jobId'>, laneId: string, ownSpawningAgentId?: string, ownProducerStartSeq?: number,
-    ownNativeProducer?: DirectiveProducer, ownRuns?: OwnVerificationRuns): readonly { readonly text: string; custody: 'unknown' | 'live' }[] {
+    ownNativeProducer?: DirectiveProducer, ownRuns?: OwnVerificationRuns, awaitedChildren?: ReadonlySet<string>): readonly { readonly text: string; custody: 'unknown' | 'live' }[] {
     const blockers: { text: string; custody: 'unknown' | 'live' }[] = [];
     const unknown = (text: string) => blockers.push({ text, custody: 'unknown' });
     const live = (text: string) => blockers.push({ text, custody: 'live' });
@@ -12302,7 +12483,7 @@ export class LedgerApi {
     this.directiveCleanupBlockers(row.jobId, ownProducerStartSeq, bounded).forEach(unknown);
     blockers.push(...native);
     const openTurns = this.listAgents().filter(
-      (agent) => agent.jobId === row.jobId && ((agent.state === 'spawning' && agent.id !== ownSpawningAgentId) ||
+      (agent) => agent.jobId === row.jobId && awaitedChildren?.has(agent.id) !== true && ((agent.state === 'spawning' && agent.id !== ownSpawningAgentId) ||
         // Only progress callers can supply a validated current physical owner.
         // Retirement, generic logical-ID reuse and every other turn still block.
         agent.state === 'streaming' && !(agent.id === ownNativeProducer?.agentId && agent.sessionFile === ownNativeProducer.sessionFile)),
@@ -12312,7 +12493,7 @@ export class LedgerApi {
     }
     const admissions = this.listJobAdmissions(row.jobId);
     if (admissions.length > 0) live(`in-flight admission(s): ${admissions.join(', ')}`);
-    const children = this.listChildWorkers({ jobId: row.jobId }).filter((child) => child.resultState === null);
+    const children = this.listChildWorkers({ jobId: row.jobId }).filter((child) => child.resultState === null && awaitedChildren?.has(child.id) !== true);
     if (children.length > 0) {
       live(`non-terminal child worker(s): ${children.map((child) => `${child.id} (${child.state})`).join(', ')}`);
     }

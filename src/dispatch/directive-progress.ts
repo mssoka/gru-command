@@ -23,7 +23,9 @@ export interface DirectiveProgressDeps {
   readonly registry: DirectiveRegistry;
   readonly worktrees: WorktreePort;
   readonly notifications: RecoveryNotifications;
-  readonly pendingProducerBlockers: (jobId: string, currentNative?: { readonly handle: AgentHandle; readonly producer: DirectiveProducer }) => readonly string[];
+  /** `awaitedChildren`: the child workers a turn that ends as a wait for
+   * them leaves running (#161 later turns); they do not fence it. */
+  readonly pendingProducerBlockers: (jobId: string, currentNative?: { readonly handle: AgentHandle; readonly producer: DirectiveProducer }, awaitedChildren?: ReadonlySet<string>) => readonly string[];
   readonly signal: AbortSignal;
   readonly workerGate?: PacingGate;
   readonly retrySettlement?: (agentId: string) => Promise<RetrySettlement>;
@@ -323,17 +325,22 @@ function retryCleanup(deps: DirectiveProgressDeps, owner: CleanupOwner): Promise
  * `LedgerApi.directiveProgressBlockers`) do not fence its further tools
  * (#542). It exempts nothing before the request has its native admission, and
  * no other caller sets it. */
-function checkAdmissionFences(deps: DirectiveProgressDeps, identity: DirectiveTurnIdentity, handle?: AgentHandle, producerStartSeq?: number, producer?: DirectiveProducer, historicalReceipt = false, exemptOwnRuns = false): void {
+function checkAdmissionFences(deps: DirectiveProgressDeps, identity: DirectiveTurnIdentity, handle?: AgentHandle, producerStartSeq?: number, producer?: DirectiveProducer, historicalReceipt = false, exemptOwnRuns = false,
+  awaitedChildren?: readonly string[]): void {
   if (!historicalReceipt) check(deps, identity, true);
   const lane = deps.worktrees.listWorktrees({ jobId: identity.jobId }).find((lane) => lane.kind === 'job' && lane.status !== 'swept');
   const target = deps.ledger.getDirective(identity.requestId)?.nativeTarget;
   const ownSpawningAgentId = handle?.health().state === 'idle' && (target == null || (target.agentId === handle.id && target.sessionFile === handle.sessionFile)) ? handle.id : undefined;
   const ownNativeProducer = handle?.id === producer?.agentId && handle?.sessionFile === producer?.sessionFile ? producer : undefined;
-  const durable = deps.ledger.directiveProgressBlockers(identity.requestId, lane?.id ?? '', ownSpawningAgentId, producerStartSeq, ownNativeProducer, exemptOwnRuns)
+  const durable = deps.ledger.directiveProgressBlockers(identity.requestId, lane?.id ?? '', ownSpawningAgentId, producerStartSeq, ownNativeProducer, exemptOwnRuns, awaitedChildren !== undefined)
     .filter((blocker) => !blocker.startsWith('in-flight admission(s):'));
   const own = new Set([`directive ${identity.requestId}`, `directive recovery ${identity.requestId}`, `rebrief ${identity.requestId}`, ...(deps.ownAdmissionKinds ?? [])]);
   const reservations = deps.ledger.listJobAdmissions(identity.jobId).filter((kind) => !own.has(kind));
-  const supervised = [...deps.pendingProducerBlockers(identity.jobId, handle !== undefined && ownNativeProducer !== undefined ? { handle, producer: ownNativeProducer } : undefined), ...cleanupOwnershipBlockers(deps.ledger, identity.jobId)];
+  // The turn's own children (its tool-time checks) and the children a turn
+  // that ends waits for are exempt; the ledger applies the same rule.
+  const exempt = new Set([...(awaitedChildren ?? []), ...(exemptOwnRuns ? deps.ledger.directiveOwnChildren(identity.requestId) : [])]);
+  const supervised = [...deps.pendingProducerBlockers(identity.jobId, handle !== undefined && ownNativeProducer !== undefined ? { handle, producer: ownNativeProducer } : undefined,
+    exempt.size > 0 ? exempt : undefined), ...cleanupOwnershipBlockers(deps.ledger, identity.jobId)];
   if (durable.length + reservations.length + supervised.length > 0) throw new DirectiveCheckpointError(`directive producer fences: ${[...durable, ...reservations, ...supervised].join('; ')}`);
 }
 
@@ -626,9 +633,22 @@ export function settleNativeDirective(deps: DirectiveProgressDeps, identity: Dir
     return true;
   }
   check(deps, identity, true);
-  checkAdmissionFences(deps, identity);
+  // #161 later turns: a fix or wake turn that ends while child workers it
+  // commissioned are owed is a wait, not the delivery: decided from the
+  // ledger alone (the minion's children and its own seen marks), so a
+  // restart that reconciles this completion decides the same way.
+  const childWait = deps.ledger.directiveTurnChildWait(row.requestId);
+  // Past the limit of waits in a row the turn is the delivery: the job's
+  // note says why from the moment it is decided (the delivery itself, as
+  // any, waits for the lane's producers, the children included, to stop).
+  const boundNote = !childWait.wait && childWait.children.length > 0
+    ? `minion turn delivers although child workers are owed (${childWait.children.join(', ')}): ${childWait.reason}` : null;
+  const noteBound = (): void => { if (boundNote !== null && deps.ledger.getJob(row.jobId)?.note !== boundNote) deps.ledger.noteJob(row.jobId, boundNote); };
+  noteBound();
+  checkAdmissionFences(deps, identity, undefined, undefined, undefined, false, false, childWait.wait ? childWait.children : undefined);
   // Preserve the exact accepted revision; completion proves no newer input.
   flipJobToWorking(deps.ledger, identity.jobId);
+  noteBound();
   check(deps, identity, true);
   const phase = deps.ledger.findPhaseHandoffByRequest({ jobId: row.jobId, requestId: row.requestId });
   if (row.requestKind === 'rebrief' && deps.ledger.latestJobEventByRequestId(row.jobId, 'silas.rebrief', row.requestId) === null) {
@@ -639,6 +659,11 @@ export function settleNativeDirective(deps: DirectiveProgressDeps, identity: Dir
       ...(row.sourceContext?.sourceRoundId === undefined ? {} : { source_round_id: row.sourceContext.sourceRoundId }),
       ...(row.sourceContext?.source === undefined ? {} : { source: row.sourceContext.source }),
     } }, identity);
+  }
+  // The re-brief was given either way; a turn that waits settles here.
+  if (childWait.wait) {
+    deps.ledger.recordDirectiveWait(row.requestId);
+    return true;
   }
   const delivery = recordFollowUpDelivery({ ledger: {
     appendCustomEvent: (fields) => deps.ledger.appendCustomEventIfCurrentDirective({ kind: fields.kind, jobId: identity.jobId, payload: fields.payload }, identity),

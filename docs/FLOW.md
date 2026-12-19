@@ -1008,28 +1008,86 @@ gets the minion set. Its final report is collected on both.
   conflict; while a roll is under way; or while another directive,
   re-brief or producer holds the lane. The end of each of those wakes it,
   and a sweep every minute (and at boot) catches the rest.
-- **While the parent waits.** A briefing turn that ends while a child the
-  minion commissioned still works is a wait, not the delivery: GC records
-  no delivery, so no report reaches Gru and no review starts (the
-  branch-idle guard keeps an undelivered lane busy), and the job stays
-  `working`. Silas's stalled-lane check treats a job with a running child
-  as owned, not stalled. Supervision's stall and silence checks watch
-  open turns only, the automatic retries re-run only a failed turn, and
-  Gru is woken by a minion's error, never by an idle one, so none of
-  them touches a waiting parent. The wake's turn is the one that
-  delivers. A turn that opened its pull request (the job moved to
-  `in-review`) is the delivery, as before.
+- **While the parent waits.** A turn of the minion that ends while a
+  child it commissioned is owed is a wait, not the delivery. Owed means
+  the waker would carry it: queued after the job's latest delivery, and
+  still working, or ended with a result the minion never read itself and
+  no wake carried (the ledger's `childResultsOwed`, the one rule the
+  waker and every turn end read). This holds for the briefing turn, a
+  fix directive's turn, a wake's turn and a re-brief's turn (the fresh
+  minion's children). GC records no delivery, so no
+  report reaches Gru and no review starts (the branch-idle guard keeps
+  an undelivered lane busy), and the job stays `working`. Silas's
+  stalled-lane check treats a job with a running child as owned, not
+  stalled. Supervision's stall and silence checks watch open turns only,
+  the automatic retries re-run only a failed turn, and Gru is woken by a
+  minion's error, never by an idle one, so none of them touches a
+  waiting parent. The wake's turn settles the same way: it delivers, or
+  waits again for the children it commissioned. A turn that opened its
+  pull request (the job moved to `in-review`, or for a directive a
+  `job.pr` record after its admission) is the delivery, as before; so is
+  a current inspection directive (its delivery discharges a named debt).
+- **A directive turn's own children.** A directive turn's checks before
+  each tool call and at its end fence the lane against every other
+  producer. The child workers its own minion commissioned during it
+  (queued after its native admission, `directiveOwnChildren`) are not
+  others: they work in lanes of their own and never write the turn's
+  lane, so, like the turn's own verification runs, they do not fence its
+  own calls. Without this a turn that started a child failed at its next
+  check. A child that ran before the request was admitted still fences
+  it.
+- **A directive that waits.** A fix, wake or re-brief request whose turn
+  ends as a wait passes every check its delivery would (the exact native
+  completion, the producer's cessation, the authority and admission
+  fences), except that the children it waits for (their sessions and
+  records) do not fence it. It then settles with no delivery
+  (`recordDirectiveWait`): the request is `settled` with a null
+  `delivery_seq`, and its `silas.directive-settled` event names the
+  children (`awaits_children`, no `candidate_delivery_proven`). No #632
+  candidate decision, report or gate debt is written for it; those come
+  with the delivery that follows the wake. An awaiting phase handoff
+  closes as it does for a waiting briefing turn, and the request's
+  recovery debt settles on the wait. A re-brief still records its
+  `silas.rebrief` event, and its `silas.rebrief-settled` event (null
+  `delivery_seq`, the children named) moves the watermark a review that
+  started before it reads, as a delivery does. A legacy re-brief (its
+  `pending_rebriefs` markers, which no current request writes) and a
+  request from before request kinds were recorded never wait, so no
+  marker or table changes and no migration runs; an old ledger opens and
+  replays as before. The decision is read from the ledger
+  alone (the minion's children and its own seen marks), and the write
+  re-reads it, so a restart that reconciles a completed turn reaches the
+  same answer; once settled there is nothing to reconcile, and the waker
+  finds the parent at its boot sweep.
+- **Waits in a row.** A minion that keeps commissioning a child and
+  ending its turn cannot loop for ever. A minion commissions at most
+  `MAX_CHILDREN_PER_PARENT` (four) children in its session's life, and
+  each wait needs one, so a minion that keeps its session delivers by
+  its fifth turn. A job whose minion is replaced would start over, so
+  the job is bounded too: after `CHILD_WAITS_BEFORE_DELIVERY` (four)
+  directive turns waited with no delivery between them (counted from
+  their settled events), the next turn end is the delivery even if
+  children are owed, and GC notes why on the job (a briefing turn logs
+  it).
+- **When no wake gets through.** A wait owes nothing of its own: its
+  request is settled and its recovery debt with it. If every wake for
+  its children fails (`CHILD_WAKE_MAX_FAILED`, logged per child) or the
+  parent errors, no turn ends, so nobody delivers, and the job stays
+  `working`. It is not stuck: once no child runs, Silas's stalled-lane
+  check picks the quiet lane up after its usual threshold, exactly as
+  after a waiting briefing turn, and Silas's continuation is an ordinary
+  fix turn (with no child owed, it delivers). A stopped parent is a
+  waiting lane the owner re-arms, as any stopped worker is. A wake that
+  Gru retires from a recovery card leaves that retirement's hold, which
+  Gru's next directive releases, as for any retired directive.
 - **Which jobs a wake goes to.** A wake goes only to a `working` job, and
   carries only children queued after the job's latest delivery: a turn
   that delivered did not wait for them. A delivered or in-review job
   belongs to Gru's report or the review, and a blocked or not yet
   started one to whoever must unblock it; a child result there stays
-  readable through `list_child_workers`. Limit: only the briefing turn
-  waits. A later turn (a wake, a fix or a re-brief) that ends while a
-  child it commissioned still works counts as the delivery, as before,
-  and GC does not wake the parent for that child. Holding such a
-  delivery would mean settling a directive without one. The minion's
-  briefing and the `request_child_worker` description say this. Restart-safe:
+  readable through `list_child_workers`. The minion's
+  briefing and the `request_child_worker` description say a turn of
+  theirs that ends while a child is owed is woken. Restart-safe:
   each wake is recorded with its directive request in one transaction
   (`child.parent-wake`), a read result with a `child.results-seen` mark,
   so a restart neither repeats a live wake nor loses an owed one. A wake
