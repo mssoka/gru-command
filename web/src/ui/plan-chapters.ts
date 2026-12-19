@@ -63,6 +63,13 @@ export function chapterOfBlock(block: string): ChapterKey | null {
   return CHAPTERS.find((chapter) => (chapter.blocks as readonly string[]).includes(block))?.key ?? null;
 }
 
+/** The chapter a change in What changed? is in, by the block it names
+ * (`data-block`: a section, `requirements`, `flow`, `decisions`, `assumed`,
+ * `parked` or `build`), or null for one it does not know. */
+export function chapterOfChange(block: string): ChapterKey | null {
+  return block === 'flow' ? 'flow' : chapterOfBlock(block);
+}
+
 /** The chapter a plan conflict's part is in (`requirement-R2`, `step-pay`,
  * `assumption-cash`, `heist-export`), or null for a part it does not name. */
 export function chapterOfPart(part: string): ChapterKey | null {
@@ -98,6 +105,11 @@ export function openingChapter(dots: ReadonlyMap<ChapterKey, ChapterDot>, approv
   const dotted = CHAPTERS.find((chapter) => dots.has(chapter.key));
   if (dotted !== undefined) return dotted.key;
   return approved ? 'build' : 'idea';
+}
+
+function sameChapters(a: ReadonlySet<ChapterKey> | null, b: ReadonlySet<ChapterKey> | null): boolean {
+  if (a === null || b === null) return a === b;
+  return a.size === b.size && [...a].every((key) => b.has(key));
 }
 
 /** The CSS class that slides the card on, by the way it moves. */
@@ -140,7 +152,7 @@ export class PlanChapters {
   private readonly tablist: HTMLElement;
   private readonly walk: HTMLElement;
   private readonly where: HTMLElement;
-  private readonly tabs = new Map<ChapterKey, { readonly tab: HTMLButtonElement; readonly dot: HTMLElement; readonly said: HTMLElement }>();
+  private readonly tabs = new Map<ChapterKey, { readonly tab: HTMLButtonElement; readonly dot: HTMLElement; readonly changed: HTMLElement; readonly said: HTMLElement }>();
   private readonly head: HTMLElement;
   private readonly title: HTMLElement;
   private readonly titleNumber: HTMLElement;
@@ -167,6 +179,9 @@ export class PlanChapters {
   /** Paged through at all: off for a phase-1 Blueprint (one Markdown text)
    * and while there is none. */
   private paged = false;
+  /** While What changed? is up, paged: the chapters with a change, each
+   * with a blue mark on its stop; null otherwise. */
+  private changes: ReadonlySet<ChapterKey> | null = null;
 
   constructor(options: PlanChaptersOptions) {
     this.options = options;
@@ -197,12 +212,15 @@ export class PlanChapters {
       coin.setAttribute('aria-hidden', 'true');
       const dot = el('span', 'plan-road__dot');
       dot.hidden = true;
-      coin.append(String(index + 1), dot);
+      // What changed?'s small blue mark: this chapter has changes.
+      const changed = el('span', 'plan-road__changed');
+      changed.hidden = true;
+      coin.append(String(index + 1), dot, changed);
       const said = el('span', 'plan-road__sr', '');
       tab.append(coin, el('span', 'plan-road__name', chapter.name), said);
       tab.addEventListener('click', () => this.show(chapter.key, { focus: 'tab', slide: this.slideTo(chapter.key) }));
       this.tablist.append(tab);
-      this.tabs.set(chapter.key, { tab, dot, said });
+      this.tabs.set(chapter.key, { tab, dot, changed, said });
     });
     this.tablist.addEventListener('keydown', (event) => this.onKey(event));
     // On a phone the names go; this says where the reader is.
@@ -400,25 +418,39 @@ export class PlanChapters {
   }
 
   /** Read the mounts again: which chapters have something, whether What
-   * changed? is up, whether the Blueprint is paged at all. */
+   * changed? is up and which chapters it changes, whether the Blueprint is
+   * paged at all. */
   sync(): void {
     const sections = this.body.querySelector<HTMLElement>(':scope > .plan-doc__sections');
     const direct = (selector: string): boolean => sections?.querySelector(`:scope > ${selector}`) !== null && sections !== null;
-    // A phase-1 Blueprint is one text, and with none there is nothing to page.
-    const paged = sections !== null && !direct('.plan-doc__md') && !direct('.plan-doc__empty');
-    const comparing = direct('.plan-bp__compare');
-    const opening = direct('.plan-bp__reading');
+    const compare = sections?.querySelector<HTMLElement>(':scope > .plan-bp__compare') ?? null;
+    const comparing = compare !== null;
+    // A phase-1 Blueprint is one text, and with none there is nothing to
+    // page; What changed? is paged too, but between two versions compared
+    // as one text (or that cannot be compared) it is shown whole.
+    const paged = sections !== null && !direct('.plan-doc__md') && !direct('.plan-doc__empty') && (compare === null || compare.dataset['paged'] === 'true');
+    const opening = direct('.plan-bp__reading') || (compare?.querySelector(':scope > .plan-bp__reading') ?? null) !== null;
+    const changes = paged && comparing && !opening ? this.changedChapters(compare) : null;
     const ownHead = !this.partHeads();
     this.body.dataset['comparing'] = String(comparing);
     this.panel.dataset['head'] = ownHead ? 'own' : 'part';
-    const has = this.has(this.key);
     // A chapter with one of its blocks gives it the card's whole width.
     this.body.dataset['blocks'] = String(this.blocks(this.key));
-    this.empty.hidden = !paged || comparing || opening || has;
-    this.empty.textContent = chapterAt(this.key).chapter.empty;
-    this.head.hidden = !paged || comparing || !ownHead;
-    if (paged !== this.paged) {
+    const { chapter } = chapterAt(this.key);
+    if (comparing) {
+      // What changed?: a chapter with none says so, under the comparison.
+      this.empty.hidden = changes === null || changes.has(this.key);
+      this.empty.textContent = `Nothing in ${chapter.name} changed from version ${compare.dataset['before'] ?? '?'} to version ${compare.dataset['after'] ?? '?'}.`;
+      if (this.empty.previousElementSibling !== this.body) this.body.after(this.empty);
+    } else {
+      this.empty.hidden = !paged || opening || this.has(this.key);
+      this.empty.textContent = chapter.empty;
+      if (this.empty.nextElementSibling !== this.body) this.body.before(this.empty);
+    }
+    this.head.hidden = !paged || !ownHead;
+    if (paged !== this.paged || !sameChapters(changes, this.changes)) {
       this.paged = paged;
+      this.changes = changes;
       this.paint();
     }
   }
@@ -460,7 +492,7 @@ export class PlanChapters {
     this.panel.hidden = this.ending;
     this.end.hidden = !this.ending;
     this.walk.style.setProperty('--walked', String(index / (CHAPTERS.length - 1)));
-    for (const [key, { tab, dot, said }] of this.tabs) {
+    for (const [key, { tab, dot, changed, said }] of this.tabs) {
       const at = chapterAt(key).index;
       const chosen = key === this.key;
       tab.setAttribute('aria-selected', String(chosen));
@@ -470,7 +502,9 @@ export class PlanChapters {
       dot.hidden = tone === undefined;
       if (tone === undefined) delete dot.dataset['tone'];
       else dot.dataset['tone'] = tone;
-      said.textContent = tone === undefined ? '' : ', waits on you';
+      changed.hidden = this.changes?.has(key) !== true;
+      const says = [...(tone === undefined ? [] : ['waits on you']), ...(changed.hidden ? [] : ['has changes'])];
+      said.textContent = says.length === 0 ? '' : `, ${says.join(', ')}`;
     }
     this.where.textContent = `${index + 1} of ${CHAPTERS.length} · ${chapter.name}`;
     this.titleNumber.textContent = String(index + 1);
@@ -540,6 +574,17 @@ export class PlanChapters {
   /** The chapter on screen is drawn by a part with its own heading. */
   private partHeads(): boolean {
     return (this.key === 'flow' || this.key === 'build') && this.partHeading(this.key) !== null;
+  }
+
+  /** The chapters What changed? has a change in: its parts and lines each
+   * name their block. */
+  private changedChapters(compare: HTMLElement): ReadonlySet<ChapterKey> {
+    const keys = new Set<ChapterKey>();
+    for (const part of compare.querySelectorAll<HTMLElement>('[data-block]')) {
+      const key = chapterOfChange(part.dataset['block']!);
+      if (key !== null) keys.add(key);
+    }
+    return keys;
   }
 
   /** `key`'s chapter has something to show in the version on screen. */

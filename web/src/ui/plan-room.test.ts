@@ -3439,6 +3439,65 @@ describe('the Blueprint as six chapters in the room (owner ruling 2026-12-19, lo
     expect(dotted(archived)).toEqual([]);
   });
 
+  it('pages What changed? by chapter: each shows only its own changes, a blue mark on every stop with some, and one with none says so', async () => {
+    // Owner ruling 2026-12-19: What changed? applies to every tab.
+    const h = harness();
+    agreedPlan(h, []);
+    // Version 2 said the idea otherwise, read R2 otherwise, and showed a
+    // picture under How it is built that version 3 took out.
+    const older = JSON.parse(JSON.stringify(agreed)) as { sections: Record<string, string | null>; requirements: { id: string; text: string }[]; pictures?: Record<string, string[]> };
+    older.sections['what'] = 'Pantry Pal is a list.';
+    older.requirements[1]!.text = 'A change shows for the other within a day.';
+    older.pictures = { how: ['kitchen@1'] };
+    h.client.revisions.mockResolvedValue([
+      { planId: PLAN, revision: 3, createdAt: 't', format: 2 as never, shape: null, chars: 60 },
+      { planId: PLAN, revision: 2, createdAt: 't', format: 2 as never, shape: null, chars: 60 },
+    ]);
+    h.client.blueprint.mockImplementation(async (planId: string, revision: number) => (revision === 2
+      ? { planId, revision: 2, createdAt: 't', format: 2, document: older } as never
+      : { ...h.views.get(planId)!.blueprint!, revision }));
+    await h.view.start();
+    const marked = (): string[] => [...h.root.querySelectorAll<HTMLElement>('#plan-tabs .plan-road__changed')]
+      .filter((mark) => !mark.hidden).map((mark) => mark.closest<HTMLElement>('[data-chapter]')!.dataset['chapter']!);
+    expect([onScreen(h), marked()]).toEqual(['idea', []]);
+    h.$<HTMLButtonElement>('.plan-bp__comparebtn').click();
+    await h.settle();
+    // Still paged: the road and Back / Next stay, and they page the changes.
+    expect([h.$('#plan-road').hidden, h.$('.plan-chapter__foot').hidden, h.$('.plan-bp__compare').dataset['paged']]).toEqual([false, false, 'true']);
+    expect(marked()).toEqual(['idea', 'requirements', 'built']);
+    expect([h.text('#plan-tab-idea .plan-road__sr'), h.text('#plan-tab-flow .plan-road__sr')]).toEqual([', has changes', '']);
+    // Each change says which block it is of: the chapter on screen shows its own.
+    expect([...h.root.querySelectorAll<HTMLElement>('.plan-bp__compare [data-block]')].map((part) => part.dataset['block'])).toEqual(['requirements', 'what', 'how']);
+    expect(h.text('.plan-bp__compare .plan-bp__cpic[data-block="how"]')).toBe('A picture was taken out of How it is built: "kitchen".');
+    expect([h.$('#plan-chapter-empty').hidden, h.$('.plan-chapter__head').hidden, h.$('#plan-doc-body').dataset['chapter']]).toEqual([true, false, 'idea']);
+    // How it works has none: it says so, under the comparison, and Next
+    // puts the focus on its heading.
+    h.$<HTMLButtonElement>('#plan-chapter-next').click();
+    await h.settle();
+    expect([onScreen(h), h.$('#plan-chapter-empty').hidden, h.text('#plan-chapter-empty')]).toEqual(['flow', false, 'Nothing in How it works changed from version 2 to version 3.']);
+    expect(h.$('#plan-chapter-empty').previousElementSibling).toBe(h.$('#plan-doc-body'));
+    expect(document.activeElement).toBe(h.$('#plan-chapter-title'));
+    // Done: the marks go, and the chapter's empty line is back above its blocks.
+    h.$<HTMLButtonElement>('.plan-bp__cdone').click();
+    await h.settle();
+    expect([marked(), h.$('#plan-chapter-empty').nextElementSibling === h.$('#plan-doc-body')]).toEqual([[], true]);
+    document.body.replaceChildren();
+
+    // A version written before the Blueprint had chapters is compared as
+    // one text: not paged, as that Blueprint is not.
+    const text = harness();
+    text.client.revisions.mockResolvedValue([
+      { planId: PLAN, revision: 3, createdAt: 't', format: 1 as never, shape: null, chars: 60 },
+      { planId: PLAN, revision: 2, createdAt: 't', format: 1 as never, shape: null, chars: 60 },
+    ]);
+    const latestText = (text.views.get(PLAN)!.blueprint as { readonly body: string }).body;
+    text.client.blueprint.mockImplementation(async (planId: string, revision: number) => ({ ...text.views.get(planId)!.blueprint!, revision, body: revision === 2 ? '# Pantry Pal\n\nOlder.' : latestText } as never));
+    await text.view.start();
+    text.$<HTMLButtonElement>('.plan-bp__comparebtn').click();
+    await text.settle();
+    expect([text.$('.plan-bp__compare').dataset['paged'], text.$('#plan-road').hidden, marked()]).toEqual(['false', true, []]);
+  });
+
   it('puts what waits in a list under the coral "Waiting on you · N" chip, which Escape, a press elsewhere or a row closes', async () => {
     const h = harness();
     agreedPlan(h);

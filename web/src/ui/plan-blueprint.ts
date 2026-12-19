@@ -38,6 +38,7 @@ import {
   blueprintBlocks,
   compareBlueprints,
   comparisonSummary,
+  pictureChangeWords,
   isKept,
   isStarred,
   quoteContext,
@@ -2170,6 +2171,13 @@ class SectionsPart implements BlueprintPartHandle {
     const against = this.comparing!;
     const box = el('section', 'plan-bp__compare');
     box.setAttribute('aria-label', 'Compare versions');
+    // Paged by the room's chapters (owner ruling 2026-12-19: What changed?
+    // applies to every tab): each change names its block (`data-block`), and
+    // the chapter on screen shows its own. Two versions compared as one text,
+    // or that cannot be compared, are shown whole.
+    box.dataset['paged'] = 'true';
+    box.dataset['before'] = String(against);
+    box.dataset['after'] = String(shown);
     const head = el('div', 'plan-bp__chead');
     const label = el('label', 'plan-bp__against');
     label.append('Changes from ');
@@ -2201,9 +2209,13 @@ class SectionsPart implements BlueprintPartHandle {
     try {
       comparison = compareBlueprints(older, newer, view.questions);
     } catch (error) {
+      box.dataset['paged'] = 'false';
       box.append(el('p', 'plan-bp__status', `These two cannot be compared: ${failure(error)}`));
       return box;
     }
+    // Between two documents every change is a block's; as text, a heading's.
+    const paged = comparison.requirements !== null;
+    box.dataset['paged'] = String(paged);
     const summary = el('p', 'plan-bp__csum', comparisonSummary(comparison, view.pictures ?? []));
     summary.setAttribute('role', 'status');
     box.append(summary);
@@ -2218,6 +2230,7 @@ class SectionsPart implements BlueprintPartHandle {
     }
     if (comparison.requirements !== null && comparison.requirements.length > 0) {
       const part = el('div', 'plan-bp__cpart');
+      part.dataset['block'] = 'requirements';
       part.append(el('h3', 'plan-bp__title', BLUEPRINT_BLOCK_TITLES.requirements));
       const list = el('ul', 'plan-bp__creqs');
       for (const change of comparison.requirements) {
@@ -2242,11 +2255,19 @@ class SectionsPart implements BlueprintPartHandle {
       }
       const part = el('div', `plan-bp__cpart plan-bp__cpart--${section.change}`);
       part.dataset['section'] = title;
+      if (paged) part.dataset['block'] = section.key;
       const heading = el('h3', 'plan-bp__title', title);
       heading.append(' ', el('span', `pp-chip plan-bp__cchip${section.size === 'rewritten' ? ' plan-bp__cchip--rewritten' : ''}`, sectionChip(section)));
       part.append(heading);
       part.append(section.size === 'rewritten' ? beforeAfter(section.diff.segments) : diffText(section.diff.segments));
       box.append(part);
+    }
+    // A picture redrawn, put in or taken out: said in its section's chapter
+    // too, where its words may be the same.
+    for (const change of comparison.pictures) {
+      const line = el('p', 'plan-bp__cpic', pictureChangeWords(change, view.pictures ?? []));
+      line.dataset['block'] = change.section;
+      box.append(line);
     }
     if (same.length > 0) box.append(el('p', 'plan-bp__same', `The same in both: ${same.join(', ')}.`));
     return box;

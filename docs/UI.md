@@ -729,6 +729,8 @@ whose card types the client uses too.
   Change it, Ask Margo), the ideas for later with stars, a version picker
   (the heading names an earlier version shown, "version 1 of 3"),
   What changed? ([PLAN-ROOM.md](./PLAN-ROOM.md), "The Blueprint page"),
+  paged like the chapters, each showing its own changes and a small blue
+  mark on every stop with some,
   and the owner's notes: Add a note on each part and on selected words,
   the open notes' words in blue, and the tray with Send notes to Margo
   ([PLAN-ROOM.md](./PLAN-ROOM.md#notes), "On the page"). A

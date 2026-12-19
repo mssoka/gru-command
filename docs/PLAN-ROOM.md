@@ -111,11 +111,23 @@ is yellow and the road walked so far is green; a coral dot marks a stop
 that waits on the owner (a card her questions stand on, a plan conflict on
 one of its parts, or a Challenge finding still to sort on one of its
 blocks, requirements, assumptions, ideas or heists), and a green dot on
-Build plan says it is ready to approve. Each tab reads its name, its place ("3 of 6") and, with a
-dot, "waits on you". Add a note sits beside each block's title, and
-**⤢ Expand** in the chapter's head on How it works and Build plan. A
-chapter the version lacks says so in place of an empty card. A phase-1
-Blueprint (one text) and What changed? are not paged.
+Build plan says it is ready to approve. Each tab reads its name, its
+place ("3 of 6") and, with a dot, "waits on you". Add a note sits beside
+each block's title, and **⤢ Expand** in the chapter's head on How it
+works and Build plan. A chapter the version lacks says so in place of an
+empty card. A phase-1 Blueprint (one text) is not paged.
+
+- **What changed?** applies to every chapter (owner ruling 2026-12-19).
+  The road and Back / Next stay, and each chapter shows only its own
+  changes: each part of the comparison names its block (`data-block`),
+  and a picture redrawn, put in or taken out is said in its section's
+  chapter too. The comparison's head (Changes from, Done) and its summary
+  are on every chapter. Every stop with changes carries a small blue
+  square mark (its tab reads "has changes"); a chapter with none says so
+  under the comparison ("Nothing in How it works changed from version 2
+  to version 3."). Two versions compared as one text (one written before
+  the Blueprint had chapters), or that cannot be compared, are shown
+  whole, not paged.
 
 - **Moving.** Under the card, **‹ Back: <previous>**, "N of 6" and a big
   yellow **Next: <next> ›** (Back is not shown on the first chapter). The

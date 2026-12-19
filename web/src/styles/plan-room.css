@@ -674,6 +674,21 @@
 .plan-road__dot[hidden] { display: none; }
 .dark .plan-road__dot { border-color: var(--paper); box-shadow: 0 0 0 2px var(--band-needs-you); }
 .dark .plan-road__dot[data-tone='ready'] { box-shadow: 0 0 0 2px var(--done); }
+/* What changed?'s small blue mark: this chapter has changes. Square, so it
+   is told from the round dot without its colour. */
+.plan-road__changed {
+  position: absolute;
+  bottom: -4px;
+  right: -5px;
+  width: 12px;
+  height: 12px;
+  box-sizing: border-box;
+  border-radius: 3px;
+  border: 2px solid var(--line);
+  background: var(--rev);
+}
+.plan-road__changed[hidden] { display: none; }
+.dark .plan-road__changed { border-color: var(--paper); box-shadow: 0 0 0 2px var(--rev); }
 .plan-road__name { text-align: center; line-height: 1.2; overflow-wrap: anywhere; }
 .plan-road__sr {
   position: absolute;
@@ -783,6 +798,18 @@
 .plan-chapter__body[data-chapter='built'] .plan-bp__block:not([data-block='today'], [data-block='how']),
 .plan-chapter__body[data-chapter='decisions'] .plan-bp__block:not([data-block='decisions'], [data-block='assumed'], [data-block='parked']),
 .plan-chapter__body[data-chapter='build'] .plan-bp__block:not([data-block='build']) { display: none; }
+
+/* What changed?, paged (owner ruling 2026-12-19: it applies to every tab):
+   the chapter on screen shows its own changes, each naming its block; the
+   comparison's head and summary are on every chapter, and a chapter with
+   none says so under them (web/src/ui/plan-chapters.ts). */
+.plan-chapter__body[data-chapter] .plan-bp__compare[data-paged='true'] > .plan-bp__same,
+.plan-chapter__body[data-chapter='idea'] .plan-bp__compare [data-block]:not([data-block='what'], [data-block='who'], [data-block='done'], [data-block='scope']),
+.plan-chapter__body[data-chapter='flow'] .plan-bp__compare [data-block]:not([data-block='flow']),
+.plan-chapter__body[data-chapter='requirements'] .plan-bp__compare [data-block]:not([data-block='requirements']),
+.plan-chapter__body[data-chapter='built'] .plan-bp__compare [data-block]:not([data-block='today'], [data-block='how']),
+.plan-chapter__body[data-chapter='decisions'] .plan-bp__compare [data-block]:not([data-block='decisions'], [data-block='assumed'], [data-block='parked']),
+.plan-chapter__body[data-chapter='build'] .plan-bp__compare [data-block]:not([data-block='build']) { display: none; }
 
 /* Wide chapters lay their blocks side by side, as the mock draws them. */
 @container chapter (min-width: 720px) {
