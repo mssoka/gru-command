@@ -718,7 +718,15 @@ run; `ci` binds the recorded CI observation (or a clean full verify run);
 tick an owner-only item refuse by name. An item the job's latest checklist
 does not list yet (a fix commit touched new paths) takes its definition from
 the lane's `[[test_check]]` items, then GC's generic checks, so a fix round
-records its evidence before the next review freezes the item. Evidence may be recorded at the lane's
+records its evidence before the next review freezes the item. The worker
+reads its job's live checklist with `GET /api/test-checklist/jobs/<job>`
+(its job token, or the instance token): `200` with `source`, `head_sha` (the
+lane's current HEAD for a frozen checklist, null for a planned one),
+`checklist_head_sha`, the bounded `checklist` view and its `text`, evaluated
+at that head, so evidence for an older head reads stale. It records nothing;
+verify and CI checks show what GC has bound so far. `403
+job_token_job_mismatch` for another job's token, `404 job_not_found`, `409
+not_game_repo` and `409 checklist_missing` refuse by name. Evidence may be recorded at the lane's
 current head after the review freezes (never for another head than the one
 the gate evaluates): the terminal gate re-evaluates the frozen item
 definitions against live evidence at the reviewed head, so a required agent
@@ -1511,6 +1519,8 @@ Once the job is terminal (`merged`, `done`, `binned`) its token answers
 | `POST /api/dispatch/jobs/<job>/wait` | the same, and every review it names is one the token's job commissioned (§12) |
 | `GET /api/dispatch/jobs/<job>/review-rounds` | the same (#703: the lane reads it to confirm final-head coverage) |
 | `POST /api/jobs/<job>/plan-conflict` | the job is the token's job: a heist's report that its plan can't be built as written (#693 phase 6, [PLAN-ROOM.md](PLAN-ROOM.md#when-the-work-and-the-plan-disagree)) |
+| `POST /api/test-checklist/evidence` | `job_id` is the token's job, with its lane token (#746, "Game test checklist and game lens pack") |
+| `GET /api/test-checklist/jobs/<job>` | the job is the token's job: its live game test checklist, read-only (#749 review) |
 
 Any other job is refused `403 job_token_scope_refused` (with `job_id`, `detail`
 and `retry_authorized: false`) before anything is written. A review-request

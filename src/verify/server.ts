@@ -27,7 +27,8 @@ import { isLaneToken, LANE_TOKEN_ENV } from '../worktrees/lane-provenance.js';
 import { bearerOf, isJobTokenShaped, type JobTokenAuthority } from '../job-token.js';
 import { repoModeResolver } from '../game/mode.js';
 import { recordChecklistEvidence } from '../game/checklist-actions.js';
-import { GameChecklistError } from '../game/checklist.js';
+import { checklistEventSetFromLedger, evaluateChecklist, GameChecklistError } from '../game/checklist.js';
+import { renderChecklistText } from '../game/checklist-render.js';
 import {
   VerificationCancelledError,
   VerificationDuplicateError,
@@ -929,6 +930,73 @@ export function createVerificationServer(options: VerificationServerOptions): Ve
   }
 
   /**
+   * `GET /api/test-checklist/jobs/<job>` (#749 review, improvement 5): the
+   * job's live game test checklist, for its own minion (its job token) or the
+   * owner (the instance token). A frozen checklist is evaluated at the lane's
+   * current HEAD, so the minion sees what the gate would see for the commit it
+   * is on: evidence for an older head reads stale. Verify and CI checks show
+   * what GC has bound so far; GC binds them itself at freeze and at READY.
+   * Read-only: it records nothing.
+   */
+  function handleLiveChecklist(req: IncomingMessage, res: ServerResponse, jobId: string): void {
+    if (!configured) {
+      json(res, 503, { error: 'not_configured', detail: 'no pairing token configured' });
+      return;
+    }
+    const bearer = bearerOf(req);
+    if (bearer !== null && isJobTokenShaped(bearer) && !tokenMatches(bearer, tokenHash)) {
+      const tokenJob = options.jobTokens?.jobOf(bearer) ?? null;
+      if (tokenJob === null) {
+        json(res, 401, { error: 'unauthorized' });
+        return;
+      }
+      if (tokenJob !== jobId) {
+        json(res, 403, {
+          error: 'job_token_job_mismatch',
+          detail: `A job token authorizes only its own job: this token is for job "${tokenJob}", not job "${jobId}".`,
+        });
+        return;
+      }
+    } else if (bearer === null || !tokenMatches(bearer, tokenHash)) {
+      json(res, 401, { error: 'unauthorized' });
+      return;
+    }
+    const job = ledger.getJob(jobId);
+    if (job === null) {
+      json(res, 404, { error: 'job_not_found', detail: `job "${jobId}" not found` });
+      return;
+    }
+    if (repoModeResolver(options.config).modeOfName(job.repo) !== 'game') {
+      json(res, 409, {
+        error: 'not_game_repo',
+        detail: `job "${jobId}" is in repository "${job.repo}", which is not in game_dev.repos; the game test checklist is for game repositories only`,
+      });
+      return;
+    }
+    try {
+      const events = checklistEventSetFromLedger(ledger, jobId, { requireChecklist: true })!;
+      const lane = activeLane(jobId);
+      const laneHead = lane === null ? null : readGitState(lane.path).sha;
+      const head = events.checklist.source === 'review' ? laneHead ?? events.checklist.headSha : null;
+      const view = evaluateChecklist(events, { headSha: head });
+      json(res, 200, {
+        job_id: jobId,
+        source: events.checklist.source,
+        head_sha: head,
+        checklist_head_sha: events.checklist.headSha,
+        checklist: view,
+        text: renderChecklistText(view),
+      });
+    } catch (error) {
+      if (error instanceof GameChecklistError) {
+        json(res, error.status, { error: error.code, detail: error.message });
+        return;
+      }
+      throw error;
+    }
+  }
+
+  /**
    * `PUT /api/verify/jobs/<job>/scopes/<name> {"command": "…"}` (#665): the
    * job declares one of its own verify scopes, from inside its own lane. The
    * request carries that lane's token ({@link LANE_TOKEN_HEADER}, from the
@@ -1212,6 +1280,29 @@ export function createVerificationServer(options: VerificationServerOptions): Ve
           .finally(() => {
             log('info', 'test checklist evidence request', { path, status: res.statusCode, duration_ms: Date.now() - startedAt });
           });
+        return true;
+      }
+      const checklistRoute = /^\/api\/test-checklist\/jobs\/([^/]+)$/u.exec(path);
+      if (checklistRoute !== null) {
+        req.resume();
+        if (req.method !== 'GET') {
+          json(res, 405, { error: 'method_not_allowed', allowed: ['GET'] });
+          return true;
+        }
+        let jobId: string;
+        try {
+          jobId = decodeURIComponent(checklistRoute[1] ?? '');
+        } catch {
+          json(res, 400, { error: 'bad_request', detail: 'the job id in the path is not valid percent-encoding' });
+          return true;
+        }
+        try {
+          handleLiveChecklist(req, res, jobId);
+        } catch (error) {
+          const message = String(error instanceof Error ? error.message : error);
+          log('error', 'live test checklist handler failed', { path, error: message });
+          if (!res.headersSent) json(res, 500, { error: 'checklist_read_failed', detail: message });
+        }
         return true;
       }
       const scopeRoute = /^\/api\/verify\/jobs\/([^/]+)\/scopes(?:\/([^/]+))?$/u.exec(path);

@@ -33,6 +33,8 @@ import type { LaneProvenance } from './worktrees/lane-provenance.js';
  * - `POST /api/test-checklist/evidence` (#746): its own job's game test
  *   checklist evidence (job_id must name the token's job; checked by the
  *   verification route, src/verify/server.ts).
+ * - `GET /api/test-checklist/jobs/<its job>` (#749 review): its own job's
+ *   live game test checklist (checked by the same route file).
  * - `POST /api/jobs/<its job>/plan-pictures/<key>` and
  *   `POST /api/jobs/<its job>/plan-board` (#745): its own heist's board
  *   pictures and decision board for its plan (checked by the plan routes).
@@ -158,7 +160,7 @@ export function jobTokenForLane(
  * binding is checked by the route itself (see `src/dispatch/server.ts`). */
 export type JobTokenRouteKind =
   | 'review-readback' | 'blind-coverage' | 'review-disposition' | 'blind-coverage-release' | 'contract' | 'coverage-carry'
-  | 'review-wait' | 'review-rounds' | 'plan-conflict' | 'plan-picture' | 'plan-board';
+  | 'review-wait' | 'review-rounds' | 'plan-conflict' | 'plan-picture' | 'plan-board' | 'test-checklist';
 export type JobTokenRoute =
   | { readonly kind: 'review-dispatch' }
   | { readonly kind: 'checklist-evidence' }
@@ -176,6 +178,7 @@ const JOB_ROUTES: readonly { readonly method: string; readonly pattern: RegExp; 
   { method: 'POST', pattern: /^\/api\/jobs\/([^/]+)\/plan-conflict$/u, kind: 'plan-conflict' },
   { method: 'POST', pattern: /^\/api\/jobs\/([^/]+)\/plan-pictures\/([^/]+)$/u, kind: 'plan-picture' },
   { method: 'POST', pattern: /^\/api\/jobs\/([^/]+)\/plan-board$/u, kind: 'plan-board' },
+  { method: 'GET', pattern: /^\/api\/test-checklist\/jobs\/([^/]+)$/u, kind: 'test-checklist' },
 ];
 
 export function jobTokenRoute(method: string | undefined, path: string): JobTokenRoute | null {
@@ -200,7 +203,7 @@ export const JOB_TOKEN_ROUTE_REFUSED = {
     'GET /api/dispatch/jobs/<review job>/review-request and /blind-coverage; POST /api/jobs/<review job>/disposition and ' +
     '/api/dispatch/jobs/<review job>/blind-coverage/release; GET /api/dispatch/jobs/<its job>/contract, POST ' +
     '/api/dispatch/jobs/<its job>/coverage-carry and /wait, GET /api/dispatch/jobs/<its job>/review-rounds, ' +
-    'POST /api/jobs/<its job>/plan-conflict, POST /api/test-checklist/evidence, POST /api/jobs/<its job>/plan-pictures/<key> and POST /api/jobs/<its job>/plan-board. ' +
+    'POST /api/jobs/<its job>/plan-conflict, POST /api/test-checklist/evidence, GET /api/test-checklist/jobs/<its job>, POST /api/jobs/<its job>/plan-pictures/<key> and POST /api/jobs/<its job>/plan-board. ' +
     'Every other route takes the instance [auth] token.',
 } as const;
 

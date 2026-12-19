@@ -331,6 +331,8 @@ describe('job tokens (#678)', () => {
     expect(jobTokenRoute('POST', '/api/dispatch/jobs/lane/coverage-carry')).toEqual({ kind: 'coverage-carry', jobId: 'lane' });
     expect(jobTokenRoute('GET', '/api/dispatch/jobs/lane/review-rounds')).toEqual({ kind: 'review-rounds', jobId: 'lane' });
     expect(jobTokenRoute('POST', '/api/test-checklist/evidence')).toEqual({ kind: 'checklist-evidence' });
+    expect(jobTokenRoute('GET', '/api/test-checklist/jobs/job-a')).toEqual({ kind: 'test-checklist', jobId: 'job-a' });
+    expect(jobTokenRoute('POST', '/api/test-checklist/jobs/job-a')).toBeNull();
     expect(jobTokenRoute('POST', '/api/jobs/job-a/plan-board')).toEqual({ kind: 'plan-board', jobId: 'job-a' });
     expect(jobTokenRoute('POST', '/api/jobs/job-a/plan-pictures/hero')).toEqual({ kind: 'plan-picture', jobId: 'job-a' });
     expect(jobTokenRoute('GET', '/api/jobs/job-a/plan-board')).toBeNull();

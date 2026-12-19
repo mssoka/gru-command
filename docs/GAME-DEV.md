@@ -367,7 +367,8 @@ run of the `full` scope. A run or CI result that lands while the review runs
 counts, and nobody posts for it. The worker records the other kinds, bounded
 pointers to real existing records, with its job token and lane token (the
 briefing rule tells minions the exact call; the owner does not post evidence
-by hand):
+by hand). A minion reads what is still missing at its lane HEAD with
+`GET /api/test-checklist/jobs/<job>` and its job token (read-only):
 
 | `evidence` | What counts |
 | --- | --- |

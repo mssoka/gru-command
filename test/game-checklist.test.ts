@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createServer, type Server as HttpServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -864,6 +865,48 @@ describe('game test checklist routes and board surfaces (#746)', () => {
     });
     return { status: res.status, json: await res.json() as Record<string, unknown> };
   }
+
+  it('serves a job its own live checklist on a job-token GET, evaluated at its lane HEAD (#749 review, improvement 5)', async () => {
+    const h = await boot();
+    const get = async (path: string, bearer: string | null): Promise<{ status: number; json: Record<string, unknown> }> => {
+      const res = await fetch(`http://127.0.0.1:${String(h.port)}${path}`, { headers: bearer === null ? {} : { authorization: `Bearer ${bearer}` } });
+      return { status: res.status, json: await res.json() as Record<string, unknown> };
+    };
+    const route = `/api/test-checklist/jobs/${h.jobId}`;
+    expect((await get(route, null)).status).toBe(401);
+    const jobToken = h.jobTokens.mint(h.jobId).reveal();
+    const other = await get(route, h.jobTokens.mint('job-other').reveal());
+    expect(other.status).toBe(403);
+    expect(other.json['error']).toBe('job_token_job_mismatch');
+    // Planned: no head yet.
+    const planned = await get(route, jobToken);
+    expect(planned.status).toBe(200);
+    expect(planned.json).toMatchObject({ job_id: h.jobId, source: 'plan', head_sha: null });
+    // Frozen at an older head: the view is evaluated at the lane HEAD, so
+    // evidence at the frozen head reads as stale for the commit the minion is on.
+    const frozenHead = h.repo.head();
+    h.ledger.appendCustomEvent({ kind: JOB_TEST_CHECKLIST_EVENT, jobId: h.jobId, payload: frozenPayload({ headSha: frozenHead }) });
+    h.ledger.appendCustomEvent({
+      kind: JOB_TEST_CHECKLIST_EVIDENCE_EVENT, jobId: h.jobId,
+      payload: { itemId: 'opt', kind: 'note', note: 'checked', outcome: 'passed', headSha: frozenHead, actor: 'worker' },
+    });
+    const lane = h.ledger.listWorktrees({ jobId: h.jobId }).find((record) => record.kind === 'job')!;
+    execFileSync('git', ['-C', lane.path, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '--allow-empty', '-qm', 'next'], { stdio: 'ignore' });
+    const laneHead = execFileSync('git', ['-C', lane.path, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+    const live = await get(route, jobToken);
+    expect(live.status).toBe(200);
+    expect(live.json).toMatchObject({ job_id: h.jobId, source: 'review', head_sha: laneHead, checklist_head_sha: frozenHead });
+    const view = live.json['checklist'] as TestChecklistView;
+    expect(view.agentItems.find((item) => item.id === 'opt')).toMatchObject({ state: 'stale' });
+    expect(String(live.json['text'])).toContain('Agent checks');
+    // The instance token reads it too; a software job is refused by name.
+    expect((await get(route, TOKEN)).status).toBe(200);
+    h.ledger.addJob({ id: 'job-soft', repo: 'app', title: 'Software', baseBranch: 'main', briefing: 'Fix' });
+    const soft = await get('/api/test-checklist/jobs/job-soft', TOKEN);
+    expect(soft.status).toBe(409);
+    expect(soft.json['error']).toBe('not_game_repo');
+    expect((await get('/api/test-checklist/jobs/job-none', TOKEN)).json['error']).toBe('job_not_found');
+  });
 
   it('requires the instance token AND the job lane token on the evidence route, then records real evidence', async () => {
     const h = await boot();
