@@ -1007,7 +1007,9 @@ gets the minion set. Its final report is collected on both.
   job that has not ended), then each child result. Every other event is
   a lookup, so an install with nothing owed makes no ledger read for it,
   and an owed parent's reads cover only its own job and children, never
-  the install's history.
+  the install's history. Wakes for different parents run side by side
+  (the pacing gate bounds the turns): a parent whose wake turn is still
+  open holds up no other parent, and gets one wake at a time.
 
 ## 4f. Minion-owned build cycle (owner ruling 2026-10-02)
 

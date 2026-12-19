@@ -153,11 +153,14 @@ export function createChildResultWaker(options: ChildResultWakerOptions): ChildR
   // and those are bounded by its own children and wakes.
   const owedParents = new Map<string, string>();
   const childSessions = new Map<string, string>();
-  const queue: string[] = [];
+  // Wakes for different parents run side by side (the pacing gate bounds
+  // the turns); one parent has at most one wake in flight, and a reason
+  // to wake it again while it runs is kept for when it ends.
+  const inFlight = new Set<string>();
+  const again = new Set<string>();
   const batching = new Map<string, ReturnType<typeof setTimeout>>();
   const exhaustedLogged = new Set<string>();
   const waiters: (() => void)[] = [];
-  let running = false;
   let disposed = false;
 
   function track(parentAgentId: string, jobId: string): void {
@@ -262,26 +265,23 @@ export function createChildResultWaker(options: ChildResultWakerOptions): ChildR
   }
 
   function schedule(parentAgentId: string): void {
-    if (disposed || !owedParents.has(parentAgentId) || queue.includes(parentAgentId)) return;
-    queue.push(parentAgentId);
-    void pump();
-  }
-
-  async function pump(): Promise<void> {
-    if (running || disposed) return;
-    const parentAgentId = queue.shift();
-    if (parentAgentId === undefined) {
-      if (batching.size === 0) for (const done of waiters.splice(0)) done();
+    if (disposed || !owedParents.has(parentAgentId)) return;
+    if (inFlight.has(parentAgentId)) {
+      again.add(parentAgentId);
       return;
     }
-    running = true;
-    try {
-      await wake(parentAgentId);
-    } catch (error) {
-      log('error', 'child result wake failed inside GC', { parent: parentAgentId, error: String(error) });
-    }
-    running = false;
-    void pump();
+    inFlight.add(parentAgentId);
+    void wake(parentAgentId)
+      .catch((error: unknown) => { log('error', 'child result wake failed inside GC', { parent: parentAgentId, error: String(error) }); })
+      .finally(() => {
+        inFlight.delete(parentAgentId);
+        if (again.delete(parentAgentId)) schedule(parentAgentId);
+        settleWaiters();
+      });
+  }
+
+  function settleWaiters(): void {
+    if (inFlight.size === 0 && batching.size === 0) for (const done of waiters.splice(0)) done();
   }
 
   function batch(parentAgentId: string): void {
@@ -289,7 +289,7 @@ export function createChildResultWaker(options: ChildResultWakerOptions): ChildR
     batching.set(parentAgentId, setTimeout(() => {
       batching.delete(parentAgentId);
       schedule(parentAgentId);
-      void pump();
+      settleWaiters();
     }, batchMs));
   }
 
@@ -329,7 +329,7 @@ export function createChildResultWaker(options: ChildResultWakerOptions): ChildR
   }
 
   function idle(): Promise<void> {
-    if (disposed || (!running && queue.length === 0 && batching.size === 0)) return Promise.resolve();
+    if (disposed || (inFlight.size === 0 && batching.size === 0)) return Promise.resolve();
     return new Promise((resolve) => { waiters.push(resolve); });
   }
 
@@ -342,7 +342,7 @@ export function createChildResultWaker(options: ChildResultWakerOptions): ChildR
       if (timer !== null) clearInterval(timer);
       for (const pending of batching.values()) clearTimeout(pending);
       batching.clear();
-      queue.length = 0;
+      again.clear();
       for (const done of waiters.splice(0)) done();
     },
   };

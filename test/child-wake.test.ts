@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -56,22 +56,25 @@ function scene() {
       };
     },
   });
+  /** A run for this job's wake stays open until the test resolves it. */
+  const gates = new Map<string, Promise<void>>();
   const start = (options: { readonly counted?: boolean } = {}): ChildResultWaker => {
     const waker = createChildResultWaker({
       ledger: options.counted === true ? countedLedger : ledger, bus, batchMs: 0, sweepMs: 0,
       rollUnderWay: () => flags.roll,
       run: async ({ jobId, requestId }) => {
         runs.push({ jobId, requestId, directive: (JSON.parse(ledger.getDirective(requestId)!.payload) as { directive: string }).directive });
+        await gates.get(jobId);
       },
       log: (level, msg) => { logs.push({ level, msg }); },
     });
     wakers.push(waker);
     return waker;
   };
-  const child = (): string => {
+  const child = (parentAgentId = 'parent-1', jobId = 'job-1'): string => {
     count += 1;
     const id = `child-${count}`;
-    ledger.admitChildWorker({ id, parentAgentId: 'parent-1', jobId: 'job-1', purpose: `purpose ${count}`, authority: 'read-only', task: 'Read src/.', idempotencyKey: `k-${count}` });
+    ledger.admitChildWorker({ id, parentAgentId, jobId, purpose: `purpose ${count}`, authority: 'read-only', task: 'Read src/.', idempotencyKey: `k-${count}` });
     return id;
   };
   /** As the child service ends one: its result, then its session closes. */
@@ -103,7 +106,7 @@ function scene() {
     }
     sql.exec('COMMIT');
   };
-  return { ledger, runs, logs, flags, calls, filters, start, child, end, history };
+  return { ledger, runs, logs, flags, calls, filters, gates, start, child, end, history };
 }
 
 /** The ledger methods that read every agent or every child ever made. */
@@ -261,6 +264,36 @@ describe('child-result wakes (issue #161 (6))', () => {
       costs.push(Object.fromEntries(s.calls));
     }
     expect(costs[1]).toEqual(costs[0]);
+  });
+
+  it('wakes parents side by side: a parent whose wake turn is still open holds up no other parent, and gets one wake at a time (lead review item 2)', async () => {
+    const s = scene();
+    s.ledger.addJob({ id: 'job-2', repo: 'fixture-child-wake', title: 'second job', briefing: 'Build another feature.' });
+    s.ledger.setJobStatus('job-2', 'working');
+    s.ledger.registerAgent({ id: 'parent-2', role: 'minion', jobId: 'job-2', parentage: 'top-level' });
+    s.ledger.setAgentState('parent-1', 'idle');
+    s.ledger.setAgentState('parent-2', 'idle');
+    let release = (): void => {};
+    s.gates.set('job-1', new Promise<void>((resolve) => { release = resolve; }));
+    const waker = s.start();
+    s.end(s.child(), 'report for parent one');
+    await vi.waitFor(() => { expect(s.runs.map((run) => run.jobId)).toEqual(['job-1']); });
+    s.end(s.child('parent-2', 'job-2'), 'report for parent two');
+    await vi.waitFor(() => { expect(s.runs.map((run) => run.jobId)).toEqual(['job-1', 'job-2']); });
+    // Parent one's second child ends while its first wake turn is open:
+    // it waits for that turn, then gets its own wake.
+    s.end(s.child(), 'second report for parent one');
+    await new Promise((resolve) => { setTimeout(resolve, 20); });
+    expect(s.runs.map((run) => run.jobId)).toEqual(['job-1', 'job-2']);
+    release();
+    await waker.idle();
+    expect(s.runs.map((run) => run.jobId)).toEqual(['job-1', 'job-2']);
+    // The first wake's request ends (here it failed): the next wake
+    // carries what parent one is still owed.
+    s.ledger.failDirective({ requestId: s.runs[0]!.requestId, reason: 'the turn failed' });
+    await waker.idle();
+    expect(s.runs.map((run) => run.jobId)).toEqual(['job-1', 'job-2', 'job-1']);
+    expect(s.runs[2]!.directive).toContain('second report for parent one');
   });
 
   it('cuts a long report and says where the rest is', () => {
