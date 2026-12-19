@@ -2877,6 +2877,43 @@ describe('the build in the Plan room', () => {
     expect(h.$('#plan-stage [data-step="build"] .plan-stage__chip').textContent).toBe('all 5 merged');
   });
 
+  it('names on the end card what the build waits on when that is all that waits, each with its way there; with no repository it says why it cannot be approved', async () => {
+    const h = harness();
+    withAgreed(h);
+    h.views.set(PLAN, { ...h.views.get(PLAN)!, questions: [] });
+    // Live updates is new in this version: Approve hands it over.
+    const fresh = buildRead({ 'shared-list': 'working' }, PLAN, true);
+    h.client.build.mockResolvedValue({ ...fresh, heists: fresh.heists.map((heist) => heist.key === 'live-updates' ? { ...heist, handover: 'new' as const, entry: null } : heist) });
+    await h.view.start();
+    h.$<HTMLButtonElement>('#plan-tab-build').click();
+    h.$<HTMLButtonElement>('#plan-chapter-next').click();
+    // Approve is the one thing: named, with Go to Approve.
+    expect(h.text('#plan-end-waiting')).toBe('Approve the build plan.Go to Approve');
+    h.$<HTMLButtonElement>('#plan-end-waiting button').click();
+    expect([h.$('#plan-chapter-end').hidden, (document.activeElement as HTMLElement).textContent]).toEqual([true, 'Approve']);
+    // A pull request to merge and a heist that stopped: each named, each with its way.
+    h.client.build.mockResolvedValue(buildRead({ 'shared-list': 'merged', 'barcode-scanning': 'ready-to-merge', 'live-updates': 'failed' }, PLAN, false));
+    h.stream().onEvent({ type: 'plan' });
+    await h.settle();
+    h.$<HTMLButtonElement>('#plan-tab-build').click();
+    h.$<HTMLButtonElement>('#plan-chapter-next').click();
+    expect([...h.root.querySelectorAll<HTMLElement>('#plan-end-waiting .plan-chapter__end-item')].map((item) => item.textContent))
+      .toEqual(['Merge Barcode scanning.Its pull request ↗', 'Live updates stopped.Look at it']);
+    expect(h.$('#plan-end-waiting').querySelector('b')?.textContent).toBe('2 things wait on you:');
+    document.body.replaceChildren();
+
+    // No repository, and GC creates none: the build's row says why.
+    const bare = harness();
+    withAgreed(bare);
+    bare.views.set(PLAN, { ...bare.views.get(PLAN)!, plan: { ...bare.views.get(PLAN)!.plan, repo: null }, questions: [] });
+    const unapproved = buildRead({}, PLAN, false);
+    bare.client.build.mockResolvedValue({ ...unapproved, repo: null, approvals: [], status: { ...unapproved.status!, summary: { ...unapproved.status!.summary, started: false, merged: 0 } } });
+    await bare.view.start();
+    bare.$<HTMLButtonElement>('#plan-tab-build').click();
+    bare.$<HTMLButtonElement>('#plan-chapter-next').click();
+    expect(bare.text('#plan-end-build')).toContain('Pantry Pal has no repository yet, so its build can\'t start.');
+  });
+
   it('says ready in Waiting on you, Where this stands and FOR YOU by one shared answer over the states of a build', async () => {
     const h = harness();
     withAgreed(h);

@@ -283,6 +283,18 @@ export function allMergedOffer(build: BuildSummary | null): string | null {
  * merged, not stopped, not held. */
 const STILL_BUILDING: ReadonlySet<HeistState> = new Set(['waiting', 'queued', 'working', 'with-perkins', 'ready-to-merge', 'merging']);
 
+/** One thing the build waits on the owner for (`buildWaits`). */
+interface BuildWait {
+  readonly key: string;
+  readonly tone: 'ready' | 'stopped';
+  /** As Waiting on you says it. */
+  readonly words: string;
+  /** As the end card names it: "Approve the build plan.", "Merge Shared list.". */
+  readonly named: string;
+  /** The control that goes there, made with a button's or a link's class. */
+  readonly way: (buttonClass: string, linkClass: string) => HTMLElement;
+}
+
 /** What archiving a plan does to it now, from what its page holds. */
 export interface ArchiveEffects {
   /** Cards still waiting on the owner: they stay unanswered. */
@@ -2628,6 +2640,8 @@ export class PlanRoomView {
     const planning = view.plan.status === 'planning';
     const waiting = waitingQuestions(view.questions);
     const count = Number(this.waitCount.dataset['count'] ?? '0');
+    const standingNow = planning ? this.buildStanding(view) : null;
+    const builds = standingNow === null ? [] : this.buildWaits(standingNow);
     const wait = el('div', 'plan-chapter__end-row');
     wait.id = 'plan-end-waiting';
     if (!planning) {
@@ -2646,6 +2660,19 @@ export class PlanRoomView {
         this.deckFromEnd = this.deck !== null;
       });
       wait.append(el('span', 'plan-chapter__spacer'), answer);
+    } else if (count > 0 && builds.length === count) {
+      // All that waits is the build's: each is named, with its way there.
+      wait.dataset['tone'] = 'wait';
+      const way = (item: BuildWait): HTMLElement => item.way('pp-btn plan-sm plan-chapter__end-act', 'pp-btn pp-btn--secondary plan-sm plan-chapter__end-act');
+      if (builds.length === 1) wait.append(el('b', '', builds[0]!.named), el('span', 'plan-chapter__spacer'), way(builds[0]!));
+      else {
+        wait.append(el('b', '', `${builds.length} things wait on you:`));
+        for (const item of builds) {
+          const line = el('div', 'plan-chapter__end-item');
+          line.append(el('span', '', item.named), el('span', 'plan-chapter__spacer'), way(item));
+          wait.append(line);
+        }
+      }
     } else if (count > 0) {
       wait.dataset['tone'] = 'wait';
       wait.append(el('b', '', count === 1 ? '1 thing waits on you.' : `${count} things wait on you.`));
@@ -2680,6 +2707,10 @@ export class PlanRoomView {
       .map((heist) => doc.build!.heists.find((candidate) => candidate.key === heist.key)?.title ?? heist.key);
     if (summary?.approvable === true && planning) build.append(' It is ready for you to approve.');
     else if (building.length === 1) build.append(` A minion is building ${building[0]}.`);
+    else if (planning && standing !== null && view.plan.repo === null && standing.build.repo === null && (standing.build.newRepository ?? null) === null && summary?.started !== true) {
+      // Why it can't be approved yet, as Approve says it.
+      build.append(` ${view.plan.name} has no repository yet, so its build can't start.`);
+    }
     else if (building.length > 1) build.append(` Minions are building ${building.slice(0, -1).join(', ')} and ${building.at(-1)}.`);
     const see = el('button', 'pp-btn pp-btn--secondary plan-sm plan-chapter__end-act', 'See the build plan');
     see.type = 'button';
@@ -2781,50 +2812,72 @@ export class PlanRoomView {
    * approve, each pull request ready for the owner's merge, each heist
    * that stopped or is held; each row leads to it. */
   private buildRows(view: PlanViewJson, standing: NonNullable<ReturnType<PlanRoomView['buildStanding']>>): readonly HTMLElement[] {
+    return this.buildWaits(standing).map((wait) => {
+      const item = el('div', `plan-q plan-q--${wait.tone} plan-q--build`);
+      item.dataset['build'] = wait.key;
+      item.append(el('b', 'plan-q__question', wait.words), wait.way('plan-flow__btn plan-flow__btn--2 plan-flow__btn--sm plan-q__go', 'plan-q__go'));
+      return item;
+    });
+  }
+
+  /** What the build waits on the owner for: Approve, each pull request
+   * ready to merge, each heist that stopped or is held. `words` say it in
+   * Waiting on you, `named` on the end card, and `way` makes the control
+   * that goes there (a button's class, a link's class). */
+  private buildWaits(standing: NonNullable<ReturnType<PlanRoomView['buildStanding']>>): readonly BuildWait[] {
     const { build, doc } = standing;
     const title = (key: string): string => doc.build.heists.find((heist) => heist.key === key)?.title ?? build.dropped.find((heist) => heist.key === key)?.title ?? key;
     const inPlan = (key: string): boolean => doc.build.heists.some((heist) => heist.key === key);
-    const rows: HTMLElement[] = [];
-    const row = (key: string, words: string, way: HTMLElement, tone: 'ready' | 'stopped'): HTMLElement => {
-      const item = el('div', `plan-q plan-q--${tone} plan-q--build`);
-      item.dataset['build'] = key;
-      item.append(el('b', 'plan-q__question', words), way);
-      return item;
+    const waits: BuildWait[] = [];
+    const button = (words: string, focus: string, go: () => void, label: string | null = null) => (className: string): HTMLElement => {
+      const control = el('button', className, words);
+      control.type = 'button';
+      if (label !== null) control.setAttribute('aria-label', label);
+      control.dataset['focus'] = focus;
+      control.addEventListener('click', go);
+      return control;
     };
     if (standing.summary?.approvable === true) {
-      const go = el('button', 'plan-flow__btn plan-flow__btn--2 plan-flow__btn--sm plan-q__go', 'Go to Approve');
-      go.type = 'button';
-      go.dataset['focus'] = 'approve';
-      go.addEventListener('click', () => this.blueprint.showApprove());
-      rows.push(row('approve', `The build plan of version ${build.revision} is ready for you to approve.`, go, 'ready'));
+      waits.push({
+        key: 'approve', tone: 'ready', words: `The build plan of version ${build.revision} is ready for you to approve.`, named: 'Approve the build plan.',
+        way: button('Go to Approve', 'approve', () => this.blueprint.showApprove()),
+      });
     }
     for (const heist of build.status?.heists ?? []) {
       if (heist.state === 'ready-to-merge' && heist.prUrl !== null) {
-        const pr = el('a', 'plan-q__go', 'Its pull request ↗');
-        pr.href = heist.prUrl;
-        pr.target = '_blank';
-        pr.rel = 'noopener noreferrer';
-        pr.setAttribute('aria-label', `The pull request for ${title(heist.key)}`);
-        pr.dataset['focus'] = `pr:${heist.key}`;
-        rows.push(row(heist.key, `Merge ${title(heist.key)}.`, pr, 'ready'));
+        const url = heist.prUrl;
+        const words = `Merge ${title(heist.key)}.`;
+        waits.push({
+          key: heist.key, tone: 'ready', words, named: words,
+          way: (_button, linkClass) => {
+            const pr = el('a', linkClass, 'Its pull request ↗');
+            pr.href = url;
+            pr.target = '_blank';
+            pr.rel = 'noopener noreferrer';
+            pr.setAttribute('aria-label', `The pull request for ${title(heist.key)}`);
+            pr.dataset['focus'] = `pr:${heist.key}`;
+            return pr;
+          },
+        });
       } else if (heist.state === 'failed' || heist.state === 'held') {
         const words = heist.state === 'failed' ? `${title(heist.key)} stopped.` : `${title(heist.key)} is held.`;
         if (inPlan(heist.key)) {
-          const look = el('button', 'plan-flow__btn plan-flow__btn--2 plan-flow__btn--sm plan-q__go', 'Look at it');
-          look.type = 'button';
-          look.setAttribute('aria-label', `Look at ${title(heist.key)}`);
-          look.dataset['focus'] = `look:${heist.key}`;
-          look.addEventListener('click', () => this.blueprint.showHeist(heist.key));
-          rows.push(row(heist.key, words, look, 'stopped'));
+          waits.push({ key: heist.key, tone: 'stopped', words, named: words, way: button('Look at it', `look:${heist.key}`, () => this.blueprint.showHeist(heist.key), `Look at ${title(heist.key)}`) });
         } else if (heist.jobId !== null) {
-          const job = el('a', 'plan-q__go', 'See it on BUILD');
-          job.href = jobHref(heist.jobId);
-          job.dataset['focus'] = `job:${heist.key}`;
-          rows.push(row(heist.key, words, job, 'stopped'));
+          const jobId = heist.jobId;
+          waits.push({
+            key: heist.key, tone: 'stopped', words, named: words,
+            way: (_button, linkClass) => {
+              const job = el('a', linkClass, 'See it on BUILD');
+              job.href = jobHref(jobId);
+              job.dataset['focus'] = `job:${heist.key}`;
+              return job;
+            },
+          });
         }
       }
     }
-    return rows;
+    return waits;
   }
 
   private waitingRow(question: PlanQuestionJson, answerable: boolean): HTMLElement {

@@ -141,11 +141,16 @@ empty card. A phase-1 Blueprint (one text) is not paged.
 - **The end card.** At Build plan, Next reads **Finish** and shows the end
   card, which takes the focus: what waits ("3 questions wait on you." with
   **Answer the deck**, whose deck gives the focus back to it when put
-  away, or to the card once nothing waits; one question by its words; other things with
-  **See what waits**; or "Nothing waits on you. Margo carries on with the
-  plan as it is."), how the build plan stands ("Build plan · next up." and
-  "It is ready for you to approve." or "A minion is building X.", with
-  **See the build plan**), **‹ Back: Build plan** and **Start again from
+  away, or to the card once nothing waits; one question by its words; when
+  all that waits is the build's, each thing named with its way there
+  ("Approve the build plan." with **Go to Approve**, "Merge Barcode
+  scanning." with its pull request, "Live updates stopped." with **Look
+  at it**); other things with **See what waits**; or "Nothing waits on
+  you. Margo carries on with the plan as it is."), how the build plan
+  stands ("Build plan · next up." and "It is ready for you to approve.",
+  "A minion is building X." or, on a plan with no repository that GC
+  creates none for, "Pantry Pal has no repository yet, so its build can't
+  start.", with **See the build plan**), **‹ Back: Build plan** and **Start again from
   The idea**. Once every heist is merged, the all-merged Archive offer
   stands beside the build plan's state with its own **Archive plan**.
 - **Where it opens.** A plan opens on the first stop with a dot, else on
