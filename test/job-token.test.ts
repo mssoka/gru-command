@@ -333,6 +333,9 @@ describe('job tokens (#678)', () => {
     expect(jobTokenRoute('POST', '/api/test-checklist/evidence')).toEqual({ kind: 'checklist-evidence' });
     expect(jobTokenRoute('GET', '/api/test-checklist/jobs/job-a')).toEqual({ kind: 'test-checklist', jobId: 'job-a' });
     expect(jobTokenRoute('POST', '/api/test-checklist/jobs/job-a')).toBeNull();
+    // The owner's tick and waiver are never a job token's (#749 review).
+    expect(jobTokenRoute('POST', '/api/test-checklist/done')).toBeNull();
+    expect(jobTokenRoute('POST', '/api/test-checklist/waiver')).toBeNull();
     expect(jobTokenRoute('POST', '/api/jobs/job-a/plan-board')).toEqual({ kind: 'plan-board', jobId: 'job-a' });
     expect(jobTokenRoute('POST', '/api/jobs/job-a/plan-pictures/hero')).toEqual({ kind: 'plan-picture', jobId: 'job-a' });
     expect(jobTokenRoute('GET', '/api/jobs/job-a/plan-board')).toBeNull();

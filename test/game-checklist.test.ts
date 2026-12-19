@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { loadConfig } from '../src/config.js';
-import { createJobTokenAuthority } from '../src/job-token.js';
+import { createJobTokenAuthority, jobTokenRouteGate } from '../src/job-token.js';
 import { EventBus } from '../src/events/bus.js';
 import { LedgerApi } from '../src/ledger/api.js';
 import { LedgerDb } from '../src/ledger/db.js';
@@ -981,8 +981,12 @@ describe('game test checklist routes and board surfaces (#746)', () => {
       config, engine, ledger, transcripts: new TranscriptService(join(dir, 'sessions'), { ledger }),
       bus, notifications,
     });
+    // The service-wide job-token gate runs before every route, as main.ts mounts it.
+    const gate = jobTokenRouteGate({ instanceToken: TOKEN, log: () => {} });
     const http: HttpServer = createServer((req, res) => {
-      if (board.requestHook(req, res, new URL(req.url ?? '/', 'http://localhost').pathname)) return;
+      const path = new URL(req.url ?? '/', 'http://localhost').pathname;
+      if (gate(req, res, path)) return;
+      if (board.requestHook(req, res, path)) return;
       res.writeHead(404); res.end();
     });
     await new Promise<void>((resolve) => http.listen(0, '127.0.0.1', resolve));
@@ -1018,6 +1022,19 @@ describe('game test checklist routes and board surfaces (#746)', () => {
       return { status: res.status, json: await res.json() as Record<string, unknown> };
     };
     expect((await tick({ job_id: 'job-game', item_id: 'look' }, false)).status).toBe(401);
+    // A minion never ticks or waives the owner's check: its job token, even
+    // for this very job, is refused on both owner routes and nothing is recorded.
+    const minionToken = createJobTokenAuthority().mint('job-game').reveal();
+    for (const route of ['/api/test-checklist/done', '/api/test-checklist/waiver']) {
+      const res = await fetch(`http://127.0.0.1:${String(port)}${route}`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${minionToken}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ job_id: 'job-game', item_id: 'look', reason: 'played it' }),
+      });
+      expect(res.status).toBe(403);
+      expect(((await res.json()) as Record<string, unknown>)['error']).toBe('job_token_route_refused');
+    }
+    expect(ledger.listJobEvents('job-game', { kinds: [JOB_TEST_CHECKLIST_WAIVER_EVENT] })).toEqual([]);
     expect((await tick({ job_id: 'job-game', item_id: 'combat' })).json['error']).toBe('done_not_owner_item');
     expect((await tick({ job_id: 'job-game', item_id: 'look', reason: 'x' })).status).toBe(400);
     const ticked = await tick({ job_id: 'job-game', item_id: 'look' });
