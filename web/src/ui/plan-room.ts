@@ -490,6 +490,8 @@ export class PlanRoomView {
   private deckFor: string | null;
   private buildFor: string | null;
   private readonly cardFor: string | null;
+  /** The card a link opened the deck at, whose FOR YOU row is to show. */
+  private revealFor: { readonly planId: string; readonly key: string } | null = null;
   /** What waits besides FOR YOU's rows, for the end card's count. */
   private endCount = 0;
   /** "2 notes to send", in the first header row while notes wait in the
@@ -1116,6 +1118,7 @@ export class PlanRoomView {
     // The deck the address asked for is that plan's only.
     if (planId !== this.deckFor) this.deckFor = null;
     if (planId !== this.buildFor) this.buildFor = null;
+    if (planId !== this.revealFor?.planId) this.revealFor = null;
     this.endStream();
     this.stopReread();
     this.closeDeck();
@@ -1218,8 +1221,13 @@ export class PlanRoomView {
       this.deckFor = null;
       const at = this.cardFor;
       if (at !== null) {
-        if (this.view !== null && this.view.questions.some((question) => question.key === at && question.status !== 'withdrawn')) this.openDeck(at);
-        else this.say('That card is not here on this plan.');
+        if (this.view !== null && this.view.questions.some((question) => question.key === at && question.status !== 'withdrawn')) {
+          this.openDeck(at);
+          // Its FOR YOU row shows under the deck, past BUILD's window if
+          // need be, once BUILD's rows are read (drawForYou).
+          this.revealFor = { planId, key: at };
+          this.drawForYou();
+        } else this.say('That card is not here on this plan.');
       } else if (this.view !== null && waitingQuestions(this.view.questions).length > 0) this.openDeck();
     }
   }
@@ -2648,6 +2656,10 @@ export class PlanRoomView {
         this.showPane('doc');
         this.chapters.show('build', { focus: 'heading' });
       }
+    }
+    if (planId !== null && planId === this.revealFor?.planId) {
+      this.forYou.revealCard(this.revealFor.key);
+      this.revealFor = null;
     }
     const counts = roomCounts(rows, this.forYou.answeredIds());
     const said = JSON.stringify([counts.plan, counts.build, [...counts.byPlan]]);
