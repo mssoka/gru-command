@@ -562,82 +562,10 @@
   .plan-archive__btn { min-height: 44px; }
 }
 
-/* ── Waiting on you: a coral chip at the right of the first row that opens
-   the list; dashed "Nothing waits on you" when nothing does. ── */
-.plan-wait-chip {
-  font-family: inherit;
-  font-size: 12.5px;
-  padding: 5px 12px;
-  gap: 7px;
-  color: var(--ink);
-  cursor: pointer;
-}
-.plan-wait-chip[data-tone='alert'] { background: var(--alert); color: var(--on-state); }
-.plan-wait-chip[data-count='0'] { border-style: dashed; color: var(--muted); background: transparent; }
-/* An archived plan's open cards take no answer: listed, never coral. */
-.plan-wait-chip[data-tone='quiet']:not([data-count='0']) { background: var(--soft); color: var(--ink); }
-.plan-wait-chip[aria-disabled='true'] { cursor: default; }
-.plan-wait-chip:focus-visible { outline: 3px solid var(--ink); outline-offset: 2px; }
-/* It opens a list: a caret says so, drawn here so the chip reads its words. */
-.plan-wait-chip:not([aria-disabled='true'])::after { content: '▾'; content: '▾' / ''; font-size: 10px; }
-
-.plan-wait {
-  position: absolute;
-  z-index: 6;
-  top: calc(100% + 8px);
-  right: 0;
-  width: min(380px, 100%);
-  max-height: min(60vh, 520px);
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  box-sizing: border-box;
-  display: grid;
-  gap: 10px;
-  align-content: start;
-  padding: 14px;
-  border: var(--outline);
-  border-radius: var(--radius-lg);
-  background: var(--card);
-  box-shadow: var(--shadow-card);
-}
-.plan-wait[hidden] { display: none; }
+/* The Decisions chapter's list (its rows are plan-decided-box's). The
+   Waiting on you chip and its list went with FOR YOU on PLAN (owner ruling
+   2026-12-19, option A). */
 .plan-wait__list { display: grid; gap: 8px; }
-.plan-wait__deck { justify-self: start; }
-.plan-wait__deck[hidden] { display: none; }
-.plan-wait__empty { margin: 0; color: var(--muted); font-size: 13px; }
-.plan-wait__queue { margin: 0; font-size: 13px; line-height: 1.4; color: var(--muted); }
-
-/* "2 notes to send": a waiting row in the notes' blue, leading to the
-   tray under each chapter. Moves by transform only, and only when the
-   system has no wish for less motion. */
-.plan-wait__row {
-  display: grid;
-  gap: 2px;
-  min-height: 44px;
-  border: var(--outline-thin);
-  border-left: 8px solid var(--rev);
-  border-radius: var(--radius-md);
-  background: var(--card);
-  color: var(--ink);
-  padding: 9px 11px;
-  font: inherit;
-  font-size: 13px;
-  text-align: left;
-  cursor: pointer;
-}
-
-.plan-wait__row[hidden] { display: none; }
-/* A Challenge's findings to sort: coral, as their words are. */
-.plan-wait__row--challenge { border-left-color: var(--band-needs-you); }
-.plan-wait__row:focus-visible { outline: 3px solid var(--ink); outline-offset: 2px; }
-.plan-wait__row-count { font-size: 13.5px; }
-.plan-wait__row-where { color: var(--muted); }
-
-@media (prefers-reduced-motion: no-preference) {
-  .plan-wait__row { transition: transform 0.12s var(--ease-pop); }
-  .plan-wait__row:hover { transform: translate(-1px, -1px); }
-  .plan-wait__row:active { transform: translate(1px, 1px); }
-}
 
 /* ── The road: six numbered stops in How it works' look. The stop on
    screen is lit yellow, the road walked so far is green, a stop with
@@ -1057,7 +985,7 @@ body.plan-deck-open { overflow: hidden; }
 }
 
 /* Below 1100px one pane at a time, by the switch under the bar: Margo, or
-   the Blueprint with a slim coral "Waiting on you · N" line, the road as six
+   the Blueprint (what waits on the owner is FOR YOU's, above), the road as six
    numbered coins with "3 of 6 · Requirements" under them, and one big Next
    at the bottom with Back beside it. */
 @media (max-width: 1099px) {
@@ -1130,8 +1058,6 @@ body.plan-deck-open { overflow: hidden; }
     padding: 6px 8px 6px 10px;
   }
   .plan-doc__row--wait[data-count='0'] { display: none; }
-  .plan-doc__row--wait .plan-wait-chip { flex: 1 1 auto; justify-content: flex-start; padding: 6px 0; border: 0; background: none; color: var(--ink); font-size: 13px; }
-  .plan-wait { width: 100%; }
   .plan-road__name { display: none; }
   .plan-road__where { display: block; }
   .plan-road__coin { width: 34px; height: 34px; font-size: 13px; }
@@ -1146,7 +1072,7 @@ body.plan-deck-open { overflow: hidden; }
 @media (max-width: 640px) {
   .plan-main { padding: 12px 10px; }
   .plan-room { height: calc(100vh - var(--chrome-h, 72px) - 24px); height: calc(100dvh - var(--chrome-h, 72px) - 24px); gap: 10px; }
-  /* Each control in Waiting on you is a thumb's target, a link too. */
+  /* Each control that leads to a card is a thumb's target, a link too. */
   .plan-q__go { display: inline-flex; align-items: center; min-height: 44px; }
   .plan-q__go.plan-flow__btn { min-height: 44px; }
   .plan-picker__select { flex: 1 1 auto; max-width: none; }

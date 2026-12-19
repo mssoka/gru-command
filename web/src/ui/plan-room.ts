@@ -299,7 +299,7 @@ const STILL_BUILDING: ReadonlySet<HeistState> = new Set(['waiting', 'queued', 'w
 interface BuildWait {
   readonly key: string;
   readonly tone: 'ready' | 'stopped';
-  /** As Waiting on you says it. */
+  /** Its sentence (the end card says `named`). */
   readonly words: string;
   /** As the end card names it: "Approve the build plan.", "Merge Shared list.". */
   readonly named: string;

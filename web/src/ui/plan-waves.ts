@@ -321,7 +321,8 @@ class WavesView implements BlueprintPartHandle {
     this.draw();
   }
 
-  /** "Waiting on you" leads here: Approve in view, with the focus on it. */
+  /** FOR YOU's See the whole build plan and the end card's Go to Approve
+   * lead here: Approve in view, with the focus on it. */
   showApprove(): boolean {
     const go = this.root.querySelector<HTMLElement>('[data-focus="approve"]');
     if (go === null) return false;
@@ -358,7 +359,8 @@ class WavesView implements BlueprintPartHandle {
     return true;
   }
 
-  /** "Waiting on you" leads here: a heist's panel, open, with the focus in it. */
+  /** The end card's Look at it leads here: a heist's panel, open, with the
+   * focus in it. */
   showHeist(key: string): boolean {
     if (this.doc()?.build.heists.some((heist) => heist.key === key) !== true) return false;
     this.openPanel(key, true);

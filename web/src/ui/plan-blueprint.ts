@@ -306,7 +306,8 @@ export interface PlanBlueprintHost {
    * row until `null` takes them back to their chapter. False when there is
    * no build plan to lend. */
   lendBuild(host: HTMLElement | null): boolean;
-  /** "Waiting on you"'s way to a heist that stopped, at the latest version:
+  /** The way to a heist that stopped (the end card's Look at it, a
+   * conflict card's link), at the latest version:
    * false when the build plan has no such heist. */
   showHeist(key: string): boolean;
   /** A conflict card's link to its part on the Plan page (#693 phase 6): the
@@ -316,7 +317,7 @@ export interface PlanBlueprintHost {
   showStep(id: string): boolean;
   showAssumption(key: string): boolean;
   /** The owner's notes to send in view, at the latest version, the focus on
-   * the first (Waiting on you's "2 notes to send"). False when none waits,
+   * the first (the Blueprint head's "2 notes to send"). False when none waits,
    * or the sections' part keeps no notes. */
   showNotes(): boolean;
   /** The sections: back to the latest version, this note in view in the

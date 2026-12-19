@@ -214,7 +214,7 @@ export class ChallengePanel {
     this.draw();
   }
 
-  /** Waiting on you's row: the card to sort in view, its head clear of the
+  /** The Blueprint head's "Challenge · 3 to sort": the card to sort in view, its head clear of the
    * bar on top, the focus on it. False when none waits. */
   focusCard(): boolean {
     const card = this.stage.querySelector<HTMLElement>('.plan-challenge__card');
