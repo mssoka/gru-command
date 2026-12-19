@@ -247,8 +247,17 @@ test('on a phone the room shows Margo or the Blueprint by a switch, with no side
   expect(parseFloat((await chrome()).measured)).toBeGreaterThan(72);
 });
 
+/** Every finite animation and transition on the page has finished: the
+ * chapter's slide, and a button's hover lift easing back once the pointer
+ * leaves it (Send, after the test pressed it, moved 1px while read). */
+async function settled(page: Page): Promise<void> {
+  await page.evaluate(() => Promise.all(document.getAnimations()
+    .filter((animation) => Number.isFinite(Number(animation.effect?.getComputedTiming().endTime)))
+    .map((animation) => animation.finished.catch(() => undefined))));
+}
+
 /** Where the conversation, its composer, the road, the chapter and Next are,
- * and whether the page or each pane scrolls. */
+ * and whether the page or each pane scrolls, once nothing moves. */
 async function roomGeometry(page: Page): Promise<{
   readonly pageScrolls: boolean;
   readonly viewport: number;
@@ -260,6 +269,7 @@ async function roomGeometry(page: Page): Promise<{
   readonly log: { readonly overflowY: string; readonly scrolls: boolean; readonly height: number };
   readonly chapter: { readonly overflowY: string; readonly scrolls: boolean; readonly height: number };
 }> {
+  await settled(page);
   return page.evaluate(() => {
     const box = (selector: string) => {
       const rect = document.querySelector(selector)!.getBoundingClientRect();
@@ -301,9 +311,9 @@ test('desktop: the page stays put; the conversation and a long chapter each scro
   const top = await roomGeometry(page);
   expect(top.pageScrolls).toBe(false);
   // The whole conversation and its composer, the road and Next are on screen.
-  for (const part of [top.chat, top.send, top.road, top.next]) {
-    expect(part.top).toBeGreaterThanOrEqual(top.barBottom);
-    expect(part.bottom).toBeLessThanOrEqual(top.viewport);
+  for (const name of ['chat', 'send', 'road', 'next'] as const) {
+    expect(top[name].top, `${name} under the bar`).toBeGreaterThanOrEqual(top.barBottom);
+    expect(top[name].bottom, `${name} on screen`).toBeLessThanOrEqual(top.viewport);
   }
   // The long conversation and the long chapter scroll in their own boxes.
   expect([top.log.overflowY, top.log.scrolls]).toEqual(['auto', true]);
@@ -313,8 +323,8 @@ test('desktop: the page stays put; the conversation and a long chapter each scro
   await page.locator('#plan-chapter-panel').evaluate((panel) => { panel.scrollTop = panel.scrollHeight; });
   const bottom = await roomGeometry(page);
   expect(bottom.pageScrolls).toBe(false);
-  for (const [was, now] of [[top.chat, bottom.chat], [top.send, bottom.send], [top.road, bottom.road], [top.next, bottom.next]] as const) {
-    expect(Math.abs(now.top - was.top)).toBeLessThanOrEqual(1);
+  for (const name of ['chat', 'send', 'road', 'next'] as const) {
+    expect(Math.abs(bottom[name].top - top[name].top), `${name} moved from ${top[name].top} to ${bottom[name].top}`).toBeLessThanOrEqual(1);
   }
   // Next opens How it works at its top.
   await page.locator('#plan-chapter-next').click();
