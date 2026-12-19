@@ -1,0 +1,7 @@
+# Upgrade 5's list: every setting it adds to a file generated before it,
+# its own key or one under a section it adds whole (DEFAULT_UPGRADES in
+# src/config-defaults.ts). Frozen once upgrade 5 is in a release: a file
+# stamped 5 never runs upgrade 5 again, so a setting the generator learns
+# later belongs to a new upgrade and its own list (docs/CONFIG.md, "New
+# settings for existing installs").
+dispatch.child_workers

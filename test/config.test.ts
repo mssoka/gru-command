@@ -996,7 +996,16 @@ describe('dispatch config (E8)', () => {
   it("Bob's consolidation knock ships weekly (issue #451)", () => {
     const home = tmpHome();
     const config = loadConfig({ GRU_COMMAND_HOME: home }, '/home/tester');
-    expect(config.dispatch).toEqual({ bobIntervalMs: 604_800_000 });
+    expect(config.dispatch).toEqual({ bobIntervalMs: 604_800_000, childWorkers: true });
+  });
+
+  it('child_workers ships on, can be switched off, and refuses anything but true or false (#161)', () => {
+    const home = tmpHome();
+    writeConfig(home, '[dispatch]\nchild_workers = false\n');
+    expect(loadConfig({ GRU_COMMAND_HOME: home }, '/home/tester').dispatch).toEqual({ bobIntervalMs: 604_800_000, childWorkers: false });
+    const bad = tmpHome();
+    writeConfig(bad, '[dispatch]\nchild_workers = "yes"\n');
+    expect(() => loadConfig({ GRU_COMMAND_HOME: bad }, '/home/tester')).toThrow(/dispatch\.child_workers/u);
   });
 
   it('an explicit bob_interval_ms is preserved verbatim', () => {

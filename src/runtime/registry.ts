@@ -9,8 +9,9 @@ import { PiRuntime, normalizeSessionPath } from './pi-adapter.js';
 import { ClaudeCodeRuntime } from './claude-adapter.js';
 import type { ClaudeReviewSnapshot } from './claude-review-settings.js';
 import { isStreamingState, withFallbacks } from './fallbacks.js';
-import type { AgentHandle, AgentRuntime, ManagedSkillSet, ManagedWorkflowSession, RuntimeEvent, SpawnOptions } from './types.js';
-import { adapterCessationEvidence } from './types.js';
+import type { AgentHandle, AgentRuntime, ManagedSkillSet, ManagedWorkflowSession, NativeAgentTool, RuntimeEvent, SpawnOptions } from './types.js';
+import { CHILD_WORKER_TOOL_NAMES, adapterCessationEvidence } from './types.js';
+import { HOSTS_SESSION_TOOLS } from './capabilities.js';
 import { ROLE_DEFINITIONS } from '../roles.js';
 import { createWorkflowSessionBinder } from '../workflows/session.js';
 import type { PolicyJobScope } from './worker-verification-policy.js';
@@ -193,12 +194,71 @@ export interface RuntimeRegistryOptions {
    * in the lane that carry its token. Called after a tracked call settles
    * and when a session is disposed; a failure is logged, never thrown. */
   readonly onLaneQuiet?: (laneId: string) => void;
+  /** Issue #161: whether a minion's child-worker tools reach its session at
+   * all (default true): `[dispatch] child_workers` in config.toml. */
+  readonly childWorkerTools?: boolean;
+}
+
+/** A spawn's session tools were refused by name: a caller offered a tool
+ * the registry never wires into an ordinary session. */
+export class SessionToolError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'SessionToolError';
+  }
+}
+
+/** Why a spawn's offered session tools were left out. */
+export type SessionToolsLeftOut =
+  /** The one switch is off ({@link RuntimeRegistryOptions.childWorkerTools}). */
+  | 'switched-off'
+  /** Not a minion: no other role's session tools are wired yet — Silas's
+   * `silas_action` (#243 H6) among them, on every runtime. */
+  | 'not-wired-for-role'
+  /** The resolved runtime cannot host them (claude-code, issue #161). */
+  | 'runtime-cannot-host'
+  /** The session will not hold the id the tools are bound to: a restart
+   * with no session file to resume starts under a new identity. */
+  | 'not-bound-to-session';
+
+/**
+ * Issue #161: the ONE place a spawn's top-level session tools
+ * ({@link SpawnOptions.nativeTools}) are decided, on the runtime the spawn
+ * actually resolved to — a task profile may move a minion off its role's
+ * runtime, either way. Only a minion's GC-mediated child-worker tools are
+ * wired, and only where the runtime runs them in the service process (pi);
+ * a claude-code minion spawns without them. They are wired only into a
+ * session that holds the id they are bound to. Another role's tools are
+ * never wired, and a minion offered anything but the child-worker tools, or
+ * a child-worker tool bound to no id, is refused by name.
+ */
+export function decideSessionTools(input: {
+  readonly role: Role;
+  readonly runtimeId: RuntimeId;
+  readonly tools: readonly NativeAgentTool[] | undefined;
+  readonly enabled: boolean;
+  /** The id the session will hold, when the spawn names one. */
+  readonly sessionAgentId: string | undefined;
+}): { readonly tools: readonly NativeAgentTool[]; readonly leftOut: SessionToolsLeftOut | null } {
+  const offered = input.tools ?? [];
+  if (offered.length === 0) return { tools: [], leftOut: null };
+  if (input.role !== 'minion') return { tools: [], leftOut: 'not-wired-for-role' };
+  const unknown = offered.map((tool) => tool.name).filter((name) => !CHILD_WORKER_TOOL_NAMES.includes(name));
+  if (unknown.length > 0) {
+    throw new SessionToolError(`a minion session is offered only the child-worker tools (${CHILD_WORKER_TOOL_NAMES.join(', ')}); refused: ${unknown.join(', ')}`);
+  }
+  const unbound = offered.filter((tool) => tool.boundAgentId === undefined || tool.boundAgentId === '').map((tool) => tool.name);
+  if (unbound.length > 0) throw new SessionToolError(`child-worker tools must be bound to their parent's agent id; unbound: ${unbound.join(', ')}`);
+  if (!input.enabled) return { tools: [], leftOut: 'switched-off' };
+  if (!HOSTS_SESSION_TOOLS[input.runtimeId]) return { tools: [], leftOut: 'runtime-cannot-host' };
+  if (offered.some((tool) => tool.boundAgentId !== input.sessionAgentId)) return { tools: [], leftOut: 'not-bound-to-session' };
+  return { tools: offered, leftOut: null };
 }
 
 /** New jobs use GC-owned resources; retained historical bindings keep their bytes.
  * The caller supplies ledger/registry authority, never a directory-name guess. */
 export function serviceRegistryOptions(
-  base: Pick<RuntimeRegistryOptions, 'config' | 'store' | 'log' | 'laneProvenanceFor' | 'jobTokenFor' | 'onLaneQuiet' | 'taskProfileForJob' | 'gameDevForRepo'> & {
+  base: Pick<RuntimeRegistryOptions, 'config' | 'store' | 'log' | 'laneProvenanceFor' | 'jobTokenFor' | 'onLaneQuiet' | 'taskProfileForJob' | 'gameDevForRepo' | 'childWorkerTools'> & {
     /** Required (#464): a service registry without it loses review-owner
      * cessation on every restart. */
     readonly reviewOwnerCessation: ReviewOwnerCessationLedger;
@@ -379,6 +439,9 @@ export class RuntimeRegistry {
    * refusal (Perkins r3 blocker 4). */
   private readonly residentReleaseListeners = new Set<() => void>();
   private readonly residentClaims = new WeakMap<() => void, ResidentClaim>();
+  /** Session tools left out, noted once per job (or role, for a role that
+   * has none wired) — every spawn of a claude-code instance would repeat it. */
+  private readonly sessionToolNotes = new Set<string>();
 
   constructor(opts: RuntimeRegistryOptions) {
     this.opts = opts;
@@ -814,6 +877,28 @@ export class RuntimeRegistry {
     };
   }
 
+  /** A spawn's offered session tools were left out: said once per job (a
+   * claude-code instance would otherwise repeat it at every minion spawn),
+   * or once per role when that role has none wired. Never thrown: the
+   * session spawns without them. */
+  private noteSessionToolsLeftOut(reason: SessionToolsLeftOut, input: {
+    readonly role: Role; readonly runtimeId: RuntimeId; readonly profile: string | null;
+    readonly tools: readonly string[]; readonly jobId: string | null;
+  }): void {
+    const key = reason === 'not-wired-for-role' ? `${reason}:${input.role}` : input.jobId === null ? null : `${reason}:${input.jobId}`;
+    if (key !== null) {
+      if (this.sessionToolNotes.has(key)) return;
+      this.sessionToolNotes.add(key);
+    }
+    const why = reason === 'switched-off' ? 'child-worker tools are switched off'
+      : reason === 'not-wired-for-role' ? `no session tools are wired for role ${input.role} yet`
+        : reason === 'not-bound-to-session' ? 'the session will not hold the id the child-worker tools are bound to'
+          : `${input.runtimeId} cannot host child-worker tools`;
+    this.log('info', `session tools left out: ${why}; the session spawns without them`, {
+      role: input.role, runtime: input.runtimeId, profile: input.profile, job: input.jobId, tools: input.tools, reason,
+    });
+  }
+
   /** Issue #283: the lane-bound BMAD runtime for a build-workflow role. */
   private managedSkillsFor(role: Role, options: SpawnOptions): ManagedSkillSet | undefined {
     if (options.managedSkills !== undefined) return options.managedSkills;
@@ -924,6 +1009,15 @@ export class RuntimeRegistry {
     // review session never does.
     const jobToken = (options.reviewLead ?? options.isolatedReview) !== undefined || laneProvenance === undefined ? undefined
       : options.jobToken ?? this.opts.jobTokenFor?.(laneProvenance) ?? undefined;
+    // #161: offered session tools are decided here, on the RESOLVED runtime.
+    const sessionTools = decideSessionTools({ role, runtimeId, tools: options.nativeTools, enabled: this.opts.childWorkerTools ?? true,
+      sessionAgentId: workflowSession?.agentId ?? options.agentId });
+    if (sessionTools.leftOut !== null) {
+      this.noteSessionToolsLeftOut(sessionTools.leftOut, {
+        role, runtimeId, profile: profileName ?? null, tools: (options.nativeTools ?? []).map((tool) => tool.name),
+        jobId: laneProvenance?.jobId ?? workflowSession?.jobId ?? null,
+      });
+    }
     let handle: AgentHandle;
     try {
       handle = await adapter.spawn(role, {
@@ -941,6 +1035,7 @@ export class RuntimeRegistry {
         ...(managedSkills !== undefined ? { managedSkills } : {}),
         ...(laneProvenance !== undefined ? { laneProvenance } : {}),
         ...(jobToken !== undefined ? { jobToken } : {}),
+        ...(sessionTools.tools.length > 0 ? { nativeTools: sessionTools.tools } : {}),
         model: options.reviewModel !== undefined && runtimeId === 'pi'
           ? options.reviewModel.modelRef : policy.model,
         thinkingLevel,

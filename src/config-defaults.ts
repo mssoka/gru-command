@@ -184,6 +184,15 @@ export const DEFAULT_UPGRADES: readonly DefaultUpgrade[] = [
     set: [],
     add: [{ key: 'lessons.daily_card_writer', name: 'the Break Room card\'s daily line' }],
   },
+  {
+    // #161: child workers for Pi minions, on by default in code; an existing
+    // file gets the setting as a comment.
+    version: 5,
+    description: 'The child workers setting is written into your config file as a comment',
+    when: [],
+    set: [],
+    add: [{ key: 'dispatch.child_workers', name: 'child workers for Pi minions' }],
+  },
 ];
 
 export const STAMP_KEY = 'defaults_version';

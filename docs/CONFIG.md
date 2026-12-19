@@ -531,7 +531,7 @@ managed_repos = ["project-a", "project-c"]
 # GRU_COMMAND_HOME setups emit their exact absolute dir by design.
 data_dir = "~/.gru-command"
 # New default settings this file has been checked against, applied at service start; leave this line as it is.
-defaults_version = 4
+defaults_version = 5
 
 [server]
 # Bind address. Loopback is safest; use a LAN address (or 0.0.0.0 for all
@@ -788,6 +788,10 @@ reclaim_mode = "automatic"
 # lastBobAt + bob_interval_ms from persisted state, so a restart inherits
 # the cadence instead of resetting it. 0 disables it. Ships 7 days.
 bob_interval_ms = 604800000
+# Child workers: a minion on Pi may ask GC for up to four helper
+# minions of its own, each tracked on the board. Only Pi can host this;
+# on Claude Code the setting changes nothing. false turns it off.
+child_workers = true
 
 [lessons]
 # Book of Lessons: deliberate journal entries → dream distillation →

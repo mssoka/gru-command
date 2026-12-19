@@ -860,6 +860,44 @@ the claude-code adapter REFUSES non-review product tools loudly, and a
 claude-code minion receives no parent-tool surface (the board, HTTP and
 ledger surfaces remain runtime-agnostic).
 
+**Who gets them.** Every top-level minion spawn is OFFERED the tools:
+dispatch, both fix re-brief doors, directive recovery, and a supervision
+restart. The registry decides, once per spawn, on the runtime the spawn
+actually resolved to (the role default, an explicit runtime, or a Game
+Dev task profile, in either direction), in `decideSessionTools`
+(`src/runtime/registry.ts`):
+
+- a pi session gets them;
+- a claude-code session spawns without them, never throws, and the
+  service logs `session tools left out: claude-code cannot host
+  child-worker tools` once per job;
+- they are wired only into a session that holds the agent id they are
+  bound to;
+- a minion offered anything else is refused by name (`SessionToolError`)
+  before any session starts.
+
+The briefing names the tools only when the session got them (the
+handle's wired tool list), never from what was offered. Directive
+recovery re-offers exactly the tools its checkpoint binding recorded; a
+binding with no recorded tool set (every session before this fix) resumes
+with none. A blind reviewer and a minion with no job are offered none.
+The switch is `[dispatch] child_workers` in config.toml (on by default;
+it matters only on pi). Off, no session gets the tools or is told about
+them, and a parent resumed after it is turned off gets none; a directive
+checkpoint taken while its session had them is not continued, since its
+tools changed, and ends with the usual recovery card. Silas's
+`silas_action` tool is not wired yet: the registry leaves it out on every
+runtime and logs that once.
+
+**Runtime of a child.** A child runs on its parent job's recorded task
+profile (runtime, model, thinking) when the job has one, as its parent
+does; otherwise on the minion role's config. A profile record that cannot
+be read, or a profile that cannot spawn, ends the child with that named
+error (`TaskProfileError`) as its result. Either runtime holds a child to
+its authority: a read-only child gets only read, grep, find and ls
+(claude-code: `Read`, `Grep`, `Glob`, with no MCP servers), and a writer
+gets the minion set. Its final report is collected on both.
+
 - **Parentage is a relationship, not another role.** A child is a
   minion-role session whose agent row carries `parentage = 'child'` and
   `parent_agent_id`. Only top-level minions may commission workers
@@ -877,11 +915,17 @@ ledger surfaces remain runtime-agnostic).
   disposed parent, missing parent lane, fanout cap, budget/capacity
   (the shared resident pool is full and no ELIGIBLE idle minion is
   reclaimable by the budget's own predicate — a refusal, never an
-  unsatisfiable wait that would deadlock parents),
-  invalid task or authority (`{error, detail}`).
+  unsatisfiable wait that would deadlock parents), a task that names
+  the parent's own lane path (`task_names_parent_lane`), invalid task or
+  authority (`{error, detail}`). A refusal writes no record, so it uses
+  none of the parent's four creations and its key can be retried.
 - **Bounded authority and isolation.** `authority: "read-only"` spawns
   the child with the read-only tool set (`read`, `grep`, `find`, `ls`) in
-  a detached lane based at the parent lane's HEAD; `authority: "writer"`
+  a detached lane based at the parent lane's HEAD (its last commit: the
+  child sees committed work only, never the parent's uncommitted
+  changes, so the tool description and the briefing tell the parent to
+  commit first and to give the task in words and repository-relative
+  paths, never its own lane path); `authority: "writer"`
   gets the minion tool set and its own branch
   `gru/<jobId>-child-<childId>`. A child never mutates the parent's
   working tree implicitly and never inherits more than its own declared
@@ -931,7 +975,16 @@ ledger surfaces remain runtime-agnostic).
   restart is REFUSED for a tracked child: a child is a single-run
   logical worker, and a replacement session would duplicate its result
   and put two writers in one lane; the parent requests a new child
-  instead (the breaker/stop machinery still applies in full).
+  instead (the breaker/stop machinery still applies in full). A
+  supervision restart of a top-level parent is offered its child-worker
+  tools again, bound to its agent id, and pins no id: the restart keeps
+  the identity it always had. A pi parent that resumes its recorded
+  session holds that id and gets them; a restart that would start under
+  another identity gets none.
+- **Limit: no wake on a child result.** A child's result is recorded on
+  its row, but GC does not start a new parent turn when a child ends after
+  the parent's turn has ended; the parent sees the result only when it
+  next calls `list_child_workers` in a later turn.
 
 ## 4f. Minion-owned build cycle (owner ruling 2026-10-02)
 

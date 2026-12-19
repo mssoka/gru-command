@@ -13,6 +13,7 @@ import {
   taskProfileEventPayload, TaskProfileError, type ResolvedTaskProfile,
 } from '../game-dev.js';
 import type { AgentHandle, NativeAgentTool, SpawnOptions } from '../runtime/types.js';
+import { CHILD_WORKER_TOOLS } from '../runtime/types.js';
 import { requireSpawnCwd } from '../roles.js';
 import { renderLessonsSection } from '../lessons/references.js';
 import type { LessonPointer, LessonsReferencePort } from '../lessons/types.js';
@@ -409,7 +410,11 @@ export function renderMinionBriefing(input: {
           'for one independent helper (e.g. read-only verification), use the',
           'GC-owned `request_child_worker` tool to commission one tracked child,',
           '`list_child_workers` to discover its durable result, and',
-          '`cancel_child_worker` to stop it. This is NOT the build workflow\'s',
+          '`cancel_child_worker` to stop it. A child works in its own lane, a',
+          'checkout of your last commit: it sees committed work only, so commit',
+          'what the child must see first. Give the task in words and',
+          'repository-relative paths, never your own lane path; a task that',
+          'names it is refused. This is NOT the build workflow\'s',
           'independent reviewer: that review runs as its own tracked review job',
           '(a megaminion) commissioned through `POST /api/dispatch` with',
           `\`"deliverable": "review"\` and \`"parent_job_id": "${input.jobId}"\` — never as a`,
@@ -1354,11 +1359,11 @@ export class DispatchService {
         if (preBootstrapPatch !== null) assertPreBootstrapAuthority(preBootstrapPatch, job.id, this.opts.ledger);
         const cwd = requireSpawnCwd('minion', worktree.path);
         // Issue #161: a dispatched parent gets a product-owned identity and
-        // the GC-mediated child tools bound to it — no bearer secret ever
-        // reaches the session (the tools execute in the service process;
-        // a runtime that cannot host them returns none). An admitted blind
-        // reviewer gets none: a child holds neither its package nor its
-        // isolation rule.
+        // is offered the GC-mediated child tools bound to it — no bearer
+        // secret ever reaches the session (the tools execute in the service
+        // process; the registry leaves them out on a runtime that cannot
+        // host them). An admitted blind reviewer is offered none: a child
+        // holds neither its package nor its isolation rule.
         const parentAgentId =
           this.opts.parentTools === undefined ? undefined : `minion_${randomUUID()}`;
         const parentNativeTools =
@@ -1698,9 +1703,9 @@ export class DispatchService {
         })(),
         ...(blindAdmission?.payload.role === 'blind' && input.inputPackage !== undefined ? { blindPackage: input.inputPackage } : {}),
         agentId: handle.id,
-        ...(this.opts.parentTools !== undefined && this.opts.parentTools(handle.id).length > 0
-          ? { childWorkerTools: true }
-          : {}),
+        // #161: what the session actually got (the runtime may host none),
+        // never what was offered.
+        ...(handle.reviewTools?.includes(CHILD_WORKER_TOOLS.request) === true ? { childWorkerTools: true } : {}),
         ...(lessons.length > 0 ? { lessons } : {}),
         ...(gameMode ? { gameMode: true } : {}),
         ...(plannedChecklistView === undefined ? {} : { checklist: plannedChecklistView }),

@@ -70,6 +70,8 @@ async function boot(opts: {
   log?: (level: LogLevel, msg: string, fields?: Record<string, unknown>) => void;
   lessons?: LessonsReferencePort;
   parentTools?: (agentId: string) => readonly NativeAgentTool[];
+  /** The runtime wires the offered child-worker tools (pi; claude-code wires none). */
+  hostsSessionTools?: boolean;
 } = {}): Promise<Harness> {
   const dir = mkdtempSync(join(tmpdir(), 'gru-command-blind-'));
   cleanupDirs.push(dir);
@@ -92,8 +94,10 @@ async function boot(opts: {
     // scan reads it, so absence never stands in for an observation.
     const sessionFile = opts.noTranscript === true ? null : join(dir, `${id}.jsonl`);
     if (sessionFile !== null) writeFileSync(sessionFile, '');
+    const wired = opts.hostsSessionTools === false ? [] : (options?.nativeTools ?? []).map((tool) => tool.name);
     return {
       role, id, sessionFile, capabilities: CAPS,
+      ...(wired.length > 0 ? { reviewTools: wired } : {}),
       async prompt(text: string) {
         if (role !== 'minion') return;
         prompts.push(text);
@@ -363,6 +367,16 @@ describe('blind review commissioning (issue #316)', () => {
     expect(blindPrompt).not.toContain('request_child_worker');
     expect(h.minionSpawns).toHaveLength(2);
     expect(h.minionSpawns[1]!.nativeTools).toBeUndefined();
+  });
+
+  it('tells a parent about child-worker tools only when its session got them (#161)', async () => {
+    const tool: NativeAgentTool = { name: 'request_child_worker', description: 'fixture', inputSchema: {}, async execute() { return { text: '{}' }; } };
+    // Offered, but the runtime wired none (a claude-code minion).
+    const h = await boot({ parentTools: () => [tool], hostsSessionTools: false });
+    await dispatchParent(h);
+    expect(h.minionSpawns[0]!.nativeTools?.map((native) => native.name)).toEqual(['request_child_worker']);
+    expect(h.prompts[0]).not.toContain('request_child_worker');
+    expect(h.prompts[0]).not.toContain('Independent capacity');
   });
 
   it('a forbidden read in a blind turn invalidates its coverage although the turn delivered', async () => {

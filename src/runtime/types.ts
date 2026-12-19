@@ -93,6 +93,16 @@ export interface NativeAgentToolResult {
   readonly terminate?: boolean;
 }
 
+/** Issue #161: the GC-mediated child-worker tools a parent minion is
+ * offered — the only session tools the registry wires into an ordinary
+ * session ({@link SpawnOptions.nativeTools}). */
+export const CHILD_WORKER_TOOLS = {
+  request: 'request_child_worker',
+  list: 'list_child_workers',
+  cancel: 'cancel_child_worker',
+} as const;
+export const CHILD_WORKER_TOOL_NAMES: readonly string[] = Object.values(CHILD_WORKER_TOOLS);
+
 /** Product-owned narrow tool callable by a review lead. It is deliberately
  * runtime-neutral; adapters expose the same callback through Pi custom tools
  * or the scoped Claude MCP bridge. */
@@ -103,6 +113,10 @@ export interface NativeAgentTool {
   /** Stable, non-secret identity for authority-bearing values captured by execute().
    * Required by restartable native turns; omitted declarations cannot prove the same closure authority. */
   readonly authorityManifest?: string;
+  /** Issue #161: the agent id whose authority this tool's closure carries (a
+   * child-worker tool's parent). The registry wires such a tool only into a
+   * session that holds this id, never into one that would act as another. */
+  readonly boundAgentId?: string;
   execute(input: unknown, signal?: AbortSignal): Promise<NativeAgentToolResult>;
 }
 
@@ -232,12 +246,14 @@ export interface SpawnOptions {
   readonly agentId?: string;
   /**
    * Product-owned narrow tools for a NON-review session (issue #161): the
-   * GC-mediated parent-worker control plane. The adapter exposes exactly
-   * these (pi: in-process custom tools; claude-code: the same scoped MCP
-   * bridge review sessions use) and records the wired names on the handle
-   * (`reviewTools`). Identity is bound by the CLOSURE the caller builds —
-   * no bearer secret ever reaches the session's filesystem or context.
-   * Omitted = none.
+   * GC-mediated parent-worker control plane. Identity is bound by the
+   * CLOSURE the caller builds — no bearer secret ever reaches the session's
+   * filesystem or context. Callers OFFER them; the registry decides on the
+   * runtime the spawn resolved to (`decideSessionTools`): a minion's
+   * child-worker tools reach a pi session (in-process custom tools), a
+   * claude-code session spawns without them, and no other role's tools are
+   * wired. The adapter records what it wired on the handle (`reviewTools`),
+   * which is what a briefing may describe. Omitted = none.
    */
   readonly nativeTools?: readonly NativeAgentTool[];
   /**
