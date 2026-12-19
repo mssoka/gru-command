@@ -2994,6 +2994,31 @@ describe('the Blueprint as six chapters in the room (owner ruling 2026-12-19, lo
     fresh.stream().onEvent({ type: 'plan' });
     await fresh.settle();
     expect(onScreen(fresh)).toBe('decisions');
+    document.body.replaceChildren();
+
+    // A plan begun from nothing: its first read has no Blueprint, so the
+    // stop is chosen when version 1 comes, at the stop that waits; the
+    // phone stays on Margo, where the owner is talking.
+    const begun = harness();
+    const blank = begun.views.get(PLAN)!;
+    begun.views.set(PLAN, { ...blank, plan: { ...blank.plan, blueprintRevision: 0 }, blueprint: null });
+    await begun.view.start();
+    expect([begun.$('.plan-room__panes').dataset['view'], onScreen(begun)]).toEqual(['talk', 'idea']);
+    agreedPlan(begun);
+    begun.stream().onEvent({ type: 'plan' });
+    await begun.settle();
+    expect([begun.$('.plan-room__panes').dataset['view'], onScreen(begun)]).toEqual(['talk', 'flow']);
+  });
+
+  it('opens a plan whose repository GC could not create on Build plan, its stop dotted as waiting on the owner', async () => {
+    const h = harness();
+    agreedPlan(h, []);
+    h.client.build.mockImplementation(async (planId: string): Promise<PlanBuildJson> => ({
+      ...approvedBuild(planId), repo: null, approvals: [],
+      newRepository: { suggested: 'pantry-pal', creating: null, created: null, failure: { approvalId: 'v3-1', name: 'pantry-pal', host: 'github.com', step: 'remote', words: 'GitHub refused to create pantry-pal.', failedAt: 't' } },
+    }));
+    await h.view.start();
+    expect([onScreen(h), h.$('#plan-tab-build .plan-road__dot').dataset['tone']]).toEqual(['build', 'wait']);
   });
 
   it('puts what waits in a list under the coral "Waiting on you · N" chip, which Escape, a press elsewhere or a row closes', async () => {

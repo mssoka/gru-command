@@ -91,9 +91,8 @@ inside their panes, and the composer, the road and Next stay on screen.
   nothing. On an archived plan it reads "N left open", without the coral:
   nothing there can be answered.
 - **The header's second row**: the version picker ("Blueprint · version"),
-  What changed?, the profile chip, and **Challenge it** at the right (an
-  Archive button, when it lands, sits before it as a quiet secondary
-  button).
+  What changed?, the profile chip, and **Challenge it** at the right,
+  with **Archive plan** before it as a quiet secondary button.
 - **Decided** is the Decisions chapter: every answered card with its
   answer and note, a line when Margo recorded it from the conversation
   ("Margo recorded it from what you said"), and **Open board** for a
@@ -129,11 +128,16 @@ Blueprint (one text) and What changed? are not paged.
   plan as it is."), how the build plan stands ("Build plan · next up." and
   "It is ready for you to approve." or "A minion is building X.", with
   **See the build plan**), **‹ Back: Build plan** and **Start again from
-  The idea**. The all-merged Archive offer, when it lands, goes beside the
-  build plan's state.
+  The idea**. Once every heist is merged, the all-merged Archive offer
+  stands beside the build plan's state with its own **Archive plan**.
 - **Where it opens.** A plan opens on the first stop with a dot, else on
   Build plan once it is approved, else on The idea. That is decided once
-  per plan shown: a later read leaves the owner where they are.
+  per plan shown, at its first read with a Blueprint (a plan begun from
+  nothing opens version 1 at the stop her cards wait on): a later read
+  leaves the owner where they are. A repository GC could not create dots
+  Build plan as waiting, so FOR YOU's **Open the build plan** lands there.
+  On a phone the first read picks the pane: the Blueprint, or Margo while
+  there is none.
 - **Links into a chapter** open its tab and flash the spot (a ring for
   1.6 s, a still ring under reduced motion): "R7" in Margo's message, a
   conflict card's "Where it applies", the place in an assumption's

@@ -1089,8 +1089,11 @@ class WavesView implements BlueprintPartHandle {
     this.svg = svg;
     this.resize?.disconnect();
     if (typeof ResizeObserver === 'function') {
+      // The frame too: once the columns are at their narrowest, a narrower
+      // pane shrinks the frame alone, and the hint must still come.
       this.resize = new ResizeObserver(() => this.placeLines());
       this.resize.observe(grid);
+      this.resize.observe(frame);
     }
     return wrap;
   }

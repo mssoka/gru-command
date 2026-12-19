@@ -774,6 +774,35 @@ describe('a heist\'s panel', () => {
   });
 });
 
+describe('the columns out of sight', () => {
+  it('says them again when the frame narrows and the columns, already at their narrowest, do not', () => {
+    const watched: Element[] = [];
+    let changed: (() => void) | null = null;
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(callback: () => void) { changed = callback; }
+      observe(target: Element): void { watched.push(target); }
+      unobserve(): void {}
+      disconnect(): void {}
+    });
+    try {
+      const r = rig();
+      r.draw();
+      const frame = r.$('.plan-waves__frame');
+      expect(watched).toContain(frame);
+      const rect = (left: number, right: number): DOMRect => ({ left, right, top: 0, bottom: 100, width: right - left, height: 100, x: left, y: 0, toJSON: () => ({}) }) as DOMRect;
+      const width = vi.spyOn(frame, 'getBoundingClientRect').mockReturnValue(rect(0, 1000));
+      r.$$('.plan-waves__col').forEach((col, index) => vi.spyOn(col, 'getBoundingClientRect').mockReturnValue(rect(index * 300, index * 300 + 280)));
+      changed!();
+      expect(r.$('#plan-waves-more').hidden).toBe(true);
+      width.mockReturnValue(rect(0, 600));
+      changed!();
+      expect(r.$('#plan-waves-more').hidden).toBe(false);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});
+
 describe('the large view', () => {
   it('lifts the waves over the page in a dialog, keeps their place, and Escape puts them back with the focus on Expand', () => {
     const r = rig();

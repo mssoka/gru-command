@@ -358,6 +358,8 @@ export class PlanRoomView {
   /** The plan whose opening chapter was chosen: a plan's first read picks
    * it, later reads leave the owner where they are. */
   private chapterFor: string | null = null;
+  /** The plan whose opening pane (on a phone) was chosen, at its first read. */
+  private paneFor: string | null = null;
   /** A phone's Margo | Blueprint switch. */
   private readonly viewSwitch: HTMLElement;
   /** Archive, at the right of the second header row before Challenge it,
@@ -990,6 +992,7 @@ export class PlanRoomView {
     this.clearNotice();
     this.openWaiting(false);
     this.chapterFor = null;
+    this.paneFor = null;
     this.renderPicker();
     // The last plan's Blueprint parts are let go; this plan's are made
     // when it is read.
@@ -1131,6 +1134,8 @@ export class PlanRoomView {
       // the live bubble goes, so the reply is never on screen twice.
       if (settled || answered) this.liveTurn.settling = false;
       this.renderAll();
+      // Her first version of a plan begun from nothing opens at the stop that waits.
+      if (this.planId !== null) this.openChapter(this.planId);
     } catch (error) {
       if (generation !== this.generation || this.refused(error)) return;
       if (error instanceof PlanClientError && error.code === 'plan_not_found') {
@@ -2279,23 +2284,31 @@ export class PlanRoomView {
     const standing = this.buildStanding(view);
     if (standing !== null && !dots.has('build')) {
       const heists = standing.build.status?.heists ?? [];
-      if (heists.some((heist) => (heist.state === 'ready-to-merge' && heist.prUrl !== null) || heist.state === 'failed' || heist.state === 'held')) dots.set('build', 'wait');
+      // A repository GC could not create waits on the owner there too: FOR
+      // YOU's "Open the build plan" comes here for it.
+      const repoFailed = (standing.build.newRepository?.failure ?? null) !== null;
+      if (repoFailed || heists.some((heist) => (heist.state === 'ready-to-merge' && heist.prUrl !== null) || heist.state === 'failed' || heist.state === 'held')) dots.set('build', 'wait');
       else if (standing.summary?.approvable === true) dots.set('build', 'ready');
     }
     return dots;
   }
 
-  /** The plan's first read picks the chapter it opens on (a stop with a
-   * dot, else Build plan once approved, else The idea) and, on a phone,
-   * the Blueprint (Margo while there is none). Later reads leave the owner
-   * where they are. */
+  /** The plan's first read picks, on a phone, the pane it opens on: the
+   * Blueprint, or Margo while there is none. Its first read with a
+   * Blueprint picks the chapter (a stop with a dot, else Build plan once
+   * approved, else The idea): a plan begun from nothing opens version 1 at
+   * the stop that waits. Later reads leave the owner where they are. */
   private openChapter(planId: string): void {
     const view = this.view;
-    if (this.chapterFor === planId || view === null || view.plan.id !== planId) return;
+    if (view === null || view.plan.id !== planId) return;
+    if (this.paneFor !== planId) {
+      this.paneFor = planId;
+      this.showPane(view.blueprint === null ? 'talk' : 'doc');
+    }
+    if (this.chapterFor === planId || view.blueprint === null) return;
     this.chapterFor = planId;
     const approved = this.build?.planId === planId && this.build.approvals.length > 0;
     this.chapters.show(openingChapter(this.chapterDots(view), approved), { focus: 'none' });
-    this.showPane(view.blueprint === null ? 'talk' : 'doc');
   }
 
   /** A phone shows one pane at a time: Margo's conversation or the Blueprint. */

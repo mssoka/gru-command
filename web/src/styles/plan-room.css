@@ -683,7 +683,7 @@
   position: relative;
   flex: 1 1 auto;
   /* Enough to read a chapter and reach Next; past that the pane scrolls. */
-  min-height: min(300px, 70dvh);
+  min-height: min(240px, 40dvh);
   display: flex;
   flex-direction: column;
   border: var(--outline);
