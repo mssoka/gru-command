@@ -91,7 +91,9 @@
   border-radius: var(--radius-lg);
   background: var(--paper);
   box-shadow: var(--shadow-card);
-  overflow: hidden;
+  /* clip, not hidden: hidden would make the panes a scroll container and
+     stop the conversation's sticky pin (the page scrolls, the chat does not). */
+  overflow: clip;
   min-width: 0;
 }
 
@@ -151,6 +153,31 @@
 
 @media (max-width: 1099px) {
   .plan-talk__log { max-height: 70vh; }
+}
+
+/* Desktop: the conversation stays in the corner of the eye while the
+   Blueprint scrolls. Its height leaves the page's 16px top and 48px bottom
+   padding (plan-main) and the panes' outline, so the pane never slides
+   under the bar at the end of the page and its top does not move when it
+   takes the pin. Pinned only when the window is tall enough for the log to
+   keep its floor; on a short desktop window it stays at the top of its
+   column, its log capped as below, and its composer just beneath it. */
+@media (min-width: 1100px) {
+  .plan-talk {
+    align-self: start;
+    min-height: 0;
+  }
+}
+@media (min-width: 1100px) and (min-height: 600px) {
+  .plan-talk {
+    position: sticky;
+    top: calc(var(--chrome-h, 72px) + 16px + var(--outline-width));
+    height: calc(100vh - var(--chrome-h, 72px) - 64px - var(--outline-width));
+  }
+  .plan-talk__log {
+    min-height: 0;
+    max-height: none;
+  }
 }
 
 .plan-talk__empty { margin: 0; color: var(--muted); font-size: 14px; }

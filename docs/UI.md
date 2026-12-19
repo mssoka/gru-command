@@ -697,7 +697,10 @@ whose card types the client uses too.
   reader reads each once; the live bubble sits outside it, so her words
   are not read out one by one. When messages are owed and she is idle,
   **Ask her again** calls `messages/retry`. A line says the conversation
-  is about this plan only.
+  is about this plan only. At 1100px and wider the pane is pinned under the
+  top bar while the Blueprint scrolls: the log is its own scroll box and
+  the composer stays at its foot. Below that the page is one column, the
+  conversation first.
 - **Blueprint** — the current revision, numbered: the sections in their
   fixed order with requirement ids, what Margo assumed in yellow (Keep,
   Change it, Ask Margo), the ideas for later with stars, a version picker
@@ -711,7 +714,7 @@ whose card types the client uses too.
   works**, the flow diagram (`web/src/ui/plan-flow.ts`, laid out by
   `web/src/lib/plan-flow-layout.ts`, styled by
   `web/src/styles/plan-flow.css`): a lane per person and one for the app.
-  In the column it is a picture of the whole road with **⤢ See it large**
+  In the column it is a picture of the whole road with **⤢ Expand**
   on the heading's line (under the picture on a phone); a tap on the
   picture or the button moves the same diagram into a large view, a
   modal layer over the window (Escape or **✕ Close** puts it back); a
