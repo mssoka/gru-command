@@ -611,7 +611,10 @@ Two section-truth rules keep the bands honest (2026-09-29):
   landing view, with chat one FAB tap away.
 - **Break Room (crew rail)** — below Managed repositories in the CREW
   tab: a collapsible card with today's deterministic Book of Lessons
-  entry and, when `GIPHY_API_KEY` is set in the service environment (for
+  entry (picked per UTC day; the Book is read again when a chapter is
+  written, and the day's lesson stays, with its current text, while it is
+  in the Book; a Book that cannot be read is read again at most once a
+  minute) and, when `GIPHY_API_KEY` is set in the service environment (for
   example through `[env]` in `config.toml`), one minion GIF from GIPHY.
   The browser calls GIPHY's search endpoint (`q=minions`, `rating=pg`)
   client-side once when the card is shown (beta key, 100 calls/hour),
