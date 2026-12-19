@@ -2549,7 +2549,7 @@ describe('the deck on the Plan room page', () => {
   });
 
   it('runs a sitting through the real deck: answers and parks reach the routes, and Change answers again from the end screen', async () => {
-    vi.spyOn(window, 'matchMedia').mockImplementation((query: string) => ({ matches: query.includes('reduce'), media: query }) as MediaQueryList);
+    vi.spyOn(window, 'matchMedia').mockImplementation((query: string) => ({ matches: query.includes('reduce'), media: query, addEventListener: () => undefined, removeEventListener: () => undefined }) as unknown as MediaQueryList);
     const h = harness({ mountDeck: mountPlanDeck });
     await h.view.start();
     h.$<HTMLButtonElement>('#plan-deck-open').click();
