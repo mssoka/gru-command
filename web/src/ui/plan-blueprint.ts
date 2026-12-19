@@ -234,6 +234,9 @@ export interface BlueprintPartHandle {
   /** The build part: Approve in view, with the focus on it; false when it
    * is not drawn (nothing to approve, or an earlier version shown). */
   showApprove?(): boolean;
+  /** The build part: drawn into `host` (FOR YOU's build plan row) until
+   * `null` puts it back; false when it has nothing to draw. */
+  lend?(host: HTMLElement | null): boolean;
   /** The build part: open this heist's panel, in view, with the focus in
    * it; false when the build plan shown has no such heist. */
   showHeist?(key: string): boolean;
@@ -295,9 +298,14 @@ export interface PlanBlueprintHost {
   endComparing(): void;
   /** Margo's turn changed: the build part says whether Approve waits. */
   setTurn(turn: BlueprintTurn): void;
-  /** "Waiting on you"'s way to Approve, at the latest version: false when
-   * there is nothing to approve. */
+  /** The way to Approve, at the latest version: false when there is
+   * nothing to approve. */
   showApprove(): boolean;
+  /** FOR YOU's build plan row (owner ruling 2026-12-19, option A): the
+   * build plan's waves, at the latest version, drawn into `host` under the
+   * row until `null` takes them back to their chapter. False when there is
+   * no build plan to lend. */
+  lendBuild(host: HTMLElement | null): boolean;
   /** "Waiting on you"'s way to a heist that stopped, at the latest version:
    * false when the build plan has no such heist. */
   showHeist(key: string): boolean;
@@ -558,6 +566,10 @@ export function mountPlanBlueprint(root: HTMLElement, parts: PlanBlueprintParts 
       if (reading.kind !== 'latest') sectionsPart?.showLatest?.();
       reveal(buildMount);
       return buildPart?.showApprove?.() ?? false;
+    },
+    lendBuild(host): boolean {
+      if (host !== null && reading.kind !== 'latest') sectionsPart?.showLatest?.();
+      return buildPart?.lend?.(host) ?? false;
     },
     showHeist(key): boolean {
       if (reading.kind !== 'latest') sectionsPart?.showLatest?.();
