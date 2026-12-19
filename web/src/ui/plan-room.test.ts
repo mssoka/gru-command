@@ -503,6 +503,56 @@ describe('the Plan room page', () => {
     expect(scrolled).not.toHaveBeenCalled();
   });
 
+  it('keeps a focused Blueprint control in sight of the chapter card, which scrolls inside the window', async () => {
+    vi.spyOn(window, 'innerHeight', 'get').mockReturnValue(900);
+    let top = 300;
+    let moveTo: number | null = null;
+    const scrolled = vi.fn();
+    const h = harness({
+      blueprintParts: {
+        sections: () => ({
+          update: () => { if (moveTo !== null) top = moveTo; },
+          dispose: () => {},
+        }),
+      },
+    });
+    await h.view.start();
+    // The chapter card scrolls between 200 and 700 px of a 900 px window.
+    Object.defineProperty(h.$('#plan-chapter-panel'), 'getBoundingClientRect', {
+      configurable: true,
+      value: () => DOMRect.fromRect({ x: 0, y: 200, width: 600, height: 500 }),
+    });
+    const probe = document.createElement('button');
+    probe.type = 'button';
+    probe.textContent = 'Expand';
+    h.$('#plan-doc-body').append(probe);
+    probe.focus();
+    Object.defineProperty(probe, 'getBoundingClientRect', {
+      configurable: true,
+      value: () => DOMRect.fromRect({ x: 0, y: top, width: 80, height: 30 }),
+    });
+    probe.scrollIntoView = scrolled;
+    const read = async (): Promise<void> => {
+      h.client.view.mockImplementationOnce(async () => {
+        const view = h.views.get(PLAN)!;
+        return { ...view, blueprint: { ...view.blueprint!, revision: view.blueprint!.revision + h.client.view.mock.calls.length } };
+      });
+      h.stream().onEvent({ type: 'plan' });
+      await h.settle();
+    };
+    // A read pushes it below the card's foot, still inside the window: it
+    // is brought back into the card.
+    moveTo = 750;
+    await read();
+    expect(scrolled).toHaveBeenCalledWith({ block: 'nearest' });
+    // One the card had scrolled out of sight, above it, is not yanked back.
+    scrolled.mockClear();
+    top = 100;
+    moveTo = 50;
+    await read();
+    expect(scrolled).not.toHaveBeenCalled();
+  });
+
   it('shows an archived plan\'s open cards without the coral "for you": nothing there can be answered', async () => {
     const h = harness();
     const view = h.views.get(PLAN)!;

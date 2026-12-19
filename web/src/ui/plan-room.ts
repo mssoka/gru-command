@@ -2240,10 +2240,11 @@ export class PlanRoomView {
     // A focused control in the Blueprint stays in sight when this read moves it:
     // a new version can insert its build plan above the flow, pushing the
     // focused step or Expand off screen. Only one in sight before the read is
-    // brought back; a reader who already scrolled away is not yanked.
+    // brought back; a reader who already scrolled away is not yanked. In
+    // sight is inside the chapter card, which scrolls inside the window.
     const focused = document.activeElement instanceof HTMLElement && this.docBody.contains(document.activeElement) ? document.activeElement : null;
     const focusRect = focused?.getBoundingClientRect() ?? null;
-    const focusWasInView = focusRect !== null && focusRect.bottom > 0 && focusRect.top < window.innerHeight;
+    const focusWasInView = focusRect !== null && this.inSight(focusRect);
     this.docTitle.textContent = blueprintPaneTitle(blueprint?.revision ?? null, this.shownRevision);
     if (view === null) {
       this.blueprint.showEmpty();
@@ -2270,8 +2271,22 @@ export class PlanRoomView {
     }
     if (focusWasInView && focused !== null && focused.isConnected && document.activeElement === focused) {
       const rect = focused.getBoundingClientRect();
-      if (rect.top < 0 || rect.bottom > window.innerHeight) focused.scrollIntoView?.({ block: 'nearest' });
+      const sight = this.sight();
+      if (rect.top < sight.top || rect.bottom > sight.bottom) focused.scrollIntoView?.({ block: 'nearest' });
     }
+  }
+
+  /** What of the Blueprint is in sight: the chapter card's box, which
+   * scrolls, within the window; the window while the card has no box. */
+  private sight(): { readonly top: number; readonly bottom: number } {
+    const panel = this.chapters.panel.getBoundingClientRect();
+    if (panel.height === 0) return { top: 0, bottom: window.innerHeight };
+    return { top: Math.max(0, panel.top), bottom: Math.min(window.innerHeight, panel.bottom) };
+  }
+
+  private inSight(rect: DOMRect): boolean {
+    const sight = this.sight();
+    return rect.bottom > sight.top && rect.top < sight.bottom;
   }
 
   /** While GC creates the plan's repository (this page's press, or one made

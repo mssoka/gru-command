@@ -165,7 +165,9 @@ empty card. A phase-1 Blueprint (one text) is not paged.
   the focus stays with the twin of what had it (each carries a
   `data-focus` key). When a read takes that row out, the focus goes to
   the end card, or to the Waiting on you list's first control (its chip
-  once nothing is listed), never to the page.
+  once nothing is listed), never to the page. A focused control that a
+  read pushes out of the chapter card's sight (the card scrolls inside the
+  window) is scrolled back into it, if it was in sight before the read.
 - **On a phone** (below 1100 px) one pane shows at a time, by a
   **Margo | Blueprint** switch: the Blueprint, or Margo while the plan has
   none. A link from her words into the Blueprint shows it. Back on Margo,
