@@ -45,6 +45,25 @@ async function planWithBlueprint(page: Page): Promise<void> {
 }
 
 /** A card that came by itself has been seen: its buttons count. */
+/** One chapter of the Blueprint on screen (owner ruling 2026-12-19): its stop on the road. */
+async function chapter(page: Page, key: 'idea' | 'flow' | 'requirements' | 'built' | 'decisions' | 'build'): Promise<void> {
+  await page.locator(`#plan-tab-${key}`).click();
+  await expect(page.locator(`#plan-tab-${key}`)).toHaveAttribute('aria-selected', 'true');
+}
+
+/** On a phone the room shows one pane: a plan begun with no Blueprint
+ * opens on Margo, so the Blueprint is asked for by its switch. */
+async function blueprintPane(page: Page): Promise<void> {
+  await page.locator('#plan-show-doc').click();
+  await expect(page.locator('#plan-show-doc')).toHaveAttribute('aria-pressed', 'true');
+}
+
+/** Waiting on you's row for the Challenge, in the list its chip opens. */
+async function challengeRow(page: Page): Promise<void> {
+  await page.locator('#plan-waiting-count').click();
+  await page.locator('#plan-challenge-waiting').click();
+}
+
 async function cardReady(page: Page): Promise<void> {
   await expect(page.locator('.plan-challenge__card .plan-challenge__drop')).not.toHaveAttribute('aria-disabled', 'true');
 }
@@ -124,7 +143,7 @@ test('Challenge it says who reads and what it costs, its readers read with Stop 
   await expect(page.locator('.plan-challenge__card .lbl')).toHaveText('Challenge · 3 to sort');
   await expect(page.locator('#plan-challenge-waiting')).toContainText('Challenge · 3 to sort');
   await expect(page.locator('.plan-challenge__mark')).toHaveText('catches up later');
-  await page.locator('#plan-challenge-waiting').click();
+  await challengeRow(page);
   expect(await focusName(page)).toBe('F1');
   await shot(page, testInfo, '1440-light-3-card');
   // Key 1 sends it on: stamped, then the next card has the focus.
@@ -194,6 +213,7 @@ test('a Challenge that finds nothing says so plainly, by reader, and praises not
   await expect(page.locator('.plan-challenge__said--trouble, .plan-challenge__card, #plan-challenge-waiting:visible')).toHaveCount(0);
   await shot(page, testInfo, '1440-light-7-nothing');
   await page.setViewportSize({ width: 390, height: 844 });
+  await blueprintPane(page);
   await said.scrollIntoViewIfNeeded();
   await shot(page, testInfo, '390-light-3-nothing');
   await said.getByRole('button', { name: 'Put away' }).click();
@@ -216,6 +236,7 @@ test.describe('on a touch phone', () => {
     test(`the finding card fits the screen in ${theme}: every control 44px tall, nothing scrolls sideways`, async ({ page }, testInfo) => {
       await page.setViewportSize({ width: 390, height: 844 });
       await planWithBlueprint(page);
+      await blueprintPane(page);
       if (theme === 'dark') await page.locator('#theme-toggle').click();
       await control(page, '/__plan-challenge-hold');
       await page.locator('#plan-challenge-go').click();
@@ -455,12 +476,14 @@ test.describe('on a touch phone, with a finger on the Blueprint', () => {
     await page.setViewportSize({ width: 390, height: 844 });
     await control(page, '/__plan-challenge-three');
     await planWithBlueprint(page);
+    await blueprintPane(page);
     await control(page, '/__plan-challenge-many');
     await control(page, '/__plan-challenge-hold');
     await page.locator('#plan-challenge-go').click();
     await page.locator('.plan-challenge__start').click();
     await expect(page.locator('.plan-challenge__reading .plan-challenge__state')).toHaveText(['Reading', 'Reading', 'Reading']);
     // A finger rests on the words of a section in the middle of the screen.
+    await chapter(page, 'idea');
     const words = page.locator('#plan-sections .plan-doc__md p').first();
     await words.evaluate((node) => { (node as HTMLElement).dataset['mine'] = 'yes'; node.scrollIntoView({ block: 'center' }); });
     const box = (await words.boundingBox())!;
@@ -493,12 +516,13 @@ test.describe('on a small phone', () => {
     await page.setViewportSize({ width: 320, height: 568 });
     await control(page, '/__plan-challenge-three');
     await planWithBlueprint(page);
+    await blueprintPane(page);
     await control(page, '/__plan-challenge-many');
     await page.locator('#plan-challenge-go').click();
     await page.locator('.plan-challenge__start').click();
     await expect(page.locator('.plan-challenge__card .lbl')).toHaveText('Challenge · 10 to sort');
     await page.evaluate(() => { window.scrollTo(0, document.body.scrollHeight); });
-    await page.locator('#plan-challenge-waiting').click();
+    await challengeRow(page);
     expect(await headClear(page)).toBe(true);
     await expect.poll(() => phoneCheck(page)).toEqual({ short: [], sideways: false });
     await shot(page, testInfo, '320-light-1-card');
@@ -513,7 +537,7 @@ test.describe('on a small phone', () => {
     }
     await expect(page.locator('.plan-challenge__says--long')).toHaveCount(1);
     await page.evaluate(() => { window.scrollTo(0, document.body.scrollHeight); });
-    await page.locator('#plan-challenge-waiting').click();
+    await challengeRow(page);
     await settled(page);
     expect(await headClear(page)).toBe(true);
     await shot(page, testInfo, '390-light-4-long-card');

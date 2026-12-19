@@ -697,11 +697,23 @@ whose card types the client uses too.
   reader reads each once; the live bubble sits outside it, so her words
   are not read out one by one. When messages are owed and she is idle,
   **Ask her again** calls `messages/retry`. A line says the conversation
-  is about this plan only. At 1100px and wider the pane is pinned under the
-  top bar while the Blueprint scrolls: the log is its own scroll box and
-  the composer stays at its foot. Below that the page is one column, the
-  conversation first.
-- **Blueprint** — the current revision, numbered: the sections in their
+  is about this plan only. The room fits the window at 1100px and wider:
+  two panes, Margo (380 px) and the Blueprint; the page does not scroll,
+  the log and a long chapter scroll inside, and the composer stays at the
+  pane's foot. A requirement id she names that the Blueprint has ("R7")
+  is a link (`.plan-msg__place`) to it in Requirements.
+- **Blueprint** — six chapters on a road (`web/src/ui/plan-chapters.ts`;
+  [PLAN-ROOM.md](./PLAN-ROOM.md#the-blueprint-in-six-chapters)): a
+  tablist "Blueprint sections" of numbered stops (The idea, How it works,
+  Requirements, How it's built, Decisions, Build plan), one chapter's card
+  at a time (its `tabpanel`), Back / "N of 6" / Next under it, Finish and
+  an end card at the last. The header's first row holds Where this stands
+  and the **Waiting on you · N** chip with **Answer the deck**; the second
+  the version picker, What changed?, the profile chip and **Challenge
+  it**. The Blueprint host (`mountPlanBlueprint`) takes the page's slots:
+  `bar` for the version picker and What changed?, and `reveal`, which a
+  part calls with the spot a link goes to before it takes the focus, so
+  the chapter is open first. Inside the chapters, the revision, numbered: the sections in their
   fixed order with requirement ids, what Margo assumed in yellow (Keep,
   Change it, Ask Margo), the ideas for later with stars, a version picker
   (the heading names an earlier version shown, "version 1 of 3"),
@@ -733,11 +745,15 @@ whose card types the client uses too.
   no flow) comes the build plan: the order in words, each heist, and on
   the latest version what holds it back ([PLAN-ROOM.md](./PLAN-ROOM.md),
   "The build plan"; `web/src/ui/plan-build.ts`), then the other sections.
-- **Waiting on you** — the open cards in deck order (unparked as asked,
-  then parked), each with her pick or her assumption; **Answer the deck**
-  opens the question deck. Below, what was decided, and who recorded it.
-  An archived plan lists its open cards without the coral: nothing there
-  can be answered.
+- **Waiting on you** — the coral chip "Waiting on you · N" opens a list
+  under the header's first row (`#plan-wait-pop`): the open cards in deck
+  order (unparked as asked, then parked), each with her pick or her
+  assumption, **Answer the deck**, the notes to send and the Challenge's
+  findings to sort. Escape, a press outside or a row closes it. With
+  nothing waiting the chip is dashed, "Nothing waits on you", and opens
+  nothing. What was decided, and who recorded it, is the Decisions
+  chapter. An archived plan lists its open cards without the coral
+  ("N left open"): nothing there can be answered.
 
 **The question deck** (`web/src/ui/plan-deck.ts`, state in
 `web/src/lib/plan-deck.ts`, styled by `web/src/styles/plan-deck.css`) is
@@ -745,7 +761,7 @@ mounted by the page with `mountPlanDeck` into a dialog layer over the
 page: a solid backdrop, everything outside the dialog inert (the top
 bar's PLAN and BUILD tabs and theme toggle too), the focus on the card, and
 Close, Done or Escape to put it away (the focus goes back to **Answer the
-deck**, or to Waiting on you when nothing waits). What the owner typed
+deck**, or to the Waiting on you chip when nothing waits). What the owner typed
 and did not send stays for the next time that plan's deck opens, so
 Escape never drops words (a deck closed while an answer or question was
 being sent settles it first: a question sent leaves the box, a refusal
@@ -788,9 +804,12 @@ again after the reconnect waits. The real planner writes the Blueprint
 and her cards during her turn, so `plan` events arrive while she thinks;
 while the stream is up it, not a read, says what her turn is doing. A dropped stream
 reconnects after 1, 2, 5, 10, then every 15 seconds; a tab that wakes or
-comes back online reopens it at once. Below 1100px the three panes stack
-in one column; below 1024px the picker takes its own row in the top bar,
-and on a phone the deck takes the whole screen.
+comes back online reopens it at once. Below 1100px one pane shows at a
+time, by a **Margo | Blueprint** switch, with a slim coral "Waiting on
+you · N" line, the six stops as coins with "3 of 6 · Requirements" under
+them, and a big Next with Back beside it; below 1024px the picker takes
+its own row in the top bar, and on a phone the deck takes the whole
+screen.
 
 ## Tests
 
@@ -830,7 +849,11 @@ and on a phone the deck takes the whole screen.
   version cannot read), `plan-challenge-look.test.ts` (tokens only,
   coral for what a finding is about, transform-only motion and none
   under reduced motion, 44px on a phone),
-  `plan-build.test.ts` in `ui/` (the build plan's order, heists and what
+  `plan-chapters.test.ts` (the six stops: names, places, roving Tab,
+  arrows round the ends, Home and End, the grouping of blocks, the dots,
+  Back and Next with the focus on the heading, the slide, Finish and the
+  end card, links that open a chapter and flash the spot, the watch let
+  go between plans), `plan-build.test.ts` in `ui/` (the build plan's order, heists and what
   holds them, on the latest version only, drawn again when a hold
   changes), `plan-blueprint-motion.test.ts` (the
   deck's reduced-motion rule, and the panel moving in once) and
@@ -848,8 +871,12 @@ and on a phone the deck takes the whole screen.
   `plan-room` e2e project runs BUILD → PLAN, starting a plan, her reply
   streaming in, the Blueprint, a failed turn asked again, the deck (ask
   about a card, park, change, lock in her pick with the stamp, Change from
-  the end screen, the Decided list), a dark-theme watch that nothing in
-  the deck fades, and the phone layout against the mock's plan routes
+  the end screen, the answers in the Decisions chapter), a dark-theme
+  watch that nothing in the deck fades, the room fitting the window (no
+  page scroll; the log and a long chapter scroll inside, the composer,
+  road and Next on screen) at 1440x900 and 1280x560, and the phone
+  layout (the Margo | Blueprint switch, the waiting line, the coins and
+  Next on screen) against the mock's plan routes
   (`web/mock/plans.ts`). It also measures the PLAN and BUILD tabs on `/`
   and `/plan` side by side at every breakpoint's edges from 360 to
   1920px (same place, same size, right after the brand, a full row half

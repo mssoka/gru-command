@@ -318,6 +318,10 @@
   gap: 12px;
   padding: 14px 16px 16px;
   overflow-anchor: none;
+  /* What stands over the chapter (the Challenge's ask or its card) can
+     leave the chapter no room on a short screen: then the pane scrolls. */
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 .plan-doc > * { flex: none; min-width: 0; }
 /* Takes the focus back when the deck closes on nothing left. */
@@ -589,7 +593,8 @@
 .plan-chapter {
   position: relative;
   flex: 1 1 auto;
-  min-height: 0;
+  /* Enough to read a chapter and reach Next; past that the pane scrolls. */
+  min-height: min(300px, 70dvh);
   display: flex;
   flex-direction: column;
   border: var(--outline);

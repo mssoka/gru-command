@@ -69,6 +69,25 @@ export function scrollerOf(node: HTMLElement): HTMLElement {
 }
 
 /**
+ * Scrolls `node` by `delta` (down when above zero): the boxes that scroll
+ * it first, nearest first (the Blueprint pane, owner ruling 2026-12-19),
+ * then the page for what they could not.
+ */
+export function scrollNodeBy(node: HTMLElement, delta: number): void {
+  const page = (document.scrollingElement as HTMLElement | null) ?? document.documentElement;
+  let rest = delta;
+  for (let box = scrollerOf(node); Math.abs(rest) > 0.5; box = scrollerOf(box)) {
+    if (box === page) {
+      if (typeof window.scrollBy === 'function') window.scrollBy(0, rest);
+      return;
+    }
+    const before = box.scrollTop;
+    box.scrollTop = before + rest;
+    rest -= box.scrollTop - before;
+  }
+}
+
+/**
  * Puts the anchor back where it stood, by scrolling: the same node while it
  * is still in `root`, else the one drawn anew with its key. Returns how far
  * it moved that the page could not follow: below zero when it moved up by
@@ -83,7 +102,9 @@ export function keepAnchor(root: HTMLElement, anchor: Anchor | null, scroller?: 
   if (node === null) return 0;
   const moved = node.getBoundingClientRect().top - anchor.top;
   if (Math.abs(moved) < 0.5) return 0;
-  const page = scroller ?? scrollerOf(root);
+  // The box that scrolls the anchor: a chapter that scrolls inside the
+  // Blueprint pane (owner ruling 2026-12-19), else the page.
+  const page = scroller ?? scrollerOf(node as HTMLElement);
   const before = page.scrollTop;
   page.scrollTop = before + moved;
   return moved - (page.scrollTop - before);
