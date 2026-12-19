@@ -35,6 +35,13 @@
 @media (min-width: 1024px) and (max-width: 1099px) {
   .plan-bar__picker .plan-picker__select { max-width: 280px; }
 }
+/* From 720 to 879px the brand, the tabs and the buttons share one row with
+   no room to spare: the count sits on the tab's top right corner, out of
+   the row's width, so the bar keeps the row it had without counts. */
+@media (min-width: 720px) and (max-width: 879px) {
+  .room-tabs__tab:has(> .room-tabs__count) { position: relative; }
+  .room-tabs__count { position: absolute; top: -8px; right: -8px; }
+}
 @media (forced-colors: active) {
   .room-tabs__count { forced-color-adjust: none; background: Mark; color: MarkText; border-color: CanvasText; }
 }
