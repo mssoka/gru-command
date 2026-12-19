@@ -15,6 +15,7 @@ import {
   type BlueprintActions,
   type BlueprintPartHandle,
   type BlueprintReading,
+  type BlueprintSlots,
   type BlueprintView,
 } from './plan-blueprint.js';
 
@@ -61,7 +62,7 @@ interface Rig {
 
 /** The part in a mount, with actions that record what they were asked and
  * revisions 1.. read as `older` says. */
-function rig(older: Readonly<Record<number, PlanBlueprintJson>> = {}): Rig {
+function rig(older: Readonly<Record<number, PlanBlueprintJson>> = {}, slots?: BlueprintSlots): Rig {
   const host = document.createElement('div');
   const mount = document.createElement('div');
   host.append(mount);
@@ -90,7 +91,7 @@ function rig(older: Readonly<Record<number, PlanBlueprintJson>> = {}): Rig {
     }),
     openDeckAt: vi.fn(),
   };
-  const part = blueprintSections(mount);
+  const part = blueprintSections(mount, slots);
   return {
     mount,
     part,
@@ -1941,3 +1942,90 @@ describe('the Blueprint page: notes', () => {
   });
 });
 
+
+describe('the Blueprint page in chapters (owner ruling 2026-12-19, look C)', () => {
+  it('puts the version picker and What changed? in the bar the page gives, answers them there, and clears it when it goes', async () => {
+    const bar = document.createElement('span');
+    document.body.append(bar);
+    const r = rig({ 1: revision(1, { ...pantry, sections: { ...pantry.sections, what: 'The first draft.' } }) }, { bar });
+    r.part.update(r.view());
+    expect(r.mount.querySelector('#plan-bp-revision, .plan-bp__comparebtn')).toBeNull();
+    const compare = (): HTMLButtonElement => bar.querySelector<HTMLButtonElement>('.plan-bp__comparebtn')!;
+    expect(compare().textContent).toBe('What changed?');
+    // What changed? from the bar opens the comparison in the sections, the
+    // focus on its picker there; closed, the focus is back on the button.
+    compare().focus();
+    compare().click();
+    expect(r.mount.querySelector('.plan-bp__compare')).not.toBeNull();
+    expect([compare().getAttribute('aria-pressed'), document.activeElement]).toEqual(['true', r.$('[data-focus="against"]')]);
+    compare().click();
+    expect(r.mount.querySelector('.plan-bp__compare')).toBeNull();
+    expect(document.activeElement).toBe(compare());
+    const select = bar.querySelector<HTMLSelectElement>('#plan-bp-revision')!;
+    select.value = '1';
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+    await settle();
+    expect(r.actions.revision).toHaveBeenCalledWith(1);
+    expect(r.$('.plan-bp__older').textContent).toContain('You\'re reading version 1 of 2');
+    expect(r.$('[data-block="what"]').textContent).toContain('The first draft.');
+    r.part.dispose();
+    expect(bar.childElementCount).toBe(0);
+  });
+
+  it('tells the page the spot a link brings into view before it takes the focus, so its chapter is open first', () => {
+    const revealed: string[] = [];
+    let focusedFirst = false;
+    const r = rig({}, {
+      reveal: (target) => {
+        revealed.push(target.className.split(' ')[0]! + (target.dataset['id'] ?? target.dataset['key'] ?? target.dataset['assume'] ?? ''));
+        focusedFirst ||= document.activeElement === target;
+      },
+    });
+    r.part.update(r.view());
+    expect(r.part.showRequirement?.('R2')).toBe(true);
+    expect(document.activeElement).toBe(r.$('.plan-bp__req[data-id="R2"]'));
+    expect(r.part.showAssumption?.('household')).toBe(true);
+    expect(revealed).toEqual(['plan-bp__reqR2', 'plan-bp__arowhousehold']);
+    expect(focusedFirst).toBe(false);
+    // From What Margo assumed, the place in "Where it shows" leads to her
+    // words in the text, the panel left open.
+    const place = r.$<HTMLButtonElement>('#plan-bp-panel .plan-bp__where-go');
+    expect([place.textContent, r.$('#plan-bp-panel .plan-bp__where').textContent]).toEqual(['“Who it is for”', 'Where it shows, in “Who it is for”: The two people who share a kitchen, each on their own phone.']);
+    place.click();
+    expect(revealed.at(-1)).toBe('plan-bp__assumehousehold');
+    expect(document.activeElement).toBe(r.$('[data-block="who"] mark[data-assume="household"]'));
+    expect(r.mount.querySelector('#plan-bp-panel')).not.toBeNull();
+    // Opened from the words themselves, the place is only words.
+    r.$<HTMLElement>('[data-block="who"] mark[data-assume="household"]').click();
+    expect(r.mount.querySelector('#plan-bp-panel .plan-bp__where-go')).toBeNull();
+    expect(r.$('#plan-bp-panel .plan-bp__where-on').textContent).toBe('Where it shows, in “Who it is for”: ');
+  });
+
+  it('shows an answer in Decisions for the build plan\'s "See your answer", lit and focused', () => {
+    const revealed: HTMLElement[] = [];
+    const r = rig({}, { reveal: (target) => revealed.push(target) });
+    r.part.update(r.view({ questions: [answered] }));
+    expect(r.part.showDecision?.('data-storage')).toBe(true);
+    const row = r.$('[data-block="decisions"] .plan-bp__dec[data-key="data-storage"]');
+    expect([revealed, document.activeElement]).toEqual([[row], row]);
+    expect(r.part.showDecision?.('no-such-card')).toBe(false);
+  });
+
+  it('lists in Decisions how each was decided, a board with its way back to it, as the old Decided list did', () => {
+    const r = rig();
+    const board: PlanViewQuestionJson = {
+      ...answered, key: 'board-layout', seq: 2, note: null, answeredBy: 'planner',
+      card: { ...answered.card, question: 'How should the pantry look?', board: { releases: ['shared-list'] } } as PlanViewQuestionJson['card'],
+    };
+    r.part.update(r.view({ questions: [answered, board] }));
+    const rows = r.$$('[data-block="decisions"] .plan-bp__dec');
+    expect(rows.map((row) => row.querySelector('.plan-bp__dec-body')!.textContent)).toEqual([
+      'Where does the list live?A shared accountWe both shop.',
+      'How should the pantry look?A shared accountMargo recorded it from what you saidOpen board',
+    ]);
+    const open = rows[1]!.querySelector<HTMLButtonElement>('.plan-bp__dec-board')!;
+    expect(open.getAttribute('aria-label')).toBe('Open the board: How should the pantry look?');
+    open.click();
+    expect(r.actions.openDeckAt).toHaveBeenCalledWith('board-layout');
+  });
+});

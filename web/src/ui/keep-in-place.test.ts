@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
-import { afterEach, describe, expect, it } from 'vitest';
-import { anchorIn, keepAnchor, PointerPlace } from './keep-in-place.js';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { anchorIn, keepAnchor, PointerPlace, scrollNodeBy } from './keep-in-place.js';
 
 /**
  * Keeping what the owner's hand or eyes are on in place (#693): the
@@ -68,6 +68,39 @@ describe('keep in place', () => {
     expect([keepAnchor(root, anchor, top), top.scrollTop]).toEqual([-30, 0]);
     // Nothing moved, or no anchor: the page stays.
     expect([keepAnchor(root, null, top), keepAnchor(root, { node: card, key: 'gone', top: 0 }, top)]).toEqual([0, 0]);
+  });
+
+  it('brings a panel in by the box that scrolls it first, and the page for the rest', () => {
+    const pane = scroller(50, 300);
+    pane.style.overflowY = 'auto';
+    Object.defineProperty(pane, 'scrollHeight', { get: () => 1000 });
+    Object.defineProperty(pane, 'clientHeight', { get: () => 700 });
+    const panel = document.createElement('div');
+    pane.append(panel);
+    document.body.append(pane);
+    const page = vi.spyOn(window, 'scrollBy').mockImplementation(() => undefined);
+    // 200 down: the pane can go 250 further, so the page stays.
+    scrollNodeBy(panel, 200);
+    expect([pane.scrollTop, page.mock.calls]).toEqual([250, []]);
+    // 120 more: the pane goes its last 50, the page the other 70.
+    scrollNodeBy(panel, 120);
+    expect([pane.scrollTop, page.mock.calls]).toEqual([300, [[0, 70]]]);
+  });
+
+  it('scrolls the box the anchor scrolls in, a chapter inside the root, before the page', () => {
+    const root = document.createElement('div');
+    const chapter = scroller(100, 2000);
+    chapter.style.overflowY = 'auto';
+    Object.defineProperty(chapter, 'scrollHeight', { get: () => 2400 });
+    Object.defineProperty(chapter, 'clientHeight', { get: () => 400 });
+    const words = box('blueprint', [300, 420]);
+    chapter.append(words);
+    root.append(chapter);
+    document.body.append(root);
+    document.elementFromPoint = () => words;
+    const before = document.documentElement.scrollTop;
+    // A card came in above the chapter: its words went down by 120.
+    expect([keepAnchor(root, anchorIn(root, { x: 1, y: 1 })), chapter.scrollTop, document.documentElement.scrollTop]).toEqual([0, 220, before]);
   });
 
   it('remembers where the pointer or finger was, and forgets a mouse that left', () => {

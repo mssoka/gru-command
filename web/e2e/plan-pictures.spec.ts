@@ -48,7 +48,16 @@ async function withPictures(page: Page, route = '/__plan-pictures'): Promise<voi
   await control(page, route);
   await page.reload();
   await expect(page.locator('#plan-turn')).toHaveText('ready');
+  // The section pictures sit on What this is, in The idea.
+  await chapter(page, 'idea');
 }
+
+/** One chapter of the Blueprint on screen (owner ruling 2026-12-19): its stop on the road. */
+async function chapter(page: Page, key: 'idea' | 'flow' | 'requirements' | 'built' | 'decisions' | 'build'): Promise<void> {
+  await page.locator(`#plan-tab-${key}`).click();
+  await expect(page.locator(`#plan-tab-${key}`)).toHaveAttribute('aria-selected', 'true');
+}
+
 
 async function resetMock(page: Page): Promise<void> {
   await page.request.post(`${MOCK_BASE}/__reset`, { headers: { authorization: `Bearer ${MOCK_TOKEN}` } });
@@ -783,7 +792,8 @@ test.describe('on a touch phone: reactions, pins and the composer', () => {
     await expect(tray.locator('.plan-note__place')).toHaveText('the picture “Pantry Pal: the shared list”, version 1, spot 1');
     expect(await page.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth)).toBe(false);
     await page.screenshot({ path: testInfo.outputPath('phone-tray-pin.png') });
-    // Drop a picture into the composer on the phone and send it.
+    // Drop a picture into the composer on the phone and send it: Margo's pane.
+    await page.locator('#plan-show-talk').tap();
     await page.locator('#plan-compose').scrollIntoViewIfNeeded();
     await dropFile(page, 'shelf.png', 'image/png', MOCK_STILL_BASE64);
     const pending = page.locator('#plan-pending');

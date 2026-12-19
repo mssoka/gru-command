@@ -146,11 +146,12 @@ function room(options: { deckAsked?: boolean; path?: string | null; views?: Map<
 }
 
 describe('the Plan room page: the strip and the deck the address asks for', () => {
-  it('draws "Where this stands" at the top of what waits on the owner, and follows each read', async () => {
+  it('draws "Where this stands" first in the Blueprint\'s header, before what waits on the owner, and follows each read', async () => {
     const r = room();
     await r.page.start();
     const strip = r.root.querySelector<HTMLElement>('#plan-stage')!;
-    expect(strip.parentElement?.id).toBe('plan-side');
+    // The first row of the Blueprint's header (owner ruling 2026-12-19, look C).
+    expect(strip.parentElement?.classList.contains('plan-doc__row--wait')).toBe(true);
     expect(strip.parentElement?.firstElementChild).toBe(strip);
     expect(strip.getAttribute('aria-labelledby')).toBe('plan-stage-head');
     expect(r.root.querySelector('#plan-stage-head')?.textContent).toBe('Where this stands');

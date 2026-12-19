@@ -41,6 +41,9 @@ async function planWithBlueprint(page: Page): Promise<void> {
   await expect(page.locator('#plan-log .plan-msg--planner:not(#plan-live)')).toHaveCount(1);
   await expect(page.locator('#plan-turn')).toHaveText('ready');
   await expect(page.locator('#plan-doc-title')).toHaveText('Blueprint · version 1');
+  // Version 1 opens at the stop that waits on the owner (How it works);
+  // these tests begin in The idea. A phone stays on Margo until asked.
+  if (await page.locator('#plan-tab-idea').isVisible()) await chapter(page, 'idea');
 }
 
 /** Where the bar for selected words is once it has moved in, against the
@@ -71,9 +74,10 @@ async function barPlace(page: Page): Promise<{ readonly covers: readonly string[
 }
 
 /** Where the bar is on a touch screen once it has moved in: against an
- * edge (the bottom, or the top half), whether over the selected words, and
- * the controls it covers. */
-async function touchBarPlace(page: Page): Promise<{ readonly edge: boolean; readonly top: boolean; readonly overWords: boolean; readonly covers: readonly string[] }> {
+ * edge (the bottom, or the top half), placed from the top of the part's
+ * column (`placedTop`, the bar's own `--top` place) and above the words,
+ * whether over the selected words, and the controls it covers. */
+async function touchBarPlace(page: Page): Promise<{ readonly edge: boolean; readonly top: boolean; readonly placedTop: boolean; readonly aboveWords: boolean; readonly onScreen: boolean; readonly overWords: boolean; readonly covers: readonly string[] }> {
   const bar = page.locator('.plan-note-bar');
   await bar.evaluate((element) => Promise.all(element.getAnimations().map((animation) => animation.finished)));
   return bar.evaluate((element) => {
@@ -85,8 +89,29 @@ async function touchBarPlace(page: Page): Promise<{ readonly edge: boolean; read
       .filter(([, box]) => box.width > 0 && box.height > 0 && box.left < own.right && box.right > own.left && box.top < own.bottom && box.bottom > own.top)
       .map(([name]) => name);
     const top = own.bottom < window.innerHeight / 2;
-    return { edge: top || Math.round(own.bottom) >= window.innerHeight - 12, top, overWords: own.top < words.bottom && own.bottom > words.top, covers };
+    return {
+      edge: top || Math.round(own.bottom) >= window.innerHeight - 12,
+      top,
+      placedTop: element.classList.contains('plan-note-bar--top'),
+      aboveWords: own.bottom <= words.top,
+      onScreen: own.top >= 0 && own.bottom <= window.innerHeight,
+      overWords: own.top < words.bottom && own.bottom > words.top,
+      covers,
+    };
   });
+}
+
+/** One chapter of the Blueprint on screen (owner ruling 2026-12-19): its stop on the road. */
+async function chapter(page: Page, key: 'idea' | 'flow' | 'requirements' | 'built' | 'decisions' | 'build'): Promise<void> {
+  await page.locator(`#plan-tab-${key}`).click();
+  await expect(page.locator(`#plan-tab-${key}`)).toHaveAttribute('aria-selected', 'true');
+}
+
+/** On a phone the room shows one pane: a plan begun with no Blueprint
+ * opens on Margo, so the Blueprint is asked for by its switch. */
+async function blueprintPane(page: Page): Promise<void> {
+  await page.locator('#plan-show-doc').click();
+  await expect(page.locator('#plan-show-doc')).toHaveAttribute('aria-pressed', 'true');
 }
 
 /** Where `words` show in the first text of `selector`'s element: the middle of their box. */
@@ -145,11 +170,13 @@ test('notes by keyboard and by selected words go to the tray with no turn, go to
   await expect(sections.locator('[data-block="who"] .plan-note-add')).toBeFocused();
 
   // With the mouse: a word double-clicked offers a note on it in a bar above
-  // it, the words after it in sight, where nothing is in the way: Who it
-  // is for's Add a note is at the far end of its title's row.
-  await sections.locator('[data-block="who"]').scrollIntoViewIfNeeded();
-  const kitchen = await middleOf(page, '[data-block="who"] .plan-bp__md', 'kitchen');
-  await page.mouse.dblclick(kitchen.x, kitchen.y);
+  // it, the words after it in sight, where nothing is in the way: "shared"
+  // begins What this is's second paragraph, with only words above it. (On a
+  // title's first line the half-width parts of The idea leave no spot as
+  // wide as the bar clear of the title's Add a note, so it goes below.)
+  await sections.locator('[data-block="what"]').scrollIntoViewIfNeeded();
+  const shared = await middleOf(page, '[data-block="what"] .plan-bp__md p:last-child', 'shared');
+  await page.mouse.dblclick(shared.x, shared.y);
   const bar = page.locator('.plan-note-bar');
   await expect(bar).toBeVisible();
   await expect(bar.locator('.plan-note-bar__add')).toHaveText('Add a note on these words');
@@ -169,9 +196,10 @@ test('notes by keyboard and by selected words go to the tray with no turn, go to
   expect(await words).toEqual({ text: 'Doubles are fine for milk.', on: { part: 'section', key: 'what', quote: 'double', occurrence: 1, revision: 1 } });
   await expect(sections.locator('mark[data-note="N2"]')).toHaveText('double');
   await expect(tray.locator('.plan-notes__count')).toHaveText('2 notes to send');
-  // Waiting on you says so, and leads to the first of them.
+  // Waiting on you says so, in the list its chip opens, and leads to the first of them.
   const waiting = page.locator('#plan-notes-waiting');
-  await expect(waiting).toHaveText('2 notes to sendIn Your notes, under the Blueprint');
+  await expect(waiting).toHaveText('2 notes to sendIn Your notes, under each chapter');
+  await page.locator('#plan-waiting-count').click();
   await waiting.click();
   await expect(tray.locator('[data-note="N1"]')).toBeFocused();
   // Adding notes starts no turn.
@@ -205,7 +233,7 @@ test('notes by keyboard and by selected words go to the tray with no turn, go to
   await expect(page.locator('#plan-doc-title')).toHaveText('Blueprint · version 2');
   await expect(tray.locator('.plan-note .pp-chip')).toHaveText(['To send', 'Done']);
   await expect(tray.locator('.plan-notes__count')).toHaveText('1 note to send');
-  await expect(waiting).toHaveText('1 note to sendIn Your notes, under the Blueprint');
+  await expect(waiting).toHaveText('1 note to sendIn Your notes, under each chapter');
 });
 
 test('a note being written waits as a draft for another, follows Margo\'s new version, and every write in the tray leaves the focus on the note or the tray\'s title', async ({ page }, testInfo) => {
@@ -245,6 +273,7 @@ test('a note being written waits as a draft for another, follows Margo\'s new ve
   // The build plan's form, under its title in the waves, names its heist,
   // and the focus starts on Which one?.
   const waves = page.locator('#plan-build');
+  await chapter(page, 'build');
   await waves.locator('[data-focus="addnote:build"]').focus();
   await page.keyboard.press('Enter');
   const pick = waves.locator('.plan-note-form select');
@@ -252,10 +281,12 @@ test('a note being written waits as a draft for another, follows Margo\'s new ve
   await expect(pick).toHaveValue('');
   // One form at a time on the page: a section's leaves this one as a draft.
   await waves.locator('.plan-note-form textarea').fill('The order looks right.');
+  await chapter(page, 'idea');
   await sections.locator('[data-block="what"] .plan-note-add').click();
   await expect(waves.locator('.plan-note-form')).toHaveCount(0);
   await expect(waves.locator('[data-focus="addnote:build"]')).toHaveText('Finish your note');
   await sections.locator('.plan-note-form__cancel').click();
+  await chapter(page, 'build');
   await waves.locator('[data-focus="addnote:build"]').click();
   await expect(waves.locator('.plan-note-form textarea')).toHaveValue('The order looks right.');
   await expect(sections.locator('.plan-note-form')).toHaveCount(0);
@@ -263,6 +294,7 @@ test('a note being written waits as a draft for another, follows Margo\'s new ve
   await expect(waves.locator('[data-focus="addnote:build"]')).toBeFocused();
 
   // Three notes, then each write by keyboard.
+  await chapter(page, 'idea');
   for (const key of ['what', 'scope']) {
     await sections.locator(`[data-block="${key}"] .plan-note-add`).click();
     await page.keyboard.type(`About ${key}.`);
@@ -300,6 +332,7 @@ test('the bar says why where words take no note, and a note over the limit is sh
   const sections = page.locator('#plan-sections');
   const bar = page.locator('.plan-note-bar');
   // Words in What Margo assumed: through its Add a note.
+  await chapter(page, 'decisions');
   await sections.locator('[data-block="assumed"]').scrollIntoViewIfNeeded();
   await sections.locator('[data-block="assumed"] ul').evaluate((list) => {
     const walker = document.createTreeWalker(list, NodeFilter.SHOW_TEXT);
@@ -315,6 +348,7 @@ test('the bar says why where words take no note, and a note over the limit is sh
   await expect(bar.locator('.plan-note-bar__add')).toBeHidden();
   await shot(page, testInfo, 'bar-says-why');
   // A paste over the limit.
+  await chapter(page, 'idea');
   await sections.locator('[data-block="what"] .plan-note-add').click();
   const input = sections.locator('.plan-note-form textarea');
   await input.fill('x'.repeat(1116));
@@ -329,6 +363,8 @@ test.describe('on a touch phone', () => {
   test('words selected in a requirement offer Add a note at an edge of the screen, over neither the words nor a control; nothing scrolls sideways and every note control is 44px tall', async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 });
     await planWithBlueprint(page);
+    await blueprintPane(page);
+    await chapter(page, 'requirements');
     const sections = page.locator('#plan-sections');
     // The system's own menu shows by the words; the page selects them as a long press would.
     await sections.locator('.plan-bp__req[data-id="R3"] .plan-bp__rtext').evaluate((element) => {
@@ -342,9 +378,11 @@ test.describe('on a touch phone', () => {
     });
     const bar = page.locator('.plan-note-bar');
     await expect(bar).toBeVisible();
-    // Once it has moved in: at the bottom or the top of the screen, over
-    // neither the words nor a control.
-    await expect.poll(() => touchBarPlace(page)).toMatchObject({ edge: true, overWords: false, covers: [] });
+    // Once it has moved in: on the screen, over neither the words nor a
+    // control. (In the chapters the phone's Back and Next hold the bottom
+    // edge and the header, switch and road the top half, so the first spot
+    // clear of all of them is under the road, away from the words.)
+    await expect.poll(() => touchBarPlace(page)).toMatchObject({ onScreen: true, overWords: false, covers: [] });
     await bar.locator('.plan-note-bar__add').tap();
     const form = sections.locator('.plan-bp__req[data-id="R3"] .plan-note-form');
     await expect(form.locator('.plan-note-form__on')).toHaveText('On Requirement R3: one scan');
@@ -354,20 +392,36 @@ test.describe('on a touch phone', () => {
     await form.locator('textarea').fill('Scanning first, typing only as a fallback.');
     await form.locator('.plan-note-form__add').tap();
     await expect(sections.locator('mark[data-note="N1"]')).toHaveText('one scan');
+    await chapter(page, 'decisions');
     await sections.locator('[data-block="parked"] .plan-note-add').tap();
     await expect(sections.locator('[data-block="parked"] .plan-note-form select')).toBeVisible();
     // Measured once the form has moved in: mid-move, a box can read 43.99997px.
     await sections.locator('.plan-note-form').evaluate((form) => Promise.all(form.getAnimations({ subtree: true }).map((animation) => animation.finished)));
     const overflow = await page.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth);
     expect(overflow).toBe(false);
-    for (const selector of ['.plan-note-add', '.plan-note-form__pick', '.plan-note-form__add', '.plan-note-form__cancel', '.plan-notes__sendbtn', '.plan-note__btn', '.plan-note__words']) {
-      const heights = await sections.locator(selector).evaluateAll((nodes) => nodes.map((node) => node.getBoundingClientRect().height));
+    // Every chapter's note controls, each measured on its own chapter (a
+    // control on a chapter not shown has no box), once the card has stopped.
+    const selectors = ['.plan-note-add', '.plan-note-form__pick', '.plan-note-form__add', '.plan-note-form__cancel', '.plan-notes__sendbtn', '.plan-note__btn', '.plan-note__words'];
+    const measured = new Map<string, number[]>(selectors.map((selector) => [selector, []]));
+    for (const key of ['idea', 'flow', 'requirements', 'built', 'decisions', 'build'] as const) {
+      await chapter(page, key);
+      await page.evaluate(() => Promise.all(document.getAnimations()
+        .filter((animation) => animation.effect?.getComputedTiming().endTime !== Infinity)
+        .map((animation) => animation.finished.catch(() => undefined))));
+      for (const selector of selectors) {
+        const shown = await sections.locator(selector).evaluateAll((nodes) => nodes.filter((node) => node.getClientRects().length > 0).map((node) => node.getBoundingClientRect().height));
+        measured.get(selector)!.push(...shown);
+      }
+    }
+    for (const [selector, heights] of measured) {
       expect(heights.length, selector).toBeGreaterThan(0);
       expect(heights.filter((height) => height < 44), selector).toEqual([]);
     }
-    // Where Waiting on you stands on a phone, the note waits too, and leads to the tray.
+    // Where Waiting on you stands on a phone (its line's chip opens the
+    // list), the note waits too, and leads to the tray.
     const waiting = page.locator('#plan-notes-waiting');
-    await expect(waiting).toHaveText('1 note to sendIn Your notes, under the Blueprint');
+    await expect(waiting).toHaveText('1 note to sendIn Your notes, under each chapter');
+    await page.locator('#plan-waiting-count').tap();
     expect((await waiting.boundingBox())!.height).toBeGreaterThanOrEqual(44);
     await waiting.tap();
     await expect(sections.locator('.plan-notes [data-note="N1"]')).toBeFocused();
@@ -376,6 +430,8 @@ test.describe('on a touch phone', () => {
   test('the bar goes to the top of the part\'s column when the words, or a note\'s buttons, are under the bottom of the screen', async ({ page }, testInfo) => {
     await page.setViewportSize({ width: 390, height: 844 });
     await planWithBlueprint(page);
+    await blueprintPane(page);
+    await chapter(page, 'requirements');
     const sections = page.locator('#plan-sections');
     const select = (selector: string, words: string, block: 'center' | 'end'): Promise<void> => sections.locator(selector).evaluate((element, [wanted, where]) => {
       element.scrollIntoView({ block: where as ScrollLogicalPosition });
@@ -388,26 +444,30 @@ test.describe('on a touch phone', () => {
       document.getSelection()!.addRange(range);
     }, [words, block]);
     await select('.plan-bp__req[data-id="R3"] .plan-bp__rtext', 'one scan', 'center');
-    await expect.poll(() => touchBarPlace(page)).toMatchObject({ edge: true, overWords: false, covers: [] });
-    // At the bottom of the screen: the bar would be over them, so it is at the top.
+    await expect.poll(() => touchBarPlace(page)).toMatchObject({ onScreen: true, overWords: false, covers: [] });
+    // At the bottom of the chapter, over Back and Next: the bottom of the
+    // screen is taken, so the bar is placed from the top of the part's
+    // column, above the words.
     await select('.plan-bp__req[data-id="R3"] .plan-bp__rtext', 'typed letters', 'end');
-    await expect.poll(() => touchBarPlace(page)).toEqual({ edge: true, top: true, overWords: false, covers: [] });
+    await expect.poll(() => touchBarPlace(page)).toMatchObject({ placedTop: true, aboveWords: true, onScreen: true, overWords: false, covers: [] });
     await shot(page, testInfo, 'touch-bar-at-the-top');
   });
 
   test('the bar never covers the selected words, on a phone, with the keyboard open or on a small phone, on the first, middle or last line: with no room it does not show', async ({ page }, testInfo) => {
     await page.setViewportSize({ width: 390, height: 844 });
     await planWithBlueprint(page);
+    await blueprintPane(page);
     const parts = [
-      ['R3', '.plan-bp__req[data-id="R3"] .plan-bp__rtext', 'one scan'],
-      ['who', '[data-block="who"] .plan-bp__md p', 'kitchen'],
-      ['what', '[data-block="what"] .plan-bp__md p:last-child', 'double'],
+      ['R3', '.plan-bp__req[data-id="R3"] .plan-bp__rtext', 'one scan', 'requirements'],
+      ['who', '[data-block="who"] .plan-bp__md p', 'kitchen', 'idea'],
+      ['what', '[data-block="what"] .plan-bp__md p:last-child', 'double', 'idea'],
     ] as const;
     const seen: string[] = [];
     // 390x450 is the phone with its keyboard open, as a browser that resizes shows it.
     for (const [width, height] of [[390, 844], [390, 450], [320, 568]] as const) {
       await page.setViewportSize({ width, height });
-      for (const [name, selector, words] of parts) {
+      for (const [name, selector, words, key] of parts) {
+        await chapter(page, key);
         for (const line of ['first', 'middle', 'last'] as const) {
           await page.evaluate(() => document.getSelection()!.removeAllRanges());
           await page.locator('#plan-sections').locator(selector).first().evaluate((element, [wanted, where]) => {

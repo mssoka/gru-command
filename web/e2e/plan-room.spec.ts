@@ -118,7 +118,7 @@ test('BUILD → PLAN: start a plan, her reply streams in, the Blueprint renders,
   await expect(page.locator('#plan-doc-body li').first()).toHaveText('R1 Both people see the same list on their own phone.');
   await expect(page.locator('#plan-waiting .plan-q')).toHaveCount(2);
   await expect(page.locator('#plan-waiting .plan-q').first()).toContainText("Margo's pick: A shared account");
-  await expect(page.locator('#plan-waiting-count')).toHaveText('2 for you');
+  await expect(page.locator('#plan-waiting-count')).toHaveText('Waiting on you · 2');
   await expect(page.locator('#plan-picker option:checked')).toHaveText('Pantry Pal · 2 for you');
 
   // The plan's own address reloads to the same plan, conversation and all.
@@ -176,38 +176,69 @@ test('a turn that fails says so and leaves the message owed; asking again gets h
   await expect(page.locator('#plan-doc-title')).toHaveText('Blueprint · version 1');
 });
 
-test('on a phone the room is one column with no sideways scroll, and the PLAN and BUILD tabs take a row of their own under the brand', async ({ page }) => {
+test('on a phone the room shows Margo or the Blueprint by a switch, with no sideways scroll, and the PLAN and BUILD tabs take a row of their own under the brand', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await pair(page);
   await page.goto('/plan');
   await startPlan(page, 'A plan with a rather long name for a small screen');
+  // With no Blueprint yet, she is what is on screen.
+  const show = page.getByRole('group', { name: 'Show' });
+  await expect(show.getByRole('button', { name: 'Margo' })).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.locator('#plan-talk')).toBeVisible();
+  await expect(page.locator('#plan-doc')).toBeHidden();
   await page.locator('#plan-input').fill('Short idea.');
   await page.locator('#plan-send').click();
   await expect(page.locator('#plan-doc-title')).toHaveText('Blueprint · version 1');
-  const geometry = await page.evaluate(() => {
+  await expect(page.locator('#plan-log .plan-msg--planner:not(#plan-live)')).toHaveCount(1);
+  const geometry = () => page.evaluate(() => {
     const box = (selector: string) => document.querySelector(selector)!.getBoundingClientRect();
     return {
       overflow: document.documentElement.scrollWidth > document.documentElement.clientWidth,
-      talk: box('#plan-talk'),
-      doc: box('#plan-doc'),
-      side: box('#plan-side'),
+      pageScrolls: document.documentElement.scrollHeight > window.innerHeight + 1,
+      viewport: window.innerHeight,
       brand: box('.command-bar__brand'),
       rooms: box('#command-bar > .room-tabs'),
       picker: box('#plan-picker-mount'),
+      bar: box('#command-bar'),
+      show: box('#plan-switch'),
       send: box('#plan-send'),
     };
   });
-  expect(geometry.overflow).toBe(false);
-  // One column: the conversation, then the Blueprint, then what waits.
-  expect(geometry.doc.top).toBeGreaterThanOrEqual(geometry.talk.bottom - 1);
-  expect(geometry.side.top).toBeGreaterThanOrEqual(geometry.doc.bottom - 1);
-  expect(Math.abs(geometry.doc.left - geometry.talk.left)).toBeLessThanOrEqual(1);
-  expect(geometry.send.right).toBeLessThanOrEqual(390);
+  const talk = await geometry();
+  expect(talk.overflow).toBe(false);
+  expect(talk.pageScrolls).toBe(false);
+  // The switch under the bar, the composer on screen.
+  expect(talk.show.top).toBeGreaterThanOrEqual(talk.bar.bottom);
+  expect(talk.send.right).toBeLessThanOrEqual(390);
+  expect(talk.send.bottom).toBeLessThanOrEqual(talk.viewport);
   // The tabs under the brand, the picker under the tabs.
-  expect(geometry.rooms.top).toBeGreaterThanOrEqual(geometry.brand.bottom);
-  expect(geometry.picker.top).toBeGreaterThanOrEqual(geometry.rooms.bottom);
-  // The conversation leaves room for the bar as drawn, three rows here: the
-  // page measures it (#693), as BUILD does, rather than guess 72px.
+  expect(talk.rooms.top).toBeGreaterThanOrEqual(talk.brand.bottom);
+  expect(talk.picker.top).toBeGreaterThanOrEqual(talk.rooms.bottom);
+
+  // The Blueprint: a slim coral "Waiting on you · 2" line with Answer the
+  // deck, six coins with where the reader is under them, and one big Next.
+  await show.getByRole('button', { name: 'Blueprint' }).click();
+  await expect(page.locator('#plan-talk')).toBeHidden();
+  await expect(page.locator('#plan-doc')).toBeVisible();
+  await expect(page.locator('#plan-waiting-count')).toHaveText('Waiting on you · 2');
+  await expect(page.locator('#plan-deck-open')).toBeInViewport();
+  await expect(page.locator('#plan-stage')).toBeHidden();
+  // Version 1 opens at the stop that waits on the owner (owner ruling
+  // 2026-12-19: a tab with a dot first); Back leads to The idea.
+  await expect(page.locator('.plan-road__where')).toHaveText('2 of 6 · How it works');
+  await page.locator('#plan-chapter-back').click();
+  await expect(page.locator('.plan-road__where')).toHaveText('1 of 6 · The idea');
+  await expect(page.locator('.plan-road__name').first()).toBeHidden();
+  await expect(page.locator('#plan-chapter-next')).toHaveText('Next: How it works ›');
+  await expect(page.locator('#plan-chapter-next')).toBeInViewport({ ratio: 1 });
+  await page.locator('#plan-chapter-next').click();
+  await expect(page.locator('.plan-road__where')).toHaveText('2 of 6 · How it works');
+  await expect(page.locator('#plan-chapter-back')).toBeInViewport({ ratio: 1 });
+  const doc = await geometry();
+  expect(doc.overflow).toBe(false);
+  expect(doc.pageScrolls).toBe(false);
+  // The room leaves room for the bar as drawn, three rows here: the page
+  // measures it (#693), as BUILD does, rather than guess 72px.
   const chrome = () => page.evaluate(() => ({
     measured: getComputedStyle(document.documentElement).getPropertyValue('--chrome-h').trim(),
     drawn: `${document.getElementById('command-bar')!.offsetHeight}px`,
@@ -216,80 +247,92 @@ test('on a phone the room is one column with no sideways scroll, and the PLAN an
   expect(parseFloat((await chrome()).measured)).toBeGreaterThan(72);
 });
 
-/** What is on screen for the chat and its composer, and how tall the page and
- * the Blueprint are, at the current scroll position. */
-async function talkGeometry(page: Page): Promise<{
-  readonly scrollY: number;
+/** Every finite animation and transition on the page has finished: the
+ * chapter's slide, and a button's hover lift easing back once the pointer
+ * leaves it (Send, after the test pressed it, moved 1px while read). */
+async function settled(page: Page): Promise<void> {
+  await page.evaluate(() => Promise.all(document.getAnimations()
+    .filter((animation) => Number.isFinite(Number(animation.effect?.getComputedTiming().endTime)))
+    .map((animation) => animation.finished.catch(() => undefined))));
+}
+
+/** Where the conversation, its composer, the road, the chapter and Next are,
+ * and whether the page or each pane scrolls, once nothing moves. */
+async function roomGeometry(page: Page): Promise<{
+  readonly pageScrolls: boolean;
   readonly viewport: number;
-  readonly docHeight: number;
   readonly barBottom: number;
   readonly chat: { readonly top: number; readonly bottom: number };
   readonly send: { readonly top: number; readonly bottom: number };
-  readonly message: { readonly top: number; readonly bottom: number };
-  readonly log: { readonly overflowY: string; readonly scrolls: boolean };
+  readonly road: { readonly top: number; readonly bottom: number };
+  readonly next: { readonly top: number; readonly bottom: number };
+  readonly log: { readonly overflowY: string; readonly scrolls: boolean; readonly height: number };
+  readonly chapter: { readonly overflowY: string; readonly scrolls: boolean; readonly height: number };
 }> {
+  await settled(page);
   return page.evaluate(() => {
     const box = (selector: string) => {
       const rect = document.querySelector(selector)!.getBoundingClientRect();
       return { top: rect.top, bottom: rect.bottom };
     };
-    const log = document.querySelector<HTMLElement>('.plan-talk__log')!;
+    const scroller = (selector: string) => {
+      const node = document.querySelector<HTMLElement>(selector)!;
+      return { overflowY: getComputedStyle(node).overflowY, scrolls: node.scrollHeight > node.clientHeight, height: node.clientHeight };
+    };
     return {
-      scrollY: window.scrollY,
+      pageScrolls: document.documentElement.scrollHeight > window.innerHeight + 1,
       viewport: window.innerHeight,
-      docHeight: document.querySelector('#plan-doc')!.getBoundingClientRect().height,
       barBottom: document.getElementById('command-bar')!.getBoundingClientRect().bottom,
       chat: box('#plan-talk'),
       send: box('#plan-send'),
-      message: box('#plan-log .plan-msg--planner:not(#plan-live)'),
-      log: { overflowY: getComputedStyle(log).overflowY, scrolls: log.scrollHeight > log.clientHeight },
+      road: box('#plan-tabs'),
+      next: box('#plan-chapter-next'),
+      log: scroller('.plan-talk__log'),
+      chapter: scroller('#plan-chapter-panel'),
     };
   });
 }
 
-test('desktop: the conversation stays pinned while a long Blueprint scrolls, its log scrolls inside it, and the composer is always in reach (#693)', async ({ page }) => {
+test('desktop: the page stays put; the conversation and a long chapter each scroll inside themselves, with the composer, the road and Next always on screen (owner ruling 2026-12-19)', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 760 });
   await pair(page);
   await page.goto('/plan');
   await startPlan(page, 'Pantry Pal');
-  // The first Blueprint quotes what was told: make it far taller than the screen.
+  // The first Blueprint quotes what was told: make The idea far taller than the screen.
   await page.locator('#plan-input').fill(`A household app that knows what is in the pantry. ${'We keep buying doubles. '.repeat(120)}`);
   await page.locator('#plan-send').click();
   await expect(page.locator('#plan-doc-title')).toHaveText('Blueprint · version 1');
   await expect(page.locator('#plan-log .plan-msg--planner:not(#plan-live)')).toHaveCount(1);
+  // It opens at the stop that waits on the owner; The idea is the long one.
+  await expect(page.locator('#plan-tab-flow')).toHaveAttribute('aria-selected', 'true');
+  await page.locator('#plan-tab-idea').click();
+  await expect(page.locator('#plan-tab-idea')).toHaveAttribute('aria-selected', 'true');
 
-  const top = await talkGeometry(page);
-  expect(top.docHeight).toBeGreaterThan(top.viewport);
-  // At the top the whole conversation, its latest message and the composer are on screen.
-  expect(top.chat.top).toBeGreaterThanOrEqual(top.barBottom);
-  expect(top.chat.bottom).toBeLessThanOrEqual(top.viewport);
-  expect(top.send.top).toBeGreaterThanOrEqual(top.barBottom);
-  expect(top.send.bottom).toBeLessThanOrEqual(top.viewport);
-  expect(top.message.bottom).toBeLessThanOrEqual(top.viewport);
-  // The long conversation scrolls in its own box, never by moving the page.
-  expect(top.log).toEqual({ overflowY: 'auto', scrolls: true });
+  const top = await roomGeometry(page);
+  expect(top.pageScrolls).toBe(false);
+  // The whole conversation and its composer, the road and Next are on screen.
+  for (const name of ['chat', 'send', 'road', 'next'] as const) {
+    expect(top[name].top, `${name} under the bar`).toBeGreaterThanOrEqual(top.barBottom);
+    expect(top[name].bottom, `${name} on screen`).toBeLessThanOrEqual(top.viewport);
+  }
+  // The long conversation and the long chapter scroll in their own boxes.
+  expect([top.log.overflowY, top.log.scrolls]).toEqual(['auto', true]);
+  expect([top.chapter.overflowY, top.chapter.scrolls]).toEqual(['auto', true]);
 
-  // Down in the Blueprint the chat stays at the bar's foot, the same height, with the composer and her reply.
-  await page.evaluate(() => window.scrollTo(0, Math.round((document.documentElement.scrollHeight - window.innerHeight) / 2)));
-  const middle = await talkGeometry(page);
-  expect(middle.scrollY).toBeGreaterThan(100);
-  // Pinned: the pane's top is where it began, no longer scrolling away.
-  expect(middle.chat.top).toBeGreaterThanOrEqual(middle.barBottom);
-  expect(Math.abs(middle.chat.top - top.chat.top)).toBeLessThanOrEqual(1);
-  expect(middle.send.bottom).toBeLessThanOrEqual(middle.viewport);
-  expect(middle.message.top).toBeGreaterThanOrEqual(middle.barBottom);
-  expect(middle.message.bottom).toBeLessThanOrEqual(middle.viewport);
-
-  // At the very bottom it still clears the bar and the screen's edge.
-  await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
-  const bottom = await talkGeometry(page);
-  expect(bottom.scrollY).toBeGreaterThan(middle.scrollY);
-  expect(bottom.chat.top).toBeGreaterThanOrEqual(bottom.barBottom);
-  expect(bottom.chat.bottom).toBeLessThanOrEqual(bottom.viewport);
-  expect(bottom.send.bottom).toBeLessThanOrEqual(bottom.viewport);
+  // Read to the end of the chapter: nothing else moves.
+  await page.locator('#plan-chapter-panel').evaluate((panel) => { panel.scrollTop = panel.scrollHeight; });
+  const bottom = await roomGeometry(page);
+  expect(bottom.pageScrolls).toBe(false);
+  for (const name of ['chat', 'send', 'road', 'next'] as const) {
+    expect(Math.abs(bottom[name].top - top[name].top), `${name} moved from ${top[name].top} to ${bottom[name].top}`).toBeLessThanOrEqual(1);
+  }
+  // Next opens How it works at its top.
+  await page.locator('#plan-chapter-next').click();
+  await expect(page.locator('#plan-tab-flow')).toHaveAttribute('aria-selected', 'true');
+  expect(await page.locator('#plan-chapter-panel').evaluate((panel) => panel.scrollTop)).toBe(0);
 });
 
-test('desktop short window: the conversation is not pinned, its log keeps a usable height, and the composer is reachable (#693)', async ({ page }) => {
+test('desktop short window: the page still stays put, each pane keeps a usable height, and the composer and Next are on screen (owner ruling 2026-12-19)', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 560 });
   await pair(page);
   await page.goto('/plan');
@@ -299,38 +342,12 @@ test('desktop short window: the conversation is not pinned, its log keeps a usab
   await expect(page.locator('#plan-doc-title')).toHaveText('Blueprint · version 1');
   await expect(page.locator('#plan-log .plan-msg--planner:not(#plan-live)')).toHaveCount(1);
 
-  const short = await page.evaluate(() => {
-    const log = document.querySelector<HTMLElement>('.plan-talk__log')!;
-    const chat = document.querySelector<HTMLElement>('#plan-talk')!;
-    const send = document.getElementById('plan-send')!.getBoundingClientRect();
-    const box = chat.getBoundingClientRect();
-    return {
-      position: getComputedStyle(chat).position,
-      logHeight: log.clientHeight,
-      chatHeight: box.height,
-      send: { top: send.top, bottom: send.bottom },
-      viewport: window.innerHeight,
-    };
-  });
-  // Below the pin's height floor the pane stays in its column, compact.
-  expect(short.position).toBe('static');
-  expect(short.logHeight).toBeGreaterThanOrEqual(160);
-  expect(short.chatHeight).toBeLessThan(short.viewport);
-  // The composer is on screen at the top, without scrolling to the page's end.
-  expect(short.send.top).toBeGreaterThan(0);
-  expect(short.send.bottom).toBeLessThanOrEqual(short.viewport);
-  await expect(page.locator('#plan-send')).toBeInViewport();
-
-  // At the pin's height floor the pane pins, with the log still above its floor.
-  await page.setViewportSize({ width: 1280, height: 600 });
-  await page.evaluate(() => window.scrollTo(0, 0));
-  const floor = await page.evaluate(() => {
-    const log = document.querySelector<HTMLElement>('.plan-talk__log')!;
-    const chat = document.querySelector<HTMLElement>('#plan-talk')!;
-    return { position: getComputedStyle(chat).position, logHeight: log.clientHeight };
-  });
-  expect(floor.position).toBe('sticky');
-  expect(floor.logHeight).toBeGreaterThanOrEqual(160);
+  const short = await roomGeometry(page);
+  expect(short.pageScrolls).toBe(false);
+  expect(short.log.height).toBeGreaterThanOrEqual(160);
+  expect(short.chapter.height).toBeGreaterThanOrEqual(120);
+  await expect(page.locator('#plan-send')).toBeInViewport({ ratio: 1 });
+  await expect(page.locator('#plan-chapter-next')).toBeInViewport({ ratio: 1 });
 });
 
 test('Margo chat matches Gru\'s: bubbles, time marks, composer rules, chips above, and it fits in Arial on desktop and phone (#693)', async ({ page }) => {
@@ -750,12 +767,13 @@ test('the question deck: ask about a card, park it, change one, lock in her pick
   await layer.getByRole('button', { name: 'Lock it in' }).click();
   await expect(end.locator('.plan-deck__sum-row').first()).toContainText('Sign in with a link sent by email · kept');
 
-  // Done: the deck goes, and the Decided list holds both answers.
+  // Done: the deck goes, and the Decisions chapter holds both answers.
   await end.getByRole('button', { name: 'Done' }).click();
   await expect(layer).toBeHidden();
-  await expect(page.locator('#plan-waiting-count')).toHaveText('nothing');
+  await expect(page.locator('#plan-waiting-count')).toHaveText('Nothing waits on you');
   await expect(page.locator('#plan-deck-open')).toBeHidden();
-  await expect(page.locator('#plan-decided .plan-q')).toHaveText([
+  await page.locator('#plan-tab-decisions').click();
+  await expect(page.locator('#plan-sections [data-block="decisions"] .plan-bp__dec-body')).toHaveText([
     /Where does the list live\?A shared account/u,
     /How do you two sign in\?Sign in with a link sent by email · kept/u,
   ]);

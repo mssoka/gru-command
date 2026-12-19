@@ -880,6 +880,12 @@ class WavesView implements BlueprintPartHandle {
         const answer = button('plan-flow__btn plan-flow__btn--2 plan-flow__btn--sm', hold.board === true ? 'Open board' : 'Answer it', `answer:${hold.key}`);
         answer.addEventListener('click', () => this.view?.actions.openDeckAt(hold.key));
         item.append(answer);
+      } else if (hold.reason === 'newer' && card?.status === 'answered' && this.view?.showDecision !== undefined) {
+        // The answer it waits to be drawn from, in Decisions (owner ruling 2026-12-19).
+        const show = this.view.showDecision;
+        const see = button('plan-flow__btn plan-flow__btn--2 plan-flow__btn--sm', 'See your answer', `answered:${hold.key}`);
+        see.addEventListener('click', () => { show(hold.key); });
+        item.append(see);
       }
       list.append(item);
     }
@@ -1083,8 +1089,11 @@ class WavesView implements BlueprintPartHandle {
     this.svg = svg;
     this.resize?.disconnect();
     if (typeof ResizeObserver === 'function') {
+      // The frame too: once the columns are at their narrowest, a narrower
+      // pane shrinks the frame alone, and the hint must still come.
       this.resize = new ResizeObserver(() => this.placeLines());
       this.resize.observe(grid);
+      this.resize.observe(frame);
     }
     return wrap;
   }
