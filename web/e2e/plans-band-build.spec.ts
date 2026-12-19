@@ -290,9 +290,37 @@ test('Archive on the plan page: its confirm says what archiving does now, the al
   await room.reload();
   await expect(room.locator('#plan-turn')).toHaveText('archived');
   await expect(room.locator('#plan-archive')).toBeHidden();
-  // Off PLANS on the board.
+  // Off PLANS on the board: the last open plan gone, PLANS folds into the
+  // Empty row on the next push, like an empty section, and the band after
+  // FOR YOU is not drawn.
   await control(request, '/__pulse');
   await expect(page.locator('#board-plans .board-plan')).toHaveCount(0);
+  await expect(page.locator('#board-plans')).toBeHidden();
+  const folded = page.locator('#board-jobs .board-folded .board-folded__pill').first();
+  await expect(folded).toHaveAttribute('id', 'board-plans-folded');
+  await expect(folded.locator('.board-folded__label')).toHaveText('PLANS');
+  await expect(folded.locator('.board-folded__count')).toHaveText('0');
+  await expect(folded.locator('.board-folded__reason')).toHaveText('no open plans · All plans');
+  await expect(folded).toHaveAccessibleName('PLANS 0, no open plans · All plans');
+  // The band's accent, in the jobs pills' frame.
+  const accent = await page.evaluate(() => getComputedStyle(document.querySelector('.board-band--plans')!).getPropertyValue('--band-accent').trim());
+  expect(accent.length).toBeGreaterThan(0);
+  const inFlightPill = page.locator('#board-section-in-flight.board-folded__pill');
+  if ((await inFlightPill.count()) > 0) {
+    await expect(folded).toHaveCSS('border-top-width', await inFlightPill.evaluate((node) => getComputedStyle(node).borderTopWidth));
+    await expect(folded).toHaveCSS('font-size', await inFlightPill.evaluate((node) => getComputedStyle(node).fontSize));
+  }
+  // The Plans shortcut lands on the pill, and the pill opens All plans.
+  const shortcut = page.locator('#board-nav .board-nav__link[data-nav="plans"]');
+  await expect(shortcut).toHaveAttribute('href', '#board-plans-folded');
+  await expect(shortcut.locator('.board-nav__count')).toHaveText('0');
+  await shortcut.click();
+  await expect(folded).toBeInViewport();
+  await folded.click();
+  // All plans: the Plan room, which opens on the newest plan, as the
+  // band's All plans does.
+  await expect(page).toHaveURL(/\/plan(\/plan-[0-9a-f]{12})?$/u);
+  await expect(page.locator('#plan-room')).toBeVisible();
 });
 
 test('Archive on a phone in the dark theme: the all-merged line and the button fit, the confirm stays on screen, and the plan is archived', async ({ page, context, request }) => {
@@ -344,4 +372,30 @@ test('Archive on a phone in the dark theme: the all-merged line and the button f
   await expect(room.locator('#plan-archive')).toBeHidden();
   await control(request, '/__pulse');
   await expect(page.locator('#board-plans .board-plan')).toHaveCount(0);
+  // On the phone's BUILD, in the dark: PLANS folds into the Empty row,
+  // whole, a target of 24px or more, its words at 4.5:1 or more.
+  await page.locator('html').evaluate(() => localStorage.setItem('gru-theme', 'dark'));
+  await page.reload();
+  await expect(page.locator('html')).toHaveClass(/\bdark\b/u);
+  const folded = page.locator('#board-plans-folded');
+  await expect(folded).toBeVisible();
+  await expect(page.locator('#board-plans')).toBeHidden();
+  await folded.scrollIntoViewIfNeeded();
+  const pillBox = (await folded.boundingBox())!;
+  expect(pillBox.x >= 0 && pillBox.x + pillBox.width <= 390).toBe(true);
+  expect(pillBox.height).toBeGreaterThanOrEqual(24);
+  const ratio = await folded.evaluate((node) => {
+    const rgb = (value: string): number[] => (value.match(/[\d.]+/gu) ?? []).slice(0, 3).map(Number);
+    const lum = (value: string): number => {
+      const [r, g, b] = rgb(value).map((channel) => {
+        const c = channel / 255;
+        return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+      });
+      return 0.2126 * r! + 0.7152 * g! + 0.0722 * b!;
+    };
+    const label = node.querySelector('.board-folded__label')!;
+    const [a, b] = [lum(getComputedStyle(label).color), lum(getComputedStyle(node).backgroundColor)].sort((x, y) => y - x);
+    return (a! + 0.05) / (b! + 0.05);
+  });
+  expect(ratio).toBeGreaterThanOrEqual(4.5);
 });

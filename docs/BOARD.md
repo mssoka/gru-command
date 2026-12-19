@@ -263,7 +263,13 @@ and — as the last-attached handler — terminates unclaimed upgrade paths
   plan has no shape, so it is Shape or Decide. While the band shows, the
   sticky section nav carries a **Plans** shortcut (with the number in
   planning, `—` when they could not be read) between FOR YOU and IN
-  FLIGHT. The band is hidden when no plan is in planning and when the
+  FLIGHT. With no open plan (every plan archived, or none yet: the server
+  sends `plans: []`) the band is not drawn and PLANS folds into the Empty
+  row like an empty section, its first pill (`#board-plans-folded`, count
+  `0`, the band's accent, "no open plans · All plans" as its reason); the
+  pill is a link to **All plans**, and the **Plans** shortcut, `0`, lands
+  on it. Archiving the last open plan folds PLANS on the next snapshot;
+  the next open plan brings the band back. PLANS is nowhere when the
   server sends no `plans` block (one from before the band). The server
   sends `plans: null` when it could not read them, logged once when the
   read starts failing and once when it reads again; the band then says
@@ -279,8 +285,11 @@ and — as the last-attached handler — terminates unclaimed upgrade paths
   character never refuses the board; the band and the FOR YOU row draw
   such a name as "A plan with no name" ("a plan with no name" inside a
   sentence). Focus on a plan name that leaves the band moves to **All
-  plans**; when the band or its **Plans** shortcut goes with the focus in
-  it, the focus moves to the **In flight** shortcut, never to the page. The board engine reads the plans
+  plans**; when the band folds with the focus in it, the focus moves to
+  the PLANS pill, and from the pill back to **All plans** when the band
+  returns (both carry the `plans:all` focus key); when PLANS goes with the
+  focus in it (no `plans` block), the focus moves to the **In flight**
+  shortcut, never to the page. The board engine reads the plans
   still in planning on every snapshot, in one statement that leaves
   archived plans out in SQL (an archived row costs nothing and cannot
   fail the read), and every plan write appends a `plan.*` event, so a new
@@ -297,7 +306,9 @@ and — as the last-attached handler — terminates unclaimed upgrade paths
   Empty row of pills after the cards, each pill keeping its section's id
   (so the shortcut strip still lands on it) and saying why it is empty
   (an empty FOR GRU reads “nothing needs Gru · the crew is on it”, with a
-  `last-known ·` prefix while the board socket is lost). An unavailable
+  `last-known ·` prefix while the board socket is lost). PLANS with no
+  open plan is the row's first pill, the one that is also a link (All
+  plans); every pill is 24px tall or more. An unavailable
   FOR GRU keeps its full card, so its warning stays visible.
   FOR YOU belongs only to the owner band, which reads as the attention
   card: what needs you, then a muted line about Gru's own queue (`Gru is
@@ -580,7 +591,9 @@ project names anywhere, ever.
   against an in-test WS/HTTP server (auth, snapshot push, fatal, noise
   tolerance, stop).
 - E2E (`web/e2e/`): mock board render + transcript drawer; the PLANS band
-  and FOR YOU's plan row against the mock planner (`plans-band.spec.ts`);
+  and FOR YOU's plan row against the mock planner (`plans-band.spec.ts`),
+  and PLANS folding into the Empty row once the last open plan is archived
+  from its page (`plans-band-build.spec.ts`);
   real-service
   board (API-seeded jobs, live push, crew rail, real transcript open +
   search, 401 doors, phone board-first).

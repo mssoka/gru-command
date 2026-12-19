@@ -337,7 +337,10 @@ BUILD shows the plans in two places ([BOARD.md](./BOARD.md)):
   with the first approval. Like a pull request ready to merge, it counts
   as ready, not as a question.
 - **PLANS**, right after FOR YOU, lists up to five plans that are not
-  archived, with the stage each is at, then **All plans** (`/plan`).
+  archived, with the stage each is at, then **All plans** (`/plan`). With
+  none open (every plan archived, or none yet) it folds into BUILD's Empty
+  row as a `PLANS 0` pill that links to All plans
+  ([BOARD.md](./BOARD.md)).
 
 The stage comes from the plan list's `shape`, `openQuestions`,
 `oldestWaitingAt` and `build` (`GET /api/plans`; the board snapshot's

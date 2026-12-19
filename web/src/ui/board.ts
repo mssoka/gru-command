@@ -130,6 +130,8 @@ import {
   buildStoppedWords,
   plansBand,
   plansBandShown,
+  plansFolded,
+  PLANS_FOLDED_ID,
   questionCount,
 } from '../lib/plan-stage.js';
 // The planner's working name lives in one place, the deck's state module.
@@ -1132,10 +1134,13 @@ export class BoardView {
     }
     // The PLANS band and its shortcut come and go with the plans (every
     // other shortcut always exists): a plan that left the band hands the
-    // focus to All plans; with the band gone, it goes to the next
-    // shortcut along, IN FLIGHT.
+    // focus to All plans, on the band or, with no open plan, on the PLANS
+    // pill in the Empty row (both carry the `plans:all` key, so a focus on
+    // one moves to the other above); with no PLANS at all it goes to the
+    // next shortcut along, IN FLIGHT.
     if (key === `nav:${PLANS_NAV_ID}` || key.startsWith('plans:')) {
-      const all = this.plansMount.querySelector<HTMLElement>('.board-plans__all'); // a hidden band is empty
+      const all = this.plansMount.querySelector<HTMLElement>('.board-plans__all') // a hidden band is empty
+        ?? this.mount.querySelector<HTMLElement>(`#${PLANS_FOLDED_ID}`);
       (key.startsWith('plans:') && all !== null ? all : this.boardNav.querySelector<HTMLElement>('.board-nav__link[data-nav="in-flight"]'))?.focus();
       return;
     }
@@ -2331,10 +2336,11 @@ export class BoardView {
   }
 
   /** The PLANS band (#693 phase 2): after FOR YOU, up to five plans with the
-   * stage each is at, then "All plans". Hidden when there is no plan and
-   * when the server sends no plans block (one from before the band); a
-   * server that could not read the plans gets a dashed line saying so, so
-   * a plan with questions waiting is never silently missing. */
+   * stage each is at, then "All plans". Not drawn with no open plan (PLANS
+   * folds into the Empty row then, renderJobs) nor when the server sends no
+   * plans block (one from before the band); a server that could not read
+   * the plans gets a dashed line saying so, so a plan with questions
+   * waiting is never silently missing. */
   private renderPlans(snapshot: BoardSnapshot): void {
     const mount = this.plansMount;
     const plans = snapshot.plans;
@@ -3111,7 +3117,12 @@ export class BoardView {
     ];
     // Cockpit rework: a section with rows is a card, in the approved order;
     // only EMPTY sections fold into the one Empty row after the cards.
-    const empty = nodes.filter((node) => node.dataset.empty === 'true');
+    // PLANS with no open plan folds there too, first, as the shortcut
+    // strip orders it (its band after FOR YOU is not drawn then).
+    const empty = [
+      ...(plansFolded(snapshot.plans) ? [this.plansPill()] : []),
+      ...nodes.filter((node) => node.dataset.empty === 'true'),
+    ];
     this.mount.append(...nodes.filter((node) => node.dataset.empty !== 'true'));
     if (empty.length > 0) {
       const row = el('div', 'board-folded');
@@ -3189,6 +3200,31 @@ export class BoardView {
     pill.append(
       el('span', 'board-folded__label', label),
       el('span', 'num board-folded__count', count),
+      el('span', 'board-folded__reason', reason),
+    );
+    return pill;
+  }
+
+  /** PLANS in the Empty row when no plan is open (every plan archived, or
+   * none yet): the jobs sections' pill, count 0, that is also the way to
+   * All plans — a link, so a tap or Enter opens the Plan room. It carries
+   * the band's All plans focus key: a focus on one lands on the other
+   * when the band folds or comes back. */
+  private plansPill(): HTMLElement {
+    const pill = el('a', 'board-folded__pill board-folded__pill--link');
+    pill.id = PLANS_FOLDED_ID;
+    pill.href = PLAN_ROOM_HREF;
+    pill.dataset.section = PLANS_NAV_ID;
+    pill.dataset.empty = 'true';
+    pill.dataset.unknown = 'false';
+    pill.dataset.focusKey = 'plans:all';
+    const reason = 'no open plans · All plans';
+    pill.title = reason;
+    // The name says the visible label first, then where the link goes.
+    pill.setAttribute('aria-label', `PLANS 0, ${reason}`);
+    pill.append(
+      el('span', 'board-folded__label', 'PLANS'),
+      el('span', 'num board-folded__count', '0'),
       el('span', 'board-folded__reason', reason),
     );
     return pill;

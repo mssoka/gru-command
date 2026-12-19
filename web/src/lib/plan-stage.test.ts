@@ -15,6 +15,7 @@ import {
   planStepTable,
   plansBand,
   plansBandShown,
+  plansFolded,
   PLANS_BAND_SIZE,
   questionCount,
   UNNAMED_PLAN,
@@ -145,6 +146,15 @@ describe('plan stage', () => {
     expect(plansBandShown(null)).toBe(true);
     expect(plansBandShown([])).toBe(false);
     expect(plansBandShown(undefined)).toBe(false);
+  });
+
+  it('folds PLANS into the Empty row only when the server read the plans and none is open', () => {
+    expect(plansFolded([])).toBe(true);
+    expect(plansFolded([1])).toBe(false);
+    // Could not read them: the dashed line after FOR YOU, never a calm 0.
+    expect(plansFolded(null)).toBe(false);
+    // A server from before the band: no PLANS anywhere.
+    expect(plansFolded(undefined)).toBe(false);
   });
 
   it('draws a name with nothing visible as words, capitalised only where it stands alone, and any other name as it is', () => {

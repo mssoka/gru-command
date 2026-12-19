@@ -2486,6 +2486,8 @@ body {
   display: inline-flex;
   align-items: baseline;
   gap: 6px;
+  /* 24px: the PLANS pill is a link, and a tap target that size or more. */
+  min-height: 24px;
   padding: 3px 11px;
   border: 2.5px solid var(--pill-accent);
   border-radius: 999px;
@@ -2503,6 +2505,22 @@ body {
 .board-folded__pill[data-section='pipeline'] { --pill-accent: var(--rev); }
 .board-folded__pill[data-section='for-gru'] { --pill-accent: var(--band-needs-you); }
 .board-folded__pill[data-section='settled'] { --pill-accent: var(--done); }
+/* PLANS with no open plan: the band's own accent; the pill is the link to
+   All plans, so it reads as a pill, with the label underlined on hover. */
+.board-folded__pill[data-section='plans'] { --pill-accent: var(--rev); }
+
+.board-folded__pill--link {
+  text-decoration: none;
+}
+
+.board-folded__pill--link:hover {
+  background: var(--soft);
+}
+
+.board-folded__pill--link:hover .board-folded__label {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
 
 .board-folded__pill[data-unknown='true'] {
   border-style: dashed;

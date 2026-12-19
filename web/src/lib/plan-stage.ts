@@ -254,13 +254,23 @@ export function deckAsked(search: string): boolean {
   return new URLSearchParams(search).get(PLAN_DECK_PARAM) === '1';
 }
 
-/** True when the PLANS band shows: a list with a plan in it, or `null`
- * (the server could not read them, which the band says). Absent (a server
- * from before the band) and an empty list hide it. The section nav's PLANS
- * shortcut follows the same rule. */
+/** True when the PLANS band shows after FOR YOU: a list with a plan in
+ * it, or `null` (the server could not read them, which the band says).
+ * Absent (a server from before the band) and an empty list draw no band. */
 export function plansBandShown<T>(plans: readonly T[] | null | undefined): plans is readonly T[] | null {
   return plans === null || (plans !== undefined && plans.length > 0);
 }
+
+/** True when PLANS folds into the board's Empty row, like an empty jobs
+ * section: the server read the plans and none is open (every plan is
+ * archived, or there is none). */
+export function plansFolded<T>(plans: readonly T[] | null | undefined): boolean {
+  return plans !== null && plans !== undefined && plans.length === 0;
+}
+
+/** The PLANS pill's id in the Empty row: the PLANS shortcut's target while
+ * PLANS is folded. */
+export const PLANS_FOLDED_ID = 'board-plans-folded';
 
 /** How many plans the PLANS band shows before "All plans". */
 export const PLANS_BAND_SIZE = 5;

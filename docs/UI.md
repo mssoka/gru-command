@@ -532,7 +532,10 @@ a row is never a card until it is expanded. A band with rows sits in a
 card (cockpit rework; full-bleed when the board column is under 440px);
 every EMPTY section folds into one Empty row of pills after the cards,
 each keeping its section id and its reason (an empty FOR GRU reads
-“nothing needs Gru · the crew is on it”); a section the server does not
+“nothing needs Gru · the crew is on it”); with no open plan, PLANS folds
+there too, as the row's first pill (count `0`, "no open plans · All
+plans"), a link to All plans that the **Plans** shortcut lands on, and
+its band after FOR YOU is not drawn; a section the server does not
 send reads `—` on a dashed pill (unknown, never a zero); SETTLED is a
 rolling window — the latest 10 rows, then `+K older settled`
 (session-expanded), and a concluded job's round history renders
