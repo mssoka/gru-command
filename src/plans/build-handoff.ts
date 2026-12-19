@@ -254,7 +254,7 @@ function refuseStaleBoardReleases(questions: readonly PlanViewQuestion[], build:
     const unknown = unknownBoardReleases(boardReleasesOf(question.card), heistKeys);
     if (unknown.length > 0) {
       throw new PlanError('plan_board_releases',
-        `the board "${question.card.question}" releases ${unknown.map((key) => `"${key}"`).join(', ')}, which this build plan has no heist for: ask Margo to reword the board, or answer it again`);
+        `the board "${question.card.question}" releases ${unknown.map((key) => `"${key}"`).join(', ')}, which this build plan has no heist for: ask for another take on the board, so Margo names heists this build plan has`);
     }
   }
 }
@@ -288,7 +288,7 @@ function verifyBoardDecision(questions: readonly PlanViewQuestion[], decision: N
   const unknown = unknownBoardReleases(boardReleasesOf(question.card), build.heists.map((heist) => heist.key));
   if (unknown.length > 0) {
     throw new PlanError('plan_board_releases',
-      `the board "${question.card.question}" releases ${unknown.map((key) => `"${key}"`).join(', ')}, which this build plan has no heist for: ask Margo to reword the board, or answer it again`);
+      `the board "${question.card.question}" releases ${unknown.map((key) => `"${key}"`).join(', ')}, which this build plan has no heist for: ask for another take on the board, so Margo names heists this build plan has`);
   }
   return { key: decision.key, optionId: decision.optionId, note: decision.note };
 }

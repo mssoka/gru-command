@@ -61,11 +61,17 @@ game checklist, game lenses or extra reads.
    and shows what each option means and gives up. In Plan room or FOR YOU you
    compare options, open pictures large, pin/annotate pictures with notes, or
    **Ask for another take**. The board holds only the heists named in its
-   `releases` list.
+   `releases` list; any of them already handed over and not started waits in
+   the pipeline under a hold naming the board, so none starts before your
+   choice. The job token the heist publishes with keeps it on its own job
+   and plan by mistake-proofing; it is not a boundary against a hostile
+   worker (ruling #678).
 4. **One approval codes.** Pick an option (optionally with a note) and press
    **Approve choice and build**. GC atomically records the choice and hands
-   over the released heists; the choice reaches Blueprint Decisions, the
-   minion briefings and the repository copy's `## Decisions`. A stale card or
+   over the released heists (one handed over before the choice that has not
+   started goes again carrying it; one already started keeps its work); the
+   choice reaches Blueprint Decisions, the released heists' briefings and the
+   repository copy's `## Decisions`, and no other heist counts as changed. A stale card or
    changed plan refuses cleanly; replaying the same request does not hand over
    twice.
 5. **Coding heists build and verify.** `engineer`/`quick` heists run in their

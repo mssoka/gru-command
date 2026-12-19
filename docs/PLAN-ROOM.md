@@ -2128,7 +2128,12 @@ job (`plan_board_ended`, 409), a job that is not a plan heist
 job_token_scope_refused`), a stale/invalid token (`401 job_token_invalid`)
 and an archived plan (`plan_archived`). The job-token route gate allows
 exactly these two paths besides the existing allowlist, and their refusal
-text names both.
+text names both. The job token is mistake-proofing, not a boundary
+(ruling #678, [REVIEW-INPUTS.md](./REVIEW-INPUTS.md) "Stated limit"): it
+keeps a heist on its own job and plan, and does not guard against a hostile
+worker running as the owner's OS user. A stale-release refusal
+(`plan_board_releases`) tells the owner to ask for another take on the
+board, so Margo names heists the build plan has.
 
 **Holds.** While a board card is open or parked it holds **only** the build
 heists its `board.releases` names (`BuildHold` gains `board: true`,
