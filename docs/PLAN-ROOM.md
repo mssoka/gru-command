@@ -3234,7 +3234,14 @@ page reads it with `fetch`, not `EventSource`. Events, each with JSON data:
 reads the plan and the messages after the last id it has. A page read that
 fails is tried again after growing waits; a plan read but not drawn (a part
 the page cannot draw) says "The plan could not be shown." with the error's
-words and is not read again for it: the next read draws again. A comment line
+words and is not read again for it: the next read draws again. Reads run
+one at a time, but one still out after 4 seconds when another is asked for
+is let go and the next starts at once, so one hanging request never holds
+her reply back for its 30-second timeout; a read let go is not a failure and
+says nothing. Each read let go in a row doubles the next one's limit (8,
+then 16 seconds) and the one after a third is let run to its answer, so a
+link slow for every read still paints; a read that ends starts the limit
+at 4 seconds again. A comment line
 every 25 seconds keeps an idle stream alive. While the service is stopping a
 new stream is answered `503 shutting_down`.
 

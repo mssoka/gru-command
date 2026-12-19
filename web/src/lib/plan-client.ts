@@ -361,9 +361,11 @@ export class PlanClient {
     this.fetchImpl = options.fetch ?? ((input, init) => fetch(input, init));
   }
 
-  /** Every plan, the most recently changed first. */
-  async list(): Promise<readonly PlanSummaryJson[]> {
-    return (await this.request<{ plans: readonly PlanSummaryJson[] }>('GET', '')).plans;
+  /** Every plan, the most recently changed first. `cancel`, as for each
+   * read: the page lets the read go (it rejects `read_cancelled`); the
+   * request's own timeout still applies. */
+  async list(cancel?: AbortSignal): Promise<readonly PlanSummaryJson[]> {
+    return (await this.request<{ plans: readonly PlanSummaryJson[] }>('GET', '', undefined, cancel)).plans;
   }
 
   async create(input: { readonly name: string; readonly repo?: string | null }): Promise<PlanRecordJson> {
@@ -371,8 +373,8 @@ export class PlanClient {
     return (await this.request<{ plan: PlanRecordJson }>('POST', '', body)).plan;
   }
 
-  view(planId: string): Promise<PlanViewJson> {
-    return this.request('GET', `/${encodeURIComponent(planId)}`);
+  view(planId: string, cancel?: AbortSignal): Promise<PlanViewJson> {
+    return this.request('GET', `/${encodeURIComponent(planId)}`, undefined, cancel);
   }
 
   async archive(planId: string): Promise<PlanRecordJson> {
@@ -397,9 +399,9 @@ export class PlanClient {
   }
 
   /** The conversation, or only the messages newer than `after`. */
-  messages(planId: string, after?: number): Promise<PlanConversationJson> {
+  messages(planId: string, after?: number, cancel?: AbortSignal): Promise<PlanConversationJson> {
     const query = after === undefined || after <= 0 ? '' : `?${new URLSearchParams({ after: String(after) })}`;
-    return this.request('GET', `/${encodeURIComponent(planId)}/messages${query}`);
+    return this.request('GET', `/${encodeURIComponent(planId)}/messages${query}`, undefined, cancel);
   }
 
   /** Say something to the planner; `questionKey` names the card it is about. */
@@ -534,8 +536,8 @@ export class PlanClient {
    * repository overview (its row key is the repository's name). */
   /** The newest version's build plan as GC would hand it over, and what
    * each heist is now. */
-  async build(planId: string): Promise<PlanBuildJson> {
-    return (await this.request<{ build: PlanBuildJson }>('GET', `/${encodeURIComponent(planId)}/build`)).build;
+  async build(planId: string, cancel?: AbortSignal): Promise<PlanBuildJson> {
+    return (await this.request<{ build: PlanBuildJson }>('GET', `/${encodeURIComponent(planId)}/build`, undefined, cancel)).build;
   }
 
   /** The owner approves heists of the build plan they read, on the Plan
@@ -714,15 +716,16 @@ export class PlanClient {
     return `/${encodeURIComponent(planId)}/questions/${encodeURIComponent(key)}`;
   }
 
-  private request<T>(method: 'GET' | 'POST', path: string, body?: unknown): Promise<T> {
-    return this.fetchJson(method, `${PREFIX}${path}`, body);
+  private request<T>(method: 'GET' | 'POST', path: string, body?: unknown, cancel?: AbortSignal): Promise<T> {
+    return this.fetchJson(method, `${PREFIX}${path}`, body, cancel);
   }
 
   private url(path: string): string {
     return `${this.options.secure === false ? 'http' : 'https'}://${this.options.host}${path}`;
   }
 
-  private async fetchJson<T>(method: 'GET' | 'POST', path: string, body?: unknown): Promise<T> {
+  private async fetchJson<T>(method: 'GET' | 'POST', path: string, body?: unknown, cancel?: AbortSignal): Promise<T> {
+    const timeout = AbortSignal.timeout(this.options.timeoutMs ?? 30_000);
     let response: Response;
     try {
       response = await this.fetchImpl(this.url(path), {
@@ -732,18 +735,37 @@ export class PlanClient {
           ...(body === undefined ? {} : { 'content-type': 'application/json' }),
         },
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-        signal: AbortSignal.timeout(this.options.timeoutMs ?? 30_000),
+        signal: cancel === undefined ? timeout : eitherSignal(cancel, timeout),
       });
     } catch (error) {
-      throw unreachable(error);
+      throw cancel?.aborted === true ? cancelled() : unreachable(error);
     }
     if (!response.ok) throw await refusal(response);
     try {
       return (await response.json()) as T;
     } catch (error) {
+      if (cancel?.aborted === true) throw cancelled();
       throw new PlanClientError('plan_unreachable', `The answer could not be read: ${String(error)}`, response.status);
     }
   }
+}
+
+/** Aborted when either is (not `AbortSignal.any`: Safari has it only from 17.4). */
+function eitherSignal(first: AbortSignal, second: AbortSignal): AbortSignal {
+  const either = new AbortController();
+  for (const signal of [first, second]) {
+    if (signal.aborted) {
+      either.abort(signal.reason);
+      break;
+    }
+    signal.addEventListener('abort', () => either.abort(signal.reason), { once: true });
+  }
+  return either.signal;
+}
+
+/** The page let a read go (a newer one took its place): not GC's failure. */
+function cancelled(): PlanClientError {
+  return new PlanClientError('read_cancelled', 'The page let this read go: a newer read took its place.');
 }
 
 function unreachable(error: unknown): PlanClientError {
