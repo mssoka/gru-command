@@ -79,11 +79,12 @@ export function renderChildResultWake(children: readonly ChildWorkerRecord[]): s
 }
 
 export interface ChildWakeLedger {
+  childWakeCandidates: LedgerApi['childWakeCandidates'];
   getAgent: LedgerApi['getAgent'];
-  listAgents: LedgerApi['listAgents'];
   getJob: LedgerApi['getJob'];
   getChildWorker: LedgerApi['getChildWorker'];
   listChildWorkers: LedgerApi['listChildWorkers'];
+  listImplementerMinions: LedgerApi['listImplementerMinions'];
   childResultsSeen: LedgerApi['childResultsSeen'];
   childResultWakes: LedgerApi['childResultWakes'];
   beginChildResultWake: LedgerApi['beginChildResultWake'];
@@ -91,7 +92,7 @@ export interface ChildWakeLedger {
   listPendingDirectives: LedgerApi['listPendingDirectives'];
   listPendingRebriefs: LedgerApi['listPendingRebriefs'];
   liveProducerBlockers: LedgerApi['liveProducerBlockers'];
-  durableSupervisionStops: LedgerApi['durableSupervisionStops'];
+  latestSupervisionEvent: LedgerApi['latestSupervisionEvent'];
   planConflictHeld: LedgerApi['planConflictHeld'];
 }
 
@@ -111,8 +112,8 @@ export interface ChildResultWakerOptions {
 }
 
 export interface ChildResultWaker {
-  /** Wake every parent that has ended children it has not heard about
-   * (boot, and the periodic sweep). */
+  /** Try every parent that may be owed a wake (boot, and the periodic
+   * sweep). */
   sweep(): Promise<void>;
   /** Resolves when no wake is queued or running. */
   idle(): Promise<void>;
@@ -124,14 +125,34 @@ const LIVE_DIRECTIVE_STATES = ['dispatching', 'admitted'] as const;
 const AGENT_OUT_OF_TURN: ReadonlySet<string> = new Set(['idle', 'disposed', 'error']);
 /** A supervision stop on the parent has ended. */
 const SUPERVISION_RELEASES: ReadonlySet<string> = new Set(['supervision.rearmed', 'supervision.stop-superseded', 'supervision.stop-closed']);
+/** The newest supervision event that leaves the agent stopped. */
+const SUPERVISION_STOPS: ReadonlySet<string> = new Set(['supervision.escalated', 'supervision.breaker', 'supervision.rearm-fenced']);
 /** A job's status or its lane's directive has changed. */
 const LANE_RELEASES: ReadonlySet<string> = new Set(['job.status', 'silas.directive-settled', 'silas.directive-failed', 'silas.directive-retired']);
+/** A wake request that did not reach its parent: the parent is owed again. */
+const WAKE_UNDELIVERED: ReadonlySet<string> = new Set(['silas.directive-failed', 'silas.directive-retired']);
+const WAKE_REQUEST_PREFIX = 'child-results:';
+
+/** The parent a child-result wake request was sent to, from its id
+ * (`child-results:<parent agent id>:<n>`); null for any other request. */
+function wakeParentOf(requestId: unknown): string | null {
+  if (typeof requestId !== 'string' || !requestId.startsWith(WAKE_REQUEST_PREFIX)) return null;
+  const rest = requestId.slice(WAKE_REQUEST_PREFIX.length);
+  const cut = rest.lastIndexOf(':');
+  return cut > 0 ? rest.slice(0, cut) : null;
+}
 
 export function createChildResultWaker(options: ChildResultWakerOptions): ChildResultWaker {
   const { ledger } = options;
   const log: Log = options.log ?? (() => {});
   const batchMs = options.batchMs ?? DEFAULT_BATCH_MS;
   const sweepMs = options.sweepMs ?? DEFAULT_SWEEP_MS;
+  // The parents that may be owed a wake, with their jobs, and the agent ids
+  // of their ended children (a child session closing may free the lane).
+  // Every event is a lookup here; only an owed parent costs ledger reads,
+  // and those are bounded by its own children and wakes.
+  const owedParents = new Map<string, string>();
+  const childSessions = new Map<string, string>();
   const queue: string[] = [];
   const batching = new Map<string, ReturnType<typeof setTimeout>>();
   const exhaustedLogged = new Set<string>();
@@ -139,21 +160,31 @@ export function createChildResultWaker(options: ChildResultWakerOptions): ChildR
   let running = false;
   let disposed = false;
 
-  function hold(parentAgentId: string): ChildWakeHold | null {
+  function track(parentAgentId: string, jobId: string): void {
+    owedParents.set(parentAgentId, jobId);
+  }
+
+  function forget(parentAgentId: string): void {
+    owedParents.delete(parentAgentId);
+    for (const [session, parent] of childSessions) if (parent === parentAgentId) childSessions.delete(session);
+  }
+
+  for (const candidate of ledger.childWakeCandidates()) track(candidate.parentAgentId, candidate.jobId);
+
+  function hold(parentAgentId: string, jobId: string): ChildWakeHold | null {
     const parent = ledger.getAgent(parentAgentId);
-    if (parent === null || parent.role !== 'minion' || parent.parentage === 'child' || parent.parentAgentId !== null || parent.jobId === null) return 'not-a-parent';
-    const job = ledger.getJob(parent.jobId);
+    if (parent === null || parent.role !== 'minion' || parent.parentage === 'child' || parent.parentAgentId !== null || parent.jobId !== jobId) return 'not-a-parent';
+    const job = ledger.getJob(jobId);
     if (job === null || isJobTerminal(job.status)) return 'job-ended';
     if (job.status === 'parked') return 'parked';
     if (ledger.planConflictHeld(job.id)) return 'plan-held';
-    if (ledger.durableSupervisionStops().has(parentAgentId)) return 'stopped';
+    const supervision = ledger.latestSupervisionEvent(parentAgentId);
+    if (supervision !== null && SUPERVISION_STOPS.has(supervision.kind)) return 'stopped';
     if (parent.state === 'spawning' || parent.state === 'streaming') return 'in-turn';
     if (parent.state === 'error') return 'errored';
     // The directive goes to the job's minion: a newer top-level minion on
     // the job would get a result it never asked for.
-    const newer = ledger.listAgents().some((agent) => agent.id !== parent.id && agent.jobId === job.id && agent.role === 'minion' &&
-      agent.parentage !== 'child' && agent.parentAgentId === null && agent.createdAt > parent.createdAt);
-    if (newer) return 'superseded';
+    if (ledger.listImplementerMinions(job.id)[0]?.id !== parentAgentId) return 'superseded';
     if (options.rollUnderWay()) return 'roll';
     if (ledger.listPendingDirectives({ jobId: job.id, states: LIVE_DIRECTIVE_STATES }).length > 0 || ledger.listPendingRebriefs({ jobId: job.id }).length > 0) return 'directive-live';
     // The directive machinery defers while any producer runs on the job
@@ -186,6 +217,8 @@ export function createChildResultWaker(options: ChildResultWakerOptions): ChildR
   }
 
   async function wake(parentAgentId: string): Promise<void> {
+    const jobId = owedParents.get(parentAgentId);
+    if (jobId === undefined) return;
     const { carry, exhausted } = owed(parentAgentId);
     for (const child of exhausted) {
       if (exhaustedLogged.has(child.id)) continue;
@@ -194,13 +227,19 @@ export function createChildResultWaker(options: ChildResultWakerOptions): ChildR
         parent: parentAgentId, child: child.id, failed_wakes: CHILD_WAKE_MAX_FAILED,
       });
     }
-    if (carry.length === 0) return;
-    const reason = hold(parentAgentId);
+    if (carry.length === 0) {
+      forget(parentAgentId);
+      return;
+    }
+    const reason = hold(parentAgentId, jobId);
+    if (reason === 'job-ended' || reason === 'not-a-parent') {
+      forget(parentAgentId);
+      return;
+    }
     if (reason !== null) {
       log('debug', 'child result wake held', { parent: parentAgentId, hold: reason, children: carry.map((child) => child.id) });
       return;
     }
-    const jobId = carry[0]!.jobId;
     let requestId: string;
     try {
       requestId = ledger.beginChildResultWake({ parentAgentId, jobId, childIds: carry.map((child) => child.id), directive: renderChildResultWake(carry) }).requestId;
@@ -223,7 +262,7 @@ export function createChildResultWaker(options: ChildResultWakerOptions): ChildR
   }
 
   function schedule(parentAgentId: string): void {
-    if (disposed || queue.includes(parentAgentId)) return;
+    if (disposed || !owedParents.has(parentAgentId) || queue.includes(parentAgentId)) return;
     queue.push(parentAgentId);
     void pump();
   }
@@ -254,36 +293,38 @@ export function createChildResultWaker(options: ChildResultWakerOptions): ChildR
     }, batchMs));
   }
 
-  /** Parents with an ended child and the jobs they work on. */
-  function parentsOf(filter: (child: ChildWorkerRecord) => boolean): readonly string[] {
-    return [...new Set(ledger.listChildWorkers().filter((child) => child.resultState !== null && filter(child)).map((child) => child.parentAgentId))];
-  }
-
   const unsubscribe = options.bus.subscribe((event: BusEvent) => {
     if (disposed) return;
     if (event.kind === 'child.result') {
       const childId = (event.payload as { childId?: unknown } | null)?.childId;
       const child = typeof childId === 'string' ? ledger.getChildWorker(childId) : null;
-      if (child !== null) batch(child.parentAgentId);
+      if (child === null) return;
+      track(child.parentAgentId, child.jobId);
+      if (child.agentId !== null) childSessions.set(child.agentId, child.parentAgentId);
+      batch(child.parentAgentId);
       return;
+    }
+    if (WAKE_UNDELIVERED.has(event.kind) && event.jobId !== null) {
+      const parent = wakeParentOf((event.payload as { request_id?: unknown } | null)?.request_id);
+      if (parent !== null) track(parent, event.jobId);
     }
     const agentId = event.agentId;
     if (agentId !== null && (event.kind === 'agent.state' ? AGENT_OUT_OF_TURN.has(String((event.payload as { to?: unknown } | null)?.to)) : SUPERVISION_RELEASES.has(event.kind))) {
       // The parent's own turn ended, or a child's session closed (the
       // last producer on the lane may be gone).
-      for (const parent of parentsOf((child) => child.parentAgentId === agentId || child.agentId === agentId)) schedule(parent);
+      schedule(childSessions.get(agentId) ?? agentId);
       return;
     }
     const jobId = event.jobId;
     if (jobId !== null && LANE_RELEASES.has(event.kind)) {
-      for (const parent of parentsOf((child) => child.jobId === jobId)) schedule(parent);
+      for (const [parent, parentJob] of owedParents) if (parentJob === jobId) schedule(parent);
     }
   });
   const timer = sweepMs > 0 ? setInterval(() => { void sweep(); }, sweepMs) : null;
   timer?.unref?.();
 
   async function sweep(): Promise<void> {
-    for (const parent of parentsOf(() => true)) schedule(parent);
+    for (const parent of owedParents.keys()) schedule(parent);
     await idle();
   }
 

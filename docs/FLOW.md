@@ -1002,7 +1002,12 @@ gets the minion set. Its final report is collected on both.
   so a restart neither repeats a live wake nor loses an owed one. A wake
   whose request fails or is retired is sent again; after three such
   wakes for one child GC stops and logs it, and the parent can still
-  list the result.
+  list the result. The waker keeps the parents that may be owed a wake
+  in memory: one indexed query at boot (parents with an ended child on a
+  job that has not ended), then each child result. Every other event is
+  a lookup, so an install with nothing owed makes no ledger read for it,
+  and an owed parent's reads cover only its own job and children, never
+  the install's history.
 
 ## 4f. Minion-owned build cycle (owner ruling 2026-10-02)
 

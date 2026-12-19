@@ -41,10 +41,24 @@ function scene() {
   const runs: Run[] = [];
   const logs: { readonly level: string; readonly msg: string }[] = [];
   const flags = { roll: false };
+  /** Ledger calls the waker made, by method, when started `counted`. */
+  const calls = new Map<string, number>();
+  const filters: unknown[] = [];
   let count = 0;
-  const start = (): ChildResultWaker => {
+  const countedLedger = new Proxy(ledger, {
+    get(target, property, receiver) {
+      const value = Reflect.get(target, property, receiver) as unknown;
+      if (typeof value !== 'function') return value;
+      return (...args: unknown[]) => {
+        calls.set(String(property), (calls.get(String(property)) ?? 0) + 1);
+        if (property === 'listChildWorkers') filters.push(args[0]);
+        return (value as (...inner: unknown[]) => unknown).apply(target, args);
+      };
+    },
+  });
+  const start = (options: { readonly counted?: boolean } = {}): ChildResultWaker => {
     const waker = createChildResultWaker({
-      ledger, bus, batchMs: 0, sweepMs: 0,
+      ledger: options.counted === true ? countedLedger : ledger, bus, batchMs: 0, sweepMs: 0,
       rollUnderWay: () => flags.roll,
       run: async ({ jobId, requestId }) => {
         runs.push({ jobId, requestId, directive: (JSON.parse(ledger.getDirective(requestId)!.payload) as { directive: string }).directive });
@@ -65,8 +79,35 @@ function scene() {
     ledger.recordChildResult(id, { state: 'done', summary, ref: null });
     ledger.setAgentState(id, 'disposed');
   };
-  return { ledger, runs, logs, flags, start, child, end };
+  /** Old finished work, written straight into the tables in one
+   * transaction (the ledger's own writes would take seconds): `jobs` done
+   * jobs, each with a disposed parent and four ended children. */
+  const history = (jobs: number): void => {
+    const at = '2026-01-01T00:00:00.000Z';
+    const sql = db.handle;
+    const job = sql.prepare("INSERT INTO jobs (id, repo, title, status, created_at, updated_at) VALUES (?, 'fixture-child-wake', 'old work', 'done', ?, ?)");
+    const agent = sql.prepare("INSERT INTO agents (id, role, job_id, state, parent_agent_id, parentage, created_at, updated_at) VALUES (?, 'minion', ?, 'disposed', ?, ?, ?, ?)");
+    const child = sql.prepare(`INSERT INTO child_workers (id, agent_id, parent_agent_id, job_id, purpose, authority, task, idempotency_key, payload_hash, state,
+      result_state, result_summary, created_at, finished_at, updated_at) VALUES (?, ?, ?, ?, 'old', 'read-only', 'Read src/.', ?, 'old', 'done', 'done', 'old report', ?, ?, ?)`);
+    sql.exec('BEGIN');
+    for (let index = 0; index < jobs; index += 1) {
+      const jobId = `old-job-${index}`;
+      const parent = `old-parent-${index}`;
+      job.run(jobId, at, at);
+      agent.run(parent, jobId, null, 'top-level', at, at);
+      for (let slot = 0; slot < 4; slot += 1) {
+        const id = `old-child-${index}-${slot}`;
+        agent.run(id, jobId, parent, 'child', at, at);
+        child.run(id, id, parent, jobId, id, at, at, at);
+      }
+    }
+    sql.exec('COMMIT');
+  };
+  return { ledger, runs, logs, flags, calls, filters, start, child, end, history };
 }
+
+/** The ledger methods that read every agent or every child ever made. */
+const HISTORY_WIDE = ['listAgents', 'durableSupervisionStops'];
 
 describe('child-result wakes (issue #161 (6))', () => {
   it('wakes a parent once its turn has ended, with every child that ended meanwhile, as one directive request', async () => {
@@ -185,6 +226,41 @@ describe('child-result wakes (issue #161 (6))', () => {
     expect(s.runs).toHaveLength(CHILD_WAKE_MAX_FAILED); // the lane is held
     expect(() => s.ledger.beginChildResultWake({ parentAgentId: 'parent-1', jobId: 'job-1', childIds: [late], directive: 'wake' })).toThrow(/already live/u);
     expect(s.ledger.childResultWakes('parent-1')).toHaveLength(CHILD_WAKE_MAX_FAILED);
+  });
+
+  it('costs nothing when nothing is owed: no ledger read per event or sweep, with no children or thousands of old ones (lead review item 1)', async () => {
+    for (const oldJobs of [0, 1000]) {
+      const s = scene();
+      s.history(oldJobs);
+      const waker = s.start({ counted: true });
+      expect(Object.fromEntries(s.calls), `${oldJobs} old jobs: the one boot read`).toEqual({ childWakeCandidates: 1 });
+      s.calls.clear();
+      s.ledger.setAgentState('parent-1', 'idle');
+      if (oldJobs > 0) s.ledger.setAgentState('old-parent-7', 'idle');
+      s.ledger.setJobStatus('job-1', 'blocked');
+      s.ledger.appendCustomEvent({ kind: 'supervision.rearmed', agentId: 'parent-1', jobId: 'job-1', payload: {} });
+      await waker.sweep();
+      expect(Object.fromEntries(s.calls), `${oldJobs} old jobs`).toEqual({});
+    }
+  });
+
+  it('a parent that is owed costs the same with thousands of old children and agents as with none (lead review item 1)', async () => {
+    const costs: Record<string, number>[] = [];
+    for (const oldJobs of [0, 1000]) {
+      const s = scene();
+      s.history(oldJobs);
+      s.ledger.setAgentState('parent-1', 'idle');
+      const waker = s.start({ counted: true });
+      s.calls.clear();
+      s.end(s.child(), 'the report');
+      await waker.idle();
+      await waker.sweep();
+      expect(s.runs, `${oldJobs} old jobs`).toHaveLength(1);
+      for (const name of HISTORY_WIDE) expect(s.calls.has(name), `${oldJobs} old jobs: ${name}`).toBe(false);
+      expect(s.filters.every((filter) => typeof filter === 'object' && filter !== null && ('parentAgentId' in filter || 'jobId' in filter)), `${oldJobs} old jobs: every child read is scoped`).toBe(true);
+      costs.push(Object.fromEntries(s.calls));
+    }
+    expect(costs[1]).toEqual(costs[0]);
   });
 
   it('cuts a long report and says where the rest is', () => {

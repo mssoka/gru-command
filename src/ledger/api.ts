@@ -3917,9 +3917,11 @@ export class LedgerApi {
    * unsettled verification runs. */
   liveProducerBlockers(jobId: string): readonly string[] {
     const blockers: string[] = [];
-    const openTurns = this.listAgents().filter(
-      (agent) => agent.jobId === jobId && (agent.state === 'spawning' || agent.state === 'streaming'),
-    );
+    // Read through the job index, in listAgents' order: the job's own rows,
+    // never every agent the install ever ran.
+    const openTurns = (this.db
+      .prepare("SELECT * FROM agents WHERE job_id = ? AND state IN ('spawning', 'streaming') ORDER BY updated_at DESC, id")
+      .all(jobId) as Row[]).map((row) => this.agentFromRow(row));
     if (openTurns.length > 0) {
       blockers.push(`open worker turn(s): ${openTurns.map((agent) => `${agent.id} (${agent.state})`).join(', ')}`);
     }
@@ -6053,6 +6055,21 @@ export class LedgerApi {
       else finished += row.n;
     }
     return { queued, active, finished, lifetimeCreations: queued + active + finished };
+  }
+
+  /** Issue #161 (6): the parents that may be owed a wake, read once at
+   * boot: those with an ended child on a job that has not ended. One query
+   * through the job-status and child-job indexes, so its cost follows the
+   * open jobs, never the install's history. */
+  childWakeCandidates(): readonly { readonly parentAgentId: string; readonly jobId: string }[] {
+    const open = JOB_STATUSES.filter((status) => !isJobTerminal(status));
+    const rows = this.db
+      .prepare(`SELECT DISTINCT c.parent_agent_id AS parent_agent_id, c.job_id AS job_id
+          FROM jobs j JOIN child_workers c ON c.job_id = j.id
+         WHERE j.status IN (${open.map(() => '?').join(', ')}) AND c.result_state IS NOT NULL
+         ORDER BY c.parent_agent_id`)
+      .all(...open) as Array<{ parent_agent_id: string; job_id: string }>;
+    return rows.map((row) => ({ parentAgentId: row.parent_agent_id, jobId: row.job_id }));
   }
 
   /** Issue #161 (6): the ended children whose results this parent read
