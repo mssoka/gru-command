@@ -101,17 +101,31 @@ function mountPanel(overrides: {
 }
 
 describe('Break Room helpers', () => {
-  it('builds the client-side GIPHY search URL with minions and rating=pg', () => {
-    const url = new URL(giphySearchUrl('a key&more'));
+  it('asks GIPHY for exactly one minion GIF at the day\'s place in the top 25, with only the fields the card shows', () => {
+    const url = new URL(giphySearchUrl('a key&more', '2026-12-19'));
     expect(url.origin + url.pathname).toBe('https://api.giphy.com/v1/gifs/search');
     expect(url.searchParams.get('api_key')).toBe('a key&more');
     expect(url.searchParams.get('q')).toBe('minions');
-    expect(url.searchParams.get('limit')).toBe('25');
     expect(url.searchParams.get('rating')).toBe('pg');
+    // One result (about 10 KB) instead of 25 (about 237 KB): GIPHY picks,
+    // the board neither filters nor reorders its results.
+    expect(url.searchParams.get('limit')).toBe('1');
+    expect(url.searchParams.get('offset')).toBe('22');
+    // Every rendition stays (no bundle): the reduced-motion still is one.
+    expect(url.searchParams.get('fields')).toBe('title,url,user,images');
+    expect(url.searchParams.get('bundle')).toBeNull();
+    const offsets = new Set<string>();
+    for (let day = 10; day <= 28; day += 1) {
+      const offset = Number(new URL(giphySearchUrl('k', `2026-12-${day}`)).searchParams.get('offset'));
+      expect(offset).toBeGreaterThanOrEqual(0);
+      expect(offset).toBeLessThan(25);
+      offsets.add(String(offset));
+    }
+    expect(offsets.size).toBeGreaterThan(5);
   });
 
   it('validates GIPHY media, page links, credit and media fallbacks', () => {
-    const pick = parseGiphySearchResponse(giphyBody(), '2026-12-19');
+    const pick = parseGiphySearchResponse(giphyBody());
     expect(pick).toEqual({
       title: 'Banana Minions GIF by Respective',
       credit: 'Banana Minions GIF by Respective',
@@ -120,20 +134,14 @@ describe('Break Room helpers', () => {
       gifUrl: GIF,
       stillUrl: STILL,
     });
-    expect(parseGiphySearchResponse(giphyBody([giphyItem({ url: 'https://evil.test/gif' })]), '2026-12-19')?.pageUrl).toBeNull();
-    expect(parseGiphySearchResponse({ data: [{ images: { fixed_height: { url: 'http://media.giphy.com/x.gif' } } }] }, '2026-12-19')).toBeNull();
-    expect(parseGiphySearchResponse({ data: [{ images: {} }] }, '2026-12-19')).toBeNull();
-    expect(parseGiphySearchResponse(null, '2026-12-19')).toBeNull();
+    expect(parseGiphySearchResponse(giphyBody([giphyItem({ url: 'https://evil.test/gif' })]))?.pageUrl).toBeNull();
+    expect(parseGiphySearchResponse({ data: [{ images: { fixed_height: { url: 'http://media.giphy.com/x.gif' } } }] })).toBeNull();
+    expect(parseGiphySearchResponse({ data: [{ images: {} }] })).toBeNull();
+    expect(parseGiphySearchResponse(null)).toBeNull();
+    // GIPHY's own order stands: the first usable result is the one shown.
     const second = giphyItem({ id: 'second', title: 'Laughing Minions', url: 'https://giphy.com/gifs/minions-laugh' });
-    const list = giphyBody([giphyItem(), second]);
-    const firstPick = parseGiphySearchResponse(list, '2026-12-19');
-    expect(firstPick).not.toBeNull();
-    expect(parseGiphySearchResponse(list, '2026-12-19')).toEqual(firstPick);
-    const distinct = new Set<string>();
-    for (let day = 19; day <= 28; day += 1) {
-      distinct.add(parseGiphySearchResponse(list, `2026-12-${day}`)?.title ?? '');
-    }
-    expect(distinct.size).toBe(2);
+    const list = giphyBody([second, giphyItem()]);
+    expect(parseGiphySearchResponse(list)?.title).toBe('Laughing Minions');
   });
 
   it('excerpts a long lesson without losing the full text', () => {
@@ -185,6 +193,8 @@ describe('Break Room panel', () => {
     expect(url.searchParams.get('api_key')).toBe(KEY);
     expect(url.searchParams.get('q')).toBe('minions');
     expect(url.searchParams.get('rating')).toBe('pg');
+    expect(url.searchParams.get('limit')).toBe('1');
+    expect(url.searchParams.get('offset')).toBe('22');
     const video = mount.querySelector<HTMLVideoElement>('video.break-room__gif');
     expect(video).not.toBeNull();
     expect(video?.autoplay).toBe(true);

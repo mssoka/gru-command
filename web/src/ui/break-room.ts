@@ -95,14 +95,24 @@ function giphyUrl(raw: unknown, pageOnly: boolean): string | null {
   }
 }
 
-/** The client-side GIPHY search URL for the daily minion GIF. Search is
- * used instead of random so one relevant pick can be chosen per day. */
-export function giphySearchUrl(apiKey: string): string {
+/** How deep into GIPHY's ranking the day's GIF may sit. */
+export const GIPHY_DAY_PLACES = 25;
+/** Only what the card shows. Every rendition stays (no `bundle`): the
+ * reduced-motion still is one of them. */
+export const GIPHY_FIELDS = 'title,url,user,images';
+
+/** The client-side GIPHY search URL for the daily minion GIF: exactly one
+ * result, at the day's place in the top 25, so GIPHY picks it (the board
+ * neither filters nor reorders GIPHY's results) and the answer is about
+ * 10 KB instead of 237 KB for 25 results. */
+export function giphySearchUrl(apiKey: string, day: string): string {
   const url = new URL(GIPHY_SEARCH_URL);
   url.searchParams.set('api_key', apiKey);
   url.searchParams.set('q', GIPHY_TAG);
-  url.searchParams.set('limit', '25');
+  url.searchParams.set('limit', '1');
+  url.searchParams.set('offset', String(stableDayIndex(day, GIPHY_DAY_PLACES)));
   url.searchParams.set('rating', GIPHY_RATING);
+  url.searchParams.set('fields', GIPHY_FIELDS);
   return url.toString();
 }
 
@@ -161,18 +171,17 @@ function parseGiphyObject(value: unknown): GiphyPick | null {
   };
 }
 
-/** Validate a GIPHY search response and pick one deterministic GIF for
- * the UTC day. Fail closed on junk; the analytic URLs are not used (we
- * only render the GIF). */
-export function parseGiphySearchResponse(body: unknown, day: string): GiphyPick | null {
+/** Validate a GIPHY search response and take its first usable GIF (the
+ * call asks for one, already at the day's place, so GIPHY's order stands).
+ * Fail closed on junk; the analytic URLs are not used (we only render the
+ * GIF). */
+export function parseGiphySearchResponse(body: unknown): GiphyPick | null {
   if (!isRecord(body) || !Array.isArray(body.data)) return null;
-  const picks: GiphyPick[] = [];
   for (const entry of body.data) {
     const pick = parseGiphyObject(entry);
-    if (pick !== null) picks.push(pick);
+    if (pick !== null) return pick;
   }
-  if (picks.length === 0) return null;
-  return picks[stableDayIndex(day, picks.length)] ?? null;
+  return null;
 }
 
 /** A short one-sentence preview for the rail card; the full lesson stays
@@ -349,7 +358,7 @@ export class BreakRoomPanel {
     const fetchImpl: BreakRoomFetch = this.deps.fetchImpl ?? ((url, init) => fetch(url, init));
     let pending: Promise<Response>;
     try {
-      pending = fetchImpl(giphySearchUrl(view.giphyApiKey), {
+      pending = fetchImpl(giphySearchUrl(view.giphyApiKey, view.date), {
         headers: { accept: 'application/json' },
         referrerPolicy: 'no-referrer',
       });
@@ -366,7 +375,7 @@ export class BreakRoomPanel {
         if (response.status === 429 || response.status >= 500) throw new PassingFailure(`GIPHY HTTP ${response.status}`);
         if (!response.ok) throw new Error(`GIPHY HTTP ${response.status}`);
         const body: unknown = await response.json();
-        return parseGiphySearchResponse(body, view.date);
+        return parseGiphySearchResponse(body);
       })
       .then((pick) => {
         if (generation !== this.generation) return;

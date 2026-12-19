@@ -614,8 +614,11 @@ Two section-truth rules keep the bands honest (2026-09-29):
   entry and, when `GIPHY_API_KEY` is set in the service environment (for
   example through `[env]` in `config.toml`), one minion GIF from GIPHY.
   The browser calls GIPHY's search endpoint (`q=minions`, `rating=pg`)
-  client-side once when the card is shown (beta key, 100 calls/hour) and
-  deterministically picks one result for the UTC day; repeated snapshots
+  client-side once when the card is shown (beta key, 100 calls/hour),
+  asking for exactly one result at the UTC day's place in the top 25
+  (`limit=1`, `offset`) with only the fields the card shows (`fields`,
+  every rendition kept, so the reduced-motion still is there): about 10 KB
+  instead of 237 KB for 25 results, and GIPHY's order stands; repeated snapshots
   reuse the card and do not refetch. A call that fails for a passing
   reason (no network, a 429 or a 5xx) is tried again when the page comes
   back online, is shown again, is expanded, or gets a later snapshot (no
