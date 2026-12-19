@@ -1590,7 +1590,6 @@ async function main(): Promise<number> {
   const childWorkers = new ChildWorkerService({
     ledger,
     worktrees: worktreeManager,
-    hostParentTools: registry.runtimeIdFor('minion') === 'pi',
     spawner: (role: Role, spawnOptions?: SpawnOptions, residentRelease?: () => void) =>
       residentRelease !== undefined
         ? registry.spawnWithResident(role, spawnOptions ?? {}, residentRelease)
@@ -1613,11 +1612,11 @@ async function main(): Promise<number> {
   // tools — never the default role spawn (which would widen a read-only
   // child and move it out of its worktree).
   supervisorLive.setRestartPolicy((agentId, role) => childWorkers.restartPolicy(agentId, role));
-  // Issue #161 declared capability gap: parent child-worker tools are
-  // in-process and therefore only hosted on runtimes that execute tools in
-  // the service process (pi). A claude-code minion receives no parent
-  // tools rather than a same-uid-discoverable bridge (see the adapter's
-  // refusal).
+  // Issue #161: every parent spawn is OFFERED its child-worker tools; the
+  // registry decides on the runtime the spawn resolved to (a task profile
+  // may move a minion either way): pi hosts them in this process, and a
+  // claude-code minion spawns without them (its tool bridge is a same-uid
+  // socket another worker could call).
   const parentToolsFor = (agentId: string): readonly NativeAgentTool[] =>
     childWorkers.parentTools(agentId);
   const dispatcher = new DispatchService({

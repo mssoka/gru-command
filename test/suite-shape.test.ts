@@ -448,6 +448,7 @@ const PINS: Record<string, number> = {
   'runtime-parity.test.ts': 10,
   'runtime-probe.test.ts': 8,
   'runtime-resident-registry.test.ts': 29,
+  'registry-session-tools.test.ts': 6,
   'runtime-claude-cessation-ownership.test.ts': 9,
   'runtime-positive-cessation-ownership.test.ts': 6,
   'runtime-spawn-registration.test.ts': 17,

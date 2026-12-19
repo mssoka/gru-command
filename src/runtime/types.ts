@@ -242,12 +242,14 @@ export interface SpawnOptions {
   readonly agentId?: string;
   /**
    * Product-owned narrow tools for a NON-review session (issue #161): the
-   * GC-mediated parent-worker control plane. The adapter exposes exactly
-   * these (pi: in-process custom tools; claude-code: the same scoped MCP
-   * bridge review sessions use) and records the wired names on the handle
-   * (`reviewTools`). Identity is bound by the CLOSURE the caller builds —
-   * no bearer secret ever reaches the session's filesystem or context.
-   * Omitted = none.
+   * GC-mediated parent-worker control plane. Identity is bound by the
+   * CLOSURE the caller builds — no bearer secret ever reaches the session's
+   * filesystem or context. Callers OFFER them; the registry decides on the
+   * runtime the spawn resolved to (`decideSessionTools`): a minion's
+   * child-worker tools reach a pi session (in-process custom tools), a
+   * claude-code session spawns without them, and no other role's tools are
+   * wired. The adapter records what it wired on the handle (`reviewTools`),
+   * which is what a briefing may describe. Omitted = none.
    */
   readonly nativeTools?: readonly NativeAgentTool[];
   /**

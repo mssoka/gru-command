@@ -12,7 +12,7 @@ import {
 import { isJobTerminal } from '../ledger/states.js';
 import { isAdmittedBlind } from './blind-review.js';
 import type { AgentHandle, NativeAgentTool, SpawnOptions } from '../runtime/types.js';
-import { adapterCessationEvidence } from '../runtime/types.js';
+import { CHILD_WORKER_TOOLS, adapterCessationEvidence } from '../runtime/types.js';
 import { promptWithTerminalVerdict } from '../runtime/prompt-verdict.js';
 import {
   settleRetries,
@@ -163,11 +163,6 @@ export interface ChildWorkerServiceOptions {
    * child reserves its permit at run start, so a free-seat probe race can
    * never admit an unsatisfiable queue. Absent = the spawner charges. */
   readonly reserveResident?: (signal?: AbortSignal) => Promise<() => void>;
-  /** Issue #161 declared capability gap: parent tools are in-process and
-   * therefore only hosted on runtimes that execute tools in the service
-   * process (pi). false = parentTools() returns an empty list, so no
-   * session is offered a same-uid-discoverable bridge. Default true. */
-  readonly hostParentTools?: boolean;
   readonly log?: Log;
 }
 
@@ -308,14 +303,15 @@ export class ChildWorkerService {
   // ------------------------------------------------------------------
 
   /**
-   * The product-native tools injected into a PARENT session (issue #161):
+   * The product-native tools OFFERED to a parent session (issue #161):
    * request/list/cancel bound to one agent id by CLOSURE. No bearer secret
    * reaches the session or its filesystem — the runtime executes these in
    * the service process, so a sibling worker cannot impersonate the
-   * parent the way a readable credential file would allow.
+   * parent the way a readable credential file would allow. Whether a
+   * session gets them is decided by the registry on the runtime the spawn
+   * resolved to (`decideSessionTools`), never here.
    */
   parentTools(agentId: string): readonly NativeAgentTool[] {
-    if (this.opts.hostParentTools === false) return [];
     const stringField = (input: Record<string, unknown>, field: string): string => {
       const value = input[field];
       if (typeof value !== 'string' || value.trim() === '') {
@@ -339,7 +335,7 @@ export class ChildWorkerService {
     };
     return [
       {
-        name: 'request_child_worker',
+        name: CHILD_WORKER_TOOLS.request,
         description:
           'Commission ONE independent GC-tracked child worker (a bounded minion) for this session\'s job. ' +
           'The child gets its own lane, session and durable result; read-only authority cannot write, ' +
@@ -389,7 +385,7 @@ export class ChildWorkerService {
         },
       },
       {
-        name: 'list_child_workers',
+        name: CHILD_WORKER_TOOLS.list,
         description:
           'List this session\'s GC-tracked child workers with their lifecycle state and durable result ' +
           '(result_state, result_summary, result_ref). This is how a parent discovers completion or failure.',
@@ -409,7 +405,7 @@ export class ChildWorkerService {
         },
       },
       {
-        name: 'cancel_child_worker',
+        name: CHILD_WORKER_TOOLS.cancel,
         description:
           'Cancel one of this session\'s child workers (by child_id). Terminal children are immutable. ' +
           'Cancellation is proof-aware: a session that cannot prove cessation stays non-terminal.',

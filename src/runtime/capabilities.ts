@@ -1,4 +1,18 @@
+import type { RuntimeId } from '../config.js';
 import type { AgentCapabilities } from './types.js';
+
+/**
+ * Issue #161 declared capability gap: whether a runtime can host
+ * product-native tools for an ordinary (non-review) session. Pi runs them
+ * inside the service process. Claude Code could offer them only over its
+ * loopback tool bridge, which any process of the same user can find and
+ * call, so another worker could act as the session — it hosts none (and its
+ * adapter refuses them loudly).
+ */
+export const HOSTS_SESSION_TOOLS: Readonly<Record<RuntimeId, boolean>> = {
+  pi: true,
+  'claude-code': false,
+};
 
 /**
  * Static adapter capability declarations (SPEC ruling 4: gaps declared,
