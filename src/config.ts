@@ -34,6 +34,10 @@ export interface GameDevConfig {
    * `[game_dev.lens_profiles]` maps a game lens id to a configured
    * `[game_dev.profiles.<name>]` profile name. */
   readonly lensProfiles?: Readonly<Record<string, string>>;
+  /** The profile names the owner set under `[game_dev.profiles.<name>]`
+   * (present only when any): a set profile always wins over a built-in's
+   * role-following default. */
+  readonly configuredProfiles?: readonly string[];
 }
 
 /** One config-driven game-dev task profile under `[game_dev.profiles.<name>]`.
@@ -46,12 +50,24 @@ export interface TaskProfile {
 }
 
 /** Built-in game-mode task profiles, overridden whole by
- * `[game_dev.profiles.<name>]`. */
+ * `[game_dev.profiles.<name>]`. A built-in not set there applies only where
+ * its role ({@link BUILTIN_PROFILE_ROLES}) runs on claude-code; where that
+ * role runs on another runtime (pi), it resolves to that role's runtime,
+ * model and thinking (owner ruling 2026-12-19). */
 export const BUILTIN_TASK_PROFILES: Readonly<Record<string, TaskProfile>> = {
   designer: { runtime: 'claude-code', model: 'fable' },
   engineer: { runtime: 'claude-code', model: 'opus' },
   reviewer: { runtime: 'claude-code', model: 'opus' },
   quick: { runtime: 'claude-code', model: 'sonnet' },
+};
+
+/** The role whose runtime each built-in task profile follows: the builders
+ * follow the minion, the reviewer follows Perkins. */
+export const BUILTIN_PROFILE_ROLES: Readonly<Record<string, Role>> = {
+  designer: 'minion',
+  engineer: 'minion',
+  quick: 'minion',
+  reviewer: 'perkins',
 };
 
 
@@ -328,6 +344,11 @@ export interface LessonsConfig {
   readonly indexCapBytes: number;
   /** Maximum pointer lines injected into one briefing/directive. */
   readonly maxReferences: number;
+  /** The Break Room card's daily line (owner rulings 2026-12-19): one
+   * small session on Bob's model writes a sentence of plain wisdom for the
+   * day's lesson (src/lessons/daily-card-writer.ts). Off: no call is made
+   * and the card shows GC's own words for the lesson's mood. */
+  readonly dailyCardWriter: boolean;
 }
 
 export const DEFAULT_LESSONS_CONFIG: LessonsConfig = {
@@ -337,6 +358,7 @@ export const DEFAULT_LESSONS_CONFIG: LessonsConfig = {
   chapterCapBytes: 4_096,
   indexCapBytes: 1_024,
   maxReferences: 3,
+  dailyCardWriter: true,
 };
 
 /** How a Vector raid decision is made (#351): `proposed` waits for the
@@ -1480,8 +1502,9 @@ function parseGameDevTable(
     }
     lensProfiles = entries;
   }
+  const configuredProfiles = table['profiles'] === undefined ? [] : Object.keys(requireTable(table['profiles'], file, 'game_dev.profiles')).sort();
   return {
-    gameDev: { repos, ...(lensProfiles === undefined ? {} : { lensProfiles }) },
+    gameDev: { repos, ...(lensProfiles === undefined ? {} : { lensProfiles }), ...(configuredProfiles.length === 0 ? {} : { configuredProfiles }) },
     profiles,
   };
 }
@@ -2143,6 +2166,7 @@ export function loadConfig(
         'chapter_cap_bytes',
         'index_cap_bytes',
         'max_references',
+        'daily_card_writer',
       ];
       for (const key of Object.keys(table)) {
         if (!VALID.includes(key)) {
@@ -2178,6 +2202,10 @@ export function loadConfig(
           table['max_references'] !== undefined
             ? requireNonNegativeInt(table['max_references'], file, 'lessons.max_references')
             : lessons.maxReferences,
+        dailyCardWriter:
+          table['daily_card_writer'] !== undefined
+            ? requireBool(table['daily_card_writer'], file, 'lessons.daily_card_writer')
+            : lessons.dailyCardWriter,
       };
     }
     if (raw['silas'] !== undefined) {

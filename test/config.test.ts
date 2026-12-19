@@ -781,6 +781,20 @@ describe('docs/example.config.toml', () => {
       same_blocker: { provider: 'openrouter-jev', mode: 'shadow' },
     });
   });
+
+  it('loads its commented game-dev block when uncommented as written', () => {
+    const example = readFileSync(join(import.meta.dirname, '..', 'docs', 'example.config.toml'), 'utf-8');
+    const block = example.slice(example.indexOf('# [game_dev]'), example.indexOf('\n[supervision]'));
+    // Only the setting lines are uncommented; the prose stays a comment.
+    const uncommented = block.split('\n').map((line) => (/^# (\[[a-z_.-]+\]|[a-z_]+ = )/u.test(line) ? line.slice(2) : line)).join('\n');
+    expect(uncommented.startsWith('[game_dev]\n')).toBe(true);
+    expect(uncommented).toContain('\nlens_profiles = ');
+    const home = tmpHome();
+    writeConfig(home, `workspace_root = "/srv/example"\nmanaged_repos = ["my-game"]\n${uncommented}\n`);
+    const config = loadConfig({ GRU_COMMAND_HOME: home }, '/home/tester');
+    expect(config.gameDev.repos).toEqual(['my-game']);
+    expect(Object.keys(config.gameDev.lensProfiles ?? {})).toEqual(['frames']);
+  });
 });
 
 describe('Perkins r1 regression pins', () => {
@@ -1392,6 +1406,7 @@ describe('lessons config (Book of Lessons)', () => {
       chapterCapBytes: 4_096,
       indexCapBytes: 1_024,
       maxReferences: 3,
+      dailyCardWriter: true,
     });
   });
 
@@ -1399,7 +1414,7 @@ describe('lessons config (Book of Lessons)', () => {
     const home = tmpHome();
     writeConfig(
       home,
-      '[lessons]\nenabled = false\ndream_interval_ms = 0\ndream_on_boot = false\nchapter_cap_bytes = 2048\nindex_cap_bytes = 512\nmax_references = 0\n',
+      '[lessons]\nenabled = false\ndream_interval_ms = 0\ndream_on_boot = false\nchapter_cap_bytes = 2048\nindex_cap_bytes = 512\nmax_references = 0\ndaily_card_writer = false\n',
     );
     expect(loadConfig({ GRU_COMMAND_HOME: home }, '/home/tester').lessons).toEqual({
       enabled: false,
@@ -1408,6 +1423,7 @@ describe('lessons config (Book of Lessons)', () => {
       chapterCapBytes: 2_048,
       indexCapBytes: 512,
       maxReferences: 0,
+      dailyCardWriter: false,
     });
   });
 
@@ -1420,6 +1436,7 @@ describe('lessons config (Book of Lessons)', () => {
       '[lessons]\nmax_references = -3\n',
       '[lessons]\nenabled = "yes"\n',
       '[lessons]\ndream_on_boot = "later"\n',
+      '[lessons]\ndaily_card_writer = 1\n',
     ];
     for (const text of bad) {
       const h2 = tmpHome();

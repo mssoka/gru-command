@@ -82,7 +82,7 @@ default = "default"                # runtime's configured thinking level
 # and the game review lenses. It is never inferred from files or models. Optional per-lens review models
 # are named in a lens_profiles table mapping a game lens id (frames, sound, ...) to a task profile name.
 # repos = ["my-game"]
-# lens_profiles = { frames = "art-reviewer" }
+# lens_profiles = { frames = "designer" }   # any built-in or [game_dev.profiles.<name>] profile
 
 # Task profiles for game-dev work only, nested under [game_dev.profiles.<name>]:
 # runtime "claude-code" or "pi"; model is a runtime reference ("default" inherits the
@@ -196,6 +196,7 @@ dream_on_boot = true              # boot pass fires only when the dream is alrea
 chapter_cap_bytes = 4096          # hard cap per chapter; the dream trims to fit
 index_cap_bytes = 1024           # hard cap for INDEX.md — the only part ever embedded
 max_references = 3                # pointer lines injected into one briefing/directive max
+daily_card_writer = true          # Break Room card: one small daily call writes a line of plain wisdom
 
 [silas]                           # hosted ops session — all optional, live by default
 # Silas closes the delivered→PR→review loop without a human ping and breaks

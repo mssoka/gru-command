@@ -149,6 +149,10 @@ export interface ManagedSkillSet {
   /** Game-development build playbook, present only for game-mode repos.
    * Appended to the session system prompt; absent for software repos. */
   readonly gameDevPlaybook?: string;
+  /** The playbook's designer-only part (decision boards). The workflow
+   * binder supplies it with the playbook; the registry keeps it only for a
+   * heist whose task profile is `designer`. */
+  readonly gameDesignerPlaybook?: string;
   /** Present only for GC-owned jobs; historical workflows keep their old contract. */
   readonly workflow?: {
     readonly context: WorkflowContext;

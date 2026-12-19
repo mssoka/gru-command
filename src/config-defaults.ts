@@ -175,6 +175,15 @@ export const DEFAULT_UPGRADES: readonly DefaultUpgrade[] = [
       { key: 'game_dev.profiles', name: 'task profiles' },
     ],
   },
+  {
+    // The Break Room card's daily line (owner rulings 2026-12-19): on by
+    // default in code; an existing file gets the setting as a comment.
+    version: 4,
+    description: 'The Break Room card\'s daily line is written into your config file as a comment',
+    when: [],
+    set: [],
+    add: [{ key: 'lessons.daily_card_writer', name: 'the Break Room card\'s daily line' }],
+  },
 ];
 
 export const STAMP_KEY = 'defaults_version';

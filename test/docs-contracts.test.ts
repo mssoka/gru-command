@@ -102,3 +102,20 @@ describe('docs contracts: session backup policy', () => {
     expect(spec).not.toContain('hourly rolling backup;');
   });
 });
+
+describe('docs contracts: game development mode', () => {
+  it('README and GAME-DEV.md name the manifest\'s array tables as the manifest writes them', () => {
+    const readme = readFileSync(join(root, 'README.md'), 'utf-8');
+    for (const text of [readme, doc('GAME-DEV.md')]) {
+      // [[setup]] and [[test_check]] are arrays of tables in .gru-command/worktree.toml.
+      expect(text).not.toMatch(/`\[(setup|test_check)\]`/u);
+    }
+    expect(readme).toContain('`[[setup]]`');
+  });
+
+  it('CONFIG.md and GAME-DEV.md say built-in task profiles follow a role that runs on pi', () => {
+    for (const name of ['CONFIG.md', 'GAME-DEV.md']) {
+      expect(doc(name), name).toContain('A built-in profile applies only where its role (minion for `designer`, `engineer` and `quick`; perkins for `reviewer`) runs on claude-code. Where that role runs on pi, a built-in profile you have not set under `[game_dev.profiles.<name>]` uses that role\'s runtime, model and thinking level. A profile you set always wins.');
+    }
+  });
+});

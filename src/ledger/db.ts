@@ -1825,4 +1825,13 @@ export const MIGRATIONS: readonly Migration[] = [
       ALTER TABLE plans ADD COLUMN planner_dealt TEXT;
     `,
   },
+  {
+    // The owner's "This is a game" switch on a plan that has no repository
+    // yet (#744, owner ruling 2026-12-19): 1 = a game plan from the start.
+    id: 48,
+    name: 'plan-game-flag',
+    sql: `
+      ALTER TABLE plans ADD COLUMN game INTEGER NOT NULL DEFAULT 0;
+    `,
+  },
 ];

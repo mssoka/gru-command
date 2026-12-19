@@ -576,6 +576,13 @@ export function isBodyRefusal(read: ApproveBody | BodyRefusal): read is BodyRefu
   return 'code' in read;
 }
 
+/** The approval's proposal for a game plan's new repository that
+ * `[game_dev] repos` does not list yet (owner ruling 2026-12-19): GC never
+ * edits config.toml itself. */
+export function gameRepoProposalWords(name: string): string {
+  return `GC created ${name} for this game. To make it a game repository in config.toml too, add "${name}" to repos under [game_dev] and restart GC. Until then GC treats it as one, because you marked this plan a game.`;
+}
+
 /** The words of the route's other refusals, by code. */
 export const BUILD_REFUSAL_WORDS = {
   plannerWorking: (planName: string): string => `Margo is working on ${planName} right now. Approve once she has finished, so the plan you approve is the one you read.`,

@@ -169,15 +169,16 @@ describe('prune-stale-dist', () => {
     // its pure resolved-profile shapes (dist/task-profiles.js, #744), then the
     // game test checklist, renderer, PR section, evidence actions, gate and
     // mode seam (dist/game/*.js, #746). Then the Break Room's daily lesson
-    // pick (dist/lessons/daily.js, #752).
+    // pick (dist/lessons/daily.js, #752). Then the Break Room's daily card,
+    // its writer and its cache (dist/lessons/daily-card*.js).
     expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.has('dist/dispatch/gitlab-delivered-pr.js')).toBe(true);
     // The primary-lane preservation predicate is live review-runtime code.
     expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.has('dist/worktrees/release-protection.js')).toBe(true);
     expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.has('dist/ledger/plans.js')).toBe(true);
     expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.has('dist/plans/server.js')).toBe(true);
-    expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.size).toBe(5379);
+    expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.size).toBe(5382);
     expect(createHash('sha256').update(`${[...PUBLIC_REVIEW_EXECUTABLE_PATHS].sort().join('\n')}\n`).digest('hex'))
-      .toBe('dd61a5d9064e2c9da5e2e4797a26dca1e29092f9d16bc04e1ec4d76f63d48da6');
+      .toBe('b77bcce63fc691441625672441ee8a523eeca983b9413f4fbe9c8449fb806d99');
     const root = fixtureRoot();
     touch(root, 'src/worktrees/handoff.ts'); touch(root, 'dist/worktrees/handoff.js');
     touch(root, 'src/worktrees/release-protection.ts'); touch(root, 'dist/worktrees/release-protection.js');

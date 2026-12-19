@@ -3,8 +3,8 @@ import { MANIFEST_RECLAIM_RULE, MANIFEST_SETUP_RULE } from '../onboarding/briefi
 import { MANIFEST_PATH } from '../worktrees/manifest-path.js';
 import { BLUEPRINT_SECTION_KEYS, blueprintMarkdown, describeCardAnswer, type BlueprintCard, type BlueprintDocument, type BlueprintSectionKey, type BuildHeist } from './blueprint-doc.js';
 import type { BuildHeistProfileName } from './profile-names.js';
-import { BLUEPRINT_FILE_HEIST, BLUEPRINT_FILE_TITLE, takeOutHeistId, takenOutKey, type BuildHeistChange } from './build-status-types.js';
-export { BLUEPRINT_FILE_HEIST, BLUEPRINT_FILE_TITLE, TAKE_OUT_HEIST_PREFIX, takenOutKey, takeOutHeistId } from './build-status-types.js';
+import { BLUEPRINT_FILE_HEIST, BLUEPRINT_FILE_TITLE, HeistIdentities, takeOutHeistId, takenOutKey, type BuildHeistChange } from './build-status-types.js';
+export { BLUEPRINT_FILE_HEIST, BLUEPRINT_FILE_TITLE, HeistIdentities, sameHeistIdentity, TAKE_OUT_HEIST_PREFIX, takenOutKey, takeOutHeistId } from './build-status-types.js';
 import { findPicture, pictureWords, type PlanPictureWords } from './pictures.js';
 import { boardReleasesOf, isBoardCard } from './board.js';
 
@@ -509,11 +509,32 @@ export function planHeistPartHashes(source: PlanBuildSource, heistKey: string): 
 /** What makes two hand-overs of a heist the same: the heist and its slice
  * of the plan, without the version number, GC's policy, and how it was
  * handed over (a follow-up of a version built before is the same heist and
- * slice handed over another way). */
+ * slice handed over another way). A game-dev heist's task profile is left
+ * out too: it picks who builds the work, not what the work is, so a version
+ * that only names another profile does not change a heist handed over. */
 function identityOf(heist: unknown, plan: Readonly<Record<string, unknown>>): string {
-  const { version: _version, policy: _policy, followUp: _followUp, takeOut: _takeOut, ...rest } = plan;
-  return digest(canonical({ heist, plan: rest }));
+  return digest(canonical({ heist: heistWork(heist), plan: sliceWork(plan) }));
 }
+
+/** The identity GC recorded for a heist that carries a task profile before
+ * the profile was left out (GC 1.1.1): such a recorded hand-over still
+ * reads as handed over. Null for a heist without a profile, whose identity
+ * never changed. */
+function identityWithProfileOf(heist: unknown, plan: Readonly<Record<string, unknown>>): string | null {
+  return heistWork(heist) === heist ? null : digest(canonical({ heist, plan: sliceWork(plan) }));
+}
+
+function sliceWork(plan: Readonly<Record<string, unknown>>): Readonly<Record<string, unknown>> {
+  const { version: _version, policy: _policy, followUp: _followUp, takeOut: _takeOut, ...rest } = plan;
+  return rest;
+}
+
+function heistWork(heist: unknown): unknown {
+  if (typeof heist !== 'object' || heist === null || Array.isArray(heist) || !Object.hasOwn(heist, 'profile')) return heist;
+  const { profile: _profile, ...work } = heist as Readonly<Record<string, unknown>>;
+  return work;
+}
+
 
 /** What a take-out heist's briefing says about the work it takes out: that
  * heist as it was built, and the heists of this version that build the same
@@ -690,16 +711,31 @@ export function planEntryIdentity(briefing: string): string {
 /** Every heist's identity in a version (GC's Blueprint heist too, under
  * BLUEPRINT_FILE_HEIST), from the version alone: no ledger, no repository.
  * "Already handed over" means the same identity. */
-export function planVersionIdentities(source: PlanBuildSource): ReadonlyMap<string, string> {
+export function planVersionIdentities(source: PlanBuildSource): HeistIdentities {
   const capture = planBuildCapture(source);
   const plan = planBuildIntakePlan(source, capture);
-  return new Map(plan.heists.map((heist) => [heist.id, identityOf(heist, sliceOf(capture, heist.id).slice)]));
+  const identities = new HeistIdentities();
+  for (const heist of plan.heists) {
+    const slice = sliceOf(capture, heist.id).slice;
+    identities.set(heist.id, identityOf(heist, slice));
+    const before = identityWithProfileOf(heist, slice);
+    if (before !== null) identities.recordedBefore(heist.id, before);
+  }
+  return identities;
 }
 
 /** The identity of one heist of a proposal (intake's check that a heist is
  * accepted already). */
 export function planProposalIdentity(proposal: Pick<Proposal, 'snapshots'>, heist: Heist): string {
   return identityOf(heist, sliceOf(proposal, heist.id).slice);
+}
+
+/** Whether `recorded`, an accepted hand-over's identity, is this heist of
+ * a proposal: its identity now, or the one GC 1.1.1 recorded with the
+ * heist's task profile in it. */
+export function planProposalIdentityMatches(proposal: Pick<Proposal, 'snapshots'>, heist: Heist, recorded: string): boolean {
+  const slice = sliceOf(proposal, heist.id).slice;
+  return recorded === identityOf(heist, slice) || recorded === identityWithProfileOf(heist, slice);
 }
 
 /** What a plan heist's briefing is made from. */

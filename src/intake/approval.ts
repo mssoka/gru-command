@@ -4,7 +4,7 @@ import type { LedgerApi } from '../ledger/api.js';
 import type { PipelineService } from '../dispatch/pipeline.js';
 import { architectureSnapshots, isBreakdownPlaceholder } from './breakdown.js';
 import { conservativePlan } from './planner.js';
-import { isPlanCapture, planEntryIdentity, planHeistBriefing, planIdOfIntakeId, planIntakeId, planProposalIdentity, takenOutKey } from '../plans/build-slice.js';
+import { isPlanCapture, planEntryIdentity, planHeistBriefing, planIdOfIntakeId, planIntakeId, planProposalIdentityMatches, takenOutKey } from '../plans/build-slice.js';
 import { boundedCanonical, canonical, digest, IntakeError, type Proposal, type Statement, type IntakeReadback, type IntakeReviewRecord, type FrozenIntakeEntry } from './types.js';
 export type { IntakeReadback, IntakeReviewRecord } from './types.js';
 
@@ -85,7 +85,7 @@ function concrete(proposal: Proposal, selected: readonly string[], accepted: Acc
   const alreadyAccepted = (id: string): boolean => {
     const prior = accepted.get(id);
     const heist = byId.get(id);
-    return prior !== undefined && heist !== undefined && prior.identity === (plan ? planProposalIdentity(proposal, heist) : canonical(heist));
+    return prior !== undefined && heist !== undefined && (plan ? planProposalIdentityMatches(proposal, heist, prior.identity) : prior.identity === canonical(heist));
   };
   for (const id of selected) {
     const heist = byId.get(id);

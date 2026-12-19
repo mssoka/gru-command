@@ -1278,6 +1278,7 @@ describe('the second default upgrade: new settings, added as comments', () => {
   const FROZEN_LISTS: ReadonlyMap<number, string> = new Map([
     [2, '776f2121407536f87b591138d27f8667dc544d2828ab08e82ce5d62311327112'],
     [3, '81c7665cb626cbb17141ede8dbbc0c20fb3df114ee042826c8a8cf4cb6092be3'],
+    [4, '9151ed871bd6d2f811b306062293c28ee97a1a85ec92d726639bf5ee989faa38'],
   ]);
   const digest = (list: readonly string[]): string => createHash('sha256').update(list.join('\n')).digest('hex');
 

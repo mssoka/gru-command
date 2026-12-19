@@ -47,6 +47,7 @@ import type { BuildSummary } from '../plans/build-status-types.js';
 import type { BuildStatusPlan, PlanBuildsView } from '../plans/build-status-reader.js';
 import type { ResolvedTaskProfile } from '../task-profiles.js';
 import type { DailyLessonView } from '../lessons/daily.js';
+import type { DailyCard } from '../lessons/daily-card.js';
 
 /** Newest closed receipts kept in every snapshot (D3): older ones are
  * served by the paged `GET /api/notifications/receipts` route. */
@@ -350,6 +351,9 @@ export interface BreakRoomView {
   readonly lesson: DailyLessonView | null;
   /** GIPHY beta key for the browser's client-side call; null when unset. */
   readonly giphyApiKey: string | null;
+  /** The card's line for the lesson and the GIF moods to search, from the
+   * daily card's cache (src/lessons/daily-card.ts); null without a lesson. */
+  readonly card: DailyCard | null;
 }
 
 export interface BoardSnapshot {

@@ -120,8 +120,9 @@ repos = ["my-game"]
 What it adds for that repository:
 
 - **Game playbook and planning template** — minions read the project's
-  `AGENTS.md`, project context, GDD and decision log, check real frames and
-  target platforms (desktop/handheld), follow the project's determinism and
+  `AGENTS.md`, project context, GDD and decision log, check real frames on
+  each target platform the project names (for example desktop, handheld,
+  mobile, web), follow the project's determinism and
   replay rules, and report what still needs owner testing. Margo's game
   template shapes design pillars, player experience, content, art/audio,
   technical limits and a test plan.
@@ -170,7 +171,7 @@ What it adds for that repository:
 The underlying verification and capture checks are **project commands**, not
 built-ins: the GC host needs the
 project's engine and art/capture tools installed (for example the engine CLI,
-Python and a display for frame captures), and the game repo provides `[setup]`,
+Python and a display for frame captures), and the game repo provides `[[setup]]`,
 `[verify]`, optional `[capture]` and `[[test_check]]` rules in
 `.gru-command/worktree.toml`. Full setup, config key-by-key guidance and when
 each option is needed: [docs/GAME-DEV.md](docs/GAME-DEV.md); exact schema and

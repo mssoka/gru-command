@@ -197,6 +197,53 @@ body.plan-waves-open { overflow: hidden; }
 .plan-waves__grid.is-one .plan-waves__cards { grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); align-items: start; }
 .plan-waves.is-large .plan-waves__grid.is-one .plan-waves__cards { grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); }
 
+/* The waves stand side by side while the chapter panel holds a column of at
+   least 220px for each wave (40px between): narrower, they stand one under
+   the other, as on a phone, so a heist's words and its profile read whole
+   (review 2026-12-19). By the panel's own width, not the window's: the
+   frame says how many waves it shows. The large view keeps its columns
+   and scrolls: it is there to see the waves side by side. */
+.plan-waves__frame-wrap { container: plan-waves / inline-size; }
+@container plan-waves (max-width: 479.98px) {
+  .plan-waves:not(.is-large) .plan-waves__frame[data-columns="2"] { overflow: visible; padding: 0; margin: 0; }
+  .plan-waves:not(.is-large) .plan-waves__frame[data-columns="2"] > .plan-waves__grid { grid-template-columns: minmax(0, 1fr); row-gap: 20px; min-width: 0; padding-bottom: 0; }
+  .plan-waves:not(.is-large) .plan-waves__frame[data-columns="2"] .plan-waves__lines { display: none; }
+}
+@container plan-waves (max-width: 739.98px) {
+  .plan-waves:not(.is-large) .plan-waves__frame[data-columns="3"] { overflow: visible; padding: 0; margin: 0; }
+  .plan-waves:not(.is-large) .plan-waves__frame[data-columns="3"] > .plan-waves__grid { grid-template-columns: minmax(0, 1fr); row-gap: 20px; min-width: 0; padding-bottom: 0; }
+  .plan-waves:not(.is-large) .plan-waves__frame[data-columns="3"] .plan-waves__lines { display: none; }
+}
+@container plan-waves (max-width: 999.98px) {
+  .plan-waves:not(.is-large) .plan-waves__frame[data-columns="4"] { overflow: visible; padding: 0; margin: 0; }
+  .plan-waves:not(.is-large) .plan-waves__frame[data-columns="4"] > .plan-waves__grid { grid-template-columns: minmax(0, 1fr); row-gap: 20px; min-width: 0; padding-bottom: 0; }
+  .plan-waves:not(.is-large) .plan-waves__frame[data-columns="4"] .plan-waves__lines { display: none; }
+}
+@container plan-waves (max-width: 1259.98px) {
+  .plan-waves:not(.is-large) .plan-waves__frame[data-columns="5"] { overflow: visible; padding: 0; margin: 0; }
+  .plan-waves:not(.is-large) .plan-waves__frame[data-columns="5"] > .plan-waves__grid { grid-template-columns: minmax(0, 1fr); row-gap: 20px; min-width: 0; padding-bottom: 0; }
+  .plan-waves:not(.is-large) .plan-waves__frame[data-columns="5"] .plan-waves__lines { display: none; }
+}
+@container plan-waves (max-width: 1519.98px) {
+  .plan-waves:not(.is-large) .plan-waves__frame[data-columns="6"] { overflow: visible; padding: 0; margin: 0; }
+  .plan-waves:not(.is-large) .plan-waves__frame[data-columns="6"] > .plan-waves__grid { grid-template-columns: minmax(0, 1fr); row-gap: 20px; min-width: 0; padding-bottom: 0; }
+  .plan-waves:not(.is-large) .plan-waves__frame[data-columns="6"] .plan-waves__lines { display: none; }
+}
+@container plan-waves (max-width: 1779.98px) {
+  .plan-waves:not(.is-large) .plan-waves__frame[data-columns="7"] { overflow: visible; padding: 0; margin: 0; }
+  .plan-waves:not(.is-large) .plan-waves__frame[data-columns="7"] > .plan-waves__grid { grid-template-columns: minmax(0, 1fr); row-gap: 20px; min-width: 0; padding-bottom: 0; }
+  .plan-waves:not(.is-large) .plan-waves__frame[data-columns="7"] .plan-waves__lines { display: none; }
+}
+@container plan-waves (max-width: 2039.98px) {
+  .plan-waves:not(.is-large) .plan-waves__frame[data-columns="8"] { overflow: visible; padding: 0; margin: 0; }
+  .plan-waves:not(.is-large) .plan-waves__frame[data-columns="8"] > .plan-waves__grid { grid-template-columns: minmax(0, 1fr); row-gap: 20px; min-width: 0; padding-bottom: 0; }
+  .plan-waves:not(.is-large) .plan-waves__frame[data-columns="8"] .plan-waves__lines { display: none; }
+}
+/* More waves than any panel holds at 220px each. */
+.plan-waves:not(.is-large) .plan-waves__frame[data-columns="many"] { overflow: visible; padding: 0; margin: 0; }
+.plan-waves:not(.is-large) .plan-waves__frame[data-columns="many"] > .plan-waves__grid { grid-template-columns: minmax(0, 1fr); row-gap: 20px; min-width: 0; padding-bottom: 0; }
+.plan-waves:not(.is-large) .plan-waves__frame[data-columns="many"] .plan-waves__lines { display: none; }
+
 .plan-waves__card {
   position: relative;
   z-index: 1;
@@ -255,8 +302,8 @@ body.plan-waves-open { overflow: hidden; }
 .plan-waves__profile-label { display: grid; gap: 3px; min-width: 0; max-width: 100%; font-size: 12px; line-height: 1.3; letter-spacing: 0; text-transform: none; font-weight: 700; color: var(--muted); }
 .plan-waves__profile-select { box-sizing: border-box; width: 100%; max-width: 100%; min-width: 0; padding: 6px 8px; font-size: 14px; line-height: 1.3; letter-spacing: 0; text-transform: none; }
 .plan-waves__profile-chip { display: inline-block; max-width: 100%; font-size: 12px; font-weight: 700; line-height: 1.35; letter-spacing: 0; text-transform: none; color: var(--muted); overflow-wrap: anywhere; }
-.plan-waves__profile--missing { padding-left: 8px; border-left: 3px solid var(--band-needs-you); }
-.plan-waves__profile-missing { margin: 0; font-size: 12.5px; line-height: 1.35; font-weight: 700; color: var(--ink); overflow-wrap: anywhere; }
+/* Heists going as GC's default profile: a note under Approve, not a wait. */
+.plan-waves__missing-profiles { margin: 0; flex: 1 1 100%; font-size: 12.5px; line-height: 1.35; font-weight: 700; color: var(--ink); overflow-wrap: anywhere; }
 .plan-waves__builds { margin: 0; padding: 0; list-style: none; display: grid; gap: 3px; font-size: 12.5px; line-height: 1.35; }
 .plan-waves__build { overflow-wrap: anywhere; }
 .plan-waves__rid {

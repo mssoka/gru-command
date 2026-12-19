@@ -199,6 +199,28 @@ describe('native decision board (#745)', () => {
     expect(onApprove).toHaveBeenCalledTimes(1);
   });
 
+  it('in a game plan sends a profile for each released heist the Blueprint gives none: the waves\' pick, else engineer', async () => {
+    const choices = [
+      { profile: 'designer', runtime: 'claude-code', model: 'fable', thinkingLevel: 'default' },
+      { profile: 'engineer', runtime: 'claude-code', model: 'opus', thinkingLevel: 'default' },
+    ] as const;
+    const withOne = { ...DOCUMENT, build: { heists: BUILD.heists.map((heist) => (heist.key === 'barcode-scanning' ? { ...heist, profile: 'quick' as const } : heist)) } } as BlueprintDocument;
+    const game = (profileFor?: (key: string) => string | undefined) => mount({
+      document: withOne, build: build({ gameDev: true, profiles: choices }), ...(profileFor === undefined ? {} : { profileFor }),
+    });
+    const sent = async (m: Mounted) => {
+      radios()[1]!.click();
+      approveBtn().click();
+      await Promise.resolve();
+      return (m.onApprove.mock.calls[0]![0] as { profiles?: Record<string, string> }).profiles;
+    };
+    // Shared list has none in the Blueprint: it goes as GC's default.
+    expect(await sent(game())).toEqual({ 'shared-list': 'engineer' });
+    // A profile picked on the waves goes with the board's approval too.
+    expect(await sent(game((key) => (key === 'shared-list' ? 'designer' : key === 'barcode-scanning' ? 'engineer' : undefined))))
+      .toEqual({ 'shared-list': 'designer', 'barcode-scanning': 'engineer' });
+  });
+
   it('includes the Blueprint copy when it is not current, and shows an answered board read-only with its chosen option, note and history', async () => {
     const onHistory = vi.fn(async () => [{
       kind: 'answered' as const, at: 't', cardRevision: 1, by: 'owner' as const, optionId: 'scan', note: 'Camera first.', says: 'Scan first', changed: false,

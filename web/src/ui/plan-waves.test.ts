@@ -16,7 +16,7 @@ import {
 } from '../lib/plan-client.js';
 import type { BlueprintActions, BlueprintPartHandle, BlueprintView } from './plan-blueprint.js';
 import { holdNoteForm, type NoteForm } from './plan-notes.js';
-import { forgetWavesChoices, wavesPart } from './plan-waves.js';
+import { forgetWavesChoices, spendWavesProfileChoices, wavesProfileChoice, wavesPart } from './plan-waves.js';
 
 /**
  * The waves view (#693 phase 3): the build plan as columns of heists,
@@ -221,11 +221,41 @@ describe('Approve', () => {
     expect(r.$('.plan-waves__approve').classList.contains('is-ready')).toBe(true);
     const go = r.$<HTMLButtonElement>('.plan-waves__go');
     expect([go.textContent, go.getAttribute('aria-disabled')]).toEqual(['Approve', null]);
+    const seen: Element[] = [];
+    const scroll = vi.spyOn(HTMLElement.prototype, 'scrollIntoView').mockImplementation(function (this: HTMLElement) { seen.push(this); });
+    go.focus();
     go.click();
     await r.settle();
     expect(r.actions.approveBuild).toHaveBeenCalledWith({ revision: 3, sha256: 'a'.repeat(64), selected: KEYS, blueprintFile: true });
-    // GC's own words for what it did.
+    // GC's own words for what it did, brought whole into sight (review
+    // 2026-12-19: drawn over the waves, their first line was under the
+    // chapter's top); Approve, still drawn until the read, keeps the focus.
     expect(r.text('.plan-waves__approved')).toEqual([APPROVED_WORDS]);
+    expect([document.activeElement === r.$('.plan-waves__go'), seen.at(-1) === r.$('.plan-waves__approved'), scroll.mock.lastCall?.[0]])
+      .toEqual([true, true, expect.objectContaining({ block: 'nearest' })]);
+    // The read after it: Approve went with the last heists, so the words
+    // take the focus (not the heading), in sight above the waves.
+    seen.length = 0;
+    go.focus();
+    r.draw({ build: buildView({ approvals: [approval(KEYS)], blueprintFile: { path: COPY, current: true }, status: status({}) }, handedAll) });
+    expect([r.$$('.plan-waves__go').length, document.activeElement === r.$('.plan-waves__approved'), seen.at(-1) === r.$('.plan-waves__approved')]).toEqual([0, true, true]);
+    scroll.mockRestore();
+  });
+
+  it('gives the focus to GC\'s words when a read while GC answers draws Approve away and the focus onto the heading', async () => {
+    const r = rig();
+    r.draw();
+    let answer: (value: { words: string; handedOver: { key: string }[] }) => void = () => {};
+    r.actions.approveBuild.mockImplementation(() => new Promise((resolve) => { answer = resolve; }));
+    const go = r.$<HTMLButtonElement>('.plan-waves__go');
+    go.focus();
+    go.click();
+    // The read lands first: every heist handed over, no Approve.
+    r.draw({ build: buildView({ approvals: [approval(KEYS)], blueprintFile: { path: COPY, current: true }, status: status({}) }, handedAll) });
+    expect(document.activeElement).toBe(r.$('[data-focus="head"]'));
+    answer({ words: APPROVED_WORDS, handedOver: KEYS.map((key) => ({ key })) });
+    await r.settle();
+    expect(document.activeElement).toBe(r.$('.plan-waves__approved'));
   });
 
   it('leaves out what waits on a heist the owner unticks, and says so before they press', async () => {
@@ -1436,6 +1466,21 @@ describe('GAME DEV profile controls', () => {
     });
   });
 
+  it('lends a board approval the profile picked here, while the heist reads as it did, and forgets it once spent', () => {
+    const r = rig();
+    r.draw({ plan: { ...plan, gameDev: true }, blueprint: revision(3, gameDoc), build: gameView() });
+    const select = r.$<HTMLSelectElement>('.plan-waves__card[data-key="shared-list"] .plan-waves__profile-select');
+    select.value = 'quick';
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+    expect(wavesProfileChoice(plan.id, gameDoc, 'shared-list')).toBe('quick');
+    expect(wavesProfileChoice(plan.id, gameDoc, 'offline-ticks')).toBeUndefined();
+    // A pick made on a heist Margo has since changed holds no more.
+    const changed = { ...gameDoc, build: { heists: gameDoc.build!.heists.map((heist) => (heist.key === 'shared-list' ? { ...heist, goal: `${heist.goal} Now with photos.` } : heist)) } } as typeof gameDoc;
+    expect(wavesProfileChoice(plan.id, changed, 'shared-list')).toBeUndefined();
+    spendWavesProfileChoices(plan.id, ['shared-list']);
+    expect(wavesProfileChoice(plan.id, gameDoc, 'shared-list')).toBeUndefined();
+  });
+
   it('shows the effective profile read-only once the heists are handed over', () => {
     const r = rig();
     r.draw({
@@ -1535,7 +1580,7 @@ describe('GAME DEV profile controls', () => {
     expect(r.actions.approveBuild).toHaveBeenCalledWith(expect.objectContaining({ profiles: {} }));
   });
 
-  it('shows GAME DEV and the missing-profile state on a game plan whose Blueprint predates game mode', () => {
+  it('offers the profile choice, engineer by default, on a game plan whose Blueprint predates game mode', async () => {
     const r = rig();
     r.draw({
       plan: { ...plan, gameDev: true },
@@ -1543,10 +1588,84 @@ describe('GAME DEV profile controls', () => {
       build: { ...buildView(), gameDev: true, profiles },
     });
     expect(r.text('.plan-waves__mode')).toEqual(['GAME DEV']);
-    expect(r.$$('.plan-waves__profile-missing')).toHaveLength(5);
-    expect(r.text('.plan-waves__missing-profiles')[0]).toContain('no task profile');
-    expect(r.$('.plan-waves__go').getAttribute('aria-disabled')).toBe('true');
-    expect(r.$$('.plan-waves__profile-select')).toHaveLength(0);
+    expect(r.$$('.plan-waves__profile-missing')).toHaveLength(0);
+    expect(r.$$('.plan-waves__profile-select').map((select) => (select as HTMLSelectElement).value)).toEqual(['engineer', 'engineer', 'engineer', 'engineer', 'engineer']);
+    expect(r.text('.plan-waves__missing-profiles')[0]).toBe('The Blueprint gives these heists no task profile, so each goes as engineer unless you pick another: Shared list, Barcode scanning, Quick add, Live updates, Offline ticks.');
+    expect(r.$('.plan-waves__go').getAttribute('aria-disabled')).toBeNull();
+    const shared = r.$<HTMLSelectElement>('.plan-waves__card[data-key="shared-list"] .plan-waves__profile-select');
+    shared.value = 'designer';
+    shared.dispatchEvent(new Event('change', { bubbles: true }));
+    r.$('.plan-waves__go').click();
+    await r.settle();
+    expect(r.actions.approveBuild).toHaveBeenCalledWith(expect.objectContaining({
+      profiles: { 'shared-list': 'designer', 'barcode-scanning': 'engineer', 'quick-add': 'engineer', 'live-updates': 'engineer', 'offline-ticks': 'engineer' },
+    }));
+  });
+
+  it('needs no profile on heists handed over before game mode and offers one on the rest', async () => {
+    const r = rig();
+    const handed = { 'shared-list': 'handed-over' as const, 'barcode-scanning': 'handed-over' as const };
+    r.draw({
+      plan: { ...plan, gameDev: true },
+      blueprint: revision(3, agreed),
+      build: { ...buildView({}, handed), gameDev: true, profiles },
+    });
+    expect(r.$$('.plan-waves__profile-select')).toHaveLength(3);
+    expect(r.text('.plan-waves__card[data-key="shared-list"] .plan-waves__profile-chip')).toEqual(['No task profile: handed over before game mode']);
+    expect(r.text('.plan-waves__missing-profiles')[0]).toContain(': Quick add, Live updates, Offline ticks.');
+    r.$('.plan-waves__go').click();
+    await r.settle();
+    expect(r.actions.approveBuild).toHaveBeenCalledWith(expect.objectContaining({
+      profiles: { 'quick-add': 'engineer', 'live-updates': 'engineer', 'offline-ticks': 'engineer' },
+    }));
+  });
+
+  it('keeps the profile picked on a heist left unticked for the next approval', async () => {
+    const r = rig();
+    r.draw({ plan: { ...plan, gameDev: true }, blueprint: revision(3, gameDoc), build: gameView() });
+    const offline = r.$<HTMLSelectElement>('.plan-waves__card[data-key="offline-ticks"] .plan-waves__profile-select');
+    offline.value = 'designer';
+    offline.dispatchEvent(new Event('change', { bubbles: true }));
+    const shared = r.$<HTMLSelectElement>('.plan-waves__card[data-key="shared-list"] .plan-waves__profile-select');
+    shared.value = 'quick';
+    shared.dispatchEvent(new Event('change', { bubbles: true }));
+    r.$<HTMLInputElement>('.plan-waves__card[data-key="offline-ticks"] .plan-waves__tick-box').checked = false;
+    r.$<HTMLInputElement>('.plan-waves__card[data-key="offline-ticks"] .plan-waves__tick-box').dispatchEvent(new Event('change', { bubbles: true }));
+    r.$('.plan-waves__go').click();
+    await r.settle();
+    expect(r.actions.approveBuild).toHaveBeenCalledWith(expect.objectContaining({ profiles: { 'shared-list': 'quick' } }));
+    // The next read: everything but Offline ticks handed over.
+    const handed = Object.fromEntries(KEYS.filter((key) => key !== 'offline-ticks').map((key) => [key, 'handed-over' as const]));
+    const next = buildView({}, handed);
+    r.draw({
+      plan: { ...plan, gameDev: true },
+      blueprint: revision(3, gameDoc),
+      build: { ...gameView(), heists: next.heists.map((heist) => ({ ...heist, profile: heist.key === 'shared-list' ? 'quick' : gameDoc.build!.heists.find((entry) => entry.key === heist.key)!.profile! })) },
+    });
+    expect(r.$<HTMLSelectElement>('.plan-waves__card[data-key="offline-ticks"] .plan-waves__profile-select').value).toBe('designer');
+    r.actions.approveBuild.mockClear();
+    r.$('.plan-waves__go').click();
+    await r.settle();
+    expect(r.actions.approveBuild).toHaveBeenCalledWith(expect.objectContaining({ profiles: { 'offline-ticks': 'designer' } }));
+  });
+
+  it('says "not installed" beside a profile whose runtime CLI GC did not find', () => {
+    const r = rig();
+    const missing = profiles.map((choice) => (choice.runtime === 'pi' ? { ...choice, installed: false as const } : choice));
+    r.draw({ plan: { ...plan, gameDev: true }, blueprint: revision(3, gameDoc), build: { ...gameView(), profiles: missing } });
+    const select = r.$<HTMLSelectElement>('.plan-waves__card[data-key="shared-list"] .plan-waves__profile-select');
+    expect([...select.options].map((option) => option.textContent)).toEqual([
+      'designer · pi/astern/astra · not installed',
+      'engineer · claude-code/opus',
+      'quick · claude-code/sonnet',
+    ]);
+    // Read-only once handed over: the chip says it too.
+    r.draw({
+      plan: { ...plan, gameDev: true },
+      blueprint: revision(3, gameDoc),
+      build: { ...gameView(), profiles: missing, heists: buildView({}, handedAll).heists.map((heist) => ({ ...heist, profile: gameDoc.build!.heists.find((entry) => entry.key === heist.key)!.profile! })) },
+    });
+    expect(r.text('.plan-waves__profile-chip')[0]).toBe('Profile: designer · pi/astern/astra · not installed');
   });
 
   it('leaves a software plan waves without any GAME DEV or profile wrapper', () => {

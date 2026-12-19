@@ -7173,6 +7173,25 @@ html.gru-modal-open {
   overflow-wrap: anywhere;
 }
 
+/* The daily card's line reads as a saying: the same weight as a lesson,
+   with Gru's byline under it (none for GC's own words). Inside "Read the
+   lesson" the chapter line sits under the lesson it names. */
+.break-room__adage {
+  font-size: 12px;
+}
+
+.break-room__byline {
+  margin: 0;
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 800;
+  text-align: right;
+}
+
+.break-room__more .break-room__source {
+  margin-top: 4px;
+}
+
 .break-room__more {
   color: var(--muted);
   font-size: 10.5px;

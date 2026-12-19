@@ -906,7 +906,11 @@ export class RuntimeRegistry {
       });
     }
     const thinkingLevel = applyThinkingFallback(adapter, policy.thinkingLevel, this.log);
-    const managedSkills = workflowSession !== undefined ? workflowSession.managedSkills : this.managedSkillsFor(role, options);
+    const boundSkills = workflowSession !== undefined ? workflowSession.managedSkills : this.managedSkillsFor(role, options);
+    // The playbook's decision-board part is for a designer heist only.
+    const managedSkills = boundSkills?.gameDesignerPlaybook !== undefined && profileName !== 'designer'
+      ? (({ gameDesignerPlaybook: _designer, ...rest }) => rest)(boundSkills)
+      : boundSkills;
     const cwd = workflowSession?.cwd ?? options.cwd;
     if (managedSkills !== undefined) this.log('info', 'managed workflow bound', {
       role, cwd, runtime: managedSkills.runtimeId, content_sha256: managedSkills.contentSha256,

@@ -146,13 +146,16 @@ this is routing compatibility, not an external BMAD dependency.
   [REVIEW-INPUTS.md](REVIEW-INPUTS.md#13-one-full-review-then-a-check-of-only-the-fixes-issue-703)).
 - Since `gru-command-workflows@14`, the game-dev playbook and planning template
   describe the game test checklist GC plans at dispatch and freezes for review;
-  the package ships two game-dev
+  the package ships three game-dev
   resources loaded only for repositories in explicit game-dev mode: the build
   playbook (`skills/gc-build/game-dev.md`, appended to the session system
-  prompt of game build minions) and Margo's planning template
-  (`skills/gc-build/game-plan.md`, added to her turn prompt for a game plan).
-  Software repositories receive neither instruction. Both files are covered
-  by the same integrity manifest as the rest of this package.
+  prompt of game build minions), its designer part
+  (`skills/gc-build/game-designer.md`, decision boards, appended after it for
+  a heist whose task profile is `designer` only) and Margo's planning template
+  (`skills/gc-build/game-plan.md`, sent whole in her first turn of a session
+  for a game plan and named in later turns). Software repositories receive
+  none of them. All three are covered by the same integrity manifest as the
+  rest of this package.
 - Intake helpers, read by intake rather than rendered into a lane:
   `skills/gc-build/intake.md` (the planning contract) and, since
   `gru-command-workflows@3`, `skills/gc-build/slice.md` (#429).

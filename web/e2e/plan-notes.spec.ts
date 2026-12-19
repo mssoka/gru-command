@@ -428,7 +428,11 @@ test.describe('on a touch phone', () => {
   });
 
   test('the bar goes to the top of the part\'s column when the words, or a note\'s buttons, are under the bottom of the screen', async ({ page }, testInfo) => {
-    await page.setViewportSize({ width: 390, height: 844 });
+    // A small phone: a chapter keeps half the screen and the page scrolls
+    // (review 2026-12-19), so on a 844px phone Requirements ends above the
+    // bottom of the screen with room under it; at 667px its last words
+    // reach the bottom.
+    await page.setViewportSize({ width: 390, height: 667 });
     await planWithBlueprint(page);
     await blueprintPane(page);
     await chapter(page, 'requirements');

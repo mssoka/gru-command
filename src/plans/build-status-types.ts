@@ -39,6 +39,38 @@ export const BLUEPRINT_FILE_TITLE = 'Put the Blueprint in the repository';
  * keeps it apart from every build heist's key. */
 export const TAKE_OUT_HEIST_PREFIX = 'plan.take-out.';
 
+/** A version's heist identities, by key. A hand-over recorded with an
+ * identity from before task profiles were left out of it (GC 1.1.1) still matches its
+ * heist here ({@link sameHeistIdentity}). */
+export class HeistIdentities extends Map<string, string> {
+  readonly #withProfile = new Map<string, string>();
+
+  /** Records the identity GC 1.1.1 gave `key` (its profile included). */
+  recordedBefore(key: string, identity: string): void {
+    this.#withProfile.set(key, identity);
+  }
+
+  /** Whether `recorded`, an identity a hand-over recorded, is heist `key`
+   * as this version reads it. */
+  matches(key: string, recorded: string | null | undefined): boolean {
+    if (recorded === null || recorded === undefined) return false;
+    return this.get(key) === recorded || this.#withProfile.get(key) === recorded;
+  }
+
+  /** The same identities without `key`. */
+  without(key: string): HeistIdentities {
+    const copy = new HeistIdentities([...this].filter(([candidate]) => candidate !== key));
+    for (const [candidate, identity] of this.#withProfile) if (candidate !== key) copy.recordedBefore(candidate, identity);
+    return copy;
+  }
+}
+
+/** Whether a recorded hand-over identity is heist `key` of a version. */
+export function sameHeistIdentity(identities: ReadonlyMap<string, string>, key: string, recorded: string | null | undefined): boolean {
+  if (identities instanceof HeistIdentities) return identities.matches(key, recorded);
+  return recorded !== null && recorded !== undefined && identities.get(key) === recorded;
+}
+
 /** The take-out heist id for a dropped heist's key. */
 export function takeOutHeistId(key: string): string {
   return `${TAKE_OUT_HEIST_PREFIX}${key}`;

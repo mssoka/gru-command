@@ -109,7 +109,31 @@ test('Change sends a message about the assumption and the version shown, and her
   await expect(compare.locator('.plan-bp__cpart[data-section="What this is"] ins')).toHaveText('Notes from you: Three of us: my sister lives with us.');
   await expect(compare.locator('.plan-bp__cpart[data-section="What Margo assumed"] del')).toHaveText('One household of two people; no sharing beyond it');
   await expect(compare.locator('.plan-bp__cpart[data-section="What Margo assumed"] ins')).toHaveText('Three of us: my sister lives with us');
+  // Paged by chapter (owner ruling 2026-12-19: What changed? applies to
+  // every tab): the road stays, a blue mark on each stop with changes, and
+  // each chapter shows only its own; one with none says so.
+  const marked = (): Promise<string[]> => page.locator('.plan-road__stop').evaluateAll((stops) => stops
+    .filter((stop) => stop.querySelector<HTMLElement>('.plan-road__changed')?.hidden === false)
+    .map((stop) => (stop as HTMLElement).dataset['chapter'] ?? ''));
+  await expect(page.locator('#plan-tabs')).toBeVisible();
+  // What this is (The idea), What Margo assumed (Decisions), and the
+  // build plan version 2 added (Build plan).
+  expect(await marked()).toEqual(['idea', 'decisions', 'build']);
+  await expect(compare.locator('.plan-bp__cpart[data-section="What this is"]')).toBeVisible();
+  await expect(compare.locator('.plan-bp__cpart[data-section="What Margo assumed"]')).toBeHidden();
+  await chapter(page, 'decisions');
+  await expect(compare.locator('.plan-bp__cpart[data-section="What Margo assumed"]')).toBeVisible();
+  await expect(compare.locator('.plan-bp__cpart[data-section="What this is"]')).toBeHidden();
+  await chapter(page, 'build');
+  await expect(compare.locator('.plan-bp__cpart--added[data-section="Build plan"]')).toBeVisible();
+  await chapter(page, 'built');
+  await expect(page.locator('#plan-chapter-empty')).toBeVisible();
+  await expect(page.locator('#plan-chapter-empty')).toHaveText('Nothing in How it\'s built changed from version 1 to version 2.');
+  await expect(compare.locator('.plan-bp__cpart:visible')).toHaveCount(0);
+  await chapter(page, 'idea');
   await compare.locator('.plan-bp__cdone').click();
+  // Done: the marks go.
+  expect(await marked()).toEqual([]);
 
   // The version picker: the first one, to read, named in the pane's heading.
   await page.locator('#plan-bp-revision').selectOption('1');

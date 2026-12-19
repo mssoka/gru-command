@@ -1274,6 +1274,7 @@ describe('board engine — managed repository overview wiring', () => {
         date: '2026-12-19',
         lesson: { chapter: 'ops', chapterTitle: 'Ops chapter', slug: 'retry-bounded', text: 'Keep retries bounded.' },
         giphyApiKey: null,
+        card: { adage: 'Knocking harder will not open a door that is locked until morning.', source: 'gru' as const, gif: [] },
       };
       const wired = new BoardEngine({ ledger, bus, breakRoom: () => view });
       expect(wired.snapshot().breakRoom).toEqual(view);

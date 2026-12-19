@@ -7,7 +7,7 @@ import type { PipelineService } from '../dispatch/pipeline.js';
 import type { LedgerApi } from '../ledger/api.js';
 import type { PipelineEntryRecord } from '../ledger/pipeline.js';
 import type { LogLevel } from '../logger.js';
-import { conflictLeftAsIs, describePlanAnswer, PlanError, type PlanBuildApproval, type PlanHandOver, type PlanView, type PlanViewQuestion } from '../ledger/plans.js';
+import { conflictLeftAsIs, describePlanAnswer, PlanError, type PlanBuildApproval, type PlanHandOver, type PlanRecord, type PlanView, type PlanViewQuestion } from '../ledger/plans.js';
 import type { TaskProfileChoice } from '../task-profiles.js';
 import type { BlueprintDocument, BuildHeistProfileName, BuildPlan } from './blueprint-doc.js';
 import { isBoardCard, boardReleasesOf, unknownBoardReleases, type PendingBoardChoice } from './board.js';
@@ -24,6 +24,7 @@ import {
   BUILD_REFUSAL_WORDS,
   blockedTicks,
   buildFactsOf,
+  gameRepoProposalWords,
   heldRefusal,
   isBodyRefusal,
   readApproveBody,
@@ -51,6 +52,7 @@ import {
   planIntakeId,
   planVersionIdentities,
   renderPlanHeistBriefing,
+  sameHeistIdentity,
   setUpHeistKey,
   type PlanBuildSource,
 } from './build-slice.js';
@@ -151,6 +153,10 @@ export interface BuildHandoffOptions {
    * Absent means every plan is software. */
   readonly gameDev?: {
     readonly isGameRepo: (repo: string | null) => boolean;
+    /** Whether `[game_dev] repos` in config.toml lists a repository, as
+     * against GC counting it one for a game plan: a game plan's new
+     * repository that config does not list gets the proposal to add it. */
+    readonly listedInConfig?: (repo: string) => boolean;
     readonly profileChoices: readonly TaskProfileChoice[];
   };
   /** How long intake's preview of an approval may take; 60 s when absent. */
@@ -540,6 +546,11 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
   const { ledger } = options;
   const now = options.now ?? (() => new Date());
   const log = options.log ?? (() => {});
+  /** A game plan: the owner marked it a game when starting it with no
+   * repository (owner ruling 2026-12-19), or its repository is a game
+   * repository. */
+  const isGamePlan = (plan: Pick<PlanRecord, 'repo' | 'game'>): boolean =>
+    options.gameDev !== undefined && (plan.game === true || options.gameDev.isGameRepo(plan.repo));
   /** One approval of a plan at a time. */
   const queues = new Map<string, Promise<unknown>>();
   /** The repositories GC is creating now, by plan. */
@@ -584,7 +595,7 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
       const base = own.slice(0, -1).reverse().find((item) => newest.prerequisites.includes(item.entryId));
       if (base !== undefined && base.dead) return 'failed';
     }
-    if (newest.identity === identities.get(key)) return 'handed-over';
+    if (sameHeistIdentity(identities, key, newest.identity)) return 'handed-over';
     if (newest.started) return 'started';
     return 'changed';
   }
@@ -690,7 +701,7 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
     const out = new Map<string, readonly BuildHeistChange[]>();
     for (const heist of build.heists) {
       const current = state.current.get(heist.key);
-      if (current === undefined || current.identity === identities.get(heist.key)) {
+      if (current === undefined || sameHeistIdentity(identities, heist.key, current.identity)) {
         out.set(heist.key, []);
         continue;
       }
@@ -840,7 +851,7 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
     const view = ledger.getPlanView(planId);
     const doc = view.blueprint?.format === 2 ? view.blueprint.document : null;
     const path = blueprintFilePath(view.plan.name, planId);
-    const gameDev = options.gameDev?.isGameRepo(view.plan.repo) === true;
+    const gameDev = isGamePlan(view.plan);
     const base = {
       planId,
       revision: view.blueprint?.revision ?? 0,
@@ -932,7 +943,7 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
     if (view.blueprint?.format !== 2 || view.blueprint.document.build === null) return [];
     const state = stateOf(planId);
     const source = applyHeistProfiles(ledger.planBuildSource(planId, view.blueprint.revision), profileOverridesOf(state, view.blueprint.revision));
-    const gameDev = options.gameDev?.isGameRepo(view.plan.repo) === true;
+    const gameDev = isGamePlan(view.plan);
     return approvalLimits(source, measureOf(planId), { ...limitContext(planId, state, view.blueprint.document.build), gameDev });
   }
 
@@ -1003,7 +1014,7 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
     if (plan.repo !== null && repo === null) throw new BuildHandoffError('build_no_repository', BUILD_REFUSAL_WORDS.notManaged(plan.name, plan.repo));
     const state = stateOf(planId);
     const newest = state.newest;
-    const game = options.gameDev?.isGameRepo(plan.repo) === true;
+    const game = isGamePlan(plan);
     // Normalize owner profile choices before hashing the approval id: an
     // entry equal to the Blueprint's own profile is the same as omitting it.
     let inputBuild: BuildPlan | null = null;
@@ -1108,11 +1119,15 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
         const chosen = normalizedProfiles[heist.key];
         if (chosen !== undefined && chosen !== heist.profile) profileOverrides[heist.key] = chosen;
       }
-      const missing = build.heists.filter((heist) => (profileOverrides[heist.key] ?? heist.profile) === undefined);
+      // Only a heist this approval hands over for the first time needs a
+      // profile: work handed over before the repository turned game-dev
+      // keeps the role settings it was given.
+      const missing = build.heists.filter((heist) => selected.has(heist.key) && handoverOf(state, baselineIdentities, heist.key) === 'new' &&
+        (profileOverrides[heist.key] ?? heist.profile) === undefined);
       if (missing.length > 0) {
         throw new BuildHandoffError(
           'build_refused',
-          `A game-dev plan needs a task profile for every heist (${BUILD_HEIST_PROFILES.join(', ')}): ${missing.map((heist) => heist.title).join(', ')} ${missing.length === 1 ? 'has' : 'have'} none. Ask Margo to write the build plan again with a profile on every heist, or approve once it reads so.`,
+          `A game-dev plan needs a task profile for each heist it hands over (${BUILD_HEIST_PROFILES.join(', ')}): ${missing.map((heist) => heist.title).join(', ')} ${missing.length === 1 ? 'has' : 'have'} none. Choose one on the plan's waves, or ask Margo to give ${missing.length === 1 ? 'it' : 'them'} one.`,
         );
       }
     }
@@ -1152,8 +1167,13 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
     const handsOver = [...planned.ticked, ...planned.moved, ...planned.takeOuts.map(takeOutHeistId), ...(planned.copy ? [BLUEPRINT_FILE_HEIST] : [])];
     startingNow(state, handsOver, titles, latest);
     const accepted = acceptedOf(state, planned.replace);
+    // A game plan's new repository that config does not list: GC counts it
+    // a game repository through the plan, and proposes the config line (it
+    // never edits config.toml itself).
+    let gameRepoProposal: string | null = null;
     if (repo === null) {
       repo = await createRepository(planId, plan.name, approvalId, wanted!);
+      if (game && options.gameDev?.listedInConfig?.(repo.name) !== true) gameRepoProposal = gameRepoProposalWords(repo.name);
       limits = approvalLimits(source, { workflow: options.intake.workflow(), repoPath: repo.path }, { ...limitContext(planId, state, build), gameDev: game });
       refuseHeld(doc, previewQuestions, limits, going, refuseTitles, planned.copy);
     }
@@ -1362,7 +1382,8 @@ export function createBuildHandoff(options: BuildHandoffOptions): BuildHandoff {
         }
         const handedEntries = [...added, ...[...amended].map(([key, item]) => ({ key, title: titles.get(key) ?? item.base.title, entryId: item.base.entryId }))];
         const handed = handedOver(handedEntries, titles);
-        const words = wordsOf(plan.name, handed, cancelled.map((item) => ({ key: item.key, title: titles.get(item.key) ?? item.title, ...(startedDropped.has(item.key) ? { change: true } : {}) })), failedAgain);
+        const handedWords = wordsOf(plan.name, handed, cancelled.map((item) => ({ key: item.key, title: titles.get(item.key) ?? item.title, ...(startedDropped.has(item.key) ? { change: true } : {}) })), failedAgain);
+        const words = gameRepoProposal === null ? handedWords : `${handedWords} ${gameRepoProposal}`;
         ledger.recordPlanNotice(planId, words);
         options.notify({ id: `plan-build-approved-${planId}-${approvalId}`, title: words });
         return { approval, handedOver: handed, cancelled, again: false, words };

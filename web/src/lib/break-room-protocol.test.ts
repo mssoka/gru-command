@@ -57,4 +57,27 @@ describe('Break Room snapshot block', () => {
     expect(parseBoardServerFrame({ type: 'board', snapshot: { ...snapshot(), repos: 'nope', breakRoom: broken } })).toBeNull();
     expect(withoutMalformedBreakRoom('not a snapshot')).toBe('not a snapshot');
   });
+
+  it('takes the daily card, and drops only a malformed card, so the lesson still shows', () => {
+    const card = { adage: 'Knocking harder will not open a door that is locked until morning.', source: 'gru', gif: ['waiting', 'sleepy', 'oops'] };
+    const valid = { date: '2026-12-19', lesson, giphyApiKey: 'key', card };
+    expect(isValidSnapshot({ ...snapshot(), breakRoom: valid })).toBe(true);
+    expect(isValidSnapshot({ ...snapshot(), breakRoom: { ...valid, card: null } })).toBe(true);
+    expect(isValidSnapshot({ ...snapshot(), breakRoom: { ...valid, card: { ...card, source: 'code', gif: [] } } })).toBe(true);
+    for (const broken of [
+      { ...card, adage: ' ' },
+      { ...card, adage: 'x'.repeat(141) },
+      { ...card, source: 'bob' },
+      { ...card, gif: ['minions'] },
+      { ...card, gif: ['two words'] },
+      { ...card, gif: ['oops', 'oops', 'oops', 'oops'] },
+      { ...card, gif: 'oops' },
+      'card',
+    ]) {
+      const block = { ...valid, card: broken };
+      expect(isValidSnapshot({ ...snapshot(), breakRoom: block } as unknown), JSON.stringify(broken)).toBe(false);
+      const frame = parseBoardServerFrame({ type: 'board', snapshot: { ...snapshot(), breakRoom: block } });
+      expect(frame?.type === 'board' ? frame.snapshot.breakRoom : 'no frame', JSON.stringify(broken)).toEqual({ ...valid, card: null });
+    }
+  });
 });

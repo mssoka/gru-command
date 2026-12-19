@@ -132,6 +132,7 @@ dream_on_boot = true         # boot pass only when the dream is already due
 chapter_cap_bytes = 4096     # per chapter; the dream trims to fit
 index_cap_bytes = 1024       # INDEX.md hard cap — the only embedded part
 max_references = 3           # pointer lines per briefing/directive
+daily_card_writer = true     # the Break Room card's daily line (below)
 ```
 
 `enabled = false` disables the dream cadence and pointer injection; the
@@ -141,6 +142,56 @@ never be lost.
 When the index cannot hold every chapter even after compaction, the
 dream fails loud (the operator consolidates chapters or raises the cap):
 the cap is the pressure that keeps the index worth reading.
+
+## The Break Room card
+
+The crew rail's Break Room shows one lesson a day (picked per UTC day from
+the Book). The lesson as written means little to someone who never wrote
+code, so the card leads with one sentence of plain wisdom that stands for
+it (owner rulings 2026-12-19), and the lesson, word for word, and its
+chapter sit one click away.
+
+- **Who writes it.** Once per UTC day and lesson, one small session on
+  Bob's runtime, model and thinking level sees the lesson alone. It is
+  registered on Perkins's pool role, as Vector's sessions are, so the crew
+  shows it as "daily card", never as a second Bob, and it never touches
+  Gru's chat or resident Bob. It has no tools but
+  `gc_submit_daily_card`, and answers in Gru's voice:
+  about 1.5k tokens in and under 150 out. With a GIPHY key it also sends
+  up to two GIF moods (one common word each, such as `oops` or `waiting`).
+  The service runs it from its own timer (at start, then every 5 minutes
+  while the day has no line), never while a board snapshot is built, and
+  only when a session place and a review turn are free at that moment: it
+  never waits for either, so it never holds up a minion.
+- **What GC takes.** Checked in code, whatever the prompt said: one
+  sentence of 20 to 140 characters and at most 22 words; letters, spaces
+  and `, ' - — ; :` only, closing with `.`, `!` or `?`; no digits, no
+  code-shaped or over-long word; no name but Gru, Bob or the minions; no
+  word from the lesson's names, files or code words, the managed
+  repositories, or a fixed list of tool words. A capital at a line start,
+  after a list or heading marker, a colon or a quote mark opens a sentence
+  rather than marking a name, and a fixed list of everyday words (`the`,
+  `not`, `never`, `only`, `test`, `job`, `run` and their `-s` forms…) is
+  never refused, even in a lesson that shouts them or builds code names
+  from them. A mood is one lowercase word of 3 to 12 letters: one of a
+  fixed list of about 40 reaction words, or a word the lesson and its
+  chapter title never use, so a name written in lowercase never goes to
+  GIPHY. A refusal says what to fix; a second refusal ends the session.
+- **Where it is kept.** `<data_dir>/break-room/cards.json` (owner-only,
+  written atomically, the last 14 entries), keyed by the day, the lesson
+  and a hash of its text: an edited lesson is a new one, and a restart
+  never pays for a line twice.
+- **When it fails.** An error, a timeout (2 minutes) or two refusals: the
+  card shows GC's own words for the lesson's mood (below) and the lesson
+  is tried again an hour later, 3 tries a day at most; a try cut off by a
+  restart counts. A usage limit is tried again an hour later and does not
+  count. `daily_card_writer = false` (or `[lessons] enabled = false`)
+  makes no call at all.
+- **GC's own words.** Without a written line the card picks one of three
+  sayings for the lesson's mood (oops, waiting, thinking, celebrate,
+  confused or panic, read from a fixed word list, never from the lesson
+  itself), by the day. They are plain wisdom, not a summary, and carry no
+  byline.
 
 ## Failure modes (fail loud, never silent)
 

@@ -1,7 +1,7 @@
 import { homedir } from 'node:os';
 import { basename, join } from 'node:path';
 import { chmodSync, lstatSync, mkdirSync, readFileSync, statSync } from 'node:fs';
-import { configPathFor, loadConfig, ConfigError } from './config.js';
+import { configPathFor, loadConfig, ConfigError, resolveSpawnPolicy } from './config.js';
 import { announceConfigDefaults, logConfigDefaultsOutcome, runConfigDefaultsStep } from './config-defaults.js';
 import { bootServiceEnvironment, type ServiceEnvironment } from './service-environment.js';
 import { loadOrCreateIdentity } from './identity.js';
@@ -125,6 +125,8 @@ import { uploadsDirNeedsHardening } from './attachments/resolver.js';
 import { JournalStore } from './lessons/journal.js';
 import { BibleStore } from './lessons/bible.js';
 import { DailyLessonCache } from './lessons/daily.js';
+import { DailyCardStore } from './lessons/daily-card-store.js';
+import { DailyCardWriter, DAILY_CARD_SESSION_ROLE, dailyCardSessionDir, dailyCardSpawnOptions, reviewTurnIfFree } from './lessons/daily-card-writer.js';
 import { createBibleReferences } from './lessons/references.js';
 import {
   DreamEngine,
@@ -152,7 +154,7 @@ import { createOnboardingServer } from './onboarding/server.js';
 import { heistWorkWaiting as raidHeistWorkWaiting, VectorRaidRunner } from './vector/runner.js';
 import { DecisionRuntime } from './decisions/runtime.js';
 import { DECISION_SURFACE_EVENT_TRIAGE } from './decisions/questions.js';
-import type { Role } from './config.js';
+import type { Role, RuntimeId } from './config.js';
 import type { GruCommandConfig } from './config.js';
 import { defaultListenerProbe, foreignListener, type ListenerOwner } from './listener-probe.js';
 import { dialHost } from './cli/service.js';
@@ -175,7 +177,8 @@ import type { NativeAgentTool, SpawnOptions } from './runtime/types.js';
 import { serviceWorkflowAuthority } from './workflows/session.js';
 import { loadBundledWorkflowRuntime } from './workflows/runtime.js';
 import { REQUIRED_GAME_PLAN_WORKFLOW_FILE } from './workflows/manifest.js';
-import { heistProfileChoices, isGameRepo, persistedTaskProfile, proveGameLensModels, resolveTaskProfile, taskProfileSpawnOptions } from './game-dev.js';
+import { gameRepoLookup, heistProfileChoices, isGameRepo, persistedTaskProfile, proveGameLensModels, reportGameDevRuntimes, resolveTaskProfile, taskProfileSpawnOptions } from './game-dev.js';
+import { runtimeCliBinary, whichBinary } from './runtime/probe.js';
 
 /** The process LISTENING on the configured instance port when it is not us
  * (null: free, ours, ephemeral, or the platform has no probe). Port-squat
@@ -228,10 +231,11 @@ async function reviewPreflightCheck(
   registry: RuntimeRegistry,
   repoPath: string,
   repo: string = basename(repoPath),
+  isGame: (repo: string) => boolean = (name) => isGameRepo(config, name),
 ): Promise<Awaited<ReturnType<typeof runRuntimeReviewPreflight>>> {
   let thinking: string | undefined;
   let lensModels: readonly ReviewLensModelProof[] | undefined;
-  const gameReview = isGameRepo(config, repo);
+  const gameReview = isGame(repo);
   const preflight = await runRuntimeReviewPreflight(async () => {
     if (!gameReview) {
       // Software repositories keep today's perkins role resolution exactly.
@@ -526,7 +530,7 @@ async function main(): Promise<number> {
     workflowBuildFor: workflowAuthority.workflowBuildFor,
     workflowAgentFor: workflowAuthority.workflowAgentFor,
     workflowJobScopesFor: workflowAuthority.workflowJobScopesFor,
-    gameDevForRepo: (repoName) => isGameRepo(config, repoName),
+    gameDevForRepo: (repoName) => isGame(repoName),
     taskProfileForJob: (jobId) => persistedTaskProfile(ledger, jobId),
     log: (level, msg, fields) => logger.log(level, msg, fields),
     // #464: review-owner cessation outlives the process that observed it.
@@ -592,6 +596,11 @@ async function main(): Promise<number> {
     onListenerError: (message) => logger.log('error', 'event bus listener failed', { detail: message }),
   });
   const ledger = new LedgerApi(ledgerDb.handle, { bus, log: (level, msg, fields) => logger.log(level, msg, fields) });
+  // Game-dev mode (#744): a repository in [game_dev] repos, or one GC
+  // created for a plan the owner marked a game (owner ruling 2026-12-19:
+  // the plan's own flag, carried by the plan's repository link until
+  // config lists it). Every game check below asks this one lookup.
+  const isGame = gameRepoLookup(config, ledger, bus);
   // A crash between a picture file's write and its event's commit leaves a
   // file no event names: sweep those at boot, before anything serves them.
   const sweptPictures = sweepPlanPictureFiles(config.dataDir, ledger);
@@ -641,11 +650,6 @@ async function main(): Promise<number> {
     stamp: () => statSync(bible.chaptersDir).mtimeMs,
     onReadFailed: (error) => logger.log('warn', 'Break Room lesson could not be read — retrying at most once a minute', { error: String(error) }),
   });
-  const breakRoomView = (): BreakRoomView | null => {
-    if (!config.lessons.enabled) return null;
-    const { date, lesson } = dailyLessons.view();
-    return { date, lesson, giphyApiKey: breakRoomGiphyKey };
-  };
   const lessonsCapture = createSessionLessonsCapture({
     journal,
     log: (level, msg, fields) => logger.log(level, msg, fields),
@@ -747,6 +751,43 @@ async function main(): Promise<number> {
     },
     prepareWorkerTurn: laneHooks.beforeWorkerTurn,
   });
+  // The Break Room card's daily line (owner rulings 2026-12-19): one small
+  // isolated session on Bob's model per UTC day and lesson, in
+  // Gru's voice, cached durably. The snapshot only reads the cache; the
+  // session runs from the writer's own timer (started below with the other
+  // helpers), takes a place and a review turn only when both are free now,
+  // and never waits for either, so it never holds up a minion.
+  const dailyCardStore = new DailyCardStore(join(config.dataDir, 'break-room', 'cards.json'), (level, msg, fields) => logger.log(level, msg, fields));
+  dailyCardStore.load();
+  const dailyCardWriter = new DailyCardWriter({
+    store: dailyCardStore,
+    lesson: () => dailyLessons.view(),
+    enabled: () => config.lessons.enabled && config.lessons.dailyCardWriter,
+    wantPhrases: breakRoomGiphyKey !== null,
+    names: () => live.names(),
+    tryPlace: () => registry.tryReserveResident(),
+    tryTurn: (id) => reviewTurnIfFree(pacing.gate, id),
+    // Bob's runtime, model and thinking, on Perkins's pool role (as Vector):
+    // a second live bob row would read as a duplicate of resident Bob.
+    spawn: async (policy, place, signal) => {
+      const bobRuntime = registry.runtimeIdFor('bob');
+      const bobPolicy = resolveSpawnPolicy(config, bobRuntime, 'bob');
+      const cwd = dailyCardSessionDir(join(config.dataDir, 'break-room', 'session'));
+      const handle = await registry.spawnWithResident(DAILY_CARD_SESSION_ROLE, dailyCardSpawnOptions(
+        { runtimeId: bobRuntime, model: bobPolicy.model, thinkingLevel: bobPolicy.thinkingLevel }, policy, cwd, signal,
+      ), place);
+      ledger.registerAgent({ id: handle.id, role: DAILY_CARD_SESSION_ROLE, label: 'daily card', sessionFile: handle.sessionFile, parentage: 'top-level' });
+      return handle;
+    },
+    dispose: (handle) => registry.disposeHandle(handle),
+    limitPatterns: compileRateLimitPatterns(config.pacing),
+    log: (level, msg, fields) => logger.log(level, msg, fields),
+  });
+  const breakRoomView = (): BreakRoomView | null => {
+    if (!config.lessons.enabled) return null;
+    const { date, lesson } = dailyLessons.view();
+    return { date, lesson, giphyApiKey: breakRoomGiphyKey, card: dailyCardWriter.card(date, lesson) };
+  };
   // How each plan's build stands (#693 phase 3): the PLANS band, the job
   // rows, the plan routes and the Plan room's stream read it. A head GC
   // merges by itself (#702) is "merging", never one for the owner: the same
@@ -761,14 +802,14 @@ async function main(): Promise<number> {
     repoPath: placeCachedRepoPath(config.workspaceRoot, (name) => managedRepoPathByName(config.workspaceRoot, live.names(), name)),
     recordsPath: placeCachedRepoPath(config.workspaceRoot, (name) => managedRepoPathByName(config.workspaceRoot, [name], name)),
     mergesItself: (jobId, sha, now) => autoMergeHeadUntil(ledger, jobId, sha, now),
-    isGameRepo: (repo) => isGameRepo(config, repo),
+    isGameRepo: (repo) => isGame(repo),
     workflow: () => intake.workflow(),
     log: (level, msg, fields) => logger.log(level, msg, fields),
   });
   const engine = new BoardEngine({
     ledger,
     bus,
-    isGameRepo: (repo) => isGameRepo(config, repo),
+    isGameRepo: (repo) => isGame(repo),
     planBuilds: (plans) => buildStatus.board(plans),
     // PR media (docs/PR-MEDIA.md): FOR YOU ready-PR rows carry the captures
     // bound to their exact head.
@@ -1173,7 +1214,7 @@ async function main(): Promise<number> {
     taskProfileSpawnOptionsFor: (jobId) => {
       if (config.gameDev.repos.length === 0) return {};
       const job = ledger.getJob(jobId);
-      if (job === null || !isGameRepo(config, job.repo)) return {};
+      if (job === null || !isGame(job.repo)) return {};
       const full = ledger.getJobWithBriefing(jobId);
       return full === null ? {} : taskProfileSpawnOptions(ledger, jobId, full.briefing);
     },
@@ -1377,6 +1418,24 @@ async function main(): Promise<number> {
       instance_dir: config.instanceDir,
     });
   }
+  // Game-dev mode (#744): with a repository in game mode, each task
+  // profile's runtime CLI is looked up once here. A missing one is a
+  // warning (an owner notice, and "not installed" beside its choice on
+  // the waves), never a refusal to start.
+  const runtimeCliFound = new Map<RuntimeId, boolean>();
+  const runtimeInstalled = (runtime: RuntimeId): boolean => {
+    let found = runtimeCliFound.get(runtime);
+    if (found === undefined) {
+      found = whichBinary(runtimeCliBinary(runtime), process.env['PATH'] ?? '') !== null;
+      runtimeCliFound.set(runtime, found);
+    }
+    return found;
+  };
+  try {
+    reportGameDevRuntimes({ config, installed: runtimeInstalled, notifications, log: (level, msg, fields) => logger.log(level, msg, fields) });
+  } catch (error) {
+    logger.error('game-dev runtime check failed — booting anyway', { error: String(error) });
+  }
   state.supervisor = supervisorLive;
   // Enabled installs perform exactly one bounded synthetic check before
   // the server listens; disabled installs do not resolve a credential or
@@ -1565,7 +1624,7 @@ async function main(): Promise<number> {
     worktrees: worktreeManager,
     spawner: (role: Role, spawnOptions?: SpawnOptions) => registry.spawn(role, spawnOptions ?? {}),
     resolveTaskProfile: (profileName) => resolveTaskProfile(config, profileName, 'minion'),
-    isGameRepo: (repoName) => isGameRepo(config, repoName),
+    isGameRepo: (repoName) => isGame(repoName),
     workerGate: pacing.gate,
     retrySettlement: (agentId) => supervisorLive.awaitRetrySettlement(agentId),
     stopSignal: serviceStop.signal,
@@ -1725,8 +1784,8 @@ async function main(): Promise<number> {
     bus,
     reviewArtifactRoot: join(config.dataDir, 'reviews'),
     evidenceUploadsDir: join(config.dataDir, 'uploads'),
-    reviewPreflight: (input) => reviewPreflightCheck(config, registry, input.repoPath, input.repo),
-    repoModeFor: (repo) => (isGameRepo(config, repo) ? 'game' : 'software'),
+    reviewPreflight: (input) => reviewPreflightCheck(config, registry, input.repoPath, input.repo, isGame),
+    repoModeFor: (repo) => (isGame(repo) ? 'game' : 'software'),
     fallbackGate: {
       resolveReviewResources: workflowAuthority.resolveReviewResources,
       fixDirectiveSink: (directiveInput) => routeFixDirectiveToMinion({
@@ -2026,7 +2085,7 @@ async function main(): Promise<number> {
     workspaceRoot: config.workspaceRoot,
     managedRepos: resolveIntakeRepos,
     uploadsDir,
-    isGameRepo: (repoPath) => isGameRepo(config, basename(repoPath)),
+    isGameRepo: (repoPath) => isGame(basename(repoPath)),
     // A plan's agreed version, captured for its build's hand-off (#693 phase 3).
     plans: (planId, revision) => planBuildCapture(ledger.planBuildSource(planId, revision)),
   });
@@ -2061,8 +2120,9 @@ async function main(): Promise<number> {
     log: (level, msg, fields) => logger.log(level, msg, fields),
     newRepo,
     gameDev: {
-      isGameRepo: (repo) => repo !== null && isGameRepo(config, repo),
-      profileChoices: heistProfileChoices(config),
+      isGameRepo: (repo) => isGame(repo),
+      listedInConfig: (repo) => isGameRepo(config, repo),
+      profileChoices: heistProfileChoices(config, runtimeInstalled),
     },
     // GC merges by itself only where the repository's own line says
     // "reviewed" and it has not stopped there (#712): as its board row says.
@@ -2304,8 +2364,8 @@ async function main(): Promise<number> {
     ledger,
     bus,
     slot: plannerSlot,
-    gameTemplate: (repo) => {
-      if (repo === null || !isGameRepo(config, repo)) return null;
+    gameTemplate: (plan) => {
+      if (plan.game !== true && !isGame(plan.repo)) return null;
       if (gamePlanTemplate === undefined) {
         const bundle = loadBundledWorkflowRuntime();
         const bytes = bundle.files.get(REQUIRED_GAME_PLAN_WORKFLOW_FILE);
@@ -2365,6 +2425,8 @@ async function main(): Promise<number> {
     limitPatterns: compileRateLimitPatterns(config.pacing),
     log: (level, msg, fields) => logger.log(level, msg, fields),
   });
+  dailyCardWriter.start();
+  serviceStop.signal.addEventListener('abort', () => { void dailyCardWriter.stop(); }, { once: true });
   // Research filming (#722): GC's camera films a page the owner confirmed
   // from a Research answer, local or public, with a fresh session and no
   // proxy or allowlist, bounded by caps; nothing runs without the press.
@@ -2400,6 +2462,7 @@ async function main(): Promise<number> {
   const planServer = createPlanServer({
     config,
     isManagedRepo: live.has,
+    isGameRepo: isGame,
     ledger,
     planner,
     helpers: planHelpers,
@@ -2826,7 +2889,7 @@ async function main(): Promise<number> {
         ledger,
         dataDir: config.dataDir,
         config: () => config.prMedia,
-        isGameRepo: (repo) => isGameRepo(config, repo),
+        isGameRepo: (repo) => isGame(repo),
         log: (level, msg, fields) => logger.log(level, msg, fields),
       }),
       log: (level, msg, fields) => logger.log(level, msg, fields),
