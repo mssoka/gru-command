@@ -127,8 +127,9 @@ export interface PlanRoomOptions {
   readonly onUnauthorized: (detail: string) => void;
   /** Waits before each stream reconnect; the last repeats. */
   readonly reconnectDelaysMs?: readonly number[];
-  /** How long a read may run before the next one asked for overtakes it;
-   * `STUCK_READ_MS` unless a test says. */
+  /** How long a read may run before the next one asked for overtakes it
+   * (it doubles after each read let go in a row); `STUCK_READ_MS` unless a
+   * test says. */
   readonly stuckReadMs?: number;
   /** What draws the Blueprint; `BLUEPRINT_PARTS` unless a test says. */
   readonly blueprintParts?: PlanBlueprintParts;
@@ -147,6 +148,12 @@ const RECONNECT_DELAYS_MS: readonly number[] = [1_000, 2_000, 5_000, 10_000, 15_
  * asked for, is let go and the next one starts: one request that hangs
  * (each may take 30 s before it times out) never holds her reply back. */
 export const STUCK_READ_MS = 4_000;
+
+/** Reads let go in a row before the next is let run to its answer. Each
+ * one let go doubles the next one's limit (4, 8, 16 s): on a link where
+ * every read is slow, reads asked for every few seconds would otherwise
+ * each be let go, and nothing would paint until the asks stopped. */
+const STUCK_READS_IN_A_ROW = 3;
 
 interface LiveTurn {
   /** What she has said since her last tool call. */
@@ -514,6 +521,9 @@ export class PlanRoomView {
   /** The running read: let go once it has run `stuckReadMs` while another
    * read is asked for (`stuck` says it has). */
   private runningRead: { readonly abort: AbortController; stuck: boolean } | null = null;
+  /** Reads let go since one last ran to its end: the next one's limit is
+   * `stuckReadMs` doubled this many times, none from `STUCK_READS_IN_A_ROW`. */
+  private readsLetGo = 0;
   /** A read failed: it is tried again after the next of the reconnect waits. */
   private rereadTimer: ReturnType<typeof setTimeout> | null = null;
   /** The next read of the build view while GC creates a repository. */
@@ -1146,10 +1156,10 @@ export class PlanRoomView {
     const { signal } = running.abort;
     this.runningRead = running;
     // Out this long: overtaken by a read already asked for, or the next one.
-    const stuckTimer = setTimeout(() => {
+    const stuckTimer = this.readsLetGo >= STUCK_READS_IN_A_ROW ? undefined : setTimeout(() => {
       running.stuck = true;
       if (this.refreshAgain) running.abort.abort();
-    }, this.stuckReadMs);
+    }, this.stuckReadMs * 2 ** this.readsLetGo);
     try {
       // Let go at once when overtaken, though a request has not settled:
       // its late answer is never painted and never merges a message.
@@ -1189,7 +1199,10 @@ export class PlanRoomView {
       if (shown !== null) this.drawAlone(() => this.openChapter(shown));
     } catch (error) {
       // Overtaken: not a failure. No notice, no wait; the next read runs now.
-      if (signal.aborted) return;
+      if (signal.aborted) {
+        this.readsLetGo += 1;
+        return;
+      }
       if (generation !== this.generation || this.refused(error)) return;
       if (error instanceof PlanClientError && error.code === 'plan_not_found') {
         this.say(this.notHere('This plan is not here any more.'));
@@ -1202,6 +1215,8 @@ export class PlanRoomView {
     } finally {
       clearTimeout(stuckTimer);
       if (this.runningRead === running) this.runningRead = null;
+      // It ran to its end (an answer or a failure): the link answers.
+      if (!signal.aborted) this.readsLetGo = 0;
     }
   }
 

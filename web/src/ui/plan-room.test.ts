@@ -1381,6 +1381,61 @@ describe('a read stuck past a few seconds is overtaken by the next one', () => {
     h.view.stop();
   });
 
+  /** Every plan read answers after `ms`, or is let go; `letGo` has when each was. */
+  const slowLink = (h: ReturnType<typeof harness>, ms: number): { readonly answered: () => number; readonly letGo: number[] } => {
+    let answered = 0;
+    const letGo: number[] = [];
+    h.client.view.mockImplementation((planId: string, cancel?: AbortSignal) => new Promise<PlanViewJson>((resolve, reject) => {
+      const answer = setTimeout(() => {
+        answered += 1;
+        resolve(h.views.get(planId)!);
+      }, ms);
+      cancel?.addEventListener('abort', () => {
+        clearTimeout(answer);
+        letGo.push(Date.now());
+        reject(new PlanClientError('read_cancelled', 'let go'));
+      }, { once: true });
+    }));
+    return { answered: () => answered, letGo };
+  };
+  /** A read asked for every 2 s, as her turn's plan events come, until `untilMs` from now. */
+  const askEvery2s = async (h: ReturnType<typeof harness>, untilMs: number): Promise<void> => {
+    for (let at = 2_000; at <= untilMs; at += 2_000) {
+      await vi.advanceTimersByTimeAsync(2_000);
+      h.stream().onEvent({ type: 'plan' });
+    }
+  };
+
+  it('still paints on a link where every read takes 6 s while reads are asked for every 2 s', async () => {
+    const h = await open();
+    const link = slowLink(h, 6_000);
+    const start = Date.now();
+    h.conversations.get(PLAN)!.push(msg(4, 'planner', REPLY));
+    h.stream().onEvent({ type: 'plan' });
+    // Let go at 4 s; the next one may run 8 s, and answers at 10 s.
+    await askEvery2s(h, 10_000);
+    await flush();
+    expect(h.said().at(-1)).toBe(REPLY);
+    expect(link.letGo.map((at) => at - start)).toEqual([4_000]);
+    // A read that answered sets the limit back to 4 s; through 40 s the page keeps painting.
+    await askEvery2s(h, 30_000);
+    expect(link.answered()).toBeGreaterThanOrEqual(3);
+    h.view.stop();
+  });
+
+  it('doubles the limit after each read let go in a row, 4, 8 then 16 s, then lets the read run to its answer and starts again at 4 s', async () => {
+    const h = await open();
+    const link = slowLink(h, 20_000);
+    const start = Date.now();
+    h.stream().onEvent({ type: 'plan' });
+    await askEvery2s(h, 52_000);
+    await flush();
+    // Let go at 4, 4+8 and 12+16 s; the fourth, started at 28 s, answers at 48 s; the next is let go 4 s after it began.
+    expect(link.letGo.map((at) => at - start)).toEqual([4_000, 12_000, 28_000, 52_000]);
+    expect(link.answered()).toBe(1);
+    h.view.stop();
+  });
+
   it('never overtakes a read that ends inside the limit: the one asked for meanwhile runs after it', async () => {
     const h = await open();
     const slow = gate<PlanViewJson>();
