@@ -437,6 +437,49 @@ describe('the Plan room page', () => {
     expect(picker.value).toBe(PLAN);
   });
 
+  it('keeps a focused Blueprint control in view when a plan read inserts content above it', async () => {
+    vi.spyOn(window, 'innerHeight', 'get').mockReturnValue(900);
+    let visible = true;
+    let moveOnRead = false;
+    const scrolled = vi.fn();
+    const h = harness({
+      blueprintParts: {
+        sections: () => ({
+          update: () => { if (moveOnRead) visible = false; },
+        }),
+      },
+    });
+    await h.view.start();
+    const docBody = h.$('#plan-doc-body');
+    const probe = document.createElement('button');
+    probe.type = 'button';
+    probe.textContent = 'Expand';
+    docBody.append(probe);
+    probe.focus();
+    Object.defineProperty(probe, 'getBoundingClientRect', {
+      configurable: true,
+      value: () => DOMRect.fromRect({ x: 0, y: visible ? 100 : -120, width: 80, height: 30 }),
+    });
+    probe.scrollIntoView = scrolled;
+    // A read brings a new version whose build plan lands above the flow,
+    // pushing the focused control off screen as it draws.
+    moveOnRead = true;
+    h.client.view.mockImplementationOnce(async () => {
+      const view = h.views.get(PLAN)!;
+      return { ...view, blueprint: { ...view.blueprint!, revision: 4 } };
+    });
+    h.stream().onEvent({ type: 'plan' });
+    await h.settle();
+    expect(h.text('#plan-doc-title')).toBe('Blueprint · version 4');
+    expect(document.activeElement, 'focus kept').toBe(probe);
+    expect(scrolled).toHaveBeenCalledWith({ block: 'nearest' });
+    // A control already scrolled out of sight before the read is not yanked back.
+    scrolled.mockClear();
+    h.stream().onEvent({ type: 'plan' });
+    await h.settle();
+    expect(scrolled).not.toHaveBeenCalled();
+  });
+
   it('shows an archived plan\'s open cards without the coral "for you": nothing there can be answered', async () => {
     const h = harness();
     const view = h.views.get(PLAN)!;
