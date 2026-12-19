@@ -1403,7 +1403,8 @@ class WavesView implements BlueprintPartHandle {
       const kept = this.kept();
       kept.choice = null;
       kept.copy = null;
-      kept.profiles.clear();
+      // A pick on a heist that did not go stays for the next approval.
+      for (const key of f.effect.going) kept.profiles.delete(key);
       kept.profileNotes = null;
     } catch (error) {
       const now = this.doc();

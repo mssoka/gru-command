@@ -1575,6 +1575,35 @@ describe('GAME DEV profile controls', () => {
     }));
   });
 
+  it('keeps the profile picked on a heist left unticked for the next approval', async () => {
+    const r = rig();
+    r.draw({ plan: { ...plan, gameDev: true }, blueprint: revision(3, gameDoc), build: gameView() });
+    const offline = r.$<HTMLSelectElement>('.plan-waves__card[data-key="offline-ticks"] .plan-waves__profile-select');
+    offline.value = 'designer';
+    offline.dispatchEvent(new Event('change', { bubbles: true }));
+    const shared = r.$<HTMLSelectElement>('.plan-waves__card[data-key="shared-list"] .plan-waves__profile-select');
+    shared.value = 'quick';
+    shared.dispatchEvent(new Event('change', { bubbles: true }));
+    r.$<HTMLInputElement>('.plan-waves__card[data-key="offline-ticks"] .plan-waves__tick-box').checked = false;
+    r.$<HTMLInputElement>('.plan-waves__card[data-key="offline-ticks"] .plan-waves__tick-box').dispatchEvent(new Event('change', { bubbles: true }));
+    r.$('.plan-waves__go').click();
+    await r.settle();
+    expect(r.actions.approveBuild).toHaveBeenCalledWith(expect.objectContaining({ profiles: { 'shared-list': 'quick' } }));
+    // The next read: everything but Offline ticks handed over.
+    const handed = Object.fromEntries(KEYS.filter((key) => key !== 'offline-ticks').map((key) => [key, 'handed-over' as const]));
+    const next = buildView({}, handed);
+    r.draw({
+      plan: { ...plan, gameDev: true },
+      blueprint: revision(3, gameDoc),
+      build: { ...gameView(), heists: next.heists.map((heist) => ({ ...heist, profile: heist.key === 'shared-list' ? 'quick' : gameDoc.build!.heists.find((entry) => entry.key === heist.key)!.profile! })) },
+    });
+    expect(r.$<HTMLSelectElement>('.plan-waves__card[data-key="offline-ticks"] .plan-waves__profile-select').value).toBe('designer');
+    r.actions.approveBuild.mockClear();
+    r.$('.plan-waves__go').click();
+    await r.settle();
+    expect(r.actions.approveBuild).toHaveBeenCalledWith(expect.objectContaining({ profiles: { 'offline-ticks': 'designer' } }));
+  });
+
   it('leaves a software plan waves without any GAME DEV or profile wrapper', () => {
     const r = rig();
     r.draw();
