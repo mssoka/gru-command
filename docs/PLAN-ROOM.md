@@ -219,8 +219,9 @@ time:
 - **The end screen** lists every answer of the sitting, each with
   **Change**, which reopens the card at its current wording. Answers wake
   Margo in one coalesced turn per deck: at once when no card is left
-  waiting (parked cards do not count), else after the quiet window since the
-  last answer; the turn names each answered card and draws it as decided. A
+  waiting (parked cards do not count, so parking the last one wakes her
+  too), else after the quiet window since the last answer; the turn names
+  each answered card and draws it as decided. A
   conflict card answered "Leave the plan as it is" starts none.
   While the Blueprint has a flow, **See how <plan> works** leads the end
   screen (Done steps back to a quiet button): the deck closes and the
@@ -497,6 +498,8 @@ check: GC takes her writes only during the turn of the plan they name.
   answer on a card starts one too, coalesced per deck: at once when no
   card is left waiting (parked cards do not count as waiting), or after a
   quiet window of 90 seconds since the last answer while cards still wait.
+  The window ends early, waking her at once, when the last waiting card
+  stops waiting another way: parked, withdrawn, or settled by her.
   Each owner answer writes a durable wake claim on its
   `plan.question.answered` event (`wakeClaim`: plan id, card key,
   `answered_at`). The turn that reads it spends it as it begins, in the

@@ -1235,6 +1235,43 @@ describe('the planner wakes on owner answers', () => {
     expect(f.session().prompts[0]).toContain('- one — What about one?:');
   });
 
+  it('wakes at once while the quiet window is armed when the last waiting card is parked, withdrawn or settled by her', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const f = fixture();
+    // The owner parks the last waiting card.
+    const parked = f.start('Pantry Pal');
+    f.ledger.askPlanQuestions(parked, [openCard('one'), openCard('two'), openCard('three')]);
+    choose(f, parked, 'one', 1);
+    f.ledger.parkPlanQuestion(parked, 'two');
+    await f.planner.idle();
+    // 'three' still waits: the window stays.
+    expect(f.session().prompts).toEqual([]);
+    expect(f.planner.turnOf(parked).answersWakeAt).toBeDefined();
+    f.ledger.parkPlanQuestion(parked, 'three');
+    await f.planner.idle();
+    expect(f.session().prompts.map(planOf)).toEqual(['Pantry Pal']);
+    expect(f.planner.turnOf(parked).answersWakeAt).toBeUndefined();
+    // She withdraws the last waiting card.
+    const withdrawn = f.start('Invoice export');
+    f.ledger.askPlanQuestions(withdrawn, [openCard('a'), openCard('b')]);
+    choose(f, withdrawn, 'a', 2);
+    f.ledger.withdrawPlanQuestion(withdrawn, 'b');
+    await f.planner.idle();
+    expect(f.session().prompts.map(planOf)).toEqual(['Pantry Pal', 'Invoice export']);
+    // She settles the last waiting card herself.
+    const settled = f.start('Garden log');
+    f.ledger.askPlanQuestions(settled, [openCard('p'), openCard('q')]);
+    choose(f, settled, 'p', 3);
+    f.ledger.addPlanOwnerMessage(settled, { text: 'Q is your call.' });
+    f.ledger.answerPlanQuestion(settled, 'q', { answer: { kind: 'your-call' }, note: 'Q is your call.', cardRevision: 1 }, 'planner', at(4));
+    await f.planner.idle();
+    expect(f.session().prompts.map(planOf)).toEqual(['Pantry Pal', 'Invoice export', 'Garden log']);
+    // No window is left to wake a second turn.
+    await vi.advanceTimersByTimeAsync(PLANNER_ANSWER_QUIET_MS * 2);
+    await f.planner.idle();
+    expect(f.session().prompts).toHaveLength(3);
+  });
+
   it('answers an owner answer recorded while her turn runs in a following turn, with no new message', async () => {
     const f = fixture();
     const id = f.start();

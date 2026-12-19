@@ -658,10 +658,33 @@ export function createPlanner(options: PlannerOptions): Planner {
     if (typeof planId !== 'string') return;
     emit(planId, { type: 'plan' });
     if (event.kind === 'plan.archived' && clearAnswerTimer(planId)) announce(planId);
-    if (event.kind === 'plan.question.answered' && typeof payload?.wakeClaim === 'object' && payload.wakeClaim !== null) {
+    const claimed = typeof payload?.wakeClaim === 'object' && payload.wakeClaim !== null;
+    if (event.kind === 'plan.question.answered' && claimed) {
       wakeOnOwnerAnswer(planId, typeof payload.key === 'string' ? payload.key : null);
+    } else if (event.kind === 'plan.question.parked' || event.kind === 'plan.question.withdrawn' || event.kind === 'plan.question.answered') {
+      // A card left the waiting ones without an owner answer's claim (parked,
+      // withdrawn, settled by her, or a conflict left as it is): with no
+      // card left waiting the deck is done, so an armed window wakes now.
+      wakeIfDeckDone(planId);
     }
   });
+
+  /** While a quiet window is armed: when no card waits any more (parked
+   * cards do not count), fire it now rather than at its time. */
+  function wakeIfDeckDone(planId: string): void {
+    if (disposed || !answerTimers.has(planId)) return;
+    let view: PlanView;
+    try {
+      view = ledger.getPlanView(planId);
+    } catch (error) {
+      log('warn', 'plan answers could not be read for a wake', { plan_id: planId, error: String(error) });
+      return;
+    }
+    if (view.questions.some((question) => question.status === 'open' && question.parkedAt === null)) return;
+    clearAnswerTimer(planId);
+    announce(planId);
+    wakeForAnswers(planId);
+  }
 
   /** What is kept after a turn that could not finish, naming answers when
    * the turn owed answers and no message. */
