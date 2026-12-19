@@ -104,6 +104,10 @@ const ROOM_FITS = '(min-width: 1100px) and (min-height: 720px)';
 /** The largest a road that fits a wide chapter whole is drawn there, so its
  * words stay the page's size, not a poster's. */
 const CHAPTER_MAX = 1.5;
+/** The smallest a road is drawn whole across a chapter's column: its words
+ * still read (a step's title near 13px). A road that would be smaller there
+ * is drawn larger, wider than the column, and scrolls sideways. */
+const CHAPTER_WHOLE = 0.85;
 /** What a road wider than its view adds under the drawing for ‹ and ›
  * (plan-flow.css: `.plan-flow__view.is-wide` 34px under it, against 6px). */
 const WIDE_STRIP = 28;
@@ -1187,10 +1191,12 @@ class FlowDiagram implements BlueprintPartHandle {
       if (tall === null) this.scale = Math.min(MAX_SCALE, fit);
       // In a chapter that fits the window, a road that fits the column at
       // full size grows to fill its width (as far as the free height and
-      // CHAPTER_MAX allow); one that does not is drawn as tall as the free
-      // height up to full size, wider than the column (it scrolls sideways),
-      // never smaller than the column's width allows.
+      // CHAPTER_MAX allow); one that fits it whole at a size whose words
+      // still read is drawn whole across it; one that does not is drawn as
+      // tall as the free height up to full size, wider than the column (it
+      // scrolls sideways), never smaller than the column's width allows.
       else if (fit >= MAX_SCALE) this.scale = Math.max(MAX_SCALE, Math.min(fit, tall, CHAPTER_MAX));
+      else if (fit >= CHAPTER_WHOLE) this.scale = fit;
       else this.scale = Math.min(MAX_SCALE, Math.max(fit, tall));
       return;
     }

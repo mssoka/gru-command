@@ -451,12 +451,20 @@ test('in its chapter the drawing fills the free height, keeping its shape, so it
   await expect(page.getByRole('dialog', { name: 'How Pantry Pal works' })).toBeVisible();
   await page.keyboard.press('Escape');
   await expect(large(page)).toBeHidden();
+  // At 2000 by 1240 the whole road fits the column at a size whose words
+  // read: it is drawn whole across it, nothing cut off to scroll to.
+  await page.setViewportSize({ width: 2000, height: 1240 });
+  await expect.poll(async () => (await chapterDrawing(page)).sideways).toBe(false);
+  const whole = await chapterDrawing(page);
+  expect(whole.scale).toBeGreaterThanOrEqual(0.85);
+  expect(whole.viewWidth - whole.canvasWidth).toBeLessThanOrEqual(20);
+  await expect(on).toBeHidden();
   // A wider, taller window grows it: at 2560 by 1300 the whole road fits
   // the column, past full size, and fills its width or the free height.
   await page.setViewportSize({ width: 2560, height: 1300 });
-  await expect.poll(async () => (await chapterDrawing(page)).sideways).toBe(false);
+  await expect.poll(async () => (await chapterDrawing(page)).scale).toBeGreaterThan(1.1);
   const wide = await chapterDrawing(page);
-  expect(wide.scale).toBeGreaterThan(1.1);
+  expect(wide.sideways).toBe(false);
   expect(Math.min(wide.viewWidth - wide.canvasWidth, wide.freeUnder)).toBeLessThanOrEqual(20);
   expect(wide.frameBottom).toBeLessThanOrEqual(wide.panelBottom + 1);
   await expect(on).toBeHidden();

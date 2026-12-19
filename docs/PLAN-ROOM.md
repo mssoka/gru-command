@@ -339,8 +339,10 @@ open, and to change a step.
   anywhere on the picture, or the button, opens the large view. The steps
   there are not separate targets. On a phone, a short window or a zoomed
   page it is fitted to the column's width (as small as it takes). In a
-  chapter that fits the window (1100 px wide and 720 px tall or more) it
-  fills the chapter's free height, keeping its shape (owner 2026-12-19:
+  chapter that fits the window (1100 px wide and 720 px tall or more) a
+  road that fits the column whole at 0.85 of its size or more (its words
+  still read) is drawn whole across it; a road that would be smaller
+  there fills the chapter's free height, keeping its shape (owner 2026-12-19:
   at 1440 it was drawn at about half size, 7 px words, with half the
   chapter empty under it), up to full size, so its words read without
   Expand; Your notes follow it as the chapter scrolls. Wider than the
