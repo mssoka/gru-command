@@ -1,4 +1,3 @@
-import { randomUUID } from 'node:crypto';
 import { homedir } from 'node:os';
 import { basename, join } from 'node:path';
 import { chmodSync, lstatSync, mkdirSync, readFileSync, statSync } from 'node:fs';
@@ -153,7 +152,7 @@ import { OnboardingService, startOnboarding, type OnboardingDispatchInput, type 
 import { onboardingProbesDir } from './onboarding/proof.js';
 import { createOnboardingServer } from './onboarding/server.js';
 import { heistWorkWaiting as raidHeistWorkWaiting, VectorRaidRunner } from './vector/runner.js';
-import { closeJevIncidents, jevOffStatus } from './decisions/status.js';
+import { closeJevIncidents } from './decisions/status.js';
 import { DeterministicDecisionService } from './decisions/service.js';
 import type { Role, RuntimeId } from './config.js';
 import type { GruCommandConfig } from './config.js';
@@ -674,9 +673,6 @@ async function main(): Promise<number> {
   // E7: late-bound supervision feed — the engine is constructed before
   // the supervisor exists; the closure resolves per snapshot.
   let supervisor: Supervisor | null = null;
-  // Jev is removed (owner ruling 2026-12-19): the board and /health report
-  // it off until its chip leaves the board.
-  const jevStatus = jevOffStatus(config.decisions.jev, new Date().toISOString(), randomUUID());
   // Deploy drift (board UX v4): the running build's revision vs
   // origin/main. The tracker checks in the background (boot is never
   // blocked by git/network) and the snapshot carries the cached view.
@@ -704,7 +700,7 @@ async function main(): Promise<number> {
     captureThreads: () => captureThreadStacks({ dir: join(config.dataDir, 'logs') }),
   });
   // Late-bound (the verification server lands below) — same pattern as
-  // supervisionFor / decisionsStatus above.
+  // supervisionFor above.
   let verificationView: () => VerificationQueueView | null = () => null;
   // The disk row (#427 PR 3): late-bound too — the disk service needs the
   // worktree manager, expiry and the verification server below.
@@ -833,7 +829,6 @@ async function main(): Promise<number> {
       ownedAgentIds: new Set(registry.listHandles().map((handle) => handle.id)),
     }),
     pacing: () => (config.pacing.enabled ? pacing.gate.view() : null),
-    decisionsStatus: () => jevStatus,
     buildDrift: () => deployDrift.view(),
     // Each row says whether GC merges code there by itself (#712).
     repoOverview: () => {
@@ -1425,8 +1420,6 @@ async function main(): Promise<number> {
     },
     onNotificationAck: (id) => supervisorLive.onNotificationAcked(id),
     onNotificationDisposition: bindSupervisorNotificationDisposition(supervisorLive),
-    decisionsStatus: () => jevStatus,
-    onDecisionsRecheck: () => Promise.resolve(jevStatus),
     siblingUpgradePaths: ['/ws'],
     log: (level, msg, fields) => logger.log(level, msg, fields),
   });
@@ -2584,7 +2577,6 @@ async function main(): Promise<number> {
     {
       staticRoot: createStaticRoot(defaultStaticRoot(import.meta.url)),
       supervisionStatus: () => supervisorLive.status(),
-      decisionsStatus: () => jevStatus,
       providerRecoveryView: () => providerRecoverySensor.waitingView(),
       buildInfo: () => buildInfo,
       // #678: a job token is refused by name on every route but its own

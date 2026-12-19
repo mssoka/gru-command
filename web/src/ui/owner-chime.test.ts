@@ -170,7 +170,6 @@ function mountDom(): void {
     <div id="command-health" hidden>
       <span id="command-health-summary"></span>
       <span id="command-health-parts"></span>
-      <span id="board-decisions"></span>
       <span id="board-wakes" hidden></span>
     </div>
     <div id="board-kpis" hidden></div>
@@ -617,18 +616,6 @@ describe('owner chime — live board wiring', () => {
       repos: [],
       agents: [],
       notifications,
-      decisions: {
-        enabled: false,
-        status: 'disabled',
-        reason: null,
-        model: 'test-model',
-        endpoint: 'test-endpoint',
-        credentialPresent: false,
-        credentialSource: 'none',
-        checkedAt: null,
-        incarnation: 'test',
-        generation: 0,
-      },
       unackedActionRequired: 0,
       unackedNeedsOwner: 0,
       wakes: { count: 0, lastAt: null },

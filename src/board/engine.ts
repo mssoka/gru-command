@@ -7,7 +7,6 @@ import type { AgentHandle, AgentState } from '../runtime/types.js';
 import type { AgentEventEnvelope } from '../runtime/registry.js';
 import type { EventBus } from '../events/bus.js';
 import type { AgentSupervisionView } from '../supervision/supervisor.js';
-import type { DecisionRuntimeStatus } from '../decisions/status.js';
 import type { DeployDriftView } from './deploy-drift.js';
 import type { RepoOverviewView } from '../repos/overview.js';
 import type { VerificationQueueView } from '../verify/scheduler.js';
@@ -356,12 +355,36 @@ export interface BreakRoomView {
   readonly card: DailyCard | null;
 }
 
+/**
+ * For board tabs opened before the update only. Jev is removed (owner ruling
+ * 2026-12-19) and the board no longer reads `decisions`, but a tab left open
+ * across the update still runs the old page, whose snapshot check refuses
+ * any snapshot without this field: it would keep its last board under a
+ * "Board unavailable" banner until reloaded. So the server keeps sending
+ * this fixed "off" value, the one the removed status gave, for one release.
+ * It ships in the first release after v1.1.1; remove it (and its pin in
+ * test/board-engine.test.ts) in the release after that one.
+ */
+export const OLD_PAGE_DECISIONS_FIELD = Object.freeze({
+  enabled: false,
+  status: 'disabled',
+  reason: 'disabled',
+  model: '~typesafe/jev-latest',
+  endpoint: 'https://openrouter.ai/api/alpha/decisions',
+  credentialPresent: false,
+  credentialSource: 'none',
+  checkedAt: null,
+  incarnation: 'jev-removed',
+  generation: 0,
+} as const);
+
 export interface BoardSnapshot {
   readonly mailbox: MailboxSnapshot;
   readonly repos: readonly { readonly name: string; readonly jobs: readonly JobView[] }[];
   readonly agents: readonly AgentView[];
   readonly notifications: readonly NotificationView[];
-  readonly decisions: DecisionRuntimeStatus;
+  /** Old pages only: see {@link OLD_PAGE_DECISIONS_FIELD}. */
+  readonly decisions: typeof OLD_PAGE_DECISIONS_FIELD;
   /** NEEDS GRU: machine-attention rows still awaiting a disposition
    * (self-clearing machine queue; never rings the owner bell). Counted
    * LIVE: rows bound to a terminal (merged/done/binned) job are closed
@@ -592,7 +615,6 @@ export interface BoardEngineOptions {
    * Wiring EITHER probe makes absence-of-evidence authoritative for
    * `historical` classification; wiring NEITHER yields `unverified`. */
   readonly runtimeOwnership?: () => RuntimeOwnership | null;
-  readonly decisionsStatus?: () => DecisionRuntimeStatus;
   /** Board UX v4: deploy drift view (late-bound tracker). */
   readonly buildDrift?: () => DeployDriftView | null;
   /** Managed repository overview (late-bound tracker; null until its
@@ -665,18 +687,6 @@ export class BoardEngine {
     this.supervisionFor = opts.supervisionFor ?? (() => null);
     this.ownershipProbe = opts.runtimeOwnership ?? null;
     this.membershipWired = opts.supervisionFor !== undefined || opts.runtimeOwnership !== undefined;
-    this.decisionsStatus = opts.decisionsStatus ?? (() => ({
-      enabled: false,
-      status: 'disabled',
-      reason: 'disabled',
-      model: '~typesafe/jev-latest',
-      endpoint: 'https://openrouter.ai/api/alpha/decisions',
-      credentialPresent: false,
-      credentialSource: 'none',
-      checkedAt: null,
-      incarnation: 'board-not-started',
-      generation: 0,
-    }));
     this.buildDrift = opts.buildDrift ?? (() => null);
     this.repoOverview = opts.repoOverview ?? (() => null);
     this.breakRoom = opts.breakRoom ?? (() => null);
@@ -698,7 +708,6 @@ export class BoardEngine {
   /** Issue #171: whether ANY ownership probe is wired (supervision feed or
    * the registry probe) — without one, membership is `unverified`. */
   private readonly membershipWired: boolean;
-  private readonly decisionsStatus: () => DecisionRuntimeStatus;
   private readonly buildDrift: () => DeployDriftView | null;
   private readonly repoOverview: () => RepoOverviewView | null;
   private readonly breakRoom: () => BreakRoomView | null;
@@ -1011,7 +1020,7 @@ export class BoardEngine {
       mailbox: this.mailbox.snapshot(),
       agents,
       notifications: this.notifications(isReceipt),
-      decisions: this.decisionsStatus(),
+      decisions: OLD_PAGE_DECISIONS_FIELD,
       unackedActionRequired: this.ledger.countLivePendingActionRequired(),
       unackedNeedsOwner: this.ledger.countPendingNeedsOwner(),
       wakes: {

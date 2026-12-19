@@ -9,14 +9,12 @@
 import {
   BOARD_WS_PATH,
   isNotificationView,
-  isValidDecisionStatus,
   isValidLessonProposal,
   isValidLessonProposalDecision,
   isValidSnapshot,
   withoutMalformedBreakRoom,
   parseBoardServerFrame,
   type BoardSnapshot,
-  type DecisionStatusView,
   type LessonProposalDecisionView,
   type LessonProposalView,
   type NotificationDecisionView,
@@ -457,13 +455,6 @@ export class BoardClient {
         if (generation === this.trailingGeneration && !this.stopped) this.startTrailingRefetch();
       }, delay);
     });
-  }
-
-  /** Re-run the bounded decision-provider startup check; no credential crosses HTTP. */
-  async recheckDecisions(): Promise<DecisionStatusView> {
-    const response = await this.postApi('/api/decisions/recheck', {});
-    if (!isValidDecisionStatus(response)) throw new Error('decision recheck returned a malformed status');
-    return response;
   }
 
   listTranscripts(): Promise<{ transcripts: readonly TranscriptInfo[] }> {

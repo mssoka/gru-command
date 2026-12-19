@@ -23,8 +23,6 @@ import { BoardView, CAPTURE_VIEWER_STALE_NOTICE, RailIdentityError, jobFailing, 
 import { BoardApiError, BoardClient } from '../lib/board-client.js';
 import { startBoardServerHarness } from '../test-support/board-server-harness.js';
 
-type DecisionsOverrides = Partial<BoardSnapshot['decisions']>;
-
 function notification(id: string, overrides: Partial<NotificationView> = {}): NotificationView {
   return {
     id,
@@ -125,7 +123,6 @@ function snapshot(
     notifications?: readonly NotificationView[];
     agents?: readonly AgentView[];
     jobs?: readonly JobView[];
-    decisions?: DecisionsOverrides;
     unackedActionRequired?: number;
     build?: BuildView | null;
     silas?: SilasView | null;
@@ -146,19 +143,6 @@ function snapshot(
     repos: options.repos ?? [{ name: 'demo', jobs: options.jobs ?? [baseJob()] }],
     agents: options.agents ?? [],
     notifications: options.notifications ?? [],
-    decisions: {
-      enabled: false,
-      status: 'disabled',
-      reason: 'disabled',
-      model: '~typesafe/jev-latest',
-      endpoint: 'https://openrouter.ai/api/alpha/decisions',
-      credentialPresent: false,
-      credentialSource: 'none',
-      checkedAt: null,
-      incarnation: 'test-incarnation',
-      generation: 0,
-      ...options.decisions,
-    },
     unackedActionRequired: options.unackedActionRequired ?? 0,
     build: options.build ?? null,
     silas: options.silas ?? null,
@@ -191,7 +175,6 @@ function mountBoardDom(): void {
     <div id="command-health" hidden>
       <span id="command-health-summary"></span>
       <span id="command-health-parts"></span>
-      <span id="board-decisions"></span>
       <span id="board-wakes" hidden></span>
     </div>
     <div id="board-kpis" hidden></div>
@@ -972,26 +955,16 @@ describe('board — cockpit health pill and KPI cards (cockpit rework)', () => {
     expect([...(bar?.children ?? [])].map((segment) => (segment as HTMLElement).style.flexGrow)).toEqual(['2', '2', '1']);
   });
 
-  it('keeps the Jev chip in the pill; the needs-Gru count renders once, on the attention card', () => {
+  it('shows no Jev chip in the pill; the needs-Gru count renders once, on the attention card', () => {
     const view = new BoardView(() => {});
-    view.render(
-      snapshot({
-        decisions: {
-          enabled: true,
-          status: 'ready',
-          reason: null,
-          credentialPresent: true,
-          credentialSource: 'file',
-          checkedAt: '2026-01-01T00:00:00.000Z',
-          generation: 3,
-        },
-        unackedActionRequired: 2,
-      }),
-    );
-    const chip = document.querySelector<HTMLElement>('#command-health #board-decisions');
-    expect(chip?.textContent).toBe('Jev: READY');
-    expect(chip?.dataset.state).toBe('ready');
-    expect(chip?.classList.contains('pp-chip--done')).toBe(true);
+    // Jev is removed; for one release the server still sends the fixed "off"
+    // field for board tabs opened before the update. The board ignores it.
+    const oldField = { enabled: false, status: 'disabled', reason: 'disabled', model: '~typesafe/jev-latest', endpoint: 'https://openrouter.ai/api/alpha/decisions', credentialPresent: false, credentialSource: 'none', checkedAt: null, incarnation: 'jev-removed', generation: 0 };
+    view.render({ ...snapshot({ unackedActionRequired: 2 }), decisions: oldField } as BoardSnapshot);
+    const pill = document.getElementById('command-health')!;
+    expect(pill.hidden).toBe(false);
+    expect(pill.textContent).not.toContain('Jev');
+    expect(pill.querySelector('#board-decisions, .board-decisions')).toBeNull();
     // The live NEEDS GRU queue renders exactly once — the attention card's
     // Gru line — and the old hidden tracker chip is gone (#400).
     expect(document.getElementById('board-unacked')).toBeNull();
@@ -5297,7 +5270,7 @@ describe('FOR YOU owner band (permanent, top of board)', () => {
     // Hidden ancestor (pre-pairing board) → nothing was displayed.
     const client2 = stubClient();
     document.body.innerHTML = `<div hidden><section id="board-owner"></section></div>
-      <div id="command-health" hidden><span id="command-health-summary"></span><span id="command-health-parts"></span><span id="board-decisions"></span><span id="board-wakes" hidden></span></div>
+      <div id="command-health" hidden><span id="command-health-summary"></span><span id="command-health-parts"></span><span id="board-wakes" hidden></span></div>
       <div id="board-kpis" hidden></div>
       <div id="board-jobs"></div><div id="board-agents"></div><section id="board-repos" data-rail-panel="agents"></section><section id="board-break-room" data-rail-panel="agents"></section><span id="rail-agents-count">0</span>
       <nav id="board-nav" hidden></nav>

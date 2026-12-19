@@ -7,7 +7,6 @@ import type { LogLevel } from './logger.js';
 import { hashToken, tokenConfigured, tokenMatches } from './auth.js';
 import type { RuntimeStatus } from './runtime/registry.js';
 import type { SupervisionStatus } from './supervision/supervisor.js';
-import type { DecisionRuntimeStatus } from './decisions/status.js';
 import type { StaticRoot } from './static.js';
 import type { BuildInfo } from './build-info.js';
 import { SERVICE_NAME, VERSION } from './version.js';
@@ -51,7 +50,6 @@ export interface HealthPayload {
   };
   readonly liveness: LivenessBlock;
   readonly supervision: SupervisionStatus | null;
-  readonly decisions: DecisionRuntimeStatus | null;
   /** Concise provider-recovery waiting view (existing attention surface;
    * null when the sensor is not wired). */
   readonly providerRecovery: readonly {
@@ -170,7 +168,6 @@ export function buildHealthPayload(
   requestId: string,
   runtimeStatus: RuntimeStatus | null = null,
   supervisionStatus: SupervisionStatus | null = null,
-  decisionsStatus: DecisionRuntimeStatus | null = null,
   buildInfo: BuildInfo | null = null,
   providerRecovery: HealthPayload['providerRecovery'] = null,
 ): HealthPayload {
@@ -227,7 +224,6 @@ export function buildHealthPayload(
     },
     liveness,
     supervision: supervisionStatus,
-    decisions: decisionsStatus,
     providerRecovery,
     build: {
       rev: buildInfo?.rev ?? null,
@@ -258,7 +254,6 @@ export interface ServiceOptions {
   /** Supervision status feed (E7): answers the /health supervision block.
    * Null (or omitted) reports `supervision: null` — pre-E7 shape. */
   readonly supervisionStatus?: () => SupervisionStatus | null;
-  readonly decisionsStatus?: () => DecisionRuntimeStatus | null;
   /** Concise provider-recovery waiting view (token-gated /health block). */
   readonly providerRecoveryView?: () => HealthPayload['providerRecovery'];
   /** Build stamp of the running dist (self-roll verification); null when
@@ -328,7 +323,6 @@ export function createService(
             requestId,
             runtimeStatus(),
             options.supervisionStatus !== undefined ? options.supervisionStatus() : null,
-            options.decisionsStatus !== undefined ? options.decisionsStatus() : null,
             options.buildInfo !== undefined ? options.buildInfo() : null,
             options.providerRecoveryView !== undefined ? options.providerRecoveryView() : null,
           );

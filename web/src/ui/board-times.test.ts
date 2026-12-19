@@ -8,28 +8,13 @@
  */
 
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { BoardSnapshot, DecisionStatusView } from '../lib/board-protocol.js';
+import type { BoardSnapshot } from '../lib/board-protocol.js';
+import { formatClockTime } from '../lib/board-time.js';
 import { formatClock } from '../lib/chat-time.js';
 import { BoardView } from './board.js';
-import { DecisionStatusCard } from './decisions-status.js';
 
 /** 09:05 local: a morning hour is where a padded "09" would show. */
 const MORNING = new Date(2026, 11, 1, 9, 5).toISOString();
-
-function decisions(checkedAt: string | null): DecisionStatusView {
-  return {
-    enabled: true,
-    status: 'ready',
-    reason: null,
-    model: '~typesafe/jev-latest',
-    endpoint: 'https://openrouter.ai/api/alpha/decisions',
-    credentialPresent: true,
-    credentialSource: 'file',
-    checkedAt,
-    incarnation: 'board-times-test',
-    generation: 1,
-  };
-}
 
 function snapshot(): BoardSnapshot {
   return {
@@ -49,7 +34,6 @@ function snapshot(): BoardSnapshot {
       resolvedAt: null,
       resolvedBy: null,
     }],
-    decisions: decisions(null),
     unackedActionRequired: 1,
     unackedNeedsOwner: 0,
     wakes: { count: 1, lastAt: MORNING },
@@ -77,7 +61,6 @@ describe('board times of day', () => {
       <div id="command-health" hidden>
         <span id="command-health-summary"></span>
         <span id="command-health-parts"></span>
-        <span id="board-decisions"></span>
         <span id="board-wakes" hidden></span>
       </div>
       <div id="board-kpis" hidden></div>
@@ -89,15 +72,10 @@ describe('board times of day', () => {
       <span id="rail-agents-count">0</span>
       <button id="notification-bell"><span id="notification-badge">0</span></button>
       <div id="notification-panel"><div id="notification-list"></div></div>
-      <span id="decisions-stamp"></span>
-      <p id="decisions-summary"></p>
-      <div id="decisions-meta"></div>
-      <div id="decisions-setup"></div>
-      <button id="decisions-recheck"></button>
     `;
   });
 
-  it('a card, the wakes chip and the Jev check write the time the way the chat does', () => {
+  it('a card and the wakes chip write the time the way the chat does', () => {
     const chat = formatClock(Date.parse(MORNING));
     expect(chat).toMatch(/^9:05\sAM$/u);
 
@@ -106,15 +84,9 @@ describe('board times of day', () => {
     const card = document.querySelector<HTMLElement>('[data-notification-id="n1"]')!;
     expect(card.querySelector('.board-notification__meta')?.textContent).toMatch(new RegExp(`^${chat} · `, 'u'));
     expect(document.querySelector<HTMLElement>('#board-wakes')!.title).toContain(`last ${chat}.`);
-
-    const jev = new DecisionStatusCard(() => null);
-    jev.render(decisions(MORNING));
-    expect(document.querySelector('#decisions-meta')?.textContent).toMatch(new RegExp(` · checked ${chat}$`, 'u'));
   });
 
   it('a stamp that is not a time shows a dash, never "Invalid Date"', () => {
-    const jev = new DecisionStatusCard(() => null);
-    jev.render(decisions('not a time'));
-    expect(document.querySelector('#decisions-meta')?.textContent).toMatch(/ · checked —$/u);
+    expect(formatClockTime('not a time')).toBe('—');
   });
 });

@@ -57,11 +57,6 @@ function snapshot(options: { ownerPrs?: unknown[]; jobs?: JobView[] } = {}): Boa
     repos: options.jobs === undefined ? [] : [{ name: 'game-fixture', jobs: options.jobs }],
     agents: [],
     notifications: [],
-    decisions: {
-      enabled: false, status: 'disabled', reason: 'disabled', model: '~typesafe/jev-latest',
-      endpoint: 'https://openrouter.ai/api/alpha/decisions', credentialPresent: false, credentialSource: 'none',
-      checkedAt: null, incarnation: 'game-checklist-proof', generation: 0,
-    },
     unackedActionRequired: 0, unackedNeedsOwner: options.ownerPrs?.length ?? 0,
     wakes: { count: 0, lastAt: null },
     ownerPrs: options.ownerPrs as BoardSnapshot['ownerPrs'],

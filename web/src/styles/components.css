@@ -499,7 +499,6 @@ body {
     line-height: 1.1;
   }
 
-  .command-bar[data-health-lines='2'] .command-health .board-decisions,
   .command-bar[data-health-lines='2'] .command-health .board-wakes {
     padding-block: 0;
   }
@@ -632,7 +631,6 @@ body {
   font-size: 9.5px;
 }
 
-.command-health .board-decisions,
 .command-health .board-wakes {
   flex: none;
   font-size: 10.5px;
@@ -680,8 +678,8 @@ body {
 /* Phone (the approved mock's rule): the bar stays one sticky row of brand
    and buttons, the tabs' row and the health pill (RADAR between them while
    the board socket is lost). The calm checks give way to the summary, the
-   checks that need a look keep a wrapping line of their own, and the Jev
-   and wake chips wrap inside the pill. */
+   checks that need a look keep a wrapping line of their own, and the wake
+   chip wraps inside the pill. */
 @media (max-width: 640px) {
   .command-health { flex: 1 1 auto; flex-wrap: wrap; row-gap: 4px; border-radius: var(--radius-md); }
   .command-health__parts { order: 1; flex: 1 1 100%; white-space: normal; }
@@ -690,7 +688,6 @@ body {
   /* A phone always folds the calm readings (the rule above), so the
      "details" control has nothing to show here and would only cost room. */
   .command-health__more { display: none; }
-  .command-health .board-decisions,
   .command-health .board-wakes { white-space: normal; }
   /* A long update-failure reason wraps inside the pill: the slot gives way
      and the reason with it, and Update Now stays in view (#714). */
@@ -2176,105 +2173,6 @@ body {
   background: var(--park);
   border-radius: 8px;
   padding: 3px 10px;
-}
-
-/* Jev stays a subordinate instrument panel, not a competing dashboard. */
-.decision-status {
-  position: relative;
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  gap: 8px 14px;
-  overflow: hidden;
-  padding: 15px 16px;
-  border: var(--outline-thin);
-  border-radius: var(--radius-md);
-  background:
-    linear-gradient(135deg, color-mix(in srgb, var(--rev) 24%, transparent), transparent 52%),
-    var(--soft);
-}
-
-.decision-status::after {
-  content: 'JEV';
-  position: absolute;
-  right: -4px;
-  bottom: -15px;
-  font-weight: 800;
-  font-size: 54px;
-  letter-spacing: -0.08em;
-  color: var(--line);
-  opacity: 0.045;
-  transform: rotate(-7deg);
-  pointer-events: none;
-}
-
-.decision-status__head {
-  grid-column: 1 / -1;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 14px;
-}
-
-.decision-status__stamp {
-  min-width: 88px;
-  padding: 6px 11px;
-  border: var(--outline-thin);
-  border-radius: 999px;
-  box-shadow: 2px 3px 0 rgba(34, 48, 74, 0.15);
-  background: var(--park);
-  text-align: center;
-  font-size: 11px;
-  font-weight: 800;
-  letter-spacing: 0.16em;
-}
-
-.decision-status__stamp[data-state='ready'] { background: var(--done); color: var(--on-state); }
-.decision-status__stamp[data-state='checking'] { background: var(--work); color: var(--on-state); }
-.decision-status__stamp[data-state='degraded'] { background: var(--alert); color: var(--on-state); }
-
-.decision-status__summary {
-  grid-column: 1 / -1;
-  margin: 0;
-  max-width: 62ch;
-  font-size: 13px;
-  font-weight: 600;
-  line-height: 1.4;
-}
-
-.decision-status__meta {
-  min-width: 0;
-  color: var(--muted);
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 11px;
-  overflow-wrap: anywhere;
-}
-
-.decision-status__setup {
-  grid-column: 1 / -1;
-  display: grid;
-  gap: 5px;
-  padding-top: 8px;
-  border-top: 2px dashed var(--line);
-  color: var(--muted);
-  font-size: 12px;
-}
-
-.decision-status__setup code {
-  width: fit-content;
-  max-width: 100%;
-  padding: 4px 7px;
-  border-radius: 7px;
-  background: var(--card);
-  color: var(--ink);
-  overflow-wrap: anywhere;
-}
-
-.decision-status__recheck {
-  align-self: end;
-  justify-self: end;
-  padding: 6px 11px;
-  font-size: 12px;
-  z-index: 1;
 }
 
 /* Page-load reveal — one orchestrated pop, staggered */
@@ -4528,7 +4426,6 @@ body {
 
 /* Tracker chips (inside the rail's TRACKERS chip) */
 
-.board-decisions,
 .board-wakes {
   font-size: 10px;
   padding: 3px 10px;

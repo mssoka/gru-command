@@ -55,18 +55,6 @@ function snapshot(): BoardSnapshot {
       { id: 'gru-1', role: 'gru', label: 'gru', state: 'idle', lastActivity: null, sessionFile: null, jobId: null, roundId: null, supervision: null },
     ],
     notifications: [],
-    decisions: {
-      enabled: false,
-      status: 'disabled',
-      reason: 'disabled',
-      model: '~typesafe/jev-latest',
-      endpoint: 'https://openrouter.ai/api/alpha/decisions',
-      credentialPresent: false,
-      credentialSource: 'none',
-      checkedAt: null,
-      incarnation: 'test-incarnation',
-      generation: 0,
-    },
     unackedActionRequired: 0,
     unackedNeedsOwner: 0,
     wakes: { count: 0, lastAt: null, deferred: { count: 0, reasons: {}, truncated: false } },
@@ -197,12 +185,6 @@ describe('board server-frame validator', () => {
     const badLens = snapshot();
     (badLens.repos[0]!.jobs[0]!.rounds[0]!.lenses[0] as unknown as { state: unknown }).state = 7;
     expect(isValidSnapshot(badLens)).toBe(false);
-    const badDecision = snapshot();
-    delete (badDecision.decisions as unknown as Record<string, unknown>).generation;
-    expect(isValidSnapshot(badDecision)).toBe(false);
-    const coercedDecision = snapshot();
-    (coercedDecision.decisions as unknown as { status: unknown }).status = { toString: () => 'ready' };
-    expect(isValidSnapshot(coercedDecision)).toBe(false);
     const missingResolution = snapshot();
     (missingResolution.notifications as unknown as Record<string, unknown>[]).push({
       id: 'n1', ts: '2026-01-01T00:00:00.000Z', severity: 'error', routing: 'action-required', title: 'incident', ackedAt: null,
@@ -219,6 +201,22 @@ describe('board server-frame validator', () => {
     expect(isValidSnapshot(badUnacked)).toBe(false);
     const empty: Record<string, unknown> = {};
     expect(isValidSnapshot(empty)).toBe(false);
+  });
+
+  it('needs no Jev status: a snapshot without decisions is a board, and the old field is ignored', () => {
+    const current = snapshot() as unknown as Record<string, unknown>;
+    expect('decisions' in current).toBe(false);
+    expect(isValidSnapshot(current)).toBe(true);
+    expect(parseBoardServerFrame({ type: 'board', snapshot: current })).not.toBeNull();
+    // For one release the server still sends a fixed "off" field for board
+    // tabs opened before the update; this page neither checks nor shows it.
+    for (const decisions of [
+      { enabled: false, status: 'disabled', reason: 'disabled', model: '~typesafe/jev-latest', endpoint: 'https://openrouter.ai/api/alpha/decisions', credentialPresent: false, credentialSource: 'none', checkedAt: null, incarnation: 'jev-removed', generation: 0 },
+      null,
+      'junk',
+    ]) {
+      expect(isValidSnapshot({ ...current, decisions })).toBe(true);
+    }
   });
 
   it('rejects missing and malformed owner-bell/wake snapshot fields', () => {

@@ -22,7 +22,6 @@ function mountBoardDom(): void {
     <div id="command-health" hidden>
       <span id="command-health-summary"></span>
       <span id="command-health-parts"></span>
-      <span id="board-decisions"></span>
       <span id="board-wakes" hidden></span>
     </div>
     <div id="board-kpis" hidden></div>
@@ -91,18 +90,6 @@ function snapshot(notifications: readonly NotificationView[], ownerPrs: readonly
     repos: [],
     agents: [],
     notifications,
-    decisions: {
-      enabled: false,
-      status: 'disabled',
-      reason: 'disabled',
-      model: '~typesafe/jev-latest',
-      endpoint: 'https://openrouter.ai/api/alpha/decisions',
-      credentialPresent: false,
-      credentialSource: 'none',
-      checkedAt: null,
-      incarnation: 'owner-look-test',
-      generation: 0,
-    },
     unackedActionRequired: 0,
     unackedNeedsOwner: notifications.filter((item) => item.routing === 'needs-owner').length,
     wakes: { count: 0, lastAt: null },
