@@ -735,6 +735,17 @@ whose card types the client uses too.
   opens the question deck. Below, what was decided, and who recorded it.
   An archived plan lists its open cards without the coral: nothing there
   can be answered.
+- **Archive plan** — under Where this stands, at the top of that column,
+  on every plan not archived: a secondary button (`#plan-archive-open`)
+  whose confirm is the themed `confirmModal` (`web/src/ui/modal.ts`, its
+  `points` list one consequence a line) saying what archiving does to this
+  plan now: the cards still waiting, the heists still being built and those
+  held on a plan conflict, counted from the plan and its build view.
+  Archived, the page shows the plan archived and the button goes; a
+  refusal says GC's words in the notice. Once every heist of the build is
+  merged, one muted line beside it (`#plan-archive-offer`) offers it:
+  "All 5 heists merged. Archive this plan to take it off PLANS." It only
+  offers ([PLAN-ROOM.md](./PLAN-ROOM.md#the-plan-room-page)).
 
 **The question deck** (`web/src/ui/plan-deck.ts`, state in
 `web/src/lib/plan-deck.ts`, styled by `web/src/styles/plan-deck.css`) is

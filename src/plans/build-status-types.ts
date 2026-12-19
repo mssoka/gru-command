@@ -106,6 +106,11 @@ export interface HeistStatus {
    * reason a job never started, what GC read of the repository's CI
    * settings when it made it, or that CI has not run yet. Absent otherwise. */
   readonly ciNote?: string | null;
+  /** True while its job is held for a plan conflict (blocked, with a live
+   * `plan-conflict` obligation): archiving the plan clears that hold and
+   * bins the job, so the Plan page's Archive confirm counts it. Absent
+   * otherwise. */
+  readonly conflictHeld?: true;
 }
 
 /** A requirement (`R3`) or a step (its id): one state for its heists

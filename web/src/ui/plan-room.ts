@@ -36,11 +36,12 @@ import { wavesPart } from './plan-waves.js';
 import { jobHref } from '../lib/plan-waves.js';
 import type { BlueprintDocument, BuildPlan } from '../../../src/plans/blueprint-doc.js';
 import { PICTURE_FILE_MAX_BYTES, type OwnerMediaKind, type OwnerMediaType } from '../../../src/plans/pictures.js';
-import type { BuildSummary } from '../../../src/plans/build-status-types.js';
+import type { BuildSummary, HeistState } from '../../../src/plans/build-status-types.js';
 import { isComposing, type PlanDeckHandle, type PlanDeckOptions } from './plan-deck.js';
 import { mountPlanBoard, type PlanBoardHandle } from './plan-board.js';
 import { PlanPictureShelf } from './plan-pictures.js';
 import { mountPlanStageStrip, type PlanStageStrip } from './plan-stage-strip.js';
+import { confirmModal } from './modal.js';
 
 /** How the page puts the question deck up: `mountPlanDeck` from
  * ./plan-deck.ts, or a test double. The page owns the handlers; the deck
@@ -53,7 +54,7 @@ export type PlanRoomClient = Pick<
   | 'addNote' | 'changeNote' | 'withdrawNote' | 'sendNotes' | 'reopenNote'
   | 'challenge' | 'stopChallenge' | 'sortFinding'
   | 'research' | 'stopResearch' | 'sortResearch' | 'film' | 'stopFilm'
-  | 'retry' | 'repositories' | 'stream' | 'build' | 'approveBuild'
+  | 'retry' | 'repositories' | 'stream' | 'build' | 'approveBuild' | 'archive'
 > & Partial<Pick<PlanClient, 'checkRepository' | 'picture' | 'sayWithMedia' | 'mediaMessage' | 'boardHistory'>>;
 
 /** How often the build view is read while GC creates a plan's repository,
@@ -211,6 +212,67 @@ export function waitingQuestions(questions: readonly PlanQuestionJson[]): readon
   return [...active, ...parked];
 }
 
+/** "All 5 heists merged. Archive this plan to take it off PLANS." once the
+ * plan's build has heists and every one is merged (the Build plan step's
+ * "all 5 merged"); null otherwise. It only offers: nothing is archived
+ * without the owner's press. */
+export function allMergedOffer(build: BuildSummary | null): string | null {
+  if (build === null || build.unreadable || build.total === 0 || build.merged !== build.total) return null;
+  const merged = build.total === 1 ? 'Its one heist is merged.' : `All ${build.total} heists merged.`;
+  return `${merged} Archive this plan to take it off PLANS.`;
+}
+
+/** Heists whose work goes on after the plan is archived: handed over, not
+ * merged, not stopped, not held. */
+const STILL_BUILDING: ReadonlySet<HeistState> = new Set(['waiting', 'queued', 'working', 'with-perkins', 'ready-to-merge', 'merging']);
+
+/** What archiving a plan does to it now, from what its page holds. */
+export interface ArchiveEffects {
+  /** Cards still waiting on the owner: they stay unanswered. */
+  readonly cardsWaiting: number;
+  /** Heists still being built: they keep going. */
+  readonly building: number;
+  /** Heists held on a plan conflict: GC bins their jobs. */
+  readonly conflictHeld: number;
+  /** GC can't tell how the build stands (its status is unreadable, or the
+   * last read of the build view failed): the counts above leave it out. */
+  readonly buildUnknown: boolean;
+}
+
+/** What archiving `view`'s plan does now: its waiting cards, and the heists
+ * of `build` (GC's build view of it, or null without one). */
+export function archiveEffects(view: PlanViewJson, build: PlanBuildJson | null, buildError: string | null): ArchiveEffects {
+  if (build !== null && build.planId !== view.plan.id) throw new Error(`archiveEffects: the build view is plan "${build.planId}"'s, not "${view.plan.id}"'s`);
+  const status = build?.status ?? null;
+  const heists = status?.summary.unreadable === true ? [] : status?.heists ?? [];
+  return {
+    cardsWaiting: waitingQuestions(view.questions).length,
+    building: heists.filter((heist) => heist.conflictHeld !== true && STILL_BUILDING.has(heist.state)).length,
+    conflictHeld: heists.filter((heist) => heist.conflictHeld === true).length,
+    buildUnknown: status?.summary.unreadable === true || buildError !== null,
+  };
+}
+
+/** Archive's confirm in plain words: it is for good, then one line for
+ * each thing it does to this plan now. */
+export function archiveWords(name: string, effects: ArchiveEffects): { readonly title: string; readonly body: string; readonly points: readonly string[] } {
+  const points: string[] = [];
+  const { cardsWaiting, building, conflictHeld } = effects;
+  if (cardsWaiting > 0) points.push(cardsWaiting === 1 ? '1 card still waiting stays unanswered.' : `${cardsWaiting} cards still waiting stay unanswered.`);
+  if (building > 0) points.push(building === 1 ? '1 heist still being built keeps going.' : `${building} heists still being built keep going.`);
+  if (conflictHeld > 0) {
+    points.push(conflictHeld === 1
+      ? '1 heist held on a plan conflict is binned: its minion stops, and it is not merged.'
+      : `${conflictHeld} heists held on a plan conflict are binned: their minions stop, and they are not merged.`);
+  }
+  if (effects.buildUnknown) points.push('GC can\'t tell how its build stands right now: heists being built keep going, and any held on a plan conflict are binned.');
+  return {
+    title: `Archive ${name}?`,
+    body: `This closes ${name} for good: it takes no more changes, ${PLANNER_NAME} stops working on it, and it leaves PLANS.`,
+    points,
+  };
+}
+
 export class PlanRoomView {
   private readonly client: PlanRoomClient;
   private readonly router: PlanRoomRouter;
@@ -266,6 +328,13 @@ export class PlanRoomView {
   private readonly sidePane: HTMLElement;
   /** "Where this stands": Shape, Decide, Build plan. */
   private readonly stageStrip: PlanStageStrip;
+  /** Archive, under Where this stands on a plan not archived: the button,
+   * and the offer line once every heist is merged. */
+  private readonly archiveRow: HTMLElement;
+  private readonly archiveOffer: HTMLElement;
+  private readonly archiveButton: HTMLButtonElement;
+  /** An archive this page sent has not answered yet. */
+  private archiving = false;
   /** The plan whose deck the address asked for, until its first read. */
   private deckFor: string | null;
   private readonly cardFor: string | null;
@@ -612,6 +681,20 @@ export class PlanRoomView {
     this.decidedList = el('div', 'plan-side__list plan-side__decided');
     this.decidedList.id = 'plan-decided';
     this.stageStrip = mountPlanStageStrip();
+    // Archive closes the plan for good, and only on the owner's press: once
+    // every heist is merged a quiet line offers it; nothing archives by itself.
+    this.archiveRow = el('div', 'plan-archive');
+    this.archiveRow.id = 'plan-archive';
+    this.archiveRow.hidden = true;
+    this.archiveOffer = el('p', 'plan-archive__offer');
+    this.archiveOffer.id = 'plan-archive-offer';
+    this.archiveOffer.hidden = true;
+    this.archiveButton = el('button', 'pp-btn pp-btn--secondary plan-archive__btn', 'Archive plan');
+    this.archiveButton.type = 'button';
+    this.archiveButton.id = 'plan-archive-open';
+    this.archiveButton.addEventListener('click', () => void this.confirmArchive());
+    this.archiveRow.append(this.archiveOffer, this.archiveButton);
+    this.stageStrip.root.append(this.archiveRow);
     side.append(this.stageStrip.root, sideHead, this.waitList, this.deckButton, this.notesRow, this.challengeRow, this.deckStatus, this.decidedHead, this.decidedList);
 
     this.panes = el('div', 'plan-room__panes');
@@ -1543,6 +1626,7 @@ export class PlanRoomView {
     this.renderTurn();
     this.renderBlueprint();
     this.renderWaiting();
+    this.renderArchive();
     this.pictures.refreshAll();
   }
 
@@ -1954,6 +2038,54 @@ export class PlanRoomView {
     const decided = view.questions.filter((question) => question.status === 'answered').sort((a, b) => a.seq - b.seq);
     this.decidedHead.hidden = decided.length === 0;
     this.decidedList.replaceChildren(...decided.map((question) => this.decidedRow(question)));
+  }
+
+  /** Archive under Where this stands: on a plan not archived, with the
+   * offer line when the Build plan step says every heist is merged. */
+  private renderArchive(): void {
+    const view = this.view;
+    const open = view !== null && view.plan.status === 'planning';
+    this.archiveRow.hidden = !open;
+    const offer = open ? allMergedOffer(this.buildStanding(view)?.summary ?? null) : null;
+    this.archiveOffer.hidden = offer === null;
+    this.archiveOffer.textContent = offer ?? '';
+    this.archiveButton.disabled = this.archiving;
+  }
+
+  /** Archive's confirm, in GC's themed dialog: what archiving does to this
+   * plan now, from what the page holds. Only its confirm archives; a
+   * refusal says GC's words in the notice. */
+  private async confirmArchive(): Promise<void> {
+    const view = this.view;
+    if (view === null || view.plan.status !== 'planning' || this.archiving) return;
+    const planId = view.plan.id;
+    const words = archiveWords(view.plan.name, archiveEffects(view, this.build?.planId === planId ? this.build : null, this.buildError));
+    const accepted = await confirmModal({
+      glyph: '🗄️', title: words.title, body: words.body, points: words.points, confirmLabel: 'Archive it', cancelLabel: 'Keep it open',
+    });
+    if (!accepted || this.stopped) return;
+    this.archiving = true;
+    this.renderArchive();
+    let archived = false;
+    try {
+      const plan = await this.client.archive(planId);
+      this.plans = this.plans.map((known) => (known.id === plan.id ? { ...known, ...plan } : known));
+      if (this.view?.plan.id === plan.id) this.view = { ...this.view, plan };
+      archived = true;
+    } catch (error) {
+      if (this.refused(error)) return;
+      if (planId === this.planId) this.say(`${view.plan.name} was not archived. ${failureWords(error)}`);
+    } finally {
+      this.archiving = false;
+      this.renderArchive();
+    }
+    if (!archived || planId !== this.planId) return;
+    // The button goes with the plan's open state: the focus moves to the
+    // column it stood in, not to the page's start.
+    const hadFocus = document.activeElement === this.archiveButton || document.activeElement === document.body;
+    this.renderAll();
+    if (hadFocus) this.sidePane.focus({ preventScroll: true });
+    await this.refresh();
   }
 
   /** The shown plan's build as the cards read it: its view, and its

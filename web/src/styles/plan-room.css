@@ -347,6 +347,15 @@
 .plan-stage__chip[data-tone='alert'] { background: var(--alert); color: var(--on-state); }
 .plan-stage__chip[data-tone='quiet'] { background: var(--soft); color: var(--ink); }
 .plan-stage__chip[data-tone='dash'] { border-style: dashed; background: transparent; color: var(--muted); }
+/* Archive under the strip: a quiet secondary button, and once every heist
+   is merged one muted line offering it (an offer, never coral). */
+.plan-archive { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; }
+.plan-archive[hidden], .plan-archive__offer[hidden] { display: none; }
+.plan-archive__offer { flex: 1 1 14em; margin: 0; font-size: 13px; font-weight: 700; line-height: 1.4; color: var(--muted); }
+.plan-archive__btn { flex: none; }
+@media (max-width: 640px), (pointer: coarse) {
+  .plan-archive__btn { min-height: 44px; }
+}
 
 /* ── Waiting on you ── */
 /* The side pane takes the focus back when the deck closes on nothing left. */

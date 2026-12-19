@@ -555,6 +555,25 @@ describe('the mock planner (#693)', () => {
     expect([listed.conflicts, listed.conflictChange]).toEqual([undefined, undefined]);
   });
 
+  it('marks a conflict-held heist as GC does, and archiving bins it once: a second archive changes nothing', async () => {
+    type Heists = { build: { status: { heists: readonly { key: string; state: string; words: string; conflictHeld?: true }[] } } };
+    const planId = await agreedPlan();
+    await approveAll(planId);
+    await call('POST', '/__plan-build-state?key=shared-list&state=merged');
+    await call('POST', '/__plan-build-state?key=barcode-scanning&state=merged');
+    await call('POST', '/__plan-build-state?key=quick-add&state=working');
+    await call('POST', `/__plan-conflict-held?plan=${planId}&key=quick-add&reason=${encodeURIComponent('the plan and the code disagree about R3: decide on the Plan page')}`);
+    const heists = async () => (await call<Heists>('GET', `/api/plans/${planId}/build`)).build.status.heists;
+    expect((await heists()).filter((heist) => heist.conflictHeld === true).map((heist) => [heist.key, heist.state])).toEqual([['quick-add', 'held']]);
+    const first = await call<{ plan: { status: string; updatedAt: string } }>('POST', `/api/plans/${planId}/archive`);
+    expect(first.plan.status).toBe('archived');
+    expect((await heists()).find((heist) => heist.key === 'quick-add')).toEqual(expect.objectContaining({ state: 'failed', words: 'Failed: its job was binned' }));
+    expect((await heists()).some((heist) => heist.conflictHeld === true)).toBe(false);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    const again = await call<{ plan: { status: string; updatedAt: string } }>('POST', `/api/plans/${planId}/archive`);
+    expect(again.plan).toEqual(first.plan);
+  });
+
   it('refuses a state no build can be in, saying why, so its pictures are ones a build can be in', async () => {
     const planId = await startPlan();
     const turn = async (text: string): Promise<void> => {

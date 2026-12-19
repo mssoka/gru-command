@@ -77,6 +77,30 @@ there, with or without a managed repository):
   ahead empty) and a chip. It draws the same table as the board's PLANS
   band, from the same facts, so the two read alike
   ([On the board](#on-the-board)).
+- **Archive plan**, under Where this stands on every plan not archived: a
+  secondary button, never the page's main action. It opens a confirm in
+  GC's themed dialog (never the browser's own) that says what archiving
+  does to this plan now, from what the page already holds: it closes the
+  plan for good (it takes no more changes, Margo stops working on it, and
+  it leaves PLANS), then one line each, when there are any, for the cards
+  still waiting ("2 cards still waiting stay unanswered."), the heists
+  still being built ("3 heists still being built keep going.": handed
+  over, not merged, stopped or held) and the heists held on a plan
+  conflict ("1 heist held on a plan conflict is binned: its minion stops,
+  and it is not merged.", counted by the build status's `conflictHeld`),
+  or that GC can't tell how its build stands when that read failed.
+  **Archive it** calls `POST /api/plans/:id/archive`; **Keep it open**,
+  Escape, ✕ and the scrim change nothing. Archived, the page shows the
+  plan as it shows any archived plan (the notice, the quiet "archived"
+  chip, the composer disabled) and the button goes, with the focus left
+  on its column. A refusal says GC's words in the page's notice ("Pantry
+  Pal was not archived. …") and the button can be pressed again.
+- **The all-merged offer.** Once the build has heists and every one is
+  merged (the Build plan step's "all 5 merged"), one quiet line beside
+  the same button says "All 5 heists merged. Archive this plan to take it
+  off PLANS." ("Its one heist is merged." for one) in muted text. It only
+  offers: nothing archives a plan without the owner's press, and it is
+  no FOR YOU row (coral is for questions only the owner can answer).
 
 **Answer the deck** puts the question deck over the page on a solid
 backdrop; nothing outside it, the top bar included, takes the focus until
@@ -427,11 +451,15 @@ A plan has a name, a status and an optional repository.
 - `repo` is the name of one of the instance's `managed_repos`, or absent for
   a project that has no repository yet.
 - `status` is `planning` or `archived`. Archiving closes a plan for good:
-  every later change to it is refused with `plan_archived`, and its
-  unanswered cards stay as they were. Archiving also releases conflict
-  holds on its heists: holds are cleared, plan-conflict obligations
-  cancelled, and blocked held jobs binned. Archiving an archived plan
-  again changes nothing.
+  every later change to it is refused with `plan_archived`, Margo takes no
+  more turns on it, and its unanswered cards stay as they were. Archiving
+  also releases conflict holds on its heists: holds are cleared,
+  plan-conflict obligations cancelled, and blocked held jobs binned (the
+  build status marks such a heist `conflictHeld` until then). Other heists
+  being built go on. Archiving an archived plan again changes nothing.
+  Only the owner archives, with **Archive plan** on the plan's page;
+  nothing archives a plan by itself, not even a build whose every heist
+  is merged (the page then offers it in one line).
 - Ids are assigned by GC (`plan-` and twelve hex characters).
 - `GET /api/plans` lists every plan, the most recently changed first. A
   change is a new Blueprint revision, a card asked, reworded, answered,
@@ -2798,8 +2826,10 @@ their work leaves (`src/plans/build-status.ts`, pure; read by
 `words` (the owner's words, which the page shows on its card), the
 `requirements` and How it works `steps` it builds, what it waits on, who
 holds it (`heldBy`: the owner, Gru, Silas or GC) and why, its job, its pull
-request, the version it was approved on, and `changed` when the plan has
-moved on since. The status tells what is happening to the work, and says
+request, the version it was approved on, `changed` when the plan has
+moved on since, and `conflictHeld: true` while its job is held for a plan
+conflict (blocked with a live `plan-conflict` obligation,
+`planConflictHeld`): the job archiving the plan bins. The status tells what is happening to the work, and says
 beside it when the plan has moved on. Each state and the records that
 prove it:
 
