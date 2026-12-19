@@ -30,8 +30,9 @@ async function say(page: Page, text: string, version: number): Promise<void> {
 }
 
 /** Pantry Pal, no repository, agreed with Margo: version 4. `game`: the
- * owner ticks "This is a game" on New plan (the form's shot goes there). */
-async function agreedPlan(page: Page, game: TestInfo | null = null): Promise<string> {
+ * owner ticks "This is a game" on New plan (the form's shot goes there, as
+ * `formShot`). */
+async function agreedPlan(page: Page, game: TestInfo | null = null, formShot = 'game-new-plan'): Promise<string> {
   await page.goto('/');
   await page.locator('#pair-token').fill(MOCK_TOKEN);
   await page.locator('#pair-submit').click();
@@ -44,7 +45,11 @@ async function agreedPlan(page: Page, game: TestInfo | null = null): Promise<str
     await expect(page.locator('#plan-new-game-field')).toBeVisible();
     await expect(page.locator('#plan-new-game')).not.toBeChecked();
     await page.locator('#plan-new-game').check();
-    await page.locator('#plan-new-form').screenshot({ path: game.outputPath('new-repo', 'game-new-plan.png') });
+    const [fieldBox, formBox] = await Promise.all([page.locator('#plan-new-game-field').boundingBox(), page.locator('#plan-new-form').boundingBox()]);
+    expect(fieldBox!.height).toBeGreaterThanOrEqual(44);
+    expect(fieldBox!.x + fieldBox!.width).toBeLessThanOrEqual(formBox!.x + formBox!.width + 1);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
+    await page.locator('#plan-new-form').screenshot({ path: game.outputPath('new-repo', `${formShot}.png`) });
   }
   await page.locator('#plan-new-start').click();
   await expect(page).toHaveURL(/\/plan\/plan-[0-9a-f]{12}$/u);
@@ -192,6 +197,31 @@ test('a plan marked a game on New plan is a game plan before it has a repository
   await expect(build.locator('.plan-waves__approved')).toContainText('To make it a game repository in config.toml too, add "pantry-pal" to repos under [game_dev] and restart GC.');
   await shot(page, info, 'game-approved');
 });
+
+for (const [width, height, name] of [[390, 844, 'phone'], [720, 450, '200pc']] as const) {
+  test(`a new game plan at ${width}x${height}: the switch on New plan and a game wave row with its profile fit, nothing sideways, every target 44px tall`, async ({ page }, info) => {
+    await page.setViewportSize({ width, height });
+    await control(page, '/__plan-new-repo?ci=off');
+    const sideways = (): Promise<number> => page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+    // The switch is checked in agreedPlan: its own line, a 44px target,
+    // inside the form, nothing sideways.
+    await agreedPlan(page, info, `game-new-plan-${name}`);
+    // A game wave row: its profile choice inside its card, nothing sideways.
+    const row = page.locator('#plan-build .plan-waves__card[data-key="shared-list"]');
+    const select = row.locator('.plan-waves__profile-select');
+    await expect(page.locator('#plan-build .plan-waves__mode')).toHaveText('GAME DEV');
+    await select.scrollIntoViewIfNeeded();
+    await expect(select).toBeVisible();
+    const [rowBox, selectBox] = await Promise.all([row.boundingBox(), select.boundingBox()]);
+    expect(selectBox!.x).toBeGreaterThanOrEqual(rowBox!.x - 0.5);
+    expect(selectBox!.x + selectBox!.width).toBeLessThanOrEqual(rowBox!.x + rowBox!.width + 0.5);
+    if (width === 390) expect(selectBox!.height).toBeGreaterThanOrEqual(44);
+    await expect.poll(() => page.locator('#plan-chapter-panel').evaluate((node) => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(0);
+    expect(await sideways()).toBeLessThanOrEqual(0);
+    await row.screenshot({ path: info.outputPath('new-repo', `game-wave-row-${name}.png`) });
+    await page.screenshot({ path: info.outputPath('new-repo', `game-waves-${name}.png`) });
+  });
+}
 
 test('on a phone the repository\'s name, its words, the line to run and Try again fit one column, nothing sideways, every control 44px tall', async ({ page }, info) => {
   await page.setViewportSize({ width: 390, height: 844 });
