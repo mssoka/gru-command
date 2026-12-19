@@ -929,7 +929,15 @@ gets the minion set. Its final report is collected on both.
   gets the minion tool set and its own branch
   `gru/<jobId>-child-<childId>`. A child never mutates the parent's
   working tree implicitly and never inherits more than its own declared
-  authority.
+  authority. A read-only child also loads no code its lane carries
+  (`SpawnOptions.untrustedLane`, the trust switch isolated reviews use).
+  On pi the lane's project is not trusted, so no `.pi/` extension,
+  package, skill, prompt or setting loads. On claude-code only user
+  settings load (`--setting-sources user`), so no project or local
+  settings, hooks or plugins load; there are no slash commands or skills
+  (`--disable-slash-commands`) and no project MCP servers. The owner's own
+  global pi settings and extensions, and their Claude user settings, still
+  load. A writer child, which runs the lane's code anyway, is unchanged.
 - **Lifecycle and result.** The child record moves
   `queued → admitted → active → done | error | cancelled`. Child
   admission waits in the SAME FIFO resident-worker admission as any other
