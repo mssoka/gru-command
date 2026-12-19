@@ -318,10 +318,16 @@ export interface DispatchConfig {
    * so a restart inherits the cadence instead of resetting a week-long
    * timer. */
   readonly bobIntervalMs: number;
+  /** Issue #161: whether a Pi minion may commission child workers. On by
+   * default (a better way of working ships on, with an opt-out); off, no
+   * session is given the child-worker tools or told about them. Only Pi
+   * hosts them, so it changes nothing on claude-code. */
+  readonly childWorkers: boolean;
 }
 
 export const DEFAULT_DISPATCH_CONFIG: DispatchConfig = {
   bobIntervalMs: 604_800_000,
+  childWorkers: true,
 };
 
 /** Book of Lessons policy (owner design 2026-09-23): journal capture →
@@ -2142,9 +2148,9 @@ export function loadConfig(
     if (raw['dispatch'] !== undefined) {
       const table = requireTable(raw['dispatch'], file, 'dispatch');
       for (const key of Object.keys(table)) {
-        if (!['bob_interval_ms'].includes(key)) {
+        if (!['bob_interval_ms', 'child_workers'].includes(key)) {
           throw new ConfigError(
-            `unknown key \`${key}\` in [dispatch] (valid keys: bob_interval_ms)`,
+            `unknown key \`${key}\` in [dispatch] (valid keys: bob_interval_ms, child_workers)`,
             file,
             `dispatch.${key}`,
           );
@@ -2155,6 +2161,10 @@ export function loadConfig(
           table['bob_interval_ms'] !== undefined
             ? requireTimerInterval(table['bob_interval_ms'], file, 'dispatch.bob_interval_ms')
             : dispatch.bobIntervalMs,
+        childWorkers:
+          table['child_workers'] !== undefined
+            ? requireBool(table['child_workers'], file, 'dispatch.child_workers')
+            : dispatch.childWorkers,
       };
     }
     if (raw['lessons'] !== undefined) {

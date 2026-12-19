@@ -532,6 +532,9 @@ async function main(): Promise<number> {
     workflowJobScopesFor: workflowAuthority.workflowJobScopesFor,
     gameDevForRepo: (repoName) => isGame(repoName),
     taskProfileForJob: (jobId) => persistedTaskProfile(ledger, jobId),
+    // #161: [dispatch] child_workers is the one switch for a minion's
+    // child-worker tools; the registry decides each spawn by it.
+    childWorkerTools: config.dispatch.childWorkers,
     log: (level, msg, fields) => logger.log(level, msg, fields),
     // #464: review-owner cessation outlives the process that observed it.
     reviewOwnerCessation: ledgerReviewOwnerCessation(() => ledger),

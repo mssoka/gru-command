@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Role, RuntimeId } from '../src/config.js';
@@ -32,7 +32,7 @@ afterEach(async () => {
 
 const profileBriefing = (profile: string): string => JSON.stringify({ heist: { id: 'h1', title: 'build it', profile } });
 
-function scene(roleRuntime: RuntimeId) {
+function scene(roleRuntime: RuntimeId, childWorkers?: boolean) {
   const dir = mkdtempSync(join(tmpdir(), 'gru-session-tool-sites-'));
   const repo = makeFixtureRepo('fixture-session-tool-sites');
   const db = new LedgerDb(dir);
@@ -59,7 +59,7 @@ function scene(roleRuntime: RuntimeId) {
       async dispose() {},
     };
   };
-  const { registry, seen, cleanup: dropRegistry } = sessionToolsRegistry({ roleRuntime, spawn });
+  const { registry, seen, cleanup: dropRegistry } = sessionToolsRegistry({ roleRuntime, spawn, ...(childWorkers === undefined ? {} : { childWorkers }) });
   const children = new ChildWorkerService({ ledger, worktrees, spawner: (role, options) => registry.spawn(role, options ?? {}) });
   cleanup.push(() => { dropRegistry(); db.close(); repo.cleanup(); rmSync(dir, { recursive: true, force: true }); }, () => children.dispose());
   return { ledger, worktrees, repo, registry, seen, prompts, parentTools: (agentId: string) => children.parentTools(agentId) };
@@ -103,6 +103,23 @@ describe('child-worker tools at every call site (issue #161)', () => {
       expectDecided(s, item.resolved, item.label);
       expect(s.prompts[0]!.includes('`request_child_worker`'), item.label).toBe(item.resolved === 'pi');
     }
+  });
+
+  it('[dispatch] child_workers = false: no session gets them or is told, a pi one included, and main hands the key to the registry', async () => {
+    expect(readFileSync(join(import.meta.dirname, '..', 'src', 'main.ts'), 'utf-8')).toContain('childWorkerTools: config.dispatch.childWorkers,');
+    const s = scene('pi', false);
+    const dispatch = new DispatchService({ ledger: s.ledger, worktrees: s.worktrees,
+      spawner: (role, options) => s.registry.spawn(role, options ?? {}), parentTools: s.parentTools });
+    await dispatch.dispatch({ jobId: 'job-d', repoPath: s.repo.path, title: 'feature', briefing: 'Build the feature.' });
+    const briefing = await job(s, 'job-r', null);
+    await rebriefFreshMinion({ registry: s.registry, ledger: s.ledger, worktrees: s.worktrees, parentTools: s.parentTools,
+      jobId: 'job-r', note: 'continue', briefing });
+    await routeFixDirectiveToMinion({ registry: s.registry, ledger: s.ledger, worktrees: s.worktrees, parentTools: s.parentTools,
+      jobId: 'job-r', directive: 'Please re-check finding 2.', contract: briefing, freshSession: true, signal: new AbortController().signal });
+    const minions = s.seen.filter((spawn) => spawn.role === 'minion');
+    expect(minions.map((spawn) => spawn.runtime)).toEqual(['pi', 'pi', 'pi']);
+    expect(minions.map((spawn) => spawn.options.nativeTools ?? null)).toEqual([null, null, null]);
+    expect(s.prompts[0]!.includes('`request_child_worker`')).toBe(false);
   });
 
   it('fix re-brief: both doors offer them, and only a pi session gets them', async () => {

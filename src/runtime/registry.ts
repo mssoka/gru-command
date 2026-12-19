@@ -195,8 +195,7 @@ export interface RuntimeRegistryOptions {
    * and when a session is disposed; a failure is logged, never thrown. */
   readonly onLaneQuiet?: (laneId: string) => void;
   /** Issue #161: whether a minion's child-worker tools reach its session at
-   * all (default true). The one boolean a config switch would set; there is
-   * no config key for it yet. */
+   * all (default true): `[dispatch] child_workers` in config.toml. */
   readonly childWorkerTools?: boolean;
 }
 
@@ -259,7 +258,7 @@ export function decideSessionTools(input: {
 /** New jobs use GC-owned resources; retained historical bindings keep their bytes.
  * The caller supplies ledger/registry authority, never a directory-name guess. */
 export function serviceRegistryOptions(
-  base: Pick<RuntimeRegistryOptions, 'config' | 'store' | 'log' | 'laneProvenanceFor' | 'jobTokenFor' | 'onLaneQuiet' | 'taskProfileForJob' | 'gameDevForRepo'> & {
+  base: Pick<RuntimeRegistryOptions, 'config' | 'store' | 'log' | 'laneProvenanceFor' | 'jobTokenFor' | 'onLaneQuiet' | 'taskProfileForJob' | 'gameDevForRepo' | 'childWorkerTools'> & {
     /** Required (#464): a service registry without it loses review-owner
      * cessation on every restart. */
     readonly reviewOwnerCessation: ReviewOwnerCessationLedger;

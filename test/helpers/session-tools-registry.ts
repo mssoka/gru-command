@@ -41,6 +41,8 @@ export function sessionToolsRegistry(input: {
   readonly spawn: (role: Role, options: SpawnOptions, runtime: RuntimeId) => Promise<AgentHandle>;
   /** A game-dev build lane whose job has this profile: the registry's own lookup. */
   readonly gameProfile?: { readonly jobId: string; readonly runtime: RuntimeId };
+  /** `[dispatch] child_workers` as src/main.ts hands it to the registry. */
+  readonly childWorkers?: boolean;
 }): { readonly registry: RuntimeRegistry; readonly seen: SessionToolSpawn[]; readonly cleanup: () => void } {
   const home = mkdtempSync(join(tmpdir(), 'gru-session-tools-registry-'));
   writeFileSync(configPathFor(home), `[runtimes]\ndefault = "${input.roleRuntime}"\n`, 'utf-8');
@@ -66,6 +68,7 @@ export function sessionToolsRegistry(input: {
   const game = input.gameProfile;
   const registry = new Recording({
     config, store: {} as SessionStore,
+    ...(input.childWorkers === undefined ? {} : { childWorkerTools: input.childWorkers }),
     ...(game === undefined ? {} : {
       workflowRuntime: (options: SpawnOptions): ManagedWorkflowSession => ({ cwd: options.cwd!, gameDev: true, jobId: game.jobId }),
       taskProfileForJob: () => ({ profile: 'builder', runtime: game.runtime, model: 'default', thinkingLevel: 'default' }),

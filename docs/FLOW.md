@@ -881,10 +881,13 @@ handle's wired tool list), never from what was offered. Directive
 recovery re-offers exactly the tools its checkpoint binding recorded; a
 binding with no recorded tool set (every session before this fix) resumes
 with none. A blind reviewer and a minion with no job are offered none.
-The decision point has one switch (`childWorkerTools` on the registry,
-on by default); no config key sets it yet. Silas's `silas_action` tool is
-not wired yet: the registry leaves it out on every runtime and logs that
-once.
+The switch is `[dispatch] child_workers` in config.toml (on by default;
+it matters only on pi). Off, no session gets the tools or is told about
+them, and a parent resumed after it is turned off gets none; a directive
+checkpoint taken while its session had them is not continued, since its
+tools changed, and ends with the usual recovery card. Silas's
+`silas_action` tool is not wired yet: the registry leaves it out on every
+runtime and logs that once.
 
 **Runtime of a child.** A child runs on its parent job's recorded task
 profile (runtime, model, thinking) when the job has one, as its parent

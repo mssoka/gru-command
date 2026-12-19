@@ -184,6 +184,7 @@ reclaim_mode = "automatic"
 # lastBobAt + interval, persisted under the data home), so a restart
 # inherits the cadence instead of resetting it. 0 disables the knock.
 bob_interval_ms = 604800000
+child_workers = true              # a Pi minion may ask for helper minions (up to four); Pi only
 
 [lessons]                         # Book of Lessons — all optional, live by default
 # Deliberate journal entries (Gru/Silas via /api/journal, minion lessons blocks)
