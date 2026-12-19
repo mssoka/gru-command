@@ -288,7 +288,8 @@ artifacts, base64 in snapshots or ledger migration.
   `POST /api/jobs/<job>/plan-board` once with the options, recommendation and
   pictures. A job can only publish/reword its own board key and cannot replace
   Margo's cards, conflict cards or assumption keys. The designer playbook in
-  `resources/gc-workflows/skills/gc-build/game-dev.md` gives the exact shape
+  `resources/gc-workflows/skills/gc-build/game-designer.md`, which GC adds
+  to the game playbook for a `designer` heist only, gives the exact shape
   and limits (at most 12 picture versions / 80 MB per job, plan 60 versions /
   200 MB, 10 MB per file; pictures use the same magic/SVG checks as all plan
   pictures).

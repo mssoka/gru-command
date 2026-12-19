@@ -6,7 +6,7 @@ import type { WorktreeLane, WorktreePort } from '../dispatch/worktree-port.js';
 import type { AgentRecord, JobRecord } from '../ledger/api.js';
 import type { ManagedSkillSet, ManagedWorkflowSession, SpawnOptions } from '../runtime/types.js';
 import { workerVerificationPolicy, type PolicyJobScope } from '../runtime/worker-verification-policy.js';
-import { REQUIRED_GAME_DEV_WORKFLOW_FILE, WORKFLOW_SOURCE } from './manifest.js';
+import { REQUIRED_GAME_DESIGNER_WORKFLOW_FILE, REQUIRED_GAME_DEV_WORKFLOW_FILE, WORKFLOW_SOURCE } from './manifest.js';
 import { verifiedWorkflowResourceText, createWorkflowRuntimeBinder, loadBundledWorkflowRuntime, renderWorkflow, validateWorkflowContext, workflowRuntimeForInvocation, WorkflowResourceError, type WorkflowContext } from './runtime.js';
 
 export class WorkflowSessionError extends Error {
@@ -90,13 +90,18 @@ export function createWorkflowSessionBinder(
 ): (options: SpawnOptions) => ManagedWorkflowSession {
   const storeRoot = join(dataDir, 'bmad-runtime'); // retain the historical store and private Git binding
   const bind = createWorkflowRuntimeBinder(storeRoot, packageRoot);
-  let gamePlaybookText: string | undefined;
-  const gamePlaybook = (): string => {
+  let gamePlaybookText: { readonly gameDevPlaybook: string; readonly gameDesignerPlaybook: string } | undefined;
+  /** The game playbook and its designer-only part; the registry drops the
+   * latter for a heist whose profile is not `designer`. */
+  const gamePlaybook = (): { readonly gameDevPlaybook: string; readonly gameDesignerPlaybook: string } => {
     if (gamePlaybookText === undefined) {
       const bundle = loadBundledWorkflowRuntime(packageRoot);
-      const bytes = bundle.files.get(REQUIRED_GAME_DEV_WORKFLOW_FILE);
-      if (bytes === undefined) throw new WorkflowResourceError(`GC workflow package lacks ${REQUIRED_GAME_DEV_WORKFLOW_FILE}; rebuild or reinstall GC`);
-      gamePlaybookText = bytes.toString('utf-8');
+      const text = (file: string): string => {
+        const bytes = bundle.files.get(file);
+        if (bytes === undefined) throw new WorkflowResourceError(`GC workflow package lacks ${file}; rebuild or reinstall GC`);
+        return bytes.toString('utf-8');
+      };
+      gamePlaybookText = { gameDevPlaybook: text(REQUIRED_GAME_DEV_WORKFLOW_FILE), gameDesignerPlaybook: text(REQUIRED_GAME_DESIGNER_WORKFLOW_FILE) };
     }
     return gamePlaybookText;
   };
@@ -128,7 +133,7 @@ export function createWorkflowSessionBinder(
       }
       // Historical bindings precede the NEW-job build/report routing decision.
       if (retained.source !== WORKFLOW_SOURCE) {
-        return { ...assignment, managedSkills: gameDev ? { ...retained, gameDevPlaybook: gamePlaybook() } : retained };
+        return { ...assignment, managedSkills: gameDev ? { ...retained, ...gamePlaybook() } : retained };
       }
     }
     if (!buildLane) {
@@ -151,7 +156,7 @@ export function createWorkflowSessionBinder(
       throw new WorkflowSessionError(`job ${lane.jobId} acquired a conflicting workflow binding during initialization; restore its exact artifact/runtime records before retrying`);
     }
     return { ...assignment, managedSkills: { ...managed,
-      ...(gameDev ? { gameDevPlaybook: gamePlaybook() } : {}),
+      ...(gameDev ? gamePlaybook() : {}),
       workflow: {
         context, invocation, contextFile: join(context.artifactRoot, 'workflow-context.json'),
       } } };

@@ -36,6 +36,8 @@ export const REQUIRED_BRIEFING_REVIEW_WORKFLOW_FILE = 'skills/briefing-review/le
  * retained historical package still binds its lanes. */
 export const REQUIRED_GAME_DEV_WORKFLOW_FILE = 'skills/gc-build/game-dev.md';
 export const REQUIRED_GAME_PLAN_WORKFLOW_FILE = 'skills/gc-build/game-plan.md';
+/** The playbook's designer-only part (decision boards): a `designer` heist only. */
+export const REQUIRED_GAME_DESIGNER_WORKFLOW_FILE = 'skills/gc-build/game-designer.md';
 
 export class WorkflowResourceError extends Error {
   constructor(message: string) {

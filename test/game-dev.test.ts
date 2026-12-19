@@ -19,7 +19,7 @@ import { createWorkflowSessionBinder } from '../src/workflows/session.js';
 import { makeWorkflowLane } from './helpers/workflow-lane.js';
 import { managedSkillsPromptNote } from '../src/runtime/managed-skills.js';
 import { loadBundledWorkflowRuntime } from '../src/workflows/runtime.js';
-import { REQUIRED_GAME_DEV_WORKFLOW_FILE, REQUIRED_GAME_PLAN_WORKFLOW_FILE } from '../src/workflows/manifest.js';
+import { REQUIRED_GAME_DESIGNER_WORKFLOW_FILE, REQUIRED_GAME_DEV_WORKFLOW_FILE, REQUIRED_GAME_PLAN_WORKFLOW_FILE } from '../src/workflows/manifest.js';
 import { DispatchService } from '../src/dispatch/service.js';
 import { InMemoryWorktreePort } from './helpers/in-memory-worktrees.js';
 import { LedgerApi } from '../src/ledger/api.js';
@@ -793,6 +793,53 @@ describe('game playbook and planning template', () => {
     const softwareNote = managedSkillsPromptNote(software.managedSkills!, 'pi');
     expect(softwareNote).not.toContain('Game development build playbook');
     expect(softwareNote).not.toContain('Steam Deck');
+  });
+
+  it('gives the Decision boards section to a designer heist only', async () => {
+    const bundle = loadBundledWorkflowRuntime();
+    const playbook = bundle.files.get(REQUIRED_GAME_DEV_WORKFLOW_FILE)?.toString('utf8') ?? '';
+    const designer = bundle.files.get(REQUIRED_GAME_DESIGNER_WORKFLOW_FILE)?.toString('utf8') ?? '';
+    expect(playbook).not.toContain('plan-board');
+    expect(playbook).not.toContain('## Decision boards');
+    expect(designer).toContain('## Decision boards');
+    expect(designer).toContain('/plan-board');
+
+    const f = makeWorkflowLane();
+    runs.push(() => rmSync(f.root, { recursive: true, force: true }));
+    const game = createWorkflowSessionBinder(f.dataDir, () => f.lane, undefined, undefined, undefined, undefined, undefined, (repo) => repo === 'app')({ cwd: f.lane.path });
+    expect(game.managedSkills?.gameDesignerPlaybook).toBe(designer);
+    const { ledger, dir } = tempLedger();
+    for (const [jobId, profile] of [['job-designer', 'designer'], ['job-engineer', 'engineer']] as const) {
+      ledger.addJob({ id: jobId, repo: 'app', title: jobId, briefing: JSON.stringify({ heist: { profile } }) });
+      ledger.appendCustomEvent({ kind: JOB_TASK_PROFILE_EVENT, jobId, payload: { profile, runtime: 'claude-code', model: 'opus', thinking_level: 'default' } });
+    }
+    const config = loadConfig({ GRU_COMMAND_HOME: tempDir() }, '/home/tester', 'managed_repos = ["app"]\n[game_dev]\nrepos = ["app"]\n');
+    const seen: SpawnOptions[] = [];
+    const adapter = fakeRuntimeAdapter('claude-code', seen);
+    class FakeRegistry extends RuntimeRegistry {
+      override runtimeFor(): AgentRuntime { return adapter; }
+      override runtimeIdFor(): RuntimeId { return 'claude-code'; }
+    }
+    const spawnFor = async (jobId: string, options: SpawnOptions = {}): Promise<SpawnOptions> => {
+      const registry = new FakeRegistry({
+        reviewOwnerCessation: NO_REVIEW_OWNER_LEDGER, config,
+        store: new SessionStore(join(dir, `sessions-${jobId}-${seen.length}`)),
+        taskProfileForJob: (id) => persistedTaskProfile(ledger, id),
+        workflowRuntime: () => ({ ...game, jobId }),
+      });
+      await (await registry.spawn('minion', { cwd: f.lane.path, ...options })).dispose();
+      return seen.at(-1)!;
+    };
+    // Resolved from the recorded profile (a resume) or passed at dispatch.
+    const designerSkills = (await spawnFor('job-designer')).managedSkills!;
+    expect(designerSkills.gameDesignerPlaybook).toBe(designer);
+    expect(managedSkillsPromptNote(designerSkills, 'claude-code')).toContain('/plan-board');
+    expect((await spawnFor('job-designer', { taskProfile: 'designer', runtimeId: 'claude-code', model: 'opus' })).managedSkills?.gameDesignerPlaybook).toBe(designer);
+    const engineerSkills = (await spawnFor('job-engineer')).managedSkills!;
+    expect(engineerSkills.gameDevPlaybook).toBe(playbook);
+    expect(engineerSkills.gameDesignerPlaybook).toBeUndefined();
+    expect(managedSkillsPromptNote(engineerSkills, 'claude-code')).not.toContain('plan-board');
+    expect(managedSkillsPromptNote(engineerSkills, 'claude-code')).toContain('Game development build playbook');
   });
 
   it('ships the game planning template and adds it to a game plan turn only', () => {
