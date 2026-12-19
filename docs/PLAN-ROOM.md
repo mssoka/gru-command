@@ -517,9 +517,12 @@ check: GC takes her writes only during the turn of the plan they name.
   its approval, and anything on an archived plan start no turn. The board
   approval (always under an agreed Blueprint) records the choice and hands
   the heists over itself, so its answer writes no wake claim (owner ruling
-  2026-12-19); Margo reads the choice at her next turn. What asks for a
-  change still wakes her: **Ask for another take** and chat are messages,
-  and a board answered on its own outside the approval keeps its claim.
+  2026-12-19) and owes her no turn: it is not counted in what she still
+  owes (`plannerOwedAnswers`), so the Plan page offers no Retry for it and
+  a boot starts no turn for it. Margo reads the choice at her next turn.
+  What asks for a change still wakes her: **Ask for another take** and
+  chat are messages, and a board answered on its own outside the approval
+  keeps its claim.
 - **Her reply is what she says after her last tool call.** What she says
   while she works is shown live and not kept. A reply to a turn that answered
   only one card's question carries that card's key.

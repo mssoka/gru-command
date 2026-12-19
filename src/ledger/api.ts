@@ -15140,10 +15140,17 @@ export class LedgerApi {
 
   private unreadOwnerAnswersOf(id: string, view: PlanView): readonly PlanQuestion[] {
     const { dealt } = selectPlannerReads(this.db, id);
-    return view.questions.filter((question) =>
+    const unread = view.questions.filter((question) =>
       question.status === 'answered' && question.answeredBy === 'owner' && question.answer !== null
       && !sameKnownAnswer(dealt?.answers[question.key], question)
       && !(question.card.kind === 'conflict' && conflictLeftAsIs(question.card, question.answer)));
+    // A board choice its approval recorded carries no wake claim and owes
+    // her no turn (owner ruling 2026-12-19): her next turn is told it all
+    // the same (`changedSinceRead`). A board answered on its own claims a
+    // wake and stays owed.
+    if (!unread.some((question) => isBoardCard(question.card))) return unread;
+    const claimed = selectPlanAnswerWakeIdentities(this.db, id);
+    return unread.filter((question) => !isBoardCard(question.card) || (question.answeredAt !== null && claimed.has(`${question.key}\u0000${question.answeredAt}`)));
   }
 
   /** Owner-answer wake claims of this plan that no wake has claimed yet. */

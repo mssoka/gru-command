@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { planHeistPartHashes } from '../src/plans/build-slice.js';
-import { buildPlannerPrompt } from '../src/plans/planner.js';
+import { buildPlannerPrompt, changedSinceRead } from '../src/plans/planner.js';
 import { ALL, entriesByHeist, handoffFixture, REPO, writeVersion, type HandoffFixture } from './helpers/plans-handoff-fixture.js';
 
 /** Decision boards after a hand-over (#745 review, 2026-12-19): a board's
@@ -321,11 +321,19 @@ describe('a board approval starts no Margo turn (owner ruling 2026-12-19)', () =
     expect(answered('board-layout')).toHaveLength(1);
     expect(answered('board-layout')[0]!['wakeClaim']).toBeUndefined();
     expect(claimed('board-layout')).toBe(false);
+    // Nor does it count as owed: no Retry offer on the Plan page, no boot turn.
+    const owedKeys = (): readonly string[] => h.ledger.plannerOwedAnswers(planId).map((question) => question.key);
+    expect(owedKeys()).not.toContain('board-layout');
     // A board answered on its own, outside the approval, still wakes her.
     h.ledger.askPlanQuestions(planId, [{ ...BOARD_BODY, key: 'board-colour', kind: 'options', board: { releases: [] } }]);
     const own = await h.call('POST', `/api/plans/${planId}/questions/board-colour/answer`, { answer: { kind: 'option', optionId: 'list' }, note: null, cardRevision: 1 });
     expect(own.status, JSON.stringify(own.body)).toBe(200);
     expect(claimed('board-colour')).toBe(true);
+    expect(owedKeys()).toContain('board-colour');
+    // Her next turn is still told the approved choice, once.
+    const begun = h.ledger.beginPlannerTurn(planId);
+    expect(changedSinceRead(begun.view, begun.dealt).answered.map((question) => question.key)).toContain('board-layout');
+    h.ledger.endPlannerTurn(planId);
     // So does an ordinary card answered in the deck (a plan still drafting).
     const drafting = h.ledger.createPlan({ name: 'Weekly shop', repo: null }, () => false).id;
     h.ledger.askPlanQuestions(drafting, [{ ...BOARD_BODY, key: 'shop-day', kind: 'options' }]);
