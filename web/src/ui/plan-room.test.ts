@@ -446,6 +446,7 @@ describe('the Plan room page', () => {
       blueprintParts: {
         sections: () => ({
           update: () => { if (moveOnRead) visible = false; },
+          dispose: () => {},
         }),
       },
     });
