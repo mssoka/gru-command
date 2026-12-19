@@ -162,9 +162,9 @@ band, for this plan (owner ruling 2026-12-19, option A of
   that leaves heists Approve offers now (the build rules' `firstTicks`)
   keeps the build plan open under its row instead: the waves say what was
   approved, with **Approve the rest**.
-- **Nothing waiting** is one thin dashed line, 28 px tall in the page's
-  top padding: "Nothing waits on you in Pantry Pal". The room keeps
-  nearly its full height then.
+- **Nothing waiting** is one thin dashed line: "Nothing waits on you in
+  Pantry Pal". Where the room fits the window it is 28 px tall, in the
+  page's top padding, so the room keeps nearly its full height.
 - **At 1440 by 900** one waiting row leaves the chapter about 400 px (How
   it works at its floor size, the chapter scrolling for the rest); three
   leave it about 290 px, every chapter still usable by scrolling inside

@@ -172,23 +172,26 @@
   border: 0;
 }
 
-/* Nothing waiting: one thin dashed line, in the page's top padding, so
-   the room keeps nearly the height it has without the band (How it works'
-   road reads there at full size: plan-flow.spec). */
+/* Nothing waiting: one thin dashed line. */
 .plan-fy[data-state='clear'] {
   gap: 0;
-  margin: -8px 0;
-  padding: 2px 12px;
+  padding: 6px 14px;
   border-style: dashed;
   border-width: 2.5px;
   background: transparent;
   box-shadow: none;
 }
-.plan-fy[data-state='clear'] .plan-fy__pill { padding: 1px 10px; font-size: 11px; }
 .plan-fy[data-state='clear'] .plan-fy__headline {
   color: var(--ink);
   font-size: 14px;
-  line-height: 1.2;
+}
+/* Where the room fits the window it is 28px, in the page's top padding,
+   so the room keeps nearly the height it has without the band (How it
+   works' road reads there at full size: plan-flow.spec). */
+@media (min-width: 1100px) and (min-height: 720px) {
+  .plan-fy[data-state='clear'] { margin: -8px 0; padding: 2px 12px; }
+  .plan-fy[data-state='clear'] .plan-fy__pill { padding: 1px 10px; font-size: 11px; }
+  .plan-fy[data-state='clear'] .plan-fy__headline { line-height: 1.2; }
 }
 
 /* The room under the band fits what is left of the window while the band
