@@ -186,7 +186,19 @@ test('the Start a plan card is centered while no plan exists; above a shown plan
     await expect(form.getByRole('button')).toHaveText(['Start planning', 'Cancel']);
     // The room behind is out of reach while it is up.
     expect(await page.evaluate(() => document.elementFromPoint(innerWidth - 30, innerHeight - 30)?.closest('dialog')?.className)).toBe('plan-new-dialog');
-    await page.locator('#plan-new-name').fill('Half a thought');
+    // Untouched, a click on the dimmed room around it puts it away.
+    if (close === 'Escape') {
+      await page.mouse.click(30, 870);
+      await expect(page.locator('dialog.plan-new-dialog[open]')).toHaveCount(0);
+      await expect(page.locator('#plan-new')).toBeFocused();
+      await page.locator('#plan-new').click();
+      await expect(page.locator('#plan-new-name')).toBeFocused();
+    }
+    await page.locator('#plan-new-name').fill(`Half a thought (${close})`);
+    // Typed into, a stray click around it leaves it up with the words.
+    await page.mouse.click(30, 870);
+    await expect(page.locator('dialog.plan-new-dialog[open]')).toHaveCount(1);
+    await expect(page.locator('#plan-new-name')).toHaveValue(`Half a thought (${close})`);
     if (close === 'Escape') await page.keyboard.press('Escape');
     else await form.getByRole('button', { name: 'Cancel' }).click();
     await expect(page.locator('dialog.plan-new-dialog[open]')).toHaveCount(0);

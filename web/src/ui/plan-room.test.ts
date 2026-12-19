@@ -663,6 +663,45 @@ describe('the Plan room page', () => {
     expect(form.hidden).toBe(false);
   });
 
+  it('closes the New plan dialog on a press around it only while the form is as it opened: a typed name, a picked repository or the game switch keep it up, and Escape or Cancel still close it (lead 2026-12-19)', async () => {
+    const h = harness();
+    await h.view.start();
+    const form = h.$('#plan-new-form');
+    const dialog = (): HTMLDialogElement => document.querySelector<HTMLDialogElement>('dialog.plan-new-dialog')!;
+    const around = (): void => { dialog().dispatchEvent(new MouseEvent('click', { bubbles: true })); };
+    const name = h.$<HTMLInputElement>('#plan-new-name');
+    const repo = h.$<HTMLSelectElement>('#plan-new-repo');
+    const game = h.$<HTMLInputElement>('#plan-new-game');
+    h.$<HTMLButtonElement>('#plan-new').click();
+    await h.settle();
+    const changes: readonly [string, () => void, () => void][] = [
+      ['a typed name', () => { name.value = 'Garden'; }, () => { name.value = ''; }],
+      ['a picked repository', () => { repo.value = 'shop'; repo.dispatchEvent(new Event('change')); }, () => { repo.value = ''; repo.dispatchEvent(new Event('change')); }],
+      ['the game switch', () => { game.checked = true; }, () => { game.checked = false; }],
+    ];
+    for (const [what, change, undo] of changes) {
+      change();
+      around();
+      expect([dialog().open, form.hidden], what).toEqual([true, false]);
+      undo();
+    }
+    // Put back as it opened, a press around it closes it.
+    around();
+    expect([dialog().open, form.hidden, document.activeElement]).toEqual([false, true, h.$('#plan-new')]);
+    // Typed into, Escape and Cancel still close it, the words kept for next time.
+    for (const way of ['escape', 'cancel'] as const) {
+      h.$<HTMLButtonElement>('#plan-new').click();
+      name.value = 'Half a thought';
+      if (way === 'escape') dialog().dispatchEvent(new Event('cancel', { cancelable: true }));
+      else h.$<HTMLButtonElement>('#plan-new-form .pp-btn--secondary').click();
+      expect([dialog().open, form.hidden, name.value], way).toEqual([false, true, 'Half a thought']);
+    }
+    // Opened again with those words, it is as it opened: a press around it closes it.
+    h.$<HTMLButtonElement>('#plan-new').click();
+    around();
+    expect(dialog().open).toBe(false);
+  });
+
   it('reads the plan list when the room starts, after a plan is started or archived, and when the picker opens; a plan event reads the plan, its messages and its build only', async () => {
     const h = harness();
     await h.view.start();

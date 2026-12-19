@@ -720,8 +720,10 @@ whose card types the client uses too.
   centred card. Above a shown plan it opens in a centred modal dialog
   (`.plan-new-dialog`, named "Start a plan"), so the room behind it stays
   where it is (owner 2026-12-19: the card used to push the room down); the
-  focus goes to Name, and Escape, Cancel or a press on the dimmed room
-  around it put it away with the focus back on **+ New plan**. A bare
+  focus goes to Name, and Escape or Cancel put it away with the focus back
+  on **+ New plan**; a press on the dimmed room around it does too, but only
+  while the form is as it opened (no name typed, repository and "This is a
+  game" untouched), so a stray click never takes away what was begun. A bare
   `/plan` opens the plan this browser showed last, else the newest, and
   puts its id in the address.
 - **The conversation** — the turn chip says what she is doing (thinking,

@@ -363,6 +363,10 @@ export class PlanRoomView {
    * the room behind it stays where it is (owner 2026-12-19). With no plan
    * yet the form is the room itself and stays in the page. */
   private readonly newDialog: HTMLDialogElement;
+  /** The form as the dialog opened it (name, repository, the game switch):
+   * a press around the dialog puts it away only while it is still so, so a
+   * stray click never takes away what the owner began (lead 2026-12-19). */
+  private newOpenedAs = '';
   private readonly newName: HTMLInputElement;
   private readonly newRepo: HTMLSelectElement;
   /** "This is a game": shown only while no repository is picked (a
@@ -673,14 +677,15 @@ export class PlanRoomView {
     });
     this.newDialog = el('dialog', 'plan-new-dialog');
     this.newDialog.setAttribute('aria-labelledby', 'plan-new-title');
-    // Escape cancels, as Cancel does; so does a press on the dimmed room
-    // around the card (the dialog's own box, outside the form).
+    // Escape cancels, as Cancel does; a press on the dimmed room around
+    // the card (the dialog's own box, outside the form) too, while the form
+    // is untouched.
     this.newDialog.addEventListener('cancel', (event) => {
       event.preventDefault();
       this.closeNewForm(true);
     });
     this.newDialog.addEventListener('click', (event) => {
-      if (event.target === this.newDialog) this.closeNewForm(true);
+      if (event.target === this.newDialog && this.newFormState() === this.newOpenedAs) this.closeNewForm(true);
     });
 
     // ── The conversation.
@@ -1684,6 +1689,7 @@ export class PlanRoomView {
       if (!this.newDialog.open) {
         if (typeof this.newDialog.showModal === 'function') this.newDialog.showModal();
         else this.newDialog.setAttribute('open', '');
+        this.newOpenedAs = this.newFormState();
       }
     } else if (this.newForm.parentElement === this.newDialog) {
       // No plan left to go back to: the form is the room again.
@@ -1694,6 +1700,11 @@ export class PlanRoomView {
       this.repositoriesLoaded = true;
       void this.loadRepositories();
     }
+  }
+
+  /** What the New plan form holds, to tell whether it was touched. */
+  private newFormState(): string {
+    return JSON.stringify([this.newName.value, this.newRepo.value, this.newGame.checked]);
   }
 
   /** Put the form away; `returnFocus` (Cancel, Escape, a press around it)
