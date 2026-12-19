@@ -99,11 +99,12 @@ export function chapterOfPlace(part: string, key: string): ChapterKey | null {
  * Build plan when it is ready to approve. */
 export type ChapterDot = 'wait' | 'ready';
 
-/** The chapter a plan opens on: the first stop with a dot, else Build plan
- * once a build was approved, else The idea (owner ruling 2026-12-19). */
-export function openingChapter(dots: ReadonlyMap<ChapterKey, ChapterDot>, approved: boolean): ChapterKey {
-  const dotted = CHAPTERS.find((chapter) => dots.has(chapter.key));
-  if (dotted !== undefined) return dotted.key;
+/** The chapter a plan opens on: Build plan once a build was approved,
+ * else The idea. A dot no longer picks it: what waits on the owner is on
+ * FOR YOU, above the room (owner ruling 2026-12-19, option A of
+ * `.lavish/plan-for-you/plan-for-you.html`, replacing that part of the
+ * Chapters ruling). */
+export function openingChapter(approved: boolean): ChapterKey {
   return approved ? 'build' : 'idea';
 }
 

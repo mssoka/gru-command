@@ -533,6 +533,9 @@ test('FOR YOU inline board keeps focus and draft on pushes, refetches a reword a
   // and shows the route's words; the retry then succeeds.
   const loads: string[] = [];
   page.on('request', (request) => { if (request.url().endsWith(`/api/plans/${planId}`)) loads.push(request.url()); });
+  // GC pushes the board when a plan changes: held here, so the card shown
+  // is the old one when Approve is pressed.
+  await control(request, '/__hold-plan-push?on=1');
   await control(request, `/__plan-board?plan=${planId}&key=board-layout&releases=shared-list,barcode-scanning&question=${encodeURIComponent('How should the pantry look? (take 3)')}`);
   await board.locator('.plan-board__option[data-option="grid"] button.plan-board__pick').click();
   await board.locator('.plan-board__approve').click();
@@ -542,6 +545,7 @@ test('FOR YOU inline board keeps focus and draft on pushes, refetches a reword a
   await expect(board.locator('.plan-board__note')).toHaveValue('Keep this note.');
   await expect(board.locator('.plan-board__option[data-option="grid"] button.plan-board__pick')).toHaveAttribute('aria-checked', 'true');
   expect(loads.length).toBeGreaterThan(0);
+  await control(request, '/__hold-plan-push?on=0');
   await board.locator('.plan-board__approve').click();
   await expect.poll(async () => {
     const view = (await (await request.get(`${MOCK_BASE}/api/plans/${planId}`, { headers: AUTH })).json()) as {

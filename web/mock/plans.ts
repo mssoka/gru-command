@@ -495,8 +495,19 @@ function touch(entry: MockPlan): void {
   entry.record = { ...entry.record, updatedAt: now() };
 }
 
+/** Told of every change a plan's stream announces: the mock board pushes
+ * a fresh snapshot then, as GC's board does on each bus event (the PLANS
+ * band and FOR YOU follow the plans live). */
+const planChangeListeners = new Set<() => void>();
+
+export function onPlanChange(listener: () => void): () => void {
+  planChangeListeners.add(listener);
+  return () => planChangeListeners.delete(listener);
+}
+
 function emit(entry: MockPlan, event: PlanStreamEventJson): void {
   for (const send of entry.streams) send(event);
+  if (event.type === 'plan') for (const listener of planChangeListeners) listener();
 }
 
 function turnOf(id: string): PlanTurnJson {
@@ -3341,6 +3352,30 @@ export function listPlanJobs(repo: string): readonly {
     }
   }
   return [...jobs.values()];
+}
+
+/** FOR YOU's ready pull requests for the plans' heists, as GC's board
+ * projects them (#693 phase 3): a heist ready to merge, with its plan. */
+export function listPlanOwnerPrs(repo: string): readonly {
+  readonly id: string; readonly jobId: string; readonly jobTitle: string; readonly repo: string; readonly prUrl: string;
+  readonly sha: string; readonly checkedAt: string; readonly plan: { readonly id: string; readonly name: string };
+}[] {
+  const rows: ReturnType<typeof listPlanOwnerPrs>[number][] = [];
+  for (const entry of plans.values()) {
+    if (entry.record.status === 'archived') continue;
+    const doc = currentDocument(entry);
+    if (doc === null || doc.build === null) continue;
+    const full = doc as Doc;
+    for (const heist of buildStatus(entry, full).heists) {
+      if (heist.state !== 'ready-to-merge' || heist.jobId === null || heist.prUrl === null) continue;
+      const title = full.build.heists.find((item) => item.key === heist.key)?.title ?? entry.handed.get(heist.key)?.title ?? heist.key;
+      rows.push({
+        id: `owner-pr:${heist.jobId}`, jobId: heist.jobId, jobTitle: title, repo, prUrl: heist.prUrl,
+        sha: 'c'.repeat(40), checkedAt: entry.record.updatedAt, plan: { id: entry.record.id, name: entry.record.name },
+      });
+    }
+  }
+  return rows;
 }
 
 /** Every plan as `GET /api/plans` lists it, newest change first: the
