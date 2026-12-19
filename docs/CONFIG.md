@@ -178,6 +178,12 @@ The section is optional. Without it, nothing changes.
   `credentials/<slot>.key` files. They never reach a process the service
   starts. `node dist/decisions/cli.js status` and `check` read them the
   same way.
+- **Break Room GIF key.** `GIPHY_API_KEY` in `[env]` supplies the GIPHY
+  beta key the browser uses for the crew rail's Break Room card
+  ([UI.md](./UI.md#views)). GIPHY requires the call to be client-side, so
+  the key is sent to paired browsers through the board snapshot; use a
+  dedicated beta key and keep the config private as with any `[env]`
+  value.
 - **When it applies.** The service reads `[env]` once, at boot, right after
   it loads the config and before it starts any provider, client or child
   process. Every boot reads it: `gru start`, `gru restart`, `gru update`,

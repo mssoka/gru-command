@@ -136,6 +136,7 @@ function snapshot(
     wakes?: BoardSnapshot['wakes'];
     ownerPrs?: NonNullable<BoardSnapshot['ownerPrs']>;
     repoOverview?: NonNullable<BoardSnapshot['repoOverview']>;
+    breakRoom?: NonNullable<BoardSnapshot['breakRoom']>;
     pipeline?: NonNullable<BoardSnapshot['pipeline']>;
     children?: BoardSnapshot['children'];
     plans?: BoardSnapshot['plans'];
@@ -169,6 +170,7 @@ function snapshot(
     pipeline: options.pipeline,
     children: options.children,
     repoOverview: options.repoOverview,
+    breakRoom: options.breakRoom,
     plans: options.plans,
   });
 }
@@ -197,7 +199,7 @@ function mountBoardDom(): void {
     <section id="board-owner" hidden></section>
     <div id="board-jobs"></div>
     <div id="board-agents"></div>
-    <section id="board-repos" data-rail-panel="agents"></section>
+    <section id="board-repos" data-rail-panel="agents"></section><section id="board-break-room" data-rail-panel="agents"></section>
     <span id="rail-agents-count">0</span>
     <button id="notification-bell"><span id="notification-badge">0</span></button>
     <div id="notification-panel" hidden><div id="notification-list"></div></div>
@@ -5297,7 +5299,7 @@ describe('FOR YOU owner band (permanent, top of board)', () => {
     document.body.innerHTML = `<div hidden><section id="board-owner"></section></div>
       <div id="command-health" hidden><span id="command-health-summary"></span><span id="command-health-parts"></span><span id="board-decisions"></span><span id="board-wakes" hidden></span></div>
       <div id="board-kpis" hidden></div>
-      <div id="board-jobs"></div><div id="board-agents"></div><section id="board-repos" data-rail-panel="agents"></section><span id="rail-agents-count">0</span>
+      <div id="board-jobs"></div><div id="board-agents"></div><section id="board-repos" data-rail-panel="agents"></section><section id="board-break-room" data-rail-panel="agents"></section><span id="rail-agents-count">0</span>
       <nav id="board-nav" hidden></nav>
       <button id="notification-bell"><span id="notification-badge">0</span></button>
       <div id="notification-panel" hidden><div id="notification-list"></div></div>`;
@@ -5780,6 +5782,25 @@ describe('board v6 — snapshot-resolved focus fallback (Perkins r2 warning)', (
     expect(active?.tagName).toBe('BUTTON');
     expect((active as HTMLElement).className).toContain('board-band__more');
     expect((active as HTMLElement).closest('.board-band')?.getAttribute('data-section')).toBe('cold');
+  });
+});
+
+describe('crew rail Break Room', () => {
+  beforeEach(mountBoardDom);
+
+  it('renders the daily lesson from the snapshot and hides with no block', () => {
+    const view = new BoardView(() => {});
+    view.render(snapshot());
+    expect(document.getElementById('board-break-room')?.childElementCount).toBe(0);
+    view.render(snapshot({
+      breakRoom: {
+        date: '2026-12-19',
+        lesson: { chapter: 'ops', chapterTitle: 'Ops chapter', slug: 'retry-bounded', text: 'Keep retries bounded.' },
+        giphyApiKey: null,
+      },
+    }));
+    expect(document.getElementById('board-break-room')?.textContent).toContain('Keep retries bounded.');
+    expect(document.getElementById('board-break-room')?.querySelector('.break-room__card')).not.toBeNull();
   });
 });
 

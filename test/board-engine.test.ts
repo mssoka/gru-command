@@ -1264,6 +1264,28 @@ describe('board engine — managed repository overview wiring', () => {
     }
   });
 
+  it('carries the Break Room block additively and defaults to null when lessons are off', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'gru-command-break-room-'));
+    const db = new LedgerDb(dir);
+    const bus = new EventBus();
+    const ledger = new LedgerApi(db.handle, { bus });
+    try {
+      const view = {
+        date: '2026-12-19',
+        lesson: { chapter: 'ops', chapterTitle: 'Ops chapter', slug: 'retry-bounded', text: 'Keep retries bounded.' },
+        giphyApiKey: null,
+      };
+      const wired = new BoardEngine({ ledger, bus, breakRoom: () => view });
+      expect(wired.snapshot().breakRoom).toEqual(view);
+      expect(isValidSnapshot(wired.snapshot())).toBe(true);
+      const unwired = new BoardEngine({ ledger, bus });
+      expect(unwired.snapshot().breakRoom).toBeNull();
+    } finally {
+      db.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('the main assembly binds, starts and stops the managed repository overview tracker (assembly alarm)', () => {
     // The same source-drift alarm shape as the supervisor-stop binding: the
     // engine unit tests inject their own producer, so dropping the

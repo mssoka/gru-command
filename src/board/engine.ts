@@ -46,6 +46,7 @@ import type { BlueprintShape } from '../plans/blueprint-doc.js';
 import type { BuildSummary } from '../plans/build-status-types.js';
 import type { BuildStatusPlan, PlanBuildsView } from '../plans/build-status-reader.js';
 import type { ResolvedTaskProfile } from '../task-profiles.js';
+import type { DailyLessonView } from '../lessons/daily.js';
 
 /** Newest closed receipts kept in every snapshot (D3): older ones are
  * served by the paged `GET /api/notifications/receipts` route. */
@@ -343,6 +344,14 @@ export interface PlanBoardView {
   readonly boards?: readonly PlanBoardSummary[];
 }
 
+export interface BreakRoomView {
+  /** UTC day (`YYYY-MM-DD`) the lesson was selected for. */
+  readonly date: string;
+  readonly lesson: DailyLessonView | null;
+  /** GIPHY beta key for the browser's client-side call; null when unset. */
+  readonly giphyApiKey: string | null;
+}
+
 export interface BoardSnapshot {
   readonly mailbox: MailboxSnapshot;
   readonly repos: readonly { readonly name: string; readonly jobs: readonly JobView[] }[];
@@ -378,6 +387,10 @@ export interface BoardSnapshot {
    * until the tracker's first refresh pass or when unwired — the web
    * hides the section rather than claiming an empty registry. */
   readonly repoOverview: RepoOverviewView | null;
+  /** Crew-rail Break Room: today's Book of Lessons entry and the GIPHY
+   * beta key for the client-side daily minion GIF (null when lessons are
+   * off). A null overall block hides the card. */
+  readonly breakRoom: BreakRoomView | null;
   /** Silas ops health, derived from the ledger event stream. */
   readonly silas: SilasView;
   /** Verification scheduler queue (null until its API is wired). */
@@ -581,6 +594,8 @@ export interface BoardEngineOptions {
   /** Managed repository overview (late-bound tracker; null until its
    * first refresh pass, and when the feature is not wired). */
   readonly repoOverview?: () => RepoOverviewView | null;
+  /** Crew-rail Break Room (late-bound; null when lessons are off). */
+  readonly breakRoom?: () => BreakRoomView | null;
   /** Board UX v4: verification queue view (late-bound scheduler). */
   readonly verifyQueue?: () => VerificationQueueView | null;
   /** #427 PR 3: the disk row (late-bound disk service). */
@@ -658,6 +673,7 @@ export class BoardEngine {
     }));
     this.buildDrift = opts.buildDrift ?? (() => null);
     this.repoOverview = opts.repoOverview ?? (() => null);
+    this.breakRoom = opts.breakRoom ?? (() => null);
     this.verifyQueue = opts.verifyQueue ?? (() => null);
     this.disk = opts.disk ?? (() => null);
     this.vector = opts.vector ?? (() => null);
@@ -679,6 +695,7 @@ export class BoardEngine {
   private readonly decisionsStatus: () => DecisionRuntimeStatus;
   private readonly buildDrift: () => DeployDriftView | null;
   private readonly repoOverview: () => RepoOverviewView | null;
+  private readonly breakRoom: () => BreakRoomView | null;
   private readonly verifyQueue: () => VerificationQueueView | null;
   private readonly disk: () => DiskBoardView | null;
   private readonly vector: () => VectorBoardView | null;
@@ -998,6 +1015,7 @@ export class BoardEngine {
       },
       build: this.buildDrift(),
       repoOverview: this.repoOverview(),
+      breakRoom: this.breakRoom(),
       children: {
         queued: childrenQueued,
         active: childrenActive,

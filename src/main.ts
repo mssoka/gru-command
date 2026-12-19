@@ -15,7 +15,7 @@ import { LedgerDb } from './ledger/db.js';
 import { LedgerMigrationCopyError, LedgerMigrationError } from './ledger/migration-copy.js';
 import { LedgerApi, type NotificationRecord } from './ledger/api.js';
 import { EventBus } from './events/bus.js';
-import { BoardEngine } from './board/engine.js';
+import { BoardEngine, type BreakRoomView } from './board/engine.js';
 import { createBoardServer } from './board/server.js';
 import { DeployDriftTracker } from './board/deploy-drift.js';
 import { defaultPackageRoot, readBuildInfo } from './build-info.js';
@@ -124,6 +124,7 @@ import { AgentBrowserDriver } from './media/web-adapter.js';
 import { uploadsDirNeedsHardening } from './attachments/resolver.js';
 import { JournalStore } from './lessons/journal.js';
 import { BibleStore } from './lessons/bible.js';
+import { dailyLesson, utcDay, type DailyLessonView } from './lessons/daily.js';
 import { createBibleReferences } from './lessons/references.js';
 import {
   DreamEngine,
@@ -633,6 +634,31 @@ async function main(): Promise<number> {
     maxReferences: config.lessons.maxReferences,
     log: (level, msg, fields) => logger.log(level, msg, fields),
   });
+  // Break Room: one Book of Lessons entry per UTC day, cached in memory so
+  // frequent board snapshots never re-read chapters. The GIPHY beta key
+  // reaches the browser through [env] (GIPHY requires client-side calls).
+  const breakRoomGiphyKey = (process.env['GIPHY_API_KEY'] ?? '').trim() || null;
+  let breakRoomDay: string | null = null;
+  let breakRoomLesson: DailyLessonView | null = null;
+  let breakRoomReadFailedDay: string | null = null;
+  const breakRoomView = (): BreakRoomView | null => {
+    if (!config.lessons.enabled) return null;
+    const now = Date.now();
+    const day = utcDay(now);
+    if (breakRoomDay !== day) {
+      try {
+        breakRoomLesson = dailyLesson(bible.readChapters(), now);
+      } catch (error) {
+        if (breakRoomReadFailedDay !== day) {
+          breakRoomReadFailedDay = day;
+          logger.log('warn', 'Break Room lesson could not be read — showing the lesson only when available', { error: String(error) });
+        }
+        breakRoomLesson = null;
+      }
+      breakRoomDay = day;
+    }
+    return { date: day, lesson: breakRoomLesson, giphyApiKey: breakRoomGiphyKey };
+  };
   const lessonsCapture = createSessionLessonsCapture({
     journal,
     log: (level, msg, fields) => logger.log(level, msg, fields),
@@ -793,6 +819,7 @@ async function main(): Promise<number> {
       const merger = autoMerger;
       return { rows: view.rows.map((row) => ({ ...row, merge: merger.repositoryLabel(row) })) };
     },
+    breakRoom: () => breakRoomView(),
     verifyQueue: () => verificationView(),
     disk: () => diskBoardView(),
     vector: () => vectorBoardView(),
