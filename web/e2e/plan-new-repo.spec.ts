@@ -44,7 +44,9 @@ async function agreedPlan(page: Page, game: TestInfo | null = null, formShot = '
     // one hiding it), and off until ticked.
     await expect(page.locator('#plan-new-game-field')).toBeVisible();
     await expect(page.locator('#plan-new-game')).not.toBeChecked();
+    await expectThemedGameBox(page);
     await page.locator('#plan-new-game').check();
+    await expectThemedGameBox(page);
     const [fieldBox, formBox] = await Promise.all([page.locator('#plan-new-game-field').boundingBox(), page.locator('#plan-new-form').boundingBox()]);
     expect(fieldBox!.height).toBeGreaterThanOrEqual(44);
     expect(fieldBox!.x + fieldBox!.width).toBeLessThanOrEqual(formBox!.x + formBox!.width + 1);
@@ -73,6 +75,28 @@ async function agreedPlan(page: Page, game: TestInfo | null = null, formShot = '
   await page.locator('#plan-tab-build').click();
   await expect(page.locator('#plan-tab-build')).toHaveAttribute('aria-selected', 'true');
   return new URL(page.url()).pathname;
+}
+
+/** "This is a game" is the waves' own themed box ("Build it"), not the
+ * browser's: an ink outline 20px square, filled with ink when ticked, in a
+ * 44px label. */
+async function expectThemedGameBox(page: Page): Promise<void> {
+  const box = page.locator('#plan-new-game');
+  const look = (): Promise<readonly string[]> => box.evaluate((node) => {
+    const style = getComputedStyle(node);
+    const probe = document.createElement('span');
+    probe.style.cssText = 'position:absolute;background:var(--ink);color:var(--ink)';
+    node.parentElement!.append(probe);
+    const ink = getComputedStyle(probe).backgroundColor;
+    probe.remove();
+    // 2.5px reads as 2px at 1x, as the waves' own box does.
+    return [style.appearance, style.width, style.height, parseFloat(style.borderTopWidth) >= 2 ? 'thick' : style.borderTopWidth, style.borderTopColor === ink ? 'ink' : style.borderTopColor, (node as HTMLInputElement).checked ? (style.backgroundColor === ink ? 'ink' : style.backgroundColor) : 'unticked'];
+  });
+  // Polled: the reduced-motion rule leaves every property a 0.01ms
+  // transition, so the fill lands a frame after the tick.
+  const ticked = await box.isChecked();
+  await expect.poll(look).toEqual(['none', '20px', '20px', 'thick', 'ink', ticked ? 'ink' : 'unticked']);
+  expect((await page.locator('#plan-new-game-field').boundingBox())!.height).toBeGreaterThanOrEqual(44);
 }
 
 async function shot(page: Page, info: TestInfo, name: string): Promise<void> {
@@ -233,6 +257,19 @@ for (const [width, height, name] of [[390, 844, 'phone'], [720, 450, '200pc']] a
     expect(await sideways()).toBeLessThanOrEqual(0);
     await row.screenshot({ path: info.outputPath('new-repo', `game-wave-row-${name}.png`) });
     await page.screenshot({ path: info.outputPath('new-repo', `game-waves-${name}.png`) });
+    // The same in the dark theme: the wave row, then New plan's switch.
+    await page.evaluate(() => { localStorage.setItem('gru-theme', 'dark'); });
+    await page.reload();
+    if (await page.locator('#plan-show-doc').isVisible()) await page.locator('#plan-show-doc').click();
+    await page.locator('#plan-tab-build').click();
+    await select.scrollIntoViewIfNeeded();
+    await row.screenshot({ path: info.outputPath('new-repo', `game-wave-row-${name}-dark.png`) });
+    await page.locator('#plan-new').click();
+    await page.locator('#plan-new-repo').selectOption('');
+    await page.locator('#plan-new-game').check();
+    await expectThemedGameBox(page);
+    await page.locator('#plan-new-form').screenshot({ path: info.outputPath('new-repo', `game-new-plan-${name}-dark.png`) });
+    await page.evaluate(() => { localStorage.removeItem('gru-theme'); });
   });
 }
 

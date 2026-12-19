@@ -646,7 +646,7 @@ export class PlanRoomView {
     repoLabel.append(this.newRepo);
     this.newGameField = el('label', 'plan-new__check');
     this.newGameField.id = 'plan-new-game-field';
-    this.newGame = el('input', '');
+    this.newGame = el('input', 'plan-new__game-box');
     this.newGame.type = 'checkbox';
     this.newGame.id = 'plan-new-game';
     this.newGameField.append(this.newGame, 'This is a game');
