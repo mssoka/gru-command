@@ -162,10 +162,8 @@ band, for this plan (owner ruling 2026-12-19, option A of
   (PLAN: what waits in plans; BUILD: its whole band), and each plan in
   the picker says "· 2 for you" or "· nothing waits". None at zero, none
   before the first snapshot. Answering on the page lowers them at once.
-  From 720 to 879 px, where the brand, the tabs and the buttons share one
-  row with no room to spare, a count sits on its tab's top right corner,
-  as the bell's does; from 1024 to 1099 px the plan picker beside the tabs
-  is 40 px narrower (280 px) so the bar keeps one row.
+  A count sits on its tab's top right corner, as the bell's does, so the
+  tabs keep their width and the bar its rows at every size.
   A screen reader hears a tab's count with its name, and a change of the
   band's count once, from a polite status line.
 - **On a phone** (a glance) each row is one short line with a short

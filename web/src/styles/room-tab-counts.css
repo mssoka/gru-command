@@ -1,7 +1,13 @@
 /* A tab's count (owner ruling 2026-12-19, option A): coral, what waits on
-   the owner there; none at zero. The number is for the eye; a screen
-   reader hears ", 2 wait on you" with the tab's name. */
+   the owner there; none at zero. It sits on the tab's top right corner, as
+   the bell's count does, so the tabs keep their width at every size and
+   the bar its rows. The number is for the eye; a screen reader hears
+   ", 2 wait on you" with the tab's name. */
+.room-tabs__tab:has(> .room-tabs__count) { position: relative; }
 .room-tabs__count {
+  position: absolute;
+  top: -8px;
+  right: -8px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -28,19 +34,6 @@
   clip: rect(0, 0, 0, 0);
   white-space: nowrap;
   border: 0;
-}
-/* The two counts widen the tabs by about 66px: from 1024 to 1099px, where
-   the plan picker shares their row (plan-room.css), it gives 40px back so
-   the theme toggle keeps the row with an 80-character plan name. */
-@media (min-width: 1024px) and (max-width: 1099px) {
-  .plan-bar__picker .plan-picker__select { max-width: 280px; }
-}
-/* From 720 to 879px the brand, the tabs and the buttons share one row with
-   no room to spare: the count sits on the tab's top right corner, out of
-   the row's width, so the bar keeps the row it had without counts. */
-@media (min-width: 720px) and (max-width: 879px) {
-  .room-tabs__tab:has(> .room-tabs__count) { position: relative; }
-  .room-tabs__count { position: absolute; top: -8px; right: -8px; }
 }
 @media (forced-colors: active) {
   .room-tabs__count { forced-color-adjust: none; background: Mark; color: MarkText; border-color: CanvasText; }
