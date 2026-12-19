@@ -1888,6 +1888,8 @@ export class PlanRoomView {
     this.docTitle.textContent = blueprintPaneTitle(blueprint?.revision ?? null, this.shownRevision);
     if (view === null) {
       this.blueprint.showEmpty();
+      // Nothing to page until the next plan is drawn: no watch, no timer.
+      this.chapters.rest();
       this.challenge.update(null);
       this.research.update(null);
     } else {
@@ -1896,6 +1898,7 @@ export class PlanRoomView {
         figure: this.figureFor(view.plan.id), pictures: view.pictures ?? [],
         build: this.build?.planId === view.plan.id ? this.build : null, buildError: this.buildError, turn: this.turn.state,
       });
+      this.chapters.follow();
       this.challenge.update({
         plan: view.plan, blueprint, questions: view.questions, helpers: view.helpers, unreadableHelpers: view.unreadableHelpers, notes: view.notes, actions: this.challengeActions(view.plan.id),
       });

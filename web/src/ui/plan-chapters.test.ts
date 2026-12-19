@@ -260,6 +260,35 @@ describe('a chapter with nothing in it, and a Blueprint with no chapters', () =>
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect($('#plan-road').hidden).toBe(true);
   });
+
+  it('stops watching and puts out a lit spot while no plan is drawn, and watches again once one is', async () => {
+    const body = hostBody(EVERY_BLOCK);
+    const { chapters } = mount(body);
+    const sections = body.querySelector<HTMLElement>('.plan-doc__sections')!;
+    const blocks = [...sections.children];
+    const spot = body.querySelector<HTMLElement>('[data-block="assumed"] .plan-bp__spot')!;
+    vi.useFakeTimers();
+    chapters.reveal(spot);
+    chapters.reveal(spot);
+    expect(vi.getTimerCount()).toBe(1);
+    chapters.rest();
+    expect([vi.getTimerCount(), spot.classList.contains('plan-chapter__flash')]).toEqual([0, false]);
+    vi.useRealTimers();
+    // At rest a redraw is not read: the next plan's parts are read when drawn.
+    sections.replaceChildren(el('div', 'plan-doc__md', 'One text'));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect($('#plan-road').hidden).toBe(false);
+    chapters.follow();
+    expect($('#plan-road').hidden).toBe(true);
+    // Followed, it reads a redraw by itself again.
+    sections.replaceChildren(...blocks);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect($('#plan-road').hidden).toBe(false);
+    // Gone, it lets go too.
+    chapters.reveal(spot);
+    chapters.dispose();
+    expect(spot.classList.contains('plan-chapter__flash')).toBe(false);
+  });
 });
 
 describe('a link into a chapter (owner ruling 2026-12-19)', () => {

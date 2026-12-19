@@ -2675,6 +2675,26 @@ describe('the Blueprint as six chapters in the room (owner ruling 2026-12-19, lo
     expect(h.$('.plan-bp__req[data-id="R2"]').classList.contains('plan-chapter__flash')).toBe(true);
   });
 
+  it('lets the chapters\' watch and a lit spot\'s timer go when another plan is shown: no timer is left behind', async () => {
+    vi.useFakeTimers();
+    try {
+      const h = harness();
+      agreedPlan(h, []);
+      h.conversations.set(PLAN, [msg(1, 'owner', 'Faster?'), msg(2, 'planner', 'I tightened R2 to a minute.')]);
+      await h.view.start();
+      expect(vi.getTimerCount()).toBe(0);
+      h.$<HTMLButtonElement>('#plan-log .plan-msg__place').click();
+      const lit = h.$('.plan-bp__req[data-id="R2"]');
+      expect([vi.getTimerCount(), lit.classList.contains('plan-chapter__flash')]).toEqual([1, true]);
+      const disconnect = vi.spyOn(MutationObserver.prototype, 'disconnect');
+      h.router.go(OTHER, true);
+      await h.view.show(OTHER);
+      expect([vi.getTimerCount(), lit.classList.contains('plan-chapter__flash'), disconnect.mock.calls.length]).toEqual([0, false, 1]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('shows a phone one pane at a time by its Margo | Blueprint switch: the Blueprint, or Margo while there is none', async () => {
     const h = harness();
     agreedPlan(h, []);

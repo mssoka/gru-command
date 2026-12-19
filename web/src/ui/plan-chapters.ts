@@ -141,7 +141,10 @@ export class PlanChapters {
   private readonly endLabel: HTMLElement;
   private readonly endRows: HTMLElement;
   private readonly watcher: MutationObserver | null;
-  private readonly flashTimers = new Set<ReturnType<typeof setTimeout>>();
+  /** Watching the mounts: from a plan's parts drawn until none are. */
+  private watching = false;
+  /** Each lit spot's timer, to put it out. */
+  private readonly flashTimers = new Map<ReturnType<typeof setTimeout>, HTMLElement>();
 
   private key: ChapterKey = 'idea';
   private ending = false;
@@ -354,6 +357,12 @@ export class PlanChapters {
    * (the diagram, the build plan) is its chapter, not a spot. */
   flash(target: Element): void {
     if (!(target instanceof HTMLElement) || target === this.body || target.parentElement === this.body) return;
+    // Lit again, it stays lit its full time.
+    for (const [timer, lit] of this.flashTimers) {
+      if (lit !== target) continue;
+      clearTimeout(timer);
+      this.flashTimers.delete(timer);
+    }
     target.classList.remove('plan-chapter__flash');
     void target.offsetWidth;
     target.classList.add('plan-chapter__flash');
@@ -361,7 +370,7 @@ export class PlanChapters {
       this.flashTimers.delete(timer);
       target.classList.remove('plan-chapter__flash');
     }, FLASH_MS);
-    this.flashTimers.add(timer);
+    this.flashTimers.set(timer, target);
   }
 
   /** The chapter `target` is in, or null for a spot on every chapter. */
@@ -397,11 +406,24 @@ export class PlanChapters {
     }
   }
 
+  /** A plan's parts are drawn: read the mounts, and watch them from now
+   * on, so a part that redraws by itself is read again. */
+  follow(): void {
+    this.watch();
+    this.sync();
+  }
+
+  /** No plan is drawn (the room moved to another one, or let its parts
+   * go): stop watching the mounts, put out a spot still lit with its
+   * timer, and read the mounts once. `follow` watches them again. */
+  rest(): void {
+    this.unwatch();
+    this.sync();
+  }
+
   /** Stop watching and let the timers go (the page is going away). */
   dispose(): void {
-    this.watcher?.disconnect();
-    for (const timer of this.flashTimers) clearTimeout(timer);
-    this.flashTimers.clear();
+    this.unwatch();
   }
 
   // ── Drawing ──
@@ -516,11 +538,22 @@ export class PlanChapters {
   }
 
   private watch(): void {
-    if (this.watcher === null) return;
+    if (this.watcher === null || this.watching) return;
+    this.watching = true;
     this.watcher.observe(this.body, { childList: true, attributes: true, attributeFilter: ['hidden'], subtree: false });
     for (const child of this.body.children) {
       this.watcher.observe(child, { childList: true, attributes: true, attributeFilter: ['hidden'], subtree: false });
     }
+  }
+
+  private unwatch(): void {
+    this.watcher?.disconnect();
+    this.watching = false;
+    for (const [timer, lit] of this.flashTimers) {
+      clearTimeout(timer);
+      lit.classList.remove('plan-chapter__flash');
+    }
+    this.flashTimers.clear();
   }
 
   private onKey(event: KeyboardEvent): void {
