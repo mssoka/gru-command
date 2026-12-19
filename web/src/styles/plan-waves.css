@@ -200,6 +200,13 @@ body.plan-waves-open { overflow: hidden; }
 .plan-waves.is-large .plan-waves__grid.is-one { grid-template-columns: minmax(0, 1fr); }
 .plan-waves__grid.is-one .plan-waves__cards { grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); align-items: start; }
 .plan-waves.is-large .plan-waves__grid.is-one .plan-waves__cards { grid-template-columns: repeat(auto-fill, minmax(min(100%, 280px), 560px)); }
+/* A lone heist is the only item: in the large view it takes the row, as in
+   the chapter, and its requirements stand in up to three columns, so each
+   line stays short (lead 2026-12-19: a 560px card in a 1930px view looked
+   lost, and Expand made it narrower than the chapter's). */
+.plan-waves.is-large .plan-waves__grid.is-lone { grid-template-columns: minmax(0, 1fr); }
+.plan-waves.is-large .plan-waves__grid.is-lone .plan-waves__builds { display: block; columns: 3 22rem; column-gap: 36px; }
+.plan-waves.is-large .plan-waves__grid.is-lone .plan-waves__build { break-inside: avoid; padding-bottom: 3px; }
 
 /* The waves stand side by side while the chapter panel holds a column of at
    least 220px for each wave (40px between): narrower, they stand one under

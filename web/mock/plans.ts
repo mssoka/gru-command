@@ -272,6 +272,15 @@ let failNext = false;
  * approval. */
 let buildRepo: string | null = null;
 let buildSize: 1 | 5 | 30 = 5;
+/** How many requirements a one-heist build plan covers
+ * (`/__plan-build-size?heists=1&requirements=7`): the lone heist of a
+ * larger plan, R5 to R7 added to her requirements. */
+let buildRequirements: 4 | 7 = 4;
+const MORE_REQUIREMENTS: readonly { readonly id: string; readonly text: string }[] = [
+  { id: 'R5', text: 'Signing in takes one emailed link, with no password to remember.' },
+  { id: 'R6', text: 'Each item shows who added it and when, so nobody buys it twice.' },
+  { id: 'R7', text: 'Nothing on the list is lost when a phone is replaced or reset.' },
+];
 /** What is there today in her next versions, her first included (`/__plan-today?shape=`): none,
  * a plain opening with the crew's points under "For the crew:" (roles/margo.md),
  * or only the crew's points, as a Blueprint written before the plain
@@ -898,7 +907,12 @@ async function serveTurn(entry: MockPlan, mine: number): Promise<boolean> {
       shape: agrees ? 'agreed' : drawn.shape,
       // Her build plan, drafted from her second turn on (roles/margo.md,
       // "The build plan").
-      build: drawn.build ?? (newRepo !== null && repoOf(entry) === null ? PANTRY_NEW_REPO_BUILD : buildSize === 1 ? PANTRY_ONE_HEIST_BUILD : buildSize === 30 ? pantryWideBuild() : PANTRY_BUILD),
+      build: drawn.build ?? (newRepo !== null && repoOf(entry) === null ? PANTRY_NEW_REPO_BUILD
+        : buildSize === 1 ? (buildRequirements === 7 ? { heists: [{ ...(PANTRY_ONE_HEIST_BUILD['heists'] as readonly Record<string, unknown>[])[0]!, covers: ['R1', 'R2', 'R3', 'R4', 'R5', 'R6', 'R7'] }] } : PANTRY_ONE_HEIST_BUILD)
+        : buildSize === 30 ? pantryWideBuild() : PANTRY_BUILD),
+      requirements: drawn.build === null && buildSize === 1 && buildRequirements === 7
+        ? [...drawn.requirements, ...MORE_REQUIREMENTS.filter((more) => !drawn.requirements.some((known) => known.id === more.id))]
+        : drawn.requirements,
       sections: {
         ...(heard.length === 0 ? drawn.sections : conflicts.length > 0 ? drawn.sections : { ...drawn.sections, what: `${drawn.sections.what}\n\n**Notes from you:** ${notes}` }),
         ...(todayShape === 'none' ? {} : { today: TODAY_TEXT[todayShape] }),
@@ -3515,7 +3529,8 @@ export function handleMockJobPlanConflict(req: IncomingMessage, res: ServerRespo
 /** The test controls: hold, release and fail the planner's next turn; and
  * for the build (#693 phase 3): `/__plan-build-repo?name=` (every plan
  * builds there), `/__plan-build-size?heists=1|5|30` (her build plan from
- * the next version on), `/__plan-today?shape=none|plain|old` (What is there
+ * the next version on; `&requirements=7` with one heist: it covers seven,
+ * R5 to R7 added), `/__plan-today?shape=none|plain|old` (What is there
  * today from her next version on, a first one included: none, a plain opening with the crew's
  * points under "For the crew:", or only the crew's points), `/__plan-build-state?key=&state=` (what a heist is
  * now; every plan hears it; one no build can be in is refused with 409 and
@@ -3642,8 +3657,11 @@ export function planControl(path: string, query: URLSearchParams = new URLSearch
   }
   if (path === '/__plan-build-size') {
     const size = Number(query.get('heists'));
+    const covers = Number(query.get('requirements') ?? '4');
     if (size !== 1 && size !== 5 && size !== 30) return false;
+    if (covers !== 4 && !(covers === 7 && size === 1)) return false;
     buildSize = size;
+    buildRequirements = covers;
     return true;
   }
   if (path === '/__plan-build-state') {
@@ -4161,6 +4179,7 @@ export function resetPlans(): void {
   failNext = false;
   buildRepo = null;
   buildSize = 5;
+  buildRequirements = 4;
   todayShape = 'none';
   gameDevMode = 'off';
   buildStates.clear();

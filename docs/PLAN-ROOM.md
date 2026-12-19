@@ -1062,8 +1062,10 @@ In the chapter a card shows four of the requirements it builds and
 "and 3 more", which opens its panel. **Expand** opens the waves over the
 window, so thirty heists still read: there the columns share the room, each
 up to 560 px (past 200 px each they scroll sideways, with the hint that a
-column is out of sight), a lone heist's card is as wide (owner 2026-12-19:
-it was a 250 px card in an empty page), the heists of one wave stand side by
+column is out of sight), a lone heist, the only item, takes the row as it
+does in the chapter, its requirements in up to three columns so each line
+stays short (owner and lead 2026-12-19: it was a 250 px card, then a 560 px
+one, in an empty page, narrower than in the chapter), the heists of one wave stand side by
 side up to 560 px each, and a card shows every requirement it builds,
 never "and N more". On a phone the waves are one column, read top to
 bottom, without lines.

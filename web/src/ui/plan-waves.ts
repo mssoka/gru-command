@@ -1113,6 +1113,8 @@ class WavesView implements BlueprintPartHandle {
     frame.dataset['columns'] = columns.length > 8 ? 'many' : String(columns.length);
     // Heists that wait for nothing stand side by side: at the same time.
     grid.classList.toggle('is-one', columns.length === 1 && (columns[0]?.cards.length ?? 0) > 1);
+    // One heist in all: the only item, which the large view gives the row.
+    grid.classList.toggle('is-lone', columns.length === 1 && columns[0]?.cards.length === 1);
     const svg = document.createElementNS(SVG, 'svg');
     svg.classList.add('plan-waves__lines');
     svg.setAttribute('aria-hidden', 'true');

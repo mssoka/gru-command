@@ -1036,6 +1036,19 @@ describe('a card', () => {
     r.draw({ blueprint: revision(3, agreed) });
     expect(r.$('.plan-waves__grid').classList.contains('is-one')).toBe(false);
   });
+
+  it('marks a lone heist, the only item, for the large view to give it the row; a wave of several or several waves are not lone (lead 2026-12-19)', () => {
+    const r = rig();
+    const lone: BlueprintDocument = { ...agreed, build: { ...agreed.build!, heists: [{ ...agreed.build!.heists[0]!, after: [], because: null }] } };
+    const together: BlueprintDocument = { ...agreed, build: { ...agreed.build!, heists: agreed.build!.heists.map((heist) => ({ ...heist, after: [], because: null })) } };
+    const lonely = (): boolean[] => ['is-lone', 'is-one'].map((name) => r.$('.plan-waves__grid').classList.contains(name));
+    r.draw({ blueprint: revision(3, lone) });
+    expect(lonely()).toEqual([true, false]);
+    r.draw({ blueprint: revision(3, together) });
+    expect(lonely()).toEqual([false, true]);
+    r.draw({ blueprint: revision(3, agreed) });
+    expect(lonely()).toEqual([false, false]);
+  });
 });
 
 describe('notes on the build plan (#723)', () => {
