@@ -172,18 +172,23 @@
   border: 0;
 }
 
-/* Nothing waiting: one thin dashed line. */
+/* Nothing waiting: one thin dashed line, in the page's top padding, so
+   the room keeps nearly the height it has without the band (How it works'
+   road reads there at full size: plan-flow.spec). */
 .plan-fy[data-state='clear'] {
   gap: 0;
-  padding: 6px 14px;
+  margin: -8px 0;
+  padding: 2px 12px;
   border-style: dashed;
   border-width: 2.5px;
   background: transparent;
   box-shadow: none;
 }
+.plan-fy[data-state='clear'] .plan-fy__pill { padding: 1px 10px; font-size: 11px; }
 .plan-fy[data-state='clear'] .plan-fy__headline {
   color: var(--ink);
   font-size: 14px;
+  line-height: 1.2;
 }
 
 /* The room under the band fits what is left of the window while the band
@@ -193,6 +198,11 @@
   .plan-main:has(> .plan-fy:not([hidden])) > .plan-room {
     height: calc(100vh - var(--chrome-h, 72px) - var(--plan-fy-h, 0px) - 48px);
     height: calc(100dvh - var(--chrome-h, 72px) - var(--plan-fy-h, 0px) - 48px);
+  }
+  /* The thin line takes 8px of the padding above it and of the gap under it. */
+  .plan-main:has(> .plan-fy[data-state='clear']:not([hidden])) > .plan-room {
+    height: calc(100vh - var(--chrome-h, 72px) - var(--plan-fy-h, 0px) - 32px);
+    height: calc(100dvh - var(--chrome-h, 72px) - var(--plan-fy-h, 0px) - 32px);
   }
 }
 
