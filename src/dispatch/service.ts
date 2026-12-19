@@ -13,6 +13,7 @@ import {
   taskProfileEventPayload, TaskProfileError, type ResolvedTaskProfile,
 } from '../game-dev.js';
 import type { AgentHandle, NativeAgentTool, SpawnOptions } from '../runtime/types.js';
+import { CHILD_WORKER_TOOLS } from '../runtime/types.js';
 import { requireSpawnCwd } from '../roles.js';
 import { renderLessonsSection } from '../lessons/references.js';
 import type { LessonPointer, LessonsReferencePort } from '../lessons/types.js';
@@ -1354,11 +1355,11 @@ export class DispatchService {
         if (preBootstrapPatch !== null) assertPreBootstrapAuthority(preBootstrapPatch, job.id, this.opts.ledger);
         const cwd = requireSpawnCwd('minion', worktree.path);
         // Issue #161: a dispatched parent gets a product-owned identity and
-        // the GC-mediated child tools bound to it — no bearer secret ever
-        // reaches the session (the tools execute in the service process;
-        // a runtime that cannot host them returns none). An admitted blind
-        // reviewer gets none: a child holds neither its package nor its
-        // isolation rule.
+        // is offered the GC-mediated child tools bound to it — no bearer
+        // secret ever reaches the session (the tools execute in the service
+        // process; the registry leaves them out on a runtime that cannot
+        // host them). An admitted blind reviewer is offered none: a child
+        // holds neither its package nor its isolation rule.
         const parentAgentId =
           this.opts.parentTools === undefined ? undefined : `minion_${randomUUID()}`;
         const parentNativeTools =
@@ -1698,9 +1699,9 @@ export class DispatchService {
         })(),
         ...(blindAdmission?.payload.role === 'blind' && input.inputPackage !== undefined ? { blindPackage: input.inputPackage } : {}),
         agentId: handle.id,
-        ...(this.opts.parentTools !== undefined && this.opts.parentTools(handle.id).length > 0
-          ? { childWorkerTools: true }
-          : {}),
+        // #161: what the session actually got (the runtime may host none),
+        // never what was offered.
+        ...(handle.reviewTools?.includes(CHILD_WORKER_TOOLS.request) === true ? { childWorkerTools: true } : {}),
         ...(lessons.length > 0 ? { lessons } : {}),
         ...(gameMode ? { gameMode: true } : {}),
         ...(plannedChecklistView === undefined ? {} : { checklist: plannedChecklistView }),

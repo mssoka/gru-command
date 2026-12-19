@@ -93,6 +93,16 @@ export interface NativeAgentToolResult {
   readonly terminate?: boolean;
 }
 
+/** Issue #161: the GC-mediated child-worker tools a parent minion is
+ * offered — the only session tools the registry wires into an ordinary
+ * session ({@link SpawnOptions.nativeTools}). */
+export const CHILD_WORKER_TOOLS = {
+  request: 'request_child_worker',
+  list: 'list_child_workers',
+  cancel: 'cancel_child_worker',
+} as const;
+export const CHILD_WORKER_TOOL_NAMES: readonly string[] = Object.values(CHILD_WORKER_TOOLS);
+
 /** Product-owned narrow tool callable by a review lead. It is deliberately
  * runtime-neutral; adapters expose the same callback through Pi custom tools
  * or the scoped Claude MCP bridge. */

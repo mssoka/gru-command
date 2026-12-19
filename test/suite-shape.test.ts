@@ -210,7 +210,7 @@ const PINS: Record<string, number> = {
   'briefing-review-board.test.ts': 4,
   'briefing-review-server.test.ts': 6,
   'blind-coverage-release.test.ts': 15,
-  'blind-input-dispatch.test.ts': 29,
+  'blind-input-dispatch.test.ts': 30,
   'blind-input.test.ts': 71,
   'blind-observer-service.test.ts': 2,
   'blind-review.test.ts': 18,
