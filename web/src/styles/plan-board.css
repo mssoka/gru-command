@@ -37,10 +37,10 @@
 .plan-board__options {
   display: grid;
   gap: 12px;
-  /* Each option at least 220px, so its picture can be compared (#745
-     review). Rows stay even: two options side by side or stacked; three
-     across or in one column; four across, else two rows of two. Never a
-     lone option under the rest, which reads as a lesser one. */
+  /* Rows stay even: two options side by side or stacked; three across
+     while each gets 180px (Wider is there for reading), else one column;
+     four across at 220px each, else two rows of two. Never a lone option
+     under the rest, which reads as a lesser one (#745 review). */
   grid-template-columns: minmax(0, 1fr);
   align-items: start;
   min-width: 0;
@@ -50,8 +50,8 @@
 @container plan-board (min-width: 452px) {
   .plan-board__options[data-count='4'] { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
-/* 3 × 220 + 2 × 12 */
-@container plan-board (min-width: 684px) {
+/* 3 × 180 + 2 × 12 */
+@container plan-board (min-width: 564px) {
   .plan-board__options[data-count='3'] { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
 /* 4 × 220 + 3 × 12 */

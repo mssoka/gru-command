@@ -402,10 +402,12 @@ test('FOR YOU: one board row from the metadata summary, lazy board on expand, ap
   const inline = page.locator('#board-owner .board-owner__row--plan-board .plan-board');
   await expect(inline).toBeVisible();
   await expect(inline.locator('.plan-board__recommend')).toContainText('Margo recommends: A list');
-  // Three options sit three across or in one column, never two and a lone one.
-  const tops = await inline.locator('.plan-board__option').evaluateAll((nodes) => nodes.map((node) => Math.round(node.getBoundingClientRect().top)));
-  expect(tops).toHaveLength(3);
-  expect(new Set(tops).size === 1 || new Set(tops).size === 3, JSON.stringify(tops)).toBe(true);
+  // Three options sit three across while each gets 180px (Wider is there
+  // for reading), never two and a lone one; here, at 1440, three across.
+  const three = await inline.locator('.plan-board__option').evaluateAll((nodes) => nodes.map((node) => { const box = node.getBoundingClientRect(); return { top: Math.round(box.top), width: Math.round(box.width) }; }));
+  expect(three).toHaveLength(3);
+  expect(new Set(three.map((option) => option.top)).size, JSON.stringify(three)).toBe(1);
+  expect(Math.min(...three.map((option) => option.width)), JSON.stringify(three)).toBeGreaterThanOrEqual(180);
   await closeUp(page, inline, testInfo.outputPath('board-inline-three-1440-light.png'));
   expect(requests.some((url) => url.endsWith(`/api/plans/${planId}`))).toBe(true);
   expect(requests.some((url) => url.endsWith(`/api/plans/${planId}/build`))).toBe(true);
