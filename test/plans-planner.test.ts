@@ -882,9 +882,15 @@ describe('the planner\'s turns', () => {
       closing,
     ];
     await f.planner.idle();
-    // The answer's own turn lists them; every turn until the write lists
-    // them as not drawn yet.
-    expect(staleLines(f.session().prompts[1])).toEqual(stale);
+    // The answer's own turn gives each answer once, under the cards answered
+    // since, and lists here only the steps that rest on them; every turn
+    // after it, until the write, lists them in full as not drawn yet.
+    expect(staleLines(f.session().prompts[1])).toEqual([
+      stale[0],
+      '- speed (its answer is given in this message):', stale[3],
+      '- store (its answer is given in this message):', stale[6],
+      closing,
+    ]);
     expect(f.session().prompts[1]).toContain('Cards answered since');
     for (const [index, text] of ['What colour should it be?', 'Anything else?', 'Thanks.'].entries()) {
       f.planner.say(id, { text });
@@ -898,6 +904,25 @@ describe('the planner\'s turns', () => {
     expect(f.session().prompts).toHaveLength(6);
     expect(staleLines(f.session().prompts[5])).toEqual([]);
     expect(f.ledger.getPlanView(id).questions.map((question) => question.changedSinceBlueprint)).toEqual([false, false, false]);
+  });
+
+  it('gives each answer and note once in a turn that lists the cards answered since and the answers not drawn yet', async () => {
+    const f = fixture();
+    const id = f.start();
+    f.ledger.recordPlanBlueprint(id, { document: { sections: { what: 'A list.', who: 'Two people.', done: 'No doubles.', scope: 'The list.' } } });
+    const keys = ['k1', 'k2', 'k3', 'k4', 'k5', 'k6', 'k7', 'k8'];
+    f.ledger.askPlanQuestions(id, keys.map((key) => ({ key, kind: 'open' as const, question: `How should the ${key} part work?`, context: 'One line.' })));
+    for (const key of keys) {
+      f.ledger.answerPlanQuestion(id, key, { answer: { kind: 'text', text: `The ${key} part works like a paper list.` }, note: `Keep ${key} simple.`, cardRevision: 1 }, 'owner', at(1));
+    }
+    await f.planner.idle();
+    const prompt = f.session().prompts[0] ?? '';
+    const times = (text: string): number => prompt.split(text).length - 1;
+    expect(keys.map((key) => [key, times(`The ${key} part works like a paper list.`), times(`Keep ${key} simple.`)])).toEqual(keys.map((key) => [key, 1, 1]));
+    // Not drawn yet and answered since: the answers above, no entry below
+    // when no step rests on them.
+    expect(staleLines(prompt)).toEqual([]);
+    expect(prompt).toContain('Cards answered since');
   });
 
   it('names an answer she recorded herself after she drew from it, on every turn until she redraws', async () => {
@@ -1008,14 +1033,20 @@ describe('the planner\'s turns', () => {
     }
     expect(refused).toEqual(['document.flow.steps[2].unsure: the card "store" is answered: draw the step as decided (leave "unsure" out and name the card in "decidedBy")']);
     expect(f.ledger.getPlanView(id).blueprint?.revision).toBe(1);
-    for (const index of [1, 2]) {
-      expect([index, staleLines(f.session().prompts[index])]).toEqual([index, [
-        'Answers the Blueprint (revision 1) was not drawn from. GC lists them on every turn until you write the Blueprint again:',
-        '- store now reads:', '> The corner shop',
-        '  The dashed steps "check" wait on it, and it is answered now: draw them as decided.',
-        closing,
-      ]]);
-    }
+    // Turn 2 read the answer as answered since, so it is given there once.
+    expect(staleLines(f.session().prompts[1])).toEqual([
+      'Answers the Blueprint (revision 1) was not drawn from. GC lists them on every turn until you write the Blueprint again:',
+      '- store (its answer is given in this message):',
+      '  The dashed steps "check" wait on it, and it is answered now: draw them as decided.',
+      closing,
+    ]);
+    expect(f.session().prompts[1]!.split('> The corner shop')).toHaveLength(2);
+    expect(staleLines(f.session().prompts[2])).toEqual([
+      'Answers the Blueprint (revision 1) was not drawn from. GC lists them on every turn until you write the Blueprint again:',
+      '- store now reads:', '> The corner shop',
+      '  The dashed steps "check" wait on it, and it is answered now: draw them as decided.',
+      closing,
+    ]);
   });
 
   it('lists a standing star only until a finished turn has read it, and a keep again when it is made on new words', async () => {
@@ -1095,8 +1126,11 @@ describe('the planner\'s turns', () => {
       getPlanMessageMedia: (id, messageId) => ledger.getPlanMessageMedia(id, messageId),
       getPlanPicture: (id, key, version) => ledger.getPlanPicture(id, key, version),
       plannerUnreadOwnerAnswers: (id) => ledger.plannerUnreadOwnerAnswers(id),
+      plannerOwedAnswers: (id) => ledger.plannerOwedAnswers(id),
       planAnswerWakeClaims: (id) => ledger.planAnswerWakeClaims(id),
       claimPlanAnswerWakes: (id) => ledger.claimPlanAnswerWakes(id),
+      plannerTurnCutWithAnswers: (id) => ledger.plannerTurnCutWithAnswers(id),
+      plansWithRunningPlannerRead: () => ledger.plansWithRunningPlannerRead(),
       recordPlannerReply: (id, input) => {
         if (broken) throw new Error('database is locked');
         return ledger.recordPlannerReply(id, input);
@@ -1233,6 +1267,58 @@ describe('the planner wakes on owner answers', () => {
     expect(f.session().prompts[0]).toContain('- one — What about one?:');
   });
 
+  it('wakes at once while the quiet window is armed when the last waiting card is parked, withdrawn or settled by her', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const f = fixture();
+    // The owner parks the last waiting card.
+    const parked = f.start('Pantry Pal');
+    f.ledger.askPlanQuestions(parked, [openCard('one'), openCard('two'), openCard('three')]);
+    choose(f, parked, 'one', 1);
+    f.ledger.parkPlanQuestion(parked, 'two');
+    await f.planner.idle();
+    // 'three' still waits: the window stays.
+    expect(f.session().prompts).toEqual([]);
+    expect(f.planner.turnOf(parked).answersWakeAt).toBeDefined();
+    f.ledger.parkPlanQuestion(parked, 'three');
+    await f.planner.idle();
+    expect(f.session().prompts.map(planOf)).toEqual(['Pantry Pal']);
+    expect(f.planner.turnOf(parked).answersWakeAt).toBeUndefined();
+    // She withdraws the last waiting card.
+    const withdrawn = f.start('Invoice export');
+    f.ledger.askPlanQuestions(withdrawn, [openCard('a'), openCard('b')]);
+    choose(f, withdrawn, 'a', 2);
+    f.ledger.withdrawPlanQuestion(withdrawn, 'b');
+    await f.planner.idle();
+    expect(f.session().prompts.map(planOf)).toEqual(['Pantry Pal', 'Invoice export']);
+    // She settles the last waiting card herself.
+    const settled = f.start('Garden log');
+    f.ledger.askPlanQuestions(settled, [openCard('p'), openCard('q')]);
+    choose(f, settled, 'p', 3);
+    f.ledger.addPlanOwnerMessage(settled, { text: 'Q is your call.' });
+    f.ledger.answerPlanQuestion(settled, 'q', { answer: { kind: 'your-call' }, note: 'Q is your call.', cardRevision: 1 }, 'planner', at(4));
+    await f.planner.idle();
+    expect(f.session().prompts.map(planOf)).toEqual(['Pantry Pal', 'Invoice export', 'Garden log']);
+    // No window is left to wake a second turn.
+    await vi.advanceTimersByTimeAsync(PLANNER_ANSWER_QUIET_MS * 2);
+    await f.planner.idle();
+    expect(f.session().prompts).toHaveLength(3);
+  });
+
+  it('tells an open page nothing when an answer\'s wake claim is spent, and keeps the claim\'s durable event', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const f = fixture();
+    const id = f.start();
+    f.ledger.askPlanQuestions(id, [openCard('one'), openCard('two')]);
+    choose(f, id, 'one', 1);
+    await f.planner.idle();
+    const seen = f.watch(id);
+    expect(f.ledger.claimPlanAnswerWakes(id)).toEqual([{ planId: id, key: 'one', answeredAt: at(1) }]);
+    await tick();
+    expect(seen).toEqual([]);
+    const rows = f.db.handle.prepare("SELECT payload FROM events WHERE kind = 'plan.answer-wake.claimed'").all() as { payload: string }[];
+    expect(rows.map((row) => JSON.parse(row.payload))).toEqual([{ planId: id, key: 'one', answeredAt: at(1) }]);
+  });
+
   it('answers an owner answer recorded while her turn runs in a following turn, with no new message', async () => {
     const f = fixture();
     const id = f.start();
@@ -1253,6 +1339,77 @@ describe('the planner wakes on owner answers', () => {
     expect(f.session().prompts).toHaveLength(2);
     expect(f.session().prompts[1]).toContain('Cards answered since your last finished turn read the plan');
     expect(f.session().prompts[1]).toContain('- one — What about one?:');
+  });
+
+  it('waits out the quiet window after her turn when the owner answered during it and cards still wait', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const f = fixture();
+    const id = f.start();
+    f.ledger.askPlanQuestions(id, [openCard('one'), openCard('two'), openCard('three'), openCard('four')]);
+    const gate = deferred<PromptTurnVerdict>();
+    let calls = 0;
+    f.session().script = (session) => {
+      calls += 1;
+      if (calls === 1) return gate.promise;
+      session.say(`Reply ${calls}.`);
+      return OK;
+    };
+    f.planner.say(id, { text: 'Start.' });
+    await tick();
+    // The owner starts on the deck while she still works: three cards wait.
+    choose(f, id, 'one', 1);
+    gate.resolve(OK);
+    await f.planner.idle();
+    expect(f.session().prompts).toHaveLength(1);
+    expect(f.planner.turnOf(id).answersWakeAt).toBeDefined();
+    await vi.advanceTimersByTimeAsync(PLANNER_ANSWER_QUIET_MS);
+    await f.planner.idle();
+    expect(f.session().prompts).toHaveLength(2);
+    expect(f.session().prompts[1]).toContain('- one — What about one?:');
+  });
+
+  it('keeps a deck answered card by card during her turns to one turn per quiet window, and no turn follows by itself', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const f = fixture();
+    const id = f.start();
+    const keys = ['c1', 'c2', 'c3', 'c4', 'c5', 'c6'];
+    f.ledger.askPlanQuestions(id, keys.map(openCard));
+    // Each turn: the owner answers one more card while it runs; one card always still waits.
+    let next = 0;
+    f.session().script = (session) => {
+      if (next < keys.length - 1) { choose(f, id, keys[next]!, next + 1); next += 1; }
+      session.say('Drawn.');
+      return OK;
+    };
+    f.planner.say(id, { text: 'Start.' });
+    await f.planner.idle();
+    expect(f.session().prompts).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(PLANNER_ANSWER_QUIET_MS);
+    await f.planner.idle();
+    expect(f.session().prompts).toHaveLength(2);
+    expect(f.session().prompts[1]).toContain('- c1 — What about c1?:');
+    expect(f.talk(id).filter(([author]) => author === 'notice')).toEqual([]);
+  });
+
+  it('still follows a message written during her turn while a quiet window is armed, and the follow-up limit holds', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const f = fixture();
+    const id = f.start();
+    f.ledger.askPlanQuestions(id, [openCard('one'), openCard('two')]);
+    let calls = 0;
+    f.session().script = (session) => {
+      calls += 1;
+      // A card answered while cards still wait arms the window; the owner's
+      // messages written during the turns are owed all the same.
+      if (calls === 1) choose(f, id, 'one', 1);
+      if (calls <= 4) f.ledger.addPlanOwnerMessage(id, { text: `While turn ${calls} ran.` });
+      session.say(`Reply ${calls}.`);
+      return OK;
+    };
+    f.planner.say(id, { text: 'Start.' });
+    await f.planner.idle();
+    expect(f.session().prompts).toHaveLength(3);
+    expect(f.talk(id).at(-1)).toEqual(['notice', 'Margo has not answered your latest messages yet. Try again when you are ready.']);
   });
 
   it('starts the follow-up limit again when the owner answers a card', async () => {
@@ -1338,6 +1495,164 @@ describe('the planner wakes on owner answers', () => {
     await booted.planner.idle();
     expect(booted.session.prompts).toEqual([]);
     expect(f.ledger.plansWithPendingPlannerTurns()).toEqual([]);
+  });
+
+  it('keeps the wake of an answer whose turn waited behind another plan when GC stops, and wakes once on boot', async () => {
+    const f = fixture();
+    const other = f.start('Invoice export');
+    const id = f.start('Pantry Pal');
+    f.ledger.askPlanQuestions(id, [openCard('one')]);
+    const gate = deferred<PromptTurnVerdict>();
+    f.session().script = () => gate.promise;
+    f.planner.say(other, { text: 'A long turn on another plan.' });
+    await tick();
+    choose(f, id, 'one', 1);
+    expect(f.planner.turnOf(id).state).toBe('queued');
+    // Not spent before a turn of hers reads it.
+    expect(f.ledger.planAnswerWakeClaims(id)).toHaveLength(1);
+    f.planner.dispose(); // GC stops: the queue is lost with the process
+    gate.resolve(OK);
+    await tick();
+    const booted = bootPlanner(f);
+    booted.planner.wakePendingTurns();
+    await booted.planner.idle();
+    // The other plan's cut turn owed only a message: it waits for the owner.
+    expect(booted.session.prompts.map(planOf)).toEqual(['Pantry Pal']);
+    expect(booted.session.prompts[0]).toContain('- one — What about one?:');
+    booted.planner.dispose();
+    const again = bootPlanner(f, new StubSession('margo-boot-2'));
+    again.planner.wakePendingTurns();
+    await again.planner.idle();
+    expect(again.session.prompts).toEqual([]);
+  });
+
+  it('wakes once on boot for an answer whose turn a stop cut off, and not again once that turn ended', async () => {
+    const f = fixture();
+    const id = f.start();
+    f.ledger.askPlanQuestions(id, [openCard('one')]);
+    const gate = deferred<PromptTurnVerdict>();
+    f.session().script = () => gate.promise;
+    choose(f, id, 'one', 1);
+    await tick();
+    expect(f.planner.turnOf(id).state).toBe('thinking');
+    f.planner.dispose(); // GC stops mid-turn
+    gate.resolve(OK);
+    await tick();
+    expect(f.ledger.plansWithPendingPlannerTurns()).toEqual([id]);
+    const booted = bootPlanner(f);
+    booted.planner.wakePendingTurns();
+    await booted.planner.idle();
+    expect(booted.session.prompts).toHaveLength(1);
+    expect(booted.session.prompts[0]).toContain('- one — What about one?:');
+    expect(f.talk(id).filter(([author]) => author === 'notice')).toEqual([]);
+    booted.planner.dispose();
+    const again = bootPlanner(f, new StubSession('margo-boot-2'));
+    again.planner.wakePendingTurns();
+    await again.planner.idle();
+    expect(again.session.prompts).toEqual([]);
+  });
+
+  it('wakes nobody on boot for a cut turn that owed only a message, or answers from before wake claims existed', async () => {
+    const f = fixture();
+    f.planner.dispose(); // GC is down while these are recorded
+    const id = f.start('Pantry Pal');
+    f.ledger.askPlanQuestions(id, [openCard('one')]);
+    choose(f, id, 'one', 1);
+    // An answer from the previous build: its event carries no wake claim.
+    f.db.handle.prepare("UPDATE events SET payload = json_remove(payload, '$.wakeClaim') WHERE kind = 'plan.question.answered' AND json_extract(payload, '$.planId') = ?").run(id);
+    const other = f.start('Invoice export');
+    f.ledger.addPlanOwnerMessage(other, { text: 'Hello.' });
+    // A turn of each began and was cut by a stop: their reads still say running.
+    f.ledger.beginPlannerTurn(id);
+    f.ledger.beginPlannerTurn(other);
+    expect(f.ledger.plansWithPendingPlannerTurns()).toEqual([]);
+    const booted = bootPlanner(f);
+    booted.planner.wakePendingTurns();
+    await booted.planner.idle();
+    expect(booted.session.prompts).toEqual([]);
+  });
+
+  it('ends on boot the read of a turn a stop cut off that owed only a message, so a later answer still waits out its quiet window', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const f = fixture();
+    const id = f.start();
+    f.ledger.askPlanQuestions(id, [openCard('one'), openCard('two')]);
+    const gate = deferred<PromptTurnVerdict>();
+    f.session().script = () => gate.promise;
+    f.planner.say(id, { text: 'A long turn.' });
+    await tick();
+    expect(f.planner.turnOf(id).state).toBe('thinking');
+    f.planner.dispose(); // GC stops mid-turn
+    gate.resolve(OK);
+    await tick();
+    expect(f.ledger.plansWithRunningPlannerRead()).toEqual([id]);
+    const booted = bootPlanner(f);
+    booted.planner.wakePendingTurns();
+    await booted.planner.idle();
+    // Nothing restarts it (the message waits for the owner), and no turn of
+    // hers is said to run.
+    expect(booted.session.prompts).toEqual([]);
+    expect(f.ledger.plansWithRunningPlannerRead()).toEqual([]);
+    // An answer while a card still waits arms the quiet window as usual...
+    choose(f, id, 'one', 1);
+    await booted.planner.idle();
+    expect([booted.session.prompts.length, booted.planner.turnOf(id).answersWakeAt !== undefined]).toEqual([0, true]);
+    // ...and a restart inside it wakes as an answer does, not as a cut turn.
+    booted.planner.dispose();
+    const again = bootPlanner(f, new StubSession('margo-boot-2'));
+    again.planner.wakePendingTurns();
+    await again.planner.idle();
+    expect([again.session.prompts.length, again.planner.turnOf(id).answersWakeAt !== undefined]).toEqual([0, true]);
+    await vi.advanceTimersByTimeAsync(PLANNER_ANSWER_QUIET_MS);
+    await again.planner.idle();
+    expect(again.session.prompts).toHaveLength(1);
+  });
+
+  it('lets an answer given during a turn a stop cut off wait out its quiet window on boot, while a card still waits', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const f = fixture();
+    const id = f.start();
+    f.ledger.askPlanQuestions(id, [openCard('one'), openCard('two')]);
+    const gate = deferred<PromptTurnVerdict>();
+    f.session().script = () => gate.promise;
+    f.planner.say(id, { text: 'A long turn.' });
+    await tick();
+    expect(f.planner.turnOf(id).state).toBe('thinking');
+    // Answered after her turn began: its claim is not spent, and 'two' waits.
+    choose(f, id, 'one', 1);
+    f.planner.dispose(); // GC stops mid-turn
+    gate.resolve(OK);
+    await tick();
+    expect(f.ledger.planAnswerWakeClaims(id)).toHaveLength(1);
+    const booted = bootPlanner(f);
+    booted.planner.wakePendingTurns();
+    await booted.planner.idle();
+    expect([booted.session.prompts.length, booted.planner.turnOf(id).answersWakeAt !== undefined]).toEqual([0, true]);
+    expect(f.ledger.plansWithRunningPlannerRead()).toEqual([]);
+    await vi.advanceTimersByTimeAsync(PLANNER_ANSWER_QUIET_MS);
+    await booted.planner.idle();
+    expect(booted.session.prompts).toHaveLength(1);
+    expect(booted.session.prompts[0]).toContain('- one — What about one?:');
+  });
+
+  it('clears the armed quiet window when a turn begins that reads the answers it waited for', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const f = fixture();
+    const id = f.start();
+    const seen = f.watch(id);
+    f.ledger.askPlanQuestions(id, [openCard('one'), openCard('two')]);
+    choose(f, id, 'one', 1);
+    expect(f.planner.turnOf(id).answersWakeAt).toBeDefined();
+    f.planner.say(id, { text: 'One more thing.' });
+    await f.planner.idle();
+    expect(f.session().prompts).toHaveLength(1);
+    expect(f.session().prompts[0]).toContain('- one — What about one?:');
+    expect(f.planner.turnOf(id)).toEqual({ state: 'idle', partial: '' });
+    expect(seen.filter((event) => event.type === 'turn' && event.state === 'thinking').at(-1)).not.toHaveProperty('answersWakeAt');
+    expect(f.ledger.planAnswerWakeClaims(id)).toEqual([]);
+    await vi.advanceTimersByTimeAsync(PLANNER_ANSWER_QUIET_MS);
+    await f.planner.idle();
+    expect(f.session().prompts).toHaveLength(1);
   });
 
   it('keeps an unclaimed answer wake across a restart and wakes once on boot; a second restart does not wake again', async () => {
@@ -1462,8 +1777,11 @@ describe('the planner wakes on owner answers', () => {
       getPlanMessageMedia: (id, messageId) => ledger.getPlanMessageMedia(id, messageId),
       getPlanPicture: (id, key, version) => ledger.getPlanPicture(id, key, version),
       plannerUnreadOwnerAnswers: (id) => ledger.plannerUnreadOwnerAnswers(id),
+      plannerOwedAnswers: (id) => ledger.plannerOwedAnswers(id),
       planAnswerWakeClaims: (id) => ledger.planAnswerWakeClaims(id),
       claimPlanAnswerWakes: (id) => ledger.claimPlanAnswerWakes(id),
+      plannerTurnCutWithAnswers: (id) => ledger.plannerTurnCutWithAnswers(id),
+      plansWithRunningPlannerRead: () => ledger.plansWithRunningPlannerRead(),
       recordPlannerReply: () => { throw new Error('database is locked'); },
     }));
     const id = f.start();
