@@ -734,7 +734,14 @@ blind child receives neither it nor the checklist. At terminal submission a
 `READY TO MERGE` verdict is refused with the named `GameChecklistGateError`
 when any required agent check lacks bound passing evidence or an agent ticked
 an owner-only check; optional and owner-only checks never block, and NEEDS
-CHANGES or INCOMPLETE remain available. Game reviews select the pinned
+CHANGES or INCOMPLETE remain available. When a game review takes the
+bmad-review fallback (a failed preflight leg), none of the game lenses run:
+before that gate passes, GC derives and records the checklist for the
+fallback's head, binds its own evidence and applies the same gate. A
+violation ends the gate BLOCKED with the checks listed, and both the BLOCKED
+and the PASS results say the game review lenses did not run and name the
+failed legs (the PASS event carries `gameLenses: "not-run"`,
+`gameChecklist: "passed"`). Game reviews select the pinned
 `gamePack` lens catalog from the host-resolved repository mode, frozen as
 `manifest.lensPack` with host-owned non-secret `manifest.lensModels` (resolved
 from the `reviewer` profile (built-in or a `[game_dev.profiles.reviewer]`

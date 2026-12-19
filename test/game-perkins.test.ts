@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
-import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { loadConfig } from '../src/config.js';
 import { WaveRunner, assertFrozenLensModelProof } from '../src/dispatch/perkins.js';
@@ -9,7 +9,7 @@ import { EventBus } from '../src/events/bus.js';
 import { LedgerApi } from '../src/ledger/api.js';
 import { LedgerDb } from '../src/ledger/db.js';
 import { GitReviewPort } from './helpers/git-review-port.js';
-import type { ReviewLensModelProof } from '../src/dispatch/review-path.js';
+import { preflightFailure, type ReviewLensModelProof } from '../src/dispatch/review-path.js';
 import { freezeReviewInputs, assertFrozenModePackStable, type FrozenLensModel, type FrozenLensPack } from '../src/dispatch/perkins-review/artifacts.js';
 import { admissionPreflight } from '../src/dispatch/perkins-review/admission.js';
 import {
@@ -649,5 +649,86 @@ describe('game review full check bound by the host (#749 review, lens lane #1)',
     const result = await readyRound({ name: 'game-ci-missing', withCi: true });
     expect(result.fullCheck).toMatchObject({ required: true, state: 'missing' });
     expect(result.gateRefusals.join('\n')).toContain('gc-full-check');
+  });
+});
+
+describe('game review on the bmad-review fallback (#749 review, lens lane #3)', () => {
+  async function fallbackRound(input: { readonly name: string; readonly fullRun: boolean }) {
+    const repo = makeFixtureRepo(input.name);
+    repos.push(repo);
+    repo.commitFile('.github/workflows/ci.yml', 'on: [push]\njobs: {}\n');
+    repo.git(['checkout', '-b', 'feature/fallback']);
+    const target = repo.commitFile('src/sim/tick.ts', 'export const tick = 2;\n');
+    const db = new LedgerDb(temp(`${input.name}-db-`));
+    const ledger = new LedgerApi(db.handle, { bus: new EventBus() });
+    const jobId = `job-${input.name}`;
+    const artifacts = temp(`${input.name}-artifacts-`);
+    const skillFile = join(artifacts, 'skills', 'bmad-review', 'SKILL.md');
+    mkdirSync(dirname(skillFile), { recursive: true });
+    writeFileSync(skillFile, '---\nname: bmad-review\n---\ninstalled skill bytes', 'utf8');
+    const escalations: string[] = [];
+    try {
+      const port = new GitReviewPort(temp(`${input.name}-root-`), 'feature/fallback', target, ledger);
+      ledger.addJob({ id: jobId, repo: input.name, title: 'Tick', baseBranch: 'main', briefing: 'change tick' });
+      ledger.appendCustomEvent({ kind: 'job.delivered', jobId, payload: { sha: 'fixture-settled' } });
+      await port.createJobWorktree({ repoPath: repo.path, jobId });
+      if (input.fullRun) {
+        ledger.appendCustomEvent({
+          kind: 'verification.completed', jobId,
+          payload: {
+            sha: target, scope: 'full', command: 'make check', ok: true, exit_code: 0, timed_out: false, tracked_dirty: false,
+            run_id: 'run-full', output_bytes: 3, output_sha256: 'f'.repeat(64), output_tail: 'ok', lane_moved: false,
+          },
+        });
+      }
+      const wave = new WaveRunner({
+        ledger, worktrees: port, spawner: fakeWholeSpawner(temp(`${input.name}-sessions-`), { childAnswer: () => '[]' }).spawner,
+        reviewArtifactRoot: artifacts,
+        repoModeFor: () => 'game',
+        reviewPreflight: async () => ({
+          ok: false, failures: [preflightFailure('model-provider', 'reviewer profile model is not available: claude-code/opus')],
+        }),
+        fallbackGate: {
+          skillPath: skillFile,
+          runFallbackReview: async (run) => {
+            writeFileSync(run.reportFile, '[]', 'utf8');
+            return [];
+          },
+          fixDirectiveSink: async () => ({ delivered: true, minionId: 'minion-1' }),
+        },
+        escalate: (title, detail) => escalations.push(`${title}: ${detail}`),
+      });
+      const outcome = await wave.runRound({ jobId });
+      if (!('route' in outcome)) throw new Error('expected the bmad-review fallback route');
+      await outcome.run;
+      const phases = ledger.listJobEvents(jobId, { kinds: ['job.fallback-review'] })
+        .map((event) => event.payload as Record<string, unknown>);
+      return { outcome, escalations, phases };
+    } finally {
+      db.close();
+    }
+  }
+
+  it('runs the game checklist gate before a fallback PASS: a missing required check blocks, and the result says the game lenses did not run', async () => {
+    const { outcome, escalations, phases } = await fallbackRound({ name: 'game-fallback-missing', fullRun: false });
+    expect(outcome.clearToMerge).toBe(false);
+    expect(phases.some((payload) => payload['phase'] === 'pass')).toBe(false);
+    const blocked = phases.find((payload) => payload['phase'] === 'blocked');
+    expect(String(blocked?.['reason'])).toContain('gc-full-check');
+    const text = escalations.join('\n');
+    expect(text).toContain('game test checklist');
+    expect(text).toContain('the game review lenses did not run');
+    expect(text).toContain('reviewer profile model is not available: claude-code/opus');
+    expect(text).not.toContain('review/fix routing cleared');
+  });
+
+  it('passes a game fallback only with the checklist satisfied, and still says the game lenses did not run and why', async () => {
+    const { outcome, escalations, phases } = await fallbackRound({ name: 'game-fallback-pass', fullRun: true });
+    expect(outcome.clearToMerge).toBe(true);
+    const pass = phases.find((payload) => payload['phase'] === 'pass');
+    expect(pass).toMatchObject({ gameLenses: 'not-run', gameChecklist: 'passed' });
+    const line = escalations.find((entry) => entry.includes('bmad-review gate PASS'));
+    expect(line).toContain('the game review lenses did not run');
+    expect(line).toContain('reviewer profile model is not available: claude-code/opus');
   });
 });
