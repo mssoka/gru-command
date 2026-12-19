@@ -78,7 +78,10 @@ HTTP surface stays the operator's), and the child's row carries
 `parentage = 'child'`. The declared `authority` narrows the runtime's own
 tool set (`read-only` children get read/grep/find/ls; `writer` children
 get the minion set and their own branch), children cannot commission
-further children, and a child never exceeds its parent's authority. See
+further children, and a child never exceeds its parent's authority. Only
+a pi session can host the tools; a claude-code minion spawns without them
+(the registry decides per spawn on the resolved runtime). A child runs on
+its parent job's task profile when it has one. See
 [FLOW.md §4e](./FLOW.md) for the admission and result surfaces.
 
 ## Skills

@@ -860,6 +860,36 @@ the claude-code adapter REFUSES non-review product tools loudly, and a
 claude-code minion receives no parent-tool surface (the board, HTTP and
 ledger surfaces remain runtime-agnostic).
 
+**Who gets them.** Every top-level minion spawn is OFFERED the tools:
+dispatch, both fix re-brief doors, directive recovery, and a supervision
+restart. The registry decides, once per spawn, on the runtime the spawn
+actually resolved to (the role default, an explicit runtime, or a Game
+Dev task profile, in either direction), in `decideSessionTools`
+(`src/runtime/registry.ts`):
+
+- a pi session gets them;
+- a claude-code session spawns without them, never throws, and the
+  service logs `session tools left out: claude-code cannot host
+  child-worker tools` once per job;
+- a minion offered anything else is refused by name (`SessionToolError`)
+  before any session starts.
+
+The briefing names the tools only when the session got them (the
+handle's wired tool list), never from what was offered. Directive
+recovery re-offers exactly the tools its checkpoint binding recorded; a
+binding with no recorded tool set (every session before this fix) resumes
+with none. A blind reviewer and a minion with no job are offered none.
+The decision point has one switch (`childWorkerTools` on the registry,
+on by default); no config key sets it yet. Silas's `silas_action` tool is
+not wired yet: the registry leaves it out on every runtime and logs that
+once.
+
+**Runtime of a child.** A child runs on its parent job's recorded task
+profile (runtime, model, thinking) when the job has one, as its parent
+does; otherwise on the minion role's config. A profile record that cannot
+be read, or a profile that cannot spawn, ends the child with that named
+error (`TaskProfileError`) as its result.
+
 - **Parentage is a relationship, not another role.** A child is a
   minion-role session whose agent row carries `parentage = 'child'` and
   `parent_agent_id`. Only top-level minions may commission workers
@@ -931,7 +961,13 @@ ledger surfaces remain runtime-agnostic).
   restart is REFUSED for a tracked child: a child is a single-run
   logical worker, and a replacement session would duplicate its result
   and put two writers in one lane; the parent requests a new child
-  instead (the breaker/stop machinery still applies in full).
+  instead (the breaker/stop machinery still applies in full). A
+  supervision restart of a top-level parent is offered its child-worker
+  tools again, bound to the same agent id.
+- **Limit: no wake on a child result.** A child's result is recorded on
+  its row, but GC does not start a new parent turn when a child ends after
+  the parent's turn has ended; the parent sees the result only when it
+  next calls `list_child_workers` in a later turn.
 
 ## 4f. Minion-owned build cycle (owner ruling 2026-10-02)
 
