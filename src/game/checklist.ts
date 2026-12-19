@@ -567,9 +567,16 @@ function areaForPath(path: string, resource: GameChecklistResource): { id: strin
   return resource.fallbackArea;
 }
 
-function itemMatches(item: ManifestTestCheck, changedFiles: readonly string[]): boolean {
+/** Whether a repository `[[test_check]]` applies to the changed files: some
+ * path matches one of its globs and none of its `!` excludes. It stops at the
+ * first such path (#749 review), so 64 checks over a large diff do not each
+ * walk every changed path. */
+export function testCheckMatches(item: ManifestTestCheck, changedFiles: readonly string[]): boolean {
   const globs = item.paths.map((pattern) => compileCaptureGlob(pattern));
-  return touchedCapturePaths(globs, changedFiles).length > 0;
+  for (const path of changedFiles) {
+    if (touchedCapturePaths(globs, [path]).length > 0) return true;
+  }
+  return false;
 }
 
 /** The authoritative checklist at review freeze, derived from the frozen
@@ -607,7 +614,7 @@ export function deriveFrozenChecklist(input: {
     .sort((left, right) => areaOrder.indexOf(left.id) - areaOrder.indexOf(right.id));
   const touchedAreas = new Set(areas.map((area) => area.id));
   const repoItems = [...(input.manifest.testChecks ?? [])]
-    .filter((item) => itemMatches(item, changed))
+    .filter((item) => testCheckMatches(item, changed))
     .sort((left, right) => byCodeUnit(left.id, right.id));
   // Repo override semantics are the same planned and frozen: a repo item id
   // always owns that id, even when its paths did not match this diff.

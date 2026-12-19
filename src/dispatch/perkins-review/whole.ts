@@ -1074,7 +1074,9 @@ function renderSpecialistPrompt(
     + (hiddenTextSection === '' ? '' : `\n\n${hiddenTextSection}`)
     + (deltaSection === undefined || deltaSection === '' ? '' : `\n\n${deltaSection}`)
     + (lens === 'blind' || jobScopesPromptSection(review) === '' ? '' : `\n\n${jobScopesPromptSection(review)}`)
-    + (lens === 'blind' || gameChecklistPromptSection(review) === '' ? '' : `\n\n${gameChecklistPromptSection(review)}`);
+    // #749 review: of the specialists only the verification lens reads the
+    // checklist (the lead gets it too); the other lenses review the change.
+    + (lens !== 'verification' || gameChecklistPromptSection(review) === '' ? '' : `\n\n${gameChecklistPromptSection(review)}`);
   // A retry is corrective, not a blind repeat: the host delivers the previous
   // attempt's exact failure class and reason in the child's own contract.
   if (retry === undefined || retry.attempt <= 1) return prompt;

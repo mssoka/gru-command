@@ -736,8 +736,9 @@ A required owner check neither ticked nor waived holds GC's automatic merge
 (GAME-DEV.md, "Owner checks hold GC's automatic merge"); it never blocks
 `READY TO MERGE`.
 
-The non-blind lead and specialists receive the frozen checklist block; the
-blind child receives neither it nor the checklist. At terminal submission a
+The lead and the verification lens receive the frozen checklist block; the
+other specialists do not (#749 review), and the blind child receives neither
+it nor the checklist. At terminal submission a
 `READY TO MERGE` verdict is refused with the named `GameChecklistGateError`
 when any required agent check lacks bound passing evidence or an agent ticked
 an owner-only check; optional and owner-only checks never block, and NEEDS

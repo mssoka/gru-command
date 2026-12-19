@@ -25,6 +25,7 @@ import {
   JOB_TEST_CHECKLIST_EVIDENCE_EVENT,
   JOB_TEST_CHECKLIST_WAIVER_EVENT,
   checklistEventSetFromLedger,
+  testCheckMatches,
   checklistGateViolations,
   deriveFrozenChecklist,
   evaluateChecklist,
@@ -591,6 +592,28 @@ describe('game test checklist evidence, waivers, rendering and gate (#746)', () 
       .toEqual({ itemId: 'look', reason: 'Playtested on device', actor: 'owner', headSha: HEAD });
     const records = ledger.listJobEvents(jobId, { kinds: [JOB_TEST_CHECKLIST_EVENT, JOB_TEST_CHECKLIST_WAIVER_EVENT, JOB_TEST_CHECKLIST_EVIDENCE_EVENT] });
     expect(records.some((event) => event.kind === JOB_TEST_CHECKLIST_WAIVER_EVENT)).toBe(true);
+  });
+
+  it('stops matching a check at its first changed path (#749 review, lens lane optimisation)', () => {
+    const check = manifest().testChecks!.find((item) => item.id === 'combat')!;
+    let reads = 0;
+    const files = ['src/sim/tick.ts', ...Array.from({ length: 5000 }, (_, index) => `docs/page-${String(index)}.md`)];
+    const counted = new Proxy(files, {
+      get(target, key, receiver) {
+        if (typeof key === 'string' && /^\d+$/u.test(key)) reads += 1;
+        return Reflect.get(target, key, receiver) as unknown;
+      },
+    });
+    expect(testCheckMatches(check, counted)).toBe(true);
+    expect(reads).toBe(1);
+    reads = 0;
+    expect(testCheckMatches(check, new Proxy(files.slice(1), {
+      get(target, key, receiver) {
+        if (typeof key === 'string' && /^\d+$/u.test(key)) reads += 1;
+        return Reflect.get(target, key, receiver) as unknown;
+      },
+    }))).toBe(false);
+    expect(reads).toBe(5000);
   });
 
   it('binds a waiver to the head it was recorded for: one on the planned list never covers a reviewed commit (#749 review)', () => {

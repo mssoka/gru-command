@@ -409,8 +409,10 @@ then starts again. A software repository, a game change with no frozen
 checklist, or optional owner checks hold nothing, and your own merge is
 never held.
 
-**Gate and surfaces.** The non-blind Perkins lead and specialists receive the
-frozen checklist block (the blind child does not). A `READY TO MERGE` verdict
+**Gate and surfaces.** The Perkins lead and the verification lens receive the
+frozen checklist block; the other game lenses and the blind child do not
+(#749 review: they review the change itself, and the block cost every lens
+its tokens). A `READY TO MERGE` verdict
 is refused with `GameChecklistGateError` if any required agent check lacks
 bound passing evidence or an agent ticked an owner-only check; optional and
 owner-only checks never block, and `NEEDS CHANGES`/`INCOMPLETE` remain

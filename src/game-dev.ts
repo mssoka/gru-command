@@ -40,6 +40,35 @@ export function isGameRepo(config: Pick<GruCommandConfig, 'gameDev'> | { readonl
   return repoModeOf(config, repo) === 'game';
 }
 
+/**
+ * #749 review: the game review's lens model proofs for one request. The
+ * reviewer profile is probed once and each distinct `[game_dev]
+ * lens_profiles` profile once more; a lens on the reviewer profile, or two
+ * lenses sharing a profile, reuse that proof. Lenses come sorted by id; a
+ * lens the build's pack does not name refuses loud.
+ */
+export async function proveGameLensModels<P extends { readonly profile: string }>(
+  prepare: (profile: string) => Promise<P>,
+  fullLenses: readonly string[],
+  lensProfiles: Readonly<Record<string, string>>,
+): Promise<{ readonly defaultProof: P; readonly proofs: readonly ({ readonly lens: string | null } & P)[] }> {
+  const defaultProof = await prepare('reviewer');
+  const byProfile = new Map<string, P>([['reviewer', defaultProof]]);
+  const proofs: ({ readonly lens: string | null } & P)[] = [{ lens: null, ...defaultProof }];
+  for (const [lens, profile] of Object.entries(lensProfiles).sort(([left], [right]) => left.localeCompare(right))) {
+    if (!fullLenses.includes(lens)) {
+      throw new Error(`[game_dev] lens_profiles names lens "${lens}", which is not in this build's game review lens pack (${fullLenses.join(', ')})`);
+    }
+    let proof = byProfile.get(profile);
+    if (proof === undefined) {
+      proof = await prepare(profile);
+      byProfile.set(profile, proof);
+    }
+    proofs.push({ lens, ...proof });
+  }
+  return { defaultProof, proofs };
+}
+
 /** A task profile cannot be resolved or spawned; always names the profile. */
 export class TaskProfileError extends Error {
   constructor(message: string, readonly profile: string | null = null, cause?: unknown) {
