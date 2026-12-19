@@ -293,6 +293,8 @@ import {
   selectNewestDeliveredOwnerMessageAt,
   selectPendingPlanAnswerWakeClaims,
   selectPlansWithPendingPlanAnswerWakes,
+  selectPlanAnswerWakeIdentities,
+  selectPlansWithRunningPlannerRead,
   PLAN_ANSWER_WAKE_CLAIMED_EVENT,
   type PlanAnswerWakeClaim,
   selectHelperEvents,
@@ -15076,6 +15078,12 @@ export class LedgerApi {
       const view = this.getPlanView(id);
       const { read, dealt } = selectPlannerReads(this.db, id);
       updatePlannerRead(this.db, id, { ...this.plannerReadOf(view), turn: (read?.turn ?? 0) + 1, running: true });
+      // The turn reads every answer recorded so far, so the owner-answer
+      // wake claims pending for them are spent here, with the read: a stop
+      // before a turn began keeps them for the boot, and a turn that began
+      // never wakes on them again (one a stop cuts off is seeded on boot
+      // from its read, which still says it runs).
+      this.spendPlanAnswerWakes(id);
       return { view, dealt: dealt ?? this.phaseOneDealt(id, view) };
     });
   }
@@ -15104,7 +15112,27 @@ export class LedgerApi {
   plannerUnreadOwnerAnswers(id: string): readonly PlanQuestion[] {
     const plan = this.requirePlan(id);
     if (plan.status !== 'planning') return [];
+    return this.unreadOwnerAnswersOf(id, this.getPlanView(id));
+  }
+
+  /** What a planner turn or the owner's retry still owes her: the owner's
+   * card answers she has not read (`plannerUnreadOwnerAnswers`), and each
+   * conflict card answered with a change whose answer the newest Blueprint
+   * is not drawn from, even when a turn read it: the version that turn was
+   * asked for was not written, and a minion is held on it. Each card once. */
+  plannerOwedAnswers(id: string): readonly PlanQuestion[] {
+    const plan = this.requirePlan(id);
+    if (plan.status !== 'planning') return [];
     const view = this.getPlanView(id);
+    const unread = this.unreadOwnerAnswersOf(id, view);
+    const listed = new Set(unread.map((question) => question.key));
+    const undrawn = view.questions.filter((question) => !listed.has(question.key) && question.card.kind === 'conflict'
+      && question.status === 'answered' && question.answer !== null && !conflictLeftAsIs(question.card, question.answer)
+      && question.changedSinceBlueprint);
+    return [...unread, ...undrawn];
+  }
+
+  private unreadOwnerAnswersOf(id: string, view: PlanView): readonly PlanQuestion[] {
     const { dealt } = selectPlannerReads(this.db, id);
     return view.questions.filter((question) =>
       question.status === 'answered' && question.answeredBy === 'owner' && question.answer !== null
@@ -15120,25 +15148,60 @@ export class LedgerApi {
 
   /** Consume every pending owner-answer wake claim of this plan, recording
    * one `plan.answer-wake.claimed` event per identity; returns what it
-   * claimed. An archived plan claims nothing and wakes on nothing. */
+   * claimed. An archived plan claims nothing and wakes on nothing. A turn
+   * beginning spends them too (`beginPlannerTurn`); this is for claims
+   * whose answers a turn already read. */
   claimPlanAnswerWakes(id: string): readonly PlanAnswerWakeClaim[] {
-    return this.transaction(() => {
-      const plan = this.requirePlan(id);
-      if (plan.status !== 'planning') return [];
-      const claims = selectPendingPlanAnswerWakeClaims(this.db, id);
-      for (const claim of claims) this.appendEvent({ kind: PLAN_ANSWER_WAKE_CLAIMED_EVENT, payload: claim });
-      return claims;
+    return this.transaction(() => this.spendPlanAnswerWakes(id));
+  }
+
+  private spendPlanAnswerWakes(id: string): readonly PlanAnswerWakeClaim[] {
+    const plan = this.requirePlan(id);
+    if (plan.status !== 'planning') return [];
+    const claims = selectPendingPlanAnswerWakeClaims(this.db, id);
+    for (const claim of claims) this.appendEvent({ kind: PLAN_ANSWER_WAKE_CLAIMED_EVENT, payload: claim });
+    return claims;
+  }
+
+  /** Whether this plan's last planner turn was cut off by GC's stop (its
+   * read still says it runs) while owner answers whose wake claims it spent
+   * as it began are unread: the turn those answers woke never finished, so
+   * a boot starts it again. A turn cut off owing only messages, or answers from
+   * before wake claims existed, waits for the owner as before. */
+  plannerTurnCutWithAnswers(id: string): boolean {
+    const plan = this.requirePlan(id);
+    if (plan.status !== 'planning') return false;
+    if (selectPlannerReads(this.db, id).read?.running !== true) return false;
+    const unread = this.plannerUnreadOwnerAnswers(id);
+    if (unread.length === 0) return false;
+    // Only claims the cut turn spent as it began: a claim still pending was
+    // answered after it began, and wakes as an answer does.
+    const claimed = selectPlanAnswerWakeIdentities(this.db, id);
+    const pending = new Set(selectPendingPlanAnswerWakeClaims(this.db, id).map((claim) => `${claim.key}\u0000${claim.answeredAt}`));
+    return unread.some((question) => {
+      if (question.answeredAt === null) return false;
+      const identity = `${question.key}\u0000${question.answeredAt}`;
+      return claimed.has(identity) && !pending.has(identity);
     });
+  }
+
+  /** Planning plans whose newest planner turn still says it runs. Outside
+   * a turn of hers these are turns GC's stop cut off; the boot restarts or
+   * ends each, so that a running read means a turn is on. */
+  plansWithRunningPlannerRead(): readonly string[] {
+    return selectPlansWithRunningPlannerRead(this.db);
   }
 
   /** Plans whose turns a boot or restart should seed, each once: pending
    * conflict answers (including ones written before wake claims existed,
-   * so an upgrade does not lose them) and unclaimed owner-answer wake
-   * claims. Archived plans are in neither list. */
+   * so an upgrade does not lose them), unclaimed owner-answer wake claims,
+   * and a turn GC's stop cut off while it owed claimed answers
+   * (`plannerTurnCutWithAnswers`). Archived plans are in none. */
   plansWithPendingPlannerTurns(): readonly string[] {
     const conflicts = this.plansWithPendingConflictTurns();
     const answers = selectPlansWithPendingPlanAnswerWakes(this.db).filter((id) => this.plannerUnreadOwnerAnswers(id).length > 0);
-    return [...new Set([...conflicts, ...answers])];
+    const cut = selectPlansWithRunningPlannerRead(this.db).filter((id) => this.plannerTurnCutWithAnswers(id));
+    return [...new Set([...conflicts, ...answers, ...cut])];
   }
 
   /**

@@ -727,8 +727,12 @@ whose card types the client uses too.
   her reply, so the reply is never shown twice. The recorded messages are
   a polite `role=log` into which only a new message is put, so a screen
   reader reads each once; the live bubble sits outside it, so her words
-  are not read out one by one. When messages are owed and she is idle,
-  **Ask her again** calls `messages/retry`. A line says the conversation
+  are not read out one by one. When messages or answers are owed and she
+  is idle, **Ask her again** calls `messages/retry`; a conflict answer no
+  version is drawn from yet reads "Margo is writing version N+1 from your
+  answer." only while her turn is queued or running, and "Margo has not
+  written version N+1 from your answer yet." beside Ask her again once she
+  is idle without it. A line says the conversation
   is about this plan only. It shares Gru's chat look and behaviour: a small
   time under every bubble with day and gap dividers (`web/src/ui/chat-timeline.ts`),
   bubbles matching Gru's including the calm long-reply treatment, entries
@@ -851,8 +855,10 @@ wording.
 A `plan` event, a turn that ends, and a reconnect read the plan and the
 messages again (nothing is replayed): the messages after the newest id a
 read brought, never after one the page added from a write's answer, so a
-message recorded in between is still read. A read that fails is tried
-again after the reconnect waits. A plan read but not drawn is not a failed
+message recorded in between is still read. A read still out after 4
+seconds when another is asked for is let go, silently, and the next one
+starts at once; each one let go in a row doubles the next one's limit (8,
+16 seconds, then none), and a read that ends sets it back to 4 seconds. A read that fails is tried again after the reconnect waits. A plan read but not drawn is not a failed
 read: the notice says "The plan could not be shown." in the error's words,
 the console has its stack, the other parts are still drawn, and nothing is
 read again for it; the next read draws again and, when that works, takes
