@@ -108,8 +108,10 @@ how it is built), **Decisions** (what was decided, what Margo assumed,
 ideas for later) and **Build plan**. One chapter shows at a time, in a
 card that is the tab's `tabpanel`, named by its tab. The stop on screen
 is yellow and the road walked so far is green; a coral dot marks a stop
-that waits on the owner, and a green dot on Build plan says it is ready
-to approve. Each tab reads its name, its place ("3 of 6") and, with a
+that waits on the owner (a card her questions stand on, a plan conflict on
+one of its parts, or a Challenge finding still to sort on one of its
+blocks, requirements, assumptions, ideas or heists), and a green dot on
+Build plan says it is ready to approve. Each tab reads its name, its place ("3 of 6") and, with a
 dot, "waits on you". Add a note sits beside each block's title, and
 **⤢ Expand** in the chapter's head on How it works and Build plan. A
 chapter the version lacks says so in place of an empty card. A phase-1

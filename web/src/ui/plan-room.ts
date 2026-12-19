@@ -43,7 +43,7 @@ import { isComposing, type PlanDeckHandle, type PlanDeckOptions } from './plan-d
 import { mountPlanBoard, type PlanBoardHandle } from './plan-board.js';
 import { PlanPictureShelf } from './plan-pictures.js';
 import { mountPlanStageStrip, planStageRows, type PlanStageStrip } from './plan-stage-strip.js';
-import { PlanChapters, chapterOfPart, openingChapter, type ChapterDot, type ChapterKey } from './plan-chapters.js';
+import { PlanChapters, chapterOfPart, chapterOfPlace, openingChapter, type ChapterDot, type ChapterKey } from './plan-chapters.js';
 import { confirmModal } from './modal.js';
 import { ChatTimeline } from './chat-timeline.js';
 import { coarsePointerQuery, wireComposerBehavior, type ComposerBehavior } from './chat-composer-behavior.js';
@@ -2386,6 +2386,12 @@ export class PlanRoomView {
     for (const question of waiting) {
       const part = question.card.kind === 'conflict' ? question.card.conflict?.part : undefined;
       const key = part === undefined ? null : chapterOfPart(part);
+      if (key !== null) dots.set(key, 'wait');
+    }
+    // A Challenge's findings still to sort wait on the owner where they
+    // stand (owner ruling 2026-12-19, look C: "Challenge findings to sort").
+    for (const finding of findingsToSort(view.helpers)) {
+      const key = chapterOfPlace(finding.on.part, finding.on.key);
       if (key !== null) dots.set(key, 'wait');
     }
     const doc = view.blueprint?.format === 2 ? view.blueprint.document : null;

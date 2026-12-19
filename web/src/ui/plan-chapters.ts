@@ -73,6 +73,21 @@ export function chapterOfPart(part: string): ChapterKey | null {
   return null;
 }
 
+/** The chapter a note's or a Challenge finding's place is in (`on.part` and
+ * `on.key`, src/plans/notes.ts), or null for one on no chapter: a picture,
+ * or a card. */
+export function chapterOfPlace(part: string, key: string): ChapterKey | null {
+  switch (part) {
+    case 'section': return chapterOfBlock(key);
+    case 'requirement': return 'requirements';
+    case 'assumption':
+    case 'idea': return 'decisions';
+    case 'build':
+    case 'heist': return 'build';
+    default: return null;
+  }
+}
+
 /** A stop's dot: coral for something only the owner can answer, green on
  * Build plan when it is ready to approve. */
 export type ChapterDot = 'wait' | 'ready';

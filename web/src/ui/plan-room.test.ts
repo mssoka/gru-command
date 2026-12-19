@@ -3394,6 +3394,39 @@ describe('the Blueprint as six chapters in the room (owner ruling 2026-12-19, lo
     expect([onScreen(h), h.$('#plan-tab-build .plan-road__dot').dataset['tone']]).toEqual(['build', 'wait']);
   });
 
+  it('puts a coral dot on the chapter of each Challenge finding still to sort, and opens there; a sorted one, or an archived plan, has none', async () => {
+    const finding = (id: string, part: PlanNoteOnJson['part'], key: string, sorted = false): PlanHelperRunJson['findings'][number] => ({
+      id, reader: 'skeptic', weight: 'look', says: `Finding ${id}.`, on: { part, key, quote: null, occurrence: null },
+      sorted: sorted ? { how: 'dropped', note: null, at: 't' } : null,
+    });
+    const withFindings = (h: ReturnType<typeof harness>, findings: readonly PlanHelperRunJson['findings'][number][], status: 'planning' | 'archived' = 'planning'): void => {
+      agreedPlan(h, []);
+      const view = h.views.get(PLAN)!;
+      h.views.set(PLAN, {
+        ...view, plan: { ...view.plan, status },
+        helpers: [{ id: 'H1', kind: 'challenge', revision: 3, startedAt: 't', readers: [{ reader: 'skeptic', state: 'done', waits: null, detail: null, endedAt: 't' }], findings: [...findings], running: false }],
+      });
+    };
+    const dotted = (h: ReturnType<typeof harness>): string[] => [...h.root.querySelectorAll<HTMLElement>('#plan-tabs .plan-road__dot')]
+      .filter((dot) => !dot.hidden).map((dot) => `${dot.closest<HTMLElement>('[data-chapter]')!.dataset['chapter']}:${dot.dataset['tone']}`);
+    const h = harness();
+    withFindings(h, [
+      finding('F1', 'requirement', 'R2'), finding('F2', 'section', 'today'), finding('F3', 'assumption', 'household'),
+      finding('F4', 'heist', 'quick-add'), finding('F5', 'section', 'what', true), finding('F6', 'picture', 'home'),
+    ]);
+    await h.view.start();
+    // The design record's coral dot: "Challenge findings to sort" (owner
+    // ruling 2026-12-19, look C); F5 is sorted, F6 is on no chapter.
+    expect(dotted(h)).toEqual(['requirements:wait', 'built:wait', 'decisions:wait', 'build:wait']);
+    expect(onScreen(h)).toBe('requirements');
+    document.body.replaceChildren();
+
+    const archived = harness();
+    withFindings(archived, [finding('F1', 'requirement', 'R2')], 'archived');
+    await archived.view.start();
+    expect(dotted(archived)).toEqual([]);
+  });
+
   it('puts what waits in a list under the coral "Waiting on you · N" chip, which Escape, a press elsewhere or a row closes', async () => {
     const h = harness();
     agreedPlan(h);
