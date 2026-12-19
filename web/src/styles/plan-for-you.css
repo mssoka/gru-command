@@ -196,16 +196,31 @@
   }
 }
 
-/* Under 1100px Margo's own view keeps what the band leaves of the window,
-   so her composer stays on screen under it (plan-room.css). */
+/* A window under 720px tall gets a tighter band. */
+@media (max-height: 719px) {
+  .plan-fy { gap: 6px; padding: 6px 12px 8px; }
+  .plan-fy__row { padding-top: 4px; padding-bottom: 4px; }
+}
+
+/* Margo's pane under the band: what the band leaves of the window, so her
+   composer is on screen from the top; never less than a window under the
+   bar, up to 320px, so a short window with a tall band keeps her readable
+   and the page scrolls past the band to her composer (plan-room.css).
+   A short desktop window: her pane, sticky beside the chapter. */
+@media (max-height: 719px) and (min-width: 1100px) {
+  .plan-main:has(> .plan-fy:not([hidden])) .plan-talk {
+    height: max(calc(100dvh - var(--chrome-h, 72px) - var(--plan-fy-h, 0px) - 48px), min(calc(100dvh - var(--chrome-h, 72px) - 32px), 320px));
+  }
+}
+/* Under 1100px: Margo's own view. */
 @media (max-width: 1099px) {
   .plan-main:has(> .plan-fy:not([hidden])) > .plan-room:has(.plan-room__panes[data-view='talk']) {
-    height: calc(100dvh - var(--chrome-h, 72px) - var(--plan-fy-h, 0px) - 48px);
+    height: max(calc(100dvh - var(--chrome-h, 72px) - var(--plan-fy-h, 0px) - 48px), min(calc(100dvh - var(--chrome-h, 72px) - 32px), 320px));
   }
 }
 @media (max-width: 640px) {
   .plan-main:has(> .plan-fy:not([hidden])) > .plan-room:has(.plan-room__panes[data-view='talk']) {
-    height: calc(100dvh - var(--chrome-h, 72px) - var(--plan-fy-h, 0px) - 40px);
+    height: max(calc(100dvh - var(--chrome-h, 72px) - var(--plan-fy-h, 0px) - 40px), min(calc(100dvh - var(--chrome-h, 72px) - 24px), 320px));
   }
 }
 

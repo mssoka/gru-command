@@ -452,7 +452,7 @@ test('on a phone the waves are one column read top to bottom, nothing scrolls si
   await control(page, '/__plan-build-state?key=shared-list&state=ready-to-merge');
   const ready = forYouRow(page, 'pr');
   await expect(ready).toContainText('Shared list is ready to merge');
-  await expect(forYouAct(page, 'pr')).toHaveText('PR ↗');
+  await expect.poll(() => forYouAct(page, 'pr').evaluate((button) => (button as HTMLElement).innerText)).toBe('PR ↗');
   expect((await forYouAct(page, 'pr').boundingBox())!.height).toBeGreaterThanOrEqual(44);
   expect(await ready.evaluate((node) => getComputedStyle(node).borderLeftColor)).toBe(await colour('--done'));
   await expect(dot).toBeHidden();

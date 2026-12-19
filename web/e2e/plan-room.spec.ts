@@ -229,7 +229,9 @@ test('on a phone the room shows Margo or the Blueprint by a switch, with no side
   // FOR YOU over both views, its short line and one button on screen
   // (owner ruling 2026-12-19, option A: a phone is a glance).
   await expect(forYouRow(page, 'questions')).toBeInViewport();
-  await expect(forYouAct(page, 'questions')).toHaveText('Answer');
+  // The short word only: the long one is hidden on a phone (innerText
+  // leaves out what is not drawn).
+  await expect.poll(() => forYouAct(page, 'questions').evaluate((button) => (button as HTMLElement).innerText)).toBe('Answer');
   // The Blueprint: six coins with where the reader is under them, and one big Next.
   await show.getByRole('button', { name: 'Blueprint' }).click();
   await expect(page.locator('#plan-talk')).toBeHidden();
@@ -243,6 +245,8 @@ test('on a phone the room shows Margo or the Blueprint by a switch, with no side
   await expect(page.locator('.plan-road__where')).toHaveText('1 of 6 · The idea');
   await expect(page.locator('.plan-road__name').first()).toBeHidden();
   await expect(page.locator('#plan-chapter-next')).toHaveText('Next: How it works ›');
+  // Under FOR YOU the page scrolls to Next.
+  await page.locator('#plan-chapter-next').scrollIntoViewIfNeeded();
   await expect(page.locator('#plan-chapter-next')).toBeInViewport({ ratio: 1 });
   await page.locator('#plan-chapter-next').click();
   await expect(page.locator('.plan-road__where')).toHaveText('2 of 6 · How it works');
@@ -320,9 +324,8 @@ test('desktop: the page stays put; the conversation and a long chapter each scro
   await page.locator('#plan-send').click();
   await expect(page.locator('#plan-doc-title')).toHaveText('Blueprint · version 1');
   await expect(page.locator('#plan-log .plan-msg--planner:not(#plan-live)')).toHaveCount(1);
-  // It opens at the stop that waits on the owner; The idea is the long one.
-  await expect(page.locator('#plan-tab-flow')).toHaveAttribute('aria-selected', 'true');
-  await page.locator('#plan-tab-idea').click();
+  // It opens on The idea, the long one: no chapter is opened for what
+  // waits, which is on FOR YOU (owner ruling 2026-12-19, option A).
   await expect(page.locator('#plan-tab-idea')).toHaveAttribute('aria-selected', 'true');
 
   const top = await roomGeometry(page);
@@ -387,7 +390,10 @@ test('at 200% zoom (720 by 450): the Blueprint opens at its top with the chapter
   await page.reload();
   await expect(page.locator('#plan-doc-title')).toHaveText('Blueprint · version 1');
   await page.locator('#plan-show-doc').click();
-  await page.locator('#plan-tab-requirements').click();
+  // Under FOR YOU the road sits below the fold here: a click without
+  // Playwright's own scroll, so only the page could move it.
+  await page.locator('#plan-tab-requirements').dispatchEvent('click');
+  await expect(page.locator('#plan-tab-requirements')).toHaveAttribute('aria-selected', 'true');
   await settled(page);
   // It opens at its top: FOR YOU under the bar (the old Waiting line sat
   // behind it, the page opened 135px down), and the chapter has half the
@@ -403,10 +409,23 @@ test('at 200% zoom (720 by 450): the Blueprint opens at its top with the chapter
   expect(open.panel).toBeGreaterThanOrEqual(450 / 2 - 1);
   await page.locator('#plan-chapter-next').scrollIntoViewIfNeeded();
   await expect(page.locator('#plan-chapter-next')).toBeInViewport({ ratio: 1 });
-  // Margo's view keeps the window: her log scrolls in itself, the composer on screen.
+  // Margo's view keeps a window under the bar: FOR YOU takes a third of
+  // this one, so the page scrolls past it to her; her log scrolls in
+  // itself and the composer is on screen.
   await page.locator('#plan-show-talk').click();
+  await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
   await expect(page.locator('#plan-send')).toBeInViewport({ ratio: 1 });
-  expect(await page.evaluate(() => document.documentElement.scrollHeight <= window.innerHeight + 1)).toBe(true);
+  const talk = await page.evaluate(() => {
+    const room = document.querySelector('.plan-room')!.getBoundingClientRect();
+    return {
+      barBottom: document.getElementById('command-bar')!.getBoundingClientRect().bottom,
+      room: { top: room.top, bottom: room.bottom },
+      logScrolls: getComputedStyle(document.querySelector('.plan-talk__log')!).overflowY,
+    };
+  });
+  expect(talk.room.top).toBeGreaterThanOrEqual(talk.barBottom - 1);
+  expect(talk.room.bottom).toBeLessThanOrEqual(450 + 1);
+  expect(talk.logScrolls).toBe('auto');
 });
 
 test('Margo chat matches Gru\'s: bubbles, time marks, composer rules, chips above, and it fits in Arial on desktop and phone (#693)', async ({ page }) => {
@@ -506,10 +525,11 @@ test('the PLAN bar keeps the tabs on the brand\'s row from 720px and the picker 
   await pair(page);
   await page.goto('/plan');
   await startPlan(page, 'Pantry Pal');
-  await expect(page.locator('#plan-picker option:checked')).toHaveText('Pantry Pal');
+  await expect(page.locator('#plan-picker option:checked')).toHaveText('Pantry Pal · nothing waits');
   await sweepPlanBar(page, 'one short name');
 
-  // The longest name a plan takes, with two cards waiting in the picker.
+  // The longest name a plan takes, with its questions waiting in the
+  // picker (one thing on FOR YOU: Margo's two questions).
   const long = 'Pantry Pal: one shared shopping list for two phones, and what is in the cupboard';
   expect(long).toHaveLength(80);
   await control(page, '/__reset');
@@ -518,7 +538,7 @@ test('the PLAN bar keeps the tabs on the brand\'s row from 720px and the picker 
   await startPlan(page, long);
   await page.locator('#plan-input').fill('A household app that knows what is in the pantry.');
   await page.locator('#plan-send').click();
-  await expect(page.locator('#plan-picker option:checked')).toHaveText(`${long} · 2 for you`);
+  await expect(page.locator('#plan-picker option:checked')).toHaveText(`${long} · 1 for you`);
   await sweepPlanBar(page, '80 characters');
 });
 

@@ -29,6 +29,12 @@
   white-space: nowrap;
   border: 0;
 }
+/* The two counts widen the tabs by about 66px: from 1024 to 1099px, where
+   the plan picker shares their row (plan-room.css), it gives 40px back so
+   the theme toggle keeps the row with an 80-character plan name. */
+@media (min-width: 1024px) and (max-width: 1099px) {
+  .plan-bar__picker .plan-picker__select { max-width: 280px; }
+}
 @media (forced-colors: active) {
   .room-tabs__count { forced-color-adjust: none; background: Mark; color: MarkText; border-color: CanvasText; }
 }
