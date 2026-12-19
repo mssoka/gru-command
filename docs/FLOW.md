@@ -1069,6 +1069,17 @@ gets the minion set. Its final report is collected on both.
   their settled events), the next turn end is the delivery even if
   children are owed, and GC notes why on the job (a briefing turn logs
   it).
+- **When no wake gets through.** A wait owes nothing of its own: its
+  request is settled and its recovery debt with it. If every wake for
+  its children fails (`CHILD_WAKE_MAX_FAILED`, logged per child) or the
+  parent errors, no turn ends, so nobody delivers, and the job stays
+  `working`. It is not stuck: once no child runs, Silas's stalled-lane
+  check picks the quiet lane up after its usual threshold, exactly as
+  after a waiting briefing turn, and Silas's continuation is an ordinary
+  fix turn (with no child owed, it delivers). A stopped parent is a
+  waiting lane the owner re-arms, as any stopped worker is. A wake that
+  Gru retires from a recovery card leaves that retirement's hold, which
+  Gru's next directive releases, as for any retired directive.
 - **Which jobs a wake goes to.** A wake goes only to a `working` job, and
   carries only children queued after the job's latest delivery: a turn
   that delivered did not wait for them. A delivered or in-review job
