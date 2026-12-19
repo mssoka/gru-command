@@ -2196,7 +2196,12 @@ board and the inline board in FOR YOU share `web/src/ui/plan-board.ts`:
   revision's writer, so the chosen option and note reach Blueprint
   Decisions, the repository's `## Decisions` (chosen option; the note stays
   withheld from the repository copy as for any answer, present in the
-  minion's briefing), and every heist briefing. The owner can still answer a
+  minion's briefing), and the briefings of the heists the board releases.
+  The choice binds those heists only: the board's decision part carries its
+  `releases`, and no other heist's slice (or hand-over identity) takes it,
+  so deciding a board never marks unrelated work as changed or offers a
+  follow-up for a heist already running. A step whose `decidedBy` names the
+  board takes it as any decision. The owner can still answer a
   board separately through `POST /api/plans/:id/questions/:key/answer`: the
   hold releases, and a later approval without `decision` still captures the
   answered board card as a decision in its briefings and Blueprint copy.
