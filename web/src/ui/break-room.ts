@@ -10,6 +10,12 @@
  * attribution and the creator/page credit. Keeping the fetched media in
  * this panel's DOM for the page view is the only retention; a reload
  * makes a fresh call (well inside the beta key's 100/hour limit).
+ *
+ * A call that fails for a passing reason (no network, a 429 or a 5xx) is
+ * tried again when the page comes back online, is shown again, is
+ * expanded, or gets a later snapshot (no sooner than 30 s after the last
+ * try), at most 3 calls per card in all; an answer that will not change
+ * (a refused key, no usable GIF) is not.
  */
 
 import type { BreakRoomLessonView, BreakRoomView } from '../lib/board-protocol.js';
@@ -25,11 +31,28 @@ const GIPHY_HOME_URL = 'https://giphy.com/';
 
 export type BreakRoomFetch = (url: string, init?: RequestInit) => Promise<Response>;
 
+/** GIPHY calls one card may make, the first included. */
+export const BREAK_ROOM_GIF_ATTEMPTS = 3;
+/** The least time between a failed call and a retry a snapshot starts. */
+export const BREAK_ROOM_SNAPSHOT_RETRY_MS = 30_000;
+
+/** Where the page says it is back online or shown again (the page's own
+ * `window` and `document` unless a test passes stand-ins). */
+export interface BreakRoomPageEvents {
+  readonly window: Pick<EventTarget, 'addEventListener'>;
+  readonly document: Pick<EventTarget, 'addEventListener'> & { readonly visibilityState: DocumentVisibilityState };
+}
+
 export interface BreakRoomPanelDeps {
   readonly fetchImpl?: BreakRoomFetch;
   readonly reducedMotion?: () => boolean;
   readonly storage?: StorageLike | null;
+  readonly events?: BreakRoomPageEvents | null;
+  readonly now?: () => number;
 }
+
+/** A failed call worth trying again: the answer may differ next time. */
+class PassingFailure extends Error {}
 
 export interface GiphyPick {
   readonly title: string;
@@ -183,6 +206,10 @@ export function sameBreakRoomView(left: BreakRoomView | null | undefined, right:
     lessonA.text === lessonB.text;
 }
 
+function pageEvents(): BreakRoomPageEvents | null {
+  return typeof window === 'undefined' || typeof document === 'undefined' ? null : { window, document };
+}
+
 export class BreakRoomPanel {
   private readonly mount: HTMLElement;
   private readonly deps: BreakRoomPanelDeps;
@@ -194,6 +221,11 @@ export class BreakRoomPanel {
   /** Invalidates an in-flight GIPHY response when the card is rebuilt or
    * removed. */
   private generation = 0;
+  /** This card's GIPHY calls so far, and whether the last one failed for a
+   * passing reason (and none is in flight). */
+  private attempts = 0;
+  private retryable = false;
+  private lastAttemptAt = 0;
 
   constructor(mount: HTMLElement, deps: BreakRoomPanelDeps = {}) {
     this.mount = mount;
@@ -203,16 +235,28 @@ export class BreakRoomPanel {
     } catch {
       this.collapsed = false;
     }
+    const events = deps.events === undefined ? pageEvents() : deps.events;
+    if (events !== null) {
+      events.window.addEventListener('online', () => this.retry(false));
+      events.document.addEventListener('visibilitychange', () => {
+        if (events.document.visibilityState === 'visible') this.retry(false);
+      });
+    }
   }
 
   render(view: BreakRoomView | null | undefined): void {
     const next = view ?? null;
-    if (this.hasRendered && sameBreakRoomView(this.view, next)) return;
+    if (this.hasRendered && sameBreakRoomView(this.view, next)) {
+      this.retry(true);
+      return;
+    }
     this.hasRendered = true;
     this.view = next;
     this.generation += 1;
     this.mediaSlot = null;
     this.mediaStarted = false;
+    this.attempts = 0;
+    this.retryable = false;
     this.mount.replaceChildren();
     if (next === null) return;
     if (next.lesson === null && next.giphyApiKey === null) return;
@@ -232,7 +276,10 @@ export class BreakRoomPanel {
       head.setAttribute('aria-expanded', String(!this.collapsed));
       chevron.textContent = this.collapsed ? '▸' : '▾';
       this.saveCollapsed();
-      if (!this.collapsed) this.startMedia();
+      if (!this.collapsed) {
+        this.startMedia();
+        this.retry(false);
+      }
     });
     card.append(head, body);
     if (next.lesson !== null) body.append(this.lessonNode(next.lesson));
@@ -273,11 +320,32 @@ export class BreakRoomPanel {
   }
 
   private startMedia(): void {
+    if (this.mediaStarted) return;
+    this.mediaStarted = true;
+    this.fetchMedia();
+  }
+
+  /** Try the call again after a passing failure: on a signal from the
+   * page, or on a later snapshot no sooner than 30 s after the last try. */
+  private retry(fromSnapshot: boolean): void {
+    if (!this.retryable || this.collapsed || this.attempts >= BREAK_ROOM_GIF_ATTEMPTS) return;
+    if (fromSnapshot && this.now() - this.lastAttemptAt < BREAK_ROOM_SNAPSHOT_RETRY_MS) return;
+    this.fetchMedia();
+  }
+
+  private fetchMedia(): void {
     const view = this.view;
     const slot = this.mediaSlot;
-    if (this.mediaStarted || view === null || view.giphyApiKey === null || slot === null) return;
-    this.mediaStarted = true;
+    if (view === null || view.giphyApiKey === null || slot === null) return;
+    this.attempts += 1;
+    this.lastAttemptAt = this.now();
+    this.retryable = false;
     const generation = this.generation;
+    const failed = (error: unknown): void => {
+      if (generation !== this.generation) return;
+      this.retryable = error instanceof PassingFailure && this.attempts < BREAK_ROOM_GIF_ATTEMPTS;
+      this.showMediaUnavailable(generation);
+    };
     const fetchImpl: BreakRoomFetch = this.deps.fetchImpl ?? ((url, init) => fetch(url, init));
     let pending: Promise<Response>;
     try {
@@ -286,23 +354,30 @@ export class BreakRoomPanel {
         referrerPolicy: 'no-referrer',
       });
     } catch {
-      this.showMediaUnavailable(generation);
+      failed(new PassingFailure('GIPHY call could not start'));
       return;
     }
     void pending
+      .catch((error: unknown) => {
+        // fetch rejects only when the network failed: worth another try.
+        throw new PassingFailure(String(error));
+      })
       .then(async (response) => {
+        if (response.status === 429 || response.status >= 500) throw new PassingFailure(`GIPHY HTTP ${response.status}`);
         if (!response.ok) throw new Error(`GIPHY HTTP ${response.status}`);
         const body: unknown = await response.json();
         return parseGiphySearchResponse(body, view.date);
       })
       .then((pick) => {
         if (generation !== this.generation) return;
-        if (pick === null) this.showMediaUnavailable(generation);
+        if (pick === null) failed(null);
         else this.showMedia(pick);
       })
-      .catch(() => {
-        if (generation === this.generation) this.showMediaUnavailable(generation);
-      });
+      .catch(failed);
+  }
+
+  private now(): number {
+    return this.deps.now?.() ?? Date.now();
   }
 
   private showMediaUnavailable(generation: number): void {

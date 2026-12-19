@@ -616,7 +616,11 @@ Two section-truth rules keep the bands honest (2026-09-29):
   The browser calls GIPHY's search endpoint (`q=minions`, `rating=pg`)
   client-side once when the card is shown (beta key, 100 calls/hour) and
   deterministically picks one result for the UTC day; repeated snapshots
-  reuse the card and do not refetch. The card shows “Powered by GIPHY”
+  reuse the card and do not refetch. A call that fails for a passing
+  reason (no network, a 429 or a 5xx) is tried again when the page comes
+  back online, is shown again, is expanded, or gets a later snapshot (no
+  sooner than 30 s after the last try), at most 3 calls per card; a
+  refused key or an answer with no usable GIF is not retried. The card shows “Powered by GIPHY”
   and the GIF credit link; with no key, an API failure, or reduced-motion
   it shows the lesson alone or GIPHY's still rendition. `breakRoom` is
   optional in the snapshot, so an older server hides the card. A malformed

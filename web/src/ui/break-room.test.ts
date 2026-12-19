@@ -64,10 +64,27 @@ async function flush(): Promise<void> {
   await new Promise((resolve) => setTimeout(resolve, 0));
 }
 
+/** Stand-ins for the page's `online` and `visibilitychange` events. */
+function pageEvents(visibility: DocumentVisibilityState = 'visible') {
+  const windowTarget = new EventTarget();
+  const documentTarget = Object.assign(new EventTarget(), { visibilityState: visibility });
+  return {
+    window: windowTarget,
+    document: documentTarget,
+    online: () => windowTarget.dispatchEvent(new Event('online')),
+    show: () => {
+      documentTarget.visibilityState = 'visible';
+      documentTarget.dispatchEvent(new Event('visibilitychange'));
+    },
+  };
+}
+
 function mountPanel(overrides: {
   fetchImpl?: BreakRoomFetch;
   reducedMotion?: () => boolean;
   storage?: StorageLike | null;
+  events?: ReturnType<typeof pageEvents>;
+  now?: () => number;
 } = {}): { mount: HTMLElement; panel: BreakRoomPanel } {
   const mount = el('section', 'break-room');
   document.body.replaceChildren(mount);
@@ -77,6 +94,8 @@ function mountPanel(overrides: {
       fetchImpl: overrides.fetchImpl,
       reducedMotion: overrides.reducedMotion,
       storage: overrides.storage,
+      events: overrides.events ?? pageEvents(),
+      ...(overrides.now === undefined ? {} : { now: overrides.now }),
     }),
   };
 }
@@ -224,6 +243,122 @@ describe('Break Room panel', () => {
     expect(body.hidden).toBe(false);
     expect(toggle.getAttribute('aria-expanded')).toBe('true');
     expect(storage.map.has('gru-break-room-collapsed')).toBe(false);
+    expect(mount.querySelector('video.break-room__gif')).not.toBeNull();
+  });
+
+  it('retries a failed call when the page comes back online, and when it is shown again', async () => {
+    let calls = 0;
+    const fetchImpl = vi.fn(async () => {
+      calls += 1;
+      if (calls === 1) throw new TypeError('Failed to fetch');
+      if (calls === 2) return response({ message: 'busy' }, false, 503);
+      return response(giphyBody());
+    });
+    const events = pageEvents();
+    const { mount, panel } = mountPanel({ fetchImpl, events, reducedMotion: () => false });
+    panel.render(view());
+    await flush();
+    expect(mount.querySelector('.break-room__note')?.textContent).toBe('GIPHY unavailable — lesson only.');
+    events.online();
+    await flush();
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+    expect(mount.querySelector('.break-room__note')?.textContent).toBe('GIPHY unavailable — lesson only.');
+    events.show();
+    await flush();
+    expect(fetchImpl).toHaveBeenCalledTimes(3);
+    expect(mount.querySelector('video.break-room__gif')).not.toBeNull();
+    // A success settles it: later signals make no call.
+    events.online();
+    events.show();
+    await flush();
+    expect(fetchImpl).toHaveBeenCalledTimes(3);
+  });
+
+  it('retries on a later snapshot no sooner than 30 s after the last try, at most 3 calls per card', async () => {
+    let now = 1_000_000;
+    const fetchImpl = vi.fn(async () => response({ message: 'busy' }, false, 429));
+    const events = pageEvents();
+    const { panel } = mountPanel({ fetchImpl, events, now: () => now });
+    panel.render(view());
+    await flush();
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    panel.render(view()); // the next snapshot, too soon
+    await flush();
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    now += 30_000;
+    panel.render(view());
+    await flush();
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+    events.online();
+    await flush();
+    expect(fetchImpl).toHaveBeenCalledTimes(3);
+    now += 60_000;
+    panel.render(view());
+    events.online();
+    events.show();
+    await flush();
+    expect(fetchImpl).toHaveBeenCalledTimes(3);
+    // A new card (the next day) starts its own count.
+    panel.render(view({ date: '2026-12-20' }));
+    await flush();
+    expect(fetchImpl).toHaveBeenCalledTimes(4);
+  });
+
+  it('never retries an answer that will not change: a refused key or no usable GIF', async () => {
+    for (const answer of [() => response({ message: 'Unauthorized' }, false, 403), () => response(giphyBody([]))]) {
+      const fetchImpl = vi.fn(async () => answer());
+      const events = pageEvents();
+      const { panel } = mountPanel({ fetchImpl, events, now: () => 0 });
+      panel.render(view());
+      await flush();
+      events.online();
+      events.show();
+      panel.render(view());
+      await flush();
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it('a retry answered after the card was rebuilt is dropped (generation guard)', async () => {
+    const answers: Array<(value: Response) => void> = [];
+    let calls = 0;
+    const fetchImpl = vi.fn(() => {
+      calls += 1;
+      if (calls === 1) return Promise.reject(new TypeError('Failed to fetch'));
+      return new Promise<Response>((resolve) => { answers.push(resolve); });
+    });
+    const events = pageEvents();
+    const { mount, panel } = mountPanel({ fetchImpl, events, reducedMotion: () => false });
+    panel.render(view());
+    await flush();
+    events.online(); // the retry is in flight…
+    await flush();
+    panel.render(view({ giphyApiKey: null })); // …when the key is removed
+    answers[0]!({ ok: true, status: 200, json: async () => giphyBody() } as Response);
+    await flush();
+    expect(mount.querySelector('.break-room__media')).toBeNull();
+    expect(mount.querySelector('video')).toBeNull();
+  });
+
+  it('does not retry while collapsed, and retries when expanded again', async () => {
+    let calls = 0;
+    const fetchImpl = vi.fn(async () => {
+      calls += 1;
+      if (calls === 1) throw new TypeError('Failed to fetch');
+      return response(giphyBody());
+    });
+    const events = pageEvents();
+    const { mount, panel } = mountPanel({ fetchImpl, events, reducedMotion: () => false });
+    panel.render(view());
+    await flush();
+    const toggle = mount.querySelector<HTMLButtonElement>('.break-room__toggle')!;
+    toggle.click(); // collapse
+    events.online();
+    await flush();
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    toggle.click(); // expand
+    await flush();
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
     expect(mount.querySelector('video.break-room__gif')).not.toBeNull();
   });
 });
