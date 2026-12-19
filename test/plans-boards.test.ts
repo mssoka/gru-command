@@ -383,6 +383,8 @@ describe('board holds and one approval codes (#745)', () => {
       surface: 'plan-room', revision: otherView.revision, sha256: otherView.sha256, selected: ['renamed-list'], blueprintFile: false,
     });
     expect(ordinary).toMatchObject({ status: 409, body: { error: 'plan_board_releases', detail: expect.stringContaining('"shared-list"') } });
+    // The words point at what the board offers (#745 review): Ask for another take.
+    expect(ordinary.body['detail']).toMatch(/: ask for another take on the board, so Margo names heists this build plan has$/u);
     expect(h.ledger.getPlanView(other).questions[0]!.status).toBe('open');
     expect(planEvents(h, 'plan.build-approved').filter((event) => event['planId'] === other)).toHaveLength(0);
     const unknown = await h.call('POST', `/api/plans/${other}/build/approve`, {
@@ -390,6 +392,7 @@ describe('board holds and one approval codes (#745)', () => {
       decision: { key: 'board-gone', optionId: 'list', note: null, cardRevision: 1 },
     });
     expect(unknown).toMatchObject({ status: 409, body: { error: 'plan_board_releases' } });
+    expect(unknown.body['detail']).toMatch(/: ask for another take on the board, so Margo names heists this build plan has$/u);
     expect(h.ledger.getPlanView(other).questions[0]!.status).toBe('open');
     expect(planEvents(h, 'plan.build-approved').filter((event) => event['planId'] === other)).toHaveLength(0);
     // Two approvals racing: the second is overtaken, nothing of it lands.

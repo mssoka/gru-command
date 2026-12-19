@@ -412,7 +412,11 @@ BUILD shows the plans in two places ([BOARD.md](./BOARD.md)):
   and **Open in the Plan room**. Expanding the row reads the plan view and
   the build view on demand (never in the snapshot) and mounts the same
   native board the Plan room uses; nothing of the board's pictures is
-  fetched until the board is shown or its viewer opened.
+  fetched until the board is shown or its viewer opened. While Margo
+  works, an open row reads both views again after 2 s, then 3 s and 4 s,
+  then every 5 s for about five minutes, and stops once she is idle; her
+  reply changes the row's summary on the next snapshot push, which reads
+  the board at once.
 - **FOR YOU** also says `The build plan for Pantry Pal is ready` once the
   Blueprint is agreed, no card waits and its build plan has heists none of
   which has started (the plan list's `build` summary): "Nothing is built
@@ -509,8 +513,16 @@ check: GC takes her writes only during the turn of the plan they name.
   quiet window keeps the claim for the boot. Answers from before wake
   claims existed wake nobody on boot. An owner answer resets
   the follow-up limit, as a message does. A keep or star, a conflict card
-  answered "Leave the plan as it is", and anything on an archived plan
-  start no turn.
+  answered "Leave the plan as it is", a decision board's choice recorded by
+  its approval, and anything on an archived plan start no turn. The board
+  approval (always under an agreed Blueprint) records the choice and hands
+  the heists over itself, so its answer writes no wake claim (owner ruling
+  2026-12-19) and owes her no turn: it is not counted in what she still
+  owes (`plannerOwedAnswers`), so the Plan page offers no Retry for it and
+  a boot starts no turn for it. Margo reads the choice at her next turn.
+  What asks for a change still wakes her: **Ask for another take** and
+  chat are messages, and a board answered on its own outside the approval
+  keeps its claim.
 - **Her reply is what she says after her last tool call.** What she says
   while she works is shown live and not kept. A reply to a turn that answered
   only one card's question carries that card's key.
@@ -1516,7 +1528,13 @@ by its magic number (PNG, JPEG, GIF, WebP, WebM, MP4) and, for a still, by
 its structure; at most 10 MB. Filmed pictures (#722) use the same store
 and limits, with their `filmed` metadata and GC's label in place of
 Margo's words. A plan holds 60 versions and 200 MB, and one turn adds at
-most 8 (`pictures_full`). An archived plan keeps its pictures,
+most 8 (`pictures_full`). A decision board's spent pictures leave that
+budget (#745 review): a version only a decided, withdrawn or reworded
+board showed, or one a heist posted whose job has ended, stops counting
+unless the current Blueprint, a card that is not a board, or an open
+board's current wording names it. Spent versions stay stored and served
+(history and the read-only board show them); nothing is deleted. An
+archived plan keeps its pictures,
 readable as before, and takes no new ones (`plan_archived`). The disk view
 counts them, with the owner's uploads below, as "plan pictures and uploads" ([WORKTREES.md](./WORKTREES.md)).
 
@@ -2134,7 +2152,7 @@ its own job and plan:
 
 | Route | What it does |
 | --- | --- |
-| `POST /api/jobs/<job>/plan-pictures/<key>` | The same Pictures body as Margo's route (SVG drawing with `image/svg+xml`, or `application/json` `{title, description, content_base64}`): magic/SVG checks, 10 MB per file, safe GC-named files under the plan's folder, served by `GET /api/plans/<id>/pictures/<key>/<n>`. A job adds at most 12 versions and 80 MB; the plan keeps its 60 versions / 200 MB cap (`pictures_full`). The same job, key and content again returns the same version (`200`, `again: true`) without writing; new versions answer `201`. |
+| `POST /api/jobs/<job>/plan-pictures/<key>` | The same Pictures body as Margo's route (SVG drawing with `image/svg+xml`, or `application/json` `{title, description, content_base64}`): magic/SVG checks, 10 MB per file, safe GC-named files under the plan's folder, served by `GET /api/plans/<id>/pictures/<key>/<n>`. A job adds at most 12 versions and 80 MB (every version it posted counts); the plan keeps its 60 versions / 200 MB cap (`pictures_full`), where a closed board's spent pictures no longer count (see "Pictures"). The same job, key and content again returns the same version (`200`, `again: true`) without writing; new versions answer `201`. |
 | `POST /api/jobs/<job>/plan-board` | `{key, question, context, tag?, recommendation, recommendedOption, options, releases?}`: builds and pins the board card, validates `releases` against the current build plan, and asks or rewords it in the plan's deck. Omitting `releases` names the heists whose `after` includes the publishing heist (an identical retry stays the same board even if the Blueprint later adds another dependent); otherwise the list must be heists of the current build plan (`plan_board_releases`). A job may publish a new key or reword only a board its own job published: a non-board card (Margo's question, a conflict card, a keep/open card), another publisher's board, or an assumption's key is refused by name (`plan_board_owned` / `plan_board_invalid`). Identical content again is `200 {question, again: true}`; a reword while open counts `cardRevision` on (`201`); an answered key is refused `question_answered`. The published event's `by` is `{kind: "heist", jobId, heist}` for a job route (instance token included); Margo's ask writes `{kind: "planner"}`. |
 | `GET /api/plans/<id>/boards/<key>/history` | Read only when the owner opens history: the newest 20 entries from `plan.board.published`, `plan.question.answered` and `plan.build-approved.boardDecision` (`published`, `answered`, `approved`), text and picture refs only. The query filters by plan and card key in SQL with `LIMIT 20` (never a plan-wide scan), and the page validates the answer shape. |
 
@@ -2144,7 +2162,12 @@ job (`plan_board_ended`, 409), a job that is not a plan heist
 job_token_scope_refused`), a stale/invalid token (`401 job_token_invalid`)
 and an archived plan (`plan_archived`). The job-token route gate allows
 exactly these two paths besides the existing allowlist, and their refusal
-text names both.
+text names both. The job token is mistake-proofing, not a boundary
+(ruling #678, [REVIEW-INPUTS.md](./REVIEW-INPUTS.md) "Stated limit"): it
+keeps a heist on its own job and plan, and does not guard against a hostile
+worker running as the owner's OS user. A stale-release refusal
+(`plan_board_releases`) tells the owner to ask for another take on the
+board, so Margo names heists the build plan has.
 
 **Holds.** While a board card is open or parked it holds **only** the build
 heists its `board.releases` names (`BuildHold` gains `board: true`,
@@ -2159,10 +2182,31 @@ approval (with or without `decision`) refuses an open or parked board whose
 `releases` name a heist the build plan no longer has (`plan_board_releases`),
 naming the board and the missing keys.
 
+**Released heists already handed over wait in the pipeline.** A board can
+be asked after its heists were handed over: a designer heist publishes its
+board while the heists that wait on it sit queued, or Margo asks a board
+about work already approved. When the board is asked or reworded (Margo's
+ask or the job route), GC holds the newest not-started (`waiting`/`ready`)
+pipeline entry of every heist it releases, with an owner hold that names
+the board: "Held by you: the board “<question>” decides it: approve your
+choice to start it". So none of them starts before the choice, even once
+the designer heist merges. The `pipeline.held` event carries `board:
+{planId, key}`, and only that board's own holds are ever placed, reworded
+or cleared: an entry already held for another reason is left as it is. A
+reworded board's holds follow its new `releases`; withdrawing the board, or
+archiving the plan, clears them (`pipeline.hold-cleared`), and the heists
+go as they are. The board's approval replaces the held entries (they are
+cancelled and handed over again carrying the choice). A board answered
+separately keeps its holds: those entries lack the choice, so the heists
+show as changed on the waves until an approval hands them over again.
+
 **One approval records the choice and releases the heists.** The Plan room's
 board and the inline board in FOR YOU share `web/src/ui/plan-board.ts`:
 
-- Desktop compares the 2 to 4 options side by side in a radio group with a
+- Desktop compares the 2 to 4 options side by side, each at least 220 px
+  wide (a narrower place wraps the rest onto the next row): the deck widens
+  its card to 1040 px for a board, so four options and their pictures fit
+  one row at 1440 px. They sit in a radio group with a
   roving tab stop that follows the shown option, arrow/Home/End/Space/Enter
   keys and a visible focus; the recommendation callout and the recommended
   option come first. A phone stacks the options and adds previous/next flip
@@ -2175,7 +2219,10 @@ board and the inline board in FOR YOU share `web/src/ui/plan-board.ts`:
 - Below the options the board names what the approval will release
   (`Releases for the build: Shared list and Barcode scanning. Build in
   pantry-pal.`), or says it records the choice only when `releases` is empty
-  or already handed over (the Approve button then reads **Approve choice**).
+  or already handed over and started (the Approve button then reads
+  **Approve choice**). A released heist handed over before the choice that
+  has not started goes again carrying it, and the board says so (`Shared
+  list goes again, carrying your choice`).
   A plan with no repository cannot name one on the board: the board says to
   name it on the build plan's waves view first. An answered board, an older
   Blueprint revision or an archived plan shows the board read-only (chosen
@@ -2186,14 +2233,34 @@ board and the inline board in FOR YOU share `web/src/ui/plan-board.ts`:
   board pictures use place `board:<card key>:<option id>`, so reactions and
   pinned notes work there (card/option places keep their existing no-reaction
   rule). The pictures are fetched on demand from the authenticated Pictures
-  route into blob URLs, never embedded in the card, events or snapshot.
+  route into blob URLs, never embedded in the card, events or snapshot. A
+  board's pictures are fetched only once they are on screen or near it
+  (#745 review): a phone shows one option at a time, so the others' files
+  wait until the owner flips to them, and the large view loads what it
+  shows at once. GC keeps no smaller copy of a still (it reads no image
+  formats and takes no image library), so a tile fetches the file itself;
+  drawings are small SVG.
 - **Ask for another take** sends an owner message about the card
   (`POST /api/plans/:id/messages` with `questionKey`) and does not answer it.
+  It reaches Margo, never the heist: GC has no path that passes words to a
+  running minion (a job amendment changes its contract under owner approval
+  and is read when the job checks it, not a message). So for a board a
+  heist published, the plan view's card carries `publishedBy: {heist,
+  jobId, running}`, and Margo's turn names that heist on the owner's words,
+  says whether it still runs, and that she cannot make its stills again:
+  she rewords the board with her own drawings or tells the owner the heist
+  made those options.
   A note typed on the board is local until approval.
 - **Approve choice and build** posts `POST /api/plans/:id/build/approve` with
   the usual `{surface, revision, sha256, selected, blueprintFile, ...}` plus
   `decision: {key, optionId, note?, cardRevision}`. `selected` carries every
-  released heist that has a tick (and only the board's released ticks);
+  released heist that has a tick (and only the board's released ticks). The
+  page reads the build as it stands before the choice, so the approval
+  ticks the rest itself: every released heist the choice changes that was
+  handed over and has not started, with what has to go with it (a heist
+  whose queued work waits on it moves onto its new entry). A released heist
+  that already started keeps its work; a change to it is a follow-up the
+  owner ticks on the waves;
   `blueprintFile` follows the waves default (include the copy when it is not
   current). The button is disabled with the route's words while Margo works,
   the view is stale, the Blueprint is not agreed, a note waits, a released
@@ -2206,8 +2273,13 @@ board and the inline board in FOR YOU share `web/src/ui/plan-board.ts`:
   records commit, the build approval is recorded with
   `boardDecision: {key, optionId, note, says}`, and the notice/FEED words
   post; any refusal rolls all of it back. A stale `cardRevision` answers
-  `409 question_changed`; an unknown release answers `409
-  plan_board_releases`; a missing released tick answers `409 build_selection`
+  `409 question_changed`; a board already decided (on the board or
+  separately) takes no second decision: `409 question_answered` ("The board
+  “<question>” is already decided: <choice>. A different choice needs a new
+  board: ask Margo for one."), and only the approval that decided it, sent
+  again, carries its choice a second time; an unknown release answers `409
+  plan_board_releases`; a missing tick on a released heist that has not
+  started and was never handed over answers `409 build_selection`
   ("tick it too, so the choice and its heists go together"); a stale
   Blueprint sha, a newer approval or a rival concurrent approval change
   nothing (`build_changed`, `build_overtaken`). `approvalIdOf` hashes the
@@ -2218,7 +2290,12 @@ board and the inline board in FOR YOU share `web/src/ui/plan-board.ts`:
   revision's writer, so the chosen option and note reach Blueprint
   Decisions, the repository's `## Decisions` (chosen option; the note stays
   withheld from the repository copy as for any answer, present in the
-  minion's briefing), and every heist briefing. The owner can still answer a
+  minion's briefing), and the briefings of the heists the board releases.
+  The choice binds those heists only: the board's decision part carries its
+  `releases`, and no other heist's slice (or hand-over identity) takes it,
+  so deciding a board never marks unrelated work as changed or offers a
+  follow-up for a heist already running. A step whose `decidedBy` names the
+  board takes it as any decision. The owner can still answer a
   board separately through `POST /api/plans/:id/questions/:key/answer`: the
   hold releases, and a later approval without `decision` still captures the
   answered board card as a decision in its briefings and Blueprint copy.

@@ -7193,6 +7193,44 @@ describe('FOR YOU decision board row (#745)', () => {
     expect(calls.view).toBe(loadsBefore + 1);
   });
 
+  it('reads the plan again while Margo works no more than every 2 s, backing off to 5 s, and stops once she is idle (#745 review)', async () => {
+    vi.useFakeTimers();
+    try {
+      const view = new BoardView(() => {});
+      let turn = 'thinking';
+      const planClient = {
+        view: vi.fn(async () => ({ ...planView, turn: { state: turn, partial: '' } })), build: vi.fn(async () => planBuild), approveBuild: vi.fn(async () => approved),
+        say: vi.fn(async () => ({ message: {}, turn: {} })), picture: vi.fn(async () => new Blob()), addNote: vi.fn(async () => ({})), boardHistory: vi.fn(async () => []),
+      };
+      view.setPlanClient(planClient as never);
+      view.render(snapshot({
+        plans: [{
+          id: 'plan-pantry', name: 'Pantry Pal', blueprintRevision: 1, shape: 'agreed', openQuestions: 1,
+          oldestWaitingAt: '2026-12-15T10:00:00.000Z', updatedAt: 't',
+          boards: [{ key: 'board-layout', question: 'How should the pantry look?', optionCount: 2, recommendedLabel: 'A list', askedAt: '2026-12-15T10:00:00.000Z' }],
+        }],
+      }));
+      document.querySelector<HTMLButtonElement>('#board-owner button.board-owner__plan-open')!.click();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(planClient.view).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1_900);
+      expect(planClient.view).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(100);
+      expect(planClient.view).toHaveBeenCalledTimes(2);
+      // 2 s, 3 s, 4 s, then every 5 s: a minute of her work reads it 14 times, not 120.
+      await vi.advanceTimersByTimeAsync(58_000);
+      expect(planClient.view).toHaveBeenCalledTimes(14);
+      expect(planClient.build).toHaveBeenCalledTimes(14);
+      turn = 'idle';
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(planClient.view).toHaveBeenCalledTimes(15);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(planClient.view).toHaveBeenCalledTimes(15);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('refreshes an inline board after a stale build refusal and retries with the newest build revision and repository', async () => {
     const view = new BoardView(() => {});
     let currentBuild: Record<string, unknown> = planBuild;

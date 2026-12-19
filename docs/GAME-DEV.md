@@ -61,11 +61,17 @@ game checklist, game lenses or extra reads.
    and shows what each option means and gives up. In Plan room or FOR YOU you
    compare options, open pictures large, pin/annotate pictures with notes, or
    **Ask for another take**. The board holds only the heists named in its
-   `releases` list.
+   `releases` list; any of them already handed over and not started waits in
+   the pipeline under a hold naming the board, so none starts before your
+   choice. The job token the heist publishes with keeps it on its own job
+   and plan by mistake-proofing; it is not a boundary against a hostile
+   worker (ruling #678).
 4. **One approval codes.** Pick an option (optionally with a note) and press
    **Approve choice and build**. GC atomically records the choice and hands
-   over the released heists; the choice reaches Blueprint Decisions, the
-   minion briefings and the repository copy's `## Decisions`. A stale card or
+   over the released heists (one handed over before the choice that has not
+   started goes again carrying it; one already started keeps its work); the
+   choice reaches Blueprint Decisions, the released heists' briefings and the
+   repository copy's `## Decisions`, and no other heist counts as changed. A stale card or
    changed plan refuses cleanly; replaying the same request does not hand over
    twice.
 5. **Coding heists build and verify.** `engineer`/`quick` heists run in their
@@ -280,7 +286,10 @@ artifacts, base64 in snapshots or ledger migration.
   `resources/gc-workflows/skills/gc-build/game-dev.md` gives the exact shape
   and limits (at most 12 picture versions / 80 MB per job, plan 60 versions /
   200 MB, 10 MB per file; pictures use the same magic/SVG checks as all plan
-  pictures).
+  pictures). Once a board is decided, withdrawn or reworded, and once the
+  heist that posted them has ended, pictures nothing live names stop counting
+  against the plan's 60 / 200 MB (they stay stored), so designer heists do
+  not use up Margo's room to draw.
 - **Releases:** a board names `releases` — the build heist keys that wait for
   the owner's choice (at most 12; omitted on a heist-published board defaults
   to that heist's direct `after` dependents; `releases: []` releases none).

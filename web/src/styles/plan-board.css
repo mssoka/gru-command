@@ -33,7 +33,9 @@
 .plan-board__options {
   display: grid;
   gap: 12px;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 130px), 1fr));
+  /* Each option at least 220px, so its picture can be compared (#745
+     review); a narrower place wraps the rest onto the next row. */
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
   align-items: start;
   min-width: 0;
 }
@@ -231,4 +233,12 @@
 
 /* The board inside the Plan room's deck card. */
 .plan-deck__board { margin-top: 10px; min-width: 0; }
+/* A board compares up to four options side by side: on a desktop the deck
+   widens for its card (the layer, the card and the stacked edges behind
+   it), so four options get at least 220px each. A phone keeps its stacked,
+   full-width board. */
+.plan-deck-layer__root:has(.plan-deck__card--board) { width: min(100%, 1100px); }
+.plan-deck__card.plan-deck__card--board,
+.plan-deck__stage:has(.plan-deck__card--board)::before,
+.plan-deck__stage:has(.plan-deck__card--board)::after { width: min(100%, 1040px); }
 .plan-deck__board .plan-board { border-width: 2px; box-shadow: none; }

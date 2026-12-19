@@ -659,6 +659,21 @@ describe('the mock planner (#693)', () => {
     expect((await conversation(running)).owedAnswers).toBe(0);
   });
 
+  it('records a board choice its approval makes without waking her or owing her a turn, as GC does (owner ruling 2026-12-19)', async () => {
+    const planId = await agreedPlan();
+    await call('POST', `/__plan-board?plan=${planId}&key=board-layout&releases=shared-list`);
+    const owedBefore = (await call<Conversation>('GET', `/api/plans/${planId}/messages`)).owedAnswers;
+    const build = await call<{ build: { revision: number; sha256: string } }>('GET', `/api/plans/${planId}/build`);
+    await call('POST', `/api/plans/${planId}/build/approve`, {
+      surface: 'plan-room', revision: build.build.revision, sha256: build.build.sha256, selected: ['shared-list'], blueprintFile: true,
+      decision: { key: 'board-layout', optionId: 'grid', note: null, cardRevision: 1 },
+    });
+    const after = await call<Conversation & { readonly turn: { readonly state: string; readonly answersWakeAt?: string } }>('GET', `/api/plans/${planId}/messages`);
+    expect(after.owedAnswers).toBe(owedBefore);
+    expect(after.turn.state).toBe('idle');
+    expect(after.turn.answersWakeAt).toBeUndefined();
+  });
+
   it('answers a message sent while she replies in a turn of its own, as the real planner does', async () => {
     const planId = await startPlan();
     await call('POST', '/__plan-turn-hold');

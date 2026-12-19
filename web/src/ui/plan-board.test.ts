@@ -266,6 +266,20 @@ describe('native decision board (#745)', () => {
     expect(approveBtn().getAttribute('aria-disabled')).toBe('true');
   });
 
+  it('says released heists handed over but not started go again with the choice, and labels the approval as a build (#745 review)', () => {
+    mount({
+      build: build({
+        heists: [
+          { key: 'shared-list', title: 'Shared list', handover: 'handed-over', entry: { id: 'e1', state: 'waiting', job: null }, base: null, changes: [], moves: [] },
+          { key: 'barcode-scanning', title: 'Barcode scanning', handover: 'handed-over', entry: { id: 'e2', state: 'admitted', job: 'working' }, base: null, changes: [], moves: [] },
+        ],
+        holds: [],
+      }),
+    });
+    expect(q('.plan-board__releases').textContent).toBe('Releases for the build: Shared list and Barcode scanning. Shared list goes again, carrying your choice; Barcode scanning has started and keeps its work. Build in pantry.');
+    expect(approveBtn().textContent).toBe('Approve choice and build');
+  });
+
   it('updates in place from a fresh Blueprint and build view, revalidating releases and keeping the owner\'s note and choice', () => {
     const { handle, root } = mount();
     const note = q<HTMLTextAreaElement>('.plan-board__note');

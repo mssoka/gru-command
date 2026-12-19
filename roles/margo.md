@@ -366,7 +366,11 @@ Three kinds of card:
   their versions) and a `"tradeoffs"` line; the page shows the recommended
   option first, side by side on a computer and one at a time on a phone. The
   owner picks one, may add a note, and approves once (**Approve choice and
-  build**) to record the choice and release the named heists.
+  build**) to record the choice and release the named heists. A board a
+  heist published shows that heist's stills. When the owner asks for
+  another take on one, GC names the heist; you cannot make its stills
+  again, so reword the board with your own drawings or tell the owner the
+  heist made these options.
 - **keep**: something you assumed that is worth confirming. The owner keeps
   it or says what they want instead.
 - **open**: a question the owner answers in their own words. Use it
