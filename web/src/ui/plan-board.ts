@@ -2,7 +2,7 @@
  * A native decision board (#745, docs/PLAN-ROOM.md "Decision boards"): the
  * owner compares two to four genuinely different options, recommendation
  * first, with consequence, tradeoffs and stills or clips, picks one with an
- * optional note, then approves once ("Approve choice and build") to record
+ * optional note, then approves once ("Approve and build: <the pick>") to record
  * the choice and release the heists it names.
  *
  * The same component is shown in the Plan room (inside the deck, and at
@@ -12,6 +12,12 @@
  * pins work in the large view, while plain `card:`/`option:` places keep
  * their existing behavior. "Ask for another take" sends a message about the
  * card without answering it.
+ *
+ * Each option shows a radio mark and reads "Chosen" when picked; the
+ * approval button names the pick. On a desktop the options' rows line up
+ * (title, description, tradeoffs, picture, its button), so the pictures sit
+ * on one line. BUILD's inline board can open the same board wide over the
+ * page ("Wider"); Escape or Close brings it back.
  *
  * Accessible by construction: a radio group with arrow keys and a roving
  * tab stop that follows the shown option, a visible focus, the
@@ -28,8 +34,9 @@ import type { PlanBuildApproveInput, PlanBuildApprovedJson, PlanBuildJson } from
 import type { PlanCardJson, PlanCardOptionJson, PlanQuestionJson } from '../lib/plan-deck.js';
 import { approvalEffect, blockedTicks, buildFactsOf, tickKind } from '../../../src/plans/build-rules.js';
 import { DEFAULT_BUILD_HEIST_PROFILE } from '../../../src/plans/profile-names.js';
-import { APPROVE_BOARD_LABEL, boardReleases, boardOptionOrder, boardWait } from '../lib/plan-board.js';
+import { approveBoardLabel, boardReleases, boardOptionOrder, boardWait } from '../lib/plan-board.js';
 import { el } from './dom.js';
+import { openModal, type ModalHandle } from './modal.js';
 import type { PictureTile } from './plan-pictures.js';
 import '../styles/plan-board.css';
 
@@ -72,6 +79,9 @@ export interface PlanBoardOptions {
    * snapshot re-render restores focus to the control the owner was on). */
   readonly focusPrefix?: string;
   readonly pictures: PlanBoardPictures;
+  /** Offer "Wider": the same board, wide over the page (BUILD's inline
+   * board; the Plan room's deck is wide already). */
+  readonly wider?: boolean;
   /** In a game plan, the task profile the owner picked on the waves for a
    * heist, if any (the Plan room's waves; FOR YOU has none). */
   readonly profileFor?: (key: string) => string | undefined;
@@ -164,11 +174,26 @@ export function mountPlanBoard(root: HTMLElement, options: PlanBoardOptions): Pl
   let historyError: string | null = null;
   let historyLoading = false;
   let rootNode: HTMLElement | null = null;
+  let wide: ModalHandle | null = null;
+
+  const focus = (node: HTMLElement, part: string): void => {
+    if (current.focusPrefix !== undefined) node.dataset.ownerFocusKey = `${current.focusPrefix}:${part}`;
+  };
 
   const section = el('section', 'plan-board');
   section.dataset['boardKey'] = question.key;
   if (current.embedded === true) section.setAttribute('aria-label', card.question);
   else section.setAttribute('aria-labelledby', `${idBase}-title`);
+
+  const wider = current.wider === true ? button('plan-board__wider', 'Wider') : null;
+  if (wider !== null) {
+    const tools = el('div', 'plan-board__tools');
+    wider.title = 'Opens this board wide over the page';
+    focus(wider, 'wider');
+    wider.addEventListener('click', () => { openWide(); });
+    tools.append(wider);
+    section.append(tools);
+  }
 
   if (current.embedded !== true) {
     const title = el('h3', 'plan-board__question', card.question);
@@ -195,10 +220,7 @@ export function mountPlanBoard(root: HTMLElement, options: PlanBoardOptions): Pl
   grid.dataset['count'] = String(optionsView.length);
   const radios = new Map<string, HTMLElement>();
   const cards = new Map<string, HTMLElement>();
-
-  const focus = (node: HTMLElement, part: string): void => {
-    if (current.focusPrefix !== undefined) node.dataset.ownerFocusKey = `${current.focusPrefix}:${part}`;
-  };
+  const states = new Map<string, HTMLElement>();
 
   const approvalDecision = (): PlanBoardApprovalDecision | null => {
     const approvals = current.build?.approvals ?? [];
@@ -222,6 +244,7 @@ export function mountPlanBoard(root: HTMLElement, options: PlanBoardOptions): Pl
       else node.removeAttribute('aria-disabled');
     }
     for (const [id, node] of cards) node.dataset['active'] = String(optionsView[active]?.option.id === id);
+    for (const [id, node] of states) node.textContent = id === selected ? 'Chosen' : 'Choose this';
     const now = optionsView[active];
     if (now !== undefined) flipStatus.textContent = `Option ${active + 1} of ${optionsView.length}: ${now.option.label}${now.option.id === selected ? ' · selected' : ''}`;
   };
@@ -235,7 +258,8 @@ export function mountPlanBoard(root: HTMLElement, options: PlanBoardOptions): Pl
     selected = id;
     const index = optionsView.findIndex((entry) => entry.option.id === id);
     if (index >= 0) active = index;
-    syncSelection();
+    // paint, not only the radios: the approval button names the pick.
+    paint();
     notifyDraft();
     if (focusRadio) radios.get(id)?.focus({ preventScroll: true });
   };
@@ -249,11 +273,21 @@ export function mountPlanBoard(root: HTMLElement, options: PlanBoardOptions): Pl
     radio.setAttribute('aria-checked', 'false');
     radio.dataset['option'] = option.id;
     focus(radio, `option:${option.id}`);
+    // The radio mark and its words are for the eye: the radio role already
+    // says which option is checked.
+    const markRow = el('span', 'plan-board__mark-row');
+    const choice = el('span', 'plan-board__choice');
+    choice.setAttribute('aria-hidden', 'true');
+    const state = el('span', 'plan-board__state', 'Choose this');
+    choice.append(el('span', 'plan-board__mark'), state);
+    states.set(option.id, state);
+    markRow.append(choice);
     if (pick) {
       radio.dataset['recommended'] = 'true';
       const chip = el('span', 'pp-chip plan-board__chip', 'Recommended');
-      radio.append(chip);
+      markRow.append(chip);
     }
+    radio.append(markRow);
     radio.append(el('span', 'plan-board__label', option.label));
     radio.append(el('span', 'plan-board__consequence', option.consequence));
     if (option.tradeoffs !== undefined) {
@@ -265,6 +299,7 @@ export function mountPlanBoard(root: HTMLElement, options: PlanBoardOptions): Pl
     if (picture !== null) {
       radio.append(picture.picture);
       radio.setAttribute('aria-describedby', picture.describedBy);
+      picture.larger.classList.add('plan-board__larger');
     }
     radio.addEventListener('click', () => {
       const index = optionsView.findIndex((candidate) => candidate.option.id === option.id);
@@ -367,21 +402,22 @@ export function mountPlanBoard(root: HTMLElement, options: PlanBoardOptions): Pl
   section.append(askRow);
 
   const approveRow = el('div', 'plan-board__approve-row');
-  const approve = button('plan-board__approve', APPROVE_BOARD_LABEL);
+  const approve = button('plan-board__approve', 'Approve');
   focus(approve, 'approve');
   const waitLine = el('p', 'plan-board__wait');
   waitLine.id = `${idBase}-wait`;
   approve.setAttribute('aria-describedby', waitLine.id);
   approve.addEventListener('click', () => { void approveChoice(); });
   approveRow.append(approve, waitLine);
-  section.append(approveRow);
-
   const statusLine = el('p', 'plan-board__status');
   statusLine.setAttribute('role', 'status');
-  section.append(statusLine);
   const errorLine = el('p', 'plan-board__error');
   errorLine.setAttribute('role', 'alert');
-  section.append(errorLine);
+  // Approve, its wait line, what happened and a refusal stay together: in
+  // the wide view they hold the dialog's foot while the options scroll.
+  const foot = el('div', 'plan-board__foot');
+  foot.append(approveRow, statusLine, errorLine);
+  section.append(foot);
 
   // Bounded history, read only when the owner opens it.
   let historyWrap: HTMLElement | null = null;
@@ -544,7 +580,8 @@ export function mountPlanBoard(root: HTMLElement, options: PlanBoardOptions): Pl
     const locked = isLocked();
     const state = compute();
     const effectiveWait = completed !== null ? null : state.wait;
-    approve.textContent = completed !== null ? 'Choice approved' : approving ? 'Approving…' : state.ticks.length === 0 && state.again.length === 0 ? 'Approve choice' : APPROVE_BOARD_LABEL;
+    const pickLabel = optionsView.find((entry) => entry.option.id === selected)?.option.label ?? selected;
+    approve.textContent = completed !== null ? 'Choice approved' : approving ? 'Approving…' : approveBoardLabel(pickLabel, state.ticks.length > 0 || state.again.length > 0);
     if (approving || locked || effectiveWait !== null) approve.setAttribute('aria-disabled', 'true');
     else approve.removeAttribute('aria-disabled');
     waitLine.textContent = effectiveWait ?? '';
@@ -597,6 +634,30 @@ export function mountPlanBoard(root: HTMLElement, options: PlanBoardOptions): Pl
       approving = false;
       if (rootNode !== null && rootNode.isConnected) paint();
     }
+  }
+
+  /** The same board, wide over the page: lent to a dialog, its pick, note
+   * and focus kept; Escape or Close returns it to its place and focus to
+   * Wider. */
+  function openWide(): void {
+    if (wide !== null || wider === null) return;
+    section.classList.add('plan-board--wide');
+    wider.hidden = true;
+    wide = openModal({
+      title: `Choose an option on ${current.planName}`,
+      content: section,
+      cardClass: 'plan-board-wide__card',
+      initialFocus: radios.get(optionsView[active]?.option.id ?? selected) ?? approve,
+      // The pick takes focus where it stands: the dialog opens at its top,
+      // the question in view.
+      focusWithoutScroll: true,
+      onClose: () => {
+        wide = null;
+        section.classList.remove('plan-board--wide');
+        wider.hidden = false;
+        if (rootNode !== null && wider.isConnected) wider.focus();
+      },
+    });
   }
 
   async function askAgain(): Promise<void> {
@@ -679,6 +740,7 @@ export function mountPlanBoard(root: HTMLElement, options: PlanBoardOptions): Pl
     },
     destroy(): void {
       rootNode = null;
+      wide?.close();
       root.replaceChildren();
     },
   };
