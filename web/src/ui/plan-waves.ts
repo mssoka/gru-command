@@ -633,11 +633,11 @@ class WavesView implements BlueprintPartHandle {
     if (this.live()) head.append(this.noteButton(null, `Add a note on ${WAVES_TITLE}`));
     if (this.layer === null) {
       const large = button('plan-flow__btn plan-waves__large', '', 'large');
-      large.append(el('span', 'plan-waves__glyph', '⤢'), ' See it large');
+      large.append(el('span', 'plan-waves__glyph', '⤢'), ' Expand');
       large.addEventListener('click', () => this.openLarge());
       head.append(large);
     } else {
-      const close = button('plan-flow__btn plan-flow__btn--2', 'Close the large view', 'large-close');
+      const close = button('plan-flow__btn plan-flow__btn--2', 'Close the expanded view', 'large-close');
       close.addEventListener('click', () => this.closeLarge(true));
       head.append(close);
     }

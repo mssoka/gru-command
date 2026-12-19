@@ -269,7 +269,7 @@ test('in the large view, what is under the pointer stays when the Approve box co
   await page.locator('#plan-build .plan-waves__go').click();
   await expect(page.locator('#plan-build .plan-waves__approved')).toBeVisible();
   await expect(page.locator('#plan-build .plan-waves__approve')).toHaveCount(0);
-  await page.locator('#plan-build').getByRole('button', { name: 'See it large' }).click();
+  await page.locator('#plan-build').getByRole('button', { name: 'Expand' }).click();
   const layer = page.locator('dialog.plan-waves-layer');
   await expect(layer).toBeVisible();
   const target = layer.locator('.plan-waves__card[data-key="live-updates"]');

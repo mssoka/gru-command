@@ -50,7 +50,10 @@ there, with or without a managed repository):
 - **Margo's conversation**: the messages, a composer, her words live while
   she thinks (read from the stream), and **Ask her again** when messages
   are owed and no turn is running. A line says the conversation is about
-  this plan only; factory alerts and the Gru chat stay in BUILD.
+  this plan only; factory alerts and the Gru chat stay in BUILD. At 1100px
+  and wider the pane is pinned under the top bar while the Blueprint
+  scrolls: the log is its own scroll box and the composer stays at its
+  foot. Below that the page is one column, the conversation first.
 - **The Blueprint**: the current revision, as a formatted page. The pane
   holds two mounts (`web/src/ui/plan-blueprint.ts`): **How it works**
   (`#plan-flow`, the flow diagram, below; hidden while the revision has no
@@ -158,7 +161,7 @@ open, and to change a step.
 
 - **Two places, one diagram.** In the Blueprint column it is a picture of
   the whole road, fitted to the column's width (as small as it takes),
-  with **⤢ See it large** on the heading's line, on the right (on a phone
+  with **⤢ Expand** on the heading's line, on the right (on a phone
   under the picture, full width; never on the drawing): a tap anywhere on
   the picture, or the button (its one keyboard stop), opens the large
   view. The steps there are not separate
@@ -175,7 +178,7 @@ open, and to change a step.
   page's. On a phone the large view fills the screen, the road swipes
   sideways and the panel rises from the bottom. Reads of the plan reach
   the diagram in either place, and nothing is rebuilt when it moves. After
-  the deck, closing the large view brings See it large into view with the
+  the deck, closing the large view brings Expand into view with the
   focus on it.
 - **The roads.** No road runs through a step that is not its own end or
   over its own step's caption or dashed tag; two roads never read as one:
@@ -283,7 +286,7 @@ open, and to change a step.
 - **For a screen reader** the drawing is hidden and a description stands
   for it: the lanes by name, where it starts and ends, each decision's
   ways, counted from the flow, and how many steps wait on the owner. In
-  the Blueprint it ends with "See it large to play it through and open
+  the Blueprint it ends with "Expand to play it through and open
   each step"; in the large view the steps follow as buttons, and Escape
   closes a panel before it closes the view.
 
@@ -815,7 +818,7 @@ a card per heist with its title, what it builds in the requirements' words
 (their ids small) and why it waits ("After Shared list is merged, because
 …"). Lines join a heist only to what it waits for; they run in lanes under
 the columns and never cross a card. Nothing lights up under the pointer.
-**See it large** opens the waves over the window, so thirty heists still
+**Expand** opens the waves over the window, so thirty heists still
 read; on a phone the waves are one column, read top to bottom, without
 lines.
 

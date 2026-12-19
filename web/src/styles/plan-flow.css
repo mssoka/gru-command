@@ -9,7 +9,7 @@
    step Play lights), and the text box its one yellow ring.
 
    Two places, one diagram: in the Blueprint's column the whole road as a
-   picture with "⤢ See it large"; the large view (.plan-flow-layer) holds
+   picture with "⤢ Expand"; the large view (.plan-flow-layer) holds
    the same elements over the whole window, with Play, the switch and the
    step's panel. */
 
@@ -93,7 +93,7 @@ body.plan-flow-open { overflow: hidden; }
 .plan-flow__glyph { display: inline-block; }
 
 /* ── In the Blueprint: the whole road as a picture; a tap opens it large.
-   "See it large" sits on the heading's line, on the right; on a phone,
+   "Expand" sits on the heading's line, on the right; on a phone,
    under the picture, full width. Never on the drawing. ── */
 .plan-flow:not(.is-large) { grid-template-columns: minmax(0, 1fr) auto; align-items: start; }
 .plan-flow:not(.is-large) > * { grid-column: 1 / -1; }

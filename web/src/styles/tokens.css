@@ -59,7 +59,8 @@
   --on-state: #22304a;
 
   /* Shape language: chunky ink outlines + toy-box shadows */
-  --outline: 3px solid var(--line);
+  --outline-width: 3px;
+  --outline: var(--outline-width) solid var(--line);
   --outline-thin: 2.5px solid var(--line);
   --radius-lg: 20px;
   --radius-md: 16px;
