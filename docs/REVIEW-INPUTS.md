@@ -732,6 +732,9 @@ same bearer), records the same record with `decision: "done"` and renders as
 checklist, and both apply only to the head they were recorded for: a record
 on the planned list (null head) never covers a reviewed commit, and when a
 later review freezes a new head the owner checks wait for the owner again.
+A required owner check neither ticked nor waived holds GC's automatic merge
+(GAME-DEV.md, "Owner checks hold GC's automatic merge"); it never blocks
+`READY TO MERGE`.
 
 The non-blind lead and specialists receive the frozen checklist block; the
 blind child receives neither it nor the checklist. At terminal submission a

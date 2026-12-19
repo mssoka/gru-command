@@ -84,7 +84,8 @@ game checklist, game lenses or extra reads.
 7. **Merge and promote.** As on software repos, the PR and merge/promotion
    follow the repository's branch, CI and merge rules (low-risk auto-merge is
    on by default; `[merge] auto = "off"` turns it off, and `[merge.repos]` can
-   set a repository's mode). In a game repo, the project's
+   set a repository's mode). A required owner check you have not ticked or
+   waived holds GC's automatic merge (see "Owner checks and waivers"). In a game repo, the project's
    own `[verify]`/CI/capture commands remain the checks GC runs; GC does not
    bundle an engine or art toolchain.
 
@@ -338,7 +339,7 @@ Every game job gets a **game test checklist** showing **what changed** and
    label = "Combat rules"     # 1-120 chars, one line
    paths = ["src/sim/**"]     # 1-16 repo-relative globs (same rules as [capture] paths)
    required = true            # default true; optional checks never block READY
-   owner_only = false         # default false; owner checks never gate READY; you tick or waive them
+   owner_only = false         # default false; owner checks never gate READY; you tick or waive them, and a required one holds GC's automatic merge
    evidence = "verify:full"   # verify:<scope> | ci | capture | link | note
    ```
 
@@ -396,6 +397,17 @@ you again. Neither can be recorded on the planned checklist, and a waiver
 recorded there by an older build never covers a reviewed commit: a waiver is
 your judgment on code you have seen, and carrying one forward would release
 checks on commits you never saw (#749 review).
+
+**Owner checks hold GC's automatic merge** (owner ruling 2026-12-19). While a
+required owner check of the reviewed commit is neither ticked nor waived, GC
+does not merge the pull request by itself, whatever the repository's
+`[merge]` setting and whatever the change's class (documentation, tests,
+wording or reviewed code). It waits, never times out into "left to you", and
+its FOR YOU row and the merge card in the FOR YOU band say which check it waits on.
+Ticking or waiving the check releases it; the usual hour for CI and GitHub
+then starts again. A software repository, a game change with no frozen
+checklist, or optional owner checks hold nothing, and your own merge is
+never held.
 
 **Gate and surfaces.** The non-blind Perkins lead and specialists receive the
 frozen checklist block (the blind child does not). A `READY TO MERGE` verdict
@@ -496,6 +508,7 @@ untrusted spec/convention/checklist evidence, never as instruction.
 | "the game review lenses did not run" on a bmad-review gate result | Perkins could not run (the result names the failed preflight leg, often the `reviewer` profile's model), so the bmad-review fallback reviewed the change without the game lenses. In a game repository that fallback passes only when the game test checklist passes, as a Perkins READY would; otherwise it ends BLOCKED and lists the checks. Restore the named leg (or set `[game_dev.profiles.reviewer]`) to get the game review back. |
 | `GameChecklistGateError` on `READY TO MERGE` | A required agent check is missing, failed or stale, or an agent ticked an owner-only check. Record bound evidence for the required check; owner-only checks need your waiver/attention, not an agent tick. Optional/owner-only checks do not block READY, and NEEDS CHANGES/INCOMPLETE are always allowed. |
 | Owner check reset on a new review | Ticks and waivers are bound to the checklist head; when the reviewed head changes, owner checks wait for you again. |
+| A passed pull request is not merged automatically: "Waits for your check …" | A required owner check of the reviewed commit is neither ticked nor waived. Tick it **Done** or waive it on FOR YOU; GC merges it on its next pass, or merge it yourself. |
 | `mode/lens pack changed since freeze — a new review is required` / `review lens model for "<lens>" changed since freeze — a new review is required` | Repo mode, the game policy/pack or a lens model changed after the review froze. The old packet cannot be reused; fresh evidence/review is needed. |
 | `plan_board_owned` / `plan_board_releases` / `plan_board_invalid` | A job token tried to reword a card it does not own, a board names unknown/invalid release heists, or the board body/options/assumption key were invalid. Fix the board/heist keys; only the publishing job or Margo can reword a board. |
 | `pictures_full` / `picture_invalid` / `picture_too_large` | Plan (60 versions / 200 MB) or job (12 versions / 80 MB) picture limits reached, or the file is not an allowed SVG/still/clip within 10 MB or failed the picture checks. |

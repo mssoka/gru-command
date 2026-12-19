@@ -22,6 +22,7 @@ import {
   AUTO_MERGE_WAIT_LIMIT_MS,
   AutoMerger,
   autoMergeCardId,
+  autoMergeNote,
   changesRequested,
   headCiStatus,
   type AutoMergeLedger,
@@ -52,6 +53,9 @@ import {
 } from '../src/dispatch/github-poll.js';
 import type { LowRiskInput, LowRiskJudgement, WordingChange } from '../src/dispatch/low-risk.js';
 import { LANE_BASE_BRANCH_EVENT } from '../src/dispatch/worktree-port.js';
+import { AUTO_MERGE_HELD_EVENT } from '../src/dispatch/reviewed-merge.js';
+import { recordChecklistOwnerDone, recordChecklistWaiver } from '../src/game/checklist-actions.js';
+import { JOB_TEST_CHECKLIST_EVENT, type TestChecklistPayload } from '../src/game/checklist.js';
 import { EventBus } from '../src/events/bus.js';
 import { LedgerApi, type NotificationRecord } from '../src/ledger/api.js';
 import { LedgerDb } from '../src/ledger/db.js';
@@ -208,6 +212,7 @@ interface RigOptions {
   readonly judgement: LowRiskJudgement;
   readonly ledger: AutoMergeLedger;
   readonly laneRemote: LaneRemoteResolver;
+  readonly isGameRepo: (repoName: string) => boolean;
 }
 
 /** The origin of each lane checkout, as `git remote` reads it. */
@@ -237,6 +242,7 @@ function rig(onNeedsOwner?: (notification: NotificationRecord) => void): Rig {
           return overrides.judgement ?? { ...LOW_RISK, head: input.head };
         },
         ...(overrides.now !== undefined ? { now: overrides.now } : {}),
+        ...(overrides.isGameRepo !== undefined ? { isGameRepo: overrides.isGameRepo } : {}),
       });
     },
   };
@@ -1320,5 +1326,99 @@ describe("Gru's view", () => {
     expect(text).toContain('job job-1: GC merged the low-risk pull request by itself');
     expect(text).toContain('job job-2: not merged automatically — no check ran and passed on this commit; the owner merges it');
     expect(text).toContain("job job-3: GitHub was too busy to take GC's merge request; GC asks again on a later pass");
+  });
+});
+
+/** A game test checklist frozen at `head` with one owner check (#749 review). */
+function freezeChecklist(ledger: LedgerApi, jobId: string, head: string, owner: { readonly required: boolean } = { required: true }): void {
+  const payload: TestChecklistPayload = {
+    version: 1, source: 'review', headSha: head,
+    plannedChanged: { title: 'Combat', goal: null, planName: null, verify: [], requirementIds: [] },
+    areas: [{ id: 'sim-logic', label: 'Simulation and logic', count: 1, paths: ['src/sim/tick.ts'] }],
+    items: [{ id: 'gc-playtest-feel', label: 'Play it and check that it feels right', required: owner.required, ownerOnly: true, evidence: 'note' }],
+  };
+  ledger.appendCustomEvent({ kind: JOB_TEST_CHECKLIST_EVENT, jobId, payload });
+}
+
+const GAME = { isGameRepo: (name: string) => name === 'app' };
+const HELD_NOTE = 'Waits for your check "Play it and check that it feels right": tick it Done or waive it with a reason on its game test ' +
+  'checklist, and GC merges it by itself. You can also merge it yourself.';
+
+describe('a required owner check on a game change holds the automatic merge (#749 review, owner ruling 2026-12-19)', () => {
+  it('pending holds: never merged, never left to the owner however long it waits, and FOR YOU says which check', async () => {
+    const r = rig();
+    const lane = seedReady(r.ledger, { jobId: 'job-1', number: 7 });
+    freezeChecklist(r.ledger, 'job-1', H);
+    let now = Date.now();
+    const merger = r.merger({ ...GAME, now: () => now });
+    await consider(merger, lane, openPull(lane));
+    expect(r.host.calls).toEqual([]);
+    expect(leftReasons(r.ledger, 'job-1')).toEqual([]);
+    expect(events(r.ledger, 'job-1', AUTO_MERGE_HELD_EVENT)).toEqual([expect.objectContaining({ head: H, owner_check: 'gc-playtest-feel' })]);
+    expect(autoMergeNote(r.ledger, 'job-1', H)).toBe(HELD_NOTE);
+    // Past the hour every other wait has, it still waits: no still_waiting leave.
+    now += 3 * AUTO_MERGE_WAIT_LIMIT_MS;
+    await consider(merger, lane, openPull(lane));
+    expect(leftReasons(r.ledger, 'job-1')).toEqual([]);
+    expect(events(r.ledger, 'job-1', AUTO_MERGE_HELD_EVENT)).toHaveLength(1);
+    expect(r.host.merges()).toEqual([]);
+  });
+
+  it('waived with a reason releases it, and the note goes', async () => {
+    const r = rig();
+    const lane = seedReady(r.ledger, { jobId: 'job-1', number: 7 });
+    freezeChecklist(r.ledger, 'job-1', H);
+    const merger = r.merger(GAME);
+    await consider(merger, lane, openPull(lane));
+    expect(r.host.merges()).toEqual([]);
+    recordChecklistWaiver({ ledger: r.ledger, jobId: 'job-1', itemId: 'gc-playtest-feel', reason: 'Text-only tweak, nothing to play' });
+    expect(autoMergeNote(r.ledger, 'job-1', H)).toBeNull();
+    await consider(merger, lane, openPull(lane));
+    expect(r.host.merges()).toEqual(['merge app#7@aaaa']);
+  });
+
+  it('ticked done releases it, and its wait hour starts from the tick', async () => {
+    const r = rig();
+    const lane = seedReady(r.ledger, { jobId: 'job-1', number: 7 });
+    freezeChecklist(r.ledger, 'job-1', H);
+    let now = Date.now();
+    const merger = r.merger({ ...GAME, now: () => now });
+    await consider(merger, lane, openPull(lane));
+    expect(r.host.merges()).toEqual([]);
+    // Two hours later the owner plays it and ticks it; CI is still running.
+    now += 2 * AUTO_MERGE_WAIT_LIMIT_MS;
+    vi.useFakeTimers({ now, toFake: ['Date'] });
+    try {
+      recordChecklistOwnerDone({ ledger: r.ledger, jobId: 'job-1', itemId: 'gc-playtest-feel' });
+    } finally {
+      vi.useRealTimers();
+    }
+    r.host.checks = { checkRuns: [{ name: 'test', status: 'in_progress', conclusion: null, url: null }], checkRunTotal: 1, statuses: [], statusTotal: 0 };
+    await consider(merger, lane, openPull(lane));
+    expect(leftReasons(r.ledger, 'job-1')).toEqual([]);
+    r.host.checks = { checkRuns: [GREEN], checkRunTotal: 1, statuses: [], statusTotal: 0 };
+    await consider(merger, lane, openPull(lane));
+    expect(r.host.merges()).toEqual(['merge app#7@aaaa']);
+  });
+
+  it('no checklist, or an optional owner check, holds nothing', async () => {
+    const r = rig();
+    const bare = seedReady(r.ledger, { jobId: 'job-1', number: 7 });
+    await consider(r.merger(GAME), bare, openPull(bare));
+    const optional = seedReady(r.ledger, { jobId: 'job-2', number: 8 });
+    freezeChecklist(r.ledger, 'job-2', H, { required: false });
+    await consider(r.merger(GAME), optional, openPull(optional));
+    expect(r.host.merges()).toEqual(['merge app#7@aaaa', 'merge app#8@aaaa']);
+    expect(events(r.ledger, 'job-2', AUTO_MERGE_HELD_EVENT)).toEqual([]);
+  });
+
+  it('a software repository is untouched: its checklist records are never read', async () => {
+    const r = rig();
+    const lane = seedReady(r.ledger, { jobId: 'job-1', number: 7 });
+    freezeChecklist(r.ledger, 'job-1', H);
+    const reads = vi.spyOn(r.ledger, 'latestJobEvent');
+    await consider(r.merger({ isGameRepo: () => false }), lane, openPull(lane));
+    expect(reads.mock.calls.filter((call) => String(call[1]).startsWith('job.test-checklist'))).toEqual([]);
+    expect(r.host.merges()).toEqual(['merge app#7@aaaa']);
   });
 });

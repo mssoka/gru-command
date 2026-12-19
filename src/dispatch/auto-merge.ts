@@ -72,6 +72,7 @@ import {
   type RecordedAutoMerge,
 } from './reviewed-merge.js';
 import { LANE_BASE_BRANCH_EVENT } from './worktree-port.js';
+import { checklistEventSetFromLedger, evaluateChecklist, JOB_TEST_CHECKLIST_WAIVER_EVENT } from '../game/checklist.js';
 import type { RepoMergeView } from '../repos/overview.js';
 
 type Log = (level: LogLevel, msg: string, fields?: Record<string, unknown>) => void;
@@ -238,7 +239,7 @@ export interface AutoMergeStep {
 
 export type AutoMergeLedger = Pick<
   LedgerApi,
-  | 'getJob' | 'listJobs' | 'listWorktrees' | 'listRounds' | 'latestRoundEvent' | 'latestJobEvent' | 'latestJobEventByPayloadField'
+  | 'getJob' | 'listJobs' | 'listWorktrees' | 'listRounds' | 'latestRoundEvent' | 'latestJobEvent' | 'latestJobEventByPayloadField' | 'listJobEventsByKinds'
   | 'appendCustomEvent' | 'listDecisions' | 'listObligations' | 'listNotifications' | 'listAgents'
   | 'getNotification' | 'firstNotificationShownOn' | 'resolveOwnerDecision' | 'withdrawOwnerProposal' | 'countEvents'
   | 'listPendingDirectives' | 'listPendingRebriefs' | 'hasOpenDirectiveRecoveryHold'
@@ -266,6 +267,10 @@ export interface AutoMergeOptions {
   /** The default branch's commits and GitHub's revert (#712). Needed only
    * when a repository is set to `"reviewed"`, or for Undo. */
   readonly reviewedHost?: GhReviewedPort;
+  /** Whether a managed repository runs in game mode (#749 review): only
+   * there do its owner checks hold a merge. Left out, every repository's
+   * ledger is read (a software job has no checklist, so nothing holds). */
+  readonly isGameRepo?: (repoName: string) => boolean;
   readonly now?: () => number;
   readonly log?: Log;
 }
@@ -298,6 +303,10 @@ type Standing =
     /** The stop that holds it (#712): a stop never ends in a leave, and its
      * hour starts again once the stop is lifted. */
     readonly stop?: EventRecord;
+    /** The owner check that holds it (#749 review): like a stop it never
+     * ends in a leave; its hour starts again once the owner ticks or waives
+     * the check. */
+    readonly ownerCheck?: OwnerCheckHold;
   }
   | { readonly kind: 'leave'; readonly reason: AutoMergeLeftReason; readonly extra: Readonly<Record<string, unknown>> }
   | Go;
@@ -352,6 +361,36 @@ const REVIEWED_ON_DETAIL = [
 ].join('\n');
 
 /** Waiting: nothing is recorded, and the next pass looks again. */
+/** A required owner check of a game change's frozen test checklist that the
+ * owner has neither ticked done nor waived (#749 review). */
+export interface OwnerCheckHold {
+  readonly id: string;
+  readonly label: string;
+}
+
+/**
+ * #749 review (owner ruling 2026-12-19): the first required owner check of
+ * the job's frozen game test checklist that the owner has neither ticked done
+ * nor waived for the checklist's commit, or null. No checklist, a planned one,
+ * or only optional owner checks hold nothing. A checklist GC cannot read holds
+ * (fails closed) under its own name.
+ */
+export function pendingOwnerCheck(
+  ledger: Pick<LedgerApi, 'latestJobEvent' | 'listJobEventsByKinds'>,
+  jobId: string,
+): OwnerCheckHold | null {
+  let events;
+  try {
+    events = checklistEventSetFromLedger(ledger, jobId);
+  } catch {
+    return { id: 'checklist-unreadable', label: 'GC could not read the game test checklist' };
+  }
+  if (events === null || events.checklist.source !== 'review' || events.checklist.headSha === null) return null;
+  const view = evaluateChecklist(events);
+  const item = view.ownerItems.find((entry) => entry.required && entry.state !== 'waived' && entry.state !== 'passed');
+  return item === undefined ? null : { id: item.id, label: item.label };
+}
+
 class AutoMergeWait {
   constructor(readonly why: string) {}
 }
@@ -359,7 +398,7 @@ class AutoMergeWait {
 /** In a `"reviewed"` repository (#712), why GC left `head` to the owner,
  * for the FOR YOU ready row: what it waits for. Null for any other head. */
 export function autoMergeNote(
-  ledger: Pick<LedgerApi, 'latestJobEventByPayloadField' | 'getEvent' | 'listEventsByPayloadFieldNoCase' | 'latestEventByPayloadField'>,
+  ledger: Pick<LedgerApi, 'latestJobEventByPayloadField' | 'getEvent' | 'listEventsByPayloadFieldNoCase' | 'latestEventByPayloadField' | 'latestJobEvent' | 'listJobEventsByKinds'>,
   jobId: string,
   head: string,
 ): string | null {
@@ -370,6 +409,15 @@ export function autoMergeNote(
     const why = payloadOf(stop)?.['why'];
     return `Waits: GC stopped merging by itself in this repository${typeof why === 'string' ? ` (${why})` : ''}. ` +
       'Once you answer "Start again" on FOR YOU, GC looks at this one again; you can also merge it yourself.';
+  }
+  // An owner check holds it (#749 review): in either setting, while the
+  // owner has neither ticked nor waived it.
+  if (typeof held?.['owner_check'] === 'string') {
+    const check = pendingOwnerCheck(ledger, jobId);
+    if (check !== null) {
+      return `Waits for your check "${check.label}": tick it Done or waive it with a reason on its game test checklist, ` +
+        'and GC merges it by itself. You can also merge it yourself.';
+    }
   }
   const payload = payloadOf(ledger.latestJobEventByPayloadField(jobId, AUTO_MERGE_LEFT_EVENT, 'head', head.toLowerCase()));
   if (payload === null || payload['mode'] !== 'reviewed') return null;
@@ -682,6 +730,7 @@ export class AutoMerger implements AutoMergeStep {
   private readonly classify: (input: LowRiskInput) => LowRiskJudgement;
   private readonly judgeReviewed: (input: ReviewedInput) => ReviewedJudgement;
   private readonly reviewedHost: GhReviewedPort | null;
+  private readonly isGameRepo: (repoName: string) => boolean;
   private readonly now: () => number;
   private readonly log: Log;
   private restartSettled = false;
@@ -702,6 +751,7 @@ export class AutoMerger implements AutoMergeStep {
     this.classify = options.classify ?? classifyLowRiskChange;
     this.judgeReviewed = options.judgeReviewed ?? judgeReviewedChange;
     this.reviewedHost = options.reviewedHost ?? null;
+    this.isGameRepo = options.isGameRepo ?? (() => true);
     this.now = options.now ?? Date.now;
     this.log = options.log ?? (() => {});
   }
@@ -776,7 +826,7 @@ export class AutoMerger implements AutoMergeStep {
     if (passedAt === null) return NOTHING;
     // A head a stop held counts its hour from when the stop was lifted.
     const liftedAt = stopLiftedAt(this.ledger, lane.repo);
-    const readyAt = liftedAt !== null && liftedAt > passedAt ? liftedAt : passedAt;
+    let readyAt = liftedAt !== null && liftedAt > passedAt ? liftedAt : passedAt;
     // Once the repository's setting is known, a `"reviewed"` repository's
     // leaves say so: its FOR YOU row then says why (#712).
     let reviewed = false;
@@ -824,6 +874,17 @@ export class AutoMerger implements AutoMergeStep {
     if (pr.mergeableState !== 'clean') return leave('not_mergeable', { mergeable_state: pr.mergeableState });
     const hold = this.ownerHold(lane, pr);
     if (hold !== null) return leave(hold.reason, hold.extra);
+    // A required owner check of a game change holds it (#749 review, owner
+    // ruling 2026-12-19), in either setting and for every class of change,
+    // until the owner ticks it done or waives it with a reason. Like a stop
+    // it is a wait, never a leave, and its hour starts from the release.
+    if (this.isGameRepo(repoName)) {
+      const ownerCheck = pendingOwnerCheck(this.ledger, lane.jobId);
+      if (ownerCheck !== null) return { kind: 'wait', why: `it waits for your check "${ownerCheck.label}"`, readyAt, reviewed, ownerCheck };
+      const released = this.ledger.latestJobEvent(lane.jobId, JOB_TEST_CHECKLIST_WAIVER_EVENT);
+      const releasedAt = released === null ? Number.NaN : Date.parse(released.ts);
+      if (Number.isFinite(releasedAt) && releasedAt > readyAt) readyAt = releasedAt;
+    }
     if (this.ledger.listPendingRebriefs({ jobId: lane.jobId }).length > 0 || this.ledger.hasOpenDirectiveRecoveryHold(lane.jobId)) {
       return leave('work_unsettled');
     }
@@ -868,6 +929,7 @@ export class AutoMerger implements AutoMergeStep {
   private carryOut(standing: Exclude<Standing, { readonly kind: 'go' }>, lane: TrackedLane, pr: GhPull, head: string): void {
     if (standing.kind === 'leave') this.leave(lane, pr, head, standing.reason, standing.extra);
     else if (standing.kind === 'wait' && standing.stop !== undefined) this.recordHeld(lane, pr, head, standing.stop);
+    else if (standing.kind === 'wait' && standing.ownerCheck !== undefined) this.recordOwnerCheckHeld(lane, pr, head, standing.ownerCheck);
     else if (standing.kind === 'wait' && this.now() - standing.readyAt >= AUTO_MERGE_WAIT_LIMIT_MS) {
       this.leave(lane, pr, head, 'still_waiting', { waiting_on: standing.why, ...(standing.reviewed === true ? { mode: 'reviewed' } : {}) });
     }
@@ -1642,6 +1704,19 @@ export class AutoMerger implements AutoMergeStep {
       jobId: lane.jobId,
       payload: { head, pr: pr.number, repo: repoFullName(lane.repo), stop: stop.seq, stop_reason: payloadOf(stop)?.['reason'] ?? null },
     });
+  }
+
+  /** Record, once per check, that an owner check holds `head` (#749
+   * review): FOR YOU's ready row reads it to say which check it waits on. */
+  private recordOwnerCheckHeld(lane: TrackedLane, pr: GhPull, head: string, check: OwnerCheckHold): void {
+    const held = payloadOf(this.ledger.latestJobEventByPayloadField(lane.jobId, AUTO_MERGE_HELD_EVENT, 'head', head));
+    if (held !== null && held['owner_check'] === check.id) return;
+    this.ledger.appendCustomEvent({
+      kind: AUTO_MERGE_HELD_EVENT,
+      jobId: lane.jobId,
+      payload: { head, pr: pr.number, repo: repoFullName(lane.repo), owner_check: check.id, owner_check_label: check.label },
+    });
+    this.log('info', 'automatic merge: held for an owner check', { job: lane.jobId, pr: pr.number, head, check: check.id });
   }
 
   /** Whether `head` already has an outcome (a pending request is read

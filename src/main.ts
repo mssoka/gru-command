@@ -2820,6 +2820,7 @@ async function main(): Promise<number> {
           managedRepos: live.names,
           repoNameFor: managedRepoNameResolver(config.workspaceRoot, live.names),
           laneRemote: resolveLaneRemote,
+          isGameRepo: (repoName) => isGameRepo(config, repoName),
           log: (level, msg, fields) => logger.log(level, msg, fields),
         })),
         log: (level, msg, fields) => logger.log(level, msg, fields),
