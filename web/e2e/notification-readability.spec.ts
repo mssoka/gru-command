@@ -443,6 +443,30 @@ async function pairAndOpenBoard(page: Page): Promise<void> {
   await expect(page.locator('#board-view')).toBeVisible();
 }
 
+/**
+ * Opens the board for a test that counts every GET /api/board it gates
+ * afterwards: returns once the board reads no snapshot of its own accord.
+ * Two production reads otherwise land in that window on a slow runner
+ * (CI on #770 and #774):
+ *  - the mock serves no lesson proposal, and a proposal read answered 404
+ *    ("decided elsewhere") makes the board read the snapshot again, so the
+ *    fixture serves the proposal review;
+ *  - a socket snapshot that beats the startup HTTP read makes the client
+ *    discard that answer and owe a trailing read, so the socket
+ *    authenticates with its first board frame withheld and the startup
+ *    HTTP read alone seeds the board.
+ */
+async function openBoardForReadCounting(page: Page, snapshot: BoardSnapshot): Promise<Seed> {
+  const seed = await seedBoard(page, snapshot, proposalReviewView());
+  const socketAuthenticated = seed.holdNextBoardFrame();
+  await pairAndOpenBoard(page);
+  await socketAuthenticated;
+  // Drawn from the startup HTTP read, the only snapshot source so far: it
+  // has delivered, so no refetch is owed or in flight.
+  await expect(page.locator('#board-owner [data-notification-id="decision-1"]')).toBeVisible();
+  return seed;
+}
+
 async function settled(page: Page): Promise<void> {
   await page.evaluate(
     () =>
@@ -1494,8 +1518,7 @@ test.describe('notification readability — fixed long-content fixtures', () => 
       ),
     });
     try {
-      const seed = await seedBoard(page, seedSnapshot);
-      await pairAndOpenBoard(page);
+      const seed = await openBoardForReadCounting(page, seedSnapshot);
       await page.route('**/api/board', async (route) => {
         refreshRequests += 1;
         await refreshGate;
@@ -1564,10 +1587,7 @@ test.describe('notification readability — fixed long-content fixtures', () => 
     let decisionPosts = 0;
     const releases: (() => void)[] = [];
     try {
-      const seed = await seedBoard(page, initial);
-      await pairAndOpenBoard(page);
-      await seed.socketReady;
-      await settled(page);
+      const seed = await openBoardForReadCounting(page, initial);
       await page.route('**/api/board', async (route) => {
         const requestNumber = ++refreshRequests;
         await new Promise<void>((resolve) => { releases[requestNumber - 1] = resolve; });
