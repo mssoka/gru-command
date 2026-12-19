@@ -1303,6 +1303,21 @@ describe('the planner wakes on owner answers', () => {
     expect(f.session().prompts).toHaveLength(3);
   });
 
+  it('tells an open page nothing when an answer\'s wake claim is spent, and keeps the claim\'s durable event', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const f = fixture();
+    const id = f.start();
+    f.ledger.askPlanQuestions(id, [openCard('one'), openCard('two')]);
+    choose(f, id, 'one', 1);
+    await f.planner.idle();
+    const seen = f.watch(id);
+    expect(f.ledger.claimPlanAnswerWakes(id)).toEqual([{ planId: id, key: 'one', answeredAt: at(1) }]);
+    await tick();
+    expect(seen).toEqual([]);
+    const rows = f.db.handle.prepare("SELECT payload FROM events WHERE kind = 'plan.answer-wake.claimed'").all() as { payload: string }[];
+    expect(rows.map((row) => JSON.parse(row.payload))).toEqual([{ planId: id, key: 'one', answeredAt: at(1) }]);
+  });
+
   it('answers an owner answer recorded while her turn runs in a following turn, with no new message', async () => {
     const f = fixture();
     const id = f.start();

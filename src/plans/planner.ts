@@ -3,6 +3,7 @@ import type { LedgerApi } from '../ledger/api.js';
 import {
   conflictLeftAsIs,
   describePlanAnswer,
+  PLAN_ANSWER_WAKE_CLAIMED_EVENT,
   PLAN_MESSAGE_MAX_CHARS,
   PlanError,
   sameKnownAnswer,
@@ -667,6 +668,8 @@ export function createPlanner(options: PlannerOptions): Planner {
     const payload = event.payload as { planId?: unknown; key?: unknown; wakeClaim?: unknown } | null;
     const planId = payload?.planId;
     if (typeof planId !== 'string') return;
+    // A spent wake claim is bookkeeping: the plan a page shows is the same.
+    if (event.kind === PLAN_ANSWER_WAKE_CLAIMED_EVENT) return;
     emit(planId, { type: 'plan' });
     if (event.kind === 'plan.archived' && clearAnswerTimer(planId)) announce(planId);
     const claimed = typeof payload?.wakeClaim === 'object' && payload.wakeClaim !== null;
