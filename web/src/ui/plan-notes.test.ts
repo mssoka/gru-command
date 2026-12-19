@@ -529,6 +529,34 @@ describe('plan notes: the bar for selected words', () => {
     vi.restoreAllMocks();
   });
 
+  it('on a touch screen never sits over an area kept clear (a chapter\'s Back and Next): with one at the bottom it goes to the top', () => {
+    const part = renderMarkdown('Syncs in a few minutes.', document.createElement('div'));
+    const foot = document.createElement('div');
+    foot.dataset['keepClear'] = '';
+    document.body.append(part, foot);
+    const bar = new SelectionBar(() => ({ root: part, part: 'section', key: 'what' }), () => {}, () => true, () => null);
+    vi.spyOn(window, 'matchMedia').mockImplementation((query: string) => ({ matches: query === '(pointer: coarse)' }) as MediaQueryList);
+    vi.spyOn(window, 'innerHeight', 'get').mockReturnValue(844);
+    vi.spyOn(bar.root, 'offsetHeight', 'get').mockReturnValue(52);
+    vi.spyOn(part, 'getBoundingClientRect').mockReturnValue(DOMRect.fromRect({ x: 0, y: 200, width: 390, height: 500 }));
+    const kept = vi.spyOn(foot, 'getBoundingClientRect').mockReturnValue(DOMRect.fromRect({ x: 0, y: 756, width: 390, height: 48 }));
+    vi.spyOn(Range.prototype, 'getBoundingClientRect').mockReturnValue(DOMRect.fromRect({ x: 20, y: 300, width: 100, height: 20 }));
+    const first = part.querySelector('p')!.firstChild as Text;
+    const range = document.createRange();
+    range.setStart(first, 9);
+    range.setEnd(first, 22);
+    document.getSelection()!.removeAllRanges();
+    document.getSelection()!.addRange(range);
+    bar.read();
+    expect([bar.root.hidden, bar.root.classList.contains('plan-note-bar--top'), bar.root.style.getPropertyValue('--bar-top')]).toEqual([false, true, '8px']);
+    // Hidden (the end card shows), it takes no room: the bottom again.
+    kept.mockReturnValue(DOMRect.fromRect({ x: 0, y: 0, width: 0, height: 0 }));
+    bar.read();
+    expect(bar.root.classList.contains('plan-note-bar--top')).toBe(false);
+    bar.dispose();
+    vi.restoreAllMocks();
+  });
+
   it('puts itself above the words with a mouse, clear of the page\'s controls and of its own button, scrolled with the page', () => {
     const part = renderMarkdown('Syncs in a few minutes.', document.createElement('div'));
     part.dataset['notePart'] = 'section:what';

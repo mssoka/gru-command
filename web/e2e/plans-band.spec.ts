@@ -108,7 +108,7 @@ test('Margo asks: one FOR YOU row for the plan and its stage in PLANS; Open the 
   await expect(end).toBeVisible();
   await end.getByRole('button', { name: 'Done' }).click();
   await expect(layer).toBeHidden();
-  await expect(page.locator('#plan-waiting-count')).toHaveText('nothing');
+  await expect(page.locator('#plan-waiting-count')).toHaveText('Nothing waits on you');
   await expect(strip.locator('[aria-current="step"]')).toHaveText('Shapedrafting');
   await expect(strip.locator('[data-step="decide"]')).toHaveText('Decidenone waiting');
 

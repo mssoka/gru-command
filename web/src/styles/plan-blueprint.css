@@ -175,6 +175,8 @@
 .plan-bp__dec-q { font-size: 14px; }
 .plan-bp__dec-a { color: var(--ink); }
 .plan-bp__dec-note { color: var(--muted); font-size: 12.5px; font-style: italic; }
+.plan-bp__dec-by { color: var(--muted); font-size: 12px; font-style: italic; }
+.plan-bp__dec-board { justify-self: start; }
 
 /* ── Assumed: the counter and one row each ── */
 .plan-bp__count { margin: 0; font-weight: 800; font-size: 14px; }
@@ -264,6 +266,17 @@
 
 .plan-bp__where { margin: 0; font-size: 13px; color: var(--muted); }
 .plan-bp__where-on { font-weight: 800; color: var(--ink); }
+.plan-bp__where-go {
+  font: inherit;
+  color: inherit;
+  background: none;
+  border: 0;
+  padding: 0;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+.plan-bp__where-go:focus-visible { outline: 3px solid var(--ink); outline-offset: 2px; border-radius: 4px; }
 .plan-bp__line { color: var(--ink); }
 
 .plan-bp__quote {

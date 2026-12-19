@@ -37,6 +37,15 @@ async function planWithBlueprint(page: Page): Promise<void> {
   await expect(page.locator('#plan-log .plan-msg--planner:not(#plan-live)')).toHaveCount(1);
   await expect(page.locator('#plan-turn')).toHaveText('ready');
   await expect(page.locator('#plan-doc-title')).toHaveText('Blueprint · version 1');
+  // A phone shows one pane, and a plan begun with no Blueprint opens on
+  // Margo: these tests are about the Blueprint.
+  if (await page.locator('#plan-show-doc').isVisible()) await page.locator('#plan-show-doc').click();
+}
+
+/** One chapter of the Blueprint on screen (owner ruling 2026-12-19): its stop on the road. */
+async function chapter(page: Page, key: 'idea' | 'flow' | 'requirements' | 'built' | 'decisions' | 'build'): Promise<void> {
+  await page.locator(`#plan-tab-${key}`).click();
+  await expect(page.locator(`#plan-tab-${key}`)).toHaveAttribute('aria-selected', 'true');
 }
 
 async function openResearchFromCard(page: Page): Promise<void> {
@@ -162,6 +171,7 @@ test('Research this on a waiting card shows the exact words, hints, reads pages,
 test('Research this sits on an assumption\'s panel and on selected words too, with that question filled in', async ({ page }, testInfo) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await planWithBlueprint(page);
+  await chapter(page, 'decisions');
   await page.locator('.plan-bp__abtn[data-key="sync-speed"]').click();
   await page.locator('.plan-bp__researchbtn').click();
   await expect(page.locator('.plan-research__input')).toHaveValue('Is this true: Within a minute is fast enough; it need not be instant.');
@@ -171,6 +181,7 @@ test('Research this sits on an assumption\'s panel and on selected words too, wi
   await page.locator('.plan-research__input').press('Escape');
   await expect(page.locator('.plan-research__ask')).toHaveCount(0);
   // Selected words offer Research this in the bar beside Add a note.
+  await chapter(page, 'idea');
   await page.locator('[data-block="what"] .plan-bp__md').first().evaluate((root) => {
     const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
     for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
@@ -412,6 +423,7 @@ test.describe('on a touch phone', () => {
   test('a selection ask stays clear of the top bar, and Escape or Not now returns the focus to Add a note', async ({ page }, testInfo) => {
     await page.setViewportSize({ width: 390, height: 844 });
     await planWithBlueprint(page);
+    await chapter(page, 'idea');
     await page.locator('[data-block="what"] .plan-bp__md').first().scrollIntoViewIfNeeded();
     await selectForResearch(page, '[data-block="what"] .plan-bp__md', 'shared');
     await page.locator('.plan-note-bar__research').click();
@@ -515,6 +527,10 @@ test.describe('on a touch phone', () => {
       const card = page.locator('.plan-research__result');
       await expect(card).toBeVisible();
       await expect(card.locator('.plan-research__answer')).toBeInViewport();
+      // The card (about 670px) is taller than the Blueprint pane on a phone
+      // in the chapters (about 590px under the switch): its top comes into
+      // view, and Send is a scroll of the pane away.
+      await card.locator('.plan-research__send').scrollIntoViewIfNeeded();
       await expect(card.locator('.plan-research__send')).toBeInViewport();
       await expect.poll(() => phoneCheck(page)).toEqual({ short: [], sideways: false });
       await shot(page, testInfo, `390-${theme}-2-result`);

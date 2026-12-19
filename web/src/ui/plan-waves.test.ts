@@ -324,6 +324,21 @@ describe('Approve', () => {
     r.$('[data-focus="answer:sign-in"]').click();
     expect(r.actions.openDeckAt).toHaveBeenCalledWith('sign-in');
   });
+
+  it('leads from an answer newer than this version to the answer in Decisions (owner ruling 2026-12-19)', () => {
+    const r = rig();
+    const showDecision = vi.fn((_key: string) => true);
+    const drafting = parseBlueprintDocument({ ...pantryPalDocument(), build: PANTRY_BUILD }, { previous: null, cards: [{ key: 'data-storage', status: 'open' }, { key: 'sign-in', status: 'open' }] });
+    const newer = { ...card('data-storage', 'Where does the list live?', 'answered'), changedSinceBlueprint: true };
+    r.draw({ blueprint: revision(3, drafting), questions: [newer, card('sign-in', 'How do you two sign in?', 'open')], build: buildView({ shape: 'drafting' }), showDecision });
+    expect(r.text('.plan-waves__hold-words')[0]).toBe('Your answer to “Where does the list live?” is newer than this version. “It goes on the shared list” was drawn without it, so it holds Shared list until Margo redraws it.');
+    expect(r.$$('.plan-waves__hold[data-key="data-storage"] button').map((node) => node.textContent)).toEqual(['See your answer']);
+    r.$('[data-focus="answered:data-storage"]').click();
+    expect(showDecision.mock.calls).toEqual([['data-storage']]);
+    // With no Decisions to show it in, no link.
+    r.draw({ showDecision: undefined });
+    expect(r.$$('.plan-waves__hold[data-key="data-storage"] button')).toEqual([]);
+  });
 });
 
 describe('a decision board hold (#745)', () => {
@@ -756,6 +771,35 @@ describe('a heist\'s panel', () => {
     expect(r.text('#plan-waves-panel .plan-waves__p-state')).toEqual(['Failed: it ended without a pull request to merge']);
     // Its reason once, not again as a note.
     expect(r.$('#plan-waves-panel').textContent?.split('it ended without a pull request to merge')).toHaveLength(2);
+  });
+});
+
+describe('the columns out of sight', () => {
+  it('says them again when the frame narrows and the columns, already at their narrowest, do not', () => {
+    const watched: Element[] = [];
+    let changed: (() => void) | null = null;
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(callback: () => void) { changed = callback; }
+      observe(target: Element): void { watched.push(target); }
+      unobserve(): void {}
+      disconnect(): void {}
+    });
+    try {
+      const r = rig();
+      r.draw();
+      const frame = r.$('.plan-waves__frame');
+      expect(watched).toContain(frame);
+      const rect = (left: number, right: number): DOMRect => ({ left, right, top: 0, bottom: 100, width: right - left, height: 100, x: left, y: 0, toJSON: () => ({}) }) as DOMRect;
+      const width = vi.spyOn(frame, 'getBoundingClientRect').mockReturnValue(rect(0, 1000));
+      r.$$('.plan-waves__col').forEach((col, index) => vi.spyOn(col, 'getBoundingClientRect').mockReturnValue(rect(index * 300, index * 300 + 280)));
+      changed!();
+      expect(r.$('#plan-waves-more').hidden).toBe(true);
+      width.mockReturnValue(rect(0, 600));
+      changed!();
+      expect(r.$('#plan-waves-more').hidden).toBe(false);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });
 

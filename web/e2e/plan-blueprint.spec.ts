@@ -35,6 +35,12 @@ async function planWithBlueprint(page: Page): Promise<void> {
   await expect(page.locator('#plan-doc-title')).toHaveText('Blueprint · version 1');
 }
 
+/** One chapter of the Blueprint on screen (owner ruling 2026-12-19): its stop on the road. */
+async function chapter(page: Page, key: 'idea' | 'flow' | 'requirements' | 'built' | 'decisions' | 'build'): Promise<void> {
+  await page.locator(`#plan-tab-${key}`).click();
+  await expect(page.locator(`#plan-tab-${key}`)).toHaveAttribute('aria-selected', 'true');
+}
+
 test.beforeEach(async ({ page }) => {
   await control(page, '/__reset');
   await page.setViewportSize({ width: 1440, height: 900 });
@@ -45,6 +51,7 @@ test('a keep starts no turn, says so where her words are and in what Margo assum
   const sections = page.locator('#plan-sections');
   await expect(sections.locator('#plan-bp-count')).toHaveText('5 made by Margo · 0 kept by you');
   // Her words in yellow, where they are: R2's "within a minute".
+  await chapter(page, 'requirements');
   const words = sections.locator('.plan-bp__req[data-id="R2"] mark[data-assume="sync-speed"]');
   await expect(words).toHaveText('within a minute');
   await words.click();
@@ -74,6 +81,7 @@ test('a keep starts no turn, says so where her words are and in what Margo assum
 
 test('Change sends a message about the assumption and the version shown, and her new version shows in What changed?', async ({ page }) => {
   await planWithBlueprint(page);
+  await chapter(page, 'idea');
   await page.locator('#plan-sections [data-block="who"] mark[data-assume="household"]').click();
   const panel = page.locator('#plan-bp-panel');
   await expect(panel.locator('.plan-bp__where')).toHaveText('Where it shows, in “Who it is for”: The two people who share a kitchen, each on their own phone.');
@@ -114,6 +122,7 @@ test('Change sends a message about the assumption and the version shown, and her
 
 test('a star starts no turn and stays through a reload, and so does taking it off', async ({ page }) => {
   await planWithBlueprint(page);
+  await chapter(page, 'decisions');
   const chip = page.locator('#plan-sections .plan-bp__idea[data-key="expiry-reminders"]');
   await expect(chip).toHaveAttribute('aria-pressed', 'false');
   const starred = page.waitForResponse((response) => response.request().method() === 'POST' && response.url().endsWith('/ideas/expiry-reminders/star'));
@@ -126,6 +135,7 @@ test('a star starts no turn and stays through a reload, and so does taking it of
   await page.reload();
   await expect(chip).toHaveAttribute('aria-pressed', 'true');
   await expect(page.locator('#plan-sections .plan-bp__idea[data-key="recipes"]')).toHaveAttribute('aria-pressed', 'false');
+  await chapter(page, 'decisions');
   const unstarred = page.waitForResponse((response) => response.request().method() === 'POST' && response.url().endsWith('/ideas/expiry-reminders/star'));
   await chip.click();
   expect((await unstarred).status()).toBe(200);
@@ -143,7 +153,8 @@ test('the build plan says what runs first and why the others wait, which questio
   await page.locator('#plan-input').fill('Go on: slice it into pieces.');
   await page.locator('#plan-send').click();
   await expect(page.locator('#plan-doc-title')).toHaveText('Blueprint · version 2');
-  // Drawn above How it works, never again in the sections.
+  // Its own chapter, never again in the sections.
+  await chapter(page, 'build');
   await expect(build.locator('#plan-waves-title')).toHaveText('Build plan');
   await expect(page.locator('#plan-sections [data-block="build"]')).toHaveCount(0);
   await expect(build.locator('.plan-waves__state')).toHaveText('A draft: Margo can still change it until you agree the Blueprint.');
@@ -191,6 +202,9 @@ test('the build plan says what runs first and why the others wait, which questio
 test('on a phone the Blueprint page, an open panel and What changed? scroll nothing sideways, and every control is 44px tall', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await planWithBlueprint(page);
+  // A phone shows one pane: the plan opened on Margo, with no Blueprint yet.
+  await page.locator('#plan-show-doc').click();
+  await chapter(page, 'decisions');
   await page.locator('#plan-sections .plan-bp__abtn[data-key="household"]').click();
   const settled = async (): Promise<void> => {
     await page.evaluate(() => Promise.all(document.getAnimations()
@@ -218,6 +232,7 @@ test('on a phone the Blueprint page, an open panel and What changed? scroll noth
   }
   // Version 2 has her build plan: its waves fit the phone too.
   await expect(page.locator('#plan-build .plan-waves__card')).toHaveCount(5);
+  await chapter(page, 'build');
   await page.locator('#plan-build').scrollIntoViewIfNeeded();
   expect(await overflow()).toBe(false);
   await page.locator('.plan-bp__comparebtn').click();
@@ -231,5 +246,6 @@ test('on a phone the Blueprint page, an open panel and What changed? scroll noth
   // On an earlier version the rows have no hint to wrap them: still 44px.
   await expect(page.locator('.plan-bp__older')).toBeVisible();
   expect((await heights('.plan-bp__back')).every((height) => height >= 44)).toBe(true);
+  await chapter(page, 'decisions');
   expect((await heights('#plan-sections .plan-bp__abtn')).every((height) => height >= 44)).toBe(true);
 });

@@ -49,6 +49,7 @@ import {
 } from '../lib/plan-client.js';
 import { PLANNER_NAME } from '../lib/plan-deck.js';
 import { el, holdButton } from './dom.js';
+import { scrollNodeBy } from './keep-in-place.js';
 
 /** What the owner can do. Each resolves once the write is in and the plan
  * was read again, and rejects with the route's refusal. */
@@ -386,7 +387,7 @@ export class ResearchPanel {
     const clear = (bar === null ? 0 : bar.getBoundingClientRect().bottom) + 12;
     const top = element.getBoundingClientRect().top;
     if (top < clear || top > window.innerHeight - 48) {
-      if (typeof window.scrollBy === 'function') window.scrollBy(0, top - clear);
+      scrollNodeBy(element, top - clear);
     }
   }
 
@@ -407,7 +408,7 @@ export class ResearchPanel {
     if (rect.height > available || rect.top < clear) delta = rect.top - clear;
     else if (rect.bottom > viewport - pad) delta = rect.bottom - (viewport - pad);
     if (rect.height <= available && rect.top - delta < clear) delta = rect.top - clear;
-    if (Math.abs(delta) > 0.5 && typeof window.scrollBy === 'function') window.scrollBy(0, delta);
+    if (Math.abs(delta) > 0.5) scrollNodeBy(element, delta);
   }
 
   private focusOn(focus: string): boolean {

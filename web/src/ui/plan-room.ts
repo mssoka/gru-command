@@ -29,7 +29,7 @@ import { PLANNER_NAME, describeAnswer } from '../lib/plan-deck.js';
 import { traySummary } from '../lib/plan-notes.js';
 import { findingsToSort, toSortWords } from '../lib/plan-challenge.js';
 import { assumptionResearchQuestion, cardResearchQuestion, selectionResearchQuestion } from '../lib/plan-research.js';
-import { el } from './dom.js';
+import { el, holdButton } from './dom.js';
 import { BLUEPRINT_SHOWN_EVENT, blueprintPaneTitle, blueprintSections, mountPlanBlueprint, type BlueprintActions, type BlueprintResearchTarget, type PlanBlueprintHost, type PlanBlueprintParts } from './plan-blueprint.js';
 import { ChallengePanel, type ChallengeActions } from './plan-challenge.js';
 import { ResearchPanel, type ResearchActions } from './plan-research.js';
@@ -42,7 +42,8 @@ import type { BuildSummary, HeistState } from '../../../src/plans/build-status-t
 import { isComposing, type PlanDeckHandle, type PlanDeckOptions } from './plan-deck.js';
 import { mountPlanBoard, type PlanBoardHandle } from './plan-board.js';
 import { PlanPictureShelf } from './plan-pictures.js';
-import { mountPlanStageStrip, type PlanStageStrip } from './plan-stage-strip.js';
+import { mountPlanStageStrip, planStageRows, type PlanStageStrip } from './plan-stage-strip.js';
+import { PlanChapters, chapterOfPart, openingChapter, type ChapterDot, type ChapterKey } from './plan-chapters.js';
 import { confirmModal } from './modal.js';
 import { ChatTimeline } from './chat-timeline.js';
 import { coarsePointerQuery, wireComposerBehavior, type ComposerBehavior } from './chat-composer-behavior.js';
@@ -348,17 +349,44 @@ export class PlanRoomView {
   private readonly blueprint: PlanBlueprintHost;
   /** The earlier revision the Blueprint page shows; null for the latest. */
   private shownRevision: number | null = null;
-  private readonly waitCount: HTMLElement;
-  private readonly sidePane: HTMLElement;
-  /** "Where this stands": Shape, Decide, Build plan. */
+  /** "Waiting on you · N", coral, in the Blueprint's first header row: it
+   * opens the list of what waits (`waitPop`). "Nothing waits on you",
+   * dashed, when nothing does. */
+  private readonly waitCount: HTMLButtonElement;
+  /** The list of what waits on the owner, opened from `waitCount`. */
+  private readonly waitPop: HTMLElement;
+  /** Answer the deck, in that list. */
+  private readonly popDeck: HTMLButtonElement;
+  /** "Where this stands": Shape, Decide, Build plan, as three chips. */
   private readonly stageStrip: PlanStageStrip;
-  /** Archive, under Where this stands on a plan not archived: the button,
-   * and the offer line once every heist is merged. */
+  /** The Blueprint as six chapters on a road (look C, owner ruling
+   * 2026-12-19). */
+  private readonly chapters: PlanChapters;
+  /** The plan whose opening chapter was chosen: a plan's first read picks
+   * it, later reads leave the owner where they are. */
+  private chapterFor: string | null = null;
+  /** The plan whose opening pane (on a phone) was chosen, at its first read. */
+  private paneFor: string | null = null;
+  /** A phone's Margo | Blueprint switch. */
+  private readonly viewSwitch: HTMLElement;
+  /** Archive, at the right of the second header row before Challenge it,
+   * on a plan not archived; the offer line, once every heist is merged, on
+   * the Build plan chapter (and again on the end card). */
   private readonly archiveRow: HTMLElement;
   private readonly archiveOffer: HTMLElement;
   private readonly archiveButton: HTMLButtonElement;
   /** An archive this page sent has not answered yet. */
   private archiving = false;
+  /** The end card's Archive, while it offers it. */
+  private endArchive: HTMLButtonElement | null = null;
+  /** The Blueprint's first header row: Where this stands, Waiting on you
+   * and Answer the deck. */
+  private readonly waitRow: HTMLElement;
+  /** The Blueprint pane: what the focus goes back to when nothing else is
+   * there to take it. */
+  private readonly docPane: HTMLElement;
+  /** A press outside the open waiting list closes it. */
+  private readonly outside = new AbortController();
   /** The plan whose deck the address asked for, until its first read. */
   private deckFor: string | null;
   private readonly cardFor: string | null;
@@ -374,6 +402,9 @@ export class PlanRoomView {
   /** Research: the ask, runs at work, and their results one at a time. */
   private readonly research: ResearchPanel;
   private readonly deckStatus: HTMLElement;
+  /** "Decided", under a phase-1 Blueprint only: a document has its
+   * Decisions chapter. */
+  private readonly decidedBox: HTMLElement;
   private readonly decidedHead: HTMLElement;
   private readonly decidedList: HTMLElement;
   private readonly deckLayer: HTMLElement;
@@ -653,89 +684,181 @@ export class PlanRoomView {
     this.scope.id = 'plan-scope';
     talk.append(talkHead, this.logWrap, this.retryRow, this.composeForm, this.composeStatus, this.scope);
 
-    // ── The Blueprint.
+    // ── The Blueprint: two header rows, the road of six chapters, and the
+    // chapter card (look C, owner ruling 2026-12-19). No third pane: what
+    // waits on the owner is a chip in the first row that opens its list.
     const doc = el('section', 'plan-pane plan-doc');
     doc.id = 'plan-doc';
     doc.setAttribute('aria-label', 'Blueprint');
-    const docHead = el('div', 'plan-pane__head');
+    // Takes the focus back when the deck closes with nothing left to answer
+    // and no chip to go back to.
+    doc.tabIndex = -1;
+    this.docPane = doc;
     this.docTitle = el('span', 'lbl', 'Blueprint');
     this.docTitle.id = 'plan-doc-title';
     this.modeChip = el('span', 'pp-chip plan-mode-chip', 'GAME DEV');
     this.modeChip.hidden = true;
     this.challenge = new ChallengePanel();
     this.research = new ResearchPanel();
-    const docHeadline = el('span', 'plan-pane__title');
-    docHeadline.append(this.docTitle, this.modeChip);
-    docHead.append(docHeadline, this.challenge.head, this.research.head);
+
+    // Row 1: Where this stands as three chips; at the right end Waiting on
+    // you, and Answer the deck.
+    this.stageStrip = mountPlanStageStrip();
+    this.waitCount = el('button', 'pp-chip plan-wait-chip');
+    this.waitCount.type = 'button';
+    this.waitCount.id = 'plan-waiting-count';
+    this.waitCount.setAttribute('aria-controls', 'plan-wait-pop');
+    this.waitCount.setAttribute('aria-expanded', 'false');
+    this.waitCount.addEventListener('click', () => {
+      if (this.waitCount.getAttribute('aria-disabled') === 'true') return;
+      this.openWaiting(this.waitPop.hidden);
+    });
+    this.deckButton = el('button', 'pp-btn plan-sm plan-doc__deck', 'Answer the deck');
+    this.deckButton.type = 'button';
+    this.deckButton.id = 'plan-deck-open';
+    this.deckButton.hidden = true;
+    this.deckButton.addEventListener('click', () => this.openDeck());
+    this.waitRow = el('div', 'plan-doc__row plan-doc__row--wait');
+
+    this.deckStatus = el('div', 'plan-doc__status');
+    this.deckStatus.setAttribute('role', 'status');
+
+    // The list of what waits, under the chip: each card, the build's rows,
+    // the notes to send and a Challenge's findings to sort.
+    this.waitPop = el('div', 'plan-wait');
+    this.waitPop.id = 'plan-wait-pop';
+    this.waitPop.setAttribute('role', 'region');
+    this.waitPop.setAttribute('aria-label', 'Waiting on you');
+    this.waitPop.hidden = true;
+    this.waitList = el('div', 'plan-wait__list');
+    this.waitList.id = 'plan-waiting';
+    this.popDeck = el('button', 'pp-btn plan-wait__deck', 'Answer the deck');
+    this.popDeck.type = 'button';
+    this.popDeck.id = 'plan-wait-deck';
+    this.popDeck.addEventListener('click', () => this.openDeck());
+    this.notesRow = el('button', 'plan-wait__row');
+    this.notesRow.type = 'button';
+    this.notesRow.id = 'plan-notes-waiting';
+    this.notesRow.hidden = true;
+    this.notesRow.addEventListener('click', () => { this.blueprint.showNotes(); });
+    this.challengeRow = el('button', 'plan-wait__row plan-wait__row--challenge');
+    this.challengeRow.type = 'button';
+    this.challengeRow.id = 'plan-challenge-waiting';
+    this.challengeRow.hidden = true;
+    this.challengeRow.addEventListener('click', () => { this.challenge.focusCard(); });
+    this.waitPop.append(el('span', 'lbl', 'Waiting on you'), this.waitList, this.popDeck, this.notesRow, this.challengeRow);
+    // The list opens under the first row, at its right end.
+    this.waitRow.append(this.stageStrip.root, el('span', 'plan-doc__spacer'), this.waitCount, this.deckButton, this.waitPop);
+    // A way out of the list closes it: one of its rows, Escape, or a press
+    // anywhere else.
+    this.waitPop.addEventListener('click', (event) => {
+      if ((event.target as Element | null)?.closest('button, a') !== null) this.openWaiting(false);
+    });
+    for (const node of [this.waitPop, this.waitCount]) {
+      node.addEventListener('keydown', (event) => {
+        if (event.key !== 'Escape' || this.waitPop.hidden || isComposing(event)) return;
+        event.preventDefault();
+        this.openWaiting(false);
+        this.waitCount.focus({ preventScroll: true });
+      });
+    }
+    document.addEventListener('pointerdown', (event) => {
+      const at = event.target as Node | null;
+      if (this.waitPop.hidden || at === null || this.waitPop.contains(at) || this.waitCount.contains(at)) return;
+      this.openWaiting(false);
+    }, { signal: this.outside.signal });
+
+    // Row 2: the version, What changed?, the profile chip, and Challenge it
+    // at the right end, with Archive before it (feat/plan-archive).
+    const versionBar = el('span', 'plan-doc__version');
+    versionBar.id = 'plan-bp-bar';
+    const docHeadline = el('span', 'plan-pane__title plan-doc__headline');
+    docHeadline.append(this.docTitle, versionBar, this.modeChip);
+    // Archive closes the plan for good, and only on the owner's press: a
+    // quiet button here; once every heist is merged a line offers it on
+    // the Build plan chapter and the end card. Nothing archives by itself.
+    this.archiveRow = el('span', 'plan-archive plan-doc__archive');
+    this.archiveRow.id = 'plan-archive';
+    this.archiveRow.hidden = true;
+    this.archiveButton = el('button', 'pp-btn pp-btn--secondary plan-archive__btn', 'Archive plan');
+    this.archiveButton.type = 'button';
+    this.archiveButton.id = 'plan-archive-open';
+    this.archiveButton.addEventListener('click', () => void this.confirmArchive());
+    this.archiveRow.append(this.archiveButton);
+    this.archiveOffer = el('p', 'plan-archive__offer');
+    this.archiveOffer.id = 'plan-archive-offer';
+    this.archiveOffer.hidden = true;
+    const versionRow = el('div', 'plan-doc__row plan-doc__row--version');
+    versionRow.append(docHeadline, el('span', 'plan-doc__spacer'), this.archiveRow, this.research.head, this.challenge.head);
+    const docHead = el('div', 'plan-doc__head');
+    docHead.append(this.waitRow, this.deckStatus, versionRow);
+
     this.docBody = el('div', 'plan-doc__body');
     this.docBody.id = 'plan-doc-body';
     // What the pointer or finger is on in the Blueprint stays where it is
     // when Challenge's or Research's stage above it changes (keep-in-place.ts).
     this.docBody.dataset['anchor'] = 'blueprint';
-    doc.append(docHead, this.challenge.stage, this.research.stage, this.docBody);
+    this.blueprint = mountPlanBlueprint(this.docBody, options.blueprintParts ?? BLUEPRINT_PARTS, {
+      bar: versionBar,
+      // A link into the Blueprint opens the chapter its spot is in (and, on
+      // a phone, the Blueprint) before the spot takes the focus.
+      reveal: (target) => {
+        this.showPane('doc');
+        this.chapters.reveal(target);
+      },
+    });
+    // The all-merged offer opens the Build plan chapter.
+    this.docBody.append(this.archiveOffer);
+    this.chapters = new PlanChapters({
+      body: this.docBody,
+      version: () => this.view?.blueprint?.revision ?? null,
+      endRows: (into) => this.fillEnd(into),
+      onChange: () => this.openWaiting(false),
+    });
+    // A phase-1 Blueprint is one text: what was decided is listed under it,
+    // as a document lists it in its Decisions chapter.
+    this.decidedBox = el('div', 'plan-decided-box');
+    this.decidedHead = el('span', 'lbl plan-decided-box__head', 'Decided');
+    this.decidedHead.hidden = true;
+    this.decidedList = el('div', 'plan-wait__list plan-decided-box__list');
+    this.decidedList.id = 'plan-decided';
+    this.decidedBox.append(this.decidedHead, this.decidedList);
+    this.chapters.panel.append(this.decidedBox);
+    doc.append(docHead, this.challenge.stage, this.research.stage, this.chapters.road, this.chapters.card);
     this.challenge.keepInPlace(doc);
-    this.blueprint = mountPlanBlueprint(this.docBody, options.blueprintParts ?? BLUEPRINT_PARTS);
     // The pane's heading names an earlier revision while the page shows one.
     this.docBody.addEventListener(BLUEPRINT_SHOWN_EVENT, (event) => {
       this.shownRevision = (event as CustomEvent<number | null>).detail;
       this.docTitle.textContent = blueprintPaneTitle(this.view?.blueprint?.revision ?? null, this.shownRevision);
       this.updateBoards();
     });
-
-    // ── Waiting on you.
-    const side = el('section', 'plan-pane plan-side');
-    side.id = 'plan-side';
-    side.setAttribute('aria-label', 'Waiting on you');
-    // Takes the focus back when the deck closes with nothing left to answer.
-    side.tabIndex = -1;
-    this.sidePane = side;
-    const sideHead = el('div', 'plan-pane__head');
-    this.waitCount = el('span', 'pp-chip plan-side__count');
-    this.waitCount.id = 'plan-waiting-count';
-    sideHead.append(el('span', 'lbl', 'Waiting on you'), this.waitCount);
-    this.waitList = el('div', 'plan-side__list');
-    this.waitList.id = 'plan-waiting';
-    this.deckButton = el('button', 'pp-btn plan-side__deck', 'Answer the deck');
-    this.deckButton.type = 'button';
-    this.deckButton.id = 'plan-deck-open';
-    this.deckButton.hidden = true;
-    this.deckButton.addEventListener('click', () => this.openDeck());
-    this.notesRow = el('button', 'plan-side__notes');
-    this.notesRow.type = 'button';
-    this.notesRow.id = 'plan-notes-waiting';
-    this.notesRow.hidden = true;
-    this.notesRow.addEventListener('click', () => { this.blueprint.showNotes(); });
-    this.challengeRow = el('button', 'plan-side__notes plan-side__challenge');
-    this.challengeRow.type = 'button';
-    this.challengeRow.id = 'plan-challenge-waiting';
-    this.challengeRow.hidden = true;
-    this.challengeRow.addEventListener('click', () => { this.challenge.focusCard(); });
-    this.deckStatus = el('div', 'plan-side__status');
-    this.deckStatus.setAttribute('role', 'status');
-    this.decidedHead = el('span', 'lbl plan-side__decided-head', 'Decided');
-    this.decidedHead.hidden = true;
-    this.decidedList = el('div', 'plan-side__list plan-side__decided');
-    this.decidedList.id = 'plan-decided';
-    this.stageStrip = mountPlanStageStrip();
-    // Archive closes the plan for good, and only on the owner's press: once
-    // every heist is merged a quiet line offers it; nothing archives by itself.
-    this.archiveRow = el('div', 'plan-archive');
-    this.archiveRow.id = 'plan-archive';
-    this.archiveRow.hidden = true;
-    this.archiveOffer = el('p', 'plan-archive__offer');
-    this.archiveOffer.id = 'plan-archive-offer';
-    this.archiveOffer.hidden = true;
-    this.archiveButton = el('button', 'pp-btn pp-btn--secondary plan-archive__btn', 'Archive plan');
-    this.archiveButton.type = 'button';
-    this.archiveButton.id = 'plan-archive-open';
-    this.archiveButton.addEventListener('click', () => void this.confirmArchive());
-    this.archiveRow.append(this.archiveOffer, this.archiveButton);
-    this.stageStrip.root.append(this.archiveRow);
-    side.append(this.stageStrip.root, sideHead, this.waitList, this.deckButton, this.notesRow, this.challengeRow, this.deckStatus, this.decidedHead, this.decidedList);
+    // "R7" in Margo's words opens Requirements at it.
+    this.log.addEventListener('click', (event) => {
+      const place = (event.target as Element | null)?.closest<HTMLElement>('[data-requirement]');
+      if (place === null || place === undefined) return;
+      this.showRequirement(place.dataset['requirement']!);
+    });
 
     this.panes = el('div', 'plan-room__panes');
     this.panes.hidden = true;
-    this.panes.append(talk, doc, side);
+    this.panes.dataset['view'] = 'doc';
+    this.panes.append(talk, doc);
+
+    // ── A phone's switch: Margo or the Blueprint, one at a time.
+    this.viewSwitch = el('div', 'plan-switch');
+    this.viewSwitch.id = 'plan-switch';
+    this.viewSwitch.setAttribute('role', 'group');
+    this.viewSwitch.setAttribute('aria-label', 'Show');
+    this.viewSwitch.hidden = true;
+    for (const [view, words] of [['talk', PLANNER_NAME], ['doc', 'Blueprint']] as const) {
+      const button = el('button', 'plan-switch__btn', words);
+      button.type = 'button';
+      button.id = `plan-show-${view}`;
+      button.dataset['view'] = view;
+      button.setAttribute('aria-pressed', String(view === 'doc'));
+      button.addEventListener('click', () => this.showPane(view));
+      this.viewSwitch.append(button);
+    }
 
     // ── The deck's layer: over the page, the deck inside. While it is up
     // the page behind takes no focus, and Escape puts the deck away.
@@ -752,7 +875,7 @@ export class PlanRoomView {
       this.closeDeck();
     });
 
-    options.root.replaceChildren(this.notice, this.newForm, this.panes, this.deckLayer);
+    options.root.replaceChildren(this.notice, this.newForm, this.viewSwitch, this.panes, this.deckLayer);
     this.router.listen(() => {
       const id = this.router.current();
       if (id !== null && id !== this.planId) void this.show(id);
@@ -808,6 +931,8 @@ export class PlanRoomView {
     this.blueprint.showEmpty();
     this.challenge.update(null);
     this.research.update(null);
+    this.chapters.dispose();
+    this.outside.abort();
   }
 
   /** The tab woke or came back online: a stream a sleep cut off may end
@@ -875,6 +1000,9 @@ export class PlanRoomView {
     this.deckStatus.textContent = '';
     this.closeNewForm();
     this.clearNotice();
+    this.openWaiting(false);
+    this.chapterFor = null;
+    this.paneFor = null;
     this.renderPicker();
     // The last plan's Blueprint parts are let go; this plan's are made
     // when it is read.
@@ -907,6 +1035,7 @@ export class PlanRoomView {
         return;
       }
       this.panes.hidden = true;
+      this.viewSwitch.hidden = true;
       if (error instanceof PlanClientError && error.code === 'plan_not_found') {
         this.say(this.notHere('This plan is not here.'));
       } else {
@@ -936,7 +1065,9 @@ export class PlanRoomView {
     this.clearNotice();
     this.storage.setItem(LAST_PLAN_KEY, planId);
     this.panes.hidden = false;
+    this.viewSwitch.hidden = false;
     this.renderAll();
+    this.openChapter(planId);
     if (this.streamAbort === null && this.reconnectTimer === null) this.openStream(generation);
     if (this.deckFor === planId) {
       this.deckFor = null;
@@ -1013,6 +1144,8 @@ export class PlanRoomView {
       // the live bubble goes, so the reply is never on screen twice.
       if (settled || answered) this.liveTurn.settling = false;
       this.renderAll();
+      // Her first version of a plan begun from nothing opens at the stop that waits.
+      if (this.planId !== null) this.openChapter(this.planId);
     } catch (error) {
       if (generation !== this.generation || this.refused(error)) return;
       if (error instanceof PlanClientError && error.code === 'plan_not_found') {
@@ -1481,7 +1614,7 @@ export class PlanRoomView {
         this.research.openAsk({
           question: cardResearchQuestion(question.card.question),
           about: { kind: 'card', key: question.key, question: question.card.question },
-          returnFocus: () => { (this.deckButton.hidden ? this.sidePane : this.deckButton).focus({ preventScroll: true }); },
+          returnFocus: () => { this.waitingFocus().focus({ preventScroll: true }); },
         });
       },
       onClose: () => this.closeDeck(),
@@ -1669,7 +1802,7 @@ export class PlanRoomView {
     document.body.classList.remove('plan-deck-open');
     this.behindDeck(false);
     // Back where the owner opened it, or on what waits when nothing does.
-    if (hadFocus) (this.deckButton.hidden ? this.sidePane : this.deckButton).focus({ preventScroll: true });
+    if (hadFocus) this.waitingFocus().focus({ preventScroll: true });
   }
 
   // ------------------------------------------------------------------
@@ -1809,7 +1942,7 @@ export class PlanRoomView {
       node.append(el('div', 'plan-msg__about', `With ${count === 1 ? 'your note' : `your ${count} notes`} on version ${message.about.revision} of the Blueprint`));
     }
     if (message.author === 'planner') {
-      node.append(renderMarkdown(message.body, el('div', 'plan-msg__body')));
+      node.append(this.placeLinks(renderMarkdown(message.body, el('div', 'plan-msg__body'))));
       // The pictures she showed with it, as they were then.
       if (message.pictures !== undefined && message.pictures.length > 0) {
         node.append(this.figureFor(message.planId)(`reply:${message.id}`, message.pictures, `${PLANNER_NAME}'s reply`));
@@ -1953,6 +2086,8 @@ export class PlanRoomView {
     this.docTitle.textContent = blueprintPaneTitle(blueprint?.revision ?? null, this.shownRevision);
     if (view === null) {
       this.blueprint.showEmpty();
+      // Nothing to page until the next plan is drawn: no watch, no timer.
+      this.chapters.rest();
       this.challenge.update(null);
       this.research.update(null);
     } else {
@@ -1961,6 +2096,7 @@ export class PlanRoomView {
         figure: this.figureFor(view.plan.id), pictures: view.pictures ?? [],
         build: this.build?.planId === view.plan.id ? this.build : null, buildError: this.buildError, turn: this.turn.state,
       });
+      this.chapters.follow();
       this.challenge.update({
         plan: view.plan, blueprint, questions: view.questions, helpers: view.helpers, unreadableHelpers: view.unreadableHelpers, notes: view.notes, actions: this.challengeActions(view.plan.id),
       });
@@ -2131,31 +2267,222 @@ export class PlanRoomView {
     // archived plan takes no answer, so its open cards are only listed, in
     // no alarm colour.
     const rows = waiting.length + buildRows.length + (toSend > 0 ? 1 : 0) + (toSort > 0 ? 1 : 0);
-    this.waitCount.textContent = rows === 0 ? 'nothing' : planning ? `${rows} for you` : `${rows} left open`;
+    const conflictQueue = planning && (view.waitingConflicts?.length ?? 0) > 0
+      ? [el('p', 'plan-wait__queue', `${view.waitingConflicts!.length} ${view.waitingConflicts!.length === 1 ? 'report waits' : 'reports wait'} for a free place in the order reported.`)]
+      : [];
+    // The chip opens the list while it has something to list.
+    const listed = rows > 0 || conflictQueue.length > 0;
+    this.waitCount.textContent = rows === 0 ? 'Nothing waits on you' : planning ? `Waiting on you · ${rows}` : `${rows} left open`;
     this.waitCount.dataset['count'] = String(rows);
     this.waitCount.dataset['tone'] = planning && rows > 0 ? 'alert' : 'quiet';
+    holdButton(this.waitCount, !listed);
+    this.waitRow.dataset['count'] = String(rows);
+    if (!listed) this.openWaiting(false);
     this.stageStrip.update(view, build?.summary ?? null);
     this.notesRow.hidden = toSend === 0;
-    this.notesRow.replaceChildren(el('b', 'plan-side__notes-count', traySummary(toSend)), el('span', 'plan-side__notes-where', 'In Your notes, under the Blueprint'));
+    this.notesRow.replaceChildren(el('b', 'plan-wait__row-count', traySummary(toSend)), el('span', 'plan-wait__row-where', 'In Your notes, under each chapter'));
     this.challengeRow.hidden = toSort === 0;
-    this.challengeRow.replaceChildren(el('b', 'plan-side__notes-count', toSortWords(toSort)), el('span', 'plan-side__notes-where', 'One at a time, over the Blueprint'));
-    const conflictQueue = planning && (view.waitingConflicts?.length ?? 0) > 0
-      ? [el('p', 'plan-side__conflicts-waiting', `${view.waitingConflicts!.length} ${view.waitingConflicts!.length === 1 ? 'report waits' : 'reports wait'} for a free place in the order reported.`)]
-      : [];
+    this.challengeRow.replaceChildren(el('b', 'plan-wait__row-count', toSortWords(toSort)), el('span', 'plan-wait__row-where', 'One at a time, over the Blueprint'));
     this.waitList.replaceChildren(
       ...(waiting.length + buildRows.length === 0
-        ? [...conflictQueue, ...(toSend === 0 && toSort === 0 && conflictQueue.length === 0 ? [el('p', 'plan-side__empty', 'Nothing is waiting on you.')] : [])]
+        ? [...conflictQueue, ...(toSend === 0 && toSort === 0 && conflictQueue.length === 0 ? [el('p', 'plan-wait__empty', 'Nothing is waiting on you.')] : [])]
         : [...buildRows, ...waiting.map((question) => this.waitingRow(question, planning)), ...conflictQueue]),
     );
     this.deckButton.hidden = waiting.length === 0 || !planning;
+    this.popDeck.hidden = this.deckButton.hidden;
     this.deck?.update(view.questions, this.blueprint.drawsFlow(view.blueprint));
     const decided = view.questions.filter((question) => question.status === 'answered').sort((a, b) => a.seq - b.seq);
     this.decidedHead.hidden = decided.length === 0;
     this.decidedList.replaceChildren(...decided.map((question) => this.decidedRow(question)));
+    this.chapters.setDots(this.chapterDots(view));
+    this.chapters.refreshEnd();
   }
 
-  /** Archive under Where this stands: on a plan not archived, with the
-   * offer line when the Build plan step says every heist is merged. */
+  /** Open or close the list of what waits on the owner, under its chip. */
+  private openWaiting(open: boolean): void {
+    this.waitPop.hidden = !open;
+    this.waitCount.setAttribute('aria-expanded', String(open));
+  }
+
+  /** Where the focus goes back to when the deck or Research closes: Answer
+   * the deck while cards wait, else the Waiting on you chip. */
+  private waitingFocus(): HTMLElement {
+    return this.deckButton.hidden ? this.waitCount : this.deckButton;
+  }
+
+  /** The stops' dots: coral on the chapter of a conflict that waits on the
+   * owner, on How it works for a step whose card waits, and on Build plan
+   * for a pull request to merge or a heist that stopped; green on Build
+   * plan when it is ready to approve. A plan that takes no answers has none. */
+  private chapterDots(view: PlanViewJson): Map<ChapterKey, ChapterDot> {
+    const dots = new Map<ChapterKey, ChapterDot>();
+    if (view.plan.status !== 'planning') return dots;
+    const waiting = waitingQuestions(view.questions);
+    const open = new Set(waiting.map((question) => question.key));
+    for (const question of waiting) {
+      const part = question.card.kind === 'conflict' ? question.card.conflict?.part : undefined;
+      const key = part === undefined ? null : chapterOfPart(part);
+      if (key !== null) dots.set(key, 'wait');
+    }
+    const doc = view.blueprint?.format === 2 ? view.blueprint.document : null;
+    const steps = doc?.flow?.steps ?? [];
+    if (steps.some((step) => (step.unsure !== null && open.has(step.unsure)) || step.decidedBy.some((key) => open.has(key)))) dots.set('flow', 'wait');
+    const standing = this.buildStanding(view);
+    if (standing !== null && !dots.has('build')) {
+      const heists = standing.build.status?.heists ?? [];
+      // A repository GC could not create waits on the owner there too: FOR
+      // YOU's "Open the build plan" comes here for it.
+      const repoFailed = (standing.build.newRepository?.failure ?? null) !== null;
+      if (repoFailed || heists.some((heist) => (heist.state === 'ready-to-merge' && heist.prUrl !== null) || heist.state === 'failed' || heist.state === 'held')) dots.set('build', 'wait');
+      else if (standing.summary?.approvable === true) dots.set('build', 'ready');
+    }
+    return dots;
+  }
+
+  /** The plan's first read picks, on a phone, the pane it opens on: the
+   * Blueprint, or Margo while there is none. Its first read with a
+   * Blueprint picks the chapter (a stop with a dot, else Build plan once
+   * approved, else The idea): a plan begun from nothing opens version 1 at
+   * the stop that waits. Later reads leave the owner where they are. */
+  private openChapter(planId: string): void {
+    const view = this.view;
+    if (view === null || view.plan.id !== planId) return;
+    if (this.paneFor !== planId) {
+      this.paneFor = planId;
+      this.showPane(view.blueprint === null ? 'talk' : 'doc');
+    }
+    if (this.chapterFor === planId || view.blueprint === null) return;
+    this.chapterFor = planId;
+    const approved = this.build?.planId === planId && this.build.approvals.length > 0;
+    this.chapters.show(openingChapter(this.chapterDots(view), approved), { focus: 'none' });
+  }
+
+  /** A phone shows one pane at a time: Margo's conversation or the Blueprint. */
+  private showPane(pane: 'talk' | 'doc'): void {
+    this.panes.dataset['view'] = pane;
+    for (const button of this.viewSwitch.querySelectorAll<HTMLElement>('[data-view]')) {
+      button.setAttribute('aria-pressed', String(button.dataset['view'] === pane));
+    }
+  }
+
+  /** A requirement named in Margo's words: Requirements, at it. */
+  private showRequirement(id: string): void {
+    this.showPane('doc');
+    if (!this.blueprint.showRequirement(id)) this.chapters.show('requirements', { focus: 'heading' });
+  }
+
+  /** "R7" in Margo's words, for a requirement the Blueprint has: a link
+   * that opens Requirements at it. Code and links are left as they are. */
+  private placeLinks(body: HTMLElement): HTMLElement {
+    const doc = this.view?.blueprint?.format === 2 ? this.view.blueprint.document : null;
+    const ids = new Set((doc?.requirements ?? []).map((requirement) => requirement.id));
+    if (ids.size === 0) return body;
+    const texts: Text[] = [];
+    const walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+      if (node.parentElement?.closest('a, button, code, pre') === null) texts.push(node as Text);
+    }
+    for (const text of texts) {
+      const value = text.data;
+      const parts: (string | HTMLElement)[] = [];
+      let at = 0;
+      for (const match of value.matchAll(/\bR[1-9][0-9]{0,3}\b/gu)) {
+        if (!ids.has(match[0])) continue;
+        parts.push(value.slice(at, match.index));
+        const link = el('button', 'plan-msg__place', match[0]);
+        link.type = 'button';
+        link.dataset['requirement'] = match[0];
+        link.title = `See ${match[0]} in Requirements`;
+        parts.push(link);
+        at = match.index + match[0].length;
+      }
+      if (parts.length === 0) continue;
+      parts.push(value.slice(at));
+      text.replaceWith(...parts);
+    }
+    return body;
+  }
+
+  /** The end card's rows: what waits on the owner, then the build plan's
+   * state, and where Archive's offer goes once every heist is merged
+   * (feat/plan-archive). */
+  private fillEnd(into: HTMLElement): void {
+    this.endArchive = null;
+    const view = this.view;
+    if (view === null) return;
+    const planning = view.plan.status === 'planning';
+    const waiting = waitingQuestions(view.questions);
+    const count = Number(this.waitCount.dataset['count'] ?? '0');
+    const wait = el('div', 'plan-chapter__end-row');
+    wait.id = 'plan-end-waiting';
+    if (!planning) {
+      wait.dataset['tone'] = 'calm';
+      wait.append(el('b', '', 'This plan is archived.'), ' It is kept as it was and takes no more answers.');
+    } else if (waiting.length > 0) {
+      wait.dataset['tone'] = 'wait';
+      wait.append(el('b', '', waiting.length === 1 ? '1 question waits on you:' : `${waiting.length} questions wait on you.`));
+      if (waiting.length === 1) wait.append(' ', waiting[0]!.card.question);
+      const answer = el('button', 'pp-btn plan-sm plan-chapter__end-act', 'Answer the deck');
+      answer.type = 'button';
+      answer.addEventListener('click', () => this.openDeck());
+      wait.append(el('span', 'plan-chapter__spacer'), answer);
+    } else if (count > 0) {
+      wait.dataset['tone'] = 'wait';
+      wait.append(el('b', '', count === 1 ? '1 thing waits on you.' : `${count} things wait on you.`));
+      const see = el('button', 'pp-btn plan-sm plan-chapter__end-act', 'See what waits');
+      see.type = 'button';
+      see.addEventListener('click', () => {
+        this.openWaiting(true);
+        this.waitPop.querySelector<HTMLElement>('button, a[href]')?.focus({ preventScroll: true });
+      });
+      wait.append(el('span', 'plan-chapter__spacer'), see);
+    } else {
+      wait.dataset['tone'] = 'calm';
+      wait.append(el('b', '', 'Nothing waits on you.'), ` ${PLANNER_NAME} carries on with the plan as it is.`);
+    }
+    into.append(wait);
+    const doc = view.blueprint?.format === 2 ? view.blueprint.document : null;
+    if (doc === null) return;
+    const build = el('div', 'plan-chapter__end-row');
+    build.id = 'plan-end-build';
+    build.dataset['tone'] = 'work';
+    if (doc.build === null) {
+      build.append(el('b', '', 'Build plan:'), ' this version has none yet.');
+      into.append(build);
+      return;
+    }
+    const standing = this.buildStanding(view);
+    const summary = standing?.summary ?? null;
+    const word = planStageRows(view, summary).find((row) => row.id === 'build')?.word ?? null;
+    build.append(el('b', '', word === null ? 'Build plan.' : `Build plan · ${word}.`));
+    const building = (standing?.build.status?.heists ?? []).filter((heist) => heist.state === 'working')
+      .map((heist) => doc.build!.heists.find((candidate) => candidate.key === heist.key)?.title ?? heist.key);
+    if (summary?.approvable === true && planning) build.append(' It is ready for you to approve.');
+    else if (building.length === 1) build.append(` A minion is building ${building[0]}.`);
+    else if (building.length > 1) build.append(` Minions are building ${building.slice(0, -1).join(', ')} and ${building.at(-1)}.`);
+    const see = el('button', 'pp-btn pp-btn--secondary plan-sm plan-chapter__end-act', 'See the build plan');
+    see.type = 'button';
+    see.addEventListener('click', () => this.chapters.show('build', { focus: 'heading', slide: 'back' }));
+    build.append(el('span', 'plan-chapter__spacer'), see);
+    into.append(build);
+    // Once every heist is merged, Archive's offer under the build's state.
+    const words = planning ? allMergedOffer(summary) : null;
+    if (words === null) return;
+    const offer = el('div', 'plan-chapter__end-row plan-chapter__end-archive');
+    offer.id = 'plan-end-archive';
+    offer.dataset['tone'] = 'calm';
+    const archive = el('button', 'pp-btn pp-btn--secondary plan-sm plan-chapter__end-act', 'Archive plan');
+    archive.type = 'button';
+    archive.disabled = this.archiving;
+    archive.addEventListener('click', () => void this.confirmArchive());
+    this.endArchive = archive;
+    offer.append(el('span', '', words), el('span', 'plan-chapter__spacer'), archive);
+    into.append(offer);
+  }
+
+  /** Archive in the second header row on a plan not archived, with the
+   * offer line on the Build plan chapter when the Build plan step says
+   * every heist is merged. */
   private renderArchive(): void {
     const view = this.view;
     const open = view !== null && view.plan.status === 'planning';
@@ -2164,6 +2491,7 @@ export class PlanRoomView {
     this.archiveOffer.hidden = offer === null;
     this.archiveOffer.textContent = offer ?? '';
     this.archiveButton.disabled = this.archiving;
+    if (this.endArchive !== null) this.endArchive.disabled = this.archiving;
   }
 
   /** Archive's confirm, in GC's themed dialog: what archiving does to this
@@ -2195,10 +2523,10 @@ export class PlanRoomView {
     }
     if (!archived || planId !== this.planId) return;
     // The button goes with the plan's open state: the focus moves to the
-    // column it stood in, not to the page's start.
-    const hadFocus = document.activeElement === this.archiveButton || document.activeElement === document.body;
+    // Blueprint pane it stood in, not to the page's start.
+    const hadFocus = document.activeElement === this.archiveButton || document.activeElement === this.endArchive || document.activeElement === document.body;
     this.renderAll();
-    if (hadFocus) this.sidePane.focus({ preventScroll: true });
+    if (hadFocus) this.docPane.focus({ preventScroll: true });
     await this.refresh();
   }
 

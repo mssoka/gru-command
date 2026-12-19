@@ -22,6 +22,8 @@ async function control(page: Page, route: string): Promise<void> {
 }
 
 async function say(page: Page, text: string, version: number): Promise<void> {
+  // Below 1100px one pane shows at a time: Margo's, to talk to her.
+  if (await page.locator('#plan-show-talk').isVisible()) await page.locator('#plan-show-talk').click();
   await page.locator('#plan-input').fill(text);
   await page.locator('#plan-send').click();
   await expect(page.locator('#plan-doc-title')).toHaveText(`Blueprint · version ${version}`);
@@ -40,6 +42,7 @@ async function agreedPlan(page: Page): Promise<string> {
   await expect(page).toHaveURL(/\/plan\/plan-[0-9a-f]{12}$/u);
   await say(page, 'A household app that knows what is in the pantry.', 1);
   await say(page, 'Go on: slice it into pieces.', 2);
+  if (await page.locator('#plan-show-doc').isVisible()) await page.locator('#plan-show-doc').click();
   await page.locator('#plan-deck-open').click();
   const layer = page.locator('#plan-deck-layer');
   await layer.getByRole('button', { name: 'Lock it in' }).click();
@@ -51,7 +54,17 @@ async function agreedPlan(page: Page): Promise<string> {
   await expect(page.locator('#plan-doc-title')).toHaveText('Blueprint · version 3');
   await expect(page.locator('#plan-turn')).toHaveText('ready');
   await say(page, 'Yes, I agree with all of it.', 4);
+  await buildChapter(page);
   return new URL(page.url()).pathname;
+}
+
+/** The Blueprint at its Build plan chapter, where the waves are (owner
+ * ruling 2026-12-19, look C): a later read leaves the owner on the chapter
+ * they were on, and below 1100px a plan begun from nothing opens on Margo. */
+async function buildChapter(page: Page): Promise<void> {
+  if (await page.locator('#plan-show-doc').isVisible()) await page.locator('#plan-show-doc').click();
+  await page.locator('#plan-tab-build').click();
+  await expect(page.locator('#plan-tab-build')).toHaveAttribute('aria-selected', 'true');
 }
 
 /** The approval's words for all five, as the route says them. */
@@ -260,10 +273,19 @@ test('the frame that scrolls does not scroll at 1440, and the hint shows only wh
   const more = page.locator('#plan-build .plan-waves__more');
   expect(await frame.evaluate((node) => node.scrollWidth <= node.clientWidth + 1)).toBe(true);
   await expect(more).toBeHidden();
-  // Narrow enough that the columns are wider than the frame: the hint shows.
+  // At 1100 the Blueprint pane still holds three columns at their narrowest
+  // (look C: two panes from 1100 up), and the hint stays hidden.
   await page.setViewportSize({ width: 1100, height: 900 });
-  await expect.poll(() => frame.evaluate((node) => node.scrollWidth > node.clientWidth + 1)).toBe(true);
-  await expect(more).toBeVisible();
+  await expect.poll(() => frame.evaluate((node) => node.scrollWidth <= node.clientWidth + 1)).toBe(true);
+  await expect(more).toBeHidden();
+  // The large view's wider columns beside a card's panel are wider than the
+  // frame there: a column is out of sight, and the hint shows.
+  await page.locator('#plan-build').getByRole('button', { name: 'Expand' }).click();
+  const layer = page.locator('dialog.plan-waves-layer');
+  await layer.locator('.plan-waves__card[data-key="shared-list"] .plan-waves__open').click();
+  const wide = layer.locator('.plan-waves__frame');
+  await expect.poll(() => wide.evaluate((node) => node.scrollWidth > node.clientWidth + 1)).toBe(true);
+  await expect(layer.locator('.plan-waves__more')).toBeVisible();
 });
 
 test('in the large view, what is under the pointer stays when the Approve box comes back', async ({ page }) => {
@@ -363,9 +385,13 @@ test('on a phone the waves are one column read top to bottom, nothing scrolls si
   };
   // Nothing to wait for: no empty line under Approve.
   await expect(build.locator('.plan-waves__why-wait')).toBeHidden();
-  // Waiting on you's own control is a thumb's target too.
+  // Waiting on you's own control is a thumb's target too: its row is in the
+  // list under the "Waiting on you" chip (look C).
+  await page.locator('#plan-waiting-count').click();
   const waiting = page.locator('#plan-waiting .plan-q--build');
   expect((await waiting.locator('.plan-q__go').boundingBox())!.height).toBeGreaterThanOrEqual(44);
+  await page.keyboard.press('Escape');
+  await expect(page.locator('#plan-wait-pop')).toBeHidden();
   for (const selector of ['#plan-build .plan-waves__tick', '#plan-build .plan-waves__copy-tick', '#plan-build .plan-waves__go', '#plan-build .plan-waves__card']) {
     expect((await heights(selector)).every((height) => height >= 44), selector).toBe(true);
   }
@@ -397,6 +423,7 @@ test('on a phone the waves are one column read top to bottom, nothing scrolls si
   await control(page, '/__plan-build-state?key=shared-list&state=failed');
   const stopped = page.locator('#plan-waiting .plan-q--build[data-build="shared-list"]');
   await expect(stopped).toHaveClass(/plan-q--stopped/u);
+  await page.locator('#plan-waiting-count').click();
   expect((await stopped.locator('.plan-q__go').boundingBox())!.height).toBeGreaterThanOrEqual(44);
   expect(await stopped.evaluate((node) => getComputedStyle(node).borderLeftColor)).toBe(await colour('--band-needs-you'));
   await control(page, '/__plan-build-state?key=shared-list&state=ready-to-merge');

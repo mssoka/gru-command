@@ -191,6 +191,26 @@ describe('plan notes: on a touch screen', () => {
     expect(touchBarSpot({ left: 20, top: 380, width: 100, height: 20 }, 52, 450, column, [{ left: 0, top: 0, width: 390, height: 370 }])).toEqual({ edge: 'top', top: 8 });
     expect(touchBarSpot({ left: 20, top: 30, width: 100, height: 800 }, 52, 844, column, [{ left: 0, top: 790, width: 390, height: 44 }])).toEqual({ edge: 'none' });
   });
+
+  // A chapter's Back and Next hold the bottom of a phone's screen (owner
+  // ruling 2026-12-19, look C): taken, as the screen's edge is.
+  const foot = { left: 0, top: 756, width: 390, height: 48 };
+
+  it('never covers what is taken, Back and Next under a chapter: with no room below it goes to the top, over a control if it must', () => {
+    // Controls from the top down to the words; the words just above Back and Next.
+    const filled = [{ left: 0, top: 0, width: 390, height: 700 }];
+    expect(touchBarSpot({ left: 20, top: 720, width: 100, height: 16 }, 56, 844, column, filled, [foot])).toEqual({ edge: 'top', top: 8 });
+    // With nothing taken, the bottom as before.
+    expect(touchBarSpot({ left: 20, top: 720, width: 100, height: 16 }, 56, 844, column, filled)).toEqual({ edge: 'bottom' });
+  });
+
+  it('takes a gap between controls that holds the bar but not its margins before it covers a control (CI\'s Arial: Requirements above Back and Next)', () => {
+    const part = { left: 46, top: 540, width: 298, height: 204 };
+    // The road ends at 449; the part's Add a note starts a fraction under 540,
+    // its place link at 648; the words at 688.
+    const controls = [{ left: 0, top: 0, width: 390, height: 449 }, { left: 249, top: 539.8, width: 95, height: 44 }, { left: 124, top: 648, width: 114, height: 16 }, { left: 42, top: 756, width: 88, height: 48 }, { left: 156, top: 756, width: 192, height: 48 }];
+    expect(touchBarSpot({ left: 113, top: 688, width: 79, height: 16 }, 75, 844, part, controls, [foot])).toEqual({ edge: 'top', top: 457 });
+  });
 });
 
 describe('plan notes: a note being written on a new version', () => {

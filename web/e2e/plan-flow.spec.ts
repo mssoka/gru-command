@@ -38,7 +38,14 @@ async function planWithFlow(page: Page): Promise<void> {
   await page.locator('#plan-send').click();
   await expect(page.locator('#plan-waiting .plan-q')).toHaveCount(2);
   await expect(page.locator('#plan-turn')).toHaveText('ready');
+  await blueprintPane(page);
   await expect(page.locator('#plan-flow')).toBeVisible();
+}
+
+/** Below 1100px the room shows one pane, and a plan begun with no
+ * Blueprint opens on Margo: these tests are about the Blueprint. */
+async function blueprintPane(page: Page): Promise<void> {
+  if (await page.locator('#plan-show-doc').isVisible()) await page.locator('#plan-show-doc').click();
 }
 
 // The large view moves the diagram out of #plan-flow into a layer over the page.
@@ -122,6 +129,7 @@ test('Expand sits on the heading\'s line, under the picture on a phone, never on
   const sizes = [[1440, 900], [1024, 768], [390, 844]] as const;
   for (const [width, height] of sizes) {
     await page.setViewportSize({ width, height });
+    await blueprintPane(page);
     await seeLarge.scrollIntoViewIfNeeded();
     const button = (await seeLarge.boundingBox())!;
     const picture = (await flow.locator('.plan-flow__view').boundingBox())!;
