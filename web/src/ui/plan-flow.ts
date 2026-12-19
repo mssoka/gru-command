@@ -4,8 +4,11 @@
  * journey path: a lane for each of the plan's people, the app's lane, and
  * behind the scenes (off by default); the steps along one road, with
  * icons. It is the one diagram, in two places. In the Blueprint's column
- * it is drawn whole, fitted to the column's width, as a picture with a
- * "⤢ Expand" button (a tap anywhere on it opens it too). The large
+ * it is a picture with a "⤢ Expand" button (a tap anywhere on it opens it
+ * too): fitted to the column's width, and in a chapter that fits the window
+ * as large as the chapter's free height allows, keeping its shape, so its
+ * words read there (wider than the column it moves sideways by ‹ and ›;
+ * MAX_SCALE). The large
  * view is the same diagram moved into a layer over the whole window: a
  * modal dialog with Play, the switch and the step's panel, 340 px beside
  * the road (on a phone it fills the screen and swipes sideways). The
@@ -86,10 +89,24 @@ import { el } from './dom.js';
 export const FLOW_GLIDE_MS = 560;
 export const FLOW_DWELL_MS = 1250;
 /** How big the diagram is drawn. In the Blueprint's column: fitted to its
- * width, however small (the demo's desktop rule). In the large view: fitted
- * to the window's width, down to a floor below which it scrolls sideways
- * (a swipe on a phone: the demo's phone rule). Never above 1.1. */
+ * width, however small (the demo's desktop rule), and in a chapter that fits
+ * the window as large as its free height allows, keeping its shape, so its
+ * words read without Expand (owner 2026-12-19); wider than the chapter it
+ * scrolls sideways there too, and one that fits the chapter whole at full
+ * size fills its width. In the large view: fitted to the window's
+ * width, down to a floor below which it scrolls sideways (a swipe on a
+ * phone: the demo's phone rule). Never above 1.1. */
 const MAX_SCALE = 1.1;
+/** Where the chapter fits the window (plan-room.css: 1100px wide and 720px
+ * tall or more); elsewhere the page scrolls and the chapter has no height of
+ * its own to fill. */
+const ROOM_FITS = '(min-width: 1100px) and (min-height: 720px)';
+/** The largest a road that fits a wide chapter whole is drawn there, so its
+ * words stay the page's size, not a poster's. */
+const CHAPTER_MAX = 1.5;
+/** What a road wider than its view adds under the drawing for ‹ and ›
+ * (plan-flow.css: `.plan-flow__view.is-wide` 34px under it, against 6px). */
+const WIDE_STRIP = 28;
 /** ‹ and › move the road by this much of the view. */
 const MORE_STEP = 0.8;
 const LARGE_FLOOR = 0.75;
@@ -559,6 +576,8 @@ class FlowDiagram implements BlueprintPartHandle {
   private readonly roads = new Map<string, RoadEls>();
   private readonly drafts = new Map<string, string>();
   private readonly resize: ResizeObserver | null;
+  /** The chapter the diagram is in, watched for its height (chapterRoom). */
+  private watchedPanel: HTMLElement | null = null;
 
   private current: BlueprintView | null = null;
   private doc: BlueprintDocument | null = null;
@@ -653,7 +672,11 @@ class FlowDiagram implements BlueprintPartHandle {
       more.type = 'button';
       more.setAttribute('aria-label', name);
       more.hidden = true;
-      more.addEventListener('click', () => this.view.scrollBy({ left: way * Math.round(this.view.clientWidth * MORE_STEP), behavior: reducedMotion() ? 'auto' : 'smooth' }));
+      more.addEventListener('click', (event) => {
+        // In the chapter they move the road; the rest of the picture opens it large.
+        event.stopPropagation();
+        this.view.scrollBy({ left: way * Math.round(this.view.clientWidth * MORE_STEP), behavior: reducedMotion() ? 'auto' : 'smooth' });
+      });
     }
     this.largeButton.type = 'button';
     this.largeButton.setAttribute('aria-haspopup', 'dialog');
@@ -1119,7 +1142,7 @@ class FlowDiagram implements BlueprintPartHandle {
   private glide(from: Frame | null, to: Frame): void {
     if (this.glideRaf !== null) cancelAnimationFrame(this.glideRaf);
     this.glideRaf = null;
-    this.size(to.width);
+    this.size(to.width, to.height);
     if (from === null || reducedMotion()) {
       this.draw(to);
       this.settle();
@@ -1155,11 +1178,20 @@ class FlowDiagram implements BlueprintPartHandle {
   /** How big the diagram is drawn (see MAX_SCALE). The large view fits the
    * window's width, not the column left beside an open panel: opening a
    * step does not shrink the road, it scrolls to the step. */
-  private size(width: number): void {
+  private size(width: number, height: number): void {
     const phone = isPhone();
     if (!this.large) {
       const room = this.view.clientWidth - 16;
-      this.scale = room > 0 ? Math.min(MAX_SCALE, room / width) : 1;
+      const fit = room > 0 ? room / width : 1;
+      const tall = room > 0 ? this.chapterRoom(height, fit) : null;
+      if (tall === null) this.scale = Math.min(MAX_SCALE, fit);
+      // In a chapter that fits the window, a road that fits the column at
+      // full size grows to fill its width (as far as the free height and
+      // CHAPTER_MAX allow); one that does not is drawn as tall as the free
+      // height up to full size, wider than the column (it scrolls sideways),
+      // never smaller than the column's width allows.
+      else if (fit >= MAX_SCALE) this.scale = Math.max(MAX_SCALE, Math.min(fit, tall, CHAPTER_MAX));
+      else this.scale = Math.min(MAX_SCALE, Math.max(fit, tall));
       return;
     }
     // On a desktop the whole width inside the view's borders: a road just
@@ -1169,17 +1201,49 @@ class FlowDiagram implements BlueprintPartHandle {
     this.scale = Math.min(MAX_SCALE, Math.max(phone ? PHONE_FLOOR : LARGE_FLOOR, fit));
   }
 
+  /** The scale that fills the chapter's free height with the drawing, or
+   * null outside a chapter that fits the window (a phone, a short or zoomed
+   * window: the page scrolls there). The free height is the chapter card's
+   * less all else above the drawing and in the diagram's part (the
+   * heading, its notes, the caption and key under it, the strip for ‹ and
+   * › when it is wider than the column); what follows the diagram (Your
+   * notes) comes into view as the chapter scrolls. The chapter's own size
+   * is watched, so a window made taller grows the drawing. */
+  private chapterRoom(height: number, fit: number): number | null {
+    if (typeof matchMedia !== 'function' || !matchMedia(ROOM_FITS).matches) return null;
+    const panel = this.root.closest<HTMLElement>('.plan-chapter__panel');
+    if (panel === null) return null;
+    if (this.watchedPanel !== panel) {
+      if (this.watchedPanel !== null) this.resize?.unobserve(this.watchedPanel);
+      this.watchedPanel = panel;
+      this.resize?.observe(panel);
+    }
+    const style = getComputedStyle(panel);
+    const padTop = parseFloat(style.paddingTop) || 0;
+    const inner = panel.clientHeight - padTop - (parseFloat(style.paddingBottom) || 0);
+    const above = this.root.getBoundingClientRect().top - panel.getBoundingClientRect().top + panel.scrollTop - padTop;
+    const besides = this.root.offsetHeight - this.canvas.offsetHeight;
+    const wideNow = this.view.classList.contains('is-wide');
+    const strip = (wide: boolean): number => (wide === wideNow ? 0 : wide ? WIDE_STRIP : -WIDE_STRIP);
+    // Taller than the width allows makes it wider than the column: the
+    // strip for ‹ and › comes under it.
+    const free = inner - above - besides;
+    if (!(free > 0) || !(height > 0)) return null;
+    const scale = (free - strip(free / height > fit + 0.001)) / height;
+    return scale > 0 ? scale : null;
+  }
+
   /** Size and draw again where everything is now (a move between places, a resize). */
   private refit(): void {
     if (this.layout === null || this.frame === null) return;
-    this.size(this.layout.width);
+    this.size(this.layout.width, this.layout.height);
     this.draw(this.frame);
   }
 
   private onResize(): void {
     if (this.layout === null || this.frame === null) return;
     const before = this.scale;
-    this.size(this.layout.width);
+    this.size(this.layout.width, this.layout.height);
     if (before !== this.scale) this.draw(this.frame);
     else this.paintMore();
   }
@@ -1236,7 +1300,7 @@ class FlowDiagram implements BlueprintPartHandle {
 
   private paintMore(): void {
     const { scrollLeft, scrollWidth, clientWidth } = this.view;
-    const scrolls = this.large && scrollWidth > clientWidth + 2;
+    const scrolls = scrollWidth > clientWidth + 2;
     this.moreLeft.hidden = !scrolls;
     this.moreRight.hidden = !scrolls;
     this.moreLeft.disabled = scrollLeft <= 2;

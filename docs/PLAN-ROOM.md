@@ -318,12 +318,21 @@ Its three jobs are to check that Margo understood, to show what is still
 open, and to change a step.
 
 - **Two places, one diagram.** In the Blueprint column it is a picture of
-  the whole road, fitted to the column's width (as small as it takes),
-  with **⤢ Expand** on the heading's line, on the right (on a phone
-  under the picture, full width; never on the drawing): a tap anywhere on
-  the picture, or the button (its one keyboard stop), opens the large
-  view. The steps there are not separate
-  targets. The large view moves the same diagram, not a copy, into a
+  the road with **⤢ Expand** on the heading's line, on the right (on a
+  phone under the picture, full width; never on the drawing): a tap
+  anywhere on the picture, or the button, opens the large view. The steps
+  there are not separate targets. On a phone, a short window or a zoomed
+  page it is fitted to the column's width (as small as it takes). In a
+  chapter that fits the window (1100 px wide and 720 px tall or more) it
+  fills the chapter's free height, keeping its shape (owner 2026-12-19:
+  at 1440 it was drawn at about half size, 7 px words, with half the
+  chapter empty under it), up to full size, so its words read without
+  Expand; Your notes follow it as the chapter scrolls. Wider than the
+  column it moves sideways there too: **‹** and **›** under it (keyboard
+  stops of their own, which move the road and open nothing), a swipe or
+  the trackpad, with no scrollbar. A road that fits the column whole at
+  full size grows to fill the column's width, as far as the free height
+  allows and at most one and a half times its size. The large view moves the same diagram, not a copy, into a
   layer over the whole window: a modal dialog ("How <plan> works"), the
   page behind inert, the focus held inside, and Escape or **✕ Close** puts
   it back, with the focus on whatever opened it. Play, the switch and the
