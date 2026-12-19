@@ -5,7 +5,7 @@
  * behind the scenes (off by default); the steps along one road, with
  * icons. It is the one diagram, in two places. In the Blueprint's column
  * it is drawn whole, fitted to the column's width, as a picture with a
- * "⤢ See it large" button (a tap anywhere on it opens it too). The large
+ * "⤢ Expand" button (a tap anywhere on it opens it too). The large
  * view is the same diagram moved into a layer over the whole window: a
  * modal dialog with Play, the switch and the step's panel, 340 px beside
  * the road (on a phone it fills the screen and swipes sideways). The
@@ -285,7 +285,7 @@ export function flowSummary(planName: string, doc: BlueprintDocument, graph: Flo
     }),
     waiting > 0 ? `${plural(waiting, 'step waits', 'steps wait')} on your answer.` : '',
     flow.steps.some((step) => step.behind) ? (behindShown ? 'What happens behind the scenes is shown.' : 'What happens behind the scenes is hidden.') : '',
-    large ? 'Each step follows as a button that opens what decided it.' : 'See it large to play it through and open each step.',
+    large ? 'Each step follows as a button that opens what decided it.' : 'Expand to play it through and open each step.',
   ];
   return parts.filter((part) => part !== '').join(' ');
 }
@@ -598,7 +598,7 @@ class FlowDiagram implements BlueprintPartHandle {
     const head = el('div', 'plan-flow__head');
     this.heading.id = `${this.id}-heading`;
     this.closeLargeButton.type = 'button';
-    this.closeLargeButton.setAttribute('aria-label', 'Close the large view');
+    this.closeLargeButton.setAttribute('aria-label', 'Close the expanded view');
     this.closeLargeButton.append(hidden('✕'), ' Close');
     this.closeLargeButton.addEventListener('click', () => this.closeLarge(true));
     head.append(this.heading, this.headNote, this.closeLargeButton);
@@ -657,7 +657,7 @@ class FlowDiagram implements BlueprintPartHandle {
     }
     this.largeButton.type = 'button';
     this.largeButton.setAttribute('aria-haspopup', 'dialog');
-    this.largeButton.append(hidden('⤢'), ' See it large');
+    this.largeButton.append(hidden('⤢'), ' Expand');
     this.largeButton.addEventListener('click', (event) => {
       event.stopPropagation();
       this.openLarge(this.largeButton);
@@ -701,7 +701,7 @@ class FlowDiagram implements BlueprintPartHandle {
     this.panel.append(this.panelIn);
     this.away.setAttribute('aria-hidden', 'true');
 
-    // See it large on the heading's line (under the picture on a phone), never on the drawing.
+    // Expand on the heading's line (under the picture on a phone), never on the drawing.
     this.root.append(head, this.largeButton, this.notesBox, this.bar, this.frameBox, this.foot, this.panel);
     this.mount.replaceChildren(this.root);
     this.resize = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(() => this.onResize());
@@ -801,7 +801,7 @@ class FlowDiagram implements BlueprintPartHandle {
   }
 
   /** Put the large view away; `returnFocus`: back to what opened it (the
-   * "See it large" button when that is gone, as after the deck). */
+   * "Expand" button when that is gone, as after the deck). */
   private closeLarge(returnFocus: boolean): void {
     if (!this.large) return;
     this.pause();

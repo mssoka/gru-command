@@ -8,7 +8,7 @@ import { FLOW_DWELL_MS, FLOW_GLIDE_MS, FlowPartError, changesBehind, flowPart } 
 
 /**
  * "How it works", the flow diagram (#693 phase 2). In the Blueprint it is a
- * picture of the whole road with "See it large"; the large view is the same
+ * picture of the whole road with "Expand"; the large view is the same
  * diagram in a modal layer over the page, with Play, the switch and a
  * step's panel. Its steps are one Tab stop with the arrows between, a
  * step's panel says what decided it and leads to the deck or to Margo, Play
@@ -158,11 +158,11 @@ describe('a step opened from the build plan', () => {
 });
 
 describe('in the Blueprint: the whole road as a picture', () => {
-  it('shows the picture with See it large; the steps, Play and the panel wait in the large view', () => {
+  it('shows the picture with Expand; the steps, Play and the panel wait in the large view', () => {
     part.update(view(base, WAITING()));
     expect($('.plan-flow__heading').textContent).toBe('How it works');
     const large = $<HTMLButtonElement>('.plan-flow__large');
-    expect([large.hidden, large.textContent, large.getAttribute('aria-haspopup')]).toEqual([false, '⤢ See it large', 'dialog']);
+    expect([large.hidden, large.textContent, large.getAttribute('aria-haspopup')]).toEqual([false, '⤢ Expand', 'dialog']);
     expect(large.querySelector('[aria-hidden="true"]')?.textContent).toBe('⤢');
     // It sits on the heading's line, never on the drawing.
     expect([large.parentElement, large.previousElementSibling, large.closest('.plan-flow__frame')]).toEqual([$('.plan-flow'), $('.plan-flow__head'), null]);
@@ -171,7 +171,7 @@ describe('in the Blueprint: the whole road as a picture', () => {
     expect([$('.plan-flow__bar').hidden, $('.plan-flow__foot').hidden, $('.plan-flow__panel').hidden]).toEqual([true, true, true]);
     // The words stand for the picture.
     expect($('.plan-flow__alt').textContent).toContain('How Pantry Pal works, drawn as a road through three lanes, one for each person and one for the app: You, Pantry Pal and Your partner.');
-    expect($('.plan-flow__alt').textContent).toContain('See it large to play it through and open each step.');
+    expect($('.plan-flow__alt').textContent).toContain('Expand to play it through and open each step.');
   });
 
   it('a tap anywhere on the picture opens the large view', () => {
@@ -201,7 +201,7 @@ describe('the large view', () => {
     expect($('.plan-flow__alt').textContent).toContain('Each step follows as a button that opens what decided it.');
   });
 
-  it('Escape puts it away and gives the focus back to See it large; ✕ Close does the same', () => {
+  it('Escape puts it away and gives the focus back to Expand; ✕ Close does the same', () => {
     openLarge();
     key(document.activeElement!, 'Escape');
     expect(largeOpen()).toBe(false);
@@ -211,7 +211,7 @@ describe('the large view', () => {
     expect(document.activeElement).toBe($('.plan-flow__large'));
     $<HTMLButtonElement>('.plan-flow__large').click();
     const close = $<HTMLButtonElement>('.plan-flow__close-large');
-    expect([close.textContent, close.getAttribute('aria-label')]).toEqual(['✕ Close', 'Close the large view']);
+    expect([close.textContent, close.getAttribute('aria-label')]).toEqual(['✕ Close', 'Close the expanded view']);
     close.click();
     expect(largeOpen()).toBe(false);
     expect(document.activeElement).toBe($('.plan-flow__large'));
@@ -283,7 +283,7 @@ describe('the large view', () => {
     expect(largeOpen()).toBe(false);
   });
 
-  it('opens for the deck (show) with the focus in it, and returns it to See it large', () => {
+  it('opens for the deck (show) with the focus in it, and returns it to Expand', () => {
     part.update(view(base, WAITING()));
     outside.focus();
     part.show!();
@@ -333,7 +333,7 @@ describe('the large view', () => {
     expect(went.mock.calls.length).toBeGreaterThan(1);
   });
 
-  it('after the deck, closing brings See it large into view with the focus when it is out of sight', () => {
+  it('after the deck, closing brings Expand into view with the focus when it is out of sight', () => {
     part.update(view(base, WAITING()));
     const large = $<HTMLButtonElement>('.plan-flow__large');
     const scrolled = vi.fn();
@@ -874,7 +874,7 @@ describe('held to it (review round 2)', () => {
     expect(document.activeElement).toBe($('.plan-flow__p-title'));
   });
 
-  it('a send that fails after the large view is closed leaves a note; Put away gives the focus to See it large', async () => {
+  it('a send that fails after the large view is closed leaves a note; Put away gives the focus to Expand', async () => {
     openLarge();
     step('see').click();
     const title = $('.plan-flow__p-title').textContent;
@@ -1027,7 +1027,7 @@ describe('one page with the Blueprint (the merge with the Blueprint page)', () =
     expect([$<HTMLTextAreaElement>('.plan-flow__talk-box').value, $('.plan-flow__notes').hidden]).toEqual(['Half typed', true]);
   });
 
-  it('leads a step Margo assumed to What Margo assumed: the large view makes way and the Blueprint opens it there, or the focus goes to See it large', () => {
+  it('leads a step Margo assumed to What Margo assumed: the large view makes way and the Blueprint opens it there, or the focus goes to Expand', () => {
     const showAssumption = vi.fn((key: string) => {
       outside.focus();
       return key === 'quiet-buzz';

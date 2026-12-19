@@ -3,7 +3,7 @@ import { expect, test, type Page } from '@playwright/test';
 /**
  * "How it works", the flow diagram (#693 phase 2), against the mock's plan
  * routes and scripted planner (web/mock/plans.ts): the Blueprint shows the
- * whole road with "See it large", and the large view shows the decision and
+ * whole road with "Expand", and the large view shows the decision and
  * the end at 1440 without scrolling; the deck's end screen opens the large
  * view; a dashed step goes to its card and is drawn solid once it is
  * answered; Change my answer opens the deck at the card, which waits out the
@@ -49,7 +49,7 @@ const large = (page: Page) => page.locator('.plan-flow-layer');
 const bar = (page: Page) => page.locator('.plan-flow__bar');
 
 async function openLarge(page: Page): Promise<void> {
-  await page.locator('#plan-flow').getByRole('button', { name: 'See it large' }).click();
+  await page.locator('#plan-flow').getByRole('button', { name: 'Expand' }).click();
   await expect(large(page)).toBeVisible();
 }
 
@@ -86,7 +86,7 @@ test('the Blueprint shows the whole road; the large view shows the decision and 
   const view = flow.locator('.plan-flow__view');
   expect(await view.evaluate((element) => element.scrollWidth <= element.clientWidth + 1)).toBe(true);
   await expect(flow.locator('.plan-flow__steps')).toBeHidden();
-  const seeLarge = flow.getByRole('button', { name: 'See it large' });
+  const seeLarge = flow.getByRole('button', { name: 'Expand' });
   await seeLarge.click();
   const dialog = page.getByRole('dialog', { name: 'How Pantry Pal works' });
   await expect(dialog).toBeVisible();
@@ -114,11 +114,11 @@ test('the Blueprint shows the whole road; the large view shows the decision and 
   expect(await behind()).toBe(false);
 });
 
-test('See it large sits on the heading\'s line, under the picture on a phone, never on the drawing; a tap on the picture opens the large view', async ({ page }) => {
+test('Expand sits on the heading\'s line, under the picture on a phone, never on the drawing; a tap on the picture opens the large view', async ({ page }) => {
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await planWithFlow(page);
   const flow = page.locator('#plan-flow');
-  const seeLarge = flow.getByRole('button', { name: 'See it large' });
+  const seeLarge = flow.getByRole('button', { name: 'Expand' });
   const sizes = [[1440, 900], [1024, 768], [390, 844]] as const;
   for (const [width, height] of sizes) {
     await page.setViewportSize({ width, height });
@@ -127,7 +127,7 @@ test('See it large sits on the heading\'s line, under the picture on a phone, ne
     const picture = (await flow.locator('.plan-flow__view').boundingBox())!;
     const heading = (await flow.locator('.plan-flow__heading').boundingBox())!;
     const overlaps = button.x < picture.x + picture.width && picture.x < button.x + button.width && button.y < picture.y + picture.height && picture.y < button.y + button.height;
-    expect(overlaps, `${width}: See it large on the drawing`).toBe(false);
+    expect(overlaps, `${width}: Expand on the drawing`).toBe(false);
     if (width > 640) {
       // On the heading's line, on the right.
       expect(button.y + button.height / 2, `${width}: off the heading's line`).toBeGreaterThan(heading.y);
@@ -161,7 +161,7 @@ test('the deck\'s end screen leads to "How it works": the deck closes and the la
   await expect(bar(page).getByRole('button', { name: 'Play' })).toBeFocused();
   await expect(step(page, 'end')).toBeInViewport({ ratio: 0.99 });
   await page.locator('.plan-flow__close-large').click();
-  const seeLarge = page.locator('#plan-flow').getByRole('button', { name: 'See it large' });
+  const seeLarge = page.locator('#plan-flow').getByRole('button', { name: 'Expand' });
   await expect(seeLarge).toBeFocused();
   // In sight with the focus, however far the deck left the page.
   await expect(seeLarge).toBeInViewport();
@@ -328,7 +328,7 @@ test.describe('with a touchscreen', () => {
     await step(page, 'buzz').tap();
     await expect(panel(page)).toBeInViewport();
     await expect(page.locator('.plan-flow__p-title')).toHaveText('Their phone buzzes');
-    // ✕ Close, then See it large: the step left open comes up as a sheet, on the screen.
+    // ✕ Close, then Expand: the step left open comes up as a sheet, on the screen.
     await page.locator('.plan-flow__close-large').tap();
     await page.locator('.plan-flow__large').tap();
     await expect(panel(page)).toBeInViewport();
