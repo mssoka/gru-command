@@ -429,6 +429,10 @@ export class BoardView {
    * kept across snapshot pushes while its question and build read the same. */
   private planClient: PlanClient | null = null;
   private readonly boardStates = new Map<string, BoardRowState>();
+  /** Where a board row sat when it left the snapshot holding the focus (in
+   * its board in the row, or in its wide view over the page): the next
+   * render lands focus on a control there, never on the page itself. */
+  private boardFocusLost: { readonly surface: 'band' | 'bell'; readonly index: number } | null = null;
   private readonly boardViews = new Map<string, PlanViewJson>();
   private boardShelfInstance: PlanPictureShelf | null = null;
   /** Bumped on every re-pair: work started for an older client never
@@ -698,12 +702,44 @@ export class BoardView {
         keep.add(`bell:owner-plan-board:${plan.id}:${board.key}`);
       }
     }
+    const active = document.activeElement;
     for (const [slot, state] of [...this.boardStates]) {
       if (keep.has(slot)) continue;
       if (state.timer !== null) clearTimeout(state.timer);
+      if (state.handle !== null && active instanceof HTMLElement && state.handle.root.contains(active)) {
+        const row = state.element?.closest<HTMLElement>('.board-owner__row') ?? null;
+        const index = row?.parentElement ? [...row.parentElement.children].indexOf(row) : 0;
+        this.boardFocusLost = { surface: state.surface, index: Math.max(0, index) };
+      }
       state.handle?.destroy();
       this.boardStates.delete(slot);
     }
+  }
+
+  /** A board row that left with the focus (approved in its wide view, say)
+   * hands it to the row now in its place, else the nearest one before it,
+   * else the band's own controls, else its heading: never to the page. A
+   * control something else already restored keeps it. */
+  private landBoardFocus(): void {
+    const lost = this.boardFocusLost;
+    this.boardFocusLost = null;
+    if (lost === null) return;
+    const active = document.activeElement;
+    if (active instanceof HTMLElement && active !== document.body && active.isConnected) return;
+    const surface = lost.surface === 'band' ? this.ownerMount : mustGet('notification-list');
+    const list = surface.querySelector<HTMLElement>(lost.surface === 'band' ? '.board-owner__rows' : '.board-notification-section--for-you');
+    const items = list === null ? [] : [...list.children].filter((node): node is HTMLElement => node instanceof HTMLElement);
+    for (const item of [...items.slice(lost.index), ...items.slice(0, lost.index).reverse(), surface]) {
+      const control = firstControlIn(item);
+      if (control !== null) {
+        control.focus();
+        return;
+      }
+    }
+    const head = lost.surface === 'band' ? this.ownerMount.querySelector<HTMLElement>('#board-owner-head') : mustGet('notification-bell');
+    if (head === null) return;
+    if (lost.surface === 'band') head.tabIndex = -1;
+    head.focus();
   }
 
   private summaryKeyOf(row: OwnerPlanRow): string {
@@ -1022,6 +1058,7 @@ export class BoardView {
     this.breakRoom.render(effective.breakRoom);
     this.renderNotifications(effective);
     restoreOwnerFocusKey(ownerFocus, this.ownerMount);
+    this.landBoardFocus();
     this.surfaceNewNotifications(previous, effective.notifications);
     // A link to one job (`/?job=<id>`, the Plan page's link to a heist
     // that stopped): the first snapshot opens it, if the board has it.
@@ -4402,7 +4439,7 @@ export class BoardView {
     // Alert/history behavior is untouched: the badge and toasts still ride
     // needs-owner notifications only, and acked/resolved rows stay in FEED.
     const ownerRowsForBell = ownerRows(snapshot);
-    const forYou = el('section', 'board-notification-section');
+    const forYou = el('section', 'board-notification-section board-notification-section--for-you');
     forYou.append(el('div', 'board-notification-section__head lbl', 'FOR YOU'));
     if (ownerRowsForBell.length === 0) {
       forYou.append(el('div', 'board-notification-section__empty lbl', 'nothing needs you'));
@@ -5511,6 +5548,17 @@ function notificationIdFromFocusKey(key: string): string | null {
   }
   const parts = key.split(':');
   return parts.length >= 2 && parts[1] !== '' ? parts[1]! : null;
+}
+
+/** The first control a person can reach in `root`: enabled, in the tab
+ * order and not inside anything hidden. */
+function firstControlIn(root: HTMLElement): HTMLElement | null {
+  for (const node of root.querySelectorAll<HTMLElement>('button, a[href], input, textarea, select, [tabindex]')) {
+    if (node.hasAttribute('disabled') || node.getAttribute('tabindex') === '-1' || node.getAttribute('aria-hidden') === 'true') continue;
+    if (node.closest('[hidden], [inert]') !== null) continue;
+    return node;
+  }
+  return null;
 }
 
 function captureOwnerFocusKey(root: HTMLElement): string | null {

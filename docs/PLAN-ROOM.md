@@ -2276,7 +2276,11 @@ board and the inline board in FOR YOU share `web/src/ui/plan-board.ts`:
   420 px on a 2000 px window). BUILD's inline board keeps the band's width
   and has **Wider**, which opens the same board (its pick, note and focus
   kept) wide over the page; Escape or Close returns it to the row, focus
-  back on Wider. A phone has no Wider. The options' rows line up (title in
+  back on Wider. A snapshot push redraws BUILD under it without closing it.
+  When the row leaves the band with focus in its board (approved in the
+  wide view, say), the wide view closes and focus lands on a control in the
+  row now in its place, else the nearest row before it, else the band's
+  heading, never on the page itself. A phone has no Wider. The options' rows line up (title in
   bold, description and tradeoffs in regular weight, picture, **See larger
   · 2 pictures**), so every picture in a row of options sits on one line;
   a row an option lacks stays empty and no row has a fixed height. Each

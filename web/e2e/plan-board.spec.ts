@@ -1,3 +1,4 @@
+import { writeFileSync } from 'node:fs';
 import { expect, test, type APIRequestContext, type Locator, type Page } from '@playwright/test';
 import { settleTransitions as settle } from './settle-transitions.js';
 
@@ -294,6 +295,51 @@ for (const size of [{ width: 1440, height: 900 }, { width: 2000, height: 1240 }]
       await expect(wider).toBeFocused();
       await expect(row.locator('.plan-board__note')).toHaveValue('Grid for Sam.');
     }
+    // A snapshot push re-renders BUILD under the open wide view: the dialog
+    // stays with the pick, the note and the focus.
+    await row.getByRole('button', { name: 'Wider' }).click();
+    const dialog = page.getByRole('dialog', { name: 'Choose an option on Pantry Pal' });
+    const note = dialog.locator('.plan-board__note');
+    await note.focus();
+    await control(request, '/__pulse');
+    await expect(page.locator('#board-owner .board-owner__row--plan-board button.board-owner__plan-open')).toHaveText('Hide the board');
+    await expect(dialog).toBeVisible();
+    await expect(note).toBeFocused();
+    await expect(note).toHaveValue('Grid for Sam.');
+    await expect(dialog.locator('.plan-board__option[data-option="grid"] button.plan-board__pick')).toHaveAttribute('aria-checked', 'true');
+    // Approve inside the wide view: it says "Choice approved" (caught as it
+    // is written: the row may leave a moment later), the row leaves the
+    // band, the dialog closes, and focus lands on a control in the band.
+    await page.evaluate(() => {
+      const seen: string[] = [];
+      (window as unknown as { approveWords: string[] }).approveWords = seen;
+      new MutationObserver(() => {
+        const words = document.querySelector('.gru-modal .plan-board__approve')?.textContent;
+        if (words !== undefined && words !== null && seen.at(-1) !== words) seen.push(words);
+      }).observe(document.body, { subtree: true, childList: true, characterData: true });
+    });
+    await dialog.locator('.plan-board__approve').click();
+    await expect.poll(() => page.evaluate(() => (window as unknown as { approveWords: string[] }).approveWords)).toContain('Choice approved');
+    await expect(page.locator('#board-owner .board-owner__row--plan-board')).toHaveCount(0);
+    await expect(dialog).toHaveCount(0);
+    const focused = await focusInBand(page);
+    expect(focused, JSON.stringify(focused)).toMatchObject({ inBand: true, control: true });
+    writeFileSync(testInfo.outputPath(`focus-after-wide-approve-${size.width}.json`), `${JSON.stringify(focused)}\n`);
+    await settle(page);
+    await page.screenshot({ path: testInfo.outputPath(`board-wide-approved-${size.width}-dark.png`) });
+  });
+}
+
+/** Where focus is after a board row left the band: a real control in it. */
+async function focusInBand(page: Page): Promise<{ readonly tag: string | null; readonly inBand: boolean; readonly control: boolean; readonly words: string | null }> {
+  return page.evaluate(() => {
+    const active = document.activeElement as HTMLElement | null;
+    return {
+      tag: active?.tagName ?? null,
+      inBand: active !== null && document.querySelector('#board-owner')!.contains(active),
+      control: active?.matches('button, a[href], input, textarea, select') ?? false,
+      words: active?.textContent?.trim().replace(/\s+/gu, ' ').slice(0, 60) ?? null,
+    };
   });
 }
 
@@ -354,6 +400,9 @@ test('FOR YOU: one board row from the metadata summary, lazy board on expand, ap
   }).toEqual({ status: 'answered', option: 'scan', note: 'Camera first for shopping.', approved: 'scan' });
   // The refreshed snapshot replaces the board row as the plan's build moves on.
   await expect(page.locator('#board-owner .board-owner__row--plan-board')).toHaveCount(0);
+  // Focus was on Approve, in the row that left: it lands on a control in the band.
+  const focused = await focusInBand(page);
+  expect(focused, JSON.stringify(focused)).toMatchObject({ inBand: true, control: true });
 });
 
 test('FOR YOU: a board that releases no heist says the choice is recorded and nothing starts, as the board under it says', async ({ page, request }) => {
