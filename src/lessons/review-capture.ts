@@ -1,6 +1,6 @@
 import { existsSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
-import { redactedText } from '../decisions/questions.js';
+import { redactedText } from '../redaction.js';
 import type { BusEvent, EventBus } from '../events/bus.js';
 import type { LogLevel } from '../logger.js';
 import { JOURNAL_MAX_TAG_CHARS, type JournalStore } from './journal.js';

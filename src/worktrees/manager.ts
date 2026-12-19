@@ -47,8 +47,7 @@ import { DurableSweepAckHoldError, durableSweepAckHold } from './release-protect
 import { applyWorktreeManifest, loadWorktreeManifest, MANIFEST_PATH, parseWorktreeManifest, WorktreeSetupError, type WorktreeManifest } from './manifest.js';
 import { LANE_BASE_BRANCH_EVENT } from '../dispatch/worktree-port.js';
 import { reclaimIgnored, reclaimState, reclaimTrackedFiles, removeTree, treeUsage } from './reclaim.js';
-import { redactedText } from '../decisions/questions.js';
-import { boundedTail, recordedTail, redactCredentials, redactCredentialWindow } from '../redaction.js';
+import { boundedTail, recordedTail, redactCredentials, redactCredentialWindow, redactedText } from '../redaction.js';
 import { oneLineErrorText } from '../property/error-text.js';
 import { repositoryGitEnv } from '../dispatch/perkins-review/artifacts.js';
 import { GC_GIT_IDENTITY } from '../git-env.js';

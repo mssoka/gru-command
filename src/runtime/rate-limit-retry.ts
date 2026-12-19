@@ -9,7 +9,7 @@ import {
   type PacingRetryPayload,
   type RateLimitBackoffPolicy,
 } from './pacing.js';
-import { isProviderPolicyRefusal } from '../decisions/questions.js';
+import { isProviderPolicyRefusal } from '../supervision/failure-class.js';
 
 /** The provider refused this attempt on policy grounds (#681). Thrown by a
  * workflow that saw the refusal on its own turn, typed or in text, so the

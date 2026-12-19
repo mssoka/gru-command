@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { redactedText } from '../decisions/questions.js';
+import { redactedText } from '../redaction.js';
 import { gitProbeEnvironment } from '../repos/managed-names.js';
 import { MANIFEST_PATH } from '../worktrees/manifest.js';
 

@@ -24,7 +24,7 @@
  * backlog membership. Unknown or partial evidence fails toward the owner.
  */
 
-import { isProviderPolicyRefusal } from '../decisions/questions.js';
+import { isProviderPolicyRefusal } from '../supervision/failure-class.js';
 
 /** Typed provider-response provenance (r1 #13): structured evidence the
  * ADAPTER extracted from a real provider-response object — an SDK provider

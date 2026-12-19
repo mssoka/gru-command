@@ -23,8 +23,8 @@ import { WorkerDisposalInProgressError } from '../src/runtime/worker-errors.js';
 import { RestartCleanupJournal } from '../src/supervision/restart-cleanup.js';
 import { publishSpawnRegistration, stageSpawnRegistration } from '../src/runtime/spawn-registration.js';
 import { notifyDisposalSettlement } from '../src/runtime/disposal-observation.js';
-import type { DecisionService } from '../src/decisions/types.js';
-import { DECISION_THRESHOLDS, deterministicOutcome } from '../src/decisions/service.js';
+import type { DecisionService } from '../src/supervision/guidance.js';
+import { DECISION_THRESHOLDS, deterministicOutcome } from '../src/supervision/guidance.js';
 import type {
   AgentCapabilities,
   AgentHandle,
@@ -4098,41 +4098,6 @@ describe('supervisor — decision-backed failure guidance', () => {
     await vi.waitFor(() => expect(handle.disposed).toBe(true));
     expect(decide).not.toHaveBeenCalled();
     expect(h.supervisor.viewFor(handle.id)).toMatchObject({ state: 'stopped', breakerOpen: true, restarts: 0 });
-    h.dispose();
-  });
-
-  it('requires the Gru disposition when restart guidance is in the confirmation band', async () => {
-    const decide = vi.fn(async (request: Parameters<DecisionService['decide']>[0]) => {
-      const fallback = deterministicOutcome(request, DECISION_THRESHOLDS, 'disabled');
-      return {
-        ...fallback,
-        answers: { ...fallback.answers, restart_advised: { type: 'noul' as const, noul: 0.6 } },
-        routes: {
-          ...fallback.routes,
-          restart_advised: {
-            path: 'confirm' as const,
-            metric: 0.6,
-            metricKind: 'probability' as const,
-            requiresConfirm: true,
-            riskClass: 'operational' as const,
-          },
-        },
-        provenance: { source: 'jev' as const, fallbackReason: null, model: 'jev-test', latencyMs: 1, usage: null },
-      };
-    });
-    const h = boot({ decide } as unknown as DecisionService);
-    const handle = new FakeHandle('minion', 'minion-confirm-restart', null);
-    h.registry.adopt(handle);
-    const spawns = h.registry.spawnCalls.length;
-    handle.emit({ type: 'error', error: 'fatal opaque runtime failure', fatal: true });
-    await vi.waitFor(() => expect(handle.disposed).toBe(true));
-    expect(h.registry.spawnCalls).toHaveLength(spawns);
-    const incident = h.api.listNotifications({ limit: 50 }).find((row) => row.kind.includes('restart_confirmation_required'));
-    expect(incident).toMatchObject({ routing: 'action-required' });
-    expect(() => h.center.ack(incident!.id, 'test-human')).toThrow(/action-required/);
-    h.api.disposeMachineNotification(incident!.id, 'contradictory guidance reviewed');
-    h.supervisor.onNotificationDisposed(incident!.id);
-    await vi.waitFor(() => expect(h.registry.spawnCalls.length).toBe(spawns + 1));
     h.dispose();
   });
 

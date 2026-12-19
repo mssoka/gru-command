@@ -152,8 +152,8 @@ import { OnboardingService, startOnboarding, type OnboardingDispatchInput, type 
 import { onboardingProbesDir } from './onboarding/proof.js';
 import { createOnboardingServer } from './onboarding/server.js';
 import { heistWorkWaiting as raidHeistWorkWaiting, VectorRaidRunner } from './vector/runner.js';
-import { closeJevIncidents } from './decisions/status.js';
-import { DECISION_THRESHOLDS, DeterministicDecisionService } from './decisions/service.js';
+import { closeJevIncidents } from './notifications/retired-provider-incidents.js';
+import { DECISION_THRESHOLDS, DeterministicDecisionService } from './supervision/guidance.js';
 import type { Role, RuntimeId } from './config.js';
 import type { GruCommandConfig } from './config.js';
 import { defaultListenerProbe, foreignListener, type ListenerOwner } from './listener-probe.js';
