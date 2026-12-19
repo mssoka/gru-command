@@ -531,6 +531,41 @@ describe('tracked child workers: admission (issue #161)', () => {
     h.close();
   });
 
+  it('tells the parent a child sees only its last commit, and refuses a task that hands the child the parent\'s own lane path without using a creation (#161)', async () => {
+    const h = makeHarness();
+    const lane = h.worktrees.listWorktrees({ jobId: 'job-1' }).find((entry) => entry.kind === 'job')!;
+    const requestTool = h.service.parentTools('parent-1').find((tool) => tool.name === 'request_child_worker')!;
+    expect(requestTool.description).toContain('its own lane, a checkout of your last commit');
+    expect(requestTool.description).toContain('Commit what the child must see first');
+    expect(requestTool.description).toContain('repository-relative paths');
+    expect(requestTool.description).toContain('never your own lane path');
+    const ask = async (task: string, key: string) => JSON.parse((await requestTool.execute({
+      purpose: 'list the files', authority: 'read-only', task, idempotency_key: key,
+    })).text) as { error?: string; detail?: string; child_id?: string; idempotent?: boolean };
+    const refused = await ask(`List every file in ${lane.path} and summarize README.md.`, 'k-lane');
+    expect(refused.error).toBe('task_names_parent_lane');
+    expect(refused.detail).toContain(lane.path);
+    expect(refused.detail).toContain('a checkout of your last commit');
+    expect(refused.detail).toContain('repository-relative paths');
+    expect(await ask(`Read ${lane.path}/README.md.`, 'k-lane-file')).toMatchObject({ error: 'task_names_parent_lane' });
+    expect(h.ledger.listChildWorkers({ parentAgentId: 'parent-1' })).toEqual([]);
+    expect(h.ledger.countChildWorkers().lifetimeCreations).toBe(0);
+    // The same key, fixed, is admitted; a path that only starts like the
+    // lane's is another directory and passes; the refusals used none of
+    // the parent's creations, so all of them are still there.
+    expect(await ask('List every file in the repository and summarize README.md.', 'k-lane')).toMatchObject({ idempotent: false });
+    expect((await ask(`Compare with the notes in ${lane.path}-notes/plan.md.`, 'k-sibling')).child_id).toBeDefined();
+    for (let index = 2; index < MAX_CHILDREN_PER_PARENT; index += 1) {
+      expect((await ask('Read src/ and report.', `k-more-${index}`)).child_id).toBeDefined();
+    }
+    expect(h.ledger.listChildWorkers({ parentAgentId: 'parent-1' })).toHaveLength(MAX_CHILDREN_PER_PARENT);
+    await waitFor(
+      () => h.ledger.countChildWorkers().finished === MAX_CHILDREN_PER_PARENT,
+      'all admitted children to finish',
+    );
+    h.close();
+  });
+
   it('stays honestly queued/in-flight while the run is unsettled, then records done', async () => {
     const h = makeHarness();
     const release = h.setTurnGate();

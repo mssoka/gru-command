@@ -89,9 +89,22 @@ export type ChildWorkerRefusalCode =
   | 'job_held'
   | 'job_mismatch'
   | 'parent_lane_unavailable'
+  | 'task_names_parent_lane'
   | 'fanout_cap'
   | 'budget'
   | 'idempotency_conflict';
+
+/** Whether `text` names the directory `path` itself or something inside
+ * it: the match must end the path (a following `/`, or a character that
+ * cannot continue a file name), so `/lanes/job-1` does not match
+ * `/lanes/job-12` or `/lanes/job-1-notes`. */
+function namesPath(text: string, path: string): boolean {
+  for (let at = text.indexOf(path); at !== -1; at = text.indexOf(path, at + 1)) {
+    const next = text.slice(at + path.length, at + path.length + 2);
+    if (next === '' || !/^(?:[\w-]|\.[\w])/u.test(next)) return true;
+  }
+  return false;
+}
 
 /** A named, user-actionable admission refusal. The HTTP surface maps the
  * code + status directly; internal callers get the same truth. */
@@ -353,9 +366,11 @@ export class ChildWorkerService {
         boundAgentId: agentId,
         description:
           'Commission ONE independent GC-tracked child worker (a bounded minion) for this session\'s job. ' +
-          'The child gets its own lane, session and durable result; read-only authority cannot write, ' +
-          'writer authority gets its own branch. Children cannot spawn children. Use the returned child_id ' +
-          'with list_child_workers to discover the result.',
+          'The child gets its own session, durable result and its own lane, a checkout of your last commit: ' +
+          'it sees committed work only, never your uncommitted changes. Commit what the child must see first. ' +
+          'Give the task in words and repository-relative paths, never your own lane path (a task that names it ' +
+          'is refused). Read-only authority cannot write; writer authority gets its own branch. Children cannot ' +
+          'spawn children. Use the returned child_id with list_child_workers to discover the result.',
         authorityManifest: authorityManifest('request-child-worker'),
         inputSchema: {
           type: 'object',
@@ -639,6 +654,19 @@ export class ChildWorkerService {
         'parent_lane_unavailable',
         409,
         `job "${jobId}" has no active parent lane — a child lane must base on a live parent lane`,
+      );
+    }
+    // A child works in its own lane, a checkout of the parent's last
+    // commit; a task that hands it the parent's lane path points it at a
+    // tree it does not hold. Refused here, before any record, so the
+    // parent can fix the task and retry with nothing spent.
+    if (namesPath(task, parentLane.path)) {
+      throw new ChildWorkerRefusal(
+        'task_names_parent_lane',
+        400,
+        `the task names your own lane path "${parentLane.path}" — a child works in its own lane, ` +
+          'a checkout of your last commit, and cannot see your lane or your uncommitted changes. ' +
+          'Commit what the child must see, then give the task in words and repository-relative paths.',
       );
     }
     // Resident-capacity deadlock fence (review finding): a child is

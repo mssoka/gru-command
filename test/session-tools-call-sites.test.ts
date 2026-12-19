@@ -102,6 +102,12 @@ describe('child-worker tools at every call site (issue #161)', () => {
       });
       expectDecided(s, item.resolved, item.label);
       expect(s.prompts[0]!.includes('`request_child_worker`'), item.label).toBe(item.resolved === 'pi');
+      // A told parent learns what its child sees: its own lane at the
+      // parent's last commit, so uncommitted work is invisible to it.
+      const told = s.prompts[0]!.replace(/\s+/gu, ' ');
+      for (const line of ['a checkout of your last commit', 'commit what the child must see first', 'repository-relative paths', 'never your own lane path']) {
+        expect(told.includes(line), `${item.label}: ${line}`).toBe(item.resolved === 'pi');
+      }
     }
   });
 

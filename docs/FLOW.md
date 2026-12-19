@@ -915,11 +915,17 @@ gets the minion set. Its final report is collected on both.
   disposed parent, missing parent lane, fanout cap, budget/capacity
   (the shared resident pool is full and no ELIGIBLE idle minion is
   reclaimable by the budget's own predicate — a refusal, never an
-  unsatisfiable wait that would deadlock parents),
-  invalid task or authority (`{error, detail}`).
+  unsatisfiable wait that would deadlock parents), a task that names
+  the parent's own lane path (`task_names_parent_lane`), invalid task or
+  authority (`{error, detail}`). A refusal writes no record, so it uses
+  none of the parent's four creations and its key can be retried.
 - **Bounded authority and isolation.** `authority: "read-only"` spawns
   the child with the read-only tool set (`read`, `grep`, `find`, `ls`) in
-  a detached lane based at the parent lane's HEAD; `authority: "writer"`
+  a detached lane based at the parent lane's HEAD (its last commit: the
+  child sees committed work only, never the parent's uncommitted
+  changes, so the tool description and the briefing tell the parent to
+  commit first and to give the task in words and repository-relative
+  paths, never its own lane path); `authority: "writer"`
   gets the minion tool set and its own branch
   `gru/<jobId>-child-<childId>`. A child never mutates the parent's
   working tree implicitly and never inherits more than its own declared
