@@ -619,7 +619,10 @@ Two section-truth rules keep the bands honest (2026-09-29):
   reuse the card and do not refetch. The card shows “Powered by GIPHY”
   and the GIF credit link; with no key, an API failure, or reduced-motion
   it shows the lesson alone or GIPHY's still rendition. `breakRoom` is
-  optional in the snapshot, so an older server hides the card.
+  optional in the snapshot, so an older server hides the card. A malformed
+  block hides the card, never the board: the server cuts the lesson to
+  what the board accepts (a title with nothing visible reads as the
+  chapter's slug), and the board drops a block it still refuses.
 - **Transcripts (E6)** — drawer from the crew rail / transcripts list:
   newest-first paging, server-side search with jump-to-entry, wrap
   toggle (long lines unwrap, never clip), collapsed thinking.

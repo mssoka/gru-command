@@ -529,6 +529,21 @@ describe('board client', () => {
     try { await tracked.refetchSnapshot(); expect(unavailable).toHaveBeenCalled(); expect(fatal).not.toHaveBeenCalled(); } finally { tracked.stop(); vi.useRealTimers(); }
   });
 
+  it('a malformed Break Room block over HTTP hides the card, never the snapshot', async () => {
+    const delivered: BoardSnapshot[] = [];
+    const unavailable = vi.fn();
+    const broken = { ...snapshotFor('break-room-http'), breakRoom: { date: '2026-12-19', lesson: { chapter: 'ops', chapterTitle: '', slug: 'a', text: 'Keep retries bounded.' }, giphyApiKey: null } };
+    const tracked = new BoardClient(
+      { token: TOKEN, host: 'localhost', fetchImpl: (async () => new Response(JSON.stringify(broken), { status: 200 })) as typeof fetch },
+      { connection: () => {}, snapshot: (snapshot) => delivered.push(snapshot), fatal: () => {}, unavailable },
+    );
+    try {
+      await tracked.refetchSnapshot();
+      expect(unavailable).not.toHaveBeenCalled();
+      expect(delivered.map((snapshot) => [snapshot.repos[0]?.jobs[0]?.id, snapshot.breakRoom])).toEqual([['break-room-http', null]]);
+    } finally { tracked.stop(); }
+  });
+
   it('an older HTTP snapshot never overwrites newer truth — reverse-order replies, and a push that came after the request', async () => {
     const answers: Array<(response: Response) => void> = [];
     const fetchImpl = vi.fn(() => new Promise<Response>((resolve) => { answers.push(resolve); })) as unknown as typeof fetch;

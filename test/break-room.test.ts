@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { dailyLesson, utcDay } from '../src/lessons/daily.js';
+import { isValidSnapshot } from '../web/src/lib/board-protocol.js';
 import type { BibleChapter } from '../src/lessons/types.js';
 
 function chapter(slug: string, title: string, lessons: readonly { slug: string; body: string }[]): BibleChapter {
@@ -68,5 +69,32 @@ describe('Break Room daily lesson', () => {
   it('returns null when the book has no usable lessons', () => {
     expect(dailyLesson([], Date.UTC(2026, 11, 19, 12))).toBeNull();
     expect(dailyLesson([chapter('empty', 'Empty', [{ slug: 'archived-provenance', body: 'x' }])], Date.UTC(2026, 11, 19, 12))).toBeNull();
+  });
+
+  it('emits only what the board accepts: a blank or long title, a long body, an invisible body', () => {
+    const at = Date.UTC(2026, 11, 19, 12);
+    const board = (lesson: ReturnType<typeof dailyLesson>) => isValidSnapshot({
+      repos: [], agents: [], notifications: [],
+      decisions: { enabled: false, status: 'disabled', reason: 'disabled', model: 'm', endpoint: 'https://example.test', credentialPresent: false, credentialSource: 'none', checkedAt: null, incarnation: 'i', generation: 0 },
+      unackedActionRequired: 0, unackedNeedsOwner: 0, wakes: { count: 0, lastAt: null },
+      breakRoom: { date: utcDay(at), lesson, giphyApiKey: null },
+    });
+    // Hand edits the Book reads but the board would refuse.
+    const blank = dailyLesson([chapter('ops', '', [{ slug: 'real', body: 'Keep retries bounded.' }])], at);
+    expect(board(blank)).toBe(true);
+    expect(blank?.chapterTitle).toBe('ops');
+    const invisibleTitle = dailyLesson([chapter('ops', '\u200b', [{ slug: 'real', body: 'Keep retries bounded.' }])], at);
+    expect(board(invisibleTitle)).toBe(true);
+    expect(invisibleTitle?.chapterTitle).toBe('ops');
+    const longTitle = dailyLesson([chapter('ops', 'Long title '.repeat(30), [{ slug: 'real', body: 'Keep retries bounded.' }])], at);
+    expect(board(longTitle)).toBe(true);
+    expect(longTitle?.chapterTitle.length).toBeLessThanOrEqual(200);
+    expect(longTitle?.chapterTitle.endsWith('…')).toBe(true);
+    const longBody = dailyLesson([chapter('ops', 'Ops', [{ slug: 'real', body: `${'word '.repeat(1700)}\u{1F600}${'x'.repeat(200)}` }])], at);
+    expect(board(longBody)).toBe(true);
+    expect(longBody?.text.length).toBeLessThanOrEqual(8192);
+    expect(longBody?.text.endsWith('…')).toBe(true);
+    // A body with nothing visible is not a lesson; the next one is picked.
+    expect(dailyLesson([chapter('ops', 'Ops', [{ slug: 'ghost', body: '\u200b\u200b' }])], at)).toBeNull();
   });
 });
