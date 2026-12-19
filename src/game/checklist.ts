@@ -36,7 +36,7 @@ export const JOB_TEST_CHECKLIST_WAIVER_EVENT = 'job.test-checklist.waiver';
 /** The one versioned generic game-mechanics resource (issue #746). Its bytes
  * are integrity-pinned like the Perkins policy; a missing or edited resource
  * refuses loudly instead of silently changing what the checklist asks. */
-export const GAME_CHECKLIST_RESOURCE_SHA256 = 'f51dac88483fe5af13d55c04d6e4552029e04875e14b7f7e9d396e2c22b3c89a';
+export const GAME_CHECKLIST_RESOURCE_SHA256 = '7144e156ce74f729f78f7af7b37c0174c2b5df8c2c2853a015c21626ea47c7a2';
 export const GAME_CHECKLIST_PRODUCT_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 export const GAME_CHECKLIST_RESOURCE_FILE = join(GAME_CHECKLIST_PRODUCT_ROOT, 'resources', 'game-dev', 'checklist.json');
 

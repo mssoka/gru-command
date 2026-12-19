@@ -145,7 +145,7 @@ describe('game test checklist resource and derivation (#746)', () => {
     expect(createHash('sha256').update(bytes).digest('hex')).toBe(GAME_CHECKLIST_RESOURCE_SHA256);
     const resource = loadGameChecklistResource();
     expect(resource.version).toBe(1);
-    expect(resource.areas.map((area) => area.id)).toEqual(['sim-logic', 'input', 'saves-state', 'ui-frames', 'audio', 'balance-config', 'text']);
+    expect(resource.areas.map((area) => area.id)).toEqual(['sim-logic', 'input', 'saves-state', 'audio', 'balance-config', 'ui-frames', 'text']);
     expect(resource.items.map((item) => item.id).sort()).toEqual(['gc-full-check', 'gc-listen', 'gc-look-frames', 'gc-playtest-feel']);
     expect(() => parseGameChecklistResource('{')).toThrow(/malformed JSON/u);
     expect(() => parseGameChecklistResource(JSON.stringify({ ...JSON.parse(bytes), version: 2 }))).toThrow(/version must be 1/u);
@@ -210,7 +210,7 @@ describe('game test checklist resource and derivation (#746)', () => {
     // audio-glue matches audio/**; look matches assets/**; combat matches src/sim/**.
     expect(frozen.items.map((item) => item.id)).toEqual(['audio-glue', 'combat', 'look', 'gc-full-check', 'gc-listen', 'gc-look-frames', 'gc-playtest-feel']);
     expect(frozen.areas.map((area) => [area.id, area.count])).toEqual([
-      ['sim-logic', 1], ['ui-frames', 1], ['audio', 1], ['text', 1],
+      ['sim-logic', 1], ['audio', 1], ['ui-frames', 1], ['text', 1],
     ]);
     expect(frozen.areas.find((area) => area.id === 'sim-logic')?.paths).toEqual(['src/sim/tick.ts']);
     const dropped = deriveFrozenChecklist({
@@ -221,6 +221,46 @@ describe('game test checklist resource and derivation (#746)', () => {
     expect(dropped.items.map((item) => item.id)).toEqual(['gc-full-check']);
     expect(() => deriveFrozenChecklist({ mode: 'game', manifest: manifest(), changedFiles: ['x'], seed, headSha: 'nope' }))
       .toThrow(/full commit sha/u);
+  });
+
+  it('classifies engine projects without a web layout: Godot, Unity and Unreal changes get their owner checks, a dependency bump does not', () => {
+    const seed = plannedChecklistSeed({ title: 'Engines', briefing: '' });
+    const empty = parseWorktreeManifest('');
+    const frozen = (changedFiles: readonly string[]): TestChecklistPayload =>
+      deriveFrozenChecklist({ mode: 'game', manifest: empty, changedFiles, seed, headSha: HEAD })!;
+    const areaOf = (path: string): string => frozen([path]).areas[0]!.id;
+    const owners = (changedFiles: readonly string[]): readonly string[] =>
+      frozen(changedFiles).items.filter((item) => item.ownerOnly).map((item) => item.id);
+    // Godot: scenes and GDScript are gameplay, wherever they live.
+    expect(areaOf('scenes/level1.tscn')).toBe('sim-logic');
+    expect(areaOf('scripts/player.gd')).toBe('sim-logic');
+    expect(owners(['scripts/player.gd'])).toEqual(['gc-look-frames', 'gc-playtest-feel']);
+    expect(areaOf('project.godot')).toBe('balance-config');
+    // Unity: C# scripts, scenes and prefabs under Assets/ (case-sensitive).
+    expect(areaOf('Assets/Scripts/Player.cs')).toBe('sim-logic');
+    expect(areaOf('Assets/Scenes/Main.unity')).toBe('sim-logic');
+    expect(areaOf('Assets/Prefabs/Enemy.prefab')).toBe('sim-logic');
+    expect(areaOf('Assets/Audio/hit.wav')).toBe('audio');
+    expect(areaOf('Assets/Input/Controls.inputactions')).toBe('input');
+    // Unreal: C++ under Source/, maps and content.
+    expect(areaOf('Source/Game/PlayerCharacter.cpp')).toBe('sim-logic');
+    expect(areaOf('Content/Maps/Arena.umap')).toBe('sim-logic');
+    // Audio under assets/ is audio, not frames; data under assets/ is config.
+    expect(areaOf('assets/audio/hit.ogg')).toBe('audio');
+    expect(areaOf('assets/data/enemies.json')).toBe('balance-config');
+    expect(areaOf('assets/sprites/hero.png')).toBe('ui-frames');
+    // A screenshot in the docs is text, not frames.
+    expect(areaOf('docs/shots/menu.png')).toBe('text');
+    // No catch-all json/toml/state globs: a dependency bump or a file whose
+    // name merely contains "state" or "save" asks for no playtest.
+    expect(frozen(['package.json', 'package-lock.json', 'Cargo.toml']).areas.map((area) => area.id)).toEqual(['other']);
+    expect(owners(['package.json', 'package-lock.json', 'Cargo.toml'])).toEqual([]);
+    expect(areaOf('src/net/useState.ts')).toBe('other');
+    expect(areaOf('src/autosave-banner.ts')).toBe('other');
+    // The frames check names no one device.
+    const look = loadGameChecklistResource().items.find((item) => item.id === 'gc-look-frames')!;
+    expect(look.label).toBe('Look at real frames on your target devices');
+    expect(look.label).not.toMatch(/Steam Deck/u);
   });
 });
 

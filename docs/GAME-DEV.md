@@ -313,11 +313,18 @@ Every game job gets a **game test checklist** showing **what changed** and
 
 1. **GC's generic game defaults** in `resources/game-dev/checklist.json`
    (integrity-pinned): generic path areas (simulation/logic, input, saves and
-   state, UI and frames, audio, balance/config, text) and default items:
+   state, audio, balance/config, UI and frames, text) and default items. A
+   changed path belongs to the first area in that order that matches it. The
+   areas name common engine layouts as well as `src/` folders: Godot scenes
+   and GDScript (`**/*.tscn`, `**/*.gd`), Unity scripts, scenes and prefabs
+   under `Assets/`, and Unreal `Source/` and maps. They hold no catch-all
+   globs: a `package.json` or lock file, or a file whose name merely contains
+   "save" or "state", lands in "Other changes", which asks only for the full
+   check. Items:
    - `gc-full-check` — required agent check that the full verification/CI
      result binds the reviewed head;
    - `gc-look-frames`, `gc-playtest-feel`, `gc-listen` — owner-only checks
-     (look at real frames on desktop and handheld, playtest feel, listen).
+     (look at real frames on your target devices, playtest feel, listen).
    Generic checks are used even when a repository has no `[[test_check]]`.
 2. **Repository `[[test_check]]` items** in `.gru-command/worktree.toml`:
 

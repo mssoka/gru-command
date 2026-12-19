@@ -266,7 +266,7 @@ const PINS: Record<string, number> = {
   'directive-retry-history.test.ts': 41,
   'directive-transcript-bounds.test.ts': 35,
   'fix-directive.test.ts': 61,
-  'game-checklist.test.ts': 17,
+  'game-checklist.test.ts': 18,
   'game-dev.test.ts': 20,
   'game-perkins.test.ts': 14,
   'ghost-agent-boot.test.ts': 5,
