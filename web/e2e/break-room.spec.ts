@@ -1,4 +1,5 @@
 import { expect, test, type Page, type Route } from '@playwright/test';
+import { settleTransitions } from './settle-transitions.js';
 
 /**
  * The Break Room's daily card in a real browser (owner rulings
@@ -114,6 +115,65 @@ test.describe('Break Room daily card', () => {
     await expect(page.locator('#board-view')).toBeVisible();
     await expect(card.locator('video.break-room__gif')).toHaveCount(1);
     expect(calls.map((call) => call.q)).toEqual(['minions oops', 'minions waiting', 'minions waiting']);
+  });
+
+  test('the Gru button never covers the GIF or its GIPHY credit with the crew rail scrolled to its end, at 1440x900 and 2000x1240, light and dark', async ({ page }, testInfo) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+    await fakeGiphy(page);
+    await pair(page);
+    const card = page.locator('#board-break-room');
+    await expect(card.locator('.break-room__credit')).toHaveText('Waiting Minions GIF · Fake Studio');
+    const fab = page.locator('#gru-fab');
+    await expect(fab).toBeVisible();
+    const rail = page.locator('#agents-rail');
+    // A rail as long as a busy install's: every crew row shown and the lesson
+    // open, above ten repositories, so it scrolls even on a tall window.
+    await page.locator('#board-agents [data-section="crew-all"]').dispatchEvent('click');
+    await expect(page.locator('#board-agents [data-section="crew-all"]')).toHaveText('Show fewer');
+    await card.locator('details.break-room__more summary').click();
+    await expect(card.locator('.break-room__more-text')).toBeVisible();
+    for (const size of [{ width: 1440, height: 900 }, { width: 2000, height: 1240 }]) {
+      await page.setViewportSize(size);
+      for (const theme of ['light', 'dark'] as const) {
+        if ((await page.locator('html').getAttribute('class') ?? '').includes('dark') !== (theme === 'dark')) await page.locator('#theme-toggle').click();
+        if (theme === 'dark') await expect(page.locator('html')).toHaveClass(/dark/u);
+        else await expect(page.locator('html')).not.toHaveClass(/dark/u);
+        // The rail at its end, where the card sits lowest: with the page at
+        // its top (the sticky rail reaches the window's foot) and at its end.
+        for (const pageAt of ['top', 'end'] as const) {
+          await page.evaluate((at) => window.scrollTo(0, at === 'top' ? 0 : document.documentElement.scrollHeight), pageAt);
+          await expect.poll(() => rail.evaluate((node) => {
+            node.scrollTop = node.scrollHeight;
+            return JSON.stringify({ scrolls: node.scrollHeight > node.clientHeight, atEnd: Math.ceil(node.scrollTop + node.clientHeight) >= node.scrollHeight });
+          })).toBe(JSON.stringify({ scrolls: true, atEnd: true }));
+          await settleTransitions(page);
+          const where = `${size.width}x${size.height} ${theme}, page at its ${pageAt}`;
+          // A rail taller than its window scrolls as a whole: the CREW tabs
+          // and the crew list keep their height, never squeezed to nothing.
+          const kept = await rail.evaluate((node) => {
+            const tabs = node.querySelector('.agents-rail__tabs')!.getBoundingClientRect().height;
+            const crew = node.querySelector<HTMLElement>('#board-agents')!;
+            return { tabs: tabs >= 28, crewWhole: crew.clientHeight > 0 && crew.scrollHeight - crew.clientHeight <= 1 };
+          });
+          expect(kept, `rail rows at ${where}`).toEqual({ tabs: true, crewWhole: true });
+          const button = (await fab.boundingBox())!;
+          const railBox = (await rail.boundingBox())!;
+          // The card's own edge keeps 8px clear of the button; its GIF and
+          // credit line are never under it.
+          for (const [part, clear] of [['.break-room__card', 8], ['.break-room__frame', 0], ['.break-room__foot', 0]] as const) {
+            const box = (await card.locator(part).boundingBox())!;
+            const overlaps = box.x < button.x + button.width + clear && button.x - clear < box.x + box.width
+              && box.y < button.y + button.height + clear && button.y - clear < box.y + box.height;
+            expect(overlaps, `${part} under the Gru button at ${where}: ${JSON.stringify({ box, button })}`).toBe(false);
+            // Readable: inside the rail's own window and the screen, never cut off.
+            expect(box.y + box.height, `${part} inside the rail at ${where}`).toBeLessThanOrEqual(railBox.y + railBox.height + 0.5);
+            expect(box.y + box.height, `${part} on screen at ${where}`).toBeLessThanOrEqual(size.height);
+          }
+          await page.screenshot({ path: testInfo.outputPath(`break-room-fab-${size.width}-${theme}-page-${pageAt}.png`) });
+        }
+      }
+    }
   });
 
   test('under reduced motion the GIF is its still, and the adage still reads on a phone', async ({ page }, testInfo) => {

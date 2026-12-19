@@ -313,10 +313,26 @@ function boardPlans(): readonly PlanBoardView[] {
  * "nothing needs Gru" state. Everything else is unchanged. */
 /** The default board with the sample captures bound to its ready PR's head. */
 /** The Break Room with today's lesson and its daily card (synthetic words;
- * the key is a placeholder that only a routed GIPHY ever sees). */
+ * the key is a placeholder that only a routed GIPHY ever sees), under a
+ * crew rail as long as a working install's: ten managed repositories above
+ * the card, so the rail scrolls and the card sits at its foot. */
 function breakRoomVariant(snapshot: BoardSnapshot): BoardSnapshot {
+  const at = new Date(Date.now() - 2 * 60_000).toISOString();
+  const repoOverview: NonNullable<BoardSnapshot['repoOverview']> = {
+    rows: ['command', 'tenant', 'studio', 'forge', 'ledger', 'vault', 'atlas', 'harbor', 'signal', 'pantry'].map((name, index) => ({
+      key: `demo-${name}`, displayName: `demo-${name}`, linked: true, provider: 'github', host: 'github.com',
+      link: `https://github.com/example/demo-${name}`, linkReason: null, fullName: `example/demo-${name}`,
+      openPrs: index % 3, openIssues: index % 4,
+      run: {
+        state: 'passed', status: 'completed', conclusion: 'success', workflow: 'checks', branch: 'main', runNumber: 40 + index,
+        url: `https://github.com/example/demo-${name}/actions/runs/${40 + index}`, runCreatedAt: at, runStartedAt: at, runUpdatedAt: at,
+      },
+      freshness: 'fresh', checkedAt: at, lastAttemptAt: at, error: null,
+    })),
+  };
   return {
     ...snapshot,
+    repoOverview,
     breakRoom: {
       date: new Date().toISOString().slice(0, 10),
       lesson: {
