@@ -29,7 +29,7 @@ import { SplitterController } from './ui/splitters.js';
 import { ToastStack } from './ui/toast.js';
 import { TranscriptView } from './ui/transcript.js';
 import { mustGet } from './ui/dom.js';
-import { watchChromeHeight } from './ui/chrome-height.js';
+import { watchBannerHeight, watchChromeHeight } from './ui/chrome-height.js';
 import { watchHealthRow } from './ui/health-row.js';
 import { initPairing, showPairingError } from './ui/pairing.js';
 import { initSettings, THEME_EVENT } from './ui/settings.js';
@@ -144,6 +144,8 @@ renderChatOnline('idle');
 // Feed the sticky offsets their real height (CSS carries a 100px fallback
 // for the pre-measure first paint).
 const measureChrome = watchChromeHeight(mustGet('command-bar'), document.documentElement);
+// The banners above the console shorten the sticky crew rail's window.
+watchBannerHeight(mustGet('banners'), document.documentElement);
 // The health pill joins row 1 where it reads there in full (#693).
 watchHealthRow(mustGet('command-bar'), mustGet('command-health'), window);
 

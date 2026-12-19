@@ -1,13 +1,17 @@
 /**
  * Decision board rules shared by the board component and its tests (#745):
- * the approval button's one label, the display order (the planner's pick
+ * the approval button's words, the display order (the planner's pick
  * first), and why the button waits. Pure, no DOM.
  */
 
 import { BUILD_REFUSAL_WORDS } from '../../../src/plans/build-rules.js';
 import type { PlanCardOptionJson } from './plan-deck.js';
 
-export const APPROVE_BOARD_LABEL = 'Approve choice and build';
+/** The approval button's words: it names the pick, and says when approving
+ * also hands heists over to build. */
+export function approveBoardLabel(label: string, builds: boolean): string {
+  return `${builds ? 'Approve and build' : 'Approve'}: ${label}`;
+}
 
 /** Options in display order: the recommended option first, then the card's
  * own order, with ids unchanged. */

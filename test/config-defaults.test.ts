@@ -1279,6 +1279,7 @@ describe('the second default upgrade: new settings, added as comments', () => {
     [2, '776f2121407536f87b591138d27f8667dc544d2828ab08e82ce5d62311327112'],
     [3, '81c7665cb626cbb17141ede8dbbc0c20fb3df114ee042826c8a8cf4cb6092be3'],
     [4, '9151ed871bd6d2f811b306062293c28ee97a1a85ec92d726639bf5ee989faa38'],
+    [5, '82a34545320838c2165e2e0cfa9624a1a87e3e591c887c8201b53b25ad1b209d'],
   ]);
   const digest = (list: readonly string[]): string => createHash('sha256').update(list.join('\n')).digest('hex');
 
@@ -1571,13 +1572,13 @@ describe('the second default upgrade: new settings, added as comments', () => {
     // A list or a registry that disagrees is caught too.
     const lists = new Map(upgradeLists());
     lists.set(2, [...(lists.get(2) ?? []).filter((path) => path !== 'roll.restart_on_freeze'), 'auth.token']);
-    lists.set(5, ['lessons']);
+    lists.set(6, ['lessons']);
     const never = new Map([...NEVER, ['merge', 'a case']]);
     expect(settingsProblems(generated, DEFAULT_UPGRADES, lists, new Map([...FROZEN_LISTS, [7, 'a digest']]), never)).toEqual([
       expect.stringMatching(/^the generated config\.toml writes roll\.restart_on_freeze, which no default upgrade adds/u),
       'upgrade-2.txt lists auth.token, but upgrade 2 adds neither the setting nor its section',
       expect.stringMatching(/^upgrade-2\.txt changed, but a file stamped 2 never runs upgrade 2 again/u),
-      'upgrade-5.txt is the list of upgrade 5, which adds no settings',
+      'upgrade-6.txt is the list of upgrade 6, which adds no settings',
       'FROZEN_LISTS pins upgrade 7, which has no upgrade-7.txt',
       'upgrade 2 adds roll.restart_on_freeze, which upgrade-2.txt does not list',
       'never-added.txt says merge is never added, but upgrade 2 adds it',

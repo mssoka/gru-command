@@ -74,7 +74,7 @@ async function defaultMinionSettle(_text: string, cwd: string): Promise<void> {
   execFileSync('git', ['-C', cwd, '-c', 'user.name=Fixture Tests', '-c', 'user.email=tests@example.invalid', 'commit', '-m', 'test: deliver minion change'], { stdio: 'ignore' });
 }
 
-function makeHandle(id: string, role: Role, settle: (text: string) => Promise<void>): FakeHandle {
+function makeHandle(id: string, role: Role, settle: (text: string) => Promise<void>, wiredTools: readonly string[] = []): FakeHandle {
   const prompts: { text: string; owner?: string }[] = [];
   const listeners = new Set<(event: RuntimeEvent) => void>();
   return {
@@ -82,6 +82,8 @@ function makeHandle(id: string, role: Role, settle: (text: string) => Promise<vo
     id,
     sessionFile: null,
     capabilities: FAKE_CAPABILITIES,
+    // A hosting runtime (pi) records the session tools it wired (#161).
+    ...(wiredTools.length > 0 ? { reviewTools: wiredTools } : {}),
     prompts,
     prompt(text: string, options?: PromptOptions) {
       prompts.push({ text, owner: options?.owner });
@@ -142,6 +144,7 @@ function makeDispatchHarness(opts: {
             execFileSync('git', ['-C', cwd, 'push', '--quiet', 'origin', `HEAD:refs/heads/${branch}`], { stdio: 'ignore' });
           }
         : async () => {},
+      (options?.nativeTools ?? []).map((tool) => tool.name),
     );
     handles.push(handle);
     engine.onRuntimeEvent({ agentId: handle.id, role, sessionFile: null, phase: 'spawned' });

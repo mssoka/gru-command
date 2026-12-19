@@ -12,7 +12,7 @@ import {
 import { isJobTerminal } from '../ledger/states.js';
 import { isAdmittedBlind } from './blind-review.js';
 import type { AgentHandle, NativeAgentTool, SpawnOptions } from '../runtime/types.js';
-import { adapterCessationEvidence } from '../runtime/types.js';
+import { CHILD_WORKER_TOOLS, adapterCessationEvidence } from '../runtime/types.js';
 import { promptWithTerminalVerdict } from '../runtime/prompt-verdict.js';
 import {
   settleRetries,
@@ -24,6 +24,7 @@ import { parseTranscriptContent } from '../transcripts/service.js';
 import type { Role } from '../config.js';
 import type { WorktreeLane, WorktreePort } from './worktree-port.js';
 import type { DiskFloorGate, FloorAdmission } from '../maintenance/disk.js';
+import type { ResolvedTaskProfile } from '../game-dev.js';
 
 type Log = (level: LogLevel, msg: string, fields?: Record<string, unknown>) => void;
 
@@ -88,9 +89,22 @@ export type ChildWorkerRefusalCode =
   | 'job_held'
   | 'job_mismatch'
   | 'parent_lane_unavailable'
+  | 'task_names_parent_lane'
   | 'fanout_cap'
   | 'budget'
   | 'idempotency_conflict';
+
+/** Whether `text` names the directory `path` itself or something inside
+ * it: the match must end the path (a following `/`, or a character that
+ * cannot continue a file name), so `/lanes/job-1` does not match
+ * `/lanes/job-12` or `/lanes/job-1-notes`. */
+function namesPath(text: string, path: string): boolean {
+  for (let at = text.indexOf(path); at !== -1; at = text.indexOf(path, at + 1)) {
+    const next = text.slice(at + path.length, at + path.length + 2);
+    if (next === '' || !/^(?:[\w-]|\.[\w])/u.test(next)) return true;
+  }
+  return false;
+}
 
 /** A named, user-actionable admission refusal. The HTTP surface maps the
  * code + status directly; internal callers get the same truth. */
@@ -163,11 +177,11 @@ export interface ChildWorkerServiceOptions {
    * child reserves its permit at run start, so a free-seat probe race can
    * never admit an unsatisfiable queue. Absent = the spawner charges. */
   readonly reserveResident?: (signal?: AbortSignal) => Promise<() => void>;
-  /** Issue #161 declared capability gap: parent tools are in-process and
-   * therefore only hosted on runtimes that execute tools in the service
-   * process (pi). false = parentTools() returns an empty list, so no
-   * session is offered a same-uid-discoverable bridge. Default true. */
-  readonly hostParentTools?: boolean;
+  /** The task profile the parent's job was assigned (null: none). A child
+   * runs on it — runtime, model and thinking — as its parent does; a job
+   * without one leaves the child on the minion role's config. A malformed
+   * record throws, and the child ends with that named error. */
+  readonly taskProfileFor?: (jobId: string) => ResolvedTaskProfile | null;
   readonly log?: Log;
 }
 
@@ -232,6 +246,12 @@ export function countAssistantEntries(sessionFile: string | null): number | null
   }
 }
 
+/** A trailing transcript entry that is not part of the report: a raw
+ * stream frame, or a claude-code turn's successful result frame. */
+function isInertTrailer(entry: { readonly kind: string; readonly text: string; readonly isError: boolean }): boolean {
+  return entry.kind === 'other' || (entry.kind === 'system' && !entry.isError && entry.text === 'turn result: success');
+}
+
 /**
  * Extract the child's own FINAL report from the transcript suffix after
  * `fromAssistantIndex` — the entries THIS child turn produced. The report
@@ -251,10 +271,12 @@ export function extractFinalReport(
     const { entries, tornLines } = parseTranscriptContent(readFileSync(sessionFile, 'utf-8'));
     if (tornLines > 0) return null;
     const last = entries.at(-1);
-    // Trailing non-message frames (claude raw stream frames) are inert:
-    // the final message itself must still be the assistant report.
+    // Trailing non-message frames (claude raw stream frames) are inert, and
+    // so is a claude-code turn's own SUCCESS result frame, which follows its
+    // last assistant message; a failed turn's result is not, so it refuses.
+    // The final message itself must still be the assistant report.
     let candidateIndex = entries.length - 1;
-    while (candidateIndex >= 0 && entries[candidateIndex]?.kind === 'other') candidateIndex -= 1;
+    while (candidateIndex >= 0 && isInertTrailer(entries[candidateIndex]!)) candidateIndex -= 1;
     const candidate = entries[candidateIndex];
     if (last === undefined || candidate === undefined || candidate.kind !== 'assistant') return null;
     // Count assistant entries up to and including the candidate — it must
@@ -308,14 +330,15 @@ export class ChildWorkerService {
   // ------------------------------------------------------------------
 
   /**
-   * The product-native tools injected into a PARENT session (issue #161):
+   * The product-native tools OFFERED to a parent session (issue #161):
    * request/list/cancel bound to one agent id by CLOSURE. No bearer secret
    * reaches the session or its filesystem — the runtime executes these in
    * the service process, so a sibling worker cannot impersonate the
-   * parent the way a readable credential file would allow.
+   * parent the way a readable credential file would allow. Whether a
+   * session gets them is decided by the registry on the runtime the spawn
+   * resolved to (`decideSessionTools`), never here.
    */
   parentTools(agentId: string): readonly NativeAgentTool[] {
-    if (this.opts.hostParentTools === false) return [];
     const stringField = (input: Record<string, unknown>, field: string): string => {
       const value = input[field];
       if (typeof value !== 'string' || value.trim() === '') {
@@ -339,12 +362,15 @@ export class ChildWorkerService {
     };
     return [
       {
-        name: 'request_child_worker',
+        name: CHILD_WORKER_TOOLS.request,
+        boundAgentId: agentId,
         description:
           'Commission ONE independent GC-tracked child worker (a bounded minion) for this session\'s job. ' +
-          'The child gets its own lane, session and durable result; read-only authority cannot write, ' +
-          'writer authority gets its own branch. Children cannot spawn children. Use the returned child_id ' +
-          'with list_child_workers to discover the result.',
+          'The child gets its own session, durable result and its own lane, a checkout of your last commit: ' +
+          'it sees committed work only, never your uncommitted changes. Commit what the child must see first. ' +
+          'Give the task in words and repository-relative paths, never your own lane path (a task that names it ' +
+          'is refused). Read-only authority cannot write; writer authority gets its own branch. Children cannot ' +
+          'spawn children. Use the returned child_id with list_child_workers to discover the result.',
         authorityManifest: authorityManifest('request-child-worker'),
         inputSchema: {
           type: 'object',
@@ -389,7 +415,8 @@ export class ChildWorkerService {
         },
       },
       {
-        name: 'list_child_workers',
+        name: CHILD_WORKER_TOOLS.list,
+        boundAgentId: agentId,
         description:
           'List this session\'s GC-tracked child workers with their lifecycle state and durable result ' +
           '(result_state, result_summary, result_ref). This is how a parent discovers completion or failure.',
@@ -409,7 +436,8 @@ export class ChildWorkerService {
         },
       },
       {
-        name: 'cancel_child_worker',
+        name: CHILD_WORKER_TOOLS.cancel,
+        boundAgentId: agentId,
         description:
           'Cancel one of this session\'s child workers (by child_id). Terminal children are immutable. ' +
           'Cancellation is proof-aware: a session that cannot prove cessation stays non-terminal.',
@@ -628,6 +656,19 @@ export class ChildWorkerService {
         `job "${jobId}" has no active parent lane — a child lane must base on a live parent lane`,
       );
     }
+    // A child works in its own lane, a checkout of the parent's last
+    // commit; a task that hands it the parent's lane path points it at a
+    // tree it does not hold. Refused here, before any record, so the
+    // parent can fix the task and retry with nothing spent.
+    if (namesPath(task, parentLane.path)) {
+      throw new ChildWorkerRefusal(
+        'task_names_parent_lane',
+        400,
+        `the task names your own lane path "${parentLane.path}" — a child works in its own lane, ` +
+          'a checkout of your last commit, and cannot see your lane or your uncommitted changes. ' +
+          'Commit what the child must see, then give the task in words and repository-relative paths.',
+      );
+    }
     // Resident-capacity deadlock fence (review finding): a child is
     // admitted only when the shared pool has a free permit OR a reclaimable
     // idle minion; otherwise the parent gets the issue's named
@@ -721,6 +762,9 @@ export class ChildWorkerService {
         return;
       }
       const isReadOnly = record.authority === 'read-only';
+      // The parent's task profile, read before any capacity is taken: a
+      // record that cannot be read ends the child here, by name.
+      const profile = this.opts.taskProfileFor?.(record.jobId) ?? null;
       // Spawn BEFORE provider pacing: the session waits for the resident
       // permit (a durable FIFO admission), and only then does it take a
       // scarce provider turn slot — a child blocked on capacity can never
@@ -738,6 +782,9 @@ export class ChildWorkerService {
             cwd: lane.path,
             agentId: record.id,
             ...(isReadOnly ? { roleTools: READ_ONLY_CHILD_TOOLS } : {}),
+            ...(profile === null ? {} : {
+              runtimeId: profile.runtime, model: profile.model, thinkingLevel: profile.thinkingLevel, taskProfile: profile.profile,
+            }),
             signal: childController.signal,
           },
           residentRelease ?? undefined,
@@ -1238,7 +1285,7 @@ export class ChildWorkerService {
   restartPolicy(agentId: string, role: string): ChildRestartPolicy | undefined {
     if (role !== 'minion') return undefined;
     const record = this.opts.ledger.childWorkerByAgent(agentId);
-    if (record === null) return undefined; // not a tracked child
+    if (record === null) return this.parentRestartPolicy(agentId);
     if (record.resultState !== null) return { refuse: `child worker "${record.id}" is already terminal` };
     // SETTLED DECISION (issue #161 review round 2): a tracked child is a
     // SINGLE-RUN logical worker. A supervision restart would create a
@@ -1259,6 +1306,22 @@ export class ChildWorkerService {
       payload: { childId: record.id, reason },
     });
     return { refuse: reason };
+  }
+
+  /** A top-level minion's supervision restart is offered its child-worker
+   * tools again, bound to its id, as its dispatch and re-briefs are. The
+   * restart's identity is left exactly as it was before #161's fix: no id is
+   * pinned here, so the registry wires the tools only when the restarted
+   * session holds this id (a resume of the recorded session, on pi) and
+   * otherwise leaves them out. A blind reviewer, or a minion with no job, is
+   * offered none, as at dispatch. */
+  private parentRestartPolicy(agentId: string): ChildRestartPolicy | undefined {
+    const agent = this.opts.ledger.getAgent(agentId);
+    if (agent === null || agent.role !== 'minion' || agent.parentage === 'child' || agent.parentAgentId !== null || agent.jobId === null) {
+      return undefined;
+    }
+    if (isAdmittedBlind(this.opts.ledger, agent.jobId)) return undefined;
+    return { options: { nativeTools: this.parentTools(agentId) } };
   }
 
   private track(promise: Promise<unknown>): void {

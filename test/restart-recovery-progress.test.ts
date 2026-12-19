@@ -32,6 +32,9 @@ import { recordFollowUpDelivery, type DirectiveRegistry } from '../src/dispatch/
 import { rememberManagedLane } from '../src/worktrees/handoff.js';
 import { InMemoryWorktreePort } from './helpers/in-memory-worktrees.js';
 import { makeFixtureRepo } from './helpers/fixture-repo.js';
+import { RUNTIME_CASES, sessionToolsRegistry } from './helpers/session-tools-registry.js';
+import { ChildWorkerService } from '../src/dispatch/child-workers.js';
+import { CHILD_WORKER_TOOL_NAMES } from '../src/runtime/types.js';
 import { resolveGitCommit } from '../src/dispatch/perkins-review/artifacts.js';
 import { PacingGate } from '../src/runtime/pacing.js';
 
@@ -164,7 +167,7 @@ async function fixture(kind: 'directive' | 'rebrief' = 'directive', nativeCwd = 
   const deps = { ledger, registry, worktrees, notifications, signal: stop.signal, pendingProducerBlockers: () => supervised };
   /** `beforeReceipt` writes what Pi appends between the baseline and the user
    * receipt; `nativeTools` is the tool set the binding records (absent = a
-   * binding from before tool sets were recorded). */
+   * binding from before tool sets were recorded, or a claude-code one). */
   const seed = (text = 'accepted native prompt', beforeReceipt?: () => void, nativeTools?: readonly string[]) => {
     ledger.prepareDirectiveTarget(intent.requestId, { agentId: 'logical-minion', sessionFile: file });
     prepareDirectiveBinding({ identity, runtime: 'pi', agentId: 'logical-minion', sessionId: native.sessionId, sessionFile: file, text, authorityManifest: manifest,
@@ -4581,7 +4584,7 @@ it('P28 suspended and claimed exact routine debt retains its pointer until expli
 });
 
 it('P35 positively pre-native parent tool preparation failure later continues the same original checkpoint once', async () => {
-  const f = await fixture(); f.seed(); let available = false;
+  const f = await fixture(); f.seed(undefined, undefined, ['request_child_worker']); let available = false;
   const service = new DirectiveProgressService({ ...f.deps, parentTools: () => { if (!available) throw new Error('original parent tools temporarily unavailable before spawn'); return []; } });
   service.reconsider(); await service.settled(); expect(f.ledger.getDirective(f.intent.requestId)?.recoveryCheckpoint).toBeNull();
   expect(f.spawns).toEqual([]); expect(f.native.continuations).toBe(0); available = true;
@@ -4590,7 +4593,7 @@ it('P35 positively pre-native parent tool preparation failure later continues th
 });
 
 it('P35 a checkpoint continuation restores the original agent\'s nonempty parent tools, same capability and same identity (#363 S04-2-02)', async () => {
-  const f = await fixture(); f.seed();
+  const f = await fixture(); f.seed(undefined, undefined, ['request_child_worker']);
   const capability = { name: 'request_child_worker', description: 'request a child worker for the original parent', inputSchema: { type: 'object' },
     authorityManifest: 'original-parent:logical-minion', execute: async () => ({ text: 'ok' }) };
   const asked: string[] = [];
@@ -4618,9 +4621,9 @@ function admitFixtureAsBlind(f: Awaited<ReturnType<typeof fixture>>, keepPackage
 it('P35 a blind reviewer\'s checkpoint continuation resumes with the tool set its binding recorded', async () => {
   const capability = { name: 'request_child_worker', description: 'request a child worker for the original parent', inputSchema: { type: 'object' },
     authorityManifest: 'original-parent:logical-minion', execute: async () => ({ text: 'ok' }) };
-  // A session bound before tool sets were recorded had the parent tools; one
-  // bound with none resumes with none.
-  for (const [recorded, expected] of [[undefined, [capability]], [[], undefined]] as const) {
+  // A recorded set resumes with exactly it; a binding with none recorded
+  // resumes with none (no session had the tools before #161's fix).
+  for (const [recorded, expected] of [[['request_child_worker'], [capability]], [undefined, undefined], [[], undefined]] as const) {
     const f = await fixture(); f.seed(undefined, undefined, recorded); admitFixtureAsBlind(f);
     const service = new DirectiveProgressService({ ...f.deps, parentTools: () => [capability] });
     service.reconsider(); await service.settled(); service.reconsider(); await service.settled();
@@ -4630,6 +4633,41 @@ it('P35 a blind reviewer\'s checkpoint continuation resumes with the tool set it
     expect(f.spawns[0]!.nativeTools).toEqual(expected);
     expect(f.ledger.getDirective(f.intent.requestId)?.state).toBe('settled');
     await service.dispose();
+  }
+});
+
+it('a checkpoint continuation whose binding recorded no tool set resumes with none: no session had them before #161\'s fix', async () => {
+  const capability = { name: 'request_child_worker', description: 'request a child worker for the original parent', inputSchema: { type: 'object' },
+    authorityManifest: 'original-parent:logical-minion', execute: async () => ({ text: 'ok' }) };
+  const f = await fixture(); f.seed();
+  const asked: string[] = [];
+  const service = new DirectiveProgressService({ ...f.deps, parentTools: (agentId) => { asked.push(agentId); return [capability]; } });
+  service.reconsider(); await service.settled(); service.reconsider(); await service.settled();
+  expect(f.native.continuations).toBe(1);
+  expect(f.spawns).toHaveLength(1);
+  expect(f.spawns[0]).toMatchObject({ agentId: 'logical-minion', resumeFile: f.file });
+  expect(f.spawns[0]!.nativeTools).toBeUndefined();
+  expect(asked).toEqual([]);
+  await service.dispose();
+});
+
+it('directive recovery offers the recorded child-worker tools through the real registry: only a pi session gets them, whichever way a profile moves it (#161)', async () => {
+  for (const item of RUNTIME_CASES) {
+    const f = await fixture(); f.seed(undefined, undefined, CHILD_WORKER_TOOL_NAMES);
+    // As src/main.ts wires them: the offered tools are the service's own.
+    const children = new ChildWorkerService({ ledger: f.ledger, worktrees: f.worktrees, spawner: async () => { throw new Error('no child is asked for'); } });
+    const real = sessionToolsRegistry({ roleRuntime: item.role, spawn: (role, options) => f.registry.spawn(role, options),
+      ...(item.profile === null ? {} : { gameProfile: { jobId: 'approved-job', runtime: item.profile } }) });
+    try {
+      const service = new DirectiveProgressService({ ...f.deps, registry: real.registry, parentTools: (agentId) => children.parentTools(agentId) });
+      service.reconsider(); await service.settled(); service.reconsider(); await service.settled();
+      expect(real.seen.map((spawn) => [spawn.runtime, spawn.role, spawn.options.agentId, spawn.options.resumeFile]), item.label)
+        .toEqual([[item.resolved, 'minion', 'logical-minion', f.file]]);
+      expect(real.seen[0]!.options.nativeTools?.map((tool) => tool.name) ?? null, item.label).toEqual(item.resolved === 'pi' ? CHILD_WORKER_TOOL_NAMES : null);
+      expect(f.native.continuations, item.label).toBe(1);
+      expect(f.ledger.getDirective(f.intent.requestId)?.state, item.label).toBe('settled');
+      await service.dispose();
+    } finally { real.cleanup(); await children.dispose(); }
   }
 });
 

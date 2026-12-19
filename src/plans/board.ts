@@ -81,6 +81,9 @@ export interface PlanBoardSummary {
   readonly optionCount: number;
   readonly recommendedLabel: string;
   readonly askedAt: string;
+  /** How many heists approving the board releases (`board.releases`), 0 to
+   * `PLAN_BOARD_RELEASES_MAX`: the row says what approving does with it. */
+  readonly releaseCount: number;
 }
 
 /** What the owner chooses on a board and sends with one approval. */
@@ -399,6 +402,7 @@ export function boardSummaryOf(question: {
     optionCount: question.card.options.length,
     recommendedLabel,
     askedAt: question.askedAt,
+    releaseCount: boardReleasesOf(question.card).length,
   };
 }
 

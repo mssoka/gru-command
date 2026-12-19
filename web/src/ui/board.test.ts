@@ -7076,6 +7076,23 @@ describe('FOR YOU decision board row (#745)', () => {
     handedOver: [{ key: 'shared-list', title: 'Shared list', entryId: 'entry-1', state: 'ready' }], cancelled: [], again: false, words: 'Approved.',
   };
 
+  it('says what approving the board does: the heists it releases, or that a board releasing none records the choice and starts nothing', () => {
+    const view = new BoardView(() => {});
+    const words = (releaseCount: number): string | null | undefined => {
+      view.render(snapshot({
+        plans: [{
+          id: 'plan-pantry', name: 'Pantry Pal', blueprintRevision: 1, shape: 'agreed', openQuestions: 1,
+          oldestWaitingAt: '2026-12-15T10:00:00.000Z', updatedAt: 't',
+          boards: [{ key: 'board-layout', question: 'How should the pantry look?', optionCount: 2, recommendedLabel: 'A list', askedAt: '2026-12-15T10:00:00.000Z', releaseCount }],
+        }],
+      }));
+      return document.querySelector('#board-owner .board-owner__row--plan-board .board-owner__plan-consequence')?.textContent;
+    };
+    expect(words(0)).toBe('Pick one option, add a note if you like, then approve it. Your choice is recorded; nothing starts.');
+    expect(words(1)).toBe('Pick one option, add a note if you like, then approve once to release the heist it names.');
+    expect(words(2)).toBe('Pick one option, add a note if you like, then approve once to release the 2 heists it names.');
+  });
+
   it('shows one row from the metadata summary and lazy-loads the board view, build view and pictures only when opened', async () => {
     const view = new BoardView(() => {});
     const planClient = {
@@ -7087,7 +7104,7 @@ describe('FOR YOU decision board row (#745)', () => {
       plans: [{
         id: 'plan-pantry', name: 'Pantry Pal', blueprintRevision: 1, shape: 'agreed', openQuestions: 1,
         oldestWaitingAt: '2026-12-15T10:00:00.000Z', updatedAt: 't',
-        boards: [{ key: 'board-layout', question: 'How should the pantry look?', optionCount: 2, recommendedLabel: 'A list', askedAt: '2026-12-15T10:00:00.000Z' }],
+        boards: [{ key: 'board-layout', question: 'How should the pantry look?', optionCount: 2, recommendedLabel: 'A list', askedAt: '2026-12-15T10:00:00.000Z', releaseCount: 1 }],
       }],
     }));
     const row = document.querySelector<HTMLElement>('#board-owner .board-owner__row--plan-board');
@@ -7111,6 +7128,8 @@ describe('FOR YOU decision board row (#745)', () => {
     const board = opened.querySelector<HTMLElement>('.plan-board')!;
     expect(board.querySelector('.plan-board__recommend')?.textContent).toContain('Margo recommends: A list');
     expect([...board.querySelectorAll<HTMLElement>('.plan-board__option')].map((node) => node.dataset['option'])).toEqual(['list', 'grid']);
+    // BUILD's inline board can open wide over the page.
+    expect(board.querySelector('.plan-board__wider')?.textContent).toBe('Wider');
     // Choosing and approving posts the decision through the plan client.
     board.querySelectorAll<HTMLButtonElement>('.plan-board__pick')[1]!.click();
     const note = board.querySelector<HTMLTextAreaElement>('.plan-board__note')!;
@@ -7176,7 +7195,7 @@ describe('FOR YOU decision board row (#745)', () => {
     const plan = {
       id: 'plan-pantry', name: 'Pantry Pal', blueprintRevision: 1, shape: 'agreed' as const, openQuestions: 1,
       oldestWaitingAt: '2026-12-15T10:00:00.000Z', updatedAt: 't',
-      boards: [{ key: 'board-layout', question: 'How should the pantry look?', optionCount: 2, recommendedLabel: 'A list', askedAt: '2026-12-15T10:00:00.000Z' }],
+      boards: [{ key: 'board-layout', question: 'How should the pantry look?', optionCount: 2, recommendedLabel: 'A list', askedAt: '2026-12-15T10:00:00.000Z', releaseCount: 1 }],
     };
     view.render(snapshot({ plans: [plan] }));
     document.querySelector<HTMLButtonElement>('#board-owner button.board-owner__plan-open')!.click();
@@ -7254,7 +7273,7 @@ describe('FOR YOU decision board row (#745)', () => {
         plans: [{
           id: 'plan-pantry', name: 'Pantry Pal', blueprintRevision: 1, shape: 'agreed', openQuestions: 1,
           oldestWaitingAt: '2026-12-15T10:00:00.000Z', updatedAt: 't',
-          boards: [{ key: 'board-layout', question: 'How should the pantry look?', optionCount: 2, recommendedLabel: 'A list', askedAt: '2026-12-15T10:00:00.000Z' }],
+          boards: [{ key: 'board-layout', question: 'How should the pantry look?', optionCount: 2, recommendedLabel: 'A list', askedAt: '2026-12-15T10:00:00.000Z', releaseCount: 1 }],
         }],
       }));
       document.querySelector<HTMLButtonElement>('#board-owner button.board-owner__plan-open')!.click();
@@ -7318,7 +7337,7 @@ describe('FOR YOU decision board row (#745)', () => {
     const plan = {
       id: 'plan-pantry', name: 'Pantry Pal', blueprintRevision: 1, shape: 'agreed' as const, openQuestions: 1,
       oldestWaitingAt: '2026-12-15T10:00:00.000Z', updatedAt: 't',
-      boards: [{ key: 'board-layout', question: 'How should the pantry look?', optionCount: 2, recommendedLabel: 'A list', askedAt: '2026-12-15T10:00:00.000Z' }],
+      boards: [{ key: 'board-layout', question: 'How should the pantry look?', optionCount: 2, recommendedLabel: 'A list', askedAt: '2026-12-15T10:00:00.000Z', releaseCount: 1 }],
     };
     view.render(snapshot({ plans: [plan] }));
     document.querySelector<HTMLButtonElement>('#board-owner button.board-owner__plan-open')!.click();
@@ -7353,7 +7372,7 @@ describe('FOR YOU decision board row (#745)', () => {
       plans: [{
         id: 'plan-pantry', name: 'Pantry Pal', blueprintRevision: 1, shape: 'agreed', openQuestions: 1,
         oldestWaitingAt: '2026-12-15T10:00:00.000Z', updatedAt: 't',
-        boards: [{ key: 'board-layout', question: 'How should the pantry look?', optionCount: 2, recommendedLabel: 'A list', askedAt: '2026-12-15T10:00:00.000Z' }],
+        boards: [{ key: 'board-layout', question: 'How should the pantry look?', optionCount: 2, recommendedLabel: 'A list', askedAt: '2026-12-15T10:00:00.000Z', releaseCount: 1 }],
       }],
     }));
     expect(document.querySelectorAll('#board-owner .board-owner__row--plan-board')).toHaveLength(1);
@@ -7361,5 +7380,74 @@ describe('FOR YOU decision board row (#745)', () => {
     // Without a plan client the row says so instead of loading anything.
     document.querySelector<HTMLButtonElement>('#board-owner button.board-owner__plan-open')!.click();
     expect(document.querySelector('#board-owner .board-owner__board-error')?.textContent).toContain('pair it again');
+  });
+
+  it('keeps the wide view open through a re-render with the pick, the note and focus; after approving inside it, the row leaving closes it and focus lands on a control in the band', async () => {
+    const view = new BoardView(() => {});
+    let currentBuild: Record<string, unknown> = planBuild;
+    const planClient = {
+      view: vi.fn(async () => planView), build: vi.fn(async () => currentBuild), approveBuild: vi.fn(async () => approved),
+      say: vi.fn(async () => ({ message: {}, turn: {} })), picture: vi.fn(async () => new Blob()), addNote: vi.fn(async () => ({})), boardHistory: vi.fn(async () => []),
+    };
+    view.setPlanClient(planClient as never);
+    const plan = {
+      id: 'plan-pantry', name: 'Pantry Pal', blueprintRevision: 1, shape: 'agreed' as const, openQuestions: 1,
+      oldestWaitingAt: '2026-12-15T10:00:00.000Z', updatedAt: 't',
+      boards: [{ key: 'board-layout', question: 'How should the pantry look?', optionCount: 2, recommendedLabel: 'A list', askedAt: '2026-12-15T10:00:00.000Z', releaseCount: 1 }],
+    };
+    // Another obligation shares the band, so a control stays when the board goes.
+    const ready = {
+      id: 'owner-pr:job-ready', jobId: 'job-ready', jobTitle: 'Heist job-ready', repo: 'demo', prUrl: 'https://github.com/example/demo/pull/7',
+      sha: 'aaaa1111bbbb2222cccc3333dddd4444eeee5555', checkedAt: '2026-01-01T00:05:00.000Z',
+    };
+    const flush = async (): Promise<void> => { for (let turn = 0; turn < 10; turn += 1) await Promise.resolve(); };
+    view.render(snapshot({ plans: [plan], ownerPrs: [ready] }));
+    document.querySelector<HTMLButtonElement>('#board-owner button.board-owner__plan-open')!.click();
+    await flush();
+    const row = (): HTMLElement => document.querySelector<HTMLElement>('#board-owner .board-owner__row--plan-board')!;
+    row().querySelectorAll<HTMLButtonElement>('.plan-board__pick')[1]!.click();
+    const note = row().querySelector<HTMLTextAreaElement>('.plan-board__note')!;
+    note.value = 'Grid for Sam.';
+    note.dispatchEvent(new Event('input', { bubbles: true }));
+    const wider = row().querySelector<HTMLButtonElement>('.plan-board__wider')!;
+    wider.focus();
+    wider.click();
+    const dialog = (): HTMLElement | null => document.querySelector<HTMLElement>('.gru-modal [role="dialog"]');
+    expect(dialog()?.querySelector('.plan-board')).not.toBeNull();
+    dialog()!.querySelector<HTMLTextAreaElement>('.plan-board__note')!.focus();
+    // A new snapshot, the same card: the row reads the board again and its
+    // build view changed (a new build hash), so the board updates in place.
+    currentBuild = { ...planBuild, sha256: 'b'.repeat(64) };
+    view.render(snapshot({ plans: [{ ...plan, updatedAt: 't2' }], ownerPrs: [ready] }));
+    await flush();
+    expect(planClient.build).toHaveBeenCalledTimes(2);
+    const wide = dialog()!.querySelector<HTMLElement>('.plan-board')!;
+    expect(wide).not.toBeNull();
+    expect(row().querySelector('.plan-board')).toBeNull();
+    expect(wide.querySelectorAll<HTMLButtonElement>('.plan-board__pick')[1]!.getAttribute('aria-checked')).toBe('true');
+    expect(wide.querySelector<HTMLTextAreaElement>('.plan-board__note')!.value).toBe('Grid for Sam.');
+    expect(document.activeElement).toBe(wide.querySelector('.plan-board__note'));
+    expect(wide.querySelector('.plan-board__approve')?.textContent).toBe('Approve and build: A grid');
+    // Close returns the board to its row, focus on Wider.
+    dialog()!.querySelector<HTMLButtonElement>('button[aria-label="Close dialog"]')!.click();
+    expect(dialog()).toBeNull();
+    expect(row().querySelector('.plan-board__note')).not.toBeNull();
+    expect(document.activeElement).toBe(row().querySelector('.plan-board__wider'));
+    // Approve inside the wide view: it says so, and the row leaving closes it.
+    row().querySelector<HTMLButtonElement>('.plan-board__wider')!.click();
+    dialog()!.querySelector<HTMLButtonElement>('.plan-board__approve')!.click();
+    await flush();
+    expect(planClient.approveBuild).toHaveBeenCalledWith('plan-pantry', expect.objectContaining({
+      revision: 1, sha256: 'b'.repeat(64), decision: { key: 'board-layout', optionId: 'grid', note: 'Grid for Sam.', cardRevision: 1 },
+    }));
+    expect(dialog()?.querySelector('.plan-board__approve')?.textContent).toBe('Choice approved');
+    view.render(snapshot({ plans: [], ownerPrs: [ready] }));
+    await flush();
+    expect(dialog()).toBeNull();
+    expect(document.querySelector('#board-owner .board-owner__row--plan-board')).toBeNull();
+    const active = document.activeElement as HTMLElement | null;
+    expect(active?.isConnected).toBe(true);
+    expect(document.querySelector('#board-owner')!.contains(active)).toBe(true);
+    expect(active?.matches('a.board-owner__open')).toBe(true);
   });
 });

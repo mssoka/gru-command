@@ -157,13 +157,13 @@ test('nothing moves until Play is pressed, and under reduced motion a flip does 
   expect(await image.evaluate((node) => node.getAnimations().length)).toBe(0);
 });
 
-test('a section shows its screens, a card its options side by side, and Larger opens them big', async ({ page }) => {
+test('a section shows its screens, a card its options side by side, and See larger opens them big', async ({ page }) => {
   await withPictures(page);
   const section = page.locator('.plan-bp__block[data-block="what"]');
   await expect(section.locator('.plan-fig[data-place="section:what"] img')).toHaveAttribute('alt', 'Pantry Pal: the shared list');
 
   const figure = section.locator('.plan-fig[data-place="section:what"]');
-  await figure.getByRole('button', { name: 'Larger' }).click();
+  await figure.getByRole('button', { name: 'See larger' }).click();
   const dialog = page.getByRole('dialog', { name: 'What this is' });
   await expect(dialog).toBeVisible();
   const large = dialog.locator('img.plan-fig__img');
@@ -210,8 +210,8 @@ test('a section shows its screens, a card its options side by side, and Larger o
   await options.nth(1).locator('img').click();
   await expect(tiles.nth(1)).toHaveAttribute('aria-checked', 'true');
   await expect(tiles.nth(0)).toHaveAttribute('aria-checked', 'false');
-  // Larger opens it, and picks nothing.
-  await options.nth(0).getByRole('button', { name: 'Larger: A list' }).click();
+  // See larger opens it, and picks nothing.
+  await options.nth(0).getByRole('button', { name: 'See larger: A list' }).click();
   const option = page.getByRole('dialog', { name: 'A list' });
   await expect(option.locator('img.plan-fig__img')).toHaveAttribute('alt', 'The pantry as a list');
   await page.keyboard.press('Escape');
@@ -348,7 +348,7 @@ test('focus stays on a control when Next disables, ArrowLeft still flips, and La
   await expect(figure.locator('.plan-fig__count')).toHaveText('2 of 3');
 
   const section = page.locator('.plan-bp__block[data-block="what"] .plan-fig[data-place="section:what"]');
-  await section.getByRole('button', { name: 'Larger' }).focus();
+  await section.getByRole('button', { name: 'See larger' }).focus();
   await page.keyboard.press('Enter');
   const dialog = page.getByRole('dialog', { name: 'What this is' });
   await expect(dialog).toBeVisible();
@@ -360,7 +360,7 @@ test('focus stays on a control when Next disables, ArrowLeft still flips, and La
   await page.keyboard.press('Escape');
 });
 
-test('a clip on a card is a silent preview inside the option button, Larger plays it, and a sideways phone keeps its controls in view (review M3, L1)', async ({ page }) => {
+test('a clip on a card is a silent preview inside the option button, See larger plays it, and a sideways phone keeps its controls in view (review M3, L1)', async ({ page }) => {
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await page.setViewportSize({ width: 844, height: 390 });
   await withPictures(page, '/__plan-pictures-media');
@@ -371,7 +371,7 @@ test('a clip on a card is a silent preview inside the option button, Larger play
   expect(await preview.evaluate((video: HTMLVideoElement) => ({ controls: video.controls, attr: video.hasAttribute('controls'), tab: video.tabIndex, hidden: video.getAttribute('aria-hidden') })))
     .toEqual({ controls: false, attr: false, tab: -1, hidden: 'true' });
   expect(await clipTile.locator('button.plan-deck__tile').evaluate((button) => button.querySelectorAll('[controls], [tabindex="0"]').length)).toBe(0);
-  await clipTile.getByRole('button', { name: 'Larger: The clip' }).click();
+  await clipTile.getByRole('button', { name: 'See larger: The clip' }).click();
   const dialog = page.getByRole('dialog', { name: 'The clip' });
   await expect(dialog).toBeVisible();
   await expect.poll(() => dialog.locator('video').evaluate((video: HTMLVideoElement) => video.controls)).toBe(true);
@@ -385,7 +385,7 @@ test('a clip on a card is a silent preview inside the option button, Larger play
   await page.keyboard.press('Escape');
 });
 
-test('extreme wide and tall drawings stay in a clamped tile preview, and Larger shows the whole (review M4)', async ({ page }) => {
+test('extreme wide and tall drawings stay in a clamped tile preview, and See larger shows the whole (review M4)', async ({ page }) => {
   await page.emulateMedia({ reducedMotion: 'reduce' });
   for (const width of [1280, 390, 320]) {
     await resetMock(page);
@@ -413,14 +413,14 @@ test('extreme wide and tall drawings stay in a clamped tile preview, and Larger 
       const cardBox = await card.boundingBox();
       expect(cardBox!.height, `card height at ${width}`).toBeLessThan(844);
     }
-    await holders.nth(0).getByRole('button', { name: /Larger/u }).click();
+    await holders.nth(0).getByRole('button', { name: /See larger/u }).click();
     const wideDialog = page.getByRole('dialog', { name: 'The wide board' });
     await expect(wideDialog).toBeVisible();
     await expect.poll(() => wideDialog.locator('img').evaluate((image: HTMLImageElement) => image.complete && image.naturalWidth === 2400)).toBe(true);
     const wideImg = await wideDialog.locator('img').boundingBox();
     expect(Math.abs(wideImg!.width / wideImg!.height - 8), `large wide ratio at ${width}`).toBeLessThan(0.2);
     await page.keyboard.press('Escape');
-    await holders.nth(1).getByRole('button', { name: /Larger/u }).click();
+    await holders.nth(1).getByRole('button', { name: /See larger/u }).click();
     const tallDialog = page.getByRole('dialog', { name: 'The tall list' });
     await expect(tallDialog).toBeVisible();
     await expect.poll(() => tallDialog.locator('img').evaluate((image: HTMLImageElement) => image.complete && image.naturalHeight === 2400)).toBe(true);
@@ -541,7 +541,7 @@ test('reactions and a pinned spot go into the tray as notes on the picture versi
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await withPictures(page);
   const section = page.locator('.plan-bp__block[data-block="what"] .plan-fig[data-place="section:what"]');
-  await section.getByRole('button', { name: 'Larger' }).click();
+  await section.getByRole('button', { name: 'See larger' }).click();
   const dialog = page.getByRole('dialog', { name: 'What this is' });
   await expect(dialog.getByRole('button', { name: 'Yes, like this' })).toBeVisible();
   await expect(dialog.getByRole('button', { name: 'Not this' })).toBeVisible();
@@ -575,7 +575,7 @@ test('reactions and a pinned spot go into the tray as notes on the picture versi
   await page.screenshot({ path: testInfo.outputPath('tray-picture-notes.png') });
   // On a card, picking a picture is the answer: no reactions, a quiet line.
   const card = await openDeckCard(page, 'list-layout');
-  await card.locator('.plan-deck__ptile').nth(0).getByRole('button', { name: /Larger/u }).click();
+  await card.locator('.plan-deck__ptile').nth(0).getByRole('button', { name: /See larger/u }).click();
   const optionDialog = page.getByRole('dialog', { name: 'A list' });
   await expect(optionDialog.locator('.plan-fig__react-off')).toHaveText('Picking a picture is your answer on a card. To say more about it, use the card\'s note box.');
   await expect(optionDialog.getByRole('button', { name: 'Yes, like this' })).toHaveCount(0);
@@ -652,7 +652,7 @@ test('the reaction bar is in view on open, keyboard places a pin with focus kept
   await withPictures(page);
   const planId = new URL(page.url()).pathname.split('/').at(-1)!;
   const section = page.locator('.plan-bp__block[data-block="what"] .plan-fig[data-place="section:what"]');
-  await section.getByRole('button', { name: 'Larger' }).click();
+  await section.getByRole('button', { name: 'See larger' }).click();
   const dialog = page.getByRole('dialog', { name: 'What this is' });
   await expect(dialog).toBeVisible();
   // Reactions sit above the picture, in view at every screen size.
@@ -713,7 +713,7 @@ test('a redraw closes a sent picture reaction with a version, keeps the pin on v
   await withPictures(page);
   const planId = new URL(page.url()).pathname.split('/').at(-1)!;
   const section = page.locator('.plan-bp__block[data-block="what"] .plan-fig[data-place="section:what"]');
-  await section.getByRole('button', { name: 'Larger' }).click();
+  await section.getByRole('button', { name: 'See larger' }).click();
   const dialog = page.getByRole('dialog', { name: 'What this is' });
   await dialog.getByRole('button', { name: 'Change this part' }).click();
   const image = dialog.locator('img.plan-fig__img');
@@ -739,7 +739,7 @@ test('a redraw closes a sent picture reaction with a version, keeps the pin on v
   await expect(section.locator('.plan-fig__pin')).toHaveCount(0);
   const reply = page.locator('#plan-log .plan-msg--planner').filter({ hasText: 'three screens' }).locator('.plan-fig');
   await expect(reply.locator('.plan-fig__pin[data-spot="1"]')).toBeVisible();
-  await reply.getByRole('button', { name: 'Larger' }).click();
+  await reply.getByRole('button', { name: 'See larger' }).click();
   const oldDialog = page.locator('.gru-modal__card');
   await expect(oldDialog.locator('.plan-fig__react-off')).toHaveText('This is an older version of the picture. React on the latest version.');
   await expect(oldDialog.getByRole('button', { name: 'Yes, like this' })).toBeHidden();
@@ -753,7 +753,7 @@ test('a redraw closes a sent picture reaction with a version, keeps the pin on v
   expect(archived.status()).toBe(200);
   await page.reload();
   await expect(page.locator('#plan-turn')).toHaveText('archived');
-  await section.getByRole('button', { name: 'Larger' }).click();
+  await section.getByRole('button', { name: 'See larger' }).click();
   const archivedDialog = page.getByRole('dialog', { name: 'What this is' });
   await expect(archivedDialog.locator('.plan-fig__react-off')).toHaveText('This plan is archived: reactions are read only.');
 });
@@ -767,7 +767,7 @@ test.describe('on a touch phone: reactions, pins and the composer', () => {
     await withPictures(page);
     const section = page.locator('.plan-bp__block[data-block="what"] .plan-fig[data-place="section:what"]');
     await section.scrollIntoViewIfNeeded();
-    await section.getByRole('button', { name: 'Larger' }).tap();
+    await section.getByRole('button', { name: 'See larger' }).tap();
     const dialog = page.getByRole('dialog', { name: 'What this is' });
     await expect(dialog).toBeVisible();
     for (const label of ['Yes, like this', 'Not this', 'Change this part']) {

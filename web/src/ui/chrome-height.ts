@@ -17,3 +17,20 @@ export function watchChromeHeight(bar: HTMLElement, root: HTMLElement): () => vo
   if (typeof ResizeObserver !== 'undefined') new ResizeObserver(measure).observe(bar);
   return measure;
 }
+
+/**
+ * The banners' height above the console (`#banners`: "Connecting to Gru…",
+ * "Reconnecting…", "Connection lost…", "Board unavailable…"). They push the
+ * console, and the sticky crew rail with it, down the page while it is at
+ * its top, so the rail's window is that much shorter and its foot still
+ * ends above the Gru button. `--banners-h` on the root carries it, 0px when
+ * none shows; the stack's own size drives the re-measure, as a banner comes,
+ * goes or wraps.
+ */
+export function watchBannerHeight(stack: HTMLElement, root: HTMLElement): void {
+  const measure = (): void => {
+    root.style.setProperty('--banners-h', `${stack.offsetHeight}px`);
+  };
+  measure();
+  if (typeof ResizeObserver !== 'undefined') new ResizeObserver(measure).observe(stack);
+}

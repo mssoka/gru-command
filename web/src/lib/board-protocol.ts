@@ -2,7 +2,7 @@ import type { MailboxSnapshot, MailboxItem } from '../../../src/gru-mailbox/type
 import type { BuildSummary } from '../../../src/plans/build-status-types.js';
 import type { TestChecklistView } from '../../../src/game/checklist-types.js';
 export type { TestChecklistView } from '../../../src/game/checklist-types.js';
-import type { PlanBoardSummary } from '../../../src/plans/board.js';
+import { PLAN_BOARD_RELEASES_MAX, type PlanBoardSummary } from '../../../src/plans/board.js';
 import { hasVisibleCharacters } from './visible-text.js';
 export type MailboxView = MailboxSnapshot;
 export type MailboxItemView = MailboxItem;
@@ -1895,15 +1895,17 @@ export function isPlanBoardView(value: unknown): value is PlanBoardView {
 }
 
 /** One waiting decision board's metadata (#745): a card key slug, bounded
- * question and label, and its waiting time. */
+ * question and label, its waiting time, and how many heists approving it
+ * releases. */
 function isPlanBoardSummary(value: unknown): value is PlanBoardSummary {
   if (!isRecord(value)) return false;
-  const { key, question, optionCount, recommendedLabel, askedAt } = value;
+  const { key, question, optionCount, recommendedLabel, askedAt, releaseCount } = value;
   return typeof key === 'string' && /^[a-z0-9][a-z0-9-]{0,63}$/u.test(key)
     && typeof question === 'string' && question.trim() !== '' && question.length <= 300
     && typeof optionCount === 'number' && Number.isSafeInteger(optionCount) && optionCount >= 2 && optionCount <= 4
     && typeof recommendedLabel === 'string' && recommendedLabel.trim() !== '' && recommendedLabel.length <= 120
-    && isIsoStamp(askedAt);
+    && isIsoStamp(askedAt)
+    && typeof releaseCount === 'number' && Number.isSafeInteger(releaseCount) && releaseCount >= 0 && releaseCount <= PLAN_BOARD_RELEASES_MAX;
 }
 
 /** Why GC could not create a plan's repository: its name and one line. */

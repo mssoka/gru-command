@@ -914,12 +914,11 @@ export class DirectiveProgressService {
       if (deps.workerGate !== undefined) lease = await deps.workerGate.acquireWorkerTurn({ id: row.jobId, jobId: row.jobId, label: `checkpoint recovery → ${requestId}`, signal: deps.signal });
       assertProducerFences();
       const head = resolveGitCommit(lane.path, 'HEAD');
-      // The tool set the session was bound with. A binding from before tool
-      // sets were recorded had the parent tools (child-workers refuses a
-      // blind parent's request either way).
-      const offered = deps.parentTools?.(proof.binding.agentId) ?? [];
-      const recorded = proof.binding.nativeTools;
-      const tools = recorded === undefined ? offered : offered.filter((tool) => recorded.includes(tool.name));
+      // The tool set the session was bound with. A binding with no recorded
+      // set had none: the registry wired no session tools before #161's
+      // fix, and claude-code bindings record none (it hosts none).
+      const recorded = proof.binding.nativeTools ?? [];
+      const tools = recorded.length === 0 ? [] : (deps.parentTools?.(proof.binding.agentId) ?? []).filter((tool) => recorded.includes(tool.name));
       const predecessor = inspectDirectiveProducers(proof.binding.sessionFile, identity).at(-1);
       handle = await deps.registry.spawn('minion', { resumeFile: proof.binding.sessionFile, agentId: proof.binding.agentId,
         ...(predecessor === undefined ? {} : { directiveRecoveryProducer: predecessor.producer }),

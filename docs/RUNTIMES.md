@@ -77,6 +77,12 @@ branch on harness. The ADAPTER implements the declaration:
   15-minute wait answers still-running only on a quiet transport: a
   response already arriving is read to its end, not dropped.
 
+Outside review sessions, a minion's child-worker tools (#161) are hosted
+only on **pi**: the registry wires them only when a spawn resolves to pi,
+and a claude-code minion spawns without them (logged once per job; see
+[FLOW.md §4e](./FLOW.md)). `HOSTS_SESSION_TOOLS` in
+`src/runtime/capabilities.ts` records which runtime can host them.
+
 Every other adapter difference (steer channel, resume mechanics, context
 accounting) remains a declared adapter-level capability; none of it changes
 what a review session can see or do.

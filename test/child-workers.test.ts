@@ -18,6 +18,7 @@ import {
   ChildWorkerService,
   MAX_CHILDREN_PER_PARENT,
   READ_ONLY_CHILD_TOOLS,
+  extractFinalReport,
 } from '../src/dispatch/child-workers.js';
 import type { DispatchService } from '../src/dispatch/service.js';
 import type { WaveRunner } from '../src/dispatch/perkins.js';
@@ -26,6 +27,8 @@ import { admitBlindReview, recordBlindAdmission } from '../src/dispatch/blind-re
 import { PacingGate } from '../src/runtime/pacing.js';
 import { DiskFloorGate, GIB } from '../src/maintenance/disk.js';
 import type { AgentCapabilities, AgentHandle, AgentState, PromptOptions } from '../src/runtime/types.js';
+import { CHILD_WORKER_TOOL_NAMES } from '../src/runtime/types.js';
+import { TaskProfileError } from '../src/game-dev.js';
 
 const FAKE_CAPABILITIES: AgentCapabilities = {
   streaming: true,
@@ -165,6 +168,8 @@ function makeHarness(
     unreadableSession?: boolean;
     /** The disk floor (#427 PR 3) a writer child's lane waits at. */
     diskFloor?: DiskFloorGate;
+    /** The parent job's recorded task profile. */
+    taskProfileFor?: (jobId: string) => import('../src/game-dev.js').ResolvedTaskProfile | null;
   } = {},
 ): Harness {
   const repo = makeFixtureRepo('fixture-child');
@@ -245,6 +250,7 @@ function makeHarness(
     ...(opts.residentProbe !== undefined ? { residentProbe: opts.residentProbe } : {}),
     ...(opts.retrySettlement !== undefined ? { retrySettlement: opts.retrySettlement } : {}),
     ...(opts.diskFloor !== undefined ? { diskFloor: opts.diskFloor } : {}),
+    ...(opts.taskProfileFor !== undefined ? { taskProfileFor: opts.taskProfileFor } : {}),
     spawner: async (role, spawnOptions) => {
       const options = spawnOptions ?? {};
       spawns.push({ role, options });
@@ -522,6 +528,41 @@ describe('tracked child workers: admission (issue #161)', () => {
     discarded.ledger.setJobStatus('job-1', 'binned');
     expect(refusalOf(() => discarded.request({ idempotencyKey: 'k-expired-binned' })).code).toBe('parent_expired');
     discarded.close();
+    h.close();
+  });
+
+  it('tells the parent a child sees only its last commit, and refuses a task that hands the child the parent\'s own lane path without using a creation (#161)', async () => {
+    const h = makeHarness();
+    const lane = h.worktrees.listWorktrees({ jobId: 'job-1' }).find((entry) => entry.kind === 'job')!;
+    const requestTool = h.service.parentTools('parent-1').find((tool) => tool.name === 'request_child_worker')!;
+    expect(requestTool.description).toContain('its own lane, a checkout of your last commit');
+    expect(requestTool.description).toContain('Commit what the child must see first');
+    expect(requestTool.description).toContain('repository-relative paths');
+    expect(requestTool.description).toContain('never your own lane path');
+    const ask = async (task: string, key: string) => JSON.parse((await requestTool.execute({
+      purpose: 'list the files', authority: 'read-only', task, idempotency_key: key,
+    })).text) as { error?: string; detail?: string; child_id?: string; idempotent?: boolean };
+    const refused = await ask(`List every file in ${lane.path} and summarize README.md.`, 'k-lane');
+    expect(refused.error).toBe('task_names_parent_lane');
+    expect(refused.detail).toContain(lane.path);
+    expect(refused.detail).toContain('a checkout of your last commit');
+    expect(refused.detail).toContain('repository-relative paths');
+    expect(await ask(`Read ${lane.path}/README.md.`, 'k-lane-file')).toMatchObject({ error: 'task_names_parent_lane' });
+    expect(h.ledger.listChildWorkers({ parentAgentId: 'parent-1' })).toEqual([]);
+    expect(h.ledger.countChildWorkers().lifetimeCreations).toBe(0);
+    // The same key, fixed, is admitted; a path that only starts like the
+    // lane's is another directory and passes; the refusals used none of
+    // the parent's creations, so all of them are still there.
+    expect(await ask('List every file in the repository and summarize README.md.', 'k-lane')).toMatchObject({ idempotent: false });
+    expect((await ask(`Compare with the notes in ${lane.path}-notes/plan.md.`, 'k-sibling')).child_id).toBeDefined();
+    for (let index = 2; index < MAX_CHILDREN_PER_PARENT; index += 1) {
+      expect((await ask('Read src/ and report.', `k-more-${index}`)).child_id).toBeDefined();
+    }
+    expect(h.ledger.listChildWorkers({ parentAgentId: 'parent-1' })).toHaveLength(MAX_CHILDREN_PER_PARENT);
+    await waitFor(
+      () => h.ledger.countChildWorkers().finished === MAX_CHILDREN_PER_PARENT,
+      'all admitted children to finish',
+    );
     h.close();
   });
 
@@ -829,9 +870,55 @@ describe('tracked child workers: lifecycle, results and recovery', () => {
     // terminalization (proof-aware).
     expect(h.ledger.latestEventOfKind('child.restart-refused')).not.toBeNull();
     expect(h.ledger.getChildWorker(admission.record.id)!.resultState).toBeNull();
-    // A non-child agent is not specialized (undefined = default restart).
-    expect(h.service.restartPolicy('parent-1', 'minion')).toBeUndefined();
+    // A non-minion agent is not specialized (undefined = default restart).
+    expect(h.service.restartPolicy('parent-1', 'gru')).toBeUndefined();
     await h.service.cancel(admission.record.id, 'restart-policy test cleanup');
+    h.close();
+  });
+
+  it('a child runs on its parent job\'s task profile, or the minion role\'s config when the job has none; an unreadable profile ends it by name (#161)', async () => {
+    const profiled = makeHarness({ taskProfileFor: (jobId) => (jobId === 'job-1' ? { profile: 'builder', runtime: 'pi', model: 'gru-stub/stub-model', thinkingLevel: 'high' } : null) });
+    const first = profiled.request();
+    await waitForChild(profiled, first.record.id, (state) => state === 'done');
+    expect(profiled.spawns[0]!.options).toMatchObject({ runtimeId: 'pi', model: 'gru-stub/stub-model', thinkingLevel: 'high', taskProfile: 'builder' });
+    profiled.close();
+    const plain = makeHarness({ taskProfileFor: () => null });
+    const second = plain.request();
+    await waitForChild(plain, second.record.id, (state) => state === 'done');
+    for (const key of ['runtimeId', 'model', 'thinkingLevel', 'taskProfile'] as const) expect(plain.spawns[0]!.options[key]).toBeUndefined();
+    plain.close();
+    const broken = makeHarness({ taskProfileFor: () => { throw new TaskProfileError('job "job-1" has a malformed task-profile record; re-dispatch the job'); } });
+    const third = broken.request();
+    await waitForChild(broken, third.record.id, (state) => state === 'error');
+    expect(broken.ledger.getChildWorker(third.record.id)?.resultSummary).toContain('malformed task-profile record');
+    expect(broken.spawns).toEqual([]);
+    broken.close();
+  });
+
+  it('a top-level parent\'s supervision restart is offered its child-worker tools again, bound to its id; a blind reviewer or a minion with no job is offered none (#161)', async () => {
+    const h = makeHarness();
+    const policy = h.service.restartPolicy('parent-1', 'minion');
+    expect(policy !== undefined && 'options' in policy).toBe(true);
+    const options = (policy as { options: import('../src/runtime/types.js').SpawnOptions }).options;
+    // No id is pinned: the restart keeps the identity it always had, and the
+    // registry wires the tools only into a session holding parent-1.
+    expect(options.agentId).toBeUndefined();
+    expect(options.nativeTools?.map((tool) => tool.name)).toEqual(CHILD_WORKER_TOOL_NAMES);
+    expect(options.nativeTools?.map((tool) => tool.boundAgentId)).toEqual(['parent-1', 'parent-1', 'parent-1']);
+    // Bound to the restarted parent: a request lands as ITS child.
+    const request = options.nativeTools!.find((tool) => tool.name === 'request_child_worker')!;
+    const asked = JSON.parse((await request.execute({ purpose: 'a second look', authority: 'read-only', task: 'read the diff', idempotency_key: 'k-restart' })).text) as { child_id: string };
+    expect(h.ledger.getChildWorker(asked.child_id)?.parentAgentId).toBe('parent-1');
+    await h.service.cancel(asked.child_id, 'restart-policy test cleanup');
+    h.ledger.registerAgent({ id: 'loose-minion', role: 'minion' });
+    expect(h.service.restartPolicy('loose-minion', 'minion')).toBeUndefined();
+    const targetSha = 'f'.repeat(40);
+    const inputPackage = { baseSha: 'a'.repeat(40), targetSha, files: [{ path: 'src/feature.ts', content: 'export const feature = 1;\n' }] };
+    const admission = admitBlindReview({ ledger: h.ledger, jobId: 'job-1', title: 'review (blind)', deliverable: 'review',
+      briefing: 'Review the immutable package read-only.', targetSha, repoName: 'fixture', inputPackage });
+    if (admission === null) throw new Error('job-1 was not admitted as a blind review');
+    recordBlindAdmission(h.ledger, 'job-1', admission, inputPackage);
+    expect(h.service.restartPolicy('parent-1', 'minion')).toBeUndefined();
     h.close();
   });
 
@@ -1084,6 +1171,28 @@ describe('tracked child workers: lifecycle, results and recovery', () => {
     expect(ledger2.countChildWorkers().lifetimeCreations).toBe(1);
     expect(ledger2.getChildWorker(admission.record.id)!.resultState).toBe('done');
     reopened.close();
+  });
+});
+
+describe('tracked child workers: the final report on claude-code (lead review item 2)', () => {
+  it('reads a claude-code child\'s report past the turn\'s success result frame, and refuses one whose turn failed', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'gru-child-claude-report-'));
+    try {
+      const file = join(dir, 'claude.jsonl');
+      const frames = (result: Record<string, unknown>) => [
+        { type: 'session', version: 1, id: 's-1', cwd: dir },
+        { type: 'system', subtype: 'init', session_id: 's-1', tools: ['Read', 'Grep', 'Glob'] },
+        { type: 'user', message: { role: 'user', content: 'Child worker briefing — c-1' } },
+        { type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: 'the lane reads clean' }] } },
+        { type: 'result', session_id: 's-1', ...result },
+      ].map((frame) => JSON.stringify(frame)).join('\n');
+      writeFileSync(file, `${frames({ subtype: 'success', is_error: false, result: 'the lane reads clean' })}\n`);
+      expect(extractFinalReport(file, 0)).toBe('the lane reads clean');
+      writeFileSync(file, `${frames({ subtype: 'error_during_execution', is_error: true })}\n`);
+      expect(extractFinalReport(file, 0)).toBeNull();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 
