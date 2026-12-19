@@ -663,6 +663,32 @@ describe('the Plan room page', () => {
     expect(h.text('.plan-talk__status')).toBe('Not sent: GC had a problem. Try again.');
   });
 
+  it('keeps what the owner typed while a message was being sent: the box is emptied only of what was sent', async () => {
+    const h = harness();
+    await h.view.start();
+    const input = h.$<HTMLTextAreaElement>('#plan-input');
+    const sendSlowly = async (typed: string, meanwhile: string): Promise<string> => {
+      const slow = gate<Awaited<ReturnType<typeof h.client.say>>>();
+      h.client.say.mockImplementationOnce(async (planId: string, text: string) => {
+        const answer = await slow.promise;
+        return { ...answer, message: { ...answer.message, planId, body: text } };
+      });
+      input.value = typed;
+      h.$<HTMLFormElement>('#plan-compose').requestSubmit();
+      await h.settle();
+      input.value = meanwhile;
+      slow.open({ message: msg(40 + h.client.say.mock.calls.length, 'owner', typed.trim()), turn: { state: 'thinking', partial: '' } });
+      await h.settle();
+      return input.value;
+    };
+    // Unchanged: emptied, as before.
+    expect(await sendSlowly('Hello', 'Hello')).toBe('');
+    // The owner kept typing after it: what they added stays.
+    expect(await sendSlowly('We keep buying doubles ', 'We keep buying doubles and then some')).toBe('and then some');
+    // They changed it: nothing of theirs is lost.
+    expect(await sendSlowly('Milk twice', 'Bread twice')).toBe('Bread twice');
+  });
+
   it('shows the owner\'s picture bubble from GC\'s copy and says plainly when it cannot be shown', async () => {
     vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:test/media');
     vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined);

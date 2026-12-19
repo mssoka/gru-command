@@ -1538,7 +1538,8 @@ export class PlanRoomView {
 
   private async send(): Promise<void> {
     const planId = this.planId;
-    const text = this.composeInput.value.trim();
+    const typed = this.composeInput.value;
+    const text = typed.trim();
     const pending = this.pendingMedia;
     if (planId === null || (text === '' && pending === null) || this.sending || this.view?.plan.status !== 'planning') return;
     this.sending = true;
@@ -1551,7 +1552,11 @@ export class PlanRoomView {
         ? await this.client.say(planId, text)
         : await this.sendWithMedia(planId, text, pending);
       if (planId !== this.planId) return;
-      this.composeInput.value = '';
+      // The box is emptied only of what was sent: words typed after it stay,
+      // and a box the owner changed meanwhile is left as they made it.
+      const now = this.composeInput.value;
+      if (now === typed) this.composeInput.value = '';
+      else if (now.startsWith(typed)) this.composeInput.value = now.slice(typed.length).trimStart();
       this.composer.autosize();
       if (pending !== null && this.pendingMedia === pending) this.clearPendingMedia();
       this.addMessages([sent.message]);

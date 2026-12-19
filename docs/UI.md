@@ -710,7 +710,8 @@ whose card types the client uses too.
   bubbles matching Gru's including the calm long-reply treatment, entries
   set by the shared composer rules (`web/src/ui/chat-composer-behavior.ts`:
   desktop Enter sends and Shift+Enter is a newline, touch Enter is a newline,
-  auto-grow), attachment chips above the input, and stick-to-bottom with
+  auto-grow; a send empties the box only of what it sent, so words typed
+  while it was out stay), attachment chips above the input, and stick-to-bottom with
   **↓ Latest** while the reader is in history (kept when a phone's switch
   shows the log again or its box changes size). The room fits the window at
   1100px and wider: two panes, Margo (380 px) and the Blueprint; the page
