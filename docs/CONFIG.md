@@ -174,12 +174,9 @@ The section is optional. Without it, nothing changes.
   carry lane and review authority, and those come only from the unit and
   from GC itself. `[env]` can never move the service to another instance or
   config: the config file is chosen before `[env]` is read.
-- **Decision provider keys.** `OPENROUTER_API_KEY` and `TYPESAFE_API_KEY`
-  in `[env]` reach Jev's credential lookup, exactly like the same variables
-  set in the service unit. They take precedence over the
-  `credentials/<slot>.key` files. They never reach a process the service
-  starts. `node dist/decisions/cli.js status` and `check` read them the
-  same way.
+- **Old provider keys.** `OPENROUTER_API_KEY` and `TYPESAFE_API_KEY` were
+  Jev's, the outside decision provider removed in 1.1.1. Set in `[env]` or
+  in the service unit, they still never reach a process the service starts.
 - **Break Room GIF key.** `GIPHY_API_KEY` in `[env]` (or set by the
   service unit, which wins as for any name) supplies the GIPHY beta key the
   browser uses for the crew rail's Break Room card
@@ -196,9 +193,7 @@ The section is optional. Without it, nothing changes.
   login or reboot starts, the service manager restarting a crashed service,
   and a direct `node dist/main.js`. An edit takes effect at the next start
   or restart; there is no hot reload. An edit that makes the file invalid
-  is still noticed at once, as in any other section: Jev's config watcher
-  re-reads the whole file, and while it is invalid Jev (if enabled) falls
-  back to deterministic routing with the reason `config_invalid`.
+  is noticed at the next start, which refuses it.
   Variables Node.js reads as it starts
   (`NODE_OPTIONS` or `NODE_EXTRA_CA_CERTS`, for example) take effect only in
   the processes the service starts: `[env]` is read after the running

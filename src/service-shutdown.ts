@@ -16,7 +16,6 @@ import type { GruAwareness } from './chat/awareness.js';
 import type { createBoardServer } from './board/server.js';
 import type { LedgerDb } from './ledger/db.js';
 import type { Supervisor } from './supervision/supervisor.js';
-import type { DecisionRuntime } from './decisions/runtime.js';
 import type { BobScheduler } from './dispatch/bob-scheduler.js';
 import type { DreamScheduler } from './lessons/dream.js';
 import type { SilasDriver } from './dispatch/silas-driver.js';
@@ -56,7 +55,6 @@ export interface ServiceShutdownState {
   board?: Awaited<ReturnType<typeof createBoardServer>>;
   ledgerDb?: LedgerDb;
   supervisor?: Supervisor;
-  decisions?: DecisionRuntime;
   bob?: BobScheduler;
   dream?: DreamScheduler;
   /** Vector's raid planning (#351): its plan cadence and decision follow-through stop. */
@@ -658,14 +656,6 @@ export function startServiceShutdown(options: ServiceShutdownOptions): void {
           await state.board.dispose();
         } catch (error) {
           logger.error('board server shutdown failed', { error: String(error) });
-        }
-      }
-      recordStage('decisions');
-      if (state.decisions !== undefined) {
-        try {
-          state.decisions.dispose();
-        } catch (error) {
-          logger.error('decision runtime dispose failed', { error: String(error) });
         }
       }
       recordStage('supervisor');
