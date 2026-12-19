@@ -82,7 +82,7 @@ default = "default"                # runtime's configured thinking level
 # and the game review lenses. It is never inferred from files or models. Optional per-lens review models
 # are named in a lens_profiles table mapping a game lens id (frames, sound, ...) to a task profile name.
 # repos = ["my-game"]
-# lens_profiles = { frames = "art-reviewer" }
+# lens_profiles = { frames = "designer" }   # any built-in or [game_dev.profiles.<name>] profile
 
 # Task profiles for game-dev work only, nested under [game_dev.profiles.<name>]:
 # runtime "claude-code" or "pi"; model is a runtime reference ("default" inherits the

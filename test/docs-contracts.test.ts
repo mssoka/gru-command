@@ -102,3 +102,14 @@ describe('docs contracts: session backup policy', () => {
     expect(spec).not.toContain('hourly rolling backup;');
   });
 });
+
+describe('docs contracts: game development mode', () => {
+  it('README and GAME-DEV.md name the manifest\'s array tables as the manifest writes them', () => {
+    const readme = readFileSync(join(root, 'README.md'), 'utf-8');
+    for (const text of [readme, doc('GAME-DEV.md')]) {
+      // [[setup]] and [[test_check]] are arrays of tables in .gru-command/worktree.toml.
+      expect(text).not.toMatch(/`\[(setup|test_check)\]`/u);
+    }
+    expect(readme).toContain('`[[setup]]`');
+  });
+});
