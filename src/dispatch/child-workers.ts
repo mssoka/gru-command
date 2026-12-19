@@ -370,7 +370,8 @@ export class ChildWorkerService {
           'it sees committed work only, never your uncommitted changes. Commit what the child must see first. ' +
           'Give the task in words and repository-relative paths, never your own lane path (a task that names it ' +
           'is refused). Read-only authority cannot write; writer authority gets its own branch. Children cannot ' +
-          'spawn children. Use the returned child_id with list_child_workers to discover the result.',
+          'spawn children. Use the returned child_id with list_child_workers to discover the result. ' +
+          'If your turn ends before the child does, GC wakes you with its result, so there is no need to wait for it.',
         authorityManifest: authorityManifest('request-child-worker'),
         inputSchema: {
           type: 'object',
@@ -423,7 +424,11 @@ export class ChildWorkerService {
         authorityManifest: authorityManifest('list-child-workers'),
         inputSchema: { type: 'object', additionalProperties: false, properties: {} },
         execute: async () => {
-          const children = this.opts.ledger.listChildWorkers({ parentAgentId: agentId }).map((child) => ({
+          const records = this.opts.ledger.listChildWorkers({ parentAgentId: agentId });
+          // #161 (6): the parent has now read every ended child's result
+          // itself, so no wake carries them.
+          this.opts.ledger.recordChildResultsSeen(agentId, records.filter((child) => child.resultState !== null).map((child) => child.id), 'list');
+          const children = records.map((child) => ({
             child_id: child.id,
             purpose: child.purpose,
             authority: child.authority,
@@ -465,6 +470,7 @@ export class ChildWorkerService {
                 ? fields['reason']
                 : 'cancelled by the parent session',
             );
+            if (record.resultState !== null) this.opts.ledger.recordChildResultsSeen(agentId, [record.id], 'cancel');
             return {
               text: JSON.stringify({ child_id: record.id, state: record.state, result_state: record.resultState }),
               details: { childId: record.id, state: record.state },

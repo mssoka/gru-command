@@ -981,10 +981,28 @@ gets the minion set. Its final report is collected on both.
   the identity it always had. A pi parent that resumes its recorded
   session holds that id and gets them; a restart that would start under
   another identity gets none.
-- **Limit: no wake on a child result.** A child's result is recorded on
-  its row, but GC does not start a new parent turn when a child ends after
-  the parent's turn has ended; the parent sees the result only when it
-  next calls `list_child_workers` in a later turn.
+- **When a child ends after its parent's turn** (`src/dispatch/child-wake.ts`).
+  A parent that reads a child's ended result itself (`list_child_workers`,
+  or `cancel_child_worker` on its own child) has it; nothing more is sent.
+  A child that ends while its parent is between turns wakes the parent:
+  GC sends one directive with the purpose, outcome and report of every
+  ended child the parent has not read (a long report is cut, and the
+  directive says `list_child_workers` has the rest). The wake goes through
+  the same directive machinery as a conflict resume, so it resumes the
+  live session or its recorded one, on the parent's runtime. One wake
+  carries a batch: GC waits while a sibling child still works, and while
+  anything else holds the lane. No wake starts while the parent is in a
+  turn, errored or stopped by supervision, or superseded by a newer
+  minion on the job; while the job is ended, parked or held for a plan
+  conflict; while a roll is under way; or while another directive,
+  re-brief or producer holds the lane. The end of each of those wakes it,
+  and a sweep every minute (and at boot) catches the rest. Restart-safe:
+  each wake is recorded with its directive request in one transaction
+  (`child.parent-wake`), a read result with a `child.results-seen` mark,
+  so a restart neither repeats a live wake nor loses an owed one. A wake
+  whose request fails or is retired is sent again; after three such
+  wakes for one child GC stops and logs it, and the parent can still
+  list the result.
 
 ## 4f. Minion-owned build cycle (owner ruling 2026-10-02)
 

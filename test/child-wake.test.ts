@@ -1,0 +1,209 @@
+import { afterEach, describe, expect, it } from 'vitest';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { LedgerDb } from '../src/ledger/db.js';
+import { LedgerApi } from '../src/ledger/api.js';
+import { EventBus } from '../src/events/bus.js';
+import {
+  CHILD_WAKE_MAX_FAILED,
+  CHILD_WAKE_REPORT_MAX_CHARS,
+  createChildResultWaker,
+  renderChildResultWake,
+  type ChildResultWaker,
+} from '../src/dispatch/child-wake.js';
+
+const dirs: string[] = [];
+const wakers: ChildResultWaker[] = [];
+const dbs: LedgerDb[] = [];
+
+afterEach(() => {
+  for (const waker of wakers.splice(0)) waker.dispose();
+  for (const db of dbs.splice(0)) db.close();
+  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
+
+interface Run { readonly jobId: string; readonly requestId: string; readonly directive: string }
+
+/** One job with a top-level parent minion in its turn, and a waker over
+ * the real ledger whose run records the accepted request. */
+function scene() {
+  const dir = mkdtempSync(join(tmpdir(), 'gru-command-child-wake-'));
+  dirs.push(dir);
+  const db = new LedgerDb(dir);
+  dbs.push(db);
+  const bus = new EventBus({});
+  const ledger = new LedgerApi(db.handle, { bus });
+  ledger.addJob({ id: 'job-1', repo: 'fixture-child-wake', title: 'child wake', briefing: 'Build the feature.' });
+  ledger.setJobStatus('job-1', 'working');
+  ledger.registerAgent({ id: 'parent-1', role: 'minion', jobId: 'job-1', parentage: 'top-level' });
+  ledger.setAgentState('parent-1', 'streaming');
+  const runs: Run[] = [];
+  const logs: { readonly level: string; readonly msg: string }[] = [];
+  const flags = { roll: false };
+  let count = 0;
+  const start = (): ChildResultWaker => {
+    const waker = createChildResultWaker({
+      ledger, bus, batchMs: 0, sweepMs: 0,
+      rollUnderWay: () => flags.roll,
+      run: async ({ jobId, requestId }) => {
+        runs.push({ jobId, requestId, directive: (JSON.parse(ledger.getDirective(requestId)!.payload) as { directive: string }).directive });
+      },
+      log: (level, msg) => { logs.push({ level, msg }); },
+    });
+    wakers.push(waker);
+    return waker;
+  };
+  const child = (): string => {
+    count += 1;
+    const id = `child-${count}`;
+    ledger.admitChildWorker({ id, parentAgentId: 'parent-1', jobId: 'job-1', purpose: `purpose ${count}`, authority: 'read-only', task: 'Read src/.', idempotencyKey: `k-${count}` });
+    return id;
+  };
+  /** As the child service ends one: its result, then its session closes. */
+  const end = (id: string, summary: string): void => {
+    ledger.recordChildResult(id, { state: 'done', summary, ref: null });
+    ledger.setAgentState(id, 'disposed');
+  };
+  return { ledger, runs, logs, flags, start, child, end };
+}
+
+describe('child-result wakes (issue #161 (6))', () => {
+  it('wakes a parent once its turn has ended, with every child that ended meanwhile, as one directive request', async () => {
+    const s = scene();
+    const waker = s.start();
+    const first = s.child();
+    const second = s.child();
+    s.end(first, 'first report');
+    s.end(second, 'second report');
+    await waker.idle();
+    expect(s.runs).toEqual([]); // the parent is still in its turn
+    s.ledger.setAgentState('parent-1', 'idle');
+    await waker.idle();
+    expect(s.runs.map((run) => [run.jobId, run.requestId])).toEqual([['job-1', 'child-results:parent-1:1']]);
+    expect(s.runs[0]!.directive).toContain('child workers you commissioned ended after your last turn did');
+    for (const text of [first, 'first report', second, 'second report', 'purpose 1', 'purpose 2']) expect(s.runs[0]!.directive).toContain(text);
+    expect(s.ledger.childResultWakes('parent-1')).toEqual([{ requestId: 'child-results:parent-1:1', childIds: [first, second] }]);
+    const intent = s.ledger.listJobEvents('job-1', { kinds: ['silas.directive-intent'] })[0]!;
+    expect(intent.payload).toMatchObject({ request_id: 'child-results:parent-1:1', holder: 'child-results' });
+    await waker.sweep();
+    expect(s.runs).toHaveLength(1);
+  });
+
+  it('waits while a sibling child still works, then one wake carries every child that ended', async () => {
+    const s = scene();
+    s.ledger.setAgentState('parent-1', 'idle');
+    const waker = s.start();
+    const quick = s.child();
+    const slow = s.child();
+    s.end(quick, 'quick report');
+    await waker.idle();
+    await waker.sweep();
+    expect(s.runs).toEqual([]);
+    s.end(slow, 'slow report');
+    await waker.idle();
+    expect(s.runs).toHaveLength(1);
+    expect(s.ledger.childResultWakes('parent-1')).toEqual([{ requestId: 'child-results:parent-1:1', childIds: [quick, slow] }]);
+  });
+
+  it('never carries a result the parent read itself, and wakes an idle parent when a child ends', async () => {
+    const s = scene();
+    s.ledger.setAgentState('parent-1', 'idle');
+    const waker = s.start();
+    const read = s.child();
+    const fresh = s.child();
+    s.ledger.setAgentState('parent-1', 'streaming');
+    s.end(read, 'read in the turn');
+    s.ledger.recordChildResultsSeen('parent-1', [read, fresh], 'list'); // fresh has not ended: not marked
+    expect([...s.ledger.childResultsSeen('parent-1')]).toEqual([read]);
+    s.ledger.setAgentState('parent-1', 'idle');
+    await waker.idle();
+    expect(s.runs).toEqual([]);
+    s.end(fresh, 'ended while idle');
+    await waker.idle();
+    expect(s.runs).toHaveLength(1);
+    expect(s.runs[0]!.directive).toContain('a child worker you commissioned ended after your last turn did');
+    expect(s.runs[0]!.directive).toContain('ended while idle');
+    expect(s.runs[0]!.directive).not.toContain(read);
+  });
+
+  it('never wakes a parked, stopped or mid-roll parent, or one whose lane another directive holds; the end of each hold wakes it', async () => {
+    const holds: readonly { readonly label: string; readonly hold: (s: ReturnType<typeof scene>) => void; readonly release: (s: ReturnType<typeof scene>, waker: ChildResultWaker) => Promise<void> }[] = [
+      { label: 'parked', hold: (s) => { s.ledger.setJobStatus('job-1', 'parked'); },
+        release: async (s) => { s.ledger.setJobStatus('job-1', 'working'); } },
+      { label: 'stopped', hold: (s) => { s.ledger.appendCustomEvent({ kind: 'supervision.escalated', agentId: 'parent-1', jobId: 'job-1', payload: { class: 'crash_loop', restarts: 3, slot: null } }); },
+        release: async (s) => { s.ledger.appendCustomEvent({ kind: 'supervision.rearmed', agentId: 'parent-1', jobId: 'job-1', payload: {} }); } },
+      { label: 'roll', hold: (s) => { s.flags.roll = true; },
+        release: async (s, waker) => { s.flags.roll = false; await waker.sweep(); } },
+      { label: 'directive', hold: (s) => { s.ledger.beginDirectiveIntent({ jobId: 'job-1', directive: 'Fix the test.', holder: 'silas', requestId: 'other-1' }); },
+        release: async (s) => { s.ledger.failDirective({ requestId: 'other-1', reason: 'test' }); } },
+    ];
+    for (const item of holds) {
+      const s = scene();
+      const waker = s.start();
+      const id = s.child();
+      item.hold(s);
+      s.end(id, `report under ${item.label}`);
+      s.ledger.setAgentState('parent-1', 'idle');
+      await waker.idle();
+      await waker.sweep();
+      expect(s.runs, item.label).toEqual([]);
+      await item.release(s, waker);
+      await waker.idle();
+      expect(s.runs.map((run) => run.directive.includes(`report under ${item.label}`)), item.label).toEqual([true]);
+    }
+  });
+
+  it('is restart-safe: a new waker repeats no live wake, sends a failed one again, and stops after the failed wakes', async () => {
+    const s = scene();
+    s.ledger.setAgentState('parent-1', 'idle');
+    const before = s.start();
+    const id = s.child();
+    s.end(id, 'the report');
+    await before.idle();
+    expect(s.runs.map((run) => run.requestId)).toEqual(['child-results:parent-1:1']);
+    before.dispose();
+    const after = s.start();
+    await after.sweep();
+    expect(s.runs).toHaveLength(1); // the live request still carries it
+    for (let attempt = 1; attempt < CHILD_WAKE_MAX_FAILED; attempt += 1) {
+      s.ledger.failDirective({ requestId: `child-results:parent-1:${attempt}`, reason: 'the turn failed' });
+      await after.idle();
+      expect(s.runs.at(-1)!.requestId).toBe(`child-results:parent-1:${attempt + 1}`);
+    }
+    s.ledger.failDirective({ requestId: `child-results:parent-1:${CHILD_WAKE_MAX_FAILED}`, reason: 'the turn failed' });
+    await after.idle();
+    await after.sweep();
+    expect(s.runs).toHaveLength(CHILD_WAKE_MAX_FAILED);
+    expect(s.logs.filter((entry) => entry.msg.startsWith('child result never reached its parent'))).toHaveLength(1);
+    // A wake the lane refuses writes nothing: its record and its request
+    // are one transaction.
+    s.ledger.beginDirectiveIntent({ jobId: 'job-1', directive: 'Fix the test.', holder: 'silas', requestId: 'other-2' });
+    const late = s.child();
+    s.end(late, 'late report');
+    await after.idle();
+    expect(s.runs).toHaveLength(CHILD_WAKE_MAX_FAILED); // the lane is held
+    expect(() => s.ledger.beginChildResultWake({ parentAgentId: 'parent-1', jobId: 'job-1', childIds: [late], directive: 'wake' })).toThrow(/already live/u);
+    expect(s.ledger.childResultWakes('parent-1')).toHaveLength(CHILD_WAKE_MAX_FAILED);
+  });
+
+  it('cuts a long report and says where the rest is', () => {
+    const s = scene();
+    const id = s.child();
+    s.end(id, 'x'.repeat(CHILD_WAKE_REPORT_MAX_CHARS + 50));
+    const text = renderChildResultWake([s.ledger.getChildWorker(id)!]);
+    expect(text).toContain(`${'x'.repeat(CHILD_WAKE_REPORT_MAX_CHARS)}\n… (cut here; list_child_workers shows the whole report)`);
+    expect(text).not.toContain('x'.repeat(CHILD_WAKE_REPORT_MAX_CHARS + 1));
+  });
+
+  it('main hosts the waker on the directive path, starts it after boot, and stops it on shutdown', () => {
+    const main = readFileSync(join(import.meta.dirname, '..', 'src', 'main.ts'), 'utf-8');
+    expect(main).toContain('const childResultWaker = createChildResultWaker({');
+    expect(main).toContain('void childResultWaker.sweep();');
+    expect(main).toContain('state.childResultWaker = {');
+    const hosted = main.slice(main.indexOf('const childResultWaker = createChildResultWaker({'));
+    expect(hosted.slice(0, hosted.indexOf('state.childResultWaker'))).toContain('executeAcceptedDirective(');
+    const shutdown = readFileSync(join(import.meta.dirname, '..', 'src', 'service-shutdown.ts'), 'utf-8');
+    expect(shutdown).toContain('state.childResultWaker.dispose();');
+  });
+});

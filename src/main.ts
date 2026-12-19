@@ -62,6 +62,7 @@ import { createProductionDeterministicPass } from './dispatch/durable-reconcile.
 import { reconcileInterruptedDispatches, reconcileInterruptedLaneLessDispatches } from './dispatch/interrupted-dispatch.js';
 import { binningCloseoutRoute, CanceledRequestCloseout, runBootDirectiveRecovery } from './dispatch/canceled-request-closeout.js';
 import { DirectiveProgressService, executeAcceptedDirective } from './dispatch/directive-progress.js';
+import { createChildResultWaker } from './dispatch/child-wake.js';
 import { ProviderRecoverySensor, bootProviderRecovery, establishProviderWait, handBackThenStartSupervision } from './provider-recovery/sensor.js';
 import { ModelRuntimeProbe } from './provider-recovery/probe.js';
 import {
@@ -2557,6 +2558,41 @@ async function main(): Promise<number> {
     },
     log: (level, msg, fields) => logger.log(level, msg, fields),
   });
+  // #161 (6): a parent minion whose turn ended while its child worker ran
+  // is woken with the child's result: one directive request per batch of
+  // ended children, through the same native admission machinery as a
+  // conflict resume. No wake starts while a roll is under way; the next
+  // boot sweeps for what is still owed.
+  const childWakeControllers = new Set<AbortController>();
+  const childResultWaker = createChildResultWaker({
+    ledger,
+    bus,
+    rollUnderWay: () => {
+      const phase = rollController.state()?.phase;
+      return phase !== undefined && phase !== 'done' && phase !== 'failed';
+    },
+    run: async ({ requestId }) => {
+      const controller = new AbortController();
+      childWakeControllers.add(controller);
+      try {
+        await executeAcceptedDirective({
+          ledger, registry, worktrees: worktreeManager, notifications, signal: controller.signal, observeBlindTurn,
+          pendingProducerBlockers: (jobId) => supervisorLive.pendingProducerBlockers(jobId), workerGate: pacing.gate,
+          retrySettlement: (agentId) => supervisorLive.awaitRetrySettlement(agentId), parentTools: parentToolsFor,
+          ...(config.lessons.enabled ? { lessons: lessonReferences } : {}),
+        }, requestId);
+      } finally {
+        childWakeControllers.delete(controller);
+      }
+    },
+    log: (level, msg, fields) => logger.log(level, msg, fields),
+  });
+  state.childResultWaker = {
+    dispose: () => {
+      childResultWaker.dispose();
+      for (const controller of childWakeControllers) controller.abort();
+    },
+  };
   // Pool-freeze self-restart: when a no-op thread-pool job has not come
   // back for about 15 minutes, every file and network call is waiting for
   // ever and only a new process clears it. The service then restarts
@@ -2681,6 +2717,9 @@ async function main(): Promise<number> {
   // Any held conflict whose decision was already made before a restart is
   // carried out now.
   void conflictResumer.resumeHeld();
+  // Children that ended while their parent was between turns, or before a
+  // restart, are reported to their parents now.
+  void childResultWaker.sweep();
   const handle = state.handle;
   chat.attach(handle.httpServer);
   board.attach(handle.httpServer); // last: its upgrade handler terminates unclaimed paths
