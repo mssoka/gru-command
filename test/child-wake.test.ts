@@ -125,7 +125,7 @@ describe('child-result wakes (issue #161 (6))', () => {
     s.ledger.setAgentState('parent-1', 'idle');
     await waker.idle();
     expect(s.runs.map((run) => [run.jobId, run.requestId])).toEqual([['job-1', 'child-results:parent-1:1']]);
-    expect(s.runs[0]!.directive).toContain('child workers you commissioned ended after your last turn did');
+    expect(s.runs[0]!.directive).toContain('child workers on your job ended after your last turn did');
     for (const text of [first, 'first report', second, 'second report', 'purpose 1', 'purpose 2']) expect(s.runs[0]!.directive).toContain(text);
     expect(s.ledger.childResultWakes('parent-1')).toEqual([{ requestId: 'child-results:parent-1:1', childIds: [first, second] }]);
     const intent = s.ledger.listJobEvents('job-1', { kinds: ['silas.directive-intent'] })[0]!;
@@ -166,7 +166,7 @@ describe('child-result wakes (issue #161 (6))', () => {
     s.end(fresh, 'ended while idle');
     await waker.idle();
     expect(s.runs).toHaveLength(1);
-    expect(s.runs[0]!.directive).toContain('a child worker you commissioned ended after your last turn did');
+    expect(s.runs[0]!.directive).toContain('a child worker on your job ended after your last turn did');
     expect(s.runs[0]!.directive).toContain('ended while idle');
     expect(s.runs[0]!.directive).not.toContain(read);
   });
@@ -236,7 +236,7 @@ describe('child-result wakes (issue #161 (6))', () => {
       const s = scene();
       s.history(oldJobs);
       const waker = s.start({ counted: true });
-      expect(Object.fromEntries(s.calls), `${oldJobs} old jobs: the one boot read`).toEqual({ childWakeCandidates: 1 });
+      expect(Object.fromEntries(s.calls), `${oldJobs} old jobs: the one boot read`).toEqual({ childWakeEpoch: 1, childWakeCandidates: 1 });
       s.calls.clear();
       s.ledger.setAgentState('parent-1', 'idle');
       if (oldJobs > 0) s.ledger.setAgentState('old-parent-7', 'idle');
@@ -317,6 +317,38 @@ describe('child-result wakes (issue #161 (6))', () => {
     expect(s.runs).toHaveLength(1);
     expect(s.runs[0]!.directive).toContain('report after the delivery');
     expect(s.runs[0]!.directive).not.toContain('late report');
+  });
+
+  it('never carries a child that ended before the waker first started, across restarts; the mark is written once (lead review item 4)', async () => {
+    const s = scene();
+    s.ledger.setAgentState('parent-1', 'idle');
+    const old = s.child();
+    s.end(old, 'ended before the update');
+    const first = s.start();
+    await first.sweep();
+    expect(s.runs).toEqual([]);
+    const fresh = s.child();
+    s.end(fresh, 'ended after the update');
+    await first.idle();
+    expect(s.runs).toHaveLength(1);
+    expect(s.runs[0]!.directive).toContain('ended after the update');
+    expect(s.runs[0]!.directive).not.toContain('ended before the update');
+    first.dispose();
+    s.ledger.failDirective({ requestId: s.runs[0]!.requestId, reason: 'the turn failed' });
+    const second = s.start();
+    await second.sweep();
+    expect(s.runs).toHaveLength(2);
+    expect(s.runs[1]!.directive).not.toContain('ended before the update');
+    expect(s.ledger.listEvents({ limit: 1000 }).filter((event) => event.kind === 'child.wake-epoch')).toHaveLength(1);
+  });
+
+  it('names no one as the asker: a child may come from the parent or from the operator route (lead review item 4)', () => {
+    const s = scene();
+    const id = s.child();
+    s.ledger.recordChildResult(id, { state: 'done', summary: 'r', ref: null });
+    const one = renderChildResultWake([s.ledger.getChildWorker(id)!]);
+    expect(one).toContain('GC: a child worker on your job ended after your last turn did.');
+    expect(one).not.toContain('commissioned');
   });
 
   it('cuts a long report and says where the rest is', () => {

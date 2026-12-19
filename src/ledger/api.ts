@@ -6061,24 +6061,46 @@ export class LedgerApi {
    * boot: those with an ended child on a job that has not ended. One query
    * through the job-status and child-job indexes, so its cost follows the
    * open jobs, never the install's history. */
-  childWakeCandidates(): readonly { readonly parentAgentId: string; readonly jobId: string }[] {
+  childWakeCandidates(epochSeq: number): readonly { readonly parentAgentId: string; readonly jobId: string }[] {
     const open = JOB_STATUSES.filter((status) => !isJobTerminal(status));
     const rows = this.db
       .prepare(`SELECT DISTINCT c.parent_agent_id AS parent_agent_id, c.job_id AS job_id
           FROM jobs j JOIN child_workers c ON c.job_id = j.id
          WHERE j.status IN (${open.map(() => '?').join(', ')}) AND c.result_state IS NOT NULL
+           AND EXISTS (SELECT 1 FROM events e WHERE e.agent_id = c.agent_id AND e.kind = 'child.result' AND e.seq > ?)
          ORDER BY c.parent_agent_id`)
-      .all(...open) as Array<{ parent_agent_id: string; job_id: string }>;
+      .all(...open, epochSeq) as Array<{ parent_agent_id: string; job_id: string }>;
     return rows.map((row) => ({ parentAgentId: row.parent_agent_id, jobId: row.job_id }));
   }
 
-  /** Issue #161 (6): when each child on one job was queued, by the seq of
-   * its `child.queued` event (read through the job index). */
-  childQueuedSeqs(jobId: string): ReadonlyMap<string, number> {
+  /** Issue #161 (6): the seq of the one durable mark the child-result
+   * waker writes the first time it starts. A child that ended at or before
+   * it ended under a build with no waker and is never carried. */
+  childWakeEpoch(): number {
+    return this.transaction(() => {
+      const row = this.db.prepare("SELECT seq FROM events WHERE kind = 'child.wake-epoch' ORDER BY seq LIMIT 1").get() as { seq: number } | undefined;
+      if (row !== undefined) return row.seq;
+      return this.appendEvent({ kind: 'child.wake-epoch', payload: { note: 'children that ended before this mark are never carried to their parent' } }).seq;
+    });
+  }
+
+  /** Issue #161 (6): when each child on one job was queued and when it
+   * ended, by the seqs of its `child.queued` and `child.result` events
+   * (read through the job index). */
+  childLifecycleSeqs(jobId: string): ReadonlyMap<string, { readonly queued: number | null; readonly ended: number | null }> {
     const rows = this.db
-      .prepare("SELECT agent_id, seq FROM events WHERE job_id = ? AND kind = 'child.queued'")
-      .all(jobId) as Array<{ agent_id: string | null; seq: number }>;
-    return new Map(rows.filter((row) => row.agent_id !== null).map((row) => [row.agent_id as string, row.seq]));
+      .prepare(`SELECT json_extract(payload, '$.childId') AS child_id, kind, seq FROM events
+         WHERE job_id = ? AND kind IN ('child.queued', 'child.result') ORDER BY seq`)
+      .all(jobId) as Array<{ child_id: unknown; kind: string; seq: number }>;
+    const seqs = new Map<string, { queued: number | null; ended: number | null }>();
+    for (const row of rows) {
+      if (typeof row.child_id !== 'string') continue;
+      const entry = seqs.get(row.child_id) ?? { queued: null, ended: null };
+      if (row.kind === 'child.queued') entry.queued = row.seq;
+      else entry.ended = row.seq;
+      seqs.set(row.child_id, entry);
+    }
+    return seqs;
   }
 
   /** Issue #161 (6): the ended children whose results this parent read

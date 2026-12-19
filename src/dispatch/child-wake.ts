@@ -61,8 +61,8 @@ export function renderChildResultWake(children: readonly ChildWorkerRecord[]): s
   const one = children.length === 1;
   const lines = [
     one
-      ? 'GC: a child worker you commissioned ended after your last turn did. Its result:'
-      : 'GC: child workers you commissioned ended after your last turn did. Their results:',
+      ? 'GC: a child worker on your job ended after your last turn did. Its result:'
+      : 'GC: child workers on your job ended after your last turn did. Their results:',
   ];
   for (const child of children) {
     const report = child.resultSummary ?? '(no report)';
@@ -88,7 +88,8 @@ export interface ChildWakeLedger {
   listImplementerMinions: LedgerApi['listImplementerMinions'];
   childResultsSeen: LedgerApi['childResultsSeen'];
   childResultWakes: LedgerApi['childResultWakes'];
-  childQueuedSeqs: LedgerApi['childQueuedSeqs'];
+  childLifecycleSeqs: LedgerApi['childLifecycleSeqs'];
+  childWakeEpoch: LedgerApi['childWakeEpoch'];
   latestJobEvent: LedgerApi['latestJobEvent'];
   beginChildResultWake: LedgerApi['beginChildResultWake'];
   getDirective: LedgerApi['getDirective'];
@@ -175,7 +176,10 @@ export function createChildResultWaker(options: ChildResultWakerOptions): ChildR
     for (const [session, parent] of childSessions) if (parent === parentAgentId) childSessions.delete(session);
   }
 
-  for (const candidate of ledger.childWakeCandidates()) track(candidate.parentAgentId, candidate.jobId);
+  // The one durable mark of the waker's first start: a child that ended
+  // before it ended under a build that had no waker, and is never carried.
+  const epoch = ledger.childWakeEpoch();
+  for (const candidate of ledger.childWakeCandidates(epoch)) track(candidate.parentAgentId, candidate.jobId);
 
   function hold(parentAgentId: string, jobId: string): ChildWakeHold | null {
     const parent = ledger.getAgent(parentAgentId);
@@ -207,16 +211,19 @@ export function createChildResultWaker(options: ChildResultWakerOptions): ChildR
   /** The ended children a wake should carry now, and those GC gave up on.
    * A child queued before the job's latest delivery is past it: the turn
    * that delivered did not wait for it, so its result is not carried (the
-   * parent can still list it). */
+   * parent can still list it). Nor is a child that ended before the
+   * waker's first start. */
   function owed(parentAgentId: string, jobId: string): { readonly carry: readonly ChildWorkerRecord[]; readonly exhausted: readonly ChildWorkerRecord[] } {
     const finished = ledger.listChildWorkers({ parentAgentId }).filter((child) => child.resultState !== null);
     if (finished.length === 0) return { carry: [], exhausted: [] };
     const delivered = ledger.latestJobEvent(jobId, 'job.delivered')?.seq ?? 0;
-    const queued = ledger.childQueuedSeqs(jobId);
+    const seqs = ledger.childLifecycleSeqs(jobId);
     const ended = finished.filter((child) => {
-      const seq = queued.get(child.id);
-      if (seq === undefined) throw new Error(`child worker ${child.id} has no child.queued event — admission writes it with the child`);
-      return seq > delivered;
+      const seq = seqs.get(child.id);
+      if (seq?.queued == null || seq.ended === null) {
+        throw new Error(`child worker ${child.id} has no child.queued or child.result event — the ledger writes each with its change`);
+      }
+      return seq.queued > delivered && seq.ended > epoch;
     });
     if (ended.length === 0) return { carry: [], exhausted: [] };
     const seen = ledger.childResultsSeen(parentAgentId);

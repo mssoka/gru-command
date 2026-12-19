@@ -4687,7 +4687,7 @@ it('a child that ends after its parent\'s turn wakes the parent through the dire
     f.ledger.setAgentState('child-1', 'disposed');
     await waker.idle();
     expect(f.native.prompts).toHaveLength(1);
-    expect(f.native.prompts[0]).toContain('a child worker you commissioned ended after your last turn did');
+    expect(f.native.prompts[0]).toContain('a child worker on your job ended after your last turn did');
     expect(f.native.prompts[0]).toContain('the lane reads clean');
     expect(f.ledger.getDirective(`child-results:${FIXTURE_MINION}:1`)?.state).toBe('settled');
     await waker.sweep();

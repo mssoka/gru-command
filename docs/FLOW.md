@@ -985,8 +985,11 @@ gets the minion set. Its final report is collected on both.
   A parent that reads a child's ended result itself (`list_child_workers`,
   or `cancel_child_worker` on its own child) has it; nothing more is sent.
   A child that ends while its parent is between turns wakes the parent:
-  GC sends one directive with the purpose, outcome and report of every
-  ended child the parent has not read (a long report is cut, and the
+  GC sends one directive ("a child worker on your job ended after your
+  last turn did": a child may come from the parent's own tool or from
+  the operator route, and the record does not say which) with the
+  purpose, outcome and report of every ended child the parent has not
+  read (a long report is cut, and the
   directive says `list_child_workers` has the rest). The wake goes through
   the same directive machinery as a conflict resume, so it resumes the
   live session or its recorded one, on the parent's runtime. One wake
@@ -1024,7 +1027,10 @@ gets the minion set. Its final report is collected on both.
   so a restart neither repeats a live wake nor loses an owed one. A wake
   whose request fails or is retired is sent again; after three such
   wakes for one child GC stops and logs it, and the parent can still
-  list the result. The waker keeps the parents that may be owed a wake
+  list the result. The first time the waker starts it writes one durable
+  mark (`child.wake-epoch`): a child that ended before it ended under a
+  build with no waker, where a parent's reads left no mark, and is never
+  carried. The waker keeps the parents that may be owed a wake
   in memory: one indexed query at boot (parents with an ended child on a
   job that has not ended), then each child result. Every other event is
   a lookup, so an install with nothing owed makes no ledger read for it,
