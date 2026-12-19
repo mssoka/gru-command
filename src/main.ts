@@ -2332,7 +2332,7 @@ async function main(): Promise<number> {
       return { baseUrl: `http://${dialHost(state.handle.host)}:${state.handle.port}`, configPath: configPathFor(config.instanceDir) };
     },
     buildLimits: (planId) => buildHandoff.limits(planId),
-    pendingConflictPlans: () => ledger.plansWithPendingConflictTurns(),
+    pendingTurnPlans: () => ledger.plansWithPendingPlannerTurns(),
     dataDir: config.dataDir,
     log: (level, msg, fields) => logger.log(level, msg, fields),
   });
@@ -2621,7 +2621,7 @@ async function main(): Promise<number> {
     },
   );
   state.handle = await service.start();
-  planner.wakePendingConflicts();
+  planner.wakePendingTurns();
   // Any held conflict whose decision was already made before a restart is
   // carried out now.
   void conflictResumer.resumeHeld();

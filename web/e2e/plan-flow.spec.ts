@@ -6,8 +6,8 @@ import { expect, test, type Page } from '@playwright/test';
  * whole road with "See it large", and the large view shows the decision and
  * the end at 1440 without scrolling; the deck's end screen opens the large
  * view; a dashed step goes to its card and is drawn solid once it is
- * answered; Change my answer opens the deck at the card with no turn, and
- * "Your answer is newer" shows until Margo redraws; a branch's
+ * answered; Change my answer opens the deck at the card, which waits out the
+ * quiet window while another card waits; a branch's
  * words on the road take a tap; Play walks to a decision and goes the way
  * picked; on a phone the large view fills the screen and swipes sideways.
  * One page with the Blueprint: an earlier version draws its own flow to
@@ -210,7 +210,7 @@ test('Change my answer opens the deck at the card, and "Your answer is newer" sh
   await expect(panel(page)).toContainText('✓ You chose: Sign in with a link sent by email · kept');
   await expect(panel(page)).not.toContainText('Your answer is newer');
 
-  // Change my answer: the deck opens at that card, to change it; no turn starts.
+  // Change my answer: the deck opens at that card, to change it; another card still waits, so the 90s quiet window has not elapsed.
   const messages = await page.locator('#plan-log .plan-msg').count();
   await watchTurns(page);
   await panel(page).getByRole('button', { name: 'Change my answer to: How do you two sign in?' }).click();
@@ -229,7 +229,7 @@ test('Change my answer opens the deck at the card, and "Your answer is newer" sh
   await expect(node(page, 'add')).toHaveClass(/is-changed/u);
   await expect(step(page, 'add')).toHaveAttribute('aria-label', /Your answer is newer than this version\.$/u);
   await openLarge(page);
-  await expect(panel(page)).toContainText('Your answer to “How do you two sign in?” is newer than this version. “You add oat milk” was drawn without it, so Margo redraws it when you next write to her.');
+  await expect(panel(page)).toContainText('Your answer to “How do you two sign in?” is newer than this version. “You add oat milk” was drawn without it, so Margo redraws it.');
   await expect(panel(page)).toContainText('✓ You chose: Change to: A four-digit code');
 });
 

@@ -453,7 +453,7 @@ describe("a step's panel", () => {
     expect(actions.say).not.toHaveBeenCalled();
   });
 
-  it('a step decided by a card: "Your answer to …", and Change my answer opens the deck there without a turn', () => {
+  it('a step decided by a card: "Your answer to …", and Change my answer opens the deck there', () => {
     openLarge(redrawn(), [answered('data-storage'), card('sign-in')]);
     step('save').click();
     expect(panelText()).toContain('Decided by');
@@ -473,12 +473,12 @@ describe("a step's panel", () => {
     expect(document.querySelectorAll('.plan-flow__panel .plan-flow__reason button')).toHaveLength(0);
   });
 
-  it('says an answer is newer than the drawing in the build plan\'s one sentence: Margo redraws it when you next write to her; archived, only that it is newer', () => {
+  it('says an answer is newer than the drawing in the build plan\'s one sentence: Margo redraws it; archived, only that it is newer', () => {
     openLarge(redrawn(), [answered('data-storage', { changedSinceBlueprint: true }), card('sign-in')]);
     expect(node('save').classList.contains('is-changed')).toBe(true);
     expect(step('save').getAttribute('aria-label')).toContain('Your answer is newer than this version.');
     step('save').click();
-    expect(panelText()).toContain('Your answer to “Question about data-storage?” is newer than this version. “It goes on the shared list” was drawn without it, so Margo redraws it when you next write to her.');
+    expect(panelText()).toContain('Your answer to “Question about data-storage?” is newer than this version. “It goes on the shared list” was drawn without it, so Margo redraws it.');
     expect($('.plan-flow__key').textContent).toContain('your answer is newer than this version');
     part.update(view(redrawn(), [answered('data-storage', { changedSinceBlueprint: true }), card('sign-in')], { plan: { ...plan, status: 'archived' } }));
     expect(panelText()).toContain('Your answer to “Question about data-storage?” is newer than this version. “It goes on the shared list” was drawn without it.');

@@ -245,7 +245,9 @@ describe('the mock planner (#693)', () => {
     expect((await read()).questions.map((question) => [question.key, question.changedSinceBlueprint])).toEqual([['data-storage', false], ['sign-in', true]]);
 
     // Answered after her read, before her write: a dashed step names only a
-    // card that waits, so it is drawn as decided, from an answer she did not read.
+    // card that waits, so it is drawn as decided; the answer then wakes a
+    // following turn that reads it, so she knows it and the flag clears with
+    // no new revision needed.
     const afterRead = pausePlanTurn('write');
     await call('POST', `/api/plans/${planId}/messages`, { text: 'And the list?' });
     await afterRead.reached;
@@ -253,7 +255,7 @@ describe('the mock planner (#693)', () => {
     afterRead.release();
     await idle(3);
     expect(await step('save')).toMatchObject({ unsure: null, decidedBy: ['data-storage'] });
-    expect((await read()).questions.map((question) => [question.key, question.changedSinceBlueprint])).toEqual([['data-storage', true], ['sign-in', false]]);
+    expect((await read()).questions.map((question) => [question.key, question.changedSinceBlueprint])).toEqual([['data-storage', false], ['sign-in', false]]);
   });
 
   it('drafts the build plan from her second turn, and writes the Blueprint agreed only once no card waits and the owner says they agree', async () => {

@@ -28,7 +28,7 @@ async function say(page: Page, text: string, version: number): Promise<void> {
   await expect(page.locator('#plan-turn')).toHaveText('ready');
 }
 
-/** Pantry Pal agreed with Margo, its build plan ready: version 3. */
+/** Pantry Pal agreed with Margo, its build plan ready: version 4. */
 async function agreedPlan(page: Page): Promise<string> {
   await page.goto('/');
   await page.locator('#pair-token').fill(MOCK_TOKEN);
@@ -47,7 +47,10 @@ async function agreedPlan(page: Page): Promise<string> {
   await layer.getByRole('button', { name: 'Lock it in' }).click();
   await layer.locator('.plan-deck__card--end').getByRole('button', { name: 'Done' }).click();
   await expect(layer).toBeHidden();
-  await say(page, 'Yes, I agree with all of it.', 3);
+  // The last answer wakes Margo on her own: version 3 is drawn from it.
+  await expect(page.locator('#plan-doc-title')).toHaveText('Blueprint · version 3');
+  await expect(page.locator('#plan-turn')).toHaveText('ready');
+  await say(page, 'Yes, I agree with all of it.', 4);
   return new URL(page.url()).pathname;
 }
 
@@ -137,10 +140,10 @@ test('every refusal is shown in its own words beside Approve, with the next step
     ['build_owner_only', 'Only the owner approves a build plan, on the Plan page. Tell them it is ready.', null],
     ['planner_working', 'Margo is working on Pantry Pal right now. Approve once she has finished, so the plan you approve is the one you read.', null],
     ['build_no_repository', 'Pantry Pal has no repository yet: name it on the Plan page, and GC creates it when you approve.', null],
-    ['build_not_ready', 'Version 3 of Pantry Pal is still a draft: agree the Blueprint with Margo first, then approve its build plan.', null],
+    ['build_not_ready', 'Version 4 of Pantry Pal is still a draft: agree the Blueprint with Margo first, then approve its build plan.', null],
     ['build_stale', 'Shared list changed in the queue a moment ago: read the plan again, then approve.', 'The build plan below says how each heist stands now: read it, then approve what is left.'],
-    ['build_newer', 'Margo wrote version 4 after version 3, the one you read: she changed Live updates. Read version 4, then approve it.', 'The build plan below is the newest version now: read it, then approve it.', 'build_stale'],
-    ['build_changed', 'This is not the build plan of version 3 as GC keeps it: read it again, then approve what you see.', 'The build plan below is the newest version now: read it, then approve it.'],
+    ['build_newer', 'Margo wrote version 5 after version 4, the one you read: she changed Live updates. Read version 5, then approve it.', 'The build plan below is the newest version now: read it, then approve it.', 'build_stale'],
+    ['build_changed', 'This is not the build plan of version 4 as GC keeps it: read it again, then approve what you see.', 'The build plan below is the newest version now: read it, then approve it.'],
     ['build_selection', 'Quick add waits on Shared list and Barcode scanning: tick Shared list and Barcode scanning too, or approve them first.', null],
     ['build_held', '“How do you two sign in?” waits for your answer. Margo isn\'t sure yet how “Sign in” works, so it holds Barcode scanning.', 'Answer it'],
     ['build_overtaken', 'Another approval of Pantry Pal went through a moment ago: read the plan again, then approve what is left.', 'The build plan below says how each heist stands now: read it, then approve what is left.'],

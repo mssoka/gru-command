@@ -1107,7 +1107,7 @@ describe('plan routes', () => {
       '      return { baseUrl: `http://${dialHost(state.handle.host)}:${state.handle.port}`, configPath: configPathFor(config.instanceDir) };',
       '    },',
       '    buildLimits: (planId) => buildHandoff.limits(planId),',
-      '    pendingConflictPlans: () => ledger.plansWithPendingConflictTurns(),',
+      '    pendingTurnPlans: () => ledger.plansWithPendingPlannerTurns(),',
       '    dataDir: config.dataDir,',
       '    log: (level, msg, fields) => logger.log(level, msg, fields),',
       '  });',
@@ -1175,7 +1175,7 @@ describe('plan routes', () => {
     ].join('\n'));
     expect(main.match(/createConflictReader\(/gu)).toHaveLength(1);
     expect(main.match(/createConflictResumer\(/gu)).toHaveLength(1);
-    expect(main).toContain('  planner.wakePendingConflicts();\n');
+    expect(main).toContain('  planner.wakePendingTurns();\n');
     expect(main).toContain([
       '  state.planRoom = {',
       '    dispose: () => {',

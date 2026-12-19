@@ -1854,7 +1854,8 @@ export class PlanRoomView {
 
   /** What the Blueprint's parts can do, for the plan shown. Keeping,
    * starring and the notes in the tray start no turn; writing about a step
-   * or an assumption, and sending the notes, do. Each write reads the plan
+   * or an assumption, sending the notes, and the owner's card answers (which
+   * wake her from the routes) do. Each write reads the plan
    * again after it, refused or not. */
   private blueprintActions(planId: string): BlueprintActions {
     return {

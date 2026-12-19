@@ -204,7 +204,7 @@ function harness(options: { path?: string | null; mountDeck?: PlanDeckMount; sto
     answer: vi.fn(async (planId: string, key: string, input: { answer: PlanAnswerJson; note?: string | null; cardRevision: number }) =>
       record(planId, key, (question) => ({ ...question, status: 'answered', answer: input.answer, note: input.note ?? null, answeredBy: 'owner', answeredAt: 't' }))),
     park: vi.fn(async (planId: string, key: string) => record(planId, key, (question) => ({ ...question, parkedAt: '2026-12-15T12:00:00.000Z' }))),
-    // Marks record on the plan as the routes do, and start no turn.
+    // Marks record on the plan as the routes do, and start no turn (card answers do).
     keep: vi.fn(async (planId: string, key: string, _revision: number) => {
       const mark = { kind: 'kept' as const, key, text: `Kept ${key}.`, markedAt: 't' };
       const view = views.get(planId)!;
