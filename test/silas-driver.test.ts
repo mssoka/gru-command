@@ -930,6 +930,31 @@ describe('silas digest (the four actionable states)', () => {
     }
   });
 
+  it('a minion waiting for a child worker is not stalled; once the child ends, a quiet lane flags again (#161 (6))', async () => {
+    const h = makeLedger();
+    try {
+      h.ledger.addJob({ id: 'job-waits', repo: 'fixture-app', title: 't', briefing: 'b' });
+      h.ledger.setJobStatus('job-waits', 'working');
+      h.ledger.registerAgent({ id: 'min-waits', role: 'minion', jobId: 'job-waits', parentage: 'top-level' });
+      h.ledger.setAgentState('min-waits', 'idle');
+      h.ledger.admitChildWorker({ id: 'child-waits', parentAgentId: 'min-waits', jobId: 'job-waits', purpose: 'read', authority: 'read-only', task: 'Read src/.', idempotencyKey: 'k-waits' });
+      const now = Date.now();
+      const digestOf = () => computeSilasDigest({
+        ledger: h.ledger,
+        blockersForRound: async () => ({ blockers: [], note: null }),
+        config: DEFAULT_SILAS_CONFIG,
+        trigger: 'sweep',
+        now: () => now + DEFAULT_SILAS_CONFIG.stallThresholdMs + 1_000,
+      });
+      expect((await digestOf()).stalledWorking).toEqual([]);
+      h.ledger.recordChildResult('child-waits', { state: 'done', summary: 'read it', ref: null });
+      h.ledger.setAgentState('child-waits', 'disposed');
+      expect((await digestOf()).stalledWorking.map((row) => row.jobId)).toEqual(['job-waits']);
+    } finally {
+      h.cleanup();
+    }
+  });
+
   it('a newer historical-only delivery never hides a stalled lane: only a proven candidate delivery ends its phase (#363 S07-2-01)', async () => {
     const h = makeLedger();
     try {

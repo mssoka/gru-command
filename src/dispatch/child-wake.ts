@@ -45,6 +45,7 @@ export type ChildWakeHold =
   | 'job-ended'
   | 'parked'
   | 'plan-held'
+  | 'not-working'
   | 'stopped'
   | 'in-turn'
   | 'errored'
@@ -87,6 +88,8 @@ export interface ChildWakeLedger {
   listImplementerMinions: LedgerApi['listImplementerMinions'];
   childResultsSeen: LedgerApi['childResultsSeen'];
   childResultWakes: LedgerApi['childResultWakes'];
+  childQueuedSeqs: LedgerApi['childQueuedSeqs'];
+  latestJobEvent: LedgerApi['latestJobEvent'];
   beginChildResultWake: LedgerApi['beginChildResultWake'];
   getDirective: LedgerApi['getDirective'];
   listPendingDirectives: LedgerApi['listPendingDirectives'];
@@ -181,6 +184,10 @@ export function createChildResultWaker(options: ChildResultWakerOptions): ChildR
     if (job === null || isJobTerminal(job.status)) return 'job-ended';
     if (job.status === 'parked') return 'parked';
     if (ledger.planConflictHeld(job.id)) return 'plan-held';
+    // A wake belongs to a lane its minion still works: a delivered or
+    // in-review job is owned by Gru's report or the review, and a blocked
+    // or not yet started one by whoever must unblock it.
+    if (job.status !== 'working') return 'not-working';
     const supervision = ledger.latestSupervisionEvent(parentAgentId);
     if (supervision !== null && SUPERVISION_STOPS.has(supervision.kind)) return 'stopped';
     if (parent.state === 'spawning' || parent.state === 'streaming') return 'in-turn';
@@ -197,9 +204,20 @@ export function createChildResultWaker(options: ChildResultWakerOptions): ChildR
     return null;
   }
 
-  /** The ended children a wake should carry now, and those GC gave up on. */
-  function owed(parentAgentId: string): { readonly carry: readonly ChildWorkerRecord[]; readonly exhausted: readonly ChildWorkerRecord[] } {
-    const ended = ledger.listChildWorkers({ parentAgentId }).filter((child) => child.resultState !== null);
+  /** The ended children a wake should carry now, and those GC gave up on.
+   * A child queued before the job's latest delivery is past it: the turn
+   * that delivered did not wait for it, so its result is not carried (the
+   * parent can still list it). */
+  function owed(parentAgentId: string, jobId: string): { readonly carry: readonly ChildWorkerRecord[]; readonly exhausted: readonly ChildWorkerRecord[] } {
+    const finished = ledger.listChildWorkers({ parentAgentId }).filter((child) => child.resultState !== null);
+    if (finished.length === 0) return { carry: [], exhausted: [] };
+    const delivered = ledger.latestJobEvent(jobId, 'job.delivered')?.seq ?? 0;
+    const queued = ledger.childQueuedSeqs(jobId);
+    const ended = finished.filter((child) => {
+      const seq = queued.get(child.id);
+      if (seq === undefined) throw new Error(`child worker ${child.id} has no child.queued event — admission writes it with the child`);
+      return seq > delivered;
+    });
     if (ended.length === 0) return { carry: [], exhausted: [] };
     const seen = ledger.childResultsSeen(parentAgentId);
     const carried = new Set<string>();
@@ -222,7 +240,7 @@ export function createChildResultWaker(options: ChildResultWakerOptions): ChildR
   async function wake(parentAgentId: string): Promise<void> {
     const jobId = owedParents.get(parentAgentId);
     if (jobId === undefined) return;
-    const { carry, exhausted } = owed(parentAgentId);
+    const { carry, exhausted } = owed(parentAgentId, jobId);
     for (const child of exhausted) {
       if (exhaustedLogged.has(child.id)) continue;
       exhaustedLogged.add(child.id);

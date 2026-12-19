@@ -6072,6 +6072,15 @@ export class LedgerApi {
     return rows.map((row) => ({ parentAgentId: row.parent_agent_id, jobId: row.job_id }));
   }
 
+  /** Issue #161 (6): when each child on one job was queued, by the seq of
+   * its `child.queued` event (read through the job index). */
+  childQueuedSeqs(jobId: string): ReadonlyMap<string, number> {
+    const rows = this.db
+      .prepare("SELECT agent_id, seq FROM events WHERE job_id = ? AND kind = 'child.queued'")
+      .all(jobId) as Array<{ agent_id: string | null; seq: number }>;
+    return new Map(rows.filter((row) => row.agent_id !== null).map((row) => [row.agent_id as string, row.seq]));
+  }
+
   /** Issue #161 (6): the ended children whose results this parent read
    * itself (its list or cancel tool), from the durable seen marks. */
   childResultsSeen(parentAgentId: string): ReadonlySet<string> {

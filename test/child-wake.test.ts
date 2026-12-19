@@ -296,6 +296,29 @@ describe('child-result wakes (issue #161 (6))', () => {
     expect(s.runs[2]!.directive).toContain('second report for parent one');
   });
 
+  it('wakes only while the job is working, and never with a child its parent had already delivered past (lead review item 3)', async () => {
+    const s = scene();
+    const before = s.child();
+    // The parent's turn ended with its delivery while the child worked.
+    s.ledger.appendCustomEvent({ kind: 'job.delivered', jobId: 'job-1', agentId: 'parent-1', payload: { sha: 'a'.repeat(40), work_revision: 0 } });
+    s.ledger.setJobStatus('job-1', 'delivered');
+    s.ledger.setAgentState('parent-1', 'idle');
+    const waker = s.start();
+    s.end(before, 'late report');
+    const after = s.child();
+    s.end(after, 'report after the delivery');
+    for (const status of ['delivered', 'in-review', 'blocked'] as const) {
+      if (s.ledger.getJob('job-1')?.status !== status) s.ledger.setJobStatus('job-1', status);
+      await waker.sweep();
+      expect(s.runs, status).toEqual([]);
+    }
+    s.ledger.setJobStatus('job-1', 'working');
+    await waker.sweep();
+    expect(s.runs).toHaveLength(1);
+    expect(s.runs[0]!.directive).toContain('report after the delivery');
+    expect(s.runs[0]!.directive).not.toContain('late report');
+  });
+
   it('cuts a long report and says where the rest is', () => {
     const s = scene();
     const id = s.child();

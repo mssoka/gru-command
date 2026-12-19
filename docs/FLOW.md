@@ -996,7 +996,29 @@ gets the minion set. Its final report is collected on both.
   minion on the job; while the job is ended, parked or held for a plan
   conflict; while a roll is under way; or while another directive,
   re-brief or producer holds the lane. The end of each of those wakes it,
-  and a sweep every minute (and at boot) catches the rest. Restart-safe:
+  and a sweep every minute (and at boot) catches the rest.
+- **While the parent waits.** A briefing turn that ends while a child the
+  minion commissioned still works is a wait, not the delivery: GC records
+  no delivery, so no report reaches Gru and no review starts (the
+  branch-idle guard keeps an undelivered lane busy), and the job stays
+  `working`. Silas's stalled-lane check treats a job with a running child
+  as owned, not stalled. Supervision's stall and silence checks watch
+  open turns only, the automatic retries re-run only a failed turn, and
+  Gru is woken by a minion's error, never by an idle one, so none of
+  them touches a waiting parent. The wake's turn is the one that
+  delivers. A turn that opened its pull request (the job moved to
+  `in-review`) is the delivery, as before.
+- **Which jobs a wake goes to.** A wake goes only to a `working` job, and
+  carries only children queued after the job's latest delivery: a turn
+  that delivered did not wait for them. A delivered or in-review job
+  belongs to Gru's report or the review, and a blocked or not yet
+  started one to whoever must unblock it; a child result there stays
+  readable through `list_child_workers`. Limit: only the briefing turn
+  waits. A later turn (a wake, a fix or a re-brief) that ends while a
+  child it commissioned still works counts as the delivery, as before,
+  and GC does not wake the parent for that child. Holding such a
+  delivery would mean settling a directive without one. The minion's
+  briefing and the `request_child_worker` description say this. Restart-safe:
   each wake is recorded with its directive request in one transaction
   (`child.parent-wake`), a read result with a `child.results-seen` mark,
   so a restart neither repeats a live wake nor loses an owed one. A wake
