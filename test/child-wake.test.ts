@@ -58,13 +58,14 @@ function scene() {
   });
   /** A run for this job's wake stays open until the test resolves it. */
   const gates = new Map<string, Promise<void>>();
-  const start = (options: { readonly counted?: boolean } = {}): ChildResultWaker => {
+  const start = (options: { readonly counted?: boolean; readonly then?: (requestId: string) => void } = {}): ChildResultWaker => {
     const waker = createChildResultWaker({
       ledger: options.counted === true ? countedLedger : ledger, bus, batchMs: 0, sweepMs: 0,
       rollUnderWay: () => flags.roll,
       run: async ({ jobId, requestId }) => {
         runs.push({ jobId, requestId, directive: (JSON.parse(ledger.getDirective(requestId)!.payload) as { directive: string }).directive });
         await gates.get(jobId);
+        options.then?.(requestId);
       },
       log: (level, msg) => { logs.push({ level, msg }); },
     });
@@ -210,9 +211,13 @@ describe('child-result wakes (issue #161 (6))', () => {
     const after = s.start();
     await after.sweep();
     expect(s.runs).toHaveLength(1); // the live request still carries it
+    // A wake's own failure sends nothing at once: each try waits for the
+    // next sweep, so the tries span three sweeps (lead review3).
     for (let attempt = 1; attempt < CHILD_WAKE_MAX_FAILED; attempt += 1) {
       s.ledger.failDirective({ requestId: `child-results:parent-1:${attempt}`, reason: 'the turn failed' });
       await after.idle();
+      expect(s.runs, `after failure ${attempt}`).toHaveLength(attempt);
+      await after.sweep();
       expect(s.runs.at(-1)!.requestId).toBe(`child-results:parent-1:${attempt + 1}`);
     }
     s.ledger.failDirective({ requestId: `child-results:parent-1:${CHILD_WAKE_MAX_FAILED}`, reason: 'the turn failed' });
@@ -229,6 +234,29 @@ describe('child-result wakes (issue #161 (6))', () => {
     expect(s.runs).toHaveLength(CHILD_WAKE_MAX_FAILED); // the lane is held
     expect(() => s.ledger.beginChildResultWake({ parentAgentId: 'parent-1', jobId: 'job-1', childIds: [late], directive: 'wake' })).toThrow(/already live/u);
     expect(s.ledger.childResultWakes('parent-1')).toHaveLength(CHILD_WAKE_MAX_FAILED);
+  });
+
+  it('a wake that fails in its own turn is not sent again at once: the sweep, another release or a restart sends it (lead review3)', async () => {
+    const s = scene();
+    s.ledger.setAgentState('parent-1', 'idle');
+    const ledger = s.ledger;
+    // The wake's own turn: it starts, ends, and its request fails.
+    const waker = s.start({ then: (requestId) => {
+      ledger.setAgentState('parent-1', 'streaming');
+      ledger.setAgentState('parent-1', 'idle');
+      ledger.failDirective({ requestId, reason: 'the provider refused the turn' });
+    } });
+    s.end(s.child(), 'the report');
+    await waker.idle();
+    expect(s.runs.map((run) => run.requestId)).toEqual(['child-results:parent-1:1']);
+    expect(s.logs.some((entry) => entry.msg === 'child result wake did not reach the parent; the next sweep tries again')).toBe(true);
+    await waker.sweep();
+    expect(s.runs.map((run) => run.requestId)).toEqual(['child-results:parent-1:1', 'child-results:parent-1:2']);
+    // Another release (here another directive's end) sends it too.
+    ledger.beginDirectiveIntent({ jobId: 'job-1', directive: 'Fix the test.', holder: 'silas', requestId: 'other-1' });
+    ledger.failDirective({ requestId: 'other-1', reason: 'test' });
+    await waker.idle();
+    expect(s.runs.map((run) => run.requestId)).toEqual(['child-results:parent-1:1', 'child-results:parent-1:2', 'child-results:parent-1:3']);
   });
 
   it('costs nothing when nothing is owed: no ledger read per event or sweep, with no children or thousands of old ones (lead review item 1)', async () => {
@@ -288,10 +316,12 @@ describe('child-result wakes (issue #161 (6))', () => {
     release();
     await waker.idle();
     expect(s.runs.map((run) => run.jobId)).toEqual(['job-1', 'job-2']);
-    // The first wake's request ends (here it failed): the next wake
-    // carries what parent one is still owed.
+    // The first wake's request ends (here it failed): the next sweep's
+    // wake carries what parent one is still owed.
     s.ledger.failDirective({ requestId: s.runs[0]!.requestId, reason: 'the turn failed' });
     await waker.idle();
+    expect(s.runs.map((run) => run.jobId)).toEqual(['job-1', 'job-2']);
+    await waker.sweep();
     expect(s.runs.map((run) => run.jobId)).toEqual(['job-1', 'job-2', 'job-1']);
     expect(s.runs[2]!.directive).toContain('second report for parent one');
   });

@@ -1025,7 +1025,9 @@ gets the minion set. Its final report is collected on both.
   each wake is recorded with its directive request in one transaction
   (`child.parent-wake`), a read result with a `child.results-seen` mark,
   so a restart neither repeats a live wake nor loses an owed one. A wake
-  whose request fails or is retired is sent again; after three such
+  whose request fails or is retired is sent again, never at once: by the
+  next sweep, a later release (the parent's turn ending, another
+  directive ending, a job status change) or a restart; after three such
   wakes for one child GC stops and logs it, and the parent can still
   list the result. The first time the waker starts it writes one durable
   mark (`child.wake-epoch`): a child that ended before it ended under a

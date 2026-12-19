@@ -244,9 +244,11 @@ export function createChildResultWaker(options: ChildResultWakerOptions): ChildR
     };
   }
 
-  async function wake(parentAgentId: string): Promise<void> {
+  /** Try one parent. True when GC sent a wake and its request ended
+   * failed or retired: the next sweep or another release tries again. */
+  async function wake(parentAgentId: string): Promise<boolean> {
     const jobId = owedParents.get(parentAgentId);
-    if (jobId === undefined) return;
+    if (jobId === undefined) return false;
     const { carry, exhausted } = owed(parentAgentId, jobId);
     for (const child of exhausted) {
       if (exhaustedLogged.has(child.id)) continue;
@@ -257,16 +259,16 @@ export function createChildResultWaker(options: ChildResultWakerOptions): ChildR
     }
     if (carry.length === 0) {
       forget(parentAgentId);
-      return;
+      return false;
     }
     const reason = hold(parentAgentId, jobId);
     if (reason === 'job-ended' || reason === 'not-a-parent') {
       forget(parentAgentId);
-      return;
+      return false;
     }
     if (reason !== null) {
       log('debug', 'child result wake held', { parent: parentAgentId, hold: reason, children: carry.map((child) => child.id) });
-      return;
+      return false;
     }
     let requestId: string;
     try {
@@ -275,7 +277,7 @@ export function createChildResultWaker(options: ChildResultWakerOptions): ChildR
       // A lane claimed between the hold check and the intent: the claim's
       // own end wakes the parent again.
       log('info', 'child result wake refused by the lane', { parent: parentAgentId, job: jobId, error: String(error) });
-      return;
+      return false;
     }
     log('info', 'child result wake began', { parent: parentAgentId, job: jobId, request: requestId, children: carry.map((child) => child.id) });
     try {
@@ -286,7 +288,9 @@ export function createChildResultWaker(options: ChildResultWakerOptions): ChildR
     const after = ledger.getDirective(requestId);
     if (after?.state === 'failed' || after?.state === 'retired') {
       log('warn', 'child result wake did not reach the parent; the next sweep tries again', { parent: parentAgentId, request: requestId, state: after.state, reason: after.failReason });
+      return true;
     }
+    return false;
   }
 
   function schedule(parentAgentId: string): void {
@@ -296,11 +300,26 @@ export function createChildResultWaker(options: ChildResultWakerOptions): ChildR
       return;
     }
     inFlight.add(parentAgentId);
+    // This try covers every child that ended so far: a batch still timing
+    // for the parent is spent, so it cannot send a second try behind it.
+    const pending = batching.get(parentAgentId);
+    if (pending !== undefined) {
+      clearTimeout(pending);
+      batching.delete(parentAgentId);
+    }
     void wake(parentAgentId)
-      .catch((error: unknown) => { log('error', 'child result wake failed inside GC', { parent: parentAgentId, error: String(error) }); })
-      .finally(() => {
+      .catch((error: unknown) => {
+        log('error', 'child result wake failed inside GC', { parent: parentAgentId, error: String(error) });
+        return false;
+      })
+      .then((undelivered) => {
         inFlight.delete(parentAgentId);
-        if (again.delete(parentAgentId)) schedule(parentAgentId);
+        // A wake that did not reach its parent is not sent again at once:
+        // what asked for it while it ran was its own turn ending or its own
+        // request failing, and one transient cause must not burn every
+        // try in a second. The next sweep or a later release sends it.
+        const rerun = again.delete(parentAgentId) && !undelivered;
+        if (rerun) schedule(parentAgentId);
         settleWaiters();
       });
   }
@@ -330,8 +349,13 @@ export function createChildResultWaker(options: ChildResultWakerOptions): ChildR
       return;
     }
     if (WAKE_UNDELIVERED.has(event.kind) && event.jobId !== null) {
+      // A wake's own failure or retirement: the parent is owed again, but
+      // only the sweep or another release sends it.
       const parent = wakeParentOf((event.payload as { request_id?: unknown } | null)?.request_id);
-      if (parent !== null) track(parent, event.jobId);
+      if (parent !== null) {
+        track(parent, event.jobId);
+        return;
+      }
     }
     const agentId = event.agentId;
     if (agentId !== null && (event.kind === 'agent.state' ? AGENT_OUT_OF_TURN.has(String((event.payload as { to?: unknown } | null)?.to)) : SUPERVISION_RELEASES.has(event.kind))) {
