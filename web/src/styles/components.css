@@ -7046,3 +7046,187 @@ html.gru-modal-open {
   .board-checklist__waive, .board-checklist__waive-confirm { min-height: 48px; }
   .board-checklist__waive-reason { flex-basis: 100%; min-height: 48px; }
 }
+
+/* Crew-rail Break Room: one collapsible card below Managed repositories —
+   today's Book of Lessons line + one GIPHY minion GIF (quotes alone when
+   GIPHY is unavailable). Kept below the operational rows and hidden when
+   the snapshot carries no breakRoom block. */
+.break-room {
+  display: grid;
+  gap: 7px;
+  align-content: start;
+  min-width: 0;
+}
+
+.break-room:empty,
+.break-room[hidden] {
+  display: none;
+}
+
+.break-room__card {
+  min-width: 0;
+  border: var(--outline-thin);
+  border-radius: var(--radius-sm);
+  background: var(--card);
+  padding: 8px 9px 9px;
+  display: grid;
+  gap: 7px;
+}
+
+.break-room__toggle {
+  width: 100%;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--ink);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 900;
+  text-align: left;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  cursor: pointer;
+}
+
+.break-room__toggle:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 2px;
+}
+
+.break-room__title {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.break-room__chevron {
+  flex: none;
+  color: var(--muted);
+  font-size: 10px;
+}
+
+.break-room__body {
+  display: grid;
+  gap: 7px;
+  min-width: 0;
+}
+
+.break-room__body[hidden] {
+  display: none;
+}
+
+.break-room__lesson-wrap {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+
+.break-room__lesson {
+  margin: 0;
+  color: var(--ink);
+  font-size: 11.5px;
+  font-weight: 700;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.break-room__source {
+  margin: 0;
+  color: var(--faint);
+  font-size: 9.5px;
+  font-weight: 700;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+}
+
+.break-room__more {
+  color: var(--muted);
+  font-size: 10.5px;
+  line-height: 1.4;
+  min-width: 0;
+}
+
+.break-room__more-summary {
+  color: var(--ink);
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.break-room__more-text {
+  margin: 4px 0 0;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.break-room__media {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+}
+
+.break-room__frame {
+  border: 2px solid var(--line);
+  border-radius: 10px;
+  overflow: hidden;
+  background: var(--soft);
+  aspect-ratio: 280 / 200;
+  display: grid;
+  place-items: center;
+  min-width: 0;
+}
+
+.break-room__frame--wait {
+  padding: 10px;
+  text-align: center;
+}
+
+.break-room__wait {
+  color: var(--muted);
+  font-size: 10.5px;
+  font-weight: 700;
+}
+
+.break-room__gif {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.break-room__foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px;
+  color: var(--muted);
+  font-size: 9px;
+  font-weight: 700;
+  line-height: 1.3;
+  min-width: 0;
+}
+
+.break-room__attribution,
+.break-room__credit {
+  color: var(--ink);
+  font-weight: 800;
+  text-decoration: underline;
+  text-underline-offset: 1px;
+  overflow-wrap: anywhere;
+}
+
+.break-room__attribution:focus-visible,
+.break-room__credit:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 1px;
+}
+
+.break-room__note {
+  margin: 0;
+  color: var(--muted);
+  font-size: 10.5px;
+  font-weight: 700;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}

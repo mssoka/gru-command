@@ -723,6 +723,24 @@ export interface PipelineView {
   readonly pending: number;
 }
 
+/** Crew-rail Break Room: today's Book of Lessons entry and the GIPHY
+ * beta key for the client-side daily minion GIF. Null on a server where
+ * lessons are off and absent on pre-upgrade servers (the card hides). */
+export interface BreakRoomLessonView {
+  readonly chapter: string;
+  readonly chapterTitle: string;
+  readonly slug: string;
+  readonly text: string;
+}
+
+export interface BreakRoomView {
+  /** UTC day (`YYYY-MM-DD`) the lesson was selected for. */
+  readonly date: string;
+  readonly lesson: BreakRoomLessonView | null;
+  /** GIPHY beta key for the browser's client-side call; null when unset. */
+  readonly giphyApiKey: string | null;
+}
+
 /** Managed repository overview (owner-approved compact rows A): one
  * row per configured managed repository. Server-computed and additive —
  * absent/null on pre-upgrade servers and until the tracker's first
@@ -953,6 +971,9 @@ export interface BoardSnapshot {
   * pass (the board then hides the section rather than claiming an empty
   * registry). A present block is validated strictly below. */
   readonly repoOverview?: RepoOverviewView | null;
+  /** Crew-rail Break Room (Book of Lessons + GIPHY): absent on older
+   * servers and null when lessons are off. Validated strictly below. */
+  readonly breakRoom?: BreakRoomView | null;
   /** Issue #161: tracker-wide child counters; absent on pre-upgrade
   * servers (the strip then renders no child numbers). */
   readonly children?: ChildWorkerCounts | null;
@@ -1895,6 +1916,25 @@ export function isBuildSummary(value: unknown): value is BuildSummary {
   return started || parts.every((count) => count === 0);
 }
 
+function isBreakRoomLessonView(value: unknown): value is BreakRoomLessonView {
+  return (
+    isRecord(value) &&
+    typeof value.chapter === 'string' && /^[a-z0-9]+(?:-[a-z0-9]+)*$/u.test(value.chapter) && value.chapter.length <= 64 &&
+    typeof value.chapterTitle === 'string' && hasVisibleCharacters(value.chapterTitle) && value.chapterTitle.length <= 200 &&
+    typeof value.slug === 'string' && /^[a-z0-9]+(?:-[a-z0-9]+)*$/u.test(value.slug) && value.slug.length <= 64 &&
+    typeof value.text === 'string' && hasVisibleCharacters(value.text) && value.text.length <= 8192
+  );
+}
+
+function isBreakRoomView(value: unknown): value is BreakRoomView {
+  if (!isRecord(value)) return false;
+  if (typeof value.date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/u.test(value.date)) return false;
+  if (!(value.lesson === null || isBreakRoomLessonView(value.lesson))) return false;
+  if (!(value.giphyApiKey === null ||
+    (typeof value.giphyApiKey === 'string' && value.giphyApiKey.trim() !== '' && value.giphyApiKey.length <= 256))) return false;
+  return true;
+}
+
 /** The PLANS list: every plan valid and each named once. */
 function isPlanBoardList(value: unknown): value is readonly PlanBoardView[] {
   if (!Array.isArray(value) || !value.every(isPlanBoardView)) return false;
@@ -1949,6 +1989,9 @@ export function isValidSnapshot(value: unknown): value is BoardSnapshot {
   if (value.repoOverview !== undefined && value.repoOverview !== null && !isRepoOverviewView(value.repoOverview)) {
     return false;
   }
+  // Crew-rail Break Room: optional on pre-upgrade servers, strictly typed
+  // when present — a malformed key or lesson must never render as a card.
+  if (value.breakRoom !== undefined && value.breakRoom !== null && !isBreakRoomView(value.breakRoom)) return false;
   // Issue #161: the tracker-wide child counters are optional (pre-upgrade
   // servers) but strictly typed when present.
   if (value.children !== undefined && value.children !== null && !isChildCounts(value.children)) return false;

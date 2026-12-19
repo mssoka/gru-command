@@ -1,0 +1,229 @@
+// @vitest-environment happy-dom
+
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { el } from './dom.js';
+import { BreakRoomPanel, giphySearchUrl, lessonExcerpt, parseGiphySearchResponse, sameBreakRoomView, type BreakRoomFetch } from './break-room.js';
+import type { BreakRoomView } from '../lib/board-protocol.js';
+import type { StorageLike } from '../theme.js';
+
+const KEY = 'test-giphy-key';
+const PAGE = 'https://giphy.com/gifs/RespectiveCollective-banana-minions-minion-PB5sbdP2vrdiLPimkh';
+const MP4 = 'https://media1.giphy.com/media/PB5sbdP2vrdiLPimkh/200.mp4';
+const GIF = 'https://media1.giphy.com/media/PB5sbdP2vrdiLPimkh/200w.gif';
+const STILL = 'https://media1.giphy.com/media/PB5sbdP2vrdiLPimkh/200_s.gif';
+
+function view(overrides: Partial<BreakRoomView> = {}): BreakRoomView {
+  return {
+    date: '2026-12-19',
+    lesson: {
+      chapter: 'ops',
+      chapterTitle: 'Ops chapter',
+      slug: 'retry-bounded',
+      text: 'Keep retries bounded. ' + 'A retry without a deadline is a second bug that compounds while the queue grows and every worker waits for the same stuck provider. '.repeat(2),
+    },
+    giphyApiKey: KEY,
+    ...overrides,
+  };
+}
+
+function giphyItem(overrides: Record<string, unknown> = {}) {
+  return {
+    id: 'PB5sbdP2vrdiLPimkh',
+    title: 'Banana Minions GIF by Respective',
+    url: PAGE,
+    user: { display_name: 'Respective' },
+    images: {
+      fixed_height: { mp4: MP4, url: GIF },
+      fixed_height_still: { url: STILL },
+    },
+    ...overrides,
+  };
+}
+
+function giphyBody(items: readonly ReturnType<typeof giphyItem>[] = [giphyItem()]) {
+  return { data: items };
+}
+
+function response(body: unknown, ok = true, status = 200): Promise<Response> {
+  return Promise.resolve({ ok, status, json: async () => body } as Response);
+}
+
+function memoryStorage(initial: Record<string, string> = {}): StorageLike & { map: Map<string, string> } {
+  const map = new Map(Object.entries(initial));
+  return {
+    map,
+    getItem: (key) => map.get(key) ?? null,
+    setItem: (key, value) => { map.set(key, value); },
+    removeItem: (key) => { map.delete(key); },
+  };
+}
+
+async function flush(): Promise<void> {
+  await Promise.resolve();
+  await Promise.resolve();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+}
+
+function mountPanel(overrides: {
+  fetchImpl?: BreakRoomFetch;
+  reducedMotion?: () => boolean;
+  storage?: StorageLike | null;
+} = {}): { mount: HTMLElement; panel: BreakRoomPanel } {
+  const mount = el('section', 'break-room');
+  document.body.replaceChildren(mount);
+  return {
+    mount,
+    panel: new BreakRoomPanel(mount, {
+      fetchImpl: overrides.fetchImpl,
+      reducedMotion: overrides.reducedMotion,
+      storage: overrides.storage,
+    }),
+  };
+}
+
+describe('Break Room helpers', () => {
+  it('builds the client-side GIPHY search URL with minions and rating=pg', () => {
+    const url = new URL(giphySearchUrl('a key&more'));
+    expect(url.origin + url.pathname).toBe('https://api.giphy.com/v1/gifs/search');
+    expect(url.searchParams.get('api_key')).toBe('a key&more');
+    expect(url.searchParams.get('q')).toBe('minions');
+    expect(url.searchParams.get('limit')).toBe('25');
+    expect(url.searchParams.get('rating')).toBe('pg');
+  });
+
+  it('validates GIPHY media, page links, credit and media fallbacks', () => {
+    const pick = parseGiphySearchResponse(giphyBody(), '2026-12-19');
+    expect(pick).toEqual({
+      title: 'Banana Minions GIF by Respective',
+      credit: 'Banana Minions GIF by Respective',
+      pageUrl: PAGE,
+      mp4Url: MP4,
+      gifUrl: GIF,
+      stillUrl: STILL,
+    });
+    expect(parseGiphySearchResponse(giphyBody([giphyItem({ url: 'https://evil.test/gif' })]), '2026-12-19')?.pageUrl).toBeNull();
+    expect(parseGiphySearchResponse({ data: [{ images: { fixed_height: { url: 'http://media.giphy.com/x.gif' } } }] }, '2026-12-19')).toBeNull();
+    expect(parseGiphySearchResponse({ data: [{ images: {} }] }, '2026-12-19')).toBeNull();
+    expect(parseGiphySearchResponse(null, '2026-12-19')).toBeNull();
+    const second = giphyItem({ id: 'second', title: 'Laughing Minions', url: 'https://giphy.com/gifs/minions-laugh' });
+    const list = giphyBody([giphyItem(), second]);
+    const firstPick = parseGiphySearchResponse(list, '2026-12-19');
+    expect(firstPick).not.toBeNull();
+    expect(parseGiphySearchResponse(list, '2026-12-19')).toEqual(firstPick);
+    const distinct = new Set<string>();
+    for (let day = 19; day <= 28; day += 1) {
+      distinct.add(parseGiphySearchResponse(list, `2026-12-${day}`)?.title ?? '');
+    }
+    expect(distinct.size).toBe(2);
+  });
+
+  it('excerpts a long lesson without losing the full text', () => {
+    expect(lessonExcerpt('  One   line.\n  Still one line. ')).toEqual({ text: 'One line. Still one line.', hasMore: false });
+    const long = 'Keep retries bounded. ' + 'A retry without a deadline is a second bug that compounds while the queue grows and every worker waits for the same stuck provider. '.repeat(2);
+    expect(lessonExcerpt(long).text).toBe('Keep retries bounded.');
+    expect(lessonExcerpt(long).hasMore).toBe(true);
+    const runOn = 'word '.repeat(80);
+    const cut = lessonExcerpt(runOn);
+    expect(cut.hasMore).toBe(true);
+    expect(cut.text.endsWith('…')).toBe(true);
+    expect(cut.text.length).toBeLessThanOrEqual(181);
+  });
+
+  it('compares snapshot blocks by day, key and lesson', () => {
+    expect(sameBreakRoomView(null, null)).toBe(true);
+    expect(sameBreakRoomView(view(), view())).toBe(true);
+    expect(sameBreakRoomView(view(), view({ giphyApiKey: null }))).toBe(false);
+    expect(sameBreakRoomView(view(), view({ lesson: null }))).toBe(false);
+  });
+});
+
+describe('Break Room panel', () => {
+  beforeEach(() => {
+    document.body.replaceChildren();
+  });
+
+  it('hides with no block, and renders the lesson alone with no GIPHY key', async () => {
+    const fetchImpl = vi.fn();
+    const { mount, panel } = mountPanel({ fetchImpl: fetchImpl as unknown as BreakRoomFetch });
+    panel.render(null);
+    expect(mount.childElementCount).toBe(0);
+    panel.render(view({ giphyApiKey: null }));
+    expect(mount.querySelector('.break-room__lesson')?.textContent).toContain('Keep retries bounded.');
+    expect(mount.querySelector('.break-room__more')).not.toBeNull();
+    expect(mount.querySelector('.break-room__source')?.textContent).toBe('Book of Lessons · Ops chapter');
+    expect(mount.querySelector('.break-room__media')).toBeNull();
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it('fetches one GIPHY minion GIF and renders attribution, credit and media', async () => {
+    const fetchImpl = vi.fn(async () => response(giphyBody()));
+    const { mount, panel } = mountPanel({ fetchImpl, reducedMotion: () => false });
+    panel.render(view());
+    await flush();
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    const url = new URL(String((fetchImpl.mock.calls[0] as unknown[])[0]));
+    expect(url.hostname).toBe('api.giphy.com');
+    expect(url.searchParams.get('api_key')).toBe(KEY);
+    expect(url.searchParams.get('q')).toBe('minions');
+    expect(url.searchParams.get('rating')).toBe('pg');
+    const video = mount.querySelector<HTMLVideoElement>('video.break-room__gif');
+    expect(video).not.toBeNull();
+    expect(video?.autoplay).toBe(true);
+    expect(video?.muted).toBe(true);
+    expect(video?.loop).toBe(true);
+    expect(video?.poster).toBe(STILL);
+    expect(video?.querySelector('source')?.src).toBe(MP4);
+    expect(mount.querySelector('.break-room__attribution')?.textContent).toBe('Powered by GIPHY');
+    expect(mount.querySelector<HTMLAnchorElement>('.break-room__attribution')?.href).toBe('https://giphy.com/');
+    const credit = mount.querySelector<HTMLAnchorElement>('.break-room__credit');
+    expect(credit?.textContent).toBe('Banana Minions GIF by Respective');
+    expect(credit?.href).toBe(PAGE);
+    // A repeated snapshot with the same block leaves the media and call alone.
+    panel.render(view());
+    await flush();
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    expect(mount.querySelector('video.break-room__gif')).toBe(video);
+  });
+
+  it('renders the still rendition under prefers-reduced-motion', async () => {
+    const fetchImpl = vi.fn(async () => response(giphyBody()));
+    const { mount, panel } = mountPanel({ fetchImpl, reducedMotion: () => true });
+    panel.render(view());
+    await flush();
+    expect(mount.querySelector('video')).toBeNull();
+    const img = mount.querySelector<HTMLImageElement>('img.break-room__gif');
+    expect(img?.src).toBe(STILL);
+    expect(img?.alt).toBe('Banana Minions GIF by Respective');
+  });
+
+  it('falls back to the lesson alone when GIPHY fails or returns junk', async () => {
+    const fetchImpl = vi.fn(async () => response({ message: 'nope' }, false, 500));
+    const { mount, panel } = mountPanel({ fetchImpl });
+    panel.render(view());
+    await flush();
+    expect(mount.querySelector('.break-room__lesson')).not.toBeNull();
+    expect(mount.querySelector('.break-room__note')?.textContent).toBe('GIPHY unavailable — lesson only.');
+    expect(mount.querySelector('.break-room__attribution')).toBeNull();
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+
+  it('collapses without fetching, persists the state, and fetches on expand', async () => {
+    const storage = memoryStorage({ 'gru-break-room-collapsed': '1' });
+    const fetchImpl = vi.fn(async () => response(giphyBody()));
+    const { mount, panel } = mountPanel({ fetchImpl, storage });
+    panel.render(view());
+    await flush();
+    expect(fetchImpl).not.toHaveBeenCalled();
+    const body = mount.querySelector<HTMLElement>('.break-room__body')!;
+    expect(body.hidden).toBe(true);
+    const toggle = mount.querySelector<HTMLButtonElement>('.break-room__toggle')!;
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    toggle.click();
+    await flush();
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    expect(body.hidden).toBe(false);
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    expect(storage.map.has('gru-break-room-collapsed')).toBe(false);
+    expect(mount.querySelector('video.break-room__gif')).not.toBeNull();
+  });
+});

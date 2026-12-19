@@ -606,6 +606,17 @@ Two section-truth rules keep the bands honest (2026-09-29):
   speaker enables/mutes the `needs-owner` owner chime (see
   [BOARD.md](./BOARD.md)). **Phone:** board-first (SPEC ruling 11) — the
   landing view, with chat one FAB tap away.
+- **Break Room (crew rail)** — below Managed repositories in the CREW
+  tab: a collapsible card with today's deterministic Book of Lessons
+  entry and, when `GIPHY_API_KEY` is set in the service environment (for
+  example through `[env]` in `config.toml`), one minion GIF from GIPHY.
+  The browser calls GIPHY's search endpoint (`q=minions`, `rating=pg`)
+  client-side once when the card is shown (beta key, 100 calls/hour) and
+  deterministically picks one result for the UTC day; repeated snapshots
+  reuse the card and do not refetch. The card shows “Powered by GIPHY”
+  and the GIF credit link; with no key, an API failure, or reduced-motion
+  it shows the lesson alone or GIPHY's still rendition. `breakRoom` is
+  optional in the snapshot, so an older server hides the card.
 - **Transcripts (E6)** — drawer from the crew rail / transcripts list:
   newest-first paging, server-side search with jump-to-entry, wrap
   toggle (long lines unwrap, never clip), collapsed thinking.

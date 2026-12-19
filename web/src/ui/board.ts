@@ -218,6 +218,7 @@ import {
 } from './lesson-review-view.js';
 import { captureLabel, openCaptureViewer, type CaptureViewerHandle } from './media-viewer.js';
 import { RepoOverviewPanel } from './repo-overview.js';
+import { BreakRoomPanel } from './break-room.js';
 import { watchSteadyPress, type SteadyPress } from './steady-press.js';
 import { NUMBER_TOKEN } from './health-row.js';
 
@@ -355,6 +356,8 @@ export class BoardView {
   /** Managed repository overview (compact rows A) — rendered below the
    * crew list inside the same rail panel. */
   private readonly repoOverview: RepoOverviewPanel;
+  /** Crew-rail Break Room: today's lesson + one GIPHY minion GIF. */
+  private readonly breakRoom: BreakRoomPanel;
   private readonly notificationBell: HTMLButtonElement;
   private readonly notificationBadge: HTMLElement;
   private readonly notificationPanel: HTMLElement;
@@ -560,6 +563,7 @@ export class BoardView {
     this.repoOverview = new RepoOverviewPanel(mustGet('board-repos'), {
       ageNode: (className, since, prefix, suffix) => this.ageNode(className, since, prefix, suffix),
     });
+    this.breakRoom = new BreakRoomPanel(mustGet('board-break-room'), { storage: collapseStorage });
     this.notificationBell = mustGet<HTMLButtonElement>('notification-bell');
     this.notificationBadge = mustGet('notification-badge');
     this.notificationPanel = mustGet('notification-panel');
@@ -1009,6 +1013,7 @@ export class BoardView {
     this.restoreFocusKey(focusKey);
     this.renderAgents(effective.agents);
     this.repoOverview.render(effective.repoOverview);
+    this.breakRoom.render(effective.breakRoom);
     this.renderNotifications(effective);
     restoreOwnerFocusKey(ownerFocus, this.ownerMount);
     this.surfaceNewNotifications(previous, effective.notifications);

@@ -149,6 +149,7 @@ function shellCommandSubstitutionDepthAt(codeLines: readonly string[], lineIndex
  * Adding a test? Bump this pin — that is the point.
  */
 const PINS: Record<string, number> = {
+  'break-room.test.ts': 4,
   'classify-scheduled-verification-red.test.ts': 21,
   'assert-binned-baseline.test.ts': 3,
   'classify-baseline.test.ts': 32,
@@ -221,7 +222,7 @@ const PINS: Record<string, number> = {
   'workflow-session.test.ts': 21,
   'worker-verification-policy.test.ts': 57,
   'board-engine-v4.test.ts': 13,
-  'board-engine.test.ts': 60,
+  'board-engine.test.ts': 61,
   'board-frames.test.ts': 5,
   'board-pipeline-view.test.ts': 2,
   'board-server.test.ts': 73,
