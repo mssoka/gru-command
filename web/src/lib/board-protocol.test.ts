@@ -506,10 +506,13 @@ describe('board server-frame validator', () => {
     // with its metadata summary, one per plan, bounded and whole.
     const boardSummary = {
       key: 'board-layout', question: 'How should the pantry look?', optionCount: 3,
-      recommendedLabel: 'A list', askedAt: '2026-12-16T09:00:00.000Z',
+      recommendedLabel: 'A list', askedAt: '2026-12-16T09:00:00.000Z', releaseCount: 2,
     };
     const agreedBoard = { ...agreed, openQuestions: 1, oldestWaitingAt: '2026-12-16T09:00:00.000Z', boards: [boardSummary] };
     expect(isValidSnapshot({ ...snapshot(), plans: [agreedBoard] } as unknown)).toBe(true);
+    for (const releaseCount of [0, 1, 12]) {
+      expect(isValidSnapshot({ ...snapshot(), plans: [{ ...agreedBoard, boards: [{ ...boardSummary, releaseCount }] }] } as unknown), String(releaseCount)).toBe(true);
+    }
     for (const broken of [
       { ...agreedBoard, boards: [] },
       { ...agreedBoard, boards: [boardSummary, boardSummary] },
@@ -523,6 +526,13 @@ describe('board server-frame validator', () => {
       { ...agreedBoard, boards: [{ ...boardSummary, recommendedLabel: '' }] },
       { ...agreedBoard, boards: [{ ...boardSummary, recommendedLabel: 'r'.repeat(121) }] },
       { ...agreedBoard, boards: [{ ...boardSummary, askedAt: 'yesterday' }] },
+      // The heists approving the board releases, counted: what FOR YOU's row
+      // says it does, from none to the most one choice releases.
+      { ...agreedBoard, boards: [{ ...boardSummary, releaseCount: undefined }] },
+      { ...agreedBoard, boards: [{ ...boardSummary, releaseCount: -1 }] },
+      { ...agreedBoard, boards: [{ ...boardSummary, releaseCount: 1.5 }] },
+      { ...agreedBoard, boards: [{ ...boardSummary, releaseCount: 13 }] },
+      { ...agreedBoard, boards: [{ ...boardSummary, releaseCount: '2' }] },
       { ...agreedBoard, boards: 'one' },
       // A board summary describes a waiting card: never with zero waiting.
       { ...agreed, boards: [boardSummary] },

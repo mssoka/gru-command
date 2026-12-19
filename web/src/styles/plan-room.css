@@ -30,12 +30,14 @@
 
 .plan-bar__spacer { flex: 1 1 0; }
 
+/* The room takes the whole window, as BUILD does (owner 2026-12-19: "if
+   it's the only item it should take the available realestate"). Margo's
+   pane keeps about its width and the Blueprint takes the rest; lines stay
+   readable there by columns and a capped measure ("Wide panes" below). */
 .plan-main {
   padding: 16px 20px;
   display: grid;
   gap: 16px;
-  max-width: 1600px;
-  margin: 0 auto;
 }
 
 .plan-pairing {
@@ -82,13 +84,34 @@
 }
 
 /* With no plan yet the form is the room: center it as the pairing card
-   is centered, rather than leaving it at the left edge of the 1600px
-   column. Opened above a shown plan, it keeps the panes' left edge. */
+   is centered, rather than leaving it at the window's left edge. Opened
+   above a shown plan, it is a dialog (below). */
 .plan-room:not(:has(.plan-room__panes:not([hidden]))) .plan-new:not([hidden]) {
   align-self: center;
   width: 100%;
 }
 .plan-new { box-sizing: border-box; }
+
+/* Above a shown plan the form opens in a centred modal dialog, so the
+   room behind it stays put (owner 2026-12-19: it used to push the room
+   down). The dialog is only a frame: the form is the card, its shadow
+   inside the dialog's box. Sized in percentages of the screen, as the
+   lessons sheet is: under CSS zoom viewport units grow with the zoom. */
+.plan-new-dialog {
+  box-sizing: border-box;
+  width: min(566px, calc(100% - 24px));
+  max-width: none;
+  max-height: calc(100% - 24px);
+  margin: auto;
+  padding: 0 6px 6px 0;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.plan-new-dialog::backdrop { background: rgba(20, 26, 43, 0.55); }
+.plan-new-dialog > .plan-new { max-width: none; width: 100%; }
 
 .plan-new__title { margin: 0; font-size: 20px; }
 .plan-new__lede { margin: 0; color: var(--muted); font-size: 14px; }
@@ -133,12 +156,13 @@
 .plan-new__status:empty { display: none; }
 .plan-new__status { color: var(--band-needs-you-ink); font-weight: 700; font-size: 13px; }
 
-/* ── Panes: Margo's conversation (380px) | the Blueprint. ── */
+/* ── Panes: Margo's conversation (380px, growing to 440px on a wider
+   window) | the Blueprint, the rest. ── */
 .plan-room__panes {
   flex: 1 1 0;
   min-height: 0;
   display: grid;
-  grid-template-columns: 380px minmax(0, 1fr);
+  grid-template-columns: clamp(380px, 22vw, 440px) minmax(0, 1fr);
   grid-template-rows: minmax(0, 1fr);
   border: var(--outline);
   border-radius: var(--radius-lg);
@@ -860,6 +884,20 @@
 }
 @container chapter (min-width: 900px) {
   .plan-chapter__body[data-chapter='decisions'][data-blocks='3'] { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 22px 26px; }
+}
+/* Wide panes (a window past about 1600px; at 1440 the chapter is about 920px
+   and nothing here applies): The idea puts its blocks side by side, and no
+   line of prose runs across the pane. A block keeps a readable measure, a
+   one-column chapter (Requirements, a lone block) stays the width of a page,
+   and the notes and What changed? keep to that width too. */
+@container chapter (min-width: 1100px) {
+  .plan-chapter__body[data-chapter='idea'][data-blocks='3'] { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .plan-chapter__body > .plan-doc__sections > .plan-bp__block,
+  .plan-chapter__body > .plan-doc__sections > :is(.plan-notes, .plan-bp__compare, .plan-bp__older) { max-width: 880px; }
+  .plan-chapter__body .plan-bp__md { max-width: 72ch; }
+}
+@container chapter (min-width: 1300px) {
+  .plan-chapter__body[data-chapter='idea'][data-blocks='4'] { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 }
 
 /* "Decided", under a phase-1 Blueprint only (no chapters there). */

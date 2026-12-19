@@ -92,7 +92,7 @@ function mount(extra: Partial<PlanBoardOptions> = {}): Mounted {
     picture.dataset['refs'] = opts.refs.join(',');
     const larger = document.createElement('button');
     larger.type = 'button';
-    larger.textContent = `Larger: ${opts.label ?? ''}`;
+    larger.textContent = `See larger: ${opts.label ?? ''}`;
     return { picture, larger, describedBy: `desc-${opts.place}` };
   });
   const figure = vi.fn<PlanBoardPictures['figure']>((opts) => {
@@ -139,6 +139,76 @@ describe('native decision board (#745)', () => {
     expect(tile).toHaveBeenCalledWith({ planId: PLAN, place: 'board:board-layout:grid', refs: ['look-grid@1'], label: 'A grid' });
     expect(figure).toHaveBeenCalledWith({ planId: PLAN, place: 'board:board-layout', refs: ['look-list@1'], label: 'How should the pantry look?' });
     expect(q('.plan-board__pick .stub-picture').dataset['place']).toBe('board:board-layout:list');
+  });
+
+  it('shows a radio mark on every option and reads Chosen on the picked one, Choose this on the rest', () => {
+    mount();
+    const states = (): (string | null)[] => radios().map((node) => node.querySelector('.plan-board__state')?.textContent ?? null);
+    for (const radio of radios()) {
+      const mark = radio.querySelector('.plan-board__mark');
+      expect(mark).not.toBeNull();
+      // The radio role says checked: the mark and its words are for the eye.
+      expect(mark!.closest('[aria-hidden="true"]')).not.toBeNull();
+      expect(radio.querySelector('.plan-board__state')!.closest('[aria-hidden="true"]')).not.toBeNull();
+    }
+    // The recommended option stays picked to begin with.
+    expect(states()).toEqual(['Chosen', 'Choose this', 'Choose this']);
+    radios()[2]!.click();
+    expect(states()).toEqual(['Choose this', 'Choose this', 'Chosen']);
+    expect(radios()[2]!.getAttribute('aria-checked')).toBe('true');
+  });
+
+  it('puts each option\'s See larger, as the picture builder words it, beside the option\'s button', () => {
+    const four = ['look-grid@1', 'look-list@1', 'pantry-scan@1', 'look-tiles@1'];
+    const { tile } = mount({ question: question({ card: { ...CARD, options: CARD.options.map((option) => (option.id === 'grid' ? { ...option, pictures: four } : option)) } }) });
+    expect(tile).toHaveBeenCalledTimes(2);
+    expect(tile.mock.calls.map(([opts]) => [opts.label, opts.refs.length])).toEqual([['A list', 1], ['A grid', 4]]);
+    const larger = (id: string): HTMLButtonElement => q<HTMLButtonElement>(`.plan-board__option[data-option="${id}"] > button.plan-board__larger`);
+    // One place owns the words (the picture builder); the board keeps them.
+    expect(larger('grid').textContent).toBe('See larger: A grid');
+    expect(larger('list').textContent).toBe('See larger: A list');
+  });
+
+  it('on BUILD opens the same board in a wide view over the page; Escape or Close brings it back with focus on Wider', async () => {
+    mount();
+    expect(document.querySelector('.plan-board__wider')).toBeNull();
+    const { root, handle } = mount({ wider: true });
+    const wider = q<HTMLButtonElement>('.plan-board__wider');
+    expect(wider.textContent).toBe('Wider');
+    radios()[1]!.click();
+    wider.focus();
+    const pickFocus = vi.spyOn(radios()[1]!, 'focus');
+    wider.click();
+    // The same board, its pick kept, moves into a dialog over the page. It
+    // opens at its top: the pick takes focus without scrolling the question
+    // away, and Approve with its wait line, status and refusal sit together
+    // in the foot the wide view holds in sight.
+    expect(pickFocus).toHaveBeenLastCalledWith({ preventScroll: true });
+    const foot = q('.plan-board__foot');
+    expect(['.plan-board__approve', '.plan-board__wait', '.plan-board__status', '.plan-board__error'].every((selector) => foot.querySelector(selector) !== null)).toBe(true);
+    const dialog = q('.gru-modal [role="dialog"]');
+    expect(dialog.classList.contains('plan-board-wide__card')).toBe(true);
+    expect(dialog.querySelector('.plan-board')).toBe(handle.root);
+    expect(handle.root.classList.contains('plan-board--wide')).toBe(true);
+    expect(root.querySelector('.plan-board')).toBeNull();
+    expect(radios()[1]!.getAttribute('aria-checked')).toBe('true');
+    expect(wider.hidden).toBe(true);
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    expect(document.querySelector('.gru-modal')).toBeNull();
+    expect(root.querySelector('.plan-board')).toBe(handle.root);
+    expect(handle.root.classList.contains('plan-board--wide')).toBe(false);
+    expect(wider.hidden).toBe(false);
+    expect(document.activeElement).toBe(wider);
+    // The Close button does the same.
+    wider.click();
+    q<HTMLButtonElement>('.gru-modal .gru-modal__close').click();
+    expect(document.querySelector('.gru-modal')).toBeNull();
+    expect(root.querySelector('.plan-board')).toBe(handle.root);
+    expect(document.activeElement).toBe(wider);
+    // A board that goes while wide takes its view with it.
+    wider.click();
+    handle.destroy();
+    expect(document.querySelector('.gru-modal')).toBeNull();
   });
 
   it('is a radio group with a roving tab stop and arrow, Home, End, Space and Enter keys', () => {
@@ -257,12 +327,15 @@ describe('native decision board (#745)', () => {
   it('names the released heists and destination, and adjusts the label when nothing is released or already handed over', async () => {
     const standard = mount();
     expect(q('.plan-board__releases').textContent).toBe('Releases for the build: Shared list and Barcode scanning. Build in pantry.');
-    expect(approveBtn().textContent).toBe('Approve choice and build');
+    // The button names the pick, and says when approving also builds.
+    expect(approveBtn().textContent).toBe('Approve and build: A list');
+    radios()[1]!.click();
+    expect(approveBtn().textContent).toBe('Approve and build: A grid');
     standard.handle.destroy();
 
     const none = mount({ question: question({ card: { ...CARD, board: { releases: [] } } }) });
     expect(q('.plan-board__releases').textContent).toBe('This board records your choice; it releases no heists. Build in pantry.');
-    expect(approveBtn().textContent).toBe('Approve choice');
+    expect(approveBtn().textContent).toBe('Approve: A list');
     expect(approveBtn().getAttribute('aria-disabled')).toBeNull();
     approveBtn().click();
     await Promise.resolve();
@@ -280,7 +353,7 @@ describe('native decision board (#745)', () => {
       }),
     });
     expect(q('.plan-board__releases').textContent).toBe('Already handed over: Shared list and Barcode scanning. Build in pantry.');
-    expect(approveBtn().textContent).toBe('Approve choice');
+    expect(approveBtn().textContent).toBe('Approve: A list');
     handed.handle.destroy();
 
     mount({ build: build({ repo: null }) });
@@ -299,7 +372,7 @@ describe('native decision board (#745)', () => {
       }),
     });
     expect(q('.plan-board__releases').textContent).toBe('Releases for the build: Shared list and Barcode scanning. Shared list goes again, carrying your choice; Barcode scanning has started and keeps its work. Build in pantry.');
-    expect(approveBtn().textContent).toBe('Approve choice and build');
+    expect(approveBtn().textContent).toBe('Approve and build: A list');
   });
 
   it('updates in place from a fresh Blueprint and build view, revalidating releases and keeping the owner\'s note and choice', () => {
@@ -396,7 +469,7 @@ describe('native decision board (#745)', () => {
         figure: vi.fn(() => document.createElement('div')),
         tile: vi.fn((opts: Parameters<PlanBoardPictures['tile']>[0]) => {
           const picture = document.createElement('span'); picture.className = 'stub-picture'; picture.dataset['place'] = opts.place;
-          const larger = document.createElement('button'); larger.type = 'button'; larger.textContent = 'Larger';
+          const larger = document.createElement('button'); larger.type = 'button'; larger.textContent = 'See larger';
           return { picture, larger, describedBy: `desc-${opts.place}` };
         }),
       },
@@ -539,7 +612,7 @@ describe('native decision board (#745)', () => {
             figure: (opts) => { const node = document.createElement('div'); node.dataset['place'] = opts.place; return node; },
             tile: (opts) => {
               const picture = document.createElement('span'); picture.className = 'stub-picture';
-              const larger = document.createElement('button'); larger.type = 'button'; larger.textContent = 'Larger';
+              const larger = document.createElement('button'); larger.type = 'button'; larger.textContent = 'See larger';
               return { picture, larger, describedBy: `desc-${opts.place}` };
             },
           },

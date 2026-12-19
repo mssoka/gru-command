@@ -313,6 +313,57 @@ test('the Build plan chapter scrolls no way sideways at 1280, 1440 and 200%; app
   }).toBe(true);
 });
 
+test('expanded, a lone heist of seven requirements takes the row, never narrower than in the chapter, its requirements in columns of short lines, all seven shown (owner and lead 2026-12-19)', async ({ page }) => {
+  await control(page, '/__plan-build-size?heists=1&requirements=7');
+  await page.setViewportSize({ width: 2000, height: 1240 });
+  await agreedPlan(page);
+  const width = (selector: string) => page.locator(selector).first().evaluate((node) => Math.round(node.getBoundingClientRect().width));
+  const inChapter = await width('#plan-build .plan-waves__card');
+  await page.locator('#plan-build').getByRole('button', { name: 'Expand' }).click();
+  const layer = page.locator('dialog.plan-waves-layer');
+  await expect(layer).toBeVisible();
+  const lone = (): Promise<{ readonly card: number; readonly row: number; readonly ids: readonly string[]; readonly more: number; readonly columns: number; readonly widest: number }> => layer.evaluate((root) => {
+    const card = root.querySelector('.plan-waves__card')!;
+    const lines = [...card.querySelectorAll<HTMLElement>('.plan-waves__build')];
+    return {
+      card: Math.round(card.getBoundingClientRect().width),
+      row: Math.round(root.querySelector('.plan-waves__cards')!.getBoundingClientRect().width),
+      ids: lines.map((line) => line.querySelector('.plan-waves__rid')!.textContent ?? ''),
+      more: card.querySelectorAll('.plan-waves__more-reqs').length,
+      columns: new Set(lines.map((line) => Math.round(line.getBoundingClientRect().left))).size,
+      widest: Math.max(...lines.map((line) => line.getBoundingClientRect().width)),
+    };
+  });
+  for (const [w, h] of [[2000, 1240], [1440, 900]] as const) {
+    await page.setViewportSize({ width: w, height: h });
+    await expect.poll(async () => (await lone()).columns, `${w}`).toBeGreaterThanOrEqual(2);
+    const seen = await lone();
+    // It was a 560px card in a 1930px view, narrower than in the chapter.
+    expect(seen.card, `${w}: the whole row`).toBeGreaterThanOrEqual(seen.row - 2);
+    if (w === 2000) expect(seen.card).toBeGreaterThanOrEqual(inChapter);
+    expect([seen.ids, seen.more], `${w}`).toEqual([['R1', 'R2', 'R3', 'R4', 'R5', 'R6', 'R7'], 0]);
+    // Its lines stay short: no requirement line wider than about 80 characters.
+    expect(seen.widest, `${w}: line width`).toBeLessThanOrEqual(660);
+  }
+});
+
+test('expanded, five heists in three waves share the room: each column wider than before, none past 560px, all in sight, the lines drawn (owner 2026-12-19)', async ({ page }) => {
+  await page.setViewportSize({ width: 2000, height: 1240 });
+  await agreedPlan(page);
+  await page.locator('#plan-build').getByRole('button', { name: 'Expand' }).click();
+  const layer = page.locator('dialog.plan-waves-layer');
+  await expect(layer).toBeVisible();
+  const columns = await layer.locator('.plan-waves__col').evaluateAll((cols) => cols.map((col) => Math.round(col.getBoundingClientRect().width)));
+  expect(columns).toHaveLength(3);
+  for (const column of columns) {
+    expect(column).toBeGreaterThan(400);
+    expect(column).toBeLessThanOrEqual(560);
+  }
+  expect(await layer.locator('.plan-waves__frame').evaluate((node) => node.scrollWidth <= node.clientWidth + 1)).toBe(true);
+  await expect(layer.locator('.plan-waves__more')).toBeHidden();
+  await expect.poll(() => layer.locator('.plan-waves__line').count()).toBeGreaterThanOrEqual(4);
+});
+
 test('in the large view, what is under the pointer stays when the Approve box comes back', async ({ page }) => {
   await control(page, '/__plan-build-repo?name=pantry-pal');
   await agreedPlan(page);

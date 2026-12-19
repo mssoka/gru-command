@@ -166,8 +166,13 @@ export const PLAN_BUILD_ROW_CONSEQUENCE = 'Nothing is built until you approve it
  * merged, until they decide it. */
 export const PLAN_CONFLICT_ROW_CONSEQUENCE = 'The heist is held until you decide it on the Plan page. The rest of the build goes on.';
 
-/** What a waiting decision board means for the owner (#745). */
-export const PLAN_BOARD_ROW_CONSEQUENCE = 'Pick one option, add a note if you like, then approve once to release the heists it names.';
+/** What a waiting decision board means for the owner (#745), from the
+ * summary's count of the heists approving it releases: the board's own
+ * "it releases no heists" and the row never disagree. */
+export function planBoardRowConsequence(releaseCount: number): string {
+  if (releaseCount === 0) return 'Pick one option, add a note if you like, then approve it. Your choice is recorded; nothing starts.';
+  return `Pick one option, add a note if you like, then approve once to release the ${releaseCount === 1 ? 'heist' : `${releaseCount} heists`} it names.`;
+}
 
 export type OwnerRow = OwnerDecisionRow | OwnerNoticeRow | OwnerPrRow | OwnerProposalRow | OwnerPlanRow;
 

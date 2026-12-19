@@ -368,9 +368,13 @@ class PictureFigure {
     this.caption.append(this.title, this.count);
     this.status = el('span', 'plan-fig__status');
     this.status.setAttribute('role', 'status');
-    this.larger = this.button('plan-fig__btn plan-fig__btn--large', tile && several ? `Larger · ${options.refs.length}` : 'Larger', () => this.openLarge());
+    // Plain words, owned here for every place a picture shows (a board, a
+    // question card, Research, chat): a tile says how many pictures the
+    // large view flips through; a figure's bar has its own "1 of 3".
+    const count = `${options.refs.length} ${options.refs.length === 1 ? 'picture' : 'pictures'}`;
+    this.larger = this.button('plan-fig__btn plan-fig__btn--large', tile ? `See larger · ${count}` : 'See larger', () => this.openLarge());
     if (tile) {
-      this.larger.setAttribute('aria-label', `Larger: ${options.label ?? 'the picture'}${several ? `, ${options.refs.length} pictures` : ''}`);
+      this.larger.setAttribute('aria-label', `See larger: ${options.label ?? 'the picture'}, ${count}`);
       this.root.append(this.stage, this.description);
       return;
     }

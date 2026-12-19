@@ -52,7 +52,11 @@
 }
 body.plan-waves-open { overflow: hidden; }
 .plan-waves.is-large .plan-waves__title { font-size: 20px; }
-.plan-waves.is-large .plan-waves__grid { grid-template-columns: repeat(var(--waves, 1), minmax(200px, 250px)); column-gap: 56px; }
+/* Expanded, the waves share the room, each column up to a readable 560px
+   (owner 2026-12-19: a lone heist was a 250px card in an empty page); past
+   200px each they scroll sideways, and the hint says a column is out of
+   sight. */
+.plan-waves.is-large .plan-waves__grid { grid-template-columns: repeat(var(--waves, 1), minmax(200px, 560px)); column-gap: 56px; }
 /* A panel opened in the large view stands beside the waves, which keep
    their place. */
 .plan-waves.is-large.is-open {
@@ -195,7 +199,14 @@ body.plan-waves-open { overflow: hidden; }
 .plan-waves__grid.is-one,
 .plan-waves.is-large .plan-waves__grid.is-one { grid-template-columns: minmax(0, 1fr); }
 .plan-waves__grid.is-one .plan-waves__cards { grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); align-items: start; }
-.plan-waves.is-large .plan-waves__grid.is-one .plan-waves__cards { grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); }
+.plan-waves.is-large .plan-waves__grid.is-one .plan-waves__cards { grid-template-columns: repeat(auto-fill, minmax(min(100%, 280px), 560px)); }
+/* A lone heist is the only item: in the large view it takes the row, as in
+   the chapter, and its requirements stand in up to three columns, so each
+   line stays short (lead 2026-12-19: a 560px card in a 1930px view looked
+   lost, and Expand made it narrower than the chapter's). */
+.plan-waves.is-large .plan-waves__grid.is-lone { grid-template-columns: minmax(0, 1fr); }
+.plan-waves.is-large .plan-waves__grid.is-lone .plan-waves__builds { display: block; columns: 3 22rem; column-gap: 36px; }
+.plan-waves.is-large .plan-waves__grid.is-lone .plan-waves__build { break-inside: avoid; padding-bottom: 3px; }
 
 /* The waves stand side by side while the chapter panel holds a column of at
    least 220px for each wave (40px between): narrower, they stand one under

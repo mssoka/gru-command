@@ -1046,9 +1046,12 @@ body {
 }
 
 .app-main {
+  /* The foot of the window the Gru FAB keeps (20px + 56px + room): the page
+     ends above it, and so does the sticky crew rail at cockpit width. */
+  --gru-fab-room: 96px;
   max-width: none;
   margin: 0 auto;
-  padding: 16px 20px 96px;
+  padding: 16px 20px var(--gru-fab-room);
   display: grid;
   gap: 16px;
 }
@@ -1221,11 +1224,22 @@ body {
     height: 100%;
   }
 
+  /* The rail's window ends where the FAB's room starts, so the button sits
+     below it and never over a card at any scroll (the Break Room's GIF and
+     its GIPHY credit at the rail's end, above all). Sized from where the
+     page first puts the rail (the chrome, then .app-main's 16px padding,
+     the banners showing, measured as --banners-h, and the banner row's 16px
+     gap), below where it sticks, so its foot clears the button before and
+     after it sticks. Each row keeps its own
+     height and the rail scrolls as a whole: with auto rows a rail taller
+     than its window squeezed the CREW tabs and the crew list (each clips
+     its own overflow) to nothing. */
   .console .agents-rail {
     position: sticky;
     top: calc(var(--chrome-h, 100px) + 12px);
-    max-height: calc(100vh - var(--chrome-h, 100px) - 24px);
+    max-height: calc(100vh - var(--chrome-h, 100px) - 32px - var(--banners-h, 0px) - var(--gru-fab-room, 96px));
     overflow: hidden auto;
+    grid-auto-rows: max-content;
   }
 }
 

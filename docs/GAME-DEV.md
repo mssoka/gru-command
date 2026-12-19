@@ -71,7 +71,7 @@ game checklist, game lenses or extra reads.
    and plan by mistake-proofing; it is not a boundary against a hostile
    worker (ruling #678).
 4. **One approval codes.** Pick an option (optionally with a note) and press
-   **Approve choice and build**. GC atomically records the choice and hands
+   **Approve and build: <the pick>**. GC atomically records the choice and hands
    over the released heists (one handed over before the choice that has not
    started goes again carrying it; one already started keeps its work); the
    choice reaches Blueprint Decisions, the released heists' briefings and the
@@ -350,8 +350,8 @@ artifacts, base64 in snapshots or ledger migration.
   release keys refuse approval loudly rather than silently releasing.
 - **Owner actions:** compare options side by side on desktop (stack/flip on a
   phone), select one, optionally write a note, **Ask for another take** (sends
-  a message about the card without answering it), or **Approve choice and
-  build**. One approval atomically answers the board and hands over the
+  a message about the card without answering it), or **Approve and build:
+  <the pick>**. One approval atomically answers the board and hands over the
   released ticked heists; the choice lands in Blueprint Decisions, job
   briefings and the repository copy's `## Decisions` (the owner note stays in
   the plan/briefing and is withheld from the repository copy like every answer
