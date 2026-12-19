@@ -1667,8 +1667,9 @@ test('BUILD\'s bar at 1440px with the mock\'s board (two checks need a look) is 
   await expect(page.locator('#command-health-summary')).toHaveText('2 need a look');
   await expect(page.locator('#command-radar-label')).toHaveText('RADAR LIVE');
   await settleTransitions(page);
-  // RADAR and ROUND step aside for the pill: there is no room left for them.
-  await expectRows(page, '1440px', [['brand', 'tabs', 'health', 'buttons']]);
+  // ROUND steps aside for the pill; RADAR keeps its place in the room the
+  // removed Jev chip left.
+  await expectRows(page, '1440px', [['brand', 'tabs', 'radar', 'health', 'buttons']]);
   await expect(page.locator('#command-bar')).toHaveAttribute('data-health-lines', '2');
   expect(await pillCutOff(page)).toEqual([]);
   // Two lines in a pill no taller than the row: the bar is 4px taller than
