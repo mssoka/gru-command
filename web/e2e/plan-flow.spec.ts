@@ -89,8 +89,7 @@ test('the Blueprint shows the road as a picture; the large view shows the decisi
   await planWithFlow(page);
   const flow = page.locator('#plan-flow');
   await expect(flow.locator('.plan-flow__heading')).toHaveText('How it works');
-  // The picture: no step a Tab stop (its size: the test after this one).
-  const view = flow.locator('.plan-flow__view');
+  // The picture: no step a Tab stop (its size: the chapter test below).
   await expect(flow.locator('.plan-flow__steps')).toBeHidden();
   const seeLarge = flow.getByRole('button', { name: 'Expand' });
   await seeLarge.click();
