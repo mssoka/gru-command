@@ -448,6 +448,7 @@ class PlanDeck implements PlanDeckHandle {
     // The deck's head, question and context stay above it once (the board is
     // mounted embedded, without its own duplicate head).
     if (content.kind === 'options' && content.board !== undefined && this.options.board !== undefined) {
+      card.classList.add('plan-deck__card--board');
       const boardActions: HTMLButtonElement[] = [];
       if (gone !== null) {
         const says = gone.kind === 'withdrawn'

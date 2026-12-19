@@ -155,7 +155,9 @@ The section is optional. Without it, nothing changes.
 
 - **Who gets the values.** The service itself, from its boot step on (right
   after its modules load), and every process it starts (agents, git, gh, glab, verification
-  commands). GC's usual child-process filtering still applies on top.
+  commands), except the provider keys and the Break Room GIF key below,
+  which only the service reads. GC's usual child-process filtering still
+  applies on top.
 - **Precedence.** The environment the service starts with wins. A name the
   service unit (or whoever starts the service) already sets keeps that
   value, even when the value is empty. `[env]` only supplies names that are
@@ -178,12 +180,14 @@ The section is optional. Without it, nothing changes.
   `credentials/<slot>.key` files. They never reach a process the service
   starts. `node dist/decisions/cli.js status` and `check` read them the
   same way.
-- **Break Room GIF key.** `GIPHY_API_KEY` in `[env]` supplies the GIPHY
-  beta key the browser uses for the crew rail's Break Room card
+- **Break Room GIF key.** `GIPHY_API_KEY` in `[env]` (or set by the
+  service unit, which wins as for any name) supplies the GIPHY beta key the
+  browser uses for the crew rail's Break Room card
   ([UI.md](./UI.md#views)). GIPHY requires the call to be client-side, so
-  the key is sent to paired browsers through the board snapshot; use a
-  dedicated beta key and keep the config private as with any `[env]`
-  value.
+  the key is sent to paired browsers through the board snapshot. The boot
+  step reads it and removes it from the environment, so it never reaches a
+  process the service starts (agents, hooks, test runs). Use a dedicated
+  beta key and keep the config private as with any `[env]` value.
 - **When it applies.** The service reads `[env]` once, at boot, right after
   it loads the config and before it starts any provider, client or child
   process. Every boot reads it: `gru start`, `gru restart`, `gru update`,

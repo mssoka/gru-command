@@ -606,6 +606,74 @@ describe('the mock planner (#693)', () => {
     expect(await state('shared-list', 'failed')).toEqual({ status: 409, error: 'Shared list is merged: it stays merged' });
   });
 
+  it('wakes on the owner\'s answers as GC does: a conflict change at once beside a waiting card, the window ended by parking the last card or by her turn, and no follow-up while it is armed', async () => {
+    type Turn = { readonly state: string; readonly answersWakeAt?: string };
+    const conversation = async (planId: string): Promise<Conversation & { readonly turn: Turn }> => call('GET', `/api/plans/${planId}/messages`);
+    const revision = async (planId: string): Promise<number | undefined> => (await call<{ blueprint: { revision: number } | null }>('GET', `/api/plans/${planId}`)).blueprint?.revision;
+    const settle = async (planId: string): Promise<void> => {
+      await expect.poll(async () => (await conversation(planId)).turn.state, { timeout: 5_000 }).toBe('idle');
+    };
+    // A conflict answered with a change starts her turn at once, though
+    // another conflict card still waits (a minion is held on it).
+    const conflicted = await agreedPlan();
+    await call('POST', `/__plan-conflict?plan=${conflicted}&key=conflict-r3&part=requirement-R3&label=R3&heistKey=quick-add&heistTitle=Quick%20add`);
+    await call('POST', `/__plan-conflict?plan=${conflicted}&key=conflict-r4&part=requirement-R4&label=R4&heistKey=offline-ticks&heistTitle=Offline%20ticks`);
+    await call('POST', `/api/plans/${conflicted}/questions/conflict-r4/answer`, { answer: { kind: 'change', text: 'Ticking off stays on the shared list.' }, cardRevision: 1 });
+    expect((await conversation(conflicted)).turn.answersWakeAt).toBeUndefined();
+    await expect.poll(async () => revision(conflicted), { timeout: 5_000 }).toBe(4);
+    await settle(conflicted);
+    // A deck: her first turn asks two cards. One answered while the other
+    // waits arms the quiet window; parking the last one ends it at once.
+    const deck = await startPlan();
+    await call('POST', `/api/plans/${deck}/messages`, { text: 'A household app.' });
+    await expect.poll(async () => revision(deck), { timeout: 5_000 }).toBe(1);
+    await settle(deck);
+    await call('POST', `/api/plans/${deck}/questions/data-storage/answer`, { answer: { kind: 'your-call' }, cardRevision: 1 });
+    expect((await conversation(deck)).turn.answersWakeAt).toBeDefined();
+    await call('POST', `/api/plans/${deck}/questions/sign-in/park`, {});
+    expect((await conversation(deck)).turn.answersWakeAt).toBeUndefined();
+    await expect.poll(async () => revision(deck), { timeout: 5_000 }).toBe(2);
+    await settle(deck);
+    expect((await conversation(deck)).owedAnswers).toBe(0);
+    // An answer given while her turn runs, with a card still waiting, arms
+    // the window and starts no turn by itself; a message's turn reads the
+    // answer and ends the window as it begins.
+    const running = await startPlan();
+    await call('POST', `/api/plans/${running}/messages`, { text: 'A household app.' });
+    await expect.poll(async () => revision(running), { timeout: 5_000 }).toBe(1);
+    await settle(running);
+    const afterRead = pausePlanTurn('write');
+    await call('POST', `/api/plans/${running}/messages`, { text: 'Go on.' });
+    await afterRead.reached;
+    await call('POST', `/api/plans/${running}/questions/data-storage/answer`, { answer: { kind: 'your-call' }, cardRevision: 1 });
+    afterRead.release();
+    await settle(running);
+    const after = await conversation(running);
+    expect(after.messages.filter((message) => message.author === 'planner')).toHaveLength(2);
+    expect(after.turn.answersWakeAt).toBeDefined();
+    expect(after.owedAnswers).toBe(1);
+    await call('POST', `/api/plans/${running}/messages`, { text: 'One more thing.' });
+    await expect.poll(async () => (await conversation(running)).turn.state, { timeout: 5_000 }).toBe('thinking');
+    expect((await conversation(running)).turn.answersWakeAt).toBeUndefined();
+    await settle(running);
+    expect((await conversation(running)).owedAnswers).toBe(0);
+  });
+
+  it('records a board choice its approval makes without waking her or owing her a turn, as GC does (owner ruling 2026-12-19)', async () => {
+    const planId = await agreedPlan();
+    await call('POST', `/__plan-board?plan=${planId}&key=board-layout&releases=shared-list`);
+    const owedBefore = (await call<Conversation>('GET', `/api/plans/${planId}/messages`)).owedAnswers;
+    const build = await call<{ build: { revision: number; sha256: string } }>('GET', `/api/plans/${planId}/build`);
+    await call('POST', `/api/plans/${planId}/build/approve`, {
+      surface: 'plan-room', revision: build.build.revision, sha256: build.build.sha256, selected: ['shared-list'], blueprintFile: true,
+      decision: { key: 'board-layout', optionId: 'grid', note: null, cardRevision: 1 },
+    });
+    const after = await call<Conversation & { readonly turn: { readonly state: string; readonly answersWakeAt?: string } }>('GET', `/api/plans/${planId}/messages`);
+    expect(after.owedAnswers).toBe(owedBefore);
+    expect(after.turn.state).toBe('idle');
+    expect(after.turn.answersWakeAt).toBeUndefined();
+  });
+
   it('answers a message sent while she replies in a turn of its own, as the real planner does', async () => {
     const planId = await startPlan();
     await call('POST', '/__plan-turn-hold');

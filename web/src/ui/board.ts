@@ -720,16 +720,19 @@ export class BoardView {
   }
 
   /** While Margo's turn runs, read the plan and build view again until it
-   * ends (never a timer while idle). */
+   * ends (never a timer while idle): after 2 s, then 3 s and 4 s, then every
+   * 5 s, for about five minutes (#745 review). Her reply also changes the
+   * row's summary on the next snapshot push, which reads the board at once;
+   * this is the fallback, not the main signal. */
   private scheduleBoardTurn(row: OwnerPlanRow, state: BoardRowState): void {
     this.clearBoardTimer(state);
-    if (!state.open || state.turn === 'idle' || state.attempts >= 120) return;
+    if (!state.open || state.turn === 'idle' || state.attempts >= 60) return;
     state.timer = setTimeout(() => {
       state.timer = null;
       if (!state.open || this.boardStates.get(`${state.surface}:${row.actionId}`) !== state) return;
       state.attempts += 1;
       void this.loadBoard(row, state);
-    }, 500);
+    }, Math.min(5_000, 2_000 + state.attempts * 1_000));
   }
 
   /** Read one board's plan view and build view on demand. Always refetches

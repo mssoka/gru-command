@@ -124,7 +124,7 @@ import { AgentBrowserDriver } from './media/web-adapter.js';
 import { uploadsDirNeedsHardening } from './attachments/resolver.js';
 import { JournalStore } from './lessons/journal.js';
 import { BibleStore } from './lessons/bible.js';
-import { dailyLesson, utcDay, type DailyLessonView } from './lessons/daily.js';
+import { DailyLessonCache } from './lessons/daily.js';
 import { createBibleReferences } from './lessons/references.js';
 import {
   DreamEngine,
@@ -633,28 +633,18 @@ async function main(): Promise<number> {
   });
   // Break Room: one Book of Lessons entry per UTC day, cached in memory so
   // frequent board snapshots never re-read chapters. The GIPHY beta key
-  // reaches the browser through [env] (GIPHY requires client-side calls).
-  const breakRoomGiphyKey = (process.env['GIPHY_API_KEY'] ?? '').trim() || null;
-  let breakRoomDay: string | null = null;
-  let breakRoomLesson: DailyLessonView | null = null;
-  let breakRoomReadFailedDay: string | null = null;
+  // reaches the browser through the snapshot (GIPHY requires client-side
+  // calls); the boot step keeps it out of every child's environment.
+  const breakRoomGiphyKey = boot.giphyApiKey;
+  const dailyLessons = new DailyLessonCache({
+    readChapters: () => bible.readChapters(),
+    stamp: () => statSync(bible.chaptersDir).mtimeMs,
+    onReadFailed: (error) => logger.log('warn', 'Break Room lesson could not be read — retrying at most once a minute', { error: String(error) }),
+  });
   const breakRoomView = (): BreakRoomView | null => {
     if (!config.lessons.enabled) return null;
-    const now = Date.now();
-    const day = utcDay(now);
-    if (breakRoomDay !== day) {
-      try {
-        breakRoomLesson = dailyLesson(bible.readChapters(), now);
-      } catch (error) {
-        if (breakRoomReadFailedDay !== day) {
-          breakRoomReadFailedDay = day;
-          logger.log('warn', 'Break Room lesson could not be read — showing the lesson only when available', { error: String(error) });
-        }
-        breakRoomLesson = null;
-      }
-      breakRoomDay = day;
-    }
-    return { date: day, lesson: breakRoomLesson, giphyApiKey: breakRoomGiphyKey };
+    const { date, lesson } = dailyLessons.view();
+    return { date, lesson, giphyApiKey: breakRoomGiphyKey };
   };
   const lessonsCapture = createSessionLessonsCapture({
     journal,

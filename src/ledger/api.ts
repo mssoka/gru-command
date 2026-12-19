@@ -293,6 +293,8 @@ import {
   selectNewestDeliveredOwnerMessageAt,
   selectPendingPlanAnswerWakeClaims,
   selectPlansWithPendingPlanAnswerWakes,
+  selectPlanAnswerWakeIdentities,
+  selectPlansWithRunningPlannerRead,
   PLAN_ANSWER_WAKE_CLAIMED_EVENT,
   type PlanAnswerWakeClaim,
   selectHelperEvents,
@@ -455,6 +457,7 @@ import {
   PLAN_PICTURE_SHOW,
   PLAN_PICTURE_SHOWN,
   PLAN_PICTURES_MAX,
+  pictureRef,
   OWNER_MEDIA_BYTES_MAX,
   OWNER_MEDIA_PER_PLAN_MAX,
   PICTURE_MEDIA_TYPES,
@@ -15041,10 +15044,15 @@ export class LedgerApi {
     return {
       plan,
       blueprint,
-      questions: selectQuestions(this.db, id).map((question) => ({
-        ...question,
-        changedSinceBlueprint: knew !== null && question.status === 'answered' && !conflictLeftAsIs(question.card, question.answer) && !sameKnownAnswer(knew.answers[question.key], question),
-      })),
+      questions: selectQuestions(this.db, id).map((question) => {
+        const by = isBoardCard(question.card) ? this.planBoardPublisherOf(id, question.key) : null;
+        const job = by?.kind === 'heist' ? this.getJob(by.jobId) : null;
+        return {
+          ...question,
+          changedSinceBlueprint: knew !== null && question.status === 'answered' && !conflictLeftAsIs(question.card, question.answer) && !sameKnownAnswer(knew.answers[question.key], question),
+          ...(by?.kind === 'heist' ? { publishedBy: { heist: by.heist, jobId: by.jobId, running: job !== null && !isJobTerminal(job.status) } } : {}),
+        };
+      }),
       ...(waitingConflicts.length === 0 ? {} : { waitingConflicts }),
       marks: selectMarks(this.db, id),
       notes: notes.notes,
@@ -15076,6 +15084,12 @@ export class LedgerApi {
       const view = this.getPlanView(id);
       const { read, dealt } = selectPlannerReads(this.db, id);
       updatePlannerRead(this.db, id, { ...this.plannerReadOf(view), turn: (read?.turn ?? 0) + 1, running: true });
+      // The turn reads every answer recorded so far, so the owner-answer
+      // wake claims pending for them are spent here, with the read: a stop
+      // before a turn began keeps them for the boot, and a turn that began
+      // never wakes on them again (one a stop cuts off is seeded on boot
+      // from its read, which still says it runs).
+      this.spendPlanAnswerWakes(id);
       return { view, dealt: dealt ?? this.phaseOneDealt(id, view) };
     });
   }
@@ -15104,12 +15118,39 @@ export class LedgerApi {
   plannerUnreadOwnerAnswers(id: string): readonly PlanQuestion[] {
     const plan = this.requirePlan(id);
     if (plan.status !== 'planning') return [];
+    return this.unreadOwnerAnswersOf(id, this.getPlanView(id));
+  }
+
+  /** What a planner turn or the owner's retry still owes her: the owner's
+   * card answers she has not read (`plannerUnreadOwnerAnswers`), and each
+   * conflict card answered with a change whose answer the newest Blueprint
+   * is not drawn from, even when a turn read it: the version that turn was
+   * asked for was not written, and a minion is held on it. Each card once. */
+  plannerOwedAnswers(id: string): readonly PlanQuestion[] {
+    const plan = this.requirePlan(id);
+    if (plan.status !== 'planning') return [];
     const view = this.getPlanView(id);
+    const unread = this.unreadOwnerAnswersOf(id, view);
+    const listed = new Set(unread.map((question) => question.key));
+    const undrawn = view.questions.filter((question) => !listed.has(question.key) && question.card.kind === 'conflict'
+      && question.status === 'answered' && question.answer !== null && !conflictLeftAsIs(question.card, question.answer)
+      && question.changedSinceBlueprint);
+    return [...unread, ...undrawn];
+  }
+
+  private unreadOwnerAnswersOf(id: string, view: PlanView): readonly PlanQuestion[] {
     const { dealt } = selectPlannerReads(this.db, id);
-    return view.questions.filter((question) =>
+    const unread = view.questions.filter((question) =>
       question.status === 'answered' && question.answeredBy === 'owner' && question.answer !== null
       && !sameKnownAnswer(dealt?.answers[question.key], question)
       && !(question.card.kind === 'conflict' && conflictLeftAsIs(question.card, question.answer)));
+    // A board choice its approval recorded carries no wake claim and owes
+    // her no turn (owner ruling 2026-12-19): her next turn is told it all
+    // the same (`changedSinceRead`). A board answered on its own claims a
+    // wake and stays owed.
+    if (!unread.some((question) => isBoardCard(question.card))) return unread;
+    const claimed = selectPlanAnswerWakeIdentities(this.db, id);
+    return unread.filter((question) => !isBoardCard(question.card) || (question.answeredAt !== null && claimed.has(`${question.key}\u0000${question.answeredAt}`)));
   }
 
   /** Owner-answer wake claims of this plan that no wake has claimed yet. */
@@ -15120,25 +15161,60 @@ export class LedgerApi {
 
   /** Consume every pending owner-answer wake claim of this plan, recording
    * one `plan.answer-wake.claimed` event per identity; returns what it
-   * claimed. An archived plan claims nothing and wakes on nothing. */
+   * claimed. An archived plan claims nothing and wakes on nothing. A turn
+   * beginning spends them too (`beginPlannerTurn`); this is for claims
+   * whose answers a turn already read. */
   claimPlanAnswerWakes(id: string): readonly PlanAnswerWakeClaim[] {
-    return this.transaction(() => {
-      const plan = this.requirePlan(id);
-      if (plan.status !== 'planning') return [];
-      const claims = selectPendingPlanAnswerWakeClaims(this.db, id);
-      for (const claim of claims) this.appendEvent({ kind: PLAN_ANSWER_WAKE_CLAIMED_EVENT, payload: claim });
-      return claims;
+    return this.transaction(() => this.spendPlanAnswerWakes(id));
+  }
+
+  private spendPlanAnswerWakes(id: string): readonly PlanAnswerWakeClaim[] {
+    const plan = this.requirePlan(id);
+    if (plan.status !== 'planning') return [];
+    const claims = selectPendingPlanAnswerWakeClaims(this.db, id);
+    for (const claim of claims) this.appendEvent({ kind: PLAN_ANSWER_WAKE_CLAIMED_EVENT, payload: claim });
+    return claims;
+  }
+
+  /** Whether this plan's last planner turn was cut off by GC's stop (its
+   * read still says it runs) while owner answers whose wake claims it spent
+   * as it began are unread: the turn those answers woke never finished, so
+   * a boot starts it again. A turn cut off owing only messages, or answers from
+   * before wake claims existed, waits for the owner as before. */
+  plannerTurnCutWithAnswers(id: string): boolean {
+    const plan = this.requirePlan(id);
+    if (plan.status !== 'planning') return false;
+    if (selectPlannerReads(this.db, id).read?.running !== true) return false;
+    const unread = this.plannerUnreadOwnerAnswers(id);
+    if (unread.length === 0) return false;
+    // Only claims the cut turn spent as it began: a claim still pending was
+    // answered after it began, and wakes as an answer does.
+    const claimed = selectPlanAnswerWakeIdentities(this.db, id);
+    const pending = new Set(selectPendingPlanAnswerWakeClaims(this.db, id).map((claim) => `${claim.key}\u0000${claim.answeredAt}`));
+    return unread.some((question) => {
+      if (question.answeredAt === null) return false;
+      const identity = `${question.key}\u0000${question.answeredAt}`;
+      return claimed.has(identity) && !pending.has(identity);
     });
+  }
+
+  /** Planning plans whose newest planner turn still says it runs. Outside
+   * a turn of hers these are turns GC's stop cut off; the boot restarts or
+   * ends each, so that a running read means a turn is on. */
+  plansWithRunningPlannerRead(): readonly string[] {
+    return selectPlansWithRunningPlannerRead(this.db);
   }
 
   /** Plans whose turns a boot or restart should seed, each once: pending
    * conflict answers (including ones written before wake claims existed,
-   * so an upgrade does not lose them) and unclaimed owner-answer wake
-   * claims. Archived plans are in neither list. */
+   * so an upgrade does not lose them), unclaimed owner-answer wake claims,
+   * and a turn GC's stop cut off while it owed claimed answers
+   * (`plannerTurnCutWithAnswers`). Archived plans are in none. */
   plansWithPendingPlannerTurns(): readonly string[] {
     const conflicts = this.plansWithPendingConflictTurns();
     const answers = selectPlansWithPendingPlanAnswerWakes(this.db).filter((id) => this.plannerUnreadOwnerAnswers(id).length > 0);
-    return [...new Set([...conflicts, ...answers])];
+    const cut = selectPlansWithRunningPlannerRead(this.db).filter((id) => this.plannerTurnCutWithAnswers(id));
+    return [...new Set([...conflicts, ...answers, ...cut])];
   }
 
   /**
@@ -15163,6 +15239,9 @@ export class LedgerApi {
       updatePlanStatus(this.db, id, 'archived', now);
       this.appendEvent({ kind: 'plan.archived', payload: { planId: id } });
       this.releasePlanConflictHoldsOnArchive(id);
+      for (const question of selectQuestions(this.db, id)) {
+        if (isBoardCard(question.card)) this.syncPlanBoardHolds(id, question.key, true);
+      }
       return this.requirePlan(id);
     });
   }
@@ -16423,6 +16502,7 @@ export class LedgerApi {
           `this would leave ${open} unanswered questions; a deck holds at most ${MAX_OPEN_PLAN_QUESTIONS}. ` +
             'Ask only what is costly to undo or depends on taste or money, decide the rest yourself and mark it in the Blueprint as assumed');
       }
+      for (const input of changedCards) this.syncPlanBoardHolds(id, input.key);
       if (changed) touchPlan(this.db, id, now);
       return inputs.map((input) => selectQuestion(this.db, id, input.key) as PlanQuestion);
     });
@@ -16467,8 +16547,12 @@ export class LedgerApi {
    * the note's words must all appear, whole and in order, in one message the
    * owner wrote in this plan (case, punctuation and quote marks aside), and
    * it never replaces an answer the owner gave on the card.
+   * `options.wake: false` records the owner's answer without a wake claim:
+   * the board approval passes it, since the approval itself records the
+   * choice under an agreed Blueprint and starts no Margo turn (owner ruling
+   * 2026-12-19). Every other owner answer claims a wake as before.
    */
-  answerPlanQuestion(id: string, key: string, value: unknown, by: PlanAnswerer = 'owner', now = nowIso()): PlanQuestion {
+  answerPlanQuestion(id: string, key: string, value: unknown, by: PlanAnswerer = 'owner', now = nowIso(), options: { readonly wake?: boolean } = {}): PlanQuestion {
     return this.transaction(() => {
       this.requireOpenPlan(id);
       const question = this.requirePlanQuestion(id, key);
@@ -16514,7 +16598,7 @@ export class LedgerApi {
         payload: {
           planId: id, key, cardRevision: input.cardRevision, answer: input.answer, note: input.note, by,
           says: answerWords, changed: question.status === 'answered',
-          ...(by === 'owner' && !quietConflict ? { wakeClaim: { planId: id, key, answeredAt: now } } : {}),
+          ...(by === 'owner' && !quietConflict && options.wake !== false ? { wakeClaim: { planId: id, key, answeredAt: now } } : {}),
         },
       });
       // An answered conflict leaves a place in the deck for one that waits,
@@ -16574,6 +16658,7 @@ export class LedgerApi {
       updateQuestionWithdrawn(this.db, id, key);
       touchPlan(this.db, id, now);
       this.appendEvent({ kind: 'plan.question.withdrawn', payload: { planId: id, key } });
+      if (isBoardCard(question.card)) this.syncPlanBoardHolds(id, key);
       return this.requirePlanQuestion(id, key);
     });
   }
@@ -17009,10 +17094,11 @@ export class LedgerApi {
         throw new PlanError('not_your_turn', 'pictures are added only during a turn of this plan: draw them once the owner\'s message has started one');
       }
       const stored = this.planPictures(id);
-      if (stored.length >= PLAN_PICTURES_MAX) {
-        throw new PlanError('pictures_full', `this plan holds ${stored.length} pictures, every version counted, as many as a plan holds: show the ones you have`);
+      const budget = this.budgetedPlanPictures(id, stored);
+      if (budget.length >= PLAN_PICTURES_MAX) {
+        throw new PlanError('pictures_full', `this plan holds ${budget.length} pictures, every version counted but a closed board's spent ones, as many as a plan holds: show the ones you have`);
       }
-      const total = stored.reduce((sum, picture) => sum + picture.bytes, 0);
+      const total = budget.reduce((sum, picture) => sum + picture.bytes, 0);
       if (total + input.bytes > PLAN_PICTURE_BYTES_MAX) {
         throw new PlanError('pictures_full', `this plan's pictures hold ${total} bytes, and this one would take them past ${PLAN_PICTURE_BYTES_MAX}: show the ones you have, or a smaller file`);
       }
@@ -17078,10 +17164,11 @@ export class LedgerApi {
       if (ownBytes + input.bytes > JOB_PICTURE_BYTES_MAX) {
         throw new PlanError('pictures_full', `job "${job.id}"'s pictures hold ${ownBytes} bytes, and this one would take them past ${JOB_PICTURE_BYTES_MAX}: post smaller files`);
       }
-      if (stored.length >= PLAN_PICTURES_MAX) {
-        throw new PlanError('pictures_full', `this plan holds ${stored.length} pictures, every version counted, as many as a plan holds: show the ones you have`);
+      const budget = this.budgetedPlanPictures(id, stored);
+      if (budget.length >= PLAN_PICTURES_MAX) {
+        throw new PlanError('pictures_full', `this plan holds ${budget.length} pictures, every version counted but a closed board's spent ones, as many as a plan holds: show the ones you have`);
       }
-      const total = stored.reduce((sum, picture) => sum + picture.bytes, 0);
+      const total = budget.reduce((sum, picture) => sum + picture.bytes, 0);
       if (total + input.bytes > PLAN_PICTURE_BYTES_MAX) {
         throw new PlanError('pictures_full', `this plan's pictures hold ${total} bytes, and this one would take them past ${PLAN_PICTURE_BYTES_MAX}: show the ones you have, or a smaller file`);
       }
@@ -17099,6 +17186,60 @@ export class LedgerApi {
       touchPlan(this.db, id, now);
       return { planId: id, picture: pictureView(picture), again: false };
     });
+  }
+
+  /**
+   * Holds the not-started pipeline entries of the heists an open decision
+   * board releases, so none starts before the owner's choice (#745 review).
+   * The hold names the board and follows a reworded board's releases; a
+   * withdrawn board, or a card that is no longer a board, lets its heists go
+   * as they are. A board answered on its own keeps its holds: those entries
+   * lack the choice, and the approval that hands them over again replaces
+   * them. Archiving the plan ends its boards' holds (`archived`), as it ends
+   * its conflict holds. Only this board's own holds are placed, reworded or
+   * cleared: an entry someone else holds is left as it is.
+   */
+  private syncPlanBoardHolds(planId: string, key: string, archived = false): void {
+    const question = selectQuestion(this.db, planId, key);
+    if (question?.status === 'answered' && !archived) return;
+    const live = !archived && question !== null && question.status === 'open' && isBoardCard(question.card);
+    const reason = live ? `the board “${question.card.question}” decides it: approve your choice to start it`.slice(0, 500) : null;
+    const notStarted = (entry: PipelineEntryRecord | null): entry is PipelineEntryRecord => entry !== null && (entry.state === 'waiting' || entry.state === 'ready');
+    const ownHold = (entry: PipelineEntryRecord): boolean => {
+      if (entry.holdReason === null) return false;
+      const payload = this.latestEventByPayloadField('pipeline.held', 'entry_id', entry.id)?.payload as { reason?: unknown; board?: { planId?: unknown; key?: unknown } } | undefined;
+      return payload?.reason === entry.holdReason && payload.board?.planId === planId && payload.board.key === key;
+    };
+    const held = new Set<string>();
+    if (live) {
+      const newest = new Map<string, string>();
+      for (const handOver of this.planBuildState(planId)?.handOvers ?? []) {
+        if (handOver.takeOut !== true) newest.set(handOver.key, handOver.entryId);
+      }
+      for (const released of boardReleasesOf(question.card)) {
+        const entryId = newest.get(released);
+        if (entryId !== undefined) held.add(entryId);
+      }
+    }
+    const ours = (this.db.prepare(
+      "SELECT DISTINCT json_extract(payload, '$.entry_id') AS id FROM events WHERE kind = 'pipeline.held' AND json_extract(payload, '$.board.planId') = ? AND json_extract(payload, '$.board.key') = ?",
+    ).all(planId, key) as Row[]).map((row) => str(row.id));
+    const ts = nowIso();
+    for (const id of ours) {
+      const entry = this.getPipelineEntry(id);
+      if (held.has(id) || !notStarted(entry) || !ownHold(entry)) continue;
+      this.db.prepare('UPDATE pipeline_entries SET hold_reason = NULL, updated_at = ? WHERE id = ?').run(ts, id);
+      if (this.hasPipelineSupersessionSchema()) this.db.prepare('UPDATE pipeline_entries SET hold_witness = NULL WHERE id = ?').run(id);
+      this.appendEvent({ kind: 'pipeline.hold-cleared', payload: { entry_id: id, reason: archived ? 'the plan was archived' : question?.status === 'withdrawn' ? 'the board was withdrawn' : 'the board no longer releases it', by: 'owner', board: { planId, key } } });
+    }
+    if (reason === null) return;
+    for (const id of held) {
+      const entry = this.getPipelineEntry(id);
+      if (!notStarted(entry) || entry.holdReason === reason || (entry.holdReason !== null && !ownHold(entry))) continue;
+      this.db.prepare("UPDATE pipeline_entries SET hold_reason = ?, state = 'waiting', updated_at = ? WHERE id = ?").run(reason, ts, id);
+      if (this.hasPipelineSupersessionSchema()) this.db.prepare('UPDATE pipeline_entries SET hold_witness = ? WHERE id = ?').run(randomUUID(), id);
+      this.appendEvent({ kind: 'pipeline.held', payload: { entry_id: id, reason, by: 'owner', board: { planId, key } } });
+    }
   }
 
   /**
@@ -17234,6 +17375,7 @@ export class LedgerApi {
           card: boardCardSnapshot(question.card),
         },
       });
+      this.syncPlanBoardHolds(slice.planId, question.key);
       touchPlan(this.db, slice.planId, now);
       return { planId: slice.planId, key: question.key, question, again: false };
     });
@@ -17331,6 +17473,55 @@ export class LedgerApi {
   /** A plan's pictures, every version, folded from their events. */
   private planPictures(id: string): readonly StoredPlanPicture[] {
     return foldPlanPictures(selectPictureEvents(this.db, id));
+  }
+
+  /**
+   * The plan's picture versions that count against its budget
+   * (`PLAN_PICTURES_MAX`, `PLAN_PICTURE_BYTES_MAX`). A board's pictures are
+   * spent once nothing live names them (#745 review): a version a board
+   * showed that is now decided, withdrawn or reworded past it, or one a
+   * heist posted whose job has ended, stops counting unless the current
+   * Blueprint, a card that is not a board, or an open board's current
+   * wording names it. Spent versions stay stored and served (the board's
+   * history and its read-only view still show them); they only make room.
+   * A heist's own cap still counts every version it posted.
+   */
+  private budgetedPlanPictures(id: string, stored: readonly StoredPlanPicture[]): readonly StoredPlanPicture[] {
+    const live = new Set<string>();
+    const shown = new Set<string>();
+    const refsOf = (card: { readonly pictures?: readonly string[]; readonly options: readonly { readonly pictures?: readonly string[] }[] }): readonly string[] =>
+      [...(card.pictures ?? []), ...card.options.flatMap((option) => option.pictures ?? [])];
+    for (const refs of Object.values(this.currentPlanDocument(this.requirePlan(id))?.pictures ?? {})) for (const ref of refs ?? []) live.add(ref);
+    for (const question of selectQuestions(this.db, id)) {
+      const target = !isBoardCard(question.card) || question.status === 'open' ? live : shown;
+      for (const ref of refsOf(question.card)) target.add(ref);
+    }
+    const published = this.db.prepare(
+      "SELECT payload FROM events WHERE kind = ? AND json_extract(payload, '$.planId') = ?",
+    ).all(PLAN_BOARD_PUBLISHED, id) as Row[];
+    for (const row of published) {
+      const card = (JSON.parse(str(row.payload)) as { card?: { pictures?: unknown; options?: unknown } }).card;
+      const options = Array.isArray(card?.options) ? card.options as { pictures?: unknown }[] : [];
+      for (const ref of [card?.pictures, ...options.map((option) => option.pictures)].flatMap((refs) => (Array.isArray(refs) ? refs : []))) {
+        if (typeof ref === 'string') shown.add(ref);
+      }
+    }
+    const ended = new Map<string, boolean>();
+    const jobEnded = (jobId: string): boolean => {
+      let known = ended.get(jobId);
+      if (known === undefined) {
+        const job = this.getJob(jobId);
+        known = job === null || isJobTerminal(job.status);
+        ended.set(jobId, known);
+      }
+      return known;
+    };
+    return stored.filter((picture) => {
+      const ref = pictureRef(picture);
+      if (live.has(ref)) return true;
+      if (shown.has(ref)) return false;
+      return picture.by === undefined || !jobEnded(picture.by.jobId);
+    });
   }
 
   /** Each card's and option's pictures pinned to their versions now: a
@@ -17844,10 +18035,11 @@ export class LedgerApi {
       if (!film.running) throw new PlanError('film_ended', `film ${film.id} has ended already`);
       if (inputs.length === 0) throw new PlanError('plan_invalid', `film ${film.id} has no pictures to store`);
       const stored = this.planPictures(id);
-      if (stored.length + inputs.length > PLAN_PICTURES_MAX) {
-        throw new PlanError('pictures_full', `this plan holds ${stored.length} pictures, every version counted, as many as a plan holds: show the ones you have`);
+      const budget = this.budgetedPlanPictures(id, stored);
+      if (budget.length + inputs.length > PLAN_PICTURES_MAX) {
+        throw new PlanError('pictures_full', `this plan holds ${budget.length} pictures, every version counted but a closed board's spent ones, as many as a plan holds: show the ones you have`);
       }
-      const total = stored.reduce((sum, picture) => sum + picture.bytes, 0) + inputs.reduce((sum, item) => sum + item.input.bytes, 0);
+      const total = budget.reduce((sum, picture) => sum + picture.bytes, 0) + inputs.reduce((sum, item) => sum + item.input.bytes, 0);
       if (total > PLAN_PICTURE_BYTES_MAX) {
         throw new PlanError('pictures_full', `this plan's pictures would hold ${total} bytes, past ${PLAN_PICTURE_BYTES_MAX}: show fewer pictures, or a smaller clip`);
       }

@@ -2087,10 +2087,18 @@ export class PlanRoomView {
     const archived = this.view?.plan.status === 'archived';
     this.turnChip.dataset['state'] = archived && state === 'idle' ? 'archived' : state;
     this.turnChip.textContent = state === 'thinking' ? 'thinking' : state === 'queued' ? 'waiting her turn' : archived ? 'archived' : 'ready';
-    const writingConflict = this.view !== null && this.view.plan.status === 'planning'
+    const planning = this.view?.plan.status === 'planning';
+    const idle = state === 'idle' && !live.settling;
+    const armedWake = idle && planning && this.turn.answersWakeAt !== undefined;
+    // A conflict answer no version is drawn from yet: she writes the next
+    // version while her turn is on; idle without it, she is not writing it,
+    // so the page offers Ask her again instead.
+    const conflictUndrawn = this.view !== null && planning
       && this.view.questions.some((question) => question.card.kind === 'conflict' && question.status === 'answered' && question.answer !== null && question.changedSinceBlueprint);
-    const writingWords = writingConflict && this.view !== null
-      ? `Margo is writing version ${(this.view.blueprint?.revision ?? 0) + 1} from your answer.` : null;
+    const nextVersion = (this.view?.blueprint?.revision ?? 0) + 1;
+    const conflictStalled = conflictUndrawn && idle && !armedWake;
+    const writingConflict = conflictUndrawn && !conflictStalled;
+    const writingWords = writingConflict ? `Margo is writing version ${nextVersion} from your answer.` : null;
     const showLive = state !== 'idle' || live.settling || writingWords !== null;
     this.live.hidden = !showLive;
     this.live.classList.toggle('plan-msg--long', live.partial !== '' && isLongReply(live.partial));
@@ -2109,9 +2117,7 @@ export class PlanRoomView {
       }
       this.live.replaceChildren(...parts);
     }
-    const planning = this.view?.plan.status === 'planning';
-    const armedWake = state === 'idle' && !live.settling && planning && this.turn.answersWakeAt !== undefined;
-    const retry = state === 'idle' && !live.settling && !armedWake && planning && (this.owed > 0 || this.owedAnswers > 0);
+    const retry = idle && !armedWake && planning && (this.owed > 0 || this.owedAnswers > 0 || conflictStalled);
     this.retryRow.hidden = !retry && !armedWake;
     this.retryRow.classList.toggle('plan-talk__wake', armedWake);
     this.retryButton.hidden = armedWake;
@@ -2124,7 +2130,9 @@ export class PlanRoomView {
         ? `${PLANNER_NAME} has not answered your last ${messages} or drawn your ${answers} into the plan yet.`
         : this.owed > 0
           ? `${PLANNER_NAME} has not answered your last ${messages}.`
-          : `${PLANNER_NAME} has not drawn your last ${answers} into the plan yet.`;
+          : conflictStalled
+            ? `${PLANNER_NAME} has not written version ${nextVersion} from your answer yet.`
+            : `${PLANNER_NAME} has not drawn your last ${answers} into the plan yet.`;
     }
     if (this.stickToBottom) this.scrollToEnd();
     else if (showLive) this.showJump();

@@ -1062,8 +1062,9 @@ export function parseBoardServerFrame(raw: unknown): BoardServerFrame | null {
   if (frame.type === 'error' && typeof frame.message === 'string' && typeof frame.fatal === 'boolean') {
     return { type: 'error', message: frame.message, fatal: frame.fatal };
   }
-  if (frame.type === 'board' && isValidSnapshot(frame.snapshot)) {
-    return { type: 'board', snapshot: frame.snapshot as BoardSnapshot };
+  if (frame.type === 'board') {
+    const snapshot = withoutMalformedBreakRoom(frame.snapshot);
+    if (isValidSnapshot(snapshot)) return { type: 'board', snapshot };
   }
   return null;
 }
@@ -1936,6 +1937,15 @@ function isBreakRoomView(value: unknown): value is BreakRoomView {
   return true;
 }
 
+/** The crew rail's Break Room is decoration: a malformed block (a hand-edited
+ * lesson the validator refuses, say) is dropped, so the card hides, never
+ * the whole snapshot. Anything else passes through unchanged for
+ * `isValidSnapshot` to judge. */
+export function withoutMalformedBreakRoom(value: unknown): unknown {
+  if (!isRecord(value) || value.breakRoom === undefined || value.breakRoom === null || isBreakRoomView(value.breakRoom)) return value;
+  return { ...value, breakRoom: null };
+}
+
 /** The PLANS list: every plan valid and each named once. */
 function isPlanBoardList(value: unknown): value is readonly PlanBoardView[] {
   if (!Array.isArray(value) || !value.every(isPlanBoardView)) return false;
@@ -1992,6 +2002,7 @@ export function isValidSnapshot(value: unknown): value is BoardSnapshot {
   }
   // Crew-rail Break Room: optional on pre-upgrade servers, strictly typed
   // when present — a malformed key or lesson must never render as a card.
+  // Readers drop a malformed block first (`withoutMalformedBreakRoom`).
   if (value.breakRoom !== undefined && value.breakRoom !== null && !isBreakRoomView(value.breakRoom)) return false;
   // Issue #161: the tracker-wide child counters are optional (pre-upgrade
   // servers) but strictly typed when present.
