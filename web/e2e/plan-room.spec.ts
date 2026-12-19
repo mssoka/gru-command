@@ -70,6 +70,10 @@ test.beforeEach(async ({ page }) => {
 
 test('BUILD → PLAN: start a plan, her reply streams in, the Blueprint renders, and the address reopens the plan', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
+  // No request fails on the way: the console stays clean (review
+  // 2026-12-19: BUILD's display receipt had no route in the mock).
+  const failed: string[] = [];
+  page.on('response', (response) => { if (response.status() >= 400) failed.push(`${response.status()} ${response.request().method()} ${new URL(response.url()).pathname}`); });
   await pair(page);
   // BUILD is the room shown; PLAN is a plain link to its own address.
   const rooms = page.getByRole('navigation', { name: 'Rooms' });
@@ -132,6 +136,7 @@ test('BUILD → PLAN: start a plan, her reply streams in, the Blueprint renders,
   await rooms.getByRole('link', { name: 'BUILD' }).click();
   await expect(page).toHaveURL(/\/$/u);
   await expect(page.locator('#board-view')).toBeVisible();
+  expect(failed).toEqual([]);
 });
 
 test('the Start a plan card is centered while no plan exists, and keeps the panes\' left edge when opened above a shown plan', async ({ page }) => {

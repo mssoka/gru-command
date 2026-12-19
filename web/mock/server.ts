@@ -888,6 +888,22 @@ const httpServer = createServer((req: IncomingMessage, res: ServerResponse) => {
     res.end(JSON.stringify(sampleSnapshot()) + '\n');
     return;
   }
+  // BUILD's display receipt (the shown:true doctrine), as GC answers it:
+  // the notification, or 404 for one the board does not hold.
+  const shown = /^\/api\/notifications\/([^/]+)\/shown$/u.exec(url.pathname);
+  if (req.method === 'POST' && shown !== null) {
+    req.resume();
+    if (req.headers.authorization !== `Bearer ${TOKEN}`) {
+      res.writeHead(401, { 'content-type': 'application/json' });
+      res.end('{"error":"unauthorized"}\n');
+      return;
+    }
+    const id = decodeURIComponent(shown[1]!);
+    const row = (sampleSnapshot() as BoardSnapshot).notifications.find((notification) => notification.id === id);
+    res.writeHead(row === undefined ? 404 : 200, { 'content-type': 'application/json' });
+    res.end(`${JSON.stringify(row === undefined ? { error: 'not_found', detail: `notification "${id}" not found` } : { ...row, shownAt: row.shownAt ?? new Date().toISOString() })}\n`);
+    return;
+  }
   if (req.method === 'GET' && url.pathname.startsWith('/api/media/')) {
     if (req.headers.authorization !== `Bearer ${TOKEN}`) {
       res.writeHead(401, { 'content-type': 'application/json' });
