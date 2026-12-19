@@ -7128,6 +7128,8 @@ describe('FOR YOU decision board row (#745)', () => {
     const board = opened.querySelector<HTMLElement>('.plan-board')!;
     expect(board.querySelector('.plan-board__recommend')?.textContent).toContain('Margo recommends: A list');
     expect([...board.querySelectorAll<HTMLElement>('.plan-board__option')].map((node) => node.dataset['option'])).toEqual(['list', 'grid']);
+    // BUILD's inline board can open wide over the page.
+    expect(board.querySelector('.plan-board__wider')?.textContent).toBe('Wider');
     // Choosing and approving posts the decision through the plan client.
     board.querySelectorAll<HTMLButtonElement>('.plan-board__pick')[1]!.click();
     const note = board.querySelector<HTMLTextAreaElement>('.plan-board__note')!;

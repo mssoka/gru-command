@@ -141,6 +141,69 @@ describe('native decision board (#745)', () => {
     expect(q('.plan-board__pick .stub-picture').dataset['place']).toBe('board:board-layout:list');
   });
 
+  it('shows a radio mark on every option and reads Chosen on the picked one, Choose this on the rest', () => {
+    mount();
+    const states = (): (string | null)[] => radios().map((node) => node.querySelector('.plan-board__state')?.textContent ?? null);
+    for (const radio of radios()) {
+      const mark = radio.querySelector('.plan-board__mark');
+      expect(mark).not.toBeNull();
+      // The radio role says checked: the mark and its words are for the eye.
+      expect(mark!.closest('[aria-hidden="true"]')).not.toBeNull();
+      expect(radio.querySelector('.plan-board__state')!.closest('[aria-hidden="true"]')).not.toBeNull();
+    }
+    // The recommended option stays picked to begin with.
+    expect(states()).toEqual(['Chosen', 'Choose this', 'Choose this']);
+    radios()[2]!.click();
+    expect(states()).toEqual(['Choose this', 'Choose this', 'Chosen']);
+    expect(radios()[2]!.getAttribute('aria-checked')).toBe('true');
+  });
+
+  it('names each option\'s pictures in plain words: See larger, with how many', () => {
+    const four = ['look-grid@1', 'look-list@1', 'pantry-scan@1', 'look-tiles@1'];
+    const { tile } = mount({ question: question({ card: { ...CARD, options: CARD.options.map((option) => (option.id === 'grid' ? { ...option, pictures: four } : option)) } }) });
+    expect(tile).toHaveBeenCalledTimes(2);
+    const larger = (id: string): HTMLButtonElement => q<HTMLButtonElement>(`.plan-board__option[data-option="${id}"] > button:not(.plan-board__pick)`);
+    expect(larger('grid').textContent).toBe('See larger · 4 pictures');
+    expect(larger('grid').getAttribute('aria-label')).toBe('See larger: A grid, 4 pictures');
+    expect(larger('list').textContent).toBe('See larger · 1 picture');
+    expect(larger('list').getAttribute('aria-label')).toBe('See larger: A list, 1 picture');
+  });
+
+  it('on BUILD opens the same board in a wide view over the page; Escape or Close brings it back with focus on Wider', async () => {
+    mount();
+    expect(document.querySelector('.plan-board__wider')).toBeNull();
+    const { root, handle } = mount({ wider: true });
+    const wider = q<HTMLButtonElement>('.plan-board__wider');
+    expect(wider.textContent).toBe('Wider');
+    radios()[1]!.click();
+    wider.focus();
+    wider.click();
+    // The same board, its pick kept, moves into a dialog over the page.
+    const dialog = q('.gru-modal [role="dialog"]');
+    expect(dialog.classList.contains('plan-board-wide__card')).toBe(true);
+    expect(dialog.querySelector('.plan-board')).toBe(handle.root);
+    expect(handle.root.classList.contains('plan-board--wide')).toBe(true);
+    expect(root.querySelector('.plan-board')).toBeNull();
+    expect(radios()[1]!.getAttribute('aria-checked')).toBe('true');
+    expect(wider.hidden).toBe(true);
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    expect(document.querySelector('.gru-modal')).toBeNull();
+    expect(root.querySelector('.plan-board')).toBe(handle.root);
+    expect(handle.root.classList.contains('plan-board--wide')).toBe(false);
+    expect(wider.hidden).toBe(false);
+    expect(document.activeElement).toBe(wider);
+    // The Close button does the same.
+    wider.click();
+    q<HTMLButtonElement>('.gru-modal .gru-modal__close').click();
+    expect(document.querySelector('.gru-modal')).toBeNull();
+    expect(root.querySelector('.plan-board')).toBe(handle.root);
+    expect(document.activeElement).toBe(wider);
+    // A board that goes while wide takes its view with it.
+    wider.click();
+    handle.destroy();
+    expect(document.querySelector('.gru-modal')).toBeNull();
+  });
+
   it('is a radio group with a roving tab stop and arrow, Home, End, Space and Enter keys', () => {
     mount();
     const group = q('.plan-board__options');
@@ -257,12 +320,15 @@ describe('native decision board (#745)', () => {
   it('names the released heists and destination, and adjusts the label when nothing is released or already handed over', async () => {
     const standard = mount();
     expect(q('.plan-board__releases').textContent).toBe('Releases for the build: Shared list and Barcode scanning. Build in pantry.');
-    expect(approveBtn().textContent).toBe('Approve choice and build');
+    // The button names the pick, and says when approving also builds.
+    expect(approveBtn().textContent).toBe('Approve and build: A list');
+    radios()[1]!.click();
+    expect(approveBtn().textContent).toBe('Approve and build: A grid');
     standard.handle.destroy();
 
     const none = mount({ question: question({ card: { ...CARD, board: { releases: [] } } }) });
     expect(q('.plan-board__releases').textContent).toBe('This board records your choice; it releases no heists. Build in pantry.');
-    expect(approveBtn().textContent).toBe('Approve choice');
+    expect(approveBtn().textContent).toBe('Approve: A list');
     expect(approveBtn().getAttribute('aria-disabled')).toBeNull();
     approveBtn().click();
     await Promise.resolve();
@@ -280,7 +346,7 @@ describe('native decision board (#745)', () => {
       }),
     });
     expect(q('.plan-board__releases').textContent).toBe('Already handed over: Shared list and Barcode scanning. Build in pantry.');
-    expect(approveBtn().textContent).toBe('Approve choice');
+    expect(approveBtn().textContent).toBe('Approve: A list');
     handed.handle.destroy();
 
     mount({ build: build({ repo: null }) });
@@ -299,7 +365,7 @@ describe('native decision board (#745)', () => {
       }),
     });
     expect(q('.plan-board__releases').textContent).toBe('Releases for the build: Shared list and Barcode scanning. Shared list goes again, carrying your choice; Barcode scanning has started and keeps its work. Build in pantry.');
-    expect(approveBtn().textContent).toBe('Approve choice and build');
+    expect(approveBtn().textContent).toBe('Approve and build: A list');
   });
 
   it('updates in place from a fresh Blueprint and build view, revalidating releases and keeping the owner\'s note and choice', () => {

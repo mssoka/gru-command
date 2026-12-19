@@ -2262,9 +2262,19 @@ show as changed on the waves until an approval hands them over again.
 board and the inline board in FOR YOU share `web/src/ui/plan-board.ts`:
 
 - Desktop compares the 2 to 4 options side by side, each at least 220 px
-  wide (a narrower place wraps the rest onto the next row): the deck widens
-  its card to 1040 px for a board, so four options and their pictures fit
-  one row at 1440 px. They sit in a radio group with a
+  wide (a narrower place wraps the rest onto the next row). In the Plan
+  room the deck card for a board grows with the window: about 96vw, up to
+  1800 px, as many ~440 px columns as it has options, so lines stay
+  readable and the pictures grow with their column (four columns of about
+  420 px on a 2000 px window). BUILD's inline board keeps the band's width
+  and has **Wider**, which opens the same board (its pick, note and focus
+  kept) wide over the page; Escape or Close returns it to the row, focus
+  back on Wider. A phone has no Wider. The options' rows line up (title in
+  bold, description and tradeoffs in regular weight, picture, **See larger
+  · 2 pictures**), so every picture in a row of options sits on one line;
+  a row an option lacks stays empty and no row has a fixed height. Each
+  option shows a radio mark and reads **Chosen** when picked (**Choose
+  this** otherwise); the recommended option starts picked. They sit in a radio group with a
   roving tab stop that follows the shown option, arrow/Home/End/Space/Enter
   keys and a visible focus; the recommendation callout and the recommended
   option come first. A phone stacks the options and adds previous/next flip
@@ -2277,8 +2287,9 @@ board and the inline board in FOR YOU share `web/src/ui/plan-board.ts`:
 - Below the options the board names what the approval will release
   (`Releases for the build: Shared list and Barcode scanning. Build in
   pantry-pal.`), or says it records the choice only when `releases` is empty
-  or already handed over and started (the Approve button then reads
-  **Approve choice**). A released heist handed over before the choice that
+  or already handed over and started. The Approve button names the pick:
+  **Approve and build: A grid** when it hands heists over, **Approve: A
+  grid** when it records the choice only. A released heist handed over before the choice that
   has not started goes again carrying it, and the board says so (`Shared
   list goes again, carrying your choice`).
   A plan with no repository cannot name one on the board: the board says to
@@ -2287,7 +2298,8 @@ board and the inline board in FOR YOU share `web/src/ui/plan-board.ts`:
   option, note and history); the deck's **Open board** button on a decided
   row and on an archived plan's row reaches it. The shared component uses
   one mount id, so two boards with the same card key never share element ids.
-- Each option's pictures open the existing full-size viewer (`Larger`);
+- Each option's pictures open the existing full-size viewer (**See larger
+  · 1 picture**, or `· 4 pictures`);
   board pictures use place `board:<card key>:<option id>`, so reactions and
   pinned notes work there (card/option places keep their existing no-reaction
   rule). The pictures are fetched on demand from the authenticated Pictures
@@ -2309,7 +2321,7 @@ board and the inline board in FOR YOU share `web/src/ui/plan-board.ts`:
   she rewords the board with her own drawings or tells the owner the heist
   made those options.
   A note typed on the board is local until approval.
-- **Approve choice and build** posts `POST /api/plans/:id/build/approve` with
+- **Approve and build: <the pick>** posts `POST /api/plans/:id/build/approve` with
   the usual `{surface, revision, sha256, selected, blueprintFile, ...}` plus
   `decision: {key, optionId, note?, cardRevision}`. `selected` carries every
   released heist that has a tick (and only the board's released ticks). The

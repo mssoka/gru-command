@@ -1,4 +1,5 @@
-import { expect, test, type APIRequestContext, type Page } from '@playwright/test';
+import { expect, test, type APIRequestContext, type Locator, type Page } from '@playwright/test';
+import { settleTransitions as settle } from './settle-transitions.js';
 
 /**
  * Native decision boards (#745) against the mock's plan routes: a designer's
@@ -158,36 +159,130 @@ test('desktop Plan room: recommendation first side by side, Ask for another take
   await expect(page.locator('#plan-deck-layer .plan-deck__card[data-key="board-layout"] .plan-deck__gone')).toContainText('A grid');
 });
 
-test('desktop deck widens for a board: four options side by side, each at least 220 px wide with a picture near 200 px, light and dark (#745 review)', async ({ page, request }) => {
-  await page.setViewportSize({ width: 1440, height: 900 });
-  await pair(page);
-  const planId = await agreedPlan(page, request);
-  await control(request, `/__plan-board?plan=${planId}&key=board-layout&releases=shared-list&options=4`);
-  await control(request, '/__plan-build-repo?name=pantry-pal');
-  for (const dark of [false, true]) {
-    if (dark) {
-      await page.goto(`/plan/${planId}`);
-      await page.locator('#theme-toggle').click();
-      await expect(page.locator('html')).toHaveClass(/dark/u);
+/** Four options compared: their boxes, picture tops and the words on them. */
+async function fourOptions(board: Locator): Promise<{ readonly columns: number[]; readonly optionTops: number[]; readonly pictureTops: number[]; readonly states: string[]; readonly larger: string[] }> {
+  await expect(board.locator('.plan-board__option')).toHaveCount(4);
+  // A board's pictures are fetched once on screen.
+  for (const stage of await board.locator('.plan-fig__stage').all()) await stage.scrollIntoViewIfNeeded();
+  await expect(board.locator('img.plan-fig__img')).toHaveCount(4);
+  // Each picture loaded, so the rows have their final heights.
+  await expect.poll(() => board.locator('img.plan-fig__img').evaluateAll((nodes) => nodes.every((node) => (node as HTMLImageElement).complete && (node as HTMLImageElement).naturalWidth > 0))).toBe(true);
+  return board.evaluate((root) => {
+    const options = [...root.querySelectorAll<HTMLElement>('.plan-board__option')];
+    const topIn = (start: HTMLElement): number => {
+      let top = 0;
+      for (let node: HTMLElement | null = start; node !== null && node !== root; node = node.offsetParent as HTMLElement | null) top += node.offsetTop;
+      return top;
+    };
+    return {
+      // Layout boxes, not screen boxes: the deck card tilts as it lands.
+      columns: options.map((option) => option.offsetWidth),
+      optionTops: options.map(topIn),
+      pictureTops: options.map((option) => topIn(option.querySelector<HTMLElement>('.plan-fig__stage')!)),
+      states: options.map((option) => option.querySelector('.plan-board__state')?.textContent ?? ''),
+      larger: options.map((option) => option.querySelector('.plan-board__larger')?.textContent ?? ''),
+    };
+  });
+}
+
+for (const size of [{ width: 1440, height: 900 }, { width: 2000, height: 1240 }]) {
+  test(`desktop deck grows with the window for a board at ${size.width}x${size.height}: four columns side by side, pictures on one line, the pick marked Chosen and named on the button, light and dark`, async ({ page, request }, testInfo) => {
+    await page.setViewportSize(size);
+    await pair(page);
+    const planId = await agreedPlan(page, request);
+    await control(request, `/__plan-board?plan=${planId}&key=board-layout&releases=shared-list&options=4`);
+    await control(request, '/__plan-build-repo?name=pantry-pal');
+    for (const dark of [false, true]) {
+      if (dark) {
+        await page.goto(`/plan/${planId}`);
+        await page.locator('#theme-toggle').click();
+        await expect(page.locator('html')).toHaveClass(/dark/u);
+      }
+      await page.goto(`/plan/${planId}?card=board-layout&board=1`);
+      if (dark) await expect(page.locator('html')).toHaveClass(/dark/u);
+      const board = page.locator('#plan-deck-layer .plan-board');
+      const seen = await fourOptions(board);
+      const where = `${size.width}x${size.height} ${dark ? 'dark' : 'light'} ${JSON.stringify(seen)}`;
+      // Readable columns, wider than the old 230px; at least 300px on a wide window.
+      for (const column of seen.columns) {
+        expect(column, where).toBeGreaterThanOrEqual(size.width >= 2000 ? 300 : 280);
+        expect(column, where).toBeLessThanOrEqual(445);
+      }
+      // Every picture on one line.
+      expect(Math.max(...seen.pictureTops) - Math.min(...seen.pictureTops), where).toBeLessThanOrEqual(1);
+      // How to choose is in sight, and the button names the pick.
+      expect(seen.states, where).toEqual(['Chosen', 'Choose this', 'Choose this', 'Choose this']);
+      expect(seen.larger, where).toEqual(Array(4).fill('See larger · 1 picture'));
+      await expect(board.locator('.plan-board__approve')).toHaveText('Approve and build: A list');
+      await board.locator('.plan-board__option[data-option="grid"] button.plan-board__pick').click();
+      await expect(board.locator('.plan-board__option[data-option="grid"] .plan-board__state')).toHaveText('Chosen');
+      await expect(board.locator('.plan-board__approve')).toHaveText('Approve and build: A grid');
+      // The deck has no Wider: it is wide already.
+      await expect(board.locator('.plan-board__wider')).toHaveCount(0);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+      await settle(page);
+      await page.screenshot({ path: testInfo.outputPath(`board-deck-${size.width}-${dark ? 'dark' : 'light'}.png`) });
     }
-    await page.goto(`/plan/${planId}?card=board-layout&board=1`);
-    if (dark) await expect(page.locator('html')).toHaveClass(/dark/u);
-    const board = page.locator('#plan-deck-layer .plan-board');
-    await expect(board.locator('.plan-board__option')).toHaveCount(4);
-    await expect(board.locator('img.plan-fig__img')).toHaveCount(4);
-    // Layout boxes, not screen boxes: the deck card tilts as it lands.
-    const options = await board.locator('.plan-board__option').evaluateAll((nodes) => nodes.map((node) => {
-      const option = node as HTMLElement;
-      return { top: option.offsetTop, width: option.offsetWidth, picture: option.querySelector('img')!.offsetWidth };
-    }));
-    expect(new Set(options.map((option) => option.top)).size, JSON.stringify(options)).toBe(1);
-    for (const option of options) {
-      expect(option.width, JSON.stringify(options)).toBeGreaterThanOrEqual(220);
-      expect(option.picture, JSON.stringify(options)).toBeGreaterThanOrEqual(180);
+  });
+
+  test(`FOR YOU: Wider opens the same board wide over BUILD at ${size.width}x${size.height}, and Escape or Close brings it back with focus on Wider, light and dark`, async ({ page, request }, testInfo) => {
+    await page.setViewportSize(size);
+    await pair(page);
+    const planId = await agreedPlan(page, request);
+    await control(request, `/__plan-board?plan=${planId}&key=board-layout&releases=shared-list&options=4`);
+    await control(request, '/__plan-build-repo?name=pantry-pal');
+    await page.goto('/');
+    await expect(page.locator('#board-view')).toBeVisible();
+    await control(request, '/__pulse');
+    const row = page.locator('#board-owner .board-owner__row--plan-board');
+    await row.getByRole('button', { name: 'Review the board' }).click();
+    const inline = row.locator('.plan-board');
+    await expect(inline).toBeVisible();
+    // The inline board keeps its width, wrapping four options into rows in
+    // the band; in each row of options the pictures sit on one line.
+    const before = await fourOptions(inline);
+    for (const top of new Set(before.optionTops)) {
+      const inRow = before.pictureTops.filter((_picture, index) => before.optionTops[index] === top);
+      expect(Math.max(...inRow) - Math.min(...inRow), JSON.stringify(before)).toBeLessThanOrEqual(1);
     }
-    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
-  }
-});
+    await inline.locator('.plan-board__option[data-option="grid"] button.plan-board__pick').click();
+    await inline.locator('.plan-board__note').fill('Grid for Sam.');
+    await inline.scrollIntoViewIfNeeded();
+    await settle(page);
+    await inline.screenshot({ path: testInfo.outputPath(`board-inline-${size.width}-light.png`) });
+    for (const dark of [false, true]) {
+      if (dark) {
+        await page.locator('#theme-toggle').click();
+        await expect(page.locator('html')).toHaveClass(/dark/u);
+      }
+      const wider = row.getByRole('button', { name: 'Wider' });
+      await wider.click();
+      const dialog = page.getByRole('dialog', { name: 'Choose an option on Pantry Pal' });
+      await expect(dialog).toBeVisible();
+      const wide = dialog.locator('.plan-board');
+      const seen = await fourOptions(wide);
+      const where = `${size.width}x${size.height} ${dark ? 'dark' : 'light'} ${JSON.stringify(seen)}`;
+      for (const column of seen.columns) {
+        expect(column, where).toBeGreaterThanOrEqual(size.width >= 2000 ? 300 : 280);
+        expect(column, where).toBeLessThanOrEqual(445);
+      }
+      expect(Math.max(...seen.pictureTops) - Math.min(...seen.pictureTops), where).toBeLessThanOrEqual(1);
+      // The same board: the pick and the note came with it.
+      expect(seen.states, where).toEqual(['Choose this', 'Chosen', 'Choose this', 'Choose this']);
+      await expect(wide.locator('.plan-board__note')).toHaveValue('Grid for Sam.');
+      await expect(wide.locator('.plan-board__approve')).toHaveText('Approve and build: A grid');
+      await expect(row.locator('.plan-board')).toHaveCount(0);
+      await settle(page);
+      await page.screenshot({ path: testInfo.outputPath(`board-wide-${size.width}-${dark ? 'dark' : 'light'}.png`) });
+      if (dark) await dialog.getByRole('button', { name: 'Close dialog' }).click();
+      else await page.keyboard.press('Escape');
+      await expect(dialog).toHaveCount(0);
+      await expect(row.locator('.plan-board')).toBeVisible();
+      await expect(wider).toBeFocused();
+      await expect(row.locator('.plan-board__note')).toHaveValue('Grid for Sam.');
+    }
+  });
+}
 
 test('FOR YOU: one board row from the metadata summary, lazy board on expand, approve from the inline board; dark and light differ', async ({ page, request }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
@@ -441,7 +536,7 @@ test.describe('on a phone', () => {
     await expect(options.nth(1).locator('button.plan-board__pick')).toHaveAttribute('aria-checked', 'true');
     await expect(flipStatus).toHaveText('Option 2 of 3: A grid · selected');
     // The full-size viewer is the existing modal, with board-place reactions and pins.
-    await options.nth(1).getByRole('button', { name: 'Larger: A grid' }).click();
+    await options.nth(1).getByRole('button', { name: 'See larger: A grid, 1 picture' }).click();
     const dialog = page.getByRole('dialog', { name: 'A grid' });
     await expect(dialog).toBeVisible();
     await expect(dialog.locator('img.plan-fig__img')).toHaveAttribute('alt', 'The pantry as tiles');

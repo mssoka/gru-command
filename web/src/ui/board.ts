@@ -804,6 +804,7 @@ export class BoardView {
       turn: state.turn,
       archived: view.plan.status === 'archived',
       focusPrefix: state.focusPrefix,
+      wider: true,
       ...(question.status === 'open' && state.draft !== null ? { draft: state.draft } : {}),
       onDraft: (draft) => { state.draft = { optionId: draft.optionId, note: draft.note }; },
       initialError: state.refusal,

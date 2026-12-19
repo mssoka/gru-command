@@ -76,13 +76,121 @@
   color: var(--on-colour, var(--ink));
   font-weight: 800;
 }
+/* The radio mark and "Chosen" / "Choose this": how to choose, in sight. */
+.plan-board__mark-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 8px;
+  width: 100%;
+}
+.plan-board__choice {
+  display: inline-flex;
+  align-items: center;
+  /* As tall as the Recommended chip, so every option's mark sits level,
+     whether the chip shares its line or wraps under it. */
+  min-height: 28px;
+  gap: 7px;
+  font-size: 14px;
+  font-weight: 800;
+  color: var(--muted);
+}
+.plan-board__mark {
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  box-sizing: border-box;
+  width: 20px;
+  height: 20px;
+  border: 2.5px solid var(--ink);
+  border-radius: 50%;
+  background: var(--card, var(--paper));
+}
+.plan-board__pick[aria-checked='true'] .plan-board__choice { color: var(--ink); }
+.plan-board__pick[aria-checked='true'] .plan-board__mark::after {
+  content: '';
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--ink);
+}
+/* Title bold, description and tradeoffs in regular weight: the eye finds
+   each option's name, then reads it. */
 .plan-board__label { font-weight: 800; font-size: 17px; }
-.plan-board__consequence { font-weight: 600; }
-.plan-board__tradeoffs { color: var(--muted); font-size: 14px; }
-.plan-board__tradeoffs b { color: var(--ink); }
+.plan-board__consequence { font-weight: 400; }
+.plan-board__tradeoffs { color: var(--muted); font-size: 14px; font-weight: 400; }
+.plan-board__tradeoffs b { color: var(--ink); font-weight: 800; }
 
 .plan-board__option .plan-fig { max-width: 100%; min-width: 0; }
 .plan-board__option .plan-fig__stage { max-width: 100%; }
+/* The pictures grow with their column (a wide board's ~440px columns). */
+.plan-board__option .plan-fig--tile .plan-fig__stage { max-height: min(50vh, 440px); }
+
+/* Desktop: the options' rows line up, so options compare row by row and
+   every picture sits on one line. Each option, and its button inside it,
+   take the board's six rows (mark, title, description, tradeoffs, picture,
+   "See larger"); a row an option lacks stays empty, and no row has a fixed
+   height, so no words are cut. */
+@media (min-width: 641px) {
+  .plan-board__option {
+    grid-row: span 6;
+    grid-template-rows: subgrid;
+    row-gap: 6px;
+    align-self: stretch;
+  }
+  .plan-board__pick {
+    grid-row: 1 / span 5;
+    grid-template-rows: subgrid;
+    row-gap: 8px;
+    align-self: stretch;
+    align-items: start;
+  }
+  .plan-board__pick > .plan-board__mark-row { grid-row: 1; }
+  .plan-board__pick > .plan-board__label { grid-row: 2; }
+  .plan-board__pick > .plan-board__consequence { grid-row: 3; }
+  .plan-board__pick > .plan-board__tradeoffs { grid-row: 4; }
+  .plan-board__pick > .plan-fig--tile { grid-row: 5; margin-top: 0; }
+  .plan-board__option > .plan-board__larger { grid-row: 6; justify-self: start; }
+}
+
+/* "Wider" (BUILD's inline board): the same board, wide over the page. */
+.plan-board__tools { display: flex; justify-content: flex-end; }
+.plan-board__tools:has(> [hidden]:only-child) { display: none; }
+.plan-board__wider {
+  min-height: 36px;
+  padding: 6px 14px;
+  border: 2px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--card, var(--paper));
+  color: var(--ink);
+  font: inherit;
+  font-weight: 800;
+  cursor: pointer;
+}
+.plan-board__wider:hover { border-color: var(--ink); }
+.plan-board__wider:focus-visible { outline: 3px solid var(--focus, var(--ink)); outline-offset: 2px; }
+
+/* A wide board: as many ~440px columns as it has options, up to about the
+   whole window, so lines stay readable and the pictures are large. The deck
+   card in the Plan room and BUILD's wide view share this width. */
+.plan-deck-layer__root:has(.plan-board__options[data-count='2']),
+.gru-modal__card.plan-board-wide__card:has(.plan-board__options[data-count='2']) { --plan-board-cols: 2; }
+.plan-deck-layer__root:has(.plan-board__options[data-count='3']),
+.gru-modal__card.plan-board-wide__card:has(.plan-board__options[data-count='3']) { --plan-board-cols: 3; }
+.plan-deck-layer__root:has(.plan-board__options[data-count='4']),
+.gru-modal__card.plan-board-wide__card:has(.plan-board__options[data-count='4']) { --plan-board-cols: 4; }
+.gru-modal__card.plan-board-wide__card {
+  width: min(96vw, 1800px, calc(var(--plan-board-cols, 4) * 452px + 80px));
+  max-width: none;
+  /* Pops in by transform only, never through transparency. */
+  animation: plan-board-wide-pop 0.22s var(--ease-pop);
+}
+@keyframes plan-board-wide-pop {
+  from { transform: translateY(12px) scale(0.98); }
+  to { transform: none; }
+}
+.plan-board-wide__card .plan-board { border-width: 2px; }
 
 .plan-board__flip {
   display: none;
@@ -189,6 +297,7 @@
 
 @media (max-width: 640px) {
   .plan-board { padding: 12px; }
+  .plan-board__tools { display: none; }
   .plan-board__options { grid-template-columns: minmax(0, 1fr) !important; }
   .plan-board__options .plan-board__option { display: none; }
   .plan-board__options .plan-board__option[data-active='true'] { display: grid; }
@@ -201,6 +310,7 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .gru-modal__card.plan-board-wide__card { animation: none; }
   .plan-board,
   .plan-board *,
   .plan-board *::before,
@@ -213,6 +323,8 @@
 
 @media (forced-colors: active) {
   .plan-board__pick[aria-checked='true'] { outline: 3px solid Highlight; }
+  .plan-board__mark { border-color: ButtonText; }
+  .plan-board__pick[aria-checked='true'] .plan-board__mark::after { background: Highlight; }
   .plan-board__approve { border-color: ButtonText; background: ButtonFace; color: ButtonText; }
 }
 
@@ -234,11 +346,14 @@
 /* The board inside the Plan room's deck card. */
 .plan-deck__board { margin-top: 10px; min-width: 0; }
 /* A board compares up to four options side by side: on a desktop the deck
-   widens for its card (the layer, the card and the stacked edges behind
-   it), so four options get at least 220px each. A phone keeps its stacked,
-   full-width board. */
-.plan-deck-layer__root:has(.plan-deck__card--board) { width: min(100%, 1100px); }
+   grows with the window for its card (the layer, the card and the stacked
+   edges behind it), about 96vw up to 1800px, as many ~440px columns as the
+   board has options. A phone keeps its stacked, full-width board. */
+.plan-deck-layer__root:has(.plan-deck__card--board) {
+  width: min(96vw, 1800px, calc(var(--plan-board-cols, 4) * 452px + 120px));
+  max-width: 100%;
+}
 .plan-deck__card.plan-deck__card--board,
 .plan-deck__stage:has(.plan-deck__card--board)::before,
-.plan-deck__stage:has(.plan-deck__card--board)::after { width: min(100%, 1040px); }
+.plan-deck__stage:has(.plan-deck__card--board)::after { width: 100%; }
 .plan-deck__board .plan-board { border-width: 2px; box-shadow: none; }
