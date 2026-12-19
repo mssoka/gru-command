@@ -128,8 +128,7 @@ What it adds for that repository:
   technical limits and a test plan.
 - **Task profiles** — configurable runtime/model/thinking bindings for the
   work. Task profiles are game-dev only and live under
-  `[game_dev.profiles.<name>]`; they are unrelated to the decision provider
-  profiles under `[decisions.providers.<name>]`. Built-in defaults: `designer`
+  `[game_dev.profiles.<name>]`. Built-in defaults: `designer`
   (`claude-code` / `fable`), `engineer` (`claude-code` / `opus`), `reviewer`
   (`claude-code` / `opus`) and `quick` (`claude-code` / `sonnet`). Any
   profile can be overridden or added — for example a designer model served
@@ -464,126 +463,6 @@ surface. Service management, supervision behavior, the emergency
 console, forensics and backups:
 [docs/OPERATIONS.md](docs/OPERATIONS.md).
 
-## Optional: Jev decisions (OpenRouter key)
-
-Gru Command runs fully without this. **Jev** is TypeSafe's System One decision model, served through OpenRouter. It is an optional, very cheap decision aid for a few bounded judgments, for example:
-
-- triaging an alert;
-- recognising the same review blocker across rounds;
-- classifying an escalation.
-
-It is **off by default**. While it is off, deterministic code makes every decision.
-
-**What to expect**
-
-- **Shadow mode first.** You start in shadow mode: Jev is asked and its answers are recorded in the ledger (`decisions.shadow`), but Gru Command keeps using the deterministic answer. Behaviour cannot change.
-- **The cost is tiny.** Jev costs about $0.04 per million input tokens, and a decision is a few hundred tokens (about $0.00002). Use a **dedicated OpenRouter key with a low credit limit**.
-- **Enforcement is gated.** Moving a surface from shadow to `enforce` requires a recorded backtest that meets its threshold, and your explicit decision. It is not usable on any surface yet. See the [Jev guide](docs/jev-production-integration.md).
-- **Authority stays with you.** Jev never decides merges, review verdicts, restarts or owner-only rulings. If OpenRouter is unreachable, Gru Command falls back to deterministic behaviour.
-
-Every command below (`npm run config:generate` and each `dist/decisions/cli.js` call) reads the instance from `GRU_COMMAND_HOME` (default `~/.gru-command`). If your service uses another value, export it first. `install.sh` wrote it into the service file; run the block for your OS. It exports nothing when the file has no value, and prints the instance the commands will use:
-
-```bash
-# macOS
-v="$(plutil -extract EnvironmentVariables.GRU_COMMAND_HOME raw -o - ~/Library/LaunchAgents/com.gru-command.service.plist 2>/dev/null)"; [ -n "$v" ] && export GRU_COMMAND_HOME="$v"; unset v
-echo "instance: ${GRU_COMMAND_HOME:-$HOME/.gru-command}"
-```
-
-```bash
-# Linux (systemd uses the last assignment; install.sh quotes a path containing spaces, tr drops those quotes)
-v="$(sed -n 's/^Environment=GRU_COMMAND_HOME=//p' "${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/gru-command.service" 2>/dev/null | tail -n 1 | tr -d '"')"; [ -n "$v" ] && export GRU_COMMAND_HOME="$v"; unset v
-echo "instance: ${GRU_COMMAND_HOME:-$HOME/.gru-command}"
-```
-
-**1. Store the key.** Use stdin only: never pass the key on the command line or put it in `config.toml`.
-
-Create a key at openrouter.ai → **Keys**. Copy **only the key**: it starts with `sk-or-v1-` and is 73 characters long, with no `OPENROUTER_API_KEY=` prefix and no quotes. Then, from the install directory:
-
-```bash
-# macOS: from the clipboard
-pbpaste | cut -c1-9           # sanity check: must print sk-or-v1-
-pbpaste | node dist/decisions/cli.js credentials set --stdin
-pbcopy < /dev/null            # clear the clipboard
-
-# Linux: hidden prompt
-read -rs KEY && printf '%s\n' "$KEY" | node dist/decisions/cli.js credentials set --stdin; unset KEY
-```
-
-This writes `~/.gru-command/credentials/openrouter.key` (or under `$GRU_COMMAND_HOME`). The folder is `0700` and the file `0600`.
-
-- **Don't create the folder yourself.** A folder with looser permissions is refused as unsafe.
-- **Don't edit the file.** If an editor adds a final newline, that is tolerated; a second line is not.
-- **Environment variable alternative.** An `OPENROUTER_API_KEY` variable in the service environment also works and takes precedence. The file is the recommended store.
-
-**Modes.** Each `[decisions.surfaces.<surface>]` picks one mode. `node dist/decisions/cli.js config-template` prints the full annotated fragment.
-
-| Mode | What Gru Command does |
-|---|---|
-| `off` | Deterministic only; Jev is never asked |
-| `shadow` | Asks Jev and records its answer, but always uses the deterministic answer. **Start here.** |
-| `enforce` | Uses Jev's answer, with deterministic fallback. It refuses to run until a recorded backtest meets its threshold. Not usable on any surface yet: on `event_triage` and `supervision_guidance` it rejects every Jev ask (the deterministic answer still serves) and opens an owner incident, elsewhere it never asks, and anywhere it makes a transient default-profile outage page you. |
-| *(no mode key)* | Legacy behaviour. `event_triage` and `supervision_guidance` use Jev's answer with **no** backtest gate, and a transient outage pages you; `escalation_triage`, `same_blocker` and `report_conclusion` never ask Jev. Avoid it by giving every surface an explicit mode. |
-
-**2. Enable Jev in shadow mode.** The service hot-reloads this section, so no restart is needed. Give every surface an explicit `mode = "shadow"`: an unlisted or mode-less `event_triage` or `supervision_guidance` would act on Jev's answer instead of only recording it.
-
-- **Fresh install:** your `config.toml` already contains the Jev block, switched off, with every surface in shadow. Set `enabled = true` in its `[decisions.jev]` table. Edit in place; a pasted second copy of a table fails to load.
-- **Older config, Jev off, no surface listed:** run `npm run config:generate -- --force` from the install directory first, then set `enabled = true`. It backs the old file up and keeps your values, but drops hand-written comments; the [Jev guide](docs/jev-production-integration.md#configuration) has the details.
-- **Older config with Jev on, or with any surface listed:** a regenerate keeps exactly those surface entries (none, if none are listed). With Jev on and no surface listed, every transient outage pages you and two surfaces act ungated, so fix it now: set `enabled = false` (hot-reloads), run `npm run config:generate -- --force` (it drops hand-written comments; the backup keeps them), then set `enabled = true` again. Otherwise edit by hand: set `mode = "shadow"` in each existing surface table, turn a shorthand `event_triage = "<profile>"` key into a table that keeps `provider = "<profile>"`, then add only the missing tables. Do it before turning Jev on, or right away if it is already on.
-
-The Jev and surface tables should read as follows (any provider and threshold tables after them stay as they are):
-
-```toml
-[decisions.jev]
-enabled = true
-model = "~typesafe/jev-latest"
-endpoint = "https://openrouter.ai/api/alpha/decisions"
-timeout_ms = 5000
-
-[decisions.surfaces.event_triage]
-provider = "openrouter-jev"
-mode = "shadow"
-
-[decisions.surfaces.supervision_guidance]
-provider = "openrouter-jev"
-mode = "shadow"
-
-[decisions.surfaces.escalation_triage]
-provider = "openrouter-jev"
-mode = "shadow"
-
-[decisions.surfaces.same_blocker]
-provider = "openrouter-jev"
-mode = "shadow"
-```
-
-**3. Verify.** No key material is printed.
-
-```bash
-# An OPENROUTER_API_KEY exported in your shell outranks the key file; use env -u so you see what the service sees
-env -u OPENROUTER_API_KEY node dist/decisions/cli.js status --json   # credential_present: true, credential_source: "file"
-env -u OPENROUTER_API_KEY node dist/decisions/cli.js check --json    # one tiny live probe; expect "status":"ready"
-```
-
-`install.sh` puts no key variable in the service unit, so unless you added one to the service's environment, the service uses the key file. If the service does get `OPENROUTER_API_KEY` from its environment (check with `launchctl getenv OPENROUTER_API_KEY` on macOS or `systemctl --user show-environment` on Linux), run these commands with that value exported instead, and expect `credential_source: "environment"`.
-
-`check` only probes while `enabled = true`; while Jev is off it reports `disabled`. If it isn't `ready`, set `enabled = false` until it is. Otherwise a running service reports the provider as degraded and raises an alert.
-
-| `check` reason | What it means / fix |
-|---|---|
-| `credential_missing` | No key stored. Do step 1. |
-| `auth_rejected` | OpenRouter refused the key. You copied something other than the bare `sk-or-v1-…` key, or the key is revoked. Repeat step 1. |
-| `credit_exhausted` | The key's credit limit is spent (HTTP 402). Add credit to the account, then recheck. Only you can fix this; it never heals on its own. |
-| `forbidden` | The key is valid but has no access to the decisions model. Check the key's model limits. |
-| `credential_invalid` | The file holds more than one line. Repeat step 1 instead of editing the file. |
-| `credential_unsafe` | Folder or file permissions are too open, or the file is a symlink. Remove `~/.gru-command/credentials` and repeat step 1. |
-| `endpoint_untrusted` | The configured endpoint is not a verified HTTPS decisions endpoint. Restore it. |
-| `endpoint_not_found` / `malformed_request` | The endpoint path or model name is wrong (HTTP 404/400/422). Check the `model` and `endpoint` values above. |
-| `probe_failed` / `malformed_response` | OpenRouter answered, but not as expected. Check the `model` and `endpoint` values above. |
-| `provider_degraded` / `network_error` | Transient provider trouble (HTTP 408/429, 5xx, or no connection). Jev rechecks automatically on a bounded backoff; use Recheck if it persists. |
-| `timeout` | Answers are slower than `timeout_ms`. A single slow shadow ask is only recorded; 3 in a row mark Jev degraded, and it rechecks automatically. If this keeps happening on a healthy network, raise `timeout_ms` (for example to 8000). |
-
-Full reference (provider profiles including TypeSafe direct and a local `/v1/systemone` model, backtests, enforcement): [docs/jev-production-integration.md](docs/jev-production-integration.md).
-
 ## Documentation
 
 | Doc | What it covers |
@@ -601,7 +480,6 @@ Full reference (provider profiles including TypeSafe direct and a local `/v1/sys
 | [WORKTREES.md](docs/WORKTREES.md) | the worktree manager (preserve-first sweeps) |
 | [ONBOARDING.md](docs/ONBOARDING.md) | onboarding heists: a manifest PR for each managed repo that has none |
 | [RUNTIMES.md](docs/RUNTIMES.md) | runtime adapters, capabilities, session store |
-| [jev-production-integration.md](docs/jev-production-integration.md) | optional Jev decision provider: OpenRouter key, shadow mode, backtests, troubleshooting |
 | [SUPERVISION.md](docs/SUPERVISION.md) | supervision, notifications, OS service install |
 | [ROLES.md](docs/ROLES.md) | the six product-native roles |
 | [UI.md](docs/UI.md) | the web front-end + design system |

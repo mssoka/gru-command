@@ -789,7 +789,10 @@ export class ChildWorkerService {
           {
             cwd: lane.path,
             agentId: record.id,
-            ...(isReadOnly ? { roleTools: READ_ONLY_CHILD_TOOLS } : {}),
+            // Surprise (d): a read-only child loads no code its lane
+            // carries (project extensions, settings, hooks); a writer
+            // child, which may run the lane's code anyway, is unchanged.
+            ...(isReadOnly ? { roleTools: READ_ONLY_CHILD_TOOLS, untrustedLane: true as const } : {}),
             ...(profile === null ? {} : {
               runtimeId: profile.runtime, model: profile.model, thinkingLevel: profile.thinkingLevel, taskProfile: profile.profile,
             }),

@@ -1,0 +1,759 @@
+# Gru Command configuration.
+# This is the live file read from <instance>/config.toml — and it doubles
+# as the reference: every documented section is present with its default
+# and a one-line purpose comment. Full per-runtime semantics (binding, session flags, effort mapping, resolution order): docs/RUNTIMES.md.
+# Edit values in place, then apply them with `gru restart`.
+
+# Shared project directory; it may also contain repositories Gru Command does not manage.
+workspace_root = "/srv/fixture/code"
+# Explicit project directory names relative to workspace_root; only these are managed.
+# An empty list manages none. Add names here deliberately, then run `gru restart`.
+managed_repos = []
+# Root: per-instance state. ~-anchored so a restored config re-anchors to
+# the NEW machine's home — an absolute machine-specific path would
+# redirect all state to the old machine on restore. Explicit
+# GRU_COMMAND_HOME setups emit their exact absolute dir by design.
+data_dir = "/srv/fixture/instance"
+# New default settings this file has been checked against, applied at service start; leave this line as it is.
+defaults_version = 5
+
+[server]
+# Bind address. Loopback is safest; use a LAN address (or 0.0.0.0 for all
+# interfaces) only on a trusted LAN. v1 has no TLS.
+host = "127.0.0.1"
+# Listen port; 0 chooses an ephemeral port. Integer 0–65535.
+port = 7665
+
+[auth]
+# Pairing token for authenticated browser/WebSocket access. Keep this file private.
+token = "fake-pairing-token"
+
+# [env]
+# Optional variables for the service and every process it starts, such as
+# a token a CLI the service runs reads. The service unit's own environment
+# wins for any name it sets (an empty value too); [env] fills the rest.
+# Literal strings, no expansion; GRU_* names and HOME are reserved. Read once per
+# boot: apply an edit with `gru restart`. Values are plaintext, so this
+# file must stay private to you (chmod 600; [env] values in a file others
+# can read are refused).
+# GITLAB_TOKEN = "replace-locally"
+
+[runtimes]
+# Session host runtime: "claude-code" (default for new installs) or "pi".
+# Existing installs keep whatever is set here; switch by editing this line.
+default = "claude-code"
+
+[runtimes.roles]
+# Optional per-role runtime overrides (valid roles: gru, silas, minion, perkins, bob, margo);
+# omitted roles inherit runtimes.default.
+# gru = "claude-code"
+# silas = "claude-code"
+# minion = "claude-code"
+# perkins = "claude-code"
+# bob = "claude-code"
+# margo = "claude-code"
+
+[models]
+# Default model reference. pi takes an explicit "provider/model" reference as-is. claude-code is always Anthropic and needs no provider: use the CLI's own names ("opus", "claude-opus-5-5"); a provider segment, if present, is stripped for its --model flag (bedrock-style dotted ids survive: "bedrock/us.anthropic.x" → "us.anthropic.x"); a shared [models] entry naming another provider is a pi reference that claude-code passes over, unless its id has an Anthropic cloud shape (Bedrock "[region.]anthropic.…", Vertex "claude-…@YYYYMMDD"); resellers serving Claude under their own ids ("github-copilot/claude-…") are passed over too, as is a pi-only shared [thinking] level ("minimal"). The literal "default" means the runtime's own configuration (SPEC ruling 16).
+default = "default"
+
+[models.roles]
+# Optional per-role model overrides (valid roles: gru, silas, minion, perkins, bob, margo);
+# "default" means the runtime's own for that role. Per-runtime
+# inline-table overrides live under [runtimes.<id>.roles].
+# gru = "default"
+# silas = "default"
+# minion = "default"
+# perkins = "default"
+# bob = "default"
+# margo = "default"
+
+[thinking]
+# Default thinking level. "default" delegates to the runtime; explicit
+# levels are runtime-specific (pi: minimal/low/medium/high/xhigh/max; claude-code: low/medium/high/xhigh/max/ultracode).
+default = "default"
+
+[thinking.roles]
+# Optional per-role thinking overrides (valid roles: gru, silas, minion, perkins, bob, margo); per-runtime
+# inline-table overrides live under [runtimes.<id>.roles].
+# gru = "default"
+# silas = "default"
+# minion = "default"
+# perkins = "default"
+# bob = "default"
+# margo = "default"
+
+# [runtimes.pi]
+# # Optional runtime-wide policy; omitted keys inherit [models]/[thinking].
+# # Thinking levels accepted: minimal | low | medium | high | xhigh | max.
+# # pi takes an explicit "provider/model" reference as-is. claude-code is always Anthropic and needs no provider: use the CLI's own names ("opus", "claude-opus-5-5"); a provider segment, if present, is stripped for its --model flag (bedrock-style dotted ids survive: "bedrock/us.anthropic.x" → "us.anthropic.x"); a shared [models] entry naming another provider is a pi reference that claude-code passes over, unless its id has an Anthropic cloud shape (Bedrock "[region.]anthropic.…", Vertex "claude-…@YYYYMMDD"); resellers serving Claude under their own ids ("github-copilot/claude-…") are passed over too, as is a pi-only shared [thinking] level ("minimal"). The literal "default" means the runtime's own configuration (SPEC ruling 16).
+# # Full per-runtime semantics (binding, session flags, effort mapping, resolution order): docs/RUNTIMES.md.
+# # model = "default"
+# # thinking_level = "default"
+# # On an unknown model, allow ONE bounded network catalog refresh before
+# # failing; set false for a strictly offline catalog.
+# # model_refresh = true
+# # model_refresh_timeout_ms = 10000
+
+# [runtimes.pi.roles]
+# # Optional per-role inline tables (at least one field when uncommented).
+# # Example: minion = { model = "default", thinking_level = "low" }
+# # gru = { model = "default", thinking_level = "low" }
+# # silas = { model = "default", thinking_level = "low" }
+# # minion = { model = "default", thinking_level = "low" }
+# # perkins = { model = "default", thinking_level = "low" }
+# # bob = { model = "default", thinking_level = "low" }
+# # margo = { model = "default", thinking_level = "low" }
+
+# [runtimes.claude-code]
+# # Optional runtime-wide policy; omitted keys inherit [models]/[thinking].
+# # Thinking levels accepted: low | medium | high | xhigh | max | ultracode (mapped to the CLI --effort; anything else fails loud at spawn naming the valid set).
+# # pi takes an explicit "provider/model" reference as-is. claude-code is always Anthropic and needs no provider: use the CLI's own names ("opus", "claude-opus-5-5"); a provider segment, if present, is stripped for its --model flag (bedrock-style dotted ids survive: "bedrock/us.anthropic.x" → "us.anthropic.x"); a shared [models] entry naming another provider is a pi reference that claude-code passes over, unless its id has an Anthropic cloud shape (Bedrock "[region.]anthropic.…", Vertex "claude-…@YYYYMMDD"); resellers serving Claude under their own ids ("github-copilot/claude-…") are passed over too, as is a pi-only shared [thinking] level ("minimal"). The literal "default" means the runtime's own configuration (SPEC ruling 16).
+# # Full per-runtime semantics (binding, session flags, effort mapping, resolution order): docs/RUNTIMES.md.
+# # model = "default"
+# # thinking_level = "default"
+# # MCP servers for non-review sessions: "none" = only the role's tools
+# # (like pi); "project" = only the cwd's .mcp.json as committed at HEAD,
+# # for roles with a shell; "user" = your own Claude MCP configuration,
+# # connectors included, without prompts.
+# # mcp = "none"
+# # After an agent replies, how long its turn may wait on background work
+# # it left running (a test run, a dev server). Each turn is its own CLI;
+# # past this, or once a message arrives, GC stops that work and tells
+# # the agent in its next ordinary turn.
+# # background_wait_ms = 900000
+
+# [runtimes.claude-code.roles]
+# # Optional per-role inline tables (at least one field when uncommented).
+# # Example: minion = { model = "default", thinking_level = "low" }
+# # gru = { model = "default", thinking_level = "low" }
+# # silas = { model = "default", thinking_level = "low" }
+# # minion = { model = "default", thinking_level = "low" }
+# # perkins = { model = "default", thinking_level = "low" }
+# # bob = { model = "default", thinking_level = "low" }
+# # margo = { model = "default", thinking_level = "low" }
+
+# [game_dev]
+# Game-development repositories, by managed_repos name. Empty (the default) means every repository is software.
+# Game mode adds the game build playbook, game planning template, task profiles, the game test checklist
+# and the game review lenses. It is never inferred from files or models. Optional per-lens review models
+# are named in a lens_profiles table mapping a game lens id (frames, sound, ...) to a task profile name.
+# For example, with a managed repository named my-game:
+# repos = ["my-game"]
+
+# Task profiles for game-dev work only: runtime "claude-code" or "pi"; model is a runtime reference
+# ("default" inherits the runtime/role default). For pi, model must name a provider/model your Pi setup
+# serves (for example "my-provider/my-model"); claude-code takes a CLI model name. thinking_level is
+# optional. A [game_dev.profiles.<name>] table replaces the built-in profile of that name or adds a new one.
+# Built-ins: designer (claude-code/fable), engineer (claude-code/opus), reviewer
+# (claude-code/opus, the default game review lens model), quick (claude-code/sonnet).
+# A built-in applies only where its role (minion for designer, engineer and quick; perkins for reviewer)
+# runs on claude-code; where that role runs on pi, a built-in you have not set here uses that role's
+# runtime, model and thinking.
+# Decision provider profiles are unrelated: decisions.providers.<name> and decisions.surfaces (see below).
+# For example, these are the built-in designer values (an explicit thinking_level of "default"
+# is the same as leaving it out); uncomment to pin them or edit them:
+# [game_dev.profiles.designer]
+# runtime = "claude-code"
+# model = "fable"
+# thinking_level = "default"
+
+[supervision]
+# Agent watchdog and crash-loop breaker (see SUPERVISION.md).
+enabled = true
+# Open turn with no runtime event, no session growth, and no live tool = hung.
+turn_silence_ms = 900000
+# >= max_restarts within this rolling window trips the breaker.
+restart_window_ms = 600000
+max_restarts = 3
+# Backoff base between failed restart rungs (doubles, capped at 60s).
+restart_backoff_ms = 2000
+
+# [pacing]
+# Provider pacing: FIFO admission caps for minion and Perkins review
+# turns (queued waits are carried in the board snapshot data; live turns are never preempted),
+# plus bounded automatic retry for the rate-limit error class
+# (HTTP 429, "rate limit", "too many requests", throttling and the
+# rate_limit token, so Claude Code's statusless "high load" off-switch
+# is retried too). Every automatic retry is recorded as a
+# pacing.auto-retry ledger event. A provider policy refusal
+# (`cyber_policy`) is never retried or re-admitted, even when its text
+# reads like a rate limit.
+# Full ledger vocabulary: pacing.queued, pacing.admitted,
+# pacing.wait-cancelled, pacing.queued-rollback, pacing.auto-retry,
+# pacing.auto-retry-recovered, pacing.auto-retry-exhausted.
+# Enabled by default with unlimited admission caps. Suggested starting
+# point: cap minion and review turns at 3; 1s backoff, capped at 60s,
+# 5 retries.
+# max_auto_retries = 0 disables automatic retry (admission caps stay active).
+# Caps count MINION and Perkins review turns only: silas/bob/distiller/
+# chat core turns are outside this pool (the board view is not a
+# provider-wide count).
+# max_concurrent_minions = 3
+# max_concurrent_review_turns = 3   # 0 = unlimited
+# backoff_base_ms = 1000
+# backoff_max_ms = 60000
+# max_auto_retries = 5
+# enabled = true
+# Optional provider-keyed extra signatures (global text signatures), for
+# example:
+# [pacing.providers."<provider-id>"]
+# rate_limit_patterns = ["pacing code \\d+"]
+# [concurrency] controls resident sessions separately from these turn caps.
+
+[logging]
+# service.log size-based rotation.
+max_bytes = 10485760
+keep = 5
+
+[chat]
+# gru.frames.jsonl rotation; reconnect replay spans retained shards.
+frame_log_max_bytes = 8388608
+frame_log_keep = 3
+# Gru awareness wake policy. Wakes OPEN a Gru turn so a critical alert
+# is acted on without the user pinging. "action-required" (default) wakes
+# for machine-attention rows and for a recorded owner decision Gru owns
+# whose follow-through is owed; "all" also for FYI/needs-owner; "never"
+# injects context passively before the next turn only (no autonomous
+# turn). Each wake is a full model turn (provider tokens + latency).
+notify_wake = "action-required"
+# Minimum interval between autonomous wakes; candidates inside the
+# window coalesce into ONE trailing wake. 0 disables the cap.
+wake_min_interval_ms = 300000
+# Severity floor for a wake: "info" wakes for every routed row,
+# "error" only for error-severity rows.
+wake_min_severity = "info"
+# Local-time quiet window ("HH:MM-HH:MM", may wrap midnight); wakes
+# inside it defer to the window end. Empty string = off.
+wake_quiet_hours = ""
+# Issue #219 kill switch: an incident covered by an active decision
+# (issue #218) defers its wake to that decision's recheck instead of
+# opening a turn; breakers, provider walls and needs-owner rows always
+# wake. false restores waking for covered incidents.
+wake_defer_covered = true
+# Code-only FOR GRU mailbox recovery; startup/events/ticks use existing wake gates.
+mailbox_reconcile_interval_ms = 300000
+# First delivered block after this much quiet time carries a "while you
+# were away" digest (wakes, actions, merges, staged PRs). 0 disables it.
+morning_digest_gap_ms = 28800000
+
+[worktrees]
+# Job/review worktree roots follow data_dir by default; uncomment only to relocate.
+# root = "/srv/fixture/instance/worktrees"
+# preserve_root = "/srv/fixture/instance/worktree-preserves"
+# Budget per one-time bootstrap setup command.
+setup_timeout_ms = 120000
+# Disk (#427, docs/WORKTREES.md): the board and GET /api/disk show what GC
+# uses under data_dir, by category. Over disk_budget_gb (GB of 2^30 bytes),
+# GC frees space losslessly: it releases the lanes of finished jobs, deletes
+# their review folders, then slims idle lanes. The budget never stops a
+# heist. 0 disables it.
+disk_budget_gb = 30
+# With less than min_free_disk_gb free on the disk, new job and writer-child
+# lanes wait in a queue while GC frees space (review lanes never wait).
+# 0 disables the floor.
+min_free_disk_gb = 10
+# "automatic" (default): GC frees space on its own, and releases a finished
+# job's lane itself about ten minutes after the job ends, whether or not the
+# disk is over its budget (also with the budget and the floor both 0).
+# Cleanup goes first: the autopilot (sweep-ack) or Silas releases only a
+# lane cleanup has not released after 30 minutes. "proposed" opts cleanup
+# out: it frees nothing unasked (over the budget or under the floor it posts
+# one FOR YOU card listing each step and the space it frees; Accept runs
+# them), and the autopilot and Silas are offered a finished lane at once
+# (set sweep-ack = "off" under [silas.autopilot.rules] to keep the
+# autopilot from releasing it).
+# With [silas] sweep_interval_ms = 0, a lane cleanup could not release
+# reaches them at the next wake, which may be later than 30 minutes.
+reclaim_mode = "automatic"
+
+[dispatch]
+# Bob consolidation knock, due-based like the dream: due at
+# lastBobAt + bob_interval_ms from persisted state, so a restart inherits
+# the cadence instead of resetting it. 0 disables it. Ships 7 days.
+bob_interval_ms = 604800000
+# Child workers: a minion on Pi may ask GC for up to four helper
+# minions of its own, each tracked on the board. Only Pi can host this;
+# on Claude Code the setting changes nothing. false turns it off.
+child_workers = true
+
+[lessons]
+# Book of Lessons: deliberate journal entries → dream distillation →
+# concise bible chapters → progressive-disclosure pointer lines in
+# briefings (chapter bodies are never inlined). enabled = false disables
+# the dream cadence and pointer injection; the journal API stays
+# available because capture is deliberate and must never be lost.
+enabled = true
+# Dream cadence: due lastDreamAt + interval (ms); a restart waits out
+# the remainder instead of resetting it. 0 = no periodic pass. Ships weekly.
+dream_interval_ms = 604800000
+dream_on_boot = true
+# Hard caps (bytes): each chapter file, and the index — the only part
+# ever embedded in briefings. The dream trims to fit; when the index
+# cannot hold the chapters, the pass fails loud until they consolidate.
+chapter_cap_bytes = 4096
+index_cap_bytes = 1024
+# Maximum pointer lines injected into one briefing/directive.
+max_references = 3
+# The Break Room card: once a day, one small session on Bob's model
+# writes a sentence of plain wisdom for the day's lesson (and, with a
+# GIPHY key, the moods for its GIF). false = no call; the card shows
+# GC's own words for the lesson's mood.
+daily_card_writer = true
+
+[silas]
+# Hosted ops session (Silas): closes the delivered→PR→review loop and
+# breaks recurring blocker loops. enabled = false hosts no silas slot and
+# fires no wakes. There is no review-round cap: while blockers evolve the
+# loop continues; the directive/rebrief/escalate thresholds count
+# CONSECUTIVE verdict rounds carrying the SAME canonical blocker.
+enabled = true
+sweep_interval_ms = 300000
+# Sweep wake gate (issue #217): a sweep whose digest fingerprint is
+# unchanged does not re-wake Silas until this much time has passed
+# since the last delivered wake (a bounded safety re-look). 0 = never
+# re-wake on an unchanged digest; a changed digest, an event whose
+# digest is non-empty, or a passed decision recheck always wakes (an
+# empty digest never wakes on its own; a due decision recheck still
+# does). One event is excepted: the delivery of a report-type job
+# (deliverable review, investigation or artifact) never wakes Silas,
+# because the report is for whoever commissioned it. The next sweep, or
+# a wake with another cause, reads the digest. The wake prompt carries
+# digest DELTA rows plus a pointer to GET /api/silas/digest, and the
+# static operating brief (orders, ops surface, skills) is injected
+# once per session — re-injected only when the brief hash changes,
+# the session handle changes, or a compaction may have dropped it).
+unchanged_rewake_ms = 21600000
+# GitHub signal poll (POLL-ONLY; webhooks are not built). Once per tick
+# every tracked branch is read through authenticated `gh api` — merged
+# PR state, mergeable_state conflicts, and check-run conclusions — and
+# the state-change mappings apply once per observed change (merged PR
+# closes the lane; conflict cascades an fyi notification (mechanical
+# tier — Silas coordinates the conflict integration); CI failure posts
+# a tiered notification with the run URL; CI green
+# records the review-gate signal event). 0 disables the poll; requires
+# an authenticated `gh` (see README Prerequisites). Rate-limit headroom:
+# calls are capped per tick — at most 3000 of the authenticated 5000/h.
+# The same interval also drives the GitLab merge-request poll: one read
+# per tracked merge request per tick via `GITLAB_TOKEN` (or `GL_TOKEN`),
+# bounded by wall clock (30 s per tick), never by a call count. 0
+# disables both polls; without either token each GitLab lane records a
+# token-missing read failure and its FOR YOU row stays withheld.
+poll_interval_ms = 60000
+stall_threshold_ms = 1800000
+directive_at = 2
+rebrief_at = 3
+escalate_at = 4
+
+[silas.autopilot]
+# Routine ops steps run in code before Silas is woken, so they cost no model turn
+# (issue #243): arming and re-arming reviews, fix directives and re-briefs,
+# PR conflict integration, registering a delivered PR, and releasing a finished
+# lane (at most three a pass). It is on by default.
+# `enabled = false` turns all of it off.
+# A rule can be set to "off" or "dry-run" under [silas.autopilot.rules].
+# A step that did not finish is not repeated on every pass: a paused release
+# waits for its FOR YOU card; a call that failed, a deferred review and a
+# failed directive wait for news from the job, or an hour.
+# A file generated before this was the default is switched over once, at a
+# service start, if it still says `enabled = false` and
+# `default_mode = "dry-run"` and sets no rule of its own below (the generated
+# verification-repair line does not count while it says "off").
+enabled = true
+# Issue #443: the mode of every rule without its own entry below, including
+# rules added by later releases. One rule is the exception: verification-repair
+# stays off, whatever this says, until its own entry turns it on.
+default_mode = "enforce"
+
+[silas.autopilot.rules]
+# Per-rule mode: "off" (records nothing, calls nothing), "dry-run" (records
+# the call it would make) or "enforce" (makes it). A rule listed here
+# overrides `default_mode`; `enabled = false` still turns it off.
+# Rules: clean-abort-service-restart, verdict-rung-directive,
+# verdict-rung-rebrief, verification-repair, pr-conflict-rebase, sweep-ack,
+# delivered-pr-register, pr-review-trigger.
+# verification-repair is off unless you turn it on: it sends a repair directive
+# for every failed verification run, including runs that fail on purpose, so
+# it stays off until it can tell them apart.
+verification-repair = "off"
+
+[provider_recovery]
+# Provider-recovery sensor (owner-approved 2026-09-28): watches EXPLICIT
+# temporary provider waits on supported routes (v1: the zai-coding-cn
+# GLM coding route), probes each exact provider/model/credential binding
+# on a shared bounded cadence (a tiny no-history/no-tools generation,
+# ≤64 output tokens, no hidden retries), and on completed producer
+# evidence wakes Silas once to claim guarded continuations — no owner
+# ACK for eligible waits. The openai-codex route and claude-code lanes
+# on the native claude.ai login are checked by read-only usage-metadata
+# reads instead (no generation). GLM/Codex are DISABLED BY DEFAULT: owner
+# activation is manual. Auth/billing/ambiguous failures and unsupported
+# providers stay machine attention: Gru decides the direction and asks the
+# owner only through a typed reserved decision.
+enabled = false
+# claude-code lanes on the native claude.ai login: a usage-limit wall
+# waits on the claude.ai usage endpoint and resumes when the window
+# resets. ON by default, independent of `enabled`. Off — and always for
+# API-key/override contexts — Claude quota walls are left to Gru. Turning
+# either switch off hands that provider's open waits to Gru at the next
+# boot (an action-required notice per wait; none where the owner already
+# holds the lane's stop) — never stranded.
+claude_native = true
+# Sensor tick (how often routes are re-examined). The check cadence
+# itself cannot go below the approved 300 s floor.
+tick_interval_ms = 30000
+cadence_min_ms = 300000
+# Rolling probe budget per route (approval cap: 12/hour; config may
+# only lower it). Trustworthy provider Retry-After hints reschedule
+# within [cadence_min_ms, retry_after_max_ms].
+max_attempts_per_hour = 12
+probe_backoff_base_ms = 60000
+probe_backoff_max_ms = 1800000
+# Bounded false-recovery ladder: after this many recovered-
+# then-re-hit continuations the route escalates to Gru (action-
+# required) and probing suspends for suspension_ms.
+false_recovery_escalate_at = 3
+suspension_ms = 21600000
+retry_after_max_ms = 3600000
+# Finite timeout for one probe I/O (generation or metadata read); also
+# bounds the durable pre-I/O reservation expiry.
+probe_timeout_ms = 30000
+# GLM bounded generation fallback (<=64 output tokens, no history/tools,
+# no hidden retries). The owner overlay keeps it DISABLED in production:
+# false means GLM checks fail closed (no readiness endpoint exists yet).
+glm_generation_fallback = false
+
+[vector]
+# Vector's raids (#351, docs/VECTOR.md): Gru-directed adversarial property
+# campaigns against code already on the default branch, off the heist path.
+# Raids gate nothing: no merge, review or verification waits on one, and a
+# raid that finds nothing is never a pass. Raids spend quota, so they are
+# off until you opt in: true lets Gru plan raids; false = no candidate list,
+# no Gru turn, no Vector session, and a chat raid request is refused.
+# A repository opts out with `[vector] enabled = false` in its own
+# .gru-command/worktree.toml.
+enabled = false
+# "proposed": each raid Gru picks waits for your Accept in FOR YOU.
+# "autonomous": Gru launches raids without asking (board activity only).
+raid_mode = "proposed"
+# "proposed": each break-in waits for your Accept in FOR YOU before Gru
+# dispatches its fix heist. "autonomous": Gru dispatches it without asking.
+fix_mode = "proposed"
+# How often code rebuilds the raid candidate list (ms); only a changed list
+# costs a Gru turn. 0 = raids only when you ask Gru in chat.
+plan_interval_ms = 86400000
+# Per-raid budgets, never raised after failures or an empty raid. Each
+# attack runs a known-bad and a healthy control before it runs against the
+# target, plus a baseline and a fresh replay when it fails, so one round
+# costs three to five sandboxed runs. A round starts only while five runs
+# are left, so max_runs is at least 5.
+max_rounds = 4
+max_runs = 16
+max_raid_ms = 1800000
+# Token cap where the runtime reports usage; when it does not, the round,
+# run and time caps still bind and the raid report says so.
+max_raid_tokens = 400000
+# Raids per repository in any rolling 24 hours: started, waiting to run,
+# or ended before starting (refused, or failed before they started).
+max_raids_per_day = 2
+
+[pr_media]
+# Screenshots and clips in PRs (docs/PR-MEDIA.md): minions submit captures
+# of their committed head, GC binds each one to that exact commit, shows
+# them on the FOR YOU ready-PR card and writes them into the PR/MR
+# description. A capture of an older head is shown as superseded, never
+# as current. Captures use mock or seed data only.
+# false = the capture API refuses and nothing is shown or published.
+enabled = true
+# "autonomous": GC writes the description's media section itself (on a
+# public repository the media is public). "never": FOR YOU only.
+publish = "autonomous"
+
+[onboarding]
+# Onboarding heists (#427, docs/ONBOARDING.md): a managed repository whose
+# origin default branch has no .gru-command/worktree.toml gets no lane
+# setup and no verify command. GC finds those repositories at start (only
+# when origin answers; an unreachable origin is never taken as missing) and
+# a minion opens a PR adding the manifest, derived from the repository's
+# own CI, build files and README.
+# "proposed": one FOR YOU card per repository; Accept dispatches the heist,
+# Decline is remembered until you ask Gru to propose it again.
+# "autonomous": GC dispatches the heist and posts a board FYI row.
+# "off": nothing is checked, proposed or dispatched, and the installer's
+# consent is not read. An open onboarding heist is still proven before
+# review in every mode.
+mode = "proposed"
+
+[roll]
+# Graceful self-roll drain policy: how long the service waits for
+# in-flight review rounds and mid-turn agent sessions to settle before it
+# swaps the build and lets the OS service manager relaunch the unit.
+# 0 = snapshot the in-flight work and swap now (recovery marks
+# interrupted rounds INCOMPLETE and resumes sessions).
+drain_timeout_ms = 900000
+# Restart the service by itself when its background file and network
+# work stops answering (the board still opens, but nothing starts or
+# finishes, and only a restart clears it). It waits about 15 minutes to
+# be sure, restarts at most once an hour, and leaves a note on the board.
+# false = never restart by itself; a FOR YOU notice asks you to instead.
+restart_on_freeze = true
+
+[ledger]
+# Before an update migrates the ledger, GC copies it beside itself
+# (ledger/ledger.db.before-migration-<from>-to-<to>-<time>), because the
+# previous build refuses a migrated ledger; the copy is how you go back
+# (docs/LEDGER.md). It keeps the copies for the last two completed updates.
+# A copy that cannot be made (no space, no permission) stops the start
+# and migrates nothing. false migrates without a copy.
+copy_before_migration = true
+
+[concurrency]
+# Service-wide resident worker sessions (including idle minions, review
+# leads and lens children). Gru, Silas and Bob do not use this pool.
+# With Perkins reviews enabled (the default), at least 2 are required so
+# a review lead and one child can be admitted together; at capacity new
+# work queues FIFO and only genuinely idle workers are reclaimed
+# (sessions, lanes and untracked work are preserved for resume).
+# Positive integer <= 128 (documented sanity ceiling).
+max_workers = 4
+
+[review]
+# Review gate policy. true keeps Perkins as the primary gate behind the
+# fail-closed four-leg pre-flight (bundled resource integrity, review-model
+# provider auth, code-host token for the round probe, review policy
+# enabled); a failed leg is always reported, never a silent downgrade.
+# github.com verdicts publish as the installed Perkins GitHub App
+# (perkins-review[bot]); with enabled = true and no bundle the setup
+# wizard and every boot name the gap — verdict publication identity:
+# MISSING (self-author 422) (see docs/PERKINS-APP-PUBLICATION.md).
+# false routes every review request to the installed bmad-review fallback
+# gate (findings triaged; blockers routed to the implementing minion as fix
+# directives; 0 blockers clear review/fix routing only — a fallback PASS is not a Perkins READY; merge stays user-held).
+enabled = true
+# Simultaneous lens children inside the global resident pool (not extra slots).
+# Positive integer <= 32 (review-gated bound); effective concurrency also
+# depends on spare global slots. Specialists are lead-selected whole-change
+# lenses run in explicit batches inside ONE round; the round stays bounded
+# to 16 real runs and two attempts per lens regardless of this ceiling.
+max_concurrent_children = 2
+
+# [merge]
+# Low-risk pull requests GC merges by itself (docs/CONFIG.md, "Automatic
+# merging"): only documentation, tests or wording (text people read in strings,
+# confirmed by Perkins), on the exact head
+# Perkins passed and CI finished green, with GitHub's own merge rules
+# met. Everything else waits for you. "low-risk" (the default) or "off".
+# Writing this line yourself is your answer: no FOR YOU card, no first-day
+# wait. GitLab merge requests always wait for you.
+# auto = "low-risk"
+
+# [merge.repos]
+# One repository's own setting, by its name in managed_repos: "low-risk",
+# "off" or "reviewed".
+# "reviewed" is off unless you write it (docs/CONFIG.md, "Merging code
+# Perkins passed"): Code that Perkins passed reaches your main branch
+# without you reading it first. Where that main branch goes live by itself,
+# these merges go live too. GC merges only when Perkins passed the exact
+# head and every check and the main branch are green. Only code, pages,
+# translations, documents and pictures merge: settings and data files, CI,
+# agent instructions, dependencies, deploys and migrations still wait for
+# you, and each merge has Undo on the board.
+# For example, with repositories of these names:
+# my-site = "off"
+# my-app = "reviewed"
+
+# [merge.wait]
+# Paths of one repository that always wait for you, whatever its setting,
+# read like .gitignore lines: "payments" is a folder of that name at any
+# depth and all under it, "*.sql" any such file, a leading "/" ties a path
+# to the top of the repository. Letter case does not matter.
+# For example, with a repository of this name:
+# my-app = ["payments", "*.sql"]
+
+[verify]
+# Verification scheduler: lanes request their project's verify command
+# through POST /api/verify; the scheduler owns ONE global test budget
+# across lanes/repos. It governs only verification commands submitted
+# through that API — it does not set AI-agent/reviewer counts and does
+# not govern arbitrary commands run directly outside it. Requests
+# beyond max_concurrent queue FIFO (except a long scope whose own cap
+# is full) and wait at least lock_wait_timeout_ms, longer when the
+# runs ahead of them can still be running; only a request that
+# outlasts both fails loud. A holder whose pid is dead is released,
+# and every run is recorded for review evidence.
+# Maximum simultaneous verification commands; 1 serializes runs and
+# later requests queue FIFO (a long_scopes class below caps under it).
+# Not a per-command test-worker count.
+max_concurrent = 1
+# Scope names whose runs are LONG before any run has shown it, e.g.
+# ["full", "typecheck"]: names from a repo's .gru-command/worktree.toml
+# [verify] table (lowercase identifiers). You usually need none: a scope
+# whose recent runs took five minutes or more is treated as long
+# automatically (any of its last three counted runs in that repository,
+# or one the run timeout cut; a quick failure is not counted). Use this
+# to name one in advance.
+# Whenever two or more runs may run at once (the effective concurrency, see
+# worker_budget, is at least 2), ONE slot is kept for runs of every other
+# scope, the short ones, while one of them is queued: a queued short scope is
+# admitted ahead of a waiting long one. With no short scope queued the
+# kept slot is lent to a long scope instead of sitting idle, so a short
+# scope that arrives later waits for the next slot to free. A name no
+# repo declares simply never matches. Empty = []; at an
+# effective concurrency of 1 nothing is reserved (the one slot cannot be
+# withheld from a whole class without starving it), so the setting is
+# inert there.
+long_scopes = []
+# Total test-runner worker allowance across admitted runs, NOT AI
+# agents/reviewers. 0 = auto: max(1, OS-available CPU parallelism - 2).
+# The allowance is split across the effective concurrency (max_concurrent
+# clamped so the budget is never exceeded; each run gets its share,
+# minimum 1). Enforcement passes supported runner worker settings to
+# each run (vitest pool env vars + GRU_VERIFY_*); it is not an OS CPU
+# quota and reserves no cores.
+worker_budget = 0
+# Minimum wait for a queued request before it may give up, in
+# milliseconds; 900000 = 15 minutes. The wait is the LATER of this floor
+# and the bounds of the runs ahead of it (run_timeout_ms + kill grace),
+# so a request is never failed while the work it waits for could still
+# end. Expiry fails that queued request loud without
+# starting it; the current holder is not terminated.
+lock_wait_timeout_ms = 900000
+# Execution deadline after a run starts (queue wait excluded), in
+# milliseconds; 1800000 = 30 minutes. On expiry the scheduler SIGTERMs
+# the run's process group, then SIGKILLs after the 5-second grace if
+# needed, and records the run as timed out / non-success.
+run_timeout_ms = 1800000
+
+# [briefing_review]
+# Nefario (docs/BRIEFING-REVIEW.md): Gru commissions a zero-context review
+# of one briefing BEFORE POST /api/dispatch; tier picks the lenses (low =
+# stranger, medium = +acceptance/verification, high = all five). The review
+# is binding on readiness (it can hold a dispatch back) and advisory on
+# content (it never changes scope or overrides an owner ruling).
+# enabled = false is the stop state: no commission (503), no readiness
+# refusal, and a zeroed board card. Leave it out of a config an older
+# build must still parse.
+# enabled = true
+# stage = "auto" follows the tier: high and medium are enforced, low is
+# advisory. stage = 1 records provenance and refuses only a FALSE claim;
+# stage = 2 also refuses a high-tier dispatch; stage = 3 forces high + medium.
+# stage = "auto"
+
+# ── Jev decisions (optional) ─────────────────────────────────────────
+# Jev is a small, cheap "System One" decision model (TypeSafe, via OpenRouter).
+# Gru Command runs fully without it: with Jev off, deterministic code makes
+# every decision and no provider is ever contacted.
+#
+# Credentials never belong in TOML. Store the OpenRouter key from stdin with:
+#   pbpaste | node dist/decisions/cli.js credentials set --stdin           # macOS clipboard
+#   node dist/decisions/cli.js credentials set --slot typesafe --stdin     # TypeSafe direct
+# then verify (no key material printed):
+#   node dist/decisions/cli.js status --json   and   node dist/decisions/cli.js check --json
+[decisions.jev]
+enabled = false # MASTER SWITCH. Off = no surface ever asks a provider. Hot-reloads; store the key first.
+model = "~typesafe/jev-latest" # OpenRouter Jev alias; feeds the openrouter-jev profile below.
+endpoint = "https://openrouter.ai/api/alpha/decisions" # Credential-bearing traffic is restricted to this exact HTTPS endpoint.
+timeout_ms = 5000 # Per-call limit; on timeout the deterministic answer is used. Raise it if timeouts recur on a healthy network.
+
+# ── Surface modes: how each decision point uses Jev ──────────────────
+# With the master switch on, every [decisions.surfaces.<surface>] picks a mode:
+#
+#   mode = "off"      Deterministic only. Jev is never asked; zero cost.
+#   mode = "shadow"   Jev IS asked and its answer is recorded next to the
+#                     deterministic one (ledger event decisions.shadow), but
+#                     Gru Command always USES the deterministic answer:
+#                     behavior cannot change. START HERE. A single slow or
+#                     failed ask is recorded, not an incident; 3 in a row
+#                     mark Jev degraded (a board FYI while every acting
+#                     surface is shadow/off) with automatic rechecks.
+#   mode = "enforce"  Gru Command USES Jev's answer (deterministic fallback on
+#                     failure or low confidence). Refuses to run until a
+#                     recorded backtest meets its threshold, saved at
+#                     <data_dir>/decisions/backtests/<surface>.json by:
+#                       node dist/decisions/cli.js extract-cases --surface <s> --out <jsonl>
+#                       node dist/decisions/cli.js backtest --surface <s> --profile <p> --cases <jsonl> --threshold <min> --save
+#                     Not usable on any surface yet (see each one below).
+#                     Setting it anywhere still makes a transient (timeout,
+#                     network or provider-error) outage of the default
+#                     openrouter-jev profile page you instead of a board FYI.
+#   (no mode key)     Legacy, pre-#223: for event_triage and supervision_guidance
+#                     Gru Command USES Jev's answer with NO backtest gate;
+#                     escalation_triage, same_blocker and report_conclusion are never asked.
+#                     A mode-less event_triage or supervision_guidance also makes
+#                     a transient outage page you.
+#                     Give every surface an explicit mode unless you mean that.
+#
+# Surfaces (the complete list; any other name fails to load):
+#   event_triage          does an orchestration event need attention? (may only raise attention, never lower it)
+#                         off or shadow today: no registered backtest, so enforce rejects every
+#                         Jev ask (the deterministic answer still serves) and opens an owner incident
+#   supervision_guidance  classifies a runtime failure: restart vs escalate (restart counters stay deterministic)
+#                         off or shadow today: no registered backtest, so enforce rejects every
+#                         Jev ask (the deterministic answer still serves) and opens an owner incident
+#                         (its host asks even with the master switch off, so this incident opens then too)
+#                         a known auth or quota wall stops at once, without asking
+#   escalation_triage     is a Silas escalation a ruling or a status report?
+#                         off or shadow today: it asks Jev only in shadow, so enforce never asks
+#   same_blocker          is this review blocker the same defect as last round?
+#                         off or shadow today: it asks Jev only in shadow, so enforce never asks
+#   report_conclusion     clean pass / findings / inconclusive
+#                         backtest only: no live host yet, so enforce never asks
+#
+# `provider` routes a surface to a provider profile (default: openrouter-jev);
+# change it in the surface's own table.
+[decisions.surfaces.event_triage]
+provider = "openrouter-jev"
+mode = "shadow"
+
+[decisions.surfaces.supervision_guidance]
+provider = "openrouter-jev"
+mode = "shadow"
+
+[decisions.surfaces.escalation_triage]
+provider = "openrouter-jev"
+mode = "shadow"
+
+[decisions.surfaces.same_blocker]
+provider = "openrouter-jev"
+mode = "shadow"
+
+# ── Provider profiles (optional) ─────────────────────────────────────
+# Built-ins always exist: openrouter-jev (default), typesafe-direct and local.
+# Override one by re-declaring it, or define your own under a new name.
+# Probe any of them (master switch on) with:
+#   node dist/decisions/cli.js check --profile <name>
+# [decisions.providers.typesafe-direct]
+# protocol = "systemone"
+# endpoint = "https://api.typesafe.ai/v1/systemone"
+# model = "jev-latest"
+# credential = "typesafe" # env TYPESAFE_API_KEY or credentials/typesafe.key; bound to api.typesafe.ai
+# timeout_ms = 5000
+# input_price_per_mtok = 0.042 # cost fallback when a response carries no usage.cost
+#
+# [decisions.providers.local]
+# protocol = "systemone"
+# endpoint = "http://127.0.0.1:8088/v1/systemone"
+# model = "laya-421m"
+# credential = "none" # keyless is allowed ONLY for loopback hosts
+# timeout_ms = 5000
+# input_price_per_mtok = 0 # an omitted price falls back to 0.042, not the built-in's 0
+
+# ── Confidence thresholds (by risk class) ────────────────────────────
+# Read-only classification: mistakes are recoverable, so confidence bars are lower.
+[decisions.thresholds.read_only]
+act = 0.6 # metric >= act enters the high band.
+confirm = 0.4 # confirm <= metric < act flags for confirmation.
+require_confirm_on_act = false # High read-only routes need no added confirmation.
+
+# Operational routing can spend turns/quota or alter restart guidance.
+[decisions.thresholds.operational]
+act = 0.75 # High-confidence operational guidance is eligible within existing authority.
+confirm = 0.55 # Medium confidence flags; below this uses deterministic fallback.
+require_confirm_on_act = false # Existing operational guards still apply.
+
+# Destructive routing never grants permission: every passable band still requires a human.
+[decisions.thresholds.destructive]
+act = 0.85 # High bar for destructive triage.
+confirm = 0.7 # Medium band pauses/asks; below uses deterministic fallback.
+require_confirm_on_act = true # Must stay true; config validation rejects false.
+

@@ -4,10 +4,7 @@ import { isAbsolute, join, relative, resolve } from 'node:path';
 import { inspect } from 'node:util';
 import { parse, TomlError, type TomlPrimitive } from 'smol-toml';
 import { parseQuietHours } from './chat/wake-policy.js';
-import { DEFAULT_INPUT_PRICE_PER_MTOK, validateProviderProfile } from './decisions/profile.js';
-import { DECISION_SURFACES } from './decisions/questions.js';
 import { displayManagedRepoName, managedRepoNameError } from './repos/managed-names.js';
-import type { SurfaceMode } from './decisions/types.js';
 import { SILAS_AUTOPILOT_RULE_IDS, type SilasAutopilotRuleId } from './dispatch/silas-rules.js';
 import { BRIEFING_REVIEW_STAGES, type BriefingReviewStage } from './briefing-review/types.js';
 import { BUILD_HEIST_PROFILES, type BuildHeistProfileName } from './plans/profile-names.js';
@@ -876,130 +873,6 @@ export interface ReviewConfig {
   readonly maxConcurrentChildren: number;
 }
 
-export interface JevConfig {
-  readonly enabled: boolean;
-  readonly model: string;
-  readonly endpoint: string;
-  readonly timeoutMs: number;
-}
-
-/** One `[decisions.providers.<name>]` table: the full profile (issue #222).
- * Protocol, endpoint, model, credential slot and timeout are all required;
- * `input_price_per_mtok` is optional (systemone cost fallback). */
-export interface DecisionProviderTable {
-  readonly protocol: 'openrouter-decisions' | 'systemone';
-  readonly endpoint: string;
-  readonly model: string;
-  readonly credential: string;
-  readonly timeoutMs: number;
-  readonly inputPricePerMtok: number;
-}
-
-export interface DecisionThresholdConfig {
-  readonly act: number;
-  readonly confirm: number;
-  readonly requireConfirmOnAct: boolean;
-}
-
-/** One normalized `[decisions.surfaces.<surface>]` entry (issue #223).
- * `provider` omitted → the default profile (today's routing, unchanged).
- * `mode` omitted → the surface keeps its pre-#223 behavior (the provider's
- * answer, deterministic fallback) with NO enforce gate: the gate protects
- * an operator's explicit switch, never a legacy default. */
-export interface DecisionSurfaceConfig {
-  readonly provider?: string;
-  readonly mode?: SurfaceMode;
-}
-
-export interface DecisionsConfig {
-  readonly jev: JevConfig;
-  /** User-defined/overriding provider profiles; built-ins are merged in by
-   * {@link effectiveDecisionProviders}. */
-  readonly providers: Readonly<Record<string, DecisionProviderTable>>;
-  /** Per-surface routing and mode (issue #223): surface name → the profile
-   * it routes to and the off/shadow/enforce mode it runs in. */
-  readonly surfaces: Readonly<Record<string, DecisionSurfaceConfig>>;
-  readonly thresholds: Readonly<{
-    read_only: DecisionThresholdConfig;
-    operational: DecisionThresholdConfig;
-    destructive: DecisionThresholdConfig;
-  }>;
-}
-
-/** The profile every surface routes to unless `[decisions.surfaces]` says
- * otherwise; the legacy `[decisions.jev]` block keeps feeding it. */
-export const DEFAULT_DECISION_PROFILE = 'openrouter-jev';
-
-const TYPESAFE_DIRECT_ENDPOINT = 'https://api.typesafe.ai/v1/systemone';
-const LOCAL_SYSTEMONE_ENDPOINT = 'http://127.0.0.1:8088/v1/systemone';
-
-/** The three built-in profiles, before user overrides (issue #222). The
- * `openrouter-jev` entry shown here is superseded by the legacy
- * `[decisions.jev]` block's model/endpoint/timeout when that block sets
- * them — see {@link effectiveDecisionProviders}. */
-export function builtinDecisionProviders(jev: JevConfig): Record<string, DecisionProviderTable> {
-  return {
-    [DEFAULT_DECISION_PROFILE]: {
-      protocol: 'openrouter-decisions',
-      endpoint: jev.endpoint,
-      model: jev.model,
-      credential: 'openrouter',
-      timeoutMs: jev.timeoutMs,
-      inputPricePerMtok: 0.042,
-    },
-    'typesafe-direct': {
-      protocol: 'systemone',
-      endpoint: TYPESAFE_DIRECT_ENDPOINT,
-      model: 'jev-latest',
-      credential: 'typesafe',
-      timeoutMs: jev.timeoutMs,
-      inputPricePerMtok: 0.042,
-    },
-    local: {
-      protocol: 'systemone',
-      endpoint: LOCAL_SYSTEMONE_ENDPOINT,
-      model: 'laya-421m',
-      credential: 'none',
-      timeoutMs: jev.timeoutMs,
-      inputPricePerMtok: 0,
-    },
-  };
-}
-
-/** The effective profile set: built-ins (with the legacy `[decisions.jev]`
- * block feeding `openrouter-jev`), overlaid by `[decisions.providers]`.
- * Pure and total: every consumer (runtime, CLI, docs) reads routing from
- * this one map, which is prototype-free so reserved names (`__proto__`,
- * `toString`) behave as ordinary profile names. Throws
- * ConfigError-shaped profile errors on an invalid merge — callers degrade
- * loudly, never silently. */
-export function effectiveDecisionProviders(
-  config: DecisionsConfig,
-): Record<string, DecisionProviderTable> {
-  const merged: Record<string, DecisionProviderTable> = Object.create(null);
-  Object.assign(merged, builtinDecisionProviders(config.jev));
-  for (const [name, table] of Object.entries(config.providers)) {
-    merged[name] = table;
-  }
-  return merged;
-}
-
-export const DEFAULT_DECISIONS_CONFIG: DecisionsConfig = {
-  jev: {
-    enabled: false,
-    model: '~typesafe/jev-latest',
-    endpoint: 'https://openrouter.ai/api/alpha/decisions',
-    timeoutMs: 5_000,
-  },
-  providers: {},
-  surfaces: {},
-  thresholds: {
-    read_only: { act: 0.6, confirm: 0.4, requireConfirmOnAct: false },
-    operational: { act: 0.75, confirm: 0.55, requireConfirmOnAct: false },
-    destructive: { act: 0.85, confirm: 0.7, requireConfirmOnAct: true },
-  },
-};
-
 /**
  * `[env]` (#494): literal variables the service supplies to itself and to
  * every process it starts, when its own environment does not already set
@@ -1071,11 +944,14 @@ export interface GruCommandConfig {
   readonly review: ReviewConfig;
   readonly verify: VerifyConfig;
   readonly pacing: PacingConfig;
-  readonly decisions: DecisionsConfig;
   /** `[briefing_review]`: Nefario, the pre-dispatch briefing review. */
   readonly briefingReview: BriefingReviewConfig;
   /** `[env]`: applied once at service boot (src/service-environment.ts). */
   readonly env: ConfiguredEnvironment;
+  /** Retired sections the file still has (`[decisions]`, Jev's, removed
+   * 2026-12-19): read as nothing, never rejected. The service names them
+   * once at boot; the next default upgrade removes them from the file. */
+  readonly retiredSections: readonly string[];
   /** `defaults_version`: the newest default upgrade this file has been
    * checked against (src/config-defaults.ts); 0 when the file has none. */
   readonly defaultsVersion: number;
@@ -1287,10 +1163,20 @@ const TOP_LEVEL_KEYS = [
   'game_dev',
   'verify',
   'pacing',
+  // Retired (Jev's, removed 2026-12-19): accepted and ignored, never refused.
   'decisions',
   'briefing_review',
   'env',
 ] as const;
+
+/** The one line the service logs at boot for retired sections the config
+ * still has, or null when it has none. */
+export function retiredSectionsNotice(sections: readonly string[]): string | null {
+  if (sections.length === 0) return null;
+  const names = sections.map((section) => `[${section}]`).join(', ');
+  return `config.toml still has ${names}, the settings of Jev, the decision helper GC no longer has. ` +
+    'GC ignores them; you can delete them.';
+}
 
 /** Sentinel meaning "the runtime harness's own configured default" (SPEC ruling 16). */
 export const MODEL_DEFAULT_SENTINEL = 'default';
@@ -1656,13 +1542,6 @@ function requireTimerInterval(value: unknown, file: string, field: string): numb
   return ms;
 }
 
-function requireNonNegativeNumber(value: unknown, file: string, field: string): number {
-  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
-    throw new ConfigError(`${field} must be a non-negative finite number`, file, field);
-  }
-  return value;
-}
-
 /** The highest `[worktrees] disk_budget_gb` and `min_free_disk_gb` (#427
  * PR 3): a million GB keeps every byte count well inside
  * `Number.MAX_SAFE_INTEGER`. */
@@ -1684,13 +1563,6 @@ function requireReclaimMode(value: unknown, file: string): ReclaimMode {
     throw new ConfigError(`worktrees.reclaim_mode must be one of ${RECLAIM_MODES.map((entry) => `"${entry}"`).join(', ')}, got: ${JSON.stringify(value)}`, file, 'worktrees.reclaim_mode');
   }
   return value as ReclaimMode;
-}
-
-function requireUnitNumber(value: unknown, file: string, field: string): number {
-  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0 || value > 1) {
-    throw new ConfigError(`${field} must be a finite number between 0 and 1`, file, field);
-  }
-  return value;
 }
 
 function requireNotifyWakeMode(value: unknown, file: string, field: string): NotifyWakeMode {
@@ -1824,7 +1696,7 @@ export function loadConfig(
   let review: ReviewConfig = { enabled: true, maxConcurrentChildren: DEFAULT_REVIEW_CHILDREN };
   let verify: VerifyConfig = DEFAULT_VERIFY_CONFIG;
   let pacing: PacingConfig = DEFAULT_PACING_CONFIG;
-  let decisions: DecisionsConfig = DEFAULT_DECISIONS_CONFIG;
+  const retiredSections: string[] = [];
   let briefingReview: BriefingReviewConfig = DEFAULT_BRIEFING_REVIEW_CONFIG;
   let configuredEnv = new ConfiguredEnvironment([]);
   let defaultsVersion = 0;
@@ -2492,9 +2364,9 @@ export function loadConfig(
     if (raw['pacing'] !== undefined) {
       pacing = readPacingConfig(raw['pacing'], file, 'pacing', pacing);
     }
-    if (raw['decisions'] !== undefined) {
-      decisions = readDecisionsConfig(raw['decisions'], file, decisions);
-    }
+    // Jev's section (owner ruling 2026-12-19): whatever it holds, it is
+    // read as nothing.
+    if (raw['decisions'] !== undefined) retiredSections.push('decisions');
     if (raw['briefing_review'] !== undefined) {
       const table = requireTable(raw['briefing_review'], file, 'briefing_review');
       for (const key of Object.keys(table)) {
@@ -2604,9 +2476,9 @@ export function loadConfig(
     review,
     verify,
     pacing,
-    decisions,
     briefingReview,
     env: configuredEnv,
+    retiredSections,
     defaultsVersion,
     sourceFile,
     instanceDir,
@@ -2895,255 +2767,6 @@ function readPacingConfig(
         : defaults.maxAutoRetries,
     providers,
   };
-}
-
-function readDecisionThreshold(
-  value: unknown,
-  file: string,
-  field: string,
-  defaults: DecisionThresholdConfig,
-): DecisionThresholdConfig {
-  const table = requireTable(value, file, field);
-  const valid = ['act', 'confirm', 'require_confirm_on_act'];
-  for (const key of Object.keys(table)) {
-    if (!valid.includes(key)) {
-      throw new ConfigError(
-        `unknown key \`${key}\` in [${field}] (valid keys: ${valid.join(', ')})`,
-        file,
-        `${field}.${key}`,
-      );
-    }
-  }
-  const result: DecisionThresholdConfig = {
-    act: table['act'] !== undefined ? requireUnitNumber(table['act'], file, `${field}.act`) : defaults.act,
-    confirm: table['confirm'] !== undefined ? requireUnitNumber(table['confirm'], file, `${field}.confirm`) : defaults.confirm,
-    requireConfirmOnAct:
-      table['require_confirm_on_act'] !== undefined
-        ? requireBool(table['require_confirm_on_act'], file, `${field}.require_confirm_on_act`)
-        : defaults.requireConfirmOnAct,
-  };
-  if (result.confirm >= result.act) {
-    throw new ConfigError(
-      `${field}.confirm (${result.confirm}) must be less than ${field}.act (${result.act})`,
-      file,
-      field,
-    );
-  }
-  return result;
-}
-
-function readDecisionsConfig(
-  value: unknown,
-  file: string,
-  defaults: DecisionsConfig,
-): DecisionsConfig {
-  const table = requireTable(value, file, 'decisions');
-  for (const key of Object.keys(table)) {
-    if (!['jev', 'providers', 'surfaces', 'thresholds'].includes(key)) {
-      throw new ConfigError(
-        `unknown key \`${key}\` in [decisions] (valid keys: jev, providers, surfaces, thresholds)`,
-        file,
-        `decisions.${key}`,
-      );
-    }
-  }
-  let jev = defaults.jev;
-  if (table['jev'] !== undefined) {
-    const jevTable = requireTable(table['jev'], file, 'decisions.jev');
-    const valid = ['enabled', 'model', 'endpoint', 'timeout_ms'];
-    for (const key of Object.keys(jevTable)) {
-      if (!valid.includes(key)) {
-        throw new ConfigError(
-          `unknown key \`${key}\` in [decisions.jev] (valid keys: ${valid.join(', ')})`,
-          file,
-          `decisions.jev.${key}`,
-        );
-      }
-    }
-    jev = {
-      enabled: jevTable['enabled'] !== undefined ? requireBool(jevTable['enabled'], file, 'decisions.jev.enabled') : jev.enabled,
-      model: jevTable['model'] !== undefined ? requireString(jevTable['model'], file, 'decisions.jev.model') : jev.model,
-      endpoint: jevTable['endpoint'] !== undefined ? requireString(jevTable['endpoint'], file, 'decisions.jev.endpoint') : jev.endpoint,
-      timeoutMs: jevTable['timeout_ms'] !== undefined ? requirePositiveInt(jevTable['timeout_ms'], file, 'decisions.jev.timeout_ms') : jev.timeoutMs,
-    };
-  }
-  // Provider profiles (issue #222). Each table is FULL (protocol, endpoint,
-  // model, credential, timeout_ms; optional input_price_per_mtok) and is
-  // validated against its protocol's endpoint/credential binding rules.
-  // Prototype-free: a reserved name like `__proto__` stays an ordinary
-  // profile name instead of silently mutating or vanishing.
-  const providers: Record<string, DecisionProviderTable> = Object.create(null);
-  if (table['providers'] !== undefined) {
-    const providersTable = requireTable(table['providers'], file, 'decisions.providers');
-    for (const name of Object.keys(providersTable)) {
-      if (!Object.prototype.hasOwnProperty.call(providersTable, name)) continue;
-      if (!/^[A-Za-z0-9_-]+$/u.test(name)) {
-        throw new ConfigError(
-          `provider profile name \`${name}\` must match [A-Za-z0-9_-]+`,
-          file,
-          `decisions.providers.${name}`,
-        );
-      }
-      const profileTable = requireTable(providersTable[name], file, `decisions.providers.${name}`);
-      const valid = ['protocol', 'endpoint', 'model', 'credential', 'timeout_ms', 'input_price_per_mtok'];
-      for (const key of Object.keys(profileTable)) {
-        if (!valid.includes(key)) {
-          throw new ConfigError(
-            `unknown key \`${key}\` in [decisions.providers.${name}] (valid keys: ${valid.join(', ')})`,
-            file,
-            `decisions.providers.${name}.${key}`,
-          );
-        }
-      }
-      const missing = ['protocol', 'endpoint', 'model', 'credential', 'timeout_ms'].filter((key) => profileTable[key] === undefined);
-      if (missing.length > 0) {
-        throw new ConfigError(
-          `[decisions.providers.${name}] is missing required key(s): ${missing.join(', ')}`,
-          file,
-          `decisions.providers.${name}`,
-        );
-      }
-      const protocol = requireString(profileTable['protocol'], file, `decisions.providers.${name}.protocol`);
-      if (protocol !== 'openrouter-decisions' && protocol !== 'systemone') {
-        throw new ConfigError(
-          `decisions.providers.${name}.protocol must be "openrouter-decisions" or "systemone"`,
-          file,
-          `decisions.providers.${name}.protocol`,
-        );
-      }
-      const credential = requireString(profileTable['credential'], file, `decisions.providers.${name}.credential`);
-      const profile: DecisionProviderTable = {
-        protocol,
-        endpoint: requireString(profileTable['endpoint'], file, `decisions.providers.${name}.endpoint`),
-        model: requireString(profileTable['model'], file, `decisions.providers.${name}.model`),
-        credential,
-        timeoutMs: requirePositiveInt(profileTable['timeout_ms'], file, `decisions.providers.${name}.timeout_ms`),
-        inputPricePerMtok:
-          profileTable['input_price_per_mtok'] !== undefined
-            ? requireNonNegativeNumber(profileTable['input_price_per_mtok'], file, `decisions.providers.${name}.input_price_per_mtok`)
-            : DEFAULT_INPUT_PRICE_PER_MTOK,
-      };
-      try {
-        validateProviderProfile(profile, `decisions.providers.${name}`);
-      } catch (error) {
-        throw new ConfigError(
-          error instanceof Error ? error.message : String(error),
-          file,
-          `decisions.providers.${name}`,
-        );
-      }
-      providers[name] = profile;
-    }
-  }
-  // Per-surface routing and mode (issue #223). Both documented spellings
-  // are accepted — the shorthand `surface = "profile"` (routing only,
-  // legacy behavior preserved) and the explicit
-  // `[decisions.surfaces.<surface>]` table with `provider` and/or `mode`.
-  // Every named provider must exist in the effective set (built-ins + this
-  // table); mode must be one of off|shadow|enforce when present.
-  const surfaces: Record<string, DecisionSurfaceConfig> = Object.create(null);
-  if (table['surfaces'] !== undefined) {
-    const surfacesTable = requireTable(table['surfaces'], file, 'decisions.surfaces');
-    const effective = effectiveDecisionProviders({ ...defaults, jev, providers, surfaces: {} });
-    for (const surface of Object.keys(surfacesTable)) {
-      if (!Object.prototype.hasOwnProperty.call(surfacesTable, surface)) continue;
-      // A misspelled surface would load clean and leave the real one
-      // mode-less, which acts on Jev's answer ungated.
-      if (!(DECISION_SURFACES as readonly string[]).includes(surface)) {
-        throw new ConfigError(
-          `unknown decision surface \`${surface}\` in [decisions.surfaces] (valid surfaces: ${DECISION_SURFACES.join(', ')})`,
-          file,
-          `decisions.surfaces.${surface}`,
-        );
-      }
-      let entry: DecisionSurfaceConfig;
-      const raw = surfacesTable[surface];
-      if (typeof raw === 'object' && raw !== null && !Array.isArray(raw)) {
-        const surfaceTable = raw as Record<string, unknown>;
-        for (const key of Object.keys(surfaceTable)) {
-          if (key !== 'provider' && key !== 'mode') {
-            throw new ConfigError(
-              `unknown key \`${key}\` in [decisions.surfaces.${surface}] (valid keys: mode, provider)`,
-              file,
-              `decisions.surfaces.${surface}.${key}`,
-            );
-          }
-        }
-        if (surfaceTable['provider'] === undefined && surfaceTable['mode'] === undefined) {
-          throw new ConfigError(
-            `[decisions.surfaces.${surface}] is empty; name \`provider\` and/or \`mode\``,
-            file,
-            `decisions.surfaces.${surface}`,
-          );
-        }
-        entry = {};
-        if (surfaceTable['provider'] !== undefined) {
-          entry = {
-            ...entry,
-            provider: requireString(surfaceTable['provider'], file, `decisions.surfaces.${surface}.provider`),
-          };
-        }
-        if (surfaceTable['mode'] !== undefined) {
-          const mode = requireString(surfaceTable['mode'], file, `decisions.surfaces.${surface}.mode`);
-          if (mode !== 'off' && mode !== 'shadow' && mode !== 'enforce') {
-            throw new ConfigError(
-              `decisions.surfaces.${surface}.mode must be one of: off, shadow, enforce`,
-              file,
-              `decisions.surfaces.${surface}.mode`,
-            );
-          }
-          entry = { ...entry, mode };
-        }
-      } else {
-        entry = { provider: requireString(raw, file, `decisions.surfaces.${surface}`) };
-      }
-      const profile = entry.provider;
-      if (profile !== undefined && !Object.prototype.hasOwnProperty.call(effective, profile)) {
-        throw new ConfigError(
-          `decisions.surfaces.${surface} names unknown provider profile \`${profile}\` (available: ${Object.keys(effective).join(', ')})`,
-          file,
-          `decisions.surfaces.${surface}`,
-        );
-      }
-      surfaces[surface] = entry;
-    }
-  }
-  let thresholds = defaults.thresholds;
-  if (table['thresholds'] !== undefined) {
-    const thresholdsTable = requireTable(table['thresholds'], file, 'decisions.thresholds');
-    const risks = ['read_only', 'operational', 'destructive'] as const;
-    for (const key of Object.keys(thresholdsTable)) {
-      if (!(risks as readonly string[]).includes(key)) {
-        throw new ConfigError(
-          `unknown key \`${key}\` in [decisions.thresholds] (valid keys: ${risks.join(', ')})`,
-          file,
-          `decisions.thresholds.${key}`,
-        );
-      }
-    }
-    thresholds = {
-      read_only:
-        thresholdsTable['read_only'] !== undefined
-          ? readDecisionThreshold(thresholdsTable['read_only'], file, 'decisions.thresholds.read_only', thresholds.read_only)
-          : thresholds.read_only,
-      operational:
-        thresholdsTable['operational'] !== undefined
-          ? readDecisionThreshold(thresholdsTable['operational'], file, 'decisions.thresholds.operational', thresholds.operational)
-          : thresholds.operational,
-      destructive:
-        thresholdsTable['destructive'] !== undefined
-          ? readDecisionThreshold(thresholdsTable['destructive'], file, 'decisions.thresholds.destructive', thresholds.destructive)
-          : thresholds.destructive,
-    };
-  }
-  if (!thresholds.destructive.requireConfirmOnAct) {
-    throw new ConfigError(
-      'decisions.thresholds.destructive.require_confirm_on_act must be true',
-      file,
-      'decisions.thresholds.destructive.require_confirm_on_act',
-    );
-  }
-  return { jev, providers, surfaces, thresholds };
 }
 
 /** Keys accepted per [runtimes.<id>]; the catalog-refresh knobs are pi-only. */

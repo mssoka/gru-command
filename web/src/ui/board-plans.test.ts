@@ -407,7 +407,7 @@ describe('FOR YOU plan rows', () => {
     expect(row.querySelector('.board-owner__plan-when')?.textContent).toBe('failed 3m');
     expect(row.querySelector('.board-owner__plan-consequence')?.textContent).toBe('gh is signed out of github.com: run the line on the Plan page, then try again. Nothing was handed over.');
     const open = row.querySelector<HTMLAnchorElement>('a.board-owner__plan-open');
-    expect([open?.textContent, open?.getAttribute('href'), open?.dataset.actionId]).toEqual(['Open the build plan', '/plan/plan-pantry', 'owner-plan-repository:plan-pantry']);
+    expect([open?.textContent, open?.getAttribute('href'), open?.dataset.actionId]).toEqual(['Open the build plan', '/plan/plan-pantry?build=1', 'owner-plan-repository:plan-pantry']);
   });
 
   it('raises one row per plan whose cards wait — never one per card — that opens its deck, counts once, and rings no bell', () => {
@@ -471,7 +471,7 @@ describe('FOR YOU plan rows', () => {
     expect(row.querySelector('.board-owner__plan-consequence')?.textContent).toBe('Nothing is built until you approve it. Read it, untick what should wait, then approve.');
     const open = row.querySelector<HTMLAnchorElement>('a.board-owner__plan-open')!;
     expect([open.textContent, open.getAttribute('href'), open.title, open.dataset.actionId]).toEqual([
-      'Open the build plan', '/plan/plan-pantry', 'Opens Pantry Pal in the Plan room at its build plan', 'owner-plan-build:plan-pantry',
+      'Open the build plan', '/plan/plan-pantry?build=1', 'Opens Pantry Pal in the Plan room at its build plan', 'owner-plan-build:plan-pantry',
     ]);
     expect([owner.querySelector('.board-band__count-num')?.textContent, owner.dataset.attention]).toEqual(['1', 'ready']);
     expect(document.querySelectorAll('#notification-list .board-owner__row--plan-build')).toHaveLength(1);

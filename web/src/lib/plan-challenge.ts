@@ -332,7 +332,7 @@ export function challengeRefusal(error: unknown): string {
   return noteRefusal(error);
 }
 
-/** "Challenge · 3 to sort", for Waiting on you. */
+/** "Challenge · 3 to sort", in the Blueprint's head. */
 export function toSortWords(count: number): string {
   return `Challenge · ${count} to sort`;
 }

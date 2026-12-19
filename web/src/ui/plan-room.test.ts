@@ -25,7 +25,9 @@ import {
 } from '../lib/plan-client.js';
 import type { BuildSummary, HeistState } from '../../../src/plans/build-status-types.js';
 import type { PlanBoardView } from '../lib/board-protocol.js';
-import { ownerPlanRows } from '../lib/owner-band.js';
+import { ownerPlanRows, type OwnerPrRow, type OwnerRow } from '../lib/owner-band.js';
+import type { RoomCounts } from '../lib/plan-for-you.js';
+import { boardPlanOf, ownerRowsOf } from './plan-for-you.test-support.js';
 import { approvableNow } from '../lib/plan-waves.js';
 import { PANTRY_AGREED, exampleDocument } from '../../mock/plan-examples.js';
 import { PLANNER_NAME } from '../lib/plan-deck.js';
@@ -149,7 +151,7 @@ interface OpenStream {
   readonly fail: (error: unknown) => void;
 }
 
-function harness(options: { path?: string | null; mountDeck?: PlanDeckMount; stored?: string; reconnectDelaysMs?: readonly number[]; stuckReadMs?: number; blueprintParts?: PlanBlueprintParts; cardAsked?: string | null; deckAsked?: boolean } = {}) {
+function harness(options: { path?: string | null; mountDeck?: PlanDeckMount; stored?: string; reconnectDelaysMs?: readonly number[]; stuckReadMs?: number; blueprintParts?: PlanBlueprintParts; cardAsked?: string | null; deckAsked?: boolean; buildAsked?: boolean } = {}) {
   const views = new Map<string, PlanViewJson>([
     [PLAN, {
       plan: { ...summary(PLAN, 'Pantry Pal'), blueprintRevision: 3 },
@@ -337,12 +339,19 @@ function harness(options: { path?: string | null; mountDeck?: PlanDeckMount; sto
   const theme = Object.assign(document.createElement('button'), { id: 'theme-toggle', textContent: 'theme' });
   bar.append(rooms, pickerRoot, theme);
   const main = document.createElement('main');
-  main.append(root);
+  // FOR YOU above the room, as plan.html has it (owner ruling 2026-12-19,
+  // option A).
+  const forYouRoot = document.createElement('section');
+  forYouRoot.id = 'plan-for-you';
+  main.append(forYouRoot, root);
   document.body.append(bar, main);
   const onUnauthorized = vi.fn();
+  const counts: RoomCounts[] = [];
   const view = new PlanRoomView({
     root,
     pickerRoot,
+    forYouRoot,
+    onCounts: (said) => { counts.push(said); },
     client: client as unknown as PlanRoomClient,
     router,
     storage,
@@ -353,9 +362,25 @@ function harness(options: { path?: string | null; mountDeck?: PlanDeckMount; sto
     ...(options.blueprintParts === undefined ? {} : { blueprintParts: options.blueprintParts }),
     ...(options.cardAsked === undefined ? {} : { cardAsked: options.cardAsked }),
     ...(options.deckAsked === undefined ? {} : { deckAsked: options.deckAsked }),
+    ...(options.buildAsked === undefined ? {} : { buildAsked: options.buildAsked }),
   });
   madeRooms.push(view);
-  const $ = <T extends HTMLElement = HTMLElement>(selector: string): T => root.querySelector<T>(selector) ?? pickerRoot.querySelector<T>(selector)!;
+  const $ = <T extends HTMLElement = HTMLElement>(selector: string): T => root.querySelector<T>(selector) ?? pickerRoot.querySelector<T>(selector) ?? forYouRoot.querySelector<T>(selector)!;
+  /** BUILD's rows, as the board snapshot would carry them for the plans
+   * as they stand now (with `extra` rows, a ready pull request say). */
+  const forYou = (extra: readonly OwnerRow[] = []): void => {
+    const plans = [...views.values()].filter((plan) => plan.plan.status === 'planning').map((plan) => boardPlanOf(plan));
+    view.setOwnerRows([...ownerRowsOf(...plans), ...extra]);
+  };
+  /** FOR YOU's row of a kind, on the band. */
+  const fyRow = (kind: string): HTMLElement | null => forYouRoot.querySelector<HTMLElement>(`.plan-fy__row[data-kind="${kind}"]`);
+  /** FOR YOU's "Answer the questions": the deck, at the first card that waits. */
+  const answerQuestions = (): void => {
+    forYou();
+    const button = fyRow('questions')?.querySelector<HTMLButtonElement>('.plan-fy__act') ?? null;
+    if (button === null) throw new Error('FOR YOU lists no questions row for the plan shown');
+    button.click();
+  };
   const text = (selector: string): string => $(selector).textContent ?? '';
   const stream = (): OpenStream => streams.at(-1)!;
   const settle = async (): Promise<void> => {
@@ -363,6 +388,7 @@ function harness(options: { path?: string | null; mountDeck?: PlanDeckMount; sto
   };
   return {
     view, root, client, router, store, streams, stream, $, text, settle, onUnauthorized, views, conversations,
+    forYouRoot, forYou, fyRow, answerQuestions, counts,
     setOwed: (value: number) => { owed = value; },
     setOwedAnswers: (value: number) => { owedAnswers = value; },
     setPath: (value: string | null) => { path = value; },
@@ -377,9 +403,14 @@ describe('the Plan room page', () => {
     await h.view.start();
     expect(h.client.view).toHaveBeenCalledWith(PLAN);
     expect(h.store.get(LAST_PLAN_KEY)).toBe(PLAN);
-    // The picker lists every plan with what waits on the owner.
-    const options = [...h.$<HTMLSelectElement>('#plan-picker').options].map((option) => [option.value, option.textContent]);
-    expect(options).toEqual([[PLAN, 'Pantry Pal · 3 for you'], [OTHER, 'Invoice export']]);
+    // The picker lists every plan; what waits on the owner in each is
+    // FOR YOU's count, once BUILD's rows are known (owner ruling 2026-12-19,
+    // option A).
+    const options = (): string[][] => [...h.$<HTMLSelectElement>('#plan-picker').options].map((option) => [option.value, option.textContent ?? '']);
+    expect(options()).toEqual([[PLAN, 'Pantry Pal'], [OTHER, 'Invoice export']]);
+    expect(h.forYouRoot.hidden).toBe(true);
+    h.forYou();
+    expect(options()).toEqual([[PLAN, 'Pantry Pal · 1 for you'], [OTHER, 'Invoice export · nothing waits']]);
     expect(h.$<HTMLSelectElement>('#plan-picker').value).toBe(PLAN);
     // The conversation: the owner's words as text (never HTML), hers as
     // formatted text, GC's notice as its own line.
@@ -396,22 +427,20 @@ describe('the Plan room page', () => {
     expect(h.text('#plan-doc-title')).toBe('Blueprint · version 3');
     expect(h.$('#plan-doc-body').querySelector('.md-h1')?.textContent).toBe('Pantry Pal');
     expect(h.$('#plan-doc-body').querySelector('li')?.textContent).toBe('R1 Both phones agree.');
-    // Waiting on you: open cards with her pick or assumption, parked last;
-    // answered ones under Decided; a withdrawn card nowhere.
-    const waiting = [...h.root.querySelectorAll<HTMLElement>('#plan-waiting .plan-q')];
-    expect(waiting.map((row) => row.dataset['key'])).toEqual(['data-storage', 'sign-in', 'parked-one']);
-    expect(waiting[0]!.textContent).toContain(`${PLANNER_NAME}'s pick: A shared account`);
-    expect(waiting[1]!.textContent).toContain(`${PLANNER_NAME} assumed: Emailed link`);
-    expect(waiting[1]!.textContent).toContain('cheap to change');
-    expect(waiting[2]!.textContent).toContain('parked');
-    expect(h.text('#plan-waiting-count')).toBe('Waiting on you · 3');
+    // What waits is FOR YOU's, above the room: BUILD's one row for the
+    // plan's cards; answered ones under Decided; a withdrawn card nowhere.
+    // No chip and no Answer the deck in the Blueprint's header.
+    expect(h.forYouRoot.hidden).toBe(false);
+    expect(h.text('#plan-fy-headline')).toBe('1 thing waits on you in Pantry Pal');
+    expect([...h.forYouRoot.querySelectorAll<HTMLElement>('.plan-fy__row')].map((row) => [row.dataset['kind'], row.querySelector('.plan-fy__title')?.textContent, row.querySelector('.plan-fy__act')?.getAttribute('aria-label')])).toEqual([
+      ['questions', `${PLANNER_NAME} has 3 questions on Pantry Pal`, 'Answer the questions'],
+    ]);
+    expect(h.root.querySelector('#plan-waiting-count, #plan-deck-open, #plan-wait-pop, #plan-waiting')).toBeNull();
     const decided = [...h.root.querySelectorAll<HTMLElement>('#plan-decided .plan-q')];
     expect(decided.map((row) => row.textContent)).toEqual([
       `Question done?On each phone${PLANNER_NAME} recorded it from what you saidYour note: keep it cheap`,
     ]);
     expect(h.root.textContent).not.toContain('Question gone?');
-    // Cards wait: the deck is one click away.
-    expect(h.$('#plan-deck-open').hidden).toBe(false);
     expect(h.stream().planId).toBe(PLAN);
   });
 
@@ -421,7 +450,8 @@ describe('the Plan room page', () => {
     expect(last.router.go).toHaveBeenCalledWith(OTHER, true);
     expect(last.view.shownPlanId).toBe(OTHER);
     expect(last.text('#plan-doc-body')).toContain('No Blueprint yet.');
-    expect(last.text('#plan-waiting')).toBe('Nothing is waiting on you.');
+    last.forYou();
+    expect([last.forYouRoot.dataset['state'], last.text('#plan-fy-headline')]).toEqual(['clear', 'Nothing waits on you in Invoice export']);
 
     const newest = harness({ path: null, stored: 'plan-gone' });
     await newest.view.start();
@@ -438,7 +468,7 @@ describe('the Plan room page', () => {
     // names the missing plan as if it were there.
     const picker = h.$<HTMLSelectElement>('#plan-picker');
     expect([...picker.options].map((option) => [option.value, option.textContent, option.disabled])).toEqual([
-      ['', 'Pick a plan', true], [PLAN, 'Pantry Pal · 3 for you', false], [OTHER, 'Invoice export', false],
+      ['', 'Pick a plan', true], [PLAN, 'Pantry Pal', false], [OTHER, 'Invoice export', false],
     ]);
     expect(picker.value).toBe('');
   });
@@ -559,11 +589,9 @@ describe('the Plan room page', () => {
     const view = h.views.get(PLAN)!;
     h.views.set(PLAN, { ...view, plan: { ...view.plan, status: 'archived' } });
     await h.view.start();
-    expect(h.text('#plan-waiting-count')).toBe('3 left open');
-    expect(h.$('#plan-waiting-count').dataset['tone']).toBe('quiet');
-    const rows = [...h.root.querySelectorAll<HTMLElement>('#plan-waiting .plan-q')];
-    expect(rows.map((row) => row.className)).toEqual(['plan-q plan-q--left', 'plan-q plan-q--left', 'plan-q plan-q--left']);
-    expect(h.$('#plan-deck-open').hidden).toBe(true);
+    // BUILD sends no archived plan: FOR YOU says nothing waits there.
+    h.forYou();
+    expect([h.forYouRoot.dataset['state'], h.text('#plan-fy-headline')]).toEqual(['clear', 'Nothing waits on you in Pantry Pal']);
     // She takes no more messages there: a quiet "archived", never a green "ready".
     expect(h.text('#plan-turn')).toBe('archived');
     expect(h.$('#plan-turn').dataset['state']).toBe('archived');
@@ -573,8 +601,8 @@ describe('the Plan room page', () => {
     h.views.set(PLAN, view);
     h.stream().onEvent({ type: 'plan' });
     await h.settle();
-    expect(h.$('#plan-waiting-count').dataset['tone']).toBe('alert');
-    expect(h.root.querySelectorAll('#plan-waiting .plan-q--waiting')).toHaveLength(3);
+    h.forYou();
+    expect([h.forYouRoot.dataset['state'], h.fyRow('questions')?.dataset['tone']]).toEqual(['question', 'question']);
     expect(h.text('#plan-turn')).toBe('ready');
   });
 
@@ -706,22 +734,23 @@ describe('the Plan room page', () => {
     const h = harness();
     await h.view.start();
     const listed = (): string[] => [...h.$<HTMLSelectElement>('#plan-picker').options].map((option) => option.textContent ?? '');
-    expect([h.client.list.mock.calls.length, listed()]).toEqual([1, ['Pantry Pal · 3 for you', 'Invoice export']]);
+    h.forYou();
+    expect([h.client.list.mock.calls.length, listed()]).toEqual([1, ['Pantry Pal · 1 for you', 'Invoice export · nothing waits']]);
     // A card is answered in another tab: the plan event reads the plan, and
-    // the shown plan's count in the picker follows its cards.
+    // the picker's counts follow BUILD's rows.
     const view = h.views.get(PLAN)!;
     h.views.set(PLAN, { ...view, questions: view.questions.map((question) => (question.key === 'data-storage' ? { ...question, status: 'answered' as const, answer: { kind: 'option' as const, optionId: 'local' }, answeredBy: 'owner' as const, answeredAt: 't' } : question)) });
     h.stream().onEvent({ type: 'plan' });
     await h.settle();
     expect([h.client.list.mock.calls.length, h.client.view.mock.calls.length, h.client.build.mock.calls.length]).toEqual([1, 2, 2]);
-    expect(listed()).toEqual(['Pantry Pal · 2 for you', 'Invoice export']);
+    expect(listed()).toEqual(['Pantry Pal · 1 for you', 'Invoice export · nothing waits']);
     // The picker opens (a press focuses it): one read, for the other plans' news.
     h.client.list.mockResolvedValueOnce([summary(PLAN, 'Pantry Pal', 2), summary(OTHER, 'Invoice export', 1)]);
     const picker = h.$<HTMLSelectElement>('#plan-picker');
     picker.dispatchEvent(new Event('pointerdown', { bubbles: true }));
     picker.dispatchEvent(new Event('focus'));
     await h.settle();
-    expect([h.client.list.mock.calls.length, listed()]).toEqual([2, ['Pantry Pal · 2 for you', 'Invoice export · 1 for you']]);
+    expect([h.client.list.mock.calls.length, listed()]).toEqual([2, ['Pantry Pal · 1 for you', 'Invoice export · nothing waits']]);
     // Archived: the list is read again.
     h.$<HTMLButtonElement>('#plan-archive-open').click();
     document.querySelector<HTMLButtonElement>('.gru-modal__confirm')!.click();
@@ -1166,7 +1195,7 @@ describe('the conversation stays whole while the page and her turn race', () => 
     const deck = deckDouble();
     const h = harness({ mountDeck: deck.mount });
     await h.view.start();
-    h.$<HTMLButtonElement>('#plan-deck-open').click();
+    h.answerQuestions();
     h.stream().onEvent({ type: 'turn', state: 'thinking', partial: '' });
     const slow = gate<Conversation>();
     h.client.messages.mockImplementationOnce(() => slow.promise);
@@ -1429,7 +1458,7 @@ describe('a read that fails and a draw that fails are told apart', () => {
     expect(h.text('.plan-room__notice')).toBe(SHOWN);
     expect(logged).toHaveBeenCalledWith('The Plan room could not draw the plan:', expect.objectContaining({ message: 'This Blueprint has a part the page cannot draw' }));
     // The rest of the page is drawn from that read.
-    expect([...h.root.querySelectorAll<HTMLElement>('#plan-waiting .plan-q')].map((row) => row.dataset['key'])).toContain('new-card');
+    expect(h.$('.plan-doc__row--wait').dataset['count']).toBe('4');
     // The next ordinary read draws again; a draw that works takes the notice down.
     broken.now = false;
     h.stream().onEvent({ type: 'plan' });
@@ -1740,7 +1769,7 @@ describe('the page follows the plan shown, and only it', () => {
     h.views.set(OTHER, { ...invoice, questions: [card('first', 1, { planId: OTHER })] });
     pantry.open(h.views.get(PLAN)!);
     await h.settle();
-    expect(h.text('#plan-waiting-count')).toBe('Waiting on you · 1');
+    expect(h.$('.plan-doc__row--wait').dataset['count']).toBe('1');
     // The tab wakes meanwhile: that opens Invoice export's stream.
     h.view.wake();
     expect(h.streams.filter((stream) => !stream.signal.aborted).map((stream) => stream.planId)).toEqual([OTHER]);
@@ -1749,8 +1778,7 @@ describe('the page follows the plan shown, and only it', () => {
     slow.open(invoice);
     await opening;
     await h.settle();
-    expect(h.text('#plan-waiting-count')).toBe('Waiting on you · 1');
-    expect(h.$('#plan-deck-open').hidden).toBe(false);
+    expect(h.$('.plan-doc__row--wait').dataset['count']).toBe('1');
     const live = h.streams.filter((stream) => !stream.signal.aborted);
     expect(live.map((stream) => stream.planId)).toEqual([OTHER]);
     // So her words show once.
@@ -1790,7 +1818,7 @@ describe('the page follows the plan shown, and only it', () => {
     h.views.set(OTHER, { ...invoice, questions: [card('first', 1, { planId: OTHER })] });
     live[0]!.onEvent({ type: 'plan' });
     await h.settle();
-    expect(h.text('#plan-waiting-count')).toBe('Waiting on you · 1');
+    expect(h.$('.plan-doc__row--wait').dataset['count']).toBe('1');
   });
 
   it('a first read tried again paints the plan even when an older read painted it first', async () => {
@@ -1807,15 +1835,14 @@ describe('the page follows the plan shown, and only it', () => {
     // The folded read, begun after that one, paints Invoice export.
     pantry.open(h.views.get(PLAN)!);
     await h.settle();
-    expect(h.text('#plan-waiting-count')).toBe('Nothing waits on you');
+    expect(h.$('.plan-doc__row--wait').dataset['count']).toBe('0');
     // Margo asks a card while no stream is open; the tab wakes, and the
     // first read, tried again now, is the newest: it paints the card.
     const invoice = h.views.get(OTHER)!;
     h.views.set(OTHER, { ...invoice, questions: [card('first', 1, { planId: OTHER })] });
     h.view.wake();
     await h.settle();
-    expect(h.text('#plan-waiting-count')).toBe('Waiting on you · 1');
-    expect(h.$('#plan-deck-open').hidden).toBe(false);
+    expect(h.$('.plan-doc__row--wait').dataset['count']).toBe('1');
     expect(h.$('.plan-room__panes').hidden).toBe(false);
     expect(h.streams.filter((stream) => !stream.signal.aborted).map((stream) => stream.planId)).toEqual([OTHER]);
   });
@@ -1995,8 +2022,11 @@ describe('the deck on the Plan room page', () => {
     const deck = deckDouble();
     const h = harness({ mountDeck: deck.mount });
     await h.view.start();
-    const button = h.$<HTMLButtonElement>('#plan-deck-open');
-    expect(button.hidden).toBe(false);
+    // FOR YOU's "Answer the questions" puts it up (owner ruling 2026-12-19,
+    // option A: no Answer the deck in the header any more).
+    h.forYou();
+    const button = h.fyRow('questions')!.querySelector<HTMLButtonElement>('.plan-fy__act')!;
+    expect(button.getAttribute('aria-label')).toBe('Answer the questions');
     button.click();
     expect(deck.mounts).toHaveLength(1);
     const { options, root } = deck.mounts[0]!;
@@ -2019,7 +2049,7 @@ describe('the deck on the Plan room page', () => {
     const deck = deckDouble();
     const h = harness({ mountDeck: deck.mount });
     await h.view.start();
-    h.$<HTMLButtonElement>('#plan-deck-open').click();
+    h.answerQuestions();
     const { options } = deck.mounts[0]!;
     const question = options.questions[0]!;
     await options.onAnswer(question, { kind: 'option', optionId: 'shared' }, 'only if cheap');
@@ -2036,7 +2066,7 @@ describe('the deck on the Plan room page', () => {
     const deck = deckDouble();
     const h = harness({ mountDeck: deck.mount });
     await h.view.start();
-    h.$<HTMLButtonElement>('#plan-deck-open').click();
+    h.answerQuestions();
     const { options } = deck.mounts[0]!;
     h.client.answer.mockRejectedValueOnce(new PlanClientError('question_changed', 'the card was reworded', 409));
     const view = h.views.get(PLAN)!;
@@ -2052,7 +2082,7 @@ describe('the deck on the Plan room page', () => {
     const deck = deckDouble();
     const h = harness({ mountDeck: deck.mount });
     await h.view.start();
-    h.$<HTMLButtonElement>('#plan-deck-open').click();
+    h.answerQuestions();
     const { options } = deck.mounts[0]!;
     await options.onPark(options.questions[1]!);
     expect(h.client.park).toHaveBeenCalledWith(PLAN, 'sign-in');
@@ -2228,20 +2258,24 @@ describe('the deck on the Plan room page', () => {
       await h.settle();
     };
     const row = () => h.$<HTMLButtonElement>('#plan-notes-waiting');
-    const pop = () => [...h.$('#plan-wait-pop').children].filter((child) => !(child as HTMLElement).hidden).map((child) => child.id || child.className);
+    const count = (): string | undefined => h.$('.plan-doc__row--wait').dataset['count'];
+    // Under 1100px the row shows only while it holds one of its buttons
+    // (plan-for-you.css): three cards alone are FOR YOU's.
+    const asides = (): string | undefined => h.$('.plan-doc__row--wait').dataset['aside'];
     await h.view.start();
-    expect(row().hidden).toBe(true);
+    expect([row().hidden, asides()]).toEqual([true, '0']);
     await notes(PLAN, [note('N1', 'draft'), note('N2', 'sent'), note('N3', 'draft')]);
-    expect([row().hidden, row().textContent]).toEqual([false, '2 notes to send' + 'In Your notes, under each chapter']);
-    // In the list under Waiting on you: the cards that wait, the deck's
-    // button with them, then the notes; the count is of what stands in it:
-    // three cards and the notes.
-    expect(pop()).toEqual(['lbl', 'plan-waiting', 'plan-wait-deck', 'plan-notes-waiting']);
-    expect(h.text('#plan-waiting-count')).toBe('Waiting on you · 4');
+    expect(asides()).toBe('1');
+    // In the header's first row, after Where this stands (the list under
+    // Waiting on you went, owner ruling 2026-12-19, option A); the end
+    // card counts it with the three cards.
+    expect([row().hidden, row().textContent, row().title]).toEqual([false, '2 notes to send', 'In Your notes, under each chapter']);
+    expect(row().parentElement?.classList.contains('plan-doc__row--wait')).toBe(true);
+    expect(count()).toBe('4');
     row().click();
     expect(showNotes).toHaveBeenCalledTimes(1);
     await notes(PLAN, [note('N1', 'draft'), note('N2', 'sent')]);
-    expect(row().textContent).toBe('1 note to send' + 'In Your notes, under each chapter');
+    expect(row().textContent).toBe('1 note to send');
     await notes(PLAN, [note('N2', 'sent')]);
     expect(row().hidden).toBe(true);
     // An archived plan sends nothing.
@@ -2249,9 +2283,9 @@ describe('the deck on the Plan room page', () => {
     expect(row().hidden).toBe(true);
     // With no card waiting, the notes are what waits: "nothing is waiting" would say otherwise.
     await h.view.show(OTHER);
-    expect(h.text('#plan-waiting')).toBe('Nothing is waiting on you.');
+    expect(count()).toBe('0');
     await notes(OTHER, [note('N1', 'draft')]);
-    expect([h.text('#plan-waiting'), row().hidden, row().textContent, h.text('#plan-waiting-count')]).toEqual(['', false, '1 note to send' + 'In Your notes, under each chapter', 'Waiting on you · 1']);
+    expect([row().hidden, row().textContent, count()]).toEqual([false, '1 note to send', '1']);
   });
 
   it('says under Waiting on you how many of a Challenge\'s findings wait to be sorted, and leads to the card; sorted, or on an archived plan, it goes', async () => {
@@ -2270,18 +2304,19 @@ describe('the deck on the Plan room page', () => {
       await h.settle();
     };
     const row = () => h.$<HTMLButtonElement>('#plan-challenge-waiting');
-    const pop = () => [...h.$('#plan-wait-pop').children].filter((child) => !(child as HTMLElement).hidden).map((child) => child.id || child.className);
+    const count = (): string | undefined => h.$('.plan-doc__row--wait').dataset['count'];
     await h.view.start();
     expect(row().hidden).toBe(true);
     await helpers([finding('F1', true), finding('F2', false), finding('F3', false), finding('F4', false)]);
-    expect([row().hidden, row().textContent]).toEqual([false, 'Challenge · 3 to sort' + 'One at a time, over the Blueprint']);
-    expect(pop()).toEqual(['lbl', 'plan-waiting', 'plan-wait-deck', 'plan-challenge-waiting']);
-    // Three cards and the Challenge's row: the count is of the rows, not of the findings.
-    expect(h.text('#plan-waiting-count')).toBe('Waiting on you · 4');
+    // In the header's first row (owner ruling 2026-12-19, option A).
+    expect([row().hidden, row().textContent, row().title]).toEqual([false, 'Challenge · 3 to sort', 'One at a time, over the Blueprint']);
+    expect(row().parentElement?.classList.contains('plan-doc__row--wait')).toBe(true);
+    // Three cards and the Challenge's row: the end card counts rows, not findings.
+    expect(count()).toBe('4');
     row().click();
     expect((document.activeElement as HTMLElement | null)?.dataset['finding']).toBe('F2');
     await helpers([finding('F1', true)]);
-    expect([row().hidden, h.text('#plan-waiting-count')]).toEqual([true, 'Waiting on you · 3']);
+    expect([row().hidden, count()]).toEqual([true, '3']);
     await helpers([finding('F1', false)], 'archived');
     expect(row().hidden).toBe(true);
   });
@@ -2366,7 +2401,7 @@ describe('the deck on the Plan room page', () => {
     expect(h.$('#plan-deck-layer').hidden).toBe(false);
     // The deck button opens it where it always did.
     deck.mounts[0]!.options.onClose();
-    h.$<HTMLButtonElement>('#plan-deck-open').click();
+    h.answerQuestions();
     expect(deck.mounts.map((mount) => mount.options.startAt)).toEqual(['done', undefined]);
     deck.mounts[1]!.options.onClose();
     // A part of the plan just left opens no deck, though the plan shown has a card of that name.
@@ -2384,7 +2419,7 @@ describe('the deck on the Plan room page', () => {
     const h = harness({ blueprintParts: { flow, sections }, mountDeck: deck.mount });
     await h.view.start();
     // Revision 3 is phase 1's Markdown: no flow to show.
-    h.$<HTMLButtonElement>('#plan-deck-open').click();
+    h.answerQuestions();
     expect(deck.mounts[0]!.options.hasFlow).toBe(false);
     // Her first flow comes in while the deck is up.
     const view = h.views.get(PLAN)!;
@@ -2405,7 +2440,7 @@ describe('the deck on the Plan room page', () => {
     expect([h.$('#plan-flow').getAttribute('tabindex'), scrolled.mock.calls]).toEqual(['-1', [[{ block: 'start' }]]]);
     expect(document.activeElement).toBe(h.$('#plan-flow'));
     // Opened again, it knows the flow is drawn.
-    h.$<HTMLButtonElement>('#plan-deck-open').click();
+    h.answerQuestions();
     expect(deck.mounts[1]!.options.hasFlow).toBe(true);
   });
 
@@ -2424,7 +2459,7 @@ describe('the deck on the Plan room page', () => {
     } });
     h.stream().onEvent({ type: 'plan' });
     await h.settle();
-    h.$<HTMLButtonElement>('#plan-deck-open').click();
+    h.answerQuestions();
     const scrolled = vi.fn();
     h.$('#plan-flow').scrollIntoView = scrolled;
     deck.mounts[0]!.options.onShowFlow();
@@ -2478,18 +2513,19 @@ describe('the deck on the Plan room page', () => {
     const deck = deckDouble();
     const h = harness({ mountDeck: deck.mount });
     await h.view.start();
-    h.$<HTMLButtonElement>('#plan-deck-open').click();
+    h.answerQuestions();
     await h.view.show(OTHER);
     expect(deck.destroy).toHaveBeenCalledTimes(1);
     expect(h.$('#plan-deck-layer').hidden).toBe(true);
-    // Nothing waits on the other plan: no deck to answer.
-    expect(h.$('#plan-deck-open').hidden).toBe(true);
+    // Nothing waits on the other plan: FOR YOU says so, no deck to answer.
+    expect([h.forYouRoot.dataset['state'], h.fyRow('questions')]).toEqual(['clear', null]);
   });
 
   it('holds the focus in the deck while it is up: the card takes it, nothing outside it can, Escape puts it away', async () => {
     const h = harness({ mountDeck: mountPlanDeck });
     await h.view.start();
-    const button = h.$<HTMLButtonElement>('#plan-deck-open');
+    h.forYou();
+    const button = h.fyRow('questions')!.querySelector<HTMLButtonElement>('.plan-fy__act')!;
     // The page has focusable things everywhere before the deck is up: the
     // top bar's PLAN and BUILD links and theme toggle among them.
     expect(focusableOutside(h.$('#plan-deck-layer'))).toEqual(expect.arrayContaining(['a PLAN', 'a BUILD', 'button#theme-toggle theme']));
@@ -2542,7 +2578,7 @@ describe('the deck on the Plan room page', () => {
       target.value = text;
       target.dispatchEvent(new Event('input', { bubbles: true }));
     };
-    h.$<HTMLButtonElement>('#plan-deck-open').click();
+    h.answerQuestions();
     layer.querySelector('.plan-deck__card')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'c', bubbles: true, cancelable: true }));
     typeIn(field('note'), 'Only if it stays cheap');
     // An Escape that ends an input method's composition is the input method's.
@@ -2550,7 +2586,7 @@ describe('the deck on the Plan room page', () => {
     expect(layer.hidden).toBe(false);
     escape(field('note'));
     expect(layer.hidden).toBe(true);
-    h.$<HTMLButtonElement>('#plan-deck-open').click();
+    h.answerQuestions();
     expect(field('note').value).toBe('Only if it stays cheap');
     expect(layer.querySelector<HTMLElement>('.plan-deck__talk')!.hidden).toBe(false);
     // The keep card's "What instead?" too, with Change it still chosen.
@@ -2558,13 +2594,13 @@ describe('the deck on the Plan room page', () => {
     h.$<HTMLButtonElement>('.plan-deck__close').click();
     h.stream().onEvent({ type: 'plan' });
     await h.settle();
-    h.$<HTMLButtonElement>('#plan-deck-open').click();
+    h.answerQuestions();
     expect(layer.querySelector('.plan-deck__question')!.textContent).toBe('How do you sign in?');
     layer.querySelector('.plan-deck__card')!.dispatchEvent(new KeyboardEvent('keydown', { key: '2', bubbles: true, cancelable: true }));
     typeIn(field('words'), 'A four-digit code');
     escape(field('words'));
     expect(layer.hidden).toBe(true);
-    h.$<HTMLButtonElement>('#plan-deck-open').click();
+    h.answerQuestions();
     expect(field('words').value).toBe('A four-digit code');
     expect(layer.querySelector<HTMLElement>('[data-choice="change"]')!.getAttribute('aria-checked')).toBe('true');
   });
@@ -2588,7 +2624,7 @@ describe('the deck on the Plan room page', () => {
       const press = (label: string): void => {
         [...layer.querySelectorAll<HTMLButtonElement>('button')].find((node) => node.textContent?.trim() === label)!.click();
       };
-      const open = (): void => h.$<HTMLButtonElement>('#plan-deck-open').click();
+      const open = (): void => h.answerQuestions();
       const notice = (): string | null => {
         const line = layer.querySelector<HTMLElement>('.plan-deck__notice')!;
         return line.hidden ? null : line.textContent;
@@ -2767,7 +2803,7 @@ describe('the deck on the Plan room page', () => {
   it('lets the real deck say Margo recorded the card on screen from the conversation, not that she took it back', async () => {
     const h = harness({ mountDeck: mountPlanDeck });
     await h.view.start();
-    h.$<HTMLButtonElement>('#plan-deck-open').click();
+    h.answerQuestions();
     const layer = h.$('#plan-deck-layer');
     expect(layer.querySelector('.plan-deck__question')!.textContent).toBe('Question data-storage?');
     // Margo records the answer from what the owner said in the conversation.
@@ -2787,7 +2823,7 @@ describe('the deck on the Plan room page', () => {
     vi.spyOn(window, 'matchMedia').mockImplementation((query: string) => ({ matches: query.includes('reduce'), media: query, addEventListener: () => undefined, removeEventListener: () => undefined }) as unknown as MediaQueryList);
     const h = harness({ mountDeck: mountPlanDeck });
     await h.view.start();
-    h.$<HTMLButtonElement>('#plan-deck-open').click();
+    h.answerQuestions();
     const layer = h.$('#plan-deck-layer');
     const title = (): string => layer.querySelector('.plan-deck__question')!.textContent ?? '';
     const press = async (label: string, index = 0): Promise<void> => {
@@ -2818,11 +2854,15 @@ describe('the deck on the Plan room page', () => {
     expect(layer.querySelector('.plan-deck__sum-answer')!.textContent).toBe('On each phone');
     await press('Done');
     expect(layer.hidden).toBe(true);
-    // Nothing is left to answer: the focus goes to what waits, not to the
-    // body — the chip that says nothing does.
-    expect(h.$('#plan-deck-open').hidden).toBe(true);
-    expect(document.activeElement).toBe(h.$('#plan-waiting-count'));
-    expect(h.text('#plan-waiting-count')).toBe('Nothing waits on you');
+    // Nothing is left to answer: FOR YOU's row turns yellow, Margo reads
+    // the answers next, and it takes the focus (never the body), so its
+    // words are heard (owner ruling 2026-12-19, option A).
+    const yellow = h.forYouRoot.querySelector<HTMLElement>('.plan-fy__row[data-kind="answered"]')!;
+    expect(document.activeElement).toBe(yellow);
+    expect([yellow.querySelector('.plan-fy__title')?.textContent, yellow.querySelector('.plan-fy__on')?.textContent]).toEqual([
+      'You answered 4 cards. Margo reads your answers next.', 'Margo is on it',
+    ]);
+    expect(h.text('#plan-fy-headline')).toBe('Nothing else waits on you in Pantry Pal');
     const decided = [...h.root.querySelectorAll<HTMLElement>('#plan-decided .plan-q')];
     expect(decided.map((row) => [row.dataset['key'], row.querySelector('.plan-q__line')?.textContent])).toEqual([
       ['data-storage', 'On each phone'],
@@ -2849,7 +2889,7 @@ describe('Plan room helpers', () => {
   it('opens Research from a waiting card in the deck, shows the exact words and hints, and starts it with only the question', async () => {
     const h = harness({ mountDeck: mountPlanDeck });
     await h.view.start();
-    h.$<HTMLButtonElement>('#plan-deck-open').click();
+    h.answerQuestions();
     const layer = h.$('#plan-deck-layer');
     const research = [...layer.querySelectorAll<HTMLButtonElement>('button')].find((button) => button.textContent === 'Research this');
     expect(research).toBeDefined();
@@ -2917,50 +2957,74 @@ describe('the build in the Plan room', () => {
     return { drawn, parts: { sections } };
   };
 
-  it('puts what the build waits on under "Waiting on you", each row leading to it, and says where it stands as the cards do', async () => {
+  it('turns FOR YOU\'s build plan row yellow with GC\'s words when an approval leaves nothing to approve; with heists left, the row stays to approve the rest', async () => {
+    const ready = { total: 5, merged: 0, ready: 0, failed: 0, held: 0, started: false, unreadable: false, approvable: true };
+    const approvedOf = (keys: readonly string[]): PlanBuildApprovedJson => ({
+      approval: { approvalId: 'v3-1', planId: PLAN, revision: 3, sha256: 'b'.repeat(64), selected: [...keys], moved: [], cancelled: [], blueprintFile: true, repo: 'pantry-pal', after: null, approvedAt: 't' },
+      handedOver: keys.map((key) => ({ key, title: key, entryId: `e-${key}`, state: 'queued' as const })),
+      cancelled: [], again: false, words: `GC queued ${keys.length} heists.`,
+    });
+    /** GC's build view with `keys` handed over, the rest never approved. */
+    const handed = (keys: readonly string[], approvable: boolean): PlanBuildJson => {
+      const read = buildRead({}, PLAN, approvable);
+      return { ...read, heists: read.heists.filter((heist) => keys.includes(heist.key)), approvals: keys.length === 0 ? [] : [{ ...read.approvals[0]!, selected: [...keys] }] };
+    };
+    const { drawn, parts } = drawing();
+    const h = harness({ blueprintParts: parts });
+    withAgreed(h);
+    h.views.set(PLAN, { ...h.views.get(PLAN)!, questions: [] });
+    h.client.build.mockResolvedValue(handed([], true));
+    await h.view.start();
+    h.forYou(ownerRowsOf(boardPlanOf(h.views.get(PLAN)!, { build: ready })));
+    expect(h.fyRow('build')).not.toBeNull();
+    // Three of five: two are left to approve.
+    h.client.approveBuild.mockResolvedValueOnce(approvedOf(KEYS.slice(0, 3)));
+    h.client.build.mockResolvedValue(handed(KEYS.slice(0, 3), true));
+    await drawn.at(-1)!.actions.approveBuild!({ revision: 3, sha256: 'b'.repeat(64), selected: KEYS.slice(0, 3), blueprintFile: true });
+    expect([h.fyRow('build') !== null, h.fyRow('answered')]).toEqual([true, null]);
+    // The rest: nothing is left (the build rules' own ticks say so before
+    // it goes), and the row turns yellow with GC's words.
+    h.client.approveBuild.mockResolvedValueOnce(approvedOf(KEYS.slice(3)));
+    h.client.build.mockResolvedValue(handed(KEYS, false));
+    await drawn.at(-1)!.actions.approveBuild!({ revision: 3, sha256: 'b'.repeat(64), selected: KEYS.slice(3), blueprintFile: true });
+    expect([h.fyRow('build'), h.fyRow('answered')?.querySelector('.plan-fy__title')?.textContent]).toEqual([null, 'GC queued 2 heists.']);
+  });
+
+  it('counts what the build waits on for the end card, dots Build plan only for a heist that stopped (FOR YOU lists Approve and the merge), and says where it stands as the cards do', async () => {
     const h = harness();
     withAgreed(h);
     const states = { 'shared-list': 'merged', 'barcode-scanning': 'ready-to-merge', 'live-updates': 'failed' } as const;
     h.client.build.mockResolvedValue(buildRead(states, PLAN, true));
     await h.view.start();
-    const rows = [...h.root.querySelectorAll<HTMLElement>('#plan-waiting .plan-q--build')];
-    expect(rows.map((row) => row.textContent)).toEqual([
-      'The build plan of version 3 is ready for you to approve.Go to Approve',
-      'Merge Barcode scanning.Its pull request ↗',
-      'Live updates stopped.Look at it',
-    ]);
-    expect(rows[1]!.querySelector<HTMLAnchorElement>('a')!.href).toBe('https://example.com/pantry-pal/pull/barcode-scanning');
-    expect(h.text('#plan-waiting-count')).toBe('Waiting on you · 6');
-    // A ready row is green, as on the heist's card; coral is for stopped.
-    expect(rows.map((row) => row.className.split(' ').filter((name) => name.startsWith('plan-q--')).sort())).toEqual([
-      ['plan-q--build', 'plan-q--ready'],
-      ['plan-q--build', 'plan-q--ready'],
-      ['plan-q--build', 'plan-q--stopped'],
-    ]);
-    // Each row leads to its place in the build plan.
-    rows[0]!.querySelector<HTMLElement>('button')!.click();
-    expect((document.activeElement as HTMLElement).textContent).toBe('Approve');
-    rows[2]!.querySelector<HTMLElement>('button')!.click();
-    expect(h.text('#plan-waves-panel .plan-waves__p-title')).toBe('Live updates');
+    const count = (): string | undefined => h.$('.plan-doc__row--wait').dataset['count'];
+    const buildDot = (): string | null => {
+      const dot = h.$('#plan-tab-build .plan-road__dot');
+      return dot.hidden ? null : dot.dataset['tone'] ?? null;
+    };
+    // Three cards, Approve, the merge and the heist that stopped. Approve and
+    // the merge are FOR YOU's rows, so only the stopped heist dots Build plan
+    // (owner ruling 2026-12-19, option A: what is on the band gets no dot).
+    expect([count(), buildDot()]).toEqual(['6', 'wait']);
     // The server says there is nothing to approve (a stopped heist asks for
-    // no approval): no Approve row, and the strip says how the build goes.
+    // no approval): the strip says how the build goes.
     for (const approvable of [false, undefined] as const) {
       h.client.build.mockResolvedValue(buildRead(states, PLAN, approvable));
       h.stream().onEvent({ type: 'plan' });
       await h.settle();
-      expect([...h.root.querySelectorAll<HTMLElement>('#plan-waiting .plan-q--build')].map((row) => row.textContent), String(approvable)).toEqual([
-        'Merge Barcode scanning.Its pull request ↗',
-        'Live updates stopped.Look at it',
-      ]);
-      expect(h.text('#plan-waiting-count')).toBe('Waiting on you · 5');
+      expect([count(), buildDot()], String(approvable)).toEqual(['5', 'wait']);
       const step = h.$('#plan-stage [data-step="build"]');
       expect([step.dataset['state'], step.querySelector('.plan-stage__chip')?.textContent]).toEqual(['going', '1 of 5 merged']);
     }
-    // All merged: nothing waits, and the strip says so.
+    // Only a merge waits: FOR YOU's, no dot.
+    h.client.build.mockResolvedValue(buildRead({ 'barcode-scanning': 'ready-to-merge' }, PLAN, false));
+    h.stream().onEvent({ type: 'plan' });
+    await h.settle();
+    expect([count(), buildDot()]).toEqual(['4', null]);
+    // All merged: nothing of the build waits, and the strip says so.
     h.client.build.mockResolvedValue(buildRead(Object.fromEntries(KEYS.map((key) => [key, 'merged' as const]))));
     h.stream().onEvent({ type: 'plan' });
     await h.settle();
-    expect(h.root.querySelectorAll('#plan-waiting .plan-q--build')).toHaveLength(0);
+    expect([count(), buildDot()]).toEqual(['3', null]);
     expect(h.$('#plan-stage [data-step="build"] .plan-stage__chip').textContent).toBe('all 5 merged');
   });
 
@@ -3001,7 +3065,7 @@ describe('the build in the Plan room', () => {
     expect(bare.text('#plan-end-build')).toContain('Pantry Pal has no repository yet, so its build can\'t start.');
   });
 
-  it('says ready in Waiting on you, Where this stands and FOR YOU by one shared answer over the states of a build', async () => {
+  it('says ready in Where this stands and FOR YOU by one shared answer over the states of a build', async () => {
     const h = harness();
     withAgreed(h);
     const base = h.views.get(PLAN)!;
@@ -3037,12 +3101,11 @@ describe('the build in the Plan room', () => {
       h.client.build.mockResolvedValue(build);
       h.stream().onEvent({ type: 'plan' });
       await h.settle();
-      const readyRow = h.root.querySelector('#plan-waiting .plan-q--build[data-build="approve"]') !== null;
       const stage = h.$('#plan-stage [data-step="build"] .plan-stage__chip').textContent;
       const boardPlan: PlanBoardView = { id: PLAN, name: 'Pantry Pal', blueprintRevision: 3, shape: 'agreed', openQuestions: 0, oldestWaitingAt: null, updatedAt: 't', build: summary };
       const boardRow = ownerPlanRows([boardPlan]).some((row) => row.reason === 'build');
       const where = JSON.stringify({ handovers, repo, holds, limits, dropped, expected });
-      expect([readyRow, boardRow, stage === 'ready for you'], where).toEqual([expected, expected, expected]);
+      expect([boardRow, stage === 'ready for you'], where).toEqual([expected, expected]);
     };
     // Every pair of handovers for two heists, with and without a repository.
     for (const first of handoverWords) {
@@ -3070,7 +3133,7 @@ describe('the build in the Plan room', () => {
     const read = buildRead();
     h.client.build.mockResolvedValue({ ...read, blueprintFile: { ...read.blueprintFile, current: false } });
     await h.view.start();
-    expect(h.root.querySelectorAll('#plan-waiting .plan-q--build')).toHaveLength(0);
+    expect(h.$('.plan-doc__row--wait').dataset['count']).toBe('3');
     expect(h.$('#plan-stage [data-step="build"] .plan-stage__chip').textContent).toBe('0 of 5 merged');
   });
 
@@ -3082,7 +3145,7 @@ describe('the build in the Plan room', () => {
     h.client.build.mockResolvedValueOnce(buildRead({}, OTHER));
     await h.view.start();
     expect(drawn.at(-1)!.build).toBeNull();
-    expect(h.root.querySelectorAll('#plan-waiting .plan-q--build')).toHaveLength(0);
+    expect(h.$('.plan-doc__row--wait').dataset['count']).toBe('3');
     // Read, then away and back with a read of it that fails: not the one from before.
     h.client.build.mockResolvedValueOnce(buildRead());
     h.stream().onEvent({ type: 'plan' });
@@ -3234,7 +3297,6 @@ describe('the build in the Plan room', () => {
     expect(h.text('.plan-room__notice')).toBe('This plan is archived: it is kept as it was and takes no more changes.');
     expect(h.text('#plan-turn')).toBe('archived');
     expect(h.$<HTMLButtonElement>('#plan-send').disabled).toBe(true);
-    expect(h.text('#plan-waiting-count')).toBe('3 left open');
     expect(h.$('#plan-archive').hidden).toBe(true);
     // The focus stays in the pane the button stood in.
     expect(document.activeElement).toBe(h.$('#plan-doc'));
@@ -3261,7 +3323,7 @@ describe('the build in the Plan room', () => {
     h.$<HTMLButtonElement>('#plan-chapter-next').click();
     expect(h.text('#plan-end-archive')).toBe('All 5 heists merged. Archive this plan to take it off PLANS.Archive plan');
     // Not a FOR YOU row: nothing more waits on the owner.
-    expect(h.root.querySelectorAll('#plan-waiting .plan-q--build')).toHaveLength(0);
+    expect(h.$('.plan-doc__row--wait').dataset['count']).toBe('3');
     expect(h.client.archive).not.toHaveBeenCalled();
 
     h.$<HTMLButtonElement>('#plan-end-archive button').click();
@@ -3398,7 +3460,10 @@ describe('the Plan page: conflicts waiting for a place, and an unknown ?card=', 
       { key: 'conflict-r6', part: 'requirement-R6', label: 'R6', askedAt: 't2' },
     ] });
     await h.view.start();
-    expect(h.text('#plan-waiting .plan-wait__queue')).toBe('2 reports wait for a free place in the order reported.');
+    // In the header's first row: the list under Waiting on you went (owner
+    // ruling 2026-12-19, option A).
+    expect(h.$('#plan-conflict-queue').hidden).toBe(false);
+    expect(h.text('#plan-conflict-queue')).toBe('2 reports wait for a free place in the order reported.');
   });
 
   it('leaves the deck closed and says plainly when ?card= names no card here', async () => {
@@ -3430,7 +3495,8 @@ describe('the Plan page card: the part in its place', () => {
       showStep: (id: string) => { shown.push(`step:${id}`); return true; },
       dispose: () => undefined,
     });
-    const h = harness({ blueprintParts: { sections, flow } });
+    const deck = deckDouble();
+    const h = harness({ mountDeck: deck.mount, blueprintParts: { sections, flow } });
     const doc = {
       shape: 'drafting', sections: { what: 'What', who: 'Who', done: 'Done', scope: 'Scope' },
       requirements: [{ id: 'R3', text: 'Adding takes a scan or a few typed letters.', dropped: false }],
@@ -3464,10 +3530,16 @@ describe('the Plan page card: the part in its place', () => {
       questions: [conflictCard],
     });
     await h.view.start();
-    const links = [...h.root.querySelectorAll<HTMLButtonElement>('.plan-q__part-link')];
-    expect(links.map((link) => link.textContent)).toEqual(['See R3 on the Blueprint', 'See the step “You add oat milk” in How it works']);
-    links[0]!.click();
-    links[1]!.click();
+    // FOR YOU's conflict row opens the card in the deck, which has its
+    // places (the list under Waiting on you went, owner ruling 2026-12-19).
+    h.forYou();
+    expect(h.fyRow('conflict')!.querySelector('.plan-fy__act')!.getAttribute('aria-label')).toBe('Open the card');
+    h.fyRow('conflict')!.querySelector<HTMLButtonElement>('.plan-fy__act')!.click();
+    expect(deck.mounts.at(-1)!.options.startAt).toBe('conflict-step-add');
+    const links = deck.mounts.at(-1)!.options.partLinks!('step-add');
+    expect(links.map((link) => link.label)).toEqual(['See R3 on the Blueprint', 'See the step “You add oat milk” in How it works']);
+    links[0]!.open();
+    links[1]!.open();
     expect(shown).toEqual(['requirement:R3', 'step:add']);
   });
 });
@@ -3476,7 +3548,9 @@ describe('decision board mounts in the Plan room (#745)', () => {
   it('updates a mounted board in place from fresh Blueprint/build reads, keeps its note and draft state, and turns read-only on an older revision', async () => {
     const deck = deckDouble();
     const part = () => ({ update: () => undefined, dispose: () => undefined });
-    const h = harness({ mountDeck: deck.mount, blueprintParts: { sections: part, flow: part, build: part } });
+    // The address opens the deck at the board (BUILD's "Open in the Plan
+    // room"): the waiting list's Open board went (owner ruling 2026-12-19).
+    const h = harness({ mountDeck: deck.mount, blueprintParts: { sections: part, flow: part, build: part }, cardAsked: 'board-layout' });
     const baseCard: PlanViewQuestionJson = {
       ...card('board-layout', 1),
       card: {
@@ -3512,9 +3586,7 @@ describe('decision board mounts in the Plan room (#745)', () => {
     });
     h.client.build.mockResolvedValue(buildOf(2, 'Shared list'));
     await h.view.start();
-    // The waiting row names the board and offers Open board.
-    expect(h.text('.plan-q__line')).toBe('Decision board · 2 options');
-    h.$<HTMLButtonElement>('.plan-q__part-link').click();
+    await h.settle();
     expect(deck.mounts).toHaveLength(1);
     expect(deck.mounts[0]!.options.startAt).toBe('board-layout');
     expect(deck.mounts[0]!.options.readOnly?.()).toBe(false);
@@ -3566,10 +3638,10 @@ describe('decision board mounts in the Plan room (#745)', () => {
     expect(host.querySelector<HTMLTextAreaElement>('.plan-board__note')?.value).toBe('Keep this note.');
   });
 
-  it('opens an archived plan\'s board read-only from its waiting row, with no deck actions', async () => {
+  it('opens an archived plan\'s board read-only from its link, with no deck actions', async () => {
     const deck = deckDouble();
     const part = () => ({ update: () => undefined, dispose: () => undefined });
-    const h = harness({ mountDeck: deck.mount, blueprintParts: { sections: part, flow: part, build: part } });
+    const h = harness({ mountDeck: deck.mount, blueprintParts: { sections: part, flow: part, build: part }, cardAsked: 'board-layout' });
     const boardCard: PlanViewQuestionJson = {
       ...card('board-layout', 1),
       card: {
@@ -3586,9 +3658,7 @@ describe('decision board mounts in the Plan room (#745)', () => {
       questions: [boardCard],
     });
     await h.view.start();
-    const openBoard = h.root.querySelector<HTMLButtonElement>('.plan-q__part-link');
-    expect(openBoard?.textContent).toBe('Open board');
-    openBoard!.click();
+    await h.settle();
     expect(deck.mounts).toHaveLength(1);
     expect(deck.mounts[0]!.options.startAt).toBe('board-layout');
     expect(deck.mounts[0]!.options.readOnly?.()).toBe(true);
@@ -3636,17 +3706,42 @@ describe('the Blueprint as six chapters in the room (owner ruling 2026-12-19, lo
     mergedBy: 'owner', notesWaiting: [],
   });
 
-  it('opens a plan on a stop with a dot, else on Build plan once it is approved, else on The idea', async () => {
+  it('opens BUILD\'s "Open the build plan" (?build=1) under its FOR YOU row once the plan and BUILD\'s rows are read, once; with no such row, at the Build plan chapter', async () => {
+    const ready = { total: 5, merged: 0, ready: 0, failed: 0, held: 0, started: false, unreadable: false, approvable: true };
+    const h = harness({ buildAsked: true });
+    agreedPlan(h, []);
+    await h.view.start();
+    // Not before BUILD's rows are read.
+    expect([onScreen(h), h.forYouRoot.querySelector('#plan-fy-open-build')]).toEqual(['idea', null]);
+    const rows = () => ownerRowsOf(boardPlanOf(h.views.get(PLAN)!, { build: ready }));
+    h.forYou(rows());
+    const panel = h.forYouRoot.querySelector<HTMLElement>('#plan-fy-open-build')!;
+    expect([h.fyRow('build')!.querySelector('.plan-fy__act')!.getAttribute('aria-expanded'), panel.querySelector('.plan-fy__build')!.childElementCount > 0, panel.querySelector('.plan-fy__reading')]).toEqual(['true', true, null]);
+    // Once: folded, a later snapshot leaves it folded.
+    h.fyRow('build')!.querySelector<HTMLButtonElement>('.plan-fy__act')!.click();
+    h.forYou(rows());
+    expect(h.forYouRoot.querySelector('#plan-fy-open-build')).toBeNull();
+    document.body.replaceChildren();
+
+    // Nothing to approve: the Build plan chapter.
+    const none = harness({ buildAsked: true });
+    agreedPlan(none, []);
+    await none.view.start();
+    none.forYou();
+    expect(onScreen(none)).toBe('build');
+  });
+
+  it('opens a plan on Build plan once it is approved, else on The idea: a waiting card neither picks the chapter nor dots its stop (FOR YOU lists it)', async () => {
     // Her cards on "Where does the list live?" and "How do you sign in?"
-    // stand on steps of How it works: a coral dot there, and it opens there.
+    // stand on steps of How it works: FOR YOU lists them, so that stop has
+    // no dot and the plan opens on The idea (owner ruling 2026-12-19,
+    // option A, replacing that part of the Chapters ruling).
     const dotted = harness();
     agreedPlan(dotted);
     await dotted.view.start();
-    expect(onScreen(dotted)).toBe('flow');
-    expect(dotted.$('#plan-tab-flow .plan-road__dot').hidden).toBe(false);
-    expect(dotted.$('#plan-tab-flow .plan-road__dot').dataset['tone']).toBe('wait');
-    expect(dotted.text('#plan-tab-flow .plan-road__sr')).toBe(', waits on you');
-    expect(dotted.$('#plan-doc-body').dataset['chapter']).toBe('flow');
+    expect(onScreen(dotted)).toBe('idea');
+    expect(dotted.$('#plan-tab-flow .plan-road__dot').hidden).toBe(true);
+    expect(dotted.$('#plan-doc-body').dataset['chapter']).toBe('idea');
     document.body.replaceChildren();
 
     const approved = harness();
@@ -3669,8 +3764,8 @@ describe('the Blueprint as six chapters in the room (owner ruling 2026-12-19, lo
     document.body.replaceChildren();
 
     // A plan begun from nothing: its first read has no Blueprint, so the
-    // stop is chosen when version 1 comes, at the stop that waits; the
-    // phone stays on Margo, where the owner is talking.
+    // stop is chosen when version 1 comes, The idea; the phone stays on
+    // Margo, where the owner is talking.
     const begun = harness();
     const blank = begun.views.get(PLAN)!;
     begun.views.set(PLAN, { ...blank, plan: { ...blank.plan, blueprintRevision: 0 }, blueprint: null });
@@ -3679,10 +3774,10 @@ describe('the Blueprint as six chapters in the room (owner ruling 2026-12-19, lo
     agreedPlan(begun);
     begun.stream().onEvent({ type: 'plan' });
     await begun.settle();
-    expect([begun.$('.plan-room__panes').dataset['view'], onScreen(begun)]).toEqual(['talk', 'flow']);
+    expect([begun.$('.plan-room__panes').dataset['view'], onScreen(begun)]).toEqual(['talk', 'idea']);
   });
 
-  it('opens a plan whose repository GC could not create on Build plan, its stop dotted as waiting on the owner', async () => {
+  it('gives a plan whose repository GC could not create no dot: FOR YOU lists it, and the plan opens on The idea', async () => {
     const h = harness();
     agreedPlan(h, []);
     h.client.build.mockImplementation(async (planId: string): Promise<PlanBuildJson> => ({
@@ -3690,10 +3785,10 @@ describe('the Blueprint as six chapters in the room (owner ruling 2026-12-19, lo
       newRepository: { suggested: 'pantry-pal', creating: null, created: null, failure: { approvalId: 'v3-1', name: 'pantry-pal', host: 'github.com', step: 'remote', words: 'GitHub refused to create pantry-pal.', failedAt: 't' } },
     }));
     await h.view.start();
-    expect([onScreen(h), h.$('#plan-tab-build .plan-road__dot').dataset['tone']]).toEqual(['build', 'wait']);
+    expect([onScreen(h), h.$('#plan-tab-build .plan-road__dot').hidden]).toEqual(['idea', true]);
   });
 
-  it('puts a coral dot on the chapter of each Challenge finding still to sort, and opens there; a sorted one, or an archived plan, has none', async () => {
+  it('puts a coral dot on the chapter of each Challenge finding still to sort (FOR YOU does not list them); a sorted one, or an archived plan, has none', async () => {
     const finding = (id: string, part: PlanNoteOnJson['part'], key: string, sorted = false): PlanHelperRunJson['findings'][number] => ({
       id, reader: 'skeptic', weight: 'look', says: `Finding ${id}.`, on: { part, key, quote: null, occurrence: null },
       sorted: sorted ? { how: 'dropped', note: null, at: 't' } : null,
@@ -3717,7 +3812,8 @@ describe('the Blueprint as six chapters in the room (owner ruling 2026-12-19, lo
     // The design record's coral dot: "Challenge findings to sort" (owner
     // ruling 2026-12-19, look C); F5 is sorted, F6 is on no chapter.
     expect(dotted(h)).toEqual(['requirements:wait', 'built:wait', 'decisions:wait', 'build:wait']);
-    expect(onScreen(h)).toBe('requirements');
+    // A dot no longer picks where the plan opens.
+    expect(onScreen(h)).toBe('idea');
     document.body.replaceChildren();
 
     const archived = harness();
@@ -3726,18 +3822,18 @@ describe('the Blueprint as six chapters in the room (owner ruling 2026-12-19, lo
     expect(dotted(archived)).toEqual([]);
     document.body.replaceChildren();
 
-    // A waiting card on no step of How it works waits in Decisions, where
-    // its answer will stand; one on a step dots How it works (review
-    // 2026-12-19, accept A4).
+    // A waiting card dots no chapter, on a step of How it works or not:
+    // FOR YOU lists it (owner ruling 2026-12-19, option A; it replaces the
+    // review's A4 dots for cards).
     const offFlow = harness();
     agreedPlan(offFlow, [card('colour', 1)]);
     await offFlow.view.start();
-    expect([dotted(offFlow), onScreen(offFlow)]).toEqual([['decisions:wait'], 'decisions']);
+    expect([dotted(offFlow), onScreen(offFlow)]).toEqual([[], 'idea']);
     document.body.replaceChildren();
     const both = harness();
     agreedPlan(both);
     await both.view.start();
-    expect([dotted(both), onScreen(both)]).toEqual([['flow:wait', 'decisions:wait'], 'flow']);
+    expect([dotted(both), onScreen(both)]).toEqual([[], 'idea']);
   });
 
   it('pages What changed? by chapter: each shows only its own changes, a blue mark on every stop with some, and one with none says so', async () => {
@@ -3809,34 +3905,97 @@ describe('the Blueprint as six chapters in the room (owner ruling 2026-12-19, lo
     expect([text.$('.plan-bp__compare').dataset['paged'], text.$('#plan-road').hidden, marked()]).toEqual(['false', true, []]);
   });
 
-  it('puts what waits in a list under the coral "Waiting on you · N" chip, which Escape, a press elsewhere or a row closes', async () => {
-    const h = harness();
-    agreedPlan(h);
+  it('opens the window of six first when a link from BUILD reaches the seventh FOR YOU row: a card\'s link (?card=) in the deck as before, "Open the build plan" (?build=1) under its row', async () => {
+    const boardCard = card('board-layout', 1, {
+      card: {
+        kind: 'options', question: 'How should the pantry look?', context: 'Look.', tag: null,
+        options: [{ id: 'list', label: 'A list', consequence: 'One row each.' }, { id: 'grid', label: 'A grid', consequence: 'Cards.' }],
+        recommendedOption: 'list', recommendation: 'A list.', keep: null, board: { releases: [] },
+      },
+    });
+    // Six pull requests of the plan ahead of its own row: BUILD's order
+    // (newest first) puts that row seventh.
+    const prs = Array.from({ length: 6 }, (_, index): OwnerPrRow => {
+      const at = `2026-12-19T10:0${5 - index}:00.000Z`;
+      return { kind: 'pr', actionId: `owner-pr:j${index}`, ts: at, pr: { id: `owner-pr:j${index}`, jobId: `j${index}`, jobTitle: `Heist ${index}`, repo: 'pantry-pal', prUrl: `https://github.com/acme/pantry-pal/pull/${index + 1}`, sha: 'a'.repeat(40), checkedAt: at, plan: { id: PLAN, name: 'Pantry Pal' } } };
+    });
+    const shown = (h: ReturnType<typeof harness>): readonly [number, boolean] => [
+      h.forYouRoot.querySelectorAll('.plan-fy__row').length, h.forYouRoot.querySelector<HTMLElement>('button.board-band__more')?.hidden ?? true,
+    ];
+    // No link: six rows and BUILD's button.
+    const plain = harness();
+    agreedPlan(plain, [boardCard]);
+    await plain.view.start();
+    plain.view.setOwnerRows([...prs, ...ownerRowsOf(boardPlanOf(plain.views.get(PLAN)!))]);
+    expect([...shown(plain), plain.fyRow('board')]).toEqual([6, false, null]);
+    document.body.replaceChildren();
+
+    const deck = deckDouble();
+    const h = harness({ mountDeck: deck.mount, cardAsked: 'board-layout' });
+    agreedPlan(h, [boardCard]);
     await h.view.start();
-    const chip = h.$<HTMLButtonElement>('#plan-waiting-count');
-    const pop = h.$('#plan-wait-pop');
-    expect(h.text('#plan-waiting-count')).toBe('Waiting on you · 3');
-    expect(chip.dataset['tone']).toBe('alert');
-    expect([pop.hidden, chip.getAttribute('aria-expanded'), chip.getAttribute('aria-controls')]).toEqual([true, 'false', 'plan-wait-pop']);
-    // Answer the deck stands beside it in the first row.
-    expect(h.$('#plan-deck-open').hidden).toBe(false);
-    chip.click();
-    expect([pop.hidden, chip.getAttribute('aria-expanded')]).toEqual([false, 'true']);
-    expect(h.root.querySelectorAll('#plan-wait-pop #plan-waiting .plan-q')).toHaveLength(3);
-    pop.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
-    expect([pop.hidden, document.activeElement]).toEqual([true, chip]);
-    chip.click();
-    h.$('#plan-chapter').dispatchEvent(new Event('pointerdown', { bubbles: true }));
-    expect(pop.hidden).toBe(true);
-    chip.click();
-    // A press inside it leaves it up; one of its buttons closes it.
-    h.$('#plan-waiting').dispatchEvent(new Event('pointerdown', { bubbles: true }));
-    expect(pop.hidden).toBe(false);
-    h.$<HTMLButtonElement>('#plan-wait-deck').click();
-    expect(pop.hidden).toBe(true);
+    expect(deck.mounts).toHaveLength(1);
+    h.view.setOwnerRows([...prs, ...ownerRowsOf(boardPlanOf(h.views.get(PLAN)!))]);
+    expect([...shown(h), h.fyRow('board') !== null]).toEqual([7, true, true]);
+    document.body.replaceChildren();
+
+    // BUILD's rows read before the plan: the same.
+    const first = harness({ mountDeck: deck.mount, cardAsked: 'board-layout' });
+    agreedPlan(first, [boardCard]);
+    first.view.setOwnerRows([...prs, ...ownerRowsOf(boardPlanOf(first.views.get(PLAN)!))]);
+    await first.view.start();
+    expect([...shown(first), first.fyRow('board') !== null]).toEqual([7, true, true]);
+    document.body.replaceChildren();
+
+    const ready = { total: 5, merged: 0, ready: 0, failed: 0, held: 0, started: false, unreadable: false, approvable: true };
+    const build = harness({ buildAsked: true });
+    agreedPlan(build, []);
+    await build.view.start();
+    build.view.setOwnerRows([...prs, ...ownerRowsOf(boardPlanOf(build.views.get(PLAN)!, { build: ready }))]);
+    const panel = build.forYouRoot.querySelector<HTMLElement>('#plan-fy-open-build');
+    expect([...shown(build), panel?.previousElementSibling === build.fyRow('build'), build.fyRow('build')?.querySelector('.plan-fy__act')?.getAttribute('aria-expanded')]).toEqual([7, true, true, 'true']);
   });
 
-  it('keeps the focus through a read on a Waiting on you row\'s button and the end card\'s, or near it when its row went', async () => {
+  it('shows what waits above the room as FOR YOU, a labelled region: one row per thing with its one button; a board opens under its row and Escape folds it onto that button', async () => {
+    const h = harness();
+    const board = card('board-layout', 1, {
+      card: {
+        kind: 'options', question: 'How should the pantry look?', context: 'Look.', tag: null,
+        options: [{ id: 'list', label: 'A list', consequence: 'One row each.' }, { id: 'grid', label: 'A grid', consequence: 'Cards.' }],
+        recommendedOption: 'list', recommendation: 'A list.', keep: null, board: { releases: [] },
+      },
+    });
+    agreedPlan(h, [board, card('sign-in', 2)]);
+    await h.view.start();
+    h.forYou();
+    // Above both panes, named by its headline; the chip, its list and
+    // Answer the deck went (owner ruling 2026-12-19, option A).
+    const band = h.forYouRoot;
+    expect([band.getAttribute('role'), band.getAttribute('aria-labelledby'), band.nextElementSibling === h.root]).toEqual(['region', 'plan-fy-headline', true]);
+    expect(h.text('#plan-fy-headline')).toBe('2 things wait on you in Pantry Pal');
+    expect(h.root.querySelector('#plan-waiting-count, #plan-deck-open, #plan-wait-pop')).toBeNull();
+    const rows = [...band.querySelectorAll<HTMLElement>('.plan-fy__row')];
+    expect(rows.map((row) => [row.dataset['kind'], row.querySelector('.plan-fy__kind')?.textContent, row.querySelectorAll('.plan-fy__act').length])).toEqual([
+      ['board', 'Decision board', 1], ['questions', 'Questions', 1],
+    ]);
+    // The board opens under its row, at the band's width: the board BUILD
+    // uses, not a card in the deck.
+    const act = h.fyRow('board')!.querySelector<HTMLButtonElement>('.plan-fy__act')!;
+    expect([act.getAttribute('aria-label'), act.getAttribute('aria-expanded'), act.getAttribute('aria-controls')]).toEqual(['Review the board', 'false', 'plan-fy-open-board']);
+    act.click();
+    const panel = band.querySelector<HTMLElement>('#plan-fy-open-board')!;
+    expect([panel.previousElementSibling === h.fyRow('board'), act.getAttribute('aria-expanded'), act.getAttribute('aria-label')]).toEqual([true, 'true', 'Hide the board']);
+    expect(panel.querySelector('.plan-board')).not.toBeNull();
+    expect(h.$('#plan-deck-layer').hidden).toBe(true);
+    // Not embedded in a deck: the board says its own question.
+    expect(panel.querySelector('.plan-board__question')?.textContent).toContain('How should the pantry look?');
+    // Escape inside it folds it, the focus back on the row's button.
+    panel.querySelector<HTMLElement>('button')!.focus();
+    panel.querySelector<HTMLElement>('button')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    expect([band.querySelector('#plan-fy-open-board'), document.activeElement === act, act.getAttribute('aria-expanded')]).toEqual([null, true, 'false']);
+  });
+
+  it('keeps the focus through a read on a FOR YOU row\'s button and the end card\'s, or in the band when its row went', async () => {
     const h = harness();
     const board = card('board-layout', 1, {
       card: {
@@ -3851,18 +4010,20 @@ describe('the Blueprint as six chapters in the room (owner ruling 2026-12-19, lo
       if (questions !== undefined) h.views.set(PLAN, { ...h.views.get(PLAN)!, questions: [...questions] });
       h.stream().onEvent({ type: 'plan' });
       await h.settle();
+      h.forYou();
     };
-    h.$<HTMLButtonElement>('#plan-waiting-count').click();
-    const openBoard = (): HTMLButtonElement => h.$<HTMLButtonElement>('#plan-waiting .plan-q[data-key="board-layout"] .plan-q__part-link');
-    const was = openBoard();
+    h.forYou();
+    const reviewBoard = (): HTMLButtonElement => h.fyRow('board')!.querySelector<HTMLButtonElement>('.plan-fy__act')!;
+    const was = reviewBoard();
     was.focus();
+    // A read and a fresh snapshot draw the row again in place: the same
+    // button keeps the focus.
     await read();
-    expect([openBoard() === was, document.activeElement === openBoard()]).toEqual([false, true]);
+    expect([reviewBoard() === was, document.activeElement === was]).toEqual([true, true]);
     // The board is answered in another tab: its row goes, and the focus
-    // stays in the list, on its first control.
-    openBoard().focus();
+    // stays in the band, on its first button.
     await read([{ ...board, status: 'answered', answer: { kind: 'option', optionId: 'list' }, answeredBy: 'owner', answeredAt: 't' }, card('sign-in', 2)]);
-    expect(document.activeElement).toBe(h.$('#plan-wait-deck'));
+    expect([h.fyRow('board'), document.activeElement === h.fyRow('questions')!.querySelector('.plan-fy__act')]).toEqual([null, true]);
     // The end card: its Answer the deck is drawn again with each read.
     h.$<HTMLButtonElement>('#plan-tab-build').click();
     h.$<HTMLButtonElement>('#plan-chapter-next').click();
@@ -3875,15 +4036,17 @@ describe('the Blueprint as six chapters in the room (owner ruling 2026-12-19, lo
     expect(document.activeElement).toBe(h.$('#plan-chapter-end'));
   });
 
-  it('says "Nothing waits on you" on a chip that opens nothing when nothing does', async () => {
+  it('draws FOR YOU as one dashed line when nothing waits, with no button, and not at all before BUILD\'s rows are known', async () => {
     const h = harness();
     agreedPlan(h, []);
     await h.view.start();
-    const chip = h.$<HTMLButtonElement>('#plan-waiting-count');
-    expect([h.text('#plan-waiting-count'), chip.dataset['count'], chip.getAttribute('aria-disabled')]).toEqual(['Nothing waits on you', '0', 'true']);
-    chip.click();
-    expect(h.$('#plan-wait-pop').hidden).toBe(true);
-    expect(h.$('#plan-deck-open').hidden).toBe(true);
+    expect(h.forYouRoot.hidden).toBe(true);
+    h.forYou();
+    expect([h.forYouRoot.hidden, h.forYouRoot.dataset['state'], h.forYouRoot.dataset['count'], h.text('#plan-fy-headline')]).toEqual([false, 'clear', '0', 'Nothing waits on you in Pantry Pal']);
+    expect(h.forYouRoot.querySelectorAll('.plan-fy__row, .plan-fy__act')).toHaveLength(0);
+    // Another plan's row: a quiet link to BUILD, not a row here.
+    h.forYou(ownerRowsOf(boardPlanOf(h.views.get(PLAN)!, { id: 'plan-0000000000ee', name: 'Elsewhere', openQuestions: 1, oldestWaitingAt: 't' })));
+    expect([h.forYouRoot.dataset['state'], h.text('.plan-fy__more')]).toEqual(['clear', '· 1 in BUILD ›']);
   });
 
   it('ends on a card that says what waits and how the build plan stands, each with its way there', async () => {

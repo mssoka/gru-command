@@ -1,5 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import { MOCK_CLIP_BASE64, MOCK_STILL_BASE64 } from '../mock/plan-pictures.js';
+import { answerQuestions } from './for-you.js';
 
 /**
  * Margo's pictures (#693 phase 5, docs/PLAN-ROOM.md "Pictures") against the
@@ -89,7 +90,7 @@ async function pinFraction(page: Page, pin: string, image: string): Promise<{ re
 
 /** Open the deck, parking cards until the one named is alone on the table. */
 async function openDeckCard(page: Page, key: string) {
-  await page.locator('#plan-deck-open').click();
+  await answerQuestions(page);
   const layer = page.locator('#plan-deck-layer');
   const card = layer.locator(`.plan-deck__card[data-key="${key}"]`);
   const alone = layer.locator('.plan-deck__card');
@@ -179,7 +180,7 @@ test('a section shows its screens, a card its options side by side, and See larg
   await expect(figure.locator('.plan-fig__count')).toHaveText('2 of 3');
 
   await page.emulateMedia({ reducedMotion: 'reduce' });
-  await page.locator('#plan-deck-open').click();
+  await answerQuestions(page);
   const layer = page.locator('#plan-deck-layer');
   const card = layer.locator('.plan-deck__card[data-key="list-layout"]');
   // Her first two cards come first: parked, they come round again later.

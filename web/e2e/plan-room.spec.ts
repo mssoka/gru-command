@@ -1,5 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import { barFootprint } from './bar-footprint.js';
+import { answerQuestions, forYouAct, forYouRow } from './for-you.js';
 
 /**
  * The Plan room page (#693) against the mock's plan routes and scripted
@@ -41,7 +42,7 @@ async function planWithCards(page: Page, name: string): Promise<void> {
   await startPlan(page, name);
   await page.locator('#plan-input').fill('A household app that knows what is in the pantry.');
   await page.locator('#plan-send').click();
-  await expect(page.locator('#plan-waiting .plan-q')).toHaveCount(2);
+  await expect(forYouRow(page, 'questions')).toContainText('Margo has 2 questions');
   await expect(page.locator('#plan-turn')).toHaveText('ready');
 }
 
@@ -77,7 +78,8 @@ test('BUILD → PLAN: start a plan, her reply streams in, the Blueprint renders,
   await pair(page);
   // BUILD is the room shown; PLAN is a plain link to its own address.
   const rooms = page.getByRole('navigation', { name: 'Rooms' });
-  await expect(rooms.locator('[aria-current="page"]')).toHaveAccessibleName('BUILD');
+  // BUILD's tab carries what waits on the owner there, heard with its name.
+  await expect(rooms.locator('[aria-current="page"]')).toHaveAccessibleName(/^BUILD(\s*,\s*\d+ waits? on you)?$/u);
   await rooms.getByRole('link', { name: 'PLAN' }).click();
   await expect(page).toHaveURL(/\/plan$/u);
   await expect(rooms.locator('[aria-current="page"]')).toHaveAccessibleName('PLAN');
@@ -104,7 +106,7 @@ test('BUILD → PLAN: start a plan, her reply streams in, the Blueprint renders,
   // her cards arrive with a `plan` event while she is still thinking, and
   // that read does not end her turn on screen.
   await expect(page.locator('#plan-doc-title')).toHaveText('Blueprint · version 1');
-  await expect(page.locator('#plan-waiting .plan-q')).toHaveCount(2);
+  await expect(forYouRow(page, 'questions')).toContainText('Margo has 2 questions');
   await expect(page.locator('#plan-turn')).toHaveText('thinking');
   await expect(live).toBeVisible();
   await expect(live).toContainText('two questions in your deck.');
@@ -120,10 +122,14 @@ test('BUILD → PLAN: start a plan, her reply streams in, the Blueprint renders,
   await expect(page.locator('#plan-doc-title')).toHaveText('Blueprint · version 1');
   await expect(page.locator('#plan-sections [data-block="what"]')).toContainText('Pantry Pal is one shared pantry list');
   await expect(page.locator('#plan-doc-body li').first()).toHaveText('R1 Both people see the same list on their own phone.');
-  await expect(page.locator('#plan-waiting .plan-q')).toHaveCount(2);
-  await expect(page.locator('#plan-waiting .plan-q').first()).toContainText("Margo's pick: A shared account");
-  await expect(page.locator('#plan-waiting-count')).toHaveText('Waiting on you · 2');
-  await expect(page.locator('#plan-picker option:checked')).toHaveText('Pantry Pal · 2 for you');
+  // FOR YOU, above both panes (owner ruling 2026-12-19, option A): one row
+  // for her cards, its one button; the PLAN tab and the picker count it.
+  await expect(page.locator('#plan-fy-headline')).toHaveText('1 thing waits on you in Pantry Pal');
+  await expect(page.getByRole('region', { name: '1 thing waits on you in Pantry Pal' })).toBeVisible();
+  await expect(forYouAct(page, 'questions')).toHaveAccessibleName('Answer the questions');
+  await expect(page.locator('#plan-waiting-count, #plan-deck-open')).toHaveCount(0);
+  await expect(rooms.getByRole('link', { name: /^PLAN\s*,\s*1 waits on you$/u })).toBeVisible();
+  await expect(page.locator('#plan-picker option:checked')).toHaveText('Pantry Pal · 1 for you');
 
   // The plan's own address reloads to the same plan, conversation and all.
   const address = page.url();
@@ -270,23 +276,27 @@ test('on a phone the room shows Margo or the Blueprint by a switch, with no side
   expect(talk.rooms.top).toBeGreaterThanOrEqual(talk.brand.bottom);
   expect(talk.picker.top).toBeGreaterThanOrEqual(talk.rooms.bottom);
 
-  // The Blueprint: a slim coral "Waiting on you · 2" line with Answer the
-  // deck, six coins with where the reader is under them, and one big Next.
+  // FOR YOU over both views, its short line and one button on screen
+  // (owner ruling 2026-12-19, option A: a phone is a glance).
+  await expect(forYouRow(page, 'questions')).toBeInViewport();
+  // The short word only: the long one is hidden on a phone (innerText
+  // leaves out what is not drawn).
+  await expect.poll(() => forYouAct(page, 'questions').evaluate((button) => (button as HTMLElement).innerText)).toBe('Answer');
+  // The Blueprint: six coins with where the reader is under them, and one big Next.
   await show.getByRole('button', { name: 'Blueprint' }).click();
   await expect(page.locator('#plan-talk')).toBeHidden();
   await expect(page.locator('#plan-doc')).toBeVisible();
-  await expect(page.locator('#plan-waiting-count')).toHaveText('Waiting on you · 2');
-  // It opens at its top: the Waiting line under the bar, not behind it.
+  // It opens at its top: FOR YOU under the bar, not behind it.
   expect(await page.evaluate(() => window.scrollY)).toBe(0);
-  await expect(page.locator('#plan-deck-open')).toBeInViewport();
+  await expect(forYouAct(page, 'questions')).toBeInViewport();
   await expect(page.locator('#plan-stage')).toBeHidden();
-  // Version 1 opens at the stop that waits on the owner (owner ruling
-  // 2026-12-19: a tab with a dot first); Back leads to The idea.
-  await expect(page.locator('.plan-road__where')).toHaveText('2 of 6 · How it works');
-  await page.locator('#plan-chapter-back').click();
+  // Version 1 opens on The idea: a waiting card picks no chapter (owner
+  // ruling 2026-12-19, option A).
   await expect(page.locator('.plan-road__where')).toHaveText('1 of 6 · The idea');
   await expect(page.locator('.plan-road__name').first()).toBeHidden();
   await expect(page.locator('#plan-chapter-next')).toHaveText('Next: How it works ›');
+  // Under FOR YOU the page scrolls to Next.
+  await page.locator('#plan-chapter-next').scrollIntoViewIfNeeded();
   await expect(page.locator('#plan-chapter-next')).toBeInViewport({ ratio: 1 });
   await page.locator('#plan-chapter-next').click();
   await expect(page.locator('.plan-road__where')).toHaveText('2 of 6 · How it works');
@@ -364,9 +374,8 @@ test('desktop: the page stays put; the conversation and a long chapter each scro
   await page.locator('#plan-send').click();
   await expect(page.locator('#plan-doc-title')).toHaveText('Blueprint · version 1');
   await expect(page.locator('#plan-log .plan-msg--planner:not(#plan-live)')).toHaveCount(1);
-  // It opens at the stop that waits on the owner; The idea is the long one.
-  await expect(page.locator('#plan-tab-flow')).toHaveAttribute('aria-selected', 'true');
-  await page.locator('#plan-tab-idea').click();
+  // It opens on The idea, the long one: no chapter is opened for what
+  // waits, which is on FOR YOU (owner ruling 2026-12-19, option A).
   await expect(page.locator('#plan-tab-idea')).toHaveAttribute('aria-selected', 'true');
 
   const top = await roomGeometry(page);
@@ -479,14 +488,18 @@ test('at 200% zoom (720 by 450): the Blueprint opens at its top with the chapter
   await page.reload();
   await expect(page.locator('#plan-doc-title')).toHaveText('Blueprint · version 1');
   await page.locator('#plan-show-doc').click();
-  await page.locator('#plan-tab-requirements').click();
+  // Under FOR YOU the road sits below the fold here: a click without
+  // Playwright's own scroll, so only the page could move it.
+  await page.locator('#plan-tab-requirements').dispatchEvent('click');
+  await expect(page.locator('#plan-tab-requirements')).toHaveAttribute('aria-selected', 'true');
   await settled(page);
-  // It opens at its top: the Waiting line under the bar (it sat behind it,
-  // the page opened 135px down), and the chapter has half the window, not a line.
+  // It opens at its top: FOR YOU under the bar (the old Waiting line sat
+  // behind it, the page opened 135px down), and the chapter has half the
+  // window, not a line.
   const open = await page.evaluate(() => ({
     scrollY: window.scrollY,
     barBottom: document.getElementById('command-bar')!.getBoundingClientRect().bottom,
-    waiting: document.getElementById('plan-waiting-count')!.getBoundingClientRect().top,
+    waiting: document.getElementById('plan-for-you')!.getBoundingClientRect().top,
     panel: document.getElementById('plan-chapter-panel')!.clientHeight,
   }));
   expect(open.scrollY).toBe(0);
@@ -494,10 +507,23 @@ test('at 200% zoom (720 by 450): the Blueprint opens at its top with the chapter
   expect(open.panel).toBeGreaterThanOrEqual(450 / 2 - 1);
   await page.locator('#plan-chapter-next').scrollIntoViewIfNeeded();
   await expect(page.locator('#plan-chapter-next')).toBeInViewport({ ratio: 1 });
-  // Margo's view keeps the window: her log scrolls in itself, the composer on screen.
+  // Margo's view keeps a window under the bar: FOR YOU takes a third of
+  // this one, so the page scrolls past it to her; her log scrolls in
+  // itself and the composer is on screen.
   await page.locator('#plan-show-talk').click();
+  await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
   await expect(page.locator('#plan-send')).toBeInViewport({ ratio: 1 });
-  expect(await page.evaluate(() => document.documentElement.scrollHeight <= window.innerHeight + 1)).toBe(true);
+  const talk = await page.evaluate(() => {
+    const room = document.querySelector('.plan-room')!.getBoundingClientRect();
+    return {
+      barBottom: document.getElementById('command-bar')!.getBoundingClientRect().bottom,
+      room: { top: room.top, bottom: room.bottom },
+      logScrolls: getComputedStyle(document.querySelector('.plan-talk__log')!).overflowY,
+    };
+  });
+  expect(talk.room.top).toBeGreaterThanOrEqual(talk.barBottom - 1);
+  expect(talk.room.bottom).toBeLessThanOrEqual(450 + 1);
+  expect(talk.logScrolls).toBe('auto');
 });
 
 test('Margo chat matches Gru\'s: bubbles, time marks, composer rules, chips above, and it fits in Arial on desktop and phone (#693)', async ({ page }) => {
@@ -597,10 +623,11 @@ test('the PLAN bar keeps the tabs on the brand\'s row from 720px and the picker 
   await pair(page);
   await page.goto('/plan');
   await startPlan(page, 'Pantry Pal');
-  await expect(page.locator('#plan-picker option:checked')).toHaveText('Pantry Pal');
+  await expect(page.locator('#plan-picker option:checked')).toHaveText('Pantry Pal · nothing waits');
   await sweepPlanBar(page, 'one short name');
 
-  // The longest name a plan takes, with two cards waiting in the picker.
+  // The longest name a plan takes, with its questions waiting in the
+  // picker (one thing on FOR YOU: Margo's two questions).
   const long = 'Pantry Pal: one shared shopping list for two phones, and what is in the cupboard';
   expect(long).toHaveLength(80);
   await control(page, '/__reset');
@@ -609,7 +636,7 @@ test('the PLAN bar keeps the tabs on the brand\'s row from 720px and the picker 
   await startPlan(page, long);
   await page.locator('#plan-input').fill('A household app that knows what is in the pantry.');
   await page.locator('#plan-send').click();
-  await expect(page.locator('#plan-picker option:checked')).toHaveText(`${long} · 2 for you`);
+  await expect(page.locator('#plan-picker option:checked')).toHaveText(`${long} · 1 for you`);
   await sweepPlanBar(page, '80 characters');
 });
 
@@ -681,7 +708,7 @@ test('the PLAN and BUILD tabs are in the same place at the same size on BUILD an
   // PLAN with a plan and two cards (the picker in its widest reading), and
   // BUILD paired with its health pill drawn, side by side in one browser.
   await planWithCards(page, 'Pantry Pal');
-  await expect(page.locator('#plan-picker option:checked')).toHaveText('Pantry Pal · 2 for you');
+  await expect(page.locator('#plan-picker option:checked')).toHaveText('Pantry Pal · 1 for you');
   const build = await page.context().newPage();
   await build.goto('/');
   await expect(build.locator('#command-health')).toBeVisible();
@@ -846,7 +873,7 @@ test('the question deck: ask about a card, park it, change one, lock in her pick
   // Motion off where only the outcome matters; on again for the stamp.
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await planWithCards(page, 'Pantry Pal');
-  await page.locator('#plan-deck-open').click();
+  await answerQuestions(page);
   const layer = page.locator('#plan-deck-layer');
   const question = layer.locator('.plan-deck__question');
   await expect(layer).toBeVisible();
@@ -881,7 +908,6 @@ test('the question deck: ask about a card, park it, change one, lock in her pick
   // Park it: the next card comes up, and the parked one comes round again at the end.
   await layer.getByRole('button', { name: 'Park it' }).click();
   await expect(question).toHaveText('How do you two sign in?');
-  await expect(page.locator('#plan-waiting .plan-q').last()).toContainText('Where does the list live?');
 
   // 2 is "Change it": the "What instead?" field takes the focus, empty, and
   // holds exactly what is typed. Enter locks it in.
@@ -920,8 +946,10 @@ test('the question deck: ask about a card, park it, change one, lock in her pick
   // Done: the deck goes, and the Decisions chapter holds both answers.
   await end.getByRole('button', { name: 'Done' }).click();
   await expect(layer).toBeHidden();
-  await expect(page.locator('#plan-waiting-count')).toHaveText('Nothing waits on you');
-  await expect(page.locator('#plan-deck-open')).toBeHidden();
+  // FOR YOU: the questions row is answered (yellow, Margo on it, until she
+  // has read them), and nothing else waits.
+  await expect(forYouRow(page, 'questions')).toHaveCount(0);
+  await expect(page.locator('#plan-fy-headline')).toHaveText(/^Nothing (else )?waits on you in Pantry Pal$/u);
   await page.locator('#plan-tab-decisions').click();
   await expect(page.locator('#plan-sections [data-block="decisions"] .plan-bp__dec-body')).toHaveText([
     /Where does the list live\?A shared account/u,
@@ -933,7 +961,7 @@ test('one card of two answered on a live page: Margo reads the answers when the 
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await planWithCards(page, 'Pantry Pal');
-  await page.locator('#plan-deck-open').click();
+  await answerQuestions(page);
   const layer = page.locator('#plan-deck-layer');
   await expect(layer.locator('.plan-deck__question')).toHaveText('Where does the list live?');
   await layer.getByRole('button', { name: 'Lock it in' }).click();
@@ -978,7 +1006,7 @@ test('dark theme: no deck control fades or dims its yellow while a card is sent,
   await planWithCards(page, 'Pantry Pal');
   await page.locator('#theme-toggle').click();
   await expect(page.locator('html')).toHaveClass(/\bdark\b/u);
-  await page.locator('#plan-deck-open').click();
+  await answerQuestions(page);
   const layer = page.locator('#plan-deck-layer');
   await expect(layer.locator('.plan-deck__question')).toHaveText('Where does the list live?');
   // The page behind is covered, not veiled: its yellows never show through.

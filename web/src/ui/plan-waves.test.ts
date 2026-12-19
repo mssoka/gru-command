@@ -371,6 +371,42 @@ describe('Approve', () => {
   });
 });
 
+describe('lent to FOR YOU (owner ruling 2026-12-19, option A)', () => {
+  it('moves the waves under FOR YOU\'s row with Approve focused, leaves a line saying where they are, and puts them back', async () => {
+    const r = rig();
+    r.draw();
+    const root = r.$('.plan-waves__go').closest<HTMLElement>('.plan-waves')!;
+    const host = document.createElement('div');
+    document.body.prepend(host);
+    expect(r.part.lend!(host)).toBe(true);
+    expect([host.contains(root), r.mount.textContent, document.activeElement === r.$('.plan-waves__go')]).toEqual([
+      true, 'The build plan is open under FOR YOU, at the top of the page.', true,
+    ]);
+    // A read draws the lent waves where they are; Approve still works there.
+    r.draw();
+    expect(host.contains(r.$('.plan-waves__go'))).toBe(true);
+    r.$<HTMLButtonElement>('.plan-waves__go').click();
+    await r.settle();
+    expect(r.actions.approveBuild).toHaveBeenCalledTimes(1);
+    // Taken back: the chapter has them again, and the host is empty.
+    expect(r.part.lend!(null)).toBe(true);
+    expect([r.mount.contains(root), host.childElementCount, r.part.lend!(null)]).toEqual([true, 0, false]);
+    // A version with no build plan lends nothing.
+    r.draw({ blueprint: revision(3, { ...agreed, build: null } as never) });
+    expect(r.part.lend!(host)).toBe(false);
+  });
+
+  it('takes its lent root out of the band when the plan is left', () => {
+    const r = rig();
+    r.draw();
+    const host = document.createElement('div');
+    document.body.prepend(host);
+    r.part.lend!(host);
+    r.part.dispose();
+    expect(host.childElementCount).toBe(0);
+  });
+});
+
 describe('a decision board hold (#745)', () => {
   it('shows the board hold in coral with Open board, and leaves its gated heists without a tick', () => {
     const r = rig();

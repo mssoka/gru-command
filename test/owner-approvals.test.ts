@@ -8,7 +8,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { BoardEngine } from '../src/board/engine.js';
 import { createBoardServer, type BoardServer } from '../src/board/server.js';
 import { loadConfig, type Role } from '../src/config.js';
-import { DecisionRuntime } from '../src/decisions/runtime.js';
+import { jevOffStatus } from '../src/decisions/status.js';
 import { observeTerminalJobDirective, surfaceDirectiveRecovery } from '../src/dispatch/directive-progress.js';
 import {
   createOwnerApprovalService,
@@ -186,12 +186,7 @@ async function boot(options: BootOptions = {}): Promise<Harness> {
   };
 
   service.current = makeService();
-  const decisions = new DecisionRuntime(cfg.decisions, {
-    instanceDir: cfg.instanceDir,
-    env: { GRU_COMMAND_HOME: cfg.instanceDir },
-    home: '/home/tester',
-    watchConfig: false,
-  });
+  const jevStatus = jevOffStatus({ model: '~typesafe/jev-latest', endpoint: 'https://openrouter.ai/api/alpha/decisions' }, new Date().toISOString(), 'owner-approvals-test');
   const board = createBoardServer({
     config: cfg,
     engine: new BoardEngine({ ledger, bus }),
@@ -199,8 +194,8 @@ async function boot(options: BootOptions = {}): Promise<Harness> {
     transcripts: new TranscriptService(join(dir, 'sessions'), { ledger }),
     bus,
     notifications,
-    decisionsStatus: () => decisions.status(),
-    onDecisionsRecheck: () => decisions.recheck(),
+    decisionsStatus: () => jevStatus,
+    onDecisionsRecheck: () => Promise.resolve(jevStatus),
     pushDebounceMs: 10,
   });
   const server = createDispatchServer({
@@ -247,7 +242,6 @@ async function boot(options: BootOptions = {}): Promise<Harness> {
       service.current.stop();
       server.dispose();
       await board.dispose();
-      decisions.dispose();
       await new Promise<void>((resolveClose) => http.close(() => resolveClose()));
       db.close();
     },

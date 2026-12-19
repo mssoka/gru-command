@@ -108,6 +108,12 @@ const CHAPTER_MAX = 1.5;
  * still read (a step's title near 13px). A road that would be smaller there
  * is drawn larger, wider than the column, and scrolls sideways. */
 const CHAPTER_WHOLE = 0.85;
+/** The smallest a road too tall for its chapter is drawn (lead ruling
+ * 2026-12-19): where FOR YOU above the room leaves the chapter short, the
+ * road keeps a size whose every step title reads at 11px (a decision's
+ * title is the smallest, 12.5 in the drawing: plan-flow.css), and the
+ * chapter scrolls inside itself for the rest, ‹ and › as before. */
+const CHAPTER_FLOOR = 11 / 12.5;
 /** What a road wider than its view adds under the drawing for ‹ and ›
  * (plan-flow.css: `.plan-flow__view.is-wide` 34px under it, against 6px). */
 const WIDE_STRIP = 28;
@@ -1194,10 +1200,11 @@ class FlowDiagram implements BlueprintPartHandle {
       // CHAPTER_MAX allow); one that fits it whole at a size whose words
       // still read is drawn whole across it; one that does not is drawn as
       // tall as the free height up to full size, wider than the column (it
-      // scrolls sideways), never smaller than the column's width allows.
+      // scrolls sideways), never smaller than the column's width allows
+      // nor than CHAPTER_FLOOR (the chapter scrolls when that is taller).
       else if (fit >= MAX_SCALE) this.scale = Math.max(MAX_SCALE, Math.min(fit, tall, CHAPTER_MAX));
       else if (fit >= CHAPTER_WHOLE) this.scale = fit;
-      else this.scale = Math.min(MAX_SCALE, Math.max(fit, tall));
+      else this.scale = Math.min(MAX_SCALE, Math.max(fit, tall, CHAPTER_FLOOR));
       return;
     }
     // On a desktop the whole width inside the view's borders: a road just

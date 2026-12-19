@@ -1,4 +1,5 @@
 import { expect, test, type Page, type TestInfo } from '@playwright/test';
+import { answerQuestions } from './for-you.js';
 
 /**
  * Research (#693 phase 4) against the mock's plan routes: Research this on
@@ -49,7 +50,7 @@ async function chapter(page: Page, key: 'idea' | 'flow' | 'requirements' | 'buil
 }
 
 async function openResearchFromCard(page: Page): Promise<void> {
-  await page.locator('#plan-deck-open').click();
+  await answerQuestions(page);
   const layer = page.locator('#plan-deck-layer');
   await expect(layer.locator('.plan-deck__question')).toBeVisible();
   await layer.getByRole('button', { name: 'Research this' }).click();

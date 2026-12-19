@@ -15,7 +15,7 @@ import { NotificationCenter } from '../src/notifications/center.js';
 import { TranscriptService } from '../src/transcripts/service.js';
 import { loadConfig } from '../src/config.js';
 import type { LogLevel } from '../src/logger.js';
-import { DecisionRuntime } from '../src/decisions/runtime.js';
+import { jevOffStatus } from '../src/decisions/status.js';
 import { DREAM_FAILED_KIND, dreamFailureIncidents } from '../src/lessons/dream.js';
 import { ROLE_DEFINITIONS } from '../src/roles.js';
 import { bindSupervisorNotificationDisposition } from '../src/supervision/notification-disposition.js';
@@ -108,12 +108,7 @@ async function boot(
     ...(repoOverview !== undefined ? { repoOverview } : {}),
   });
   const notifications = new NotificationCenter({ ledger: api, bus });
-  const decisions = new DecisionRuntime(cfg.decisions, {
-    instanceDir: cfg.instanceDir,
-    env: { GRU_COMMAND_HOME: cfg.instanceDir },
-    home: '/home/tester',
-    watchConfig: false,
-  });
+  const jevStatus = jevOffStatus({ model: '~typesafe/jev-latest', endpoint: 'https://openrouter.ai/api/alpha/decisions' }, new Date().toISOString(), 'board-test');
   const board = createBoardServer({
     config: cfg,
     engine,
@@ -121,8 +116,8 @@ async function boot(
     transcripts: new TranscriptService(join(dir, 'sessions'), { ledger: api }),
     bus,
     notifications,
-    decisionsStatus: () => decisions.status(),
-    onDecisionsRecheck: () => decisions.recheck(),
+    decisionsStatus: () => jevStatus,
+    onDecisionsRecheck: () => Promise.resolve(jevStatus),
     pushDebounceMs: 10,
     ...serverOverrides,
   });
@@ -142,7 +137,6 @@ async function boot(
     engine,
     notifications,
     async close() {
-      decisions.dispose();
       await board.dispose();
       await new Promise<void>((resolveClose) => {
         http.closeAllConnections();

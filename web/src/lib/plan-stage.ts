@@ -228,6 +228,21 @@ export function planBoardHref(planId: string, key: string): string {
   return `${planRoomHref(planId)}?${PLAN_CARD_PARAM}=${encodeURIComponent(key)}&${PLAN_BOARD_PARAM}=1`;
 }
 
+/** The query that opens a plan at its build plan (`?build=1`, BUILD's
+ * "Open the build plan"): under its FOR YOU row (owner ruling 2026-12-19,
+ * option A), else the Build plan chapter. */
+export const PLAN_BUILD_PARAM = 'build';
+
+/** A plan's page in the Plan room opened at its build plan. */
+export function planBuildHref(planId: string): string {
+  return `${planRoomHref(planId)}?${PLAN_BUILD_PARAM}=1`;
+}
+
+/** True when an address asks for the plan's build plan (`?build=1`). */
+export function buildAsked(search: string): boolean {
+  return new URLSearchParams(search).get(PLAN_BUILD_PARAM) === '1';
+}
+
 /** True when an address asks for the board view of a card (`?board=1`). */
 export function boardAsked(search: string): boolean {
   return new URLSearchParams(search).get(PLAN_BOARD_PARAM) === '1';

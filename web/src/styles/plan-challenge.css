@@ -119,7 +119,8 @@
 /* The stack: smaller than the deck, in the pane. */
 .plan-challenge__stack { min-height: 0; padding: 4px 2px 26px; }
 .plan-challenge__stack .plan-deck__card { width: 100%; padding: 16px; gap: 10px; }
-/* Its head clear of the bar on top when Waiting on you brings it into view. */
+/* Its head clear of the bar on top when "Challenge · 3 to sort" brings it
+   into view. */
 .plan-challenge__card { scroll-margin-top: calc(var(--chrome-h, 100px) + 12px); }
 .plan-challenge__says { margin: 0; font-size: 18px; }
 /* A long finding reads as a paragraph, not a wall of bold. */

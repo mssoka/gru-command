@@ -4,7 +4,7 @@ import { expect, test, type Page, type TestInfo } from '@playwright/test';
  * Challenge (#693 phase 4, look B) against the mock's plan routes and its
  * readers (web/mock/plans.ts): Challenge it says who reads and what it
  * costs before Start; a chip with Stop while they read; one finding at a
- * time over the Blueprint, Waiting on you's "Challenge · 3 to sort" leading
+ * time over the Blueprint, the first row's "Challenge · 3 to sort" leading
  * to it; Send to Margo and Not a problem, by key too, each card stamped and
  * the focus on the next; the tray's note from the Challenge with its reader;
  * how they were sorted; Stop; a usage limit said with when to go on. On a
@@ -61,9 +61,9 @@ async function blueprintPane(page: Page): Promise<void> {
   await expect(page.locator('#plan-show-doc')).toHaveAttribute('aria-pressed', 'true');
 }
 
-/** Waiting on you's row for the Challenge, in the list its chip opens. */
+/** The Challenge's button in the Blueprint's first row (the list under
+ * Waiting on you went: owner ruling 2026-12-19, option A). */
 async function challengeRow(page: Page): Promise<void> {
-  await page.locator('#plan-waiting-count').click();
   await page.locator('#plan-challenge-waiting').click();
 }
 
@@ -515,7 +515,7 @@ function headClear(page: Page): Promise<boolean> {
 test.describe('on a small phone', () => {
   test.use({ hasTouch: true, isMobile: true });
 
-  test('Waiting on you brings the card up with its head clear of the bar on top, and a long finding reads as a paragraph', async ({ page }, testInfo) => {
+  test('the first row\'s Challenge button brings the card up with its head clear of the bar on top, and a long finding reads as a paragraph', async ({ page }, testInfo) => {
     await page.setViewportSize({ width: 320, height: 568 });
     await control(page, '/__plan-challenge-three');
     await planWithBlueprint(page);
@@ -530,7 +530,7 @@ test.describe('on a small phone', () => {
     await expect.poll(() => phoneCheck(page)).toEqual({ short: [], sideways: false });
     await shot(page, testInfo, '320-light-1-card');
     // The fourth is as long as a finding may be: set as a paragraph, and
-    // Waiting on you brings it up with its head clear of the bar.
+    // The first row's Challenge button brings it up with its head clear of the bar.
     await page.setViewportSize({ width: 390, height: 844 });
     await cardReady(page);
     for (let index = 0; index < 3; index += 1) {

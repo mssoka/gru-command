@@ -29,7 +29,7 @@ import { PLANNER_NAME, describeAnswer } from '../lib/plan-deck.js';
 import { traySummary } from '../lib/plan-notes.js';
 import { findingsToSort, toSortWords } from '../lib/plan-challenge.js';
 import { assumptionResearchQuestion, cardResearchQuestion, selectionResearchQuestion } from '../lib/plan-research.js';
-import { el, holdButton, keepingFocus } from './dom.js';
+import { el, keepingFocus } from './dom.js';
 import { BLUEPRINT_SHOWN_EVENT, blueprintPaneTitle, blueprintSections, mountPlanBlueprint, type BlueprintActions, type BlueprintResearchTarget, type PlanBlueprintHost, type PlanBlueprintParts } from './plan-blueprint.js';
 import { ChallengePanel, type ChallengeActions } from './plan-challenge.js';
 import { ResearchPanel, type ResearchActions } from './plan-research.js';
@@ -43,7 +43,10 @@ import { isComposing, type PlanDeckHandle, type PlanDeckOptions } from './plan-d
 import { mountPlanBoard, type PlanBoardHandle } from './plan-board.js';
 import { PlanPictureShelf } from './plan-pictures.js';
 import { mountPlanStageStrip, planStageRows, type PlanStageStrip } from './plan-stage-strip.js';
-import { PlanChapters, chapterOfPart, chapterOfPlace, openingChapter, type ChapterDot, type ChapterKey } from './plan-chapters.js';
+import { PlanChapters, chapterOfPlace, openingChapter, type ChapterDot, type ChapterKey } from './plan-chapters.js';
+import { PlanForYouBand } from './plan-for-you.js';
+import { approvalAnswerWords, approvalLeavesSome, pickerCountWords, planOwnerRows, roomCounts, type RoomCounts } from '../lib/plan-for-you.js';
+import type { OwnerRow } from '../lib/owner-band.js';
 import { confirmModal } from './modal.js';
 import { ChatTimeline } from './chat-timeline.js';
 import { coarsePointerQuery, wireComposerBehavior, type ComposerBehavior } from './chat-composer-behavior.js';
@@ -144,6 +147,15 @@ export interface PlanRoomOptions {
   /** The card the address asked to open at (`?card=<key>`, FOR YOU's
    * conflict row): the deck opens at it after the first read. */
   readonly cardAsked?: string | null;
+  /** The address asked for the build plan (`?build=1`, BUILD's "Open the
+   * build plan"): once the plan and BUILD's rows are read, its FOR YOU row
+   * opens under it, else the Build plan chapter. */
+  readonly buildAsked?: boolean;
+  /** FOR YOU's band, above the room at the page's width (owner ruling
+   * 2026-12-19, option A); made just before the room when absent. */
+  readonly forYouRoot?: HTMLElement;
+  /** The counts for the PLAN and BUILD tabs, each time they change. */
+  readonly onCounts?: (counts: RoomCounts) => void;
 }
 
 const RECONNECT_DELAYS_MS: readonly number[] = [1_000, 2_000, 5_000, 10_000, 15_000];
@@ -287,7 +299,7 @@ const STILL_BUILDING: ReadonlySet<HeistState> = new Set(['waiting', 'queued', 'w
 interface BuildWait {
   readonly key: string;
   readonly tone: 'ready' | 'stopped';
-  /** As Waiting on you says it. */
+  /** Its sentence (the end card says `named`). */
   readonly words: string;
   /** As the end card names it: "Approve the build plan.", "Merge Shared list.". */
   readonly named: string;
@@ -431,14 +443,19 @@ export class PlanRoomView {
   private readonly blueprint: PlanBlueprintHost;
   /** The earlier revision the Blueprint page shows; null for the latest. */
   private shownRevision: number | null = null;
-  /** "Waiting on you · N", coral, in the Blueprint's first header row: it
-   * opens the list of what waits (`waitPop`). "Nothing waits on you",
-   * dashed, when nothing does. */
-  private readonly waitCount: HTMLButtonElement;
-  /** The list of what waits on the owner, opened from `waitCount`. */
-  private readonly waitPop: HTMLElement;
-  /** Answer the deck, in that list. */
-  private readonly popDeck: HTMLButtonElement;
+  /** FOR YOU across the top of the page, for the plan shown (owner ruling
+   * 2026-12-19, option A): what waits on the owner, from BUILD's rows. */
+  private readonly forYou: PlanForYouBand;
+  /** BUILD's FOR YOU rows, from the board's snapshot; null until the first. */
+  private ownerRowsNow: readonly OwnerRow[] | null = null;
+  private readonly onCounts: ((counts: RoomCounts) => void) | null;
+  /** The counts the tabs were last told. */
+  private countsSaid = '';
+  /** Cards answered in the deck that is up, for FOR YOU's yellow row. */
+  private deckAnswers = 0;
+  private readonly answeredListeners: (() => void)[] = [];
+  /** Each plan's FOR YOU count, for the picker. */
+  private pickerCounts: ReadonlyMap<string, number> = new Map();
   /** "Where this stands": Shape, Decide, Build plan, as three chips. */
   private readonly stageStrip: PlanStageStrip;
   /** The Blueprint as six chapters on a road (look C, owner ruling
@@ -461,8 +478,8 @@ export class PlanRoomView {
   private archiving = false;
   /** The end card's Archive, while it offers it. */
   private endArchive: HTMLButtonElement | null = null;
-  /** The Blueprint's first header row: Where this stands, Waiting on you
-   * and Answer the deck. */
+  /** The Blueprint's first header row: Where this stands, then the notes
+   * to send and a Challenge's findings to sort, when there are. */
   private readonly waitRow: HTMLElement;
   /** The Blueprint pane: what the focus goes back to when nothing else is
    * there to take it. */
@@ -471,14 +488,19 @@ export class PlanRoomView {
   private readonly outside = new AbortController();
   /** The plan whose deck the address asked for, until its first read. */
   private deckFor: string | null;
+  private buildFor: string | null;
   private readonly cardFor: string | null;
-  private readonly waitList: HTMLElement;
-  private readonly deckButton: HTMLButtonElement;
-  /** "2 notes to send", under Waiting on you while notes wait in the tray:
-   * it leads to them. */
+  /** The card a link opened the deck at, whose FOR YOU row is to show. */
+  private revealFor: { readonly planId: string; readonly key: string } | null = null;
+  /** What waits besides FOR YOU's rows, for the end card's count. */
+  private endCount = 0;
+  /** "2 notes to send", in the first header row while notes wait in the
+   * tray: it leads to them. */
   private readonly notesRow: HTMLButtonElement;
   /** "Challenge · 3 to sort", while a Challenge's findings wait: it leads to the card. */
   private readonly challengeRow: HTMLButtonElement;
+  /** "2 reports wait for a free place in the order reported." */
+  private readonly conflictQueue: HTMLElement;
   /** Challenge it, its readers at work, and its findings one at a time (look B). */
   private readonly challenge: ChallengePanel;
   /** Research: the ask, runs at work, and their results one at a time. */
@@ -546,7 +568,7 @@ export class PlanRoomView {
   private readonly closedDecks = new Map<string, PlanDeckHandle>();
   /** Mounted decision boards in the deck, updated in place when the plan,
    * build view or turn changes so a typed note and choice stay (#745). */
-  private readonly mountedBoards = new Map<string, { readonly root: HTMLElement; readonly handle: PlanBoardHandle; readonly planId: string; readonly key: string }>();
+  private readonly mountedBoards = new Map<string, { readonly root: HTMLElement; readonly handle: PlanBoardHandle; readonly planId: string; readonly key: string; readonly place: 'deck' | 'band' }>();
   /** What the owner typed/chose on each board while it waits, kept across a
    * reword so the newest wording opens with the same choice and note. */
   private readonly boardDrafts = new Map<string, { readonly optionId: string | null; readonly note: string }>();
@@ -604,6 +626,8 @@ export class PlanRoomView {
     this.stuckReadMs = options.stuckReadMs ?? STUCK_READ_MS;
     this.cardFor = options.cardAsked ?? null;
     this.deckFor = options.deckAsked === true || this.cardFor !== null ? this.router.current() : null;
+    this.buildFor = options.buildAsked === true ? this.router.current() : null;
+    this.onCounts = options.onCounts ?? null;
 
     // ── Top bar: the picker and "New plan".
     this.pickerSelect = el('select', 'pp-input plan-picker__select');
@@ -819,72 +843,30 @@ export class PlanRoomView {
     this.challenge = new ChallengePanel();
     this.research = new ResearchPanel();
 
-    // Row 1: Where this stands as three chips; at the right end Waiting on
-    // you, and Answer the deck.
+    // Row 1: Where this stands as three chips; at the right end the notes
+    // to send and a Challenge's findings to sort, when there are. What
+    // waits on the owner is FOR YOU's, above the room (owner ruling
+    // 2026-12-19, option A): no chip and no Answer the deck here.
     this.stageStrip = mountPlanStageStrip();
-    this.waitCount = el('button', 'pp-chip plan-wait-chip');
-    this.waitCount.type = 'button';
-    this.waitCount.id = 'plan-waiting-count';
-    this.waitCount.setAttribute('aria-controls', 'plan-wait-pop');
-    this.waitCount.setAttribute('aria-expanded', 'false');
-    this.waitCount.addEventListener('click', () => {
-      if (this.waitCount.getAttribute('aria-disabled') === 'true') return;
-      this.openWaiting(this.waitPop.hidden);
-    });
-    this.deckButton = el('button', 'pp-btn plan-sm plan-doc__deck', 'Answer the deck');
-    this.deckButton.type = 'button';
-    this.deckButton.id = 'plan-deck-open';
-    this.deckButton.hidden = true;
-    this.deckButton.addEventListener('click', () => this.openDeck());
     this.waitRow = el('div', 'plan-doc__row plan-doc__row--wait');
 
     this.deckStatus = el('div', 'plan-doc__status');
     this.deckStatus.setAttribute('role', 'status');
 
-    // The list of what waits, under the chip: each card, the build's rows,
-    // the notes to send and a Challenge's findings to sort.
-    this.waitPop = el('div', 'plan-wait');
-    this.waitPop.id = 'plan-wait-pop';
-    this.waitPop.setAttribute('role', 'region');
-    this.waitPop.setAttribute('aria-label', 'Waiting on you');
-    this.waitPop.hidden = true;
-    this.waitList = el('div', 'plan-wait__list');
-    this.waitList.id = 'plan-waiting';
-    this.popDeck = el('button', 'pp-btn plan-wait__deck', 'Answer the deck');
-    this.popDeck.type = 'button';
-    this.popDeck.id = 'plan-wait-deck';
-    this.popDeck.addEventListener('click', () => this.openDeck());
-    this.notesRow = el('button', 'plan-wait__row');
+    this.notesRow = el('button', 'pp-btn pp-btn--secondary plan-sm plan-doc__aside');
     this.notesRow.type = 'button';
     this.notesRow.id = 'plan-notes-waiting';
     this.notesRow.hidden = true;
     this.notesRow.addEventListener('click', () => { this.blueprint.showNotes(); });
-    this.challengeRow = el('button', 'plan-wait__row plan-wait__row--challenge');
+    this.challengeRow = el('button', 'pp-btn pp-btn--secondary plan-sm plan-doc__aside plan-doc__aside--challenge');
     this.challengeRow.type = 'button';
     this.challengeRow.id = 'plan-challenge-waiting';
     this.challengeRow.hidden = true;
     this.challengeRow.addEventListener('click', () => { this.challenge.focusCard(); });
-    this.waitPop.append(el('span', 'lbl', 'Waiting on you'), this.waitList, this.popDeck, this.notesRow, this.challengeRow);
-    // The list opens under the first row, at its right end.
-    this.waitRow.append(this.stageStrip.root, el('span', 'plan-doc__spacer'), this.waitCount, this.deckButton, this.waitPop);
-    // A way out of the list closes it: one of its rows, Escape, or a press
-    // anywhere else.
-    this.waitPop.addEventListener('click', (event) => {
-      if ((event.target as Element | null)?.closest('button, a') !== null) this.openWaiting(false);
-    });
-    for (const node of [this.waitPop, this.waitCount]) {
-      node.addEventListener('keydown', (event) => {
-        if (event.key !== 'Escape' || this.waitPop.hidden || isComposing(event)) return;
-        event.preventDefault();
-        this.openWaiting(false);
-        this.waitCount.focus({ preventScroll: true });
-      });
-    }
-    document.addEventListener('pointerdown', (event) => {
-      const at = event.target as Node | null;
-      if (this.waitPop.hidden || at === null || this.waitPop.contains(at) || this.waitCount.contains(at)) return;
-      this.openWaiting(false);
-    }, { signal: this.outside.signal });
+    this.conflictQueue = el('span', 'lbl plan-doc__queue');
+    this.conflictQueue.id = 'plan-conflict-queue';
+    this.conflictQueue.hidden = true;
+    this.waitRow.append(this.stageStrip.root, el('span', 'plan-doc__spacer'), this.conflictQueue, this.notesRow, this.challengeRow);
 
     // Row 2: the version, What changed?, the profile chip, and Challenge it
     // at the right end, with Archive before it (feat/plan-archive).
@@ -932,7 +914,6 @@ export class PlanRoomView {
       version: () => this.view?.blueprint?.revision ?? null,
       endRows: (into) => this.fillEnd(into),
       onChange: (_key, ending) => {
-        this.openWaiting(false);
         // The end card is about the plan as it stands: What changed? is
         // put away, not left pressed over it.
         if (ending) this.drawAlone(() => this.blueprint.endComparing());
@@ -1010,6 +991,22 @@ export class PlanRoomView {
       this.closeDeck();
     });
 
+    // FOR YOU, above the room at the page's full width (owner ruling
+    // 2026-12-19, option A): BUILD's rows for the plan shown, answered
+    // under their row.
+    const bandRoot = options.forYouRoot ?? el('section');
+    if (options.forYouRoot === undefined) options.root.before(bandRoot);
+    this.forYou = new PlanForYouBand(bandRoot, {
+      openDeck: (cardKey) => this.openDeck(cardKey),
+      mountBoard: (host, cardKey) => this.mountBandBoard(host, cardKey),
+      lendBuild: (host) => this.blueprint.lendBuild(host),
+      showBuildPlan: (approve) => {
+        this.showPane('doc');
+        if (approve && this.blueprint.showApprove()) return;
+        this.chapters.show('build', { focus: 'heading' });
+      },
+    });
+
     options.root.replaceChildren(this.notice, this.newForm, this.viewSwitch, this.panes, this.deckLayer, this.newDialog);
     this.router.listen(() => {
       const id = this.router.current();
@@ -1055,6 +1052,7 @@ export class PlanRoomView {
    * page is going away). */
   stop(): void {
     this.stopped = true;
+    this.forYou.dispose();
     this.timeline.reset();
     this.pictures.dispose();
     this.generation += 1;
@@ -1096,6 +1094,16 @@ export class PlanRoomView {
     win.addEventListener('online', () => this.wake());
   }
 
+  /** Called after each answer given on this page (a card, a board, the
+   * build plan): the page reads BUILD's rows again at once. */
+  onAnswered(listener: () => void): void {
+    this.answeredListeners.push(listener);
+  }
+
+  private tellAnswered(): void {
+    for (const listener of this.answeredListeners) listener();
+  }
+
   /** The shown plan, for tests and the page. */
   get shownPlanId(): string | null {
     return this.planId;
@@ -1109,6 +1117,8 @@ export class PlanRoomView {
     const generation = ++this.generation;
     // The deck the address asked for is that plan's only.
     if (planId !== this.deckFor) this.deckFor = null;
+    if (planId !== this.buildFor) this.buildFor = null;
+    if (planId !== this.revealFor?.planId) this.revealFor = null;
     this.endStream();
     this.stopReread();
     this.closeDeck();
@@ -1138,7 +1148,7 @@ export class PlanRoomView {
     this.deckStatus.textContent = '';
     this.closeNewForm();
     this.clearNotice();
-    this.openWaiting(false);
+    this.forYou.close();
     this.chapterFor = null;
     this.paneFor = null;
     this.renderPicker();
@@ -1211,8 +1221,13 @@ export class PlanRoomView {
       this.deckFor = null;
       const at = this.cardFor;
       if (at !== null) {
-        if (this.view !== null && this.view.questions.some((question) => question.key === at && question.status !== 'withdrawn')) this.openDeck(at);
-        else this.say('That card is not here on this plan.');
+        if (this.view !== null && this.view.questions.some((question) => question.key === at && question.status !== 'withdrawn')) {
+          this.openDeck(at);
+          // Its FOR YOU row shows under the deck, past BUILD's window if
+          // need be, once BUILD's rows are read (drawForYou).
+          this.revealFor = { planId, key: at };
+          this.drawForYou();
+        } else this.say('That card is not here on this plan.');
       } else if (this.view !== null && waitingQuestions(this.view.questions).length > 0) this.openDeck();
     }
   }
@@ -1809,6 +1824,8 @@ export class PlanRoomView {
       onShowFlow: () => this.showFlow(),
       onAnswer: async (question, answer, note) => {
         await this.cardWrite(planId, () => this.client.answer(planId, question.key, { answer, note, cardRevision: question.cardRevision }));
+        if (this.deck === deck) this.deckAnswers += 1;
+        this.tellAnswered();
       },
       onPark: async (question) => {
         await this.cardWrite(planId, () => this.client.park(planId, question.key));
@@ -1832,7 +1849,7 @@ export class PlanRoomView {
         this.research.openAsk({
           question: cardResearchQuestion(question.card.question),
           about: { kind: 'card', key: question.key, question: question.card.question },
-          returnFocus: () => { this.waitingFocus().focus({ preventScroll: true }); },
+          returnFocus: () => { this.forYou.fallbackFocus().focus({ preventScroll: true }); },
         });
       },
       onClose: () => this.closeDeck(),
@@ -1847,18 +1864,32 @@ export class PlanRoomView {
    * component FOR YOU uses, with the plan's Pictures and this page's build
    * view and approval. A refusal keeps the board's note and selection, and
    * the newest card is read again after it. */
-  private mountBoard(planId: string, root: HTMLElement, question: PlanQuestionJson): void {
+  private mountBoard(planId: string, root: HTMLElement, question: PlanQuestionJson, place: 'deck' | 'band' = 'deck'): void {
     const view = this.view;
     if (view === null || view.plan.id !== planId) throw new Error(`mountBoard: plan "${planId}" is not on screen`);
-    const slot = `${planId}:${question.key}`;
+    // The deck's board and FOR YOU's are two mounts of one card: each keeps
+    // its own, and they share the owner's draft.
+    const slot = `${planId}:${question.key}:${place}`;
     const previous = this.mountedBoards.get(slot);
     if (previous !== undefined && previous.root !== root) previous.handle.destroy();
-    const handle = mountPlanBoard(root, this.boardOptions(planId, question));
-    this.mountedBoards.set(slot, { root, handle, planId, key: question.key });
+    const handle = mountPlanBoard(root, this.boardOptions(planId, question, place));
+    this.mountedBoards.set(slot, { root, handle, planId, key: question.key, place });
+  }
+
+  /** FOR YOU's board row, unfolded: the card's board under it, drawing its
+   * own head (the deck draws the card's itself). False while the plan's
+   * read does not hold the card. */
+  private mountBandBoard(host: HTMLElement, cardKey: string): boolean {
+    const view = this.view;
+    if (view === null || view.plan.id !== this.planId) return false;
+    const question = view.questions.find((candidate) => candidate.key === cardKey);
+    if (question === undefined || question.card.kind !== 'options' || question.card.board === undefined) return false;
+    this.mountBoard(view.plan.id, host, question, 'band');
+    return true;
   }
 
   /** One board's options from the page's current plan, build view and turn. */
-  private boardOptions(planId: string, question: PlanQuestionJson): Parameters<typeof mountPlanBoard>[1] {
+  private boardOptions(planId: string, question: PlanQuestionJson, place: 'deck' | 'band' = 'deck'): Parameters<typeof mountPlanBoard>[1] {
     const view = this.view;
     if (view === null || view.plan.id !== planId) throw new Error(`mountBoard: plan "${planId}" is not on screen`);
     const slot = `${planId}:${question.key}`;
@@ -1874,7 +1905,7 @@ export class PlanRoomView {
       revision: view.blueprint?.revision ?? null,
       turn: this.turn.state,
       archived: view.plan.status === 'archived',
-      embedded: true,
+      embedded: place === 'deck',
       readOnlyReason: older ? 'You are reading an older Blueprint version: return to the latest version to approve this board.' : null,
       // A game plan: a profile picked on the waves goes with the board's
       // approval of that heist.
@@ -1893,6 +1924,15 @@ export class PlanRoomView {
           spendWavesProfileChoices(planId, result.handedOver.map((entry) => entry.key));
           this.boardDrafts.delete(slot);
           this.boardErrors.delete(slot);
+          // FOR YOU's board row turns yellow: the choice, and what GC did.
+          const choice = input.decision === undefined || question.card.kind !== 'options' ? null
+            : question.card.options.find((option) => option.id === input.decision!.optionId)?.label ?? null;
+          this.tellAnswered();
+          if (planId === this.planId) {
+            this.forYou.answeredLine((line) => line.kind === 'board' && line.cardKey === question.key, {
+              who: 'GC', words: approvalAnswerWords(result.words, choice), handed: result.handedOver.map((entry) => entry.key), at: new Date().toISOString(),
+            });
+          }
           if (planId === this.planId) await this.refresh();
           return result;
         } catch (error) {
@@ -1927,7 +1967,7 @@ export class PlanRoomView {
       const question = this.view.questions.find((candidate) => candidate.key === item.key);
       if (question === undefined) continue;
       try {
-        item.handle.update(this.boardOptions(item.planId, question));
+        item.handle.update(this.boardOptions(item.planId, question, item.place));
       } catch {
         /* a board whose card moved on is re-rendered by the deck */
       }
@@ -2020,16 +2060,24 @@ export class PlanRoomView {
     const hadFocus = this.deckLayer.contains(document.activeElement);
     const fromEnd = this.deckFromEnd;
     this.deckFromEnd = false;
+    // Cards answered in this sitting: FOR YOU's row turns yellow, Margo
+    // reads them next.
+    const answered = this.deckAnswers;
+    this.deckAnswers = 0;
+    if (this.view !== null && this.view.plan.id === this.planId) {
+      this.forYou.deckAnswered(answered, waitingQuestions(this.view.questions).length === 0, this.view.plan.id);
+    }
+    const opener = this.forYou.deckClosed();
     deck.destroy();
     this.deckLayer.replaceChildren();
     this.deckLayer.hidden = true;
     document.body.classList.remove('plan-deck-open');
     this.behindDeck(false);
     // Back where the owner opened it: the end card's Answer the deck (the
-    // card itself once nothing waits), else Answer the deck by the chip, or
-    // the chip when nothing waits.
+    // card itself once nothing waits), else FOR YOU's row that opened it,
+    // else the band's first button or its headline.
     if (hadFocus && fromEnd && this.chapters.atEnd) this.chapters.focusEnd('end:deck');
-    else if (hadFocus) this.waitingFocus().focus({ preventScroll: true });
+    else if (hadFocus) (opener ?? this.forYou.fallbackFocus()).focus({ preventScroll: true });
   }
 
   // ------------------------------------------------------------------
@@ -2045,7 +2093,7 @@ export class PlanRoomView {
     let failed: { readonly error: unknown } | null = null;
     const parts = [
       () => this.renderPicker(), () => this.renderPlan(), () => this.renderMessages(), () => this.renderTurn(),
-      () => this.renderBlueprint(), () => this.renderWaiting(), () => this.renderArchive(), () => this.pictures.refreshAll(),
+      () => this.renderBlueprint(), () => this.challenge.holdPlace(() => this.renderWaiting()), () => this.renderArchive(), () => this.pictures.refreshAll(),
     ];
     for (const part of parts) {
       try {
@@ -2071,16 +2119,16 @@ export class PlanRoomView {
   }
 
   private renderPicker(): void {
-    // The plan shown is named as its own reads have it, its count from its
-    // cards: the list is read only when the picker opens.
+    // The plan shown is named as its own reads have it: the list is read
+    // only when the picker opens. The counts are FOR YOU's.
     const shownView = this.view !== null && this.view.plan.id === this.planId ? this.view : null;
     const options = this.plans.map((listed) => {
       const plan = shownView !== null && listed.id === shownView.plan.id
-        ? { ...listed, name: shownView.plan.name, status: shownView.plan.status, openQuestions: openQuestionsOf(shownView) }
+        ? { ...listed, name: shownView.plan.name, status: shownView.plan.status }
         : listed;
-      const waiting = plan.openQuestions > 0 ? ` · ${plan.openQuestions} for you` : '';
-      const archived = plan.status === 'archived' ? ' · archived' : '';
-      const option = el('option', '', `${plan.name}${waiting}${archived}`);
+      // Its count is FOR YOU's, from BUILD's rows: the same as the band's.
+      const said = plan.status === 'archived' ? ' · archived' : pickerCountWords(this.pickerCounts.get(plan.id), this.ownerRowsNow !== null);
+      const option = el('option', '', `${plan.name}${said}`);
       option.value = plan.id;
       return option;
     });
@@ -2329,6 +2377,8 @@ export class PlanRoomView {
     this.updateBoards();
     // Approve waits while she works on the plan.
     if (this.view !== null) this.blueprint.setTurn(state);
+    // Margo at work keeps FOR YOU's yellow row for answers she reads.
+    this.drawForYou();
   }
 
   private renderBlueprint(): void {
@@ -2482,8 +2532,23 @@ export class PlanRoomView {
           this.creatingFor = planId;
           this.watchCreation(planId);
         }
+        // With heists left to approve, FOR YOU's row stays open: the waves
+        // say what was approved, and Approve the rest.
+        const standing = this.view !== null ? this.buildStanding(this.view) : null;
+        const leaves = standing !== null && approvalLeavesSome(standing.doc.build, standing.build, input.selected);
         try {
-          await this.cardWrite(planId, async () => { approved = await this.client.approveBuild(planId, input); });
+          await this.cardWrite(planId, async () => {
+            approved = await this.client.approveBuild(planId, input);
+            this.tellAnswered();
+            // Else FOR YOU's build plan row turns yellow with GC's words, the
+            // waves lent to it back on their chapter.
+            if (planId === this.planId && !leaves) {
+              const done: Awaited<ReturnType<PlanRoomClient['approveBuild']>> = approved;
+              this.forYou.answeredLine((line) => line.kind === 'build' || line.kind === 'repository', {
+                who: 'GC', words: done.words, handed: done.handedOver.map((entry) => entry.key), at: new Date().toISOString(),
+              });
+            }
+          });
         } finally {
           if (this.creatingFor === planId) this.creatingFor = null;
         }
@@ -2527,108 +2592,114 @@ export class PlanRoomView {
     if (view === null) return;
     const waiting = waitingQuestions(view.questions);
     const planning = view.plan.status === 'planning';
-    // The build's part, as the cards below say it: Approve, a pull request
+    // The build's part, as the end card says it: Approve, a pull request
     // to merge, a heist that stopped.
     const build = this.buildStanding(view);
-    const buildRows = planning && build !== null ? this.buildRows(view, build) : [];
-    // Notes in the tray wait on the owner too: a row leads to them.
+    const builds = planning && build !== null ? this.buildWaits(build) : [];
+    // Notes in the tray wait on the owner too: a button in the first row
+    // leads to them. So do a Challenge's findings, until each is sorted.
     const toSend = planning ? view.notes.filter((note) => note.status === 'draft').length : 0;
-    // So do a Challenge's findings, until each is sorted.
     const toSort = planning ? findingsToSort(view.helpers).length : 0;
-    // The count is of what stands under it: each card, and the row for
-    // the notes and for the Challenge. Coral says "a question for you": an
-    // archived plan takes no answer, so its open cards are only listed, in
-    // no alarm colour.
-    const rows = waiting.length + buildRows.length + (toSend > 0 ? 1 : 0) + (toSort > 0 ? 1 : 0);
-    const conflictQueue = planning && (view.waitingConflicts?.length ?? 0) > 0
-      ? [el('p', 'plan-wait__queue', `${view.waitingConflicts!.length} ${view.waitingConflicts!.length === 1 ? 'report waits' : 'reports wait'} for a free place in the order reported.`)]
-      : [];
-    // The chip opens the list while it has something to list.
-    const listed = rows > 0 || conflictQueue.length > 0;
-    this.waitCount.textContent = rows === 0 ? 'Nothing waits on you' : planning ? `Waiting on you · ${rows}` : `${rows} left open`;
-    this.waitCount.dataset['count'] = String(rows);
-    this.waitCount.dataset['tone'] = planning && rows > 0 ? 'alert' : 'quiet';
-    holdButton(this.waitCount, !listed);
-    this.waitRow.dataset['count'] = String(rows);
-    if (!listed) this.openWaiting(false);
+    // What the end card counts: each card, the build's, the notes and the
+    // Challenge. What waits on the owner is FOR YOU's, above the room.
+    this.endCount = waiting.length + builds.length + (toSend > 0 ? 1 : 0) + (toSort > 0 ? 1 : 0);
+    this.waitRow.dataset['count'] = String(this.endCount);
+    const queued = planning ? view.waitingConflicts?.length ?? 0 : 0;
+    this.conflictQueue.hidden = queued === 0;
+    this.conflictQueue.textContent = queued === 0 ? '' : `${queued} ${queued === 1 ? 'report waits' : 'reports wait'} for a free place in the order reported.`;
     this.stageStrip.update(view, build?.summary ?? null);
     this.notesRow.hidden = toSend === 0;
-    this.notesRow.replaceChildren(el('b', 'plan-wait__row-count', traySummary(toSend)), el('span', 'plan-wait__row-where', 'In Your notes, under each chapter'));
+    this.notesRow.textContent = traySummary(toSend);
+    this.notesRow.title = 'In Your notes, under each chapter';
     this.challengeRow.hidden = toSort === 0;
-    this.challengeRow.replaceChildren(el('b', 'plan-wait__row-count', toSortWords(toSort)), el('span', 'plan-wait__row-where', 'One at a time, over the Blueprint'));
-    // A read draws the rows again: a control of theirs that had the focus
-    // passes it to its twin, or, when its row went, to the list's first
-    // control (the chip, once nothing is listed).
-    keepingFocus(this.waitList, () => this.waitList.replaceChildren(
-      ...(waiting.length + buildRows.length === 0
-        ? [...conflictQueue, ...(toSend === 0 && toSort === 0 && conflictQueue.length === 0 ? [el('p', 'plan-wait__empty', 'Nothing is waiting on you.')] : [])]
-        : [...buildRows, ...waiting.map((question) => this.waitingRow(question, planning)), ...conflictQueue]),
-    ), () => this.waitingFallback());
-    this.deckButton.hidden = waiting.length === 0 || !planning;
-    this.popDeck.hidden = this.deckButton.hidden;
+    this.challengeRow.textContent = toSortWords(toSort);
+    this.challengeRow.title = 'One at a time, over the Blueprint';
+    // Under 1100px the row holds only these (plan-for-you.css): none, no row.
+    this.waitRow.dataset['aside'] = String((queued > 0 ? 1 : 0) + (toSend > 0 ? 1 : 0) + (toSort > 0 ? 1 : 0));
     this.deck?.update(view.questions, this.blueprint.drawsFlow(view.blueprint));
     const decided = view.questions.filter((question) => question.status === 'answered').sort((a, b) => a.seq - b.seq);
     this.decidedHead.hidden = decided.length === 0;
     keepingFocus(this.decidedList, () => this.decidedList.replaceChildren(...decided.map((question) => this.decidedRow(question))), () => null);
     this.chapters.setDots(this.chapterDots(view));
     this.chapters.refreshEnd();
+    this.drawForYou();
   }
 
-  /** Where the focus goes when a read took out the Waiting on you row
-   * that had it: the list's first control while it is up, else the chip. */
-  private waitingFallback(): HTMLElement {
-    const first = this.waitPop.hidden ? null : [...this.waitPop.querySelectorAll<HTMLElement>('button, a[href]')]
-      .find((node) => node.closest('[hidden]') === null && !(node as HTMLButtonElement).disabled);
-    return first ?? this.waitCount;
+  /** BUILD's FOR YOU rows, from each board snapshot (plan-main.ts): the
+   * band, and the counts on the tabs and in the picker. */
+  setOwnerRows(rows: readonly OwnerRow[]): void {
+    this.ownerRowsNow = rows;
+    this.drawForYou();
   }
 
-  /** Open or close the list of what waits on the owner, under its chip. */
-  private openWaiting(open: boolean): void {
-    this.waitPop.hidden = !open;
-    this.waitCount.setAttribute('aria-expanded', String(open));
+  /** FOR YOU for the plan shown, then the counts of the tabs and the
+   * picker: BUILD's rows, less what the owner answered here that BUILD
+   * still lists (lib/plan-for-you.ts). */
+  private drawForYou(): void {
+    if (this.stopped) return;
+    const rows = this.ownerRowsNow;
+    const planId = this.view !== null && this.view.plan.id === this.planId ? this.planId : null;
+    const own = rows === null || planId === null ? [] : planOwnerRows(rows, planId);
+    this.forYou.update({
+      planId,
+      planName: this.view?.plan.name ?? '',
+      known: rows !== null,
+      rows: own,
+      buildOthers: roomCounts(rows ?? []).build - roomCounts(own).build,
+      margoBusy: this.turn.state !== 'idle' || this.turn.answersWakeAt !== undefined,
+      notStarted: (keys) => this.notStarted(keys),
+    });
+    if (rows === null) return;
+    if (planId !== null && planId === this.buildFor) {
+      this.buildFor = null;
+      if (!this.forYou.openKind(['build', 'repository'])) {
+        this.showPane('doc');
+        this.chapters.show('build', { focus: 'heading' });
+      }
+    }
+    if (planId !== null && planId === this.revealFor?.planId) {
+      this.forYou.revealCard(this.revealFor.key);
+      this.revealFor = null;
+    }
+    const counts = roomCounts(rows, this.forYou.answeredIds());
+    const said = JSON.stringify([counts.plan, counts.build, [...counts.byPlan]]);
+    if (said === this.countsSaid) return;
+    this.countsSaid = said;
+    this.pickerCounts = counts.byPlan;
+    this.onCounts?.(counts);
+    this.renderPicker();
   }
 
-  /** Where the focus goes back to when the deck or Research closes: Answer
-   * the deck while cards wait, else the Waiting on you chip. */
-  private waitingFocus(): HTMLElement {
-    return this.deckButton.hidden ? this.waitCount : this.deckButton;
+  /** Of these heists an approval handed over, how many no minion has
+   * started yet, as the build view last read says (unknown counts as not
+   * started). */
+  private notStarted(keys: readonly string[]): number {
+    const build = this.build !== null && this.build.planId === this.planId ? this.build : null;
+    const states = new Map((build?.status?.heists ?? []).map((heist) => [heist.key, heist.state] as const));
+    return keys.filter((key) => {
+      const state = states.get(key);
+      return state === undefined || state === 'planned' || state === 'waiting' || state === 'queued';
+    }).length;
   }
 
-  /** The stops' dots: coral on the chapter of a conflict that waits on the
-   * owner, on How it works for a step whose card waits, and on Build plan
-   * for a pull request to merge or a heist that stopped; green on Build
-   * plan when it is ready to approve. A plan that takes no answers has none. */
+  /** The stops' dots, for what waits on the owner that FOR YOU does not
+   * list (owner ruling 2026-12-19, option A: what is on the band gets no
+   * dot, the band is where it waits, on every chapter): a Challenge's
+   * findings still to sort where they stand, and Build plan for a heist
+   * that stopped or is held. A plan that takes no answers has none. */
   private chapterDots(view: PlanViewJson): Map<ChapterKey, ChapterDot> {
     const dots = new Map<ChapterKey, ChapterDot>();
     if (view.plan.status !== 'planning') return dots;
-    const waiting = waitingQuestions(view.questions);
-    const open = new Set(waiting.map((question) => question.key));
-    for (const question of waiting) {
-      const part = question.card.kind === 'conflict' ? question.card.conflict?.part : undefined;
-      const key = part === undefined ? null : chapterOfPart(part);
-      if (key !== null) dots.set(key, 'wait');
-    }
     // A Challenge's findings still to sort wait on the owner where they
     // stand (owner ruling 2026-12-19, look C: "Challenge findings to sort").
     for (const finding of findingsToSort(view.helpers)) {
       const key = chapterOfPlace(finding.on.part, finding.on.key);
       if (key !== null) dots.set(key, 'wait');
     }
-    const doc = view.blueprint?.format === 2 ? view.blueprint.document : null;
-    const steps = doc?.flow?.steps ?? [];
-    if (steps.some((step) => (step.unsure !== null && open.has(step.unsure)) || step.decidedBy.some((key) => open.has(key)))) dots.set('flow', 'wait');
-    // A card on no step of How it works waits in Decisions, where its
-    // answer will stand (review 2026-12-19, accept A4).
-    const onFlow = new Set(steps.flatMap((step) => [...(step.unsure === null ? [] : [step.unsure]), ...step.decidedBy]));
-    if (waiting.some((question) => question.card.kind !== 'conflict' && !onFlow.has(question.key))) dots.set('decisions', 'wait');
     const standing = this.buildStanding(view);
     if (standing !== null && !dots.has('build')) {
       const heists = standing.build.status?.heists ?? [];
-      // A repository GC could not create waits on the owner there too: FOR
-      // YOU's "Open the build plan" comes here for it.
-      const repoFailed = (standing.build.newRepository?.failure ?? null) !== null;
-      if (repoFailed || heists.some((heist) => (heist.state === 'ready-to-merge' && heist.prUrl !== null) || heist.state === 'failed' || heist.state === 'held')) dots.set('build', 'wait');
-      else if (standing.summary?.approvable === true) dots.set('build', 'ready');
+      if (heists.some((heist) => heist.state === 'failed' || heist.state === 'held')) dots.set('build', 'wait');
     }
     return dots;
   }
@@ -2648,7 +2719,7 @@ export class PlanRoomView {
     if (this.chapterFor === planId || view.blueprint === null) return;
     this.chapterFor = planId;
     const approved = this.build?.planId === planId && this.build.approvals.length > 0;
-    this.chapters.show(openingChapter(this.chapterDots(view), approved), { focus: 'none' });
+    this.chapters.show(openingChapter(approved), { focus: 'none' });
   }
 
   /** A phone shows one pane at a time: Margo's conversation or the Blueprint. */
@@ -2712,7 +2783,7 @@ export class PlanRoomView {
     if (view === null) return;
     const planning = view.plan.status === 'planning';
     const waiting = waitingQuestions(view.questions);
-    const count = Number(this.waitCount.dataset['count'] ?? '0');
+    const count = this.endCount;
     const standingNow = planning ? this.buildStanding(view) : null;
     const builds = standingNow === null ? [] : this.buildWaits(standingNow);
     const wait = el('div', 'plan-chapter__end-row');
@@ -2752,10 +2823,8 @@ export class PlanRoomView {
       const see = el('button', 'pp-btn plan-sm plan-chapter__end-act', 'See what waits');
       see.type = 'button';
       see.dataset['focus'] = 'end:waits';
-      see.addEventListener('click', () => {
-        this.openWaiting(true);
-        this.waitPop.querySelector<HTMLElement>('button, a[href]')?.focus({ preventScroll: true });
-      });
+      // FOR YOU, above the room, lists it: its first button takes the focus.
+      see.addEventListener('click', () => { this.forYou.focusFirst(); });
       wait.append(el('span', 'plan-chapter__spacer'), see);
     } else {
       wait.dataset['tone'] = 'calm';
@@ -2881,22 +2950,10 @@ export class PlanRoomView {
     return { build, doc: doc as BlueprintDocument & { readonly build: BuildPlan }, summary };
   }
 
-  /** "Waiting on you" for the build: Approve when there is something to
-   * approve, each pull request ready for the owner's merge, each heist
-   * that stopped or is held; each row leads to it. */
-  private buildRows(view: PlanViewJson, standing: NonNullable<ReturnType<PlanRoomView['buildStanding']>>): readonly HTMLElement[] {
-    return this.buildWaits(standing).map((wait) => {
-      const item = el('div', `plan-q plan-q--${wait.tone} plan-q--build`);
-      item.dataset['build'] = wait.key;
-      item.append(el('b', 'plan-q__question', wait.words), wait.way('plan-flow__btn plan-flow__btn--2 plan-flow__btn--sm plan-q__go', 'plan-q__go'));
-      return item;
-    });
-  }
-
   /** What the build waits on the owner for: Approve, each pull request
-   * ready to merge, each heist that stopped or is held. `words` say it in
-   * Waiting on you, `named` on the end card, and `way` makes the control
-   * that goes there (a button's class, a link's class). */
+   * ready to merge, each heist that stopped or is held. `named` says it on
+   * the end card, and `way` makes the control that goes there (a button's
+   * class, a link's class). */
   private buildWaits(standing: NonNullable<ReturnType<PlanRoomView['buildStanding']>>): readonly BuildWait[] {
     const { build, doc } = standing;
     const title = (key: string): string => doc.build.heists.find((heist) => heist.key === key)?.title ?? build.dropped.find((heist) => heist.key === key)?.title ?? key;
@@ -2951,53 +3008,6 @@ export class PlanRoomView {
       }
     }
     return waits;
-  }
-
-  private waitingRow(question: PlanQuestionJson, answerable: boolean): HTMLElement {
-    const row = el('div', answerable ? 'plan-q plan-q--waiting' : 'plan-q plan-q--left');
-    row.dataset['key'] = question.key;
-    const head = el('div', 'plan-q__head');
-    head.append(el('b', 'plan-q__question', question.card.question));
-    if (question.parkedAt !== null) head.append(el('span', 'pp-chip plan-q__chip', 'parked'));
-    else if (question.card.tag !== null) head.append(el('span', 'pp-chip plan-q__chip', question.card.tag));
-    row.append(head);
-    const { card } = question;
-    let line: string;
-    if (card.kind === 'options' && card.board !== undefined) {
-      line = `Decision board · ${card.options.length} options`;
-    } else if (card.kind === 'options') {
-      const pick = card.options.find((option) => option.id === card.recommendedOption);
-      line = `${PLANNER_NAME}'s pick: ${pick?.label ?? 'none yet'}`;
-    } else if (card.kind === 'keep') {
-      line = `${PLANNER_NAME} assumed: ${card.keep ?? ''}`;
-    } else if (card.kind === 'conflict') {
-      line = card.conflict === undefined ? 'The plan and the code disagree' : `The plan and the code disagree about ${card.conflict.label}`;
-    } else {
-      line = 'In your own words';
-    }
-    row.append(el('span', 'plan-q__line', line));
-    if (card.kind === 'options' && card.board !== undefined) {
-      const openBoard = el('button', 'plan-q__part-link', 'Open board');
-      openBoard.type = 'button';
-      openBoard.dataset['focus'] = `board:${question.key}`;
-      openBoard.addEventListener('click', () => this.openDeck(question.key));
-      row.append(openBoard);
-    }
-    if (card.kind === 'conflict' && card.conflict !== undefined && this.view !== null) {
-      const links = this.partLinks(this.view, card.conflict.part);
-      if (links.length > 0) {
-        const where = el('div', 'plan-q__where');
-        for (const link of links) {
-          const go = el('button', 'plan-q__part-link', link.label);
-          go.type = 'button';
-          go.dataset['focus'] = `part:${question.key}:${link.label}`;
-          go.addEventListener('click', () => link.open());
-          where.append(go);
-        }
-        row.append(where);
-      }
-    }
-    return row;
   }
 
   private decidedRow(question: PlanQuestionJson): HTMLElement {

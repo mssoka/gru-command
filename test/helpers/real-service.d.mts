@@ -46,13 +46,7 @@ export declare function startRealService(options?: {
   managedRepos?: readonly string[];
   /** Model ref written to config; unknown metadata declines vision conservatively. */
   model?: string;
-  /** Write enabled=true into the hermetic decision configuration. */
-  decisionsEnabled?: boolean;
-  /** Configure the event-triage mode for a real caller. */
-  decisionSurfaceMode?: 'off' | 'shadow' | 'enforce';
-  /** Provision through the compiled stdin-only CLI before service boot. */
-  decisionKey?: string;
-  /** Offline child preload, e.g. the Jev fetch double. */
+  /** Offline child preload, e.g. a fetch double. */
   nodeImport?: string;
   /** Write [chat] notify_wake with this mode (wake-on-alert e2e). */
   notifyWake?: 'never' | 'action-required' | 'all';

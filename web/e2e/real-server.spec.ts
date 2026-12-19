@@ -31,9 +31,6 @@ const REAL_PORT = Number(process.env.REAL_SERVICE_PORT ?? 7790);
  * prompt the agent received ({prompt, images}) — the agent-side receipt
  * for the full-gesture attach tests. Set before the service spawns. */
 const DOUBLE_LOG = join(tmpdir(), `gru-e2e-double-${Date.now()}.jsonl`);
-const JEV_FETCH_LOG = join(tmpdir(), `gru-e2e-jev-${Date.now()}.jsonl`);
-const JEV_MODE_FILE = join(tmpdir(), `gru-e2e-jev-mode-${Date.now()}`);
-const JEV_PRELOAD = join(import.meta.dirname, '..', '..', 'test', 'helpers', 'jev-fetch-double.mjs');
 process.env.CLAUDE_DOUBLE_LOG = DOUBLE_LOG;
 
 type AgentInvocation = { prompt: string; images: number; argv: string[] };
@@ -113,14 +110,10 @@ let durableWorkspace = '';
 test.beforeAll(async () => {
   // keepHome: the home/workspace must survive stop() so the restart test
   // can reboot on the same durable state; afterAll removes them.
-  writeFileSync(JEV_MODE_FILE, 'success', 'utf8');
   service = await startRealService({
     port: REAL_PORT,
     token: REAL_TOKEN,
     keepHome: true,
-    decisionKey: 'E2E-FILE-CREDENTIAL-CANARY',
-    nodeImport: JEV_PRELOAD,
-    extraEnv: { JEV_FETCH_LOG, JEV_FETCH_MODE_FILE: JEV_MODE_FILE },
     reviewEnabled: false,
   });
   durableHome = service.home;
@@ -134,8 +127,6 @@ test.afterAll(async () => {
   rmSync(durableWorkspace, { recursive: true, force: true });
   durableHome = '';
   durableWorkspace = '';
-  rmSync(JEV_FETCH_LOG, { force: true });
-  rmSync(JEV_MODE_FILE, { force: true });
 });
 
 async function pair(page: Page, base = '/'): Promise<void> {
@@ -302,8 +293,6 @@ test('service restart drops the socket; reconnect keeps history and flushes the 
     token: REAL_TOKEN,
     home: durableHome,
     workspace: durableWorkspace,
-    nodeImport: JEV_PRELOAD,
-    extraEnv: { JEV_FETCH_LOG, JEV_FETCH_MODE_FILE: JEV_MODE_FILE },
     reviewEnabled: false,
   });
   await expect(page.locator('#banners .banner:visible')).toHaveCount(0, { timeout: 15_000 });
@@ -660,92 +649,6 @@ test.describe('themes', () => {
     await page.reload();
     await expect(page.locator('html')).toHaveClass(/dark/);
   });
-});
-
-test('Settings recheck shows real degraded → recovered Jev state and resolved incident semantics', async ({ page }) => {
-  const configFile = join(durableHome, 'config.toml');
-  writeFileSync(configFile, '[decisions.jev]\nenabled = true\n', 'utf8');
-  try {
-    await pair(page);
-    await page.locator('#settings-toggle').click();
-    await expect(page.locator('#settings-view')).toBeVisible();
-    // The modal owns the title: exactly one "Settings" heading renders
-    // (the borrowed panel's own .lbl row is gone), and the classifier's
-    // sub-label survives inside the body.
-    await expect(page.locator('.gru-modal__title')).toHaveText('Settings');
-    await expect(page.locator('.gru-modal__card .lbl')).toHaveCount(1);
-    await expect(page.locator('#decisions-stamp')).toHaveText('READY');
-    await expect(page.locator('#decisions-meta')).toContainText('file credential');
-
-    writeFileSync(JEV_MODE_FILE, 'network-error', 'utf8');
-    await page.locator('#decisions-recheck').click();
-    await expect(page.locator('#decisions-stamp')).toHaveText('FALLBACK');
-    await expect(page.locator('#decisions-summary')).toContainText('Deterministic fallback');
-
-    writeFileSync(JEV_MODE_FILE, 'success', 'utf8');
-    await page.locator('#decisions-recheck').click();
-    await expect(page.locator('#decisions-stamp')).toHaveText('READY');
-    await expect(page.locator('#decisions-recheck')).toBeEnabled();
-
-    // The settings dialog is modal: close it before reaching past the
-    // scrim for the notification bell.
-    await page.locator('.gru-modal__close').click();
-    await expect(page.locator('.gru-modal')).toHaveCount(0);
-    await page.locator('#notification-bell').click();
-    const incident = page.locator('.board-notification', { hasText: 'The optional decision helper is not responding' }).first();
-    await expect(incident).toContainText('resolved');
-    await expect(incident.locator('.board-notification__ack')).toHaveCount(0);
-  } finally {
-    writeFileSync(configFile, '[decisions.jev]\nenabled = false\n', 'utf8');
-    await expect.poll(async () => {
-      const response = await page.request.get(`http://127.0.0.1:${REAL_PORT}/api/decisions/status`, {
-        headers: { authorization: `Bearer ${REAL_TOKEN}` },
-      });
-      return (await response.json()).status;
-    }).toBe('disabled');
-  }
-});
-
-test('missing-key enabled startup is durable degraded: a browser connected AFTER startup sees the actionable notice', async ({ page }) => {
-  const port = await pickFreePort();
-  const token = 'e2e-missing-key-token';
-  // Enabled config with NO credential anywhere; OPENROUTER_API_KEY is
-  // scrubbed from the child environment by the boot helper.
-  const service = await startRealService({
-    port,
-    token,
-    decisionsEnabled: true,
-    nodeImport: JEV_PRELOAD,
-    extraEnv: { JEV_FETCH_LOG, JEV_FETCH_MODE_FILE: JEV_MODE_FILE },
-    reviewEnabled: false,
-  });
-  try {
-    await page.goto(`http://127.0.0.1:${port}`);
-    await expect(page.locator('#pairing-view')).toBeVisible();
-    await page.locator('#pair-token').fill(token);
-    await page.locator('#pair-submit').click();
-    await expect(page.locator('#chat-view')).toBeVisible();
-    // The Settings card shows the honest degraded state, never a ready badge.
-    await page.locator('#settings-toggle').click();
-    await expect(page.locator('#decisions-stamp')).toHaveText('FALLBACK');
-    await expect(page.locator('#decisions-summary')).toContainText('credential');
-    // The settings dialog is modal: close it before reaching past the
-    // scrim for the notification bell.
-    await page.locator('.gru-modal__close').click();
-    await expect(page.locator('.gru-modal')).toHaveCount(0);
-    // And the durable incident is on the authenticated BOARD surface for a
-    // browser that connected after startup (no CLI-only error, no phantom
-    // receipt). The panel lives inside #board-view — open it from the bell.
-    await page.locator('#notification-bell').click();
-    const degraded = page.locator('.board-notification', { hasText: 'The optional decision helper is not responding' }).first();
-    await expect(degraded).toBeVisible();
-    // Owner-only notice: the manual remediation is named, and no generic
-    // Ack pretends to fix a degraded provider.
-    await expect(degraded.locator('.board-notification__guidance')).toContainText('Fix the credential or setting named in Details');
-    await expect(degraded.locator('.board-notification__ack')).toHaveCount(0);
-  } finally {
-    await service.stop();
-  }
 });
 
 // ---------------------------------------------------------------------------

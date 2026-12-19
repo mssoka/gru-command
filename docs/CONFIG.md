@@ -174,12 +174,9 @@ The section is optional. Without it, nothing changes.
   carry lane and review authority, and those come only from the unit and
   from GC itself. `[env]` can never move the service to another instance or
   config: the config file is chosen before `[env]` is read.
-- **Decision provider keys.** `OPENROUTER_API_KEY` and `TYPESAFE_API_KEY`
-  in `[env]` reach Jev's credential lookup, exactly like the same variables
-  set in the service unit. They take precedence over the
-  `credentials/<slot>.key` files. They never reach a process the service
-  starts. `node dist/decisions/cli.js status` and `check` read them the
-  same way.
+- **Old provider keys.** `OPENROUTER_API_KEY` and `TYPESAFE_API_KEY` were
+  Jev's, the outside decision provider removed in 1.1.1. Set in `[env]` or
+  in the service unit, they still never reach a process the service starts.
 - **Break Room GIF key.** `GIPHY_API_KEY` in `[env]` (or set by the
   service unit, which wins as for any name) supplies the GIPHY beta key the
   browser uses for the crew rail's Break Room card
@@ -196,9 +193,7 @@ The section is optional. Without it, nothing changes.
   login or reboot starts, the service manager restarting a crashed service,
   and a direct `node dist/main.js`. An edit takes effect at the next start
   or restart; there is no hot reload. An edit that makes the file invalid
-  is still noticed at once, as in any other section: Jev's config watcher
-  re-reads the whole file, and while it is invalid Jev (if enabled) falls
-  back to deterministic routing with the reason `config_invalid`.
+  is noticed at the next start, which refuses it.
   Variables Node.js reads as it starts
   (`NODE_OPTIONS` or `NODE_EXTRA_CA_CERTS`, for example) take effect only in
   the processes the service starts: `[env]` is read after the running
@@ -241,6 +236,10 @@ The section is optional. Without it, nothing changes.
   expected (fail-loud; no partial boot, no silently ignored keys).
 - Unknown keys are rejected at every level — this catches typos early
   instead of letting a misconfigured field silently fall back to a default.
+- **A retired section is ignored, never refused.** `[decisions]`, the
+  settings of Jev (the outside decision helper removed in 1.1.1), loads
+  whatever it holds, and the service logs one line at start naming it. The
+  next update takes it out ([below](#retired-settings-taken-out)).
 - `~` and `~/…` expand to the user's home directory in path fields.
 - All path fields must resolve to absolute paths after expansion.
 - **`data_dir` must not live inside `workspace_root`** (and must not equal
@@ -284,10 +283,8 @@ config, plus the game plans' repositories read once at startup and kept as
 GC creates them), so software paths do no extra queries or disk reads.
 
 Task profiles are config-driven bindings under `[game_dev.profiles.<name>]`,
-each a complete runtime/model/thinking binding. They are game-dev only: the
-decision provider profiles under `[decisions.providers.<name>]` (and the
-surfaces that route to them under `[decisions.surfaces]`) are unrelated and
-keep their names. Built-in defaults for game work are:
+each a complete runtime/model/thinking binding. They are game-dev only.
+Built-in defaults for game work are:
 
 | Profile | Runtime | Model | Used for |
 |---|---|---|---|
@@ -380,9 +377,10 @@ upgrade** with it, and the service applies it to your file at its next
 start, before it loads the config. `gru update`, `gru roll` and the
 board's Update Now button all end in that start. No `gru` command applies
 it. Upgrade 1 turns on [Silas's autopilot](#silas-autopilot-on-by-default)
-in a file that never changed it. Upgrades 2 and 3 change no value: they add
+in a file that never changed it. Upgrades 2 to 5 change no value: they add
 the settings your file does not have yet, as comments
-([below](#new-settings-for-existing-installs)).
+([below](#new-settings-for-existing-installs)). Upgrade 6 takes Jev's
+settings out ([below](#retired-settings-taken-out)).
 
 - An upgrade covers settings that belong together. It applies only while
   **every one of them still holds an old default** (a key the file does not
@@ -455,9 +453,8 @@ start, with the same backup, stamp and notice.
   explanation says which. Removing the `#` in front of a default changes
   nothing (but an `auto` line under `[merge]` counts as your answer, as
   above); in front of a suggestion or an example it does. The suggestions:
-  the caps of 3 under `[pacing]` (GC's default is no cap) and each Jev
-  surface's `mode = "shadow"` (a surface with no mode runs the older way
-  its explanation describes). The examples: the repository names under
+  the caps of 3 under `[pacing]` (GC's default is no cap). The examples:
+  the repository names under
   `[merge.repos]` and `[merge.wait]`, the provider under
   `[pacing.providers]` and a role's own model under a runtime.
 - **Where they go.** A whole section you do not have goes to the end of the
@@ -504,6 +501,48 @@ then that a file it generated since v1.0.0 can lack. Upgrade 3 covers
 game-dev mode and its nested task profiles (`[game_dev]` and
 `[game_dev.profiles.*]`).
 
+## Retired settings taken out
+
+When GC drops a feature, its settings leave existing files too. Upgrade 6
+takes out `[decisions]`, the settings of Jev, the outside decision helper
+removed in 1.1.1 (owner ruling 2026-12-19). It is the same step as above,
+at the same start, with the same backup, stamp and notice.
+
+- **Only that section.** Each header of the table or of a table under it,
+  active or commented out (as upgrade 2 added it), goes with the comments
+  right above it and every line down to the next section's header; at the
+  end of the file, the blank lines before it go too. A comment right above
+  the next section stays with that section, and every other line stays byte
+  for byte, line ends included. The proof checks that the new file holds
+  the same values as the old one less that section, and that it loads.
+- **Left whole when in doubt.** A section also written as dotted keys
+  (`decisions.jev.enabled = true`) or as an inline table is not taken out,
+  and the notice says to delete it by hand.
+- **Ignored either way.** GC reads nothing from `[decisions]`. A file that
+  still has it (not updated yet, a backup copied back, or the section typed
+  in again after the update) loads as before, and the service logs one line
+  at start naming it. Typed in again after the stamp moved, it stays until
+  you delete it.
+- **Fixed in code.** The confidence bands `[decisions.thresholds]` held are
+  fixed at the values every install ran with, in `src/decisions/service.ts`:
+  a destructive step never acts without asking you, and no setting can
+  change that.
+- **What you see.** The FEED says: "GC took these settings out of your
+  config file: Jev decisions. GC no longer has them, so they did nothing."
+  Keys you saved for Jev (`credentials/openrouter.key` and
+  `credentials/typesafe.key` in the Gru Command folder) are not touched,
+  and the notice says where they are.
+- **Never added again.** Upgrade 2 lists `decisions` among the settings it
+  adds; a file stamped before 2 no longer gets it.
+
+For whoever retires a section: stop writing it in
+`src/config-reference.ts`, and add a `DEFAULT_UPGRADES` entry with the next
+version that names its table in `remove`, with plain words for the owner
+and, when it leaves something of theirs behind, a `note`. A remove-only
+entry has no `upgrade-<version>.txt`. A test fails while the generated file
+still writes a section an upgrade removes, and the registry refuses an
+upgrade that adds a section an earlier one removed.
+
 ## Schema
 
 The block below is GENERATED from `src/config-reference.ts` — the same
@@ -531,7 +570,7 @@ managed_repos = ["project-a", "project-c"]
 # GRU_COMMAND_HOME setups emit their exact absolute dir by design.
 data_dir = "~/.gru-command"
 # New default settings this file has been checked against, applied at service start; leave this line as it is.
-defaults_version = 5
+defaults_version = 6
 
 [server]
 # Bind address. Loopback is safest; use a LAN address (or 0.0.0.0 for all
@@ -666,7 +705,6 @@ default = "default"
 # A built-in applies only where its role (minion for designer, engineer and quick; perkins for reviewer)
 # runs on claude-code; where that role runs on pi, a built-in you have not set here uses that role's
 # runtime, model and thinking.
-# Decision provider profiles are unrelated: decisions.providers.<name> and decisions.surfaces (see below).
 # For example, these are the built-in designer values (an explicit thinking_level of "default"
 # is the same as leaving it out); uncomment to pin them or edit them:
 # [game_dev.profiles.designer]
@@ -1154,125 +1192,6 @@ run_timeout_ms = 1800000
 # advisory. stage = 1 records provenance and refuses only a FALSE claim;
 # stage = 2 also refuses a high-tier dispatch; stage = 3 forces high + medium.
 # stage = "auto"
-
-# ── Jev decisions (optional) ─────────────────────────────────────────
-# Jev is a small, cheap "System One" decision model (TypeSafe, via OpenRouter).
-# Gru Command runs fully without it: with Jev off, deterministic code makes
-# every decision and no provider is ever contacted.
-#
-# Credentials never belong in TOML. Store the OpenRouter key from stdin with:
-#   pbpaste | node dist/decisions/cli.js credentials set --stdin           # macOS clipboard
-#   node dist/decisions/cli.js credentials set --slot typesafe --stdin     # TypeSafe direct
-# then verify (no key material printed):
-#   node dist/decisions/cli.js status --json   and   node dist/decisions/cli.js check --json
-[decisions.jev]
-enabled = false # MASTER SWITCH. Off = no surface ever asks a provider. Hot-reloads; store the key first.
-model = "~typesafe/jev-latest" # OpenRouter Jev alias; feeds the openrouter-jev profile below.
-endpoint = "https://openrouter.ai/api/alpha/decisions" # Credential-bearing traffic is restricted to this exact HTTPS endpoint.
-timeout_ms = 5000 # Per-call limit; on timeout the deterministic answer is used. Raise it if timeouts recur on a healthy network.
-
-# ── Surface modes: how each decision point uses Jev ──────────────────
-# With the master switch on, every [decisions.surfaces.<surface>] picks a mode:
-#
-#   mode = "off"      Deterministic only. Jev is never asked; zero cost.
-#   mode = "shadow"   Jev IS asked and its answer is recorded next to the
-#                     deterministic one (ledger event decisions.shadow), but
-#                     Gru Command always USES the deterministic answer:
-#                     behavior cannot change. START HERE. A single slow or
-#                     failed ask is recorded, not an incident; 3 in a row
-#                     mark Jev degraded (a board FYI while every acting
-#                     surface is shadow/off) with automatic rechecks.
-#   mode = "enforce"  Gru Command USES Jev's answer (deterministic fallback on
-#                     failure or low confidence). Refuses to run until a
-#                     recorded backtest meets its threshold, saved at
-#                     <data_dir>/decisions/backtests/<surface>.json by:
-#                       node dist/decisions/cli.js extract-cases --surface <s> --out <jsonl>
-#                       node dist/decisions/cli.js backtest --surface <s> --profile <p> --cases <jsonl> --threshold <min> --save
-#                     Not usable on any surface yet (see each one below).
-#                     Setting it anywhere still makes a transient (timeout,
-#                     network or provider-error) outage of the default
-#                     openrouter-jev profile page you instead of a board FYI.
-#   (no mode key)     Legacy, pre-#223: for event_triage and supervision_guidance
-#                     Gru Command USES Jev's answer with NO backtest gate;
-#                     escalation_triage, same_blocker and report_conclusion are never asked.
-#                     A mode-less event_triage or supervision_guidance also makes
-#                     a transient outage page you.
-#                     Give every surface an explicit mode unless you mean that.
-#
-# Surfaces (the complete list; any other name fails to load):
-#   event_triage          does an orchestration event need attention? (may only raise attention, never lower it)
-#                         off or shadow today: no registered backtest, so enforce rejects every
-#                         Jev ask (the deterministic answer still serves) and opens an owner incident
-#   supervision_guidance  classifies a runtime failure: restart vs escalate (restart counters stay deterministic)
-#                         off or shadow today: no registered backtest, so enforce rejects every
-#                         Jev ask (the deterministic answer still serves) and opens an owner incident
-#                         (its host asks even with the master switch off, so this incident opens then too)
-#                         a known auth or quota wall stops at once, without asking
-#   escalation_triage     is a Silas escalation a ruling or a status report?
-#                         off or shadow today: it asks Jev only in shadow, so enforce never asks
-#   same_blocker          is this review blocker the same defect as last round?
-#                         off or shadow today: it asks Jev only in shadow, so enforce never asks
-#   report_conclusion     clean pass / findings / inconclusive
-#                         backtest only: no live host yet, so enforce never asks
-#
-# `provider` routes a surface to a provider profile (default: openrouter-jev);
-# change it in the surface's own table.
-[decisions.surfaces.event_triage]
-provider = "openrouter-jev"
-mode = "shadow"
-
-[decisions.surfaces.supervision_guidance]
-provider = "openrouter-jev"
-mode = "shadow"
-
-[decisions.surfaces.escalation_triage]
-provider = "openrouter-jev"
-mode = "shadow"
-
-[decisions.surfaces.same_blocker]
-provider = "openrouter-jev"
-mode = "shadow"
-
-# ── Provider profiles (optional) ─────────────────────────────────────
-# Built-ins always exist: openrouter-jev (default), typesafe-direct and local.
-# Override one by re-declaring it, or define your own under a new name.
-# Probe any of them (master switch on) with:
-#   node dist/decisions/cli.js check --profile <name>
-# [decisions.providers.typesafe-direct]
-# protocol = "systemone"
-# endpoint = "https://api.typesafe.ai/v1/systemone"
-# model = "jev-latest"
-# credential = "typesafe" # env TYPESAFE_API_KEY or credentials/typesafe.key; bound to api.typesafe.ai
-# timeout_ms = 5000
-# input_price_per_mtok = 0.042 # cost fallback when a response carries no usage.cost
-#
-# [decisions.providers.local]
-# protocol = "systemone"
-# endpoint = "http://127.0.0.1:8088/v1/systemone"
-# model = "laya-421m"
-# credential = "none" # keyless is allowed ONLY for loopback hosts
-# timeout_ms = 5000
-# input_price_per_mtok = 0 # an omitted price falls back to 0.042, not the built-in's 0
-
-# ── Confidence thresholds (by risk class) ────────────────────────────
-# Read-only classification: mistakes are recoverable, so confidence bars are lower.
-[decisions.thresholds.read_only]
-act = 0.6 # metric >= act enters the high band.
-confirm = 0.4 # confirm <= metric < act flags for confirmation.
-require_confirm_on_act = false # High read-only routes need no added confirmation.
-
-# Operational routing can spend turns/quota or alter restart guidance.
-[decisions.thresholds.operational]
-act = 0.75 # High-confidence operational guidance is eligible within existing authority.
-confirm = 0.55 # Medium confidence flags; below this uses deterministic fallback.
-require_confirm_on_act = false # Existing operational guards still apply.
-
-# Destructive routing never grants permission: every passable band still requires a human.
-[decisions.thresholds.destructive]
-act = 0.85 # High bar for destructive triage.
-confirm = 0.7 # Medium band pauses/asks; below uses deterministic fallback.
-require_confirm_on_act = true # Must stay true; config validation rejects false.
-
 ```
 <!-- END GENERATED CONFIG REFERENCE -->
 

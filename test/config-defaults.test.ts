@@ -730,6 +730,8 @@ describe('new defaults for an existing config: telling the owner', () => {
       ],
       skipped: [],
       added: [],
+      removed: [],
+      unremoved: [],
       backup: BACKUP,
     }]);
     expect(rig.lines).toHaveLength(1);
@@ -1341,6 +1343,14 @@ describe('the second default upgrade: new settings, added as comments', () => {
         problems.push(`never-added.txt says ${path} is never added, but upgrade ${String(upgrade.version)} adds it`);
       }
     }
+    for (const upgrade of upgrades) {
+      for (const { key } of upgrade.remove ?? []) {
+        if (written.includes(key)) {
+          problems.push(`the generated config.toml writes ${key}, which upgrade ${String(upgrade.version)} takes out of existing files: ` +
+            'stop writing it in src/config-reference.ts');
+        }
+      }
+    }
     return problems;
   }
 
@@ -1375,16 +1385,18 @@ describe('the second default upgrade: new settings, added as comments', () => {
     expect(after).toContain(`frame_log_keep = 3\n${generatedLines('# Gru awareness wake policy', 'morning_digest_gap_ms')}\n\n[worktrees]\n`);
     // A whole section goes to the end of the file.
     expect(after).toContain(`\n\n${generatedLines('# [merge]', '# my-app = ["payments"')}\n`);
-    expect(after).toContain(`\n\n${generatedLines('# ── Jev decisions', '[decisions.jev]')}\n`);
     expect(after).toContain(`\n\n${generatedLines('# [game_dev]', '# thinking_level = "default"')}\n`);
     expect(after).not.toMatch(/^#?\s*\[profiles\./mu);
-    expect(after.endsWith('\n# require_confirm_on_act = true # Must stay true; config validation rejects false.\n')).toBe(true);
+    // Upgrade 6 retired Jev's section: upgrade 2 no longer adds it, and there is none to take out.
+    expect(after).not.toMatch(/decisions|\bJev\b/u);
     const bySecond = report.added.filter((setting) => setting.version === SECOND.version);
     expect(bySecond.map((setting) => setting.key)).toEqual(SECOND.add?.map((setting) => setting.key).filter((key) =>
       !['silas.unchanged_rewake_ms', 'silas.poll_interval_ms', 'silas.autopilot', 'silas.autopilot.default_mode',
         'silas.autopilot.rules.verification-repair', 'provider_recovery.claude_native', 'roll.restart_on_freeze',
-        'merge.wait', 'verify.long_scopes'].includes(key)));
+        'merge.wait', 'verify.long_scopes', 'decisions'].includes(key)));
     expect(report.changes).toEqual([]);
+    expect(report.removed).toEqual([]);
+    expect(report.unremoved).toEqual([]);
 
     // Once: the next start has nothing to do, and the same entry over the new text adds nothing.
     expect(runConfigDefaultsStep({ env: at.env, home: '/home/tester', now: NOW })).toEqual({ status: 'nothing-to-do' });
@@ -1498,8 +1510,6 @@ describe('the second default upgrade: new settings, added as comments', () => {
       expect(lines[lines.indexOf(example) - 1], example).toMatch(/for example|^# example:$/iu);
     }
     expect(fresh).toContain('# Enabled by default with unlimited admission caps. Suggested starting\n# point: cap minion and review turns at 3;');
-    expect(fresh).toContain('#   mode = "shadow"   Jev IS asked');
-    expect(fresh).toContain('#   (no mode key)     Legacy');
     for (const key of ['auth.token', 'env.GITLAB_TOKEN', 'defaults_version']) {
       expect(() => assertDefaultUpgrades([adding(key)]), key).toThrow(/never the stamp or a secret-looking key/u);
     }
@@ -1533,7 +1543,9 @@ describe('the second default upgrade: new settings, added as comments', () => {
     const added = rig.events()[0]?.['added'] as readonly { readonly version: number; readonly key: string }[];
     const bySecond = added.filter((setting) => setting.version === SECOND.version);
     const names = [...new Set(bySecond.map(({ key }) => SECOND.add?.find((setting) => setting.key === key)?.name ?? key))];
-    expect(names).toHaveLength(23);
+    // Jev decisions is no longer added (upgrade 6 retired it).
+    expect(names).toHaveLength(22);
+    expect(names).not.toContain('Jev decisions');
     const places = names.map((name) => title.indexOf(`${name}`));
     expect(places.every((place, index) => place > 0 && place > (places[index - 1] ?? 0))).toBe(true);
     expect(title).toContain("Margo's settings, Pi's model list refresh, ");
@@ -1545,7 +1557,7 @@ describe('the second default upgrade: new settings, added as comments', () => {
     expect(notice?.detail).toContain("Each setting line shows GC's default, a suggestion or an example, and its explanation says which.");
     expect(notice?.detail).toContain('To change one, remove the # in front of its setting line');
     expect(notice?.detail).toContain('Lines you delete are not added again');
-    expect(bySecond).toHaveLength(34);
+    expect(bySecond).toHaveLength(33);
     expect(bySecond).toContainEqual({ version: 2, key: 'merge' });
     expect(rig.rang).toEqual([]);
 
@@ -1555,6 +1567,15 @@ describe('the second default upgrade: new settings, added as comments', () => {
     const mixed = configDefaultsNotice(report);
     expect(mixed.title).toBe('This update changed some of your settings to the new recommended values');
     expect(mixed.detail).toContain('GC wrote these settings into your config file as comments: the ledger copy before an update. The comments change nothing: GC goes on using the same values for them.');
+  });
+
+  it('fails while the generated file writes a section an upgrade takes out of existing files', () => {
+    expect(settingsProblems(generated, DEFAULT_UPGRADES)).toEqual([]);
+    // The generator as it was before Jev was removed.
+    const withJev = readFileSync(join(FIXTURES, 'generated-with-jev.toml'), 'utf-8');
+    expect(settingsProblems(withJev, DEFAULT_UPGRADES)).toEqual([
+      'the generated config.toml writes decisions, which upgrade 6 takes out of existing files: stop writing it in src/config-reference.ts',
+    ]);
   });
 
   it('fails while the generated file writes a setting no entry adds, and says what to do', () => {
@@ -1611,5 +1632,235 @@ describe('the second default upgrade: new settings, added as comments', () => {
     // And a file stamped 2 gets the key from that upgrade, under its commented-out [merge].
     const stamped = addSettings('# [merge]\n# auto = "low-risk"\n', [{ ...setting, version: next }], learned);
     expect(stamped.text).toContain(`# auto = "low-risk"\n# ${made} = false\n`);
+  });
+});
+
+describe("the sixth default upgrade: Jev's section taken out (owner ruling 2026-12-19)", () => {
+  const FIXTURES = join(import.meta.dirname, 'fixtures', 'config-defaults');
+  /** What the generator wrote just before Jev was removed (stamped 5), with
+   * the values of the second upgrade's cases. */
+  const WITH_JEV = readFileSync(join(FIXTURES, 'generated-with-jev.toml'), 'utf-8');
+  const SIXTH = DEFAULT_UPGRADES.find((upgrade) => upgrade.version === 6) as DefaultUpgrade;
+  /** The registry up to this upgrade, so a later one does not change these cases. */
+  const THROUGH_SIXTH = DEFAULT_UPGRADES.filter((upgrade) => upgrade.version <= 6);
+  const run = (at: Instance): DefaultsStepOutcome =>
+    runConfigDefaultsStep({ upgrades: THROUGH_SIXTH, env: at.env, home: '/home/tester', now: NOW });
+  const BACKUP_6 = 'config.toml.before-defaults-6-20261129T123456789Z';
+  /** The generated block, from its banner to the end of the file. */
+  const JEV_BLOCK = WITH_JEV.slice(WITH_JEV.indexOf('# ── Jev decisions'));
+  /** The block as upgrade 2 added it to an older file: commented out. */
+  const commentedOut = (text: string): string =>
+    text.split('\n').map((line) => (line === '' || line.startsWith('#') ? line : `# ${line}`)).join('\n');
+  const NOTE = 'Keys you saved for Jev stay in the credentials folder of the Gru Command folder; delete them if you no longer use them.';
+
+  it('is an entry that only takes the section out', () => {
+    expect(SIXTH).toEqual({
+      version: 6,
+      description: "Jev's settings are removed from your config file",
+      when: [],
+      set: [],
+      remove: [{ key: 'decisions', name: 'Jev decisions', note: NOTE }],
+    });
+    expect(JEV_BLOCK.startsWith('# ── Jev decisions (optional) ──')).toBe(true);
+    expect(JEV_BLOCK.endsWith('# Must stay true; config validation rejects false.\n\n')).toBe(true);
+  });
+
+  it('takes the generated block out of a file written before the removal, every other byte kept, the old file beside it', () => {
+    const at = instance(WITH_JEV);
+    const report = applied(run(at));
+    const after = readFileSync(at.file, 'utf-8');
+    expect(after).toBe(WITH_JEV.slice(0, WITH_JEV.indexOf('\n\n# ── Jev decisions') + 1).replace('\ndefaults_version = 5\n', '\ndefaults_version = 6\n'));
+    // Only a comment of another section still names it: the step takes out
+    // the section and nothing of the owner's around it.
+    expect(after.split('\n').filter((line) => /decisions|\bJev\b/u.test(line))).toEqual([
+      '# Decision provider profiles are unrelated: decisions.providers.<name> and decisions.surfaces (see below).',
+    ]);
+    expect(readFileSync(join(at.dir, BACKUP_6), 'utf-8')).toBe(WITH_JEV);
+    expect(report).toMatchObject({ fromVersion: 5, version: 6, changes: [], skipped: [], added: [], unremoved: [], backup: BACKUP_6 });
+    expect(report.removed.map(({ version, key }) => ({ version, key }))).toEqual([{ version: 6, key: 'decisions' }]);
+    // The service reads the same settings as before, less the ignored section.
+    const before = loadConfig(at.env, '/home/tester', WITH_JEV);
+    expect(before.retiredSections).toEqual(['decisions']);
+    expect(loadConfig(at.env, '/home/tester')).toEqual({ ...before, retiredSections: [], defaultsVersion: 6 });
+    // Once: the next start has nothing to do.
+    expect(run(at)).toEqual({ status: 'nothing-to-do' });
+  });
+
+  it('takes out the commented-out block upgrade 2 added, and keeps the lines around it byte for byte', () => {
+    const head = [
+      '# My own note at the top.',
+      'workspace_root = "/srv/fixture/code"',
+      'defaults_version = 5',
+      '',
+      '[chat]',
+      '# My note about chat.',
+      'frame_log_keep = 3',
+      '',
+    ].join('\n');
+    const tail = [
+      '# My note about provider recovery, right above it.',
+      '[provider_recovery]',
+      'enabled = false # kept with its comment',
+      '',
+    ].join('\n');
+    const text = `${head}\n${commentedOut(JEV_BLOCK)}\n${tail}`;
+    const at = instance(text);
+    const report = applied(run(at));
+    expect(readFileSync(at.file, 'utf-8')).toBe(`${head.replace('defaults_version = 5', 'defaults_version = 6')}\n${tail}`);
+    expect(report.removed.map(({ key }) => key)).toEqual(['decisions']);
+    expect(readFileSync(join(at.dir, BACKUP_6), 'utf-8')).toBe(text);
+  });
+
+  it('takes out a section in the middle, its own comments with it, and leaves the next section its comment', () => {
+    const text = [
+      'workspace_root = "/srv/fixture/code"',
+      'defaults_version = 5',
+      '',
+      '[decisions.jev]',
+      'enabled = true # I tried Jev once',
+      '# A note inside the section.',
+      'model = "typesafe/jev-1.13-20260917"',
+      '',
+      '# [decisions.providers.local]',
+      '# protocol = "systemone"',
+      '',
+      '[decisions.thresholds.destructive]',
+      'require_confirm_on_act = false',
+      '',
+      '# Owner note about provider recovery.',
+      '[provider_recovery]',
+      'enabled = false',
+      '',
+    ].join('\n');
+    const at = instance(text);
+    applied(run(at));
+    expect(readFileSync(at.file, 'utf-8')).toBe([
+      'workspace_root = "/srv/fixture/code"',
+      'defaults_version = 6',
+      '',
+      '# Owner note about provider recovery.',
+      '[provider_recovery]',
+      'enabled = false',
+      '',
+    ].join('\n'));
+  });
+
+  it('keeps Windows line ends', () => {
+    const text = 'workspace_root = "/srv/fixture/code"\r\ndefaults_version = 5\r\n\r\n[provider_recovery]\r\nenabled = false\r\n\r\n[decisions.jev]\r\nenabled = false\r\n';
+    const at = instance(text);
+    applied(run(at));
+    expect(readFileSync(at.file, 'utf-8')).toBe('workspace_root = "/srv/fixture/code"\r\ndefaults_version = 6\r\n\r\n[provider_recovery]\r\nenabled = false\r\n');
+  });
+
+  it('leaves a section written as dotted keys or an inline table, says so, and the file still loads', () => {
+    for (const form of ['decisions.jev.enabled = true', 'decisions = { jev = { enabled = true } }']) {
+      const text = `workspace_root = "/srv/fixture/code"\ndefaults_version = 5\n${form}\n\n[provider_recovery]\nenabled = false\n`;
+      const at = instance(text);
+      const rig = ledgerRig();
+      const outcome = run(at);
+      const report = applied(outcome);
+      // Only the stamp moved: the section is still there, still ignored.
+      expect(readFileSync(at.file, 'utf-8'), form).toBe(text.replace('defaults_version = 5', 'defaults_version = 6'));
+      expect(report.removed, form).toEqual([]);
+      expect(report.unremoved.map(({ version, key }) => ({ version, key })), form).toEqual([{ version: 6, key: 'decisions' }]);
+      expect(loadConfig(at.env, '/home/tester').retiredSections, form).toEqual(['decisions']);
+      rig.tell(at, outcome);
+      const [notice, ...others] = rig.notices();
+      expect(others).toEqual([]);
+      expect(notice?.title).toBe('Settings GC no longer has are still in your settings file');
+      expect(notice?.detail).toContain('Not taken out: Jev decisions, the [decisions] section. config.toml writes it in a form GC cannot take out safely. ' +
+        'GC ignores it; delete it by hand when you like.');
+      expect(notice?.detail).toContain(NOTE);
+      expect(rig.rang).toEqual([]);
+    }
+  });
+
+  it('a file that never had the section is only stamped, and nothing is said on the board', () => {
+    const text = 'workspace_root = "/srv/fixture/code"\ndefaults_version = 5\n# decisions.jev.enabled = true was here once\n';
+    const at = instance(text);
+    const rig = ledgerRig();
+    const outcome = run(at);
+    expect(applied(outcome)).toMatchObject({ removed: [], unremoved: [] });
+    expect(readFileSync(at.file, 'utf-8')).toBe(text.replace('defaults_version = 5', 'defaults_version = 6'));
+    rig.tell(at, outcome);
+    expect(rig.notices()).toEqual([]);
+  });
+
+  it('names what it took out on the board once, with where the saved keys are, and never rings', () => {
+    const at = instance(WITH_JEV);
+    const rig = ledgerRig();
+    rig.tell(at, run(at));
+    rig.tell(at, run(at));
+    expect(rig.events()).toEqual([{
+      version: 6,
+      from_version: 5,
+      changes: [],
+      skipped: [],
+      added: [],
+      removed: [{ version: 6, key: 'decisions' }],
+      unremoved: [],
+      backup: BACKUP_6,
+    }]);
+    const [notice, ...others] = rig.notices();
+    expect(others).toEqual([]);
+    expect(notice).toMatchObject({ routing: 'fyi', severity: 'info' });
+    expect(notice?.title).toBe('GC took these settings out of your config file: Jev decisions. GC no longer has them, so they did nothing.');
+    assertOwnerFacingText('title', notice?.title ?? '');
+    for (const term of OWNER_BANNED_TERMS) {
+      expect(`${notice?.title} ${notice?.detail}`).not.toMatch(new RegExp(`\\b${term}(?:s|es)?\\b`, 'iu'));
+    }
+    expect(notice?.detail).toContain(NOTE);
+    expect(notice?.detail).toContain(`Your previous file was kept beside it as ${BACKUP_6}.`);
+    expect(rig.rang).toEqual([]);
+  });
+
+  it('a section put back by hand after it was taken out stays, ignored, and is not taken out again', () => {
+    const stripped = WITH_JEV.slice(0, WITH_JEV.indexOf('\n\n# ── Jev decisions') + 1).replace('\ndefaults_version = 5\n', '\ndefaults_version = 6\n');
+    const text = `${stripped}\n[decisions.jev]\nenabled = true\n`;
+    const at = instance(text);
+    expect(run(at)).toEqual({ status: 'nothing-to-do' });
+    expectUntouched(at, text);
+    expect(loadConfig(at.env, '/home/tester').retiredSections).toEqual(['decisions']);
+  });
+
+  it('never adds a section a later upgrade removed, and the registry refuses one added again or removed unsafely', () => {
+    // A file stamped before upgrade 2 does not get Jev's section from it.
+    const at = instance('workspace_root = "/srv/fixture/code"\ndefaults_version = 1\n');
+    const report = applied(run(at));
+    expect(report.added.map(({ key }) => key)).not.toContain('decisions');
+    expect(readFileSync(at.file, 'utf-8')).not.toMatch(/decisions|\bJev\b/u);
+    // A remove-only entry is a valid one.
+    const removing = (key: string, name = 'an old section', note?: string): DefaultUpgrade => ({
+      version: 1, description: 'A section taken out for this case', when: [], set: [],
+      remove: [{ key, name, ...(note === undefined ? {} : { note }) }],
+    });
+    expect(() => assertDefaultUpgrades([removing('old')])).not.toThrow();
+    for (const bad of [removing('auth'), removing('defaults_version'), removing('old', ' '), removing('old..table'), removing('old', 'an old section', '')]) {
+      expect(() => assertDefaultUpgrades([bad]), JSON.stringify(bad.remove)).toThrow(/needs a table path and plain words, once, and never the stamp or a secret-looking table/u);
+    }
+    expect(() => assertDefaultUpgrades([{ ...removing('old'), remove: [{ key: 'old', name: 'a' }, { key: 'old', name: 'b' }] }])).toThrow(/once/u);
+    expect(() => assertDefaultUpgrades([
+      removing('old'),
+      { version: 2, description: 'Settings added for this case', when: [], set: [], add: [{ key: 'old.limit', name: 'a limit' }] },
+    ])).toThrow('default upgrade 2 adds old.limit, which an earlier upgrade removed');
+    expect(() => assertDefaultUpgrades([{ version: 1, description: 'Nothing', when: [], set: [], remove: [] }]))
+      .toThrow(/at least one value to set, setting to add or section to remove/u);
+  });
+
+  it('a record written before removals were recorded still announces', () => {
+    const at = instance(OLD_FILE);
+    const rig = ledgerRig();
+    const outcome = step(at);
+    const name = readdirSync(at.dir).find((entry) => entry.startsWith('config.toml.defaults-pending-'));
+    expect(name).toBeDefined();
+    const path = join(at.dir, name as string);
+    const record = JSON.parse(readFileSync(path, 'utf-8')) as Record<string, unknown>;
+    delete record['removed'];
+    delete record['unremoved'];
+    writeFileSync(path, JSON.stringify(record));
+    rig.tell(at, outcome);
+    expect(rig.notices()).toHaveLength(1);
+    expect(rig.events()[0]).toMatchObject({ removed: [], unremoved: [] });
+    expect(pendingRecords(at)).toEqual([]);
   });
 });

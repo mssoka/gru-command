@@ -226,17 +226,13 @@ All profiles are validated at startup; unknown game-dev/profile keys, unknown
 lens ids, unknown profile names, invalid runtimes/models/thinking levels and
 malformed `lens_profiles` fail loud. A top-level `[profiles.<name>]` table is
 refused with a message pointing at `[game_dev.profiles.<name>]`. Task profiles
-are game-dev only: the decision provider profiles (`[decisions.providers.<name>]`
-and `[decisions.surfaces]`) are unrelated and keep their names. See
-[Task profiles](#task-profiles) below.
+are game-dev only. See [Task profiles](#task-profiles) below.
 
 ## Task profiles
 
 Task profiles map a kind of game work to a runtime, model and optional
 thinking level. They live under `[game_dev.profiles.<name>]` and apply only to
-game-dev repositories; the decision provider profiles under
-`[decisions.providers.<name>]` are a separate feature. Built-in defaults for
-game work:
+game-dev repositories. Built-in defaults for game work:
 
 | Profile | Runtime | Model | Used for |
 | --- | --- | --- | --- |

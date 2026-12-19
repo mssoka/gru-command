@@ -9,7 +9,6 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { RESET_KEEPS, runResetCli, type ResetCliDeps } from '../src/cli/reset.js';
 import { runServiceCli } from '../src/cli/service.js';
 import { loadConfig } from '../src/config.js';
-import { extractSameBlockerCases } from '../src/decisions/cases/same-blocker-extract.js';
 import { routeFixDirectiveToMinion } from '../src/dispatch/fix-directive.js';
 import { EventBus } from '../src/events/bus.js';
 import { LedgerApi, type EventRecord, type NotificationRecord } from '../src/ledger/api.js';
@@ -319,7 +318,7 @@ describe('review artifacts expire 14 days after their job ends (#427 PR 2b)', ()
     expect(events(h, EXPIRY_EVENTS.reviewsExpired).map((event) => payloadOf(event)['rounds'])).toEqual([[round]]);
   });
 
-  it('keeps what outlives the job: after expiry, the decision backtest\'s same-blocker corpus of an old job is unchanged', async () => {
+  it('keeps what outlives the job: after expiry, each round\'s consolidated report of an old job is unchanged, byte for byte', async () => {
     const h = harness();
     const reviews = join(h.dataDir, 'reviews');
     addJob(h, 'job-corpus');
@@ -336,12 +335,12 @@ describe('review artifacts expire 14 days after their job ends (#427 PR 2b)', ()
     };
     round(first!, '2026-09-01T00:00:00.000Z', [finding('Null read', 10, 1)]);
     round(second!, '2026-09-02T00:00:00.000Z', [finding('Null read', 10, 1), finding('Lost write', 20, 2)]);
-    const corpus = extractSameBlockerCases(reviews);
-    expect(corpus.length).toBeGreaterThan(0);
+    const reports = (): string[] => [first!, second!].map((id) => readFileSync(join(reviews, id, 'consolidated.json'), 'utf8'));
+    const before = reports();
 
     await expiry(h, () => Date.now() + REVIEW_EXPIRY_MS + DAY).reconcile();
 
-    expect(extractSameBlockerCases(reviews)).toEqual(corpus);
+    expect(reports()).toEqual(before);
     for (const id of [first!, second!]) expect(readdirSync(join(reviews, id))).toEqual(['consolidated.json']);
     expect(payloadOf(events(h, EXPIRY_EVENTS.reviewsExpired)[0])['rounds']).toEqual([first, second].sort());
   });

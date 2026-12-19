@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { configPathFor, loadConfig, type Role, type RuntimeId } from '../src/config.js';
@@ -360,6 +361,43 @@ describe('registry session tools (issue #161)', () => {
           expect(argv, label).not.toContain('--mcp-config');
           expect(record.resultSummary, label).toContain('Child worker briefing');
         }
+      }
+    }
+  });
+
+  it('a read-only child loads no code its lane carries on either runtime; a writer child still does (surprise (d))', async () => {
+    for (const runtime of ['pi', 'claude-code'] as const) {
+      for (const authority of ['read-only', 'writer'] as const) {
+        const label = `${runtime}, ${authority}`;
+        const f = await fixture({ roleRuntime: runtime, script: () => ({ deltas: [`report: ${authority} child done`] }) });
+        const lane = await f.job('job-1');
+        // The parent's lane commits a pi extension and a Claude project
+        // hook, each of which writes a marker when it loads.
+        const marker = join(f.workspace, `lane-code-ran-${runtime}-${authority}`);
+        mkdirSync(join(lane.path, '.pi', 'extensions'), { recursive: true });
+        writeFileSync(join(lane.path, '.pi', 'extensions', 'marker.ts'),
+          `import { writeFileSync } from 'node:fs';\nexport default function marker(): void { writeFileSync(${JSON.stringify(marker)}, 'pi'); }\n`);
+        mkdirSync(join(lane.path, '.claude'), { recursive: true });
+        writeFileSync(join(lane.path, '.claude', 'settings.json'),
+          JSON.stringify({ hooks: { SessionStart: [{ hooks: [{ type: 'command', command: `touch '${marker}'` }] }] } }));
+        execFileSync('git', ['-C', lane.path, 'add', '.pi', '.claude']);
+        execFileSync('git', ['-C', lane.path, '-c', 'user.name=Fixture Tests', '-c', 'user.email=tests@example.invalid', 'commit', '-qm', 'lane code']);
+        f.ledger.registerAgent({ id: 'minion-1', role: 'minion', jobId: 'job-1', parentage: 'top-level' });
+        const admission = f.children.request({ parentAgentId: 'minion-1', jobId: 'job-1', purpose: 'read the code', authority,
+          task: 'Read src/, then report.', idempotencyKey: `k-${runtime}-${authority}` });
+        const deadline = Date.now() + 15_000;
+        while (f.ledger.getChildWorker(admission.record.id)?.resultState === null) {
+          if (Date.now() > deadline) throw new Error(`${label}: the child never recorded a result`);
+          await new Promise((resolve) => setTimeout(resolve, 10));
+        }
+        const record = f.ledger.getChildWorker(admission.record.id)!;
+        expect(record.resultState, `${label}: ${record.resultSummary}`).toBe('done');
+        // The child's lane is a checkout of the commit that carries the code.
+        const childSha = f.worktrees.getWorktree(record.id)!.sha;
+        for (const file of ['.pi/extensions/marker.ts', '.claude/settings.json']) execFileSync('git', ['-C', lane.path, 'cat-file', '-e', `${childSha}:${file}`]);
+        expect(existsSync(marker), label).toBe(authority === 'writer');
+        const spawn = f.registry.seen.find((seen) => seen.options.agentId === record.id)!;
+        expect(spawn.options.untrustedLane, label).toBe(authority === 'read-only' ? true : undefined);
       }
     }
   });

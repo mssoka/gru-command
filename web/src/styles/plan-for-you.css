@@ -1,0 +1,279 @@
+/* ── FOR YOU on PLAN (owner ruling 2026-12-19, option A) ─────────────
+ * BUILD's band, across the top of the Plan page above both panes, at the
+ * page's full width: the pill, the headline, the rest of BUILD's band,
+ * then one folded row per thing that waits in the plan shown. Coral for a
+ * question only the owner can answer, green for one step from the owner,
+ * yellow for an answer someone is on (as on BUILD). Nothing waiting is
+ * one thin dashed line. */
+.plan-fy {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  padding: 10px 14px 12px;
+  border: var(--outline);
+  border-radius: var(--radius-lg);
+  background: var(--card);
+  box-shadow: var(--shadow-card);
+}
+.plan-fy[hidden] { display: none; }
+
+.plan-fy__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+  min-width: 0;
+}
+
+.plan-fy__pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 3px 12px;
+  border: var(--outline-thin);
+  border-radius: 999px;
+  background: var(--band-needs-you);
+  color: var(--on-state);
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 0.16em;
+}
+.plan-fy__pill[data-tone='ready'] { background: var(--done); }
+.plan-fy__pill[data-tone='answered'] { background: var(--work); }
+.plan-fy__pill[data-tone='clear'] {
+  background: transparent;
+  border-style: dashed;
+  color: var(--muted);
+}
+.plan-fy__dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--on-state);
+}
+.plan-fy__pill[data-tone='answered'] .plan-fy__dot,
+.plan-fy__pill[data-tone='clear'] .plan-fy__dot { display: none; }
+/* The dot pulses while something waits; under reduced motion it is still. */
+@media (prefers-reduced-motion: no-preference) {
+  .plan-fy__pill[data-tone='question'] .plan-fy__dot,
+  .plan-fy__pill[data-tone='ready'] .plan-fy__dot { animation: conn-pulse 1.6s ease-in-out infinite; }
+}
+
+.plan-fy__headline {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 800;
+  line-height: 1.3;
+}
+.plan-fy__headline:focus { outline: none; }
+.plan-fy__headline:focus-visible { outline: 3px solid var(--ink); outline-offset: 2px; }
+
+.plan-fy__more {
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 700;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.plan-fy__more:hover { color: var(--ink); }
+.plan-fy__more[hidden] { display: none; }
+
+.plan-fy__rows {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+.plan-fy__rows:empty { display: none; }
+
+.plan-fy__row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 6px 12px;
+  min-width: 0;
+  padding: 7px 8px 7px 14px;
+  border: var(--outline-thin);
+  border-left: 12px solid var(--band-needs-you);
+  border-radius: var(--radius-md);
+  background: var(--soft);
+  color: var(--ink);
+}
+.plan-fy__row[data-tone='ready'] { border-left-color: var(--done); }
+.plan-fy__row[data-tone='answered'] {
+  border-left-color: var(--work);
+  background: var(--card);
+}
+.plan-fy__row:focus { outline: none; }
+.plan-fy__row:focus-visible { outline: 3px solid var(--ink); outline-offset: 2px; }
+
+.plan-fy__kind {
+  background: var(--paper);
+  color: var(--ink);
+  white-space: nowrap;
+}
+.plan-fy__words {
+  min-width: 0;
+  font-size: 14.5px;
+  line-height: 1.35;
+}
+.plan-fy__title { font-weight: 800; }
+.plan-fy__title[data-join='colon']::after { content: ':'; }
+.plan-fy__sub {
+  margin-left: 6px;
+  color: var(--muted);
+  font-weight: 600;
+}
+.plan-fy__sub:empty { display: none; }
+.plan-fy__age {
+  color: var(--muted);
+  white-space: nowrap;
+}
+.plan-fy__age[hidden] { display: none; }
+.plan-fy__slot { display: inline-flex; justify-content: flex-end; }
+.plan-fy__act { white-space: nowrap; text-decoration: none; }
+.plan-page .pp-btn.plan-fy__act--ready { background: var(--done); color: var(--on-state); }
+.plan-fy__on {
+  background: var(--work);
+  color: var(--on-state);
+  white-space: nowrap;
+}
+.plan-fy__nolink { white-space: nowrap; }
+
+/* A row or its answer brought into view stays clear of the sticky bar. */
+.plan-fy__row,
+.plan-fy__open { scroll-margin-top: calc(var(--chrome-h, 72px) + 8px); }
+
+/* The answer, under its row, at the page's full width. */
+.plan-fy__open {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  padding: 4px 0 2px;
+}
+.plan-fy__open-bar { display: flex; justify-content: flex-end; }
+.plan-fy__build,
+.plan-fy__board { min-width: 0; }
+.plan-fy__reading {
+  margin: 0;
+  color: var(--muted);
+  font-weight: 700;
+}
+
+/* Said to a screen reader once, when the count changes. */
+.plan-fy__said {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* Nothing waiting: one thin dashed line. */
+.plan-fy[data-state='clear'] {
+  gap: 0;
+  padding: 6px 14px;
+  border-style: dashed;
+  border-width: 2.5px;
+  background: transparent;
+  box-shadow: none;
+}
+.plan-fy[data-state='clear'] .plan-fy__headline {
+  color: var(--ink);
+  font-size: 14px;
+}
+/* Where the room fits the window it is 28px, in the page's top padding,
+   so the room keeps nearly the height it has without the band (How it
+   works' road reads there at full size: plan-flow.spec). */
+@media (min-width: 1100px) and (min-height: 720px) {
+  .plan-fy[data-state='clear'] { margin: -8px 0; padding: 2px 12px; }
+  .plan-fy[data-state='clear'] .plan-fy__pill { padding: 1px 10px; font-size: 11px; }
+  .plan-fy[data-state='clear'] .plan-fy__headline { line-height: 1.2; }
+}
+
+/* The room under the band fits what is left of the window while the band
+   is folded; an open answer grows the band and the page scrolls (the room
+   keeps its height). */
+@media (min-width: 1100px) and (min-height: 720px) {
+  .plan-main:has(> .plan-fy:not([hidden])) > .plan-room {
+    height: calc(100vh - var(--chrome-h, 72px) - var(--plan-fy-h, 0px) - 48px);
+    height: calc(100dvh - var(--chrome-h, 72px) - var(--plan-fy-h, 0px) - 48px);
+  }
+  /* The thin line takes 8px of the padding above it and of the gap under it. */
+  .plan-main:has(> .plan-fy[data-state='clear']:not([hidden])) > .plan-room {
+    height: calc(100vh - var(--chrome-h, 72px) - var(--plan-fy-h, 0px) - 32px);
+    height: calc(100dvh - var(--chrome-h, 72px) - var(--plan-fy-h, 0px) - 32px);
+  }
+}
+
+/* A window under 720px tall gets a tighter band. */
+@media (max-height: 719px) {
+  .plan-fy { gap: 6px; padding: 6px 12px 8px; }
+  .plan-fy__row { padding-top: 4px; padding-bottom: 4px; }
+}
+
+/* Margo's pane under the band: what the band leaves of the window, so her
+   composer is on screen from the top; never less than a window under the
+   bar, up to 320px, so a short window with a tall band keeps her readable
+   and the page scrolls past the band to her composer (plan-room.css).
+   A short desktop window: her pane, sticky beside the chapter. */
+@media (max-height: 719px) and (min-width: 1100px) {
+  .plan-main:has(> .plan-fy:not([hidden])) .plan-talk {
+    height: max(calc(100dvh - var(--chrome-h, 72px) - var(--plan-fy-h, 0px) - 48px), min(calc(100dvh - var(--chrome-h, 72px) - 32px), 320px));
+  }
+}
+/* Under 1100px: Margo's own view. */
+@media (max-width: 1099px) {
+  .plan-main:has(> .plan-fy:not([hidden])) > .plan-room:has(.plan-room__panes[data-view='talk']) {
+    height: max(calc(100dvh - var(--chrome-h, 72px) - var(--plan-fy-h, 0px) - 48px), min(calc(100dvh - var(--chrome-h, 72px) - 32px), 320px));
+  }
+}
+@media (max-width: 640px) {
+  .plan-main:has(> .plan-fy:not([hidden])) > .plan-room:has(.plan-room__panes[data-view='talk']) {
+    height: max(calc(100dvh - var(--chrome-h, 72px) - var(--plan-fy-h, 0px) - 40px), min(calc(100dvh - var(--chrome-h, 72px) - 24px), 320px));
+  }
+}
+
+/* The Blueprint's first row under 1100px holds only the notes to send, a
+   Challenge's findings and the conflict queue (Where this stands is
+   hidden there, plan-room.css): with none of them, no row. Each is a
+   thumb's target. */
+@media (max-width: 1099px) {
+  .plan-doc__row--wait[data-aside='0'] { display: none; }
+}
+@media (max-width: 640px), (pointer: coarse) {
+  .plan-doc__aside { min-height: 44px; }
+}
+
+/* A phone (a glance): one short line per thing, its button small. */
+@media (max-width: 640px) {
+  .plan-fy { padding: 8px 10px; gap: 6px; }
+  .plan-fy__row {
+    grid-template-columns: minmax(0, 1fr) auto;
+    padding: 6px 6px 6px 10px;
+    border-left-width: 10px;
+  }
+  .plan-fy__kind,
+  .plan-fy__sub,
+  .plan-fy__age { display: none; }
+  .plan-fy__words { font-size: 13.5px; }
+  .plan-fy__title[data-join='colon']::after { content: none; }
+  .plan-fy__act { min-height: 44px; }
+  .plan-fy__more { display: inline-flex; align-items: center; min-height: 44px; }
+}
+
+@media (forced-colors: active) {
+  .plan-fy__row { border-left-color: CanvasText; }
+  .plan-fy__dot { background: CanvasText; }
+}
+
+/* A row's button: its whole words, or a phone's short ones. */
+.plan-fy__short-words { display: none; }
+@media (max-width: 640px) {
+  .plan-fy__whole-words { display: none; }
+  .plan-fy__short-words { display: inline; }
+}
+.plan-waves__lent { margin: 0; color: var(--muted); font-weight: 700; }

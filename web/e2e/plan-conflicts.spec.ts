@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { forYouAct } from './for-you.js';
 
 /**
  * The plan-change loop on the Plan page (#693 phase 6): one conflict card
@@ -127,7 +128,7 @@ test('a conflict card on FOR YOU and the Plan page; the answer writes version 5 
   await expect(page.locator('#plan-build')).toContainText('Held by you: the plan and the code disagree about R3: decide on the Plan page');
 
   // The owner's own change starts Margo's turn and version 5.
-  await page.locator('#plan-deck-open').click();
+  await forYouAct(page, 'conflict').click();
   await expect(page.locator('.plan-deck')).toBeVisible();
   await page.locator('.plan-deck__tile[data-choice="change"]').click();
   await page.locator('.plan-deck__words .plan-deck__field').fill('Type it instead; scanning can wait.');

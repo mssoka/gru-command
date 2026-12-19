@@ -33,7 +33,7 @@ import { LESSONS_PROPOSAL_KIND, type BoardSnapshot, type NotificationDecisionVie
 import type { PlanBoardSummary } from '../../../src/plans/board.js';
 // The planner's working name lives in one place, the deck's state module.
 import { PLANNER_NAME } from './plan-deck.js';
-import { planBoardHref, planConflictHref, planNameInText, planRoomHref, questionCount } from './plan-stage.js';
+import { planBoardHref, planBuildHref, planConflictHref, planNameInText, planRoomHref, questionCount } from './plan-stage.js';
 
 /** What the owner must actually do for a notice-only kind — structured copy,
  * never parsed out of notification prose (prose is display data, not
@@ -249,7 +249,7 @@ export function ownerPlanRows(plans: readonly PlanBoardView[] | null | undefined
         ts: plan.repoFailure.failedAt,
         plan,
         headline: `GC couldn't create ${plan.repoFailure.name} for ${planNameInText(plan.name)}`,
-        href: planRoomHref(plan.id),
+        href: planBuildHref(plan.id),
         // A command GC names is run from the Plan page, where it stands with Copy.
         words: `${plan.repoFailure.words.replace(/`[^`]*`/gu, 'the line on the Plan page')} Nothing was handed over.`,
       }];
@@ -265,7 +265,7 @@ export function ownerPlanRows(plans: readonly PlanBoardView[] | null | undefined
         headline: change === null
           ? `The build plan for ${planNameInText(plan.name)} is ready`
           : `Version ${change.revision} is ready: approve ${change.heistTitle}'s change`,
-        href: planRoomHref(plan.id),
+        href: planBuildHref(plan.id),
       });
     }
     return rows;
@@ -353,7 +353,12 @@ export function isAnsweredNotification(notification: {
  * and what is already answered are never lumped together as "pending". */
 export function ownerHiddenLabel(hidden: readonly OwnerRow[]): string {
   const answered = hidden.filter(isAnsweredRow).length;
-  const owed = hidden.length - answered;
+  return ownerHiddenWords(hidden.length - answered, answered);
+}
+
+/** The same words from the counts: PLAN's FOR YOU, whose answered rows are
+ * the answers given on its page (owner ruling 2026-12-19: BUILD's window). */
+export function ownerHiddenWords(owed: number, answered: number): string {
   if (owed > 0 && answered > 0) return `+${owed} older pending · +${answered} answered`;
   return owed > 0 ? `+${owed} older pending` : `+${answered} answered`;
 }
@@ -402,12 +407,13 @@ export function ownerAttention(rows: readonly OwnerRow[]): OwnerAttention {
  * dropped — the older pending tail lives behind the expander. */
 export const OWNER_WINDOW_SIZE = 6;
 
-export interface OwnerWindowView {
-  readonly rows: readonly OwnerRow[];
+export interface OwnerWindowView<Row = OwnerRow> {
+  readonly rows: readonly Row[];
   readonly hidden: number;
 }
 
-export function ownerWindow(rows: readonly OwnerRow[], expanded: boolean, limit = OWNER_WINDOW_SIZE): OwnerWindowView {
+/** BUILD's window, and PLAN's FOR YOU over the plan's rows. */
+export function ownerWindow<Row = OwnerRow>(rows: readonly Row[], expanded: boolean, limit = OWNER_WINDOW_SIZE): OwnerWindowView<Row> {
   if (expanded || rows.length <= limit) return { rows, hidden: 0 };
   return { rows: rows.slice(0, limit), hidden: rows.length - limit };
 }

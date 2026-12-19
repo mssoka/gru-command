@@ -78,6 +78,7 @@ async function approveAll(request: APIRequestContext, planId: string): Promise<v
  * own accessibility tree under it, in order, without what is hidden from it
  * (aria-hidden). Not the DOM's text, and not Playwright's name algorithm. */
 async function heard(page: Page, selector: string): Promise<string> {
+  // A push can redraw the element between two reads: callers poll.
   const cdp = await page.context().newCDPSession(page);
   try {
     const { root } = await cdp.send('DOM.getDocument', { depth: 0 });
@@ -146,8 +147,8 @@ test('the band counts the build: ready for you, then "2 of 5 merged" with "1 rea
   // Seen once, heard once: the browser's accessibility tree reads the step
   // and its words, "Build plan, 2 of 5 merged", the count only once.
   await expect(build.locator('.board-plan__mark')).toHaveAttribute('aria-hidden', 'true');
-  expect(await heard(page, '#board-plans [data-step="build"]')).toBe('Build plan, 2 of 5 merged');
-  expect(await heard(page, '#board-plans [data-step="decide"]')).toBe('Decide, none waiting');
+  await expect.poll(() => heard(page, '#board-plans [data-step="build"]').catch((error: unknown) => String(error))).toBe('Build plan, 2 of 5 merged');
+  await expect.poll(() => heard(page, '#board-plans [data-step="decide"]').catch((error: unknown) => String(error))).toBe('Decide, none waiting');
   const ready = row.locator('.board-plan__ready');
   await expect(ready).toHaveText('1 ready for you to merge');
   // Green, the colour of a pull request ready to merge.
@@ -168,7 +169,7 @@ test('the band counts the build: ready for you, then "2 of 5 merged" with "1 rea
   for (const key of HEISTS) await control(request, `/__plan-build-state?key=${key}&state=merged`);
   await control(request, '/__pulse');
   await expect(build).toHaveText('Build plan ✓, all 5 merged');
-  expect(await heard(page, '#board-plans [data-step="build"]')).toBe('Build plan, all 5 merged');
+  await expect.poll(() => heard(page, '#board-plans [data-step="build"]').catch((error: unknown) => String(error))).toBe('Build plan, all 5 merged');
   await expect(build).toHaveAttribute('data-state', 'done');
   await expect(row.locator('.board-plan__ready')).toHaveCount(0);
 });
@@ -212,6 +213,41 @@ test('a phone-width band keeps the build count, the green line and the coral one
 });
 
 /** Nothing in `selector` is cut or spills sideways, and it stays inside the viewport. */
+test('FOR YOU on PLAN keeps BUILD\'s window of six rows: seven show six and "+1 older pending"; one click shows all seven, and they stay shown', async ({ page, context, request }) => {
+  await pair(page);
+  const room = await context.newPage();
+  await room.setViewportSize({ width: 1440, height: 900 });
+  const planId = await agreedPlan(room, request);
+  // Two pull requests ready to merge, four conflict cards and a decision
+  // board: seven rows.
+  await approveAll(request, planId);
+  await control(request, '/__plan-build-state?key=shared-list&state=merged');
+  for (const key of ['barcode-scanning', 'live-updates']) await control(request, `/__plan-build-state?key=${key}&state=ready-to-merge`);
+  for (const n of [1, 2, 3, 4]) await control(request, `/__plan-conflict?plan=${planId}&key=conflict-r${n}&part=requirement-R${n}&label=R${n}`);
+  await control(request, `/__plan-board?plan=${planId}&key=board-layout`);
+  await room.goto(`/plan/${planId}`);
+  const band = room.locator('#plan-for-you');
+  const more = band.locator('button.board-band__more');
+  // The headline and the PLAN tab count every row, shown or not.
+  await expect(band.locator('#plan-fy-headline')).toHaveText('7 things wait on you in Pantry Pal');
+  await expect(room.locator('.room-tabs__tab[data-room="plan"] .room-tabs__count')).toHaveText(/^7\b/u);
+  await expect(band.locator('.plan-fy__row')).toHaveCount(6);
+  await expect(more).toHaveText('+1 older pending');
+  await expect(more).toHaveAttribute('aria-expanded', 'false');
+  await more.click();
+  await expect(band.locator('.plan-fy__row')).toHaveCount(7);
+  await expect(more).toBeHidden();
+  await expect(band.locator('.plan-fy__row').nth(6).locator('.plan-fy__act')).toBeFocused();
+  // Shown stays shown, as on BUILD: one merged, a new one ready to merge
+  // comes in shown.
+  await control(request, '/__plan-build-state?key=barcode-scanning&state=merged');
+  await expect(band.locator('#plan-fy-headline')).toHaveText('6 things wait on you in Pantry Pal');
+  await control(request, '/__plan-build-state?key=quick-add&state=ready-to-merge');
+  await expect(band.locator('#plan-fy-headline')).toHaveText('7 things wait on you in Pantry Pal');
+  await expect(band.locator('.plan-fy__row')).toHaveCount(7);
+  await expect(more).toBeHidden();
+});
+
 async function whole(page: Page, selector: string, width: number): Promise<void> {
   const cut = await page.locator(selector).evaluate((node) => node.scrollWidth - node.clientWidth);
   expect(cut, selector).toBeLessThanOrEqual(0);
@@ -240,8 +276,12 @@ test('Archive on the plan page: its confirm says what archiving does now, the al
   await expect(archive).toHaveText('Archive plan');
   await expect(archive).toHaveClass(/\bpp-btn--secondary\b/u);
   // Quiet: no larger than Challenge it beside it (owner ruling 2026-12-19, look C).
-  const [archiveBox, challengeBox] = [(await archive.boundingBox())!, (await room.locator('#plan-challenge-go').boundingBox())!];
-  expect([Math.abs(archiveBox.height - challengeBox.height) <= 1, Math.abs(archiveBox.y - challengeBox.y) <= 1]).toEqual([true, true]);
+  // Both read at once: FOR YOU above can still be gaining its rows.
+  const [archiveBox, challengeBox] = await room.evaluate(() => ['plan-archive-open', 'plan-challenge-go'].map((id) => {
+    const box = document.getElementById(id)!.getBoundingClientRect();
+    return { y: box.y, height: box.height };
+  }));
+  expect([Math.abs(archiveBox!.height - challengeBox!.height) <= 1, Math.abs(archiveBox!.y - challengeBox!.y) <= 1]).toEqual([true, true]);
   await expect(room.locator('#plan-stage [data-step="build"] .plan-stage__chip')).toHaveText('2 of 5 merged');
   await expect(room.locator('#plan-archive-offer')).toBeHidden();
 

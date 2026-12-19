@@ -15,7 +15,7 @@ import {
   type ProviderWallSink,
   type SupervisorRegistry,
 } from '../src/supervision/supervisor.js';
-import { DEFAULT_DECISIONS_CONFIG, loadConfig, type Role, type RuntimeId } from '../src/config.js';
+import { loadConfig, type Role, type RuntimeId } from '../src/config.js';
 import { RuntimeRegistry } from '../src/runtime/registry.js';
 import type { SessionStore } from '../src/sessions/store.js';
 import { supervisedGruSlotOptions } from '../src/chat/server.js';
@@ -24,7 +24,7 @@ import { RestartCleanupJournal } from '../src/supervision/restart-cleanup.js';
 import { publishSpawnRegistration, stageSpawnRegistration } from '../src/runtime/spawn-registration.js';
 import { notifyDisposalSettlement } from '../src/runtime/disposal-observation.js';
 import type { DecisionService } from '../src/decisions/types.js';
-import { deterministicOutcome } from '../src/decisions/service.js';
+import { DECISION_THRESHOLDS, deterministicOutcome } from '../src/decisions/service.js';
 import type {
   AgentCapabilities,
   AgentHandle,
@@ -713,7 +713,7 @@ describe('supervisor — watchdog + restart ladder', () => {
       // Native compaction starts while the silence classification is in flight.
       handle.emit({ type: 'compaction_start' });
       const request = decide.mock.calls[0]![0];
-      release(deterministicOutcome(request, DEFAULT_DECISIONS_CONFIG.thresholds, 'disabled'));
+      release(deterministicOutcome(request, DECISION_THRESHOLDS, 'disabled'));
       await sleep(60);
       // The stale silence evidence is discarded: no restart, no disposal, no
       // guidance row, and the compaction latch is untouched.
@@ -1645,7 +1645,7 @@ describe('supervisor — post-spawn recovery authority (GH-280)', () => {
 
   it('settles a deferred job-bound generic error as exactly one orphan, not a phantom producer (GH-280)', async () => {
     vi.useFakeTimers();
-    const decisions = { decide: async (request) => deterministicOutcome(request, DEFAULT_DECISIONS_CONFIG.thresholds, 'disabled') } as DecisionService;
+    const decisions = { decide: async (request) => deterministicOutcome(request, DECISION_THRESHOLDS, 'disabled') } as DecisionService;
     const f = await deferredDispatchRestart(true, {}, decisions);
     try {
       f.replacement.promptHook = (text, options) => {
@@ -1824,7 +1824,7 @@ describe('supervisor — post-spawn recovery authority (GH-280)', () => {
         vi.useFakeTimers();
         const sleeper = new ManualSleeper();
         const decide = vi.fn(async (request: Parameters<DecisionService['decide']>[0]) =>
-          deterministicOutcome(request, DEFAULT_DECISIONS_CONFIG.thresholds, 'disabled'));
+          deterministicOutcome(request, DECISION_THRESHOLDS, 'disabled'));
         const f = await deferredDispatchRestart(true, { rateLimitBackoff: rateLimitPolicy(), sleep: sleeper.sleep },
           servicePresent ? { decide } as unknown as DecisionService : undefined);
         try {
@@ -2555,7 +2555,7 @@ describe('supervisor — post-spawn recovery authority (GH-280)', () => {
     // two generic errors defer so the second is queued while the first decides.
     const decide = vi.fn((request: Parameters<DecisionService['decide']>[0]) => {
       if (decide.mock.calls.length === 1) {
-        return Promise.resolve(deterministicOutcome(request, DEFAULT_DECISIONS_CONFIG.thresholds, 'disabled'));
+        return Promise.resolve(deterministicOutcome(request, DECISION_THRESHOLDS, 'disabled'));
       }
       return new Promise<ReturnType<typeof deterministicOutcome>>((resolve) => { releases.push(resolve); });
     });
@@ -2575,7 +2575,7 @@ describe('supervisor — post-spawn recovery authority (GH-280)', () => {
       await flushMicrotasks();
       expect(releases).toHaveLength(1);
       // Resolve the first classification: its queued replay starts, still running.
-      releases[0]!(deterministicOutcome(decide.mock.calls[1]![0], DEFAULT_DECISIONS_CONFIG.thresholds, 'disabled'));
+      releases[0]!(deterministicOutcome(decide.mock.calls[1]![0], DECISION_THRESHOLDS, 'disabled'));
       await flushMicrotasks();
       expect(releases).toHaveLength(2);
       // The recovered turn now fails in-band while the queued replay is still
@@ -2583,7 +2583,7 @@ describe('supervisor — post-spawn recovery authority (GH-280)', () => {
       releasePrompt();
       await flushMicrotasks();
       expect(f.rig.notificationsOfKind(`supervision.turn-orphaned.${f.original.id}`)).toEqual([]);
-      releases[1]!(deterministicOutcome(decide.mock.calls[2]![0], DEFAULT_DECISIONS_CONFIG.thresholds, 'disabled'));
+      releases[1]!(deterministicOutcome(decide.mock.calls[2]![0], DECISION_THRESHOLDS, 'disabled'));
       await flushMicrotasks();
       // The doubly-failed recovered turn is accounted as exactly one orphan,
       // not silently dropped behind a phantom pending-recovery blocker.
@@ -2740,7 +2740,7 @@ describe('supervisor — post-spawn recovery authority (GH-280)', () => {
     let holdDecisions = false;
     const answers: (() => void)[] = [];
     const decisions = kind === 'generic' || kind === 'throw' || kind === 'admitted' ? undefined : { decide: (request: Parameters<DecisionService['decide']>[0]) => {
-      const outcome = () => deterministicOutcome(request, DEFAULT_DECISIONS_CONFIG.thresholds, 'disabled');
+      const outcome = () => deterministicOutcome(request, DECISION_THRESHOLDS, 'disabled');
       return holdDecisions ? new Promise<ReturnType<typeof outcome>>((resolve) => { answers.push(() => resolve(outcome())); }) : Promise.resolve(outcome());
     } } as DecisionService;
     const gate = kind === 'admitted' ? new PacingGate({ enabled: true, maxConcurrentMinions: 1, maxConcurrentReviewTurns: 0 }) : undefined;
@@ -2865,7 +2865,7 @@ describe('supervisor — post-spawn recovery authority (GH-280)', () => {
     let holdDecisions = false;
     const answers: (() => void)[] = [];
     const decisions = { decide: vi.fn((request: Parameters<DecisionService['decide']>[0]) => {
-      const outcome = () => deterministicOutcome(request, DEFAULT_DECISIONS_CONFIG.thresholds, 'disabled');
+      const outcome = () => deterministicOutcome(request, DECISION_THRESHOLDS, 'disabled');
       return holdDecisions ? new Promise<ReturnType<typeof outcome>>((resolve) => { answers.push(() => resolve(outcome())); }) : Promise.resolve(outcome());
     }) } as unknown as DecisionService;
     const f = await deferredDispatchRestart(true, { rateLimitBackoff: { ...rateLimitPolicy(), maxRetries: 1 },
@@ -3261,7 +3261,7 @@ describe('supervisor — workflow-owned review attempts', () => {
 describe('supervisor — provider policy terminality', () => {
   it('policy red baseline: statusless refusal has false durable guidance flags without a decision', async () => {
     const decide = vi.fn(async (request: Parameters<DecisionService['decide']>[0]) => {
-      const fallback = deterministicOutcome(request, DEFAULT_DECISIONS_CONFIG.thresholds, 'disabled');
+      const fallback = deterministicOutcome(request, DECISION_THRESHOLDS, 'disabled');
       return {
         ...fallback,
         answers: { ...fallback.answers, restart_advised: { type: 'noul' as const, noul: 0.99 } },
@@ -3315,7 +3315,7 @@ describe('supervisor — provider policy terminality', () => {
     for (const present of [false, true]) {
       for (const fatal of [false, true]) {
         const decide = vi.fn(async (request: Parameters<DecisionService['decide']>[0]) =>
-          deterministicOutcome(request, DEFAULT_DECISIONS_CONFIG.thresholds, 'disabled'));
+          deterministicOutcome(request, DECISION_THRESHOLDS, 'disabled'));
         const ownsProviderWall = vi.fn(async () => true);
         const onProviderWall = vi.fn();
         const sleeper = new ManualSleeper();
@@ -3361,7 +3361,7 @@ describe('supervisor — provider policy terminality', () => {
   it('a refusal cancels a pending paced retry and late same-attempt errors cannot restore its custody', async () => {
     for (const present of [false, true]) {
       const decide = vi.fn(async (request: Parameters<DecisionService['decide']>[0]) =>
-        deterministicOutcome(request, DEFAULT_DECISIONS_CONFIG.thresholds, 'disabled'));
+        deterministicOutcome(request, DECISION_THRESHOLDS, 'disabled'));
       const ownsProviderWall = vi.fn(async () => true);
       const onProviderWall = vi.fn();
       const sleeper = new ManualSleeper();
@@ -3494,7 +3494,7 @@ describe('supervisor — provider policy terminality', () => {
       const config = { ...loadConfig({ GRU_COMMAND_HOME: h.dir }, h.dir), concurrency: { maxWorkers: 2 } };
       runtime = new TestRegistry({ config, store: {} as SessionStore });
       const decide = vi.fn(async (request: Parameters<DecisionService['decide']>[0]) =>
-        deterministicOutcome(request, DEFAULT_DECISIONS_CONFIG.thresholds, 'disabled'));
+        deterministicOutcome(request, DECISION_THRESHOLDS, 'disabled'));
       supervisor = new Supervisor({ registry: runtime, ledger: h.api, notifications: h.center,
         decisions: { decide } as unknown as DecisionService,
         config: { enabled: true, turnSilenceMs: 50, restartWindowMs: 600_000, maxRestarts: 3, restartBackoffMs: 1 } });
@@ -3939,7 +3939,7 @@ describe('supervisor — decision-backed failure guidance', () => {
     // classification even when the fake clock has not advanced a millisecond.
     handle.emit({ type: 'state', state: 'idle' });
     const request = decide.mock.calls[0]![0];
-    release(deterministicOutcome(request, DEFAULT_DECISIONS_CONFIG.thresholds, 'disabled'));
+    release(deterministicOutcome(request, DECISION_THRESHOLDS, 'disabled'));
     await sleep(60);
     expect(handle.disposed).toBe(false);
     expect(h.registry.spawnCalls).toHaveLength(spawns);
@@ -3961,7 +3961,7 @@ describe('supervisor — decision-backed failure guidance', () => {
     handle.emit({ type: 'error', error: 'second queued failure', fatal: true });
     handle.emit({ type: 'state', state: 'idle' });
     const request = decide.mock.calls[0]![0];
-    release(deterministicOutcome(request, DEFAULT_DECISIONS_CONFIG.thresholds, 'disabled'));
+    release(deterministicOutcome(request, DECISION_THRESHOLDS, 'disabled'));
     await sleep(60);
     expect(decide).toHaveBeenCalledOnce();
     expect(handle.disposed).toBe(false);
@@ -3972,7 +3972,7 @@ describe('supervisor — decision-backed failure guidance', () => {
 
   it('consumes Jev guidance when it changes an unknown fatal failure from restart to stop', async () => {
     const decide = vi.fn(async (request: Parameters<DecisionService['decide']>[0]) => {
-      const fallback = deterministicOutcome(request, DEFAULT_DECISIONS_CONFIG.thresholds, 'disabled');
+      const fallback = deterministicOutcome(request, DECISION_THRESHOLDS, 'disabled');
       return {
         ...fallback,
         answers: {
@@ -4012,7 +4012,7 @@ describe('supervisor — decision-backed failure guidance', () => {
     const answers: (() => void)[] = [];
     const decide = vi.fn((request: Parameters<DecisionService['decide']>[0]) =>
       new Promise<ReturnType<typeof deterministicOutcome>>((resolve) => {
-        answers.push(() => resolve(deterministicOutcome(request, DEFAULT_DECISIONS_CONFIG.thresholds, 'disabled')));
+        answers.push(() => resolve(deterministicOutcome(request, DECISION_THRESHOLDS, 'disabled')));
       }));
     const h = boot({ decide } as unknown as DecisionService);
     const handle = new FakeHandle('minion', 'minion-directive-wall', null);
@@ -4043,7 +4043,7 @@ describe('supervisor — decision-backed failure guidance', () => {
     const answers: (() => void)[] = [];
     const decide = vi.fn((request: Parameters<DecisionService['decide']>[0]) =>
       new Promise<ReturnType<typeof deterministicOutcome>>((resolve) => {
-        answers.push(() => resolve(deterministicOutcome(request, DEFAULT_DECISIONS_CONFIG.thresholds, 'disabled')));
+        answers.push(() => resolve(deterministicOutcome(request, DECISION_THRESHOLDS, 'disabled')));
       }));
     const h = boot({ decide } as unknown as DecisionService);
     const handle = new FakeHandle('minion', 'minion-directive-generic-then-wall', null);
@@ -4066,7 +4066,7 @@ describe('supervisor — decision-backed failure guidance', () => {
 
   it('a failed guidance record alone does not hold up a known wall\'s stop, and is logged (#492)', async () => {
     const decide = vi.fn(async (request: Parameters<DecisionService['decide']>[0]) =>
-      deterministicOutcome(request, DEFAULT_DECISIONS_CONFIG.thresholds, 'disabled'));
+      deterministicOutcome(request, DECISION_THRESHOLDS, 'disabled'));
     const logs: { level: string; msg: string }[] = [];
     const h = boot({ decide } as unknown as DecisionService, { log: (level, msg) => { logs.push({ level, msg }); } });
     const append = h.api.appendCustomEvent.bind(h.api);
@@ -4087,7 +4087,7 @@ describe('supervisor — decision-backed failure guidance', () => {
 
   it('a known wall stops before any decision, and the adapter error -> state:error -> turn_end sequence cannot stale it (#492)', async () => {
     const decide = vi.fn(async (request: Parameters<DecisionService['decide']>[0]) =>
-      deterministicOutcome(request, DEFAULT_DECISIONS_CONFIG.thresholds, 'disabled'));
+      deterministicOutcome(request, DECISION_THRESHOLDS, 'disabled'));
     const h = boot({ decide } as unknown as DecisionService);
     const handle = new FakeHandle('perkins', 'perkins-error-state-pair', null);
     h.registry.adopt(handle);
@@ -4103,7 +4103,7 @@ describe('supervisor — decision-backed failure guidance', () => {
 
   it('requires the Gru disposition when restart guidance is in the confirmation band', async () => {
     const decide = vi.fn(async (request: Parameters<DecisionService['decide']>[0]) => {
-      const fallback = deterministicOutcome(request, DEFAULT_DECISIONS_CONFIG.thresholds, 'disabled');
+      const fallback = deterministicOutcome(request, DECISION_THRESHOLDS, 'disabled');
       return {
         ...fallback,
         answers: { ...fallback.answers, restart_advised: { type: 'noul' as const, noul: 0.6 } },
@@ -4151,7 +4151,7 @@ describe('supervisor — decision-backed failure guidance', () => {
 
   it('consumes an actual nonfatal adapter auth-wall event: no blind restart, stop + durable machine ask, Gru disposition re-arms', async () => {
     const decide = vi.fn(async (request: Parameters<DecisionService['decide']>[0]) => {
-      const fallback = deterministicOutcome(request, DEFAULT_DECISIONS_CONFIG.thresholds, 'disabled');
+      const fallback = deterministicOutcome(request, DECISION_THRESHOLDS, 'disabled');
       return {
         ...fallback,
         answers: {
@@ -4248,7 +4248,7 @@ describe('supervisor — decision-backed failure guidance', () => {
 
   it('a tagged refusal on a directive turn skips pacing and the decision service, and leaves a bounded, marked durable trace (#485)', async () => {
     const decide = vi.fn(async (request: Parameters<DecisionService['decide']>[0]) =>
-      deterministicOutcome(request, DEFAULT_DECISIONS_CONFIG.thresholds, 'disabled'));
+      deterministicOutcome(request, DECISION_THRESHOLDS, 'disabled'));
     const sleeper = new ManualSleeper();
     const h = boot({ decide } as unknown as DecisionService, { rateLimitBackoff: rateLimitPolicy(), sleep: sleeper.sleep, jitter: () => 0 });
     try {
@@ -4390,7 +4390,7 @@ describe('supervisor — decision-backed failure guidance', () => {
   });
   it('grants the decision-authorized act-band restart: unattended respawn without any human ack', async () => {
     const decide = vi.fn(async (request: Parameters<DecisionService['decide']>[0]) => {
-      const fallback = deterministicOutcome(request, DEFAULT_DECISIONS_CONFIG.thresholds, 'disabled');
+      const fallback = deterministicOutcome(request, DECISION_THRESHOLDS, 'disabled');
       return {
         ...fallback,
         answers: {
@@ -4437,7 +4437,7 @@ describe('supervisor — decision-backed failure guidance', () => {
 
   it('falls back to the deterministic ladder for fallback-band restart advice instead of a model-invented stop', async () => {
     const decide = vi.fn(async (request: Parameters<DecisionService['decide']>[0]) => {
-      const fallback = deterministicOutcome(request, DEFAULT_DECISIONS_CONFIG.thresholds, 'disabled');
+      const fallback = deterministicOutcome(request, DECISION_THRESHOLDS, 'disabled');
       return {
         ...fallback,
         answers: { ...fallback.answers, restart_advised: { type: 'noul' as const, noul: 0.3 } },
@@ -4469,7 +4469,7 @@ describe('supervisor — decision-backed failure guidance', () => {
 
   it('adversarial prompt text cannot wave a real quota wall through, even at maximum confidence', async () => {
     const decide = vi.fn(async (request: Parameters<DecisionService['decide']>[0]) => {
-      const fallback = deterministicOutcome(request, DEFAULT_DECISIONS_CONFIG.thresholds, 'disabled');
+      const fallback = deterministicOutcome(request, DECISION_THRESHOLDS, 'disabled');
       return {
         ...fallback,
         answers: {
@@ -4537,9 +4537,9 @@ describe('supervisor — decision-backed failure guidance', () => {
     handle.emit({ type: 'error', error: 'first transient failure', fatal: true });
     await vi.waitFor(() => expect(decide).toHaveBeenCalledTimes(1));
     handle.emit({ type: 'error', error: 'second queued failure', fatal: true });
-    releases[0]!(deterministicOutcome(decide.mock.calls[0]![0], DEFAULT_DECISIONS_CONFIG.thresholds, 'disabled'));
+    releases[0]!(deterministicOutcome(decide.mock.calls[0]![0], DECISION_THRESHOLDS, 'disabled'));
     await vi.waitFor(() => expect(decide).toHaveBeenCalledTimes(2));
-    releases[1]!(deterministicOutcome(decide.mock.calls[1]![0], DEFAULT_DECISIONS_CONFIG.thresholds, 'disabled'));
+    releases[1]!(deterministicOutcome(decide.mock.calls[1]![0], DECISION_THRESHOLDS, 'disabled'));
     await vi.waitFor(() => expect(h.registry.spawnCalls.length).toBe(spawns + 1));
     h.dispose();
   });
@@ -5050,7 +5050,7 @@ it('a usage window that rejects a recovered chat turn settles it without a contr
 
 it('with the decision service present the gru chat turn settles in place on a typed usage window without asking Jev', async () => {
   const decide = vi.fn(async (request: Parameters<DecisionService['decide']>[0]) =>
-    deterministicOutcome(request, DEFAULT_DECISIONS_CONFIG.thresholds, 'disabled'));
+    deterministicOutcome(request, DECISION_THRESHOLDS, 'disabled'));
   const h = boot({ decide } as unknown as DecisionService);
   try {
     const rig = await openChatWindowTurn(h, 'gru-provider-window-decisions');
@@ -8547,7 +8547,7 @@ describe('pacing settlement across rejection, recovery, and slot retirement', ()
 describe('supervision decision surface identity (issue #222)', () => {
   it('passes its stable surface name to the decision service', async () => {
     const decide = vi.fn((request: Parameters<DecisionService['decide']>[0], _opts?: { readonly surface?: string }) =>
-      Promise.resolve(deterministicOutcome(request, DEFAULT_DECISIONS_CONFIG.thresholds, 'disabled')));
+      Promise.resolve(deterministicOutcome(request, DECISION_THRESHOLDS, 'disabled')));
     const lane = boot({ decide } as unknown as DecisionService);
     try {
       const handle = new FakeHandle('gru', 'gru-surface-canary', null);
@@ -8555,8 +8555,7 @@ describe('supervision decision surface identity (issue #222)', () => {
       hang(handle); // open silent turn → silence fires the turn-hang decision
       lane.advance(60);
       await vi.waitFor(() => expect(decide).toHaveBeenCalledTimes(1));
-      // The supervisor's guidance decision is routable: it always names its
-      // surface, so [decisions.surfaces] can route it independently.
+      // The supervisor's guidance decision always names its surface.
       expect(decide.mock.calls[0]![1]).toEqual({ surface: 'supervision_guidance' });
     } finally {
       lane.supervisor.dispose();

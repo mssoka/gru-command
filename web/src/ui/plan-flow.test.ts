@@ -125,7 +125,7 @@ beforeEach(() => {
   vi.stubGlobal('matchMedia', (query: string) => ({ matches: query.includes('reduce'), media: query, addEventListener: () => undefined, removeEventListener: () => undefined }));
   actions = { keep: vi.fn(), star: vi.fn(), say: vi.fn(async () => undefined), addNote: vi.fn(), changeNote: vi.fn(), withdrawNote: vi.fn(), sendNotes: vi.fn(), reopenNote: vi.fn(), revisions: vi.fn(), revision: vi.fn(), openDeckAt: vi.fn() };
   outside = document.createElement('button');
-  outside.textContent = 'Answer the deck';
+  outside.textContent = 'Answer the questions';
   host = document.createElement('section');
   document.body.append(outside, host);
   part = flowPart(host);

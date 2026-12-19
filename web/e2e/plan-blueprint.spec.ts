@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { answerQuestions } from './for-you.js';
 
 /**
  * The Blueprint page (#693 phase 2, step 2) against the mock's plan routes
@@ -199,7 +200,7 @@ test('the build plan says what runs first and why the others wait, which questio
 
   // Her picks locked in: the last answer leaves no card waiting, so Margo
   // wakes on her own and redraws version 3 from them.
-  await page.locator('#plan-deck-open').click();
+  await answerQuestions(page);
   const layer = page.locator('#plan-deck-layer');
   await layer.getByRole('button', { name: 'Lock it in' }).click();
   await expect(layer.locator('.plan-deck__head .lbl').first()).toHaveText('Question 2 of 2');

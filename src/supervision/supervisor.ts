@@ -2634,8 +2634,8 @@ export class Supervisor {
 
   /** Classify one failure signature and route recovery guidance. The
    * deterministic ladder (counters, ceilings, backoff, breaker, re-arm) stays
-   * authoritative: Jev classifies the signature only and can never grant a
-   * restart past these guards — an `act`-band restart_advised with requireConfirm
+   * authoritative: the decision service classifies the signature only and can
+   * never grant a restart past these guards — an `act`-band restart_advised with requireConfirm
    * still stops for a human, and known auth/quota walls always stop without
    * burning rungs: a known wall stops before any decision is asked (#492). */
   private async evaluateRecovery(
@@ -2755,8 +2755,8 @@ export class Supervisor {
     });
     try {
       const outcome = await this.decisions.decide(request, { surface: DECISION_SURFACE_SUPERVISION });
-      // The entity may have been stopped/disposed/replaced while Jev was
-      // answering. A stale answer never starts a restart. A SILENCE
+      // The entity may have been stopped/disposed/replaced while the
+      // decision was answered. A stale answer never starts a restart. A SILENCE
       // decision is additionally voided once native compaction opened:
       // its silence evidence predates the compaction and must never kill
       // it (compaction_start also bumps the activity generation; the

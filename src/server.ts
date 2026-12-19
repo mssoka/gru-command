@@ -7,7 +7,7 @@ import type { LogLevel } from './logger.js';
 import { hashToken, tokenConfigured, tokenMatches } from './auth.js';
 import type { RuntimeStatus } from './runtime/registry.js';
 import type { SupervisionStatus } from './supervision/supervisor.js';
-import type { DecisionRuntimeStatus } from './decisions/runtime.js';
+import type { DecisionRuntimeStatus } from './decisions/status.js';
 import type { StaticRoot } from './static.js';
 import type { BuildInfo } from './build-info.js';
 import { SERVICE_NAME, VERSION } from './version.js';

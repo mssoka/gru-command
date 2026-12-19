@@ -11,7 +11,7 @@ import { LedgerDb } from '../../../src/ledger/db.js';
 import { NotificationCenter } from '../../../src/notifications/center.js';
 import { TranscriptService } from '../../../src/transcripts/service.js';
 import { loadConfig } from '../../../src/config.js';
-import { DecisionRuntime } from '../../../src/decisions/runtime.js';
+import { jevOffStatus } from '../../../src/decisions/status.js';
 
 /** Boot the production board HTTP routes against an isolated durable ledger. */
 export async function startBoardServerHarness(token = 'board-client-integration-token') {
@@ -23,12 +23,7 @@ export async function startBoardServerHarness(token = 'board-client-integration-
   const api = new LedgerApi(db.handle, { bus });
   const engine = new BoardEngine({ ledger: api, bus });
   const notifications = new NotificationCenter({ ledger: api, bus });
-  const decisions = new DecisionRuntime(cfg.decisions, {
-    instanceDir: cfg.instanceDir,
-    env: { GRU_COMMAND_HOME: cfg.instanceDir },
-    home: '/home/tester',
-    watchConfig: false,
-  });
+  const jevStatus = jevOffStatus({ model: '~typesafe/jev-latest', endpoint: 'https://openrouter.ai/api/alpha/decisions' }, new Date().toISOString(), 'board-harness');
   const board = createBoardServer({
     config: cfg,
     engine,
@@ -36,8 +31,8 @@ export async function startBoardServerHarness(token = 'board-client-integration-
     transcripts: new TranscriptService(join(dir, 'sessions'), { ledger: api }),
     bus,
     notifications,
-    decisionsStatus: () => decisions.status(),
-    onDecisionsRecheck: () => decisions.recheck(),
+    decisionsStatus: () => jevStatus,
+    onDecisionsRecheck: () => Promise.resolve(jevStatus),
     pushDebounceMs: 0,
   });
   const http = createServer((req, res) => {
@@ -61,7 +56,6 @@ export async function startBoardServerHarness(token = 'board-client-integration-
       async close() {
         if (closed) return;
         closed = true;
-        decisions.dispose();
         await board.dispose();
         await new Promise((resolveClose) => {
           http.closeAllConnections();
@@ -72,7 +66,6 @@ export async function startBoardServerHarness(token = 'board-client-integration-
       },
     };
   } catch (error) {
-    decisions.dispose();
     await board.dispose();
     db.close();
     rmSync(dir, { recursive: true, force: true });

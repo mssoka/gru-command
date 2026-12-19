@@ -15,6 +15,9 @@ import { PAIRING_TOKEN_KEY } from './lib/pairing-token.js';
 import { IntakeView } from './ui/intake.js';
 import { WS_PATH, type LoggedFrame } from './lib/protocol.js';
 import { BoardClient } from './lib/board-client.js';
+import { ownerRows } from './lib/owner-band.js';
+import { roomCounts } from './lib/plan-for-you.js';
+import { paintRoomTabCounts } from './ui/room-tab-counts.js';
 import { applyTheme, getTheme, setTheme } from './theme.js';
 import { clearBanner, showBanner } from './ui/banner.js';
 import { ChatView, renderConnectionDot } from './ui/chat.js';
@@ -371,6 +374,10 @@ function startBoard(token: string): void {
         if (boardClient !== current) return;
         clearBanner('board-unavailable');
         boardView?.render(snapshot, source);
+        // The PLAN and BUILD tabs' counts, from FOR YOU's rows (the Plan
+        // page counts the same rows the same way).
+        const tabs = document.querySelector<HTMLElement>('#command-bar > nav.room-tabs');
+        if (tabs !== null) paintRoomTabCounts(tabs, roomCounts(ownerRows(snapshot)));
         chatView?.setManagedRepositoryNames(snapshot.repoOverview?.rows.map(({ key }) => key) ?? []);
         commandBar.setSnapshot(snapshot);
         decisionStatusCard.render(snapshot.decisions);

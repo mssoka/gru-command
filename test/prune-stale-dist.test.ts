@@ -172,14 +172,18 @@ describe('prune-stale-dist', () => {
     // pick (dist/lessons/daily.js, #752). Then the Break Room's daily card,
     // its writer and its cache (dist/lessons/daily-card*.js). Silas's
     // never-wired action tool is gone (dist/dispatch/silas-model-action.js).
+    // Jev, the outside decision provider, is gone (dist/decisions/{backtest,
+    // cli,credentials,enforce,provider,runtime,shadow}.js and
+    // dist/decisions/cases/*.js); its fixed off status is dist/decisions/status.js.
+    // Its config section went with it (dist/decisions/{config-template,profile}.js).
     expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.has('dist/dispatch/gitlab-delivered-pr.js')).toBe(true);
     // The primary-lane preservation predicate is live review-runtime code.
     expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.has('dist/worktrees/release-protection.js')).toBe(true);
     expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.has('dist/ledger/plans.js')).toBe(true);
     expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.has('dist/plans/server.js')).toBe(true);
-    expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.size).toBe(5382);
+    expect(PUBLIC_REVIEW_EXECUTABLE_PATHS.size).toBe(5367);
     expect(createHash('sha256').update(`${[...PUBLIC_REVIEW_EXECUTABLE_PATHS].sort().join('\n')}\n`).digest('hex'))
-      .toBe('6761a74c15e7a540185a8d098021eeb4e93de793e17dc3db07a9741fa255489f');
+      .toBe('9ec1585c297f8f188067aa6ab13fb61486eb87ca693545a97621e5186b992eed');
     const root = fixtureRoot();
     touch(root, 'src/worktrees/handoff.ts'); touch(root, 'dist/worktrees/handoff.js');
     touch(root, 'src/worktrees/release-protection.ts'); touch(root, 'dist/worktrees/release-protection.js');

@@ -4,9 +4,11 @@ import { planIdFromPath } from '../ui/plan-room.js';
 import type { BuildSummary } from '../../../src/plans/build-status-types.js';
 import {
   boardAsked,
+  buildAsked,
   cardAsked,
   deckAsked,
   planBoardHref,
+  planBuildHref,
   planConflictHref,
   planDisplayName,
   planNameInText,
@@ -189,6 +191,8 @@ describe('plan stage', () => {
     expect(boardAsked('?card=board-layout&board=1')).toBe(true);
     expect(boardAsked('?card=board-layout&board=0')).toBe(false);
     expect(boardAsked('')).toBe(false);
+    expect(planBuildHref('plan-1')).toBe('/plan/plan-1?build=1');
+    expect([buildAsked('?build=1'), buildAsked('?build=0'), buildAsked('')]).toEqual([true, false, false]);
   });
 
   it('counts questions in plain words', () => {

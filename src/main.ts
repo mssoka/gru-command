@@ -1,7 +1,8 @@
+import { randomUUID } from 'node:crypto';
 import { homedir } from 'node:os';
 import { basename, join } from 'node:path';
 import { chmodSync, lstatSync, mkdirSync, readFileSync, statSync } from 'node:fs';
-import { configPathFor, loadConfig, ConfigError, resolveSpawnPolicy } from './config.js';
+import { configPathFor, loadConfig, ConfigError, resolveSpawnPolicy, retiredSectionsNotice } from './config.js';
 import { announceConfigDefaults, logConfigDefaultsOutcome, runConfigDefaultsStep } from './config-defaults.js';
 import { bootServiceEnvironment, type ServiceEnvironment } from './service-environment.js';
 import { loadOrCreateIdentity } from './identity.js';
@@ -152,8 +153,8 @@ import { OnboardingService, startOnboarding, type OnboardingDispatchInput, type 
 import { onboardingProbesDir } from './onboarding/proof.js';
 import { createOnboardingServer } from './onboarding/server.js';
 import { heistWorkWaiting as raidHeistWorkWaiting, VectorRaidRunner } from './vector/runner.js';
-import { DecisionRuntime } from './decisions/runtime.js';
-import { DECISION_SURFACE_EVENT_TRIAGE } from './decisions/questions.js';
+import { closeJevIncidents, jevOffStatus } from './decisions/status.js';
+import { DECISION_THRESHOLDS, DeterministicDecisionService } from './decisions/service.js';
 import type { Role, RuntimeId } from './config.js';
 import type { GruCommandConfig } from './config.js';
 import { defaultListenerProbe, foreignListener, type ListenerOwner } from './listener-probe.js';
@@ -354,7 +355,7 @@ async function main(): Promise<number> {
     }
     throw error;
   }
-  const { config, decisionEnvironment } = boot;
+  const { config } = boot;
 
   // The managed repositories while GC runs (#693): config.toml's list, and
   // one GC creates for a plan the owner approved, managed at once.
@@ -409,6 +410,8 @@ async function main(): Promise<number> {
     ...(config.env.names.length > 0 ? { config_env: { supplied: boot.supplied, inherited: boot.inherited } } : {}),
   });
   logConfigDefaultsOutcome(configDefaults, (level, msg, fields) => logger.log(level, msg, fields));
+  const retiredNotice = retiredSectionsNotice(config.retiredSections);
+  if (retiredNotice !== null) logger.log('warn', retiredNotice, { sections: config.retiredSections });
   // Self-roll adoption (issue #34): the previous process wrote the swap
   // marker and exited for relaunch; this boot consumes it — logs
   // "rolled to <sha>", marks the record done, clears the marker. Sessions
@@ -673,7 +676,11 @@ async function main(): Promise<number> {
   // E7: late-bound supervision feed — the engine is constructed before
   // the supervisor exists; the closure resolves per snapshot.
   let supervisor: Supervisor | null = null;
-  let decisions: DecisionRuntime | null = null;
+  // Jev is removed (owner ruling 2026-12-19): the board and /health report
+  // it off until its chip leaves the board.
+  // Stand-in for the removed [decisions.jev] values until the board's Jev
+  // status goes (part 3): the model and endpoint Jev-off installs showed.
+  const jevStatus = jevOffStatus({ model: '~typesafe/jev-latest', endpoint: 'https://openrouter.ai/api/alpha/decisions' }, new Date().toISOString(), randomUUID());
   // Deploy drift (board UX v4): the running build's revision vs
   // origin/main. The tracker checks in the background (boot is never
   // blocked by git/network) and the snapshot carries the cached view.
@@ -830,18 +837,7 @@ async function main(): Promise<number> {
       ownedAgentIds: new Set(registry.listHandles().map((handle) => handle.id)),
     }),
     pacing: () => (config.pacing.enabled ? pacing.gate.view() : null),
-    decisionsStatus: () => decisions?.status() ?? {
-      enabled: false,
-      status: 'disabled',
-      reason: 'disabled',
-      model: config.decisions.jev.model,
-      endpoint: config.decisions.jev.endpoint,
-      credentialPresent: false,
-      credentialSource: 'none',
-      checkedAt: null,
-      incarnation: 'service-not-started',
-      generation: 0,
-    },
+    decisionsStatus: () => jevStatus,
     buildDrift: () => deployDrift.view(),
     // Each row says whether GC merges code there by itself (#712).
     repoOverview: () => {
@@ -1063,40 +1059,6 @@ async function main(): Promise<number> {
       });
     }
   });
-  const decisionRuntime = new DecisionRuntime(config.decisions, {
-    instanceDir: config.instanceDir,
-    env: decisionEnvironment,
-    // The enforce gate (#223) reads recorded backtest evidence from the
-    // instance data directory.
-    dataDir: config.dataDir,
-    // Durable shadow ledger (#223): one decisions.shadow event per shadow
-    // ask; recorder failures are isolated inside the runtime.
-    onShadowRecord: (record) => {
-      ledger.appendCustomEvent({ kind: 'decisions.shadow', payload: record });
-    },
-    notifications,
-    onStatusChange: (status) => {
-      ledger.appendCustomEvent({
-        kind: 'decisions.status',
-        payload: {
-          enabled: status.enabled,
-          status: status.status,
-          reason: status.reason,
-          model: status.model,
-          credential_source: status.credentialSource,
-          incarnation: status.incarnation,
-          generation: status.generation,
-        },
-      });
-    },
-    log: (level, msg, fields) => logger.log(level, msg, fields),
-  });
-  decisions = decisionRuntime;
-  state.decisions = decisionRuntime;
-  notifications.setDecisionService(
-    decisionRuntime,
-    () => decisionRuntime.readyFor(DECISION_SURFACE_EVENT_TRIAGE),
-  );
   // Provider-recovery sensor (owner-approved 2026-09-28): constructed
   // BEFORE the supervisor so its recorder can observe wall stops, with
   // late-bound wake (SilasDriver lands below) and guarded re-arm ports.
@@ -1208,7 +1170,10 @@ async function main(): Promise<number> {
     registry,
     ledger,
     notifications,
-    decisions: decisionRuntime,
+    // Code decides recovery: a known wall stops, any other failure restarts
+    // on the ladder. The deterministic service answers at the fixed
+    // thresholds every Jev-off install ran with.
+    decisions: new DeterministicDecisionService(DECISION_THRESHOLDS),
     // #680 M2: a provider policy stop an earlier process left unproven is
     // discharged once OS evidence proves its producer gone (#464 ruling).
     policyProducerExitPass: () => registry.policyProducerExitPass(),
@@ -1363,13 +1328,6 @@ async function main(): Promise<number> {
     wakeDeferCovered: config.chat.wakeDeferCovered,
     morningDigestGapMs: config.chat.morningDigestGapMs,
     onFollowUpPosted: (notification) => surfaceInChat(notification),
-    // Issue #224 shadow wiring: escalation-triage asks at the delivery
-    // receipt. Asks fire ONLY when the escalation_triage surface is
-    // explicitly configured `mode = "shadow"` and its routed profile is
-    // ready; the runtime records without changing wake behavior.
-    decisions: decisionRuntime,
-    readyForSurface: (surface) => decisionRuntime.readyFor(surface),
-    modeForSurface: (surface) => decisionRuntime.surfaceMode(surface),
     log: (level, msg, fields) => logger.log(level, msg, fields),
   });
   const chat = createChatServer({
@@ -1440,11 +1398,13 @@ async function main(): Promise<number> {
     logger.error('game-dev runtime check failed — booting anyway', { error: String(error) });
   }
   state.supervisor = supervisorLive;
-  // Enabled installs perform exactly one bounded synthetic check before
-  // the server listens; disabled installs do not resolve a credential or
-  // start a request. Chat notification persistence is bound first so a
-  // boot-time degradation is visible to clients that connect later.
-  await decisionRuntime.start();
+  // A Jev-off start always closed what an enabled Jev left open; Jev is
+  // removed, so every start does.
+  try {
+    closeJevIncidents(notifications);
+  } catch (error) {
+    logger.error('Jev incident close failed; the rows stay open', { error: String(error) });
+  }
 
   // Canceled-request closeout (#523): built once the worktree manager and the
   // directive progress service exist, after the board — the same late-binding
@@ -1469,8 +1429,8 @@ async function main(): Promise<number> {
     },
     onNotificationAck: (id) => supervisorLive.onNotificationAcked(id),
     onNotificationDisposition: bindSupervisorNotificationDisposition(supervisorLive),
-    decisionsStatus: () => decisionRuntime.status(),
-    onDecisionsRecheck: () => decisionRuntime.recheck(),
+    decisionsStatus: () => jevStatus,
+    onDecisionsRecheck: () => Promise.resolve(jevStatus),
     siblingUpgradePaths: ['/ws'],
     log: (level, msg, fields) => logger.log(level, msg, fields),
   });
@@ -2628,7 +2588,7 @@ async function main(): Promise<number> {
     {
       staticRoot: createStaticRoot(defaultStaticRoot(import.meta.url)),
       supervisionStatus: () => supervisorLive.status(),
-      decisionsStatus: () => decisionRuntime.status(),
+      decisionsStatus: () => jevStatus,
       providerRecoveryView: () => providerRecoverySensor.waitingView(),
       buildInfo: () => buildInfo,
       // #678: a job token is refused by name on every route but its own
@@ -2870,13 +2830,6 @@ async function main(): Promise<number> {
       // getter keeps the lookup late-bound like the engine's closure — a
       // construction-order change can never freeze a null handle (A4).
       supervisionFor: supervisionLookup(() => supervisor),
-      // Issue #224 shadow wiring: same-blocker identity asks from the
-      // recurrence block. Asks fire ONLY when the same_blocker surface is
-      // explicitly configured `mode = "shadow"` and its routed profile is
-      // ready; the runtime records without changing the ladder.
-      decisions: decisionRuntime,
-      readyForSurface: (surface) => decisionRuntime.readyFor(surface),
-      modeForSurface: (surface) => decisionRuntime.surfaceMode(surface),
       // Chief phase-3 seam: every deterministic Silas pass runs the
       // production hook — the in-memory review-handoff reconsideration
       // plus the bounded durable reconciliation (issue #163) — BEFORE any

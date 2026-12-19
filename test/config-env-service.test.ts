@@ -7,16 +7,14 @@ import { pickFreePort, startRealService } from './helpers/real-service.mjs';
 
 /**
  * `[env]` (#494) through the compiled service, never the CLI: the boot
- * applies the table before its decision provider and its clients start,
- * children inherit it under the documented precedence, provider keys stay
- * private, and no value reaches a log, the ledger or an API answer. A
- * refused table stops a direct `node dist/main.js` before anything starts.
- * Synthetic values only; the decision provider is the offline fetch double.
+ * applies the table before its clients start, children inherit it under the
+ * documented precedence, provider keys never reach a child, and no value
+ * reaches a log, the ledger or an API answer. A refused table stops a direct
+ * `node dist/main.js` before anything starts. Synthetic values only.
  */
 
 const repoRoot = join(import.meta.dirname, '..');
 const mainJs = join(repoRoot, 'dist', 'main.js');
-const fetchDouble = join(import.meta.dirname, 'helpers', 'jev-fetch-double.mjs');
 const CANARY = 'SYNTHETIC-ENV-CANARY-494';
 const KEY_CANARY = 'SYNTHETIC-PROVIDER-KEY-CANARY-494';
 const LOSING = 'SYNTHETIC-OVERRIDDEN-CANARY-494';
@@ -64,25 +62,22 @@ function instanceFiles(dir: string): string[] {
 }
 
 describe('[env] in the compiled service boot (#494)', () => {
-  it('supplies [env] before the decision provider and clients start, keeps provider keys private, and shows no value anywhere', async () => {
+  it('supplies [env] before clients start, keeps provider keys from children, and shows no value anywhere', async () => {
     const root = tempRoot();
     const home = join(root, 'home');
     const workspace = join(root, 'workspace');
     mkdirSync(workspace, { recursive: true });
     const record = join(root, 'git-env.tsv');
-    const fetchLog = join(root, 'jev-fetch.jsonl');
     recordingGit(join(home, 'bin'), record);
     const service = await startRealService({
       port: await pickFreePort(),
       token: 'env-service-token',
       home,
       workspace,
-      decisionsEnabled: true,
-      nodeImport: fetchDouble,
       requireWebDist: false,
       captureOutput: true,
       // TYPESAFE_API_KEY: a provider key the service unit sets, isolated as before #494.
-      extraEnv: { JEV_FETCH_LOG: fetchLog, SYNTH_ENV_INHERITED: 'from-service-unit', SYNTH_ENV_EMPTY: '', TYPESAFE_API_KEY: INHERITED_KEY },
+      extraEnv: { SYNTH_ENV_INHERITED: 'from-service-unit', SYNTH_ENV_EMPTY: '', TYPESAFE_API_KEY: INHERITED_KEY },
       extraConfig: [
         '[env]',
         `SYNTH_ENV_SUPPLIED = "${CANARY}"`,
@@ -99,11 +94,6 @@ describe('[env] in the compiled service boot (#494)', () => {
         answers.push(text);
         return JSON.parse(text) as unknown;
       };
-      // The decision provider's startup probe resolved the [env] key from
-      // the private environment, while the service's own stayed key-free.
-      expect(await get('/api/decisions/status')).toMatchObject({ status: 'ready', credentialPresent: true, credentialSource: 'environment' });
-      const probes = readFileSync(fetchLog, 'utf8').trim().split('\n').map((line) => JSON.parse(line) as Record<string, unknown>);
-      expect(probes[0]).toMatchObject({ authorizationPresent: true, ambientKeyPresent: false });
       // A client the service started inherited the supplied name; the
       // service unit's own values won, the empty one too; no provider key.
       await vi.waitFor(() => expect(existsSync(record)).toBe(true), { timeout: 30_000 });
@@ -141,15 +131,15 @@ describe('[env] in the compiled service boot (#494)', () => {
     }
   }, 90_000);
 
-  it('a direct boot refuses an invalid [env] before any provider, client or instance state starts, naming the field and never the value', async () => {
+  it('a direct boot refuses an invalid [env] before any client or instance state starts, naming the field and never the value', async () => {
     const root = tempRoot();
     const elsewhere = join(root, 'elsewhere');
     mkdirSync(elsewhere);
     const workspace = join(root, 'workspace');
     mkdirSync(workspace);
-    // Jev on, with a key the service unit set: a table that slipped through
-    // would start the provider probe and the fetch double would record it.
-    const header = `workspace_root = "${workspace}"\n[server]\nhost = "127.0.0.1"\nport = 0\n[decisions.jev]\nenabled = true\n`;
+    // A key the service unit set: a table that slipped through would start
+    // a client the recording git sees.
+    const header = `workspace_root = "${workspace}"\n[server]\nhost = "127.0.0.1"\nport = 0\n`;
     const cases = [
       { label: 'non-string', toml: `[env]\nTOKEN = 7\nOTHER = "${CANARY}"\n`, field: 'env.TOKEN must be a string' },
       { label: 'bad-name', toml: `[env]\n"BAD NAME" = "${CANARY}"\n`, field: 'env name \\"BAD NAME\\" is not a valid environment variable name' },
@@ -165,14 +155,11 @@ describe('[env] in the compiled service boot (#494)', () => {
       writeFileSync(join(home, 'config.toml'), `${header}${toml}`, 'utf-8');
       chmodSync(join(home, 'config.toml'), mode ?? 0o600);
       const record = join(root, `${label}-git-env.tsv`);
-      const fetchLog = join(root, `${label}-jev-fetch.jsonl`);
       recordingGit(join(root, `${label}-bin`), record);
       const env: NodeJS.ProcessEnv = {
         ...process.env,
         GRU_COMMAND_HOME: home,
         GRU_SERVICE_PORT: '0',
-        JEV_FETCH_LOG: fetchLog,
-        NODE_OPTIONS: `--import=${fetchDouble}`,
         OPENROUTER_API_KEY: KEY_CANARY,
         PATH: `${join(root, `${label}-bin`)}:${process.env['PATH'] ?? ''}`,
       };
@@ -189,8 +176,7 @@ describe('[env] in the compiled service boot (#494)', () => {
       expect(output, label).toContain('configuration invalid — refusing to start');
       expect(output, label).toContain(field);
       for (const secret of SECRETS) expect(output, label).not.toContain(secret);
-      // Refused before the provider probe, any child client, or instance state.
-      expect(existsSync(fetchLog), label).toBe(false);
+      // Refused before any child client or instance state.
       expect(existsSync(record), label).toBe(false);
       expect(readdirSync(home), label).toEqual(['config.toml']);
     }));

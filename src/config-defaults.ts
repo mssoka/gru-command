@@ -40,8 +40,9 @@ import type { NotificationCenter } from './notifications/center.js';
  * has not been checked against is applied once, and only where the settings
  * it names still hold their old defaults. An entry can also add settings the
  * file does not have (#724), as comments in the generator's own words, so
- * the file reads as before. The previous file is kept beside the new one.
- * See docs/CONFIG.md.
+ * the file reads as before, or take out a section GC no longer has (Jev's,
+ * owner ruling 2026-12-19), every other line kept as it is. The previous
+ * file is kept beside the new one. See docs/CONFIG.md.
  */
 
 /** A value as the TOML parser yields it (tables included). */
@@ -76,6 +77,9 @@ export interface DefaultUpgrade {
   /** Settings the generated file writes, added where the file has none,
    * whatever `when` says: always as comments, so nothing changes. */
   readonly add?: readonly SettingToAdd[];
+  /** Sections GC no longer has, taken out of the file whatever `when` says:
+   * the loader ignores them, so taking them out changes nothing either. */
+  readonly remove?: readonly SettingToRemove[];
 }
 
 /** One setting an entry adds, by its dotted path in the generated file: a
@@ -84,6 +88,18 @@ export interface SettingToAdd {
   readonly key: string;
   /** Plain words for the owner; settings that belong together share one. */
   readonly name: string;
+}
+
+/** One section an entry takes out of the file, by its dotted table path,
+ * sub-tables included. The generated file no longer writes it, and no entry
+ * adds it again. */
+export interface SettingToRemove {
+  readonly key: string;
+  /** Plain words for the owner; sections that belong together share one. */
+  readonly name: string;
+  /** One more plain sentence for the owner, when the section leaves
+   * something of theirs behind. */
+  readonly note?: string;
 }
 
 /** The shipped registry. A release that changes a default adds an entry here
@@ -193,6 +209,20 @@ export const DEFAULT_UPGRADES: readonly DefaultUpgrade[] = [
     set: [],
     add: [{ key: 'dispatch.child_workers', name: 'child workers for Pi minions' }],
   },
+  {
+    // Jev, the outside decision provider, is removed (owner ruling
+    // 2026-12-19): its section leaves existing files too, ignored by the
+    // loader until it goes. Its keys are files the owner asked GC to save.
+    version: 6,
+    description: "Jev's settings are removed from your config file",
+    when: [],
+    set: [],
+    remove: [{
+      key: 'decisions',
+      name: 'Jev decisions',
+      note: 'Keys you saved for Jev stay in the credentials folder of the Gru Command folder; delete them if you no longer use them.',
+    }],
+  },
 ];
 
 export const STAMP_KEY = 'defaults_version';
@@ -243,6 +273,11 @@ export interface AddedSetting extends SettingToAdd {
   readonly version: number;
 }
 
+/** One section taken out of the file, or left in it. */
+export interface RemovedSetting extends SettingToRemove {
+  readonly version: number;
+}
+
 export interface DefaultsReport {
   readonly fromVersion: number;
   readonly version: number;
@@ -250,6 +285,11 @@ export interface DefaultsReport {
   readonly skipped: readonly SkippedDefault[];
   /** In the order the generated file writes them. */
   readonly added: readonly AddedSetting[];
+  /** Sections taken out of the file. */
+  readonly removed: readonly RemovedSetting[];
+  /** Sections the file writes in a form GC cannot take out safely: left as
+   * they are, still ignored. */
+  readonly unremoved: readonly RemovedSetting[];
   /** File name of the copy of the previous config, beside config.toml. */
   readonly backup: string;
 }
@@ -315,10 +355,29 @@ export function assertDefaultUpgrades(upgrades: readonly DefaultUpgrade[]): void
     }
     previous = upgrade.version;
     const adds = upgrade.add ?? [];
-    if (upgrade.description.trim() === '' || (upgrade.set.length === 0 && adds.length === 0)) {
+    const removes = upgrade.remove ?? [];
+    if (upgrade.description.trim() === '' || (upgrade.set.length === 0 && adds.length === 0 && removes.length === 0)) {
       throw new ConfigDefaultsError(
         'registry',
-        `default upgrade ${String(upgrade.version)} needs a description and at least one value to set or setting to add`,
+        `default upgrade ${String(upgrade.version)} needs a description and at least one value to set, setting to add or section to remove`,
+      );
+    }
+    const badRemove = removes.find(({ key, name, note }, at) =>
+      key === STAMP_KEY || isSecretKey(key) || key.split('.').some((segment) => segment === '') || name.trim() === '' ||
+      note?.trim() === '' || removes.findIndex((other) => other.key === key) !== at);
+    if (badRemove !== undefined) {
+      throw new ConfigDefaultsError(
+        'registry',
+        `default upgrade ${String(upgrade.version)} removes ${badRemove.key}: each section it removes needs a table path ` +
+          'and plain words, once, and never the stamp or a secret-looking table',
+      );
+    }
+    const readded = adds.find(({ key }) => upgrades.some((other) =>
+      other.version < upgrade.version && (other.remove ?? []).some((removed) => key === removed.key || key.startsWith(`${removed.key}.`))));
+    if (readded !== undefined) {
+      throw new ConfigDefaultsError(
+        'registry',
+        `default upgrade ${String(upgrade.version)} adds ${readded.key}, which an earlier upgrade removed`,
       );
     }
     const badAdd = adds.find(({ key, name }, at) =>
@@ -791,6 +850,76 @@ export function addSettings(
   return { text: out.join(''), added };
 }
 
+/** Take a parsed key out, if it is there. */
+function unset(table: TomlTable, key: string): void {
+  const segments = key.split('.');
+  const leaf = segments.pop() as string;
+  let node: unknown = table;
+  for (const segment of segments) {
+    if (!isTable(node) || !Object.hasOwn(node, segment)) return;
+    node = node[segment];
+  }
+  if (isTable(node)) delete node[leaf];
+}
+
+/**
+ * Take each section out of the text: every header of its table or a table
+ * under it, active or commented out, with the comments right above that
+ * header and every line down to the next header of another table; at the
+ * end of the file, the blank lines before it too. Every other line stays as
+ * it is. A section the file also writes outside its own headers (a dotted
+ * key, an inline table) or in lines the scan cannot tell apart is left
+ * whole: the text must parse as before less that section, or it is not
+ * taken out. A section the file does not name is neither.
+ */
+export function removeSettings(
+  text: string,
+  wanted: readonly RemovedSetting[],
+): { readonly text: string; readonly removed: readonly RemovedSetting[]; readonly unremoved: readonly RemovedSetting[] } {
+  let current = text;
+  const removed: RemovedSetting[] = [];
+  const unremoved: RemovedSetting[] = [];
+  for (const setting of wanted) {
+    const path = setting.key.split('.');
+    const before = parse(current) as TomlTable;
+    const { raw, lines } = scanLines(current, false);
+    const drop = new Set<number>();
+    const headers = lines.flatMap((line, at) => (line.kind === 'header' ? [at] : []));
+    for (const [index, header] of headers.entries()) {
+      if (!isUnder(lines[header]?.path ?? [], path)) continue;
+      const next = headers[index + 1];
+      const end = next === undefined ? lines.length : attachedFrom(lines, next);
+      for (let at = attachedFrom(lines, header); at < end; at += 1) drop.add(at);
+    }
+    if (drop.size === 0) {
+      if (lookup(before, setting.key) !== ABSENT) unremoved.push(setting);
+      continue;
+    }
+    // A run that ends the file takes the blank lines before it along.
+    let first = lines.length;
+    while (first > 0 && drop.has(first - 1)) first -= 1;
+    if (first < lines.length) {
+      for (let at = first - 1; at >= 0 && lines[at]?.kind === 'blank'; at -= 1) drop.add(at);
+    }
+    const next = raw.filter((_, at) => !drop.has(at)).join('');
+    const expected = parse(current) as TomlTable;
+    unset(expected, setting.key);
+    let after: TomlTable | null = null;
+    try {
+      after = parse(next) as TomlTable;
+    } catch {
+      after = null;
+    }
+    if (after === null || !isDeepStrictEqual(after, expected)) {
+      unremoved.push(setting);
+      continue;
+    }
+    current = next;
+    removed.push(setting);
+  }
+  return { text: current, removed, unremoved };
+}
+
 /** The generated file the added lines are taken from: this file's own
  * runtime (the role lines name it), and nothing else of this machine, which
  * no added line carries. */
@@ -916,14 +1045,23 @@ export function planDefaultUpgrades(text: string, options: PlanOptions = {}): De
   }
   expected[STAMP_KEY] = latest;
 
+  // A section a later entry removed is never added: the generated file no
+  // longer writes it.
+  const retired = upgrades.flatMap((entry) => (entry.remove ?? []).map((setting) => setting.key.split('.')));
   const additions = upgrades
     .filter((entry) => entry.version > stamp)
-    .flatMap((entry) => (entry.add ?? []).map((setting) => ({ ...setting, version: entry.version })));
+    .flatMap((entry) => (entry.add ?? []).map((setting) => ({ ...setting, version: entry.version })))
+    .filter((setting) => !retired.some((path) => isUnder(setting.key.split('.'), path)));
+  const removals = upgrades
+    .filter((entry) => entry.version > stamp)
+    .flatMap((entry) => (entry.remove ?? []).map((setting) => ({ ...setting, version: entry.version })));
   const reference = additions.length === 0 ? null : referenceFor(text, options);
   const edited = inEditor(() => (options.edit ?? editTomlValues)(text, writes, latest));
-  const { text: next, added } = reference === null
+  const { text: withAdded, added } = reference === null
     ? { text: edited, added: [] }
     : inEditor(() => addSettings(edited, additions, reference));
+  const { text: next, removed, unremoved } = inEditor(() => removeSettings(withAdded, removals));
+  for (const setting of removed) unset(expected, setting.key);
   const after = parseConfigText(next, 'proof', 'the edited file');
   if (!isDeepStrictEqual(after, expected)) {
     throw new ConfigDefaultsError(
@@ -948,6 +1086,8 @@ export function planDefaultUpgrades(text: string, options: PlanOptions = {}): De
       changes,
       skipped,
       added,
+      removed,
+      unremoved,
       backup: `config.toml.before-defaults-${String(latest)}-${at}`,
     },
   };
@@ -982,8 +1122,10 @@ function isReport(value: unknown): value is DefaultsReport {
     rows(value['changes'], ['description', 'key']) &&
     rows(value['skipped'], ['description', 'reason']) &&
     (value['skipped'] as readonly TomlTable[]).every((entry) => Array.isArray(entry['byHand'])) &&
-    // A record from a build that added nothing has no list.
-    (value['added'] === undefined || rows(value['added'], ['key', 'name']))
+    // A record from a build that added or removed nothing has no list.
+    (value['added'] === undefined || rows(value['added'], ['key', 'name'])) &&
+    (value['removed'] === undefined || rows(value['removed'], ['key', 'name'])) &&
+    (value['unremoved'] === undefined || rows(value['unremoved'], ['key', 'name']))
   );
 }
 
@@ -995,7 +1137,8 @@ function readPendingRecord(path: string): DefaultsReport {
     throw new ConfigDefaultsError('record', `the pending record cannot be read: ${(error as NodeJS.ErrnoException).code ?? 'it is not JSON'}`);
   }
   if (!isReport(value)) throw new ConfigDefaultsError('record', 'the pending record is not in the expected shape');
-  return { ...value, added: (value as { readonly added?: readonly AddedSetting[] }).added ?? [] };
+  const lists = value as { readonly added?: readonly AddedSetting[]; readonly removed?: readonly RemovedSetting[]; readonly unremoved?: readonly RemovedSetting[] };
+  return { ...value, added: lists.added ?? [], removed: lists.removed ?? [], unremoved: lists.unremoved ?? [] };
 }
 
 /** Drop the records of attempts that never replaced the config: their version
@@ -1174,6 +1317,8 @@ function recorded(report: DefaultsReport): Record<string, unknown> {
     changes: report.changes.map(({ version, key, oldValue, newValue }) => ({ version, key, old: oldValue, new: newValue })),
     skipped: report.skipped.map(({ version, description, reason }) => ({ version, description, reason })),
     added: report.added.map(({ version, key }) => ({ version, key })),
+    removed: report.removed.map(({ version, key }) => ({ version, key })),
+    unremoved: report.unremoved.map(({ version, key }) => ({ version, key })),
     backup: report.backup,
   };
 }
@@ -1234,8 +1379,18 @@ export function addedSettingsLine(added: readonly AddedSetting[]): string | null
     'The comments change nothing: GC goes on using the same values for them.';
 }
 
-/** The board notice for changed settings, for settings added as comments and
- * for those the update could not change itself: informational, never rings. */
+/** The feed's line for sections taken out, or null. */
+export function removedSettingsLine(removed: readonly RemovedSetting[]): string | null {
+  const names = [...new Set(removed.map((setting) => setting.name))];
+  const lastName = names.at(-1);
+  if (lastName === undefined) return null;
+  const list = names.length === 1 ? lastName : `${names.slice(0, -1).join(', ')} and ${lastName}`;
+  return `GC took these settings out of your config file: ${list}. GC no longer has them, so they did nothing.`;
+}
+
+/** The board notice for changed settings, for settings added as comments or
+ * taken out, and for those the update could not change itself:
+ * informational, never rings. */
 export function configDefaultsNotice(report: DefaultsReport): {
   readonly id: string;
   readonly kind: typeof CONFIG_DEFAULTS_NOTICE_KIND;
@@ -1262,10 +1417,23 @@ export function configDefaultsNotice(report: DefaultsReport): {
     ...entry.byHand.map(byHandLine),
     '',
   ]);
+  const removedLine = removedSettingsLine(report.removed);
+  // The removed line is the title unless a value changed too.
+  const removed = removedLine === null ? [] : [
+    ...(changes.length > 0 ? [removedLine] : []),
+    ...[...new Set(report.removed.flatMap((setting) => (setting.note === undefined ? [] : [setting.note])))],
+    '',
+  ];
+  const leftIn = report.unremoved.flatMap((setting) => [
+    `Not taken out: ${setting.name}, the [${setting.key}] section. config.toml writes it in a form GC cannot take out safely. ` +
+      'GC ignores it; delete it by hand when you like.',
+    ...(setting.note === undefined ? [] : [setting.note]),
+    '',
+  ]);
   const addedLine = addedSettingsLine(report.added);
-  // The added line is the title unless a value changed too.
+  // The added line is the title unless a value changed or a section went too.
   const added = addedLine === null ? [] : [
-    ...(changes.length > 0 ? [addedLine] : []),
+    ...(changes.length > 0 || removedLine !== null ? [addedLine] : []),
     'Each setting line shows GC\'s default, a suggestion or an example, and its explanation says which. ' +
       'A new section is at the end of config.toml, and a new setting of a section you have is at the end of that section.',
     'To change one, remove the # in front of its setting line, and in front of its section line when the section is new, ' +
@@ -1280,11 +1448,15 @@ export function configDefaultsNotice(report: DefaultsReport): {
     severity: 'info',
     title: changes.length > 0
       ? 'This update changed some of your settings to the new recommended values'
-      : addedLine ?? 'A new recommended setting could not be applied to your settings file',
+      : removedLine ?? addedLine ?? (report.unremoved.length > 0 && unwritten(report).length === 0
+        ? 'Settings GC no longer has are still in your settings file'
+        : 'A new recommended setting could not be applied to your settings file'),
     detail: [
       ...changed,
+      ...removed,
       ...added,
       ...leftForOwner,
+      ...leftIn,
       `Your previous file was kept beside it as ${report.backup}.`,
       ...(changes.length === 0 ? [] : [
         `Change only the lines above and leave the ${STAMP_KEY} line as it is, so no later update changes them again. ` +
@@ -1306,7 +1478,7 @@ function tellOwner(report: DefaultsReport, ports: AnnouncementPorts): void {
   if (ports.ledger.latestEventByPayloadField(CONFIG_DEFAULTS_EVENT, 'backup', report.backup) === null) {
     ports.ledger.appendCustomEvent({ kind: CONFIG_DEFAULTS_EVENT, payload: recorded(report) });
   }
-  if (report.changes.length > 0 || report.added.length > 0 || unwritten(report).length > 0) {
+  if (report.changes.length > 0 || report.added.length > 0 || report.removed.length > 0 || report.unremoved.length > 0 || unwritten(report).length > 0) {
     ports.notifications.post(configDefaultsNotice(report));
   }
 }
