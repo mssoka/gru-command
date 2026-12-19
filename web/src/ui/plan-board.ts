@@ -409,14 +409,15 @@ export function mountPlanBoard(root: HTMLElement, options: PlanBoardOptions): Pl
   approve.setAttribute('aria-describedby', waitLine.id);
   approve.addEventListener('click', () => { void approveChoice(); });
   approveRow.append(approve, waitLine);
-  section.append(approveRow);
-
   const statusLine = el('p', 'plan-board__status');
   statusLine.setAttribute('role', 'status');
-  section.append(statusLine);
   const errorLine = el('p', 'plan-board__error');
   errorLine.setAttribute('role', 'alert');
-  section.append(errorLine);
+  // Approve, its wait line, what happened and a refusal stay together: in
+  // the wide view they hold the dialog's foot while the options scroll.
+  const foot = el('div', 'plan-board__foot');
+  foot.append(approveRow, statusLine, errorLine);
+  section.append(foot);
 
   // Bounded history, read only when the owner opens it.
   let historyWrap: HTMLElement | null = null;
@@ -647,6 +648,9 @@ export function mountPlanBoard(root: HTMLElement, options: PlanBoardOptions): Pl
       content: section,
       cardClass: 'plan-board-wide__card',
       initialFocus: radios.get(optionsView[active]?.option.id ?? selected) ?? approve,
+      // The pick takes focus where it stands: the dialog opens at its top,
+      // the question in view.
+      focusWithoutScroll: true,
       onClose: () => {
         wide = null;
         section.classList.remove('plan-board--wide');

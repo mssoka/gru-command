@@ -284,6 +284,19 @@
   justify-self: start;
 }
 .plan-board__approve-row { grid-template-columns: auto minmax(0, 1fr); align-items: center; }
+.plan-board__foot { display: grid; gap: 12px; min-width: 0; }
+/* The wide view: Approve, its wait line and any status or refusal hold the
+   dialog's foot while the board is taller than the dialog; the options
+   scroll under them, on a solid ground the width of the board. */
+.plan-board-wide__card .plan-board__foot {
+  position: sticky;
+  bottom: 0;
+  z-index: 2;
+  margin: 0 -16px;
+  padding: 12px 16px;
+  border-top: 2px solid var(--line);
+  background: var(--paper);
+}
 .plan-board__wait { margin: 0; color: var(--muted); font-weight: 600; }
 
 .plan-board__status {

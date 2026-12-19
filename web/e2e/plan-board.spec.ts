@@ -274,6 +274,20 @@ for (const size of [{ width: 1440, height: 900 }, { width: 2000, height: 1240 }]
       const dialog = page.getByRole('dialog', { name: 'Choose an option on Pantry Pal' });
       await expect(dialog).toBeVisible();
       const wide = dialog.locator('.plan-board');
+      // It opens at its top: the question in view, and the whole Approve
+      // button with it, held at the dialog's foot while the board scrolls.
+      await expect.poll(() => wide.locator('img.plan-fig__img').evaluateAll((nodes) => nodes.length === 4 && nodes.every((node) => (node as HTMLImageElement).complete && (node as HTMLImageElement).naturalWidth > 0))).toBe(true);
+      await settle(page);
+      // The scrim fades and the dialog pops in on CSS animations: jump them
+      // to their end, as the transitions are, so the boxes and the shot are
+      // the resting dialog.
+      await page.evaluate(() => { for (const animation of document.getAnimations()) if (animation instanceof CSSAnimation && animation.effect?.getComputedTiming().iterations !== Infinity) animation.finish(); });
+      const opened = await inView(dialog);
+      expect(opened, `${size.width}x${size.height} ${dark ? 'dark' : 'light'} on open: ${JSON.stringify(opened)}`).toMatchObject({ heading: true, approve: true, tall: true });
+      await page.screenshot({ path: testInfo.outputPath(`board-wide-open-${size.width}-${dark ? 'dark' : 'light'}.png`) });
+      await dialog.locator('.gru-modal__body').evaluate((body) => { body.scrollTop = (body.scrollHeight - body.clientHeight) / 2; });
+      const scrolled = await inView(dialog);
+      expect(scrolled, `${size.width}x${size.height} ${dark ? 'dark' : 'light'} halfway: ${JSON.stringify(scrolled)}`).toMatchObject({ approve: true });
       const seen = await fourOptions(wide);
       const where = `${size.width}x${size.height} ${dark ? 'dark' : 'light'} ${JSON.stringify(seen)}`;
       for (const column of seen.columns) {
@@ -327,6 +341,28 @@ for (const size of [{ width: 1440, height: 900 }, { width: 2000, height: 1240 }]
     writeFileSync(testInfo.outputPath(`focus-after-wide-approve-${size.width}.json`), `${JSON.stringify(focused)}\n`);
     await settle(page);
     await page.screenshot({ path: testInfo.outputPath(`board-wide-approved-${size.width}-dark.png`) });
+  });
+}
+
+/** What of the wide view's board shows inside its dialog and the window:
+ * the question heading and the whole Approve button. */
+async function inView(dialog: Locator): Promise<{ readonly heading: boolean; readonly approve: boolean; readonly tall: boolean; readonly scrollTop: number; readonly boxes: Record<string, number[]> }> {
+  return dialog.evaluate((card) => {
+    const bodyNode = card.querySelector<HTMLElement>('.gru-modal__body')!;
+    const body = bodyNode.getBoundingClientRect();
+    const top = Math.max(0, body.top);
+    const bottom = Math.min(window.innerHeight, body.bottom);
+    const box = (selector: string): DOMRect => card.querySelector(selector)!.getBoundingClientRect();
+    const inside = (rect: DOMRect): boolean => rect.top >= top - 0.5 && rect.bottom <= bottom + 0.5;
+    const heading = box('.plan-board__question');
+    const approve = box('.plan-board__approve');
+    return {
+      heading: inside(heading),
+      approve: inside(approve),
+      tall: bodyNode.scrollHeight > bodyNode.clientHeight,
+      scrollTop: Math.round(bodyNode.scrollTop),
+      boxes: { body: [top, bottom], heading: [heading.top, heading.bottom], approve: [approve.top, approve.bottom] },
+    };
   });
 }
 

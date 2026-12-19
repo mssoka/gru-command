@@ -177,8 +177,15 @@ describe('native decision board (#745)', () => {
     expect(wider.textContent).toBe('Wider');
     radios()[1]!.click();
     wider.focus();
+    const pickFocus = vi.spyOn(radios()[1]!, 'focus');
     wider.click();
-    // The same board, its pick kept, moves into a dialog over the page.
+    // The same board, its pick kept, moves into a dialog over the page. It
+    // opens at its top: the pick takes focus without scrolling the question
+    // away, and Approve with its wait line, status and refusal sit together
+    // in the foot the wide view holds in sight.
+    expect(pickFocus).toHaveBeenLastCalledWith({ preventScroll: true });
+    const foot = q('.plan-board__foot');
+    expect(['.plan-board__approve', '.plan-board__wait', '.plan-board__status', '.plan-board__error'].every((selector) => foot.querySelector(selector) !== null)).toBe(true);
     const dialog = q('.gru-modal [role="dialog"]');
     expect(dialog.classList.contains('plan-board-wide__card')).toBe(true);
     expect(dialog.querySelector('.plan-board')).toBe(handle.root);
