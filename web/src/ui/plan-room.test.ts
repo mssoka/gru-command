@@ -3494,6 +3494,13 @@ describe('the Blueprint as six chapters in the room (owner ruling 2026-12-19, lo
     expect(onScreen(h)).toBe('requirements');
     expect(document.activeElement).toBe(h.$('.plan-bp__req[data-id="R2"]'));
     expect(h.$('.plan-bp__req[data-id="R2"]').classList.contains('plan-chapter__flash')).toBe(true);
+    // A read that draws Requirements again (a note from another tab) keeps
+    // the focus on R2 (review 2026-12-19, planui #2).
+    const view = h.views.get(PLAN)!;
+    h.views.set(PLAN, { ...view, notes: [{ id: 'N1', from: 'owner', finding: null, research: null, text: 'x', on: { part: 'section', key: 'what', quote: null, occurrence: null, revision: 3 }, status: 'draft', addedAt: 't', sent: null, closing: null, earlier: [] }] });
+    h.stream().onEvent({ type: 'plan' });
+    await h.settle();
+    expect([document.activeElement === h.$('.plan-bp__req[data-id="R2"]'), onScreen(h)]).toEqual([true, 'requirements']);
   });
 
   it('lets the chapters\' watch and a lit spot\'s timer go when another plan is shown: no timer is left behind', async () => {

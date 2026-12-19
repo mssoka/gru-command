@@ -1817,7 +1817,11 @@ class SectionsPart implements BlueprintPartHandle {
         : this.panel?.root.querySelector<HTMLElement>('.plan-bp__says') ?? null;
       into?.focus({ preventScroll: true });
     } else if (focusKey !== null) {
-      this.find(`[data-focus="${CSS.escape(focusKey)}"]`)?.focus({ preventScroll: true });
+      const twin = this.find(`[data-focus="${CSS.escape(focusKey)}"]`);
+      // A requirement or a decision a link focused takes the focus only by
+      // script, as it did (`showRequirement`, `showDecision`).
+      if (twin !== null && (focusKey.startsWith('req:') || focusKey.startsWith('dec:'))) twin.tabIndex = -1;
+      twin?.focus({ preventScroll: true });
     }
   }
 
@@ -2054,6 +2058,9 @@ class SectionsPart implements BlueprintPartHandle {
     for (const requirement of doc.requirements) {
       const item = el('li', requirement.dropped ? 'plan-bp__req plan-bp__req--dropped' : 'plan-bp__req');
       item.dataset['id'] = requirement.id;
+      // A link from Margo's words focuses it: a read that draws it again
+      // puts the focus back on it.
+      item.dataset['focus'] = `req:${requirement.id}`;
       // One line, read by the inline rules, as GC reads it to find a quote.
       const text = renderMarkdownInline(requirement.text, el('span', 'plan-bp__rtext'));
       markQuotes(text, quotesOn(doc, requirement.id), decorate);
@@ -2073,6 +2080,7 @@ class SectionsPart implements BlueprintPartHandle {
       if (question.status !== 'answered' || question.answer === null) continue;
       const item = el('li', 'plan-bp__dec');
       item.dataset['key'] = question.key;
+      item.dataset['focus'] = `dec:${question.key}`;
       const body = el('div', 'plan-bp__dec-body');
       body.append(el('b', 'plan-bp__dec-q', question.card.question), el('span', 'plan-bp__dec-a', describeAnswer(question.card, question.answer)));
       if (question.note !== null) body.append(el('span', 'plan-bp__dec-note', question.note));
