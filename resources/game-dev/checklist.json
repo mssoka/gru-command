@@ -169,7 +169,7 @@
   "items": [
     {
       "id": "gc-full-check",
-      "label": "The repository's full check (verify or CI) passed for this commit",
+      "label": "The repository's full check (CI, or [verify] full) passed for this commit",
       "required": true,
       "ownerOnly": false,
       "evidence": "ci",

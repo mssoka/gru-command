@@ -564,3 +564,90 @@ describe('Perkins game review freeze, selection, gate and recovery (#746)', () =
     expect(prompt).not.toContain('PRIOR LENS RESULTS CARRIED (edge');
   });
 });
+
+describe('game review full check bound by the host (#749 review, lens lane #1)', () => {
+  function completedRun(ledger: LedgerApi, jobId: string, sha: string, runId: string): void {
+    ledger.appendCustomEvent({
+      kind: 'verification.completed', jobId,
+      payload: {
+        sha, scope: 'full', command: 'make check', ok: true, exit_code: 0, timed_out: false, tracked_dirty: false,
+        run_id: runId, output_bytes: 3, output_sha256: 'f'.repeat(64), output_tail: 'ok', lane_moved: false,
+      },
+    });
+  }
+
+  async function readyRound(input: {
+    readonly name: string;
+    readonly withCi: boolean;
+    readonly onLeadStart?: (ledger: LedgerApi, jobId: string, target: string) => void;
+  }): Promise<{ gateRefusals: readonly string[]; fullCheck: { required: boolean; label: string; state: string } | undefined }> {
+    const repo = makeFixtureRepo(input.name);
+    repos.push(repo);
+    if (input.withCi) repo.commitFile('.github/workflows/ci.yml', 'on: [push]\njobs: {}\n');
+    repo.git(['checkout', '-b', 'feature/review']);
+    const target = repo.commitFile('src/sim/tick.ts', 'export function tick(): number {\n  return 43;\n}\n');
+    const db = new LedgerDb(temp(`${input.name}-db-`));
+    const ledger = new LedgerApi(db.handle, { bus: new EventBus() });
+    const jobId = `job-${input.name}`;
+    try {
+      const port = new GitReviewPort(temp(`${input.name}-root-`), 'feature/review', target, ledger);
+      await port.createJobWorktree({ repoPath: repo.path, jobId });
+      ledger.addJob({ id: jobId, repo: input.name, title: 'Tick', baseBranch: 'main', briefing: 'change tick' });
+      ledger.setJobStatus(jobId, 'working');
+      ledger.appendCustomEvent({ kind: 'job.delivered', jobId, payload: { sha: 'fixture-settled' } });
+      const defaultModel = { role: 'perkins' as const, modelRef: 'opus', settings: {}, authEnv: {} };
+      const fake = fakeWholeSpawner(temp(`${input.name}-sessions-`), {
+        childAnswer: () => '[]', specialists: [], verdictOverride: 'READY TO MERGE', submitRetries: 0,
+        onLeadStart: () => input.onLeadStart?.(ledger, jobId, target),
+      });
+      const wave = new WaveRunner({
+        ledger, worktrees: port, spawner: fake.spawner, reviewArtifactRoot: temp(`${input.name}-artifacts-`),
+        repoModeFor: () => 'game',
+        reviewPreflight: async () => ({
+          ok: true, failures: [], reviewModel: defaultModel, reviewThinkingLevel: 'default',
+          lensModels: [{ lens: null, profile: 'reviewer', runtimeId: 'claude-code', model: defaultModel, thinkingLevel: 'default' }],
+        }),
+        reconcileReviewAgent: async () => true, poster: { post: vi.fn() } as never, escalate: () => {}, log: () => {},
+      });
+      const begun = await wave.beginRound({ jobId, targetRef: target });
+      const outcome = await begun.run;
+      const manifest = JSON.parse(readFileSync(join(outcome.artifactDirectory, 'manifest.json'), 'utf8')) as {
+        reviewEvidence?: { gameChecklist?: { agentItems: Array<{ id: string; required: boolean; label: string; state: string }> } };
+      };
+      // The fixture job has no PR to deliver to, so the round itself ends
+      // INCOMPLETE either way; the gate's answer is the submit tool's.
+      expect(outcome.canonicalVerdict).toBe('INCOMPLETE');
+      return {
+        gateRefusals: fake.toolErrors.map((entry) => entry.error).filter((error) => /GameChecklistGateError|game test checklist/u.test(error)),
+        fullCheck: manifest.reviewEvidence?.gameChecklist?.agentItems.find((item) => item.id === 'gc-full-check'),
+      };
+    } finally {
+      db.close();
+    }
+  }
+
+  it('binds the full check from a run that finished after freeze, at the gate, with no worker evidence post', async () => {
+    const result = await readyRound({
+      name: 'game-host-bind',
+      withCi: true,
+      // The full run finishes while the lead reviews: nobody posts evidence.
+      onLeadStart: (ledger, jobId, target) => completedRun(ledger, jobId, target, 'run-late'),
+    });
+    // CI is configured, so the check stays required, and the host binds it.
+    expect(result.fullCheck).toMatchObject({ required: true, state: 'missing' });
+    expect(result.gateRefusals).toEqual([]);
+  });
+
+  it('freezes the full check optional in a repository with neither CI nor a full scope, so READY can pass', async () => {
+    const result = await readyRound({ name: 'game-no-ci', withCi: false });
+    expect(result.fullCheck).toMatchObject({ required: false, state: 'missing' });
+    expect(result.fullCheck?.label).toContain('no full check declared');
+    expect(result.gateRefusals).toEqual([]);
+  });
+
+  it('keeps the full check required, and READY refused, in a repository with CI and no recorded result', async () => {
+    const result = await readyRound({ name: 'game-ci-missing', withCi: true });
+    expect(result.fullCheck).toMatchObject({ required: true, state: 'missing' });
+    expect(result.gateRefusals.join('\n')).toContain('gc-full-check');
+  });
+});

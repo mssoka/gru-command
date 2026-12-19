@@ -97,16 +97,21 @@ import { readGitHubCommitStatusCount } from './review-source.js';
 import { evidenceRequestFingerprint, type ReviewEvidenceRequest } from '../review-inputs/evidence.js';
 import { parseGitHubPrUrl } from './github-poll.js';
 import {
+  CI_CONFIG_PATHS,
+  GAME_FULL_CHECK_ID,
   JOB_TEST_CHECKLIST_EVENT,
   assertChecklistEventSize,
   checklistEventSetFromLedger,
   deriveFrozenChecklist,
   evaluateChecklist,
+  newestChecklistRecords,
   parseChecklistEvent,
   plannedChecklistSeed,
   reevaluateChecklistView,
   type TestChecklistPayload,
+  type TestChecklistView,
 } from '../game/checklist.js';
+import { bindHostChecklistEvidence } from '../game/checklist-actions.js';
 import { appendOnboardingProof, renderOnboardingProofEvidence } from '../onboarding/proof.js';
 import { REDACTION_PLACEHOLDER, redactReviewForPublication } from '../redaction.js';
 import {
@@ -2213,6 +2218,35 @@ export function captureFallbackInput(lanePath: string, baseRef: string): Pick<Fa
     throw new Error('complete working diff exceeds the fallback transport size; no truncated review can pass. Restore native Perkins review or reduce the candidate scope');
   }
   return { headRef, diff, diffSha256: createHash('sha256').update(diff).digest('hex'), hiddenText };
+}
+
+/** Whether a game repository declares a full check that can bind GC's
+ * generic `gc-full-check` (#749 review): a `[verify]` or job scope named
+ * `full`, a CI configuration at the reviewed head, or any CI result GC has
+ * recorded for the job. Without one the check freezes optional. */
+export function gameFullCheckDeclared(input: {
+  readonly repoPath: string;
+  readonly headSha: string;
+  readonly verifyScopes: readonly string[];
+  readonly ledger: Pick<LedgerApi, 'latestJobEvent' | 'listJobEventsByKinds'>;
+  readonly jobId: string;
+  readonly ciState: CiEvidenceRecord['state'];
+}): boolean {
+  if (input.verifyScopes.includes('full')) return true;
+  if (input.ciState === 'green' || input.ciState === 'failed' || input.ciState === 'pending') return true;
+  if (input.ledger.latestJobEvent(input.jobId, CI_GREEN_EVENT) !== null) return true;
+  if (input.ledger.latestJobEvent(input.jobId, CI_FAILED_EVENT) !== null) return true;
+  const branch = input.ledger.latestJobEvent(input.jobId, CI_BRANCH_STATE_EVENT);
+  const branchCi = typeof branch?.payload === 'object' && branch.payload !== null
+    ? (branch.payload as Record<string, unknown>)['ci'] : null;
+  if (typeof branchCi === 'object' && branchCi !== null) return true;
+  if (newestChecklistRecords(input.ledger, input.jobId, [GAME_FULL_CHECK_ID]).newestEvidence.get(GAME_FULL_CHECK_ID)?.payload.kind === 'ci') return true;
+  const listed = spawnSync('git', ['-C', input.repoPath, 'ls-tree', '--name-only', input.headSha, '--', ...CI_CONFIG_PATHS],
+    { encoding: 'utf8', env: repositoryGitEnv(false), timeout: 10_000 });
+  if (listed.error !== undefined || listed.status !== 0) {
+    throw new Error(`cannot read the CI configuration at ${input.headSha} in ${input.repoPath}: ${listed.error?.message ?? listed.stderr.trim().slice(0, 200)}`);
+  }
+  return listed.stdout.trim() !== '';
 }
 
 /** #427 PR 1b: a `[[copy]]` source or a `[[link]]` target in the
@@ -6148,23 +6182,43 @@ export class WaveRunner {
         const seed = plannedRecord === null
           ? plannedChecklistSeed({ title: job.title, briefing: job.briefing ?? '' })
           : parseChecklistEvent(plannedRecord.payload, job.id).plannedChanged;
+        const fullCheck = gameFullCheckDeclared({
+          repoPath: reviewWorktree.path,
+          headSha: targetSha,
+          verifyScopes: [
+            ...Object.keys(gameManifest.verify),
+            ...this.opts.ledger.listJobVerifyScopes(job.id).map((scope) => scope.scope),
+          ],
+          ledger: this.opts.ledger,
+          jobId: job.id,
+          ciState: ci.record.state,
+        }) ? 'declared' as const : 'none' as const;
         gameChecklistInput = {
           derive: (changedFiles) => {
             const derived = deriveFrozenChecklist({
-              mode: repoMode, manifest: gameManifest, changedFiles, seed, headSha: targetSha,
+              mode: repoMode, manifest: gameManifest, changedFiles, seed, headSha: targetSha, fullCheck,
             });
             if (derived === null) return null;
-            const eventSet = checklistEventSetFromLedger(this.opts.ledger, job.id);
+            // #749 review: GC binds ci and verify checks from its own records;
+            // the lane is never asked to post what the ledger already holds.
+            bindHostChecklistEvidence({
+              ledger: this.opts.ledger, job: { id: job.id, repo: job.repo, prUrl: job.prUrl }, headSha: targetSha, items: derived.items,
+            });
+            const { newestEvidence, newestWaiver } = newestChecklistRecords(
+              this.opts.ledger, job.id,
+              derived.items.map((item) => item.id),
+              derived.items.filter((item) => item.ownerOnly).map((item) => item.id),
+            );
+            const evidenceWithSeq = [...newestEvidence.values()].sort((left, right) => left.seq - right.seq);
+            const waiversWithSeq = [...newestWaiver.values()].sort((left, right) => left.seq - right.seq);
             frozenChecklistPayload = derived;
             return evaluateChecklist(
               {
                 checklist: derived,
-                evidence: eventSet?.evidence ?? [],
-                waivers: eventSet?.waivers ?? [],
-                ...(eventSet === null ? {} : {
-                  evidenceWithSeq: eventSet.evidenceWithSeq,
-                  waiversWithSeq: eventSet.waiversWithSeq,
-                }),
+                evidence: evidenceWithSeq.map((entry) => entry.payload),
+                waivers: waiversWithSeq.map((entry) => entry.payload),
+                evidenceWithSeq,
+                waiversWithSeq,
               },
               { headSha: targetSha },
             );
@@ -7138,7 +7192,18 @@ export class WaveRunner {
       });
       const frozenChecklist = frozenReview.manifest.reviewEvidence?.gameChecklist;
       const liveChecklist = gameMode && frozenChecklist !== undefined
-        ? () => {
+        ? (): TestChecklistView => {
+            // #749 review: a run or CI result recorded since freeze binds its
+            // checks here, so the gate sees it without a worker post.
+            const current = this.opts.ledger.getJob(job.id);
+            bindHostChecklistEvidence({
+              ledger: this.opts.ledger,
+              job: { id: job.id, repo: current?.repo ?? '', prUrl: current?.prUrl ?? job.prUrl },
+              headSha: frozenReview.manifest.targetSha,
+              items: [...frozenChecklist.agentItems, ...frozenChecklist.ownerItems].map((item) => ({
+                id: item.id, ownerOnly: item.ownerOnly, evidence: item.evidence,
+              })),
+            });
             const events = checklistEventSetFromLedger(this.opts.ledger, job.id);
             return events === null
               ? frozenChecklist

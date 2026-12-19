@@ -33,10 +33,25 @@ export const JOB_TEST_CHECKLIST_EVENT = 'job.test-checklist';
 export const JOB_TEST_CHECKLIST_EVIDENCE_EVENT = 'job.test-checklist.evidence';
 export const JOB_TEST_CHECKLIST_WAIVER_EVENT = 'job.test-checklist.waiver';
 
+/** The generic required agent check that the repository's full check
+ * (CI, or the `[verify]` scope named `full`) passed at the reviewed head. */
+export const GAME_FULL_CHECK_ID = 'gc-full-check';
+/** Appended to the full check's label when the repository declares neither
+ * CI nor a full verify scope, so the check freezes optional. */
+export const NO_FULL_CHECK_NOTE = 'no full check declared';
+/** Repository paths that declare CI on a code host. One present at the
+ * reviewed head (or any CI result recorded for the job) means the repository
+ * has CI, so the full check stays required. */
+export const CI_CONFIG_PATHS: readonly string[] = [
+  '.github/workflows', '.gitlab-ci.yml', '.circleci', '.travis.yml', 'azure-pipelines.yml',
+  'bitbucket-pipelines.yml', '.buildkite', 'Jenkinsfile', '.drone.yml', '.woodpecker.yml', '.woodpecker',
+  '.forgejo/workflows', '.gitea/workflows', 'appveyor.yml', '.appveyor.yml', '.semaphore', 'codemagic.yaml',
+];
+
 /** The one versioned generic game-mechanics resource (issue #746). Its bytes
  * are integrity-pinned like the Perkins policy; a missing or edited resource
  * refuses loudly instead of silently changing what the checklist asks. */
-export const GAME_CHECKLIST_RESOURCE_SHA256 = '7144e156ce74f729f78f7af7b37c0174c2b5df8c2c2853a015c21626ea47c7a2';
+export const GAME_CHECKLIST_RESOURCE_SHA256 = '10d57a46da31fab74fc2b3c79e1dd94a3b965142e91c47ceab0eb2946b160d2e';
 export const GAME_CHECKLIST_PRODUCT_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 export const GAME_CHECKLIST_RESOURCE_FILE = join(GAME_CHECKLIST_PRODUCT_ROOT, 'resources', 'game-dev', 'checklist.json');
 
@@ -300,7 +315,9 @@ export interface TestChecklistEvidencePayload {
   readonly note?: string;
   readonly outcome: 'passed' | 'failed';
   readonly headSha: string;
-  readonly actor: 'worker';
+  /** `worker`: posted by the lane; `host`: bound by GC itself from a recorded
+   * verification run or CI result (ci and verify:<scope> checks). */
+  readonly actor: 'worker' | 'host';
 }
 
 export interface TestChecklistWaiverPayload {
@@ -561,6 +578,10 @@ export function deriveFrozenChecklist(input: {
   readonly seed: TestChecklistPlannedChanged;
   readonly headSha: string;
   readonly resource?: GameChecklistResource;
+  /** `none`: the repository declares neither CI nor a `[verify]` full scope,
+   * so nothing can bind GC's generic full check: it freezes optional and its
+   * label says so. Default `declared`. */
+  readonly fullCheck?: 'declared' | 'none';
 }): TestChecklistPayload | null {
   if (input.mode !== 'game') return null;
   if (!/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/u.test(input.headSha)) {
@@ -591,7 +612,10 @@ export function deriveFrozenChecklist(input: {
     .filter((item) => !repoIds.has(item.id))
     .filter((item) => item.areas.includes('*') || item.areas.some((area) => touchedAreas.has(area)))
     .sort((left, right) => byCodeUnit(left.id, right.id))
-    .map(genericItemToChecklist);
+    .map(genericItemToChecklist)
+    .map((item) => (input.fullCheck === 'none' && item.id === GAME_FULL_CHECK_ID
+      ? { ...item, required: false, label: clip(`${item.label} — ${NO_FULL_CHECK_NOTE}`, 120) }
+      : item));
   const items = capChecklistItems(repoItems.map(manifestItemToChecklist), generic);
   return fitChecklistPayload({
     version: 1,
@@ -731,7 +755,8 @@ export function parseEvidenceEvent(payload: unknown, jobId: string): TestCheckli
   }
   const headSha = requiredString(record['headSha'], 'evidence.headSha', jobId);
   if (!FULL_SHA.test(headSha)) throw new GameChecklistError('checklist_record_invalid', `job "${jobId}" has a malformed checklist evidence head`, 500);
-  if (record['actor'] !== 'worker') throw new GameChecklistError('checklist_record_invalid', `job "${jobId}" has a checklist evidence record not written by the worker`, 500);
+  const actor = record['actor'];
+  if (actor !== 'worker' && actor !== 'host') throw new GameChecklistError('checklist_record_invalid', `job "${jobId}" has a checklist evidence record not written by the worker or the host`, 500);
   const optionalText = (field: string, maxPoints: number): string | undefined => {
     const raw = record[field];
     if (raw === undefined) return undefined;
@@ -777,7 +802,7 @@ export function parseEvidenceEvent(payload: unknown, jobId: string): TestCheckli
     ...(note === undefined ? {} : { note }),
     outcome,
     headSha,
-    actor: 'worker',
+    actor,
   };
   if (Buffer.byteLength(JSON.stringify(parsed), 'utf8') > CHECKLIST_EVENT_MAX_BYTES) {
     throw new GameChecklistError('checklist_record_invalid', `job "${jobId}" has a checklist evidence record past ${CHECKLIST_EVENT_MAX_BYTES} bytes`, 500);
@@ -1056,8 +1081,36 @@ export function checklistEventSetFromLedger(
     return null;
   }
   const checklist = parseChecklistEvent(latest.payload, jobId);
-  const neededEvidence = new Set(checklist.items.map((item) => item.id));
-  const neededWaiver = new Set(checklist.items.filter((item) => item.ownerOnly).map((item) => item.id));
+  const { newestEvidence, newestWaiver } = newestChecklistRecords(
+    ledger, jobId,
+    checklist.items.map((item) => item.id),
+    checklist.items.filter((item) => item.ownerOnly).map((item) => item.id),
+  );
+  const evidenceWithSeq = [...newestEvidence.values()].sort((left, right) => left.seq - right.seq);
+  const waiversWithSeq = [...newestWaiver.values()].sort((left, right) => left.seq - right.seq);
+  return {
+    checklist,
+    evidence: evidenceWithSeq.map((entry) => entry.payload),
+    waivers: waiversWithSeq.map((entry) => entry.payload),
+    evidenceWithSeq,
+    waiversWithSeq,
+  };
+}
+
+/** The newest evidence per item and newest waiver per item, read newest
+ * first in bounded pages until every named item has its newest record (or
+ * the history ends). */
+export function newestChecklistRecords(
+  ledger: { listJobEventsByKinds(jobId: string, kinds: readonly string[], opts?: { limit?: number; beforeSeq?: number }): readonly EventRecord[] },
+  jobId: string,
+  evidenceItemIds: readonly string[],
+  waiverItemIds: readonly string[] = [],
+): {
+  readonly newestEvidence: ReadonlyMap<string, { readonly seq: number; readonly payload: TestChecklistEvidencePayload }>;
+  readonly newestWaiver: ReadonlyMap<string, { readonly seq: number; readonly payload: TestChecklistWaiverPayload }>;
+} {
+  const neededEvidence = new Set(evidenceItemIds);
+  const neededWaiver = new Set(waiverItemIds);
   const newestEvidence = new Map<string, { seq: number; payload: TestChecklistEvidencePayload }>();
   const newestWaiver = new Map<string, { seq: number; payload: TestChecklistWaiverPayload }>();
   let beforeSeq: number | undefined;
@@ -1080,13 +1133,5 @@ export function checklistEventSetFromLedger(
     if (complete || records.length < CHECKLIST_HISTORY_PAGE) break;
     beforeSeq = records.at(-1)!.seq;
   }
-  const evidenceWithSeq = [...newestEvidence.values()].sort((left, right) => left.seq - right.seq);
-  const waiversWithSeq = [...newestWaiver.values()].sort((left, right) => left.seq - right.seq);
-  return {
-    checklist,
-    evidence: evidenceWithSeq.map((entry) => entry.payload),
-    waivers: waiversWithSeq.map((entry) => entry.payload),
-    evidenceWithSeq,
-    waiversWithSeq,
-  };
+  return { newestEvidence, newestWaiver };
 }

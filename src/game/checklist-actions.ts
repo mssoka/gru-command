@@ -21,6 +21,7 @@ import {
   JOB_TEST_CHECKLIST_WAIVER_EVENT,
   checklistEventSetFromLedger,
   checklistItemDefinition,
+  newestChecklistRecords,
   parseChecklistEvent,
   type TestChecklistEvidencePayload,
   type TestChecklistItem,
@@ -131,6 +132,63 @@ function emit(
 ): unknown {
   assertChecklistEventSize(payload, 'test checklist record');
   return ledger.appendCustomEvent({ kind, jobId, payload });
+}
+
+/** The fields of a check the host needs to bind its evidence. */
+export interface HostBindableItem {
+  readonly id: string;
+  readonly ownerOnly: boolean;
+  readonly evidence: string;
+  readonly verifyScope?: string;
+}
+
+/** Bind `ci` and `verify:<scope>` checks' evidence from the ledger records
+ * GC already holds (#749 review): the newest clean verification run of the
+ * scope at this head, and for `ci` the recorded CI result at this head, else
+ * a clean run of the scope named `full`. Nothing is asked of the lane. A
+ * record is appended only when it differs from the item's newest evidence at
+ * this head, so calling this at every freeze and gate check adds nothing
+ * when the facts did not change. Owner, capture, link and note checks are
+ * never bound here. Returns what it recorded. */
+export function bindHostChecklistEvidence(input: {
+  readonly ledger: ChecklistActionLedger;
+  readonly job: ChecklistJobFacts;
+  readonly headSha: string;
+  readonly items: readonly HostBindableItem[];
+}): readonly TestChecklistEvidencePayload[] {
+  const { ledger, job, headSha } = input;
+  const candidates = input.items.filter((item) => !item.ownerOnly && (item.evidence === 'ci' || item.evidence.startsWith('verify:')));
+  if (candidates.length === 0) return [];
+  const { newestEvidence } = newestChecklistRecords(ledger, job.id, candidates.map((item) => item.id));
+  let ci: ReturnType<typeof deriveCi> | undefined;
+  const recorded: TestChecklistEvidencePayload[] = [];
+  for (const item of candidates) {
+    let payload: TestChecklistEvidencePayload | null = null;
+    if (item.evidence.startsWith('verify:')) {
+      const scope = item.verifyScope ?? item.evidence.slice('verify:'.length);
+      const run = boundVerification(ledger, job.id, headSha, scope);
+      if (run !== null) {
+        payload = { itemId: item.id, kind: 'verify', verifyScope: scope, runId: run.runId, outcome: run.ok ? 'passed' : 'failed', headSha, actor: 'host' };
+      }
+    } else {
+      if (ci === undefined) ci = deriveCi(ledger, job, headSha);
+      if (ci !== null) {
+        payload = { itemId: item.id, kind: 'ci', outcome: ci.outcome, headSha, actor: 'host', ...(ci.note === undefined ? {} : { note: ci.note }) };
+      } else {
+        const run = boundVerification(ledger, job.id, headSha, 'full');
+        if (run !== null) {
+          payload = { itemId: item.id, kind: 'ci', runId: run.runId, outcome: run.ok ? 'passed' : 'failed', headSha, actor: 'host' };
+        }
+      }
+    }
+    if (payload === null) continue;
+    const prior = newestEvidence.get(item.id)?.payload;
+    if (prior !== undefined && prior.headSha === headSha && prior.kind === payload.kind && prior.outcome === payload.outcome &&
+      (prior.runId ?? null) === (payload.runId ?? null) && (prior.verifyScope ?? null) === (payload.verifyScope ?? null)) continue;
+    emit(ledger, JOB_TEST_CHECKLIST_EVIDENCE_EVENT, job.id, payload);
+    recorded.push(payload);
+  }
+  return recorded;
 }
 
 /** Validate one lane-reported evidence pointer against the real ledger

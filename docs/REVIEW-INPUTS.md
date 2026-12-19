@@ -697,7 +697,16 @@ checklist and game lens pack work for the owner.
 In an explicit game-dev repository (`[game_dev] repos`), the job's checklist is
 seeded as `job.test-checklist` at handoff from the briefing and the repository
 `[[test_check]]` items plus GC's generic defaults, and frozen authoritative at
-review start from the changed paths. The worker records evidence through
+review start from the changed paths. GC binds `verify:<scope>` and `ci` items
+itself from its own records, at freeze and again at the terminal gate: the
+newest clean head-bound `verification.completed` run of the scope, and for
+`ci` the recorded CI observation at the head, else a clean run of the scope
+named `full` (a `job.test-checklist.evidence` record with `actor: "host"`,
+appended only when it differs from the item's newest record at that head).
+GC's generic `gc-full-check` freezes optional, its label ending "— no full
+check declared", when the repository declares neither CI (a CI configuration
+at the head, or any CI result recorded for the job) nor a `[verify]` or job
+scope named `full`. The worker records evidence through
 `POST /api/test-checklist/evidence` with the job token in `$GRU_JOB_TOKEN` as
 the bearer and its lane token (`x-gru-lane-token`, from `$GRU_LANE_TOKEN`),
 naming `job_id`, `item_id`, `head_sha` and the pointer (the job token binds

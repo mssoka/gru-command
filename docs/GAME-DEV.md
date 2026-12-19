@@ -321,8 +321,12 @@ Every game job gets a **game test checklist** showing **what changed** and
    globs: a `package.json` or lock file, or a file whose name merely contains
    "save" or "state", lands in "Other changes", which asks only for the full
    check. Items:
-   - `gc-full-check` — required agent check that the full verification/CI
-     result binds the reviewed head;
+   - `gc-full-check` — required agent check that the repository's full check
+     passed at the reviewed head: CI there, or a clean run of the `[verify]`
+     scope named `full`. GC binds it itself (see Evidence below). A repository
+     that declares neither CI nor a `full` scope cannot bind it, so it freezes
+     **optional** with "— no full check declared" on its label and never
+     blocks READY; declare `[verify] full` (or add CI) to make it required;
    - `gc-look-frames`, `gc-playtest-feel`, `gc-listen` — owner-only checks
      (look at real frames on your target devices, playtest feel, listen).
    Generic checks are used even when a repository has no `[[test_check]]`.
@@ -354,14 +358,20 @@ Every game job gets a **game test checklist** showing **what changed** and
   and applicable generic areas stay; unmatched items are dropped. The frozen
   checklist is head-bound and stored with the review evidence.
 
-**Evidence (no second test runner).** The worker records bounded pointers to
-real existing records with its job token and lane token (the briefing rule
-tells minions the exact call; the owner does not post evidence by hand):
+**Evidence (no second test runner).** GC binds `verify:<scope>` and `ci`
+checks itself from the records it already holds: at review freeze and again
+when Perkins submits READY, the newest clean verification run of the scope at
+the reviewed head, and for `ci` the recorded CI result there, else a clean
+run of the `full` scope. A run or CI result that lands while the review runs
+counts, and nobody posts for it. The worker records the other kinds, bounded
+pointers to real existing records, with its job token and lane token (the
+briefing rule tells minions the exact call; the owner does not post evidence
+by hand):
 
 | `evidence` | What counts |
 | --- | --- |
 | `verify:<scope>` | A clean, head-bound, non-lane-moved verification run for this job and that declared scope. A dirty, moved or old-head run does not count. |
-| `ci` | The recorded exact-head CI observation, or a declared full verify run where applicable. |
+| `ci` | The recorded exact-head CI observation, else a clean run of the `[verify]` (or job) scope named `full` at that head. |
 | `capture` | A capture media record for this job at this head (metadata only; no media bytes in the checklist). |
 | `link` | A bounded `http(s)` link. |
 | `note` | Bounded text. |

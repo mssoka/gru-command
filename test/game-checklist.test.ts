@@ -36,7 +36,7 @@ import {
   type TestChecklistPayload,
   type TestChecklistView,
 } from '../src/game/checklist.js';
-import { recordChecklistEvidence, recordChecklistWaiver } from '../src/game/checklist-actions.js';
+import { bindHostChecklistEvidence, recordChecklistEvidence, recordChecklistWaiver } from '../src/game/checklist-actions.js';
 import { renderChecklistText, renderChecklistSummary } from '../src/game/checklist-render.js';
 import {
   CHECKLIST_SECTION_BEGIN,
@@ -462,6 +462,82 @@ describe('game test checklist evidence, waivers, rendering and gate (#746)', () 
       waivers: [],
     });
     expect(noteView.agentItems.find((item) => item.id === 'note')?.detail).toBe('passed: Manual read-through done');
+  });
+
+  it('binds ci and verify evidence from the recorded runs itself, once per outcome, and never for owner or note checks', () => {
+    const { ledger } = openLedger();
+    const jobId = 'job-host-bind';
+    ledger.addJob({ id: jobId, repo: 'game-fixture', title: 'Game change', briefing: 'Fix combo' });
+    const payload = frozenPayload();
+    ledger.appendCustomEvent({ kind: JOB_TEST_CHECKLIST_EVENT, jobId, payload });
+    const job = { id: jobId, repo: 'game-fixture', prUrl: null };
+    // Nothing recorded at this head yet: the host records nothing.
+    expect(bindHostChecklistEvidence({ ledger, job, headSha: HEAD, items: payload.items })).toEqual([]);
+    completedRun(ledger, jobId, { ok: true, runId: 'run-1' });
+    const first = bindHostChecklistEvidence({ ledger, job, headSha: HEAD, items: payload.items });
+    expect(first).toEqual([
+      { itemId: 'combat', kind: 'verify', verifyScope: 'full', runId: 'run-1', outcome: 'passed', headSha: HEAD, actor: 'host' },
+      // No CI is recorded and no PR exists: the clean full run is the full check.
+      { itemId: 'ci-check', kind: 'ci', runId: 'run-1', outcome: 'passed', headSha: HEAD, actor: 'host' },
+    ]);
+    // The same facts again record nothing new.
+    expect(bindHostChecklistEvidence({ ledger, job, headSha: HEAD, items: payload.items })).toEqual([]);
+    let view = evaluateChecklist(checklistEventSetFromLedger(ledger, jobId)!);
+    expect(view.agentItems.filter((item) => item.required).map((item) => [item.id, item.state])).toEqual([
+      ['combat', 'passed'], ['ci-check', 'passed'],
+    ]);
+    expect(checklistGateViolations(view)).toEqual([]);
+    // A newer failed run at the same head governs.
+    completedRun(ledger, jobId, { ok: false, runId: 'run-2' });
+    expect(bindHostChecklistEvidence({ ledger, job, headSha: HEAD, items: payload.items }).map((entry) => [entry.itemId, entry.outcome]))
+      .toEqual([['combat', 'failed'], ['ci-check', 'failed']]);
+    view = evaluateChecklist(checklistEventSetFromLedger(ledger, jobId)!);
+    expect(view.agentItems.find((item) => item.id === 'combat')?.state).toBe('failed');
+    // A recorded CI result at the head wins over the full run for a ci check.
+    ledger.setJobPr(jobId, 'https://github.com/acme/game-fixture/pull/4');
+    ledger.appendCustomEvent({
+      kind: 'github.branch-state', jobId,
+      payload: { repo: 'acme/game-fixture', pr_number: 4, sha: HEAD, ci: { sha: HEAD, status: 'green', runs: [{ name: 'CI', url: 'https://example.invalid/run/1' }] } },
+    });
+    expect(bindHostChecklistEvidence({
+      ledger, job: { ...job, prUrl: 'https://github.com/acme/game-fixture/pull/4' }, headSha: HEAD, items: payload.items,
+    })).toEqual([{ itemId: 'ci-check', kind: 'ci', outcome: 'passed', headSha: HEAD, actor: 'host' }]);
+    // Another head with no run: nothing, and the owner and note checks never.
+    expect(bindHostChecklistEvidence({ ledger, job, headSha: OTHER_HEAD, items: payload.items })).toEqual([]);
+    const kinds = ledger.listJobEvents(jobId, { kinds: [JOB_TEST_CHECKLIST_EVIDENCE_EVENT] })
+      .map((event) => (event.payload as { itemId: string }).itemId);
+    expect(kinds).not.toContain('look');
+    expect(kinds).not.toContain('opt');
+  });
+
+  it('freezes gc-full-check as optional, saying so, when the repository declares neither CI nor a full verify scope', () => {
+    const seed = plannedChecklistSeed({ title: 'No CI', briefing: '' });
+    const resource = loadGameChecklistResource();
+    const fullCheck = (payload: TestChecklistPayload) => payload.items.find((item) => item.id === 'gc-full-check')!;
+    const declared = deriveFrozenChecklist({
+      mode: 'game', manifest: parseWorktreeManifest(''), changedFiles: ['src/sim/tick.ts'], seed, headSha: HEAD,
+    })!;
+    // The label names what binds it: CI, or the scope named full.
+    expect(resource.items.find((item) => item.id === 'gc-full-check')?.label)
+      .toBe('The repository\'s full check (CI, or [verify] full) passed for this commit');
+    expect(fullCheck(declared)).toMatchObject({ required: true, label: 'The repository\'s full check (CI, or [verify] full) passed for this commit' });
+    const none = deriveFrozenChecklist({
+      mode: 'game', manifest: parseWorktreeManifest(''), changedFiles: ['src/sim/tick.ts'], seed, headSha: HEAD, fullCheck: 'none',
+    })!;
+    expect(fullCheck(none)).toMatchObject({
+      required: false,
+      label: 'The repository\'s full check (CI, or [verify] full) passed for this commit — no full check declared',
+    });
+    const view = evaluateChecklist({ checklist: none, evidence: [], waivers: [] });
+    expect(checklistGateViolations(view)).toEqual([]);
+    expect(view.agentItems.find((item) => item.id === 'gc-full-check')?.detail).toBe('no evidence recorded (optional)');
+    // A repository's own gc-full-check item is the repository's to define.
+    const own = deriveFrozenChecklist({
+      mode: 'game',
+      manifest: parseWorktreeManifest('[[test_check]]\nid = "gc-full-check"\nlabel = "Our full check"\npaths = ["**"]\nevidence = "note"\n'),
+      changedFiles: ['src/sim/tick.ts'], seed, headSha: HEAD, fullCheck: 'none',
+    })!;
+    expect(fullCheck(own)).toMatchObject({ required: true, label: 'Our full check' });
   });
 
   it('records a fix round\'s evidence for a check its new paths add, which the last frozen checklist does not list yet', () => {
