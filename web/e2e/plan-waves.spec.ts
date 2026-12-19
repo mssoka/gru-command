@@ -601,6 +601,51 @@ test.describe('a game plan profile select on a touch phone', () => {
   });
 });
 
+test('a game plan\'s waves stand one under the other when the chapter panel is too narrow for 220px columns, so each profile reads whole; 1440 and 1280 keep their columns (review 2026-12-19)', async ({ page }) => {
+  await control(page, '/__plan-game-dev?mode=profiles');
+  await control(page, '/__plan-build-repo?name=pantry-pal');
+  await agreedPlan(page);
+  const read = () => page.evaluate(() => {
+    const cards = [...document.querySelectorAll<HTMLElement>('#plan-build .plan-waves__card')].map((node) => node.getBoundingClientRect());
+    // A closed select's scrollWidth is its clientWidth: measure its words
+    // in its own font against the room left of its arrow.
+    const cut = [...document.querySelectorAll<HTMLSelectElement>('#plan-build .plan-waves__profile-select')].filter((select) => {
+      const style = getComputedStyle(select);
+      const probe = document.createElement('span');
+      probe.style.cssText = `position:absolute;visibility:hidden;white-space:pre;font:${style.font};letter-spacing:${style.letterSpacing}`;
+      probe.textContent = select.selectedOptions[0]?.textContent ?? '';
+      document.body.append(probe);
+      const words = probe.getBoundingClientRect().width;
+      probe.remove();
+      return words > select.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight) - 20;
+    }).map((select) => select.selectedOptions[0]?.textContent ?? '');
+    const panel = document.querySelector('#plan-chapter-panel')!;
+    return {
+      columns: new Set(cards.map((box) => Math.round(box.left))).size,
+      narrowest: Math.min(...cards.map((box) => box.width)),
+      cut,
+      sideways: Math.max(panel.scrollWidth - panel.clientWidth, document.documentElement.scrollWidth - document.documentElement.clientWidth),
+      lines: getComputedStyle(document.querySelector('#plan-build .plan-waves__lines')!).display,
+    };
+  });
+  for (const [width, height] of [[1440, 900], [1280, 800]] as const) {
+    await page.setViewportSize({ width, height });
+    await buildChapter(page);
+    await expect.poll(async () => (await read()).columns, `${width}x${height}`).toBe(3);
+    expect((await read()).lines, `${width}x${height}`).not.toBe('none');
+  }
+  // 200% zoom is 720 by 450 CSS pixels: the panel is too narrow for three
+  // 220px columns.
+  await page.setViewportSize({ width: 720, height: 450 });
+  await buildChapter(page);
+  await expect.poll(async () => (await read()).columns).toBe(1);
+  const narrow = await read();
+  expect(narrow.narrowest).toBeGreaterThanOrEqual(220);
+  expect(narrow.cut).toEqual([]);
+  expect(narrow.sideways).toBeLessThanOrEqual(0);
+  expect(narrow.lines).toBe('none');
+});
+
 test('a game plan whose Blueprint predates game mode offers each heist a profile, engineer by default, and approves', async ({ page }) => {
   await control(page, '/__plan-game-dev?mode=missing');
   await control(page, '/__plan-build-repo?name=pantry-pal');

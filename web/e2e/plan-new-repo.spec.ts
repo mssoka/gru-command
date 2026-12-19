@@ -216,6 +216,19 @@ for (const [width, height, name] of [[390, 844, 'phone'], [720, 450, '200pc']] a
     expect(selectBox!.x).toBeGreaterThanOrEqual(rowBox!.x - 0.5);
     expect(selectBox!.x + selectBox!.width).toBeLessThanOrEqual(rowBox!.x + rowBox!.width + 0.5);
     if (width === 390) expect(selectBox!.height).toBeGreaterThanOrEqual(44);
+    // Four waves: too many for 220px columns in this panel, so they stand
+    // one under the other and the profile reads whole.
+    expect(rowBox!.width).toBeGreaterThanOrEqual(220);
+    expect(await select.evaluate((node: HTMLSelectElement) => {
+      const style = getComputedStyle(node);
+      const probe = document.createElement('span');
+      probe.style.cssText = `position:absolute;visibility:hidden;white-space:pre;font:${style.font};letter-spacing:${style.letterSpacing}`;
+      probe.textContent = node.selectedOptions[0]?.textContent ?? '';
+      document.body.append(probe);
+      const words = probe.getBoundingClientRect().width;
+      probe.remove();
+      return words <= node.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight) - 20;
+    })).toBe(true);
     await expect.poll(() => page.locator('#plan-chapter-panel').evaluate((node) => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(0);
     expect(await sideways()).toBeLessThanOrEqual(0);
     await row.screenshot({ path: info.outputPath('new-repo', `game-wave-row-${name}.png`) });

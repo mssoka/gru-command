@@ -1106,6 +1106,9 @@ class WavesView implements BlueprintPartHandle {
     const grid = el('div', 'plan-waves__grid');
     const columns = waveColumns(doc);
     grid.style.setProperty('--waves', String(columns.length));
+    // How many waves stand side by side: the panel stacks them when it is
+    // too narrow for each at 220px (plan-waves.css).
+    frame.dataset['columns'] = columns.length > 8 ? 'many' : String(columns.length);
     // Heists that wait for nothing stand side by side: at the same time.
     grid.classList.toggle('is-one', columns.length === 1 && (columns[0]?.cards.length ?? 0) > 1);
     const svg = document.createElementNS(SVG, 'svg');
@@ -1522,7 +1525,9 @@ class WavesView implements BlueprintPartHandle {
       });
     }
     svg.replaceChildren();
-    if (isPhone() || grid.offsetWidth === 0) {
+    // One under the other (a phone, or a panel too narrow for the columns):
+    // no lines between them.
+    if (isPhone() || grid.offsetWidth === 0 || getComputedStyle(svg).display === 'none') {
       grid.style.removeProperty('--under');
       return;
     }
