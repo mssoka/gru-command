@@ -150,7 +150,11 @@ Blueprint (one text) and What changed? are not paged.
   and puts out a lit spot with its timer.
 - **On a phone** (below 1100 px) one pane shows at a time, by a
   **Margo | Blueprint** switch: the Blueprint, or Margo while the plan has
-  none. A link from her words into the Blueprint shows it. Under the
+  none. A link from her words into the Blueprint shows it. Back on Margo,
+  her log is at its end (a reply that landed while the Blueprint showed is
+  in view) unless the owner had scrolled up, who keeps their place with
+  **↓ Latest**; the same holds when the log's box changes size (the
+  keyboard comes up, the window is resized). Under the
   header a slim coral line "Waiting on you · N" with **Answer the deck**
   (none when nothing waits), six coins with "3 of 6 · Requirements" under
   them, and a big Next with Back beside it.

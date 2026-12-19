@@ -355,6 +355,8 @@ export class PlanRoomView {
   /** Enter/newline, touch enterkeyhint and auto-grow, shared with Gru's chat. */
   private readonly composer: ComposerBehavior;
   private stickToBottom = true;
+  /** Watches the log's box; null where the browser has no ResizeObserver. */
+  private readonly logResize: ResizeObserver | null;
   private lastLogScrollTop = 0;
   private readonly logEmpty: HTMLElement;
   /** Her live words: outside the log, so they are not read out word by
@@ -644,6 +646,11 @@ export class PlanRoomView {
     this.jumpRow.append(this.jumpButton);
     this.logWrap.append(this.scroller, this.jumpRow);
     this.scroller.addEventListener('scroll', () => this.onLogScroll(), { passive: true });
+    // Its box changes size when a phone's switch shows it again, the keyboard
+    // comes up or the window is resized: the end stays in view for a reader
+    // who was there.
+    this.logResize = typeof ResizeObserver === 'function' ? new ResizeObserver(() => this.onLogResize()) : null;
+    this.logResize?.observe(this.scroller);
     this.retryRow = el('div', 'plan-talk__retry');
     this.retryRow.id = 'plan-retry';
     this.retryRow.hidden = true;
@@ -972,6 +979,7 @@ export class PlanRoomView {
     this.challenge.update(null);
     this.research.update(null);
     this.chapters.dispose();
+    this.logResize?.disconnect();
     this.outside.abort();
   }
 
@@ -2433,6 +2441,8 @@ export class PlanRoomView {
     for (const button of this.viewSwitch.querySelectorAll<HTMLElement>('[data-view]')) {
       button.setAttribute('aria-pressed', String(button.dataset['view'] === pane));
     }
+    // Her log, laid out again: at its end for a reader who was there.
+    if (pane === 'talk') this.onLogResize();
   }
 
   /** A requirement named in Margo's words: Requirements, at it. */
@@ -2719,6 +2729,9 @@ export class PlanRoomView {
   }
 
   private onLogScroll(): void {
+    // A log a phone's switch put away has no box: that says nothing of where
+    // the owner was reading.
+    if (this.scroller.clientHeight === 0) return;
     const top = this.scroller.scrollTop;
     const distance = this.scroller.scrollHeight - top - this.scroller.clientHeight;
     if (distance <= STICK_THRESHOLD_PX) this.setStuck(true);
@@ -2729,6 +2742,16 @@ export class PlanRoomView {
   private setStuck(stuck: boolean): void {
     this.stickToBottom = stuck;
     this.jumpRow.hidden = stuck || this.scroller.scrollHeight <= this.scroller.clientHeight;
+  }
+
+  /** The log's box changed size, or a phone's switch showed it again: a
+   * reader at the end stays there (a log laid out while it had no box was
+   * never scrolled to it); one who scrolled up keeps their place, with
+   * ↓ Latest when there is more below. */
+  private onLogResize(): void {
+    if (this.scroller.clientHeight === 0) return;
+    if (this.stickToBottom) this.scrollToEnd();
+    else this.showJump();
   }
 
   private showJump(): void {

@@ -706,7 +706,8 @@ whose card types the client uses too.
   set by the shared composer rules (`web/src/ui/chat-composer-behavior.ts`:
   desktop Enter sends and Shift+Enter is a newline, touch Enter is a newline,
   auto-grow), attachment chips above the input, and stick-to-bottom with
-  **↓ Latest** while the reader is in history. The room fits the window at
+  **↓ Latest** while the reader is in history (kept when a phone's switch
+  shows the log again or its box changes size). The room fits the window at
   1100px and wider: two panes, Margo (380 px) and the Blueprint; the page
   does not scroll, the log and a long chapter scroll inside, and the
   composer stays at the pane's foot. A requirement id she names that the

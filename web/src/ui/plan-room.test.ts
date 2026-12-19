@@ -3517,6 +3517,74 @@ describe('the Blueprint as six chapters in the room (owner ruling 2026-12-19, lo
     }
   });
 
+  it('shows a phone Margo\'s log at its end when the switch brings her back or the log changes size, unless the owner had scrolled up', async () => {
+    // The log as a browser lays it out: no box while the switch shows the
+    // Blueprint, and a scroll position the browser keeps within the box.
+    const observers: { readonly callback: ResizeObserverCallback; readonly watched: Element[] }[] = [];
+    class FakeResizeObserver {
+      private readonly entry: { readonly callback: ResizeObserverCallback; readonly watched: Element[] };
+      constructor(callback: ResizeObserverCallback) {
+        this.entry = { callback, watched: [] };
+        observers.push(this.entry);
+      }
+      observe(target: Element): void { this.entry.watched.push(target); }
+      unobserve(): void {}
+      disconnect(): void { this.entry.watched.length = 0; }
+    }
+    vi.stubGlobal('ResizeObserver', FakeResizeObserver);
+    try {
+      const h = harness();
+      agreedPlan(h, []);
+      const panes = h.$('.plan-room__panes');
+      const log = h.$('.plan-talk__log');
+      let height = 400;
+      let box = 100;
+      let scrollTop = 0;
+      const shown = (): boolean => panes.dataset['view'] === 'talk';
+      Object.defineProperty(log, 'clientHeight', { configurable: true, get: () => (shown() ? box : 0) });
+      Object.defineProperty(log, 'scrollHeight', { configurable: true, get: () => (shown() ? height : 0) });
+      Object.defineProperty(log, 'scrollTop', {
+        configurable: true,
+        get: () => scrollTop,
+        set: (value: number) => { scrollTop = Math.max(0, Math.min(value, log.scrollHeight - log.clientHeight)); },
+      });
+      const fromEnd = (): number => height - scrollTop - box;
+      const resized = (): void => {
+        for (const observer of observers.filter((entry) => entry.watched.includes(log))) observer.callback([], observer as unknown as ResizeObserver);
+      };
+      await h.view.start();
+      expect(panes.dataset['view']).toBe('doc');
+      // The plan opened on the Blueprint: her log was never laid out.
+      h.$<HTMLButtonElement>('#plan-show-talk').click();
+      expect([fromEnd(), h.$('.plan-talk__jump-row').hidden]).toEqual([0, true]);
+      // Her reply lands while the Blueprint shows: back on Margo, it is in view.
+      h.$<HTMLButtonElement>('#plan-show-doc').click();
+      height = 700;
+      h.conversations.get(PLAN)!.push(msg(4, 'planner', 'New reply here.'));
+      h.stream().onEvent({ type: 'plan' });
+      await h.settle();
+      h.$<HTMLButtonElement>('#plan-show-talk').click();
+      expect([fromEnd(), h.$('.plan-talk__jump-row').hidden]).toEqual([0, true]);
+      // The keyboard comes up and the log's box shrinks: it stays at its end.
+      box = 60;
+      resized();
+      expect(fromEnd()).toBe(0);
+      // An owner who scrolled up keeps their place, and ↓ Latest shows.
+      box = 100;
+      scrollTop = 500;
+      log.dispatchEvent(new Event('scroll'));
+      scrollTop = 200;
+      log.dispatchEvent(new Event('scroll'));
+      h.$<HTMLButtonElement>('#plan-show-doc').click();
+      log.dispatchEvent(new Event('scroll'));
+      h.$<HTMLButtonElement>('#plan-show-talk').click();
+      resized();
+      expect([scrollTop, h.$('.plan-talk__jump-row').hidden]).toEqual([200, false]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('shows a phone one pane at a time by its Margo | Blueprint switch: the Blueprint, or Margo while there is none', async () => {
     const h = harness();
     agreedPlan(h, []);
