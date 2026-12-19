@@ -273,8 +273,9 @@ test('the frame that scrolls does not scroll at 1440, and the hint shows only wh
   const more = page.locator('#plan-build .plan-waves__more');
   expect(await frame.evaluate((node) => node.scrollWidth <= node.clientWidth + 1)).toBe(true);
   await expect(more).toBeHidden();
-  // At 1100 the Blueprint pane still holds three columns at their narrowest
-  // (look C: two panes from 1100 up), and the hint stays hidden.
+  // At 1100 the Blueprint pane is too narrow for three 220px columns (look
+  // C: two panes from 1100 up): the waves stand one under the other, and
+  // the hint stays hidden.
   await page.setViewportSize({ width: 1100, height: 900 });
   await expect.poll(() => frame.evaluate((node) => node.scrollWidth <= node.clientWidth + 1)).toBe(true);
   await expect(more).toBeHidden();

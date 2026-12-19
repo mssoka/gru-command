@@ -201,47 +201,48 @@ body.plan-waves-open { overflow: hidden; }
    least 220px for each wave (40px between): narrower, they stand one under
    the other, as on a phone, so a heist's words and its profile read whole
    (review 2026-12-19). By the panel's own width, not the window's: the
-   frame says how many waves it shows. */
+   frame says how many waves it shows. The large view keeps its columns
+   and scrolls: it is there to see the waves side by side. */
 .plan-waves__frame-wrap { container: plan-waves / inline-size; }
 @container plan-waves (max-width: 479.98px) {
-  .plan-waves__frame[data-columns="2"] { overflow: visible; padding: 0; margin: 0; }
-  .plan-waves__frame[data-columns="2"] > .plan-waves__grid { grid-template-columns: minmax(0, 1fr); row-gap: 20px; min-width: 0; padding-bottom: 0; }
-  .plan-waves__frame[data-columns="2"] .plan-waves__lines { display: none; }
+  .plan-waves:not(.is-large) .plan-waves__frame[data-columns="2"] { overflow: visible; padding: 0; margin: 0; }
+  .plan-waves:not(.is-large) .plan-waves__frame[data-columns="2"] > .plan-waves__grid { grid-template-columns: minmax(0, 1fr); row-gap: 20px; min-width: 0; padding-bottom: 0; }
+  .plan-waves:not(.is-large) .plan-waves__frame[data-columns="2"] .plan-waves__lines { display: none; }
 }
 @container plan-waves (max-width: 739.98px) {
-  .plan-waves__frame[data-columns="3"] { overflow: visible; padding: 0; margin: 0; }
-  .plan-waves__frame[data-columns="3"] > .plan-waves__grid { grid-template-columns: minmax(0, 1fr); row-gap: 20px; min-width: 0; padding-bottom: 0; }
-  .plan-waves__frame[data-columns="3"] .plan-waves__lines { display: none; }
+  .plan-waves:not(.is-large) .plan-waves__frame[data-columns="3"] { overflow: visible; padding: 0; margin: 0; }
+  .plan-waves:not(.is-large) .plan-waves__frame[data-columns="3"] > .plan-waves__grid { grid-template-columns: minmax(0, 1fr); row-gap: 20px; min-width: 0; padding-bottom: 0; }
+  .plan-waves:not(.is-large) .plan-waves__frame[data-columns="3"] .plan-waves__lines { display: none; }
 }
 @container plan-waves (max-width: 999.98px) {
-  .plan-waves__frame[data-columns="4"] { overflow: visible; padding: 0; margin: 0; }
-  .plan-waves__frame[data-columns="4"] > .plan-waves__grid { grid-template-columns: minmax(0, 1fr); row-gap: 20px; min-width: 0; padding-bottom: 0; }
-  .plan-waves__frame[data-columns="4"] .plan-waves__lines { display: none; }
+  .plan-waves:not(.is-large) .plan-waves__frame[data-columns="4"] { overflow: visible; padding: 0; margin: 0; }
+  .plan-waves:not(.is-large) .plan-waves__frame[data-columns="4"] > .plan-waves__grid { grid-template-columns: minmax(0, 1fr); row-gap: 20px; min-width: 0; padding-bottom: 0; }
+  .plan-waves:not(.is-large) .plan-waves__frame[data-columns="4"] .plan-waves__lines { display: none; }
 }
 @container plan-waves (max-width: 1259.98px) {
-  .plan-waves__frame[data-columns="5"] { overflow: visible; padding: 0; margin: 0; }
-  .plan-waves__frame[data-columns="5"] > .plan-waves__grid { grid-template-columns: minmax(0, 1fr); row-gap: 20px; min-width: 0; padding-bottom: 0; }
-  .plan-waves__frame[data-columns="5"] .plan-waves__lines { display: none; }
+  .plan-waves:not(.is-large) .plan-waves__frame[data-columns="5"] { overflow: visible; padding: 0; margin: 0; }
+  .plan-waves:not(.is-large) .plan-waves__frame[data-columns="5"] > .plan-waves__grid { grid-template-columns: minmax(0, 1fr); row-gap: 20px; min-width: 0; padding-bottom: 0; }
+  .plan-waves:not(.is-large) .plan-waves__frame[data-columns="5"] .plan-waves__lines { display: none; }
 }
 @container plan-waves (max-width: 1519.98px) {
-  .plan-waves__frame[data-columns="6"] { overflow: visible; padding: 0; margin: 0; }
-  .plan-waves__frame[data-columns="6"] > .plan-waves__grid { grid-template-columns: minmax(0, 1fr); row-gap: 20px; min-width: 0; padding-bottom: 0; }
-  .plan-waves__frame[data-columns="6"] .plan-waves__lines { display: none; }
+  .plan-waves:not(.is-large) .plan-waves__frame[data-columns="6"] { overflow: visible; padding: 0; margin: 0; }
+  .plan-waves:not(.is-large) .plan-waves__frame[data-columns="6"] > .plan-waves__grid { grid-template-columns: minmax(0, 1fr); row-gap: 20px; min-width: 0; padding-bottom: 0; }
+  .plan-waves:not(.is-large) .plan-waves__frame[data-columns="6"] .plan-waves__lines { display: none; }
 }
 @container plan-waves (max-width: 1779.98px) {
-  .plan-waves__frame[data-columns="7"] { overflow: visible; padding: 0; margin: 0; }
-  .plan-waves__frame[data-columns="7"] > .plan-waves__grid { grid-template-columns: minmax(0, 1fr); row-gap: 20px; min-width: 0; padding-bottom: 0; }
-  .plan-waves__frame[data-columns="7"] .plan-waves__lines { display: none; }
+  .plan-waves:not(.is-large) .plan-waves__frame[data-columns="7"] { overflow: visible; padding: 0; margin: 0; }
+  .plan-waves:not(.is-large) .plan-waves__frame[data-columns="7"] > .plan-waves__grid { grid-template-columns: minmax(0, 1fr); row-gap: 20px; min-width: 0; padding-bottom: 0; }
+  .plan-waves:not(.is-large) .plan-waves__frame[data-columns="7"] .plan-waves__lines { display: none; }
 }
 @container plan-waves (max-width: 2039.98px) {
-  .plan-waves__frame[data-columns="8"] { overflow: visible; padding: 0; margin: 0; }
-  .plan-waves__frame[data-columns="8"] > .plan-waves__grid { grid-template-columns: minmax(0, 1fr); row-gap: 20px; min-width: 0; padding-bottom: 0; }
-  .plan-waves__frame[data-columns="8"] .plan-waves__lines { display: none; }
+  .plan-waves:not(.is-large) .plan-waves__frame[data-columns="8"] { overflow: visible; padding: 0; margin: 0; }
+  .plan-waves:not(.is-large) .plan-waves__frame[data-columns="8"] > .plan-waves__grid { grid-template-columns: minmax(0, 1fr); row-gap: 20px; min-width: 0; padding-bottom: 0; }
+  .plan-waves:not(.is-large) .plan-waves__frame[data-columns="8"] .plan-waves__lines { display: none; }
 }
 /* More waves than any panel holds at 220px each. */
-.plan-waves__frame[data-columns="many"] { overflow: visible; padding: 0; margin: 0; }
-.plan-waves__frame[data-columns="many"] > .plan-waves__grid { grid-template-columns: minmax(0, 1fr); row-gap: 20px; min-width: 0; padding-bottom: 0; }
-.plan-waves__frame[data-columns="many"] .plan-waves__lines { display: none; }
+.plan-waves:not(.is-large) .plan-waves__frame[data-columns="many"] { overflow: visible; padding: 0; margin: 0; }
+.plan-waves:not(.is-large) .plan-waves__frame[data-columns="many"] > .plan-waves__grid { grid-template-columns: minmax(0, 1fr); row-gap: 20px; min-width: 0; padding-bottom: 0; }
+.plan-waves:not(.is-large) .plan-waves__frame[data-columns="many"] .plan-waves__lines { display: none; }
 
 .plan-waves__card {
   position: relative;
