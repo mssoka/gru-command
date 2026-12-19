@@ -162,7 +162,15 @@ function archivedStepTable(facts: PlanStepFacts): readonly PlanStepView[] {
     : agreed
       ? { state: 'done', tone: 'done', word: 'none waiting' }
       : { state: 'held', tone: 'dash', word: 'none waiting' };
-  return steps(shape, decide, { state: 'held', tone: 'dash', word: 'not yet' });
+  // Its build stays as it was: archiving a finished plan never unsays
+  // what was merged. All merged is passed (green); part of it is quiet.
+  const build = facts.build ?? null;
+  const built: StepLook = build === null || build.unreadable || !build.started || build.total === 0
+    ? { state: 'held', tone: 'dash', word: 'not yet' }
+    : build.merged === build.total
+      ? { state: 'done', tone: 'done', word: `all ${build.total} merged` }
+      : { state: 'held', tone: 'quiet', word: `${build.merged} of ${build.total} merged` };
+  return steps(shape, decide, built);
 }
 
 function steps(shape: StepLook, decide: StepLook, build: StepLook): readonly PlanStepView[] {

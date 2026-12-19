@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { planIdFromPath } from '../ui/plan-room.js';
+import type { BuildSummary } from '../../../src/plans/build-status-types.js';
 import {
   boardAsked,
   cardAsked,
@@ -97,10 +98,19 @@ describe('plan stage', () => {
     expect(archived({ shape: 'agreed', openQuestions: 0, blueprintRevision: 4 })).toEqual([
       'Shape:done:done:agreed', 'Decide:done:done:none waiting', 'Build plan:held:dash:not yet',
     ]);
+    // Built, then archived: the build stays as it was, never "not yet".
+    const built = (merged: number, extra: Partial<BuildSummary> = {}): string => {
+      const step = planStepTable({ shape: 'agreed', openQuestions: 0, blueprintRevision: 4, planning: false, build: { total: 5, merged, ready: 0, failed: 0, held: 0, started: true, unreadable: false, ...extra } }).find((item) => item.id === 'build')!;
+      return `${step.state}:${step.tone}:${step.word}`;
+    };
+    expect(built(5)).toBe('done:done:all 5 merged');
+    expect(built(2)).toBe('held:quiet:2 of 5 merged');
+    expect([built(0, { started: false }), built(5, { unreadable: true }), built(0, { total: 0 })]).toEqual(['held:dash:not yet', 'held:dash:not yet', 'held:dash:not yet']);
     for (const facts of [
       { shape: null, openQuestions: 0, blueprintRevision: 0 },
       { shape: 'drafting', openQuestions: 2, blueprintRevision: 1 },
       { shape: 'agreed', openQuestions: 0, blueprintRevision: 2 },
+      { shape: 'agreed', openQuestions: 0, blueprintRevision: 2, build: { total: 5, merged: 2, ready: 1, failed: 0, held: 0, started: true, unreadable: false } },
     ] as const) {
       const steps = planStepTable({ ...facts, planning: false });
       expect(steps.filter((step) => step.state === 'now' || step.state === 'going' || step.tone === 'work' || step.tone === 'alert')).toEqual([]);

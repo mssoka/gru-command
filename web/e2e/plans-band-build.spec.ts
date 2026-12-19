@@ -282,6 +282,8 @@ test('Archive on the plan page: its confirm says what archiving does now, the al
   await expect(room.locator('#plan-send')).toBeDisabled();
   await expect(room.locator('#plan-archive')).toBeHidden();
   await expect(offer).toBeHidden();
+  // What was built stays said: archived, the strip still reads all merged.
+  await expect(room.locator('#plan-stage [data-step="build"] .plan-stage__chip')).toHaveText('all 5 merged');
   const listed = (await (await request.get(`${MOCK_BASE}/api/plans/${planId}`, { headers: AUTH })).json()) as { plan: { status: string } };
   expect(listed.plan.status).toBe('archived');
   // A reload still shows it archived, with no Archive.

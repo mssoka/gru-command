@@ -369,7 +369,8 @@ one) holds each step where the plan was left: no step is current and
 nothing is yellow. Shape says `agreed` (green), `not agreed` (quiet) when a
 Blueprint was drawn and never agreed, or `not started` (dashed); Decide says
 `N left open` (quiet: those cards take no answer) or `none waiting`; Build
-plan says `not yet` (dashed).
+plan keeps what was built: `all 8 merged` (green) when every heist was
+merged, `2 of 8 merged` (quiet) when some were, else `not yet` (dashed).
 
 Once heists are handed over the Build plan step counts what is merged
 whatever the Blueprint's shape, because the work goes on while Margo drafts
