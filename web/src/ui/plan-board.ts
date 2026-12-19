@@ -399,6 +399,17 @@ export function mountPlanBoard(root: HTMLElement, options: PlanBoardOptions): Pl
     readonly ticks: readonly string[];
     readonly copy: boolean;
     readonly refused: string | null;
+    /** Released heists the approval hands over again carrying the choice. */
+    readonly again: readonly string[];
+  }
+
+  /** Released heists handed over before the choice that have not started:
+   * the approval itself hands them over again carrying it (#745 review). */
+  function goesAgain(build: PlanBuildJson | null, releases: readonly string[]): readonly string[] {
+    return releases.filter((key) => {
+      const heist = build?.heists.find((candidate) => candidate.key === key);
+      return heist !== undefined && heist.handover === 'handed-over' && heist.entry !== null && (heist.entry.state === 'waiting' || heist.entry.state === 'ready');
+    });
   }
 
   function releaseWords(): string {
@@ -414,7 +425,15 @@ export function mountPlanBoard(root: HTMLElement, options: PlanBoardOptions): Pl
         const heist = build?.heists.find((candidate) => candidate.key === key);
         return heist !== undefined && heist.handover !== 'new';
       });
-      lead = handed ? `Already handed over: ${joinNames(titles)}.` : `Releases for the build: ${joinNames(titles)}.`;
+      const again = goesAgain(build, releases);
+      const titleOf = (key: string): string => titles[releases.indexOf(key)] ?? key;
+      if (again.length > 0) {
+        const kept = releases.filter((key) => !again.includes(key) && build?.heists.find((candidate) => candidate.key === key)?.handover !== 'new');
+        const keptWords = kept.length === 0 ? '' : `; ${joinNames(kept.map(titleOf))} ${kept.length === 1 ? 'has' : 'have'} started and ${kept.length === 1 ? 'keeps its' : 'keep their'} work`;
+        lead = `Releases for the build: ${joinNames(titles)}. ${joinNames(again.map(titleOf))} ${again.length === 1 ? 'goes' : 'go'} again, carrying your choice${keptWords}.`;
+      } else {
+        lead = handed ? `Already handed over: ${joinNames(titles)}.` : `Releases for the build: ${joinNames(titles)}.`;
+      }
     }
     return `${lead}${build === null ? '' : build.repo === null ? ' No repository yet: name it on the build plan first.' : ` Build in ${build.repo}.`}`;
   }
@@ -430,7 +449,7 @@ export function mountPlanBoard(root: HTMLElement, options: PlanBoardOptions): Pl
     const questionNow = current.question;
     const build = current.build;
     const buildPlan: BuildPlan | null = current.document?.build ?? null;
-    const empty = (wait: string): Computed => ({ wait, ticks: [], copy: false, refused: null });
+    const empty = (wait: string): Computed => ({ wait, ticks: [], copy: false, refused: null, again: [] });
     if (current.readOnlyReason !== undefined && current.readOnlyReason !== null && current.readOnlyReason.trim() !== '') return empty(current.readOnlyReason);
     if (current.archived) return empty('This plan is archived: the board takes no choice.');
     if (questionNow.status === 'withdrawn') return empty('Margo took this board back.');
@@ -486,7 +505,7 @@ export function mountPlanBoard(root: HTMLElement, options: PlanBoardOptions): Pl
       refusal: refused,
       releases: tickable.length,
     });
-    return { wait, ticks: tickable, copy, refused };
+    return { wait, ticks: tickable, copy, refused, again: goesAgain(build, released) };
   }
 
   function setRefusal(message: string | null): void {
@@ -506,7 +525,7 @@ export function mountPlanBoard(root: HTMLElement, options: PlanBoardOptions): Pl
     const locked = isLocked();
     const state = compute();
     const effectiveWait = completed !== null ? null : state.wait;
-    approve.textContent = completed !== null ? 'Choice approved' : approving ? 'Approving…' : state.ticks.length === 0 ? 'Approve choice' : APPROVE_BOARD_LABEL;
+    approve.textContent = completed !== null ? 'Choice approved' : approving ? 'Approving…' : state.ticks.length === 0 && state.again.length === 0 ? 'Approve choice' : APPROVE_BOARD_LABEL;
     if (approving || locked || effectiveWait !== null) approve.setAttribute('aria-disabled', 'true');
     else approve.removeAttribute('aria-disabled');
     waitLine.textContent = effectiveWait ?? '';

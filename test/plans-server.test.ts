@@ -1250,7 +1250,7 @@ function plansOf(ledger: LedgerApi): PlanServerLedger {
     withdrawPlanQuestion: (id, key) => ledger.withdrawPlanQuestion(id, key),
     listPlanMessages: (id, afterId) => ledger.listPlanMessages(id, afterId),
     pendingPlanMessages: (id) => ledger.pendingPlanMessages(id),
-    plannerUnreadOwnerAnswers: (id) => ledger.plannerUnreadOwnerAnswers(id),
+    plannerOwedAnswers: (id) => ledger.plannerOwedAnswers(id),
     reportPlanConflict: (input) => ledger.reportPlanConflict(input),
     addPlanNote: (id, value) => ledger.addPlanNote(id, value),
     changePlanNote: (id, note, value) => ledger.changePlanNote(id, note, value),

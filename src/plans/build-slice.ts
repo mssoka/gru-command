@@ -6,6 +6,7 @@ import type { BuildHeistProfileName } from './profile-names.js';
 import { BLUEPRINT_FILE_HEIST, BLUEPRINT_FILE_TITLE, HeistIdentities, takeOutHeistId, takenOutKey, type BuildHeistChange } from './build-status-types.js';
 export { BLUEPRINT_FILE_HEIST, BLUEPRINT_FILE_TITLE, HeistIdentities, sameHeistIdentity, TAKE_OUT_HEIST_PREFIX, takenOutKey, takeOutHeistId } from './build-status-types.js';
 import { findPicture, pictureWords, type PlanPictureWords } from './pictures.js';
+import { boardReleasesOf, isBoardCard } from './board.js';
 
 /**
  * A plan's build handed to intake (#693 phase 3, docs/PLAN-ROOM.md, "From
@@ -138,6 +139,9 @@ interface DecisionPart {
   readonly note: string | null;
   /** The chosen option's pictures and the card's own, as words. */
   readonly pictures?: readonly PlanPictureWords[];
+  /** A decision board's released heists (#745): its choice goes only into
+   * their slices (and the Blueprint copy), never into every heist's. */
+  readonly releases?: readonly string[];
 }
 interface SectionPicture extends PlanPictureWords {
   readonly section: BlueprintSectionKey;
@@ -206,6 +210,7 @@ export function planBuildCapture(source: PlanBuildSource): Capture {
     const part: DecisionPart = {
       key: card.key, question: card.card.question, answer: describeCardAnswer(card.card, answer), note: card.note,
       ...(decisionPictures.length === 0 ? {} : { pictures: decisionPictures }),
+      ...(isBoardCard(card.card) ? { releases: boardReleasesOf(card.card) } : {}),
     };
     add(PART.decision(card.key), part, `${part.question}\n${part.answer}`);
   }
@@ -446,7 +451,10 @@ function sliceOf(proposal: Pick<Proposal, 'snapshots'>, heistId: string): { read
   for (const snapshot of proposal.snapshots) {
     if (snapshot.id.startsWith('decision-')) {
       const decision = parsed<DecisionPart>(snapshot);
-      if (!behind.has(decision.key) && named.has(decision.key)) continue;
+      // A board's choice binds the heists it releases (#745): any other
+      // heist's slice, and so its identity, stays as it was.
+      const unbound = decision.releases === undefined ? named.has(decision.key) : !decision.releases.includes(heistId);
+      if (!behind.has(decision.key) && unbound) continue;
       used.add(snapshot);
       decisions.push({
         question: decision.question, answer: decision.answer, note: decision.note,

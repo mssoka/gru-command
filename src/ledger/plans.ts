@@ -688,6 +688,10 @@ export interface PlanViewQuestion extends PlanQuestion {
    * of date until the planner writes the Blueprint again. False for an
    * unanswered card, and while the Blueprint is absent or phase 1's. */
   readonly changedSinceBlueprint: boolean;
+  /** A decision board a heist published (#745 review): which heist, its
+   * job, and whether that job still runs. Absent for every other card,
+   * Margo's boards included. */
+  readonly publishedBy?: { readonly heist: string; readonly jobId: string; readonly running: boolean };
 }
 
 export interface PlanView {
@@ -1714,6 +1718,30 @@ export function selectPlansWithPendingPlanAnswerWakes(db: DatabaseSync): readonl
        AND json_type(e.payload, '$.wakeClaim') = 'object'`,
   ).all() as Row[];
   return rows.map((row) => text(row['id'], 'plans.id')).filter((id) => selectPendingPlanAnswerWakeClaims(db, id).length > 0);
+}
+
+/** Every owner answer of one plan that carries a wake claim, spent or not,
+ * by its identity (card key and `answeredAt`, joined by a NUL): what tells
+ * an answer that may wake her from one recorded before wake claims existed. */
+export function selectPlanAnswerWakeIdentities(db: DatabaseSync, planId: string): ReadonlySet<string> {
+  const rows = db.prepare(
+    "SELECT json_extract(payload, '$.wakeClaim.key') AS key, json_extract(payload, '$.wakeClaim.answeredAt') AS answered_at FROM events WHERE kind = 'plan.question.answered' AND json_extract(payload, '$.planId') = ? AND json_type(payload, '$.wakeClaim') = 'object'",
+  ).all(planId) as Row[];
+  const ids = new Set<string>();
+  for (const row of rows) {
+    if (typeof row['key'] === 'string' && typeof row['answered_at'] === 'string') ids.add(`${row['key']}\u0000${row['answered_at']}`);
+  }
+  return ids;
+}
+
+/** Planning plans whose newest planner turn still says it runs: outside a
+ * turn that is a turn GC's stop cut off (a turn that ends, well or not,
+ * says it no longer runs). */
+export function selectPlansWithRunningPlannerRead(db: DatabaseSync): readonly string[] {
+  const rows = db.prepare(
+    "SELECT id FROM plans WHERE status = 'planning' AND json_extract(planner_read, '$.running') = 1",
+  ).all() as Row[];
+  return rows.map((row) => text(row['id'], 'plans.id'));
 }
 
 /** The read of the plan's newest planner turn (`read`), and of the newest

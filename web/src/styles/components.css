@@ -7218,11 +7218,13 @@ html.gru-modal-open {
   font-weight: 700;
 }
 
+/* Contained, never cropped: GIPHY's renditions run from tall to wide, and
+   the frame's soft background fills the rest. */
 .break-room__gif {
   display: block;
   width: 100%;
   height: 100%;
-  object-fit: cover;
+  object-fit: contain;
 }
 
 .break-room__foot {

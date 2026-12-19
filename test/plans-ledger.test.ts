@@ -414,6 +414,24 @@ describe('plans: the question deck', () => {
     expect(ledger.planAnswerWakeClaims(id)).toEqual([{ planId: id, key: 'web', answeredAt: at(4) }]);
   });
 
+  it('spends the pending owner-answer wake claims when a planner turn begins, and names a turn a stop cut off while it owed them', () => {
+    const { ledger, events, start } = fixture();
+    const id = start();
+    ledger.askPlanQuestions(id, [optionsCard('data'), keepCard('web')]);
+    ledger.answerPlanQuestion(id, 'web', { answer: { kind: 'keep' }, cardRevision: 1 }, 'owner', at(2));
+    expect(ledger.plansWithPendingPlannerTurns()).toEqual([id]);
+    ledger.beginPlannerTurn(id);
+    expect(ledger.planAnswerWakeClaims(id)).toEqual([]);
+    expect(events.filter((event) => event.kind === 'plan.answer-wake.claimed').map((event) => event.payload)).toEqual([{ planId: id, key: 'web', answeredAt: at(2) }]);
+    // GC stopped mid-turn: its read still says it runs, and the answer is unread.
+    expect(ledger.plannerTurnCutWithAnswers(id)).toBe(true);
+    expect(ledger.plansWithPendingPlannerTurns()).toEqual([id]);
+    // A turn that ended, even without a reply, was not cut off.
+    ledger.endPlannerTurn(id);
+    expect(ledger.plannerTurnCutWithAnswers(id)).toBe(false);
+    expect(ledger.plansWithPendingPlannerTurns()).toEqual([]);
+  });
+
   it('never asks an answered question twice: the refusal carries the stored answer', () => {
     const { ledger, start, answer } = fixture();
     const id = start();
@@ -1760,8 +1778,8 @@ describe('plans: what the Blueprint was drawn from', () => {
     // Sent again before a turn read the change: it still knows the old answer.
     expect(f.ledger.recordPlanBlueprint(id, { document: doc() }, at(4))).toEqual(first);
     expect(changed(f, id)).toBe(true);
-    const before = f.events.length;
     f.ledger.beginPlannerTurn(id);
+    const before = f.events.length;
     expect(f.ledger.recordPlanBlueprint(id, { document: doc() }, at(5))).toEqual(first);
     expect([changed(f, id), f.ledger.getPlanView(id).plan.blueprintRevision]).toEqual([false, 1]);
     expect(f.events.slice(before).map((event) => [event.kind, event.payload])).toEqual([['plan.blueprint.read', { planId: id, revision: 1 }]]);
