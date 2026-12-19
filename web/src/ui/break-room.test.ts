@@ -4,7 +4,16 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { el } from './dom.js';
-import { BreakRoomPanel, giphySearchUrl, lessonExcerpt, parseGiphySearchResponse, sameBreakRoomView, type BreakRoomFetch } from './break-room.js';
+import {
+  BREAK_ROOM_GIF_PLACE_KEY,
+  BreakRoomPanel,
+  giphyQueries,
+  giphySearchUrl,
+  lessonExcerpt,
+  parseGiphySearchResponse,
+  sameBreakRoomView,
+  type BreakRoomFetch,
+} from './break-room.js';
 import type { BreakRoomView } from '../lib/board-protocol.js';
 import type { StorageLike } from '../theme.js';
 
@@ -13,6 +22,7 @@ const PAGE = 'https://giphy.com/gifs/RespectiveCollective-banana-minions-minion-
 const MP4 = 'https://media1.giphy.com/media/PB5sbdP2vrdiLPimkh/200.mp4';
 const GIF = 'https://media1.giphy.com/media/PB5sbdP2vrdiLPimkh/200w.gif';
 const STILL = 'https://media1.giphy.com/media/PB5sbdP2vrdiLPimkh/200_s.gif';
+const CARD = { adage: 'Knocking harder will not open a door that is locked until morning.', source: 'gru' as const, gif: ['waiting', 'sleepy'] };
 
 function view(overrides: Partial<BreakRoomView> = {}): BreakRoomView {
   return {
@@ -163,6 +173,19 @@ describe('Break Room helpers', () => {
     expect(sameBreakRoomView(view(), view())).toBe(true);
     expect(sameBreakRoomView(view(), view({ giphyApiKey: null }))).toBe(false);
     expect(sameBreakRoomView(view(), view({ lesson: null }))).toBe(false);
+  });
+
+  it('searches the card\'s moods in order, then plain "minions", each one GIF at the day\'s place in its top 5', () => {
+    const url = new URL(giphySearchUrl('k', '2026-12-19', 'oops'));
+    expect(url.searchParams.get('q')).toBe('minions oops');
+    expect(url.searchParams.get('limit')).toBe('1');
+    expect(Number(url.searchParams.get('offset'))).toBeLessThan(5);
+    expect(url.searchParams.get('fields')).toBe('title,url,user,images');
+    expect(giphyQueries(view({ card: { adage: CARD.adage, source: 'gru', gif: ['oops', 'waiting', 'oops'] } }))).toEqual(['oops', 'waiting', null]);
+    expect(giphyQueries(view())).toEqual([null]);
+    expect(sameBreakRoomView(view({ card: CARD }), view({ card: CARD }))).toBe(true);
+    expect(sameBreakRoomView(view({ card: CARD }), view({ card: { ...CARD, adage: 'Another day, another lesson worth keeping.' } }))).toBe(false);
+    expect(sameBreakRoomView(view({ card: CARD }), view({ card: { ...CARD, gif: ['panic'] } }))).toBe(false);
   });
 });
 
@@ -371,6 +394,82 @@ describe('Break Room panel', () => {
     toggle.click(); // expand
     await flush();
     expect(fetchImpl).toHaveBeenCalledTimes(2);
+    expect(mount.querySelector('video.break-room__gif')).not.toBeNull();
+  });
+
+  it('shows the day\'s adage, with the verbatim lesson and its chapter one click away', () => {
+    const { mount, panel } = mountPanel({ fetchImpl: vi.fn() as unknown as BreakRoomFetch });
+    panel.render(view({ giphyApiKey: null, card: CARD }));
+    expect(mount.querySelector('.break-room__lesson')?.textContent).toBe(`“${CARD.adage}”`);
+    expect(mount.querySelector('.break-room__byline')?.textContent).toBe('— Gru');
+    const more = mount.querySelector<HTMLDetailsElement>('.break-room__more');
+    expect(more?.open).toBe(false);
+    expect(more?.querySelector('summary')?.textContent).toBe('Read the lesson');
+    expect(more?.querySelector('.break-room__more-text')?.textContent).toBe(view().lesson?.text);
+    expect(more?.querySelector('.break-room__source')?.textContent).toBe('Book of Lessons · Ops chapter');
+    // GC's own words for the mood carry no byline: Gru did not write them.
+    panel.render(view({ giphyApiKey: null, card: { ...CARD, source: 'code' } }));
+    expect(mount.querySelector('.break-room__lesson')?.textContent).toBe(`“${CARD.adage}”`);
+    expect(mount.querySelector('.break-room__byline')).toBeNull();
+    // A server from before the card: the lesson's own excerpt, as before.
+    panel.render(view({ giphyApiKey: null }));
+    expect(mount.querySelector('.break-room__lesson')?.textContent).toBe('“Keep retries bounded.”');
+  });
+
+  it('moves to the next mood when one has no GIF, ends on plain "minions", and remembers the place for the day', async () => {
+    const asked: string[] = [];
+    const fetchImpl = vi.fn(async (url: string) => {
+      const q = new URL(url).searchParams.get('q') ?? '';
+      asked.push(q);
+      return response(q === 'minions sleepy' ? giphyBody() : giphyBody([]));
+    });
+    const storage = memoryStorage();
+    const { mount, panel } = mountPanel({ fetchImpl, storage, reducedMotion: () => false });
+    panel.render(view({ card: CARD }));
+    await flush();
+    expect(asked).toEqual(['minions waiting', 'minions sleepy']);
+    expect(mount.querySelector('video.break-room__gif')).not.toBeNull();
+    // A reload the same day starts where the GIF was found.
+    const again = mountPanel({ fetchImpl, storage, reducedMotion: () => false });
+    again.panel.render(view({ card: CARD }));
+    await flush();
+    expect(asked).toEqual(['minions waiting', 'minions sleepy', 'minions sleepy']);
+    expect(storage.map.get(BREAK_ROOM_GIF_PLACE_KEY)).toBe(JSON.stringify({ card: '2026-12-19|waiting,sleepy', index: 1 }));
+    // Another day starts at the first mood again.
+    const nextDay = mountPanel({ fetchImpl, storage, reducedMotion: () => false });
+    nextDay.panel.render(view({ date: '2026-12-20', card: CARD }));
+    await flush();
+    expect(asked.slice(3)).toEqual(['minions waiting', 'minions sleepy']);
+    // No GIF for any mood or for plain "minions": the lesson alone.
+    asked.length = 0;
+    const none = mountPanel({ fetchImpl: vi.fn(async (url: string) => { asked.push(new URL(url).searchParams.get('q') ?? ''); return response(giphyBody([])); }) });
+    none.panel.render(view({ date: '2026-12-21', card: CARD }));
+    await flush();
+    expect(asked).toEqual(['minions waiting', 'minions sleepy', 'minions']);
+    expect(none.mount.querySelector('.break-room__note')?.textContent).toBe('GIPHY unavailable — lesson only.');
+  });
+
+  it('a failure stops the walk, and the retry goes on from the mood that failed', async () => {
+    const asked: string[] = [];
+    let failNext = true;
+    const fetchImpl = vi.fn(async (url: string) => {
+      const q = new URL(url).searchParams.get('q') ?? '';
+      asked.push(q);
+      if (q === 'minions sleepy' && failNext) {
+        failNext = false;
+        return response({ message: 'busy' }, false, 429);
+      }
+      return response(q === 'minions sleepy' ? giphyBody() : giphyBody([]));
+    });
+    const events = pageEvents();
+    const { mount, panel } = mountPanel({ fetchImpl, events, reducedMotion: () => false });
+    panel.render(view({ card: CARD }));
+    await flush();
+    expect(asked).toEqual(['minions waiting', 'minions sleepy']);
+    expect(mount.querySelector('.break-room__note')).not.toBeNull();
+    events.online();
+    await flush();
+    expect(asked).toEqual(['minions waiting', 'minions sleepy', 'minions sleepy']);
     expect(mount.querySelector('video.break-room__gif')).not.toBeNull();
   });
 
