@@ -1,0 +1,7 @@
+# Upgrade 4's list: every setting it adds to a file generated before it,
+# its own key or one under a section it adds whole (DEFAULT_UPGRADES in
+# src/config-defaults.ts). Frozen once upgrade 4 is in a release: a file
+# stamped 4 never runs upgrade 4 again, so a setting the generator learns
+# later belongs to a new upgrade and its own list (docs/CONFIG.md, "New
+# settings for existing installs").
+lessons.daily_card_writer

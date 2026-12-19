@@ -124,6 +124,13 @@ export default defineConfig({
       use: { baseURL: `http://localhost:${PREVIEW_PORT}` },
     },
     {
+      // The Break Room's daily card (owner rulings 2026-12-19): the mock's
+      // break-room board mode, GIPHY routed in the browser (no live call).
+      name: 'break-room',
+      testMatch: 'break-room.spec.ts',
+      use: { baseURL: `http://localhost:${PREVIEW_PORT}` },
+    },
+    {
       // Book of Lessons proposal on a phone (owner decision 2026-10-07):
       // the card and its review sheet's real layout at 360/375/390 px. Synthetic
       // WebSocket-seeded snapshot + review fetch; no decision is clicked.

@@ -635,6 +635,20 @@ Two section-truth rules keep the bands honest (2026-09-29):
   block hides the card, never the board: the server cuts the lesson to
   what the board accepts (a title with nothing visible reads as the
   chapter's slug), and the board drops a block it still refuses.
+  **The day's line** (`breakRoom.card`, owner rulings 2026-12-19): the
+  card shows one sentence of plain wisdom for the lesson, “— Gru” under it
+  when Gru's session wrote it ([LESSONS.md](./LESSONS.md#the-break-room-card)),
+  no byline when it is GC's own words for the lesson's mood; the lesson,
+  word for word, and its chapter sit behind “Read the lesson”. With a key
+  the GIF search walks the card's moods in order (`q=minions <mood>`, one
+  GIF at the day's place in its top 5), moving on only when GIPHY has none
+  for a mood, and ends on plain `minions`; at most 5 calls a card. A
+  failure stops the walk and the retry goes on from the mood that failed.
+  The browser remembers which mood had the day's GIF (`gru-break-room-gif`
+  in local storage: the day, the moods and an index, never GIPHY's
+  answer), so a reload asks once. A malformed card is dropped alone and
+  the card shows the lesson as before; a server from before the daily card
+  sends none.
 - **Transcripts (E6)** — drawer from the crew rail / transcripts list:
   newest-first paging, server-side search with jump-to-entry, wrap
   toggle (long lines unwrap, never clip), collapsed thinking.

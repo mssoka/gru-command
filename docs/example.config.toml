@@ -196,6 +196,7 @@ dream_on_boot = true              # boot pass fires only when the dream is alrea
 chapter_cap_bytes = 4096          # hard cap per chapter; the dream trims to fit
 index_cap_bytes = 1024           # hard cap for INDEX.md — the only part ever embedded
 max_references = 3                # pointer lines injected into one briefing/directive max
+daily_card_writer = true          # Break Room card: one small daily call writes a line of plain wisdom
 
 [silas]                           # hosted ops session — all optional, live by default
 # Silas closes the delivered→PR→review loop without a human ping and breaks
