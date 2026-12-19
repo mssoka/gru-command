@@ -437,6 +437,9 @@ gru roll [--detach]     # the self-roll; inside the service use --detach (gru up
 `gru-service` is the same command under its older name. A `gru` already in
 `~/.local/bin` that the installer did not write is left alone.
 
+A board tab left open across an update still runs the old page: reload it
+(the tab whose Update Now press started the update reloads itself).
+
 An update that migrates the ledger copies it first, beside it, because the
 previous build refuses a migrated ledger; that copy is the way back
 ([docs/LEDGER.md](docs/LEDGER.md#going-back-to-the-previous-build)).

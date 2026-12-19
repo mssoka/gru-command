@@ -5,7 +5,7 @@
  *
  * The surface stack:
  *   - the cockpit (rework 2026-10-17): the command bar's health pill
- *     (system checks, Jev and wake trackers) and the KPI cards at the top
+ *     (system checks, wake tracker) and the KPI cards at the top
  *     of the board column (`lib/cockpit.ts`);
  *   - FOR YOU, the attention card, with the live machine (NEEDS GRU)
  *     count on its Gru line;
@@ -205,7 +205,6 @@ import { BoardApiError, type BoardClient, type BoardConnectionState, type BoardS
  * Undo. */
 const AUTO_MERGE_MERGED_KIND = 'merge.auto-merged';
 import type { StorageLike } from '../theme.js';
-import { DECISION_LABELS, decisionChipTone } from './decisions-status.js';
 import { el, mustGet } from './dom.js';
 import { analyseProposal, droppableKeys, plural, proposalHeadline } from '../lib/lesson-review.js';
 import {
@@ -363,7 +362,6 @@ export class BoardView {
   private readonly notificationBell: HTMLButtonElement;
   private readonly notificationBadge: HTMLElement;
   private readonly notificationPanel: HTMLElement;
-  private readonly decisionsChip: HTMLElement;
   private readonly wakesChip: HTMLElement;
   private readonly onOpenTranscript: (request: TranscriptOpenRequest) => void;
   /** v3: collapsed-by-default job rows. The expanded set loads once from
@@ -573,7 +571,6 @@ export class BoardView {
     this.notificationBell = mustGet<HTMLButtonElement>('notification-bell');
     this.notificationBadge = mustGet('notification-badge');
     this.notificationPanel = mustGet('notification-panel');
-    this.decisionsChip = mustGet('board-decisions');
     this.wakesChip = mustGet('board-wakes');
     this.onOpenTranscript = onOpenTranscript;
     this.boardClient = boardClient;
@@ -2744,7 +2741,7 @@ export class BoardView {
   // ------------------------------------------------------------------
 
   /** The health pill: the checks that need a look first (pink, with their
-   * flag), then the rest; the Jev and wake chips ride at its end. The dot
+   * flag), then the rest; the wake chip rides at its end. The dot
    * is decoration — the summary text carries the fact (never colour alone). */
   private renderHealth(snapshot: BoardSnapshot): void {
     const pill = healthPill(snapshot, Date.now(), this.lastKnown());
@@ -3022,21 +3019,11 @@ export class BoardView {
   }
 
   // ------------------------------------------------------------------
-  // Tracker chips: decisions + wake count (the tracker
+  // Tracker chip: wake count (the tracker
   // GROUPS themselves render in stripGroupsNode from the same derivation).
   // ------------------------------------------------------------------
 
   private renderTrackerChips(snapshot: BoardSnapshot): void {
-    const decisions = snapshot.decisions;
-    this.decisionsChip.className = `pp-chip board-decisions ${decisionChipTone(decisions.status)}`;
-    this.decisionsChip.dataset.state = decisions.status;
-    this.decisionsChip.textContent = `Jev: ${DECISION_LABELS[decisions.status]}`;
-    this.decisionsChip.title =
-      decisions.status === 'ready'
-        ? 'Decision routing is active (Jev triage).'
-        : decisions.reason === null
-          ? `Decision routing: ${decisions.status}.`
-          : `Decision routing: ${decisions.status} (${decisions.reason}).`;
     // NEEDS GRU (the LIVE machine queue) renders once, as the attention
     // card's Gru line, whose title carries the full explanation (alertsCard). It never
     // rings the owner bell — the FOR YOU band is the human-facing surface.

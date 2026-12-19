@@ -6,7 +6,6 @@ import { configPathFor, loadConfig } from '../src/config.js';
 import { loadOrCreateIdentity } from '../src/identity.js';
 import { createService, type ServiceHandle } from '../src/server.js';
 import { VERSION } from '../src/version.js';
-import { jevOffStatus } from '../src/decisions/status.js';
 
 const cleanupDirs: string[] = [];
 afterAll(() => {
@@ -193,7 +192,7 @@ describe('GET /health', () => {
     }
   });
 
-  it('publishes durable decision readiness without exposing credential material', async () => {
+  it('no longer reports Jev: the full /health payload has no decisions field', async () => {
     const home = tmpHome();
     writeFileSync(
       configPathFor(home),
@@ -202,20 +201,12 @@ describe('GET /health', () => {
     );
     const config = loadConfig({ GRU_COMMAND_HOME: home }, '/home/tester');
     const identity = loadOrCreateIdentity(config.dataDir);
-    const jevStatus = jevOffStatus({ model: '~typesafe/jev-latest', endpoint: 'https://openrouter.ai/api/alpha/decisions' }, new Date().toISOString(), 'health-test');
-    const service = createService(config, identity, () => {}, () => null, {
-      decisionsStatus: () => jevStatus,
-    });
+    const service = createService(config, identity, () => {}, () => null);
     const handle = await service.start();
     try {
       const body = (await (await authedHealth(handle.port)).json()) as Record<string, unknown>;
-      expect(body['decisions']).toMatchObject({
-        enabled: false,
-        status: 'disabled',
-        credentialPresent: false,
-        credentialSource: 'none',
-      });
-      expect(JSON.stringify(body)).not.toContain('apiKey');
+      expect(body).toHaveProperty('supervision');
+      expect(body).not.toHaveProperty('decisions');
     } finally {
       await handle.stop();
     }

@@ -20,7 +20,6 @@ function mountBoardDom(): void {
     <div id="command-health" hidden>
       <span id="command-health-summary"></span>
       <span id="command-health-parts"></span>
-      <span id="board-decisions"></span>
       <span id="board-wakes" hidden></span>
     </div>
     <div id="board-kpis" hidden></div>
@@ -58,18 +57,6 @@ function snapshot(plans?: readonly PlanBoardView[] | null): BoardSnapshot {
     repos: [],
     agents: [],
     notifications: [],
-    decisions: {
-      enabled: false,
-      status: 'disabled',
-      reason: 'disabled',
-      model: '~typesafe/jev-latest',
-      endpoint: 'https://openrouter.ai/api/alpha/decisions',
-      credentialPresent: false,
-      credentialSource: 'none',
-      checkedAt: null,
-      incarnation: 'board-plans-test',
-      generation: 0,
-    },
     unackedActionRequired: 0,
     unackedNeedsOwner: 0,
     wakes: { count: 0, lastAt: null },
@@ -327,7 +314,9 @@ describe('the PLANS band', () => {
 
   it('hands the focus to "All plans" when the plan it was on leaves the band', () => {
     const view = new BoardView(() => {});
-    view.render(snapshot([plan('a', { name: 'Alpha' }), plan('b', { name: 'Beta' })]));
+    // Beta is the older change, so it is the second row however the clock
+    // ticks between the two stamps (newest change first).
+    view.render(snapshot([plan('a', { name: 'Alpha' }), plan('b', { name: 'Beta', updatedAt: minutesAgo(50) })]));
     rows()[1]?.querySelector<HTMLAnchorElement>('a.board-plan__name')?.focus();
     expect(document.activeElement?.textContent).toBe('Beta');
     view.render(snapshot([plan('a', { name: 'Alpha' })]));

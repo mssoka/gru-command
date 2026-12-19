@@ -6,10 +6,6 @@ function snapshot(): BoardSnapshot {
     repos: [{ name: 'demo', jobs: [] }],
     agents: [],
     notifications: [],
-    decisions: {
-      enabled: false, status: 'disabled', reason: 'disabled', model: 'm', endpoint: 'https://example.test', credentialPresent: false,
-      credentialSource: 'none', checkedAt: null, incarnation: 'i', generation: 0,
-    },
     unackedActionRequired: 0,
     unackedNeedsOwner: 0,
     wakes: { count: 0, lastAt: null, deferred: { count: 0, reasons: {}, truncated: false } },

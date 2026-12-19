@@ -378,7 +378,6 @@ describe('attention surface wiring (acceptance 9)', () => {
       null,
       null,
       null,
-      null,
       [
         {
           route: 'zai-coding-cn/glm-5.3@fp',

@@ -42,6 +42,26 @@ function envelope(
   };
 }
 
+/** The old page's check of `snapshot.decisions`: the same checks as v1.1.1's
+ * `isValidDecisionStatus` (web/src/lib/board-protocol.ts). */
+function oldPageAcceptsDecisions(value: unknown): boolean {
+  const isRecord = (input: unknown): input is Record<string, unknown> => typeof input === 'object' && input !== null;
+  return isRecord(value) &&
+    typeof value.enabled === 'boolean' &&
+    typeof value.status === 'string' &&
+    ['disabled', 'checking', 'ready', 'degraded'].includes(value.status) &&
+    (value.reason === null || typeof value.reason === 'string') &&
+    typeof value.model === 'string' &&
+    typeof value.endpoint === 'string' &&
+    typeof value.credentialPresent === 'boolean' &&
+    typeof value.credentialSource === 'string' &&
+    ['none', 'environment', 'file'].includes(value.credentialSource) &&
+    (value.checkedAt === null || typeof value.checkedAt === 'string') &&
+    typeof value.incarnation === 'string' && value.incarnation.length > 0 &&
+    Number.isSafeInteger(value.generation) &&
+    Number(value.generation) >= 0;
+}
+
 describe('board engine — adapter events → ledger events → board state', () => {
   let api: LedgerApi;
   let bus: EventBus;
@@ -57,24 +77,28 @@ describe('board engine — adapter events → ledger events → board state', ()
     engine = new BoardEngine({ ledger: api, bus });
   });
 
-  it('projects a live ready decision status instead of pinning the default disabled state', () => {
-    const ready = new BoardEngine({
-      ledger: api,
-      bus,
-      decisionsStatus: () => ({
-        enabled: true,
-        status: 'ready',
-        reason: null,
-        model: '~typesafe/jev-latest',
-        endpoint: 'https://openrouter.ai/api/alpha/decisions',
-        credentialPresent: true,
-        credentialSource: 'file',
-        checkedAt: new Date(0).toISOString(),
-        incarnation: 'test-incarnation',
-        generation: 7,
-      }),
+  // Jev is removed and the board no longer reads `decisions`, but a board
+  // tab left open across the update runs the old page, whose snapshot check
+  // (copied below from v1.1.1's web/src/lib/board-protocol.ts) refuses a
+  // snapshot without it: the tab would freeze under "Board unavailable"
+  // until reloaded. The server sends a fixed "off" field for one release;
+  // this pin goes with OLD_PAGE_DECISIONS_FIELD in the release after.
+  it('keeps the fixed decisions field a board tab opened before the update requires', () => {
+    const decisions: unknown = engine.snapshot().decisions;
+    expect(decisions).toEqual({
+      enabled: false,
+      status: 'disabled',
+      reason: 'disabled',
+      model: '~typesafe/jev-latest',
+      endpoint: 'https://openrouter.ai/api/alpha/decisions',
+      credentialPresent: false,
+      credentialSource: 'none',
+      checkedAt: null,
+      incarnation: 'jev-removed',
+      generation: 0,
     });
-    expect(ready.snapshot().decisions).toMatchObject({ status: 'ready', credentialPresent: true, generation: 7 });
+    expect(oldPageAcceptsDecisions(decisions)).toBe(true);
+    expect(oldPageAcceptsDecisions(undefined)).toBe(false);
   });
 
   it('a spawned agent lands in the ledger + snapshot agent rail', () => {

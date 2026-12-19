@@ -271,7 +271,6 @@ function mountBoardDom(): void {
     <div id="command-health" hidden>
       <span id="command-health-summary"></span>
       <span id="command-health-parts"></span>
-      <span id="board-decisions"></span>
       <span id="board-wakes" hidden></span>
     </div>
     <div id="board-kpis" hidden></div>

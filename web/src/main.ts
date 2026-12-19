@@ -33,7 +33,6 @@ import { watchBannerHeight, watchChromeHeight } from './ui/chrome-height.js';
 import { watchHealthRow } from './ui/health-row.js';
 import { initPairing, showPairingError } from './ui/pairing.js';
 import { initSettings, THEME_EVENT } from './ui/settings.js';
-import { DecisionStatusCard } from './ui/decisions-status.js';
 import { OwnerChime } from './ui/owner-chime.js';
 
 const TOKEN_KEY = PAIRING_TOKEN_KEY;
@@ -58,7 +57,6 @@ let intakeView: IntakeView | null = null;
 let boardClient: BoardClient | null = null;
 let boardView: BoardView | null = null;
 let transcriptView: TranscriptView | null = null;
-const decisionStatusCard = new DecisionStatusCard(() => boardClient?.recheckDecisions() ?? null);
 /** E7: the live toast surface — one stack, reused across re-pairs. */
 const toastStack = new ToastStack(document.getElementById('toasts'));
 /** Owner chime: the ONE sound — needs-owner arrivals only (owner ruling
@@ -380,7 +378,6 @@ function startBoard(token: string): void {
         if (tabs !== null) paintRoomTabCounts(tabs, roomCounts(ownerRows(snapshot)));
         chatView?.setManagedRepositoryNames(snapshot.repoOverview?.rows.map(({ key }) => key) ?? []);
         commandBar.setSnapshot(snapshot);
-        decisionStatusCard.render(snapshot.decisions);
         // State joins the signature: a live agent turning disposed must
         // re-list transcripts so the collapsed rows move behind the toggle.
         const disposedAgents = new Set(

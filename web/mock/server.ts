@@ -716,18 +716,6 @@ function defaultSampleSnapshot(): unknown {
       // closed receipt — the record keeps it, the live count does not.
       { id: 'mock-n6', ts: new Date(Date.now() - 2_400_000).toISOString(), kind: 'review-escalation', routing: 'action-required', severity: 'error', title: 'Leftover machine escalation on the merged lane', detail: 'The lane merged anyway. Closed receipt: kept for the record, never live queue.', agentId: 'mock-minion-merged', shownAt: new Date().toISOString(), ackedAt: null, resolvedAt: null, resolvedBy: null },
     ],
-    decisions: {
-      enabled: true,
-      status: 'ready',
-      reason: null,
-      model: 'typesafe/jev-1.13-20260917',
-      endpoint: 'https://openrouter.ai/api/alpha/decisions',
-      credentialPresent: true,
-      credentialSource: 'file',
-      checkedAt: new Date().toISOString(),
-      incarnation: 'mock-incarnation',
-      generation: 1,
-    },
     // LIVE machine rows only: the global review escalation (n5) counts;
     // the merged lane's leftover n6 is a closed receipt — the record keeps
     // it, this count (and NEEDS GRU) does not.
@@ -962,20 +950,6 @@ const httpServer = createServer((req: IncomingMessage, res: ServerResponse) => {
     }
     res.writeHead(200, { 'content-type': 'image/png', 'content-length': String(png.length) });
     res.end(png);
-    return;
-  }
-  if (
-    (req.method === 'GET' && url.pathname === '/api/decisions/status') ||
-    (req.method === 'POST' && url.pathname === '/api/decisions/recheck')
-  ) {
-    if (req.headers.authorization !== `Bearer ${TOKEN}`) {
-      res.writeHead(401, { 'content-type': 'application/json' });
-      res.end('{"error":"unauthorized"}\n');
-      return;
-    }
-    const snapshot = sampleSnapshot() as { decisions: unknown };
-    res.writeHead(200, { 'content-type': 'application/json' });
-    res.end(JSON.stringify(snapshot.decisions) + '\n');
     return;
   }
   if (req.method === 'GET' && url.pathname === '/api/transcripts') {
