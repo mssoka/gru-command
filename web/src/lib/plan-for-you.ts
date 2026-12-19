@@ -15,7 +15,6 @@ import type { BuildPlan } from '../../../src/plans/blueprint-doc.js';
 import { buildFactsOf, firstTicks, type BuildViewFacts } from '../../../src/plans/build-rules.js';
 import { formatAge } from './board-time.js';
 import {
-  PLAN_BOARD_ROW_CONSEQUENCE,
   PLAN_BUILD_ROW_CONSEQUENCE,
   PLAN_CONFLICT_ROW_CONSEQUENCE,
   PLAN_ROW_CONSEQUENCE,
@@ -149,7 +148,7 @@ export function bandLine(row: OwnerPlanRow | OwnerPrRow): BandLine {
         kind: 'board',
         tone: 'question',
         chip: 'Decision board',
-        sub: row.board === undefined ? PLAN_BOARD_ROW_CONSEQUENCE : `${row.board.optionCount} options · Recommended: ${row.board.recommendedLabel}`,
+        sub: row.board === undefined ? row.words ?? PLAN_ROW_CONSEQUENCE : `${row.board.optionCount} options · Recommended: ${row.board.recommendedLabel}`,
         action: 'Review the board',
         hide: 'Hide the board',
         short: 'Review',

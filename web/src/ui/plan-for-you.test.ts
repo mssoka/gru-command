@@ -10,7 +10,7 @@ function pantry(extra: Partial<PlanBoardView> = {}): PlanBoardView {
   return {
     id: PANTRY, name: 'Pantry Pal', blueprintRevision: 3, shape: 'agreed', openQuestions: 2, oldestWaitingAt: '2026-12-19T09:45:00.000Z',
     updatedAt: '2026-12-19T09:00:00.000Z', build: null,
-    boards: [{ key: 'layout', question: 'How should the pantry look?', optionCount: 3, recommendedLabel: 'A list', askedAt: '2026-12-19T09:50:00.000Z' }],
+    boards: [{ key: 'layout', question: 'How should the pantry look?', optionCount: 3, recommendedLabel: 'A list', askedAt: '2026-12-19T09:50:00.000Z', releaseCount: 2 }],
     ...extra,
   };
 }

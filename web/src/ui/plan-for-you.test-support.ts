@@ -43,6 +43,7 @@ export function boardPlanOf(view: PlanViewJson, extra: Partial<PlanBoardView> = 
           optionCount: card.kind === 'options' ? card.options.length : 0,
           recommendedLabel: recommended,
           askedAt: question.askedAt,
+          releaseCount: card.kind === 'options' && card.board !== undefined ? card.board.releases.length : 0,
         };
       }),
     }),

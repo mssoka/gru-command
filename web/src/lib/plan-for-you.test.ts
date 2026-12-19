@@ -48,7 +48,7 @@ function decisionRow(id: string, decided: boolean): OwnerRow {
 function rows(): readonly OwnerRow[] {
   const pantry = plan(PANTRY, 'Pantry Pal', {
     openQuestions: 3, oldestWaitingAt: '2026-12-19T09:45:00.000Z',
-    boards: [{ key: 'layout', question: 'How should the pantry look?', optionCount: 3, recommendedLabel: 'A list', askedAt: '2026-12-19T09:50:00.000Z' }],
+    boards: [{ key: 'layout', question: 'How should the pantry look?', optionCount: 3, recommendedLabel: 'A list', askedAt: '2026-12-19T09:50:00.000Z', releaseCount: 2 }],
   });
   const invoice = plan(INVOICE, 'Invoice export', { conflicts: [{ key: 'conflict-r3', part: 'requirement-R3', label: 'R3', askedAt: '2026-12-19T09:40:00.000Z' }] });
   const garden = plan(GARDEN, 'Garden', { build: { total: 5, merged: 0, ready: 0, failed: 0, held: 0, started: false, unreadable: false, approvable: true } });
