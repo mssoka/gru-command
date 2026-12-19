@@ -148,6 +148,12 @@ Blueprint (one text) and What changed? are not paged.
   the answer in Decisions. The chapters watch the Blueprint's mounts only
   while a plan's parts are drawn; moving to another plan stops the watch
   and puts out a lit spot with its timer.
+- **The focus through a read.** A read draws the requirement or decision
+  a link focused, the end card's rows and the Waiting on you rows again;
+  the focus stays with the twin of what had it (each carries a
+  `data-focus` key). When a read takes that row out, the focus goes to
+  the end card, or to the Waiting on you list's first control (its chip
+  once nothing is listed), never to the page.
 - **On a phone** (below 1100 px) one pane shows at a time, by a
   **Margo | Blueprint** switch: the Blueprint, or Margo while the plan has
   none. A link from her words into the Blueprint shows it. Back on Margo,
@@ -181,7 +187,8 @@ Blueprint (one text) and What changed? are not paged.
   plan as it shows any archived plan (the notice, the quiet "archived"
   chip, the composer disabled) and the button goes, with the focus left
   on the Blueprint pane. A refusal says GC's words in the page's notice ("Pantry
-  Pal was not archived. …") and the button can be pressed again.
+  Pal was not archived. …") and the button can be pressed again, with the
+  focus back on it (the browser drops it while it is disabled).
 - **The all-merged offer.** Once the build has heists and every one is
   merged (the Build plan step's "all 5 merged"), one quiet line at the
   top of the Build plan chapter says "All 5 heists merged. Archive this

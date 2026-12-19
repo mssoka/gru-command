@@ -29,7 +29,7 @@ import { PLANNER_NAME, describeAnswer } from '../lib/plan-deck.js';
 import { traySummary } from '../lib/plan-notes.js';
 import { findingsToSort, toSortWords } from '../lib/plan-challenge.js';
 import { assumptionResearchQuestion, cardResearchQuestion, selectionResearchQuestion } from '../lib/plan-research.js';
-import { el, holdButton } from './dom.js';
+import { el, holdButton, keepingFocus } from './dom.js';
 import { BLUEPRINT_SHOWN_EVENT, blueprintPaneTitle, blueprintSections, mountPlanBlueprint, type BlueprintActions, type BlueprintResearchTarget, type PlanBlueprintHost, type PlanBlueprintParts } from './plan-blueprint.js';
 import { ChallengePanel, type ChallengeActions } from './plan-challenge.js';
 import { ResearchPanel, type ResearchActions } from './plan-research.js';
@@ -2395,19 +2395,30 @@ export class PlanRoomView {
     this.notesRow.replaceChildren(el('b', 'plan-wait__row-count', traySummary(toSend)), el('span', 'plan-wait__row-where', 'In Your notes, under each chapter'));
     this.challengeRow.hidden = toSort === 0;
     this.challengeRow.replaceChildren(el('b', 'plan-wait__row-count', toSortWords(toSort)), el('span', 'plan-wait__row-where', 'One at a time, over the Blueprint'));
-    this.waitList.replaceChildren(
+    // A read draws the rows again: a control of theirs that had the focus
+    // passes it to its twin, or, when its row went, to the list's first
+    // control (the chip, once nothing is listed).
+    keepingFocus(this.waitList, () => this.waitList.replaceChildren(
       ...(waiting.length + buildRows.length === 0
         ? [...conflictQueue, ...(toSend === 0 && toSort === 0 && conflictQueue.length === 0 ? [el('p', 'plan-wait__empty', 'Nothing is waiting on you.')] : [])]
         : [...buildRows, ...waiting.map((question) => this.waitingRow(question, planning)), ...conflictQueue]),
-    );
+    ), () => this.waitingFallback());
     this.deckButton.hidden = waiting.length === 0 || !planning;
     this.popDeck.hidden = this.deckButton.hidden;
     this.deck?.update(view.questions, this.blueprint.drawsFlow(view.blueprint));
     const decided = view.questions.filter((question) => question.status === 'answered').sort((a, b) => a.seq - b.seq);
     this.decidedHead.hidden = decided.length === 0;
-    this.decidedList.replaceChildren(...decided.map((question) => this.decidedRow(question)));
+    keepingFocus(this.decidedList, () => this.decidedList.replaceChildren(...decided.map((question) => this.decidedRow(question))), () => null);
     this.chapters.setDots(this.chapterDots(view));
     this.chapters.refreshEnd();
+  }
+
+  /** Where the focus goes when a read took out the Waiting on you row
+   * that had it: the list's first control while it is up, else the chip. */
+  private waitingFallback(): HTMLElement {
+    const first = this.waitPop.hidden ? null : [...this.waitPop.querySelectorAll<HTMLElement>('button, a[href]')]
+      .find((node) => node.closest('[hidden]') === null && !(node as HTMLButtonElement).disabled);
+    return first ?? this.waitCount;
   }
 
   /** Open or close the list of what waits on the owner, under its chip. */
@@ -2548,6 +2559,7 @@ export class PlanRoomView {
       if (waiting.length === 1) wait.append(' ', waiting[0]!.card.question);
       const answer = el('button', 'pp-btn plan-sm plan-chapter__end-act', 'Answer the deck');
       answer.type = 'button';
+      answer.dataset['focus'] = 'end:deck';
       answer.addEventListener('click', () => this.openDeck());
       wait.append(el('span', 'plan-chapter__spacer'), answer);
     } else if (count > 0) {
@@ -2555,6 +2567,7 @@ export class PlanRoomView {
       wait.append(el('b', '', count === 1 ? '1 thing waits on you.' : `${count} things wait on you.`));
       const see = el('button', 'pp-btn plan-sm plan-chapter__end-act', 'See what waits');
       see.type = 'button';
+      see.dataset['focus'] = 'end:waits';
       see.addEventListener('click', () => {
         this.openWaiting(true);
         this.waitPop.querySelector<HTMLElement>('button, a[href]')?.focus({ preventScroll: true });
@@ -2586,6 +2599,7 @@ export class PlanRoomView {
     else if (building.length > 1) build.append(` Minions are building ${building.slice(0, -1).join(', ')} and ${building.at(-1)}.`);
     const see = el('button', 'pp-btn pp-btn--secondary plan-sm plan-chapter__end-act', 'See the build plan');
     see.type = 'button';
+    see.dataset['focus'] = 'end:build';
     see.addEventListener('click', () => this.chapters.show('build', { focus: 'heading', slide: 'back' }));
     build.append(el('span', 'plan-chapter__spacer'), see);
     into.append(build);
@@ -2597,6 +2611,7 @@ export class PlanRoomView {
     offer.dataset['tone'] = 'calm';
     const archive = el('button', 'pp-btn pp-btn--secondary plan-sm plan-chapter__end-act', 'Archive plan');
     archive.type = 'button';
+    archive.dataset['focus'] = 'end:archive';
     archive.disabled = this.archiving;
     archive.addEventListener('click', () => void this.confirmArchive());
     this.endArchive = archive;
@@ -2625,6 +2640,9 @@ export class PlanRoomView {
     const view = this.view;
     if (view === null || view.plan.status !== 'planning' || this.archiving) return;
     const planId = view.plan.id;
+    // The end card's offer, or the header's button: a refusal puts the
+    // focus back on the one it came from.
+    const fromEnd = this.endArchive !== null && document.activeElement === this.endArchive;
     const words = archiveWords(view.plan.name, archiveEffects(view, this.build?.planId === planId ? this.build : null, this.buildError));
     const accepted = await confirmModal({
       glyph: '🗄️', title: words.title, body: words.body, points: words.points, confirmLabel: 'Archive it', cancelLabel: 'Keep it open',
@@ -2645,7 +2663,16 @@ export class PlanRoomView {
       this.archiving = false;
       this.renderArchive();
     }
-    if (!archived || planId !== this.planId) return;
+    if (planId !== this.planId) return;
+    if (!archived) {
+      // The browser dropped the focus to the page while Archive was
+      // disabled: it goes back to Archive, to try again or move on from.
+      if (document.activeElement === null || document.activeElement === document.body) {
+        const again = fromEnd && this.endArchive?.isConnected === true ? this.endArchive : this.archiveButton;
+        again.focus({ preventScroll: true });
+      }
+      return;
+    }
     // The button goes with the plan's open state: the focus moves to the
     // Blueprint pane it stood in, not to the page's start.
     const hadFocus = document.activeElement === this.archiveButton || document.activeElement === this.endArchive || document.activeElement === document.body;
@@ -2682,6 +2709,7 @@ export class PlanRoomView {
     if (standing.summary?.approvable === true) {
       const go = el('button', 'plan-flow__btn plan-flow__btn--2 plan-flow__btn--sm plan-q__go', 'Go to Approve');
       go.type = 'button';
+      go.dataset['focus'] = 'approve';
       go.addEventListener('click', () => this.blueprint.showApprove());
       rows.push(row('approve', `The build plan of version ${build.revision} is ready for you to approve.`, go, 'ready'));
     }
@@ -2692,6 +2720,7 @@ export class PlanRoomView {
         pr.target = '_blank';
         pr.rel = 'noopener noreferrer';
         pr.setAttribute('aria-label', `The pull request for ${title(heist.key)}`);
+        pr.dataset['focus'] = `pr:${heist.key}`;
         rows.push(row(heist.key, `Merge ${title(heist.key)}.`, pr, 'ready'));
       } else if (heist.state === 'failed' || heist.state === 'held') {
         const words = heist.state === 'failed' ? `${title(heist.key)} stopped.` : `${title(heist.key)} is held.`;
@@ -2699,11 +2728,13 @@ export class PlanRoomView {
           const look = el('button', 'plan-flow__btn plan-flow__btn--2 plan-flow__btn--sm plan-q__go', 'Look at it');
           look.type = 'button';
           look.setAttribute('aria-label', `Look at ${title(heist.key)}`);
+          look.dataset['focus'] = `look:${heist.key}`;
           look.addEventListener('click', () => this.blueprint.showHeist(heist.key));
           rows.push(row(heist.key, words, look, 'stopped'));
         } else if (heist.jobId !== null) {
           const job = el('a', 'plan-q__go', 'See it on BUILD');
           job.href = jobHref(heist.jobId);
+          job.dataset['focus'] = `job:${heist.key}`;
           rows.push(row(heist.key, words, job, 'stopped'));
         }
       }
@@ -2737,6 +2768,7 @@ export class PlanRoomView {
     if (card.kind === 'options' && card.board !== undefined) {
       const openBoard = el('button', 'plan-q__part-link', 'Open board');
       openBoard.type = 'button';
+      openBoard.dataset['focus'] = `board:${question.key}`;
       openBoard.addEventListener('click', () => this.openDeck(question.key));
       row.append(openBoard);
     }
@@ -2747,6 +2779,7 @@ export class PlanRoomView {
         for (const link of links) {
           const go = el('button', 'plan-q__part-link', link.label);
           go.type = 'button';
+          go.dataset['focus'] = `part:${question.key}:${link.label}`;
           go.addEventListener('click', () => link.open());
           where.append(go);
         }
@@ -2766,6 +2799,7 @@ export class PlanRoomView {
     if (question.card.kind === 'options' && question.card.board !== undefined) {
       const openBoard = el('button', 'plan-q__part-link', 'Open board');
       openBoard.type = 'button';
+      openBoard.dataset['focus'] = `decided:${question.key}`;
       openBoard.addEventListener('click', () => this.openDeck(question.key));
       row.append(openBoard);
     }

@@ -24,3 +24,16 @@ export function holdButton(button: HTMLButtonElement, held: boolean): void {
   if (held) button.setAttribute('aria-disabled', 'true');
   else button.removeAttribute('aria-disabled');
 }
+
+/** Run `draw`, which draws `box`'s contents again, and keep the focus: a
+ * control in `box` that had it, if the draw took it out, passes it to its
+ * twin (the control with the same `data-focus`), else to `fallback()`. */
+export function keepingFocus(box: HTMLElement, draw: () => void, fallback: () => HTMLElement | null): void {
+  const active = document.activeElement;
+  const had = active instanceof HTMLElement && box.contains(active) ? active : null;
+  draw();
+  if (had === null || had.isConnected) return;
+  const key = had.dataset['focus'];
+  const twin = key === undefined ? null : box.querySelector<HTMLElement>(`[data-focus="${CSS.escape(key)}"]`);
+  (twin ?? fallback())?.focus({ preventScroll: true });
+}

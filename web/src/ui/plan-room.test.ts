@@ -3006,17 +3006,29 @@ describe('the build in the Plan room', () => {
     await h.view.start();
     const refused = gate<never>();
     h.client.archive.mockReturnValueOnce(refused.promise);
+    h.$<HTMLButtonElement>('#plan-archive-open').focus();
     h.$<HTMLButtonElement>('#plan-archive-open').click();
     dialog()!.querySelector<HTMLButtonElement>('.gru-modal__confirm')!.click();
     await h.settle();
     // While it is sent, a second press sends nothing.
     expect(h.$<HTMLButtonElement>('#plan-archive-open').disabled).toBe(true);
+    // A browser drops the focus from a button that turns disabled, to the
+    // page; happy-dom keeps it there, and blurs no disabled button.
+    expect(document.activeElement).toBe(h.$('#plan-archive-open'));
+    const away = document.createElement('input');
+    document.body.append(away);
+    away.focus();
+    away.remove();
+    expect(document.activeElement).toBe(document.body);
     refused.fail(new PlanClientError('plan_not_found', `no plan "${PLAN}"; GET /api/plans lists them`, 404));
     await h.settle();
     expect(h.text('.plan-room__notice')).toBe(`Pantry Pal was not archived. no plan "${PLAN}"; GET /api/plans lists them`);
     expect(h.$('.plan-room__notice').hidden).toBe(false);
     expect([h.$('#plan-archive').hidden, h.$<HTMLButtonElement>('#plan-archive-open').disabled]).toEqual([false, false]);
     expect(h.text('#plan-turn')).toBe('ready');
+    // Archive has the focus again, to try again or move on from (review
+    // 2026-12-19, planui #2).
+    expect(document.activeElement).toBe(h.$('#plan-archive-open'));
   });
 
   it('has no Archive on a plan already archived', async () => {
@@ -3452,6 +3464,45 @@ describe('the Blueprint as six chapters in the room (owner ruling 2026-12-19, lo
     expect(pop.hidden).toBe(false);
     h.$<HTMLButtonElement>('#plan-wait-deck').click();
     expect(pop.hidden).toBe(true);
+  });
+
+  it('keeps the focus through a read on a Waiting on you row\'s button and the end card\'s, or near it when its row went', async () => {
+    const h = harness();
+    const board = card('board-layout', 1, {
+      card: {
+        kind: 'options', question: 'How should the pantry look?', context: 'Look.', tag: null,
+        options: [{ id: 'list', label: 'A list', consequence: 'One row each.' }, { id: 'grid', label: 'A grid', consequence: 'Cards.' }],
+        recommendedOption: 'list', recommendation: 'A list.', keep: null, board: { releases: [] },
+      },
+    });
+    agreedPlan(h, [board, card('sign-in', 2)]);
+    await h.view.start();
+    const read = async (questions?: readonly PlanViewQuestionJson[]): Promise<void> => {
+      if (questions !== undefined) h.views.set(PLAN, { ...h.views.get(PLAN)!, questions: [...questions] });
+      h.stream().onEvent({ type: 'plan' });
+      await h.settle();
+    };
+    h.$<HTMLButtonElement>('#plan-waiting-count').click();
+    const openBoard = (): HTMLButtonElement => h.$<HTMLButtonElement>('#plan-waiting .plan-q[data-key="board-layout"] .plan-q__part-link');
+    const was = openBoard();
+    was.focus();
+    await read();
+    expect([openBoard() === was, document.activeElement === openBoard()]).toEqual([false, true]);
+    // The board is answered in another tab: its row goes, and the focus
+    // stays in the list, on its first control.
+    openBoard().focus();
+    await read([{ ...board, status: 'answered', answer: { kind: 'option', optionId: 'list' }, answeredBy: 'owner', answeredAt: 't' }, card('sign-in', 2)]);
+    expect(document.activeElement).toBe(h.$('#plan-wait-deck'));
+    // The end card: its Answer the deck is drawn again with each read.
+    h.$<HTMLButtonElement>('#plan-tab-build').click();
+    h.$<HTMLButtonElement>('#plan-chapter-next').click();
+    const answer = (): HTMLButtonElement => h.$<HTMLButtonElement>('#plan-end-waiting button');
+    answer().focus();
+    await read();
+    expect([h.text('#plan-end-waiting'), document.activeElement === answer()]).toEqual(['1 question waits on you: Question sign-in?Answer the deck', true]);
+    // Nothing waits any more: its button goes, and the end card takes the focus.
+    await read([]);
+    expect(document.activeElement).toBe(h.$('#plan-chapter-end'));
   });
 
   it('says "Nothing waits on you" on a chip that opens nothing when nothing does', async () => {

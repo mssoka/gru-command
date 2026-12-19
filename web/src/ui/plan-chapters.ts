@@ -27,7 +27,7 @@
  */
 
 import type { BlueprintBlockKey } from '../lib/plan-blueprint.js';
-import { el } from './dom.js';
+import { el, keepingFocus } from './dom.js';
 
 export type ChapterKey = 'idea' | 'flow' | 'requirements' | 'built' | 'decisions' | 'build';
 
@@ -489,8 +489,12 @@ export class PlanChapters {
   private fillEnd(): void {
     const version = this.options.version();
     this.endLabel.textContent = version === null ? 'End of the Blueprint' : `End of the Blueprint · version ${version}`;
-    this.endRows.replaceChildren();
-    this.options.endRows(this.endRows);
+    // A read draws the rows again: a button of theirs that had the focus
+    // passes it to its twin, or to the card when its row went.
+    keepingFocus(this.endRows, () => {
+      this.endRows.replaceChildren();
+      this.options.endRows(this.endRows);
+    }, () => this.end);
   }
 
   /** Slide the card on: the chapter, or the end card, moves in. */
