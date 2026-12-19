@@ -266,6 +266,20 @@ describe('FOR YOU on PLAN: BUILD\'s window of six rows (owner ruling 2026-12-19)
     expect(h.view.openKind(['build', 'repository'])).toBe(true);
     expect([shown(h).length, more(h), h.act('build').getAttribute('aria-expanded'), h.root.querySelector('#plan-fy-open-build') !== null]).toEqual([7, null, 'true', true]);
 
+    // On a phone the build plan opens at its chapter; its row shows too.
+    const phone = band({ phone: true });
+    phone.update([...prRows(6), ...readyBuild()]);
+    expect(phone.view.openKind(['build', 'repository'])).toBe(true);
+    expect([shown(phone).length, more(phone), phone.hooks.showBuildPlan.mock.calls]).toEqual([7, null, [[true]]]);
+
+    // An answer open under its row stays in view when newer rows push the
+    // row past six: the window opens.
+    const open = band();
+    open.update([...prRows(5), ...readyBuild()]);
+    open.act('build').click();
+    open.update([...prRows(6), ...readyBuild()]);
+    expect([shown(open).length, more(open), open.root.querySelector('#plan-fy-open-build')?.previousElementSibling === open.row('build')]).toEqual([7, null, true]);
+
     const b = band();
     // The board, then the questions, after six newer pull requests.
     b.update([...prRows(6), ...ownerPlanRows([pantry()])]);
