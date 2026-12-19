@@ -313,6 +313,39 @@ test('the Build plan chapter scrolls no way sideways at 1280, 1440 and 200%; app
   }).toBe(true);
 });
 
+test('expanded, a lone heist is a wide card, not a 250px one in an empty page (owner 2026-12-19)', async ({ page }) => {
+  await page.setViewportSize({ width: 2000, height: 1240 });
+  await control(page, '/__plan-build-size?heists=1');
+  await agreedPlan(page);
+  const width = (selector: string) => page.locator(selector).first().evaluate((node) => Math.round(node.getBoundingClientRect().width));
+  const inChapter = await width('#plan-build .plan-waves__card');
+  await page.locator('#plan-build').getByRole('button', { name: 'Expand' }).click();
+  const layer = page.locator('dialog.plan-waves-layer');
+  await expect(layer).toBeVisible();
+  // It was a 250px card in an empty page, narrower than in the chapter.
+  const lone = await width('dialog.plan-waves-layer .plan-waves__card');
+  expect(lone).toBeGreaterThanOrEqual(540);
+  expect(lone).toBeLessThanOrEqual(560);
+  expect(lone).toBeGreaterThanOrEqual(Math.min(inChapter, 540));
+});
+
+test('expanded, five heists in three waves share the room: each column wider than before, none past 560px, all in sight, the lines drawn (owner 2026-12-19)', async ({ page }) => {
+  await page.setViewportSize({ width: 2000, height: 1240 });
+  await agreedPlan(page);
+  await page.locator('#plan-build').getByRole('button', { name: 'Expand' }).click();
+  const layer = page.locator('dialog.plan-waves-layer');
+  await expect(layer).toBeVisible();
+  const columns = await layer.locator('.plan-waves__col').evaluateAll((cols) => cols.map((col) => Math.round(col.getBoundingClientRect().width)));
+  expect(columns).toHaveLength(3);
+  for (const column of columns) {
+    expect(column).toBeGreaterThan(400);
+    expect(column).toBeLessThanOrEqual(560);
+  }
+  expect(await layer.locator('.plan-waves__frame').evaluate((node) => node.scrollWidth <= node.clientWidth + 1)).toBe(true);
+  await expect(layer.locator('.plan-waves__more')).toBeHidden();
+  await expect.poll(() => layer.locator('.plan-waves__line').count()).toBeGreaterThanOrEqual(4);
+});
+
 test('in the large view, what is under the pointer stays when the Approve box comes back', async ({ page }) => {
   await control(page, '/__plan-build-repo?name=pantry-pal');
   await agreedPlan(page);
