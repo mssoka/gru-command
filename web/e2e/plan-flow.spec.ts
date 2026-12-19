@@ -88,14 +88,12 @@ test.beforeEach(async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
 });
 
-test('the Blueprint shows the whole road; the large view shows the decision and the end at 1440 without scrolling, and Escape puts it away', async ({ page }) => {
+test('the Blueprint shows the road as a picture; the large view shows the decision and the end at 1440 without scrolling, and Escape puts it away', async ({ page }) => {
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await planWithFlow(page);
   const flow = page.locator('#plan-flow');
   await expect(flow.locator('.plan-flow__heading')).toHaveText('How it works');
-  // The picture fits the column: nothing to scroll sideways, no step a Tab stop.
-  const view = flow.locator('.plan-flow__view');
-  expect(await view.evaluate((element) => element.scrollWidth <= element.clientWidth + 1)).toBe(true);
+  // The picture: no step a Tab stop (its size: the chapter test below).
   await expect(flow.locator('.plan-flow__steps')).toBeHidden();
   const seeLarge = flow.getByRole('button', { name: 'Expand' });
   await seeLarge.click();
@@ -399,6 +397,80 @@ test('at 1024 ‹ and › move the road by most of a view, are off at their ends
   await expect(panel(page)).toBeVisible();
   const [barAfter, viewAfter, closeAfter] = [(await bar(page).boundingBox())!, (await view.boundingBox())!, (await page.locator('.plan-flow__close-large').boundingBox())!];
   expect([Math.abs(barAfter.y - barBefore.y) < 2, Math.abs(barAfter.height - barBefore.height) < 2, Math.abs(viewAfter.y - viewBefore.y) < 2, Math.abs(closeAfter.y - closeBefore.y) < 2]).toEqual([true, true, true, true]);
+});
+
+/** The drawing in the chapter as the owner sees it: its scale (rendered
+ * width over its own), the room around it, and whether it moves sideways. */
+async function chapterDrawing(page: Page): Promise<{ readonly scale: number; readonly frameBottom: number; readonly panelBottom: number; readonly freeUnder: number; readonly sideways: boolean; readonly canvasWidth: number; readonly viewWidth: number }> {
+  return page.evaluate(() => {
+    const svg = document.querySelector<SVGSVGElement>('#plan-flow .plan-flow__svg')!;
+    const own = Number(svg.getAttribute('viewBox')!.split(' ')[2]);
+    const canvas = document.querySelector<HTMLElement>('#plan-flow .plan-flow__canvas')!.getBoundingClientRect();
+    const view = document.querySelector<HTMLElement>('#plan-flow .plan-flow__view')!;
+    const frame = document.querySelector<HTMLElement>('#plan-flow .plan-flow')!.getBoundingClientRect();
+    const panel = document.querySelector<HTMLElement>('#plan-chapter-panel')!;
+    const panelBox = panel.getBoundingClientRect();
+    const padBottom = parseFloat(getComputedStyle(panel).paddingBottom);
+    return {
+      scale: canvas.width / own,
+      frameBottom: frame.bottom,
+      panelBottom: panelBox.bottom - padBottom,
+      freeUnder: panelBox.bottom - padBottom - frame.bottom,
+      sideways: view.scrollWidth > view.clientWidth + 2,
+      canvasWidth: canvas.width,
+      viewWidth: view.clientWidth,
+    };
+  });
+}
+
+test('in its chapter the drawing fills the free height, keeping its shape, so its words read at 1440 and wider without Expand; ‹ and › move it, Expand still opens it large (owner 2026-12-19)', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await planWithFlow(page);
+  await expect(page.locator('#plan-tab-flow')).toHaveAttribute('aria-selected', 'true');
+  const flow = page.locator('#plan-flow');
+  const view = flow.locator('.plan-flow__view');
+  // At 1440 by 900 it was drawn a little over half size (7px words) with
+  // half the chapter empty under it: now it fills that height, words at
+  // their own size or near it, and the whole diagram is in the chapter.
+  const at1440 = await chapterDrawing(page);
+  expect(at1440.scale, 'drawn near full size').toBeGreaterThanOrEqual(0.95);
+  expect(at1440.scale).toBeLessThanOrEqual(1.1);
+  expect(at1440.frameBottom).toBeLessThanOrEqual(at1440.panelBottom + 1);
+  expect(at1440.freeUnder, 'no half-empty chapter under it').toBeLessThanOrEqual(8);
+  const caption = await flow.locator('.plan-flow__cap').first().evaluate((text) => text.getBoundingClientRect().height);
+  expect(caption, 'words a reader can read').toBeGreaterThanOrEqual(13);
+  // Wider than the column it moves sideways: › moves it on and opens nothing.
+  expect(at1440.sideways).toBe(true);
+  const on = flow.getByRole('button', { name: 'On along the road' });
+  const back = flow.getByRole('button', { name: 'Back along the road' });
+  await expect(on).toBeEnabled();
+  await expect(back).toBeDisabled();
+  await on.click();
+  await expect.poll(() => view.evaluate((element) => element.scrollLeft)).toBeGreaterThan(0);
+  await expect(large(page)).toBeHidden();
+  await expect(back).toBeEnabled();
+  // A tap on the picture and Expand still open it large.
+  await flow.getByRole('button', { name: 'Expand' }).click();
+  await expect(page.getByRole('dialog', { name: 'How Pantry Pal works' })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(large(page)).toBeHidden();
+  // At 2000 by 1240 the whole road fits the column at a size whose words
+  // read: it is drawn whole across it, nothing cut off to scroll to.
+  await page.setViewportSize({ width: 2000, height: 1240 });
+  await expect.poll(async () => (await chapterDrawing(page)).sideways).toBe(false);
+  const whole = await chapterDrawing(page);
+  expect(whole.scale).toBeGreaterThanOrEqual(0.85);
+  expect(whole.viewWidth - whole.canvasWidth).toBeLessThanOrEqual(20);
+  await expect(on).toBeHidden();
+  // A wider, taller window grows it: at 2560 by 1300 the whole road fits
+  // the column, past full size, and fills its width or the free height.
+  await page.setViewportSize({ width: 2560, height: 1300 });
+  await expect.poll(async () => (await chapterDrawing(page)).scale).toBeGreaterThan(1.1);
+  const wide = await chapterDrawing(page);
+  expect(wide.sideways).toBe(false);
+  expect(Math.min(wide.viewWidth - wide.canvasWidth, wide.freeUnder)).toBeLessThanOrEqual(20);
+  expect(wide.frameBottom).toBeLessThanOrEqual(wide.panelBottom + 1);
+  await expect(on).toBeHidden();
 });
 
 test('at 1440 behind the scenes on, the whole drawing shows: no lane loses its right edge', async ({ page }) => {

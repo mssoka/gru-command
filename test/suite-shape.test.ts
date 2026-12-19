@@ -463,7 +463,6 @@ const PINS: Record<string, number> = {
   'silas-verification-debt.test.ts': 29,
   'silas-followthrough.test.ts': 2,
   'silas-h4-checkpoint.test.ts': 3,
-  'silas-model-action.test.ts': 10,
   'silas-rules.test.ts': 11,
   'silas-autopilot.test.ts': 206,
   'silas-preservation-reference.test.ts': 31,

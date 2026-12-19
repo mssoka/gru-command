@@ -371,6 +371,14 @@ export class PlanRoomView {
   // Room
   private readonly notice: HTMLElement;
   private readonly newForm: HTMLFormElement;
+  /** Where the form opens above a shown plan: a centred modal dialog, so
+   * the room behind it stays where it is (owner 2026-12-19). With no plan
+   * yet the form is the room itself and stays in the page. */
+  private readonly newDialog: HTMLDialogElement;
+  /** The form as the dialog opened it (name, repository, the game switch):
+   * a press around the dialog puts it away only while it is still so, so a
+   * stray click never takes away what the owner began (lead 2026-12-19). */
+  private newOpenedAs = '';
   private readonly newName: HTMLInputElement;
   private readonly newRepo: HTMLSelectElement;
   /** "This is a game": shown only while no repository is picked (a
@@ -651,6 +659,7 @@ export class PlanRoomView {
     this.newForm.id = 'plan-new-form';
     this.newForm.hidden = true;
     const newTitle = el('h2', 'plan-new__title', 'Start a plan');
+    newTitle.id = 'plan-new-title';
     const newLede = el('p', 'plan-new__lede', `Give it a name. Then tell ${PLANNER_NAME} the idea, in your own words.`);
     const nameLabel = el('label', 'plan-new__field');
     nameLabel.append(el('span', 'lbl', 'Name'));
@@ -680,13 +689,25 @@ export class PlanRoomView {
     newStart.id = 'plan-new-start';
     this.newCancel = el('button', 'pp-btn pp-btn--secondary', 'Cancel');
     this.newCancel.type = 'button';
-    this.newCancel.addEventListener('click', () => this.closeNewForm());
+    this.newCancel.addEventListener('click', () => this.closeNewForm(true));
     const newActions = el('div', 'plan-new__actions');
     newActions.append(newStart, this.newCancel);
     this.newForm.append(newTitle, newLede, nameLabel, repoLabel, this.newGameField, newActions, this.newStatus);
     this.newForm.addEventListener('submit', (event) => {
       event.preventDefault();
       void this.createPlan(newStart);
+    });
+    this.newDialog = el('dialog', 'plan-new-dialog');
+    this.newDialog.setAttribute('aria-labelledby', 'plan-new-title');
+    // Escape cancels, as Cancel does; a press on the dimmed room around
+    // the card (the dialog's own box, outside the form) too, while the form
+    // is untouched.
+    this.newDialog.addEventListener('cancel', (event) => {
+      event.preventDefault();
+      this.closeNewForm(true);
+    });
+    this.newDialog.addEventListener('click', (event) => {
+      if (event.target === this.newDialog && this.newFormState() === this.newOpenedAs) this.closeNewForm(true);
     });
 
     // ── The conversation.
@@ -984,7 +1005,7 @@ export class PlanRoomView {
       },
     });
 
-    options.root.replaceChildren(this.notice, this.newForm, this.viewSwitch, this.panes, this.deckLayer);
+    options.root.replaceChildren(this.notice, this.newForm, this.viewSwitch, this.panes, this.deckLayer, this.newDialog);
     this.router.listen(() => {
       const id = this.router.current();
       if (id !== null && id !== this.planId) void this.show(id);
@@ -1665,9 +1686,22 @@ export class PlanRoomView {
   }
 
   private openNewForm(): void {
+    const above = this.plans.length > 0;
     this.newForm.hidden = false;
-    this.newCancel.hidden = this.plans.length === 0;
+    this.newCancel.hidden = !above;
     this.newStatus.textContent = '';
+    if (above) {
+      // Above a shown plan: in the dialog, the room left as it is.
+      if (this.newForm.parentElement !== this.newDialog) this.newDialog.append(this.newForm);
+      if (!this.newDialog.open) {
+        if (typeof this.newDialog.showModal === 'function') this.newDialog.showModal();
+        else this.newDialog.setAttribute('open', '');
+        this.newOpenedAs = this.newFormState();
+      }
+    } else if (this.newForm.parentElement === this.newDialog) {
+      // No plan left to go back to: the form is the room again.
+      this.notice.after(this.newForm);
+    }
     this.newName.focus();
     if (!this.repositoriesLoaded) {
       this.repositoriesLoaded = true;
@@ -1675,8 +1709,21 @@ export class PlanRoomView {
     }
   }
 
-  private closeNewForm(): void {
+  /** What the New plan form holds, to tell whether it was touched. */
+  private newFormState(): string {
+    return JSON.stringify([this.newName.value, this.newRepo.value, this.newGame.checked]);
+  }
+
+  /** Put the form away; `returnFocus` (Cancel, Escape, a press around it)
+   * puts the focus back on "+ New plan". */
+  private closeNewForm(returnFocus = false): void {
+    const wasOpen = !this.newForm.hidden;
     this.newForm.hidden = true;
+    if (this.newDialog.open) {
+      if (typeof this.newDialog.close === 'function') this.newDialog.close();
+      else this.newDialog.removeAttribute('open');
+    }
+    if (returnFocus && wasOpen) this.newButton.focus();
   }
 
   private noRepoOption(): HTMLOptionElement {

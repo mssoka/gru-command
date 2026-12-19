@@ -101,6 +101,12 @@ body.plan-flow-open { overflow: hidden; }
 .plan-flow:not(.is-large) > .plan-flow__large { grid-column: 2; }
 .plan-flow:not(.is-large) .plan-flow__frame { cursor: zoom-in; }
 .plan-flow:not(.is-large) .plan-flow__canvas { pointer-events: none; }
+/* In a chapter that fits the window the picture is as tall as the chapter's
+   free height (web/src/ui/plan-flow.ts), so its words read without Expand;
+   wider than the column it moves sideways by ‹ and › under it, a swipe or
+   the trackpad, with no scrollbar of its own taking height it was given. */
+.plan-flow:not(.is-large) .plan-flow__view { scrollbar-width: none; }
+.plan-flow:not(.is-large) .plan-flow__view::-webkit-scrollbar { display: none; }
 .plan-flow__large { font-size: 14px; padding: 9px 16px; }
 .plan-flow__large[hidden] { display: none; }
 

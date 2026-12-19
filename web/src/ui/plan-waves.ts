@@ -84,7 +84,9 @@ import { addNoteAt, buildNoteChoices, holdNoteForm, NoteForm, noteOnLatest, type
 const PHONE = '(max-width: 640px)';
 const SVG = 'http://www.w3.org/2000/svg';
 const PANEL_ID = 'plan-waves-panel';
-/** A card shows this many of the requirements it builds; "and 6 more" opens its panel. */
+/** A card in the chapter shows this many of the requirements it builds;
+ * "and 6 more" opens its panel. Expanded, a card shows them all (owner
+ * 2026-12-19: the expanded view cut them at "and 3 more" too). */
 const CARD_REQUIREMENTS = 4;
 
 /** A refusal of the approval, shown next to the button until the owner
@@ -1147,6 +1149,8 @@ class WavesView implements BlueprintPartHandle {
     frame.dataset['columns'] = columns.length > 8 ? 'many' : String(columns.length);
     // Heists that wait for nothing stand side by side: at the same time.
     grid.classList.toggle('is-one', columns.length === 1 && (columns[0]?.cards.length ?? 0) > 1);
+    // One heist in all: the only item, which the large view gives the row.
+    grid.classList.toggle('is-lone', columns.length === 1 && columns[0]?.cards.length === 1);
     const svg = document.createElementNS(SVG, 'svg');
     svg.classList.add('plan-waves__lines');
     svg.setAttribute('aria-hidden', 'true');
@@ -1267,7 +1271,8 @@ class WavesView implements BlueprintPartHandle {
       body.append(wrapper);
     }
     const builds = el('ul', 'plan-waves__builds');
-    for (const part of card.builds.slice(0, CARD_REQUIREMENTS)) {
+    const shownBuilds = this.layer === null ? CARD_REQUIREMENTS : card.builds.length;
+    for (const part of card.builds.slice(0, shownBuilds)) {
       const line = el('li', 'plan-waves__build');
       line.append(el('span', 'plan-waves__rid', part.id), ' ', el('span', '', part.text));
       builds.append(line);
@@ -1287,8 +1292,8 @@ class WavesView implements BlueprintPartHandle {
       note.append(...withCommands(ci));
       body.append(note);
     }
-    if (card.builds.length > CARD_REQUIREMENTS) {
-      const rest = card.builds.length - CARD_REQUIREMENTS;
+    if (card.builds.length > shownBuilds) {
+      const rest = card.builds.length - shownBuilds;
       const more = button('plan-waves__more-reqs', `and ${rest} more`, `more:${card.key}`);
       more.setAttribute('aria-label', `${card.title} builds ${rest} more: open it`);
       more.addEventListener('click', () => this.openPanel(card.key, true));

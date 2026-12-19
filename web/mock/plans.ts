@@ -272,6 +272,24 @@ let failNext = false;
  * approval. */
 let buildRepo: string | null = null;
 let buildSize: 1 | 5 | 30 = 5;
+/** How many requirements a one-heist build plan covers
+ * (`/__plan-build-size?heists=1&requirements=7`): the lone heist of a
+ * larger plan, R5 to R7 added to her requirements. */
+let buildRequirements: 4 | 7 = 4;
+const MORE_REQUIREMENTS: readonly { readonly id: string; readonly text: string }[] = [
+  { id: 'R5', text: 'Signing in takes one emailed link, with no password to remember.' },
+  { id: 'R6', text: 'Each item shows who added it and when, so nobody buys it twice.' },
+  { id: 'R7', text: 'Nothing on the list is lost when a phone is replaced or reset.' },
+];
+/** What is there today in her next versions, her first included (`/__plan-today?shape=`): none,
+ * a plain opening with the crew's points under "For the crew:" (roles/margo.md),
+ * or only the crew's points, as a Blueprint written before the plain
+ * opening has it. */
+let todayShape: 'none' | 'plain' | 'old' = 'none';
+const TODAY_TEXT: Readonly<Record<'plain' | 'old', string>> = {
+  plain: 'Pantry Pal already has a shopping list, but it lives on one phone only. Nothing yet shares it with a second phone, so two people cannot see the same list.\n\n**For the crew:**\n\n- `src/list/store.ts` keeps the list in the phone\'s `localStorage` under `pantry`.\n- `src/app.tsx` renders it; there is no server, no sign-in and no service worker.\n- `npm test` runs Vitest over `src/**/*.test.ts`.',
+  old: '- `src/list/store.ts` keeps the list in the phone\'s `localStorage` under `pantry`.\n- `src/app.tsx` renders it; there is no server, no sign-in and no service worker.',
+};
 /** Quiet pause after an answer while cards still wait (mirrors GC). */
 const MOCK_ANSWER_QUIET_MS = 90_000;
 const answerTimers = new Map<string, { readonly timer: ReturnType<typeof setTimeout>; readonly at: number }>();
@@ -879,7 +897,8 @@ async function serveTurn(entry: MockPlan, mine: number): Promise<boolean> {
     // The cards she just asked (including a stakes card already answered) are
     // what this turn read; the first write knows them and wakes no follow-up.
     entry.turnRead = answersOf(entry);
-    writeBlueprint(entry, pantryPalDocument(last?.body ?? null));
+    const opening = pantryPalDocument(last?.body ?? null);
+    writeBlueprint(entry, todayShape === 'none' ? opening : { ...opening, sections: { ...(opening['sections'] as Record<string, unknown>), today: TODAY_TEXT[todayShape] } });
   } else if (current !== null) {
     const notes = heard.map((message) => message.body.replaceAll('\n', ' ')).join(' / ');
     // An assumption the owner asked to change takes their words, as she
@@ -899,8 +918,16 @@ async function serveTurn(entry: MockPlan, mine: number): Promise<boolean> {
       shape: agrees ? 'agreed' : drawn.shape,
       // Her build plan, drafted from her second turn on (roles/margo.md,
       // "The build plan").
-      build: drawn.build ?? (newRepo !== null && repoOf(entry) === null ? PANTRY_NEW_REPO_BUILD : buildSize === 1 ? PANTRY_ONE_HEIST_BUILD : buildSize === 30 ? pantryWideBuild() : PANTRY_BUILD),
-      sections: heard.length === 0 ? drawn.sections : conflicts.length > 0 ? drawn.sections : { ...drawn.sections, what: `${drawn.sections.what}\n\n**Notes from you:** ${notes}` },
+      build: drawn.build ?? (newRepo !== null && repoOf(entry) === null ? PANTRY_NEW_REPO_BUILD
+        : buildSize === 1 ? (buildRequirements === 7 ? { heists: [{ ...(PANTRY_ONE_HEIST_BUILD['heists'] as readonly Record<string, unknown>[])[0]!, covers: ['R1', 'R2', 'R3', 'R4', 'R5', 'R6', 'R7'] }] } : PANTRY_ONE_HEIST_BUILD)
+        : buildSize === 30 ? pantryWideBuild() : PANTRY_BUILD),
+      requirements: drawn.build === null && buildSize === 1 && buildRequirements === 7
+        ? [...drawn.requirements, ...MORE_REQUIREMENTS.filter((more) => !drawn.requirements.some((known) => known.id === more.id))]
+        : drawn.requirements,
+      sections: {
+        ...(heard.length === 0 ? drawn.sections : conflicts.length > 0 ? drawn.sections : { ...drawn.sections, what: `${drawn.sections.what}\n\n**Notes from you:** ${notes}` }),
+        ...(todayShape === 'none' ? {} : { today: TODAY_TEXT[todayShape] }),
+      },
       assumptions: drawn.assumptions.map((assumption) => ({ ...assumption, says: reworded.get(assumption.key) ?? assumption.says })),
       flow: drawn.flow === null ? null : {
         ...drawn.flow,
@@ -3537,7 +3564,10 @@ export function handleMockJobPlanConflict(req: IncomingMessage, res: ServerRespo
 /** The test controls: hold, release and fail the planner's next turn; and
  * for the build (#693 phase 3): `/__plan-build-repo?name=` (every plan
  * builds there), `/__plan-build-size?heists=1|5|30` (her build plan from
- * the next version on), `/__plan-build-state?key=&state=` (what a heist is
+ * the next version on; `&requirements=7` with one heist: it covers seven,
+ * R5 to R7 added), `/__plan-today?shape=none|plain|old` (What is there
+ * today from her next version on, a first one included: none, a plain opening with the crew's
+ * points under "For the crew:", or only the crew's points), `/__plan-build-state?key=&state=` (what a heist is
  * now; every plan hears it; one no build can be in is refused with 409 and
  * why), `/__plan-build-refuse?code=` (the next
  * approval is refused so), `/__plan-build-handover?key=&handover=` (how a
@@ -3654,10 +3684,19 @@ export function planControl(path: string, query: URLSearchParams = new URLSearch
     for (const entry of plans.values()) emit(entry, { type: 'plan' });
     return true;
   }
+  if (path === '/__plan-today') {
+    const shape = query.get('shape');
+    if (shape !== 'none' && shape !== 'plain' && shape !== 'old') return false;
+    todayShape = shape;
+    return true;
+  }
   if (path === '/__plan-build-size') {
     const size = Number(query.get('heists'));
+    const covers = Number(query.get('requirements') ?? '4');
     if (size !== 1 && size !== 5 && size !== 30) return false;
+    if (covers !== 4 && !(covers === 7 && size === 1)) return false;
     buildSize = size;
+    buildRequirements = covers;
     return true;
   }
   if (path === '/__plan-build-state') {
@@ -4175,6 +4214,8 @@ export function resetPlans(): void {
   failNext = false;
   buildRepo = null;
   buildSize = 5;
+  buildRequirements = 4;
+  todayShape = 'none';
   gameDevMode = 'off';
   buildStates.clear();
   refuseNext = null;

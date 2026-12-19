@@ -92,6 +92,53 @@
 
 .plan-bp__md { font-size: 14.5px; }
 
+/* ── What is there today: the plain opening, then the crew's technical
+   points folded under "For the crew: the technical detail", closed by
+   default (owner 2026-12-19). A dashed box like the notes' tray, its fill; the
+   summary is a full-width row with the house's ink focus ring. ── */
+.plan-bp__crew {
+  border: 2.5px dashed var(--line);
+  border-radius: var(--radius-md);
+  /* The notes' tray's fill: --paper-soft reads olive on the dark theme. */
+  background: var(--soft);
+}
+.plan-bp__crew-summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 40px;
+  padding: 6px 12px;
+  box-sizing: border-box;
+  list-style: none;
+  font-size: 13.5px;
+  font-weight: 800;
+  color: var(--ink);
+  cursor: pointer;
+  border-radius: calc(var(--radius-md) - 3px);
+}
+.plan-bp__crew-summary::-webkit-details-marker { display: none; }
+.plan-bp__crew-summary::before {
+  content: '▸';
+  content: '▸' / '';
+  flex: none;
+  font-size: 12px;
+  color: var(--muted);
+}
+.plan-bp__crew[open] > .plan-bp__crew-summary::before { content: '▾'; content: '▾' / ''; }
+.plan-bp__crew-summary:focus { outline: none; }
+.plan-bp__crew-summary:focus-visible { outline: 3px solid var(--ink); outline-offset: 2px; }
+.plan-bp__crew-body { padding: 2px 14px 12px; }
+.plan-bp__crew-body > * { margin: 0; }
+.plan-bp__crew-body > * + * { margin-top: 10px; }
+.plan-bp__crew-body > [hidden] + * { margin-top: 0; }
+@media (pointer: coarse) {
+  .plan-bp__crew-summary { min-height: 44px; }
+}
+@media (forced-colors: active) {
+  .plan-bp__crew { border-color: CanvasText; }
+  .plan-bp__crew-summary:focus-visible { outline-color: Highlight; }
+}
+
 /* ── Requirements: the id beside each, quietly; a dropped one struck in place ── */
 .plan-bp__reqs,
 .plan-bp__decs,

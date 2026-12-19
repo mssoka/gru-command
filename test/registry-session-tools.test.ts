@@ -7,7 +7,6 @@ import { EventBus } from '../src/events/bus.js';
 import { LedgerApi } from '../src/ledger/api.js';
 import { LedgerDb } from '../src/ledger/db.js';
 import { ChildWorkerService } from '../src/dispatch/child-workers.js';
-import { SILAS_MODEL_ACTION_TOOL, spawnSilasWithActionTool } from '../src/dispatch/silas-model-action.js';
 import { RuntimeRegistry, SessionToolError, decideSessionTools } from '../src/runtime/registry.js';
 import { CHILD_WORKER_TOOL_NAMES, CHILD_WORKER_TOOLS, type AgentHandle, type AgentRuntime, type ManagedWorkflowSession, type NativeAgentTool, type SpawnOptions } from '../src/runtime/types.js';
 import { JOB_TASK_PROFILE_EVENT, persistedTaskProfile, taskProfileEventPayload, type ResolvedTaskProfile } from '../src/game-dev.js';
@@ -179,22 +178,26 @@ describe('registry session tools (issue #161)', () => {
     }
   });
 
-  it('never wires Silas\'s silas_action on any runtime: it is not wired yet (#243 H6)', async () => {
+  it('wires no session tools into any role but the minion, on any runtime, and notes each such role once', async () => {
     for (const runtime of ['pi', 'claude-code'] as const) {
       const f = await fixture({ roleRuntime: runtime });
-      const silas = (): Promise<AgentHandle> => spawnSilasWithActionTool({ registry: f.registry, ledger: f.ledger, digest: () => Promise.reject(new Error('unused')) }, {});
-      const first = await silas();
-      await f.registry.disposeHandle(first);
-      const second = await silas();
-      try {
-        expect(f.registry.seen.map((seen) => [seen.runtime, seen.role, names(seen.options)]), runtime).toEqual([[runtime, 'silas', null], [runtime, 'silas', null]]);
-        expect(second.reviewTools ?? null, runtime).toBeNull();
-        const notes = f.logs.filter((entry) => entry.fields?.['reason'] === 'not-wired-for-role');
-        expect(notes, runtime).toHaveLength(1);
-        expect(notes[0]!.fields?.['tools'], runtime).toEqual([SILAS_MODEL_ACTION_TOOL]);
-      } finally {
-        await f.registry.disposeHandle(second);
+      const offered: NativeAgentTool = { name: 'stand_in_tool', description: 'a tool offered to a role that has none', inputSchema: { type: 'object' }, async execute() { return { text: '' }; } };
+      const wired: (readonly unknown[] | null)[] = [];
+      for (const role of ['silas', 'silas', 'gru'] as const) {
+        const handle = await f.registry.spawn(role, { nativeTools: [offered] });
+        try {
+          wired.push(handle.reviewTools ?? null);
+        } finally {
+          await f.registry.disposeHandle(handle);
+        }
       }
+      expect(f.registry.seen.map((seen) => [seen.runtime, seen.role, names(seen.options)]), runtime)
+        .toEqual([[runtime, 'silas', null], [runtime, 'silas', null], [runtime, 'gru', null]]);
+      expect(wired, runtime).toEqual([null, null, null]);
+      const notes = f.logs.filter((entry) => entry.fields?.['reason'] === 'not-wired-for-role');
+      expect(notes.map((entry) => [entry.level, entry.msg, entry.fields?.['role'], entry.fields?.['tools']]), runtime).toEqual(['silas', 'gru'].map((role) => [
+        'info', `session tools left out: no role but the minion has session tools (role ${role}); the session spawns without them`, role, ['stand_in_tool'],
+      ]));
     }
   });
 
