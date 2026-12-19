@@ -19,7 +19,7 @@
 import { mkdirSync } from 'node:fs';
 import type { LogLevel } from '../logger.js';
 import { promptWithTerminalVerdict } from '../runtime/prompt-verdict.js';
-import { isRateLimitErrorText } from '../runtime/pacing.js';
+import { isRateLimitErrorText, type PacingGate, type PacingLease } from '../runtime/pacing.js';
 import type { AgentHandle, IsolatedReviewPolicy, NativeAgentTool } from '../runtime/types.js';
 import type { DailyLessonView } from './daily.js';
 import {
@@ -288,6 +288,19 @@ function submitTool(
       return { text: `GC refused it: ${problem}. Send it once more, fixed.` };
     },
   };
+}
+
+/** A review turn from the gate only if one is free now: the gate calls
+ * `queued` at once when the turn would wait, and the abort takes the wait
+ * out of its queue, so nothing is held and no minion's turn is delayed. */
+export async function reviewTurnIfFree(gate: Pick<PacingGate, 'acquireReviewTurn'>, id: string): Promise<PacingLease | null> {
+  const busy = new AbortController();
+  try {
+    return await gate.acquireReviewTurn({ id, label: 'Break Room card', signal: busy.signal, queued: () => busy.abort() });
+  } catch (error) {
+    if (busy.signal.aborted) return null;
+    throw error;
+  }
 }
 
 /** The empty folder the session starts in (created owner-only). */

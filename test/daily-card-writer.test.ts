@@ -3,7 +3,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { DailyCardStore, DAILY_CARD_STORE_KEEP } from '../src/lessons/daily-card-store.js';
-import { DailyCardWriter, DAILY_CARD_ATTEMPTS, DAILY_CARD_RETRY_MS, type DailyCardWriterDeps } from '../src/lessons/daily-card-writer.js';
+import { DailyCardWriter, DAILY_CARD_ATTEMPTS, DAILY_CARD_RETRY_MS, reviewTurnIfFree, type DailyCardWriterDeps } from '../src/lessons/daily-card-writer.js';
+import { PacingGate } from '../src/runtime/pacing.js';
 import { dailyCardKey, DAILY_CARD_SUBMIT_TOOL } from '../src/lessons/daily-card.js';
 import type { DailyLessonView } from '../src/lessons/daily.js';
 import type { AgentHandle, IsolatedReviewPolicy } from '../src/runtime/types.js';
@@ -212,6 +213,22 @@ describe('daily card writer', () => {
     after.clock += DAILY_CARD_RETRY_MS;
     expect(await after.writer.tick()).toBe('written');
     expect(after.store.get(key)?.attempts).toBe(3);
+  });
+});
+
+describe('daily card review turn', () => {
+  it('takes a review turn only when one is free now, and leaves no wait in the gate\'s queue', async () => {
+    const events: string[] = [];
+    const gate = new PacingGate({ enabled: true, maxConcurrentMinions: 1, maxConcurrentReviewTurns: 1, record: (event) => events.push(event.kind) });
+    const first = await reviewTurnIfFree(gate, 'daily-card:one');
+    expect(first).not.toBeNull();
+    expect(await reviewTurnIfFree(gate, 'daily-card:two')).toBeNull();
+    expect(gate.view().review.queued).toEqual([]);
+    expect(events).toEqual(['pacing.admitted', 'pacing.queued', 'pacing.wait-cancelled']);
+    first?.release();
+    const again = await reviewTurnIfFree(gate, 'daily-card:three');
+    expect(again).not.toBeNull();
+    again?.release();
   });
 });
 

@@ -126,7 +126,7 @@ import { JournalStore } from './lessons/journal.js';
 import { BibleStore } from './lessons/bible.js';
 import { DailyLessonCache } from './lessons/daily.js';
 import { DailyCardStore } from './lessons/daily-card-store.js';
-import { DailyCardWriter, dailyCardSessionDir } from './lessons/daily-card-writer.js';
+import { DailyCardWriter, dailyCardSessionDir, reviewTurnIfFree } from './lessons/daily-card-writer.js';
 import { createBibleReferences } from './lessons/references.js';
 import {
   DreamEngine,
@@ -762,17 +762,7 @@ async function main(): Promise<number> {
     wantPhrases: breakRoomGiphyKey !== null,
     names: () => managedRepos.names(),
     tryPlace: () => registry.tryReserveResident(),
-    tryTurn: async (id) => {
-      // Only a turn that is free now: the gate calls `queued` at once when
-      // it would wait, and the abort takes the entry out of its queue.
-      const busy = new AbortController();
-      try {
-        return await pacing.gate.acquireReviewTurn({ id, label: 'Break Room card', signal: busy.signal, queued: () => busy.abort() });
-      } catch (error) {
-        if (busy.signal.aborted) return null;
-        throw error;
-      }
-    },
+    tryTurn: (id) => reviewTurnIfFree(pacing.gate, id),
     spawn: async (policy, place, signal) => {
       const handle = await registry.spawnWithResident('bob', { cwd: dailyCardSessionDir(join(config.dataDir, 'break-room', 'session')), signal, isolatedReview: policy }, place);
       ledger.registerAgent({ id: handle.id, role: 'bob', label: 'daily card', sessionFile: handle.sessionFile, parentage: 'top-level' });
