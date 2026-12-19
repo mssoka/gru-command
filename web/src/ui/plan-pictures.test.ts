@@ -85,7 +85,7 @@ describe('a figure', () => {
     expect(pictureDescription({ description: 'A photo of the shelf.', reads: [] })).toBe('A photo of the shelf.');
     // Never wider beside the plan than it is drawn, nor than the screen's height lets it be.
     expect(figure.querySelector<HTMLElement>('.plan-fig__stage')!.style.maxWidth).toContain('390px');
-    expect(figure.querySelector('.plan-fig__bar')!.textContent).toBe('Larger');
+    expect(figure.querySelector('.plan-fig__bar')!.textContent).toBe('See larger');
   });
 
   it('flips through two to six, from its buttons or the arrow keys, and plays only when asked', async () => {
@@ -273,7 +273,7 @@ describe('a figure', () => {
     const figure = shelf.figure({ planId: PLAN, place: 'section:what', refs: ['a@1', 'b@1', 'c@1'], label: 'What this is' });
     document.body.append(figure);
     await settle();
-    [...figure.querySelectorAll('button')].find((button) => button.textContent === 'Larger')!.click();
+    [...figure.querySelectorAll('button')].find((button) => button.textContent === 'See larger')!.click();
     await settle();
     const dialog = document.querySelector<HTMLElement>('.gru-modal__card')!;
     expect(dialog.contains(document.activeElement)).toBe(true);
@@ -319,7 +319,7 @@ describe('reactions and pinned spots', () => {
     expect([pin.textContent, pin.getAttribute('aria-label'), pin.dataset['note']]).toEqual(['2', 'Spot 2: Make this bigger.', 'N1']);
     pin.click();
     expect(shown).toEqual(['N1']);
-    [...figure.querySelectorAll('button')].find((button) => button.textContent === 'Larger')!.click();
+    [...figure.querySelectorAll('button')].find((button) => button.textContent === 'See larger')!.click();
     await settle();
     const dialog = document.querySelector<HTMLElement>('.gru-modal__card')!;
     const button = (label: string): HTMLButtonElement => [...dialog.querySelectorAll('button')].find((one) => one.textContent === label) as HTMLButtonElement;
@@ -358,7 +358,7 @@ describe('reactions and pinned spots', () => {
     document.body.append(figure);
     await settle();
     expect(figure.querySelector('.plan-fig__pin')).toBeNull();
-    [...figure.querySelectorAll('button')].find((button) => button.textContent === 'Larger')!.click();
+    [...figure.querySelectorAll('button')].find((button) => button.textContent === 'See larger')!.click();
     await settle();
     const dialog = document.querySelector<HTMLElement>('.gru-modal__card')!;
     expect(dialog.querySelector('.plan-fig__react-off')!.textContent).toBe('Picking a picture is your answer on a card. To say more about it, use the card\'s note box.');
@@ -386,7 +386,7 @@ describe('reactions and pins: focus, keyboard, resize and refusal', () => {
     const figure = shelf.figure({ planId: PLAN, place: 'section:what', refs: ['a@1'] });
     document.body.append(figure);
     await settle();
-    [...figure.querySelectorAll('button')].find((button) => button.textContent === 'Larger')!.click();
+    [...figure.querySelectorAll('button')].find((button) => button.textContent === 'See larger')!.click();
     await settle();
     const dialog = document.querySelector<HTMLElement>('.gru-modal__card')!;
     const reactions = dialog.querySelector<HTMLElement>('.plan-fig-large__react')!;
@@ -473,7 +473,7 @@ describe('reactions and pins: focus, keyboard, resize and refusal', () => {
     expect(callbacks.length).toBeGreaterThan(0);
     // A preview crosshair carries no number, even when spots 1..3 exist.
     expect(figure.querySelector('.plan-fig__pin[data-spot="3"]')!.textContent).toBe('3');
-    [...figure.querySelectorAll('button')].find((button) => button.textContent === 'Larger')!.click();
+    [...figure.querySelectorAll('button')].find((button) => button.textContent === 'See larger')!.click();
     await settle();
     const dialog = document.querySelector<HTMLElement>('.gru-modal__card')!;
     const largeStage = dialog.querySelector<HTMLElement>('.plan-fig-large__stage')!;
@@ -499,7 +499,7 @@ describe('reactions and pins: focus, keyboard, resize and refusal', () => {
     const figure = shelf.figure({ planId: PLAN, place: 'section:what', refs: ['a@1'] });
     document.body.append(figure);
     await settle();
-    [...figure.querySelectorAll('button')].find((button) => button.textContent === 'Larger')!.click();
+    [...figure.querySelectorAll('button')].find((button) => button.textContent === 'See larger')!.click();
     await settle();
     const dialog = document.querySelector<HTMLElement>('.gru-modal__card')!;
     dialog.querySelector<HTMLButtonElement>('.plan-fig__pin')!.click();
@@ -517,7 +517,7 @@ describe('reactions and pins: focus, keyboard, resize and refusal', () => {
     const figure = withError.shelf.figure({ planId: PLAN, place: 'section:what', refs: ['a@1'] });
     document.body.append(figure);
     await settle();
-    [...figure.querySelectorAll('button')].find((button) => button.textContent === 'Larger')!.click();
+    [...figure.querySelectorAll('button')].find((button) => button.textContent === 'See larger')!.click();
     await settle();
     const dialog = document.querySelector<HTMLElement>('.gru-modal__card')!;
     [...dialog.querySelectorAll('button')].find((button) => button.textContent === 'Yes, like this')!.click();
@@ -533,7 +533,7 @@ describe('reactions and pins: focus, keyboard, resize and refusal', () => {
     const oldFigure = old.shelf.figure({ planId: PLAN, place: 'section:what', refs: ['a@1'] });
     document.body.append(oldFigure);
     await settle();
-    [...oldFigure.querySelectorAll('button')].find((button) => button.textContent === 'Larger')!.click();
+    [...oldFigure.querySelectorAll('button')].find((button) => button.textContent === 'See larger')!.click();
     await settle();
     const oldDialog = document.querySelector<HTMLElement>('.gru-modal__card')!;
     expect(oldDialog.querySelector('.plan-fig__react-off')!.textContent).toBe('This is an older version of the picture. React on the latest version.');
@@ -548,7 +548,7 @@ describe('reactions and pins: focus, keyboard, resize and refusal', () => {
     const archivedFigure = archived.shelf.figure({ planId: PLAN, place: 'section:what', refs: ['a@1'] });
     document.body.append(archivedFigure);
     await settle();
-    [...archivedFigure.querySelectorAll('button')].find((button) => button.textContent === 'Larger')!.click();
+    [...archivedFigure.querySelectorAll('button')].find((button) => button.textContent === 'See larger')!.click();
     await settle();
     expect(document.querySelector('.plan-fig__react-off')!.textContent).toBe('This plan is archived: reactions are read only.');
   });
@@ -589,7 +589,7 @@ describe('a decision board\'s pictures (#745 review)', () => {
 });
 
 describe('an option\'s tile', () => {
-  it('gives the picture alone for the option\'s button, its words leading with the title, and a Larger that opens all', async () => {
+  it('gives the picture alone for the option\'s button, its words leading with the title, and See larger, with how many, that opens all', async () => {
     const { shelf } = shelfOf([picture('list'), picture('list-empty')]);
     const tile = shelf.tile({ planId: PLAN, place: 'option:look:list', refs: ['list@1', 'list-empty@1'], label: 'A list' });
     const button = document.createElement('button');
@@ -600,7 +600,9 @@ describe('an option\'s tile', () => {
     expect([tile.picture.tagName, tile.picture.querySelector('.plan-fig__stage')!.getAttribute('aria-hidden')]).toEqual(['SPAN', 'true']);
     expect(tile.picture.querySelectorAll('button, figcaption, [role="status"]').length).toBe(0);
     expect(document.getElementById(tile.describedBy)!.textContent).toBe('Screen list. What list is for. The screen says: list heading. Add an item.');
-    expect([tile.larger.textContent, tile.larger.getAttribute('aria-label')]).toEqual(['Larger · 2', 'Larger: A list, 2 pictures']);
+    expect([tile.larger.textContent, tile.larger.getAttribute('aria-label')]).toEqual(['See larger · 2 pictures', 'See larger: A list, 2 pictures']);
+    const one = shelf.tile({ planId: PLAN, place: 'option:look:grid', refs: ['list@1'], label: 'A grid' });
+    expect([one.larger.textContent, one.larger.getAttribute('aria-label')]).toEqual(['See larger · 1 picture', 'See larger: A grid, 1 picture']);
     // A tap on the picture is the tile's: it opens nothing.
     tile.picture.querySelector('img')!.click();
     expect(document.querySelector('.plan-fig-large')).toBeNull();
@@ -635,7 +637,7 @@ describe('an option\'s tile', () => {
     expect(tileWords()).toBe(wordsBefore);
   });
 
-  it('shows a clip on a card as a silent preview inside the option button, and plays it in Larger (review M3)', async () => {
+  it('shows a clip on a card as a silent preview inside the option button, and plays it in the large view (review M3)', async () => {
     const { shelf } = shelfOf([picture('walk', { kind: 'clip', mediaType: 'video/webm', reads: [], width: null, height: null })]);
     const tile = shelf.tile({ planId: PLAN, place: 'option:k:clip', refs: ['walk@1'], label: 'The clip' });
     const button = document.createElement('button');

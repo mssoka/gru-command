@@ -92,7 +92,7 @@ function mount(extra: Partial<PlanBoardOptions> = {}): Mounted {
     picture.dataset['refs'] = opts.refs.join(',');
     const larger = document.createElement('button');
     larger.type = 'button';
-    larger.textContent = `Larger: ${opts.label ?? ''}`;
+    larger.textContent = `See larger: ${opts.label ?? ''}`;
     return { picture, larger, describedBy: `desc-${opts.place}` };
   });
   const figure = vi.fn<PlanBoardPictures['figure']>((opts) => {
@@ -158,15 +158,15 @@ describe('native decision board (#745)', () => {
     expect(radios()[2]!.getAttribute('aria-checked')).toBe('true');
   });
 
-  it('names each option\'s pictures in plain words: See larger, with how many', () => {
+  it('puts each option\'s See larger, as the picture builder words it, beside the option\'s button', () => {
     const four = ['look-grid@1', 'look-list@1', 'pantry-scan@1', 'look-tiles@1'];
     const { tile } = mount({ question: question({ card: { ...CARD, options: CARD.options.map((option) => (option.id === 'grid' ? { ...option, pictures: four } : option)) } }) });
     expect(tile).toHaveBeenCalledTimes(2);
-    const larger = (id: string): HTMLButtonElement => q<HTMLButtonElement>(`.plan-board__option[data-option="${id}"] > button:not(.plan-board__pick)`);
-    expect(larger('grid').textContent).toBe('See larger · 4 pictures');
-    expect(larger('grid').getAttribute('aria-label')).toBe('See larger: A grid, 4 pictures');
-    expect(larger('list').textContent).toBe('See larger · 1 picture');
-    expect(larger('list').getAttribute('aria-label')).toBe('See larger: A list, 1 picture');
+    expect(tile.mock.calls.map(([opts]) => [opts.label, opts.refs.length])).toEqual([['A list', 1], ['A grid', 4]]);
+    const larger = (id: string): HTMLButtonElement => q<HTMLButtonElement>(`.plan-board__option[data-option="${id}"] > button.plan-board__larger`);
+    // One place owns the words (the picture builder); the board keeps them.
+    expect(larger('grid').textContent).toBe('See larger: A grid');
+    expect(larger('list').textContent).toBe('See larger: A list');
   });
 
   it('on BUILD opens the same board in a wide view over the page; Escape or Close brings it back with focus on Wider', async () => {
@@ -462,7 +462,7 @@ describe('native decision board (#745)', () => {
         figure: vi.fn(() => document.createElement('div')),
         tile: vi.fn((opts: Parameters<PlanBoardPictures['tile']>[0]) => {
           const picture = document.createElement('span'); picture.className = 'stub-picture'; picture.dataset['place'] = opts.place;
-          const larger = document.createElement('button'); larger.type = 'button'; larger.textContent = 'Larger';
+          const larger = document.createElement('button'); larger.type = 'button'; larger.textContent = 'See larger';
           return { picture, larger, describedBy: `desc-${opts.place}` };
         }),
       },
@@ -605,7 +605,7 @@ describe('native decision board (#745)', () => {
             figure: (opts) => { const node = document.createElement('div'); node.dataset['place'] = opts.place; return node; },
             tile: (opts) => {
               const picture = document.createElement('span'); picture.className = 'stub-picture';
-              const larger = document.createElement('button'); larger.type = 'button'; larger.textContent = 'Larger';
+              const larger = document.createElement('button'); larger.type = 'button'; larger.textContent = 'See larger';
               return { picture, larger, describedBy: `desc-${opts.place}` };
             },
           },

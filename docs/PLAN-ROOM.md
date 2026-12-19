@@ -1599,9 +1599,13 @@ counts them, with the owner's uploads below, as "plan pictures and uploads" ([WO
 **On the page.** A figure shows one picture at a time, at most as wide as
 it is drawn and 560 wide, held to the screen's height; Margo's title under
 it; Back, Next and "2 of 4" for a flip-through (the arrow keys too); Play
-only when pressed, stopping at the last; Larger opens the large view, which
+only when pressed, stopping at the last; **See larger** opens the large
+view, which
 shows a drawing half as large again (up to 1 280 wide) with her
-description, and scrolls when it is taller than the screen. An option's
+description, and scrolls when it is taller than the screen. Beside an
+option's tile it says how many pictures it opens, **See larger · 2
+pictures** (or `· 1 picture`), the same words wherever a tile shows (a
+board, a question card, Research, chat). An option's
 tile preview follows the picture's own shape (a 4:3 box for a still or
 clip), clamped to [0.4, 2] and cropped from the top-left only when clamped;
 a reply's figure takes its full place width so media arriving does not
@@ -1998,8 +2002,8 @@ data, never an instruction. Its `plan.picture.added` event and view carry
 `filmed: {film, url, site, at}` and `turn: 0` (not one of Margo's turns).
 The Research result card shows each film for the run: a **Filming…** chip
 with **Stop** while it goes; on success its label, address link and a
-figure of the pictures (stills flip through, a clip alone) whose Larger
-opens the Pictures viewer; on a failure its plain words and nothing
+figure of the pictures (stills flip through, a clip alone) whose **See
+larger** opens the Pictures viewer; on a failure its plain words and nothing
 stored. If the result is sorted while a film still runs, its Stop stays
 in the stage. After sorting, the pictures remain in the plan's pictures
 (the store and viewer), with no extra tray reference. A film run this

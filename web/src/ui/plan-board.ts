@@ -299,11 +299,7 @@ export function mountPlanBoard(root: HTMLElement, options: PlanBoardOptions): Pl
     if (picture !== null) {
       radio.append(picture.picture);
       radio.setAttribute('aria-describedby', picture.describedBy);
-      const count = option.pictures?.length ?? 1;
-      const pictures = `${count} ${count === 1 ? 'picture' : 'pictures'}`;
       picture.larger.classList.add('plan-board__larger');
-      picture.larger.textContent = `See larger · ${pictures}`;
-      picture.larger.setAttribute('aria-label', `See larger: ${option.label}, ${pictures}`);
     }
     radio.addEventListener('click', () => {
       const index = optionsView.findIndex((candidate) => candidate.option.id === option.id);
