@@ -314,7 +314,9 @@ describe('the PLANS band', () => {
 
   it('hands the focus to "All plans" when the plan it was on leaves the band', () => {
     const view = new BoardView(() => {});
-    view.render(snapshot([plan('a', { name: 'Alpha' }), plan('b', { name: 'Beta' })]));
+    // Beta is the older change, so it is the second row however the clock
+    // ticks between the two stamps (newest change first).
+    view.render(snapshot([plan('a', { name: 'Alpha' }), plan('b', { name: 'Beta', updatedAt: minutesAgo(50) })]));
     rows()[1]?.querySelector<HTMLAnchorElement>('a.board-plan__name')?.focus();
     expect(document.activeElement?.textContent).toBe('Beta');
     view.render(snapshot([plan('a', { name: 'Alpha' })]));
