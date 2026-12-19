@@ -1,7 +1,7 @@
 import { homedir } from 'node:os';
 import { basename, join } from 'node:path';
 import { chmodSync, lstatSync, mkdirSync, readFileSync, statSync } from 'node:fs';
-import { configPathFor, loadConfig, ConfigError } from './config.js';
+import { configPathFor, loadConfig, ConfigError, resolveSpawnPolicy } from './config.js';
 import { announceConfigDefaults, logConfigDefaultsOutcome, runConfigDefaultsStep } from './config-defaults.js';
 import { bootServiceEnvironment, type ServiceEnvironment } from './service-environment.js';
 import { loadOrCreateIdentity } from './identity.js';
@@ -125,6 +125,8 @@ import { uploadsDirNeedsHardening } from './attachments/resolver.js';
 import { JournalStore } from './lessons/journal.js';
 import { BibleStore } from './lessons/bible.js';
 import { DailyLessonCache } from './lessons/daily.js';
+import { DailyCardStore } from './lessons/daily-card-store.js';
+import { DailyCardWriter, DAILY_CARD_SESSION_ROLE, dailyCardSessionDir, dailyCardSpawnOptions, reviewTurnIfFree } from './lessons/daily-card-writer.js';
 import { createBibleReferences } from './lessons/references.js';
 import {
   DreamEngine,
@@ -651,11 +653,6 @@ async function main(): Promise<number> {
     stamp: () => statSync(bible.chaptersDir).mtimeMs,
     onReadFailed: (error) => logger.log('warn', 'Break Room lesson could not be read — retrying at most once a minute', { error: String(error) }),
   });
-  const breakRoomView = (): BreakRoomView | null => {
-    if (!config.lessons.enabled) return null;
-    const { date, lesson } = dailyLessons.view();
-    return { date, lesson, giphyApiKey: breakRoomGiphyKey };
-  };
   const lessonsCapture = createSessionLessonsCapture({
     journal,
     log: (level, msg, fields) => logger.log(level, msg, fields),
@@ -757,6 +754,43 @@ async function main(): Promise<number> {
     },
     prepareWorkerTurn: laneHooks.beforeWorkerTurn,
   });
+  // The Break Room card's daily line (owner rulings 2026-12-19): one small
+  // isolated session on Bob's model per UTC day and lesson, in
+  // Gru's voice, cached durably. The snapshot only reads the cache; the
+  // session runs from the writer's own timer (started below with the other
+  // helpers), takes a place and a review turn only when both are free now,
+  // and never waits for either, so it never holds up a minion.
+  const dailyCardStore = new DailyCardStore(join(config.dataDir, 'break-room', 'cards.json'), (level, msg, fields) => logger.log(level, msg, fields));
+  dailyCardStore.load();
+  const dailyCardWriter = new DailyCardWriter({
+    store: dailyCardStore,
+    lesson: () => dailyLessons.view(),
+    enabled: () => config.lessons.enabled && config.lessons.dailyCardWriter,
+    wantPhrases: breakRoomGiphyKey !== null,
+    names: () => live.names(),
+    tryPlace: () => registry.tryReserveResident(),
+    tryTurn: (id) => reviewTurnIfFree(pacing.gate, id),
+    // Bob's runtime, model and thinking, on Perkins's pool role (as Vector):
+    // a second live bob row would read as a duplicate of resident Bob.
+    spawn: async (policy, place, signal) => {
+      const bobRuntime = registry.runtimeIdFor('bob');
+      const bobPolicy = resolveSpawnPolicy(config, bobRuntime, 'bob');
+      const cwd = dailyCardSessionDir(join(config.dataDir, 'break-room', 'session'));
+      const handle = await registry.spawnWithResident(DAILY_CARD_SESSION_ROLE, dailyCardSpawnOptions(
+        { runtimeId: bobRuntime, model: bobPolicy.model, thinkingLevel: bobPolicy.thinkingLevel }, policy, cwd, signal,
+      ), place);
+      ledger.registerAgent({ id: handle.id, role: DAILY_CARD_SESSION_ROLE, label: 'daily card', sessionFile: handle.sessionFile, parentage: 'top-level' });
+      return handle;
+    },
+    dispose: (handle) => registry.disposeHandle(handle),
+    limitPatterns: compileRateLimitPatterns(config.pacing),
+    log: (level, msg, fields) => logger.log(level, msg, fields),
+  });
+  const breakRoomView = (): BreakRoomView | null => {
+    if (!config.lessons.enabled) return null;
+    const { date, lesson } = dailyLessons.view();
+    return { date, lesson, giphyApiKey: breakRoomGiphyKey, card: dailyCardWriter.card(date, lesson) };
+  };
   // How each plan's build stands (#693 phase 3): the PLANS band, the job
   // rows, the plan routes and the Plan room's stream read it. A head GC
   // merges by itself (#702) is "merging", never one for the owner: the same
@@ -2394,6 +2428,8 @@ async function main(): Promise<number> {
     limitPatterns: compileRateLimitPatterns(config.pacing),
     log: (level, msg, fields) => logger.log(level, msg, fields),
   });
+  dailyCardWriter.start();
+  serviceStop.signal.addEventListener('abort', () => { void dailyCardWriter.stop(); }, { once: true });
   // Research filming (#722): GC's camera films a page the owner confirmed
   // from a Research answer, local or public, with a fresh session and no
   // proxy or allowlist, bounded by caps; nothing runs without the press.

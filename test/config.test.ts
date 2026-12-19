@@ -1406,6 +1406,7 @@ describe('lessons config (Book of Lessons)', () => {
       chapterCapBytes: 4_096,
       indexCapBytes: 1_024,
       maxReferences: 3,
+      dailyCardWriter: true,
     });
   });
 
@@ -1413,7 +1414,7 @@ describe('lessons config (Book of Lessons)', () => {
     const home = tmpHome();
     writeConfig(
       home,
-      '[lessons]\nenabled = false\ndream_interval_ms = 0\ndream_on_boot = false\nchapter_cap_bytes = 2048\nindex_cap_bytes = 512\nmax_references = 0\n',
+      '[lessons]\nenabled = false\ndream_interval_ms = 0\ndream_on_boot = false\nchapter_cap_bytes = 2048\nindex_cap_bytes = 512\nmax_references = 0\ndaily_card_writer = false\n',
     );
     expect(loadConfig({ GRU_COMMAND_HOME: home }, '/home/tester').lessons).toEqual({
       enabled: false,
@@ -1422,6 +1423,7 @@ describe('lessons config (Book of Lessons)', () => {
       chapterCapBytes: 2_048,
       indexCapBytes: 512,
       maxReferences: 0,
+      dailyCardWriter: false,
     });
   });
 
@@ -1434,6 +1436,7 @@ describe('lessons config (Book of Lessons)', () => {
       '[lessons]\nmax_references = -3\n',
       '[lessons]\nenabled = "yes"\n',
       '[lessons]\ndream_on_boot = "later"\n',
+      '[lessons]\ndaily_card_writer = 1\n',
     ];
     for (const text of bad) {
       const h2 = tmpHome();

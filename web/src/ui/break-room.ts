@@ -5,6 +5,14 @@
  * off), and fallback to the lesson alone when no key is configured or
  * GIPHY cannot answer.
  *
+ * With the daily card (src/lessons/daily-card.ts) the card shows one
+ * sentence of plain wisdom for the lesson; the lesson itself, word for
+ * word, and its chapter sit behind "Read the lesson". The GIF search walks
+ * the card's moods in order ("minions <mood>", one GIF at the day's place
+ * in its top 5), moving on only when GIPHY has none, and ends on plain
+ * "minions"; at most 5 calls a card. The place it found is remembered for
+ * the day (our own index, never GIPHY's answer), so a reload asks once.
+ *
  * GIPHY's API terms: calls are client-side, API responses and media URLs
  * are not cached or proxied, and every rendered GIF shows the GIPHY
  * attribution and the creator/page credit. Keeping the fetched media in
@@ -18,7 +26,7 @@
  * (a refused key, no usable GIF) is not.
  */
 
-import type { BreakRoomLessonView, BreakRoomView } from '../lib/board-protocol.js';
+import type { BreakRoomCardView, BreakRoomLessonView, BreakRoomView } from '../lib/board-protocol.js';
 import type { StorageLike } from '../theme.js';
 import { el } from './dom.js';
 
@@ -35,6 +43,10 @@ export type BreakRoomFetch = (url: string, init?: RequestInit) => Promise<Respon
 export const BREAK_ROOM_GIF_ATTEMPTS = 3;
 /** The least time between a failed call and a retry a snapshot starts. */
 export const BREAK_ROOM_SNAPSHOT_RETRY_MS = 30_000;
+/** GIPHY calls one card may make across its moods and retries. */
+export const BREAK_ROOM_GIF_CALLS = 5;
+/** Where the day's mood with a GIF is remembered: `{ card, index }`. */
+export const BREAK_ROOM_GIF_PLACE_KEY = 'gru-break-room-gif';
 
 /** Where the page says it is back online or shown again (the page's own
  * `window` and `document` unless a test passes stand-ins). */
@@ -95,25 +107,32 @@ function giphyUrl(raw: unknown, pageOnly: boolean): string | null {
   }
 }
 
-/** How deep into GIPHY's ranking the day's GIF may sit. */
+/** How deep into GIPHY's ranking the day's GIF may sit: plain "minions",
+ * and a "minions <mood>" search, whose results run out sooner. */
 export const GIPHY_DAY_PLACES = 25;
+export const GIPHY_MOOD_PLACES = 5;
 /** Only what the card shows. Every rendition stays (no `bundle`): the
  * reduced-motion still is one of them. */
 export const GIPHY_FIELDS = 'title,url,user,images';
 
 /** The client-side GIPHY search URL for the daily minion GIF: exactly one
- * result, at the day's place in the top 25, so GIPHY picks it (the board
- * neither filters nor reorders GIPHY's results) and the answer is about
- * 10 KB instead of 237 KB for 25 results. */
-export function giphySearchUrl(apiKey: string, day: string): string {
+ * result, at the day's place in the top 25 (top 5 for a mood), so GIPHY
+ * picks it (the board neither filters nor reorders GIPHY's results) and
+ * the answer is about 10 KB instead of 237 KB for 25 results. */
+export function giphySearchUrl(apiKey: string, day: string, mood: string | null = null): string {
   const url = new URL(GIPHY_SEARCH_URL);
   url.searchParams.set('api_key', apiKey);
-  url.searchParams.set('q', GIPHY_TAG);
+  url.searchParams.set('q', mood === null ? GIPHY_TAG : `${GIPHY_TAG} ${mood}`);
   url.searchParams.set('limit', '1');
-  url.searchParams.set('offset', String(stableDayIndex(day, GIPHY_DAY_PLACES)));
+  url.searchParams.set('offset', String(stableDayIndex(day, mood === null ? GIPHY_DAY_PLACES : GIPHY_MOOD_PLACES)));
   url.searchParams.set('rating', GIPHY_RATING);
   url.searchParams.set('fields', GIPHY_FIELDS);
   return url.toString();
+}
+
+/** The searches in order: the card's moods, then plain "minions" (null). */
+export function giphyQueries(view: BreakRoomView): readonly (string | null)[] {
+  return [...new Set(view.card?.gif ?? []), null];
 }
 
 function stableDayIndex(day: string, count: number): number {
@@ -206,6 +225,7 @@ export function sameBreakRoomView(left: BreakRoomView | null | undefined, right:
   if (a === b) return true;
   if (a === null || b === null) return false;
   if (a.date !== b.date || a.giphyApiKey !== b.giphyApiKey) return false;
+  if (!sameCard(a.card ?? null, b.card ?? null)) return false;
   const lessonA: BreakRoomLessonView | null = a.lesson;
   const lessonB: BreakRoomLessonView | null = b.lesson;
   if (lessonA === null || lessonB === null) return lessonA === lessonB;
@@ -213,6 +233,11 @@ export function sameBreakRoomView(left: BreakRoomView | null | undefined, right:
     lessonA.chapterTitle === lessonB.chapterTitle &&
     lessonA.slug === lessonB.slug &&
     lessonA.text === lessonB.text;
+}
+
+function sameCard(a: BreakRoomCardView | null, b: BreakRoomCardView | null): boolean {
+  if (a === null || b === null) return a === b;
+  return a.adage === b.adage && a.source === b.source && a.gif.join(',') === b.gif.join(',');
 }
 
 function pageEvents(): BreakRoomPageEvents | null {
@@ -235,6 +260,9 @@ export class BreakRoomPanel {
   private attempts = 0;
   private retryable = false;
   private lastAttemptAt = 0;
+  /** The search the walk is on (giphyQueries), and the calls so far. */
+  private queryIndex = 0;
+  private calls = 0;
 
   constructor(mount: HTMLElement, deps: BreakRoomPanelDeps = {}) {
     this.mount = mount;
@@ -266,6 +294,8 @@ export class BreakRoomPanel {
     this.mediaStarted = false;
     this.attempts = 0;
     this.retryable = false;
+    this.calls = 0;
+    this.queryIndex = next === null ? 0 : this.rememberedPlace(next);
     this.mount.replaceChildren();
     if (next === null) return;
     if (next.lesson === null && next.giphyApiKey === null) return;
@@ -291,7 +321,7 @@ export class BreakRoomPanel {
       }
     });
     card.append(head, body);
-    if (next.lesson !== null) body.append(this.lessonNode(next.lesson));
+    if (next.lesson !== null) body.append(this.lessonNode(next.lesson, next.card ?? null));
     if (next.giphyApiKey !== null) {
       const media = el('div', 'break-room__media');
       const frame = el('div', 'break-room__frame break-room__frame--wait');
@@ -304,8 +334,19 @@ export class BreakRoomPanel {
     if (!this.collapsed) this.startMedia();
   }
 
-  private lessonNode(lesson: BreakRoomLessonView): HTMLElement {
+  private lessonNode(lesson: BreakRoomLessonView, card: BreakRoomCardView | null): HTMLElement {
     const wrap = el('div', 'break-room__lesson-wrap');
+    if (card !== null) {
+      // The day's line first; the lesson, word for word, one click away.
+      wrap.append(el('p', 'break-room__lesson break-room__adage', `“${card.adage}”`));
+      if (card.source === 'gru') wrap.append(el('p', 'break-room__byline', '— Gru'));
+      const details = el('details', 'break-room__more');
+      details.append(el('summary', 'break-room__more-summary', 'Read the lesson'));
+      details.append(el('p', 'break-room__more-text', lesson.text));
+      details.append(el('p', 'break-room__source', `Book of Lessons · ${lesson.chapterTitle}`));
+      wrap.append(details);
+      return wrap;
+    }
     const { text, hasMore } = lessonExcerpt(lesson.text);
     const quote = el('p', 'break-room__lesson', `“${text}”`);
     wrap.append(quote);
@@ -344,45 +385,78 @@ export class BreakRoomPanel {
 
   private fetchMedia(): void {
     const view = this.view;
-    const slot = this.mediaSlot;
-    if (view === null || view.giphyApiKey === null || slot === null) return;
+    if (view === null || view.giphyApiKey === null || this.mediaSlot === null) return;
     this.attempts += 1;
-    this.lastAttemptAt = this.now();
     this.retryable = false;
-    const generation = this.generation;
-    const failed = (error: unknown): void => {
-      if (generation !== this.generation) return;
-      this.retryable = error instanceof PassingFailure && this.attempts < BREAK_ROOM_GIF_ATTEMPTS;
-      this.showMediaUnavailable(generation);
-    };
+    void this.walk(view, view.giphyApiKey, this.generation);
+  }
+
+  /** One round: from the current search, move on while GIPHY has no GIF
+   * for it; stop at a GIF, a failure, the last search, or the call cap. */
+  private async walk(view: BreakRoomView, apiKey: string, generation: number): Promise<void> {
+    const queries = giphyQueries(view);
     const fetchImpl: BreakRoomFetch = this.deps.fetchImpl ?? ((url, init) => fetch(url, init));
-    let pending: Promise<Response>;
     try {
-      pending = fetchImpl(giphySearchUrl(view.giphyApiKey, view.date), {
-        headers: { accept: 'application/json' },
-        referrerPolicy: 'no-referrer',
-      });
-    } catch {
-      failed(new PassingFailure('GIPHY call could not start'));
-      return;
-    }
-    void pending
-      .catch((error: unknown) => {
-        // fetch rejects only when the network failed: worth another try.
-        throw new PassingFailure(String(error));
-      })
-      .then(async (response) => {
+      while (this.queryIndex < queries.length && this.calls < BREAK_ROOM_GIF_CALLS) {
+        this.calls += 1;
+        this.lastAttemptAt = this.now();
+        let response: Response;
+        try {
+          response = await fetchImpl(giphySearchUrl(apiKey, view.date, queries[this.queryIndex] ?? null), {
+            headers: { accept: 'application/json' },
+            referrerPolicy: 'no-referrer',
+          });
+        } catch (error) {
+          // fetch rejects only when the network failed: worth another try.
+          throw new PassingFailure(String(error));
+        }
+        if (generation !== this.generation) return;
         if (response.status === 429 || response.status >= 500) throw new PassingFailure(`GIPHY HTTP ${response.status}`);
         if (!response.ok) throw new Error(`GIPHY HTTP ${response.status}`);
         const body: unknown = await response.json();
-        return parseGiphySearchResponse(body);
-      })
-      .then((pick) => {
         if (generation !== this.generation) return;
-        if (pick === null) failed(null);
-        else this.showMedia(pick);
-      })
-      .catch(failed);
+        if (!isRecord(body) || !Array.isArray(body.data)) throw new Error('GIPHY answered with something else');
+        const pick = parseGiphySearchResponse(body);
+        if (pick !== null) {
+          this.rememberPlace(view);
+          this.showMedia(pick);
+          return;
+        }
+        this.queryIndex += 1;
+        this.rememberPlace(view);
+      }
+      this.showMediaUnavailable(generation);
+    } catch (error) {
+      if (generation !== this.generation) return;
+      this.retryable = error instanceof PassingFailure && this.attempts < BREAK_ROOM_GIF_ATTEMPTS && this.calls < BREAK_ROOM_GIF_CALLS;
+      this.showMediaUnavailable(generation);
+    }
+  }
+
+  /** The day's card, as the remembered place names it. */
+  private static placeCard(view: BreakRoomView): string {
+    return `${view.date}|${(view.card?.gif ?? []).join(',')}`;
+  }
+
+  private rememberedPlace(view: BreakRoomView): number {
+    try {
+      const raw = this.deps.storage?.getItem(BREAK_ROOM_GIF_PLACE_KEY);
+      if (raw === null || raw === undefined) return 0;
+      const place: unknown = JSON.parse(raw);
+      if (!isRecord(place) || place.card !== BreakRoomPanel.placeCard(view)) return 0;
+      const index = place.index;
+      return typeof index === 'number' && Number.isSafeInteger(index) && index >= 0 && index < giphyQueries(view).length ? index : 0;
+    } catch {
+      return 0;
+    }
+  }
+
+  private rememberPlace(view: BreakRoomView): void {
+    try {
+      this.deps.storage?.setItem(BREAK_ROOM_GIF_PLACE_KEY, JSON.stringify({ card: BreakRoomPanel.placeCard(view), index: this.queryIndex }));
+    } catch {
+      /* storage blocked/quota-full — the next view asks from the first mood */
+    }
   }
 
   private now(): number {

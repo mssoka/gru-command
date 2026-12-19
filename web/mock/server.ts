@@ -225,10 +225,13 @@ const LENSES = ['blind', 'edge', 'acceptance', 'security', 'architecture', 'code
 
 /** Board fixture mode (tests only): the default sample board; a variant
  * with no live machine rows and no needs-you job causes so the empty
- * NEEDS GRU clear state is assertable in both themes; or the default board
+ * NEEDS GRU clear state is assertable in both themes; the default board
  * with PR captures on its ready card (mock/captures.ts), served from
- * GET /api/media/<id>, for the capture viewer. /__reset restores. */
-const BOARD_MODES = ['default', 'clear-needs-you', 'captures'] as const;
+ * GET /api/media/<id>, for the capture viewer; or the default board with
+ * a Break Room block, its daily card and a placeholder GIPHY key, for a
+ * spec that routes GIPHY itself (the default board carries none, so no
+ * other spec ever calls GIPHY). /__reset restores. */
+const BOARD_MODES = ['default', 'clear-needs-you', 'captures', 'break-room'] as const;
 type BoardMode = (typeof BOARD_MODES)[number];
 let boardMode: BoardMode = 'default';
 
@@ -251,7 +254,8 @@ function sampleSnapshot(): unknown {
   const base = (
     boardMode === 'clear-needs-you' ? clearNeedsYouVariant(snapshot)
       : boardMode === 'captures' ? capturesVariant(snapshot)
-        : snapshot
+        : boardMode === 'break-room' ? breakRoomVariant(snapshot)
+          : snapshot
   ) as BoardSnapshot;
   // The plans' heists' jobs, in the first repo, so "See it on BUILD" finds them.
   const repo = base.repos[0]?.name ?? 'demo-api';
@@ -308,6 +312,29 @@ function boardPlans(): readonly PlanBoardView[] {
  * PR), and zero the queue count — the board then renders the calm green
  * "nothing needs Gru" state. Everything else is unchanged. */
 /** The default board with the sample captures bound to its ready PR's head. */
+/** The Break Room with today's lesson and its daily card (synthetic words;
+ * the key is a placeholder that only a routed GIPHY ever sees). */
+function breakRoomVariant(snapshot: BoardSnapshot): BoardSnapshot {
+  return {
+    ...snapshot,
+    breakRoom: {
+      date: new Date().toISOString().slice(0, 10),
+      lesson: {
+        chapter: 'review-lane-ops',
+        chapterTitle: 'Review lane operations',
+        slug: 'quota-wall-wait',
+        text: 'When the provider quota wall answers 429, wait for the reset instead of retrying every minute; the retries only push the reset later, and the lane looks stuck while it waits.',
+      },
+      giphyApiKey: 'mock-giphy-key',
+      card: {
+        adage: 'Knocking harder will not open a door that is locked until morning.',
+        source: 'gru',
+        gif: ['oops', 'waiting'],
+      },
+    },
+  };
+}
+
 function capturesVariant(snapshot: BoardSnapshot): BoardSnapshot {
   return {
     ...snapshot,

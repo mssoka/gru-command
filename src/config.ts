@@ -344,6 +344,11 @@ export interface LessonsConfig {
   readonly indexCapBytes: number;
   /** Maximum pointer lines injected into one briefing/directive. */
   readonly maxReferences: number;
+  /** The Break Room card's daily line (owner rulings 2026-12-19): one
+   * small session on Bob's model writes a sentence of plain wisdom for the
+   * day's lesson (src/lessons/daily-card-writer.ts). Off: no call is made
+   * and the card shows GC's own words for the lesson's mood. */
+  readonly dailyCardWriter: boolean;
 }
 
 export const DEFAULT_LESSONS_CONFIG: LessonsConfig = {
@@ -353,6 +358,7 @@ export const DEFAULT_LESSONS_CONFIG: LessonsConfig = {
   chapterCapBytes: 4_096,
   indexCapBytes: 1_024,
   maxReferences: 3,
+  dailyCardWriter: true,
 };
 
 /** How a Vector raid decision is made (#351): `proposed` waits for the
@@ -2160,6 +2166,7 @@ export function loadConfig(
         'chapter_cap_bytes',
         'index_cap_bytes',
         'max_references',
+        'daily_card_writer',
       ];
       for (const key of Object.keys(table)) {
         if (!VALID.includes(key)) {
@@ -2195,6 +2202,10 @@ export function loadConfig(
           table['max_references'] !== undefined
             ? requireNonNegativeInt(table['max_references'], file, 'lessons.max_references')
             : lessons.maxReferences,
+        dailyCardWriter:
+          table['daily_card_writer'] !== undefined
+            ? requireBool(table['daily_card_writer'], file, 'lessons.daily_card_writer')
+            : lessons.dailyCardWriter,
       };
     }
     if (raw['silas'] !== undefined) {
